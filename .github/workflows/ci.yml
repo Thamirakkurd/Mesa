@@ -1,0 +1,193 @@
+name: Mesa CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  RUST_VERSION: "1.91.0"
+  NDK_VERSION: "28.2.13676358"
+  CARGO_TERM_COLOR: always
+
+jobs:
+  fast-checks:
+    name: Fast checks
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+          components: rustfmt, clippy
+          targets: aarch64-linux-android, wasm32-unknown-unknown
+
+      - name: Cache Rust artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android NDK
+        run: |
+          sdkmanager --install "ndk;${NDK_VERSION}"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
+
+      - name: Set up cargo-binstall
+        uses: cargo-bins/cargo-binstall@main
+
+      - name: Install cargo helpers
+        run: cargo binstall --no-confirm cargo-ndk@^3 cargo-deny
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Clippy (native workspace)
+        run: cargo clippy --workspace --exclude mesa-ui --all-targets -- -D warnings
+
+      - name: Clippy (WASM UI)
+        run: cargo clippy -p mesa-ui --target wasm32-unknown-unknown -- -D warnings
+
+      - name: Unit tests
+        run: cargo test -p mesa-proto -p mesa-core -p mesa-runtime
+
+      - name: Dependency bans
+        run: cargo deny check bans
+
+      - name: Hard core purity gate
+        run: bash scripts/check-core-purity.sh
+
+      - name: Android NDK check
+        run: cargo ndk --target arm64-v8a --platform 29 check -p mesa-runtime
+
+      - name: Android NDK clippy
+        run: cargo ndk --target arm64-v8a --platform 29 clippy -p mesa-runtime -- -D warnings
+
+      - name: Upload Cargo.lock
+        uses: actions/upload-artifact@v4
+        with:
+          name: cargo-lock
+          path: Cargo.lock
+          if-no-files-found: error
+
+  build-spike-apk:
+    name: Build Spike 1 APK
+    needs: fast-checks
+    runs-on: ubuntu-24.04
+    env:
+      HAS_KEYSTORE: ${{ secrets.MESA_KEYSTORE_BASE64 != '' }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+          components: rustfmt, clippy
+          targets: aarch64-linux-android, wasm32-unknown-unknown
+
+      - name: Cache Rust artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Node 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK components
+        run: |
+          sdkmanager --install "ndk;$NDK_VERSION" "platforms;android-36" "build-tools;36.0.0"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
+
+      - name: Set up cargo-binstall
+        uses: cargo-bins/cargo-binstall@main
+
+      - name: Install cargo helpers
+        run: cargo binstall --no-confirm cargo-ndk@^3 dioxus-cli@^0.7
+
+      - name: Bundle Dioxus WASM UI
+        working-directory: crates/mesa-ui
+        run: dx bundle --platform web --release
+
+      - name: Stage web assets
+        run: bash scripts/stage-web-assets.sh
+
+      - name: Build native daemon (arm64-v8a, 16 KB pages)
+        env:
+          RUSTFLAGS: "-C link-arg=-Wl,-z,max-page-size=16384"
+          CFLAGS_aarch64_linux_android: "-Wl,-z,max-page-size=16384"
+          CXXFLAGS_aarch64_linux_android: "-Wl,-z,max-page-size=16384"
+        run: |
+          cargo ndk --target arm64-v8a --platform 29 \
+            --output-dir android/app/src/main/jniLibs \
+            build --release -p mesa-runtime
+
+      - name: Verify JNI symbols
+        run: bash scripts/check-jni-symbols.sh android/app/src/main/jniLibs/arm64-v8a/libmesa_daemon.so
+
+      - name: Set up Gradle 8.14.3
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.14.3"
+
+      - name: Decode release keystore
+        if: env.HAS_KEYSTORE == 'true'
+        env:
+          MESA_KEYSTORE_BASE64: ${{ secrets.MESA_KEYSTORE_BASE64 }}
+        run: |
+          printf '%s' "$MESA_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/mesa.jks"
+          chmod 600 "$RUNNER_TEMP/mesa.jks"
+          echo "MESA_KEYSTORE_PATH=$RUNNER_TEMP/mesa.jks" >> "$GITHUB_ENV"
+
+      - name: Assemble signed release APK
+        if: env.HAS_KEYSTORE == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        working-directory: android
+        env:
+          MESA_KEYSTORE_PASSWORD: ${{ secrets.MESA_KEYSTORE_PASSWORD }}
+          MESA_KEY_ALIAS: ${{ secrets.MESA_KEY_ALIAS }}
+          MESA_KEY_PASSWORD: ${{ secrets.MESA_KEY_PASSWORD }}
+        run: gradle --no-daemon :app:assembleRelease
+
+      - name: Assemble debug APK
+        if: ${{ !(env.HAS_KEYSTORE == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main') }}
+        working-directory: android
+        run: gradle --no-daemon :app:assembleDebug
+
+      - name: Locate APK
+        run: |
+          APK="$(find android/app/build/outputs/apk -name '*.apk' | head -n1)"
+          if [[ -z "$APK" ]]; then
+            echo "ERROR: no APK was produced" >&2
+            exit 1
+          fi
+          echo "APK=$APK" >> "$GITHUB_ENV"
+
+      - name: Verify 16 KB ELF and APK alignment
+        run: bash scripts/check-16kb.sh "$APK"
+
+      - name: Upload Spike 1 APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: mesa-spike1-arm64-v8a
+          path: ${{ env.APK }}
+          if-no-files-found: error
