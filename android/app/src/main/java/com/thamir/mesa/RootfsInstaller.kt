@@ -9,7 +9,7 @@ import java.io.IOException
 /** Installs the bundled Alpine minirootfs once, then configures the PRoot shell. */
 object RootfsInstaller {
     const val ROOTFS_VERSION = "alpine-3.21.3"
-    const val ASSET = "rootfs/alpine-minirootfs.tar.gz"
+    const val ASSET = "rootfs/alpine-minirootfs.tgz"
 
     /** Native extraction and asset I/O must never run on the main thread. */
     fun installAsync(ctx: Context) {

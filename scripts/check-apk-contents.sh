@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+# Hard gate: the final APK must carry the PRoot libs and the gzip-compressed
+# Alpine minirootfs under the exact asset path RootfsInstaller reads at runtime.
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+APK="${1:?usage: check-apk-contents.sh APK}"
+KT="$SCRIPT_DIR/../android/app/src/main/java/com/thamir/mesa/RootfsInstaller.kt"
+ASSET="$(sed -n 's/^[[:space:]]*const val ASSET = "\(.*\)"$/\1/p' "$KT")"
+
+if [[ -z "$ASSET" ]]; then
+    echo "ERROR: could not read ASSET from $KT" >&2
+    exit 1
+fi
+
+[[ -f "$APK" ]] || { echo "ERROR: missing APK: $APK" >&2; exit 1; }
+command -v unzip >/dev/null || { echo "ERROR: unzip is required" >&2; exit 1; }
+
+if ! listing="$(unzip -l "$APK")"; then
+    echo "ERROR: cannot list APK contents: $APK" >&2
+    exit 1
+fi
+
+required=(
+    "lib/arm64-v8a/libproot.so"
+    "lib/arm64-v8a/libproot_loader.so"
+    "lib/arm64-v8a/libmesa_daemon.so"
+    "assets/$ASSET"
+    "assets/index.html"
+)
+
+missing=0
+for entry in "${required[@]}"; do
+    if ! awk '{print $NF}' <<<"$listing" | grep -Fxq "$entry"; then
+        echo "ERROR: APK is missing required entry: $entry" >&2
+        missing=1
+    fi
+done
+
+# AGP used to gunzip *.gz assets during merge and drop the suffix, leaving a
+# .tar the installer could not open. Fail if that rename ever comes back.
+gunzipped="assets/${ASSET%.tgz}.tar"
+if awk '{print $NF}' <<<"$listing" | grep -Fxq "$gunzipped"; then
+    echo "ERROR: APK contains gunzipped asset (AGP renamed *.gz): $gunzipped" >&2
+    missing=1
+fi
+if awk '{print $NF}' <<<"$listing" | grep -Eq '^assets/rootfs/[^/]*\.tar$'; then
+    echo "ERROR: APK contains gunzipped rootfs asset(s):" >&2
+    awk '{print $NF}' <<<"$listing" | grep -E '^assets/rootfs/[^/]*\.tar$' >&2
+    missing=1
+fi
+
+if (( missing != 0 )); then
+    echo "ERROR: APK contents check failed for $APK" >&2
+    exit 1
+fi
+
+echo "APK contents check passed ($ASSET)"

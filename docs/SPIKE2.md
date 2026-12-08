@@ -50,6 +50,12 @@ per-package ignore-optimizations intent; the strip flips `battery optimized` →
 - **Android subreaper.** `PR_SET_CHILD_SUBREAPER` reparents orphaned PRoot
   tracees to the daemon so `waitpid(-1, WNOHANG)` can reap them; host tests use
   `TrackedOnly` and stay isolated.
+- **`.tgz` rootfs asset.** The minirootfs ships as
+  `rootfs/alpine-minirootfs.tgz`, not `.tar.gz`: the Android Gradle Plugin
+  unzips `*.gz` assets while merging them and drops the `.gz` from the name, so
+  `RootfsInstaller` could not find the archive and Spike 2 v2.0.0 reported
+  `shell: launcher not configured`. `scripts/check-apk-contents.sh` now gates
+  the final APK against this exact path.
 - **Alpine pin** `v3.21` / `3.21.3` aarch64 minirootfs; SHA256 pinned in
   `scripts/proot-pins.env`, extracted once into `filesDir/rootfs`.
 - **Static talloc 2.5.0.** Built with Python/RPath disabled and installed only

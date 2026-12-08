@@ -215,6 +215,9 @@ jobs:
           fi
           echo "APK=$APK" >> "$GITHUB_ENV"
 
+      - name: Verify APK contents (PRoot libs + rootfs asset)
+        run: bash scripts/check-apk-contents.sh "$APK"
+
       - name: Verify 16 KB ELF and APK alignment
         run: bash scripts/check-16kb.sh "$APK"
 
