@@ -111,7 +111,11 @@ fn teardown_kills_nested_jobs_and_reaps_the_leader() {
     let report = session.terminate(ReapMode::TrackedOnly);
     assert_eq!(report.survivors, 0);
     assert!(report.signalled >= 1);
-    assert!(report.elapsed_ms < 1500, "teardown took {} ms", report.elapsed_ms);
+    assert!(
+        report.elapsed_ms < 1500,
+        "teardown took {} ms",
+        report.elapsed_ms
+    );
 
     assert!(
         wait_for_group_gone(pid, Duration::from_secs(1)),
