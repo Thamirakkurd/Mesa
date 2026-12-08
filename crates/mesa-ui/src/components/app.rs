@@ -9,8 +9,9 @@ use mesa_proto::{DaemonBody, DaemonFrame, ProcHealth};
 use crate::app_model::AppModel;
 use crate::bridge::{self, Inbox};
 use crate::chat::ChatModel;
-use crate::components::chat_view::ChatView;
 use crate::components::composer::Composer;
+use crate::components::diagnostics::DiagnosticsSheet;
+use crate::components::drawer::Drawer;
 use crate::components::header::{Header, ModelPicker, View};
 use crate::components::overlay::Overlay;
 use crate::components::terminal_view::TerminalView;
@@ -74,11 +75,10 @@ pub fn App() -> Element {
             main { class: "stage",
                 div {
                     class: if chat_visible { "chat-pane" } else { "chat-pane hidden" },
-                    ChatView { model: chat, visible: chat_visible }
                 }
                 div {
                     class: if chat_visible { "term-pane hidden" } else { "term-pane" },
-                    TerminalView { view, health }
+                    TerminalView { view }
                 }
             }
             footer { class: "skirt",
@@ -86,7 +86,11 @@ pub fn App() -> Element {
             }
             match overlay() {
                 Overlay::ModelPicker => rsx! { ModelPicker { overlay, app } },
-                _ => None,
+                Overlay::Drawer => rsx! { Drawer { app, overlay, view } },
+                Overlay::Diagnostics => rsx! {
+                    DiagnosticsSheet { overlay, view, chat, stats, health }
+                },
+                Overlay::None | Overlay::Settings => None,
             }
         }
     }

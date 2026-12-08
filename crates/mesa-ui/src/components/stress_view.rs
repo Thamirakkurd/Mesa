@@ -1,3 +1,8 @@
+//! Spike 1 stress transcript, relocated into the Diagnostics sheet.
+//!
+//! This is the only surface that renders the coalesced `ChatModel` runs;
+//! the production chat view (Section 10) reads `AppModel` messages instead.
+
 use dioxus::prelude::*;
 use mesa_proto::RunStatus;
 
@@ -5,21 +10,16 @@ use crate::bridge;
 use crate::chat::{ChatModel, RunView, TailView};
 
 #[component]
-pub fn ChatView(model: Signal<ChatModel>, visible: bool) -> Element {
+pub fn StressView(model: Signal<ChatModel>) -> Element {
     use_effect(move || {
         // Reading the model makes this effect re-run after every coalesced tick.
         let _runs = model.read().runs.len();
-        bridge::chat_after_render("chat-viewport");
+        bridge::chat_after_render("stress-scroller");
     });
     let runs = model.read();
     let tail_index = runs.runs.len().saturating_sub(1);
-    let class = if visible {
-        "chat-viewport mesa-motion"
-    } else {
-        "chat-viewport mesa-motion hidden"
-    };
     rsx! {
-        div { id: "chat-viewport", class: class,
+        div { id: "stress-scroller", class: "stress-scroller",
             for (index, run) in runs.runs.iter().enumerate() {
                 {render_run(run, index == tail_index)}
             }

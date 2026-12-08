@@ -2,7 +2,7 @@ use dioxus::prelude::*;
 
 use crate::state::Telemetry as TelemetryState;
 
-const BUILD_SHA: &str = env!("MESA_GIT_SHA");
+pub const BUILD_SHA: &str = env!("MESA_GIT_SHA");
 
 #[component]
 pub fn Telemetry(stats: Signal<TelemetryState>) -> Element {
