@@ -184,7 +184,7 @@ pub extern "system" fn Java_com_thamir_mesa_MesaNative_nativeAttachClient(
 
 #[no_mangle]
 pub extern "system" fn Java_com_thamir_mesa_MesaNative_nativeOnMessage(
-    mut env: JNIEnv<'_>,
+    env: JNIEnv<'_>,
     _class: JClass<'_>,
     frame: JByteArray<'_>,
 ) -> jboolean {
