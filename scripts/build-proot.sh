@@ -76,9 +76,16 @@ fi
 make -j"$(nproc)"
 
 # Install only the static archive + header so -ltalloc cannot resolve to a
-# shared object at PRoot link time.
+# shared object at PRoot link time. Include lib/replace for rep_memset_explicit.
 mkdir -p "$WORK/talloc-prefix/lib" "$WORK/talloc-prefix/include"
-"$AR" rcs "$WORK/talloc-prefix/lib/libtalloc.a" bin/default/talloc*.o
+TALLOC_OBJS=()
+for pattern in 'bin/default/talloc.c.*.o' 'bin/default/lib/replace/replace.c.*.o' 'bin/default/lib/replace/closefrom.c.*.o'; do
+    match="$(compgen -G "$pattern" | head -n1 || true)"
+    if [[ -n "$match" ]]; then
+        TALLOC_OBJS+=("$match")
+    fi
+done
+"$AR" rcs "$WORK/talloc-prefix/lib/libtalloc.a" "${TALLOC_OBJS[@]}"
 cp talloc.h "$WORK/talloc-prefix/include/talloc.h"
 
 # --- pinned PRoot ----------------------------------------------------------
