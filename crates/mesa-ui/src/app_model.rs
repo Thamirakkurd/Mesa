@@ -204,7 +204,7 @@ impl AppModel {
     fn ensure_selection(&mut self) {
         let valid = self.model_options().iter().any(|(provider, models)| {
             provider.config.provider_id == self.selection.provider_id
-                && models.iter().any(|model| *model == self.selection.model_id)
+                && models.contains(&self.selection.model_id)
         });
         if valid {
             return;
