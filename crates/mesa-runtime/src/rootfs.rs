@@ -147,10 +147,8 @@ fn unpack_hard_link(
     rel: &Path,
 ) -> io::Result<()> {
     let Some(name) = entry.link_name()? else {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "hard link without target",
-        ));
+        let err = io::Error::new(io::ErrorKind::InvalidData, "hard link without target");
+        return Err(err);
     };
     let target = safe_relative(&name)?;
     let src = dest.join(target);
