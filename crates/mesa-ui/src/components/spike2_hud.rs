@@ -12,7 +12,13 @@ pub fn Spike2Hud(health: Signal<Option<ProcHealth>>) -> Element {
         };
     };
 
-    let seccomp = if h.no_seccomp { "off" } else { "on" };
+    let seccomp = if !h.shell_alive {
+        "seccomp: n/a (no shell)"
+    } else if h.no_seccomp {
+        "seccomp: off (PROOT_NO_SECCOMP=1)"
+    } else {
+        "seccomp: on"
+    };
     let fgs = if h.fgs_active { "on" } else { "off" };
     let battery = if h.battery_exempt {
         "exempt"
@@ -24,6 +30,12 @@ pub fn Spike2Hud(health: Signal<Option<ProcHealth>>) -> Element {
     } else {
         format!("pid {}/pgid {}", h.shell_pid, h.shell_pgid)
     };
+    let setup = if h.shell_setup.is_empty() {
+        "pending"
+    } else {
+        &h.shell_setup
+    };
+    let shell_class = if h.shell_ready { "" } else { "warn" };
     let desc = format!(
         "desc {} (peak {}, tracer {}/{})",
         h.descendant_count, h.peak_descendants, h.tracer_count, h.tracee_count
@@ -35,7 +47,7 @@ pub fn Spike2Hud(health: Signal<Option<ProcHealth>>) -> Element {
     rsx! {
         div { class: "spike2-strip",
             span { "page {h.host_page_size}" }
-            span { "seccomp {seccomp}" }
+            span { "{seccomp}" }
             span { "{shell}" }
             span { class: desc_class, "{desc}" }
             span { "zombies {h.zombie_count}" }
@@ -44,7 +56,8 @@ pub fn Spike2Hud(health: Signal<Option<ProcHealth>>) -> Element {
             span { "FGS {fgs}" }
             span { "battery {battery}" }
             span { "exit: {h.last_os_exit_reason}" }
-            span { "shell: {h.last_shell_exit}" }
+            span { "setup: {setup}" }
+            span { class: shell_class, "shell: {h.last_shell_exit}" }
             span { "teardown: {h.last_teardown}" }
         }
     }

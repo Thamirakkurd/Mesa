@@ -27,6 +27,10 @@ extern "C" {
     fn js_fit_terminal();
     #[wasm_bindgen(js_namespace = mesaBridge, js_name = stickChatBottom)]
     fn js_stick_chat_bottom(id: &str);
+    #[wasm_bindgen(js_namespace = mesaBridge, js_name = loadPref)]
+    fn load_pref(key: &str) -> Option<String>;
+    #[wasm_bindgen(js_namespace = mesaBridge, js_name = savePref)]
+    fn save_pref(key: &str, value: &str);
     #[wasm_bindgen(js_namespace = mesaBridge)]
     fn fps() -> f64;
     #[wasm_bindgen(js_namespace = mesaBridge, js_name = msgPerSec)]
@@ -122,6 +126,19 @@ pub fn attach_terminal(id: &str) {
 /// Refit the terminal after the Terminal view becomes visible.
 pub fn fit_terminal() {
     js_fit_terminal();
+}
+
+/// localStorage key holding the last selected stress view.
+const VIEW_PREF_KEY: &str = "mesa.view";
+
+/// Restore the selected tab after a renderer crash reloads the page.
+pub fn load_view_pref() -> Option<String> {
+    load_pref(VIEW_PREF_KEY)
+}
+
+/// Persist the selected tab so a renderer crash reload restores it.
+pub fn save_view_pref(v: &str) {
+    save_pref(VIEW_PREF_KEY, v);
 }
 
 /// Record whether the chat viewport is currently pinned to the bottom.

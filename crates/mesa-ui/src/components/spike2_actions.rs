@@ -6,6 +6,9 @@ use mesa_proto::{ClientBody, HostAction, SHELL_STREAM_ID};
 
 use crate::bridge;
 
+/// A checked `PROOT_NO_SECCOMP` box maps straight through to
+/// `SpawnShell { no_seccomp: true }`, which sets `PROOT_NO_SECCOMP=1` in the
+/// PRoot environment. The value is not inverted anywhere in this path.
 #[component]
 pub fn Spike2Actions() -> Element {
     let mut no_seccomp = use_signal(|| true);
@@ -17,7 +20,7 @@ pub fn Spike2Actions() -> Element {
                     checked: no_seccomp(),
                     onchange: move |event| no_seccomp.set(event.checked()),
                 }
-                "PROOT_NO_SECCOMP"
+                "PROOT_NO_SECCOMP=1 (seccomp off)"
             }
             button {
                 onclick: move |_| {

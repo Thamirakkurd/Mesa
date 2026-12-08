@@ -48,15 +48,23 @@ body {
   will-change: transform;
 }
 
+.mesa-header {
+  flex: 0 0 auto;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  padding: 8px 12px 0;
+}
+
 .segmented {
   flex: 0 0 auto;
   display: flex;
   gap: 4px;
-  margin: 10px 16px 0;
+  margin: 0;
   padding: 4px;
   border-radius: 14px;
   background: rgba(31, 30, 29, 0.04);
-  align-self: flex-start;
 }
 
 .seg {
@@ -68,6 +76,7 @@ body {
   color: var(--muted);
   background: transparent;
   cursor: pointer;
+  white-space: nowrap;
 }
 
 .seg.active {
@@ -77,18 +86,15 @@ body {
 }
 
 .pill {
-  position: absolute;
-  top: calc(var(--sat) + 10px);
-  right: 16px;
-  z-index: 3;
   display: flex;
   flex-wrap: wrap;
-  justify-content: flex-end;
+  justify-content: flex-start;
   gap: 4px 10px;
-  max-width: 62%;
+  max-width: 100%;
+  flex: 1 1 auto;
   padding: 7px 11px;
   border: 1px solid var(--line);
-  border-radius: 999px;
+  border-radius: 14px;
   background: var(--surface);
   box-shadow: 0 2px 12px var(--line);
   color: var(--muted);
@@ -99,6 +105,15 @@ body {
 .pill-item b {
   color: var(--text);
   font-weight: 600;
+}
+
+@media (max-width: 480px) {
+  .seg {
+    padding: 7px 10px;
+  }
+  .pill {
+    padding: 5px 9px;
+  }
 }
 
 .chat-viewport {

@@ -235,6 +235,22 @@
     }
   }
 
+  /* ---- view preference (survives a renderer crash/reload) -------------- */
+
+  function loadPref(key) {
+    try {
+      return window.localStorage.getItem(key);
+    } catch (ignored) {
+      return null;
+    }
+  }
+
+  function savePref(key, value) {
+    try {
+      window.localStorage.setItem(key, value);
+    } catch (ignored) { /* storage unavailable: preference is best-effort */ }
+  }
+
   function setInsets(sat, sab, ime, phase) {
     var root = document.documentElement;
     root.style.setProperty('--sat', sat + 'px');
@@ -285,6 +301,8 @@
     fitTerminal: fitTerminal,
     stickChatBottom: stickChatBottom,
     setInsets: setInsets,
+    loadPref: loadPref,
+    savePref: savePref,
     fps: function () { return state.fps; },
     msgPerSec: function () { return state.msgPerSec; },
     ptyBytesPerSec: function () { return state.ptyBytesPerSec; },

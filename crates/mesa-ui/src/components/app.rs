@@ -26,7 +26,7 @@ pub fn App() -> Element {
     let chat = use_signal(ChatModel::default);
     let stats = use_signal(TelemetryState::default);
     let health = use_signal(|| None::<ProcHealth>);
-    let view = use_signal(|| View::Chat);
+    let view = use_signal(|| View::from_pref(bridge::load_view_pref()));
 
     // One 30 Hz coalescing loop drains the inbox and repaints the signals.
     use_future(move || {
@@ -51,8 +51,10 @@ pub fn App() -> Element {
     let chat_visible = view() == View::Chat;
     rsx! {
         div { class: "mesa-shell",
-            Switcher { view }
-            Telemetry { stats }
+            header { class: "mesa-header",
+                Switcher { view }
+                Telemetry { stats }
+            }
             ChatView { model: chat, visible: chat_visible }
             TerminalView { view, health }
             Composer {}
