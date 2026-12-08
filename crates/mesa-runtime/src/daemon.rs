@@ -125,6 +125,12 @@ impl MesaDaemon {
         let _ = self.cmd_tx.send(SessionCmd::HealthNow);
     }
 
+    /// Mirror Kotlin's rootfs/launcher setup progress into the HUD.
+    pub fn report_shell_setup(&self, status: String) {
+        self.shared.set_shell_setup(status);
+        let _ = self.cmd_tx.send(SessionCmd::HealthNow);
+    }
+
     /// Mirror the latest Kotlin host lifecycle flags into the HUD.
     pub fn report_host_status(&self, status: HostStatus) {
         self.shared.set_host_status(status);

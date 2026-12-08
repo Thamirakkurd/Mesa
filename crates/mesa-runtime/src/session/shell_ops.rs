@@ -12,6 +12,7 @@ use super::Session;
 use crate::config::{
     HOST_EVENT_REQUEST_BATTERY_EXEMPTION, HOST_EVENT_SESSIONS, SECCOMP_FALLBACK_WINDOW,
 };
+use crate::shell::launch::prepare_launch;
 use crate::shell::reap::{reap, ExitKind, ExitRecord, ReapMode};
 use crate::shell::{LaunchOptions, ShellSession};
 use crate::writer::WriterCmd;
@@ -56,10 +57,21 @@ impl Session {
         self.shell_rows = rows;
 
         let Some(launcher) = self.shared.launcher() else {
-            self.health.last_shell_exit = "launcher not configured".to_owned();
+            let setup = self.shared.shell_setup();
+            self.health.last_shell_exit = if setup.is_empty() {
+                "launcher not configured".to_owned()
+            } else {
+                format!("launcher not configured: {setup}")
+            };
             self.emit_health().await;
             return;
         };
+        if let Err(reason) = prepare_launch(&launcher) {
+            log::error!("shell preflight failed: {reason}");
+            self.health.last_shell_exit = reason;
+            self.emit_health().await;
+            return;
+        }
         let options = LaunchOptions {
             no_seccomp,
             cols,

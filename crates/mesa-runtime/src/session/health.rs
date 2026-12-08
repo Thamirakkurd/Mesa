@@ -84,7 +84,7 @@ impl Session {
             last_os_exit_reason: os_reason
                 .map(|reason| reason.description)
                 .unwrap_or_default(),
-            shell_setup: String::new(),
+            shell_setup: self.shared.shell_setup(),
         };
         self.emit(DaemonBody::ProcHealth(health)).await;
     }

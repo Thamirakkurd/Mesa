@@ -1,8 +1,10 @@
 //! Build the fully allocated exec plan consumed by `spawn` after `fork`.
 
 use std::ffi::CString;
+use std::fs;
 use std::io;
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 /// Where the shell binary comes from: bundled PRoot guest, or a host shell.
@@ -16,6 +18,54 @@ pub enum ShellLauncher {
     },
     /// Host tests only; never used by the Android daemon.
     Direct { program: PathBuf, args: Vec<String> },
+}
+
+/// Validate every filesystem prerequisite before a child is forked.
+///
+/// A human-readable reason lets the HUD name the exact failing path instead of
+/// showing the opaque `launcher not configured` placeholder.
+pub fn prepare_launch(l: &ShellLauncher) -> Result<(), String> {
+    match l {
+        ShellLauncher::Proot {
+            proot,
+            loader,
+            rootfs,
+            tmp_dir,
+        } => {
+            require_exec(proot, "libproot.so")?;
+            require_exec(loader, "libproot_loader.so")?;
+            if !rootfs.is_dir() {
+                return Err(format!("rootfs missing at {}", rootfs.display()));
+            }
+            let bin = rootfs.join("bin");
+            require_exec(&bin.join("busybox"), "busybox")?;
+            let sh = bin.join("sh");
+            fs::symlink_metadata(&sh)
+                .map_err(|_| format!("rootfs /bin/sh missing at {}", sh.display()))?;
+            fs::create_dir_all(tmp_dir).map_err(|err| {
+                format!("cannot create PROOT_TMP_DIR {}: {err}", tmp_dir.display())
+            })?;
+            Ok(())
+        }
+        ShellLauncher::Direct { program, .. } => match fs::metadata(program) {
+            Ok(_) => Ok(()),
+            Err(err) => Err(format!("missing program at {}: {err}", program.display())),
+        },
+    }
+}
+
+/// A bundled binary must exist and carry at least one POSIX execute bit.
+fn require_exec(path: &Path, label: &str) -> Result<(), String> {
+    let meta = fs::metadata(path).map_err(|err| {
+        format!(
+            "missing {label} in {}: {err}",
+            path.parent().unwrap_or(Path::new("")).display()
+        )
+    })?;
+    if !meta.is_file() || meta.mode() & 0o111 == 0 {
+        return Err(format!("{label} not executable at {}", path.display()));
+    }
+    Ok(())
 }
 
 /// Startup knobs shared by both launcher variants.
@@ -137,10 +187,17 @@ fn c_bytes(bytes: &[u8]) -> io::Result<CString> {
 #[cfg(test)]
 mod tests {
     use std::ffi::CString;
+    use std::fs;
     use std::io::ErrorKind;
-    use std::path::PathBuf;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::{Path, PathBuf};
 
-    use super::{build_exec_plan, LaunchOptions, ShellLauncher};
+    use super::{build_exec_plan, prepare_launch, LaunchOptions, ShellLauncher};
+
+    fn make_exec(path: &Path) {
+        fs::write(path, b"#!/bin/sh\n").unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
 
     fn text(values: &[CString]) -> Vec<String> {
         values
@@ -244,5 +301,58 @@ mod tests {
         }
         let err = build_exec_plan(&launcher, &options(false)).expect_err("NUL path must fail");
         assert_eq!(err.kind(), ErrorKind::InvalidInput);
+    }
+
+    #[test]
+    fn preflight_names_a_missing_proot_binary() {
+        let dir = tempfile::tempdir().unwrap();
+        let launcher = ShellLauncher::Proot {
+            proot: dir.path().join("libproot.so"),
+            loader: dir.path().join("libproot_loader.so"),
+            rootfs: dir.path().join("rootfs"),
+            tmp_dir: dir.path().join("proot-tmp"),
+        };
+        let err = prepare_launch(&launcher).expect_err("proot must be present");
+        assert!(err.starts_with("missing libproot.so"), "{err}");
+    }
+
+    #[test]
+    fn preflight_rejects_a_non_executable_loader() {
+        let dir = tempfile::tempdir().unwrap();
+        let proot = dir.path().join("libproot.so");
+        make_exec(&proot);
+        let loader = dir.path().join("libproot_loader.so");
+        fs::write(&loader, b"not executable").unwrap();
+        let launcher = ShellLauncher::Proot {
+            proot,
+            loader,
+            rootfs: dir.path().join("rootfs"),
+            tmp_dir: dir.path().join("proot-tmp"),
+        };
+        let err = prepare_launch(&launcher).expect_err("loader must be executable");
+        assert!(err.contains("not executable"), "{err}");
+    }
+
+    #[test]
+    fn preflight_accepts_a_complete_fake_rootfs_and_creates_tmp_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        let proot = dir.path().join("libproot.so");
+        make_exec(&proot);
+        let loader = dir.path().join("libproot_loader.so");
+        make_exec(&loader);
+        let rootfs = dir.path().join("rootfs");
+        let bin = rootfs.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        make_exec(&bin.join("busybox"));
+        std::os::unix::fs::symlink("/bin/busybox", bin.join("sh")).unwrap();
+        let tmp_dir = dir.path().join("proot-tmp");
+        let launcher = ShellLauncher::Proot {
+            proot,
+            loader,
+            rootfs,
+            tmp_dir: tmp_dir.clone(),
+        };
+        prepare_launch(&launcher).expect("complete fake tree");
+        assert!(tmp_dir.is_dir());
     }
 }

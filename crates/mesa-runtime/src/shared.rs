@@ -16,6 +16,7 @@ pub struct Shared {
     seq: AtomicU64,
     host: Mutex<HostStatus>,
     launcher: Mutex<Option<ShellLauncher>>,
+    shell_setup: Mutex<String>,
     last_os_exit: Mutex<Option<OsExitReason>>,
     pub stats: Stats,
     pub transport: Arc<dyn Transport>,
@@ -28,6 +29,7 @@ impl Shared {
             seq: AtomicU64::new(0),
             host: Mutex::new(HostStatus::default()),
             launcher: Mutex::new(None),
+            shell_setup: Mutex::new(String::new()),
             last_os_exit: Mutex::new(None),
             stats: Stats::default(),
             transport,
@@ -80,6 +82,19 @@ impl Shared {
     /// Install (or replace) the shell launcher used by Spike 2 sessions.
     pub fn set_launcher(&self, launcher: ShellLauncher) {
         *self.launcher.lock().unwrap_or_else(PoisonError::into_inner) = Some(launcher);
+    }
+
+    /// Clone of the shell setup progress/error reported by the host.
+    pub fn shell_setup(&self) -> String {
+        self.shell_setup
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Replace the shell setup status replayed in every health frame.
+    pub fn set_shell_setup(&self, status: String) {
+        *self.shell_setup.lock().unwrap_or_else(PoisonError::into_inner) = status;
     }
 
     /// Clone of the last OS-reported process exit reason, if any.

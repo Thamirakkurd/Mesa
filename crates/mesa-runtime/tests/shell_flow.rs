@@ -184,6 +184,71 @@ fn spawn_without_launcher_reports_unconfigured() {
 }
 
 #[test]
+fn setup_error_is_surfaced_in_shell_error() {
+    let _guard = SHELL_TEST_LOCK.lock().unwrap();
+    let transport = Arc::new(RecordingTransport::new());
+    let (_dir, path) = db("shell_setup_error.sqlite3");
+    let daemon = MesaDaemon::start(&path, transport.clone()).unwrap();
+    let epoch = daemon.attach_client();
+    daemon.report_shell_setup("rootfs extract error: boom".into());
+
+    send(
+        &daemon,
+        epoch,
+        1,
+        ClientBody::SpawnShell {
+            stream_id: SHELL_STREAM_ID,
+            cols: 80,
+            rows: 24,
+            no_seccomp: false,
+        },
+    );
+    assert!(wait_for(
+        || health_frames(&transport).iter().any(|h| {
+            h.last_shell_exit == "launcher not configured: rootfs extract error: boom"
+                && h.shell_setup == "rootfs extract error: boom"
+        }),
+        Duration::from_secs(3),
+    ));
+    daemon.shutdown();
+}
+
+#[test]
+fn preflight_failure_reports_missing_proot() {
+    let _guard = SHELL_TEST_LOCK.lock().unwrap();
+    let transport = Arc::new(RecordingTransport::new());
+    let (_dir, path) = db("shell_preflight.sqlite3");
+    let daemon = MesaDaemon::start(&path, transport.clone()).unwrap();
+    let epoch = daemon.attach_client();
+    let root = tempfile::tempdir().unwrap();
+    daemon.configure_shell(ShellLauncher::Proot {
+        proot: root.path().join("libproot.so"),
+        loader: root.path().join("libproot_loader.so"),
+        rootfs: root.path().join("rootfs"),
+        tmp_dir: root.path().join("proot-tmp"),
+    });
+
+    send(
+        &daemon,
+        epoch,
+        1,
+        ClientBody::SpawnShell {
+            stream_id: SHELL_STREAM_ID,
+            cols: 80,
+            rows: 24,
+            no_seccomp: false,
+        },
+    );
+    assert!(wait_for(
+        || health_frames(&transport).iter().any(|h| {
+            h.last_shell_exit.starts_with("missing libproot.so") && !h.shell_alive
+        }),
+        Duration::from_secs(3),
+    ));
+    daemon.shutdown();
+}
+
+#[test]
 fn descendant_scan_tracks_background_children_and_clean_teardown() {
     let _guard = SHELL_TEST_LOCK.lock().unwrap();
     let transport = Arc::new(RecordingTransport::new());
