@@ -1,0 +1,140 @@
+package com.thamir.mesa
+
+import android.Manifest
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ApplicationInfo
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.Bundle
+import android.util.Log
+import android.view.ViewGroup
+import android.view.ViewGroup.LayoutParams.MATCH_PARENT
+import android.view.WindowManager
+import android.webkit.RenderProcessGoneDetail
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.FrameLayout
+import androidx.activity.ComponentActivity
+import androidx.activity.enableEdgeToEdge
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
+import androidx.webkit.WebViewAssetLoader
+
+class MainActivity : ComponentActivity() {
+    private var webView: WebView? = null
+    private lateinit var root: FrameLayout
+    private lateinit var assetLoader: WebViewAssetLoader
+    private lateinit var portBridge: PortBridge
+    private lateinit var insets: InsetsBridge
+    private lateinit var monitor: FrameMonitor
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        root = FrameLayout(this)
+        root.setBackgroundColor(CANVAS)
+        setContentView(root)
+
+        portBridge = PortBridge()
+        portBridge.crashHandler = { runOnUiThread { webView?.loadUrl("chrome://crash") } }
+        MesaService.sink = portBridge
+        ContextCompat.startForegroundService(this, Intent(this, MesaService::class.java))
+
+        if (Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            ActivityCompat.requestPermissions(
+                this,
+                arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                REQUEST_NOTIFICATIONS,
+            )
+        }
+
+        assetLoader = WebViewAssetLoader.Builder()
+            .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(this))
+            .build()
+        insets = InsetsBridge(root) { webView }
+        monitor = FrameMonitor()
+        monitor.start((getSystemService(Context.WINDOW_SERVICE) as WindowManager).defaultDisplay)
+        buildWebView()
+    }
+
+    private fun buildWebView() {
+        val view = WebView(this)
+        view.setBackgroundColor(CANVAS)
+        view.settings.apply {
+            javaScriptEnabled = true
+            domStorageEnabled = true
+            allowFileAccess = false
+            allowContentAccess = false
+        }
+        WebView.setWebContentsDebuggingEnabled(
+            (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
+        )
+        view.webViewClient = object : WebViewClient() {
+            override fun shouldInterceptRequest(
+                view: WebView?,
+                request: WebResourceRequest,
+            ): WebResourceResponse? = assetLoader.shouldInterceptRequest(request.url)
+
+            override fun onPageFinished(view: WebView?, url: String?) {
+                insets.repush()
+                val ready = view ?: return
+                portBridge.connect(ready)
+                attach()
+            }
+
+            override fun onRenderProcessGone(
+                view: WebView?,
+                detail: RenderProcessGoneDetail,
+            ): Boolean {
+                Log.w(TAG, "renderer gone didCrash=${detail.didCrash()}")
+                recover(view ?: return true)
+                return true
+            }
+        }
+        webView = view
+        root.addView(view, ViewGroup.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        view.loadUrl(APP_URL)
+    }
+
+    private fun attach(attempt: Int = 0) {
+        if (MesaNative.nativeAttachClient() != 0L) return
+        if (attempt >= MAX_ATTACH_RETRIES) {
+            Log.e(TAG, "daemon attach never became ready")
+            return
+        }
+        webView?.postDelayed({ attach(attempt + 1) }, RETRY_DELAY_MS)
+    }
+
+    private fun recover(dead: WebView) {
+        portBridge.disconnect()
+        root.removeView(dead)
+        dead.destroy()
+        webView = null
+        buildWebView()
+    }
+
+    override fun onDestroy() {
+        MesaService.sink = null
+        portBridge.quit()
+        monitor.stop()
+        webView?.destroy()
+        webView = null
+        if (isFinishing) stopService(Intent(this, MesaService::class.java))
+        super.onDestroy()
+    }
+
+    companion object {
+        private const val TAG = "MesaSpike"
+        private const val CANVAS = 0xFFFAF9F5.toInt()
+        private const val APP_URL = "https://appassets.androidplatform.net/assets/index.html"
+        private const val REQUEST_NOTIFICATIONS = 1
+        private const val MAX_ATTACH_RETRIES = 50
+        private const val RETRY_DELAY_MS = 100L
+    }
+}

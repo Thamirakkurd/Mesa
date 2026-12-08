@@ -1,0 +1,102 @@
+//! Thin wasm-bindgen shims over the plain JS transport bridge.
+//!
+//! The bridge owns the `MessagePort`, the terminal and the rAF metrics loop;
+//! this module only exchanges binary frames and reads counters.
+
+use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::rc::Rc;
+
+use js_sys::Uint8Array;
+use mesa_proto::{encode_client_frame, ClientBody, ClientFrame};
+use wasm_bindgen::prelude::*;
+
+#[wasm_bindgen]
+extern "C" {
+    #[wasm_bindgen(js_namespace = mesaBridge)]
+    fn send(bytes: &[u8]);
+    #[wasm_bindgen(js_namespace = mesaBridge, js_name = onControl)]
+    fn on_control(callback: &Closure<dyn FnMut(Uint8Array)>);
+    #[wasm_bindgen(js_namespace = mesaBridge)]
+    fn epoch() -> f64;
+    #[wasm_bindgen(js_namespace = mesaBridge, js_name = nextSeq)]
+    fn next_seq() -> f64;
+    #[wasm_bindgen(js_namespace = mesaBridge, js_name = attachTerminal)]
+    fn js_attach_terminal(id: &str);
+    #[wasm_bindgen(js_namespace = mesaBridge, js_name = fitTerminal)]
+    fn js_fit_terminal();
+    #[wasm_bindgen(js_namespace = mesaBridge, js_name = stickChatBottom)]
+    fn js_stick_chat_bottom(id: &str);
+    #[wasm_bindgen(js_namespace = mesaBridge)]
+    fn fps() -> f64;
+    #[wasm_bindgen(js_namespace = mesaBridge, js_name = msgPerSec)]
+    fn msg_per_sec() -> f64;
+    #[wasm_bindgen(js_namespace = mesaBridge, js_name = ptyBytesPerSec)]
+    fn pty_bytes_per_sec() -> f64;
+    #[wasm_bindgen(js_namespace = mesaBridge, js_name = droppedStale)]
+    fn dropped_stale() -> f64;
+}
+
+/// FIFO of control-plane frames received from the daemon.
+pub type Inbox = Rc<RefCell<VecDeque<Vec<u8>>>>;
+
+/// Register the one control callback; it is leaked for the page lifetime.
+pub fn install_inbox(inbox: Inbox) {
+    let callback = Closure::wrap(Box::new(move |bytes: Uint8Array| {
+        inbox.borrow_mut().push_back(bytes.to_vec());
+    }) as Box<dyn FnMut(Uint8Array)>);
+    on_control(&callback);
+    callback.forget();
+}
+
+/// Send one client command, stamped with the epoch the WebView adopted.
+pub fn send_body(body: ClientBody) {
+    let client_epoch = epoch() as u64;
+    if client_epoch == 0 {
+        return;
+    }
+    let frame = ClientFrame {
+        client_epoch,
+        seq: next_seq() as u64,
+        body,
+    };
+    if let Ok(bytes) = encode_client_frame(&frame) {
+        send(&bytes);
+    }
+}
+
+/// Attach the lazily-created xterm instance to its DOM host.
+pub fn attach_terminal(id: &str) {
+    js_attach_terminal(id);
+}
+
+/// Refit the terminal after the Terminal view becomes visible.
+pub fn fit_terminal() {
+    js_fit_terminal();
+}
+
+/// Record whether the chat viewport is currently pinned to the bottom.
+pub fn stick_chat_bottom(id: &str) {
+    js_stick_chat_bottom(id);
+}
+
+/// Counters sampled from the JS rAF loop.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct WebMetrics {
+    pub fps: f64,
+    pub msg_per_sec: f64,
+    pub pty_bytes_per_sec: f64,
+    pub dropped_stale: u64,
+    pub epoch: u64,
+}
+
+/// Read one consistent snapshot of the JS-side counters.
+pub fn web_metrics() -> WebMetrics {
+    WebMetrics {
+        fps: fps(),
+        msg_per_sec: msg_per_sec(),
+        pty_bytes_per_sec: pty_bytes_per_sec(),
+        dropped_stale: dropped_stale() as u64,
+        epoch: epoch() as u64,
+    }
+}

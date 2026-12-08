@@ -1,0 +1,6 @@
+[application]
+name = "mesa-ui"
+
+[web.app]
+title = "Mesa"
+base_path = "assets"
