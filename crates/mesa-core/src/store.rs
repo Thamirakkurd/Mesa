@@ -3,6 +3,7 @@
 use mesa_proto::StateSnapshot;
 
 use crate::error::StoreError;
+use crate::proc_event::{ProcEvent, ProcEventKind};
 use crate::run::{RunId, Transition};
 
 /// Maximum number of runs included in a recovery snapshot.
@@ -33,4 +34,15 @@ pub trait Store {
 
     /// Authoritative state for WebView attach and renderer-crash recovery.
     fn load_snapshot(&self) -> Result<StateSnapshot, StoreError>;
+
+    /// Persist one process-lifecycle event in its own immediate transaction.
+    ///
+    /// Buffered run deltas are not touched by this write.
+    fn record_proc_event(&mut self, ev: &ProcEvent) -> Result<(), StoreError>;
+
+    /// Most recent process events, newest first, at most `limit` of them.
+    fn recent_proc_events(&self, limit: usize) -> Result<Vec<ProcEvent>, StoreError>;
+
+    /// Most recent process event of one kind, if any exists.
+    fn latest_proc_event(&self, kind: ProcEventKind) -> Result<Option<ProcEvent>, StoreError>;
 }

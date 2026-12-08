@@ -1,5 +1,6 @@
 //! SQLite-backed synchronous store with an in-memory delta buffer.
 
+mod proc_events;
 mod schema;
 mod snapshot;
 
@@ -10,6 +11,7 @@ use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBe
 
 use crate::clock::now_ms;
 use crate::error::StoreError;
+use crate::proc_event::{ProcEvent, ProcEventKind};
 use crate::run::{can_transition, status_as_str, status_from_str, RunId, RunStatus, Transition};
 use crate::store::Store;
 
@@ -198,5 +200,17 @@ impl Store for SqliteStore {
 
     fn load_snapshot(&self) -> Result<StateSnapshot, StoreError> {
         self.load_snapshot_impl()
+    }
+
+    fn record_proc_event(&mut self, ev: &ProcEvent) -> Result<(), StoreError> {
+        self.record_proc_event_impl(ev)
+    }
+
+    fn recent_proc_events(&self, limit: usize) -> Result<Vec<ProcEvent>, StoreError> {
+        self.recent_proc_events_impl(limit)
+    }
+
+    fn latest_proc_event(&self, kind: ProcEventKind) -> Result<Option<ProcEvent>, StoreError> {
+        self.latest_proc_event_impl(kind)
     }
 }

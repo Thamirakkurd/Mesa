@@ -16,6 +16,15 @@ CREATE TABLE IF NOT EXISTS events(
   at_ms INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS events_run ON events(run_id, id);
+CREATE TABLE IF NOT EXISTS proc_events(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  kind TEXT NOT NULL CHECK(kind IN ('shell_spawned','shell_exited','teardown','unexpected_sigkill','os_exit_reason')),
+  pid INTEGER NOT NULL,
+  code INTEGER NOT NULL,
+  detail TEXT NOT NULL,
+  at_ms INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS proc_events_kind ON proc_events(kind, id);
 "#;
 
 pub const INSERT_DELTA: &str =
@@ -46,4 +55,17 @@ pub const INTERRUPT_RUN: &str =
 pub const INSERT_INTERRUPT_EVENT: &str = concat!(
     "INSERT INTO events(run_id,kind,payload,at_ms) ",
     "VALUES(?1,'transition','interrupted',?2)",
+);
+
+pub const INSERT_PROC_EVENT: &str =
+    "INSERT INTO proc_events(kind,pid,code,detail,at_ms) VALUES(?1,?2,?3,?4,?5)";
+
+pub const SELECT_RECENT_PROC_EVENTS: &str = concat!(
+    "SELECT kind,pid,code,detail,at_ms FROM proc_events ",
+    "ORDER BY id DESC LIMIT ?1",
+);
+
+pub const SELECT_LATEST_PROC_EVENT: &str = concat!(
+    "SELECT kind,pid,code,detail,at_ms FROM proc_events ",
+    "WHERE kind = ?1 ORDER BY id DESC LIMIT 1",
 );
