@@ -25,6 +25,9 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Shell script syntax
+        run: bash -n scripts/*.sh
+
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@master
         with:
@@ -62,7 +65,7 @@ jobs:
         run: cargo clippy -p mesa-ui --target wasm32-unknown-unknown -- -D warnings
 
       - name: Unit tests
-        run: cargo test -p mesa-proto -p mesa-core -p mesa-runtime
+        run: cargo test --workspace --exclude mesa-ui
 
       - name: Dependency bans
         run: cargo deny check bans
@@ -84,7 +87,7 @@ jobs:
           if-no-files-found: error
 
   build-spike-apk:
-    name: Build Spike 1 APK
+    name: Build Spike 2 APK
     needs: fast-checks
     runs-on: ubuntu-24.04
     env:
@@ -125,6 +128,17 @@ jobs:
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
           echo "ANDROID_NDK_ROOT=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
 
+      - name: Cache PRoot build
+        id: proot-cache
+        uses: actions/cache@v4
+        with:
+          path: .proot-cache
+          key: proot-${{ hashFiles('scripts/build-proot.sh', 'scripts/audit-proot-pagesize.sh', 'scripts/proot-pins.env') }}-ndk-${{ env.NDK_VERSION }}
+
+      - name: Build PRoot (16 KB)
+        if: steps.proot-cache.outputs.cache-hit != 'true'
+        run: bash scripts/build-proot.sh .proot-cache
+
       - name: Set up cargo-binstall
         uses: cargo-bins/cargo-binstall@main
 
@@ -138,15 +152,28 @@ jobs:
       - name: Stage web assets
         run: bash scripts/stage-web-assets.sh
 
+      - name: Stage Alpine rootfs
+        # stage-web-assets.sh wipes assets/, so the rootfs must land after it.
+        run: bash scripts/fetch-rootfs.sh android/app/src/main/assets
+
       - name: Build native daemon (arm64-v8a, 16 KB pages)
         env:
-          RUSTFLAGS: "-C link-arg=-Wl,-z,max-page-size=16384"
-          CFLAGS_aarch64_linux_android: "-Wl,-z,max-page-size=16384"
-          CXXFLAGS_aarch64_linux_android: "-Wl,-z,max-page-size=16384"
+          RUSTFLAGS: "-C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,-z,common-page-size=16384"
+          CFLAGS_aarch64_linux_android: "-Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384"
+          CXXFLAGS_aarch64_linux_android: "-Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384"
         run: |
           cargo ndk --target arm64-v8a --platform 29 \
             --output-dir android/app/src/main/jniLibs \
             build --release -p mesa-runtime
+
+      - name: Stage PRoot binaries and gate ELF alignment
+        run: |
+          cp .proot-cache/libproot.so .proot-cache/libproot_loader.so \
+            android/app/src/main/jniLibs/arm64-v8a/
+          bash scripts/check-elf-align.sh \
+            android/app/src/main/jniLibs/arm64-v8a/libmesa_daemon.so \
+            android/app/src/main/jniLibs/arm64-v8a/libproot.so \
+            android/app/src/main/jniLibs/arm64-v8a/libproot_loader.so
 
       - name: Verify JNI symbols
         run: bash scripts/check-jni-symbols.sh android/app/src/main/jniLibs/arm64-v8a/libmesa_daemon.so
@@ -191,9 +218,16 @@ jobs:
       - name: Verify 16 KB ELF and APK alignment
         run: bash scripts/check-16kb.sh "$APK"
 
-      - name: Upload Spike 1 APK
+      - name: Upload Spike 2 APK
         uses: actions/upload-artifact@v4
         with:
-          name: mesa-spike1-arm64-v8a
+          name: mesa-spike2-arm64-v8a
           path: ${{ env.APK }}
+          if-no-files-found: error
+
+      - name: Upload PRoot binaries
+        uses: actions/upload-artifact@v4
+        with:
+          name: proot-arm64-v8a
+          path: .proot-cache/*.so
           if-no-files-found: error
