@@ -26,3 +26,12 @@ pub const PTY_TICK: Duration = Duration::from_millis(4);
 pub const STATS_TICK: Duration = Duration::from_millis(1000);
 /// How often the PPK monitor rescans `/proc` for descendants and zombies.
 pub const PROC_SCAN_INTERVAL: Duration = Duration::from_secs(3);
+
+/// Maximum time spent in each `SIGHUP`/`SIGTERM`/`SIGKILL` teardown stage.
+pub const TEARDOWN_STAGE_WAIT: Duration = Duration::from_millis(250);
+/// Poll cadence while waiting for a teardown stage to finish.
+pub const TEARDOWN_POLL: Duration = Duration::from_millis(10);
+/// Bound on PTY output chunks queued for the session actor.
+pub const SHELL_OUTPUT_CHANNEL: usize = 8;
+/// Read size used by the PTY reader thread (one max-size wire chunk).
+pub const SHELL_READ_CHUNK: usize = PTY_MAX_CHUNK;

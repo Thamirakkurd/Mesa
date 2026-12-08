@@ -14,6 +14,7 @@ pub mod procmon;
 pub mod pty;
 pub mod session;
 pub mod shared;
+pub mod shell;
 pub mod stats;
 pub mod transport;
 pub mod writer;
