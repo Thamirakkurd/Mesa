@@ -10,8 +10,10 @@ pub mod config;
 pub mod daemon;
 pub mod error;
 pub mod global;
+pub mod host;
 pub mod procmon;
 pub mod pty;
+pub mod rootfs;
 pub mod session;
 pub mod shared;
 pub mod shell;
@@ -24,4 +26,5 @@ mod jni_bridge;
 
 pub use daemon::MesaDaemon;
 pub use error::DaemonError;
+pub use host::{HostStatus, OsExitReason};
 pub use transport::{RecordingTransport, Transport, TransportError};

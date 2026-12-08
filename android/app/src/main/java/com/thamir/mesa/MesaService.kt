@@ -5,6 +5,7 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.util.Log
 import androidx.core.app.NotificationChannelCompat
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
@@ -62,6 +63,14 @@ class MesaService : Service() {
     /** Called from the daemon when the UI requests a synthetic renderer crash. */
     fun onRendererCrashRequested() {
         sink?.onCrashRequested()
+    }
+
+    /**
+     * Called from a permanently attached native JVM daemon thread for Spike 2
+     * host lifecycle events. The real behaviour is wired up in a later section.
+     */
+    fun onHostEvent(kind: Int, value: Int) {
+        Log.i("MesaSpike", "host event $kind=$value")
     }
 
     companion object {

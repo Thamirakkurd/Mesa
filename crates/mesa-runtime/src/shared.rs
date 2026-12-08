@@ -1,10 +1,12 @@
 //! Process-wide state shared by the session actor and the outbound pump.
 
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use mesa_proto::{encode_daemon_frame, DaemonBody, ProtoError};
 
+use crate::host::{HostStatus, OsExitReason};
+use crate::shell::ShellLauncher;
 use crate::stats::Stats;
 use crate::transport::Transport;
 
@@ -12,6 +14,9 @@ use crate::transport::Transport;
 pub struct Shared {
     epoch: AtomicU64,
     seq: AtomicU64,
+    host: Mutex<HostStatus>,
+    launcher: Mutex<Option<ShellLauncher>>,
+    last_os_exit: Mutex<Option<OsExitReason>>,
     pub stats: Stats,
     pub transport: Arc<dyn Transport>,
 }
@@ -21,6 +26,9 @@ impl Shared {
         Self {
             epoch: AtomicU64::new(0),
             seq: AtomicU64::new(0),
+            host: Mutex::new(HostStatus::default()),
+            launcher: Mutex::new(None),
+            last_os_exit: Mutex::new(None),
             stats: Stats::default(),
             transport,
         }
@@ -49,5 +57,43 @@ impl Shared {
             body,
         };
         encode_daemon_frame(&frame)
+    }
+
+    /// Host lifecycle snapshot; the guard is dropped before returning.
+    pub fn host_status(&self) -> HostStatus {
+        *self.host.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Replace the host lifecycle snapshot.
+    pub fn set_host_status(&self, status: HostStatus) {
+        *self.host.lock().unwrap_or_else(PoisonError::into_inner) = status;
+    }
+
+    /// Clone of the configured shell launcher, if one has been installed.
+    pub fn launcher(&self) -> Option<ShellLauncher> {
+        self.launcher
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Install (or replace) the shell launcher used by Spike 2 sessions.
+    pub fn set_launcher(&self, launcher: ShellLauncher) {
+        *self.launcher.lock().unwrap_or_else(PoisonError::into_inner) = Some(launcher);
+    }
+
+    /// Clone of the last OS-reported process exit reason, if any.
+    pub fn last_os_exit(&self) -> Option<OsExitReason> {
+        self.last_os_exit
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Remember an OS-reported process exit reason for HUD/telemetry replay.
+    pub fn set_last_os_exit(&self, reason: OsExitReason) {
+        *self.last_os_exit
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(reason);
     }
 }

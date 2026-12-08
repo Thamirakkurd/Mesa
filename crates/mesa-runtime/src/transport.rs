@@ -25,12 +25,16 @@ pub trait Transport: Send + Sync + 'static {
 
     /// Ask the host to simulate a WebView renderer crash.
     fn request_renderer_crash(&self) -> Result<(), TransportError>;
+
+    /// Report one Spike 2 host lifecycle event (`kind`, `value`) to Kotlin.
+    fn host_event(&self, kind: u32, value: u32) -> Result<(), TransportError>;
 }
 
 /// In-process transport used by host-side integration tests.
 #[derive(Debug, Default)]
 pub struct RecordingTransport {
     frames: Mutex<Vec<Vec<u8>>>,
+    host_events: Mutex<Vec<(u32, u32)>>,
     crashes: AtomicUsize,
 }
 
@@ -51,6 +55,14 @@ impl RecordingTransport {
     pub fn crash_requests(&self) -> usize {
         self.crashes.load(Ordering::SeqCst)
     }
+
+    /// Copy of every `(kind, value)` host event observed so far.
+    pub fn host_events(&self) -> Vec<(u32, u32)> {
+        self.host_events
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
 }
 
 impl Transport for RecordingTransport {
@@ -64,6 +76,14 @@ impl Transport for RecordingTransport {
 
     fn request_renderer_crash(&self) -> Result<(), TransportError> {
         self.crashes.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+
+    fn host_event(&self, kind: u32, value: u32) -> Result<(), TransportError> {
+        self.host_events
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((kind, value));
         Ok(())
     }
 }

@@ -8,7 +8,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread::{self, JoinHandle};
 use std::time::Instant;
 
-use mesa_core::{RunId, Store, StoreError, Transition};
+use mesa_core::{ProcEvent, RunId, Store, StoreError, Transition};
 use mesa_proto::StateSnapshot;
 use tokio::sync::oneshot;
 
@@ -20,6 +20,8 @@ pub enum WriterCmd {
     Commit(Transition),
     Flush,
     Snapshot(oneshot::Sender<Result<StateSnapshot, StoreError>>),
+    /// Persist one PPK observation immediately, without touching run deltas.
+    ProcEvent(ProcEvent),
     Shutdown,
 }
 
@@ -66,6 +68,11 @@ fn handle_command<S: Store>(store: &mut S, cmd: WriterCmd) {
             let snapshot = store.load_snapshot();
             if reply.send(snapshot).is_err() {
                 log::debug!("snapshot receiver was dropped");
+            }
+        }
+        WriterCmd::ProcEvent(ev) => {
+            if let Err(err) = store.record_proc_event(&ev) {
+                log::error!("writer proc event failed: {err}");
             }
         }
         WriterCmd::Shutdown => {}

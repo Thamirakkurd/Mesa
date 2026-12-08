@@ -28,6 +28,8 @@ js-sys = "0.3"
 gloo-timers = { version = "0.3", features = ["futures"] }
 pulldown-cmark = { version = "0.12", default-features = false, features = ["html"] }
 tempfile = "3"
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+tar = { version = "0.4", default-features = false }
 
 [workspace.lints.clippy]
 too_many_lines = "deny"

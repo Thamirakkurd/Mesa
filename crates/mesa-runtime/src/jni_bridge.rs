@@ -29,6 +29,7 @@ struct JniTransport {
     service: GlobalRef,
     on_frame: JMethodID,
     on_crash: JMethodID,
+    on_host_event: JMethodID,
 }
 
 impl Transport for JniTransport {
@@ -89,6 +90,37 @@ impl Transport for JniTransport {
             }
         }
     }
+
+    fn host_event(&self, kind: u32, value: u32) -> Result<(), TransportError> {
+        let mut env = self.vm.attach_current_thread_as_daemon().map_err(host)?;
+        let args = [
+            JValue::Int(kind as i32).as_jni(),
+            JValue::Int(value as i32).as_jni(),
+        ];
+        let result = unsafe {
+            env.call_method_unchecked(
+                &self.service,
+                self.on_host_event,
+                ReturnType::Primitive(Primitive::Void),
+                &args,
+            )
+        };
+        match result {
+            Ok(_) => {
+                if take_exception(&mut env) {
+                    Err(TransportError::Host(
+                        "onHostEvent raised an exception".to_owned(),
+                    ))
+                } else {
+                    Ok(())
+                }
+            }
+            Err(err) => {
+                take_exception(&mut env);
+                Err(host(err))
+            }
+        }
+    }
 }
 
 /// Describe and clear a pending Java exception; `true` when one was pending.
@@ -126,11 +158,13 @@ fn start_daemon(
     let class = env.get_object_class(service)?;
     let on_frame = env.get_method_id(&class, "onDaemonFrame", "([B)V")?;
     let on_crash = env.get_method_id(&class, "onRendererCrashRequested", "()V")?;
+    let on_host_event = env.get_method_id(&class, "onHostEvent", "(II)V")?;
     let transport = Arc::new(JniTransport {
         vm,
         service: service_ref,
         on_frame,
         on_crash,
+        on_host_event,
     });
     if !global::start(Path::new(&path), transport)? {
         log::info!("mesa daemon was already running");

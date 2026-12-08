@@ -16,6 +16,8 @@ mesa-proto.workspace = true
 thiserror.workspace = true
 libc.workspace = true
 tokio.workspace = true
+flate2.workspace = true
+tar.workspace = true
 
 [target.'cfg(target_os = "android")'.dependencies]
 android_logger.workspace = true

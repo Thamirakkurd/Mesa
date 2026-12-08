@@ -35,3 +35,7 @@ pub const TEARDOWN_POLL: Duration = Duration::from_millis(10);
 pub const SHELL_OUTPUT_CHANNEL: usize = 8;
 /// Read size used by the PTY reader thread (one max-size wire chunk).
 pub const SHELL_READ_CHUNK: usize = PTY_MAX_CHUNK;
+/// Host event carrying the current number of active PTY sessions.
+pub const HOST_EVENT_SESSIONS: u32 = 1;
+/// Host event asking Kotlin to request a battery-optimization exemption.
+pub const HOST_EVENT_REQUEST_BATTERY_EXEMPTION: u32 = 2;
