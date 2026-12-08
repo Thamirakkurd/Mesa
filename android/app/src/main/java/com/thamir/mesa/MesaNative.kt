@@ -17,4 +17,38 @@ object MesaNative {
 
     @JvmStatic
     external fun nativeOnMessage(frame: ByteArray): Boolean
+
+    @JvmStatic
+    external fun nativeConfigureShell(
+        prootPath: String,
+        loaderPath: String,
+        rootfsPath: String,
+        tmpDir: String
+    ): Boolean
+
+    @JvmStatic
+    external fun nativeExtractRootfs(
+        tarGzPath: String,
+        destDir: String,
+        version: String
+    ): Boolean
+
+    @JvmStatic
+    external fun nativeReportHostStatus(
+        uiForeground: Boolean,
+        batteryExempt: Boolean,
+        fgsActive: Boolean
+    )
+
+    @JvmStatic
+    external fun nativeRecordExitReason(
+        reason: Int,
+        status: Int,
+        timestampMs: Long,
+        description: String
+    )
+
+    /** Blocks until teardown finishes (up to ~3 s); never call on the main thread. */
+    @JvmStatic
+    external fun nativeStopSessions(): Int
 }
