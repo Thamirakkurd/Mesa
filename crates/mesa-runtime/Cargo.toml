@@ -10,12 +10,15 @@ name = "mesa_daemon"
 crate-type = ["lib", "cdylib"]
 
 [dependencies]
+serde.workspace = true
+serde_json.workspace = true
 log.workspace = true
 mesa-core.workspace = true
 mesa-proto.workspace = true
 thiserror.workspace = true
 libc.workspace = true
 tokio.workspace = true
+tokio-util.workspace = true
 flate2.workspace = true
 tar.workspace = true
 

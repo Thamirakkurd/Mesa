@@ -12,6 +12,7 @@ pub mod error;
 pub mod global;
 pub mod host;
 pub mod procmon;
+pub mod provider;
 pub mod pty;
 pub mod rootfs;
 pub mod session;
