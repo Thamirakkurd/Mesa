@@ -48,7 +48,8 @@ impl Session {
             let error = format!(
                 "No API key set for {display_name}. Open Providers & Models to add one."
             );
-            self.finalize_gen(&assistant_id, MessageStatus::Error, Some(error))
+            // No live generation exists yet, so finalize the placeholder directly.
+            self.fail_without_key(&assistant_id, &session_id, error)
                 .await;
             return;
         }
@@ -62,6 +63,29 @@ impl Session {
             turns,
         };
         self.spawn_generation(&assistant_id, &session_id, request);
+    }
+
+    /// Finalize the placeholder when no key is configured and no task was spawned.
+    async fn fail_without_key(&self, assistant_id: &str, session_id: &str, error: String) {
+        self.conv(ConvCmd::FinalizeMessage(MessageFinal {
+            id: assistant_id.to_owned(),
+            content: String::new(),
+            thinking: String::new(),
+            status: MessageStatus::Error,
+            error_text: Some(error.clone()),
+            input_tokens: None,
+            output_tokens: None,
+            at_ms: now_ms(),
+        }));
+        self.emit(DaemonBody::StreamFinished(StreamFinished {
+            session_id: session_id.to_owned(),
+            message_id: assistant_id.to_owned(),
+            status: MessageStatus::Error,
+            error_text: Some(error),
+            input_tokens: None,
+            output_tokens: None,
+        }))
+        .await;
     }
 
     /// Find or create the session a user turn belongs to, selecting it.

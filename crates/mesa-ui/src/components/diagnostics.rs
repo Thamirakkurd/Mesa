@@ -16,8 +16,8 @@ use crate::state::Telemetry as TelemetryState;
 
 #[component]
 pub fn DiagnosticsSheet(
-    overlay: Signal<Overlay>,
-    view: Signal<View>,
+    mut overlay: Signal<Overlay>,
+    mut view: Signal<View>,
     chat: Signal<ChatModel>,
     stats: Signal<TelemetryState>,
     health: Signal<Option<ProcHealth>>,
@@ -59,6 +59,7 @@ fn Spike1Actions() -> Element {
     rsx! {
         div { class: "diag-actions",
             button {
+                class: "btn",
                 onclick: move |_| bridge::send_body(ClientBody::StartChatFlood {
                     tokens_per_sec: 1000,
                     max_tokens: 120_000,
@@ -66,15 +67,17 @@ fn Spike1Actions() -> Element {
                 "Chat 1k tok/s"
             }
             button {
+                class: "btn",
                 onclick: move |_| bridge::send_body(ClientBody::StartPtyFlood { stream_id: 1 }),
                 "PTY flood"
             }
             button {
+                class: "btn",
                 onclick: move |_| bridge::send_body(ClientBody::StopFlood),
                 "Stop"
             }
             button {
-                class: "danger",
+                class: "btn danger",
                 onclick: move |_| bridge::send_body(ClientBody::TriggerSyntheticCrash),
                 "Simulate Renderer Crash"
             }

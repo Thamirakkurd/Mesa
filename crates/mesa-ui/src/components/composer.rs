@@ -11,8 +11,8 @@ const INPUT_ID: &str = "composer-input";
 const SCROLLER_ID: &str = "chat-scroller";
 
 #[component]
-pub fn Composer(app: Signal<AppModel>, overlay: Signal<Overlay>) -> Element {
-    let draft = use_signal(String::new);
+pub fn Composer(mut app: Signal<AppModel>, overlay: Signal<Overlay>) -> Element {
+    let mut draft = use_signal(String::new);
     let thinking = app.read().thinking;
     let generating = app.read().is_generating();
     let text = draft.read().clone();
@@ -71,7 +71,7 @@ fn cancel_generation(app: Signal<AppModel>) {
     bridge::send_body(ClientBody::CancelGeneration { session_id });
 }
 
-fn submit_message(app: Signal<AppModel>, overlay: Signal<Overlay>, draft: Signal<String>) {
+fn submit_message(app: Signal<AppModel>, mut overlay: Signal<Overlay>, mut draft: Signal<String>) {
     let text = draft.read().trim().to_owned();
     if text.is_empty() {
         return;

@@ -73,7 +73,7 @@ fn has_key(snapshot: &AppSnapshot, provider_id: &str) -> bool {
     snapshot
         .providers
         .iter()
-        .any(|p| p.provider_id == provider_id && p.has_api_key)
+        .any(|p| p.config.provider_id == provider_id && p.has_api_key)
 }
 
 fn titled(snapshot: &AppSnapshot, title: &str) -> bool {

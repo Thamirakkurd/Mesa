@@ -8,7 +8,7 @@ use crate::components::header::View;
 
 #[component]
 pub fn TerminalView(view: Signal<View>, health: Signal<Option<ProcHealth>>) -> Element {
-    let spawned = use_signal(|| false);
+    let mut spawned = use_signal(|| false);
 
     // Attaching is idempotent; fitting and focusing re-run whenever the
     // Terminal tab becomes visible, including renderer-reattach restores.

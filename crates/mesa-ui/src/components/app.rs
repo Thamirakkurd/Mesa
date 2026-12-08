@@ -48,21 +48,21 @@ pub fn App() -> Element {
     use_future(move || {
         let inbox = inbox.clone();
         let loop_chat = chat;
-        let loop_stats = stats;
+        let mut loop_stats = stats;
         let loop_health = health;
         let loop_app = app;
         async move {
             loop {
                 TimeoutFuture::new(33).await;
                 let batch: Vec<DaemonFrame> = inbox.borrow_mut().drain(..).collect();
-                let stores = Stores {
+                let mut stores = Stores {
                     chat: loop_chat,
                     stats: loop_stats,
                     health: loop_health,
                     app: loop_app,
                 };
                 for frame in batch {
-                    apply_frame(frame, &stores);
+                    apply_frame(frame, &mut stores);
                 }
                 loop_stats
                     .write()
@@ -105,7 +105,7 @@ pub fn App() -> Element {
     }
 }
 
-fn apply_frame(frame: DaemonFrame, stores: &Stores) {
+fn apply_frame(frame: DaemonFrame, stores: &mut Stores) {
     match frame.body {
         DaemonBody::StateSnapshot(snapshot) => stores.chat.write().apply_snapshot(snapshot),
         DaemonBody::ChatDeltaBatch(batch) => stores.chat.write().apply_batch(batch),

@@ -116,7 +116,7 @@ fn strip_one_space(value: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
-    use super::{MAX_PARTIAL_BYTES, SseDecoder, SseEvent};
+    use super::{SseDecoder, SseEvent, MAX_PARTIAL_BYTES};
 
     fn event(name: &str, data: &str) -> SseEvent {
         SseEvent {

@@ -285,7 +285,7 @@ mod tests {
     fn parses_error_and_ignores_ping_and_junk() {
         let mut parser = AnthropicParser;
         let ping = r#"{"type":"ping"}"#;
-        assert!(parser.on_event(&ev(ping)).is_empty());
+        assert!(parser.on_event(&ev("ping", ping)).is_empty());
         assert!(parser.on_event(&ev("message", "not json")).is_empty());
         assert_eq!(
             parser.on_event(&ev(

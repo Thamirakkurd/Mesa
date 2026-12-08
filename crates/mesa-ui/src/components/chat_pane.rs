@@ -76,7 +76,7 @@ pub fn ChatPane(app: Signal<AppModel>, overlay: Signal<Overlay>) -> Element {
     }
 }
 
-fn empty_state(keyed: bool, overlay: Signal<Overlay>) -> Element {
+fn empty_state(keyed: bool, mut overlay: Signal<Overlay>) -> Element {
     rsx! {
         div { class: "empty-state",
             div { style: "font-size: 20px; color: var(--text)", "Mesa" }

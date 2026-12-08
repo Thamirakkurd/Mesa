@@ -27,8 +27,11 @@ impl Session {
         let mut messages = data.messages;
         for message in &mut messages {
             if let Some(gen) = self.gens.get(&message.id) {
-                message.content = gen.content.clone();
-                message.thinking = gen.thinking.clone();
+                // Only the already-flushed prefix has been sent as a delta; the
+                // pending tail is replayed on the next tick. Including it here
+                // would duplicate those bytes after a renderer reattach.
+                message.content = flushed_prefix(&gen.content, &gen.pending_text).to_owned();
+                message.thinking = flushed_prefix(&gen.thinking, &gen.pending_thinking).to_owned();
                 message.status = MessageStatus::Streaming;
             }
         }
@@ -274,6 +277,16 @@ impl Session {
             has_more: page.has_more,
         }))
         .await;
+    }
+}
+
+/// Portion of a live turn already delivered as coalesced deltas.
+fn flushed_prefix(full: &str, pending: &str) -> &str {
+    let end = full.len().saturating_sub(pending.len());
+    if full.is_char_boundary(end) {
+        &full[..end]
+    } else {
+        full
     }
 }
 

@@ -19,7 +19,7 @@ pub const THINKING_PREF_KEY: &str = "mesa.thinking";
 const DEFAULT_PROVIDER: &str = "anthropic";
 const DEFAULT_MODEL: &str = "claude-sonnet-5-5";
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MessageView {
     pub msg: ChatMessage,
     pub doc: StreamingDoc,

@@ -32,7 +32,11 @@ impl View {
 }
 
 #[component]
-pub fn Header(view: Signal<View>, overlay: Signal<Overlay>, app: Signal<AppModel>) -> Element {
+pub fn Header(
+    mut view: Signal<View>,
+    mut overlay: Signal<Overlay>,
+    app: Signal<AppModel>,
+) -> Element {
     let model_id = app.read().selection.model_id.clone();
     let label = if model_id.is_empty() {
         "Choose model".to_string()
@@ -81,7 +85,7 @@ pub fn Header(view: Signal<View>, overlay: Signal<Overlay>, app: Signal<AppModel
 }
 
 #[component]
-pub fn ModelPicker(overlay: Signal<Overlay>, app: Signal<AppModel>) -> Element {
+pub fn ModelPicker(mut overlay: Signal<Overlay>, mut app: Signal<AppModel>) -> Element {
     let options = app.read().model_options();
     let selection = app.read().selection.clone();
     rsx! {

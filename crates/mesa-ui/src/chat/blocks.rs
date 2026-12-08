@@ -83,7 +83,7 @@ fn render_markdown(src: &str) -> String {
     html
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Block {
     pub html: String,
 }
@@ -94,7 +94,7 @@ pub struct TailView {
     pub open_fence: Option<(String, String)>,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct StreamingDoc {
     pub completed: Vec<Block>,
     tail: String,

@@ -163,7 +163,7 @@ fn wait_for_custom_base_url(transport: &RecordingTransport, base_url: &str) -> b
                 snapshot
                     .providers
                     .iter()
-                    .any(|p| p.provider_id == "custom" && p.config.base_url == base_url)
+                    .any(|p| p.config.provider_id == "custom" && p.config.base_url == base_url)
             })
         },
         WAIT,
@@ -283,7 +283,7 @@ fn cancel_stops_stream_and_persists_partial_text() {
     ));
     daemon.shutdown();
 
-    let mut store = SqliteStore::open(&path).unwrap();
+    let store = SqliteStore::open(&path).unwrap();
     let page = store.latest_messages(&session_id, 10).unwrap();
     let assistant = page
         .messages

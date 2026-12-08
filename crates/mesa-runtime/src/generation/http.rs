@@ -71,5 +71,5 @@ pub fn build_client() -> Client {
         .connect_timeout(GEN_CONNECT_TIMEOUT)
         .no_proxy()
         .build()
-        .unwrap_or_else(Client::new)
+        .unwrap_or_else(|_| Client::new())
 }

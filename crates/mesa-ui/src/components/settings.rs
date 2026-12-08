@@ -20,7 +20,7 @@ const TEXTAREA_STYLE: &str = concat!(
 );
 
 #[component]
-pub fn SettingsSheet(app: Signal<AppModel>, overlay: Signal<Overlay>) -> Element {
+pub fn SettingsSheet(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Element {
     let providers = app.read().providers.clone();
     rsx! {
         Sheet {
@@ -46,10 +46,10 @@ pub fn ProviderEditor(info: ProviderInfo) -> Element {
     let seed_custom = info.config.custom_models.join("\n");
     let seed_enabled = info.config.enabled;
     let key_input = use_signal(String::new);
-    let base_url = use_signal(move || seed_base);
-    let default_model = use_signal(move || seed_model);
-    let custom_models = use_signal(move || seed_custom);
-    let enabled = use_signal(move || seed_enabled);
+    let mut base_url = use_signal(move || seed_base);
+    let mut default_model = use_signal(move || seed_model);
+    let mut custom_models = use_signal(move || seed_custom);
+    let mut enabled = use_signal(move || seed_enabled);
     let saved = use_signal(|| false);
 
     let provider_id = info.config.provider_id.clone();
@@ -144,7 +144,7 @@ pub fn ProviderEditor(info: ProviderInfo) -> Element {
 /// Password entry plus save/clear actions. The clear button only appears once
 /// a key is configured, and always sends an empty value to erase it.
 #[component]
-fn KeyField(provider_id: String, configured: bool, key_input: Signal<String>) -> Element {
+fn KeyField(provider_id: String, configured: bool, mut key_input: Signal<String>) -> Element {
     let save_id = provider_id.clone();
     let clear_id = provider_id;
     rsx! {
@@ -190,7 +190,7 @@ fn KeyField(provider_id: String, configured: bool, key_input: Signal<String>) ->
 }
 
 /// Show the confirmation note briefly, then let the sheet return to normal.
-fn flash_saved(saved: Signal<bool>) {
+fn flash_saved(mut saved: Signal<bool>) {
     saved.set(true);
     spawn(async move {
         TimeoutFuture::new(1400).await;
