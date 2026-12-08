@@ -1,4 +1,4 @@
-//! Tuning constants for the Spike 1 daemon and its synthetic load generators.
+//! Tuning constants for the Spike 1 daemon and the Spike 2 PPK monitor.
 
 use std::time::Duration;
 
@@ -24,3 +24,5 @@ pub const CHAT_TICK: Duration = Duration::from_millis(33);
 pub const PTY_TICK: Duration = Duration::from_millis(4);
 /// Telemetry cadence.
 pub const STATS_TICK: Duration = Duration::from_millis(1000);
+/// How often the PPK monitor rescans `/proc` for descendants and zombies.
+pub const PROC_SCAN_INTERVAL: Duration = Duration::from_secs(3);

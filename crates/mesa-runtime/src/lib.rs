@@ -10,6 +10,7 @@ pub mod config;
 pub mod daemon;
 pub mod error;
 pub mod global;
+pub mod procmon;
 pub mod pty;
 pub mod session;
 pub mod shared;

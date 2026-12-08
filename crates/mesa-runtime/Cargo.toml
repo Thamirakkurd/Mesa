@@ -14,6 +14,7 @@ log.workspace = true
 mesa-core.workspace = true
 mesa-proto.workspace = true
 thiserror.workspace = true
+libc.workspace = true
 tokio.workspace = true
 
 [target.'cfg(target_os = "android")'.dependencies]
