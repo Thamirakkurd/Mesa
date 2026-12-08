@@ -92,7 +92,8 @@ impl Shared {
 
     /// Remember an OS-reported process exit reason for HUD/telemetry replay.
     pub fn set_last_os_exit(&self, reason: OsExitReason) {
-        *self.last_os_exit
+        *self
+            .last_os_exit
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = Some(reason);
     }

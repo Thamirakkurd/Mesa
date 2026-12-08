@@ -18,7 +18,11 @@ pub fn TerminalView(view: Signal<View>, health: Signal<Option<ProcHealth>>) -> E
         }
     });
     let show = view() == View::Terminal;
-    let class = if show { "term-host" } else { "term-host hidden" };
+    let class = if show {
+        "term-host"
+    } else {
+        "term-host hidden"
+    };
     rsx! {
         if show {
             Spike2Hud { health }

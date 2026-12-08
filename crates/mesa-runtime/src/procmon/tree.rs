@@ -66,7 +66,9 @@ pub fn summarize(stats: &[ProcStat], root: u32) -> TreeSummary {
         if stat.pid != root && !included.contains(&stat.pid) {
             continue;
         }
-        out.cpu_ticks = out.cpu_ticks.saturating_add(stat.utime.saturating_add(stat.stime));
+        out.cpu_ticks = out
+            .cpu_ticks
+            .saturating_add(stat.utime.saturating_add(stat.stime));
         if stat.pid == root {
             continue;
         }

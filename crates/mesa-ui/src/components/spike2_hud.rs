@@ -14,7 +14,11 @@ pub fn Spike2Hud(health: Signal<Option<ProcHealth>>) -> Element {
 
     let seccomp = if h.no_seccomp { "off" } else { "on" };
     let fgs = if h.fgs_active { "on" } else { "off" };
-    let battery = if h.battery_exempt { "exempt" } else { "optimized" };
+    let battery = if h.battery_exempt {
+        "exempt"
+    } else {
+        "optimized"
+    };
     let shell = if h.shell_pid == 0 {
         "no shell".to_string()
     } else {

@@ -16,7 +16,10 @@ use crate::config::FLUSH_INTERVAL;
 
 /// Commands accepted by the writer thread.
 pub enum WriterCmd {
-    Delta { run_id: RunId, text: String },
+    Delta {
+        run_id: RunId,
+        text: String,
+    },
     Commit(Transition),
     Flush,
     Snapshot(oneshot::Sender<Result<StateSnapshot, StoreError>>),

@@ -44,8 +44,8 @@ fn wait_for_exit(pid: i32, timeout: Duration) -> Option<ExitRecord> {
 
 fn group_gone(pgid: i32) -> bool {
     // SAFETY: signal 0 probes group existence without delivering a signal.
-    unsafe { libc::kill(-pgid, 0) } == -1
-        && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+    let rc = unsafe { libc::kill(-pgid, 0) };
+    rc == -1 && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
 }
 
 fn wait_for_group_gone(pgid: i32, timeout: Duration) -> bool {

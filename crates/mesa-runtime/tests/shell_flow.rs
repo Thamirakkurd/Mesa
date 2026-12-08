@@ -11,8 +11,8 @@ use mesa_core::{ProcEventKind, SqliteStore, Store};
 use mesa_daemon::shell::ShellLauncher;
 use mesa_daemon::{MesaDaemon, OsExitReason, RecordingTransport};
 use mesa_proto::{
-    decode_daemon_frame, encode_client_frame, lane, ClientBody, ClientFrame, DaemonBody, ProcHealth,
-    SHELL_STREAM_ID,
+    decode_daemon_frame, encode_client_frame, lane, ClientBody, ClientFrame, DaemonBody,
+    ProcHealth, SHELL_STREAM_ID,
 };
 
 /// Both shell tests share one process and therefore one `/proc` descendant
@@ -148,9 +148,7 @@ fn shell_echo_and_ordered_teardown() {
     );
     assert!(wait_for(
         || health_frames(&transport).iter().any(|h| {
-            !h.shell_alive
-                && !h.last_teardown.is_empty()
-                && h.last_teardown.contains("0 survivors")
+            !h.shell_alive && !h.last_teardown.is_empty() && h.last_teardown.contains("0 survivors")
         }),
         Duration::from_secs(3),
     ));

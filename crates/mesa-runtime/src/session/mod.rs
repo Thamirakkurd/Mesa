@@ -27,9 +27,13 @@ use self::shell_ops::{next_shell_output, HealthState};
 /// Control messages handled ahead of inbound traffic and ticks.
 #[derive(Debug)]
 pub enum SessionCmd {
-    Reattach { epoch: u64 },
+    Reattach {
+        epoch: u64,
+    },
     /// Stop every live shell and reply with the number of survivors.
-    StopSessions { done: StdSender<u32> },
+    StopSessions {
+        done: StdSender<u32>,
+    },
     /// Emit one fresh health frame after a host-state change.
     HealthNow,
     Shutdown,

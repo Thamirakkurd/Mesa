@@ -15,10 +15,7 @@ pub enum ShellLauncher {
         tmp_dir: PathBuf,
     },
     /// Host tests only; never used by the Android daemon.
-    Direct {
-        program: PathBuf,
-        args: Vec<String>,
-    },
+    Direct { program: PathBuf, args: Vec<String> },
 }
 
 /// Startup knobs shared by both launcher variants.
@@ -87,7 +84,11 @@ fn build_proot_plan(
         envp.push(c_arg("PROOT_NO_SECCOMP=1")?);
     }
     let program = argv[0].clone();
-    Ok(ExecPlan { program, argv, envp })
+    Ok(ExecPlan {
+        program,
+        argv,
+        envp,
+    })
 }
 
 fn build_direct_plan(program: &Path, args: &[String]) -> io::Result<ExecPlan> {
@@ -102,7 +103,11 @@ fn build_direct_plan(program: &Path, args: &[String]) -> io::Result<ExecPlan> {
         c_arg("PATH=/usr/bin:/bin")?,
     ];
     let program = argv[0].clone();
-    Ok(ExecPlan { program, argv, envp })
+    Ok(ExecPlan {
+        program,
+        argv,
+        envp,
+    })
 }
 
 fn c_arg(value: &str) -> io::Result<CString> {
@@ -120,8 +125,12 @@ fn c_path_env(key: &str, path: &Path) -> io::Result<CString> {
 }
 
 fn c_bytes(bytes: &[u8]) -> io::Result<CString> {
-    CString::new(bytes)
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "interior NUL in shell argument"))
+    CString::new(bytes).map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "interior NUL in shell argument",
+        )
+    })
 }
 
 #[cfg(test)]
