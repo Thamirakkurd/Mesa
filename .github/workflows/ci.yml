@@ -87,7 +87,7 @@ jobs:
           if-no-files-found: error
 
   build-spike-apk:
-    name: Build Spike 2 APK
+    name: Build Phase 1 APK
     needs: fast-checks
     runs-on: ubuntu-24.04
     env:
@@ -160,6 +160,7 @@ jobs:
 
       - name: Build native daemon (arm64-v8a, 16 KB pages)
         env:
+          MESA_GIT_SHA: ${{ github.sha }}
           RUSTFLAGS: "-C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,-z,common-page-size=16384"
           CFLAGS_aarch64_linux_android: "-Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384"
           CXXFLAGS_aarch64_linux_android: "-Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384"
@@ -223,10 +224,10 @@ jobs:
       - name: Verify 16 KB ELF and APK alignment
         run: bash scripts/check-16kb.sh "$APK"
 
-      - name: Upload Spike 2 APK
+      - name: Upload Phase 1 APK
         uses: actions/upload-artifact@v4
         with:
-          name: mesa-spike2-arm64-v8a
+          name: mesa-phase1-arm64-v8a
           path: ${{ env.APK }}
           if-no-files-found: error
 

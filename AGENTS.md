@@ -47,17 +47,27 @@ attempting a local build.
 
 ## Crate purity invariants
 
-- `mesa-core` is **synchronous only**. It must never depend on `tokio`, `jni`,
-  `nix`, `dioxus` or `mesa-runtime`. CI enforces this with a hard
-  `cargo tree -p mesa-core -e normal --prefix none` gate.
+- `mesa-core` is **synchronous only**. It must never depend on `tokio`,
+  `tokio-util`, `jni`, `nix`, `dioxus`, `reqwest`, `hyper` or `mesa-runtime`. CI
+  enforces this with a hard `cargo tree -p mesa-core -e normal --prefix none`
+  gate inside `scripts/check-core-purity.sh`.
 - `jni` and `nix` appear **only** in `mesa-runtime`, which wraps them.
+- `reqwest` appears **only** in `mesa-runtime`, with
+  `default-features = false, features = ["rustls-tls-webpki-roots", "stream", "json"]`
+  so NDK cross-compiles use pure-Rust TLS. `deny.toml` bans `openssl`,
+  `openssl-sys` and `native-tls` to keep libssl/libcrypto out of the APK.
+- Raw API keys live **only** in the AndroidKeyStore-backed
+  `filesDir/provider_keys.enc` file and the daemon's in-memory map. They are
+  never written to SQLite, logs or JS/WebView storage and are never echoed back
+  to the UI (`has_api_key: bool` is the only signal sent to the client).
 - Raw `libc` FFI (fork/exec/ioctl/waitpid/prctl) appears only in `mesa-runtime`;
   `mesa-core` stays sync and FFI-free.
 - `dioxus` appears **only** in `mesa-ui`, which wraps it.
 - `mesa-ui` must never depend on `mesa-core`: `rusqlite` (bundled SQLite)
   cannot build for `wasm32-unknown-unknown`.
-- `deny.toml` bans these leaf wrappers only. It deliberately does **not** ban
-  `tokio` globally, to avoid transitive false positives across the workspace.
+- `deny.toml` bans the leaf wrappers listed above plus the OpenSSL/native-TLS
+  stack. It deliberately does **not** ban `tokio` globally, to avoid transitive
+  false positives across the workspace.
 
 Every crate's `Cargo.toml` contains `[lints] workspace = true`. The workspace
 denies `clippy::too_many_lines`; the threshold is 120 lines (`clippy.toml`).
@@ -72,30 +82,45 @@ Keep functions small and split them early — do not approach the limit.
   and `android/app/src/main/jniLibs/` (`libmesa_daemon.so`) are generated in
   CI and are gitignored.
 
-## Scope: Spike 2
+## Scope: Phase 1
 
-Spike 1 passed on-device: `WebMessagePort` (`TYPE_ARRAY_BUFFER`) sustained
-7.82 MB/s at 120 FPS with 0 dropped chunks, with 128 KiB credit backpressure,
-`onRenderProcessGone` recovery and xterm.js ANSI/rotation/IME flush. Do not
-regress it; there is still no WebSocket fallback.
+Both spikes are signed off on-device. Spike 1 proved `WebMessagePort`
+(`TYPE_ARRAY_BUFFER`) at 7.82 MB/s @ 120 FPS with 0 dropped chunks, 128 KiB
+credit backpressure, `onRenderProcessGone` recovery and xterm.js ANSI/rotation/
+IME flush. Spike 2 proved the 16 KB-aligned PRoot + loader on Alpine, a real
+POSIX PTY with deterministic `killpg` teardown, FGS/WakeLock survival, the
+`/proc` PPK monitor with SQLite kill telemetry, and a phone-driven verification
+HUD. Do not regress any of it; every Spike 1/2 control stays reachable from the
+in-app Diagnostics sheet.
 
-Spike 2 exists to empirically prove five more things on-device:
+Phase 1 builds the production app shell:
 
-1. A 16 KB-aligned PRoot binary and freestanding loader running an Alpine
-   minirootfs under Android 16.
-2. A real POSIX PTY session with deterministic `killpg` teardown and zero
-   orphaned tracees or zombies.
-3. FGS background survival backed by a session-bound partial WakeLock and a
-   battery-optimization exemption.
-4. A phantom process killer (PPK) `/proc` monitor with SQLite kill telemetry.
-5. A minimal on-device verification HUD that drives every gate from the phone.
+1. Versioned SQLite WAL schema in `mesa-core` (`sessions`, `messages`,
+   `provider_configs`) with synchronous CRUD, pagination and cold-start replay;
+   only non-secret provider metadata is stored.
+2. `mesa-proto` Control-lane frames for sessions, messages, streaming and
+   provider config, with `AppSnapshot` replay under a fresh `client_epoch`.
+3. Multi-provider streaming in `mesa-runtime`: Anthropic, OpenAI-compatible and
+   Gemini adapters with cancellable, coalesced deltas and immediate WAL
+   persistence; generations survive a WebView crash inside the FGS daemon.
+4. Minimal Android shell: AndroidKeyStore (AES-GCM) key vault, JNI key bridge,
+   and dark edge-to-edge bars with no dimmed/scrimmed status bar.
+5. Production minimal UI: dark Chat + Terminal views, strictly clipped IME-safe
+   viewport, Markdown with horizontally scrollable code blocks + Copy, model
+   picker, single Thinking pill, drawer with sessions, and Providers & Models
+   plus Diagnostics sheets.
+
+See [`docs/PHASE1.md`](docs/PHASE1.md) for the on-device runbook and
+[`docs/SPIKE2.md`](docs/SPIKE2.md) for the original spike gates.
 
 ### Explicit exclusions (do not build yet)
 
+- No sectioned orchestrator, autonomous tool-calling loop, or skills registry
+  (Phase 2).
 - No CLI agent runners.
 - No Ubuntu rootfs: Alpine minirootfs only.
-- No full Chat, Orchestrator, Table, Files or Skills product screens, and no
-  Phase 1 UI polish, until both spikes pass.
+- No full Table, Files or Skills product screens, and no Phase 1 UI polish
+  beyond the minimal shell described above.
 - No WebSocket or `127.0.0.1` fallback and no cleartext
   `network_security_config`. Keep the `Transport` trait abstract enough that a
-  fallback could plug in later, but Spike 2 still tests `WebMessagePort` first.
+  fallback could plug in later, but `WebMessagePort` still ships first.

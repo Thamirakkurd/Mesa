@@ -5,6 +5,11 @@ all-features = false
 multiple-versions = "allow"
 wildcards = "allow"
 deny = [
+  # Pure-Rust TLS only: NDK cross-compiles must never pull OpenSSL or native-tls
+  # (which links libssl/libcrypto and cannot build for the Android target).
+  { crate = "openssl-sys" },
+  { crate = "openssl" },
+  { crate = "native-tls" },
   # dioxus-asset-resolver and manganis pull jni under cfg(target_os = "android")
   # inside dioxus; mesa-ui only targets wasm32-unknown-unknown, where they are unused.
   { crate = "jni", wrappers = ["mesa-runtime", "dioxus-asset-resolver", "manganis"] },

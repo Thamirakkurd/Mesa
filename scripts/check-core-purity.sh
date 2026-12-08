@@ -15,8 +15,8 @@ printf '%s\n' "$tree"
 # not just the single root line.
 normalized="$(sed -E 's/^[^[:alnum:]]+//' <<<"$tree")"
 
-if grep -Eq '^(tokio|jni|nix|dioxus[a-z0-9_-]*|mesa-runtime) v' <<<"$normalized"; then
-    echo "ERROR: mesa-core pulls in a forbidden async/JNI/native/UI crate" >&2
+if grep -Eq '^(tokio|tokio-util|jni|nix|dioxus[a-z0-9_-]*|reqwest|hyper|mesa-runtime) v' <<<"$normalized"; then
+    echo "ERROR: mesa-core pulls in a forbidden async/JNI/native/Network/UI crate" >&2
     exit 1
 fi
 

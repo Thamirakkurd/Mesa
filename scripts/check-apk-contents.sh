@@ -27,6 +27,9 @@ required=(
     "lib/arm64-v8a/libmesa_daemon.so"
     "assets/$ASSET"
     "assets/index.html"
+    "assets/static/mesa.css"
+    "assets/static/mesa-bridge.js"
+    "assets/static/xterm.js"
 )
 
 missing=0
@@ -36,6 +39,13 @@ for entry in "${required[@]}"; do
         missing=1
     fi
 done
+
+# The freshly built Dioxus/WASM bundle must be packaged, not just the static
+# bridge/xterm assets. dx emits at least one .wasm under assets/.
+if ! awk '{print $NF}' <<<"$listing" | grep -Eq '^assets/.*\.wasm$'; then
+    echo "ERROR: APK contains no assets/*.wasm (Dioxus UI bundle missing)" >&2
+    missing=1
+fi
 
 # AGP used to gunzip *.gz assets during merge and drop the suffix, leaving a
 # .tar the installer could not open. Fail if that rename ever comes back.
