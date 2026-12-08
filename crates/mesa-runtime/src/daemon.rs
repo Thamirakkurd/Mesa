@@ -1,6 +1,7 @@
 //! Single-process daemon lifecycle and epoch-fenced frame pump.
 
 use std::path::Path;
+use std::sync::mpsc as std_mpsc;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -9,10 +10,13 @@ use mesa_core::{SqliteStore, Store};
 use mesa_proto::peek_epoch;
 use tokio::runtime::{Builder, Runtime};
 use tokio::sync::mpsc;
+use tokio::task::JoinHandle as TokioJoinHandle;
 
 use crate::config::{INBOUND_CAPACITY, OUTBOUND_CAPACITY};
 use crate::error::DaemonError;
+use crate::host::HostStatus;
 use crate::session::{Session, SessionCmd};
+use crate::shell::ShellLauncher;
 use crate::shared::Shared;
 use crate::transport::Transport;
 use crate::writer::{spawn_writer, WriterCmd};
@@ -24,6 +28,7 @@ pub struct MesaDaemon {
     inbound_tx: mpsc::Sender<Vec<u8>>,
     writer_tx: std::sync::mpsc::Sender<WriterCmd>,
     runtime: Mutex<Option<Runtime>>,
+    session: Mutex<Option<TokioJoinHandle<()>>>,
     writer: Mutex<Option<JoinHandle<()>>>,
 }
 
@@ -48,7 +53,7 @@ impl MesaDaemon {
         let (outbound_tx, outbound_rx) = mpsc::channel(OUTBOUND_CAPACITY);
 
         let session = Session::new(Arc::clone(&shared), writer_tx.clone(), outbound_tx);
-        runtime.spawn(session.run(cmd_rx, inbound_rx));
+        let session_handle = runtime.spawn(session.run(cmd_rx, inbound_rx));
 
         let pump_shared = Arc::clone(&shared);
         runtime.spawn(pump_loop(pump_shared, outbound_rx));
@@ -59,6 +64,7 @@ impl MesaDaemon {
             inbound_tx,
             writer_tx,
             runtime: Mutex::new(Some(runtime)),
+            session: Mutex::new(Some(session_handle)),
             writer: Mutex::new(Some(writer_handle)),
         }))
     }
@@ -83,6 +89,25 @@ impl MesaDaemon {
         self.shared.current_epoch()
     }
 
+    /// Install the launcher used for the next Spike 2 shell session.
+    pub fn configure_shell(&self, launcher: ShellLauncher) {
+        self.shared.set_launcher(launcher);
+        let _ = self.cmd_tx.send(SessionCmd::HealthNow);
+    }
+
+    /// Mirror the latest Kotlin host lifecycle flags into the HUD.
+    pub fn report_host_status(&self, status: HostStatus) {
+        self.shared.set_host_status(status);
+        let _ = self.cmd_tx.send(SessionCmd::HealthNow);
+    }
+
+    /// Synchronously ask the actor to stop every shell; `None` on timeout.
+    pub fn stop_sessions(&self) -> Option<u32> {
+        let (done, reply) = std_mpsc::channel();
+        self.cmd_tx.send(SessionCmd::StopSessions { done }).ok()?;
+        reply.recv_timeout(Duration::from_secs(3)).ok()
+    }
+
     /// Stop actors first, then the writer, never holding a lock across work.
     pub fn shutdown(&self) {
         let _ = self.cmd_tx.send(SessionCmd::Shutdown);
@@ -91,7 +116,13 @@ impl MesaDaemon {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .take();
+        let session = self
+            .session
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
         if let Some(runtime) = runtime {
+            await_session(&runtime, session);
             runtime.shutdown_timeout(Duration::from_millis(500));
         }
         let _ = self.writer_tx.send(WriterCmd::Shutdown);
@@ -105,6 +136,15 @@ impl MesaDaemon {
                 log::error!("sqlite writer thread panicked");
             }
         }
+    }
+}
+
+/// Give the session actor a bounded window to finish shell teardown.
+fn await_session(runtime: &Runtime, session: Option<TokioJoinHandle<()>>) {
+    if let Some(session) = session {
+        runtime.block_on(async {
+            let _ = tokio::time::timeout(Duration::from_secs(2), session).await;
+        });
     }
 }
 

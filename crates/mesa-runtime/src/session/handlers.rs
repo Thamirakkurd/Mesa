@@ -38,19 +38,30 @@ impl Session {
                 max_tokens,
             } => self.start_chat(tokens_per_sec, max_tokens),
             ClientBody::StartPtyFlood { stream_id } => {
+                if self.shell.is_some() {
+                    log::info!("ignoring synthetic PTY flood while a real shell is live");
+                    return;
+                }
                 self.pty.stream_id = stream_id;
                 self.pty.running = true;
             }
             ClientBody::StopFlood => self.stop_flood(),
             ClientBody::TriggerSyntheticCrash => self.request_crash(),
             ClientBody::RequestSnapshot => self.send_snapshot().await,
-            ClientBody::SpawnShell { .. }
-            | ClientBody::PtyInput { .. }
-            | ClientBody::PtyResize { .. }
-            | ClientBody::KillShell { .. }
-            | ClientBody::HostAction(_) => {
-                log::debug!("spike 2 command not wired yet");
-            }
+            ClientBody::SpawnShell {
+                stream_id,
+                cols,
+                rows,
+                no_seccomp,
+            } => self.spawn_shell(stream_id, cols, rows, no_seccomp).await,
+            ClientBody::PtyInput { stream_id, data } => self.on_pty_input(stream_id, data),
+            ClientBody::PtyResize {
+                stream_id,
+                cols,
+                rows,
+            } => self.on_pty_resize(stream_id, cols, rows),
+            ClientBody::KillShell { .. } => self.on_kill_shell().await,
+            ClientBody::HostAction(action) => self.on_host_action(action),
         }
     }
 
@@ -139,7 +150,7 @@ impl Session {
         self.drain_pty().await;
     }
 
-    async fn drain_pty(&mut self) {
+    pub(super) async fn drain_pty(&mut self) {
         let outcome = self.pty.drain(4);
         if outcome.newly_paused {
             self.shared.stats.note_pty_pause();
@@ -166,6 +177,7 @@ impl Session {
             }))
             .await;
         }
+        self.emit_health().await;
     }
 
     /// Publish one telemetry frame with current rates and queue depths.
@@ -199,7 +211,7 @@ impl Session {
         self.emit(DaemonBody::StateSnapshot(snapshot)).await;
     }
 
-    async fn emit(&self, body: DaemonBody) {
+    pub(super) async fn emit(&self, body: DaemonBody) {
         match self.shared.stamp(body) {
             Ok(bytes) => {
                 if self.outbound_tx.send(bytes).await.is_err() {

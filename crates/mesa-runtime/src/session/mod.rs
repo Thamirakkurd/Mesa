@@ -1,6 +1,7 @@
 //! Single actor task that owns chat and PTY state for one daemon.
 
 mod handlers;
+mod shell_ops;
 
 use std::sync::mpsc::Sender as StdSender;
 use std::sync::Arc;
@@ -9,16 +10,23 @@ use tokio::sync::mpsc::{self, Receiver, UnboundedReceiver, UnboundedSender};
 use tokio::time::{interval_at, Instant, MissedTickBehavior};
 
 use crate::chat::ChatFlood;
-use crate::config::{CHAT_TICK, PTY_TICK, STATS_TICK};
+use crate::config::{CHAT_TICK, PTY_TICK, SHELL_READ_CHUNK, STATS_TICK};
 use crate::pty::PtyState;
 use crate::shared::Shared;
+use crate::shell::{default_reap_mode, ReapMode, ShellSession};
 use crate::stats::RateMeter;
 use crate::writer::WriterCmd;
+
+use self::shell_ops::{next_shell_output, HealthState};
 
 /// Control messages handled ahead of inbound traffic and ticks.
 #[derive(Debug)]
 pub enum SessionCmd {
     Reattach { epoch: u64 },
+    /// Stop every live shell and reply with the number of survivors.
+    StopSessions { done: StdSender<u32> },
+    /// Emit one fresh health frame after a host-state change.
+    HealthNow,
     Shutdown,
 }
 
@@ -33,6 +41,9 @@ pub struct Session {
     rate: RateMeter,
     chat_at: Instant,
     stats_at: Instant,
+    shell: Option<ShellSession>,
+    reap_mode: ReapMode,
+    health: HealthState,
 }
 
 impl Session {
@@ -52,6 +63,9 @@ impl Session {
             rate: RateMeter::new(),
             chat_at: now,
             stats_at: now,
+            shell: None,
+            reap_mode: default_reap_mode(),
+            health: HealthState::default(),
         }
     }
 
@@ -73,7 +87,16 @@ impl Session {
                 biased;
                 cmd = cmd_rx.recv() => match cmd {
                     Some(SessionCmd::Reattach { epoch }) => self.on_reattach(epoch).await,
-                    Some(SessionCmd::Shutdown) | None => break,
+                    Some(SessionCmd::StopSessions { done }) => {
+                        let survivors = self.stop_shell("notification stop").await;
+                        let _ = done.send(survivors);
+                        self.emit_health().await;
+                    }
+                    Some(SessionCmd::HealthNow) => self.emit_health().await,
+                    Some(SessionCmd::Shutdown) | None => {
+                        self.stop_shell("daemon shutdown").await;
+                        break;
+                    }
                 },
                 bytes = inbound_rx.recv() => match bytes {
                     Some(bytes) => self.on_inbound(bytes).await,
@@ -86,6 +109,13 @@ impl Session {
                     self.stats_at = Instant::now();
                     self.on_stats_tick(elapsed).await;
                 }
+                // Disabled while the ring cannot hold a whole chunk: the reader
+                // thread then blocks and kernel PTY backpressure applies.
+                out = next_shell_output(&mut self.shell),
+                    if self.pty.ring.can_write(SHELL_READ_CHUNK) => match out {
+                        Some(bytes) => self.on_shell_output(bytes).await,
+                        None => self.on_shell_closed().await,
+                    },
             }
         }
     }
