@@ -1,0 +1,13 @@
+[package]
+name = "mesa-runtime"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+name = "mesa_daemon"
+crate-type = ["lib", "cdylib"]
+
+[lints]
+workspace = true

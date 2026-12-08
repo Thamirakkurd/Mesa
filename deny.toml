@@ -1,0 +1,11 @@
+[graph]
+all-features = false
+
+[bans]
+multiple-versions = "allow"
+wildcards = "allow"
+deny = [
+  { crate = "jni", wrappers = ["mesa-runtime"] },
+  { crate = "nix", wrappers = ["mesa-runtime"] },
+  { crate = "dioxus", wrappers = ["mesa-ui"] },
+]

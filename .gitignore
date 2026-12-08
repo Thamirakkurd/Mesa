@@ -1,0 +1,16 @@
+/target
+Cargo.lock.bak
+
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+
+# Generated in CI.
+android/app/src/main/assets/
+android/app/src/main/jniLibs/
+
+*.jks
+*.keystore
+
+node_modules/
