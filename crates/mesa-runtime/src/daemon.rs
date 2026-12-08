@@ -1,12 +1,13 @@
 //! Single-process daemon lifecycle and epoch-fenced frame pump.
 
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc as std_mpsc;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use mesa_core::{SqliteStore, Store};
+use mesa_core::{ProcEvent, ProcEventKind, SqliteStore, Store};
 use mesa_proto::peek_epoch;
 use tokio::runtime::{Builder, Runtime};
 use tokio::sync::mpsc;
@@ -14,7 +15,7 @@ use tokio::task::JoinHandle as TokioJoinHandle;
 
 use crate::config::{INBOUND_CAPACITY, OUTBOUND_CAPACITY};
 use crate::error::DaemonError;
-use crate::host::HostStatus;
+use crate::host::{HostStatus, OsExitReason};
 use crate::session::{Session, SessionCmd};
 use crate::shell::ShellLauncher;
 use crate::shared::Shared;
@@ -27,6 +28,8 @@ pub struct MesaDaemon {
     cmd_tx: mpsc::UnboundedSender<SessionCmd>,
     inbound_tx: mpsc::Sender<Vec<u8>>,
     writer_tx: std::sync::mpsc::Sender<WriterCmd>,
+    /// Highest already-persisted OS exit timestamp, for cold-start dedupe.
+    last_os_exit_at: AtomicU64,
     runtime: Mutex<Option<Runtime>>,
     session: Mutex<Option<TokioJoinHandle<()>>>,
     writer: Mutex<Option<JoinHandle<()>>>,
@@ -35,11 +38,38 @@ pub struct MesaDaemon {
 impl MesaDaemon {
     /// Open the store, recover stale runs and start all background workers.
     pub fn start(db_path: &Path, transport: Arc<dyn Transport>) -> Result<Arc<Self>, DaemonError> {
+        // Orphaned PRoot tracees must re-parent here so `ReapMode::All` can
+        // collect them; on host builds no subreaper is installed.
+        #[cfg(target_os = "android")]
+        {
+            if unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) } != 0 {
+                log::error!(
+                    "PR_SET_CHILD_SUBREAPER failed: {}",
+                    std::io::Error::last_os_error()
+                );
+            }
+        }
+
         let mut store = SqliteStore::open(db_path)?;
         let interrupted = store.mark_stale_running_interrupted()?;
         if interrupted > 0 {
             log::info!("marked {interrupted} stale runs as interrupted");
         }
+        let shared = Arc::new(Shared::new(transport));
+        // Seed the HUD before the store moves to the writer thread. Kotlin
+        // re-forwards the same record on every cold start; the timestamp gate
+        // in `record_os_exit_reason` keeps it from being persisted twice.
+        if let Some(event) = store.latest_proc_event(ProcEventKind::OsExitReason)? {
+            shared.set_last_os_exit(OsExitReason {
+                reason: event.code as i32,
+                status: 0,
+                at_ms: event.at_ms,
+                description: event.detail,
+            });
+        }
+        let last_os_exit_at =
+            AtomicU64::new(shared.last_os_exit().map_or(0, |reason| reason.at_ms));
+
         let (writer_tx, writer_handle) = spawn_writer(store)?;
         let runtime = Builder::new_multi_thread()
             .worker_threads(2)
@@ -47,7 +77,6 @@ impl MesaDaemon {
             .enable_time()
             .build()?;
 
-        let shared = Arc::new(Shared::new(transport));
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
         let (inbound_tx, inbound_rx) = mpsc::channel(INBOUND_CAPACITY);
         let (outbound_tx, outbound_rx) = mpsc::channel(OUTBOUND_CAPACITY);
@@ -63,6 +92,7 @@ impl MesaDaemon {
             cmd_tx,
             inbound_tx,
             writer_tx,
+            last_os_exit_at,
             runtime: Mutex::new(Some(runtime)),
             session: Mutex::new(Some(session_handle)),
             writer: Mutex::new(Some(writer_handle)),
@@ -98,6 +128,25 @@ impl MesaDaemon {
     /// Mirror the latest Kotlin host lifecycle flags into the HUD.
     pub fn report_host_status(&self, status: HostStatus) {
         self.shared.set_host_status(status);
+        let _ = self.cmd_tx.send(SessionCmd::HealthNow);
+    }
+
+    /// Mirror an OS-reported exit reason, persisting only newer observations.
+    ///
+    /// Kotlin forwards the last historical exit on every cold start, so a
+    /// timestamp no greater than the seeded one is shown but not written twice.
+    pub fn record_os_exit_reason(&self, reason: OsExitReason) {
+        let at_ms = reason.at_ms;
+        if at_ms > self.last_os_exit_at.fetch_max(at_ms, Ordering::SeqCst) {
+            let _ = self.writer_tx.send(WriterCmd::ProcEvent(ProcEvent {
+                kind: ProcEventKind::OsExitReason,
+                pid: 0,
+                code: i64::from(reason.reason),
+                detail: reason.description.clone(),
+                at_ms,
+            }));
+        }
+        self.shared.set_last_os_exit(reason);
         let _ = self.cmd_tx.send(SessionCmd::HealthNow);
     }
 

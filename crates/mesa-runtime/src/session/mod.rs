@@ -1,16 +1,21 @@
 //! Single actor task that owns chat and PTY state for one daemon.
 
 mod handlers;
+mod health;
 mod shell_ops;
 
 use std::sync::mpsc::Sender as StdSender;
 use std::sync::Arc;
 
+use mesa_proto::SHELL_STREAM_ID;
 use tokio::sync::mpsc::{self, Receiver, UnboundedReceiver, UnboundedSender};
 use tokio::time::{interval_at, Instant, MissedTickBehavior};
 
 use crate::chat::ChatFlood;
-use crate::config::{CHAT_TICK, PTY_TICK, SHELL_READ_CHUNK, STATS_TICK};
+use crate::config::{
+    CHAT_TICK, PROC_SCAN_INTERVAL, PTY_TICK, REAP_INTERVAL, SHELL_READ_CHUNK, STATS_TICK,
+};
+use crate::procmon::{clk_tck, online_cpus, CpuMeter, ProcScanner, TreeSummary};
 use crate::pty::PtyState;
 use crate::shared::Shared;
 use crate::shell::{default_reap_mode, ReapMode, ShellSession};
@@ -42,8 +47,18 @@ pub struct Session {
     chat_at: Instant,
     stats_at: Instant,
     shell: Option<ShellSession>,
+    /// Last shell stream geometry, reused by the seccomp respawn path.
+    shell_stream_id: u32,
+    shell_cols: u16,
+    shell_rows: u16,
     reap_mode: ReapMode,
     health: HealthState,
+    /// Reused `/proc` scan and CPU scratch state for the PPK health loop.
+    scanner: ProcScanner,
+    cpu: CpuMeter,
+    last_summary: TreeSummary,
+    bg_cpu_permille: u32,
+    last_proc_at: Instant,
 }
 
 impl Session {
@@ -64,8 +79,16 @@ impl Session {
             chat_at: now,
             stats_at: now,
             shell: None,
+            shell_stream_id: SHELL_STREAM_ID,
+            shell_cols: 80,
+            shell_rows: 24,
             reap_mode: default_reap_mode(),
             health: HealthState::default(),
+            scanner: ProcScanner::system(),
+            cpu: CpuMeter::new(clk_tck(), online_cpus()),
+            last_summary: TreeSummary::default(),
+            bg_cpu_permille: 0,
+            last_proc_at: now,
         }
     }
 
@@ -78,7 +101,15 @@ impl Session {
         let mut chat_tick = interval_at(Instant::now() + CHAT_TICK, CHAT_TICK);
         let mut pty_tick = interval_at(Instant::now() + PTY_TICK, PTY_TICK);
         let mut stats_tick = interval_at(Instant::now() + STATS_TICK, STATS_TICK);
-        for tick in [&mut chat_tick, &mut pty_tick, &mut stats_tick] {
+        let mut proc_tick = interval_at(Instant::now() + PROC_SCAN_INTERVAL, PROC_SCAN_INTERVAL);
+        let mut reap_tick = interval_at(Instant::now() + REAP_INTERVAL, REAP_INTERVAL);
+        for tick in [
+            &mut chat_tick,
+            &mut pty_tick,
+            &mut stats_tick,
+            &mut proc_tick,
+            &mut reap_tick,
+        ] {
             tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
         }
 
@@ -109,6 +140,8 @@ impl Session {
                     self.stats_at = Instant::now();
                     self.on_stats_tick(elapsed).await;
                 }
+                _ = proc_tick.tick() => self.on_proc_tick().await,
+                _ = reap_tick.tick() => self.on_reap_tick().await,
                 // Disabled while the ring cannot hold a whole chunk: the reader
                 // thread then blocks and kernel PTY backpressure applies.
                 out = next_shell_output(&mut self.shell),

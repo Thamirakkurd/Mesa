@@ -3,16 +3,21 @@
 #![cfg(target_os = "linux")]
 
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use mesa_core::{ProcEventKind, SqliteStore, Store};
 use mesa_daemon::shell::ShellLauncher;
-use mesa_daemon::{MesaDaemon, RecordingTransport};
+use mesa_daemon::{MesaDaemon, OsExitReason, RecordingTransport};
 use mesa_proto::{
     decode_daemon_frame, encode_client_frame, lane, ClientBody, ClientFrame, DaemonBody, ProcHealth,
     SHELL_STREAM_ID,
 };
+
+/// Both shell tests share one process and therefore one `/proc` descendant
+/// tree; serialise them so a background child of one cannot skew the other.
+static SHELL_TEST_LOCK: Mutex<()> = Mutex::new(());
 
 fn wait_for(condition: impl Fn() -> bool, timeout: Duration) -> bool {
     let started = Instant::now();
@@ -59,6 +64,19 @@ fn health_frames(transport: &RecordingTransport) -> Vec<ProcHealth> {
         .collect()
 }
 
+/// Health frames from `start` onward; a post-kill check cannot match a stale
+/// snapshot captured before the teardown was requested.
+fn health_frames_since(transport: &RecordingTransport, start: usize) -> Vec<ProcHealth> {
+    transport.frames()[start..]
+        .iter()
+        .filter_map(|bytes| decode_daemon_frame(bytes).ok().map(|frame| frame.body))
+        .filter_map(|body| match body {
+            DaemonBody::ProcHealth(health) => Some(health),
+            _ => None,
+        })
+        .collect()
+}
+
 /// Concatenate only lane-1 frames, exactly as the WebView terminal does.
 fn pty_bytes(transport: &RecordingTransport) -> Vec<u8> {
     transport
@@ -76,6 +94,7 @@ fn pty_bytes(transport: &RecordingTransport) -> Vec<u8> {
 
 #[test]
 fn shell_echo_and_ordered_teardown() {
+    let _guard = SHELL_TEST_LOCK.lock().unwrap();
     let transport = Arc::new(RecordingTransport::new());
     let (_dir, path) = db("shell_flow.sqlite3");
     let daemon = MesaDaemon::start(&path, transport.clone()).unwrap();
@@ -164,4 +183,140 @@ fn spawn_without_launcher_reports_unconfigured() {
         Duration::from_secs(3),
     ));
     daemon.shutdown();
+}
+
+#[test]
+fn descendant_scan_tracks_background_children_and_clean_teardown() {
+    let _guard = SHELL_TEST_LOCK.lock().unwrap();
+    let transport = Arc::new(RecordingTransport::new());
+    let (_dir, path) = db("shell_descendants.sqlite3");
+    let daemon = MesaDaemon::start(&path, transport.clone()).unwrap();
+    let epoch = daemon.attach_client();
+    daemon.configure_shell(ShellLauncher::Direct {
+        program: PathBuf::from("/bin/sh"),
+        args: vec!["-i".to_owned()],
+    });
+
+    send(
+        &daemon,
+        epoch,
+        1,
+        ClientBody::SpawnShell {
+            stream_id: SHELL_STREAM_ID,
+            cols: 80,
+            rows: 24,
+            no_seccomp: true,
+        },
+    );
+    assert!(wait_for(
+        || health_frames(&transport).iter().any(|h| h.shell_alive),
+        Duration::from_secs(3),
+    ));
+
+    send(
+        &daemon,
+        epoch,
+        2,
+        ClientBody::PtyInput {
+            stream_id: SHELL_STREAM_ID,
+            data: b"for i in 1 2 3 4 5; do sleep 5 & done\n".to_vec(),
+        },
+    );
+    assert!(wait_for(
+        || health_frames(&transport)
+            .iter()
+            .any(|h| h.descendant_count >= 5 && h.peak_descendants >= 5),
+        Duration::from_secs(5),
+    ));
+
+    let before_kill = transport.frames().len();
+    send(
+        &daemon,
+        epoch,
+        3,
+        ClientBody::KillShell {
+            stream_id: SHELL_STREAM_ID,
+        },
+    );
+    assert!(wait_for(
+        || health_frames_since(&transport, before_kill)
+            .iter()
+            .any(|h| !h.shell_alive && h.descendant_count == 0 && h.zombie_count == 0),
+        Duration::from_secs(5),
+    ));
+    daemon.shutdown();
+}
+
+#[test]
+fn os_exit_reason_is_seeded_and_only_newer_reports_are_persisted() {
+    let transport = Arc::new(RecordingTransport::new());
+    let (_dir, path) = db("os_exit_reason.sqlite3");
+    let daemon = MesaDaemon::start(&path, transport.clone()).unwrap();
+
+    daemon.record_os_exit_reason(OsExitReason {
+        reason: 9,
+        status: 0,
+        at_ms: 10,
+        description: "first kill".to_owned(),
+    });
+    assert!(wait_for(
+        || health_frames(&transport)
+            .last()
+            .is_some_and(|h| h.last_os_exit_reason == "first kill"),
+        Duration::from_secs(3),
+    ));
+
+    // An older re-forwarded record updates the HUD but must not be persisted.
+    daemon.record_os_exit_reason(OsExitReason {
+        reason: 2,
+        status: 0,
+        at_ms: 5,
+        description: "older report".to_owned(),
+    });
+    assert!(wait_for(
+        || health_frames(&transport)
+            .last()
+            .is_some_and(|h| h.last_os_exit_reason == "older report"),
+        Duration::from_secs(3),
+    ));
+    daemon.shutdown();
+
+    let store = SqliteStore::open(&path).unwrap();
+    let events: Vec<_> = store
+        .recent_proc_events(16)
+        .unwrap()
+        .into_iter()
+        .filter(|ev| ev.kind == ProcEventKind::OsExitReason)
+        .collect();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].at_ms, 10);
+    assert_eq!(events[0].code, 9);
+    assert_eq!(events[0].detail, "first kill");
+
+    // A cold start seeds the HUD from SQLite and dedupes the same record.
+    let transport = Arc::new(RecordingTransport::new());
+    let daemon = MesaDaemon::start(&path, transport.clone()).unwrap();
+    daemon.attach_client();
+    assert!(wait_for(
+        || health_frames(&transport)
+            .iter()
+            .any(|h| h.last_os_exit_reason == "first kill"),
+        Duration::from_secs(3),
+    ));
+    daemon.record_os_exit_reason(OsExitReason {
+        reason: 9,
+        status: 0,
+        at_ms: 10,
+        description: "first kill".to_owned(),
+    });
+    daemon.shutdown();
+
+    let store = SqliteStore::open(&path).unwrap();
+    let persisted = store
+        .recent_proc_events(16)
+        .unwrap()
+        .iter()
+        .filter(|ev| ev.kind == ProcEventKind::OsExitReason)
+        .count();
+    assert_eq!(persisted, 1);
 }

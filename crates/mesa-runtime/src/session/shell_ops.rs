@@ -6,16 +6,17 @@
 use std::time::{Duration, Instant};
 
 use mesa_core::{now_ms, ProcEvent, ProcEventKind};
-use mesa_proto::{DaemonBody, HostAction, ProcHealth, SHELL_STREAM_ID};
+use mesa_proto::{HostAction, SHELL_STREAM_ID};
 
 use super::Session;
-use crate::config::{HOST_EVENT_REQUEST_BATTERY_EXEMPTION, HOST_EVENT_SESSIONS};
-use crate::procmon::{daemon_pid, host_page_size};
+use crate::config::{
+    HOST_EVENT_REQUEST_BATTERY_EXEMPTION, HOST_EVENT_SESSIONS, SECCOMP_FALLBACK_WINDOW,
+};
 use crate::shell::reap::{reap, ExitKind, ExitRecord, ReapMode};
 use crate::shell::{LaunchOptions, ShellSession};
 use crate::writer::WriterCmd;
 
-/// HUD state not derived from a live `/proc` scan (Section 7 fills the rest).
+/// HUD state not derived from a live `/proc` scan.
 #[derive(Debug, Default)]
 pub(super) struct HealthState {
     pub(super) peak_descendants: u32,
@@ -50,6 +51,9 @@ impl Session {
         let _ = self.stop_shell("restart").await;
         self.pty.running = false;
         self.pty.stream_id = stream_id;
+        self.shell_stream_id = stream_id;
+        self.shell_cols = cols;
+        self.shell_rows = rows;
 
         let Some(launcher) = self.shared.launcher() else {
             self.health.last_shell_exit = "launcher not configured".to_owned();
@@ -111,11 +115,36 @@ impl Session {
         let pid = shell.pid;
         let mode = self.reap_mode;
         let record = tokio::task::block_in_place(|| wait_for_exit(mode, pid));
+        self.finish_shell_exit(shell, record).await;
+    }
+
+    /// Shared exit path for EOF detection and for a shell reaped by a health tick.
+    pub(super) async fn finish_shell_exit(
+        &mut self,
+        shell: ShellSession,
+        record: Option<ExitRecord>,
+    ) {
         let (code, description) = exit_outcome(record);
+        let retry = is_seccomp_fallback(record, &shell);
+        let description = if retry {
+            "SIGSYS under seccomp; respawned with PROOT_NO_SECCOMP=1".to_owned()
+        } else {
+            description
+        };
         self.health.last_shell_exit = description.clone();
-        self.write_proc_event(ProcEventKind::ShellExited, pid as u32, code, &description);
+        self.write_proc_event(
+            ProcEventKind::ShellExited,
+            shell.pid as u32,
+            code,
+            &description,
+        );
         self.note_sessions_stopped();
-        self.emit_health().await;
+        if retry {
+            let (stream_id, cols, rows) = (self.shell_stream_id, self.shell_cols, self.shell_rows);
+            self.spawn_shell(stream_id, cols, rows, true).await;
+        } else {
+            self.emit_health().await;
+        }
     }
 
     fn note_sessions_stopped(&self) {
@@ -124,7 +153,7 @@ impl Session {
         }
     }
 
-    fn write_proc_event(&self, kind: ProcEventKind, pid: u32, code: i64, detail: &str) {
+    pub(super) fn write_proc_event(&self, kind: ProcEventKind, pid: u32, code: i64, detail: &str) {
         let _ = self.writer_tx.send(WriterCmd::ProcEvent(ProcEvent {
             kind,
             pid,
@@ -148,10 +177,12 @@ impl Session {
     }
 
     /// Apply a resize request to the live shell's PTY master.
-    pub(super) fn on_pty_resize(&self, stream_id: u32, cols: u16, rows: u16) {
+    pub(super) fn on_pty_resize(&mut self, stream_id: u32, cols: u16, rows: u16) {
         if stream_id != SHELL_STREAM_ID {
             return;
         }
+        self.shell_cols = cols;
+        self.shell_rows = rows;
         let Some(shell) = self.shell.as_ref() else {
             return;
         };
@@ -178,39 +209,18 @@ impl Session {
             }
         }
     }
+}
 
-    /// Publish one compact HUD frame; live `/proc` counters are Section 7 work.
-    pub(super) async fn emit_health(&self) {
-        let host = self.shared.host_status();
-        let os_reason = self.shared.last_os_exit();
-        let shell = self.shell.as_ref();
-        let health = ProcHealth {
-            daemon_pid: daemon_pid(),
-            shell_pid: shell.map_or(0, |s| s.pid as u32),
-            shell_pgid: shell.map_or(0, |s| s.pgid() as u32),
-            shell_alive: shell.is_some(),
-            shell_ready: self.shared.launcher().is_some(),
-            active_sessions: u32::from(shell.is_some()),
-            descendant_count: 0,
-            peak_descendants: self.health.peak_descendants,
-            tracer_count: 0,
-            tracee_count: 0,
-            zombie_count: 0,
-            unexpected_sigkills: self.health.unexpected_sigkills,
-            bg_cpu_permille: 0,
-            host_page_size: host_page_size(),
-            no_seccomp: shell.is_some_and(|s| s.no_seccomp),
-            ui_foreground: host.ui_foreground,
-            fgs_active: host.fgs_active,
-            battery_exempt: host.battery_exempt,
-            last_shell_exit: self.health.last_shell_exit.clone(),
-            last_teardown: self.health.last_teardown.clone(),
-            last_os_exit_reason: os_reason
-                .map(|reason| reason.description)
-                .unwrap_or_default(),
-        };
-        self.emit(DaemonBody::ProcHealth(health)).await;
-    }
+/// A quick `SIGSYS` exit means Android's seccomp filter rejected a guest syscall.
+fn is_seccomp_fallback(record: Option<ExitRecord>, shell: &ShellSession) -> bool {
+    matches!(
+        record,
+        Some(ExitRecord {
+            kind: ExitKind::Signaled(libc::SIGSYS),
+            ..
+        })
+    ) && !shell.no_seccomp
+        && shell.started.elapsed() < SECCOMP_FALLBACK_WINDOW
 }
 
 /// Poll `waitpid` for up to 200 ms without blocking the Tokio worker directly.

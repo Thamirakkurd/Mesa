@@ -26,6 +26,14 @@ pub const PTY_TICK: Duration = Duration::from_millis(4);
 pub const STATS_TICK: Duration = Duration::from_millis(1000);
 /// How often the PPK monitor rescans `/proc` for descendants and zombies.
 pub const PROC_SCAN_INTERVAL: Duration = Duration::from_secs(3);
+/// How often the reaper polls for reaped children (SIGKILL telemetry).
+pub const REAP_INTERVAL: Duration = Duration::from_millis(250);
+/// Grace window in which a `SIGSYS` exit is retried with `PROOT_NO_SECCOMP=1`.
+pub const SECCOMP_FALLBACK_WINDOW: Duration = Duration::from_secs(3);
+/// Descendant count that flags a likely phantom-process-kill event.
+///
+/// The verification HUD mirrors this threshold with its own warn badge.
+pub const DESCENDANT_WARN: u32 = 20;
 
 /// Maximum time spent in each `SIGHUP`/`SIGTERM`/`SIGKILL` teardown stage.
 pub const TEARDOWN_STAGE_WAIT: Duration = Duration::from_millis(250);
