@@ -26,12 +26,17 @@ object MesaNative {
         tmpDir: String
     ): Boolean
 
+    /** Empty string on success, error text on failure, `null` on JNI failure. */
     @JvmStatic
     external fun nativeExtractRootfs(
         tarGzPath: String,
         destDir: String,
         version: String
-    ): Boolean
+    ): String?
+
+    /** Report rootfs/launcher setup progress to the HUD; false without a daemon. */
+    @JvmStatic
+    external fun nativeReportShellSetup(status: String): Boolean
 
     @JvmStatic
     external fun nativeReportHostStatus(

@@ -126,6 +126,9 @@ class MainActivity : ComponentActivity() {
         // were dropped; mirror current lifecycle flags now that it can accept
         // them so the first HUD frame is not stuck with stale defaults.
         reportHost(true)
+        // Idempotent when the marker matches; re-sends the launcher if the
+        // daemon restarted while the service kept running.
+        RootfsInstaller.installAsync(applicationContext)
     }
 
     private fun recover(dead: WebView) {

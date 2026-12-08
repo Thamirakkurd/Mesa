@@ -9,7 +9,7 @@ use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 
 use jni::objects::{JClass, JString};
-use jni::sys::{jboolean, jint, jlong, JNI_FALSE, JNI_TRUE};
+use jni::sys::{jboolean, jint, jlong, jstring, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
 
 use crate::shell::ShellLauncher;
@@ -93,18 +93,59 @@ pub extern "system" fn Java_com_thamir_mesa_MesaNative_nativeExtractRootfs(
     tar_gz_path: JString<'_>,
     dest_dir: JString<'_>,
     version: JString<'_>,
-) -> jboolean {
+) -> jstring {
     let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
         extract(&mut env, &tar_gz_path, &dest_dir, &version)
     }));
-    match result {
-        Ok(Ok(())) => JNI_TRUE,
+    let text = match result {
+        Ok(Ok(())) => String::new(),
         Ok(Err(err)) => {
             log::error!("nativeExtractRootfs failed: {err}");
-            JNI_FALSE
+            err
         }
         Err(_) => {
             log::error!("nativeExtractRootfs panicked");
+            "panicked".to_owned()
+        }
+    };
+    env.new_string(text)
+        .map(|s| s.into_raw())
+        .unwrap_or(std::ptr::null_mut())
+}
+
+/// Mirror Kotlin's rootfs/launcher setup progress into the HUD; `false` when
+/// the daemon is not running yet.
+fn report_shell_setup(
+    env: &mut JNIEnv<'_>,
+    status: &JString<'_>,
+) -> Result<bool, jni::errors::Error> {
+    let status = text(env, status)?;
+    let Some(daemon) = global::current() else {
+        log::warn!("nativeReportShellSetup ignored: daemon not started");
+        return Ok(false);
+    };
+    daemon.report_shell_setup(status);
+    Ok(true)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_thamir_mesa_MesaNative_nativeReportShellSetup(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    status: JString<'_>,
+) -> jboolean {
+    let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
+        report_shell_setup(&mut env, &status)
+    }));
+    match result {
+        Ok(Ok(true)) => JNI_TRUE,
+        Ok(Ok(false)) => JNI_FALSE,
+        Ok(Err(err)) => {
+            log::error!("nativeReportShellSetup failed: {err}");
+            JNI_FALSE
+        }
+        Err(_) => {
+            log::error!("nativeReportShellSetup panicked");
             JNI_FALSE
         }
     }
