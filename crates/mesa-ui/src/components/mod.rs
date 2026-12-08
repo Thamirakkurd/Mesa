@@ -1,8 +1,10 @@
 pub mod app;
+pub mod chat_pane;
 pub mod composer;
 pub mod diagnostics;
 pub mod drawer;
 pub mod header;
+pub mod message;
 pub mod overlay;
 pub mod sheet;
 pub mod spike2_actions;
