@@ -98,9 +98,10 @@ fn split_open_fence(tail: &str) -> (&str, Option<(String, String)>) {
         offset += line.len();
     }
     match open {
-        Some((language, code_start)) => {
-            (&tail[..prose_end], Some((language, tail[code_start..].to_owned())))
-        }
+        Some((language, code_start)) => (
+            &tail[..prose_end],
+            Some((language, tail[code_start..].to_owned())),
+        ),
         None => (tail, None),
     }
 }

@@ -103,7 +103,9 @@ impl Session {
         };
         let run_id = chat.run_id;
         let done = chat.is_done();
-        self.shared.stats.add_chat_tokens(u64::from(batch.token_count));
+        self.shared
+            .stats
+            .add_chat_tokens(u64::from(batch.token_count));
         let _ = self.writer_tx.send(WriterCmd::Delta {
             run_id,
             text: batch.text.clone(),

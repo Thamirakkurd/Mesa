@@ -55,9 +55,8 @@ impl SqliteStore {
 fn init(conn: Connection) -> Result<Connection, StoreError> {
     // An in-memory database reports "memory" instead of "wal". The returned
     // value is informational only, so the checked result is discarded.
-    let _ = conn.pragma_update_and_check(None, "journal_mode", "WAL", |row| {
-        row.get::<_, String>(0)
-    });
+    let _ =
+        conn.pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get::<_, String>(0));
     conn.pragma_update(None, "synchronous", "NORMAL")?;
     conn.pragma_update(None, "foreign_keys", "ON")?;
     conn.execute_batch(schema::MIGRATION)?;
@@ -151,7 +150,9 @@ impl Store for SqliteStore {
             return Ok(0);
         }
         let count = self.pending.len();
-        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         insert_deltas(&tx, &self.pending, now_ms())?;
         tx.commit()?;
         self.pending.clear();
@@ -159,7 +160,9 @@ impl Store for SqliteStore {
     }
 
     fn commit_transition(&mut self, t: &Transition) -> Result<(), StoreError> {
-        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let from = current_status(&tx, t.run_id)?;
         if !can_transition(from, t.to) {
             return Err(StoreError::InvalidTransition {
@@ -182,7 +185,9 @@ impl Store for SqliteStore {
     }
 
     fn mark_stale_running_interrupted(&mut self) -> Result<usize, StoreError> {
-        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let ids = stale_run_ids(&tx)?;
         let now = now_ms() as i64;
         mark_interrupted(&tx, &ids, now)?;

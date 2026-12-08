@@ -26,7 +26,11 @@ impl PtyRing {
 
     /// Append bytes, evicting only already-sent bytes from the front.
     pub fn write(&mut self, bytes: &[u8]) {
-        let overflow = self.buf.len().saturating_add(bytes.len()).saturating_sub(self.cap);
+        let overflow = self
+            .buf
+            .len()
+            .saturating_add(bytes.len())
+            .saturating_sub(self.cap);
         if overflow > 0 {
             let sent = self.buf.len() - self.unsent;
             for _ in 0..overflow.min(sent) {

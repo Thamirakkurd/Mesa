@@ -49,7 +49,9 @@ impl Transport for JniTransport {
         match result {
             Ok(_) => {
                 if take_exception(&mut env) {
-                    Err(TransportError::Host("onDaemonFrame raised an exception".to_owned()))
+                    Err(TransportError::Host(
+                        "onDaemonFrame raised an exception".to_owned(),
+                    ))
                 } else {
                     Ok(())
                 }
@@ -74,7 +76,9 @@ impl Transport for JniTransport {
         match result {
             Ok(_) => {
                 if take_exception(&mut env) {
-                    Err(TransportError::Host("onRendererCrashRequested raised".to_owned()))
+                    Err(TransportError::Host(
+                        "onRendererCrashRequested raised".to_owned(),
+                    ))
                 } else {
                     Ok(())
                 }

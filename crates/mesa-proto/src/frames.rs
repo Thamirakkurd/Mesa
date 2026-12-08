@@ -22,7 +22,9 @@ pub enum ClientBody {
         tokens_per_sec: u32,
         max_tokens: u32,
     },
-    StartPtyFlood { stream_id: u32 },
+    StartPtyFlood {
+        stream_id: u32,
+    },
     StopFlood,
     TriggerSyntheticCrash,
     RequestSnapshot,

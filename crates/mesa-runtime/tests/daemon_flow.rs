@@ -118,7 +118,12 @@ fn pty_credits_pause_and_resume_the_stream() {
     let (_dir, path) = db("pty.sqlite3");
     let daemon = MesaDaemon::start(&path, transport.clone()).unwrap();
     let epoch = daemon.attach_client();
-    send(&daemon, epoch, 1, ClientBody::StartPtyFlood { stream_id: 7 });
+    send(
+        &daemon,
+        epoch,
+        1,
+        ClientBody::StartPtyFlood { stream_id: 7 },
+    );
 
     assert!(wait_for(
         || bodies(&transport).iter().any(|body| matches!(

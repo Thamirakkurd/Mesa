@@ -22,7 +22,9 @@ fn push_delta_buffers_without_writing() {
 #[test]
 fn flush_deltas_writes_and_clears() {
     let mut store = SqliteStore::open_in_memory().unwrap();
-    store.commit_transition(&transition(1, RunStatus::Running)).unwrap();
+    store
+        .commit_transition(&transition(1, RunStatus::Running))
+        .unwrap();
     store.push_delta(1, "a");
     store.push_delta(1, "b");
     assert_eq!(store.flush_deltas().unwrap(), 2);
@@ -36,10 +38,14 @@ fn flush_deltas_writes_and_clears() {
 #[test]
 fn commit_transition_preserves_delta_order() {
     let mut store = SqliteStore::open_in_memory().unwrap();
-    store.commit_transition(&transition(1, RunStatus::Running)).unwrap();
+    store
+        .commit_transition(&transition(1, RunStatus::Running))
+        .unwrap();
     store.push_delta(1, "first");
     store.push_delta(1, "second");
-    store.commit_transition(&transition(1, RunStatus::Completed)).unwrap();
+    store
+        .commit_transition(&transition(1, RunStatus::Completed))
+        .unwrap();
     assert_eq!(store.pending_len(), 0);
     assert_eq!(
         store.debug_event_kinds(1).unwrap(),
@@ -50,8 +56,12 @@ fn commit_transition_preserves_delta_order() {
 #[test]
 fn invalid_transition_keeps_pending_and_writes_nothing() {
     let mut store = SqliteStore::open_in_memory().unwrap();
-    store.commit_transition(&transition(1, RunStatus::Running)).unwrap();
-    store.commit_transition(&transition(1, RunStatus::Completed)).unwrap();
+    store
+        .commit_transition(&transition(1, RunStatus::Running))
+        .unwrap();
+    store
+        .commit_transition(&transition(1, RunStatus::Completed))
+        .unwrap();
     store.push_delta(1, "late");
     let err = store
         .commit_transition(&transition(1, RunStatus::Running))
@@ -84,7 +94,9 @@ fn crash_recovery_marks_running_interrupted() {
     let path = dir.path().join("mesa.sqlite3");
     {
         let mut store = SqliteStore::open(&path).unwrap();
-        store.commit_transition(&transition(7, RunStatus::Running)).unwrap();
+        store
+            .commit_transition(&transition(7, RunStatus::Running))
+            .unwrap();
         store.push_delta(7, "flushed ");
         store.flush_deltas().unwrap();
         store.push_delta(7, "lost on crash");
@@ -101,7 +113,9 @@ fn crash_recovery_marks_running_interrupted() {
 #[test]
 fn snapshot_includes_unflushed_pending_text() {
     let mut store = SqliteStore::open_in_memory().unwrap();
-    store.commit_transition(&transition(3, RunStatus::Running)).unwrap();
+    store
+        .commit_transition(&transition(3, RunStatus::Running))
+        .unwrap();
     store.push_delta(3, "persisted ");
     store.flush_deltas().unwrap();
     store.push_delta(3, "pending");
