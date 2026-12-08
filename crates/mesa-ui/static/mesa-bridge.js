@@ -18,6 +18,13 @@
   var LANE_PTY = 1;
   var LANE_ACK = 2;
 
+  var KEY_ESC = String.fromCharCode(27);
+  var KEY_TAB = String.fromCharCode(9);
+  var KEY_NUL = String.fromCharCode(0);
+  // @[\]^_ in char-code form so this file stays free of backslash escapes.
+  var CTRL_PUNCT = String.fromCharCode(64, 91, 92, 93, 94, 95);
+  var CHAT_SCROLLERS = ['chat-scroller', 'stress-scroller', 'chat-viewport'];
+
   var state = {
     port: null,
     epoch: 0,
@@ -37,7 +44,9 @@
     fps: 0,
     msgPerSec: 0,
     ptyBytesPerSec: 0,
-    pinned: {}
+    pinned: {},
+    ctrlArmed: false,
+    imeAnimating: false
   };
 
   var framesAtSample = 0;
@@ -175,16 +184,22 @@
     }
     var term = new Terminal({
       scrollback: 5000,
-      fontSize: 12,
+      fontSize: 13,
       fontFamily: 'ui-monospace, Menlo, monospace',
       theme: {
-        background: '#FFFFFF',
-        foreground: '#1F1E1D',
-        cursor: '#1F1E1D'
+        background: '#0D0F10',
+        foreground: '#E6E8EA',
+        cursor: '#22C55E',
+        selection: 'rgba(34,197,94,0.30)'
       }
     });
     state.term = term;
     state.term.onData(function (s) {
+      var mapped = ctrlMapped(s);
+      if (mapped !== null) {
+        s = mapped;
+        disarmCtrl();
+      }
       if (state.onTermInput) state.onTermInput(new TextEncoder().encode(s));
     });
     state.term.onResize(function (sz) {
@@ -222,7 +237,9 @@
   }
 
   function fitTerminal() {
-    if (!state.term || !state.fitAddon) {
+    // During an IME transition the WebView resizes every frame; fitting there
+    // would emit a TIOCSWINSZ storm. The 'end' phase fits exactly once.
+    if (state.imeAnimating || !state.term || !state.fitAddon) {
       return;
     }
     var wasAtBottom = isTermAtBottom();
@@ -265,25 +282,168 @@
     window.visualViewport.addEventListener('resize', scheduleFit);
   }
 
-  /* ---- insets and chat scroll pinning ---------------------------------- */
+  /* ---- mobile accessory keys (Ctrl + arrow keys) ----------------------- */
 
-  function stickChatBottom(id) {
+  function ctrlMapped(s) {
+    if (!state.ctrlArmed || typeof s !== 'string' || s.length !== 1) {
+      return null;
+    }
+    var code = s.charCodeAt(0);
+    var isLetter = (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+    if (isLetter || CTRL_PUNCT.indexOf(s) >= 0) {
+      return String.fromCharCode(code & 31);
+    }
+    if (s === ' ') {
+      return KEY_NUL;
+    }
+    return null;
+  }
+
+  function disarmCtrl() {
+    state.ctrlArmed = false;
+    var key = document.getElementById('key-ctrl');
+    if (key) key.classList.remove('armed');
+  }
+
+  function termKey(name) {
+    var data = '';
+    var modes = state.term && state.term.modes;
+    var appCursor = !!(modes && modes.applicationCursorKeysMode);
+    if (name === 'esc') {
+      data = KEY_ESC;
+    } else if (name === 'tab') {
+      data = KEY_TAB;
+    } else if (name === 'up') {
+      data = appCursor ? KEY_ESC + 'OA' : KEY_ESC + '[A';
+    } else if (name === 'down') {
+      data = appCursor ? KEY_ESC + 'OB' : KEY_ESC + '[B';
+    } else if (name === 'left') {
+      data = appCursor ? KEY_ESC + 'OD' : KEY_ESC + '[D';
+    } else if (name === 'right') {
+      data = appCursor ? KEY_ESC + 'OC' : KEY_ESC + '[C';
+    }
+    if (data && state.onTermInput) {
+      state.onTermInput(new TextEncoder().encode(data));
+    }
+    disarmCtrl();
+  }
+
+  function toggleCtrl() {
+    state.ctrlArmed = !state.ctrlArmed;
+    var key = document.getElementById('key-ctrl');
+    if (key) {
+      if (state.ctrlArmed) key.classList.add('armed');
+      else key.classList.remove('armed');
+    }
+    return state.ctrlArmed;
+  }
+
+  function focusTerminal() {
+    if (state.term) {
+      try { state.term.focus(); } catch (ignored) { /* not open yet */ }
+    }
+  }
+
+  /* ---- clipboard and fenced-code copy button --------------------------- */
+
+  function legacyCopy(text) {
+    var area = document.createElement('textarea');
+    area.value = text;
+    area.setAttribute('readonly', '');
+    area.style.position = 'fixed';
+    area.style.top = '-1000px';
+    area.style.opacity = '0';
+    document.body.appendChild(area);
+    area.select();
+    if (area.setSelectionRange) area.setSelectionRange(0, area.value.length);
+    try { document.execCommand('copy'); } catch (ignored) { /* best effort */ }
+    document.body.removeChild(area);
+  }
+
+  function copyText(text) {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      try {
+        navigator.clipboard.writeText(text).catch(function () { legacyCopy(text); });
+        return;
+      } catch (ignored) { /* fall through to the textarea fallback */ }
+    }
+    legacyCopy(text);
+  }
+
+  document.addEventListener('click', function (event) {
+    var target = event.target;
+    var button = target && target.closest ? target.closest('.code-copy') : null;
+    if (!button) return;
+    event.preventDefault();
+    var block = button.closest('.code-block');
+    var code = block ? block.querySelector('pre code') : null;
+    copyText(code ? code.textContent : '');
+    var original = button.textContent;
+    button.textContent = 'Copied';
+    window.setTimeout(function () { button.textContent = original; }, 1200);
+  });
+
+  // Prevent mousedown from stealing xterm/IME focus on the accessory key bar
+  // and on any element explicitly marked no-blur.
+  document.addEventListener('mousedown', function (event) {
+    var target = event.target;
+    if (target && target.closest && target.closest('.keybar, .no-blur')) {
+      event.preventDefault();
+    }
+  }, true);
+
+  /* ---- chat scroll pinning --------------------------------------------- */
+
+  function installChatScroll(id) {
     var el = document.getElementById(id);
-    if (!el) {
-      return;
+    if (!el) return null;
+    if (state.pinned[id] === undefined) state.pinned[id] = true;
+    if (!el.dataset.mesaScrollTracked) {
+      el.dataset.mesaScrollTracked = '1';
+      el.addEventListener('scroll', function () {
+        state.pinned[id] = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
+        if (el.parentElement) {
+          el.parentElement.dataset.scrolledUp = state.pinned[id] ? '0' : '1';
+        }
+      });
     }
-    if (!el.dataset.mesaTracked) {
-      el.dataset.mesaTracked = '1';
-      el.addEventListener('scroll', function () { stickChatBottom(id); });
+    return el;
+  }
+
+  function chatAfterRender(id) {
+    var el = installChatScroll(id);
+    if (el && state.pinned[id] !== false) {
+      el.scrollTop = el.scrollHeight;
     }
-    state.pinned[id] = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
+  }
+
+  function scrollChatToBottom(id) {
+    var el = installChatScroll(id);
+    state.pinned[id] = true;
+    if (!el) return;
+    if (el.parentElement) el.parentElement.dataset.scrolledUp = '0';
+    el.scrollTop = el.scrollHeight;
   }
 
   function repinChat() {
-    var el = document.getElementById('chat-viewport');
-    if (el && state.pinned['chat-viewport']) {
-      el.scrollTop = el.scrollHeight;
+    var ids = CHAT_SCROLLERS.slice();
+    for (var key in state.pinned) {
+      if (Object.prototype.hasOwnProperty.call(state.pinned, key) && ids.indexOf(key) < 0) {
+        ids.push(key);
+      }
     }
+    for (var i = 0; i < ids.length; i++) {
+      if (state.pinned[ids[i]] === false) continue;
+      var el = document.getElementById(ids[i]);
+      if (el) el.scrollTop = el.scrollHeight;
+    }
+  }
+
+  function autosizeTextarea(id) {
+    var el = document.getElementById(id);
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = Math.min(el.scrollHeight, 160) + 'px';
   }
 
   /* ---- view preference (survives a renderer crash/reload) -------------- */
@@ -311,12 +471,16 @@
       return;
     }
     if (phase === 'progress') {
+      state.imeAnimating = true;
       root.style.setProperty('--ime', ime + 'px');
-    } else {
-      root.style.setProperty('--ime', ime + 'px');
-      root.style.setProperty('--ime-committed', ime + 'px');
       repinChat();
+      return;
     }
+    state.imeAnimating = false;
+    root.style.setProperty('--ime', ime + 'px');
+    root.style.setProperty('--ime-committed', ime + 'px');
+    repinChat();
+    scheduleFit();
   }
 
   /* ---- frame-rate and throughput sampling ------------------------------ */
@@ -351,7 +515,13 @@
     attachTerminal: attachTerminal,
     fitTerminal: fitTerminal,
     resetTerminal: resetTerminal,
-    stickChatBottom: stickChatBottom,
+    chatAfterRender: chatAfterRender,
+    scrollChatToBottom: scrollChatToBottom,
+    copyText: copyText,
+    termKey: termKey,
+    toggleCtrl: toggleCtrl,
+    focusTerminal: focusTerminal,
+    autosizeTextarea: autosizeTextarea,
     setInsets: setInsets,
     loadPref: loadPref,
     savePref: savePref,

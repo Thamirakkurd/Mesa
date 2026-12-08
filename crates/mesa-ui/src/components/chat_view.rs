@@ -9,7 +9,7 @@ pub fn ChatView(model: Signal<ChatModel>, visible: bool) -> Element {
     use_effect(move || {
         // Reading the model makes this effect re-run after every coalesced tick.
         let _runs = model.read().runs.len();
-        bridge::stick_chat_bottom("chat-viewport");
+        bridge::chat_after_render("chat-viewport");
     });
     let runs = model.read();
     let tail_index = runs.runs.len().saturating_sub(1);

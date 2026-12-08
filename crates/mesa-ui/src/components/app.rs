@@ -6,6 +6,7 @@ use dioxus::prelude::*;
 use gloo_timers::future::TimeoutFuture;
 use mesa_proto::{DaemonBody, DaemonFrame, ProcHealth};
 
+use crate::app_model::AppModel;
 use crate::bridge::{self, Inbox};
 use crate::chat::ChatModel;
 use crate::components::chat_view::ChatView;
@@ -14,6 +15,15 @@ use crate::components::switcher::{Switcher, View};
 use crate::components::telemetry::Telemetry;
 use crate::components::terminal_view::TerminalView;
 use crate::state::Telemetry as TelemetryState;
+
+/// Signal bundle carried through the coalescing loop into `apply_frame`.
+#[derive(Clone, Copy)]
+struct Stores {
+    chat: Signal<ChatModel>,
+    stats: Signal<TelemetryState>,
+    health: Signal<Option<ProcHealth>>,
+    app: Signal<AppModel>,
+}
 
 #[component]
 pub fn App() -> Element {
@@ -26,20 +36,28 @@ pub fn App() -> Element {
     let chat = use_signal(ChatModel::default);
     let stats = use_signal(TelemetryState::default);
     let health = use_signal(|| None::<ProcHealth>);
+    let app = use_signal(AppModel::from_prefs);
     let view = use_signal(|| View::from_pref(bridge::load_view_pref()));
 
     // One 30 Hz coalescing loop drains the inbox and repaints the signals.
     use_future(move || {
         let inbox = inbox.clone();
-        let mut loop_chat = chat;
-        let mut loop_stats = stats;
-        let mut loop_health = health;
+        let loop_chat = chat;
+        let loop_stats = stats;
+        let loop_health = health;
+        let loop_app = app;
         async move {
             loop {
                 TimeoutFuture::new(33).await;
                 let batch: Vec<DaemonFrame> = inbox.borrow_mut().drain(..).collect();
+                let stores = Stores {
+                    chat: loop_chat,
+                    stats: loop_stats,
+                    health: loop_health,
+                    app: loop_app,
+                };
                 for frame in batch {
-                    apply_frame(frame, &mut loop_chat, &mut loop_stats, &mut loop_health);
+                    apply_frame(frame, &stores);
                 }
                 loop_stats
                     .write()
@@ -62,21 +80,23 @@ pub fn App() -> Element {
     }
 }
 
-fn apply_frame(
-    frame: DaemonFrame,
-    chat: &mut Signal<ChatModel>,
-    stats: &mut Signal<TelemetryState>,
-    health: &mut Signal<Option<ProcHealth>>,
-) {
+fn apply_frame(frame: DaemonFrame, stores: &Stores) {
     match frame.body {
-        DaemonBody::StateSnapshot(snapshot) => chat.write().apply_snapshot(snapshot),
-        DaemonBody::ChatDeltaBatch(batch) => chat.write().apply_batch(batch),
-        DaemonBody::StatsTick(tick) => stats.write().apply_stats(tick),
+        DaemonBody::StateSnapshot(snapshot) => stores.chat.write().apply_snapshot(snapshot),
+        DaemonBody::ChatDeltaBatch(batch) => stores.chat.write().apply_batch(batch),
+        DaemonBody::StatsTick(tick) => stores.stats.write().apply_stats(tick),
         // Lane 1 is written straight into xterm.js by the JS bridge.
         DaemonBody::PtyChunk(_) => {}
-        DaemonBody::ProcHealth(h) => health.set(Some(h)),
+        DaemonBody::ProcHealth(h) => stores.health.set(Some(h)),
         // Handled synchronously in `bridge::install_inbox`.
         DaemonBody::ShellSpawned(_) => {}
-        _ => {}
+        DaemonBody::AppSnapshot(snap) => {
+            stores.health.set(Some(snap.health.clone()));
+            stores.app.write().apply_snapshot(snap);
+        }
+        DaemonBody::MessageCreated(msg) => stores.app.write().apply_created(msg),
+        DaemonBody::StreamDelta(delta) => stores.app.write().apply_delta(delta),
+        DaemonBody::StreamFinished(finished) => stores.app.write().apply_finished(finished),
+        DaemonBody::MessagePage(page) => stores.app.write().apply_page(page),
     }
 }

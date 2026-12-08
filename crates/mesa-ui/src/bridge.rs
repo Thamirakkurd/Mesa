@@ -30,8 +30,20 @@ extern "C" {
     fn js_fit_terminal();
     #[wasm_bindgen(js_namespace = mesaBridge, js_name = resetTerminal)]
     fn js_reset_terminal();
-    #[wasm_bindgen(js_namespace = mesaBridge, js_name = stickChatBottom)]
-    fn js_stick_chat_bottom(id: &str);
+    #[wasm_bindgen(js_namespace = mesaBridge, js_name = copyText)]
+    fn js_copy_text(text: &str);
+    #[wasm_bindgen(js_namespace = mesaBridge, js_name = chatAfterRender)]
+    fn js_chat_after_render(id: &str);
+    #[wasm_bindgen(js_namespace = mesaBridge, js_name = scrollChatToBottom)]
+    fn js_scroll_chat_to_bottom(id: &str);
+    #[wasm_bindgen(js_namespace = mesaBridge, js_name = termKey)]
+    fn js_term_key(name: &str);
+    #[wasm_bindgen(js_namespace = mesaBridge, js_name = toggleCtrl)]
+    fn js_toggle_ctrl() -> bool;
+    #[wasm_bindgen(js_namespace = mesaBridge, js_name = focusTerminal)]
+    fn js_focus_terminal();
+    #[wasm_bindgen(js_namespace = mesaBridge, js_name = autosizeTextarea)]
+    fn js_autosize_textarea(id: &str);
     #[wasm_bindgen(js_namespace = mesaBridge, js_name = loadPref)]
     fn load_pref(key: &str) -> Option<String>;
     #[wasm_bindgen(js_namespace = mesaBridge, js_name = savePref)]
@@ -165,9 +177,55 @@ pub fn save_view_pref(v: &str) {
     save_pref(VIEW_PREF_KEY, v);
 }
 
-/// Record whether the chat viewport is currently pinned to the bottom.
-pub fn stick_chat_bottom(id: &str) {
-    js_stick_chat_bottom(id);
+/// Copy plain text through the browser clipboard bridge.
+#[allow(dead_code)]
+pub fn copy_text(text: &str) {
+    js_copy_text(text);
+}
+
+/// Install/refresh the chat scroller listener and pin it when appropriate.
+pub fn chat_after_render(id: &str) {
+    js_chat_after_render(id);
+}
+
+/// Pin a chat scroller and jump it to the newest message.
+#[allow(dead_code)]
+pub fn scroll_chat_to_bottom(id: &str) {
+    js_scroll_chat_to_bottom(id);
+}
+
+/// Send one accessory-key sequence into the shell PTY.
+#[allow(dead_code)]
+pub fn term_key(name: &str) {
+    js_term_key(name);
+}
+
+/// Arm or disarm the Ctrl modifier; returns the new armed state.
+#[allow(dead_code)]
+pub fn toggle_ctrl() -> bool {
+    js_toggle_ctrl()
+}
+
+/// Give xterm.js keyboard focus after using a mobile accessory key.
+#[allow(dead_code)]
+pub fn focus_terminal() {
+    js_focus_terminal();
+}
+
+/// Grow a composer textarea to fit its content, capped by the bridge.
+#[allow(dead_code)]
+pub fn autosize_textarea(id: &str) {
+    js_autosize_textarea(id);
+}
+
+/// Read a non-secret preference from localStorage.
+pub fn pref(key: &str) -> Option<String> {
+    load_pref(key)
+}
+
+/// Write a non-secret preference to localStorage.
+pub fn set_pref(key: &str, value: &str) {
+    save_pref(key, value);
 }
 
 /// Counters sampled from the JS rAF loop.

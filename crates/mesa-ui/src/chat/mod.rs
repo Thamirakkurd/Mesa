@@ -8,6 +8,7 @@ use mesa_proto::{ChatDeltaBatch, RunSnapshot, RunStatus, StateSnapshot};
 pub use self::blocks::{StreamingDoc, TailView};
 
 const LATENCY_WINDOW: u64 = 60;
+const STRESS_BLOCK_CAP: usize = 300;
 
 #[derive(Debug, Clone)]
 pub struct RunView {
@@ -58,7 +59,7 @@ impl ChatModel {
 }
 
 fn snapshot_run(snapshot: RunSnapshot) -> RunView {
-    let mut doc = StreamingDoc::default();
+    let mut doc = StreamingDoc::capped(STRESS_BLOCK_CAP);
     doc.push(&snapshot.text);
     RunView {
         run_id: snapshot.run_id,
@@ -71,6 +72,6 @@ fn new_run(run_id: u64) -> RunView {
     RunView {
         run_id,
         status: RunStatus::Running,
-        doc: StreamingDoc::default(),
+        doc: StreamingDoc::capped(STRESS_BLOCK_CAP),
     }
 }
