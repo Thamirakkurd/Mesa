@@ -5,7 +5,9 @@ all-features = false
 multiple-versions = "allow"
 wildcards = "allow"
 deny = [
-  { crate = "jni", wrappers = ["mesa-runtime"] },
+  # dioxus-asset-resolver and manganis pull jni under cfg(target_os = "android")
+  # inside dioxus; mesa-ui only targets wasm32-unknown-unknown, where they are unused.
+  { crate = "jni", wrappers = ["mesa-runtime", "dioxus-asset-resolver", "manganis"] },
   { crate = "nix", wrappers = ["mesa-runtime"] },
   { crate = "dioxus", wrappers = ["mesa-ui"] },
 ]
