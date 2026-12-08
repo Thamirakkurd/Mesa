@@ -44,7 +44,9 @@ pub fn start_io(master: BorrowedFd<'_>) -> io::Result<ShellIo> {
 impl ShellIo {
     /// Queue keystrokes for the writer; returns false once the session closed.
     pub fn send_input(&self, bytes: Vec<u8>) -> bool {
-        self.input_tx.as_ref().is_some_and(|tx| tx.send(bytes).is_ok())
+        self.input_tx
+            .as_ref()
+            .is_some_and(|tx| tx.send(bytes).is_ok())
     }
 
     /// Stop the writer (dropping its sender) and detach the reader.
@@ -65,6 +67,9 @@ fn read_loop(fd: File, tx: Sender<Vec<u8>>) {
     loop {
         // SAFETY: raw is an owned fd; buf has SHELL_READ_CHUNK writable bytes.
         let n = unsafe { libc::read(raw, buf.as_mut_ptr().cast(), buf.len()) };
+        if n < 0 && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+            continue;
+        }
         if n <= 0 {
             break;
         }

@@ -20,7 +20,7 @@ object RootfsInstaller {
         val dest = File(ctx.filesDir, "rootfs")
         val marker = File(dest, ".mesa-rootfs")
         try {
-            if (marker.readText().trim() != ROOTFS_VERSION) {
+            if (!marker.isFile || marker.readText().trim() != ROOTFS_VERSION) {
                 Log.i(TAG, "installing rootfs $ROOTFS_VERSION from $ASSET")
                 val tar = File(ctx.cacheDir, "rootfs.tar.gz")
                 ctx.assets.open(ASSET).use { input ->

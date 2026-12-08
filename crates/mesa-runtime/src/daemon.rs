@@ -17,8 +17,8 @@ use crate::config::{INBOUND_CAPACITY, OUTBOUND_CAPACITY};
 use crate::error::DaemonError;
 use crate::host::{HostStatus, OsExitReason};
 use crate::session::{Session, SessionCmd};
-use crate::shell::ShellLauncher;
 use crate::shared::Shared;
+use crate::shell::ShellLauncher;
 use crate::transport::Transport;
 use crate::writer::{spawn_writer, WriterCmd};
 

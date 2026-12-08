@@ -41,7 +41,11 @@ pub fn descendants_of(stats: &[ProcStat], root: u32) -> Vec<u32> {
 
 /// PIDs sharing the given session id.
 pub fn session_members(stats: &[ProcStat], sid: i32) -> Vec<u32> {
-    stats.iter().filter(|s| s.session == sid).map(|s| s.pid).collect()
+    stats
+        .iter()
+        .filter(|s| s.session == sid)
+        .map(|s| s.pid)
+        .collect()
 }
 
 /// PRoot's tracer executable names; every other descendant is a tracee.

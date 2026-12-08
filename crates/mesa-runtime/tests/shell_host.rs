@@ -104,7 +104,7 @@ fn stdin_reaches_the_shell() {
 
 #[test]
 fn teardown_kills_nested_jobs_and_reaps_the_leader() {
-    let mut session = start(&["-c", "sleep 30 & sleep 30"]);
+    let session = start(&["-c", "sleep 30 & sleep 30"]);
     let pid = session.pid;
     thread::sleep(Duration::from_millis(50));
 
@@ -121,7 +121,7 @@ fn teardown_kills_nested_jobs_and_reaps_the_leader() {
 
 #[test]
 fn resize_applies_a_new_window_size() {
-    let mut session = start(&["-i"]);
+    let session = start(&["-i"]);
     assert!(session.resize(100, 30).is_ok());
     let _ = session.terminate(ReapMode::TrackedOnly);
 }

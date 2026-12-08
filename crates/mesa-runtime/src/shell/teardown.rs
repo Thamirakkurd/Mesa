@@ -28,7 +28,7 @@ pub fn teardown(pid: i32, mode: ReapMode) -> TeardownReport {
     let started = Instant::now();
     let mut report = TeardownReport::default();
     for sig in [libc::SIGHUP, libc::SIGTERM, libc::SIGKILL] {
-        let (all, live) = session_snapshot(pid);
+        let (all, _) = session_snapshot(pid);
         if signal_group(pid, sig, &all) {
             report.signalled += 1;
         }
@@ -72,11 +72,14 @@ fn signal_group(pgid: i32, sig: libc::c_int, members: &[u32]) -> bool {
 fn wait_stage(pid: i32, mode: ReapMode, report: &mut TeardownReport) -> bool {
     let deadline = Instant::now() + TEARDOWN_STAGE_WAIT;
     loop {
-        report.exits.extend(reap(mode, &[pid]));
         let (all, live) = session_snapshot(pid);
         if group_gone(pid, &all, &live) {
+            // The leader may have become a zombie between the previous reap and
+            // this snapshot; collect it before declaring the stage finished.
+            report.exits.extend(reap(mode, &[pid]));
             return true;
         }
+        report.exits.extend(reap(mode, &[pid]));
         if Instant::now() >= deadline {
             return false;
         }

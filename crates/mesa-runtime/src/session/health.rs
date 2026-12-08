@@ -3,14 +3,12 @@
 //! Both ticks run on the session actor's `biased` select behind the command and
 //! inbound lanes, so control frames are never starved by telemetry work.
 
-use std::time::Instant;
-
-use mesa_core::ProcEventKind;
 use mesa_proto::{DaemonBody, ProcHealth};
+use tokio::time::Instant;
 
 use super::Session;
 use crate::procmon::{daemon_pid, host_page_size, summarize};
-use crate::shell::reap::{reap, ExitKind};
+use crate::shell::reap::reap;
 
 impl Session {
     /// Rescan `/proc`, refresh CPU/peak counters and publish one health frame.
@@ -46,18 +44,13 @@ impl Session {
         let shell_pid = self.shell.as_ref().map(|shell| shell.pid);
 
         for record in reap(self.reap_mode, tracked) {
-            if matches!(record.kind, ExitKind::Signaled(libc::SIGKILL)) {
-                self.health.unexpected_sigkills += 1;
-                self.write_proc_event(
-                    ProcEventKind::UnexpectedSigkill,
-                    record.pid as u32,
-                    i64::from(libc::SIGKILL),
-                    "unexpected SIGKILL",
-                );
-            }
             if shell_pid == Some(record.pid) {
                 let shell = self.shell.take().expect("shell exit reaped once");
                 self.finish_shell_exit(shell, Some(record)).await;
+            } else {
+                // Non-leader exits never reach `finish_shell_exit`; account
+                // their SIGKILLs here so no reaped record is silently dropped.
+                self.note_unexpected_sigkill(Some(&record));
             }
         }
     }

@@ -210,6 +210,10 @@
     try { state.fitAddon.fit(); } catch (ignored) { /* host hidden */ }
   }
 
+  // Device rotation changes the WebView viewport but not xterm's own layout;
+  // refitting emits PtyResize -> TIOCSWINSZ -> SIGWINCH to the shell.
+  window.addEventListener('resize', fitTerminal);
+
   /* ---- insets and chat scroll pinning ---------------------------------- */
 
   function stickChatBottom(id) {

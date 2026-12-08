@@ -56,7 +56,7 @@ fn build_proot_plan(
     tmp_dir: &Path,
     no_seccomp: bool,
 ) -> io::Result<ExecPlan> {
-    let mut argv = vec![
+    let argv = vec![
         c_path(proot)?,
         c_arg("--kill-on-exit")?,
         c_arg("--link2symlink")?,
@@ -133,7 +133,10 @@ mod tests {
     use super::{build_exec_plan, LaunchOptions, ShellLauncher};
 
     fn text(values: &[CString]) -> Vec<String> {
-        values.iter().map(|v| v.to_string_lossy().into_owned()).collect()
+        values
+            .iter()
+            .map(|v| v.to_string_lossy().into_owned())
+            .collect()
     }
 
     fn proot() -> ShellLauncher {

@@ -114,12 +114,18 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun attach(attempt: Int = 0) {
-        if (MesaNative.nativeAttachClient() != 0L) return
-        if (attempt >= MAX_ATTACH_RETRIES) {
-            Log.e(TAG, "daemon attach never became ready")
+        if (MesaNative.nativeAttachClient() == 0L) {
+            if (attempt >= MAX_ATTACH_RETRIES) {
+                Log.e(TAG, "daemon attach never became ready")
+                return
+            }
+            webView?.postDelayed({ attach(attempt + 1) }, RETRY_DELAY_MS)
             return
         }
-        webView?.postDelayed({ attach(attempt + 1) }, RETRY_DELAY_MS)
+        // The daemon may have started after onStart/onResume's early reports
+        // were dropped; mirror current lifecycle flags now that it can accept
+        // them so the first HUD frame is not stuck with stale defaults.
+        reportHost(true)
     }
 
     private fun recover(dead: WebView) {

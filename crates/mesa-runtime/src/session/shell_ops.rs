@@ -113,8 +113,7 @@ impl Session {
             return;
         };
         let pid = shell.pid;
-        let mode = self.reap_mode;
-        let record = tokio::task::block_in_place(|| wait_for_exit(mode, pid));
+        let record = tokio::task::block_in_place(|| wait_for_exit(pid));
         self.finish_shell_exit(shell, record).await;
     }
 
@@ -124,20 +123,23 @@ impl Session {
         shell: ShellSession,
         record: Option<ExitRecord>,
     ) {
-        let (code, description) = exit_outcome(record);
+        let pid = shell.pid;
         let retry = is_seccomp_fallback(record, &shell);
+        let (code, description) = exit_outcome(record);
+        self.note_unexpected_sigkill(record.as_ref());
+        // The leader is gone: close its pumps and disarm `Drop`'s killpg so a
+        // clean exit never signals an already-reaped process group. If no exit
+        // status was observed, keep the Drop fallback as a last-resort cleanup.
+        if record.is_some() {
+            shell.disarm();
+        }
         let description = if retry {
             "SIGSYS under seccomp; respawned with PROOT_NO_SECCOMP=1".to_owned()
         } else {
             description
         };
         self.health.last_shell_exit = description.clone();
-        self.write_proc_event(
-            ProcEventKind::ShellExited,
-            shell.pid as u32,
-            code,
-            &description,
-        );
+        self.write_proc_event(ProcEventKind::ShellExited, pid as u32, code, &description);
         self.note_sessions_stopped();
         if retry {
             let (stream_id, cols, rows) = (self.shell_stream_id, self.shell_cols, self.shell_rows);
@@ -145,6 +147,23 @@ impl Session {
         } else {
             self.emit_health().await;
         }
+    }
+
+    /// Account one unsolicited `SIGKILL`; teardown exits never reach this path.
+    pub(super) fn note_unexpected_sigkill(&mut self, record: Option<&ExitRecord>) {
+        let Some(record) = record else {
+            return;
+        };
+        if !matches!(record.kind, ExitKind::Signaled(libc::SIGKILL)) {
+            return;
+        }
+        self.health.unexpected_sigkills += 1;
+        self.write_proc_event(
+            ProcEventKind::UnexpectedSigkill,
+            record.pid as u32,
+            i64::from(libc::SIGKILL),
+            "unexpected SIGKILL",
+        );
     }
 
     fn note_sessions_stopped(&self) {
@@ -223,11 +242,14 @@ fn is_seccomp_fallback(record: Option<ExitRecord>, shell: &ShellSession) -> bool
         && shell.started.elapsed() < SECCOMP_FALLBACK_WINDOW
 }
 
-/// Poll `waitpid` for up to 200 ms without blocking the Tokio worker directly.
-fn wait_for_exit(mode: ReapMode, pid: i32) -> Option<ExitRecord> {
+/// Poll `waitpid` for one specific child without blocking the Tokio worker.
+///
+/// Always uses `TrackedOnly`: the health tick owns `ReapMode::All` so it can see
+/// every reaped tracee, and reaping `waitpid(-1)` here would steal their records.
+fn wait_for_exit(pid: i32) -> Option<ExitRecord> {
     let started = Instant::now();
     loop {
-        if let Some(record) = reap(mode, &[pid]).into_iter().next() {
+        if let Some(record) = reap(ReapMode::TrackedOnly, &[pid]).into_iter().next() {
             return Some(record);
         }
         if started.elapsed() >= Duration::from_millis(200) {

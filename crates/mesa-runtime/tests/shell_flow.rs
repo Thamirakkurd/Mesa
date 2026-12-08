@@ -177,9 +177,9 @@ fn spawn_without_launcher_reports_unconfigured() {
         },
     );
     assert!(wait_for(
-        || health_frames(&transport).iter().any(|h| {
-            !h.shell_ready && h.last_shell_exit == "launcher not configured"
-        }),
+        || health_frames(&transport)
+            .iter()
+            .any(|h| !h.shell_ready && h.last_shell_exit == "launcher not configured"),
         Duration::from_secs(3),
     ));
     daemon.shutdown();
@@ -252,6 +252,7 @@ fn os_exit_reason_is_seeded_and_only_newer_reports_are_persisted() {
     let transport = Arc::new(RecordingTransport::new());
     let (_dir, path) = db("os_exit_reason.sqlite3");
     let daemon = MesaDaemon::start(&path, transport.clone()).unwrap();
+    daemon.attach_client();
 
     daemon.record_os_exit_reason(OsExitReason {
         reason: 9,

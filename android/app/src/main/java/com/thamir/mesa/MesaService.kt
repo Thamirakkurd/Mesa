@@ -7,7 +7,6 @@ import android.os.Build
 import android.os.IBinder
 import android.util.Log
 import androidx.core.app.NotificationChannelCompat
-import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.ServiceCompat
 import java.io.File
@@ -40,6 +39,10 @@ class MesaService : Service() {
 
         MesaNative.nativeStart(this, File(filesDir, "mesa.db").absolutePath)
         running = true
+        // nativeStart creates the daemon; report lifecycle flags now, because
+        // the Activity's earlier onStart/onResume reports were dropped while
+        // global::current() was still None.
+        MesaNative.nativeReportHostStatus(true, HostStatusProbe.isBatteryExempt(this), true)
         RootfsInstaller.installAsync(this)
         HostStatusProbe.forwardLatestExitReason(this)
     }

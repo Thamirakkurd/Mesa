@@ -14,7 +14,6 @@ pub use reap::{default_reap_mode, ExitKind, ExitRecord, ReapMode};
 pub use spawn::{spawn, SpawnedChild};
 pub use teardown::{teardown, TeardownReport};
 
-use std::io;
 use std::os::fd::{AsFd, OwnedFd};
 use std::time::Instant;
 
@@ -32,7 +31,7 @@ pub struct ShellSession {
 
 impl ShellSession {
     /// Open a PTY, build the exec plan, fork the session leader and start IO.
-    pub fn start(l: &ShellLauncher, o: LaunchOptions) -> io::Result<Self> {
+    pub fn start(l: &ShellLauncher, o: LaunchOptions) -> std::io::Result<Self> {
         let pty = open_pty(o.cols, o.rows)?;
         let plan = build_exec_plan(l, &o)?;
         let child = spawn(&plan, pty)?;
@@ -58,7 +57,7 @@ impl ShellSession {
     }
 
     /// Set the terminal window; the kernel sends `SIGWINCH` to the foreground group.
-    pub fn resize(&self, cols: u16, rows: u16) -> io::Result<()> {
+    pub fn resize(&self, cols: u16, rows: u16) -> std::io::Result<()> {
         set_winsize(self.master.as_fd(), cols, rows)
     }
 
@@ -72,6 +71,12 @@ impl ShellSession {
         self.io.close();
         self.done = true;
         teardown(self.pid, mode)
+    }
+
+    /// Close IO and disarm the `Drop` kill once the leader has been reaped.
+    pub fn disarm(mut self) {
+        self.io.close();
+        self.done = true;
     }
 }
 
