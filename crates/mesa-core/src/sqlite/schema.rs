@@ -18,7 +18,9 @@ CREATE TABLE IF NOT EXISTS events(
 CREATE INDEX IF NOT EXISTS events_run ON events(run_id, id);
 CREATE TABLE IF NOT EXISTS proc_events(
   id INTEGER PRIMARY KEY AUTOINCREMENT,
-  kind TEXT NOT NULL CHECK(kind IN ('shell_spawned','shell_exited','teardown','unexpected_sigkill','os_exit_reason')),
+  kind TEXT NOT NULL CHECK(kind IN (
+    'shell_spawned','shell_exited','teardown','unexpected_sigkill','os_exit_reason'
+  )),
   pid INTEGER NOT NULL,
   code INTEGER NOT NULL,
   detail TEXT NOT NULL,

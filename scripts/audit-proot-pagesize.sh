@@ -61,14 +61,18 @@ else
         echo "ERROR: no arm64 LOADER_ADDRESS found in src/arch.h" >&2
         status=1
     else
-        loader_addr="$(awk '{ for (i = 1; i <= NF; i++) if ($i == "LOADER_ADDRESS") { print $(i + 1); exit } }' <<<"$loader_line")"
+        loader_addr="$(awk '{
+            for (i = 1; i <= NF; i++)
+                if ($i == "LOADER_ADDRESS") { print $(i + 1); exit }
+        }' <<<"$loader_line")"
         if [[ ! "$loader_addr" =~ ^0x[0-9a-fA-F]+$ ]]; then
             echo "ERROR: cannot parse arm64 LOADER_ADDRESS: $loader_addr" >&2
             status=1
         else
             value=$((loader_addr))
             if (( value % 16384 != 0 || value >= 0x8000000000 )); then
-                echo "ERROR: arm64 LOADER_ADDRESS $loader_addr is not 16 KB-aligned or exceeds 39-bit user VA" >&2
+                echo "ERROR: arm64 LOADER_ADDRESS $loader_addr is not 16 KB-aligned " \
+                    "or exceeds 39-bit user VA" >&2
                 status=1
             else
                 echo "verified src/arch.h: arm64 LOADER_ADDRESS $loader_addr ($value)"

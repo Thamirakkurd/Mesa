@@ -52,7 +52,11 @@ object RootfsInstaller {
                 dest.absolutePath,
                 tmp.absolutePath,
             )
-            Log.i(TAG, "shell configured=$configured rootfs=${dest.absolutePath} tmp=${tmp.absolutePath}")
+            Log.i(
+                TAG,
+                "shell configured=$configured rootfs=${dest.absolutePath} " +
+                    "tmp=${tmp.absolutePath}",
+            )
         } catch (err: IOException) {
             Log.e(TAG, "rootfs install failed: ${err.message}")
         }

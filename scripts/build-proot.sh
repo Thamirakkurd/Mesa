@@ -93,7 +93,8 @@ bash "$SCRIPT_DIR/audit-proot-pagesize.sh" "$PROOT_SRC"
 cd "$PROOT_SRC"
 # Scope the edit to the single loader LDFLAGS define; the trailing comma must
 # be the current end of that line for this pin.
-sed -i '/^LOADER_LDFLAGS\$1 *+=/ s/,-z,noexecstack$/,-z,noexecstack,-z,max-page-size=16384,-z,common-page-size=16384/' \
+PAGE_FLAGS='-z,max-page-size=16384,-z,common-page-size=16384'
+sed -i "/^LOADER_LDFLAGS\\\$1 *+=/ s/,-z,noexecstack\$/,-z,noexecstack,$PAGE_FLAGS/" \
     src/GNUmakefile
 if ! grep -q 'max-page-size=16384' src/GNUmakefile; then
     echo "ERROR: failed to patch loader 16 KB link flags" >&2

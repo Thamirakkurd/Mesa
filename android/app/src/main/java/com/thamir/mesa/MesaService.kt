@@ -89,7 +89,8 @@ class MesaService : Service() {
         activeSessions = count
         keeper.update(count)
         try {
-            NotificationManagerCompat.from(this).notify(NOTIFICATION_ID, keeper.buildNotification(count))
+            NotificationManagerCompat.from(this)
+                .notify(NOTIFICATION_ID, keeper.buildNotification(count))
         } catch (err: SecurityException) {
             // Notifications may be denied; the FGS itself stays alive.
             Log.w(TAG, "cannot update notification: ${err.message}")
