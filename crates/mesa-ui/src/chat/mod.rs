@@ -5,7 +5,7 @@ mod blocks;
 use js_sys::Date;
 use mesa_proto::{ChatDeltaBatch, RunSnapshot, RunStatus, StateSnapshot};
 
-pub use self::blocks::{Block, StreamingDoc, TailView};
+pub use self::blocks::{StreamingDoc, TailView};
 
 const LATENCY_WINDOW: u64 = 60;
 
@@ -48,7 +48,7 @@ impl ChatModel {
     }
 
     fn note_latency(&mut self, sample: f64) {
-        if !sample.is_finite() || sample < 0.0 || sample > 60_000.0 {
+        if !sample.is_finite() || !(0.0..=60_000.0).contains(&sample) {
             return;
         }
         self.latency_samples += 1;
