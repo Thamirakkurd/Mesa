@@ -1,9 +1,9 @@
 package com.thamir.mesa
 
 import android.view.View
-import android.view.WindowInsetsAnimationCompat
 import android.webkit.WebView
 import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsAnimationCompat
 import androidx.core.view.WindowInsetsCompat
 
 /** Pushes CSS-px insets to the bridge; consumes system insets at the root. */
@@ -47,7 +47,13 @@ class InsetsBridge(private val root: View, private val activeWebView: () -> WebV
     }
 
     private fun applyInsets(insets: WindowInsetsCompat) {
-        push(insets, "apply", includeIme = !imeAnimating)
+        if (imeAnimating) {
+            // Bars may change mid-animation, but pushing ime here would reset
+            // both --ime and --ime-committed and snap the composer mid-flight.
+            push(insets, "bars", includeIme = false)
+        } else {
+            push(insets, "apply", includeIme = true)
+        }
     }
 
     private fun push(insets: WindowInsetsCompat, phase: String, includeIme: Boolean) {

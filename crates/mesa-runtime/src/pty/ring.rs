@@ -33,7 +33,7 @@ impl PtyRing {
                 self.buf.pop_front();
             }
         }
-        self.buf.extend_from_slice(bytes);
+        self.buf.extend(bytes);
         self.unsent += bytes.len();
     }
 
@@ -44,7 +44,7 @@ impl PtyRing {
             return Vec::new();
         }
         let start = self.buf.len() - self.unsent;
-        let taken: Vec<u8> = self.buf.drain(start..start + n).collect();
+        let taken: Vec<u8> = self.buf.range(start..start + n).copied().collect();
         self.unsent -= n;
         taken
     }

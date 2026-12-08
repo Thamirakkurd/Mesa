@@ -194,7 +194,7 @@ pre code {
   position: fixed;
   left: 0;
   right: 0;
-  bottom: 0;
+  bottom: var(--ime-committed);
   z-index: 2;
   padding: 0 16px calc(12px + var(--sab));
   pointer-events: none;

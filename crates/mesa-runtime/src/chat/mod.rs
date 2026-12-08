@@ -77,11 +77,14 @@ impl ChatFlood {
 fn tokenize(text: &'static str) -> Vec<&'static str> {
     let mut out = Vec::new();
     let mut start = 0;
-    for (char_no, (idx, ch)) in text.char_indices().enumerate() {
+    let mut char_no = 0usize;
+    for (idx, ch) in text.char_indices() {
         let end = idx + ch.len_utf8();
-        if ch.is_whitespace() || char_no + 1 >= 4 {
+        char_no += 1;
+        if ch.is_whitespace() || char_no >= 4 {
             out.push(&text[start..end]);
             start = end;
+            char_no = 0;
         }
     }
     if start < text.len() {

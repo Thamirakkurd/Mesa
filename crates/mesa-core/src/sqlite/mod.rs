@@ -5,6 +5,7 @@ mod snapshot;
 
 use std::path::Path;
 
+use mesa_proto::StateSnapshot;
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 
 use crate::clock::now_ms;
@@ -188,5 +189,9 @@ impl Store for SqliteStore {
         let count = ids.len();
         tx.commit()?;
         Ok(count)
+    }
+
+    fn load_snapshot(&self) -> Result<StateSnapshot, StoreError> {
+        self.load_snapshot_impl()
     }
 }

@@ -110,7 +110,6 @@ fn render_markdown(src: &str) -> String {
     let mut options = Options::empty();
     options.insert(Options::ENABLE_TABLES);
     options.insert(Options::ENABLE_STRIKETHROUGH);
-    options.insert(Options::ENABLE_FENCED_CODE_BLOCKS);
     let parser = Parser::new_ext(src, options).map(|event| match event {
         Event::Html(text) | Event::InlineHtml(text) => Event::Text(text),
         other => other,
@@ -137,7 +136,7 @@ mod tests {
     #[test]
     fn open_fence_is_exposed_verbatim() {
         let mut doc = StreamingDoc::default();
-        doc.push("Intro\n\n```rust\nfn main() {}\n");
+        doc.push("Intro\n```rust\nfn main() {}\n");
         let tail = doc.tail_view();
         assert!(tail.prose_html.contains("Intro"));
         let (language, code) = tail.open_fence.expect("open fence");

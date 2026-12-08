@@ -50,6 +50,7 @@ class PortBridge : FrameSink {
                 }
             },
         )
+        retirePort(port)
         port = daemonPort
         WebViewCompat.postWebMessage(
             webView,
@@ -67,11 +68,19 @@ class PortBridge : FrameSink {
                 return@post
             }
             val start = System.nanoTime()
-            active.postMessage(WebMessageCompat(frame))
-            val micros = (System.nanoTime() - start) / 1000
-            frames += 1
-            totalMicros += micros
-            maxMicros = maxOf(maxMicros, micros)
+            try {
+                active.postMessage(WebMessageCompat(frame))
+                val micros = (System.nanoTime() - start) / 1000
+                frames += 1
+                totalMicros += micros
+                maxMicros = maxOf(maxMicros, micros)
+            } catch (err: Exception) {
+                // chrome://crash can kill the renderer between the null check
+                // and postMessage; a dead port must not take down this thread.
+                dropped += 1
+                if (port === active) port = null
+                Log.w(TAG, "postMessage failed: ${err.message}")
+            }
             maybeLog()
         }
     }
@@ -81,13 +90,26 @@ class PortBridge : FrameSink {
     }
 
     fun disconnect() {
-        port?.close()
+        val previous = port
         port = null
+        retirePort(previous)
     }
 
     fun quit() {
         disconnect()
         thread.quitSafely()
+    }
+
+    /** Close on the port handler so a dead renderer cannot race the UI thread. */
+    private fun retirePort(previous: WebMessagePortCompat?) {
+        if (previous == null) return
+        bgHandler.post {
+            try {
+                previous.close()
+            } catch (ignored: Exception) {
+                // Already closed by the renderer teardown.
+            }
+        }
     }
 
     private fun maybeLog() {

@@ -24,6 +24,7 @@
     seq: 1,
     onControl: null,
     controlQueue: [],
+    ptyQueue: [],
     term: null,
     fitAddon: null,
     webgl: null,
@@ -69,6 +70,8 @@
     }
     if (epoch > state.epoch) {
       state.epoch = epoch;
+      // A new client epoch invalidates any replay buffered for the old one.
+      state.ptyQueue.length = 0;
       if (state.term) {
         try { state.term.reset(); } catch (ignored) { /* not open yet */ }
       }
@@ -95,11 +98,31 @@
     var bytes = new Uint8Array(data, PTY_OFFSET);
     state.ptyBytes += bytes.length;
     if (state.term) {
-      state.term.write(bytes, function () {
-        sendAck(streamId, bytes.length, epochAtWrite);
-      });
+      writeTerm(streamId, bytes, epochAtWrite);
     } else {
+      // Renderer recovery can replay PTY bytes before TerminalView mounts.
+      // Hold them until attachTerminal instead of dropping/ACKing them early.
+      state.ptyQueue.push({ streamId: streamId, bytes: bytes, epoch: state.epoch });
+      if (state.ptyQueue.length > 256) {
+        var dropped = state.ptyQueue.shift();
+        sendAck(dropped.streamId, dropped.bytes.length, dropped.epoch);
+      }
+    }
+  }
+
+  function writeTerm(streamId, bytes, epochAtWrite) {
+    state.term.write(bytes, function () {
       sendAck(streamId, bytes.length, epochAtWrite);
+    });
+  }
+
+  function flushPtyQueue() {
+    var queued = state.ptyQueue;
+    state.ptyQueue = [];
+    for (var i = 0; i < queued.length; i++) {
+      var chunk = queued[i];
+      // ACK against the current epoch: the daemon re-arms credits on reattach.
+      writeTerm(chunk.streamId, chunk.bytes, state.epoch);
     }
   }
 
@@ -169,6 +192,7 @@
       state.webgl = null;
     }
     fitTerminal();
+    flushPtyQueue();
   }
 
   function fitTerminal() {
@@ -203,6 +227,10 @@
     var root = document.documentElement;
     root.style.setProperty('--sat', sat + 'px');
     root.style.setProperty('--sab', sab + 'px');
+    if (phase === 'bars') {
+      // System bars changed mid-IME-animation: never touch --ime here.
+      return;
+    }
     if (phase === 'progress') {
       root.style.setProperty('--ime', ime + 'px');
     } else {

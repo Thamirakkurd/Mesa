@@ -48,22 +48,37 @@ impl Session {
     }
 
     fn start_chat(&mut self, tokens_per_sec: u32, max_tokens: u32) {
-        let run_id = now_ms();
+        if let Some(active) = self.chat.take() {
+            // A second start must close the previous run before opening a new
+            // one, otherwise two runs stay `Running` in the snapshot.
+            self.finish_chat(active.run_id);
+        }
+        let run_id = self.next_run_id();
         let _ = self.writer_tx.send(WriterCmd::Commit(Transition {
             run_id,
             to: RunStatus::Running,
-            at_ms: run_id,
+            at_ms: now_ms(),
         }));
         self.chat = Some(ChatFlood::new(run_id, tokens_per_sec, max_tokens));
     }
 
+    /// Date-based ids stay increasing even for two starts in one millisecond.
+    fn next_run_id(&mut self) -> u64 {
+        self.last_run_id = self.last_run_id.max(now_ms()) + 1;
+        self.last_run_id
+    }
+
+    fn finish_chat(&self, run_id: u64) {
+        let _ = self.writer_tx.send(WriterCmd::Commit(Transition {
+            run_id,
+            to: RunStatus::Completed,
+            at_ms: now_ms(),
+        }));
+    }
+
     fn stop_flood(&mut self) {
         if let Some(chat) = self.chat.take() {
-            let _ = self.writer_tx.send(WriterCmd::Commit(Transition {
-                run_id: chat.run_id,
-                to: RunStatus::Completed,
-                at_ms: now_ms(),
-            }));
+            self.finish_chat(chat.run_id);
         }
         self.pty.running = false;
     }
@@ -102,11 +117,7 @@ impl Session {
         }))
         .await;
         if done {
-            let _ = self.writer_tx.send(WriterCmd::Commit(Transition {
-                run_id,
-                to: RunStatus::Completed,
-                at_ms: now_ms(),
-            }));
+            self.finish_chat(run_id);
             self.chat = None;
         }
     }

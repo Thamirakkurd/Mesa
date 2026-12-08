@@ -8,7 +8,7 @@ pub enum View {
 }
 
 #[component]
-pub fn Switcher(view: Signal<View>) -> Element {
+pub fn Switcher(mut view: Signal<View>) -> Element {
     rsx! {
         div { class: "segmented",
             button {

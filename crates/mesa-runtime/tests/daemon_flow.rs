@@ -5,11 +5,11 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use mesa_daemon::config::PTY_CREDIT_WINDOW;
+use mesa_daemon::{global, MesaDaemon, RecordingTransport, Transport};
 use mesa_proto::{
     decode_daemon_frame, encode_client_frame, AckCredits, ClientBody, ClientFrame, DaemonBody,
 };
-use mesa_runtime::config::PTY_CREDIT_WINDOW;
-use mesa_runtime::{global, MesaDaemon, RecordingTransport, Transport};
 
 fn wait_for(condition: impl Fn() -> bool, timeout: Duration) -> bool {
     let started = Instant::now();

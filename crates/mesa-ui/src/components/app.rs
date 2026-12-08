@@ -26,19 +26,17 @@ pub fn App() -> Element {
     let stats = use_signal(TelemetryState::default);
     let view = use_signal(|| View::Chat);
 
-    let loop_chat = chat.clone();
-    let loop_stats = stats.clone();
     // One 30 Hz coalescing loop drains the inbox and repaints the signals.
     use_future(move || {
         let inbox = inbox.clone();
-        let loop_chat = loop_chat.clone();
-        let loop_stats = loop_stats.clone();
+        let mut loop_chat = chat;
+        let mut loop_stats = stats;
         async move {
             loop {
                 TimeoutFuture::new(33).await;
                 let batch: Vec<Vec<u8>> = inbox.borrow_mut().drain(..).collect();
                 for bytes in batch {
-                    apply_frame(&bytes, &loop_chat, &loop_stats);
+                    apply_frame(&bytes, &mut loop_chat, &mut loop_stats);
                 }
                 loop_stats
                     .write()
@@ -53,13 +51,13 @@ pub fn App() -> Element {
             Switcher { view }
             Telemetry { stats }
             ChatView { model: chat, visible: chat_visible }
-            TerminalView { visible: !chat_visible }
+            TerminalView { view }
             Composer {}
         }
     }
 }
 
-fn apply_frame(bytes: &[u8], chat: &Signal<ChatModel>, stats: &Signal<TelemetryState>) {
+fn apply_frame(bytes: &[u8], chat: &mut Signal<ChatModel>, stats: &mut Signal<TelemetryState>) {
     let Ok(frame) = decode_daemon_frame(bytes) else {
         return;
     };

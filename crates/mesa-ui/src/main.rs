@@ -6,8 +6,6 @@ mod chat;
 mod components;
 mod state;
 
-use dioxus::prelude::*;
-
 use crate::components::app::App;
 
 fn main() {

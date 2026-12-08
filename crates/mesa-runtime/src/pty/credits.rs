@@ -9,7 +9,10 @@ pub struct CreditWindow {
 
 impl CreditWindow {
     pub fn new(window: u32) -> Self {
-        Self { window, in_flight: 0 }
+        Self {
+            window,
+            in_flight: 0,
+        }
     }
 
     pub fn available(&self) -> u32 {

@@ -31,7 +31,8 @@ if ! grep -q 'mesa-bridge.js' "$INDEX"; then
     exit 1
   }
   INJECT="$(mktemp)"
-  trap 'rm -f "$INJECT"' EXIT
+  TMP="$(mktemp)"
+  trap 'rm -f "$INJECT" "$TMP"' EXIT
   cat > "$INJECT" <<'EOF'
     <link rel="stylesheet" href="/assets/static/xterm.css">
     <link rel="stylesheet" href="/assets/static/mesa.css">
@@ -40,7 +41,28 @@ if ! grep -q 'mesa-bridge.js' "$INDEX"; then
     <script src="/assets/static/addon-webgl.js"></script>
     <script src="/assets/static/mesa-bridge.js"></script>
 EOF
-  sed -i "/<head/r $INJECT" "$INDEX"
+  # Inject immediately after the <head> tag, even in a minified single-line
+  # document; sed's `r` would append after the whole line instead.
+  awk -v inject="$INJECT" '
+    BEGIN {
+      while ((getline line < inject) > 0) { ins = ins line "\n" }
+      close(inject)
+    }
+    {
+      i = index($0, "<head")
+      if (!done && i > 0) {
+        j = index(substr($0, i), ">")
+        cut = i + j - 1
+        print substr($0, 1, cut)
+        printf "%s", ins
+        print substr($0, cut + 1)
+        done = 1
+      } else {
+        print
+      }
+    }
+  ' "$INDEX" > "$TMP"
+  mv "$TMP" "$INDEX"
 fi
 
 PATHS="$(grep -o '"/assets/[^"]*"' "$INDEX" | tr -d '"' | sort -u || true)"

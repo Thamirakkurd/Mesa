@@ -13,7 +13,7 @@ use android_logger::Config;
 use jni::objects::{GlobalRef, JByteArray, JClass, JMethodID, JObject, JString, JValue};
 use jni::signature::{Primitive, ReturnType};
 use jni::sys::{jboolean, jlong, JNI_FALSE, JNI_TRUE};
-use jni::{JavaVM, JNIEnv};
+use jni::{JNIEnv, JavaVM};
 use log::LevelFilter;
 use thiserror::Error;
 
@@ -187,7 +187,7 @@ pub extern "system" fn Java_com_thamir_mesa_MesaNative_nativeOnMessage(
     let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
         let bytes = env.convert_byte_array(&frame)?;
         Ok::<bool, jni::errors::Error>(
-            global::current().map_or(false, |daemon| daemon.on_message(bytes)),
+            global::current().is_some_and(|daemon| daemon.on_message(bytes)),
         )
     }));
     match result {

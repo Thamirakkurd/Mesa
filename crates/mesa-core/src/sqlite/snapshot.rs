@@ -5,7 +5,7 @@ use rusqlite::params;
 
 use crate::error::StoreError;
 use crate::run::{status_from_str, RunId};
-use crate::store::{Store, SNAPSHOT_MAX_RUNS, SNAPSHOT_TEXT_TAIL_BYTES};
+use crate::store::{SNAPSHOT_MAX_RUNS, SNAPSHOT_TEXT_TAIL_BYTES};
 
 use super::schema::{SELECT_DELTAS, SELECT_RECENT_RUNS};
 use super::SqliteStore;
@@ -22,8 +22,9 @@ pub fn tail_on_char_boundary(s: &str, max: usize) -> &str {
     &s[start..]
 }
 
-impl Store for SqliteStore {
-    fn load_snapshot(&self) -> Result<StateSnapshot, StoreError> {
+impl SqliteStore {
+    /// Reconstruct authoritative state for attach and renderer-crash recovery.
+    pub(crate) fn load_snapshot_impl(&self) -> Result<StateSnapshot, StoreError> {
         let runs = self.recent_runs()?;
         let mut snapshots = Vec::with_capacity(runs.len());
         for (run_id, raw_status) in runs {
@@ -40,18 +41,13 @@ impl Store for SqliteStore {
         }
         Ok(StateSnapshot { runs: snapshots })
     }
-}
 
-impl SqliteStore {
     /// Most recent runs, oldest first so replay follows creation order.
     fn recent_runs(&self) -> Result<Vec<(RunId, String)>, StoreError> {
         let mut stmt = self.conn.prepare(SELECT_RECENT_RUNS)?;
         let mut runs = stmt
             .query_map(params![SNAPSHOT_MAX_RUNS as i64], |row| {
-                Ok((
-                    row.get::<_, i64>(0)? as RunId,
-                    row.get::<_, String>(1)?,
-                ))
+                Ok((row.get::<_, i64>(0)? as RunId, row.get::<_, String>(1)?))
             })?
             .collect::<Result<Vec<_>, _>>()?;
         runs.reverse();
