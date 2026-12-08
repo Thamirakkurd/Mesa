@@ -34,12 +34,20 @@ pub fn extract_rootfs(archive: &Path, dest: &Path, version: &str) -> io::Result<
     let partial = dest.with_extension("partial");
     remove_if_present(&partial)?;
     fs::create_dir_all(&partial)?;
-    unpack(archive, &partial)?;
-    validate_rootfs(&partial)?;
+    if let Err(err) = stage_rootfs(archive, dest, &partial, version) {
+        let _ = remove_if_present(&partial);
+        return Err(err);
+    }
+    Ok(true)
+}
+
+/// Fill and commit the staged tree; any failure leaves `dest` untouched.
+fn stage_rootfs(archive: &Path, dest: &Path, partial: &Path, version: &str) -> io::Result<()> {
+    unpack(archive, partial)?;
+    validate_rootfs(partial)?;
     fs::write(partial.join(ROOTFS_MARKER), version)?;
     remove_if_present(dest)?;
-    fs::rename(&partial, dest)?;
-    Ok(true)
+    fs::rename(partial, dest)
 }
 
 /// Check that the guest has an executable BusyBox and a `/bin/sh` entry.
@@ -105,7 +113,7 @@ fn unpack_entries(archive: &mut Archive<Box<dyn Read>>, dest: &Path) -> io::Resu
     archive.set_overwrite(true);
     let mut dirs = Vec::new();
     for entry in archive.entries()? {
-        let mut entry = entry?;
+        let entry = entry?;
         let rel = safe_relative(&entry.path()?)?;
         if rel.as_os_str().is_empty() {
             continue;
@@ -138,9 +146,12 @@ fn unpack_hard_link(
     dest: &Path,
     rel: &Path,
 ) -> io::Result<()> {
-    let name = entry.link_name()?.ok_or_else(|| {
-        io::Error::new(io::ErrorKind::InvalidData, "hard link without target")
-    })?;
+    let Some(name) = entry.link_name()? else {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "hard link without target",
+        ));
+    };
     let target = safe_relative(&name)?;
     let src = dest.join(target);
     let dst = dest.join(rel);

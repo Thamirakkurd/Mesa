@@ -59,7 +59,7 @@ fn require_exec(path: &Path, label: &str) -> Result<(), String> {
     let meta = fs::metadata(path).map_err(|err| {
         format!(
             "missing {label} in {}: {err}",
-            path.parent().unwrap_or(Path::new("")).display()
+            path.parent().unwrap_or_else(|| Path::new("")).display()
         )
     })?;
     if !meta.is_file() || meta.mode() & 0o111 == 0 {

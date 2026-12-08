@@ -94,7 +94,10 @@ impl Shared {
 
     /// Replace the shell setup status replayed in every health frame.
     pub fn set_shell_setup(&self, status: String) {
-        *self.shell_setup.lock().unwrap_or_else(PoisonError::into_inner) = status;
+        *self
+            .shell_setup
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = status;
     }
 
     /// Clone of the last OS-reported process exit reason, if any.
