@@ -63,6 +63,7 @@ fn sample_health() -> ProcHealth {
         last_shell_exit: "SIGHUP".to_owned(),
         last_teardown: "HUP -> TERM -> KILL".to_owned(),
         last_os_exit_reason: "REASON_EXCESSIVE_RESOURCE_USAGE".to_owned(),
+        shell_setup: "ready".to_owned(),
     }
 }
 

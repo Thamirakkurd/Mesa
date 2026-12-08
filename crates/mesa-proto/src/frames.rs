@@ -183,4 +183,6 @@ pub struct ProcHealth {
     pub last_teardown: String,
     /// Last OS-level exit reason reported by Android.
     pub last_os_exit_reason: String,
+    /// Shell setup progress or error reported by the host (rootfs/launcher).
+    pub shell_setup: String,
 }
