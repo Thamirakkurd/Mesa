@@ -14,8 +14,8 @@ android {
         applicationId = "com.thamir.mesa"
         minSdk = 29
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1.0-spike1"
+        versionCode = 2
+        versionName = "0.2.0-spike2"
         ndk {
             abiFilters += "arm64-v8a"
         }
@@ -43,6 +43,9 @@ android {
     packaging {
         jniLibs {
             useLegacyPackaging = true
+            // CI already stripped these; never let AGP strip or rewrite the
+            // 16 KB-aligned static PRoot loader.
+            keepDebugSymbols += setOf("**/libproot.so", "**/libproot_loader.so")
         }
     }
 

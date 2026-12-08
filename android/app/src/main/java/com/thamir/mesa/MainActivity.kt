@@ -25,6 +25,7 @@ import androidx.webkit.WebViewAssetLoader
 
 class MainActivity : ComponentActivity() {
     private var webView: WebView? = null
+    private var connectedView: WebView? = null
     private lateinit var root: FrameLayout
     private lateinit var assetLoader: WebViewAssetLoader
     private lateinit var portBridge: PortBridge
@@ -40,6 +41,11 @@ class MainActivity : ComponentActivity() {
 
         portBridge = PortBridge()
         portBridge.crashHandler = { runOnUiThread { webView?.loadUrl("chrome://crash") } }
+        portBridge.hostEventHandler = { kind, _ ->
+            if (kind == MesaService.HOST_EVENT_REQUEST_BATTERY_EXEMPTION) {
+                runOnUiThread { HostStatusProbe.requestBatteryExemption(this) }
+            }
+        }
         MesaService.sink = portBridge
         ContextCompat.startForegroundService(this, Intent(this, MesaService::class.java))
 
@@ -84,8 +90,13 @@ class MainActivity : ComponentActivity() {
             override fun onPageFinished(view: WebView?, url: String?) {
                 insets.repush()
                 val ready = view ?: return
-                portBridge.connect(ready)
-                attach()
+                // A single renderer load can finish twice; attach only once per
+                // WebView so client_epoch advances exactly once per load/recover.
+                if (connectedView !== ready) {
+                    portBridge.connect(ready)
+                    attach()
+                    connectedView = ready
+                }
             }
 
             override fun onRenderProcessGone(
@@ -113,11 +124,33 @@ class MainActivity : ComponentActivity() {
 
     private fun recover(dead: WebView) {
         portBridge.disconnect()
+        connectedView = null
         root.removeView(dead)
         dead.destroy()
         webView = null
         buildWebView()
     }
+
+    override fun onStart() {
+        super.onStart()
+        reportHost(true)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        reportHost(true)
+    }
+
+    override fun onStop() {
+        reportHost(false)
+        super.onStop()
+    }
+
+    private fun reportHost(fg: Boolean) = MesaNative.nativeReportHostStatus(
+        fg,
+        HostStatusProbe.isBatteryExempt(this),
+        MesaService.running,
+    )
 
     override fun onDestroy() {
         MesaService.sink = null
@@ -125,7 +158,9 @@ class MainActivity : ComponentActivity() {
         monitor.stop()
         webView?.destroy()
         webView = null
-        if (isFinishing) stopService(Intent(this, MesaService::class.java))
+        if (isFinishing && MesaService.activeSessions == 0) {
+            stopService(Intent(this, MesaService::class.java))
+        }
         super.onDestroy()
     }
 

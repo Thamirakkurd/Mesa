@@ -22,6 +22,9 @@ class PortBridge : FrameSink {
     /** Installed by MainActivity; invoked on the port handler. */
     var crashHandler: (() -> Unit)? = null
 
+    /** Installed by MainActivity for Spike 2 host events (battery exemption). */
+    var hostEventHandler: ((Int, Int) -> Unit)? = null
+
     private var frames = 0L
     private var rejected = 0L
     private var dropped = 0L
@@ -87,6 +90,10 @@ class PortBridge : FrameSink {
 
     override fun onCrashRequested() {
         bgHandler.post { crashHandler?.invoke() }
+    }
+
+    override fun onHostEvent(kind: Int, value: Int) {
+        hostEventHandler?.invoke(kind, value)
     }
 
     fun disconnect() {

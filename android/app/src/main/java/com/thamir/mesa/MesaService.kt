@@ -16,41 +16,52 @@ import java.io.File
 interface FrameSink {
     fun onFrame(frame: ByteArray)
     fun onCrashRequested()
+    fun onHostEvent(kind: Int, value: Int)
 }
 
 class MesaService : Service() {
+    private lateinit var keeper: SessionKeeper
+
     override fun onCreate() {
         super.onCreate()
-        System.loadLibrary("mesa_daemon")
-
         val channel = NotificationChannelCompat
             .Builder(CHANNEL_ID, NotificationManagerCompat.IMPORTANCE_LOW)
             .setName("Mesa runtime")
             .build()
         NotificationManagerCompat.from(this).createNotificationChannel(channel)
 
-        val notification = NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.stat_notify_sync)
-            .setContentTitle("Mesa")
-            .setContentText("Local coding agent runtime")
-            .setOngoing(true)
-            .build()
+        keeper = SessionKeeper(this, CHANNEL_ID)
         val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
         } else {
             0
         }
-        ServiceCompat.startForeground(this, 1, notification, type)
+        ServiceCompat.startForeground(this, NOTIFICATION_ID, keeper.buildNotification(0), type)
+
         MesaNative.nativeStart(this, File(filesDir, "mesa.db").absolutePath)
+        running = true
+        RootfsInstaller.installAsync(this)
+        HostStatusProbe.forwardLatestExitReason(this)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_STOP) {
+            // Teardown blocks until the process group is reaped; never on main.
+            Thread { MesaNative.nativeStopSessions(); stopSelf() }.start()
+        }
         return START_NOT_STICKY
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        if (activeSessions == 0) stopSelf()
+        super.onTaskRemoved(rootIntent)
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        keeper.release()
+        running = false
         MesaNative.nativeStop()
         super.onDestroy()
     }
@@ -65,18 +76,42 @@ class MesaService : Service() {
         sink?.onCrashRequested()
     }
 
-    /**
-     * Called from a permanently attached native JVM daemon thread for Spike 2
-     * host lifecycle events. The real behaviour is wired up in a later section.
-     */
+    /** Called from a permanently attached native JVM daemon thread. */
     fun onHostEvent(kind: Int, value: Int) {
-        Log.i("MesaSpike", "host event $kind=$value")
+        when (kind) {
+            HOST_EVENT_SESSIONS -> onSessions(value)
+            HOST_EVENT_REQUEST_BATTERY_EXEMPTION -> sink?.onHostEvent(kind, value)
+            else -> Log.i(TAG, "unhandled host event $kind=$value")
+        }
+    }
+
+    private fun onSessions(count: Int) {
+        activeSessions = count
+        keeper.update(count)
+        try {
+            NotificationManagerCompat.from(this).notify(NOTIFICATION_ID, keeper.buildNotification(count))
+        } catch (err: SecurityException) {
+            // Notifications may be denied; the FGS itself stays alive.
+            Log.w(TAG, "cannot update notification: ${err.message}")
+        }
     }
 
     companion object {
         @Volatile
         var sink: FrameSink? = null
 
+        @Volatile
+        var activeSessions = 0
+
+        @Volatile
+        var running = false
+
+        const val ACTION_STOP = "com.thamir.mesa.STOP_SESSIONS"
+        const val HOST_EVENT_SESSIONS = 1
+        const val HOST_EVENT_REQUEST_BATTERY_EXEMPTION = 2
+
+        private const val TAG = "MesaSpike"
         private const val CHANNEL_ID = "mesa-runtime"
+        private const val NOTIFICATION_ID = 1
     }
 }
