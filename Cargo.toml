@@ -13,6 +13,7 @@ publish = false
 mesa-proto = { path = "crates/mesa-proto" }
 mesa-core = { path = "crates/mesa-core" }
 serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 postcard = { version = "1", default-features = false, features = ["use-std"] }
 thiserror = "2"
 futures-core = "0.3"

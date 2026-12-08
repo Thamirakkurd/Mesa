@@ -1,7 +1,11 @@
 //! SQLite-backed synchronous store with an in-memory delta buffer.
 
+mod messages;
+mod migrate;
 mod proc_events;
+mod providers;
 mod schema;
+mod sessions;
 mod snapshot;
 
 use std::path::Path;
@@ -10,11 +14,16 @@ use mesa_proto::StateSnapshot;
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 
 use crate::clock::now_ms;
+use crate::conversation::{
+    AppData, ChatMessage, ConversationStore, MessageFinal, MessagePageData, ProviderConfig,
+    SessionSummary, ThinkingLevel,
+};
 use crate::error::StoreError;
 use crate::proc_event::{ProcEvent, ProcEventKind};
 use crate::run::{can_transition, status_as_str, status_from_str, RunId, RunStatus, Transition};
 use crate::store::Store;
 
+pub use migrate::SCHEMA_VERSION;
 pub use snapshot::tail_on_char_boundary;
 
 /// A synchronous append-only store backed by SQLite in WAL mode.
@@ -61,7 +70,7 @@ fn init(conn: Connection) -> Result<Connection, StoreError> {
         conn.pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get::<_, String>(0));
     conn.pragma_update(None, "synchronous", "NORMAL")?;
     conn.pragma_update(None, "foreign_keys", "ON")?;
-    conn.execute_batch(schema::MIGRATION)?;
+    migrate::migrate(&conn)?;
     Ok(conn)
 }
 
@@ -212,5 +221,105 @@ impl Store for SqliteStore {
 
     fn latest_proc_event(&self, kind: ProcEventKind) -> Result<Option<ProcEvent>, StoreError> {
         self.latest_proc_event_impl(kind)
+    }
+}
+
+/// Phase 1 conversation contract: thin delegation to the topic sub-modules.
+impl ConversationStore for SqliteStore {
+    fn create_session(&mut self, s: &SessionSummary) -> Result<(), StoreError> {
+        self.create_session_impl(s)
+    }
+
+    fn list_sessions(&self, limit: usize) -> Result<Vec<SessionSummary>, StoreError> {
+        self.list_sessions_impl(limit)
+    }
+
+    fn get_session(&self, id: &str) -> Result<Option<SessionSummary>, StoreError> {
+        self.get_session_impl(id)
+    }
+
+    fn rename_session(&mut self, id: &str, title: &str, at_ms: u64) -> Result<bool, StoreError> {
+        self.rename_session_impl(id, title, at_ms)
+    }
+
+    fn update_session_model(
+        &mut self,
+        id: &str,
+        provider_id: &str,
+        model_id: &str,
+        thinking: ThinkingLevel,
+        at_ms: u64,
+    ) -> Result<bool, StoreError> {
+        self.update_session_model_impl(id, provider_id, model_id, thinking, at_ms)
+    }
+
+    fn delete_session(&mut self, id: &str) -> Result<bool, StoreError> {
+        self.delete_session_impl(id)
+    }
+
+    fn set_active_session(&mut self, id: Option<&str>) -> Result<(), StoreError> {
+        self.set_active_session_impl(id)
+    }
+
+    fn active_session_id(&self) -> Result<Option<String>, StoreError> {
+        self.active_session_id_impl()
+    }
+
+    fn insert_message(&mut self, m: &ChatMessage) -> Result<(), StoreError> {
+        self.insert_message_impl(m)
+    }
+
+    fn update_message_progress(
+        &mut self,
+        id: &str,
+        content: &str,
+        thinking: &str,
+    ) -> Result<(), StoreError> {
+        self.update_message_progress_impl(id, content, thinking)
+    }
+
+    fn finalize_message(&mut self, f: &MessageFinal) -> Result<(), StoreError> {
+        self.finalize_message_impl(f)
+    }
+
+    fn latest_messages(
+        &self,
+        session_id: &str,
+        limit: usize,
+    ) -> Result<MessagePageData, StoreError> {
+        self.latest_messages_impl(session_id, limit)
+    }
+
+    fn messages_before(
+        &self,
+        session_id: &str,
+        before_message_id: &str,
+        limit: usize,
+    ) -> Result<MessagePageData, StoreError> {
+        self.messages_before_impl(session_id, before_message_id, limit)
+    }
+
+    fn mark_streaming_messages_interrupted(&mut self) -> Result<usize, StoreError> {
+        self.mark_streaming_messages_interrupted_impl()
+    }
+
+    fn list_provider_configs(&self) -> Result<Vec<ProviderConfig>, StoreError> {
+        self.list_provider_configs_impl()
+    }
+
+    fn get_provider_config(&self, id: &str) -> Result<Option<ProviderConfig>, StoreError> {
+        self.get_provider_config_impl(id)
+    }
+
+    fn save_provider_config(&mut self, c: &ProviderConfig) -> Result<(), StoreError> {
+        self.save_provider_config_impl(c)
+    }
+
+    fn load_app_data(
+        &self,
+        message_limit: usize,
+        session_limit: usize,
+    ) -> Result<AppData, StoreError> {
+        self.load_app_data_impl(message_limit, session_limit)
     }
 }

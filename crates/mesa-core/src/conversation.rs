@@ -1,0 +1,130 @@
+//! Phase 1 conversation domain: plain data plus the synchronous store contract.
+//!
+//! The wire-facing row types live in `mesa-proto`; they are re-exported here so
+//! callers of [`ConversationStore`] never need to reach past `mesa-core`.
+//! No API key value appears in any of these types — only non-secret metadata is
+//! persisted or sent to the UI.
+
+pub use mesa_proto::{
+    ChatMessage, MessageRole, MessageStatus, ProviderConfig, SessionSummary, ThinkingLevel,
+};
+
+use crate::error::StoreError;
+
+/// Text persisted for a reply whose stream was cut short by a daemon restart.
+pub const INTERRUPTED_TEXT: &str = "Interrupted: the runtime restarted before this reply finished.";
+
+/// Terminal state applied to a streaming assistant turn.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MessageFinal {
+    pub id: String,
+    pub content: String,
+    pub thinking: String,
+    pub status: MessageStatus,
+    pub error_text: Option<String>,
+    pub input_tokens: Option<u32>,
+    pub output_tokens: Option<u32>,
+    pub at_ms: u64,
+}
+
+/// One page of replay messages, oldest first.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MessagePageData {
+    pub messages: Vec<ChatMessage>,
+    pub has_more: bool,
+}
+
+/// Everything the UI needs for a cold-start or renderer-reattach.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AppData {
+    pub sessions: Vec<SessionSummary>,
+    pub active_session_id: Option<String>,
+    pub messages: Vec<ChatMessage>,
+    pub has_more_messages: bool,
+    pub providers: Vec<ProviderConfig>,
+}
+
+/// Synchronous, FFI-free CRUD for sessions, messages and provider metadata.
+///
+/// Every mutation writes in a single `Immediate` transaction so a crash can
+/// never leave a half-applied turn or a dangling active-session pointer.
+pub trait ConversationStore {
+    /// Insert a new session row verbatim.
+    fn create_session(&mut self, s: &SessionSummary) -> Result<(), StoreError>;
+
+    /// Newest-updated sessions first, at most `limit` of them.
+    fn list_sessions(&self, limit: usize) -> Result<Vec<SessionSummary>, StoreError>;
+
+    /// Look up one session, or `None` when the id is unknown.
+    fn get_session(&self, id: &str) -> Result<Option<SessionSummary>, StoreError>;
+
+    /// Change a session title and touch its update time.
+    fn rename_session(&mut self, id: &str, title: &str, at_ms: u64) -> Result<bool, StoreError>;
+
+    /// Change the provider/model/thinking tier for a session.
+    fn update_session_model(
+        &mut self,
+        id: &str,
+        provider_id: &str,
+        model_id: &str,
+        thinking: ThinkingLevel,
+        at_ms: u64,
+    ) -> Result<bool, StoreError>;
+
+    /// Delete a session, cascading its messages and clearing a stale active id.
+    fn delete_session(&mut self, id: &str) -> Result<bool, StoreError>;
+
+    /// Persist the active session id, removing the row for `None` or `""`.
+    fn set_active_session(&mut self, id: Option<&str>) -> Result<(), StoreError>;
+
+    /// Read the active session id, if one is set.
+    fn active_session_id(&self) -> Result<Option<String>, StoreError>;
+
+    /// Insert a message and advance its session's update time.
+    fn insert_message(&mut self, m: &ChatMessage) -> Result<(), StoreError>;
+
+    /// Overwrite content/thinking while the turn is still streaming.
+    fn update_message_progress(
+        &mut self,
+        id: &str,
+        content: &str,
+        thinking: &str,
+    ) -> Result<(), StoreError>;
+
+    /// Apply the terminal state, token counts and error text to one turn.
+    fn finalize_message(&mut self, f: &MessageFinal) -> Result<(), StoreError>;
+
+    /// The newest `limit` messages of a session, oldest first.
+    fn latest_messages(
+        &self,
+        session_id: &str,
+        limit: usize,
+    ) -> Result<MessagePageData, StoreError>;
+
+    /// The `limit` messages strictly older than an anchor, oldest first.
+    fn messages_before(
+        &self,
+        session_id: &str,
+        before_message_id: &str,
+        limit: usize,
+    ) -> Result<MessagePageData, StoreError>;
+
+    /// Mark every still-streaming turn errored after a daemon restart.
+    fn mark_streaming_messages_interrupted(&mut self) -> Result<usize, StoreError>;
+
+    /// All provider rows in [`mesa_proto::PROVIDER_IDS`] order.
+    fn list_provider_configs(&self) -> Result<Vec<ProviderConfig>, StoreError>;
+
+    /// Look up one provider's non-secret metadata.
+    fn get_provider_config(&self, id: &str) -> Result<Option<ProviderConfig>, StoreError>;
+
+    /// Upsert a provider's non-secret metadata.
+    fn save_provider_config(&mut self, c: &ProviderConfig) -> Result<(), StoreError>;
+
+    /// Assemble sessions, active replay, and providers in one read pass.
+    fn load_app_data(
+        &self,
+        message_limit: usize,
+        session_limit: usize,
+    ) -> Result<AppData, StoreError>;
+}

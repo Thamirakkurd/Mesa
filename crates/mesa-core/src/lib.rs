@@ -6,7 +6,9 @@
 
 mod backend;
 mod clock;
+mod conversation;
 mod error;
+mod ids;
 mod proc_event;
 mod run;
 mod sqlite;
@@ -14,8 +16,13 @@ mod store;
 
 pub use backend::{AgentBackend, AgentEvent, BackendError, EventStream, RunHandle, RunRequest};
 pub use clock::now_ms;
+pub use conversation::{
+    AppData, ChatMessage, ConversationStore, MessageFinal, MessagePageData, MessageRole,
+    MessageStatus, ProviderConfig, SessionSummary, ThinkingLevel, INTERRUPTED_TEXT,
+};
 pub use error::StoreError;
+pub use ids::new_id;
 pub use proc_event::{proc_kind_as_str, proc_kind_from_str, ProcEvent, ProcEventKind};
 pub use run::{can_transition, status_as_str, status_from_str, RunId, RunStatus, Transition};
-pub use sqlite::{tail_on_char_boundary, SqliteStore};
+pub use sqlite::{tail_on_char_boundary, SqliteStore, SCHEMA_VERSION};
 pub use store::{Store, SNAPSHOT_MAX_RUNS, SNAPSHOT_TEXT_TAIL_BYTES};

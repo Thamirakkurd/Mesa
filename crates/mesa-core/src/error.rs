@@ -16,4 +16,10 @@ pub enum StoreError {
     },
     #[error("corrupt run status: {0}")]
     CorruptStatus(String),
+    #[error("corrupt value: {0}")]
+    Corrupt(String),
+    #[error("json failure: {0}")]
+    Json(#[from] serde_json::Error),
+    #[error("not found: {0}")]
+    NotFound(String),
 }

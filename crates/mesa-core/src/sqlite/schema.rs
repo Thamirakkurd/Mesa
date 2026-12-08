@@ -1,7 +1,8 @@
 //! SQL statements used by [`super::SqliteStore`], kept in one place.
 
-/// Idempotent migration creating the run table, append-only event log and index.
-pub const MIGRATION: &str = r#"
+/// Idempotent V1 migration creating the run table, append-only event log,
+/// `proc_events` telemetry table and their indexes.
+pub const MIGRATION_V1: &str = r#"
 CREATE TABLE IF NOT EXISTS runs(
   id INTEGER PRIMARY KEY,
   status TEXT NOT NULL,
@@ -70,4 +71,145 @@ pub const SELECT_RECENT_PROC_EVENTS: &str = concat!(
 pub const SELECT_LATEST_PROC_EVENT: &str = concat!(
     "SELECT kind,pid,code,detail,at_ms FROM proc_events ",
     "WHERE kind = ?1 ORDER BY id DESC LIMIT 1",
+);
+
+/// Idempotent V2 migration: Phase 1 conversation tables plus seed metadata.
+pub const MIGRATION_V2: &str = r#"
+CREATE TABLE IF NOT EXISTS sessions(
+  id TEXT PRIMARY KEY,
+  title TEXT NOT NULL,
+  provider_id TEXT NOT NULL,
+  model_id TEXT NOT NULL,
+  thinking_level TEXT NOT NULL CHECK(thinking_level IN ('off','low','medium','high')),
+  created_at_ms INTEGER NOT NULL,
+  updated_at_ms INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS sessions_updated ON sessions(updated_at_ms);
+CREATE TABLE IF NOT EXISTS messages(
+  id TEXT PRIMARY KEY,
+  session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+  role TEXT NOT NULL CHECK(role IN ('user','assistant','system')),
+  content TEXT NOT NULL DEFAULT '',
+  thinking TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL CHECK(status IN ('streaming','complete','cancelled','error')),
+  error_text TEXT,
+  input_tokens INTEGER,
+  output_tokens INTEGER,
+  created_at_ms INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS messages_session ON messages(session_id, created_at_ms);
+CREATE TABLE IF NOT EXISTS provider_configs(
+  provider_id TEXT PRIMARY KEY CHECK(provider_id IN ('anthropic','openai','gemini','custom')),
+  display_name TEXT NOT NULL,
+  base_url TEXT NOT NULL,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  default_model TEXT NOT NULL,
+  custom_models_json TEXT NOT NULL DEFAULT '[]'
+);
+CREATE TABLE IF NOT EXISTS app_meta(
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+INSERT OR IGNORE INTO
+  provider_configs(provider_id,display_name,base_url,enabled,default_model,custom_models_json)
+VALUES
+  ('anthropic','Anthropic','https://api.anthropic.com',1,'claude-sonnet-5-5','[]'),
+  ('openai','OpenAI','https://api.openai.com/v1',1,'gpt-5','[]'),
+  ('gemini','Google Gemini','https://generativelanguage.googleapis.com',1,'gemini-2.5-flash','[]'),
+  ('custom','Custom (OpenAI-compatible)','',1,'','[]');
+"#;
+
+pub const INSERT_SESSION: &str = concat!(
+    "INSERT INTO sessions(id,title,provider_id,model_id,thinking_level,",
+    "created_at_ms,updated_at_ms) VALUES(?1,?2,?3,?4,?5,?6,?7)",
+);
+
+pub const SELECT_SESSION: &str = concat!(
+    "SELECT id,title,provider_id,model_id,thinking_level,created_at_ms,updated_at_ms ",
+    "FROM sessions WHERE id = ?1",
+);
+
+pub const SELECT_SESSIONS: &str = concat!(
+    "SELECT id,title,provider_id,model_id,thinking_level,created_at_ms,updated_at_ms ",
+    "FROM sessions ORDER BY updated_at_ms DESC, id DESC LIMIT ?1",
+);
+
+pub const RENAME_SESSION: &str = "UPDATE sessions SET title=?2, updated_at_ms=?3 WHERE id=?1";
+
+pub const UPDATE_SESSION_MODEL: &str = concat!(
+    "UPDATE sessions SET provider_id=?2, model_id=?3, thinking_level=?4, ",
+    "updated_at_ms=?5 WHERE id=?1",
+);
+
+pub const DELETE_SESSION: &str = "DELETE FROM sessions WHERE id=?1";
+
+pub const UPSERT_META: &str = concat!(
+    "INSERT INTO app_meta(key,value) VALUES(?1,?2) ",
+    "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+);
+
+pub const SELECT_META: &str = "SELECT value FROM app_meta WHERE key = ?1";
+
+pub const DELETE_META: &str = "DELETE FROM app_meta WHERE key = ?1";
+
+pub const CLEAR_ACTIVE_SESSION: &str =
+    "DELETE FROM app_meta WHERE key='active_session_id' AND value=?1";
+
+pub const INSERT_MESSAGE: &str = concat!(
+    "INSERT INTO messages(id,session_id,role,content,thinking,status,",
+    "error_text,input_tokens,output_tokens,created_at_ms) ",
+    "VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
+);
+
+pub const SELECT_LATEST_MESSAGES: &str = concat!(
+    "SELECT id,session_id,role,content,thinking,status,error_text,",
+    "input_tokens,output_tokens,created_at_ms FROM messages WHERE session_id=?1 ",
+    "ORDER BY created_at_ms DESC, rowid DESC LIMIT ?2",
+);
+
+pub const SELECT_MESSAGES_BEFORE: &str = concat!(
+    "SELECT id,session_id,role,content,thinking,status,error_text,",
+    "input_tokens,output_tokens,created_at_ms FROM messages ",
+    "WHERE session_id=?1 AND (created_at_ms < ?2 OR (created_at_ms = ?2 AND rowid < ?3)) ",
+    "ORDER BY created_at_ms DESC, rowid DESC LIMIT ?4",
+);
+
+pub const SELECT_MESSAGE_ANCHOR: &str =
+    "SELECT created_at_ms,rowid FROM messages WHERE id=?1 AND session_id=?2";
+
+pub const UPDATE_MESSAGE_PROGRESS: &str =
+    "UPDATE messages SET content=?2, thinking=?3 WHERE id=?1 AND status='streaming'";
+
+pub const FINALIZE_MESSAGE: &str = concat!(
+    "UPDATE messages SET content=?2, thinking=?3, status=?4, ",
+    "error_text=?5, input_tokens=?6, output_tokens=?7 WHERE id=?1",
+);
+
+pub const TOUCH_SESSION_UPDATED: &str =
+    "UPDATE sessions SET updated_at_ms = MAX(updated_at_ms, ?2) WHERE id = ?1";
+
+pub const TOUCH_SESSION_FOR_MESSAGE: &str = concat!(
+    "UPDATE sessions SET updated_at_ms = MAX(updated_at_ms, ?2) ",
+    "WHERE id = (SELECT session_id FROM messages WHERE id = ?1)",
+);
+
+pub const MARK_STREAMING_INTERRUPTED: &str =
+    "UPDATE messages SET status='error', error_text=?1 WHERE status='streaming'";
+
+pub const SELECT_PROVIDER_CONFIGS: &str = concat!(
+    "SELECT provider_id,display_name,base_url,enabled,default_model,",
+    "custom_models_json FROM provider_configs",
+);
+
+pub const SELECT_PROVIDER_CONFIG: &str = concat!(
+    "SELECT provider_id,display_name,base_url,enabled,default_model,",
+    "custom_models_json FROM provider_configs WHERE provider_id=?1",
+);
+
+pub const UPSERT_PROVIDER_CONFIG: &str = concat!(
+    "INSERT INTO provider_configs(provider_id,display_name,base_url,enabled,",
+    "default_model,custom_models_json) VALUES(?1,?2,?3,?4,?5,?6) ",
+    "ON CONFLICT(provider_id) DO UPDATE SET display_name=excluded.display_name, ",
+    "base_url=excluded.base_url, enabled=excluded.enabled, ",
+    "default_model=excluded.default_model, custom_models_json=excluded.custom_models_json",
 );
