@@ -281,7 +281,7 @@ impl Session {
 }
 
 /// Portion of a live turn already delivered as coalesced deltas.
-fn flushed_prefix(full: &str, pending: &str) -> &str {
+fn flushed_prefix<'a>(full: &'a str, pending: &str) -> &'a str {
     let end = full.len().saturating_sub(pending.len());
     if full.is_char_boundary(end) {
         &full[..end]
