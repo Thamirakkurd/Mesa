@@ -141,10 +141,7 @@ pub(crate) fn handle_conv<S: ConversationStore>(store: &mut S, cmd: ConvCmd) {
     }
 }
 
-fn load_app<S: ConversationStore>(
-    store: &S,
-    reply: oneshot::Sender<Result<AppData, StoreError>>,
-) {
+fn load_app<S: ConversationStore>(store: &S, reply: oneshot::Sender<Result<AppData, StoreError>>) {
     let result = store.load_app_data(APP_MESSAGE_LIMIT, APP_SESSION_LIMIT);
     if let Err(err) = &result {
         log::error!("conv app data load failed: {err}");

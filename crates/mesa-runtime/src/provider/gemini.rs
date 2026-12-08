@@ -110,7 +110,10 @@ fn part_events(value: &Value) -> Vec<StreamEvent> {
         let Some(text) = part.get("text").and_then(Value::as_str) else {
             continue;
         };
-        let thought = part.get("thought").and_then(Value::as_bool).unwrap_or(false);
+        let thought = part
+            .get("thought")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
         let event = if thought {
             StreamEvent::Thinking(text.to_owned())
         } else {

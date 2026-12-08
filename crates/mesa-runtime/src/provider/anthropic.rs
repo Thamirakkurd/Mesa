@@ -131,7 +131,10 @@ impl StreamParser for AnthropicParser {
         let Ok(value) = serde_json::from_str::<Value>(&ev.data) else {
             return Vec::new();
         };
-        let kind = value.get("type").and_then(Value::as_str).unwrap_or(&ev.event);
+        let kind = value
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or(&ev.event);
         match kind {
             "message_start" => usage(
                 token_u32(&value["message"]["usage"], "input_tokens"),
@@ -186,7 +189,9 @@ mod tests {
     #[test]
     fn builds_a_messages_request() {
         let req = request(ThinkingLevel::Off);
-        let spec = AnthropicAdapter.build_request(&req).expect("request builds");
+        let spec = AnthropicAdapter
+            .build_request(&req)
+            .expect("request builds");
         assert_eq!(spec.url, "https://api.anthropic.test/v1/messages");
         assert_eq!(spec.headers[0], ("x-api-key".to_owned(), req.api_key));
         assert_eq!(
@@ -211,7 +216,9 @@ mod tests {
             ChatTurn::new(MessageRole::System, "two"),
             ChatTurn::new(MessageRole::User, "hi"),
         ];
-        let spec = AnthropicAdapter.build_request(&req).expect("request builds");
+        let spec = AnthropicAdapter
+            .build_request(&req)
+            .expect("request builds");
         assert_eq!(spec.url, "https://api.anthropic.test/v1/messages");
         assert_eq!(spec.body["system"], "one\n\ntwo");
         assert_eq!(spec.body["thinking"]["type"], "enabled");
@@ -256,8 +263,14 @@ mod tests {
                 "content_block_delta",
                 r#"{"type":"content_block_delta","delta":{"type":"signature_delta","signature":"x"}}"#,
             ),
-            ("content_block_delta", r#"{"delta":{"type":"text_delta","text":"!"}}"#),
-            ("message_delta", r#"{"type":"message_delta","usage":{"output_tokens":9}}"#),
+            (
+                "content_block_delta",
+                r#"{"delta":{"type":"text_delta","text":"!"}}"#,
+            ),
+            (
+                "message_delta",
+                r#"{"type":"message_delta","usage":{"output_tokens":9}}"#,
+            ),
             ("message_stop", r#"{"type":"message_stop"}"#),
         ] {
             out.extend(parser.on_event(&ev(name, data)));

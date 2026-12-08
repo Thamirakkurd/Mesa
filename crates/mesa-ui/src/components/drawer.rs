@@ -74,8 +74,16 @@ fn SessionRow(
     let row_id = session.id.clone();
     let del_id = session.id.clone();
     let deleting = confirm.read().as_deref() == Some(del_id.as_str());
-    let row_class = if is_active { "session-item active" } else { "session-item" };
-    let del_class = if deleting { "session-del confirm" } else { "session-del" };
+    let row_class = if is_active {
+        "session-item active"
+    } else {
+        "session-item"
+    };
+    let del_class = if deleting {
+        "session-del confirm"
+    } else {
+        "session-del"
+    };
     rsx! {
         div {
             class: row_class,

@@ -63,7 +63,11 @@ pub fn ProviderEditor(info: ProviderInfo) -> Element {
     } else {
         "status-badge"
     };
-    let badge_text = if info.has_api_key { "Configured" } else { "Not set" };
+    let badge_text = if info.has_api_key {
+        "Configured"
+    } else {
+        "Not set"
+    };
 
     rsx! {
         div { class: "provider-block",

@@ -16,7 +16,11 @@ use crate::chat::TailView;
 pub fn MessageRow(view: MessageView) -> Element {
     let key = view.msg.id.clone();
     let is_user = view.msg.role == MessageRole::User;
-    let class = if is_user { "msg-row user" } else { "msg-row assistant" };
+    let class = if is_user {
+        "msg-row user"
+    } else {
+        "msg-row assistant"
+    };
     let inner = if is_user {
         rsx! { div { class: "msg-user", "{view.msg.content}" } }
     } else {

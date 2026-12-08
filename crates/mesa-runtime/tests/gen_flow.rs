@@ -267,7 +267,10 @@ fn cancel_stops_stream_and_persists_partial_text() {
     );
     assert!(wait_for(|| created(&transport).len() >= 2, WAIT));
     let session_id = created(&transport)[0].session_id.clone();
-    assert!(wait_for(|| any_delta_text(&transport).contains("Partial"), WAIT));
+    assert!(wait_for(
+        || any_delta_text(&transport).contains("Partial"),
+        WAIT
+    ));
 
     send(
         &daemon,

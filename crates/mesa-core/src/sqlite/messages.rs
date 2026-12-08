@@ -158,7 +158,10 @@ impl SqliteStore {
     ) -> Result<MessagePageData, StoreError> {
         let mut stmt = self.conn.prepare(SELECT_LATEST_MESSAGES)?;
         let rows = stmt
-            .query_map(params![session_id, limit.saturating_add(1) as i64], message_row)?
+            .query_map(
+                params![session_id, limit.saturating_add(1) as i64],
+                message_row,
+            )?
             .collect::<Result<Vec<_>, _>>()?;
         page_from_rows(rows, limit)
     }
@@ -185,7 +188,12 @@ impl SqliteStore {
         let mut stmt = self.conn.prepare(SELECT_MESSAGES_BEFORE)?;
         let rows = stmt
             .query_map(
-                params![session_id, created_ms, rowid, limit.saturating_add(1) as i64],
+                params![
+                    session_id,
+                    created_ms,
+                    rowid,
+                    limit.saturating_add(1) as i64
+                ],
                 message_row,
             )?
             .collect::<Result<Vec<_>, _>>()?;
@@ -193,9 +201,7 @@ impl SqliteStore {
     }
 
     /// Mark every streaming turn errored after a daemon restart.
-    pub(crate) fn mark_streaming_messages_interrupted_impl(
-        &mut self,
-    ) -> Result<usize, StoreError> {
+    pub(crate) fn mark_streaming_messages_interrupted_impl(&mut self) -> Result<usize, StoreError> {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;

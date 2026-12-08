@@ -254,7 +254,10 @@ fn provider_upsert_round_trips_custom_models() {
     assert!(original.custom_models.is_empty());
     let updated = custom_provider(&["llama3", "qwen2"]);
     store.save_provider_config(&updated).unwrap();
-    assert_eq!(store.get_provider_config("custom").unwrap().unwrap(), updated);
+    assert_eq!(
+        store.get_provider_config("custom").unwrap().unwrap(),
+        updated
+    );
     let all = store.list_provider_configs().unwrap();
     assert_eq!(all[3].custom_models, vec!["llama3", "qwen2"]);
     assert_eq!(all[3].display_name, "Local");

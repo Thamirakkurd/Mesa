@@ -6,8 +6,8 @@ use crate::conversation::{AppData, MessagePageData, SessionSummary, ThinkingLeve
 use crate::error::StoreError;
 
 use super::schema::{
-    CLEAR_ACTIVE_SESSION, DELETE_META, DELETE_SESSION, INSERT_SESSION, RENAME_SESSION,
-    SELECT_META, SELECT_SESSION, SELECT_SESSIONS, UPDATE_SESSION_MODEL, UPSERT_META,
+    CLEAR_ACTIVE_SESSION, DELETE_META, DELETE_SESSION, INSERT_SESSION, RENAME_SESSION, SELECT_META,
+    SELECT_SESSION, SELECT_SESSIONS, UPDATE_SESSION_MODEL, UPSERT_META,
 };
 use super::SqliteStore;
 
@@ -137,10 +137,7 @@ impl SqliteStore {
     }
 
     /// Persist the active id, or delete the meta row for `None`/empty input.
-    pub(crate) fn set_active_session_impl(
-        &mut self,
-        id: Option<&str>,
-    ) -> Result<(), StoreError> {
+    pub(crate) fn set_active_session_impl(&mut self, id: Option<&str>) -> Result<(), StoreError> {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;

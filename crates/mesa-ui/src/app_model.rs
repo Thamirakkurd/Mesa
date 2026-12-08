@@ -60,8 +60,8 @@ impl AppModel {
                 model_id: model_id.to_owned(),
             };
         }
-        if let Some(level) = bridge::pref(THINKING_PREF_KEY)
-            .and_then(|value| ThinkingLevel::parse(&value))
+        if let Some(level) =
+            bridge::pref(THINKING_PREF_KEY).and_then(|value| ThinkingLevel::parse(&value))
         {
             model.thinking = level;
         }

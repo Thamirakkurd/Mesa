@@ -45,9 +45,8 @@ impl Session {
         let (turns, base_url, display_name) =
             self.context(&session_id, &provider_id, &assistant_id).await;
         if provider_id != "custom" && !self.shared.has_provider_key(&provider_id) {
-            let error = format!(
-                "No API key set for {display_name}. Open Providers & Models to add one."
-            );
+            let error =
+                format!("No API key set for {display_name}. Open Providers & Models to add one.");
             // No live generation exists yet, so finalize the placeholder directly.
             self.fail_without_key(&assistant_id, &session_id, error)
                 .await;
@@ -197,12 +196,7 @@ impl Session {
     }
 
     /// Insert live state and spawn the cancellable HTTP task.
-    fn spawn_generation(
-        &mut self,
-        message_id: &str,
-        session_id: &str,
-        request: GenerationRequest,
-    ) {
+    fn spawn_generation(&mut self, message_id: &str, session_id: &str, request: GenerationRequest) {
         let token = CancellationToken::new();
         let gen = LiveGen {
             session_id: session_id.to_owned(),
@@ -229,7 +223,11 @@ impl Session {
 
     /// Cancel every generation belonging to one session; finalization follows.
     pub(super) fn on_cancel_generation(&self, session_id: &str) {
-        for gen in self.gens.values().filter(|gen| gen.session_id == session_id) {
+        for gen in self
+            .gens
+            .values()
+            .filter(|gen| gen.session_id == session_id)
+        {
             gen.token.cancel();
         }
     }

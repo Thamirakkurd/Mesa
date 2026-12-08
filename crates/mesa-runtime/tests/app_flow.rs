@@ -171,7 +171,9 @@ fn provider_key_is_vaulted_without_leaking_into_frames() {
         || snapshots(&transport).iter().any(|s| has_key(s, "openai")),
         WAIT,
     ));
-    assert!(transport.key_events().contains(&("openai".to_owned(), true)));
+    assert!(transport
+        .key_events()
+        .contains(&("openai".to_owned(), true)));
 
     let needle: &[u8] = b"sk-test-SECRET";
     for frame in transport.frames() {

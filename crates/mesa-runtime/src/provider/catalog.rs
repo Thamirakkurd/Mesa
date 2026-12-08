@@ -8,7 +8,11 @@ pub fn catalog_models(provider_id: &str) -> Vec<String> {
     let models: &[&str] = match provider_id {
         "anthropic" => &["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"],
         "openai" => &["gpt-5", "gpt-5-mini", "gpt-4.1"],
-        "gemini" => &["gemini-2.5-pro", "gemini-2.5-flash", "gemini-2.5-flash-lite"],
+        "gemini" => &[
+            "gemini-2.5-pro",
+            "gemini-2.5-flash",
+            "gemini-2.5-flash-lite",
+        ],
         "custom" => &[],
         _ => &[],
     };
@@ -31,7 +35,11 @@ mod tests {
         );
         assert_eq!(
             catalog_models("gemini"),
-            vec!["gemini-2.5-pro", "gemini-2.5-flash", "gemini-2.5-flash-lite"]
+            vec![
+                "gemini-2.5-pro",
+                "gemini-2.5-flash",
+                "gemini-2.5-flash-lite"
+            ]
         );
     }
 

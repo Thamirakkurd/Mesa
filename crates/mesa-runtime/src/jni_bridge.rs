@@ -84,7 +84,12 @@ impl Transport for JniTransport {
 
     fn request_renderer_crash(&self) -> Result<(), TransportError> {
         let mut env = self.vm.attach_current_thread_as_daemon().map_err(host)?;
-        self.call_void(&mut env, self.on_crash, &[], "onRendererCrashRequested raised")
+        self.call_void(
+            &mut env,
+            self.on_crash,
+            &[],
+            "onRendererCrashRequested raised",
+        )
     }
 
     fn host_event(&self, kind: u32, value: u32) -> Result<(), TransportError> {
@@ -93,7 +98,12 @@ impl Transport for JniTransport {
             JValue::Int(kind as i32).as_jni(),
             JValue::Int(value as i32).as_jni(),
         ];
-        self.call_void(&mut env, self.on_host_event, &args, "onHostEvent raised an exception")
+        self.call_void(
+            &mut env,
+            self.on_host_event,
+            &args,
+            "onHostEvent raised an exception",
+        )
     }
 
     fn persist_provider_key(&self, provider_id: &str, api_key: &str) -> Result<(), TransportError> {

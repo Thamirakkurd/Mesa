@@ -100,8 +100,7 @@ impl StreamParser for OpenAiParser {
         };
         if value.get("error").is_some() {
             return vec![StreamEvent::Error(
-                extract_error_message(&ev.data)
-                    .unwrap_or_else(|| "OpenAI stream error".to_owned()),
+                extract_error_message(&ev.data).unwrap_or_else(|| "OpenAI stream error".to_owned()),
             )];
         }
         let mut out = delta_events(&value);
