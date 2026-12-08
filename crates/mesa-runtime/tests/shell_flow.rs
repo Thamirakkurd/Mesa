@@ -240,9 +240,9 @@ fn preflight_failure_reports_missing_proot() {
         },
     );
     assert!(wait_for(
-        || health_frames(&transport).iter().any(|h| {
-            h.last_shell_exit.starts_with("missing libproot.so") && !h.shell_alive
-        }),
+        || health_frames(&transport)
+            .iter()
+            .any(|h| { h.last_shell_exit.starts_with("missing libproot.so") && !h.shell_alive }),
         Duration::from_secs(3),
     ));
     daemon.shutdown();

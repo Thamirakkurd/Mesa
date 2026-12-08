@@ -134,9 +134,8 @@ pub extern "system" fn Java_com_thamir_mesa_MesaNative_nativeReportShellSetup(
     _class: JClass<'_>,
     status: JString<'_>,
 ) -> jboolean {
-    let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
-        report_shell_setup(&mut env, &status)
-    }));
+    let result =
+        std::panic::catch_unwind(AssertUnwindSafe(|| report_shell_setup(&mut env, &status)));
     match result {
         Ok(Ok(true)) => JNI_TRUE,
         Ok(Ok(false)) => JNI_FALSE,

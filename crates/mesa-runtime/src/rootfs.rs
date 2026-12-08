@@ -141,11 +141,7 @@ fn unpack_dir(
 }
 
 /// Android forbids `link(2)` for apps, so a hard link is copied instead.
-fn unpack_hard_link(
-    entry: &Entry<'_, Box<dyn Read>>,
-    dest: &Path,
-    rel: &Path,
-) -> io::Result<()> {
+fn unpack_hard_link(entry: &Entry<'_, Box<dyn Read>>, dest: &Path, rel: &Path) -> io::Result<()> {
     let Some(name) = entry.link_name()? else {
         let err = io::Error::new(io::ErrorKind::InvalidData, "hard link without target");
         return Err(err);
@@ -255,7 +251,9 @@ mod tests {
         header.set_mode(0o644);
         header.as_old_mut().name[..name.len()].copy_from_slice(name);
         header.set_cksum();
-        builder.append(&header, io::empty()).expect("append raw path");
+        builder
+            .append(&header, io::empty())
+            .expect("append raw path");
     }
 
     fn rootfs_tar(os_release: &str) -> Vec<u8> {
@@ -350,7 +348,10 @@ mod tests {
         fs::write(&archive, rootfs_archive_with(&bytes)).expect("archive");
 
         assert!(extract_rootfs(&archive, &dest, "alpine").expect("extract"));
-        assert_eq!(fs::read(dest.join("bin/ln")).expect("ln copy"), b"#!/bin/sh\n");
+        assert_eq!(
+            fs::read(dest.join("bin/ln")).expect("ln copy"),
+            b"#!/bin/sh\n"
+        );
         assert!(fs::symlink_metadata(dest.join("bin/ln"))
             .expect("ln metadata")
             .is_file());
