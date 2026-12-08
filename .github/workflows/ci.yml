@@ -230,4 +230,5 @@ jobs:
         with:
           name: proot-arm64-v8a
           path: .proot-cache/*.so
+          include-hidden-files: true
           if-no-files-found: error
