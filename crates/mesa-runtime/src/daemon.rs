@@ -75,10 +75,12 @@ impl MesaDaemon {
             AtomicU64::new(shared.last_os_exit().map_or(0, |reason| reason.at_ms));
 
         let (writer_tx, writer_handle) = spawn_writer(store)?;
+        // Provider streams use reqwest/hyper, which need Tokio's IO driver in
+        // addition to timers; without it a generation cannot open a socket.
         let runtime = Builder::new_multi_thread()
             .worker_threads(2)
             .thread_name("mesa-tokio")
-            .enable_time()
+            .enable_all()
             .build()?;
 
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();

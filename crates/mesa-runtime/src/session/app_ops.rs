@@ -6,8 +6,8 @@
 
 use mesa_core::{new_id, now_ms, AppData, MessagePageData, ProviderConfig};
 use mesa_proto::{
-    is_known_provider, AppSnapshot, ClientBody, DaemonBody, MessagePage, ProviderInfo,
-    SessionSummary, ThinkingLevel,
+    is_known_provider, AppSnapshot, ClientBody, DaemonBody, MessagePage, MessageStatus,
+    ProviderInfo, SessionSummary, ThinkingLevel,
 };
 use tokio::sync::oneshot;
 
@@ -24,6 +24,14 @@ impl Session {
     /// Replay authoritative Phase 1 state, including non-secret key status.
     pub(super) async fn send_app_snapshot(&self) {
         let data = self.load_app_data().await.unwrap_or_default();
+        let mut messages = data.messages;
+        for message in &mut messages {
+            if let Some(gen) = self.gens.get(&message.id) {
+                message.content = gen.content.clone();
+                message.thinking = gen.thinking.clone();
+                message.status = MessageStatus::Streaming;
+            }
+        }
         let providers = data
             .providers
             .into_iter()
@@ -32,7 +40,7 @@ impl Session {
         let snapshot = AppSnapshot {
             sessions: data.sessions,
             active_session_id: data.active_session_id,
-            messages: data.messages,
+            messages,
             has_more_messages: data.has_more_messages,
             providers,
             health: self.build_health(),
@@ -59,7 +67,8 @@ impl Session {
                 self.send_app_snapshot().await;
             }
             ClientBody::DeleteSession { session_id } => {
-                // Section 5 also cancels a generation belonging to this session.
+                // Cancel the stream first; the writer cascades the rows.
+                self.drop_session_generations(&session_id);
                 self.conv(ConvCmd::DeleteSession { id: session_id });
                 self.send_app_snapshot().await;
             }
@@ -95,8 +104,18 @@ impl Session {
                 session_id,
                 before_message_id,
             } => self.send_message_page(session_id, before_message_id).await,
-            ClientBody::SendUserMessage { .. } | ClientBody::CancelGeneration { .. } => {
-                log::info!("generation engine not wired");
+            ClientBody::SendUserMessage {
+                session_id,
+                text,
+                provider_id,
+                model_id,
+                thinking_level,
+            } => {
+                self.on_send_user_message(session_id, text, provider_id, model_id, thinking_level)
+                    .await;
+            }
+            ClientBody::CancelGeneration { session_id } => {
+                self.on_cancel_generation(&session_id);
             }
             _ => {}
         }
@@ -130,7 +149,7 @@ impl Session {
     }
 
     /// Queue one writer command, logging sender failure without payload data.
-    fn conv(&self, cmd: ConvCmd) {
+    pub(super) fn conv(&self, cmd: ConvCmd) {
         if self.writer_tx.send(WriterCmd::Conv(cmd)).is_err() {
             log::error!("writer is unavailable for an app command");
         }

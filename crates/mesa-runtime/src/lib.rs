@@ -11,6 +11,7 @@ pub mod conv_writer;
 pub mod daemon;
 pub mod error;
 pub mod global;
+pub mod generation;
 pub mod host;
 pub mod procmon;
 pub mod provider;

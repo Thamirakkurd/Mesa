@@ -56,6 +56,16 @@ pub const APP_SESSION_LIMIT: usize = 200;
 pub const PAGE_LIMIT: usize = 100;
 /// Maximum number of characters kept from a user-supplied session title.
 pub const MAX_TITLE_CHARS: usize = 120;
+/// Idle window for one provider SSE stream before the turn is failed.
+pub const GEN_IDLE_TIMEOUT: Duration = Duration::from_secs(120);
+/// TCP/TLS connect budget for a provider request.
+pub const GEN_CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
+/// How often in-flight text is checkpointed into the SQLite WAL.
+pub const GEN_CHECKPOINT: Duration = Duration::from_millis(1000);
+/// Replayed history turns sent with one generation request.
+pub const HISTORY_LIMIT: usize = 64;
+/// Reject user turns larger than this many UTF-8 bytes.
+pub const MAX_USER_TEXT_BYTES: usize = 200 * 1024;
 
 /// Git sha of this daemon build, injected by CI (`dev` for local builds).
 pub const DAEMON_SHA: &str = match option_env!("MESA_GIT_SHA") {

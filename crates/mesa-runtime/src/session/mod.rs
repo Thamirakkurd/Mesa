@@ -1,21 +1,25 @@
 //! Single actor task that owns chat and PTY state for one daemon.
 
 mod app_ops;
+mod gen_ops;
 mod handlers;
 mod health;
 mod shell_ops;
 
+use std::collections::HashMap;
 use std::sync::mpsc::Sender as StdSender;
 use std::sync::Arc;
 
 use mesa_proto::SHELL_STREAM_ID;
 use tokio::sync::mpsc::{self, Receiver, UnboundedReceiver, UnboundedSender};
 use tokio::time::{interval_at, Instant, MissedTickBehavior};
+use tokio_util::sync::CancellationToken;
 
 use crate::chat::ChatFlood;
 use crate::config::{
     CHAT_TICK, PROC_SCAN_INTERVAL, PTY_TICK, REAP_INTERVAL, SHELL_READ_CHUNK, STATS_TICK,
 };
+use crate::generation::GenEvent;
 use crate::procmon::{clk_tck, online_cpus, CpuMeter, ProcScanner, TreeSummary};
 use crate::pty::PtyState;
 use crate::shared::Shared;
@@ -48,6 +52,14 @@ pub struct Session {
     writer_tx: StdSender<WriterCmd>,
     outbound_tx: mpsc::Sender<Vec<u8>>,
     chat: Option<ChatFlood>,
+    /// In-flight assistant turns keyed by message id.
+    gens: HashMap<String, LiveGen>,
+    /// Producer half cloned into every spawned generation task.
+    gen_tx: UnboundedSender<GenEvent>,
+    /// Receiver half taken once by `run` to avoid a second `self` borrow.
+    gen_rx: Option<UnboundedReceiver<GenEvent>>,
+    /// Lazily built HTTP client, cheap to clone for each turn.
+    http: Option<reqwest::Client>,
     last_run_id: u64,
     pty: PtyState,
     rate: RateMeter,
@@ -72,6 +84,20 @@ pub struct Session {
     last_proc_at: Instant,
 }
 
+/// Mutable state for one in-flight assistant turn, owned by the actor.
+pub(super) struct LiveGen {
+    pub(super) session_id: String,
+    pub(super) content: String,
+    pub(super) thinking: String,
+    pub(super) pending_text: String,
+    pub(super) pending_thinking: String,
+    pub(super) token: CancellationToken,
+    pub(super) input_tokens: Option<u32>,
+    pub(super) output_tokens: Option<u32>,
+    pub(super) last_checkpoint: Instant,
+    pub(super) dirty: bool,
+}
+
 impl Session {
     pub fn new(
         shared: Arc<Shared>,
@@ -79,11 +105,16 @@ impl Session {
         outbound_tx: mpsc::Sender<Vec<u8>>,
     ) -> Self {
         let now = Instant::now();
+        let (gen_tx, gen_rx) = mpsc::unbounded_channel();
         Self {
             shared,
             writer_tx,
             outbound_tx,
             chat: None,
+            gens: HashMap::new(),
+            gen_tx,
+            gen_rx: Some(gen_rx),
+            http: None,
             last_run_id: 0,
             pty: PtyState::new(0),
             rate: RateMeter::new(),
@@ -125,6 +156,10 @@ impl Session {
         ] {
             tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
         }
+        let mut gen_rx = self
+            .gen_rx
+            .take()
+            .expect("generation receiver is taken exactly once");
 
         loop {
             tokio::select! {
@@ -139,6 +174,7 @@ impl Session {
                     Some(SessionCmd::HealthNow) => self.emit_health().await,
                     Some(SessionCmd::PublishApp) => self.send_app_snapshot().await,
                     Some(SessionCmd::Shutdown) | None => {
+                        self.finalize_all_generations_cancelled().await;
                         self.stop_shell("daemon shutdown").await;
                         break;
                     }
@@ -147,7 +183,11 @@ impl Session {
                     Some(bytes) => self.on_inbound(bytes).await,
                     None => break,
                 },
-                _ = chat_tick.tick() => self.on_chat_tick().await,
+                Some(ev) = gen_rx.recv() => self.on_gen_event(ev).await,
+                _ = chat_tick.tick() => {
+                    self.on_chat_tick().await;
+                    self.flush_generations().await;
+                }
                 _ = pty_tick.tick() => self.on_pty_tick().await,
                 _ = stats_tick.tick() => {
                     let elapsed = self.stats_at.elapsed().as_secs_f64();

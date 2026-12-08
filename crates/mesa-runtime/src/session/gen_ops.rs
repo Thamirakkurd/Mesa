@@ -1,0 +1,406 @@
+//! Generation commands: spawn, coalesce, checkpoint and finalize assistant turns.
+//!
+//! Network work is delegated to spawned [`run_generation`] tasks. The actor only
+//! accumulates deltas, flushes them on the shared ~33 ms tick and writes the
+//! terminal row to SQLite through the FIFO writer thread.
+
+use mesa_core::{new_id, now_ms, MessageFinal};
+use mesa_proto::{
+    is_known_provider, ChatMessage, DaemonBody, MessageRole, MessageStatus, SessionSummary,
+    StreamDelta, StreamFinished, ThinkingLevel,
+};
+use tokio::sync::oneshot;
+use tokio::time::Instant;
+use tokio_util::sync::CancellationToken;
+
+use super::{LiveGen, Session};
+use crate::config::{GEN_CHECKPOINT, HISTORY_LIMIT, MAX_USER_TEXT_BYTES};
+use crate::conv_writer::{ConvCmd, GenerationContext};
+use crate::generation::{build_client, run_generation, GenEvent, GenEventKind, GenerationJob};
+use crate::provider::{normalize_turns, ChatTurn, GenerationRequest};
+
+impl Session {
+    /// Begin one assistant turn, auto-creating a session when needed.
+    pub(super) async fn on_send_user_message(
+        &mut self,
+        session_id: String,
+        text: String,
+        provider_id: String,
+        model_id: String,
+        thinking: ThinkingLevel,
+    ) {
+        if !valid_send(&text, &provider_id) {
+            return;
+        }
+        let Some(session_id) = self
+            .resolve_session(&session_id, &text, &provider_id, &model_id, thinking)
+            .await
+        else {
+            return;
+        };
+        if self.gens.values().any(|gen| gen.session_id == session_id) {
+            return;
+        }
+        let assistant_id = self.insert_turns(&session_id, &text).await;
+        let (turns, base_url, display_name) =
+            self.context(&session_id, &provider_id, &assistant_id).await;
+        if provider_id != "custom" && !self.shared.has_provider_key(&provider_id) {
+            let error = format!(
+                "No API key set for {display_name}. Open Providers & Models to add one."
+            );
+            self.finalize_gen(&assistant_id, MessageStatus::Error, Some(error))
+                .await;
+            return;
+        }
+        let api_key = self.shared.provider_key(&provider_id).unwrap_or_default();
+        let request = GenerationRequest {
+            provider_id,
+            base_url,
+            api_key,
+            model: model_id,
+            thinking,
+            turns,
+        };
+        self.spawn_generation(&assistant_id, &session_id, request);
+    }
+
+    /// Find or create the session a user turn belongs to, selecting it.
+    async fn resolve_session(
+        &mut self,
+        session_id: &str,
+        text: &str,
+        provider_id: &str,
+        model_id: &str,
+        thinking: ThinkingLevel,
+    ) -> Option<String> {
+        let existing = if session_id.trim().is_empty() {
+            None
+        } else {
+            self.get_session(session_id).await
+        };
+        let Some(session) = existing else {
+            let at_ms = now_ms();
+            let session = SessionSummary {
+                id: new_id("ses"),
+                title: snippet(text),
+                provider_id: provider_id.to_owned(),
+                model_id: model_id.to_owned(),
+                thinking_level: thinking,
+                created_at_ms: at_ms,
+                updated_at_ms: at_ms,
+            };
+            let id = session.id.clone();
+            self.conv(ConvCmd::CreateSession(session));
+            self.conv(ConvCmd::SetActiveSession(Some(id.clone())));
+            self.send_app_snapshot().await;
+            return Some(id);
+        };
+        let at_ms = now_ms();
+        self.conv(ConvCmd::UpdateSessionModel {
+            id: session.id.clone(),
+            provider_id: provider_id.to_owned(),
+            model_id: model_id.to_owned(),
+            thinking,
+            at_ms,
+        });
+        if session.title == "New chat" {
+            self.conv(ConvCmd::RenameSession {
+                id: session.id.clone(),
+                title: snippet(text),
+                at_ms,
+            });
+        }
+        Some(session.id)
+    }
+
+    /// Persist the user turn and its empty streaming assistant placeholder.
+    async fn insert_turns(&self, session_id: &str, text: &str) -> String {
+        let at_ms = now_ms();
+        let user = ChatMessage {
+            id: new_id("msg"),
+            session_id: session_id.to_owned(),
+            role: MessageRole::User,
+            content: text.to_owned(),
+            thinking: String::new(),
+            status: MessageStatus::Complete,
+            error_text: None,
+            input_tokens: None,
+            output_tokens: None,
+            created_at_ms: at_ms,
+        };
+        let assistant_id = new_id("msg");
+        let assistant = ChatMessage {
+            id: assistant_id.clone(),
+            session_id: session_id.to_owned(),
+            role: MessageRole::Assistant,
+            content: String::new(),
+            thinking: String::new(),
+            status: MessageStatus::Streaming,
+            error_text: None,
+            input_tokens: None,
+            output_tokens: None,
+            created_at_ms: at_ms,
+        };
+        self.conv(ConvCmd::InsertMessage(user.clone()));
+        self.conv(ConvCmd::InsertMessage(assistant.clone()));
+        self.emit(DaemonBody::MessageCreated(user)).await;
+        self.emit(DaemonBody::MessageCreated(assistant)).await;
+        assistant_id
+    }
+
+    /// Build the prompt plus the non-secret provider metadata for one turn.
+    async fn context(
+        &self,
+        session_id: &str,
+        provider_id: &str,
+        assistant_id: &str,
+    ) -> (Vec<ChatTurn>, String, String) {
+        let ctx = self.load_generation_context(session_id, provider_id).await;
+        let turns = ctx
+            .history
+            .into_iter()
+            .filter(|m| m.id != assistant_id && !m.content.trim().is_empty())
+            .filter(|m| matches!(m.status, MessageStatus::Complete | MessageStatus::Cancelled))
+            .map(|m| ChatTurn::new(m.role, m.content));
+        let turns = normalize_turns(turns.collect());
+        let provider = ctx.provider.unwrap_or_default();
+        let display = if provider.display_name.trim().is_empty() {
+            provider_id.to_owned()
+        } else {
+            provider.display_name
+        };
+        (turns, provider.base_url, display)
+    }
+
+    /// Insert live state and spawn the cancellable HTTP task.
+    fn spawn_generation(
+        &mut self,
+        message_id: &str,
+        session_id: &str,
+        request: GenerationRequest,
+    ) {
+        let token = CancellationToken::new();
+        let gen = LiveGen {
+            session_id: session_id.to_owned(),
+            content: String::new(),
+            thinking: String::new(),
+            pending_text: String::new(),
+            pending_thinking: String::new(),
+            token: token.clone(),
+            input_tokens: None,
+            output_tokens: None,
+            last_checkpoint: Instant::now(),
+            dirty: false,
+        };
+        self.gens.insert(message_id.to_owned(), gen);
+        let job = GenerationJob {
+            message_id: message_id.to_owned(),
+            request,
+            client: self.http_client(),
+            token,
+            events: self.gen_tx.clone(),
+        };
+        tokio::spawn(run_generation(job));
+    }
+
+    /// Cancel every generation belonging to one session; finalization follows.
+    pub(super) fn on_cancel_generation(&self, session_id: &str) {
+        for gen in self.gens.values().filter(|gen| gen.session_id == session_id) {
+            gen.token.cancel();
+        }
+    }
+
+    /// Drop a deleted session's live turns without finalizing cascaded rows.
+    pub(super) fn drop_session_generations(&mut self, session_id: &str) {
+        let ids: Vec<String> = self
+            .gens
+            .iter()
+            .filter(|(_, gen)| gen.session_id == session_id)
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in ids {
+            if let Some(gen) = self.gens.remove(&id) {
+                gen.token.cancel();
+            }
+        }
+    }
+
+    /// Apply one generation task event to live state and finalize on `Finished`.
+    pub(super) async fn on_gen_event(&mut self, ev: GenEvent) {
+        let GenEvent { message_id, kind } = ev;
+        let finished = match self.gens.get_mut(&message_id) {
+            None => return,
+            Some(gen) => match kind {
+                GenEventKind::Delta { text, thinking } => {
+                    if !text.is_empty() {
+                        gen.content.push_str(&text);
+                        gen.pending_text.push_str(&text);
+                    }
+                    if !thinking.is_empty() {
+                        gen.thinking.push_str(&thinking);
+                        gen.pending_thinking.push_str(&thinking);
+                    }
+                    gen.dirty = true;
+                    None
+                }
+                GenEventKind::Usage {
+                    input_tokens,
+                    output_tokens,
+                } => {
+                    if input_tokens.is_some() {
+                        gen.input_tokens = input_tokens;
+                    }
+                    if output_tokens.is_some() {
+                        gen.output_tokens = output_tokens;
+                    }
+                    None
+                }
+                GenEventKind::Finished { status, error_text } => Some((status, error_text)),
+            },
+        };
+        if let Some((status, error_text)) = finished {
+            self.finalize_gen(&message_id, status, error_text).await;
+        }
+    }
+
+    /// Coalesce pending deltas at ~30 Hz and checkpoint text into SQLite.
+    pub(super) async fn flush_generations(&mut self) {
+        let mut deltas: Vec<StreamDelta> = Vec::new();
+        let mut progress: Vec<(String, String, String)> = Vec::new();
+        for (id, gen) in self.gens.iter_mut() {
+            if !gen.pending_text.is_empty() || !gen.pending_thinking.is_empty() {
+                deltas.push(StreamDelta {
+                    session_id: gen.session_id.clone(),
+                    message_id: id.clone(),
+                    text_delta: std::mem::take(&mut gen.pending_text),
+                    thinking_delta: std::mem::take(&mut gen.pending_thinking),
+                });
+            }
+            if gen.dirty && gen.last_checkpoint.elapsed() >= GEN_CHECKPOINT {
+                gen.last_checkpoint = Instant::now();
+                gen.dirty = false;
+                progress.push((id.clone(), gen.content.clone(), gen.thinking.clone()));
+            }
+        }
+        for delta in deltas {
+            self.emit(DaemonBody::StreamDelta(delta)).await;
+        }
+        for (id, content, thinking) in progress {
+            self.conv(ConvCmd::MessageProgress {
+                id,
+                content,
+                thinking,
+            });
+        }
+    }
+
+    /// Cancel and finalize every live turn on actor shutdown.
+    pub(super) async fn finalize_all_generations_cancelled(&mut self) {
+        let ids: Vec<String> = self.gens.keys().cloned().collect();
+        for id in ids {
+            if let Some(gen) = self.gens.get(&id) {
+                gen.token.cancel();
+            }
+            self.finalize_gen(&id, MessageStatus::Cancelled, None).await;
+        }
+    }
+
+    /// Remove one live turn, flush its tail, persist and announce the status.
+    async fn finalize_gen(
+        &mut self,
+        message_id: &str,
+        status: MessageStatus,
+        error_text: Option<String>,
+    ) {
+        let Some(gen) = self.gens.remove(message_id) else {
+            return;
+        };
+        if !gen.pending_text.is_empty() || !gen.pending_thinking.is_empty() {
+            self.emit(DaemonBody::StreamDelta(StreamDelta {
+                session_id: gen.session_id.clone(),
+                message_id: message_id.to_owned(),
+                text_delta: gen.pending_text,
+                thinking_delta: gen.pending_thinking,
+            }))
+            .await;
+        }
+        self.conv(ConvCmd::FinalizeMessage(MessageFinal {
+            id: message_id.to_owned(),
+            content: gen.content,
+            thinking: gen.thinking,
+            status,
+            error_text: error_text.clone(),
+            input_tokens: gen.input_tokens,
+            output_tokens: gen.output_tokens,
+            at_ms: now_ms(),
+        }));
+        self.emit(DaemonBody::StreamFinished(StreamFinished {
+            session_id: gen.session_id,
+            message_id: message_id.to_owned(),
+            status,
+            error_text,
+            input_tokens: gen.input_tokens,
+            output_tokens: gen.output_tokens,
+        }))
+        .await;
+    }
+
+    /// Look up one session without blocking any writer mutation.
+    async fn get_session(&self, id: &str) -> Option<SessionSummary> {
+        let (reply, receiver) = oneshot::channel();
+        self.conv(ConvCmd::GetSession {
+            id: id.to_owned(),
+            reply,
+        });
+        match receiver.await {
+            Ok(Ok(session)) => session,
+            _ => None,
+        }
+    }
+
+    /// Read the bounded history and provider config for a new turn.
+    async fn load_generation_context(
+        &self,
+        session_id: &str,
+        provider_id: &str,
+    ) -> GenerationContext {
+        let (reply, receiver) = oneshot::channel();
+        self.conv(ConvCmd::LoadGenerationContext {
+            session_id: session_id.to_owned(),
+            provider_id: provider_id.to_owned(),
+            history_limit: HISTORY_LIMIT,
+            reply,
+        });
+        match receiver.await {
+            Ok(Ok(ctx)) => ctx,
+            _ => GenerationContext {
+                history: Vec::new(),
+                provider: None,
+            },
+        }
+    }
+
+    /// Build the HTTP client once and clone its cheap handle per turn.
+    fn http_client(&mut self) -> reqwest::Client {
+        if self.http.is_none() {
+            self.http = Some(build_client());
+        }
+        self.http.clone().expect("http client is initialized")
+    }
+}
+
+/// Reject blank turns, oversized UTF-8 payloads and unknown provider ids.
+fn valid_send(text: &str, provider_id: &str) -> bool {
+    !text.trim().is_empty() && text.len() <= MAX_USER_TEXT_BYTES && is_known_provider(provider_id)
+}
+
+/// First non-empty line of a user turn, capped at 48 characters.
+fn snippet(text: &str) -> String {
+    let first = text.lines().next().unwrap_or("").trim();
+    let short: String = first.chars().take(48).collect();
+    if short.is_empty() {
+        "New chat".to_owned()
+    } else {
+        short
+    }
+}

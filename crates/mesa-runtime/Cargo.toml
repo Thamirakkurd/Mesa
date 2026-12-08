@@ -17,6 +17,7 @@ mesa-core.workspace = true
 mesa-proto.workspace = true
 thiserror.workspace = true
 libc.workspace = true
+reqwest.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 flate2.workspace = true
