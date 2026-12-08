@@ -497,13 +497,15 @@ fn rapid_shell_restarts_preserve_newest_shell_state() {
         },
     );
     assert!(wait_for(
-        || health_frames_since(&transport, before_kill).iter().any(|h| {
-            !h.shell_alive
-                && h.shell_generation == 0
-                && h.last_teardown.contains("0 survivors")
-                && h.descendant_count == 0
-                && h.zombie_count == 0
-        }),
+        || health_frames_since(&transport, before_kill)
+            .iter()
+            .any(|h| {
+                !h.shell_alive
+                    && h.shell_generation == 0
+                    && h.last_teardown.contains("0 survivors")
+                    && h.descendant_count == 0
+                    && h.zombie_count == 0
+            }),
         Duration::from_secs(5),
     ));
     daemon.shutdown();

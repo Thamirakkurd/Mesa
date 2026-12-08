@@ -81,7 +81,8 @@ impl Session {
             return;
         }
         self.restarting_shell = true;
-        self.spawn_shell_inner(stream_id, cols, rows, no_seccomp, true).await;
+        self.spawn_shell_inner(stream_id, cols, rows, no_seccomp, true)
+            .await;
         self.restarting_shell = false;
     }
 
@@ -233,7 +234,8 @@ impl Session {
         if retry {
             let (stream_id, cols, rows) = (self.shell_stream_id, self.shell_cols, self.shell_rows);
             self.restarting_shell = true;
-            self.spawn_shell_inner(stream_id, cols, rows, true, false).await;
+            self.spawn_shell_inner(stream_id, cols, rows, true, false)
+                .await;
             self.restarting_shell = false;
         } else {
             self.emit_health().await;

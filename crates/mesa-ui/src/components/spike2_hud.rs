@@ -28,7 +28,10 @@ pub fn Spike2Hud(health: Signal<Option<ProcHealth>>) -> Element {
     let shell = if h.shell_pid == 0 {
         "no shell".to_string()
     } else {
-        format!("pid {}/pgid {} #{}", h.shell_pid, h.shell_pgid, h.shell_generation)
+        format!(
+            "pid {}/pgid {} #{}",
+            h.shell_pid, h.shell_pgid, h.shell_generation
+        )
     };
     let setup = if h.shell_setup.is_empty() {
         "pending"
