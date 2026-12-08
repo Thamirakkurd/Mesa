@@ -99,7 +99,7 @@ pub fn App() -> Element {
                     DiagnosticsSheet { overlay, view, chat, stats, health }
                 },
                 Overlay::Settings => rsx! { SettingsSheet { app, overlay } },
-                Overlay::None => None,
+                Overlay::None => rsx! {},
             }
         }
     }
