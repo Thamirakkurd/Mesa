@@ -23,6 +23,8 @@
     epoch: 0,
     seq: 1,
     onControl: null,
+    onTermInput: null,
+    onTermResize: null,
     controlQueue: [],
     ptyQueue: [],
     term: null,
@@ -178,6 +180,12 @@
       }
     });
     state.term = term;
+    state.term.onData(function (s) {
+      if (state.onTermInput) state.onTermInput(new TextEncoder().encode(s));
+    });
+    state.term.onResize(function (sz) {
+      if (state.onTermResize) state.onTermResize(sz.cols, sz.rows);
+    });
     state.fitAddon = new FitAddon.FitAddon();
     term.loadAddon(state.fitAddon);
     term.open(host);
@@ -276,6 +284,10 @@
     fps: function () { return state.fps; },
     msgPerSec: function () { return state.msgPerSec; },
     ptyBytesPerSec: function () { return state.ptyBytesPerSec; },
-    droppedStale: function () { return state.droppedStale; }
+    droppedStale: function () { return state.droppedStale; },
+    onTermInput: function (cb) { state.onTermInput = cb; },
+    onTermResize: function (cb) { state.onTermResize = cb; },
+    termCols: function () { return state.term ? state.term.cols : 80; },
+    termRows: function () { return state.term ? state.term.rows : 24; }
   };
 }());

@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use dioxus::prelude::*;
 use gloo_timers::future::TimeoutFuture;
-use mesa_proto::{decode_daemon_frame, DaemonBody};
+use mesa_proto::{decode_daemon_frame, DaemonBody, ProcHealth};
 
 use crate::bridge::{self, Inbox};
 use crate::chat::ChatModel;
@@ -20,10 +20,12 @@ pub fn App() -> Element {
     let inbox = use_hook(|| {
         let inbox: Inbox = Rc::new(RefCell::new(VecDeque::new()));
         bridge::install_inbox(inbox.clone());
+        bridge::install_terminal_callbacks();
         inbox
     });
     let chat = use_signal(ChatModel::default);
     let stats = use_signal(TelemetryState::default);
+    let health = use_signal(|| None::<ProcHealth>);
     let view = use_signal(|| View::Chat);
 
     // One 30 Hz coalescing loop drains the inbox and repaints the signals.
@@ -31,12 +33,13 @@ pub fn App() -> Element {
         let inbox = inbox.clone();
         let mut loop_chat = chat;
         let mut loop_stats = stats;
+        let mut loop_health = health;
         async move {
             loop {
                 TimeoutFuture::new(33).await;
                 let batch: Vec<Vec<u8>> = inbox.borrow_mut().drain(..).collect();
                 for bytes in batch {
-                    apply_frame(&bytes, &mut loop_chat, &mut loop_stats);
+                    apply_frame(&bytes, &mut loop_chat, &mut loop_stats, &mut loop_health);
                 }
                 loop_stats
                     .write()
@@ -51,13 +54,18 @@ pub fn App() -> Element {
             Switcher { view }
             Telemetry { stats }
             ChatView { model: chat, visible: chat_visible }
-            TerminalView { view }
+            TerminalView { view, health }
             Composer {}
         }
     }
 }
 
-fn apply_frame(bytes: &[u8], chat: &mut Signal<ChatModel>, stats: &mut Signal<TelemetryState>) {
+fn apply_frame(
+    bytes: &[u8],
+    chat: &mut Signal<ChatModel>,
+    stats: &mut Signal<TelemetryState>,
+    health: &mut Signal<Option<ProcHealth>>,
+) {
     let Ok(frame) = decode_daemon_frame(bytes) else {
         return;
     };
@@ -67,7 +75,6 @@ fn apply_frame(bytes: &[u8], chat: &mut Signal<ChatModel>, stats: &mut Signal<Te
         DaemonBody::StatsTick(tick) => stats.write().apply_stats(tick),
         // Lane 1 is written straight into xterm.js by the JS bridge.
         DaemonBody::PtyChunk(_) => {}
-        // wired in the HUD section
-        DaemonBody::ProcHealth(_) => {}
+        DaemonBody::ProcHealth(h) => health.set(Some(h)),
     }
 }

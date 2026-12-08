@@ -8,7 +8,7 @@ use std::collections::VecDeque;
 use std::rc::Rc;
 
 use js_sys::Uint8Array;
-use mesa_proto::{encode_client_frame, ClientBody, ClientFrame};
+use mesa_proto::{encode_client_frame, ClientBody, ClientFrame, SHELL_STREAM_ID};
 use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen]
@@ -35,6 +35,14 @@ extern "C" {
     fn pty_bytes_per_sec() -> f64;
     #[wasm_bindgen(js_namespace = mesaBridge, js_name = droppedStale)]
     fn dropped_stale() -> f64;
+    #[wasm_bindgen(js_namespace = mesaBridge, js_name = onTermInput)]
+    fn on_term_input(callback: &Closure<dyn FnMut(Uint8Array)>);
+    #[wasm_bindgen(js_namespace = mesaBridge, js_name = onTermResize)]
+    fn on_term_resize(callback: &Closure<dyn FnMut(f64, f64)>);
+    #[wasm_bindgen(js_namespace = mesaBridge, js_name = termCols)]
+    fn term_cols() -> f64;
+    #[wasm_bindgen(js_namespace = mesaBridge, js_name = termRows)]
+    fn term_rows() -> f64;
 }
 
 /// FIFO of control-plane frames received from the daemon.
@@ -63,6 +71,47 @@ pub fn send_body(body: ClientBody) {
     if let Ok(bytes) = encode_client_frame(&frame) {
         send(&bytes);
     }
+}
+
+/// Wire xterm.js keystrokes and grid resizes to the shell's PTY lane.
+///
+/// Both callbacks send straight through `send_body` instead of waiting for the
+/// 33 ms coalescing loop, keeping keystroke latency low. Like the inbox
+/// callback, the two closures are leaked for the page lifetime.
+pub fn install_terminal_callbacks() {
+    let input = Closure::wrap(Box::new(move |bytes: Uint8Array| {
+        send_body(ClientBody::PtyInput {
+            stream_id: SHELL_STREAM_ID,
+            data: bytes.to_vec(),
+        });
+    }) as Box<dyn FnMut(Uint8Array)>);
+    on_term_input(&input);
+    input.forget();
+
+    let resize = Closure::wrap(Box::new(move |c: f64, r: f64| {
+        send_body(ClientBody::PtyResize {
+            stream_id: SHELL_STREAM_ID,
+            cols: c as u16,
+            rows: r as u16,
+        });
+    }) as Box<dyn FnMut(f64, f64)>);
+    on_term_resize(&resize);
+    resize.forget();
+}
+
+/// Current xterm.js grid size in columns and rows.
+pub fn term_size() -> (u16, u16) {
+    (term_cols() as u16, term_rows() as u16)
+}
+
+/// Send one command line (with a trailing newline) into the shell PTY.
+pub fn send_shell_line(line: &str) {
+    let mut data = line.as_bytes().to_vec();
+    data.push(b'\n');
+    send_body(ClientBody::PtyInput {
+        stream_id: SHELL_STREAM_ID,
+        data,
+    });
 }
 
 /// Attach the lazily-created xterm instance to its DOM host.
