@@ -39,6 +39,11 @@ class MesaService : Service() {
 
         MesaNative.nativeStart(this, File(filesDir, "mesa.db").absolutePath)
         running = true
+        // Keys are decrypted by AndroidKeyStore on the host and loaded into the
+        // daemon's in-memory vault; they never enter SQLite or a daemon frame.
+        ProviderKeyStore.loadAll(this).forEach { (id, key) ->
+            MesaNative.nativeSetProviderKey(id, key)
+        }
         // nativeStart creates the daemon; report lifecycle flags now, because
         // the Activity's earlier onStart/onResume reports were dropped while
         // global::current() was still None.
@@ -85,6 +90,15 @@ class MesaService : Service() {
             HOST_EVENT_SESSIONS -> onSessions(value)
             HOST_EVENT_REQUEST_BATTERY_EXEMPTION -> sink?.onHostEvent(kind, value)
             else -> Log.i(TAG, "unhandled host event $kind=$value")
+        }
+    }
+
+    /** Persist a key change requested by the daemon; never log the value. */
+    fun onPersistProviderKey(providerId: String, apiKey: String) {
+        try {
+            ProviderKeyStore.put(this, providerId, apiKey)
+        } catch (err: Exception) {
+            Log.w(TAG, "onPersistProviderKey failed: ${err.javaClass.simpleName}")
         }
     }
 

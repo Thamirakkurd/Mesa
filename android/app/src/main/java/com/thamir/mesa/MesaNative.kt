@@ -53,6 +53,10 @@ object MesaNative {
         description: String
     )
 
+    /** Load a host-decrypted provider key into the daemon's in-memory vault. */
+    @JvmStatic
+    external fun nativeSetProviderKey(providerId: String, apiKey: String): Boolean
+
     /** Blocks until teardown finishes (up to ~3 s); never call on the main thread. */
     @JvmStatic
     external fun nativeStopSessions(): Int

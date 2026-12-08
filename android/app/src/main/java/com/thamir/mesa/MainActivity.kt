@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
+import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
 import android.util.Log
@@ -18,6 +19,7 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
@@ -34,7 +36,12 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
+        )
+        window.isStatusBarContrastEnforced = false
+        window.isNavigationBarContrastEnforced = false
         root = FrameLayout(this)
         root.setBackgroundColor(CANVAS)
         setContentView(root)
@@ -86,6 +93,20 @@ class MainActivity : ComponentActivity() {
                 view: WebView?,
                 request: WebResourceRequest,
             ): WebResourceResponse? = assetLoader.shouldInterceptRequest(request.url)
+
+            /** Markdown links open in the browser; asset links stay in this WebView. */
+            override fun shouldOverrideUrlLoading(
+                view: WebView?,
+                request: WebResourceRequest,
+            ): Boolean {
+                if (request.url.host == ASSET_HOST) return false
+                try {
+                    startActivity(Intent(Intent.ACTION_VIEW, request.url))
+                } catch (err: Exception) {
+                    Log.w(TAG, "external link ignored: ${err.javaClass.simpleName}")
+                }
+                return true
+            }
 
             override fun onPageFinished(view: WebView?, url: String?) {
                 insets.repush()
@@ -175,7 +196,8 @@ class MainActivity : ComponentActivity() {
 
     companion object {
         private const val TAG = "MesaSpike"
-        private const val CANVAS = 0xFFFAF9F5.toInt()
+        private const val CANVAS = 0xFF0D0F10.toInt()
+        private const val ASSET_HOST = "appassets.androidplatform.net"
         private const val APP_URL = "https://appassets.androidplatform.net/assets/index.html"
         private const val REQUEST_NOTIFICATIONS = 1
         private const val MAX_ATTACH_RETRIES = 50
