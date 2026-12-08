@@ -6,6 +6,10 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::conversation::{
+    AppSnapshot, ChatMessage, MessagePage, StreamDelta, StreamFinished, ThinkingLevel,
+};
+
 /// A frame sent from the WASM/WebView client to the daemon.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClientFrame {
@@ -18,6 +22,8 @@ pub struct ClientFrame {
 pub const SHELL_STREAM_ID: u32 = 2;
 
 /// Commands and credit ACKs accepted by the daemon.
+///
+/// append-only: postcard encodes variant index, so new variants go last.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ClientBody {
     AckCredits(AckCredits),
@@ -50,6 +56,59 @@ pub enum ClientBody {
         stream_id: u32,
     },
     HostAction(HostAction),
+    /// List every persisted session for the navigation drawer.
+    ListSessions,
+    /// Create a session; the daemon answers with an `AppSnapshot`.
+    CreateSession {
+        title: String,
+        provider_id: String,
+        model_id: String,
+        thinking_level: ThinkingLevel,
+    },
+    /// Make a session active; an empty `session_id` clears the active chat.
+    SelectSession {
+        session_id: String,
+    },
+    /// Delete a session and cascade-delete its messages.
+    DeleteSession {
+        session_id: String,
+    },
+    /// Rename a session from the drawer.
+    RenameSession {
+        session_id: String,
+        title: String,
+    },
+    /// Send a user turn; an empty `session_id` auto-creates a session.
+    SendUserMessage {
+        session_id: String,
+        text: String,
+        provider_id: String,
+        model_id: String,
+        thinking_level: ThinkingLevel,
+    },
+    /// Cancel an in-flight generation, keeping the partial text/thinking.
+    CancelGeneration {
+        session_id: String,
+    },
+    /// Persist non-secret provider metadata; never carries an API key.
+    SaveProviderConfig {
+        provider_id: String,
+        base_url: String,
+        default_model: String,
+        custom_models: Vec<String>,
+        enabled: bool,
+    },
+    /// Store or clear a provider key (empty `api_key` clears it).
+    /// secret: never log or echo — keep this value out of SQLite and the UI.
+    SetProviderApiKey {
+        provider_id: String,
+        api_key: String,
+    },
+    /// Page older messages before a known id for replay.
+    LoadOlderMessages {
+        session_id: String,
+        before_message_id: String,
+    },
 }
 
 /// Host-side actions that require the Kotlin shell rather than the daemon.
@@ -74,6 +133,8 @@ pub struct DaemonFrame {
 }
 
 /// Snapshot, streaming and telemetry payloads emitted by the daemon.
+///
+/// append-only: postcard encodes variant index, so new variants go last.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DaemonBody {
     StateSnapshot(StateSnapshot),
@@ -82,6 +143,16 @@ pub enum DaemonBody {
     StatsTick(StatsTick),
     ProcHealth(ProcHealth),
     ShellSpawned(ShellSpawned),
+    /// Full authoritative state on attach or renderer reattach.
+    AppSnapshot(AppSnapshot),
+    /// A user or assistant message row was persisted.
+    MessageCreated(ChatMessage),
+    /// A coalesced text/thinking delta for an in-flight assistant turn.
+    StreamDelta(StreamDelta),
+    /// Final lifecycle event for an assistant turn.
+    StreamFinished(StreamFinished),
+    /// Older messages paged in for replay.
+    MessagePage(MessagePage),
 }
 
 /// Control event emitted whenever a new PTY shell session starts.

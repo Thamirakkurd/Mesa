@@ -62,6 +62,7 @@ impl Session {
             } => self.on_pty_resize(stream_id, cols, rows),
             ClientBody::KillShell { .. } => self.on_kill_shell().await,
             ClientBody::HostAction(action) => self.on_host_action(action),
+            _ => log::debug!("phase 1 command not wired yet"),
         }
     }
 

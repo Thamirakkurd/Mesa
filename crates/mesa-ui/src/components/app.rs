@@ -77,5 +77,6 @@ fn apply_frame(
         DaemonBody::ProcHealth(h) => health.set(Some(h)),
         // Handled synchronously in `bridge::install_inbox`.
         DaemonBody::ShellSpawned(_) => {}
+        _ => {}
     }
 }

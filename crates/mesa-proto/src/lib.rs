@@ -10,10 +10,22 @@
 //! | 1 (`PTY`) | daemon → client | `stream_id: u32 LE` then raw bytes at 21 |
 //! | 2 (`ACK`) | client → daemon | `stream_id: u32 LE`, `bytes: u32 LE`; 25 bytes total |
 //!
+//! Lane 0 bodies cover both the Spike 1/2 diagnostics and Phase 1 control
+//! traffic. Client commands manage sessions (`ListSessions`, `CreateSession`,
+//! `SelectSession`, `DeleteSession`, `RenameSession`), generation
+//! (`SendUserMessage`, `CancelGeneration`, `LoadOlderMessages`) and providers
+//! (`SaveProviderConfig`, `SetProviderApiKey`). Daemon events report the
+//! authoritative `AppSnapshot`, `MessageCreated`, `StreamDelta`,
+//! `StreamFinished` and `MessagePage` alongside the existing health and
+//! telemetry bodies. The shared plain-data types are re-exported here so both
+//! sides of the bridge can name them without depending on each other.
+//!
 //! The JavaScript client in `mesa-ui` mirrors these offsets exactly.
 
 mod codec;
+mod conversation;
 mod frames;
 
 pub use codec::*;
+pub use conversation::*;
 pub use frames::*;

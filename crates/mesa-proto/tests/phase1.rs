@@ -1,0 +1,309 @@
+//! Phase 1 wire additions: conversation control bodies and stream events.
+
+use mesa_proto::*;
+
+fn client(body: ClientBody) -> ClientFrame {
+    ClientFrame {
+        client_epoch: 0x0102_0304_0506_0708,
+        seq: 31,
+        body,
+    }
+}
+
+fn daemon(body: DaemonBody) -> DaemonFrame {
+    DaemonFrame {
+        client_epoch: 0x0102_0304_0506_0708,
+        seq: 32,
+        body,
+    }
+}
+
+fn roundtrip_client(body: ClientBody) {
+    let frame = client(body);
+    let bytes = encode_client_frame(&frame).expect("client frame encodes");
+    let decoded = decode_client_frame(&bytes).expect("client frame decodes");
+    assert_eq!(decoded, frame);
+}
+
+fn roundtrip_daemon(body: DaemonBody) {
+    let frame = daemon(body);
+    let bytes = encode_daemon_frame(&frame).expect("daemon frame encodes");
+    let decoded = decode_daemon_frame(&bytes).expect("daemon frame decodes");
+    assert_eq!(decoded, frame);
+}
+
+fn client_bytes(body: ClientBody) -> Vec<u8> {
+    encode_client_frame(&client(body)).expect("client frame encodes")
+}
+
+fn daemon_bytes(body: DaemonBody) -> Vec<u8> {
+    encode_daemon_frame(&daemon(body)).expect("daemon frame encodes")
+}
+
+fn sample_session(id: &str) -> SessionSummary {
+    SessionSummary {
+        id: id.to_owned(),
+        title: "A session title".to_owned(),
+        provider_id: "anthropic".to_owned(),
+        model_id: "claude-sonnet-4-5".to_owned(),
+        thinking_level: ThinkingLevel::Medium,
+        created_at_ms: 1_700_000_000_000,
+        updated_at_ms: 1_700_000_060_000,
+    }
+}
+
+fn sample_message(id: &str, role: MessageRole) -> ChatMessage {
+    ChatMessage {
+        id: id.to_owned(),
+        session_id: "session-1".to_owned(),
+        role,
+        content: "```rust\nfn main() {}\n```".to_owned(),
+        thinking: "considering the edge cases".to_owned(),
+        status: MessageStatus::Complete,
+        error_text: Some("no error".to_owned()),
+        input_tokens: Some(1_024),
+        output_tokens: Some(256),
+        created_at_ms: 1_700_000_001_000,
+    }
+}
+
+fn sample_provider(id: &str) -> ProviderInfo {
+    ProviderInfo {
+        config: ProviderConfig {
+            provider_id: id.to_owned(),
+            display_name: "Example Provider".to_owned(),
+            base_url: "https://api.example.com/v1".to_owned(),
+            enabled: true,
+            default_model: "model-x".to_owned(),
+            custom_models: vec!["custom-a".to_owned(), "custom-b".to_owned()],
+        },
+        catalog_models: vec!["model-1".to_owned(), "model-2".to_owned()],
+        has_api_key: true,
+    }
+}
+
+fn sample_snapshot() -> AppSnapshot {
+    AppSnapshot {
+        sessions: vec![sample_session("session-1"), sample_session("session-2")],
+        active_session_id: Some("session-1".to_owned()),
+        messages: vec![
+            sample_message("m-1", MessageRole::User),
+            sample_message("m-2", MessageRole::Assistant),
+        ],
+        has_more_messages: true,
+        providers: vec![sample_provider("anthropic"), sample_provider("custom")],
+        health: ProcHealth {
+            daemon_pid: 100,
+            shell_generation: 3,
+            shell_pid: 200,
+            shell_pgid: 200,
+            shell_alive: true,
+            shell_ready: true,
+            active_sessions: 1,
+            descendant_count: 8,
+            peak_descendants: 12,
+            tracer_count: 1,
+            tracee_count: 7,
+            zombie_count: 0,
+            unexpected_sigkills: 0,
+            bg_cpu_permille: 200,
+            host_page_size: 16_384,
+            no_seccomp: false,
+            ui_foreground: true,
+            fgs_active: true,
+            battery_exempt: true,
+            ..ProcHealth::default()
+        },
+        daemon_sha: "abc123def456".to_owned(),
+    }
+}
+
+#[test]
+fn phase1_client_variants_round_trip() {
+    roundtrip_client(ClientBody::ListSessions);
+    roundtrip_client(ClientBody::CreateSession {
+        title: "New chat".to_owned(),
+        provider_id: "openai".to_owned(),
+        model_id: "gpt-4o".to_owned(),
+        thinking_level: ThinkingLevel::High,
+    });
+    roundtrip_client(ClientBody::SelectSession {
+        session_id: "session-1".to_owned(),
+    });
+    roundtrip_client(ClientBody::SelectSession {
+        session_id: String::new(),
+    });
+    roundtrip_client(ClientBody::DeleteSession {
+        session_id: "session-1".to_owned(),
+    });
+    roundtrip_client(ClientBody::RenameSession {
+        session_id: "session-1".to_owned(),
+        title: "Renamed".to_owned(),
+    });
+    roundtrip_client(ClientBody::SendUserMessage {
+        session_id: "session-1".to_owned(),
+        text: "hello ```code```".to_owned(),
+        provider_id: "gemini".to_owned(),
+        model_id: "gemini-2.5-pro".to_owned(),
+        thinking_level: ThinkingLevel::Low,
+    });
+    roundtrip_client(ClientBody::CancelGeneration {
+        session_id: "session-1".to_owned(),
+    });
+    roundtrip_client(ClientBody::SaveProviderConfig {
+        provider_id: "custom".to_owned(),
+        base_url: "http://127.0.0.1:8080/v1".to_owned(),
+        default_model: "local-model".to_owned(),
+        custom_models: vec!["a".to_owned(), "b".to_owned()],
+        enabled: true,
+    });
+    roundtrip_client(ClientBody::SetProviderApiKey {
+        provider_id: "anthropic".to_owned(),
+        api_key: "sk-ant-should-never-be-echoed".to_owned(),
+    });
+    roundtrip_client(ClientBody::SetProviderApiKey {
+        provider_id: "anthropic".to_owned(),
+        api_key: String::new(),
+    });
+    roundtrip_client(ClientBody::LoadOlderMessages {
+        session_id: "session-1".to_owned(),
+        before_message_id: "m-1".to_owned(),
+    });
+}
+
+#[test]
+fn phase1_daemon_variants_round_trip() {
+    roundtrip_daemon(DaemonBody::AppSnapshot(sample_snapshot()));
+    roundtrip_daemon(DaemonBody::AppSnapshot(AppSnapshot::default()));
+    let created = sample_message("m-3", MessageRole::System);
+    roundtrip_daemon(DaemonBody::MessageCreated(created));
+    roundtrip_daemon(DaemonBody::StreamDelta(StreamDelta {
+        session_id: "session-1".to_owned(),
+        message_id: "m-2".to_owned(),
+        text_delta: "partial text ".to_owned(),
+        thinking_delta: "partial thought ".to_owned(),
+    }));
+    roundtrip_daemon(DaemonBody::StreamFinished(StreamFinished {
+        session_id: "session-1".to_owned(),
+        message_id: "m-2".to_owned(),
+        status: MessageStatus::Cancelled,
+        error_text: Some("user stopped generation".to_owned()),
+        input_tokens: Some(11),
+        output_tokens: Some(7),
+    }));
+    roundtrip_daemon(DaemonBody::MessagePage(MessagePage {
+        session_id: "session-1".to_owned(),
+        messages: vec![sample_message("m-0", MessageRole::User)],
+        has_more: false,
+    }));
+}
+
+#[test]
+fn phase1_optional_fields_round_trip_as_none() {
+    let message = ChatMessage {
+        error_text: None,
+        input_tokens: None,
+        output_tokens: None,
+        ..sample_message("m-4", MessageRole::Assistant)
+    };
+    roundtrip_daemon(DaemonBody::MessageCreated(message));
+    roundtrip_daemon(DaemonBody::StreamFinished(StreamFinished {
+        session_id: "session-1".to_owned(),
+        message_id: "m-4".to_owned(),
+        status: MessageStatus::Error,
+        error_text: None,
+        input_tokens: None,
+        output_tokens: None,
+    }));
+    roundtrip_daemon(DaemonBody::AppSnapshot(AppSnapshot {
+        active_session_id: None,
+        ..sample_snapshot()
+    }));
+}
+
+#[test]
+fn phase1_variant_indices_are_append_only() {
+    let stop = client_bytes(ClientBody::StopFlood);
+    assert_eq!(stop[0], lane::CONTROL);
+    assert_eq!(stop[HEADER_LEN], 3);
+
+    let host = client_bytes(ClientBody::HostAction(HostAction::RequestBatteryExemption));
+    assert_eq!(host[0], lane::CONTROL);
+    assert_eq!(host[HEADER_LEN], 10);
+
+    let list = client_bytes(ClientBody::ListSessions);
+    assert_eq!(list[0], lane::CONTROL);
+    assert_eq!(list[HEADER_LEN], 11);
+
+    let spawned = daemon_bytes(DaemonBody::ShellSpawned(ShellSpawned {
+        stream_id: SHELL_STREAM_ID,
+        generation: 1,
+        pid: 200,
+    }));
+    assert_eq!(spawned[0], lane::CONTROL);
+    assert_eq!(spawned[HEADER_LEN], 5);
+
+    let snapshot = daemon_bytes(DaemonBody::AppSnapshot(sample_snapshot()));
+    assert_eq!(snapshot[0], lane::CONTROL);
+    assert_eq!(snapshot[HEADER_LEN], 6);
+}
+
+#[test]
+fn thinking_level_as_str_parse_and_cycle() {
+    let cases = [
+        (ThinkingLevel::Off, "off", "Off"),
+        (ThinkingLevel::Low, "low", "Low"),
+        (ThinkingLevel::Medium, "medium", "Med"),
+        (ThinkingLevel::High, "high", "High"),
+    ];
+    for (level, value, label) in cases {
+        assert_eq!(level.as_str(), value);
+        assert_eq!(ThinkingLevel::parse(value), Some(level));
+        assert_eq!(level.label(), label);
+    }
+    assert_eq!(ThinkingLevel::parse("nope"), None);
+    assert_eq!(ThinkingLevel::parse(""), None);
+    assert_eq!(ThinkingLevel::default(), ThinkingLevel::Off);
+
+    assert_eq!(ThinkingLevel::Off.next(), ThinkingLevel::Low);
+    assert_eq!(ThinkingLevel::Low.next(), ThinkingLevel::Medium);
+    assert_eq!(ThinkingLevel::Medium.next(), ThinkingLevel::High);
+    assert_eq!(ThinkingLevel::High.next(), ThinkingLevel::Off);
+}
+
+#[test]
+fn message_role_and_status_as_str_parse_round_trip() {
+    let roles = [
+        (MessageRole::User, "user"),
+        (MessageRole::Assistant, "assistant"),
+        (MessageRole::System, "system"),
+    ];
+    for (role, value) in roles {
+        assert_eq!(role.as_str(), value);
+        assert_eq!(MessageRole::parse(value), Some(role));
+    }
+    assert_eq!(MessageRole::parse(""), None);
+
+    let statuses = [
+        (MessageStatus::Streaming, "streaming"),
+        (MessageStatus::Complete, "complete"),
+        (MessageStatus::Cancelled, "cancelled"),
+        (MessageStatus::Error, "error"),
+    ];
+    for (status, value) in statuses {
+        assert_eq!(status.as_str(), value);
+        assert_eq!(MessageStatus::parse(value), Some(status));
+    }
+    assert_eq!(MessageStatus::parse("pending"), None);
+}
+
+#[test]
+fn provider_helpers_recognise_curated_ids() {
+    let expected = ["anthropic", "openai", "gemini", "custom"];
+    assert_eq!(PROVIDER_IDS, expected);
+    for id in PROVIDER_IDS {
+        assert!(is_known_provider(id), "{id} should be known");
+    }
+    assert!(!is_known_provider(""));
+    assert!(!is_known_provider("openrouter"));
+}
