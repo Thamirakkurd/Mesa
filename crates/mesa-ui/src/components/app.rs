@@ -14,7 +14,9 @@ use crate::components::composer::Composer;
 use crate::components::diagnostics::DiagnosticsSheet;
 use crate::components::drawer::Drawer;
 use crate::components::header::{Header, ModelPicker, View};
+use crate::components::keybar::KeyBar;
 use crate::components::overlay::Overlay;
+use crate::components::settings::SettingsSheet;
 use crate::components::terminal_view::TerminalView;
 use crate::state::Telemetry as TelemetryState;
 
@@ -80,12 +82,14 @@ pub fn App() -> Element {
                 }
                 div {
                     class: if chat_visible { "term-pane hidden" } else { "term-pane" },
-                    TerminalView { view }
+                    TerminalView { view, health }
                 }
             }
             footer { class: "skirt",
                 if chat_visible {
                     Composer { app, overlay }
+                } else {
+                    KeyBar {}
                 }
             }
             match overlay() {
@@ -94,7 +98,8 @@ pub fn App() -> Element {
                 Overlay::Diagnostics => rsx! {
                     DiagnosticsSheet { overlay, view, chat, stats, health }
                 },
-                Overlay::None | Overlay::Settings => None,
+                Overlay::Settings => rsx! { SettingsSheet { app, overlay } },
+                Overlay::None => None,
             }
         }
     }
