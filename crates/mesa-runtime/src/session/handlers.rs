@@ -44,6 +44,13 @@ impl Session {
             ClientBody::StopFlood => self.stop_flood(),
             ClientBody::TriggerSyntheticCrash => self.request_crash(),
             ClientBody::RequestSnapshot => self.send_snapshot().await,
+            ClientBody::SpawnShell { .. }
+            | ClientBody::PtyInput { .. }
+            | ClientBody::PtyResize { .. }
+            | ClientBody::KillShell { .. }
+            | ClientBody::HostAction(_) => {
+                log::debug!("spike 2 command not wired yet");
+            }
         }
     }
 

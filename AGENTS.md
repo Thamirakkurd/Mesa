@@ -51,6 +51,8 @@ attempting a local build.
   `nix`, `dioxus` or `mesa-runtime`. CI enforces this with a hard
   `cargo tree -p mesa-core -e normal --prefix none` gate.
 - `jni` and `nix` appear **only** in `mesa-runtime`, which wraps them.
+- Raw `libc` FFI (fork/exec/ioctl/waitpid/prctl) appears only in `mesa-runtime`;
+  `mesa-core` stays sync and FFI-free.
 - `dioxus` appears **only** in `mesa-ui`, which wraps it.
 - `mesa-ui` must never depend on `mesa-core`: `rusqlite` (bundled SQLite)
   cannot build for `wasm32-unknown-unknown`.
@@ -70,24 +72,30 @@ Keep functions small and split them early — do not approach the limit.
   and `android/app/src/main/jniLibs/` (`libmesa_daemon.so`) are generated in
   CI and are gitignored.
 
-## Scope: Spike 1
+## Scope: Spike 2
 
-Spike 1 exists to empirically prove three things on-device:
+Spike 1 passed on-device: `WebMessagePort` (`TYPE_ARRAY_BUFFER`) sustained
+7.82 MB/s at 120 FPS with 0 dropped chunks, with 128 KiB credit backpressure,
+`onRenderProcessGone` recovery and xterm.js ANSI/rotation/IME flush. Do not
+regress it; there is still no WebSocket fallback.
 
-1. `WebMessagePort` (`TYPE_ARRAY_BUFFER`) streaming with credit-based
-   backpressure.
-2. 120 fps `WindowInsetsAnimationCompat` IME transforms that return
-   `WindowInsetsCompat.CONSUMED`.
-3. `onRenderProcessGone` crash recovery driven by `mesa-daemon` epoch fencing
-   and snapshot/PTY-ring replay.
+Spike 2 exists to empirically prove five more things on-device:
+
+1. A 16 KB-aligned PRoot binary and freestanding loader running an Alpine
+   minirootfs under Android 16.
+2. A real POSIX PTY session with deterministic `killpg` teardown and zero
+   orphaned tracees or zombies.
+3. FGS background survival backed by a session-bound partial WakeLock and a
+   battery-optimization exemption.
+4. A phantom process killer (PPK) `/proc` monitor with SQLite kill telemetry.
+5. A minimal on-device verification HUD that drives every gate from the phone.
 
 ### Explicit exclusions (do not build yet)
 
-- No PRoot, real PTY spawning, Ubuntu rootfs bootstrap, or CLI agent runners
-  (Spike 2).
-- No full Chat, Orchestrator, Table, Files or Skills product screens (Phase 1,
-  after both spikes pass).
-- No loopback `127.0.0.1` WebSocket fallback and no cleartext
-  `network_security_config`. Spike 1 tests `WebMessagePort` first; keep the
-  `Transport` trait abstract enough that a fallback can plug in later if
-  Spike 1 fails on-device.
+- No CLI agent runners.
+- No Ubuntu rootfs: Alpine minirootfs only.
+- No full Chat, Orchestrator, Table, Files or Skills product screens, and no
+  Phase 1 UI polish, until both spikes pass.
+- No WebSocket or `127.0.0.1` fallback and no cleartext
+  `network_security_config`. Keep the `Transport` trait abstract enough that a
+  fallback could plug in later, but Spike 2 still tests `WebMessagePort` first.

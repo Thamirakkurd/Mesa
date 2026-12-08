@@ -67,5 +67,7 @@ fn apply_frame(bytes: &[u8], chat: &mut Signal<ChatModel>, stats: &mut Signal<Te
         DaemonBody::StatsTick(tick) => stats.write().apply_stats(tick),
         // Lane 1 is written straight into xterm.js by the JS bridge.
         DaemonBody::PtyChunk(_) => {}
+        // wired in the HUD section
+        DaemonBody::ProcHealth(_) => {}
     }
 }

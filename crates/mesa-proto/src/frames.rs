@@ -14,6 +14,9 @@ pub struct ClientFrame {
     pub body: ClientBody,
 }
 
+/// Default PTY stream id reserved for the Spike 2 shell session.
+pub const SHELL_STREAM_ID: u32 = 2;
+
 /// Commands and credit ACKs accepted by the daemon.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ClientBody {
@@ -28,6 +31,31 @@ pub enum ClientBody {
     StopFlood,
     TriggerSyntheticCrash,
     RequestSnapshot,
+    SpawnShell {
+        stream_id: u32,
+        cols: u16,
+        rows: u16,
+        no_seccomp: bool,
+    },
+    PtyInput {
+        stream_id: u32,
+        data: Vec<u8>,
+    },
+    PtyResize {
+        stream_id: u32,
+        cols: u16,
+        rows: u16,
+    },
+    KillShell {
+        stream_id: u32,
+    },
+    HostAction(HostAction),
+}
+
+/// Host-side actions that require the Kotlin shell rather than the daemon.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum HostAction {
+    RequestBatteryExemption,
 }
 
 /// Credit returned for a PTY stream after the client consumed `bytes`.
@@ -52,6 +80,7 @@ pub enum DaemonBody {
     ChatDeltaBatch(ChatDeltaBatch),
     PtyChunk(PtyChunk),
     StatsTick(StatsTick),
+    ProcHealth(ProcHealth),
 }
 
 /// Authoritative state used on attach and after a renderer crash.
@@ -107,4 +136,51 @@ pub struct StatsTick {
     pub dropped_stale: u64,
     pub dropped_inbound: u64,
     pub crash_requests: u32,
+}
+
+/// Compact PPK/PTY health snapshot emitted on the control lane.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProcHealth {
+    /// Daemon pid, used as the root of the descendant tree.
+    pub daemon_pid: u32,
+    /// Pid of the PRoot-traced shell leader, or 0 when idle.
+    pub shell_pid: u32,
+    /// Process group id used for the shell's `killpg` teardown.
+    pub shell_pgid: u32,
+    /// Whether the shell leader is still alive.
+    pub shell_alive: bool,
+    /// Whether the shell has produced its first prompt.
+    pub shell_ready: bool,
+    /// Number of currently active PTY shell sessions.
+    pub active_sessions: u32,
+    /// Live descendants of the daemon in the latest `/proc` scan.
+    pub descendant_count: u32,
+    /// High-water mark of `descendant_count` for this session.
+    pub peak_descendants: u32,
+    /// Descendants identified as PRoot tracer processes.
+    pub tracer_count: u32,
+    /// Descendants identified as guest tracees inside PRoot.
+    pub tracee_count: u32,
+    /// Descendants observed in the `Z` (zombie) state.
+    pub zombie_count: u32,
+    /// Reaped children killed by `SIGKILL` outside our teardown.
+    pub unexpected_sigkills: u32,
+    /// Background CPU usage in tenths of a percent (per-mille).
+    pub bg_cpu_permille: u32,
+    /// Host page size reported by the `/proc` scanner, in bytes.
+    pub host_page_size: u32,
+    /// Whether `PROOT_NO_SECCOMP` is enabled for new shells.
+    pub no_seccomp: bool,
+    /// Whether the WebView is currently in the foreground.
+    pub ui_foreground: bool,
+    /// Whether the `specialUse` foreground service is running.
+    pub fgs_active: bool,
+    /// Whether battery optimizations are disabled for this package.
+    pub battery_exempt: bool,
+    /// Human-readable description of the last shell exit.
+    pub last_shell_exit: String,
+    /// Human-readable description of the last process-group teardown.
+    pub last_teardown: String,
+    /// Last OS-level exit reason reported by Android.
+    pub last_os_exit_reason: String,
 }
