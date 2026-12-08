@@ -27,6 +27,7 @@ pub struct LaunchOptions {
 }
 
 /// NUL-terminated program, argv and envp, all built before `fork()`.
+#[derive(Debug)]
 pub struct ExecPlan {
     pub program: CString,
     pub argv: Vec<CString>,
