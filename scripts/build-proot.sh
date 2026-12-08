@@ -101,6 +101,11 @@ if ! grep -q 'max-page-size=16384' src/GNUmakefile; then
     exit 1
 fi
 
+# NDK r28 (Clang 19) rejects implicit strcmp/memset in ashmem_memfd.c.
+if ! grep -q '<string.h>' src/extension/ashmem_memfd/ashmem_memfd.c; then
+    sed -i '1i #include <string.h>' src/extension/ashmem_memfd/ashmem_memfd.c
+fi
+
 # Pass these through the environment, not the make command line: the makefile
 # owns += defines (e.g. LDFLAGS += -ltalloc) that a command-line value would
 # otherwise override. HAS_LOADER_32BIT= is the sole command-line override and
