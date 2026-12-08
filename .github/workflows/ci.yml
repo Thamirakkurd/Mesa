@@ -147,7 +147,9 @@ jobs:
 
       - name: Bundle Dioxus WASM UI
         working-directory: crates/mesa-ui
-        run: dx bundle --platform web --release
+        run: |
+          MESA_GIT_SHA="$(git rev-parse --short HEAD)" \
+            dx bundle --platform web --release
 
       - name: Stage web assets
         run: bash scripts/stage-web-assets.sh

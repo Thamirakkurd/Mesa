@@ -51,6 +51,10 @@ pub struct Session {
     chat_at: Instant,
     stats_at: Instant,
     shell: Option<ShellSession>,
+    /// Monotonically increasing id assigned to every spawned shell session.
+    shell_generation: u64,
+    /// Guard against re-entrant restarts while tearing down/spawning a shell.
+    restarting_shell: bool,
     /// Last shell stream geometry, reused by the seccomp respawn path.
     shell_stream_id: u32,
     shell_cols: u16,
@@ -83,6 +87,8 @@ impl Session {
             chat_at: now,
             stats_at: now,
             shell: None,
+            shell_generation: 0,
+            restarting_shell: false,
             shell_stream_id: SHELL_STREAM_ID,
             shell_cols: 80,
             shell_rows: 24,
@@ -149,9 +155,11 @@ impl Session {
                 // Disabled while the ring cannot hold a whole chunk: the reader
                 // thread then blocks and kernel PTY backpressure applies.
                 out = next_shell_output(&mut self.shell),
-                    if self.pty.ring.can_write(SHELL_READ_CHUNK) => match out {
-                        Some(bytes) => self.on_shell_output(bytes).await,
-                        None => self.on_shell_closed().await,
+                    if self.pty.ring.can_write(SHELL_READ_CHUNK) => match out.bytes {
+                        Some(bytes) => {
+                            self.on_shell_output(out.generation, out.pid, bytes).await;
+                        }
+                        None => self.on_shell_closed(out.generation, out.pid).await,
                     },
             }
         }

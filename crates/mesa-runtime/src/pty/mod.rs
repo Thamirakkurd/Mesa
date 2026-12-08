@@ -103,6 +103,15 @@ impl PtyState {
         self.paused = false;
         tail
     }
+
+    /// Clear prior stream history and re-arm credits for a freshly spawned shell.
+    pub fn reset_for_shell(&mut self, stream_id: u32) {
+        self.ring.clear();
+        self.credits.reset();
+        self.running = false;
+        self.paused = false;
+        self.stream_id = stream_id;
+    }
 }
 
 #[cfg(test)]

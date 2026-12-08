@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use dioxus::prelude::*;
 use gloo_timers::future::TimeoutFuture;
-use mesa_proto::{decode_daemon_frame, DaemonBody, ProcHealth};
+use mesa_proto::{DaemonBody, DaemonFrame, ProcHealth};
 
 use crate::bridge::{self, Inbox};
 use crate::chat::ChatModel;
@@ -37,9 +37,9 @@ pub fn App() -> Element {
         async move {
             loop {
                 TimeoutFuture::new(33).await;
-                let batch: Vec<Vec<u8>> = inbox.borrow_mut().drain(..).collect();
-                for bytes in batch {
-                    apply_frame(&bytes, &mut loop_chat, &mut loop_stats, &mut loop_health);
+                let batch: Vec<DaemonFrame> = inbox.borrow_mut().drain(..).collect();
+                for frame in batch {
+                    apply_frame(frame, &mut loop_chat, &mut loop_stats, &mut loop_health);
                 }
                 loop_stats
                     .write()
@@ -63,14 +63,11 @@ pub fn App() -> Element {
 }
 
 fn apply_frame(
-    bytes: &[u8],
+    frame: DaemonFrame,
     chat: &mut Signal<ChatModel>,
     stats: &mut Signal<TelemetryState>,
     health: &mut Signal<Option<ProcHealth>>,
 ) {
-    let Ok(frame) = decode_daemon_frame(bytes) else {
-        return;
-    };
     match frame.body {
         DaemonBody::StateSnapshot(snapshot) => chat.write().apply_snapshot(snapshot),
         DaemonBody::ChatDeltaBatch(batch) => chat.write().apply_batch(batch),
@@ -78,5 +75,7 @@ fn apply_frame(
         // Lane 1 is written straight into xterm.js by the JS bridge.
         DaemonBody::PtyChunk(_) => {}
         DaemonBody::ProcHealth(h) => health.set(Some(h)),
+        // Handled synchronously in `bridge::install_inbox`.
+        DaemonBody::ShellSpawned(_) => {}
     }
 }

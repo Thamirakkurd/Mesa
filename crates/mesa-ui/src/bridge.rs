@@ -8,7 +8,10 @@ use std::collections::VecDeque;
 use std::rc::Rc;
 
 use js_sys::Uint8Array;
-use mesa_proto::{encode_client_frame, ClientBody, ClientFrame, SHELL_STREAM_ID};
+use mesa_proto::{
+    decode_daemon_frame, encode_client_frame, ClientBody, ClientFrame, DaemonBody, DaemonFrame,
+    SHELL_STREAM_ID,
+};
 use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen]
@@ -25,6 +28,8 @@ extern "C" {
     fn js_attach_terminal(id: &str);
     #[wasm_bindgen(js_namespace = mesaBridge, js_name = fitTerminal)]
     fn js_fit_terminal();
+    #[wasm_bindgen(js_namespace = mesaBridge, js_name = resetTerminal)]
+    fn js_reset_terminal();
     #[wasm_bindgen(js_namespace = mesaBridge, js_name = stickChatBottom)]
     fn js_stick_chat_bottom(id: &str);
     #[wasm_bindgen(js_namespace = mesaBridge, js_name = loadPref)]
@@ -49,13 +54,32 @@ extern "C" {
     fn term_rows() -> f64;
 }
 
-/// FIFO of control-plane frames received from the daemon.
-pub type Inbox = Rc<RefCell<VecDeque<Vec<u8>>>>;
+/// FIFO of decoded control-plane frames received from the daemon.
+pub type Inbox = Rc<RefCell<VecDeque<DaemonFrame>>>;
 
 /// Register the one control callback; it is leaked for the page lifetime.
+///
+/// `ShellSpawned` is handled synchronously inside `port.onmessage` so xterm.js
+/// resets, scrolls to bottom, refits and sends `TIOCSWINSZ` strictly before
+/// the newly spawned shell's first prompt arrives on the PTY lane.
 pub fn install_inbox(inbox: Inbox) {
     let callback = Closure::wrap(Box::new(move |bytes: Uint8Array| {
-        inbox.borrow_mut().push_back(bytes.to_vec());
+        let Ok(frame) = decode_daemon_frame(&bytes.to_vec()) else {
+            return;
+        };
+        if let DaemonBody::ShellSpawned(ev) = frame.body {
+            js_reset_terminal();
+            let (cols, rows) = term_size();
+            if cols > 0 && rows > 0 {
+                send_body(ClientBody::PtyResize {
+                    stream_id: ev.stream_id,
+                    cols,
+                    rows,
+                });
+            }
+            return;
+        }
+        inbox.borrow_mut().push_back(frame);
     }) as Box<dyn FnMut(Uint8Array)>);
     on_control(&callback);
     callback.forget();

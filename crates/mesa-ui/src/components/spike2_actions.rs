@@ -8,10 +8,11 @@ use crate::bridge;
 
 /// A checked `PROOT_NO_SECCOMP` box maps straight through to
 /// `SpawnShell { no_seccomp: true }`, which sets `PROOT_NO_SECCOMP=1` in the
-/// PRoot environment. The value is not inverted anywhere in this path.
+/// PRoot environment. Default is unchecked (`seccomp: on`), which passed on
+/// Android 16; the toggle remains available as a fallback.
 #[component]
 pub fn Spike2Actions() -> Element {
-    let mut no_seccomp = use_signal(|| true);
+    let mut no_seccomp = use_signal(|| false);
     rsx! {
         div { class: "spike2-actions",
             label {

@@ -65,6 +65,12 @@ impl PtyRing {
     pub fn unsent(&self) -> usize {
         self.unsent
     }
+
+    /// Discard all buffered history and pending bytes.
+    pub fn clear(&mut self) {
+        self.buf.clear();
+        self.unsent = 0;
+    }
 }
 
 #[cfg(test)]

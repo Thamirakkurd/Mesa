@@ -41,17 +41,17 @@ impl Session {
             }
             None => &[],
         };
-        let shell_pid = self.shell.as_ref().map(|shell| shell.pid);
-
         for record in reap(self.reap_mode, tracked) {
-            if shell_pid == Some(record.pid) {
-                let shell = self.shell.take().expect("shell exit reaped once");
-                self.finish_shell_exit(shell, Some(record)).await;
-            } else {
-                // Non-leader exits never reach `finish_shell_exit`; account
-                // their SIGKILLs here so no reaped record is silently dropped.
-                self.note_unexpected_sigkill(Some(&record));
+            let active = self.shell.as_ref().map(|s| (s.generation, s.pid));
+            if let Some((generation, pid)) = active {
+                if pid == record.pid {
+                    self.handle_shell_exit(generation, pid, Some(record)).await;
+                    continue;
+                }
             }
+            // Non-leader exits never reach `finish_shell_exit`; account
+            // their SIGKILLs here so no reaped record is silently dropped.
+            self.note_unexpected_sigkill(Some(&record));
         }
     }
 
@@ -62,6 +62,7 @@ impl Session {
         let shell = self.shell.as_ref();
         let health = ProcHealth {
             daemon_pid: daemon_pid(),
+            shell_generation: shell.map_or(0, |s| s.generation),
             shell_pid: shell.map_or(0, |s| s.pid as u32),
             shell_pgid: shell.map_or(0, |s| s.pgid() as u32),
             shell_alive: shell.is_some(),

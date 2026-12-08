@@ -81,6 +81,15 @@ pub enum DaemonBody {
     PtyChunk(PtyChunk),
     StatsTick(StatsTick),
     ProcHealth(ProcHealth),
+    ShellSpawned(ShellSpawned),
+}
+
+/// Control event emitted whenever a new PTY shell session starts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShellSpawned {
+    pub stream_id: u32,
+    pub generation: u64,
+    pub pid: u32,
 }
 
 /// Authoritative state used on attach and after a renderer crash.
@@ -143,6 +152,8 @@ pub struct StatsTick {
 pub struct ProcHealth {
     /// Daemon pid, used as the root of the descendant tree.
     pub daemon_pid: u32,
+    /// Monotonic generation of the active shell session, or 0 when idle.
+    pub shell_generation: u64,
     /// Pid of the PRoot-traced shell leader, or 0 when idle.
     pub shell_pid: u32,
     /// Process group id used for the shell's `killpg` teardown.

@@ -43,6 +43,7 @@ fn daemon_bytes(body: DaemonBody) -> Vec<u8> {
 fn sample_health() -> ProcHealth {
     ProcHealth {
         daemon_pid: 100,
+        shell_generation: 3,
         shell_pid: 200,
         shell_pgid: 200,
         shell_alive: true,
@@ -104,6 +105,15 @@ fn proc_health_round_trips_fully_populated() {
 }
 
 #[test]
+fn shell_spawned_round_trips() {
+    roundtrip_daemon(DaemonBody::ShellSpawned(ShellSpawned {
+        stream_id: SHELL_STREAM_ID,
+        generation: 7,
+        pid: 4242,
+    }));
+}
+
+#[test]
 fn postcard_variant_indices_are_backward_clean() {
     let stop = client_bytes(ClientBody::StopFlood);
     assert_eq!(stop.len(), HEADER_LEN + 1);
@@ -117,6 +127,14 @@ fn postcard_variant_indices_are_backward_clean() {
     let health = daemon_bytes(DaemonBody::ProcHealth(sample_health()));
     assert_eq!(health[0], lane::CONTROL);
     assert_eq!(health[HEADER_LEN], 4);
+
+    let spawned = daemon_bytes(DaemonBody::ShellSpawned(ShellSpawned {
+        stream_id: SHELL_STREAM_ID,
+        generation: 1,
+        pid: 200,
+    }));
+    assert_eq!(spawned[0], lane::CONTROL);
+    assert_eq!(spawned[HEADER_LEN], 5);
 
     let spawn = client_bytes(ClientBody::SpawnShell {
         stream_id: SHELL_STREAM_ID,

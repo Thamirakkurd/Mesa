@@ -19,8 +19,9 @@ use std::time::Instant;
 
 use tokio::sync::mpsc::Receiver;
 
-/// One live shell: session leader pid, its PTY and both IO pumps.
+/// One live shell: monotonic generation, leader pid, PTY and both IO pumps.
 pub struct ShellSession {
+    pub generation: u64,
     pub pid: i32,
     pub no_seccomp: bool,
     pub started: Instant,
@@ -37,6 +38,7 @@ impl ShellSession {
         let child = spawn(&plan, pty)?;
         let io = start_io(child.master.as_fd())?;
         Ok(Self {
+            generation: 0,
             pid: child.pid,
             no_seccomp: o.no_seccomp,
             started: Instant::now(),
@@ -44,6 +46,12 @@ impl ShellSession {
             io,
             done: false,
         })
+    }
+
+    /// Stamp this session with its actor-assigned monotonic generation id.
+    pub fn with_generation(mut self, generation: u64) -> Self {
+        self.generation = generation;
+        self
     }
 
     /// `setsid()` made the child pid its own process group and session id.

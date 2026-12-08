@@ -6,7 +6,7 @@
 use std::time::{Duration, Instant};
 
 use mesa_core::{now_ms, ProcEvent, ProcEventKind};
-use mesa_proto::{HostAction, SHELL_STREAM_ID};
+use mesa_proto::{DaemonBody, HostAction, ShellSpawned, SHELL_STREAM_ID};
 
 use super::Session;
 use crate::config::{
@@ -26,22 +26,49 @@ pub(super) struct HealthState {
     pub(super) last_teardown: String,
 }
 
+/// Output or EOF tagged with the owning shell's generation and pid.
+pub(super) struct ShellOutput {
+    pub(super) generation: u64,
+    pub(super) pid: i32,
+    pub(super) bytes: Option<Vec<u8>>,
+}
+
 /// Await the next PTY chunk; park forever while no shell is attached.
-pub(super) async fn next_shell_output(shell: &mut Option<ShellSession>) -> Option<Vec<u8>> {
+pub(super) async fn next_shell_output(shell: &mut Option<ShellSession>) -> ShellOutput {
     let Some(shell) = shell.as_mut() else {
         return std::future::pending().await;
     };
-    shell.output_rx().recv().await
+    let generation = shell.generation;
+    let pid = shell.pid;
+    let bytes = shell.output_rx().recv().await;
+    ShellOutput {
+        generation,
+        pid,
+        bytes,
+    }
 }
 
 impl Session {
+    /// True only while the active shell matches both generation and pid.
+    pub(super) fn matches_active_shell(&self, generation: u64, pid: i32) -> bool {
+        self.shell
+            .as_ref()
+            .is_some_and(|shell| shell.generation == generation && shell.pid == pid)
+    }
+
     /// Forward one decoded shell chunk into the credit-governed PTY ring.
-    pub(super) async fn on_shell_output(&mut self, bytes: Vec<u8>) {
+    pub(super) async fn on_shell_output(&mut self, generation: u64, pid: i32, bytes: Vec<u8>) {
+        if !self.matches_active_shell(generation, pid) {
+            return;
+        }
         self.pty.ring.write(&bytes);
         self.drain_pty().await;
     }
 
     /// Replace any live shell with a new one attached to `stream_id`.
+    ///
+    /// Serialised on the session actor so tearing down the old process group
+    /// and updating `self.shell` cannot interleave with a concurrent restart.
     pub(super) async fn spawn_shell(
         &mut self,
         stream_id: u32,
@@ -49,9 +76,25 @@ impl Session {
         rows: u16,
         no_seccomp: bool,
     ) {
+        if self.restarting_shell {
+            log::debug!("ignoring re-entrant shell restart");
+            return;
+        }
+        self.restarting_shell = true;
+        self.spawn_shell_inner(stream_id, cols, rows, no_seccomp, true).await;
+        self.restarting_shell = false;
+    }
+
+    async fn spawn_shell_inner(
+        &mut self,
+        stream_id: u32,
+        cols: u16,
+        rows: u16,
+        no_seccomp: bool,
+        clear_exit: bool,
+    ) {
         let _ = self.stop_shell("restart").await;
-        self.pty.running = false;
-        self.pty.stream_id = stream_id;
+        self.pty.reset_for_shell(stream_id);
         self.shell_stream_id = stream_id;
         self.shell_cols = cols;
         self.shell_rows = rows;
@@ -78,7 +121,14 @@ impl Session {
             rows,
         };
         match ShellSession::start(&launcher, options) {
-            Ok(shell) => self.on_shell_started(shell).await,
+            Ok(shell) => {
+                self.shell_generation = self.shell_generation.saturating_add(1);
+                let shell = shell.with_generation(self.shell_generation);
+                if clear_exit {
+                    self.health.last_shell_exit.clear();
+                }
+                self.on_shell_started(shell).await;
+            }
             Err(err) => {
                 self.health.last_shell_exit = err.to_string();
                 log::error!("shell start failed: {err}");
@@ -88,12 +138,22 @@ impl Session {
     }
 
     async fn on_shell_started(&mut self, shell: ShellSession) {
-        let pid = shell.pid;
+        let pid = shell.pid as u32;
+        let generation = shell.generation;
+        let stream_id = self.shell_stream_id;
         self.shell = Some(shell);
-        self.write_proc_event(ProcEventKind::ShellSpawned, pid as u32, 0, "shell spawned");
+        self.write_proc_event(ProcEventKind::ShellSpawned, pid, 0, "shell spawned");
         if let Err(err) = self.shared.transport.host_event(HOST_EVENT_SESSIONS, 1) {
             log::error!("session host event failed: {err}");
         }
+        // Emit ShellSpawned before returning to the select loop so the UI
+        // resets and fits xterm.js strictly before the new shell's prompt bytes.
+        self.emit(DaemonBody::ShellSpawned(ShellSpawned {
+            stream_id,
+            generation,
+            pid,
+        }))
+        .await;
         self.emit_health().await;
     }
 
@@ -119,32 +179,49 @@ impl Session {
         report.survivors
     }
 
-    /// The shell exited on its own: reap, persist the exit and update the HUD.
-    pub(super) async fn on_shell_closed(&mut self) {
+    /// The PTY reader hit EOF: only clear `self.shell` when both generation and
+    /// pid still match the active session.
+    pub(super) async fn on_shell_closed(&mut self, generation: u64, pid: i32) {
+        if !self.matches_active_shell(generation, pid) {
+            return;
+        }
+        let record = tokio::task::block_in_place(|| wait_for_exit(pid));
+        self.handle_shell_exit(generation, pid, record).await;
+    }
+
+    /// Generation- and pid-fenced shell exit shared by EOF and reaper ticks.
+    pub(super) async fn handle_shell_exit(
+        &mut self,
+        generation: u64,
+        pid: i32,
+        record: Option<ExitRecord>,
+    ) {
+        if !self.matches_active_shell(generation, pid) {
+            return;
+        }
         let Some(shell) = self.shell.take() else {
             return;
         };
-        let pid = shell.pid;
-        let record = tokio::task::block_in_place(|| wait_for_exit(pid));
         self.finish_shell_exit(shell, record).await;
     }
 
-    /// Shared exit path for EOF detection and for a shell reaped by a health tick.
-    pub(super) async fn finish_shell_exit(
-        &mut self,
-        shell: ShellSession,
-        record: Option<ExitRecord>,
-    ) {
-        let pid = shell.pid;
-        let retry = is_seccomp_fallback(record, &shell);
+    /// Finalise an exited shell, tearing down orphans if EOF outran waitpid.
+    async fn finish_shell_exit(&mut self, shell: ShellSession, mut record: Option<ExitRecord>) {
+        let (pid, no_seccomp, started) = (shell.pid, shell.no_seccomp, shell.started);
+        if record.is_some() {
+            // The leader is gone: close its pumps and disarm `Drop`'s killpg so
+            // a clean exit never signals an already-reaped process group.
+            shell.disarm();
+        } else {
+            // EOF arrived without a reaped leader exit; tear down the full
+            // session so no PRoot tracer/tracee pair can survive orphaned.
+            let mode = self.reap_mode;
+            let report = tokio::task::block_in_place(|| shell.terminate(mode));
+            record = report.exits.into_iter().find(|r| r.pid == pid);
+        }
+        let retry = is_seccomp_fallback(record, no_seccomp, started);
         let (code, description) = exit_outcome(record);
         self.note_unexpected_sigkill(record.as_ref());
-        // The leader is gone: close its pumps and disarm `Drop`'s killpg so a
-        // clean exit never signals an already-reaped process group. If no exit
-        // status was observed, keep the Drop fallback as a last-resort cleanup.
-        if record.is_some() {
-            shell.disarm();
-        }
         let description = if retry {
             "SIGSYS under seccomp; respawned with PROOT_NO_SECCOMP=1".to_owned()
         } else {
@@ -155,7 +232,9 @@ impl Session {
         self.note_sessions_stopped();
         if retry {
             let (stream_id, cols, rows) = (self.shell_stream_id, self.shell_cols, self.shell_rows);
-            self.spawn_shell(stream_id, cols, rows, true).await;
+            self.restarting_shell = true;
+            self.spawn_shell_inner(stream_id, cols, rows, true, false).await;
+            self.restarting_shell = false;
         } else {
             self.emit_health().await;
         }
@@ -243,15 +322,15 @@ impl Session {
 }
 
 /// A quick `SIGSYS` exit means Android's seccomp filter rejected a guest syscall.
-fn is_seccomp_fallback(record: Option<ExitRecord>, shell: &ShellSession) -> bool {
+fn is_seccomp_fallback(record: Option<ExitRecord>, no_seccomp: bool, started: Instant) -> bool {
     matches!(
         record,
         Some(ExitRecord {
             kind: ExitKind::Signaled(libc::SIGSYS),
             ..
         })
-    ) && !shell.no_seccomp
-        && shell.started.elapsed() < SECCOMP_FALLBACK_WINDOW
+    ) && !no_seccomp
+        && started.elapsed() < SECCOMP_FALLBACK_WINDOW
 }
 
 /// Poll `waitpid` for one specific child without blocking the Tokio worker.
@@ -282,5 +361,64 @@ fn exit_outcome(record: Option<ExitRecord>) -> (i64, String) {
             ..
         }) => (i64::from(sig), format!("signal {sig}")),
         None => (0, "exit unknown".to_owned()),
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use std::path::PathBuf;
+    use std::sync::{mpsc as std_mpsc, Arc};
+
+    use mesa_proto::SHELL_STREAM_ID;
+    use tokio::sync::mpsc;
+
+    use crate::shared::Shared;
+    use crate::shell::ShellLauncher;
+    use crate::transport::RecordingTransport;
+
+    use super::{ExitKind, ExitRecord, Session};
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn stale_generation_and_pid_never_clear_active_shell() {
+        let transport = Arc::new(RecordingTransport::new());
+        let shared = Arc::new(Shared::new(transport));
+        shared.bump_epoch();
+        shared.set_launcher(ShellLauncher::Direct {
+            program: PathBuf::from("/bin/sh"),
+            args: vec!["-i".to_owned()],
+        });
+        let (writer_tx, _writer_rx) = std_mpsc::channel();
+        let (outbound_tx, _outbound_rx) = mpsc::channel(64);
+        let mut session = Session::new(shared, writer_tx, outbound_tx);
+
+        session.spawn_shell(SHELL_STREAM_ID, 80, 24, false).await;
+        let first_pid = session.shell.as_ref().expect("first shell").pid;
+        session.spawn_shell(SHELL_STREAM_ID, 80, 24, false).await;
+        let active_pid = session.shell.as_ref().expect("second shell").pid;
+        assert_eq!(session.shell.as_ref().expect("second shell").generation, 2);
+
+        // Stale EOFs and reaped exits from generation 1 or wrong pids must be
+        // ignored and leave the newly spawned generation-2 shell intact.
+        session.on_shell_closed(1, first_pid).await;
+        session.on_shell_closed(1, active_pid).await;
+        session.on_shell_closed(2, active_pid + 1).await;
+        session
+            .handle_shell_exit(
+                1,
+                active_pid,
+                Some(ExitRecord {
+                    pid: active_pid,
+                    kind: ExitKind::Exited(0),
+                }),
+            )
+            .await;
+
+        let active = session.shell.as_ref().expect("active shell survived");
+        assert_eq!(active.generation, 2);
+        assert_eq!(active.pid, active_pid);
+        assert!(session.health.last_shell_exit.is_empty());
+
+        let survivors = session.stop_shell("test cleanup").await;
+        assert_eq!(survivors, 0);
     }
 }

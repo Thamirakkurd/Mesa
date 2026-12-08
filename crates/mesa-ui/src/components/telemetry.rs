@@ -2,6 +2,8 @@ use dioxus::prelude::*;
 
 use crate::state::Telemetry as TelemetryState;
 
+const BUILD_SHA: &str = env!("MESA_GIT_SHA");
+
 #[component]
 pub fn Telemetry(stats: Signal<TelemetryState>) -> Element {
     let t = stats.read();
@@ -21,6 +23,7 @@ pub fn Telemetry(stats: Signal<TelemetryState>) -> Element {
             span { class: "pill-item", "dropped {dropped}" }
             span { class: "pill-item", "{mib} MB/s" }
             span { class: "pill-item", "{latency} ms" }
+            span { class: "pill-item", "sha {BUILD_SHA}" }
         }
     }
 }

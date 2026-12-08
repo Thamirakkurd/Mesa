@@ -9,10 +9,10 @@ use std::time::{Duration, Instant};
 
 use mesa_core::{ProcEventKind, SqliteStore, Store};
 use mesa_daemon::shell::ShellLauncher;
-use mesa_daemon::{MesaDaemon, OsExitReason, RecordingTransport};
+use mesa_daemon::{HostStatus, MesaDaemon, OsExitReason, RecordingTransport};
 use mesa_proto::{
     decode_daemon_frame, encode_client_frame, lane, ClientBody, ClientFrame, DaemonBody,
-    ProcHealth, SHELL_STREAM_ID,
+    ProcHealth, ShellSpawned, SHELL_STREAM_ID,
 };
 
 /// Both shell tests share one process and therefore one `/proc` descendant
@@ -72,6 +72,16 @@ fn health_frames_since(transport: &RecordingTransport, start: usize) -> Vec<Proc
         .filter_map(|bytes| decode_daemon_frame(bytes).ok().map(|frame| frame.body))
         .filter_map(|body| match body {
             DaemonBody::ProcHealth(health) => Some(health),
+            _ => None,
+        })
+        .collect()
+}
+
+fn spawned_events(transport: &RecordingTransport) -> Vec<ShellSpawned> {
+    bodies(transport)
+        .into_iter()
+        .filter_map(|body| match body {
+            DaemonBody::ShellSpawned(ev) => Some(ev),
             _ => None,
         })
         .collect()
@@ -383,4 +393,118 @@ fn os_exit_reason_is_seeded_and_only_newer_reports_are_persisted() {
         .filter(|ev| ev.kind == ProcEventKind::OsExitReason)
         .count();
     assert_eq!(persisted, 1);
+}
+
+fn spawn_sh(daemon: &MesaDaemon, epoch: u64, seq: u64) {
+    send(
+        daemon,
+        epoch,
+        seq,
+        ClientBody::SpawnShell {
+            stream_id: SHELL_STREAM_ID,
+            cols: 80,
+            rows: 24,
+            no_seccomp: false,
+        },
+    );
+}
+
+#[test]
+fn rapid_shell_restarts_preserve_newest_shell_state() {
+    let _guard = SHELL_TEST_LOCK.lock().unwrap();
+    let transport = Arc::new(RecordingTransport::new());
+    let (_dir, path) = db("rapid_restart.sqlite3");
+    let daemon = MesaDaemon::start(&path, transport.clone()).unwrap();
+    let epoch = daemon.attach_client();
+    daemon.configure_shell(ShellLauncher::Direct {
+        program: PathBuf::from("/bin/sh"),
+        args: vec!["-i".to_owned()],
+    });
+
+    // Spawn the initial shell, then fire 4 rapid back-to-back restarts.
+    spawn_sh(&daemon, epoch, 1);
+    assert!(wait_for(
+        || health_frames(&transport)
+            .iter()
+            .any(|h| h.shell_alive && h.shell_generation == 1),
+        Duration::from_secs(3),
+    ));
+    for seq in 2..=5u64 {
+        spawn_sh(&daemon, epoch, seq);
+    }
+    assert!(wait_for(
+        || health_frames(&transport)
+            .iter()
+            .any(|h| h.shell_alive && h.shell_generation == 5),
+        Duration::from_secs(10),
+    ));
+
+    let spawned: Vec<u64> = spawned_events(&transport)
+        .into_iter()
+        .map(|ev| ev.generation)
+        .collect();
+    assert_eq!(spawned, vec![1, 2, 3, 4, 5]);
+    let final_pid = health_frames(&transport)
+        .iter()
+        .rev()
+        .find(|h| h.shell_generation == 5)
+        .expect("gen 5 health")
+        .shell_pid;
+    assert_ne!(final_pid, 0);
+
+    // Wait across multiple reap ticks; old reapers/EOFs must never clear gen 5.
+    thread::sleep(Duration::from_millis(700));
+    let after_wait = transport.frames().len();
+    daemon.report_host_status(HostStatus {
+        ui_foreground: true,
+        fgs_active: true,
+        battery_exempt: true,
+    });
+    assert!(wait_for(
+        || health_frames_since(&transport, after_wait)
+            .last()
+            .is_some_and(|h| {
+                h.shell_alive
+                    && h.active_sessions == 1
+                    && h.shell_generation == 5
+                    && h.shell_pid == final_pid
+                    && h.last_shell_exit.is_empty()
+            }),
+        Duration::from_secs(3),
+    ));
+
+    send(
+        &daemon,
+        epoch,
+        6,
+        ClientBody::PtyInput {
+            stream_id: SHELL_STREAM_ID,
+            data: b"echo restart-survivor-ok\n".to_vec(),
+        },
+    );
+    assert!(wait_for(
+        || String::from_utf8_lossy(&pty_bytes(&transport)).contains("restart-survivor-ok"),
+        Duration::from_secs(4),
+    ));
+
+    let before_kill = transport.frames().len();
+    send(
+        &daemon,
+        epoch,
+        7,
+        ClientBody::KillShell {
+            stream_id: SHELL_STREAM_ID,
+        },
+    );
+    assert!(wait_for(
+        || health_frames_since(&transport, before_kill).iter().any(|h| {
+            !h.shell_alive
+                && h.shell_generation == 0
+                && h.last_teardown.contains("0 survivors")
+                && h.descendant_count == 0
+                && h.zombie_count == 0
+        }),
+        Duration::from_secs(5),
+    ));
+    daemon.shutdown();
 }

@@ -30,6 +30,7 @@
     term: null,
     fitAddon: null,
     webgl: null,
+    resizeObserver: null,
     droppedStale: 0,
     frames: 0,
     ptyBytes: 0,
@@ -75,7 +76,10 @@
       // A new client epoch invalidates any replay buffered for the old one.
       state.ptyQueue.length = 0;
       if (state.term) {
-        try { state.term.reset(); } catch (ignored) { /* not open yet */ }
+        try {
+          state.term.reset();
+          state.term.scrollToBottom();
+        } catch (ignored) { /* not open yet */ }
       }
     }
     state.frames += 1;
@@ -199,20 +203,67 @@
     } catch (ignored) {
       state.webgl = null;
     }
+    if (typeof ResizeObserver !== 'undefined' && !state.resizeObserver) {
+      state.resizeObserver = new ResizeObserver(function () {
+        fitTerminal();
+      });
+      state.resizeObserver.observe(host);
+    }
     fitTerminal();
     flushPtyQueue();
+  }
+
+  function isTermAtBottom() {
+    if (!state.term || !state.term.buffer || !state.term.buffer.active) {
+      return true;
+    }
+    var active = state.term.buffer.active;
+    return active.viewportY >= active.baseY;
   }
 
   function fitTerminal() {
     if (!state.term || !state.fitAddon) {
       return;
     }
-    try { state.fitAddon.fit(); } catch (ignored) { /* host hidden */ }
+    var wasAtBottom = isTermAtBottom();
+    try {
+      state.fitAddon.fit();
+      if (wasAtBottom) {
+        state.term.scrollToBottom();
+      }
+    } catch (ignored) { /* host hidden */ }
+  }
+
+  function resetTerminal() {
+    state.ptyQueue.length = 0;
+    if (!state.term) {
+      return;
+    }
+    try {
+      state.term.reset();
+      state.term.scrollToBottom();
+    } catch (ignored) { /* not open yet */ }
+    if (state.fitAddon) {
+      try {
+        state.fitAddon.fit();
+        state.term.scrollToBottom();
+      } catch (ignored) { /* host hidden */ }
+    }
+  }
+
+  function scheduleFit() {
+    fitTerminal();
+    window.requestAnimationFrame(fitTerminal);
   }
 
   // Device rotation changes the WebView viewport but not xterm's own layout;
-  // refitting emits PtyResize -> TIOCSWINSZ -> SIGWINCH to the shell.
-  window.addEventListener('resize', fitTerminal);
+  // refitting emits PtyResize -> TIOCSWINSZ -> SIGWINCH to the shell while
+  // preserving bottom-stick scrolling when the user was at the bottom.
+  window.addEventListener('resize', scheduleFit);
+  window.addEventListener('orientationchange', scheduleFit);
+  if (window.visualViewport) {
+    window.visualViewport.addEventListener('resize', scheduleFit);
+  }
 
   /* ---- insets and chat scroll pinning ---------------------------------- */
 
@@ -299,6 +350,7 @@
     nextSeq: function () { return state.seq++; },
     attachTerminal: attachTerminal,
     fitTerminal: fitTerminal,
+    resetTerminal: resetTerminal,
     stickChatBottom: stickChatBottom,
     setInsets: setInsets,
     loadPref: loadPref,

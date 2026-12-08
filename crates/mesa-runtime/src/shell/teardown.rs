@@ -72,6 +72,7 @@ fn signal_group(pgid: i32, sig: libc::c_int, members: &[u32]) -> bool {
 fn wait_stage(pid: i32, mode: ReapMode, report: &mut TeardownReport) -> bool {
     let deadline = Instant::now() + TEARDOWN_STAGE_WAIT;
     loop {
+        report.exits.extend(reap(mode, &[pid]));
         let (all, live) = session_snapshot(pid);
         if group_gone(pid, &all, &live) {
             // The leader may have become a zombie between the previous reap and
@@ -79,7 +80,6 @@ fn wait_stage(pid: i32, mode: ReapMode, report: &mut TeardownReport) -> bool {
             report.exits.extend(reap(mode, &[pid]));
             return true;
         }
-        report.exits.extend(reap(mode, &[pid]));
         if Instant::now() >= deadline {
             return false;
         }
