@@ -34,6 +34,9 @@ if ! grep -q 'mesa-bridge.js' "$INDEX"; then
   TMP="$(mktemp)"
   trap 'rm -f "$INJECT" "$TMP"' EXIT
   cat > "$INJECT" <<'EOF'
+    <meta name="color-scheme" content="dark">
+    <meta name="theme-color" content="#0D0F10">
+    <style>html,body{background:#0D0F10;margin:0}</style>
     <link rel="stylesheet" href="/assets/static/xterm.css">
     <link rel="stylesheet" href="/assets/static/mesa.css">
     <script src="/assets/static/xterm.js"></script>

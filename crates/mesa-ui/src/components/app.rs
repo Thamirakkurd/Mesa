@@ -11,8 +11,8 @@ use crate::bridge::{self, Inbox};
 use crate::chat::ChatModel;
 use crate::components::chat_view::ChatView;
 use crate::components::composer::Composer;
-use crate::components::switcher::{Switcher, View};
-use crate::components::telemetry::Telemetry;
+use crate::components::header::{Header, ModelPicker, View};
+use crate::components::overlay::Overlay;
 use crate::components::terminal_view::TerminalView;
 use crate::state::Telemetry as TelemetryState;
 
@@ -38,6 +38,7 @@ pub fn App() -> Element {
     let health = use_signal(|| None::<ProcHealth>);
     let app = use_signal(AppModel::from_prefs);
     let view = use_signal(|| View::from_pref(bridge::load_view_pref()));
+    let overlay = use_signal(|| Overlay::None);
 
     // One 30 Hz coalescing loop drains the inbox and repaints the signals.
     use_future(move || {
@@ -68,14 +69,25 @@ pub fn App() -> Element {
 
     let chat_visible = view() == View::Chat;
     rsx! {
-        div { class: "mesa-shell",
-            header { class: "mesa-header",
-                Switcher { view }
-                Telemetry { stats }
+        div { class: "app",
+            Header { view, overlay, app }
+            main { class: "stage",
+                div {
+                    class: if chat_visible { "chat-pane" } else { "chat-pane hidden" },
+                    ChatView { model: chat, visible: chat_visible }
+                }
+                div {
+                    class: if chat_visible { "term-pane hidden" } else { "term-pane" },
+                    TerminalView { view, health }
+                }
             }
-            ChatView { model: chat, visible: chat_visible }
-            TerminalView { view, health }
-            Composer {}
+            footer { class: "skirt",
+                Composer {}
+            }
+            match overlay() {
+                Overlay::ModelPicker => rsx! { ModelPicker { overlay, app } },
+                _ => None,
+            }
         }
     }
 }

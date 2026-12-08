@@ -4,7 +4,7 @@ use mesa_proto::ProcHealth;
 use crate::bridge;
 use crate::components::spike2_actions::Spike2Actions;
 use crate::components::spike2_hud::Spike2Hud;
-use crate::components::switcher::View;
+use crate::components::header::View;
 
 #[component]
 pub fn TerminalView(view: Signal<View>, health: Signal<Option<ProcHealth>>) -> Element {
