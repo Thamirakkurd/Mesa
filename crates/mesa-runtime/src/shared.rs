@@ -1,5 +1,6 @@
 //! Process-wide state shared by the session actor and the outbound pump.
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -18,6 +19,8 @@ pub struct Shared {
     launcher: Mutex<Option<ShellLauncher>>,
     shell_setup: Mutex<String>,
     last_os_exit: Mutex<Option<OsExitReason>>,
+    /// Decrypted provider keys, resident only in daemon memory.
+    provider_keys: Mutex<HashMap<String, String>>,
     pub stats: Stats,
     pub transport: Arc<dyn Transport>,
 }
@@ -31,6 +34,7 @@ impl Shared {
             launcher: Mutex::new(None),
             shell_setup: Mutex::new(String::new()),
             last_os_exit: Mutex::new(None),
+            provider_keys: Mutex::new(HashMap::new()),
             stats: Stats::default(),
             transport,
         }
@@ -114,5 +118,39 @@ impl Shared {
             .last_os_exit
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = Some(reason);
+    }
+
+    /// Install or clear a provider key in the in-memory vault.
+    ///
+    /// Empty or whitespace-only values remove the entry. Key values are never
+    /// logged, framed or persisted by this crate.
+    pub fn set_provider_key(&self, id: &str, key: &str) {
+        let mut keys = self
+            .provider_keys
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let value = key.trim();
+        if value.is_empty() {
+            keys.remove(id);
+        } else {
+            keys.insert(id.to_owned(), value.to_owned());
+        }
+    }
+
+    /// Clone of a loaded key, if one is present. Callers must not log it.
+    pub fn provider_key(&self, id: &str) -> Option<String> {
+        self.provider_keys
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(id)
+            .cloned()
+    }
+
+    /// Whether a key is loaded, without exposing the value.
+    pub fn has_provider_key(&self, id: &str) -> bool {
+        self.provider_keys
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains_key(id)
     }
 }

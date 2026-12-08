@@ -55,12 +55,12 @@ impl Session {
         }
     }
 
-    /// Publish one compact HUD frame with the latest scan and host state.
-    pub(super) async fn emit_health(&self) {
+    /// Build one compact HUD snapshot from the latest scan and host state.
+    pub(super) fn build_health(&self) -> ProcHealth {
         let host = self.shared.host_status();
         let os_reason = self.shared.last_os_exit();
         let shell = self.shell.as_ref();
-        let health = ProcHealth {
+        ProcHealth {
             daemon_pid: daemon_pid(),
             shell_generation: shell.map_or(0, |s| s.generation),
             shell_pid: shell.map_or(0, |s| s.pid as u32),
@@ -86,7 +86,11 @@ impl Session {
                 .map(|reason| reason.description)
                 .unwrap_or_default(),
             shell_setup: self.shared.shell_setup(),
-        };
-        self.emit(DaemonBody::ProcHealth(health)).await;
+        }
+    }
+
+    /// Publish one compact HUD frame with the latest scan and host state.
+    pub(super) async fn emit_health(&self) {
+        self.emit(DaemonBody::ProcHealth(self.build_health())).await;
     }
 }

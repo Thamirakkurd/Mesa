@@ -7,6 +7,7 @@
 
 pub mod chat;
 pub mod config;
+pub mod conv_writer;
 pub mod daemon;
 pub mod error;
 pub mod global;

@@ -62,7 +62,7 @@ impl Session {
             } => self.on_pty_resize(stream_id, cols, rows),
             ClientBody::KillShell { .. } => self.on_kill_shell().await,
             ClientBody::HostAction(action) => self.on_host_action(action),
-            _ => log::debug!("phase 1 command not wired yet"),
+            other => self.on_app_command(other).await,
         }
     }
 
@@ -170,6 +170,7 @@ impl Session {
     pub async fn on_reattach(&mut self, epoch: u64) {
         log::debug!("replaying daemon state for epoch {epoch}");
         self.send_snapshot().await;
+        self.send_app_snapshot().await;
         let tail = self.pty.reattach();
         if !tail.is_empty() {
             self.emit(DaemonBody::PtyChunk(PtyChunk {

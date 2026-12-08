@@ -1,5 +1,6 @@
 //! Single actor task that owns chat and PTY state for one daemon.
 
+mod app_ops;
 mod handlers;
 mod health;
 mod shell_ops;
@@ -36,6 +37,8 @@ pub enum SessionCmd {
     },
     /// Emit one fresh health frame after a host-state change.
     HealthNow,
+    /// Republish the Phase 1 app snapshot after a key/state change.
+    PublishApp,
     Shutdown,
 }
 
@@ -134,6 +137,7 @@ impl Session {
                         self.emit_health().await;
                     }
                     Some(SessionCmd::HealthNow) => self.emit_health().await,
+                    Some(SessionCmd::PublishApp) => self.send_app_snapshot().await,
                     Some(SessionCmd::Shutdown) | None => {
                         self.stop_shell("daemon shutdown").await;
                         break;

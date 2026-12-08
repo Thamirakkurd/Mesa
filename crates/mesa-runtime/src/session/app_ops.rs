@@ -1,0 +1,282 @@
+//! Phase 1 app commands: session CRUD, provider settings and snapshot replay.
+//!
+//! Every mutation is queued on the dedicated writer thread. Because the actor
+//! sends a `LoadApp` request after each mutation on the same channel, the
+//! resulting `AppSnapshot` always reflects the committed state.
+
+use mesa_core::{new_id, now_ms, AppData, MessagePageData, ProviderConfig};
+use mesa_proto::{
+    is_known_provider, AppSnapshot, ClientBody, DaemonBody, MessagePage, ProviderInfo,
+    SessionSummary, ThinkingLevel,
+};
+use tokio::sync::oneshot;
+
+use super::Session;
+use crate::config::{DAEMON_SHA, MAX_TITLE_CHARS};
+use crate::conv_writer::ConvCmd;
+use crate::provider::catalog_models;
+use crate::writer::WriterCmd;
+
+/// Upper bound on user-entered custom model ids in one provider config.
+const MAX_CUSTOM_MODELS: usize = 64;
+
+impl Session {
+    /// Replay authoritative Phase 1 state, including non-secret key status.
+    pub(super) async fn send_app_snapshot(&self) {
+        let data = self.load_app_data().await.unwrap_or_default();
+        let providers = data
+            .providers
+            .into_iter()
+            .map(|config| self.provider_info(config))
+            .collect();
+        let snapshot = AppSnapshot {
+            sessions: data.sessions,
+            active_session_id: data.active_session_id,
+            messages: data.messages,
+            has_more_messages: data.has_more_messages,
+            providers,
+            health: self.build_health(),
+            daemon_sha: DAEMON_SHA.to_owned(),
+        };
+        self.emit(DaemonBody::AppSnapshot(snapshot)).await;
+    }
+
+    /// Dispatch a Phase 1 control body; Spike 1/2 bodies are handled elsewhere.
+    pub(super) async fn on_app_command(&mut self, body: ClientBody) {
+        match body {
+            ClientBody::ListSessions => self.send_app_snapshot().await,
+            ClientBody::CreateSession {
+                title,
+                provider_id,
+                model_id,
+                thinking_level,
+            } => {
+                self.create_session(title, provider_id, model_id, thinking_level);
+                self.send_app_snapshot().await;
+            }
+            ClientBody::SelectSession { session_id } => {
+                self.select_session(session_id);
+                self.send_app_snapshot().await;
+            }
+            ClientBody::DeleteSession { session_id } => {
+                // Section 5 also cancels a generation belonging to this session.
+                self.conv(ConvCmd::DeleteSession { id: session_id });
+                self.send_app_snapshot().await;
+            }
+            ClientBody::RenameSession { session_id, title } => {
+                self.rename_session(session_id, title);
+                self.send_app_snapshot().await;
+            }
+            ClientBody::SaveProviderConfig {
+                provider_id,
+                base_url,
+                default_model,
+                custom_models,
+                enabled,
+            } => {
+                self.save_provider_config(
+                    provider_id,
+                    base_url,
+                    default_model,
+                    custom_models,
+                    enabled,
+                )
+                .await;
+                self.send_app_snapshot().await;
+            }
+            ClientBody::SetProviderApiKey {
+                provider_id,
+                api_key,
+            } => {
+                self.set_provider_key(provider_id, api_key);
+                self.send_app_snapshot().await;
+            }
+            ClientBody::LoadOlderMessages {
+                session_id,
+                before_message_id,
+            } => self.send_message_page(session_id, before_message_id).await,
+            ClientBody::SendUserMessage { .. } | ClientBody::CancelGeneration { .. } => {
+                log::info!("generation engine not wired");
+            }
+            _ => {}
+        }
+    }
+
+    fn provider_info(&self, config: ProviderConfig) -> ProviderInfo {
+        let id = config.provider_id.clone();
+        ProviderInfo {
+            catalog_models: catalog_models(&id),
+            has_api_key: self.shared.has_provider_key(&id),
+            config,
+        }
+    }
+
+    /// Read app data from the writer, falling back to an empty snapshot.
+    async fn load_app_data(&self) -> Option<AppData> {
+        let (reply, receiver) = oneshot::channel();
+        let cmd = WriterCmd::Conv(ConvCmd::LoadApp { reply });
+        if self.writer_tx.send(cmd).is_err() {
+            log::error!("writer is unavailable for an app snapshot");
+            return None;
+        }
+        match receiver.await {
+            Ok(Ok(data)) => Some(data),
+            Ok(Err(err)) => {
+                log::error!("app snapshot load failed: {err}");
+                None
+            }
+            Err(_) => None,
+        }
+    }
+
+    /// Queue one writer command, logging sender failure without payload data.
+    fn conv(&self, cmd: ConvCmd) {
+        if self.writer_tx.send(WriterCmd::Conv(cmd)).is_err() {
+            log::error!("writer is unavailable for an app command");
+        }
+    }
+
+    fn create_session(
+        &self,
+        title: String,
+        provider_id: String,
+        model_id: String,
+        thinking_level: ThinkingLevel,
+    ) {
+        let provider_id = if is_known_provider(&provider_id) {
+            provider_id
+        } else {
+            "anthropic".to_owned()
+        };
+        let at_ms = now_ms();
+        let session = SessionSummary {
+            id: new_id("ses"),
+            title: clean_title(&title),
+            provider_id,
+            model_id,
+            thinking_level,
+            created_at_ms: at_ms,
+            updated_at_ms: at_ms,
+        };
+        let id = session.id.clone();
+        self.conv(ConvCmd::CreateSession(session));
+        self.conv(ConvCmd::SetActiveSession(Some(id)));
+    }
+
+    fn select_session(&self, session_id: String) {
+        let id = if session_id.trim().is_empty() {
+            None
+        } else {
+            Some(session_id)
+        };
+        self.conv(ConvCmd::SetActiveSession(id));
+    }
+
+    fn rename_session(&self, session_id: String, title: String) {
+        let trimmed = title.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let title: String = trimmed.chars().take(MAX_TITLE_CHARS).collect();
+        self.conv(ConvCmd::RenameSession {
+            id: session_id,
+            title,
+            at_ms: now_ms(),
+        });
+    }
+
+    async fn save_provider_config(
+        &self,
+        provider_id: String,
+        base_url: String,
+        default_model: String,
+        custom_models: Vec<String>,
+        enabled: bool,
+    ) {
+        if !is_known_provider(&provider_id) {
+            return;
+        }
+        let display_name = self.display_name(&provider_id).await;
+        self.conv(ConvCmd::SaveProviderConfig(ProviderConfig {
+            provider_id,
+            display_name,
+            base_url,
+            enabled,
+            default_model,
+            custom_models: clean_models(custom_models),
+        }));
+    }
+
+    /// Preserve the seeded display name for known providers.
+    async fn display_name(&self, provider_id: &str) -> String {
+        self.load_app_data()
+            .await
+            .and_then(|data| {
+                data.providers
+                    .into_iter()
+                    .find(|config| config.provider_id == provider_id)
+                    .map(|config| config.display_name)
+            })
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or_else(|| provider_id.to_owned())
+    }
+
+    /// Store a trimmed key in the vault and ask the host to encrypt it.
+    fn set_provider_key(&self, provider_id: String, api_key: String) {
+        if !is_known_provider(&provider_id) {
+            return;
+        }
+        let key = api_key.trim().to_owned();
+        self.shared.set_provider_key(&provider_id, &key);
+        let host = &self.shared.transport;
+        if let Err(err) = host.persist_provider_key(&provider_id, &key) {
+            log::error!("provider key persistence failed: {err}");
+        }
+    }
+
+    async fn send_message_page(&self, session_id: String, before_message_id: String) {
+        let (reply, receiver) = oneshot::channel();
+        self.conv(ConvCmd::LoadPage {
+            session_id: session_id.clone(),
+            before_message_id,
+            reply,
+        });
+        let page = match receiver.await {
+            Ok(Ok(page)) => page,
+            Ok(Err(err)) => {
+                log::error!("message page load failed: {err}");
+                MessagePageData::default()
+            }
+            Err(_) => MessagePageData::default(),
+        };
+        self.emit(DaemonBody::MessagePage(MessagePage {
+            session_id,
+            messages: page.messages,
+            has_more: page.has_more,
+        }))
+        .await;
+    }
+}
+
+fn clean_title(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return "New chat".to_owned();
+    }
+    trimmed.chars().take(MAX_TITLE_CHARS).collect()
+}
+
+fn clean_models(models: Vec<String>) -> Vec<String> {
+    let mut cleaned: Vec<String> = Vec::new();
+    for model in models {
+        let model = model.trim();
+        if model.is_empty() || cleaned.iter().any(|m| m.as_str() == model) {
+            continue;
+        }
+        if cleaned.len() == MAX_CUSTOM_MODELS {
+            break;
+        }
+        cleaned.push(model.to_owned());
+    }
+    cleaned
+}

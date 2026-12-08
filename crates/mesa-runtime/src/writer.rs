@@ -8,11 +8,12 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread::{self, JoinHandle};
 use std::time::Instant;
 
-use mesa_core::{ProcEvent, RunId, Store, StoreError, Transition};
+use mesa_core::{ConversationStore, ProcEvent, RunId, Store, StoreError, Transition};
 use mesa_proto::StateSnapshot;
 use tokio::sync::oneshot;
 
 use crate::config::FLUSH_INTERVAL;
+use crate::conv_writer::{handle_conv, ConvCmd};
 
 /// Commands accepted by the writer thread.
 pub enum WriterCmd {
@@ -25,13 +26,15 @@ pub enum WriterCmd {
     Snapshot(oneshot::Sender<Result<StateSnapshot, StoreError>>),
     /// Persist one PPK observation immediately, without touching run deltas.
     ProcEvent(ProcEvent),
+    /// Mutate or load Phase 1 conversation state on this same thread.
+    Conv(ConvCmd),
     Shutdown,
 }
 
 /// Spawn the named writer thread with an unbounded inbound channel.
 pub fn spawn_writer<S>(store: S) -> io::Result<(Sender<WriterCmd>, JoinHandle<()>)>
 where
-    S: Store + Send + 'static,
+    S: Store + ConversationStore + Send + 'static,
 {
     let (tx, rx) = mpsc::channel();
     let handle = thread::Builder::new()
@@ -40,7 +43,10 @@ where
     Ok((tx, handle))
 }
 
-fn writer_loop<S: Store>(mut store: S, rx: Receiver<WriterCmd>) {
+fn writer_loop<S>(mut store: S, rx: Receiver<WriterCmd>)
+where
+    S: Store + ConversationStore + Send + 'static,
+{
     let mut next_flush = Instant::now() + FLUSH_INTERVAL;
     loop {
         let wait = next_flush.saturating_duration_since(Instant::now());
@@ -58,7 +64,10 @@ fn writer_loop<S: Store>(mut store: S, rx: Receiver<WriterCmd>) {
     flush_store(&mut store);
 }
 
-fn handle_command<S: Store>(store: &mut S, cmd: WriterCmd) {
+fn handle_command<S>(store: &mut S, cmd: WriterCmd)
+where
+    S: Store + ConversationStore + Send + 'static,
+{
     match cmd {
         WriterCmd::Delta { run_id, text } => store.push_delta(run_id, &text),
         WriterCmd::Commit(t) => {
@@ -78,6 +87,7 @@ fn handle_command<S: Store>(store: &mut S, cmd: WriterCmd) {
                 log::error!("writer proc event failed: {err}");
             }
         }
+        WriterCmd::Conv(cmd) => handle_conv(store, cmd),
         WriterCmd::Shutdown => {}
     }
 }

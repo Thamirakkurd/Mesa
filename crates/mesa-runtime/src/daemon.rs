@@ -7,8 +7,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use mesa_core::{ProcEvent, ProcEventKind, SqliteStore, Store};
-use mesa_proto::peek_epoch;
+use mesa_core::{ConversationStore, ProcEvent, ProcEventKind, SqliteStore, Store};
+use mesa_proto::{is_known_provider, peek_epoch};
 use tokio::runtime::{Builder, Runtime};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle as TokioJoinHandle;
@@ -54,6 +54,10 @@ impl MesaDaemon {
         let interrupted = store.mark_stale_running_interrupted()?;
         if interrupted > 0 {
             log::info!("marked {interrupted} stale runs as interrupted");
+        }
+        let interrupted_messages = store.mark_streaming_messages_interrupted()?;
+        if interrupted_messages > 0 {
+            log::info!("marked {interrupted_messages} streaming messages as interrupted");
         }
         let shared = Arc::new(Shared::new(transport));
         // Seed the HUD before the store moves to the writer thread. Kotlin
@@ -123,6 +127,19 @@ impl MesaDaemon {
     pub fn configure_shell(&self, launcher: ShellLauncher) {
         self.shared.set_launcher(launcher);
         let _ = self.cmd_tx.send(SessionCmd::HealthNow);
+    }
+
+    /// Load a host-decrypted key into the in-memory vault and republish state.
+    ///
+    /// Returns `false` for an unknown provider id. This is the load path: the
+    /// host already owns the encrypted record, so nothing is re-persisted.
+    pub fn set_provider_key(&self, provider_id: &str, api_key: &str) -> bool {
+        if !is_known_provider(provider_id) {
+            return false;
+        }
+        self.shared.set_provider_key(provider_id, api_key);
+        let _ = self.cmd_tx.send(SessionCmd::PublishApp);
+        true
     }
 
     /// Mirror Kotlin's rootfs/launcher setup progress into the HUD.

@@ -47,3 +47,18 @@ pub const SHELL_READ_CHUNK: usize = PTY_MAX_CHUNK;
 pub const HOST_EVENT_SESSIONS: u32 = 1;
 /// Host event asking Kotlin to request a battery-optimization exemption.
 pub const HOST_EVENT_REQUEST_BATTERY_EXEMPTION: u32 = 2;
+
+/// Newest messages replayed into a freshly attached renderer.
+pub const APP_MESSAGE_LIMIT: usize = 200;
+/// Sessions listed in the snapshot and navigation drawer.
+pub const APP_SESSION_LIMIT: usize = 200;
+/// Page size used by `LoadOlderMessages` replay.
+pub const PAGE_LIMIT: usize = 100;
+/// Maximum number of characters kept from a user-supplied session title.
+pub const MAX_TITLE_CHARS: usize = 120;
+
+/// Git sha of this daemon build, injected by CI (`dev` for local builds).
+pub const DAEMON_SHA: &str = match option_env!("MESA_GIT_SHA") {
+    Some(s) => s,
+    None => "dev",
+};

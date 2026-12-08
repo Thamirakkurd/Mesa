@@ -28,6 +28,15 @@ pub trait Transport: Send + Sync + 'static {
 
     /// Report one Spike 2 host lifecycle event (`kind`, `value`) to Kotlin.
     fn host_event(&self, kind: u32, value: u32) -> Result<(), TransportError>;
+
+    /// Ask the host to persist a provider key; empty key means delete.
+    ///
+    /// The host encrypts the key with `AndroidKeyStore`. Implementations must
+    /// never log or echo the key, and must never put it in a daemon frame.
+    fn persist_provider_key(&self, provider_id: &str, api_key: &str) -> Result<(), TransportError> {
+        let _ = (provider_id, api_key);
+        Ok(())
+    }
 }
 
 /// In-process transport used by host-side integration tests.
@@ -35,6 +44,7 @@ pub trait Transport: Send + Sync + 'static {
 pub struct RecordingTransport {
     frames: Mutex<Vec<Vec<u8>>>,
     host_events: Mutex<Vec<(u32, u32)>>,
+    key_events: Mutex<Vec<(String, bool)>>,
     crashes: AtomicUsize,
 }
 
@@ -63,6 +73,16 @@ impl RecordingTransport {
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
     }
+
+    /// Copy of key persistence events as `(provider_id, present)`.
+    ///
+    /// Only the presence flag is retained; the key value is discarded.
+    pub fn key_events(&self) -> Vec<(String, bool)> {
+        self.key_events
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
 }
 
 impl Transport for RecordingTransport {
@@ -84,6 +104,14 @@ impl Transport for RecordingTransport {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push((kind, value));
+        Ok(())
+    }
+
+    fn persist_provider_key(&self, provider_id: &str, api_key: &str) -> Result<(), TransportError> {
+        self.key_events
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((provider_id.to_owned(), !api_key.is_empty()));
         Ok(())
     }
 }
