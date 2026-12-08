@@ -1,0 +1,26 @@
+//! Tuning constants for the Spike 1 daemon and its synthetic load generators.
+
+use std::time::Duration;
+
+/// Bound on inbound `nativeOnMessage` frames waiting for the session actor.
+pub const INBOUND_CAPACITY: usize = 1024;
+/// Bound on stamped outbound frames waiting for the transport pump.
+pub const OUTBOUND_CAPACITY: usize = 512;
+/// How often the writer thread flushes buffered deltas.
+pub const FLUSH_INTERVAL: Duration = Duration::from_millis(300);
+/// Total capacity of the bounded PTY replay ring.
+pub const PTY_RING_CAPACITY: usize = 256 * 1024;
+/// Initial credit window handed to the client, in bytes.
+pub const PTY_CREDIT_WINDOW: u32 = 128 * 1024;
+/// Largest single `PtyChunk` payload.
+pub const PTY_MAX_CHUNK: usize = 16 * 1024;
+/// Ring tail replayed to a freshly attached renderer.
+pub const PTY_REPLAY_TAIL: usize = 64 * 1024;
+/// Maximum ANSI bytes generated per PTY tick.
+pub const PTY_PRODUCE_BUDGET: usize = 32 * 1024;
+/// Chat token batch cadence (~30 Hz coalescing at the wire boundary).
+pub const CHAT_TICK: Duration = Duration::from_millis(33);
+/// PTY production cadence (~250 Hz).
+pub const PTY_TICK: Duration = Duration::from_millis(4);
+/// Telemetry cadence.
+pub const STATS_TICK: Duration = Duration::from_millis(1000);

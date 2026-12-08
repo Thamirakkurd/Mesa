@@ -1,0 +1,196 @@
+//! Message handlers for the session actor.
+
+use mesa_core::{now_ms, RunStatus, Transition};
+use mesa_proto::{
+    decode_client_frame, ChatDeltaBatch, ClientBody, DaemonBody, PtyChunk, StateSnapshot,
+};
+use tokio::sync::oneshot;
+use tokio::time::Instant;
+
+use super::Session;
+use crate::chat::ChatFlood;
+use crate::config::PTY_PRODUCE_BUDGET;
+use crate::stats::StatsTail;
+use crate::writer::WriterCmd;
+
+impl Session {
+    /// Decode, epoch-fence and dispatch one inbound client frame.
+    pub async fn on_inbound(&mut self, bytes: Vec<u8>) {
+        let frame = match decode_client_frame(&bytes) {
+            Ok(frame) => frame,
+            Err(err) => {
+                self.shared.stats.note_dropped_inbound();
+                log::debug!("dropping malformed client frame: {err}");
+                return;
+            }
+        };
+        if frame.client_epoch != self.shared.current_epoch() {
+            self.shared.stats.note_dropped_stale();
+            return;
+        }
+        match frame.body {
+            ClientBody::AckCredits(ack) => {
+                self.pty.on_ack(ack.bytes);
+                self.drain_pty().await;
+            }
+            ClientBody::StartChatFlood {
+                tokens_per_sec,
+                max_tokens,
+            } => self.start_chat(tokens_per_sec, max_tokens),
+            ClientBody::StartPtyFlood { stream_id } => {
+                self.pty.stream_id = stream_id;
+                self.pty.running = true;
+            }
+            ClientBody::StopFlood => self.stop_flood(),
+            ClientBody::TriggerSyntheticCrash => self.request_crash(),
+            ClientBody::RequestSnapshot => self.send_snapshot().await,
+        }
+    }
+
+    fn start_chat(&mut self, tokens_per_sec: u32, max_tokens: u32) {
+        let run_id = now_ms();
+        let _ = self.writer_tx.send(WriterCmd::Commit(Transition {
+            run_id,
+            to: RunStatus::Running,
+            at_ms: run_id,
+        }));
+        self.chat = Some(ChatFlood::new(run_id, tokens_per_sec, max_tokens));
+    }
+
+    fn stop_flood(&mut self) {
+        if let Some(chat) = self.chat.take() {
+            let _ = self.writer_tx.send(WriterCmd::Commit(Transition {
+                run_id: chat.run_id,
+                to: RunStatus::Completed,
+                at_ms: now_ms(),
+            }));
+        }
+        self.pty.running = false;
+    }
+
+    fn request_crash(&self) {
+        self.shared.stats.note_crash_request();
+        let _ = self.writer_tx.send(WriterCmd::Flush);
+        if let Err(err) = self.shared.transport.request_renderer_crash() {
+            log::error!("renderer crash request failed: {err}");
+        }
+    }
+
+    /// Emit one coalesced token batch and finish the run when it is complete.
+    pub async fn on_chat_tick(&mut self) {
+        let elapsed = self.chat_at.elapsed();
+        self.chat_at = Instant::now();
+        let Some(chat) = self.chat.as_mut() else {
+            return;
+        };
+        let Some(batch) = chat.next_batch(elapsed) else {
+            return;
+        };
+        let run_id = chat.run_id;
+        let done = chat.is_done();
+        self.shared.stats.add_chat_tokens(u64::from(batch.token_count));
+        let _ = self.writer_tx.send(WriterCmd::Delta {
+            run_id,
+            text: batch.text.clone(),
+        });
+        self.emit(DaemonBody::ChatDeltaBatch(ChatDeltaBatch {
+            run_id,
+            first_token: batch.first_token,
+            token_count: batch.token_count,
+            text: batch.text,
+            sent_at_ms: now_ms(),
+        }))
+        .await;
+        if done {
+            let _ = self.writer_tx.send(WriterCmd::Commit(Transition {
+                run_id,
+                to: RunStatus::Completed,
+                at_ms: now_ms(),
+            }));
+            self.chat = None;
+        }
+    }
+
+    /// Produce synthetic ANSI bytes, then drain whatever credits allow.
+    pub async fn on_pty_tick(&mut self) {
+        if self.pty.running {
+            self.pty.produce(PTY_PRODUCE_BUDGET);
+        }
+        self.drain_pty().await;
+    }
+
+    async fn drain_pty(&mut self) {
+        let outcome = self.pty.drain(4);
+        if outcome.newly_paused {
+            self.shared.stats.note_pty_pause();
+        }
+        for chunk in outcome.chunks {
+            self.shared.stats.add_pty_bytes(chunk.len() as u64);
+            self.emit(DaemonBody::PtyChunk(PtyChunk {
+                stream_id: self.pty.stream_id,
+                data: chunk,
+            }))
+            .await;
+        }
+    }
+
+    /// Replay authoritative state and the bounded PTY tail on attach.
+    pub async fn on_reattach(&mut self, epoch: u64) {
+        log::debug!("replaying daemon state for epoch {epoch}");
+        self.send_snapshot().await;
+        let tail = self.pty.reattach();
+        if !tail.is_empty() {
+            self.emit(DaemonBody::PtyChunk(PtyChunk {
+                stream_id: self.pty.stream_id,
+                data: tail,
+            }))
+            .await;
+        }
+    }
+
+    /// Publish one telemetry frame with current rates and queue depths.
+    pub async fn on_stats_tick(&mut self, elapsed_secs: f64) {
+        let tail = StatsTail {
+            pty_queue_depth: self.pty.ring.unsent() as u32,
+            pty_in_flight: self.pty.credits.in_flight(),
+            pty_window: self.pty.credits.window(),
+            outbound_queue_depth: (self.outbound_tx.max_capacity() - self.outbound_tx.capacity())
+                as u32,
+        };
+        let tick = self.rate.tick(&self.shared.stats, elapsed_secs, tail);
+        self.emit(DaemonBody::StatsTick(tick)).await;
+    }
+
+    async fn send_snapshot(&self) {
+        let (reply, receiver) = oneshot::channel();
+        if self.writer_tx.send(WriterCmd::Snapshot(reply)).is_err() {
+            log::error!("writer is unavailable for a snapshot request");
+            self.emit(empty_snapshot()).await;
+            return;
+        }
+        let snapshot = match receiver.await {
+            Ok(Ok(snapshot)) => snapshot,
+            Ok(Err(err)) => {
+                log::error!("snapshot load failed: {err}");
+                StateSnapshot { runs: Vec::new() }
+            }
+            Err(_) => StateSnapshot { runs: Vec::new() },
+        };
+        self.emit(DaemonBody::StateSnapshot(snapshot)).await;
+    }
+
+    async fn emit(&self, body: DaemonBody) {
+        match self.shared.stamp(body) {
+            Ok(bytes) => {
+                if self.outbound_tx.send(bytes).await.is_err() {
+                    self.shared.stats.note_dropped_outbound();
+                }
+            }
+            Err(err) => log::error!("failed to stamp daemon frame: {err}"),
+        }
+    }
+}
+
+fn empty_snapshot() -> DaemonBody {
+    DaemonBody::StateSnapshot(StateSnapshot { runs: Vec::new() })
+}

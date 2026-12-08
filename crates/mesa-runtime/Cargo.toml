@@ -9,5 +9,19 @@ publish = false
 name = "mesa_daemon"
 crate-type = ["lib", "cdylib"]
 
+[dependencies]
+log.workspace = true
+mesa-core.workspace = true
+mesa-proto.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+
+[target.'cfg(target_os = "android")'.dependencies]
+android_logger.workspace = true
+jni.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
 [lints]
 workspace = true

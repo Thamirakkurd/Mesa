@@ -1,0 +1,93 @@
+//! Single actor task that owns chat and PTY state for one daemon.
+
+mod handlers;
+
+use std::sync::mpsc::Sender as StdSender;
+use std::sync::Arc;
+
+use tokio::sync::mpsc::{self, Receiver, UnboundedReceiver, UnboundedSender};
+use tokio::time::{interval_at, Instant, MissedTickBehavior};
+
+use crate::chat::ChatFlood;
+use crate::config::{CHAT_TICK, PTY_TICK, STATS_TICK};
+use crate::pty::PtyState;
+use crate::shared::Shared;
+use crate::stats::RateMeter;
+use crate::writer::WriterCmd;
+
+/// Control messages handled ahead of inbound traffic and ticks.
+#[derive(Debug)]
+pub enum SessionCmd {
+    Reattach { epoch: u64 },
+    Shutdown,
+}
+
+/// Owns every mutable piece of Spike 1 state; nothing here is locked.
+pub struct Session {
+    shared: Arc<Shared>,
+    writer_tx: StdSender<WriterCmd>,
+    outbound_tx: mpsc::Sender<Vec<u8>>,
+    chat: Option<ChatFlood>,
+    pty: PtyState,
+    rate: RateMeter,
+    chat_at: Instant,
+    stats_at: Instant,
+}
+
+impl Session {
+    pub fn new(
+        shared: Arc<Shared>,
+        writer_tx: StdSender<WriterCmd>,
+        outbound_tx: mpsc::Sender<Vec<u8>>,
+    ) -> Self {
+        let now = Instant::now();
+        Self {
+            shared,
+            writer_tx,
+            outbound_tx,
+            chat: None,
+            pty: PtyState::new(0),
+            rate: RateMeter::new(),
+            chat_at: now,
+            stats_at: now,
+        }
+    }
+
+    /// Drive the actor until shutdown or until both channels close.
+    pub async fn run(
+        mut self,
+        mut cmd_rx: UnboundedReceiver<SessionCmd>,
+        mut inbound_rx: Receiver<Vec<u8>>,
+    ) {
+        let mut chat_tick = interval_at(Instant::now() + CHAT_TICK, CHAT_TICK);
+        let mut pty_tick = interval_at(Instant::now() + PTY_TICK, PTY_TICK);
+        let mut stats_tick = interval_at(Instant::now() + STATS_TICK, STATS_TICK);
+        for tick in [&mut chat_tick, &mut pty_tick, &mut stats_tick] {
+            tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
+        }
+
+        loop {
+            tokio::select! {
+                biased;
+                cmd = cmd_rx.recv() => match cmd {
+                    Some(SessionCmd::Reattach { epoch }) => self.on_reattach(epoch).await,
+                    Some(SessionCmd::Shutdown) | None => break,
+                },
+                bytes = inbound_rx.recv() => match bytes {
+                    Some(bytes) => self.on_inbound(bytes).await,
+                    None => break,
+                },
+                _ = chat_tick.tick() => self.on_chat_tick().await,
+                _ = pty_tick.tick() => self.on_pty_tick().await,
+                _ = stats_tick.tick() => {
+                    let elapsed = self.stats_at.elapsed().as_secs_f64();
+                    self.stats_at = Instant::now();
+                    self.on_stats_tick(elapsed).await;
+                }
+            }
+        }
+    }
+}
+
+/// Kept public so the daemon can construct the command channel symmetrically.
+pub type SessionCmdSender = UnboundedSender<SessionCmd>;

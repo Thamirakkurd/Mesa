@@ -1,5 +1,25 @@
-//! Single-process Tokio daemon and JNI bridge for Mesa.
+//! Single-process Tokio daemon, SQLite writer thread and JNI bridge for Mesa.
 //!
-//! Builds as `libmesa_daemon.so` for `aarch64-linux-android`; JNI entrypoints
-//! are gated behind `#[cfg(target_os = "android")]` so host builds stay clean.
-//! It is implemented in a later section.
+//! Builds as `libmesa_daemon.so` for `aarch64-linux-android`. All JNI
+//! entrypoints live in the `jni_bridge` module and are gated behind
+//! `#[cfg(target_os = "android")]`, so host builds exercise the exact same
+//! daemon logic through the `Transport` trait without any JVM present.
+
+pub mod chat;
+pub mod config;
+pub mod daemon;
+pub mod error;
+pub mod global;
+pub mod pty;
+pub mod session;
+pub mod shared;
+pub mod stats;
+pub mod transport;
+pub mod writer;
+
+#[cfg(target_os = "android")]
+mod jni_bridge;
+
+pub use daemon::MesaDaemon;
+pub use error::DaemonError;
+pub use transport::{RecordingTransport, Transport, TransportError};
