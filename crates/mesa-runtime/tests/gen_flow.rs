@@ -98,7 +98,8 @@ fn any_delta_text(transport: &RecordingTransport) -> String {
 
 fn db(name: &str) -> (tempfile::TempDir, PathBuf) {
     let dir = tempfile::tempdir().unwrap();
-    (dir, dir.path().join(name))
+    let path = dir.path().join(name);
+    (dir, path)
 }
 
 /// Bind a one-shot local server and return its base URL plus thread handle.

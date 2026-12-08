@@ -82,7 +82,8 @@ fn titled(snapshot: &AppSnapshot, title: &str) -> bool {
 
 fn db(name: &str) -> (tempfile::TempDir, PathBuf) {
     let dir = tempfile::tempdir().unwrap();
-    (dir, dir.path().join(name))
+    let path = dir.path().join(name);
+    (dir, path)
 }
 
 #[test]
