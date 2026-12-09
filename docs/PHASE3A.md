@@ -50,6 +50,38 @@ Baseline: Phase 2 `af186d5`. This checklist assumes a release build produced by
    expiry, the error banner offers **Re-authenticate**, returning to the
    guided sign-in card.
 
+## Hotfix 4568b6d on-device re-check
+
+Run these after the `4568b6d` regression fixes, before the general regression
+pass:
+
+1. **CLI sign-in, one tap.** Open *Providers & Models → CLI Harnesses (In-App)*
+   and tap **Sign in with Google** (`agy`) or **Sign in with Claude**. The status
+   stays `Starting login…` only briefly; as soon as the OAuth link is captured
+   the card shows **Open Sign-In in Browser** and **Copy link** above the
+   **Confirmation code** field and **Send code** button — both appear without
+   any manual scrolling. **Open** launches the dark Custom Tab; **Copy** puts
+   the exact, unbroken URL on the clipboard. **Setup log** is collapsed by
+   default, and selecting text inside it never escapes the box. The initial
+   `Select login method` / theme prompts auto-advance, and the compact Enter key
+   sends a carriage return.
+2. **Guest DNS and apt.** Inside the Ubuntu guest, `cat /etc/resolv.conf` prints
+   a regular file containing the `8.8.8.8` and `1.1.1.1` nameservers — never a
+   dangling symlink to systemd's stub. `apt-get update` resolves
+   `ports.ubuntu.com` with no `Temporary failure resolving` error. The
+   `99mesa-proot` apt config is present, and install/setup logs no longer spam
+   `exec: agy: not found`; **Sign in** stays disabled until the binary is
+   installed.
+3. **Concurrent installs.** Tap **Install / Update** twice in quick succession
+   (or on both harnesses at once). The jobs serialize behind the single guest
+   mutex: the second waits for the first, and neither fails on
+   `/var/lib/apt/lists/lock`.
+4. **Updater with no releases.** Point a build at a repo that has no published
+   non-prerelease release (or a private repo without a PAT). *Diagnostics →
+   Updates → Check for updates* reports **No published releases yet** instead
+   of `HTTP 404`. A published non-draft release still downloads, verifies against
+   `SHA256SUMS.txt` and installs in place.
+
 ## Regressions to re-check
 
 - Markdown code blocks swipe horizontally under a finger; drawer edge swipes

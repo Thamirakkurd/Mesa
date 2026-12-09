@@ -10,7 +10,7 @@ on:
       publish_release:
         description: Publish a GitHub Release with the built APK
         type: boolean
-        default: false
+        default: true
 
 permissions:
   contents: read
@@ -353,9 +353,19 @@ jobs:
         run: |
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" dist/mesa-arm64.apk dist/SHA256SUMS.txt --clobber
-            gh release edit "$TAG" --notes-file notes.md --latest
+            gh release edit "$TAG" --draft=false --prerelease=false --latest --notes-file notes.md
           else
             gh release create "$TAG" --target "$GITHUB_SHA" \
               --title "Mesa $NAME" --notes-file notes.md --latest \
               dist/mesa-arm64.apk dist/SHA256SUMS.txt
           fi
+
+      - name: Verify published release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.build-spike-apk.outputs.release_tag }}
+        run: |
+          draft="$(gh release view "$TAG" --json isDraft --jq .isDraft)"
+          [[ "$draft" == "false" ]] || { echo "::error::release is a draft"; exit 1; }
+          assets="$(gh release view "$TAG" --json assets --jq '.assets[].name')"
+          grep -qx 'mesa-arm64.apk' <<<"$assets" && grep -qx 'SHA256SUMS.txt' <<<"$assets"
