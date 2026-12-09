@@ -32,9 +32,13 @@ required=(
     "assets/static/xterm.js"
 )
 
+# Extract entry names once so `grep -q` never closes a pipe on `awk` under
+# `set -o pipefail` (SIGPIPE 141).
+entries="$(awk '{print $NF}' <<<"$listing")"
+
 missing=0
 for entry in "${required[@]}"; do
-    if ! awk '{print $NF}' <<<"$listing" | grep -Fxq "$entry"; then
+    if ! grep -Fxq "$entry" <<<"$entries"; then
         echo "ERROR: APK is missing required entry: $entry" >&2
         missing=1
     fi
@@ -42,7 +46,7 @@ done
 
 # The freshly built Dioxus/WASM bundle must be packaged, not just the static
 # bridge/xterm assets. dx emits at least one .wasm under assets/.
-if ! awk '{print $NF}' <<<"$listing" | grep -Eq '^assets/.*\.wasm$'; then
+if ! grep -Eq '^assets/.*\.wasm$' <<<"$entries"; then
     echo "ERROR: APK contains no assets/*.wasm (Dioxus UI bundle missing)" >&2
     missing=1
 fi
@@ -50,13 +54,13 @@ fi
 # AGP used to gunzip *.gz assets during merge and drop the suffix, leaving a
 # .tar the installer could not open. Fail if that rename ever comes back.
 gunzipped="assets/${ASSET%.tgz}.tar"
-if awk '{print $NF}' <<<"$listing" | grep -Fxq "$gunzipped"; then
+if grep -Fxq "$gunzipped" <<<"$entries"; then
     echo "ERROR: APK contains gunzipped asset (AGP renamed *.gz): $gunzipped" >&2
     missing=1
 fi
-if awk '{print $NF}' <<<"$listing" | grep -Eq '^assets/rootfs/[^/]*\.tar$'; then
+if grep -Eq '^assets/rootfs/[^/]*\.tar$' <<<"$entries"; then
     echo "ERROR: APK contains gunzipped rootfs asset(s):" >&2
-    awk '{print $NF}' <<<"$listing" | grep -E '^assets/rootfs/[^/]*\.tar$' >&2
+    grep -E '^assets/rootfs/[^/]*\.tar$' <<<"$entries" >&2
     missing=1
 fi
 
