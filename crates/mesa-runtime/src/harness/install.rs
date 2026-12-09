@@ -164,12 +164,13 @@ mod tests {
         let cmd = command(&plan);
         // The plan supplies a fixed, controlled PATH; no host variables leak.
         let envs: Vec<_> = cmd.get_envs().collect();
-        assert!(envs.iter().any(|(key, value)| key == &"PATH"
-            && *value == Some(std::ffi::OsStr::new("/usr/bin:/bin"))));
-        assert!(envs.iter().all(|(key, _)| matches!(
-            key.to_str(),
-            Some("PATH" | "HOME" | "TERM" | "COLORTERM")
-        )));
+        assert!(envs
+            .iter()
+            .any(|(key, value)| key == &"PATH"
+                && *value == Some(std::ffi::OsStr::new("/usr/bin:/bin"))));
+        assert!(envs
+            .iter()
+            .all(|(key, _)| matches!(key.to_str(), Some("PATH" | "HOME" | "TERM" | "COLORTERM"))));
         assert_eq!(cmd.get_program(), "/bin/sh");
     }
 }
