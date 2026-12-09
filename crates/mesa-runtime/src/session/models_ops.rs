@@ -3,12 +3,12 @@
 //! Network work runs in a spawned task; only the parsed, non-secret id list is
 //! returned to the actor through [`AuxEvent`].
 
-use mesa_proto::DaemonBody;
+use mesa_proto::{DaemonBody, HarnessState};
 use serde_json::Value;
 
 use super::{AuxEvent, Session};
 use crate::generation::build_client;
-use crate::provider::opencode_session_uuid;
+use crate::provider::{opencode_base, opencode_session_uuid};
 
 /// Upper bound on model ids kept from one refresh response.
 const MAX_MODELS: usize = 200;
@@ -81,6 +81,53 @@ impl Session {
                 self.emit_notice(&scope, ok, text).await;
                 return;
             }
+            AuxEvent::Update(status) => {
+                self.update = status.clone();
+                self.emit(DaemonBody::UpdateStatus(status)).await;
+                return;
+            }
+            AuxEvent::UpdateRelease(release) => {
+                self.latest_release = release;
+                return;
+            }
+            AuxEvent::HarnessLoginUrl { id, url } => {
+                self.harness_urls.insert(id, url);
+                self.harness_info_mut(id).login_url_ready = true;
+                self.emit_harnesses().await;
+                return;
+            }
+            AuxEvent::HarnessLog(log) => {
+                self.emit(DaemonBody::HarnessLog(log)).await;
+                return;
+            }
+            AuxEvent::HarnessInstallFinished { id, ok } => {
+                if ok {
+                    self.harness_info_mut(id).state = HarnessState::SignedOut;
+                    self.refresh_harness_async(id).await;
+                } else {
+                    let info = self.harness_info_mut(id);
+                    info.state = HarnessState::Error;
+                    info.message = "Install did not complete".to_owned();
+                }
+                self.emit_harnesses().await;
+                return;
+            }
+            AuxEvent::HarnessLoginFinished { id, signed_in } => {
+                self.harness_logins.remove(&id);
+                self.harness_urls.remove(&id);
+                let info = self.harness_info_mut(id);
+                info.login_url_ready = false;
+                info.awaiting_code = false;
+                if signed_in {
+                    info.state = HarnessState::Ready;
+                    info.message = "Signed in".to_owned();
+                } else {
+                    info.state = HarnessState::SignedOut;
+                    info.message = "Sign-in did not complete".to_owned();
+                }
+                self.emit_harnesses().await;
+                return;
+            }
         }
         self.send_app_snapshot().await;
     }
@@ -88,11 +135,10 @@ impl Session {
 
 /// Endpoint used for live model discovery by provider id.
 fn models_url(provider_id: &str, base_url: &str) -> String {
-    let base = base_url.trim_end_matches('/');
     if provider_id == "opencode" {
-        format!("{base}/v1/models")
+        format!("{}/v1/models", opencode_base(base_url))
     } else {
-        format!("{base}/models")
+        format!("{}/models", base_url.trim_end_matches('/'))
     }
 }
 
@@ -139,14 +185,22 @@ async fn fetch_models(
 
 #[cfg(test)]
 mod tests {
-    use super::models_url;
+    use super::{models_url, opencode_base};
 
     #[test]
     fn builds_endpoint_per_provider() {
-        assert_eq!(
-            models_url("opencode", "https://opencode.ai/zen/go/"),
-            "https://opencode.ai/zen/go/v1/models"
-        );
+        for base in [
+            "https://opencode.ai/zen/go",
+            "https://opencode.ai/zen/go/v1",
+            "https://opencode.ai/inference/go/openai",
+            "https://opencode.ai/inference/go/openai/v1/",
+        ] {
+            assert_eq!(
+                models_url("opencode", base),
+                format!("{}/v1/models", opencode_base(base))
+            );
+            assert!(!models_url("opencode", base).contains("/v1/v1"));
+        }
         assert_eq!(
             models_url("custom", "https://api.example.test/v1"),
             "https://api.example.test/v1/models"

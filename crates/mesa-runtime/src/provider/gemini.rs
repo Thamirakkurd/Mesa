@@ -82,8 +82,6 @@ impl ProviderAdapter for GeminiAdapter {
             });
         }
         // The key is a header only; it must never appear in a URL or a log.
-        // With OAuth the api_key is empty and `authorization` is supplied by
-        // the generation engine's extra headers instead.
         let mut headers = Vec::new();
         if !req.api_key.is_empty() {
             headers.push(("x-goog-api-key".to_owned(), req.api_key.clone()));
@@ -231,7 +229,7 @@ mod tests {
     }
 
     #[test]
-    fn omits_api_key_header_when_using_oauth() {
+    fn omits_api_key_header_when_key_is_empty() {
         let mut req = request(ThinkingLevel::Off);
         req.api_key.clear();
         let spec = GeminiAdapter.build_request(&req).expect("request builds");

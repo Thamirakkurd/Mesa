@@ -260,6 +260,13 @@ button {
   line-height: 1.45;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.msg-error-banner .btn {
+  display: block;
+  margin-top: 6px;
 }
 
 .caret {
@@ -397,28 +404,6 @@ button {
   font-size: 0.92em;
 }
 
-.md pre {
-  max-width: 100%;
-  margin: 0;
-  padding: 12px 14px;
-  overflow-x: auto;
-  overflow-wrap: normal;
-  white-space: pre;
-  border-radius: 12px;
-  background: var(--surface-2);
-  color: var(--text);
-  font-family: ui-monospace, Menlo, monospace;
-  font-size: 12px;
-  line-height: 1.5;
-  -webkit-overflow-scrolling: touch;
-}
-
-.md pre code {
-  padding: 0;
-  background: transparent;
-  font-size: inherit;
-}
-
 .code-block {
   max-width: 100%;
   margin: 12px 0;
@@ -451,10 +436,6 @@ button {
 
 .code-copy:hover {
   color: var(--accent);
-}
-
-.code-block pre {
-  border-radius: 0 0 12px 12px;
 }
 
 .table-wrap {
@@ -550,6 +531,17 @@ button {
   border-color: var(--accent-muted);
   background: var(--accent-muted);
   color: var(--accent);
+}
+
+.thinking-activity {
+  display: inline-block;
+  max-width: 90px;
+  margin-left: 6px;
+  overflow: hidden;
+  color: var(--accent);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: bottom;
 }
 
 .send-btn {
@@ -882,6 +874,48 @@ button {
   font-size: 10px;
 }
 
+.update-dot {
+  display: inline-block;
+  margin-left: 4px;
+  color: var(--accent);
+  font-size: 9px;
+  vertical-align: top;
+}
+
+.updates-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.update-progress {
+  width: 100%;
+  max-width: 100%;
+  height: 6px;
+  margin: 8px 0 4px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--surface-2);
+}
+
+.update-progress-fill {
+  height: 100%;
+  background: var(--accent);
+  transition: width 120ms linear;
+}
+
+.changelog {
+  margin: 8px 0;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.changelog > summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 12px;
+}
+
 .sheet {
   position: fixed;
   z-index: 11;
@@ -918,6 +952,51 @@ button {
   padding: 12px;
   border-radius: 14px;
   background: var(--surface);
+}
+
+.harness-block {
+  margin: 0 0 16px;
+  padding: 12px;
+  border-radius: 14px;
+  background: var(--surface);
+  min-width: 0;
+  max-width: 100%;
+}
+
+.harness-keys,
+.harness-prefs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.harness-keys > input,
+.harness-prefs > input,
+.harness-prefs > select {
+  flex: 1 1 180px;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 14px;
+}
+
+.harness-log {
+  margin-top: 8px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.harness-log > summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 12px;
 }
 
 .field {
@@ -990,35 +1069,74 @@ button {
   font-size: 12px;
 }
 
-/* Wide code lines scroll inside the block; the page never scrolls sideways. */
+/* Wide code lines scroll inside the block; the page and the sheets never
+   scroll sideways. Every flex/grid ancestor of Markdown and Diagnostics content
+   is explicitly clamped so a long code line cannot widen its container. */
 .msg-row.assistant > .msg-assistant {
   flex: 1 1 auto;
   width: 100%;
-  max-width: 100%;
-  min-width: 0;
 }
 
 .chat-column,
+.chat-scroller,
+.chat-viewport,
+.chat-pane,
+.msg-row,
+.msg-assistant,
 .md,
 .md > div,
+.md-block,
+.md-tail,
 .code-block,
-.table-wrap {
+.code-head,
+.tail-wrap,
+.tail-fence,
+.table-wrap,
+.sheet-body,
+.diag-section {
   min-width: 0;
   max-width: 100%;
 }
 
+/* One authoritative fenced-code rule. Touch gestures that begin inside a
+   <pre> are claimed by mesa-bridge.js, so the drawer and edge-swipe handlers
+   never hijack a horizontal drag. Native scrolling and pan-y still work. */
 .md pre,
 .code-block pre,
-.tail-fence pre {
+.tail-fence pre,
+.diag pre {
   display: block;
   max-width: 100%;
+  margin: 0;
+  padding: 12px 14px;
   overflow-x: auto;
-  white-space: pre;
   overflow-wrap: normal;
+  white-space: pre;
   word-break: normal;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-x pan-y;
+  overscroll-behavior-x: contain;
+  border-radius: 12px;
+  background: var(--surface-2);
+  color: var(--text);
+  font-family: ui-monospace, Menlo, monospace;
+  font-size: 12px;
+  line-height: 1.5;
 }
 
-.md pre code {
+.code-block pre,
+.tail-fence pre {
+  border-radius: 0 0 12px 12px;
+}
+
+pre > code {
+  display: block;
+  width: max-content;
+  min-width: 100%;
+  padding: 0;
+  background: transparent;
+  color: inherit;
+  font-size: inherit;
   white-space: pre;
   overflow-wrap: normal;
   word-break: normal;
@@ -1186,21 +1304,6 @@ button {
   font-size: 10px;
   letter-spacing: 0.08em;
   text-transform: uppercase;
-}
-
-.tail-fence pre {
-  max-width: 100%;
-  margin: 0;
-  padding: 12px 14px;
-  overflow-x: auto;
-  overflow-wrap: normal;
-  white-space: pre;
-  border-radius: 0 0 12px 12px;
-  background: var(--surface-2);
-  color: var(--text);
-  font-family: ui-monospace, Menlo, monospace;
-  font-size: 12px;
-  line-height: 1.5;
 }
 
 .warn {

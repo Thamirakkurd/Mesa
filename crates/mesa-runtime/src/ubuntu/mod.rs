@@ -18,7 +18,10 @@ use download::download_ubuntu;
 use fixups::UBUNTU_BASE_URL;
 
 pub use download::verify_sha256;
-pub use fixups::{cstrings_to_args, run_guest_script, validate_ubuntu_rootfs, TOOLCHAIN_SCRIPT};
+pub use fixups::{
+    cstrings_to_args, ensure_guest_groups, missing_group_lines, run_guest_script,
+    validate_ubuntu_rootfs, TOOLCHAIN_SCRIPT,
+};
 pub use state::percent;
 
 /// Directory holding the staged Ubuntu rootfs (sibling of the Alpine tree).

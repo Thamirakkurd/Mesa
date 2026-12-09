@@ -62,6 +62,12 @@ pub fn GitSheet(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Element 
                 }
             }
             GitPatSection { has_pat, pat }
+            if !has_project {
+                p { class: "field-warn",
+                    "General has no repository. Select a project, or use Clone — \
+                     it creates and selects a project automatically."
+                }
+            }
             div { class: "diag-section",
                 h3 { class: "menu-group-title", "Actions" }
                 div { class: "diag-actions",
@@ -97,7 +103,7 @@ pub fn GitSheet(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Element 
                     }
                 }
                 CommitRow { project_id: project_id.clone(), disabled: !has_project }
-                CloneRow { project_id, disabled: !has_project }
+                CloneRow { project_id }
             }
             if let Some(output) = result {
                 div { class: "diag-section",
@@ -211,9 +217,10 @@ fn CommitRow(project_id: String, disabled: bool) -> Element {
 }
 
 #[component]
-fn CloneRow(project_id: String, disabled: bool) -> Element {
+fn CloneRow(project_id: String) -> Element {
     let mut url = use_signal(String::new);
     let id = project_id.clone();
+    let can_clone = !url.read().trim().is_empty();
     rsx! {
         div { class: "git-row",
             input {
@@ -225,9 +232,9 @@ fn CloneRow(project_id: String, disabled: bool) -> Element {
             button {
                 class: "btn",
                 r#type: "button",
-                disabled,
+                disabled: !can_clone,
                 onclick: move |_| {
-                    send_git(&id, GitOp::Clone { url: url.read().clone() });
+                    send_git(&id, GitOp::Clone { url: url.read().trim().to_owned() });
                     url.set(String::new());
                 },
                 "Clone"

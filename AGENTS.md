@@ -126,6 +126,18 @@ Phase 2 builds on top of that shell without regressing it:
 See [`docs/PHASE2.md`](docs/PHASE2.md) for the Phase 2 runbook and
 [`PHASE2_REPORT.md`](PHASE2_REPORT.md) for the implementation report.
 
+### Phase 3A
+
+Phase 3A adds persistent release signing (`MESA_KEYSTORE_B64`,
+`MESA_KEYSTORE_PASS`, `MESA_KEY_ALIAS`, `MESA_KEY_PASS` repository secrets), an
+in-app APK updater, and in-app management of the official `agy` and `claude`
+Linux ARM64 binaries inside Mesa's Ubuntu PRoot rootfs. Mesa hosts and drives
+those binaries but implements no tool loop, orchestrator or skills registry of
+its own; the "no autonomous tool-calling loop" exclusion below applies to Mesa
+code. Google sign-in for Gemini was removed: Gemini is an AndroidKeyStore
+API-key provider only. See [`docs/PHASE3A.md`](docs/PHASE3A.md) and
+[`PHASE3A_REPORT.md`](PHASE3A_REPORT.md).
+
 ### Still excluded
 
 - No sectioned orchestrator, autonomous tool-calling loop, or skills registry.

@@ -4,10 +4,12 @@
 //! authoritative snapshots plus deltas over the control lane. Every method here
 //! is synchronous and cheap enough to run inside the 30 Hz coalescing loop.
 
+use std::collections::HashMap;
+
 use mesa_proto::{
-    AppSnapshot, ChatMessage, ClientBody, GitResult, MessagePage, MessageStatus, Notice,
-    ProjectSummary, ProviderInfo, RootfsProgress, SessionSummary, StreamDelta, StreamFinished,
-    ThinkingLevel,
+    is_harness_provider, AppSnapshot, ChatMessage, ClientBody, GitResult, HarnessId, HarnessInfo,
+    HarnessLog, HarnessState, MessagePage, MessageStatus, Notice, ProjectSummary, ProviderInfo,
+    RootfsProgress, SessionSummary, StreamDelta, StreamFinished, ThinkingLevel, UpdateStatus,
 };
 
 use crate::bridge;
@@ -32,6 +34,14 @@ pub struct ModelSelection {
     pub model_id: String,
 }
 
+/// One titled group in the top model/harness picker.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelGroup {
+    pub provider_id: String,
+    pub label: String,
+    pub models: Vec<String>,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct AppModel {
     pub sessions: Vec<SessionSummary>,
@@ -42,13 +52,19 @@ pub struct AppModel {
     pub daemon_sha: String,
     pub selection: ModelSelection,
     pub thinking: ThinkingLevel,
-    /// Latest transient non-secret notice (models, oauth, rootfs, git).
+    /// Latest transient non-secret notice (models, rootfs, git).
     pub notice: Option<Notice>,
     pub projects: Vec<ProjectSummary>,
     pub active_project_id: Option<String>,
     pub rootfs: RootfsProgress,
     pub has_git_pat: bool,
     pub git: Option<GitResult>,
+    /// Non-secret updater state; never contains a path, URL or token.
+    pub update: UpdateStatus,
+    /// Non-secret harness status keyed by CLI id.
+    pub harnesses: HashMap<HarnessId, HarnessInfo>,
+    /// Bounded tail of sanitised harness console lines.
+    pub harness_log: Vec<HarnessLog>,
     pub ready: bool,
 }
 
@@ -89,6 +105,12 @@ impl AppModel {
         self.active_project_id = snapshot.active_project_id;
         self.rootfs = snapshot.rootfs;
         self.has_git_pat = snapshot.has_git_pat;
+        self.update = snapshot.update;
+        self.harnesses = snapshot
+            .harnesses
+            .into_iter()
+            .map(|info| (info.id, info))
+            .collect();
         if changed {
             if let Some(session) = self.active_session() {
                 let provider_id = session.provider_id.clone();
@@ -105,6 +127,15 @@ impl AppModel {
         // switch we adopt the session row first, then validate the choice.
         self.ensure_selection();
         self.ready = true;
+    }
+
+    /// Append a bounded, sanitised harness console line (last 200 lines).
+    pub fn push_harness_log(&mut self, log: HarnessLog) {
+        self.harness_log.push(log);
+        if self.harness_log.len() > 200 {
+            let excess = self.harness_log.len() - 200;
+            self.harness_log.drain(..excess);
+        }
     }
 
     /// Sessions belonging to the active project, or general chats when none.
@@ -193,9 +224,10 @@ impl AppModel {
         self.sessions.iter().find(|session| session.id == id)
     }
 
-    /// Enabled providers with their deduplicated, non-empty model choices.
-    pub fn model_options(&self) -> Vec<(ProviderInfo, Vec<String>)> {
-        self.providers
+    /// API providers first, then every ready hosted CLI harness.
+    pub fn model_options(&self) -> Vec<ModelGroup> {
+        let mut groups: Vec<ModelGroup> = self
+            .providers
             .iter()
             .filter(|provider| provider.config.enabled)
             .filter_map(|provider| {
@@ -212,10 +244,50 @@ impl AppModel {
                 if models.is_empty() {
                     None
                 } else {
-                    Some((provider.clone(), models))
+                    Some(ModelGroup {
+                        provider_id: provider.config.provider_id.clone(),
+                        label: provider.config.display_name.clone(),
+                        models,
+                    })
                 }
             })
-            .collect()
+            .collect();
+        for id in [HarnessId::Agy, HarnessId::Claude] {
+            let Some(info) = self.harnesses.get(&id) else {
+                continue;
+            };
+            if info.state != HarnessState::Ready {
+                continue;
+            }
+            let label = if info.id == HarnessId::Agy {
+                "Antigravity CLI (agy)"
+            } else {
+                "Claude Code"
+            };
+            let mut models = if info.id == HarnessId::Claude {
+                vec!["default", "sonnet", "opus", "haiku"]
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>()
+            } else {
+                vec!["default".to_owned()]
+            };
+            let override_model = info.model_override.trim();
+            if !override_model.is_empty() && !models.iter().any(|m| m == override_model) {
+                models.push(override_model.to_owned());
+            }
+            groups.push(ModelGroup {
+                provider_id: info.id.provider_id().to_owned(),
+                label: label.to_owned(),
+                models,
+            });
+        }
+        groups
+    }
+
+    /// Whether a hosted harness owns the selected model id.
+    pub fn is_harness_selected(&self) -> bool {
+        is_harness_provider(&self.selection.provider_id)
     }
 
     /// Persist a model preference, adopt it immediately and update the active
@@ -253,9 +325,9 @@ impl AppModel {
     /// Keep a still-valid preference, else pick the first keyed provider with a
     /// default model, else fall back to Anthropic's curated default.
     fn ensure_selection(&mut self) {
-        let valid = self.model_options().iter().any(|(provider, models)| {
-            provider.config.provider_id == self.selection.provider_id
-                && models.contains(&self.selection.model_id)
+        let valid = self.model_options().iter().any(|group| {
+            group.provider_id == self.selection.provider_id
+                && group.models.contains(&self.selection.model_id)
         });
         if valid {
             return;

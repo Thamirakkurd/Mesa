@@ -47,8 +47,7 @@ pub const SHELL_READ_CHUNK: usize = PTY_MAX_CHUNK;
 pub const HOST_EVENT_SESSIONS: u32 = 1;
 /// Host event asking Kotlin to request a battery-optimization exemption.
 pub const HOST_EVENT_REQUEST_BATTERY_EXEMPTION: u32 = 2;
-/// Host event asking Kotlin to start the Google OAuth Custom Tab flow.
-pub const HOST_EVENT_START_GOOGLE_SIGN_IN: u32 = 3;
+// 3 is reserved (removed Google OAuth).
 
 /// Newest messages replayed into a freshly attached renderer.
 pub const APP_MESSAGE_LIMIT: usize = 200;
@@ -71,6 +70,19 @@ pub const MAX_USER_TEXT_BYTES: usize = 200 * 1024;
 
 /// Git sha of this daemon build, injected by CI (`dev` for local builds).
 pub const DAEMON_SHA: &str = match option_env!("MESA_GIT_SHA") {
+    Some(s) => s,
+    None => "dev",
+};
+
+/// Monotonic version code injected by CI alongside the Gradle versionCode.
+pub fn app_version_code() -> u32 {
+    option_env!("MESA_VERSION_CODE")
+        .and_then(|value| value.parse::<u32>().ok())
+        .unwrap_or(0)
+}
+
+/// Human-readable version injected by CI; `dev` for local builds.
+pub const APP_VERSION_NAME: &str = match option_env!("MESA_VERSION_NAME") {
     Some(s) => s,
     None => "dev",
 };

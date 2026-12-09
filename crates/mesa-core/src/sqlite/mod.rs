@@ -1,5 +1,6 @@
 //! SQLite-backed synchronous store with an in-memory delta buffer.
 
+mod harness_sessions;
 mod messages;
 mod migrate;
 mod proc_events;
@@ -359,5 +360,23 @@ impl ConversationStore for SqliteStore {
 
     fn active_project_id(&self) -> Result<Option<String>, StoreError> {
         self.active_project_id_impl()
+    }
+
+    fn harness_session(
+        &self,
+        session_id: &str,
+        harness: &str,
+    ) -> Result<Option<String>, StoreError> {
+        self.harness_session_impl(session_id, harness)
+    }
+
+    fn set_harness_session(
+        &mut self,
+        session_id: &str,
+        harness: &str,
+        cli_session_id: &str,
+        at_ms: u64,
+    ) -> Result<(), StoreError> {
+        self.set_harness_session_impl(session_id, harness, cli_session_id, at_ms)
     }
 }

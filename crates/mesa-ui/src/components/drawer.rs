@@ -1,7 +1,7 @@
 //! Navigation drawer: session switching plus entry points to settings and diagnostics.
 
 use dioxus::prelude::*;
-use mesa_proto::{ClientBody, SessionSummary};
+use mesa_proto::{ClientBody, SessionSummary, UpdateStage};
 
 use crate::app_model::AppModel;
 use crate::bridge;
@@ -78,8 +78,10 @@ fn ProjectSwitcher(app: Signal<AppModel>, overlay: Signal<Overlay>) -> Element {
         })
         .collect();
     let mut expanded = use_signal(|| false);
+    let mut creating = use_signal(|| false);
     let confirm = use_signal(|| None::<String>);
     let mut name = use_signal(String::new);
+    let can_create = !name.read().trim().is_empty();
     rsx! {
         button {
             class: "project-row",
@@ -87,6 +89,15 @@ fn ProjectSwitcher(app: Signal<AppModel>, overlay: Signal<Overlay>) -> Element {
             onclick: move |_| expanded.set(!expanded()),
             span { class: "session-title", "{active_name}" }
             span { class: "model-chevron", if expanded() { "▴" } else { "▾" } }
+        }
+        button {
+            class: "btn drawer-new project-create-toggle",
+            r#type: "button",
+            onclick: move |_| {
+                creating.set(true);
+                expanded.set(true);
+            },
+            "+ New project"
         }
         if expanded() {
             div { class: "project-list",
@@ -104,23 +115,36 @@ fn ProjectSwitcher(app: Signal<AppModel>, overlay: Signal<Overlay>) -> Element {
                 for (id, project_name, is_active) in projects {
                     ProjectRow { id, name: project_name, is_active, confirm, overlay }
                 }
-                div { class: "project-new",
-                    input {
-                        r#type: "text",
-                        placeholder: "New project",
-                        value: "{name()}",
-                        oninput: move |event| name.set(event.value()),
-                    }
-                    button {
-                        r#type: "button",
-                        onclick: move |_| {
-                            bridge::send_body(ClientBody::CreateProject {
-                                name: name.read().clone(),
-                            });
-                            name.set(String::new());
-                            expanded.set(false);
-                        },
-                        "Create"
+                if creating() {
+                    div { class: "project-new",
+                        input {
+                            r#type: "text",
+                            placeholder: "New project",
+                            value: "{name()}",
+                            oninput: move |event| name.set(event.value()),
+                        }
+                        button {
+                            r#type: "button",
+                            disabled: !can_create,
+                            onclick: move |_| {
+                                bridge::send_body(ClientBody::CreateProject {
+                                    name: name.read().trim().to_owned(),
+                                });
+                                name.set(String::new());
+                                creating.set(false);
+                                expanded.set(false);
+                            },
+                            "Create"
+                        }
+                        button {
+                            r#type: "button",
+                            class: "btn ghost",
+                            onclick: move |_| {
+                                name.set(String::new());
+                                creating.set(false);
+                            },
+                            "Cancel"
+                        }
                     }
                 }
             }
@@ -267,6 +291,10 @@ fn SessionRow(
 #[component]
 fn DrawerFoot(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Element {
     let daemon_sha = app.read().daemon_sha.clone();
+    let has_update = matches!(
+        app.read().update.stage,
+        UpdateStage::Available | UpdateStage::Ready
+    );
     rsx! {
         div { class: "drawer-foot",
             button {
@@ -280,6 +308,15 @@ fn DrawerFoot(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Element {
                 r#type: "button",
                 onclick: move |_| overlay.set(Overlay::Diagnostics),
                 "Diagnostics"
+            }
+            button {
+                class: "drawer-link updates-row",
+                r#type: "button",
+                onclick: move |_| overlay.set(Overlay::Diagnostics),
+                "Updates"
+                if has_update {
+                    span { class: "update-dot", "●" }
+                }
             }
             span { class: "sha-badge", "ui {BUILD_SHA} · daemon {daemon_sha}" }
         }

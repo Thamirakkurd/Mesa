@@ -23,6 +23,8 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import android.net.Uri
+import androidx.browser.customtabs.CustomTabsIntent
 import androidx.webkit.WebViewAssetLoader
 
 class MainActivity : ComponentActivity() {
@@ -52,8 +54,13 @@ class MainActivity : ComponentActivity() {
             when (kind) {
                 MesaService.HOST_EVENT_REQUEST_BATTERY_EXEMPTION ->
                     runOnUiThread { HostStatusProbe.requestBatteryExemption(this) }
-                MesaService.HOST_EVENT_START_GOOGLE_SIGN_IN ->
-                    runOnUiThread { GoogleOAuth.start(this) }
+            }
+        }
+        portBridge.hostRequestHandler = { kind, payload ->
+            when (kind) {
+                "install_update" -> runOnUiThread { UpdateInstaller.install(this, payload) }
+                "open_url" -> runOnUiThread { openExternalUrl(payload) }
+                else -> Log.i(TAG, "unhandled host request: $kind")
             }
         }
         MesaService.sink = portBridge
@@ -77,6 +84,31 @@ class MainActivity : ComponentActivity() {
         monitor = FrameMonitor()
         monitor.start((getSystemService(Context.WINDOW_SERVICE) as WindowManager).defaultDisplay)
         buildWebView()
+    }
+
+    /** Open an allow-listed sign-in URL in a Custom Tab; no token is proxied. */
+    private fun openExternalUrl(payload: String) {
+        val uri = try {
+            Uri.parse(payload)
+        } catch (err: Exception) {
+            Log.w(TAG, "open_url invalid: ${err.javaClass.simpleName}")
+            return
+        }
+        val host = uri.host ?: ""
+        val allowed = host == "accounts.google.com" ||
+            host == "claude.ai" || host == "console.anthropic.com"
+        if (uri.scheme != "https" || !allowed) {
+            Log.w(TAG, "open_url blocked: $host")
+            return
+        }
+        try {
+            CustomTabsIntent.Builder()
+                .setColorScheme(CustomTabsIntent.COLOR_SCHEME_DARK)
+                .build()
+                .launchUrl(this, uri)
+        } catch (err: Exception) {
+            Log.w(TAG, "open_url failed: ${err.javaClass.simpleName}")
+        }
     }
 
     private fun buildWebView() {
@@ -165,7 +197,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onNewIntent(intent: Intent) {
-        // The OAuth deep link must not reload the WebView or reset client_epoch.
+        // An incoming deep link must not reload the WebView or reset client_epoch.
         super.onNewIntent(intent)
     }
 

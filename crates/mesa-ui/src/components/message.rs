@@ -5,15 +5,19 @@
 //! HTML, which keeps the 30 Hz coalescing loop cheap.
 
 use dioxus::prelude::*;
-use mesa_proto::{MessageRole, MessageStatus};
+use mesa_proto::{
+    auth_required_harness, ClientBody, HarnessOp, MessageRole, MessageStatus, AUTH_REQUIRED_PREFIX,
+};
 
 use crate::app_model::MessageView;
+use crate::bridge;
 use crate::chat::TailView;
+use crate::components::overlay::Overlay;
 
 /// A single message row, keyed by its persisted id so a turn keeps its
 /// identity across snapshots, deltas and renderer reattach.
 #[component]
-pub fn MessageRow(view: MessageView) -> Element {
+pub fn MessageRow(view: MessageView, overlay: Signal<Overlay>) -> Element {
     let key = view.msg.id.clone();
     let is_user = view.msg.role == MessageRole::User;
     let class = if is_user {
@@ -24,14 +28,14 @@ pub fn MessageRow(view: MessageView) -> Element {
     let inner = if is_user {
         rsx! { div { class: "msg-user", "{view.msg.content}" } }
     } else {
-        assistant_content(&view)
+        assistant_content(&view, overlay)
     };
     rsx! {
         div { key: "{key}", class: "{class}", {inner} }
     }
 }
 
-fn assistant_content(view: &MessageView) -> Element {
+fn assistant_content(view: &MessageView, mut overlay: Signal<Overlay>) -> Element {
     let msg = &view.msg;
     let streaming = msg.status == MessageStatus::Streaming;
     let empty = msg.content.is_empty();
@@ -39,6 +43,13 @@ fn assistant_content(view: &MessageView) -> Element {
     let tail = streaming.then(|| view.doc.tail_view());
     let stopped = msg.status == MessageStatus::Cancelled;
     let error = msg.error_text.clone();
+    let auth = error.as_deref().and_then(auth_required_harness);
+    let shown = error.as_deref().map(|text| {
+        text.strip_prefix(AUTH_REQUIRED_PREFIX)
+            .unwrap_or(text)
+            .trim()
+            .to_owned()
+    });
     let id = msg.id.clone();
     rsx! {
         div { class: "msg-assistant",
@@ -67,8 +78,24 @@ fn assistant_content(view: &MessageView) -> Element {
             if stopped {
                 div { class: "msg-meta", "Stopped" }
             }
-            if let Some(text) = error {
-                div { class: "msg-error-banner", "⚠ {text}" }
+            if let Some(text) = shown {
+                div { class: "msg-error-banner",
+                    span { "⚠ {text}" }
+                    if let Some(harness) = auth {
+                        button {
+                            class: "btn primary",
+                            r#type: "button",
+                            onclick: move |_| {
+                                bridge::send_body(ClientBody::HarnessCommand {
+                                    harness,
+                                    op: HarnessOp::StartLogin,
+                                });
+                                overlay.set(Overlay::Settings);
+                            },
+                            "Re-authenticate"
+                        }
+                    }
+                }
             }
         }
     }

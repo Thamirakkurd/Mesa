@@ -6,15 +6,14 @@
 
 use mesa_core::{new_id, now_ms, AppData, MessagePageData, ProviderConfig};
 use mesa_proto::{
-    is_known_provider, AppSnapshot, ClientBody, DaemonBody, MessagePage, MessageStatus, Notice,
-    ProviderInfo, SessionSummary, ThinkingLevel,
+    is_chat_provider, is_known_provider, AppSnapshot, ClientBody, DaemonBody, MessagePage,
+    MessageStatus, Notice, ProviderInfo, SessionSummary, ThinkingLevel,
 };
 use tokio::sync::oneshot;
 
 use super::Session;
 use crate::config::{DAEMON_SHA, MAX_TITLE_CHARS};
 use crate::conv_writer::ConvCmd;
-use crate::oauth::{signed_in_email, GoogleTokens};
 use crate::provider::catalog_models;
 use crate::writer::WriterCmd;
 
@@ -53,6 +52,8 @@ impl Session {
             active_project_id: data.active_project_id,
             rootfs: self.rootfs.clone(),
             has_git_pat: self.shared.has_provider_key("git_pat"),
+            update: self.update.clone(),
+            harnesses: self.harnesses.to_vec(),
         };
         self.emit(DaemonBody::AppSnapshot(snapshot)).await;
     }
@@ -112,9 +113,6 @@ impl Session {
             ClientBody::RefreshProviderModels { provider_id } => {
                 self.refresh_models(provider_id).await;
             }
-            ClientBody::SignOutProvider { provider_id } => {
-                self.sign_out_provider(provider_id).await;
-            }
             ClientBody::LoadOlderMessages {
                 session_id,
                 before_message_id,
@@ -161,6 +159,12 @@ impl Session {
             ClientBody::GitCommand { project_id, op } => {
                 self.git_command(project_id, op).await;
             }
+            ClientBody::CheckForUpdate => self.check_for_update().await,
+            ClientBody::DownloadUpdate => self.download_update().await,
+            ClientBody::InstallUpdate => self.install_update().await,
+            ClientBody::HarnessCommand { harness, op } => {
+                self.harness_command(harness, op).await;
+            }
             _ => {}
         }
     }
@@ -175,7 +179,7 @@ impl Session {
         model_id: String,
         thinking_level: ThinkingLevel,
     ) {
-        if !is_known_provider(&provider_id) || session_id.trim().is_empty() {
+        if !is_chat_provider(&provider_id) || session_id.trim().is_empty() {
             return;
         }
         if self.get_session(&session_id).await.is_none() {
@@ -201,45 +205,8 @@ impl Session {
         ProviderInfo {
             catalog_models: models,
             has_api_key: self.shared.has_provider_key(&id),
-            auth_account: if id == "gemini" {
-                signed_in_email(&self.shared).unwrap_or_default()
-            } else {
-                String::new()
-            },
-            oauth_available: id == "gemini" && self.shared.has_provider_key("gemini_oauth_client"),
             config,
         }
-    }
-
-    /// Clear Gemini OAuth credentials and best-effort revoke the refresh token.
-    async fn sign_out_provider(&mut self, provider_id: String) {
-        if provider_id != "gemini" {
-            return;
-        }
-        let refresh = self
-            .shared
-            .provider_key("gemini_oauth")
-            .and_then(|json| serde_json::from_str::<GoogleTokens>(&json).ok())
-            .map(|tokens| tokens.refresh_token)
-            .unwrap_or_default();
-        self.shared.set_provider_key("gemini_oauth", "");
-        let host = &self.shared.transport;
-        if let Err(err) = host.persist_provider_key("gemini_oauth", "") {
-            log::error!("Google sign-out persistence failed: {err}");
-        }
-        if !refresh.is_empty() {
-            let client = self.http_client();
-            tokio::spawn(async move {
-                let form = [("token", refresh)];
-                // Errors are ignored; the token is never logged.
-                let _ = client
-                    .post("https://oauth2.googleapis.com/revoke")
-                    .form(&form)
-                    .send()
-                    .await;
-            });
-        }
-        self.send_app_snapshot().await;
     }
 
     /// Emit one non-secret operation notice to the UI.
@@ -284,7 +251,7 @@ impl Session {
         model_id: String,
         thinking_level: ThinkingLevel,
     ) {
-        let provider_id = if is_known_provider(&provider_id) {
+        let provider_id = if is_chat_provider(&provider_id) {
             provider_id
         } else {
             "anthropic".to_owned()

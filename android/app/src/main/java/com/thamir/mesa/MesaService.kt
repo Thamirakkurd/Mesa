@@ -10,13 +10,13 @@ import androidx.core.app.NotificationChannelCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.ServiceCompat
 import java.io.File
-import org.json.JSONObject
 
 /** Bridge from the native daemon's outbound pump to the current renderer. */
 interface FrameSink {
     fun onFrame(frame: ByteArray)
     fun onCrashRequested()
     fun onHostEvent(kind: Int, value: Int)
+    fun onHostRequest(kind: String, payload: String)
 }
 
 class MesaService : Service() {
@@ -45,14 +45,14 @@ class MesaService : Service() {
         ProviderKeyStore.loadAll(this).forEach { (id, key) ->
             MesaNative.nativeSetProviderKey(id, key)
         }
-        // Installed-app OAuth client settings are non-confidential but still
-        // live only in daemon memory; they are never persisted by the daemon.
-        if (BuildConfig.GOOGLE_CLIENT_ID.isNotBlank()) {
-            val oauthClient = JSONObject()
-                .put("client_id", BuildConfig.GOOGLE_CLIENT_ID)
-                .put("client_secret", BuildConfig.GOOGLE_CLIENT_SECRET)
-                .put("project", BuildConfig.GOOGLE_CLOUD_PROJECT)
-            MesaNative.nativeSetProviderKey("gemini_oauth_client", oauthClient.toString())
+        // Best-effort removal of a stale OAuth entry left by an older build.
+        try {
+            if (ProviderKeyStore.loadAll(this).containsKey("gemini_oauth")) {
+                ProviderKeyStore.put(this, "gemini_oauth", "")
+                MesaNative.nativeSetProviderKey("gemini_oauth", "")
+            }
+        } catch (err: Exception) {
+            Log.w(TAG, "stale OAuth key cleanup failed: ${err.javaClass.simpleName}")
         }
         // nativeStart creates the daemon; report lifecycle flags now, because
         // the Activity's earlier onStart/onResume reports were dropped while
@@ -94,12 +94,16 @@ class MesaService : Service() {
         sink?.onCrashRequested()
     }
 
+    /** Called from the native daemon when a host side-effect is requested. */
+    fun onHostRequest(kind: String, payload: String) {
+        sink?.onHostRequest(kind, payload)
+    }
+
     /** Called from a permanently attached native JVM daemon thread. */
     fun onHostEvent(kind: Int, value: Int) {
         when (kind) {
             HOST_EVENT_SESSIONS -> onSessions(value)
             HOST_EVENT_REQUEST_BATTERY_EXEMPTION -> sink?.onHostEvent(kind, value)
-            HOST_EVENT_START_GOOGLE_SIGN_IN -> sink?.onHostEvent(kind, value)
             else -> Log.i(TAG, "unhandled host event $kind=$value")
         }
     }
@@ -138,7 +142,7 @@ class MesaService : Service() {
         const val ACTION_STOP = "com.thamir.mesa.STOP_SESSIONS"
         const val HOST_EVENT_SESSIONS = 1
         const val HOST_EVENT_REQUEST_BATTERY_EXEMPTION = 2
-        const val HOST_EVENT_START_GOOGLE_SIGN_IN = 3
+        // 3 reserved (removed Google OAuth)
 
         private const val TAG = "MesaSpike"
         private const val CHANNEL_ID = "mesa-runtime"

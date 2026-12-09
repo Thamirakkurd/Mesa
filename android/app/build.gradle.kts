@@ -1,8 +1,5 @@
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
-fun buildConfigString(value: String): String =
-    "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
-
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -21,36 +18,23 @@ android {
         applicationId = "com.thamir.mesa"
         minSdk = 29
         targetSdk = 36
-        versionCode = 4
-        versionName = "0.4.0-phase2"
+        versionCode = System.getenv("MESA_VERSION_CODE")?.toIntOrNull() ?: 4
+        versionName = System.getenv("MESA_VERSION_NAME") ?: "0.4.0-dev"
         ndk {
             abiFilters += "arm64-v8a"
         }
-        buildConfigField(
-            "String",
-            "GOOGLE_CLIENT_ID",
-            buildConfigString(System.getenv("MESA_GOOGLE_CLIENT_ID") ?: ""),
-        )
-        buildConfigField(
-            "String",
-            "GOOGLE_CLIENT_SECRET",
-            buildConfigString(System.getenv("MESA_GOOGLE_CLIENT_SECRET") ?: ""),
-        )
-        buildConfigField(
-            "String",
-            "GOOGLE_CLOUD_PROJECT",
-            buildConfigString(System.getenv("MESA_GOOGLE_CLOUD_PROJECT") ?: ""),
-        )
     }
 
     signingConfigs {
-        val keystorePath = System.getenv("MESA_KEYSTORE_PATH")
-        if (keystorePath != null) {
+        val keystorePath = System.getenv("MESA_KEYSTORE_FILE")
+        val keystore = keystorePath?.let(::file)
+        if (keystorePath != null && keystore?.exists() == true) {
             create("release") {
-                storeFile = file(keystorePath)
-                storePassword = System.getenv("MESA_KEYSTORE_PASSWORD")
+                storeFile = keystore
+                storePassword = System.getenv("MESA_KEYSTORE_PASS")
                 keyAlias = System.getenv("MESA_KEY_ALIAS")
-                keyPassword = System.getenv("MESA_KEY_PASSWORD")
+                keyPassword = System.getenv("MESA_KEY_PASS")
+                storeType = "PKCS12"
             }
         }
     }

@@ -4,12 +4,10 @@
 //! accumulates deltas, flushes them on the shared ~33 ms tick and writes the
 //! terminal row to SQLite through the FIFO writer thread.
 
-use std::sync::Arc;
-
 use mesa_core::{new_id, now_ms, MessageFinal};
 use mesa_proto::{
-    is_known_provider, ChatMessage, DaemonBody, MessageRole, MessageStatus, SessionSummary,
-    StreamDelta, StreamFinished, ThinkingLevel,
+    is_chat_provider, is_harness_provider, ChatMessage, DaemonBody, MessageRole, MessageStatus,
+    SessionSummary, StreamDelta, StreamFinished, ThinkingLevel,
 };
 use tokio::sync::oneshot;
 use tokio::time::Instant;
@@ -18,10 +16,7 @@ use tokio_util::sync::CancellationToken;
 use super::{LiveGen, Session};
 use crate::config::{GEN_CHECKPOINT, HISTORY_LIMIT, MAX_USER_TEXT_BYTES};
 use crate::conv_writer::{ConvCmd, GenerationContext};
-use crate::generation::{
-    build_client, run_generation, AuthPlan, GenEvent, GenEventKind, GenerationJob,
-};
-use crate::oauth::signed_in_email;
+use crate::generation::{build_client, run_generation, GenEvent, GenEventKind, GenerationJob};
 use crate::provider::{normalize_turns, ChatTurn, GenerationRequest};
 
 impl Session {
@@ -47,12 +42,22 @@ impl Session {
             return;
         }
         let assistant_id = self.insert_turns(&session_id, &text).await;
+        if is_harness_provider(&provider_id) {
+            self.on_send_harness_message(
+                &session_id,
+                &assistant_id,
+                &provider_id,
+                &model_id,
+                &text,
+            )
+            .await;
+            return;
+        }
         let (turns, base_url, display_name) =
             self.context(&session_id, &provider_id, &assistant_id).await;
-        let oauth = provider_id == "gemini" && signed_in_email(&self.shared).is_some();
-        if provider_id != "custom" && !oauth && !self.shared.has_provider_key(&provider_id) {
+        if provider_id != "custom" && !self.shared.has_provider_key(&provider_id) {
             let error = format!(
-                "No API key set for {display_name}. Open Providers & Models to add a key or sign in with Google."
+                "No API key set for {display_name}. Open Providers & Models to add a key."
             );
             // No live generation exists yet, so finalize the placeholder directly.
             self.fail_without_key(&assistant_id, &session_id, error)
@@ -77,7 +82,12 @@ impl Session {
     }
 
     /// Finalize the placeholder when no key is configured and no task was spawned.
-    async fn fail_without_key(&self, assistant_id: &str, session_id: &str, error: String) {
+    pub(super) async fn fail_without_key(
+        &self,
+        assistant_id: &str,
+        session_id: &str,
+        error: String,
+    ) {
         self.conv(ConvCmd::FinalizeMessage(MessageFinal {
             id: assistant_id.to_owned(),
             content: String::new(),
@@ -208,11 +218,17 @@ impl Session {
         (turns, provider.base_url, display)
     }
 
-    /// Insert live state and spawn the cancellable HTTP task.
-    fn spawn_generation(&mut self, message_id: &str, session_id: &str, request: GenerationRequest) {
+    /// Insert live state and return the token shared with the spawned task.
+    pub(super) fn insert_live_gen(
+        &mut self,
+        message_id: &str,
+        session_id: &str,
+        provider_id: &str,
+    ) -> CancellationToken {
         let token = CancellationToken::new();
         let gen = LiveGen {
             session_id: session_id.to_owned(),
+            provider_id: provider_id.to_owned(),
             content: String::new(),
             thinking: String::new(),
             pending_text: String::new(),
@@ -224,19 +240,18 @@ impl Session {
             dirty: false,
         };
         self.gens.insert(message_id.to_owned(), gen);
-        let oauth = request.provider_id == "gemini" && signed_in_email(&self.shared).is_some();
-        let auth = if oauth {
-            AuthPlan::GoogleOAuth(Arc::clone(&self.shared))
-        } else {
-            AuthPlan::Static
-        };
+        token
+    }
+
+    /// Insert live state and spawn the cancellable HTTP task.
+    fn spawn_generation(&mut self, message_id: &str, session_id: &str, request: GenerationRequest) {
+        let token = self.insert_live_gen(message_id, session_id, &request.provider_id);
         let job = GenerationJob {
             message_id: message_id.to_owned(),
             request,
             client: self.http_client(),
             token,
             events: self.gen_tx.clone(),
-            auth,
         };
         tokio::spawn(run_generation(job));
     }
@@ -270,6 +285,7 @@ impl Session {
     /// Apply one generation task event to live state and finalize on `Finished`.
     pub(super) async fn on_gen_event(&mut self, ev: GenEvent) {
         let GenEvent { message_id, kind } = ev;
+        let mut cli_session = None;
         let finished = match self.gens.get_mut(&message_id) {
             None => return,
             Some(gen) => match kind {
@@ -297,10 +313,29 @@ impl Session {
                     }
                     None
                 }
+                GenEventKind::CliSession(cli_id) => {
+                    cli_session = Some((gen.session_id.clone(), gen.provider_id.clone(), cli_id));
+                    None
+                }
                 GenEventKind::Finished { status, error_text } => Some((status, error_text)),
             },
         };
+        if let Some((session_id, provider_id, cli_id)) = cli_session {
+            if let Some(harness) = mesa_proto::HarnessId::parse(&provider_id) {
+                self.conv(ConvCmd::SetHarnessSession {
+                    session_id,
+                    harness: harness.as_str().to_owned(),
+                    cli_session_id: cli_id,
+                });
+            }
+        }
         if let Some((status, error_text)) = finished {
+            if let Some(harness) = error_text
+                .as_deref()
+                .and_then(mesa_proto::auth_required_harness)
+            {
+                self.mark_harness_auth_required(harness).await;
+            }
             self.finalize_gen(&message_id, status, error_text).await;
         }
     }
@@ -437,7 +472,7 @@ fn valid_send(text: &str, provider_id: &str) -> bool {
     if text.trim().is_empty() || text.len() > MAX_USER_TEXT_BYTES {
         return false;
     }
-    if !is_known_provider(provider_id) {
+    if !is_chat_provider(provider_id) {
         log::warn!("rejecting message for unknown provider: {provider_id}");
         return false;
     }

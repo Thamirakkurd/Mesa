@@ -13,6 +13,28 @@ use super::parse::{error_detail, strip_exit_marker};
 use crate::shell::{build_exec_plan, LaunchOptions, ShellLauncher};
 use crate::ubuntu::cstrings_to_args;
 
+/// Derive a project name from a clone URL.
+///
+/// Handles `https://host/owner/repo(.git)`, trailing slashes, query strings and
+/// the scp-like `git@host:owner/repo.git` form. Returns `repo` when no usable
+/// segment is present.
+pub fn repo_name_from_url(url: &str) -> String {
+    let without_query = url.split('?').next().unwrap_or("");
+    let trimmed = without_query.trim().trim_end_matches('/');
+    let stripped = trimmed.strip_suffix(".git").unwrap_or(trimmed);
+    let segment = stripped.rsplit('/').next().unwrap_or("");
+    let segment = segment.rsplit(':').next().unwrap_or(segment);
+    let name: String = segment
+        .chars()
+        .filter(|ch| !matches!(ch, '/' | '\\' | ' '))
+        .collect();
+    if name.is_empty() {
+        "repo".to_owned()
+    } else {
+        name
+    }
+}
+
 /// Quote a value for a POSIX shell script.
 fn shell_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
@@ -112,6 +134,7 @@ pub fn run_git(
         rows: 24,
         workspace: Some(workspace.to_path_buf()),
         guest_cwd: Some(guest_cwd),
+        exec: None,
     };
     let plan = build_exec_plan(launcher, &options).map_err(|err| err.to_string())?;
     let mut command = Command::new(plan.program.to_string_lossy().as_ref());
@@ -165,7 +188,7 @@ mod tests {
 
     use mesa_proto::GitOp;
 
-    use super::{basic_header, git_argv, script_for, shell_quote};
+    use super::{basic_header, git_argv, repo_name_from_url, script_for, shell_quote};
 
     #[test]
     fn user_strings_are_shell_quoted() {
@@ -183,6 +206,24 @@ mod tests {
             "git clone --depth 1 'https://x/y' ."
         );
         assert!(script_for(&GitOp::Status).ends_with("@@MESA_EXIT %d\\n' \"$code\"\n"));
+    }
+
+    #[test]
+    fn clone_urls_yield_project_names() {
+        assert_eq!(
+            repo_name_from_url("https://github.com/owner/repo.git"),
+            "repo"
+        );
+        assert_eq!(
+            repo_name_from_url("https://github.com/owner/repo/"),
+            "repo"
+        );
+        assert_eq!(
+            repo_name_from_url("https://github.com/owner/repo?ref=main"),
+            "repo"
+        );
+        assert_eq!(repo_name_from_url("git@github.com:owner/repo.git"), "repo");
+        assert_eq!(repo_name_from_url(""), "repo");
     }
 
     #[test]

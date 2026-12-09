@@ -1,6 +1,9 @@
 //! Opaque top bar: drawer entry, model picker and the Chat/Terminal toggle.
 
+use std::collections::HashMap;
+
 use dioxus::prelude::*;
+use mesa_proto::{ClientBody, HarnessId, HarnessOp, UpdateStage};
 
 use crate::app_model::AppModel;
 use crate::bridge;
@@ -52,6 +55,10 @@ pub fn Header(
         .map(|provider| provider.config.display_name.clone())
         .unwrap_or_else(|| selection.provider_id.clone());
     let title = format!("{provider_name} · {model_id}");
+    let has_update = matches!(
+        app.read().update.stage,
+        UpdateStage::Available | UpdateStage::Ready
+    );
     rsx! {
         header { class: "topbar",
             button {
@@ -60,6 +67,9 @@ pub fn Header(
                 title: "Menu",
                 onclick: move |_| overlay.set(Overlay::Drawer),
                 "☰"
+                if has_update {
+                    span { class: "update-dot", "●" }
+                }
             }
             button {
                 class: "model-pill",
@@ -97,32 +107,55 @@ pub fn Header(
 pub fn ModelPicker(mut overlay: Signal<Overlay>, mut app: Signal<AppModel>) -> Element {
     let options = app.read().model_options();
     let selection = app.read().selection.clone();
+    let flags: HashMap<String, (bool, bool)> = app
+        .read()
+        .providers
+        .iter()
+        .map(|provider| {
+            (
+                provider.config.provider_id.clone(),
+                (provider.has_api_key, provider.config.base_url.trim().is_empty()),
+            )
+        })
+        .collect();
+    let harness = HarnessId::parse(&selection.provider_id);
+    let harness_info = harness.and_then(|id| app.read().harnesses.get(&id).cloned());
+    let current_mode = harness_info
+        .as_ref()
+        .map(|info| info.permission_mode.clone())
+        .unwrap_or_default();
+    let model_override = harness_info
+        .as_ref()
+        .map(|info| info.model_override.clone())
+        .unwrap_or_default();
+    let modes: &[&str] = match harness {
+        Some(HarnessId::Agy) => &["plan", "accept-edits", "auto"],
+        Some(HarnessId::Claude) => &["plan", "acceptEdits", "bypassPermissions"],
+        None => &[],
+    };
     rsx! {
         div {
             class: "scrim",
             onclick: move |_| overlay.set(Overlay::None),
         }
         div { class: "menu",
-            for (provider, models) in options {
+            for group in options {
                 div { class: "menu-group",
                     div { class: "menu-group-title",
-                        "{provider.config.display_name}"
-                        if !provider.has_api_key
-                            && provider.auth_account.is_empty()
-                            && provider.config.provider_id != "custom"
-                        {
-                            span { class: "no-key", " · no key" }
-                        }
-                        if provider.config.provider_id == "custom"
-                            && provider.config.base_url.trim().is_empty()
-                        {
-                            span { class: "no-key", " · no base URL" }
+                        "{group.label}"
+                        if let Some(&(has_key, empty_base)) = flags.get(&group.provider_id) {
+                            if !has_key && group.provider_id != "custom" {
+                                span { class: "no-key", " · no key" }
+                            }
+                            if group.provider_id == "custom" && empty_base {
+                                span { class: "no-key", " · no base URL" }
+                            }
                         }
                     }
-                    for model in models {
+                    for model in group.models {
                         button {
-                            key: "{provider.config.provider_id}/{model}",
-                            class: if selection.provider_id == provider.config.provider_id
+                            key: "{group.provider_id}/{model}",
+                            class: if selection.provider_id == group.provider_id
                                 && selection.model_id == model
                             {
                                 "menu-item selected"
@@ -131,7 +164,7 @@ pub fn ModelPicker(mut overlay: Signal<Overlay>, mut app: Signal<AppModel>) -> E
                             },
                             r#type: "button",
                             onclick: {
-                                let provider_id = provider.config.provider_id.clone();
+                                let provider_id = group.provider_id.clone();
                                 let model_id = model.clone();
                                 move |_| {
                                     app.write().select_model(&provider_id, &model_id);
@@ -139,6 +172,30 @@ pub fn ModelPicker(mut overlay: Signal<Overlay>, mut app: Signal<AppModel>) -> E
                                 }
                             },
                             "{model}"
+                        }
+                    }
+                }
+            }
+            if let Some(id) = harness {
+                div { class: "menu-group",
+                    div { class: "menu-group-title", "Permission mode" }
+                    select {
+                        class: "input",
+                        value: "{current_mode}",
+                        onchange: move |event| bridge::send_body(ClientBody::HarnessCommand {
+                            harness: id,
+                            op: HarnessOp::SetPrefs {
+                                permission_mode: event.value(),
+                                model_override: model_override.clone(),
+                            },
+                        }),
+                        for mode in modes {
+                            option { value: "{mode}", "{mode}" }
+                        }
+                    }
+                    if id == HarnessId::Claude {
+                        p { class: "menu-note",
+                            "Scoped to the active project; may be refused when running as root."
                         }
                     }
                 }

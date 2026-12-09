@@ -11,7 +11,10 @@ android/app/src/main/assets/
 android/app/src/main/jniLibs/
 
 *.jks
+*.p12
 *.keystore
+*.keystore.b64
+keystore.properties
 
 node_modules/
 

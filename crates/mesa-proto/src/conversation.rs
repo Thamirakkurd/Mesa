@@ -16,8 +16,24 @@ pub fn is_known_provider(id: &str) -> bool {
     PROVIDER_IDS.contains(&id)
 }
 
+/// Provider ids used by the two hosted CLI harnesses in chat sessions.
+pub const HARNESS_PROVIDER_IDS: [&str; 2] = ["cli-agy", "cli-claude"];
+
+/// Whether `id` is a hosted CLI harness used as a chat provider.
+pub fn is_harness_provider(id: &str) -> bool {
+    HARNESS_PROVIDER_IDS.contains(&id)
+}
+
+/// Whether `id` may own a chat session (an API provider or a CLI harness).
+pub fn is_chat_provider(id: &str) -> bool {
+    is_known_provider(id) || is_harness_provider(id)
+}
+
+/// Prefix on an assistant error when a CLI harness needs re-authentication.
+pub const AUTH_REQUIRED_PREFIX: &str = "auth-required:";
+
 /// Non-provider vault ids. These never arrive through `SetProviderApiKey`.
-pub const SECRET_IDS: [&str; 3] = ["gemini_oauth", "gemini_oauth_client", "git_pat"];
+pub const SECRET_IDS: [&str; 1] = ["git_pat"];
 
 /// Whether `id` is a known secret slot in the AndroidKeyStore vault.
 pub fn is_known_secret_id(id: &str) -> bool {
@@ -203,10 +219,6 @@ pub struct ProviderInfo {
     pub config: ProviderConfig,
     pub catalog_models: Vec<String>,
     pub has_api_key: bool,
-    /// Signed-in account email for OAuth providers; empty when signed out.
-    pub auth_account: String,
-    /// Whether this build has OAuth client configuration for the provider.
-    pub oauth_available: bool,
 }
 
 /// Guest git operation requested from the Git sheet.
@@ -268,7 +280,170 @@ pub struct RootfsProgress {
     pub version: String,
 }
 
-/// Non-secret, transient operation feedback (models refresh, OAuth, rootfs, git).
+/// Stable ids for the two in-app CLI harnesses hosted in PRoot.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum HarnessId {
+    #[default]
+    Agy,
+    Claude,
+}
+
+impl HarnessId {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Agy => "agy",
+            Self::Claude => "claude",
+        }
+    }
+
+    /// Parse a harness name, accepting the `cli-` chat-provider spelling too.
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim() {
+            "agy" | "cli-agy" => Some(Self::Agy),
+            "claude" | "cli-claude" => Some(Self::Claude),
+            _ => None,
+        }
+    }
+
+    /// Chat provider id used to select this harness in the model picker.
+    pub fn provider_id(self) -> &'static str {
+        match self {
+            Self::Agy => "cli-agy",
+            Self::Claude => "cli-claude",
+        }
+    }
+}
+
+/// Extract the harness named by an `auth-required:` assistant error.
+///
+/// The UI uses this to show one Re-authenticate button; no token is involved.
+pub fn auth_required_harness(error_text: &str) -> Option<HarnessId> {
+    let rest = error_text.strip_prefix(AUTH_REQUIRED_PREFIX)?;
+    HarnessId::parse(rest.split_whitespace().next().unwrap_or_default())
+}
+
+/// Lifecycle of one hosted CLI binary.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum HarnessState {
+    #[default]
+    NotInstalled,
+    Installing,
+    SignedOut,
+    SigningIn,
+    Ready,
+    Error,
+}
+
+impl HarnessState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::NotInstalled => "not installed",
+            Self::Installing => "installing",
+            Self::SignedOut => "signed out",
+            Self::SigningIn => "signing in",
+            Self::Ready => "ready",
+            Self::Error => "error",
+        }
+    }
+}
+
+/// Non-secret status of one harness. The login URL is never included.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HarnessInfo {
+    pub id: HarnessId,
+    pub state: HarnessState,
+    pub version: String,
+    pub login_url_ready: bool,
+    pub awaiting_code: bool,
+    pub message: String,
+    pub permission_mode: String,
+    pub model_override: String,
+}
+
+/// A single terminal keystroke forwarded into a managed login PTY.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum HarnessKey {
+    Enter,
+    Up,
+    Down,
+    Escape,
+}
+
+/// User actions for one harness. Confirmation codes are non-secret one-time
+/// values; they are written to PTY stdin and never persisted by the UI.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum HarnessOp {
+    Refresh,
+    Install,
+    StartLogin,
+    OpenLoginUrl,
+    SubmitCode { code: String },
+    SendKey(HarnessKey),
+    CancelLogin,
+    SignOut,
+    SetPrefs {
+        permission_mode: String,
+        model_override: String,
+    },
+}
+
+/// One sanitised, bounded line of install/login progress.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HarnessLog {
+    pub id: HarnessId,
+    pub line: String,
+}
+
+/// Lifecycle of the in-app APK self-updater.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum UpdateStage {
+    #[default]
+    Idle,
+    Checking,
+    UpToDate,
+    Available,
+    Downloading,
+    Verifying,
+    Ready,
+    Installing,
+    Error,
+}
+
+impl UpdateStage {
+    /// Stable lowercase value used in notices and diagnostics.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Idle => "idle",
+            Self::Checking => "checking",
+            Self::UpToDate => "up-to-date",
+            Self::Available => "available",
+            Self::Downloading => "downloading",
+            Self::Verifying => "verifying",
+            Self::Ready => "ready",
+            Self::Installing => "installing",
+            Self::Error => "error",
+        }
+    }
+}
+
+/// Non-secret updater state replayed to the UI. No URLs or tokens are carried.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateStatus {
+    pub stage: UpdateStage,
+    pub current_version_name: String,
+    pub current_version_code: u32,
+    pub current_sha: String,
+    pub latest_tag: String,
+    pub latest_version_code: u32,
+    /// Release-note preview, truncated to 4000 characters by the daemon.
+    pub changelog: String,
+    pub bytes_done: u64,
+    pub bytes_total: u64,
+    pub percent: u8,
+    pub message: String,
+}
+
+/// Non-secret, transient operation feedback (models refresh, rootfs, git).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Notice {
     pub scope: String,
@@ -291,6 +466,10 @@ pub struct AppSnapshot {
     pub rootfs: RootfsProgress,
     /// Credential presence only; never the PAT itself.
     pub has_git_pat: bool,
+    /// Non-secret self-updater state (no download URL, token or file path).
+    pub update: UpdateStatus,
+    /// Non-secret status of both hosted CLI harnesses.
+    pub harnesses: Vec<HarnessInfo>,
 }
 
 /// Coalesced text/thinking delta for an in-flight assistant turn.

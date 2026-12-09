@@ -8,8 +8,8 @@
 use sha2::{Digest, Sha256};
 
 use super::{
-    adapter_for, join_url, AnthropicAdapter, GenerationRequest, HttpRequestSpec,
-    OpenAiCompatibleAdapter, ProviderAdapter, OPENCODE_ANTHROPIC_MODELS,
+    adapter_for, AnthropicAdapter, GenerationRequest, HttpRequestSpec, OpenAiCompatibleAdapter,
+    ProviderAdapter, OPENCODE_ANTHROPIC_MODELS,
 };
 
 /// Protocol chosen for one generation request.
@@ -20,13 +20,31 @@ pub enum Route {
     Gemini,
 }
 
+/// Strip any trailing `/` and `/v1` suffix from an OpenCode Go base URL.
+///
+/// Users paste one of `https://opencode.ai/zen/go`, `.../zen/go/v1`,
+/// `https://opencode.ai/inference/go/openai` or `.../openai/v1`, with or
+/// without a trailing slash. Normalising here prevents double `/v1/v1`.
+pub fn opencode_base(base_url: &str) -> String {
+    let mut base = base_url.trim().to_owned();
+    loop {
+        if base.ends_with('/') {
+            base.pop();
+            continue;
+        }
+        if base.ends_with("/v1") {
+            base.truncate(base.len() - 3);
+            continue;
+        }
+        break;
+    }
+    base
+}
+
 /// Pick OpenCode's protocol from a model id. Unknown models use OpenAI.
 pub fn opencode_route(model: &str) -> Route {
     let model = model.trim();
-    if OPENCODE_ANTHROPIC_MODELS.contains(&model)
-        || model.starts_with("minimax")
-        || model.starts_with("qwen")
-    {
+    if OPENCODE_ANTHROPIC_MODELS.contains(&model) || model.starts_with("minimax") {
         Route::Anthropic
     } else {
         Route::OpenAi
@@ -44,11 +62,15 @@ pub fn resolve_adapter(
     if req.provider_id != "opencode" {
         return adapter_for(&req.provider_id).map(|adapter| (adapter, req.clone()));
     }
+    let base = opencode_base(&req.base_url);
+    let mut routed = req.clone();
     match opencode_route(&req.model) {
-        Route::Anthropic => Some((Box::new(AnthropicAdapter), req.clone())),
+        Route::Anthropic => {
+            routed.base_url = base;
+            Some((Box::new(AnthropicAdapter), routed))
+        }
         Route::OpenAi | Route::Gemini => {
-            let mut routed = req.clone();
-            routed.base_url = join_url(&req.base_url, "v1");
+            routed.base_url = format!("{base}/v1");
             Some((Box::new(OpenAiCompatibleAdapter), routed))
         }
     }
@@ -120,7 +142,10 @@ pub fn apply_gateway_headers(spec: &mut HttpRequestSpec, req: &GenerationRequest
 
 #[cfg(test)]
 mod tests {
-    use super::{is_opencode_host, opencode_route, opencode_session_uuid, resolve_adapter, Route};
+    use super::{
+        is_opencode_host, opencode_base, opencode_route, opencode_session_uuid, resolve_adapter,
+        Route,
+    };
     use crate::provider::{apply_gateway_headers, ChatTurn, GenerationRequest};
     use mesa_core::{MessageRole, ThinkingLevel};
 
@@ -160,11 +185,57 @@ mod tests {
     }
 
     #[test]
+    fn normalizes_every_opencode_base_shape() {
+        let bases = [
+            "https://opencode.ai/zen/go",
+            "https://opencode.ai/zen/go/v1",
+            "https://opencode.ai/inference/go/openai",
+            "https://opencode.ai/inference/go/openai/v1",
+        ];
+        for base in bases {
+            let normalized = opencode_base(base);
+            assert!(normalized.ends_with("/go") || normalized.ends_with("/openai"));
+            assert!(!normalized.ends_with("/v1"));
+            let with_slash = format!("{base}/");
+            assert_eq!(opencode_base(&with_slash), normalized);
+        }
+        assert_eq!(
+            opencode_base(" https://opencode.ai/zen/go/v1/ "),
+            "https://opencode.ai/zen/go"
+        );
+    }
+
+    #[test]
+    fn builds_single_v1_urls_from_every_base_shape() {
+        let bases = [
+            "https://opencode.ai/zen/go",
+            "https://opencode.ai/zen/go/v1",
+            "https://opencode.ai/zen/go/v1/",
+            "https://opencode.ai/inference/go/openai",
+            "https://opencode.ai/inference/go/openai/v1",
+            "https://opencode.ai/inference/go/openai/v1/",
+        ];
+        for base in bases {
+            let openai = request("opencode", base, "deepseek-v4.1-flash");
+            let (adapter, routed) = resolve_adapter(&openai).expect("adapter");
+            let spec = adapter.build_request(&routed).expect("spec");
+            assert!(!spec.url.contains("/v1/v1"), "{}", spec.url);
+            assert!(spec.url.ends_with("/v1/chat/completions"), "{}", spec.url);
+
+            let anthropic = request("opencode", base, "minimax-m3");
+            let (adapter, routed) = resolve_adapter(&anthropic).expect("adapter");
+            let spec = adapter.build_request(&routed).expect("spec");
+            assert!(!spec.url.contains("/v1/v1"), "{}", spec.url);
+            assert!(spec.url.ends_with("/v1/messages"), "{}", spec.url);
+        }
+    }
+
+    #[test]
     fn routes_models_to_the_matching_protocol() {
         assert_eq!(opencode_route("minimax-m3"), Route::Anthropic);
         assert_eq!(opencode_route("qwen3.7-plus"), Route::Anthropic);
         assert_eq!(opencode_route("deepseek-v4.1-flash"), Route::OpenAi);
-        assert_eq!(opencode_route("kimi-k2.7-code"), Route::OpenAi);
+        assert_eq!(opencode_route("qwen4-max"), Route::OpenAi);
     }
 
     #[test]

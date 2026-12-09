@@ -3,5 +3,5 @@
 mod command;
 mod parse;
 
-pub use command::run_git;
+pub use command::{repo_name_from_url, run_git};
 pub use parse::{branch, error_detail, recent_commits, status_counts, strip_exit_marker};

@@ -1,18 +1,17 @@
 # Phase 2 on-device runbook
 
 Phase 2 extends the Phase 1 shell with projects, an optional Ubuntu ARM64
-rootfs, Google sign-in for Gemini and project-scoped git. All Phase 1 and
-Spike 1/2 gates stay reachable from Diagnostics.
+rootfs and project-scoped git. All Phase 1 and Spike 1/2 gates stay reachable
+from Diagnostics. The Phase 2 Google sign-in experiment was removed in Phase 3A;
+Gemini is now a key-only provider backed by AndroidKeyStore.
 
 ## Build and install
 
 CI is the only compiler. Use the two-stage workflow and install the signed
 `mesa-phase2-arm64-v8a` APK artifact on an ARM64 device with 16 KB pages.
 
-Build-time secrets for Gemini OAuth are injected by CI as
-`MESA_GOOGLE_CLIENT_ID`, `MESA_GOOGLE_CLIENT_SECRET` and
-`MESA_GOOGLE_CLOUD_PROJECT`. When unset, the Settings sheet shows that Google
-sign-in is not configured; API-key fallback still works.
+Build-time Gemini OAuth secrets were removed in Phase 3A. Gemini now uses an
+API key entered in Providers & Models and stored only in AndroidKeyStore.
 
 ## Projects
 
@@ -42,15 +41,12 @@ sign-in is not configured; API-key fallback still works.
 - `Install tools` installs `git`, `curl`, `ripgrep` and `nodejs` through the
   same PRoot launcher. Seccomp stays on by default.
 
-## Gemini Google sign-in
+## Gemini (removed Google sign-in)
 
-- In Providers & Models, **Sign in with Google** opens a Custom Tab with PKCE.
-  A loopback server on `127.0.0.1` receives the code and a deep link returns to
-  the existing WebView (`singleTask`, no reload).
-- The token is stored as `gemini_oauth` in the AndroidKeyStore-backed vault and
-  injected into requests as a bearer header from daemon memory. The OAuth
-  client settings are injected as `gemini_oauth_client` and never persisted.
-- **Sign out** clears the vault slot and attempts a best-effort remote revoke.
+Google sign-in for Gemini was removed in Phase 3A. The Gemini card is now a
+clean AndroidKeyStore API-key provider; no OAuth client settings or token vault
+slots are provisioned. The former `gemini_oauth` vault entry is deleted on
+startup if present.
 
 ## Git
 

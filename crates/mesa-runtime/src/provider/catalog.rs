@@ -4,41 +4,41 @@
 //! supplies the built-in defaults shown before any custom models are added.
 
 /// OpenCode Go models routed through its OpenAI-compatible `/v1` endpoint.
-pub const OPENCODE_OPENAI_MODELS: [&str; 5] = [
+pub const OPENCODE_OPENAI_MODELS: [&str; 8] = [
     "deepseek-v4.1-flash",
     "deepseek-v4-pro",
-    "kimi-k2.7-code",
-    "glm-5.2",
-    "mimo-v2.5-pro",
+    "hy4",
+    "hy4-flash",
+    "glm-5.3",
+    "glm-5.4",
+    "kimi-k3",
+    "qwen4-max",
 ];
 
 /// OpenCode Go models routed through its Anthropic-compatible endpoint.
-pub const OPENCODE_ANTHROPIC_MODELS: [&str; 3] = ["minimax-m3", "qwen3.7-max", "qwen3.7-plus"];
+pub const OPENCODE_ANTHROPIC_MODELS: [&str; 2] = ["minimax-m3", "qwen3.7-plus"];
 
 /// Non-secret catalog shown in the UI. `custom` has no curated entries.
 pub fn catalog_models(provider_id: &str) -> Vec<String> {
-    let models: &[&str] = match provider_id {
-        "anthropic" => &["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"],
-        "openai" => &["gpt-5", "gpt-5-mini", "gpt-4.1"],
-        "gemini" => &[
+    let models: Vec<&str> = match provider_id {
+        "anthropic" => vec!["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"],
+        "openai" => vec!["gpt-5", "gpt-5-mini", "gpt-4.1"],
+        "gemini" => vec![
             "gemini-2.5-pro",
             "gemini-2.5-flash",
             "gemini-2.5-flash-lite",
         ],
-        "opencode" => &[
-            OPENCODE_OPENAI_MODELS[0],
-            OPENCODE_OPENAI_MODELS[1],
-            OPENCODE_OPENAI_MODELS[2],
-            OPENCODE_OPENAI_MODELS[3],
-            OPENCODE_OPENAI_MODELS[4],
-            OPENCODE_ANTHROPIC_MODELS[0],
-            OPENCODE_ANTHROPIC_MODELS[1],
-            OPENCODE_ANTHROPIC_MODELS[2],
-        ],
-        "custom" => &[],
-        _ => &[],
+        "opencode" => {
+            let mut ids = Vec::with_capacity(
+                OPENCODE_OPENAI_MODELS.len() + OPENCODE_ANTHROPIC_MODELS.len(),
+            );
+            ids.extend_from_slice(&OPENCODE_OPENAI_MODELS);
+            ids.extend_from_slice(&OPENCODE_ANTHROPIC_MODELS);
+            ids
+        }
+        _ => vec![],
     };
-    models.iter().map(|model| (*model).to_owned()).collect()
+    models.into_iter().map(str::to_owned).collect()
 }
 
 #[cfg(test)]
@@ -68,10 +68,21 @@ mod tests {
     #[test]
     fn lists_opencode_go_models_from_both_routes() {
         let models = catalog_models("opencode");
-        assert_eq!(models.len(), 8);
+        assert_eq!(models.len(), 10);
         assert_eq!(models[0], "deepseek-v4.1-flash");
-        assert!(models.contains(&"minimax-m3".to_owned()));
-        assert!(models.contains(&"qwen3.7-plus".to_owned()));
+        assert_eq!(models[7], "qwen4-max");
+        assert_eq!(models[8], "minimax-m3");
+        assert_eq!(models[9], "qwen3.7-plus");
+        for id in [
+            "hy4",
+            "hy4-flash",
+            "glm-5.3",
+            "glm-5.4",
+            "kimi-k3",
+            "qwen4-max",
+        ] {
+            assert!(models.contains(&id.to_owned()), "missing {id}");
+        }
     }
 
     #[test]

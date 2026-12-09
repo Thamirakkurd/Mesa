@@ -80,8 +80,6 @@ fn sample_provider(id: &str) -> ProviderInfo {
         },
         catalog_models: vec!["model-1".to_owned(), "model-2".to_owned()],
         has_api_key: true,
-        auth_account: "user@example.test".to_owned(),
-        oauth_available: true,
     }
 }
 
@@ -114,6 +112,29 @@ fn sample_snapshot() -> AppSnapshot {
             version: "24.04".to_owned(),
         },
         has_git_pat: true,
+        update: UpdateStatus {
+            stage: UpdateStage::Available,
+            current_version_name: "0.4.0-phase2".to_owned(),
+            current_version_code: 4,
+            current_sha: "abc123def456".to_owned(),
+            latest_tag: "v4.0.0".to_owned(),
+            latest_version_code: 1009,
+            changelog: "new things".to_owned(),
+            bytes_done: 0,
+            bytes_total: 0,
+            percent: 0,
+            message: "update available".to_owned(),
+        },
+        harnesses: vec![HarnessInfo {
+            id: HarnessId::Agy,
+            state: HarnessState::Ready,
+            version: "1.2.3".to_owned(),
+            login_url_ready: false,
+            awaiting_code: false,
+            message: "ready".to_owned(),
+            permission_mode: "auto".to_owned(),
+            model_override: String::new(),
+        }],
         health: ProcHealth {
             daemon_pid: 100,
             shell_generation: 3,
@@ -200,10 +221,6 @@ fn phase1_client_variants_round_trip() {
     roundtrip_client(ClientBody::RefreshProviderModels {
         provider_id: "opencode".to_owned(),
     });
-    roundtrip_client(ClientBody::SignOutProvider {
-        provider_id: "gemini".to_owned(),
-    });
-    roundtrip_client(ClientBody::HostAction(HostAction::StartGoogleSignIn));
     roundtrip_client(ClientBody::ListProjects);
     roundtrip_client(ClientBody::CreateProject {
         name: "my app".to_owned(),
@@ -235,6 +252,37 @@ fn phase1_client_variants_round_trip() {
     ] {
         roundtrip_client(ClientBody::GitCommand {
             project_id: "proj-1".to_owned(),
+            op,
+        });
+    }
+}
+
+#[test]
+fn phase3a_client_variants_round_trip() {
+    roundtrip_client(ClientBody::CheckForUpdate);
+    roundtrip_client(ClientBody::DownloadUpdate);
+    roundtrip_client(ClientBody::InstallUpdate);
+    for op in [
+        HarnessOp::Refresh,
+        HarnessOp::Install,
+        HarnessOp::StartLogin,
+        HarnessOp::OpenLoginUrl,
+        HarnessOp::SubmitCode {
+            code: "abc-123".to_owned(),
+        },
+        HarnessOp::SendKey(HarnessKey::Enter),
+        HarnessOp::SendKey(HarnessKey::Up),
+        HarnessOp::SendKey(HarnessKey::Down),
+        HarnessOp::SendKey(HarnessKey::Escape),
+        HarnessOp::CancelLogin,
+        HarnessOp::SignOut,
+        HarnessOp::SetPrefs {
+            permission_mode: "plan".to_owned(),
+            model_override: "hy4".to_owned(),
+        },
+    ] {
+        roundtrip_client(ClientBody::HarnessCommand {
+            harness: HarnessId::Claude,
             op,
         });
     }
@@ -283,6 +331,23 @@ fn phase1_daemon_variants_round_trip() {
         ok: true,
         output: "## main".to_owned(),
         has_pat: true,
+    }));
+    roundtrip_daemon(DaemonBody::UpdateStatus(UpdateStatus {
+        stage: UpdateStage::Downloading,
+        current_version_name: "0.4.0-phase2".to_owned(),
+        current_version_code: 4,
+        current_sha: "abc123def456".to_owned(),
+        latest_tag: "v4.0.0".to_owned(),
+        latest_version_code: 1009,
+        changelog: "notes".to_owned(),
+        bytes_done: 50,
+        bytes_total: 100,
+        percent: 50,
+        message: "downloading".to_owned(),
+    }));
+    roundtrip_daemon(DaemonBody::HarnessLog(HarnessLog {
+        id: HarnessId::Agy,
+        line: "installing".to_owned(),
     }));
 }
 
@@ -394,12 +459,34 @@ fn provider_helpers_recognise_curated_ids() {
     }
     assert!(!is_known_provider(""));
     assert!(!is_known_provider("openrouter"));
-    assert_eq!(
-        SECRET_IDS,
-        ["gemini_oauth", "gemini_oauth_client", "git_pat"]
-    );
-    assert!(is_known_secret_id("gemini_oauth"));
+    assert_eq!(SECRET_IDS, ["git_pat"]);
+    assert!(is_known_secret_id("git_pat"));
+    assert!(!is_known_secret_id("gemini_oauth"));
     assert!(is_vault_id("gemini"));
     assert!(is_vault_id("git_pat"));
     assert!(!is_vault_id("openrouter"));
+}
+
+#[test]
+fn harness_provider_ids_and_auth_errors() {
+    assert_eq!(HARNESS_PROVIDER_IDS, ["cli-agy", "cli-claude"]);
+    for id in HARNESS_PROVIDER_IDS {
+        assert!(is_harness_provider(id));
+        assert!(is_chat_provider(id));
+        assert!(!is_known_provider(id));
+        assert!(!is_vault_id(id));
+    }
+    assert!(is_chat_provider("anthropic"));
+    assert!(!is_chat_provider("openrouter"));
+
+    for (id, name) in [(HarnessId::Agy, "agy"), (HarnessId::Claude, "claude")] {
+        assert_eq!(id.as_str(), name);
+        assert_eq!(HarnessId::parse(name), Some(id));
+        assert_eq!(HarnessId::parse(id.provider_id()), Some(id));
+        let error = format!("{AUTH_REQUIRED_PREFIX}{name} Sign in to continue");
+        assert_eq!(auth_required_harness(&error), Some(id));
+    }
+    assert_eq!(auth_required_harness("plain error"), None);
+    assert_eq!(auth_required_harness("auth-required:unknown x"), None);
+    assert_eq!(HarnessId::parse("codex"), None);
 }

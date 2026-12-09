@@ -61,7 +61,7 @@ pub fn ChatPane(app: Signal<AppModel>, overlay: Signal<Overlay>) -> Element {
                     {empty_state(keyed, overlay)}
                 } else {
                     for (id, view) in rows {
-                        MessageRow { key: "{id}", view }
+                        MessageRow { key: "{id}", view, overlay }
                     }
                 }
             }

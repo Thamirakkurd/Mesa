@@ -150,6 +150,47 @@ pub extern "system" fn Java_com_thamir_mesa_MesaNative_nativeReportShellSetup(
     }
 }
 
+/// Report the result of an Android host action; no secret data is accepted.
+fn report_host_notice(
+    env: &mut JNIEnv<'_>,
+    scope: &JString<'_>,
+    ok: jboolean,
+    notice: &JString<'_>,
+) -> Result<bool, jni::errors::Error> {
+    let scope = text(env, scope)?;
+    let notice = text(env, notice)?;
+    let Some(daemon) = global::current() else {
+        log::warn!("nativeReportHostNotice ignored: daemon not started");
+        return Ok(false);
+    };
+    Ok(daemon.report_host_notice(scope, ok != JNI_FALSE, notice))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_thamir_mesa_MesaNative_nativeReportHostNotice(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    scope: JString<'_>,
+    ok: jboolean,
+    notice: JString<'_>,
+) -> jboolean {
+    let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
+        report_host_notice(&mut env, &scope, ok, &notice)
+    }));
+    match result {
+        Ok(Ok(true)) => JNI_TRUE,
+        Ok(Ok(false)) => JNI_FALSE,
+        Ok(Err(err)) => {
+            log::error!("nativeReportHostNotice failed: {err}");
+            JNI_FALSE
+        }
+        Err(_) => {
+            log::error!("nativeReportHostNotice panicked");
+            JNI_FALSE
+        }
+    }
+}
+
 #[no_mangle]
 pub extern "system" fn Java_com_thamir_mesa_MesaNative_nativeReportHostStatus(
     _env: JNIEnv<'_>,

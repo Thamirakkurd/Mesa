@@ -54,6 +54,43 @@
   var rafCount = 0;
   var sampleAt = 0;
 
+  /* ---- horizontal code-block touch scrolling -------------------------- */
+  // Android WebView and the drawer edge-swipe handler both watch touchmove at
+  // document level. Claim horizontal gestures that begin inside a scrollable
+  // <pre> during the capture phase, without preventDefault: native scrolling
+  // and vertical panning still work, and no other handler sees the gesture.
+  var codeSwipe = { pre: null, x: 0, y: 0 };
+
+  document.addEventListener('touchstart', function (event) {
+    codeSwipe.pre = null;
+    if (!event.touches || event.touches.length !== 1) return;
+    var target = event.target && event.target.closest
+      ? event.target.closest('pre') : null;
+    if (!target) return;
+    codeSwipe.pre = target;
+    codeSwipe.x = event.touches[0].clientX;
+    codeSwipe.y = event.touches[0].clientY;
+  }, { capture: true, passive: true });
+
+  document.addEventListener('touchmove', function (event) {
+    if (!codeSwipe.pre || !event.touches || event.touches.length !== 1) return;
+    var dx = event.touches[0].clientX - codeSwipe.x;
+    var dy = event.touches[0].clientY - codeSwipe.y;
+    if (Math.abs(dx) <= Math.abs(dy)) return;
+    var pre = codeSwipe.pre;
+    var max = pre.scrollWidth - pre.clientWidth;
+    if (max <= 0) return;
+    if ((dx < 0 && pre.scrollLeft >= max - 1) ||
+        (dx > 0 && pre.scrollLeft <= 0)) return;
+    event.stopPropagation();
+  }, { capture: true, passive: false });
+
+  function clearCodeSwipe() { codeSwipe.pre = null; }
+  document.addEventListener('touchend', clearCodeSwipe,
+    { capture: true, passive: true });
+  document.addEventListener('touchcancel', clearCodeSwipe,
+    { capture: true, passive: true });
+
   /* ---- transport ------------------------------------------------------- */
 
   function bindPort(port) {

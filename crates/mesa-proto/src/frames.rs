@@ -7,8 +7,8 @@
 use serde::{Deserialize, Serialize};
 
 use crate::conversation::{
-    AppSnapshot, ChatMessage, GitOp, GitResult, MessagePage, Notice, RootfsProgress, StreamDelta,
-    StreamFinished, ThinkingLevel,
+    AppSnapshot, ChatMessage, GitOp, GitResult, HarnessId, HarnessLog, HarnessOp, MessagePage,
+    Notice, RootfsProgress, StreamDelta, StreamFinished, ThinkingLevel, UpdateStatus,
 };
 
 /// A frame sent from the WASM/WebView client to the daemon.
@@ -123,10 +123,6 @@ pub enum ClientBody {
     RefreshProviderModels {
         provider_id: String,
     },
-    /// Clear a provider's OAuth credentials (currently only Gemini).
-    SignOutProvider {
-        provider_id: String,
-    },
     /// List projects in the navigation drawer.
     ListProjects,
     /// Create an empty project folder in the app workspace.
@@ -157,14 +153,23 @@ pub enum ClientBody {
         project_id: String,
         op: GitOp,
     },
+    /// Check GitHub Releases for a newer APK (non-blocking).
+    CheckForUpdate,
+    /// Download and SHA-256 verify the latest APK into app-private cache.
+    DownloadUpdate,
+    /// Hand the verified APK to the host PackageInstaller flow.
+    InstallUpdate,
+    /// Manage one hosted CLI harness inside PRoot.
+    HarnessCommand {
+        harness: HarnessId,
+        op: HarnessOp,
+    },
 }
 
 /// Host-side actions that require the Kotlin shell rather than the daemon.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum HostAction {
     RequestBatteryExemption,
-    /// Open the Google OAuth Custom Tab and loopback receiver.
-    StartGoogleSignIn,
 }
 
 /// Credit returned for a PTY stream after the client consumed `bytes`.
@@ -210,6 +215,10 @@ pub enum DaemonBody {
     RootfsProgress(RootfsProgress),
     /// Non-secret output of a guest git operation.
     GitResult(GitResult),
+    /// Live APK self-updater state, including download progress.
+    UpdateStatus(UpdateStatus),
+    /// Sanitised progress line from a hosted CLI harness.
+    HarnessLog(HarnessLog),
 }
 
 /// Control event emitted whenever a new PTY shell session starts.

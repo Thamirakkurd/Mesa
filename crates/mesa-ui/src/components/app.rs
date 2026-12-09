@@ -128,5 +128,7 @@ fn apply_frame(frame: DaemonFrame, stores: &mut Stores) {
         DaemonBody::Notice(notice) => stores.app.write().notice = Some(notice),
         DaemonBody::RootfsProgress(progress) => stores.app.write().rootfs = progress,
         DaemonBody::GitResult(result) => stores.app.write().git = Some(result),
+        DaemonBody::UpdateStatus(status) => stores.app.write().update = status,
+        DaemonBody::HarnessLog(log) => stores.app.write().push_harness_log(log),
     }
 }

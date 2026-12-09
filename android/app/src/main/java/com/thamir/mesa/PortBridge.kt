@@ -25,6 +25,9 @@ class PortBridge : FrameSink {
     /** Installed by MainActivity for Spike 2 host events (battery exemption). */
     var hostEventHandler: ((Int, Int) -> Unit)? = null
 
+    /** Installed by MainActivity for daemon host requests (install, open_url). */
+    var hostRequestHandler: ((String, String) -> Unit)? = null
+
     private var frames = 0L
     private var rejected = 0L
     private var dropped = 0L
@@ -94,6 +97,10 @@ class PortBridge : FrameSink {
 
     override fun onHostEvent(kind: Int, value: Int) {
         hostEventHandler?.invoke(kind, value)
+    }
+
+    override fun onHostRequest(kind: String, payload: String) {
+        hostRequestHandler?.invoke(kind, payload)
     }
 
     fun disconnect() {

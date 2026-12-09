@@ -84,6 +84,13 @@ impl Session {
 
     /// Create an empty folder and make it the active project.
     pub(super) async fn create_project(&mut self, name: String) {
+        if self.create_project_inner(name).await.is_some() {
+            self.send_app_snapshot().await;
+        }
+    }
+
+    /// Create a project and return its summary so callers can select it.
+    pub(super) async fn create_project_inner(&mut self, name: String) -> Option<ProjectSummary> {
         let name = name.trim().chars().take(120).collect::<String>();
         let name = if name.is_empty() {
             "New project".to_owned()
@@ -104,12 +111,12 @@ impl Session {
             Ok(Err(err)) => {
                 self.emit_notice("projects", false, format!("Cannot create folder: {err}"))
                     .await;
-                return;
+                return None;
             }
             Err(err) => {
                 self.emit_notice("projects", false, format!("Cannot create folder: {err}"))
                     .await;
-                return;
+                return None;
             }
         };
         let root_path = directory
@@ -119,7 +126,7 @@ impl Session {
             .to_owned();
         let at = now_ms();
         let id = new_id("proj");
-        self.conv(ConvCmd::CreateProject(ProjectSummary {
+        let summary = ProjectSummary {
             id: id.clone(),
             name,
             root_path,
@@ -127,9 +134,10 @@ impl Session {
             default_branch: "main".to_owned(),
             created_at_ms: at,
             last_opened_at_ms: at,
-        }));
+        };
+        self.conv(ConvCmd::CreateProject(summary.clone()));
         self.conv(ConvCmd::SetActiveProject(Some(id)));
-        self.send_app_snapshot().await;
+        Some(summary)
     }
 
     /// Select a project, or General for an empty id.

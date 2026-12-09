@@ -31,6 +31,7 @@ struct JniTransport {
     on_crash: JMethodID,
     on_host_event: JMethodID,
     on_persist_key: JMethodID,
+    on_host_request: JMethodID,
 }
 
 impl JniTransport {
@@ -106,6 +107,25 @@ impl Transport for JniTransport {
         )
     }
 
+    fn host_request(&self, kind: &str, payload: &str) -> Result<(), TransportError> {
+        let mut env = self.vm.attach_current_thread_as_daemon().map_err(host)?;
+        let kind_ref = env.new_string(kind).map_err(host)?;
+        let payload_ref = env.new_string(payload).map_err(host)?;
+        let args = [
+            JValue::Object(&kind_ref).as_jni(),
+            JValue::Object(&payload_ref).as_jni(),
+        ];
+        let result = self.call_void(
+            &mut env,
+            self.on_host_request,
+            &args,
+            "onHostRequest raised an exception",
+        );
+        let _ = env.delete_local_ref(kind_ref);
+        let _ = env.delete_local_ref(payload_ref);
+        result
+    }
+
     fn persist_provider_key(&self, provider_id: &str, api_key: &str) -> Result<(), TransportError> {
         let mut env = self.vm.attach_current_thread_as_daemon().map_err(host)?;
         let id = env.new_string(provider_id).map_err(host)?;
@@ -164,6 +184,11 @@ fn start_daemon(
         "onPersistProviderKey",
         "(Ljava/lang/String;Ljava/lang/String;)V",
     )?;
+    let on_host_request = env.get_method_id(
+        &class,
+        "onHostRequest",
+        "(Ljava/lang/String;Ljava/lang/String;)V",
+    )?;
     let transport = Arc::new(JniTransport {
         vm,
         service: service_ref,
@@ -171,6 +196,7 @@ fn start_daemon(
         on_crash,
         on_host_event,
         on_persist_key,
+        on_host_request,
     });
     if !global::start(Path::new(&path), transport)? {
         log::info!("mesa daemon was already running");

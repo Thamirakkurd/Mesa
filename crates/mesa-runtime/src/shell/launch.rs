@@ -49,6 +49,13 @@ pub fn prepare_launch(l: &ShellLauncher) -> Result<(), String> {
             fs::create_dir_all(tmp_dir).map_err(|err| {
                 format!("cannot create PROOT_TMP_DIR {}: {err}", tmp_dir.display())
             })?;
+            if executable(&bash) {
+                // Supplementary Android GIDs have no names in the guest, which
+                // otherwise prints a warning on every shell init. Best-effort.
+                if let Err(err) = crate::ubuntu::ensure_guest_groups(rootfs) {
+                    log::warn!("could not add guest groups: {err}");
+                }
+            }
             Ok(())
         }
         ShellLauncher::Direct { program, .. } => match fs::metadata(program) {
@@ -77,6 +84,16 @@ fn require_exec(path: &Path, label: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// A guest program run through a login shell without shell-parsing its args.
+///
+/// The argv shape is `<shell> -l -c <script> mesa <args...>`: `$@` inside the
+/// script expands to the user-supplied arguments verbatim.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GuestExec {
+    pub script: String,
+    pub args: Vec<String>,
+}
+
 /// Startup knobs shared by both launcher variants.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LaunchOptions {
@@ -87,6 +104,8 @@ pub struct LaunchOptions {
     pub workspace: Option<PathBuf>,
     /// Guest working directory (`/workspace/<project>`), default `/`.
     pub guest_cwd: Option<String>,
+    /// Run one guest program instead of opening an interactive login shell.
+    pub exec: Option<GuestExec>,
 }
 
 /// NUL-terminated program, argv and envp, all built before `fork()`.
@@ -113,6 +132,7 @@ pub fn build_exec_plan(l: &ShellLauncher, o: &LaunchOptions) -> io::Result<ExecP
             o.no_seccomp,
             o.workspace.as_deref(),
             o.guest_cwd.as_deref(),
+            o.exec.as_ref(),
         ),
         ShellLauncher::Direct { program, args } => build_direct_plan(program, args),
     }
@@ -126,6 +146,7 @@ fn build_proot_plan(
     no_seccomp: bool,
     workspace: Option<&Path>,
     guest_cwd: Option<&str>,
+    exec: Option<&GuestExec>,
 ) -> io::Result<ExecPlan> {
     let mut argv = vec![
         c_path(proot)?,
@@ -151,8 +172,21 @@ fn build_proot_plan(
     let ubuntu = executable(&rootfs.join("usr/bin/bash"));
     argv.push(c_arg(if ubuntu { "/bin/bash" } else { "/bin/sh" })?);
     argv.push(c_arg("-l")?);
+    if let Some(program) = exec {
+        argv.push(c_arg("-c")?);
+        argv.push(c_arg(&program.script)?);
+        argv.push(c_arg("mesa")?);
+        for arg in &program.args {
+            argv.push(c_arg(arg)?);
+        }
+    }
+    let path = if ubuntu {
+        "PATH=/root/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+    } else {
+        "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+    };
     let mut envp = vec![
-        c_arg("PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")?,
+        c_arg(path)?,
         c_arg("HOME=/root")?,
         c_arg("TERM=xterm-256color")?,
         c_arg("COLORTERM=truecolor")?,
@@ -225,7 +259,7 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
 
-    use super::{build_exec_plan, prepare_launch, LaunchOptions, ShellLauncher};
+    use super::{build_exec_plan, prepare_launch, GuestExec, LaunchOptions, ShellLauncher};
 
     fn make_exec(path: &Path) {
         fs::write(path, b"#!/bin/sh\n").unwrap();
@@ -255,6 +289,7 @@ mod tests {
             rows: 30,
             workspace: None,
             guest_cwd: None,
+            exec: None,
         }
     }
 
@@ -291,6 +326,39 @@ mod tests {
         assert_eq!(text(&plan.argv), expected_argv);
         assert_eq!(text(&plan.envp), expected_env);
         assert_eq!(plan.program, plan.argv[0]);
+    }
+
+    #[test]
+    fn exec_plan_passes_args_verbatim_and_prepends_local_bin() {
+        let dir = tempfile::tempdir().unwrap();
+        let bash = dir.path().join("usr/bin/bash");
+        fs::create_dir_all(bash.parent().unwrap()).unwrap();
+        make_exec(&bash);
+        let launcher = ShellLauncher::Proot {
+            proot: PathBuf::from("/vendor/lib/libproot.so"),
+            loader: PathBuf::from("/vendor/lib/libproot_loader.so"),
+            rootfs: dir.path().to_path_buf(),
+            tmp_dir: PathBuf::from("/data/proot-tmp"),
+        };
+        let mut opts = options(false);
+        opts.exec = Some(GuestExec {
+            script: "exec \"$@\"".to_owned(),
+            args: vec![
+                "claude".to_owned(),
+                "-p".to_owned(),
+                "say $(hi) \"x\"".to_owned(),
+            ],
+        });
+        let plan = build_exec_plan(&launcher, &opts).expect("plan");
+        let argv = text(&plan.argv);
+        assert!(argv.windows(2).any(|pair| pair[0] == "-c" && pair[1] == "exec \"$@\""));
+        let mesa = argv.iter().position(|arg| arg == "mesa").expect("argv0");
+        assert_eq!(&argv[mesa + 1..], ["claude", "-p", "say $(hi) \"x\""]);
+        let env = text(&plan.envp);
+        assert_eq!(
+            env[0],
+            "PATH=/root/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+        );
     }
 
     #[test]

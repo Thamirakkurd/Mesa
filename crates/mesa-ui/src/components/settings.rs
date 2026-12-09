@@ -5,10 +5,11 @@
 
 use dioxus::prelude::*;
 use gloo_timers::future::TimeoutFuture;
-use mesa_proto::{ClientBody, HostAction, ProviderInfo};
+use mesa_proto::{ClientBody, ProviderInfo};
 
 use crate::app_model::AppModel;
 use crate::bridge;
+use crate::components::harness::HarnessCard;
 use crate::components::overlay::Overlay;
 use crate::components::sheet::Sheet;
 
@@ -36,6 +37,12 @@ pub fn SettingsSheet(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Ele
                     info,
                 }
             }
+            h3 { class: "menu-group-title", "CLI Harnesses (In-App)" }
+            p { class: "menu-group-title",
+                "Official agy and claude binaries run inside Ubuntu PRoot."
+            }
+            HarnessCard { app, id: mesa_proto::HarnessId::Agy }
+            HarnessCard { app, id: mesa_proto::HarnessId::Claude }
             if let Some(models_notice) = notice.as_ref().filter(|n| n.scope == "models") {
                 span {
                     class: if models_notice.ok { "status-badge ok" } else { "field-warn" },
@@ -67,24 +74,14 @@ pub fn ProviderEditor(info: ProviderInfo) -> Element {
     let key_id = provider_id.clone();
     let name = info.config.display_name.clone();
     let custom = provider_id == "custom";
-    let gemini = provider_id == "gemini";
-    let auth_account = info.auth_account.clone();
-    let oauth_available = info.oauth_available;
     let placeholder = default_base_url(&provider_id);
-    let signed_in = gemini && !auth_account.is_empty();
-    let configured = signed_in || info.has_api_key;
+    let configured = info.has_api_key;
     let badge = if configured {
         "status-badge ok"
     } else {
         "status-badge"
     };
-    let badge_text = if signed_in {
-        "Signed in"
-    } else if info.has_api_key {
-        "Configured"
-    } else {
-        "Not set"
-    };
+    let badge_text = if configured { "Configured" } else { "Not set" };
 
     rsx! {
         div { class: "provider-block",
@@ -93,9 +90,6 @@ pub fn ProviderEditor(info: ProviderInfo) -> Element {
                 span { class: "{badge}", "{badge_text}" }
             }
             KeyField { provider_id: key_id, configured: info.has_api_key, key_input }
-            if gemini {
-                GoogleAuthRow { auth_account, oauth_available }
-            }
             div { class: "field",
                 label { "Base URL" }
                 input {
@@ -143,43 +137,6 @@ pub fn ProviderEditor(info: ProviderInfo) -> Element {
                 enabled,
                 saved,
                 warning,
-            }
-        }
-    }
-}
-
-/// Gemini sign-in row: Custom Tabs PKCE is configured by the host build.
-#[component]
-fn GoogleAuthRow(auth_account: String, oauth_available: bool) -> Element {
-    rsx! {
-        div { class: "row",
-            if oauth_available {
-                if auth_account.is_empty() {
-                    button {
-                        class: "btn primary",
-                        r#type: "button",
-                        onclick: move |_| bridge::send_body(
-                            ClientBody::HostAction(HostAction::StartGoogleSignIn),
-                        ),
-                        "Sign in with Google"
-                    }
-                } else {
-                    span { class: "status-badge ok", "Signed in as {auth_account}" }
-                    button {
-                        class: "btn ghost",
-                        r#type: "button",
-                        onclick: move |_| bridge::send_body(
-                            ClientBody::SignOutProvider {
-                                provider_id: "gemini".to_owned(),
-                            },
-                        ),
-                        "Sign out"
-                    }
-                }
-            } else {
-                span { class: "menu-group-title",
-                    "Google sign-in isn't configured in this build."
-                }
             }
         }
     }
@@ -266,10 +223,9 @@ fn ProviderActions(
 fn KeyField(provider_id: String, configured: bool, mut key_input: Signal<String>) -> Element {
     let save_id = provider_id.clone();
     let clear_id = provider_id.clone();
-    let gemini = provider_id == "gemini";
     rsx! {
         div { class: "field",
-            label { if gemini { "API key (fallback)" } else { "API key" } }
+            label { "API key" }
             input {
                 r#type: "password",
                 autocomplete: "off",

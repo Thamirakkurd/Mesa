@@ -17,6 +17,7 @@ fn options() -> LaunchOptions {
         rows: 24,
         workspace: None,
         guest_cwd: None,
+        exec: None,
     }
 }
 

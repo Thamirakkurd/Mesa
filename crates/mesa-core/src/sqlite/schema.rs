@@ -160,6 +160,16 @@ ALTER TABLE sessions ADD COLUMN project_id TEXT REFERENCES projects(id) ON DELET
 CREATE INDEX IF NOT EXISTS sessions_project ON sessions(project_id, updated_at_ms);
 "#;
 
+/// Idempotent V5 migration: CLI session ids for resumable harness chat turns.
+pub const MIGRATION_V5: &str = r#"
+CREATE TABLE IF NOT EXISTS harness_sessions(
+  session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+  harness TEXT NOT NULL,
+  cli_session_id TEXT NOT NULL,
+  updated_at_ms INTEGER NOT NULL
+);
+"#;
+
 pub const INSERT_SESSION: &str = concat!(
     "INSERT INTO sessions(id,title,provider_id,model_id,thinking_level,",
     "created_at_ms,updated_at_ms,project_id) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
@@ -279,3 +289,15 @@ pub const TOUCH_PROJECT: &str = "UPDATE projects SET last_opened_at=?2 WHERE id=
 
 pub const UPDATE_PROJECT_GIT: &str =
     "UPDATE projects SET git_remote=?2, default_branch=?3 WHERE id=?1";
+
+pub const SELECT_HARNESS_SESSION: &str = concat!(
+    "SELECT cli_session_id FROM harness_sessions ",
+    "WHERE session_id=?1 AND harness=?2",
+);
+
+pub const UPSERT_HARNESS_SESSION: &str = concat!(
+    "INSERT INTO harness_sessions(session_id,harness,cli_session_id,updated_at_ms) ",
+    "VALUES(?1,?2,?3,?4) ",
+    "ON CONFLICT(session_id) DO UPDATE SET harness=excluded.harness, ",
+    "cli_session_id=excluded.cli_session_id, updated_at_ms=excluded.updated_at_ms",
+);

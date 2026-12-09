@@ -177,7 +177,7 @@ fn v3_database_gains_projects_and_nullable_session_links() {
         .unwrap();
     }
     let store = SqliteStore::open(&path).unwrap();
-    assert_eq!(store.schema_version().unwrap(), 4);
+    assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
     assert!(store.list_projects().unwrap().is_empty());
     let session = store.get_session("s").unwrap().unwrap();
     assert_eq!(session.project_id, None);
@@ -213,9 +213,9 @@ fn deleting_a_project_nulls_its_session_links() {
 }
 
 #[test]
-fn fresh_store_has_version_three_and_seeded_providers() {
+fn fresh_store_has_current_version_and_seeded_providers() {
     let store = SqliteStore::open_in_memory().unwrap();
-    assert_eq!(SCHEMA_VERSION, 4);
+    assert_eq!(SCHEMA_VERSION, 5);
     assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
     let configs = store.list_provider_configs().unwrap();
     let ids: Vec<_> = configs.iter().map(|c| c.provider_id.as_str()).collect();
@@ -240,7 +240,7 @@ fn reopening_a_file_database_is_idempotent() {
     let path = dir.path().join("mesa.sqlite3");
     for _ in 0..3 {
         let store = SqliteStore::open(&path).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 4);
+        assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
         assert_eq!(store.list_provider_configs().unwrap().len(), 5);
     }
 }
@@ -271,7 +271,7 @@ fn v2_database_upgrades_to_v4_and_keeps_a_customized_row() {
         conn.execute_batch(V2_SCHEMA).unwrap();
     }
     let store = SqliteStore::open(&path).unwrap();
-    assert_eq!(store.schema_version().unwrap(), 4);
+    assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
     let configs = store.list_provider_configs().unwrap();
     assert_eq!(configs.len(), 5);
     assert_eq!(configs[3].display_name, "OpenCode Go");

@@ -2,8 +2,15 @@ name: Mesa CI
 
 on:
   push:
+    branches: ['**']
+    tags: ['v*']
   pull_request:
   workflow_dispatch:
+    inputs:
+      publish_release:
+        description: Publish a GitHub Release with the built APK
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -87,14 +94,59 @@ jobs:
           if-no-files-found: error
 
   build-spike-apk:
-    name: Build Phase 2 APK
+    name: Build APK
     needs: fast-checks
     runs-on: ubuntu-24.04
+    outputs:
+      version_code: ${{ steps.version.outputs.code }}
+      version_name: ${{ steps.version.outputs.name }}
+      release_tag: ${{ steps.version.outputs.tag }}
     env:
-      HAS_KEYSTORE: ${{ secrets.MESA_KEYSTORE_BASE64 != '' }}
+      HAS_KEYSTORE: ${{ secrets.MESA_KEYSTORE_B64 != '' }}
+      IS_RELEASE: ${{ startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publish_release) }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Compute version
+        id: version
+        run: |
+          CODE=$((1000 + GITHUB_RUN_NUMBER))
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            NAME="${GITHUB_REF#refs/tags/v}"
+            TAG="$GITHUB_REF_NAME"
+          else
+            NAME="0.5.${GITHUB_RUN_NUMBER}-${GITHUB_SHA::7}"
+            TAG="v$NAME"
+          fi
+          echo "MESA_VERSION_CODE=$CODE" >> "$GITHUB_ENV"
+          echo "MESA_VERSION_NAME=$NAME" >> "$GITHUB_ENV"
+          echo "MESA_RELEASE_TAG=$TAG" >> "$GITHUB_ENV"
+          echo "code=$CODE" >> "$GITHUB_OUTPUT"
+          echo "name=$NAME" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Signing secrets gate
+        if: env.IS_RELEASE == 'true'
+        env:
+          MESA_KEYSTORE_B64_SECRET: ${{ secrets.MESA_KEYSTORE_B64 }}
+          MESA_KEYSTORE_PASS_SECRET: ${{ secrets.MESA_KEYSTORE_PASS }}
+          MESA_KEY_ALIAS_SECRET: ${{ secrets.MESA_KEY_ALIAS }}
+          MESA_KEY_PASS_SECRET: ${{ secrets.MESA_KEY_PASS }}
+        run: |
+          missing=0
+          for name in MESA_KEYSTORE_B64 MESA_KEYSTORE_PASS MESA_KEY_ALIAS MESA_KEY_PASS; do
+            ref="${name}_SECRET"
+            if [[ -z "${!ref}" ]]; then
+              echo "::error::$name is required for a release build"
+              missing=1
+            fi
+          done
+          [[ "$missing" -eq 0 ]]
+
+      - name: Warn on unsigned build
+        if: env.IS_RELEASE != 'true' && env.HAS_KEYSTORE != 'true'
+        run: echo "::warning title=Unsigned build::Debug-signed APK; cannot upgrade release installs"
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@master
@@ -189,31 +241,24 @@ jobs:
       - name: Decode release keystore
         if: env.HAS_KEYSTORE == 'true'
         env:
-          MESA_KEYSTORE_BASE64: ${{ secrets.MESA_KEYSTORE_BASE64 }}
+          MESA_KEYSTORE_B64: ${{ secrets.MESA_KEYSTORE_B64 }}
         run: |
-          printf '%s' "$MESA_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/mesa.jks"
-          chmod 600 "$RUNNER_TEMP/mesa.jks"
-          echo "MESA_KEYSTORE_PATH=$RUNNER_TEMP/mesa.jks" >> "$GITHUB_ENV"
+          printf '%s' "$MESA_KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/mesa-release.p12"
+          chmod 600 "$RUNNER_TEMP/mesa-release.p12"
+          echo "MESA_KEYSTORE_FILE=$RUNNER_TEMP/mesa-release.p12" >> "$GITHUB_ENV"
 
       - name: Assemble signed release APK
-        if: env.HAS_KEYSTORE == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: env.HAS_KEYSTORE == 'true'
         working-directory: android
         env:
-          MESA_KEYSTORE_PASSWORD: ${{ secrets.MESA_KEYSTORE_PASSWORD }}
+          MESA_KEYSTORE_PASS: ${{ secrets.MESA_KEYSTORE_PASS }}
           MESA_KEY_ALIAS: ${{ secrets.MESA_KEY_ALIAS }}
-          MESA_KEY_PASSWORD: ${{ secrets.MESA_KEY_PASSWORD }}
-          MESA_GOOGLE_CLIENT_ID: ${{ secrets.MESA_GOOGLE_CLIENT_ID }}
-          MESA_GOOGLE_CLIENT_SECRET: ${{ secrets.MESA_GOOGLE_CLIENT_SECRET }}
-          MESA_GOOGLE_CLOUD_PROJECT: ${{ secrets.MESA_GOOGLE_CLOUD_PROJECT }}
+          MESA_KEY_PASS: ${{ secrets.MESA_KEY_PASS }}
         run: gradle --no-daemon :app:assembleRelease
 
       - name: Assemble debug APK
-        if: ${{ !(env.HAS_KEYSTORE == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main') }}
+        if: env.HAS_KEYSTORE != 'true'
         working-directory: android
-        env:
-          MESA_GOOGLE_CLIENT_ID: ${{ secrets.MESA_GOOGLE_CLIENT_ID }}
-          MESA_GOOGLE_CLIENT_SECRET: ${{ secrets.MESA_GOOGLE_CLIENT_SECRET }}
-          MESA_GOOGLE_CLOUD_PROJECT: ${{ secrets.MESA_GOOGLE_CLOUD_PROJECT }}
         run: gradle --no-daemon :app:assembleDebug
 
       - name: Locate APK
@@ -225,17 +270,34 @@ jobs:
           fi
           echo "APK=$APK" >> "$GITHUB_ENV"
 
+      - name: Stage release artifacts
+        run: |
+          mkdir -p dist
+          cp "$APK" dist/mesa-arm64.apk
+          (cd dist && sha256sum mesa-arm64.apk > SHA256SUMS.txt)
+
+      - name: Verify signature
+        if: env.HAS_KEYSTORE == 'true'
+        run: |
+          set -o pipefail
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs \
+            dist/mesa-arm64.apk | grep -E 'SHA-256 digest'
+
       - name: Verify APK contents (PRoot libs + rootfs asset)
         run: bash scripts/check-apk-contents.sh "$APK"
 
       - name: Verify 16 KB ELF and APK alignment
         run: bash scripts/check-16kb.sh "$APK"
 
-      - name: Upload Phase 2 APK
+      - name: Remove release keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/mesa-release.p12"
+
+      - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: mesa-phase2-arm64-v8a
-          path: ${{ env.APK }}
+          name: mesa-arm64
+          path: dist/*
           if-no-files-found: error
 
       - name: Upload PRoot binaries
@@ -245,3 +307,55 @@ jobs:
           path: .proot-cache/*.so
           include-hidden-files: true
           if-no-files-found: error
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: build-spike-apk
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publish_release)
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Download APK artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: mesa-arm64
+          path: dist
+
+      - name: Write release notes
+        env:
+          VERSION_CODE: ${{ needs.build-spike-apk.outputs.version_code }}
+          VERSION_NAME: ${{ needs.build-spike-apk.outputs.version_name }}
+        run: |
+          {
+            echo "mesa-version-code: $VERSION_CODE"
+            echo "mesa-version-name: $VERSION_NAME"
+            echo "commit: $GITHUB_SHA"
+            echo
+            PREV="$(git describe --tags --abbrev=0 --match 'v*' "${GITHUB_SHA}^" 2>/dev/null || true)"
+            if [[ -n "$PREV" ]]; then
+              git log --oneline "$PREV..$GITHUB_SHA" | head -n 30
+            else
+              git log --oneline -n 30 "$GITHUB_SHA"
+            fi
+          } > notes.md
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.build-spike-apk.outputs.release_tag }}
+          NAME: ${{ needs.build-spike-apk.outputs.version_name }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/mesa-arm64.apk dist/SHA256SUMS.txt --clobber
+            gh release edit "$TAG" --notes-file notes.md --latest
+          else
+            gh release create "$TAG" --target "$GITHUB_SHA" \
+              --title "Mesa $NAME" --notes-file notes.md --latest \
+              dist/mesa-arm64.apk dist/SHA256SUMS.txt
+          fi

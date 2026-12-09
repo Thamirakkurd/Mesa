@@ -8,18 +8,14 @@ mod http;
 
 pub use http::build_client;
 
-use std::sync::Arc;
-
 use mesa_proto::MessageStatus;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use crate::config::GEN_IDLE_TIMEOUT;
-use crate::oauth::google_bearer;
 use crate::provider::{
     apply_gateway_headers, pump_sse, resolve_adapter, GenerationRequest, PumpOutcome, StreamEvent,
 };
-use crate::shared::Shared;
 
 /// One coalescing-friendly event produced by a generation task.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -38,18 +34,13 @@ pub enum GenEventKind {
         input_tokens: Option<u32>,
         output_tokens: Option<u32>,
     },
+    /// A CLI session id captured from `stream-json`; persisted for `--resume`.
+    CliSession(String),
     /// Terminal lifecycle of the assistant turn.
     Finished {
         status: MessageStatus,
         error_text: Option<String>,
     },
-}
-
-/// How one turn authenticates with its provider.
-pub enum AuthPlan {
-    Static,
-    /// Refresh (if needed) the host-provided Google token before sending.
-    GoogleOAuth(Arc<Shared>),
 }
 
 /// One provider turn, owned by a task spawned off the session actor.
@@ -61,7 +52,6 @@ pub struct GenerationJob {
     pub client: reqwest::Client,
     pub token: CancellationToken,
     pub events: mpsc::UnboundedSender<GenEvent>,
-    pub auth: AuthPlan,
 }
 
 /// Non-terminal stream failures, mapped to a final status by [`run_generation`].
@@ -78,12 +68,8 @@ pub async fn run_generation(job: GenerationJob) {
         client,
         token,
         events,
-        auth,
     } = job;
-    let result = match prepare_auth(&client, &auth, request).await {
-        Ok(request) => stream(&message_id, &request, &client, &token, &events).await,
-        Err(text) => Err(Failure::Error(text)),
-    };
+    let result = stream(&message_id, &request, &client, &token, &events).await;
     let (status, error_text) = match result {
         Ok(()) => (MessageStatus::Complete, None),
         Err(Failure::Cancelled) => (MessageStatus::Cancelled, None),
@@ -93,28 +79,6 @@ pub async fn run_generation(job: GenerationJob) {
         message_id,
         kind: GenEventKind::Finished { status, error_text },
     });
-}
-
-/// Resolve OAuth credentials, if any, before the request is built.
-async fn prepare_auth(
-    client: &reqwest::Client,
-    auth: &AuthPlan,
-    mut request: GenerationRequest,
-) -> Result<GenerationRequest, String> {
-    let AuthPlan::GoogleOAuth(shared) = auth else {
-        return Ok(request);
-    };
-    let (token, project) = google_bearer(client, shared).await?;
-    request.api_key.clear();
-    request
-        .extra_headers
-        .push(("authorization".to_owned(), format!("Bearer {token}")));
-    if let Some(project) = project {
-        request
-            .extra_headers
-            .push(("x-goog-user-project".to_owned(), project));
-    }
-    Ok(request)
 }
 
 /// Build, send and pump one provider request, mapping failures to `Failure`.

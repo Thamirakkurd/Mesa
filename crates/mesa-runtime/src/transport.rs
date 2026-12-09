@@ -29,6 +29,15 @@ pub trait Transport: Send + Sync + 'static {
     /// Report one Spike 2 host lifecycle event (`kind`, `value`) to Kotlin.
     fn host_event(&self, kind: u32, value: u32) -> Result<(), TransportError>;
 
+    /// Ask the host to perform a side-effect that needs Android APIs.
+    ///
+    /// `payload` is a non-secret value (an install path or an https URL). No
+    /// credentials are ever passed through this method.
+    fn host_request(&self, kind: &str, payload: &str) -> Result<(), TransportError> {
+        let _ = (kind, payload);
+        Ok(())
+    }
+
     /// Ask the host to persist a provider key; empty key means delete.
     ///
     /// The host encrypts the key with `AndroidKeyStore`. Implementations must
@@ -45,6 +54,7 @@ pub struct RecordingTransport {
     frames: Mutex<Vec<Vec<u8>>>,
     host_events: Mutex<Vec<(u32, u32)>>,
     key_events: Mutex<Vec<(String, bool)>>,
+    host_requests: Mutex<Vec<(String, String)>>,
     crashes: AtomicUsize,
 }
 
@@ -83,6 +93,14 @@ impl RecordingTransport {
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
     }
+
+    /// Copy of every `(kind, payload)` host request observed so far.
+    pub fn host_requests(&self) -> Vec<(String, String)> {
+        self.host_requests
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
 }
 
 impl Transport for RecordingTransport {
@@ -104,6 +122,14 @@ impl Transport for RecordingTransport {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push((kind, value));
+        Ok(())
+    }
+
+    fn host_request(&self, kind: &str, payload: &str) -> Result<(), TransportError> {
+        self.host_requests
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((kind.to_owned(), payload.to_owned()));
         Ok(())
     }
 

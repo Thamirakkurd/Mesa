@@ -4,17 +4,22 @@ mod app_ops;
 mod gen_ops;
 mod git_ops;
 mod handlers;
+mod harness_gen_ops;
+mod harness_ops;
 mod health;
 mod models_ops;
 mod project_ops;
 mod shell_ops;
 mod ubuntu_ops;
+mod update_ops;
 
 use std::collections::HashMap;
 use std::sync::mpsc::Sender as StdSender;
 use std::sync::Arc;
 
-use mesa_proto::{GitResult, RootfsProgress, SHELL_STREAM_ID};
+use mesa_proto::{
+    GitResult, HarnessId, HarnessInfo, HarnessLog, RootfsProgress, UpdateStatus, SHELL_STREAM_ID,
+};
 use tokio::sync::mpsc::{self, Receiver, UnboundedReceiver, UnboundedSender};
 use tokio::time::{interval_at, Instant, MissedTickBehavior};
 use tokio_util::sync::CancellationToken;
@@ -29,6 +34,7 @@ use crate::pty::PtyState;
 use crate::shared::Shared;
 use crate::shell::{default_reap_mode, ReapMode, ShellSession};
 use crate::stats::RateMeter;
+use crate::update::ReleaseInfo;
 use crate::writer::WriterCmd;
 
 use self::shell_ops::{next_shell_output, HealthState};
@@ -50,6 +56,12 @@ pub enum SessionCmd {
     /// Ensure Ubuntu is installed (best-effort; never blocks the actor).
     EnsureUbuntu {
         force: bool,
+    },
+    /// Result of an Android host action (install, open_url, ...).
+    HostNotice {
+        scope: String,
+        ok: bool,
+        text: String,
     },
     Shutdown,
 }
@@ -74,6 +86,18 @@ pub struct Session {
     remote_models: HashMap<String, Vec<String>>,
     /// Latest non-secret Ubuntu bootstrap progress.
     rootfs: RootfsProgress,
+    /// Non-secret APK updater state replayed to the UI.
+    update: UpdateStatus,
+    /// Parsed latest release, kept only in the actor (never on the wire).
+    latest_release: Option<ReleaseInfo>,
+    /// Non-secret status of both hosted CLI harnesses.
+    harnesses: [HarnessInfo; 2],
+    /// Login command channels, one per harness while its PTY is live.
+    harness_logins: HashMap<HarnessId, UnboundedSender<crate::harness::LoginCommand>>,
+    /// One-time login URLs, kept in the actor for the Open Custom Tab button.
+    harness_urls: HashMap<HarnessId, String>,
+    /// Non-secret CLI preferences loaded from the data directory.
+    harness_prefs: harness_ops::HarnessPrefs,
     /// Lazily built HTTP client, cheap to clone for each turn.
     http: Option<reqwest::Client>,
     last_run_id: u64,
@@ -118,11 +142,33 @@ pub(crate) enum AuxEvent {
         ok: bool,
         text: String,
     },
+    /// New updater state produced by a background task.
+    Update(UpdateStatus),
+    /// Parsed release metadata; never leaves the actor.
+    UpdateRelease(Option<ReleaseInfo>),
+    /// One-time browser URL from a managed login PTY; never sent to the UI.
+    HarnessLoginUrl {
+        id: HarnessId,
+        url: String,
+    },
+    /// Sanitised console line from a managed harness task.
+    HarnessLog(HarnessLog),
+    /// A harness install task finished.
+    HarnessInstallFinished {
+        id: HarnessId,
+        ok: bool,
+    },
+    /// A harness login PTY finished.
+    HarnessLoginFinished {
+        id: HarnessId,
+        signed_in: bool,
+    },
 }
 
 /// Mutable state for one in-flight assistant turn, owned by the actor.
 pub(super) struct LiveGen {
     pub(super) session_id: String,
+    pub(super) provider_id: String,
     pub(super) content: String,
     pub(super) thinking: String,
     pub(super) pending_text: String,
@@ -143,6 +189,7 @@ impl Session {
         let now = Instant::now();
         let (gen_tx, gen_rx) = mpsc::unbounded_channel();
         let (aux_tx, aux_rx) = mpsc::unbounded_channel();
+        let harness_prefs = harness_ops::HarnessPrefs::load(shared.data_dir());
         Self {
             shared,
             writer_tx,
@@ -155,6 +202,12 @@ impl Session {
             aux_rx: Some(aux_rx),
             remote_models: HashMap::new(),
             rootfs: RootfsProgress::default(),
+            update: update_ops::seed_status(),
+            latest_release: None,
+            harnesses: harness_ops::default_harnesses(),
+            harness_logins: HashMap::new(),
+            harness_urls: HashMap::new(),
+            harness_prefs,
             http: None,
             last_run_id: 0,
             pty: PtyState::new(0),
@@ -206,6 +259,13 @@ impl Session {
             .take()
             .expect("aux receiver is taken exactly once");
 
+        // One lightweight, non-blocking check on cold start for CI-stamped builds.
+        // A renderer reattach never re-runs it: this task owns the session.
+        if crate::config::app_version_code() > 0 {
+            self.check_for_update().await;
+        }
+        self.refresh_all_harnesses();
+
         loop {
             tokio::select! {
                 biased;
@@ -219,6 +279,9 @@ impl Session {
                     Some(SessionCmd::HealthNow) => self.emit_health().await,
                     Some(SessionCmd::PublishApp) => self.send_app_snapshot().await,
                     Some(SessionCmd::EnsureUbuntu { force }) => self.ensure_ubuntu(force),
+                    Some(SessionCmd::HostNotice { scope, ok, text }) => {
+                        self.on_host_notice(&scope, ok, text).await;
+                    }
                     Some(SessionCmd::Shutdown) | None => {
                         self.finalize_all_generations_cancelled().await;
                         self.stop_shell("daemon shutdown").await;

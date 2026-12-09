@@ -1,5 +1,6 @@
 use mesa_core::{
-    now_ms, tail_on_char_boundary, RunStatus, SqliteStore, Store, StoreError, Transition,
+    now_ms, tail_on_char_boundary, ConversationStore, RunStatus, SessionSummary, SqliteStore,
+    Store, StoreError, Transition, SCHEMA_VERSION,
 };
 
 fn transition(run_id: u64, to: RunStatus) -> Transition {
@@ -129,4 +130,60 @@ fn tail_on_char_boundary_handles_multibyte() {
     assert_eq!(tail_on_char_boundary("héllo", 5), "éllo");
     assert_eq!(tail_on_char_boundary("héllo", 99), "héllo");
     assert_eq!(tail_on_char_boundary("abc", 3), "abc");
+}
+
+fn sample_session() -> SessionSummary {
+    let at = now_ms();
+    SessionSummary {
+        id: "ses-v5".to_owned(),
+        title: "V5".to_owned(),
+        provider_id: "cli-claude".to_owned(),
+        model_id: "default".to_owned(),
+        thinking_level: Default::default(),
+        created_at_ms: at,
+        updated_at_ms: at,
+        project_id: None,
+    }
+}
+
+#[test]
+fn fresh_store_reaches_v5() {
+    let store = SqliteStore::open_in_memory().unwrap();
+    assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
+    assert_eq!(SCHEMA_VERSION, 5);
+}
+
+#[test]
+fn v4_upgrade_keeps_existing_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("v4.sqlite3");
+    {
+        let mut store = SqliteStore::open(&path).unwrap();
+        store.create_session(&sample_session()).unwrap();
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch("DROP TABLE harness_sessions; PRAGMA user_version=4;")
+            .unwrap();
+    }
+    let mut store = SqliteStore::open(&path).unwrap();
+    assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
+    assert!(store.get_session("ses-v5").unwrap().is_some());
+    store
+        .set_harness_session("ses-v5", "claude", "cli-42", now_ms())
+        .unwrap();
+    assert_eq!(
+        store.harness_session("ses-v5", "claude").unwrap().as_deref(),
+        Some("cli-42")
+    );
+}
+
+#[test]
+fn deleting_session_cascades_harness_session() {
+    let mut store = SqliteStore::open_in_memory().unwrap();
+    store.create_session(&sample_session()).unwrap();
+    store
+        .set_harness_session("ses-v5", "claude", "cli-9", now_ms())
+        .unwrap();
+    assert!(store.harness_session("ses-v5", "claude").unwrap().is_some());
+    assert!(store.delete_session("ses-v5").unwrap());
+    assert!(store.harness_session("ses-v5", "claude").unwrap().is_none());
 }

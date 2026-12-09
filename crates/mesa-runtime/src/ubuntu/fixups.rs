@@ -1,8 +1,9 @@
 //! Ubuntu Base 24.04 fixups and guest-side toolchain installation.
 
+use std::collections::HashSet;
 use std::ffi::CString;
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::path::Path;
 use std::process::Command;
 
@@ -22,6 +23,93 @@ apt-get install -y --no-install-recommends \
 rm -rf /var/lib/apt/lists/*
 echo MESA_TOOLCHAIN_OK
 ";
+
+/// Compose `/etc/group` lines for GIDs the guest cannot resolve by name.
+///
+/// Android supplementary GIDs have no names inside the Ubuntu tree, which makes
+/// shell init print `groups: cannot find name for group ID ...`. Field 3 is the
+/// numeric GID identity, so an existing entry for the same id is left alone.
+/// GID 0 (`root`) is always skipped, as are duplicates.
+pub fn missing_group_lines(existing: &str, gids: &[u32]) -> String {
+    let present: HashSet<u32> = existing
+        .lines()
+        .filter_map(|line| line.split(':').nth(2))
+        .filter_map(|value| value.trim().parse::<u32>().ok())
+        .collect();
+    let mut seen = HashSet::new();
+    let mut out = String::new();
+    for &gid in gids {
+        if gid == 0 || present.contains(&gid) || !seen.insert(gid) {
+            continue;
+        }
+        out.push_str(&format!("mesa_{gid}:x:{gid}:root\n"));
+    }
+    out
+}
+
+/// Add the host's primary and supplementary GIDs to the guest group database.
+///
+/// Best-effort by design: a failure must never prevent a shell from launching.
+/// Existing entries make the operation idempotent, so repeated activations add
+/// nothing. An empty `/root/.hushlogin` suppresses unrelated login banners.
+pub fn ensure_guest_groups(rootfs: &Path) -> io::Result<()> {
+    // SAFETY: getgid() takes no arguments and cannot fail.
+    let mut gids = vec![unsafe { libc::getgid() }];
+    // SAFETY: `getgroups(0, null)` only reports the required buffer length and
+    // never dereferences the pointer. The second call writes at most `capacity`
+    // u32 ids into the buffer we own, so `count` is a valid slice length.
+    let capacity = unsafe { libc::getgroups(0, std::ptr::null_mut()) };
+    if capacity > 0 {
+        let mut buffer = vec![0_u32; capacity as usize];
+        let count = unsafe { libc::getgroups(capacity, buffer.as_mut_ptr()) };
+        if count > 0 {
+            gids.extend(buffer[..count as usize].iter().copied());
+        }
+    }
+
+    let group_path = rootfs.join("etc/group");
+    if let Some(parent) = group_path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let existing = fs::read_to_string(&group_path).unwrap_or_default();
+    let additions = missing_group_lines(&existing, &gids);
+    if !additions.is_empty() {
+        append_lines(&group_path, &additions)?;
+    }
+
+    let gshadow_path = rootfs.join("etc/gshadow");
+    if gshadow_path.exists() {
+        let existing = fs::read_to_string(&gshadow_path).unwrap_or_default();
+        let mut shadow = String::new();
+        for line in additions.lines().filter_map(|line| line.split(':').nth(2)) {
+            let name = format!("mesa_{line}");
+            let known = existing
+                .lines()
+                .any(|entry| entry.split(':').next() == Some(name.as_str()));
+            if !known {
+                shadow.push_str(&format!("{name}:!::\n"));
+            }
+        }
+        if !shadow.is_empty() {
+            append_lines(&gshadow_path, &shadow)?;
+        }
+    }
+
+    let hush = rootfs.join("root/.hushlogin");
+    if let Some(parent) = hush.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    if !hush.exists() {
+        fs::write(hush, b"")?;
+    }
+    Ok(())
+}
+
+/// Append a generated fragment to a guest text file.
+fn append_lines(path: &Path, text: &str) -> io::Result<()> {
+    let mut file = fs::OpenOptions::new().create(true).append(true).open(path)?;
+    file.write_all(text.as_bytes())
+}
 
 /// Reject an Alpine tree or a truncated extraction before it can be activated.
 pub fn validate_ubuntu_rootfs(root: &Path) -> io::Result<()> {
@@ -102,7 +190,7 @@ mod tests {
     use std::fs;
     use std::io::ErrorKind;
 
-    use super::{shorten, validate_ubuntu_rootfs};
+    use super::{ensure_guest_groups, missing_group_lines, shorten, validate_ubuntu_rootfs};
 
     #[test]
     fn ubuntu_validation_requires_a_real_ubuntu_tree() {
@@ -123,6 +211,30 @@ mod tests {
         assert!(validate_ubuntu_rootfs(root).is_err());
         fs::write(root.join("etc/os-release"), b"ID=ubuntu\n").unwrap();
         assert!(validate_ubuntu_rootfs(root).is_ok());
+    }
+
+    #[test]
+    fn guest_groups_are_deduplicated_and_idempotent() {
+        let lines = missing_group_lines(
+            "root:x:0:root\nmesa_1001:x:1001:root\n",
+            &[0, 1000, 1000, 1001, 1002],
+        );
+        assert_eq!(lines, "mesa_1000:x:1000:root\nmesa_1002:x:1002:root\n");
+        assert!(missing_group_lines("root:x:0:root\n", &[0]).is_empty());
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir_all(root.join("etc")).unwrap();
+        fs::create_dir_all(root.join("root")).unwrap();
+        fs::write(root.join("etc/group"), b"root:x:0:root\n").unwrap();
+        fs::write(root.join("etc/gshadow"), b"root:!::\n").unwrap();
+        ensure_guest_groups(root).unwrap();
+        let group = fs::read_to_string(root.join("etc/group")).unwrap();
+        let shadow = fs::read_to_string(root.join("etc/gshadow")).unwrap();
+        ensure_guest_groups(root).unwrap();
+        assert_eq!(group, fs::read_to_string(root.join("etc/group")).unwrap());
+        assert_eq!(shadow, fs::read_to_string(root.join("etc/gshadow")).unwrap());
+        assert!(root.join("root/.hushlogin").exists());
     }
 
     #[test]

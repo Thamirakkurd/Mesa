@@ -11,8 +11,7 @@ use mesa_proto::{DaemonBody, HostAction, ShellSpawned, SHELL_STREAM_ID};
 
 use super::Session;
 use crate::config::{
-    HOST_EVENT_REQUEST_BATTERY_EXEMPTION, HOST_EVENT_SESSIONS, HOST_EVENT_START_GOOGLE_SIGN_IN,
-    SECCOMP_FALLBACK_WINDOW,
+    HOST_EVENT_REQUEST_BATTERY_EXEMPTION, HOST_EVENT_SESSIONS, SECCOMP_FALLBACK_WINDOW,
 };
 use crate::shell::launch::prepare_launch;
 use crate::shell::reap::{reap, ExitKind, ExitRecord, ReapMode};
@@ -147,6 +146,7 @@ impl Session {
             rows,
             workspace: Some(workspace_root),
             guest_cwd: Some(guest_cwd),
+            exec: None,
         };
         match ShellSession::start(&launcher, options) {
             Ok(shell) => {
@@ -344,15 +344,6 @@ impl Session {
                     .host_event(HOST_EVENT_REQUEST_BATTERY_EXEMPTION, 0)
                 {
                     log::error!("battery exemption request failed: {err}");
-                }
-            }
-            HostAction::StartGoogleSignIn => {
-                if let Err(err) = self
-                    .shared
-                    .transport
-                    .host_event(HOST_EVENT_START_GOOGLE_SIGN_IN, 0)
-                {
-                    log::error!("Google sign-in request failed: {err}");
                 }
             }
         }

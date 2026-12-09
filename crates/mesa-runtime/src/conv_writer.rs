@@ -5,7 +5,7 @@
 //! always observes the committed state.
 
 use mesa_core::{
-    AppData, ChatMessage, ConversationStore, MessageFinal, MessagePageData, ProjectSummary,
+    now_ms, AppData, ChatMessage, ConversationStore, MessageFinal, MessagePageData, ProjectSummary,
     ProviderConfig, SessionSummary, StoreError, ThinkingLevel,
 };
 use tokio::sync::oneshot;
@@ -75,20 +75,26 @@ pub enum ConvCmd {
         history_limit: usize,
         reply: oneshot::Sender<Result<GenerationContext, StoreError>>,
     },
+    SetHarnessSession {
+        session_id: String,
+        harness: String,
+        cli_session_id: String,
+    },
+    GetHarnessSession {
+        session_id: String,
+        harness: String,
+        reply: oneshot::Sender<Result<Option<String>, StoreError>>,
+    },
 }
 
 /// Apply one conversation command. Errors are logged without message content.
 pub(crate) fn handle_conv<S: ConversationStore>(store: &mut S, cmd: ConvCmd) {
     match cmd {
         ConvCmd::CreateSession(session) => {
-            if let Err(err) = store.create_session(&session) {
-                log::error!("conv create session failed: {err}");
-            }
+            log_err("create session", store.create_session(&session));
         }
         ConvCmd::RenameSession { id, title, at_ms } => {
-            if let Err(err) = store.rename_session(&id, &title, at_ms) {
-                log::error!("conv rename session failed: {err}");
-            }
+            log_err("rename session", store.rename_session(&id, &title, at_ms));
         }
         ConvCmd::UpdateSessionModel {
             id,
@@ -97,50 +103,38 @@ pub(crate) fn handle_conv<S: ConversationStore>(store: &mut S, cmd: ConvCmd) {
             thinking,
             at_ms,
         } => {
-            if let Err(err) =
-                store.update_session_model(&id, &provider_id, &model_id, thinking, at_ms)
-            {
-                log::error!("conv session model update failed: {err}");
-            }
+            log_err(
+                "session model update",
+                store.update_session_model(&id, &provider_id, &model_id, thinking, at_ms),
+            );
         }
         ConvCmd::DeleteSession { id } => {
-            if let Err(err) = store.delete_session(&id) {
-                log::error!("conv delete session failed: {err}");
-            }
+            log_err("delete session", store.delete_session(&id));
         }
         ConvCmd::SetActiveSession(id) => {
-            if let Err(err) = store.set_active_session(id.as_deref()) {
-                log::error!("conv active session update failed: {err}");
-            }
+            log_err("active session update", store.set_active_session(id.as_deref()));
         }
         ConvCmd::SetActiveProject(id) => {
-            if let Err(err) = store.set_active_project(id.as_deref()) {
-                log::error!("conv active project update failed: {err}");
-            }
+            log_err("active project update", store.set_active_project(id.as_deref()));
         }
         ConvCmd::InsertMessage(message) => {
-            if let Err(err) = store.insert_message(&message) {
-                log::error!("conv insert message failed: {err}");
-            }
+            log_err("insert message", store.insert_message(&message));
         }
         ConvCmd::MessageProgress {
             id,
             content,
             thinking,
         } => {
-            if let Err(err) = store.update_message_progress(&id, &content, &thinking) {
-                log::error!("conv message progress failed: {err}");
-            }
+            log_err(
+                "message progress",
+                store.update_message_progress(&id, &content, &thinking),
+            );
         }
         ConvCmd::FinalizeMessage(final_message) => {
-            if let Err(err) = store.finalize_message(&final_message) {
-                log::error!("conv message finalize failed: {err}");
-            }
+            log_err("message finalize", store.finalize_message(&final_message));
         }
         ConvCmd::SaveProviderConfig(config) => {
-            if let Err(err) = store.save_provider_config(&config) {
-                log::error!("conv provider config save failed: {err}");
-            }
+            log_err("provider config save", store.save_provider_config(&config));
         }
         ConvCmd::LoadApp { reply } => load_app(store, reply),
         ConvCmd::LoadPage {
@@ -156,22 +150,14 @@ pub(crate) fn handle_conv<S: ConversationStore>(store: &mut S, cmd: ConvCmd) {
             }
         }
         ConvCmd::CreateProject(project) => {
-            if let Err(err) = store.create_project(&project) {
-                log::error!("conv create project failed: {err}");
-            }
+            log_err("create project", store.create_project(&project));
         }
         ConvCmd::SelectProject { id, at_ms } => {
-            if let Err(err) = store.set_active_project(Some(&id)) {
-                log::error!("conv select project failed: {err}");
-            }
-            if let Err(err) = store.touch_project(&id, at_ms) {
-                log::error!("conv touch project failed: {err}");
-            }
+            log_err("select project", store.set_active_project(Some(&id)));
+            log_err("touch project", store.touch_project(&id, at_ms));
         }
         ConvCmd::DeleteProject { id } => {
-            if let Err(err) = store.delete_project(&id) {
-                log::error!("conv delete project failed: {err}");
-            }
+            log_err("delete project", store.delete_project(&id));
         }
         ConvCmd::LoadGenerationContext {
             session_id,
@@ -179,6 +165,32 @@ pub(crate) fn handle_conv<S: ConversationStore>(store: &mut S, cmd: ConvCmd) {
             history_limit,
             reply,
         } => load_generation(store, &session_id, &provider_id, history_limit, reply),
+        ConvCmd::SetHarnessSession {
+            session_id,
+            harness,
+            cli_session_id,
+        } => {
+            log_err(
+                "harness session save",
+                store.set_harness_session(&session_id, &harness, &cli_session_id, now_ms()),
+            );
+        }
+        ConvCmd::GetHarnessSession {
+            session_id,
+            harness,
+            reply,
+        } => {
+            let result = store.harness_session(&session_id, &harness);
+            if reply.send(result).is_err() {
+                log::debug!("harness session receiver was dropped");
+            }
+        }
+    }
+}
+
+fn log_err<T>(op: &str, result: Result<T, StoreError>) {
+    if let Err(err) = result {
+        log::error!("conv {op} failed: {err}");
     }
 }
 

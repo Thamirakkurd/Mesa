@@ -1,0 +1,63 @@
+# Phase 3A on-device verification runbook
+
+Baseline: Phase 2 `af186d5`. This checklist assumes a release build produced by
+`.github/workflows/ci.yml` from a `v*` tag (or a `workflow_dispatch` with
+`publish_release=true`).
+
+## Before installing
+
+1. The shipped v4.0.0 APK was debug-signed. The first release-signed build
+   **cannot** be installed over it: uninstall Mesa once (this loses local app
+   data), then install `mesa-arm64.apk` from the GitHub Release. Every later
+   update installs in place.
+2. Confirm the install prompt is allowed once under
+   *Settings → Install unknown apps → Mesa*. The updater opens that screen
+   automatically if `canRequestPackageInstalls()` is false.
+
+## Updater
+
+1. Open **Diagnostics → Updates**. The row shows
+   `versionName (versionCode) · sha`.
+2. Tap **Check for updates**. A cold start also runs one silent check and shows
+   a small dot on the drawer button when a newer release exists.
+3. Tap **Download**, watch the percentage/bytes progress, then **Install
+   update**. Android 16 should complete without losing sessions, keys or
+   projects.
+4. Reopen Mesa and verify the drawer version row advanced and chat history is
+   intact.
+
+## CLI harnesses (Providers & Models → CLI Harnesses (In-App))
+
+1. Install Ubuntu 24.04 first in Diagnostics if the rootfs is not staged.
+2. **Install / Update** on `agy` and `claude`; the collapsible setup log must
+   end cleanly with no `groups: cannot find name for group ID` warnings.
+3. **Sign in with Google** / **Sign in with Claude** → **Open sign-in page**
+   opens a dark Custom Tab; paste the confirmation code into the inline field
+   and tap **Send code**. Status reaches `Ready · Signed in`.
+4. Use the compact Enter/↑/↓/Esc keys if the CLI shows a menu.
+5. **Sign out** returns to `Installed · Signed out`.
+
+## Chat with a harness
+
+1. Open the top model picker: both ready harnesses appear after the API
+   providers. For `claude`, pick `sonnet`/`opus`/`haiku`; for `agy` use
+   `default` or the saved override. A permission-mode select is shown.
+2. Send a turn in a project. Deltas stream into the assistant bubble; `▸ tool`
+   activity appears in the Thinking pill.
+3. **Stop** sends SIGINT to the CLI's process group and the turn ends as
+   `Stopped`.
+4. Follow-up turns in the same session resume the CLI session. After an auth
+   expiry, the error banner offers **Re-authenticate**, returning to the
+   guided sign-in card.
+
+## Regressions to re-check
+
+- Markdown code blocks swipe horizontally under a finger; drawer edge swipes
+  don't steal the gesture.
+- Drawer shows **+ New project**; **Clone** works while General is active and
+  creates/selects a project.
+- Every Spike 1/2 control is still reachable from the Diagnostics sheet;
+  status-bar stays dark with no scrim; 16 KB alignment and `seccomp: on`
+  unchanged.
+- Keys and PATs remain AndroidKeyStore-only; no key value appears in chat,
+  logs or snapshots.

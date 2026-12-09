@@ -15,7 +15,7 @@ mod sse;
 pub use anthropic::{AnthropicAdapter, AnthropicParser};
 pub use catalog::{catalog_models, OPENCODE_ANTHROPIC_MODELS, OPENCODE_OPENAI_MODELS};
 pub use gateway::{
-    apply_gateway_headers, is_opencode_host, opencode_route, opencode_session_uuid,
+    apply_gateway_headers, is_opencode_host, opencode_base, opencode_route, opencode_session_uuid,
     resolve_adapter, Route,
 };
 pub use gemini::{GeminiAdapter, GeminiParser};
@@ -74,7 +74,7 @@ pub struct GenerationRequest {
     pub turns: Vec<ChatTurn>,
     /// Stable SQLite session id, used to derive the OpenCode gateway header.
     pub session_id: String,
-    /// Extra non-secret request headers (OAuth bearer, gateway session, ...).
+    /// Extra non-secret request headers (gateway session, ...).
     pub extra_headers: Vec<(String, String)>,
 }
 

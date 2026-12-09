@@ -1,7 +1,7 @@
 //! Pinned composer: growing text entry, thinking tier and a send/stop action.
 
 use dioxus::prelude::*;
-use mesa_proto::{ClientBody, ThinkingLevel};
+use mesa_proto::{ClientBody, MessageStatus, ThinkingLevel};
 
 use crate::app_model::AppModel;
 use crate::bridge;
@@ -14,7 +14,23 @@ const SCROLLER_ID: &str = "chat-scroller";
 pub fn Composer(mut app: Signal<AppModel>, overlay: Signal<Overlay>) -> Element {
     let mut draft = use_signal(String::new);
     let thinking = app.read().thinking;
+    let harness = app.read().is_harness_selected();
     let generating = app.read().is_generating();
+    let activity = app
+        .read()
+        .messages
+        .iter()
+        .rev()
+        .find(|view| view.msg.status == MessageStatus::Streaming)
+        .and_then(|view| {
+            view.msg
+                .thinking
+                .lines()
+                .rev()
+                .find(|line| line.trim_start().starts_with('▸'))
+        })
+        .map(str::to_owned)
+        .unwrap_or_default();
     let text = draft.read().clone();
     let blank = text.trim().is_empty();
     let pill_class = if thinking == ThinkingLevel::Off {
@@ -36,15 +52,30 @@ pub fn Composer(mut app: Signal<AppModel>, overlay: Signal<Overlay>) -> Element 
                 },
             }
             div { class: "composer-row",
-                button {
-                    class: "{pill_class}",
-                    r#type: "button",
-                    title: "Thinking level",
-                    onclick: move |_| {
-                        let next = app.read().thinking.next();
-                        app.write().set_thinking(next);
-                    },
-                    "Thinking · {thinking.label()}",
+                if !harness {
+                    button {
+                        class: "{pill_class}",
+                        r#type: "button",
+                        title: if activity.is_empty() {
+                            "Thinking level"
+                        } else {
+                            "Tool activity"
+                        },
+                        onclick: move |_| {
+                            let next = app.read().thinking.next();
+                            app.write().set_thinking(next);
+                        },
+                        "Thinking · {thinking.label()}"
+                        if !activity.is_empty() {
+                            span { class: "thinking-activity", "{activity}" }
+                        }
+                    }
+                } else if !activity.is_empty() {
+                    span {
+                        class: "thinking-pill active",
+                        title: "Tool activity",
+                        span { class: "thinking-activity", "{activity}" }
+                    }
                 }
                 div { style: "flex: 1 1 auto" }
                 button {

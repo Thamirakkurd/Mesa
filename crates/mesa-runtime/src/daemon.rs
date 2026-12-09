@@ -164,6 +164,13 @@ impl MesaDaemon {
         let _ = self.cmd_tx.send(SessionCmd::HealthNow);
     }
 
+    /// Mirror a host action result back into the actor (never carries a secret).
+    pub fn report_host_notice(&self, scope: String, ok: bool, text: String) -> bool {
+        self.cmd_tx
+            .send(SessionCmd::HostNotice { scope, ok, text })
+            .is_ok()
+    }
+
     /// Mirror the latest Kotlin host lifecycle flags into the HUD.
     pub fn report_host_status(&self, status: HostStatus) {
         self.shared.set_host_status(status);

@@ -8,7 +8,7 @@ pub mod spawn;
 pub mod teardown;
 
 pub use io::{start_io, ShellIo};
-pub use launch::{build_exec_plan, ExecPlan, LaunchOptions, ShellLauncher};
+pub use launch::{build_exec_plan, ExecPlan, GuestExec, LaunchOptions, ShellLauncher};
 pub use pty::{open_pty, set_winsize, PtyPair};
 pub use reap::{default_reap_mode, ExitKind, ExitRecord, ReapMode};
 pub use spawn::{spawn, SpawnedChild};

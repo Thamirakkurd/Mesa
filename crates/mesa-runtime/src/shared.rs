@@ -112,6 +112,9 @@ impl Shared {
             return false;
         }
         let ubuntu = crate::ubuntu::ubuntu_rootfs_dir(&self.data_dir);
+        if let Err(err) = crate::ubuntu::ensure_guest_groups(&ubuntu) {
+            log::warn!("could not add guest groups: {err}");
+        }
         let mut guard = self.launcher.lock().unwrap_or_else(PoisonError::into_inner);
         let Some(launcher) = guard.as_mut() else {
             return false;

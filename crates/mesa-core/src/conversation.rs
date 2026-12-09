@@ -159,4 +159,20 @@ pub trait ConversationStore {
 
     /// Read the active project id, if one is set.
     fn active_project_id(&self) -> Result<Option<String>, StoreError>;
+
+    /// Latest CLI session id for one harness in one chat session.
+    fn harness_session(
+        &self,
+        session_id: &str,
+        harness: &str,
+    ) -> Result<Option<String>, StoreError>;
+
+    /// Upsert the CLI session id used to resume a harness chat turn.
+    fn set_harness_session(
+        &mut self,
+        session_id: &str,
+        harness: &str,
+        cli_session_id: &str,
+        at_ms: u64,
+    ) -> Result<(), StoreError>;
 }

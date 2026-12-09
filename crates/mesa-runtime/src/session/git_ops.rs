@@ -6,7 +6,7 @@
 use mesa_proto::GitOp;
 
 use super::{AuxEvent, Session};
-use crate::git::run_git;
+use crate::git::{repo_name_from_url, run_git};
 
 impl Session {
     /// Store or clear the GitHub PAT through the host key vault.
@@ -29,25 +29,42 @@ impl Session {
         self.send_app_snapshot().await;
     }
 
-    /// Run one git operation in the active project's guest workspace.
-    pub(super) async fn git_command(&self, project_id: String, op: GitOp) {
+    /// Run one git operation in a project's guest workspace.
+    ///
+    /// `Clone` is allowed from General: when no project is selected (or the id
+    /// is stale) it creates and selects a project named after the repository.
+    /// Every other operation requires a real project so a tap never no-ops.
+    pub(super) async fn git_command(&mut self, project_id: String, op: GitOp) {
+        let op_name = op.name().to_owned();
+        let data = self.load_app_data().await.unwrap_or_default();
+        let mut root = data
+            .projects
+            .iter()
+            .find(|project| project.id == project_id)
+            .map(|project| project.root_path.clone());
+        if root.is_none() {
+            let GitOp::Clone { url } = &op else {
+                self.emit_notice("git", false, "Select a project first").await;
+                return;
+            };
+            let name = repo_name_from_url(url);
+            let Some(summary) = self.create_project_inner(name).await else {
+                return;
+            };
+            root = Some(summary.root_path.clone());
+            self.select_project(summary.id).await;
+            self.send_app_snapshot().await;
+        }
         let Some(launcher) = self.shared.launcher() else {
             self.emit_notice("git", false, "Shell launcher is not configured")
                 .await;
             return;
         };
-        let data = self.load_app_data().await.unwrap_or_default();
-        let root = data
-            .projects
-            .into_iter()
-            .find(|project| project.id == project_id)
-            .map(|project| project.root_path);
         let token = self
             .shared
             .provider_key("git_pat")
             .filter(|value| !value.is_empty());
         let workspace = self.shared.workspace_root();
-        let op_name = op.name().to_owned();
         let tx = self.aux_tx.clone();
         tokio::task::spawn_blocking(move || {
             match run_git(&launcher, &workspace, root.as_deref(), op, token.as_deref()) {

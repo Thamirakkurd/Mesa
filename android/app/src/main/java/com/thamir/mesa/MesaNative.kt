@@ -53,6 +53,10 @@ object MesaNative {
         description: String
     )
 
+    /** Report an Android host action result back to the daemon (non-secret). */
+    @JvmStatic
+    external fun nativeReportHostNotice(scope: String, ok: Boolean, text: String): Boolean
+
     /** Load a host-decrypted provider key into the daemon's in-memory vault. */
     @JvmStatic
     external fun nativeSetProviderKey(providerId: String, apiKey: String): Boolean
