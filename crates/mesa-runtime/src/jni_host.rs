@@ -1,116 +1,23 @@
-//! Android-only JNI entrypoints for the Spike 2 Kotlin facade.
+//! Android-only JNI entrypoints for the Kotlin facade.
 //!
-//! These mirror the launcher, rootfs, host-status and session-control calls
-//! made by `MesaNative.kt`. Every export is panic-safe and logs before
+//! These mirror the HUD/status, host-notice and session-control calls made by
+//! `MesaNative.kt`. Rootfs staging and PRoot launcher assembly live in
+//! `jni_bootstrap` over the host-testable `bootstrap` module; native launcher
+//! and PTY plumbing live in `shell`. Every export is panic-safe and logs before
 //! returning a failure sentinel, because a panic crossing the JNI boundary
 //! would abort the JVM instead of failing one HUD action.
 
 use std::panic::AssertUnwindSafe;
-use std::path::{Path, PathBuf};
 
 use jni::objects::{JClass, JString};
-use jni::sys::{jboolean, jint, jlong, jstring, JNI_FALSE, JNI_TRUE};
+use jni::sys::{jboolean, jint, jlong, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
 
-use crate::shell::ShellLauncher;
-use crate::{global, rootfs, HostStatus, OsExitReason};
+use crate::{global, HostStatus, OsExitReason};
 
 /// Decode a short Java string (a host path or HUD label) to owned UTF-8.
 fn text(env: &mut JNIEnv<'_>, value: &JString<'_>) -> Result<String, jni::errors::Error> {
     Ok(env.get_string(value)?.into())
-}
-
-/// Install the PRoot paths for the next shell; `false` without a daemon.
-fn configure(
-    env: &mut JNIEnv<'_>,
-    proot: &JString<'_>,
-    loader: &JString<'_>,
-    rootfs_path: &JString<'_>,
-    tmp_dir: &JString<'_>,
-) -> Result<bool, jni::errors::Error> {
-    let proot = PathBuf::from(text(env, proot)?);
-    let loader = PathBuf::from(text(env, loader)?);
-    let root = PathBuf::from(text(env, rootfs_path)?);
-    let tmp = PathBuf::from(text(env, tmp_dir)?);
-    let Some(daemon) = global::current() else {
-        log::warn!("nativeConfigureShell ignored: daemon not started");
-        return Ok(false);
-    };
-    daemon.configure_shell(ShellLauncher::Proot {
-        proot,
-        loader,
-        rootfs: root,
-        tmp_dir: tmp,
-    });
-    Ok(true)
-}
-
-#[no_mangle]
-pub extern "system" fn Java_com_thamir_mesa_MesaNative_nativeConfigureShell(
-    mut env: JNIEnv<'_>,
-    _class: JClass<'_>,
-    proot_path: JString<'_>,
-    loader_path: JString<'_>,
-    rootfs_path: JString<'_>,
-    tmp_dir: JString<'_>,
-) -> jboolean {
-    let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
-        configure(&mut env, &proot_path, &loader_path, &rootfs_path, &tmp_dir)
-    }));
-    match result {
-        Ok(Ok(true)) => JNI_TRUE,
-        Ok(Ok(false)) => JNI_FALSE,
-        Ok(Err(err)) => {
-            log::error!("nativeConfigureShell failed: {err}");
-            JNI_FALSE
-        }
-        Err(_) => {
-            log::error!("nativeConfigureShell panicked");
-            JNI_FALSE
-        }
-    }
-}
-
-/// Extract the bundled minirootfs once; an already-current tree is success.
-fn extract(
-    env: &mut JNIEnv<'_>,
-    tar_gz_path: &JString<'_>,
-    dest_dir: &JString<'_>,
-    version: &JString<'_>,
-) -> Result<(), String> {
-    let archive = text(env, tar_gz_path).map_err(|err| err.to_string())?;
-    let dest = text(env, dest_dir).map_err(|err| err.to_string())?;
-    let version = text(env, version).map_err(|err| err.to_string())?;
-    let _changed = rootfs::extract_rootfs(Path::new(&archive), Path::new(&dest), &version)
-        .map_err(|err| err.to_string())?;
-    Ok(())
-}
-
-#[no_mangle]
-pub extern "system" fn Java_com_thamir_mesa_MesaNative_nativeExtractRootfs(
-    mut env: JNIEnv<'_>,
-    _class: JClass<'_>,
-    tar_gz_path: JString<'_>,
-    dest_dir: JString<'_>,
-    version: JString<'_>,
-) -> jstring {
-    let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
-        extract(&mut env, &tar_gz_path, &dest_dir, &version)
-    }));
-    let text = match result {
-        Ok(Ok(())) => String::new(),
-        Ok(Err(err)) => {
-            log::error!("nativeExtractRootfs failed: {err}");
-            err
-        }
-        Err(_) => {
-            log::error!("nativeExtractRootfs panicked");
-            "panicked".to_owned()
-        }
-    };
-    env.new_string(text)
-        .map(|s| s.into_raw())
-        .unwrap_or(std::ptr::null_mut())
 }
 
 /// Mirror Kotlin's rootfs/launcher setup progress into the HUD; `false` when

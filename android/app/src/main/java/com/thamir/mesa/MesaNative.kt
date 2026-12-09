@@ -18,20 +18,20 @@ object MesaNative {
     @JvmStatic
     external fun nativeOnMessage(frame: ByteArray): Boolean
 
+    /** True when the bundled Alpine rootfs must be staged from the APK asset. */
     @JvmStatic
-    external fun nativeConfigureShell(
-        prootPath: String,
-        loaderPath: String,
-        rootfsPath: String,
-        tmpDir: String
-    ): Boolean
+    external fun nativeBundledRootfsNeeded(filesDir: String): Boolean
 
-    /** Empty string on success, error text on failure, `null` on JNI failure. */
+    /**
+     * Stage/extract the rootfs (when needed) and configure the PRoot shell.
+     * An empty result means ready, any other text is an error, and null means
+     * the JNI call itself failed.
+     */
     @JvmStatic
-    external fun nativeExtractRootfs(
-        tarGzPath: String,
-        destDir: String,
-        version: String
+    external fun nativeBootstrapShell(
+        nativeLibDir: String,
+        filesDir: String,
+        cacheDir: String
     ): String?
 
     /** Report rootfs/launcher setup progress to the HUD; false without a daemon. */
