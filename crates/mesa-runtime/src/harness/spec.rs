@@ -87,10 +87,7 @@ pub fn login_script(id: HarnessId) -> String {
 pub fn login_url_prefixes(id: HarnessId) -> &'static [&'static str] {
     match id {
         HarnessId::Agy => &["https://accounts.google.com/"],
-        HarnessId::Claude => &[
-            "https://claude.ai/oauth/",
-            "https://console.anthropic.com/oauth/",
-        ],
+        HarnessId::Claude => &["https://claude.ai/", "https://console.anthropic.com/"],
     }
 }
 
@@ -174,7 +171,9 @@ mod tests {
         assert!(version_script("claude").contains(SENTINEL));
         assert_eq!(AGY_PERMISSION_FLAG, "--approval-mode");
         assert!(login_url_prefixes(HarnessId::Agy)[0].starts_with("https://accounts.google.com/"));
-        assert!(login_url_prefixes(HarnessId::Claude)[0].starts_with("https://claude.ai/oauth/"));
+        let claude = login_url_prefixes(HarnessId::Claude);
+        assert!(claude[0].starts_with("https://claude.ai/"));
+        assert!(claude[1].starts_with("https://console.anthropic.com/"));
     }
 
     #[test]

@@ -2,11 +2,14 @@
 //!
 //! Mesa never extracts, proxies or stores an `agy`/`claude` OAuth token. It
 //! only starts the official binary on a wide PTY, relays the one-time browser
-//! URL to the host and types the user's confirmation code into that PTY.
+//! authorization URL to the host so the user can sign in, and types the
+//! user's confirmation code into that PTY. No token is read or persisted.
 
 mod ansi;
 mod install;
 mod login;
+mod oauth_url;
+mod prompts;
 mod run;
 mod spec;
 mod stream;
