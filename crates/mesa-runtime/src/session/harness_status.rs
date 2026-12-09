@@ -9,6 +9,7 @@ use mesa_proto::{DaemonBody, HarnessId, HarnessState};
 
 use super::harness_ops::{harness_bin, harness_installed_at};
 use super::{AuxEvent, Session};
+use crate::conv_writer::ConvCmd;
 use crate::harness;
 use crate::ubuntu::{ubuntu_ready, ubuntu_rootfs_dir};
 
@@ -194,6 +195,21 @@ impl Session {
                     info.state = HarnessState::SignedOut;
                     info.message = "Sign-in did not complete".to_owned();
                 }
+                // A completed sign-in unlocks the CLI's model table.
+                if signed_in {
+                    self.spawn_harness_model_discovery(id);
+                }
+                self.emit_harnesses().await;
+            }
+            AuxEvent::HarnessModelsDiscovered { id, models } => {
+                if models.is_empty() {
+                    return;
+                }
+                self.conv(ConvCmd::ReplaceHarnessModels {
+                    harness: id.as_str().to_owned(),
+                    models: models.clone(),
+                });
+                self.harness_info_mut(id).discovered_models = models;
                 self.emit_harnesses().await;
             }
             _ => {}

@@ -9,9 +9,10 @@ pub const SENTINEL: &str = "MESA_HARNESS_OK";
 pub const AGY_BIN: &str = "agy";
 pub const CLAUDE_BIN: &str = "claude";
 
-/// Absolute guest path holding the managed CLI binaries. The login and probe
-/// scripts must not rely on `PATH`, which the guest shell may not have set.
-const GUEST_BIN_DIR: &str = "/root/.local/bin";
+/// Absolute guest path holding the managed CLI binaries. The login, probe and
+/// model-discovery scripts must not rely on `PATH`, which the guest shell may
+/// not have set.
+pub(crate) const GUEST_BIN_DIR: &str = "/root/.local/bin";
 
 /// `agy` 1.5.27 flags verified on device. Inside PRoot (no unprivileged user
 /// namespaces) `--mode=auto` silently falls back to the default, so Mesa's

@@ -2,7 +2,9 @@
 
 use rusqlite::{params, OptionalExtension, Row, TransactionBehavior};
 
-use crate::conversation::{AppData, MessagePageData, SessionSummary, ThinkingLevel};
+use crate::conversation::{
+    AppData, AppearanceMode, MessagePageData, SessionSummary, ThinkingLevel,
+};
 use crate::error::StoreError;
 
 use super::schema::{
@@ -12,6 +14,9 @@ use super::schema::{
 use super::SqliteStore;
 
 const ACTIVE_SESSION_KEY: &str = "active_session_id";
+
+/// `app_meta` key holding the persisted Dark/Light/System palette.
+const APPEARANCE_KEY: &str = "appearance";
 
 /// Raw column tuple of one `sessions` row, decoded after reading.
 type RawSession = (
@@ -201,5 +206,19 @@ impl SqliteStore {
             projects,
             active_project_id,
         })
+    }
+
+    /// Persisted palette, defaulting to `Dark` for a missing or unknown value.
+    pub(crate) fn appearance_impl(&self) -> Result<AppearanceMode, StoreError> {
+        let raw = self.get_meta_impl(APPEARANCE_KEY)?;
+        Ok(raw
+            .as_deref()
+            .and_then(AppearanceMode::parse)
+            .unwrap_or_default())
+    }
+
+    /// Persist the palette selected in Settings.
+    pub(crate) fn set_appearance_impl(&mut self, mode: AppearanceMode) -> Result<(), StoreError> {
+        self.set_meta_impl(APPEARANCE_KEY, Some(mode.as_str()))
     }
 }

@@ -180,6 +180,33 @@ CREATE TABLE IF NOT EXISTS harness_prefs(
 );
 "#;
 
+/// Idempotent V7 migration: cached `agy models` discovery per harness.
+///
+/// `sort_order` preserves the CLI's own listing order so the picker is stable
+/// between runs; an unknown future slug is stored exactly like a known one.
+pub const MIGRATION_V7: &str = r#"
+CREATE TABLE IF NOT EXISTS harness_models(
+  harness TEXT NOT NULL,
+  slug TEXT NOT NULL,
+  display_name TEXT NOT NULL,
+  sort_order INTEGER NOT NULL,
+  updated_at_ms INTEGER NOT NULL,
+  PRIMARY KEY(harness, slug)
+);
+"#;
+
+pub const SELECT_HARNESS_MODELS: &str = concat!(
+    "SELECT slug,display_name FROM harness_models ",
+    "WHERE harness=?1 ORDER BY sort_order, slug",
+);
+
+pub const DELETE_HARNESS_MODELS: &str = "DELETE FROM harness_models WHERE harness=?1";
+
+pub const INSERT_HARNESS_MODEL: &str = concat!(
+    "INSERT INTO harness_models(harness,slug,display_name,sort_order,updated_at_ms) ",
+    "VALUES(?1,?2,?3,?4,?5)",
+);
+
 pub const INSERT_SESSION: &str = concat!(
     "INSERT INTO sessions(id,title,provider_id,model_id,thinking_level,",
     "created_at_ms,updated_at_ms,project_id) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",

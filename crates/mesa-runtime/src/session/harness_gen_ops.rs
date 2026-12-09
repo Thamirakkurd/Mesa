@@ -67,10 +67,7 @@ impl Session {
             .await;
             return;
         };
-        let model = match model_id.trim() {
-            "" | "default" => prefs.model_override,
-            picked => picked.to_owned(),
-        };
+        let model = selected_harness_model(model_id, &prefs.model_override);
         let token = self.insert_live_gen(assistant_id, session_id, provider_id);
         let run = HarnessRun {
             id: harness,
@@ -98,5 +95,43 @@ impl Session {
             reply,
         });
         receiver.await.ok().and_then(|result| result.ok()).flatten()
+    }
+}
+
+/// Exact `--model` slug for one harness turn.
+///
+/// A selected discovered slug always reaches the CLI verbatim; `default` (or an
+/// empty pick) falls back to the saved override, and only an empty result omits
+/// `--model` so the CLI keeps its own default.
+pub(crate) fn selected_harness_model(model_id: &str, override_model: &str) -> String {
+    match model_id.trim() {
+        "" | "default" => override_model.trim().to_owned(),
+        picked => picked.to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::selected_harness_model;
+
+    #[test]
+    fn discovered_slugs_reach_the_cli_verbatim() {
+        for slug in [
+            "gemini-4-neon-xhigh",
+            "claude-opus-5-5-high",
+            "gemini-pro-orchestrator",
+        ] {
+            assert_eq!(selected_harness_model(slug, ""), slug);
+        }
+        let padded = selected_harness_model(" gemini-4-carbon-low ", "sonnet");
+        assert_eq!(padded, "gemini-4-carbon-low");
+    }
+
+    #[test]
+    fn explicit_default_falls_back_to_the_saved_override() {
+        assert_eq!(selected_harness_model("default", ""), "");
+        assert_eq!(selected_harness_model("", ""), "");
+        assert_eq!(selected_harness_model("default", "sonnet"), "sonnet");
+        assert_eq!(selected_harness_model("default", "  "), "");
     }
 }

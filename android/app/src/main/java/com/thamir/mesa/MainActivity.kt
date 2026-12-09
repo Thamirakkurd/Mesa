@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
@@ -23,6 +24,7 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import android.net.Uri
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.webkit.WebViewAssetLoader
@@ -44,6 +46,8 @@ class MainActivity : ComponentActivity() {
         )
         window.isStatusBarContrastEnforced = false
         window.isNavigationBarContrastEnforced = false
+        // Frame 0 is always dark; the palette is applied from JS before paint.
+        applyAppearance(THEME_DARK)
         root = FrameLayout(this)
         root.setBackgroundColor(CANVAS)
         setContentView(root)
@@ -60,6 +64,7 @@ class MainActivity : ComponentActivity() {
             when (kind) {
                 "install_update" -> runOnUiThread { UpdateInstaller.install(this, payload) }
                 "open_url" -> runOnUiThread { openExternalUrl(payload) }
+                "set_theme" -> runOnUiThread { applyAppearance(payload) }
                 else -> Log.i(TAG, "unhandled host request: $kind")
             }
         }
@@ -84,6 +89,23 @@ class MainActivity : ComponentActivity() {
         monitor = FrameMonitor()
         monitor.start((getSystemService(Context.WINDOW_SERVICE) as WindowManager).defaultDisplay)
         buildWebView()
+    }
+
+    /**
+     * Flip the system bar icons without touching the transparent edge-to-edge
+     * bars: no dim, no scrim and no opaque bar background is ever added.
+     */
+    private fun applyAppearance(mode: String) {
+        val light = when (mode) {
+            THEME_LIGHT -> true
+            THEME_SYSTEM -> (resources.configuration.uiMode and
+                Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_NO
+            else -> false
+        }
+        WindowInsetsControllerCompat(window, window.decorView).apply {
+            isAppearanceLightStatusBars = light
+            isAppearanceLightNavigationBars = light
+        }
     }
 
     /** Open an allow-listed sign-in URL in a Custom Tab; no token is proxied. */
@@ -240,6 +262,9 @@ class MainActivity : ComponentActivity() {
         private const val ASSET_HOST = "appassets.androidplatform.net"
         private const val APP_URL = "https://appassets.androidplatform.net/assets/index.html"
         private const val REQUEST_NOTIFICATIONS = 1
+        private const val THEME_DARK = "dark"
+        private const val THEME_LIGHT = "light"
+        private const val THEME_SYSTEM = "system"
         private const val MAX_ATTACH_RETRIES = 50
         private const val RETRY_DELAY_MS = 100L
     }

@@ -169,6 +169,8 @@ impl Session {
     /// Replay authoritative state and the bounded PTY tail on attach.
     pub async fn on_reattach(&mut self, epoch: u64) {
         log::debug!("replaying daemon state for epoch {epoch}");
+        // A fresh WebView must also re-sync the host's system bar icons.
+        self.push_host_theme();
         self.send_snapshot().await;
         self.send_app_snapshot().await;
         let tail = self.pty.reattach();

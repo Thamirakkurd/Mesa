@@ -1,7 +1,7 @@
-//! Pinned composer: growing text entry, thinking tier and a send/stop action.
+//! Pinned composer: growing text entry, tool activity and a send/stop action.
 
 use dioxus::prelude::*;
-use mesa_proto::{ClientBody, MessageStatus, ThinkingLevel};
+use mesa_proto::{ClientBody, MessageStatus};
 
 use crate::app_model::AppModel;
 use crate::bridge;
@@ -11,10 +11,8 @@ const INPUT_ID: &str = "composer-input";
 const SCROLLER_ID: &str = "chat-scroller";
 
 #[component]
-pub fn Composer(mut app: Signal<AppModel>, overlay: Signal<Overlay>) -> Element {
+pub fn Composer(app: Signal<AppModel>, overlay: Signal<Overlay>) -> Element {
     let mut draft = use_signal(String::new);
-    let thinking = app.read().thinking;
-    let harness = app.read().is_harness_selected();
     let generating = app.read().is_generating();
     let activity = app
         .read()
@@ -33,11 +31,6 @@ pub fn Composer(mut app: Signal<AppModel>, overlay: Signal<Overlay>) -> Element 
         .unwrap_or_default();
     let text = draft.read().clone();
     let blank = text.trim().is_empty();
-    let pill_class = if thinking == ThinkingLevel::Off {
-        "thinking-pill"
-    } else {
-        "thinking-pill on"
-    };
     rsx! {
         div { class: "composer",
             textarea {
@@ -52,25 +45,8 @@ pub fn Composer(mut app: Signal<AppModel>, overlay: Signal<Overlay>) -> Element 
                 },
             }
             div { class: "composer-row",
-                if !harness {
-                    button {
-                        class: "{pill_class}",
-                        r#type: "button",
-                        title: if activity.is_empty() {
-                            "Thinking level"
-                        } else {
-                            "Tool activity"
-                        },
-                        onclick: move |_| {
-                            let next = app.read().thinking.next();
-                            app.write().set_thinking(next);
-                        },
-                        "Thinking · {thinking.label()}"
-                        if !activity.is_empty() {
-                            span { class: "thinking-activity", "{activity}" }
-                        }
-                    }
-                } else if !activity.is_empty() {
+                // The level itself lives once, in the top model dropdown.
+                if !activity.is_empty() {
                     span {
                         class: "thinking-pill active",
                         title: "Tool activity",

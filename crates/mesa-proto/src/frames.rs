@@ -7,8 +7,8 @@
 use serde::{Deserialize, Serialize};
 
 use crate::conversation::{
-    AppSnapshot, ChatMessage, GitOp, GitResult, HarnessId, HarnessLog, HarnessOp, MessagePage,
-    Notice, RootfsProgress, StreamDelta, StreamFinished, ThinkingLevel, UpdateStatus,
+    AppSnapshot, AppearanceMode, ChatMessage, GitOp, GitResult, HarnessId, HarnessLog, HarnessOp,
+    MessagePage, Notice, RootfsProgress, StreamDelta, StreamFinished, ThinkingLevel, UpdateStatus,
 };
 
 /// A frame sent from the WASM/WebView client to the daemon.
@@ -163,6 +163,11 @@ pub enum ClientBody {
     HarnessCommand {
         harness: HarnessId,
         op: HarnessOp,
+    },
+    /// Select the Dark/Light/System palette; persisted in SQLite and mirrored
+    /// onto the host's system bar icons.
+    SetAppearance {
+        mode: AppearanceMode,
     },
 }
 

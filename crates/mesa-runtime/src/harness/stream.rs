@@ -226,7 +226,7 @@ impl AgyParser {
                     Vec::new()
                 }
             }
-            "" | "user_input" => Vec::new(),
+            "" | "user_input" | "system_message" => Vec::new(),
             other if state.eq_ignore_ascii_case("DONE") => {
                 vec![HarnessEvent::Activity(format!("▸ {other}"))]
             }
@@ -403,6 +403,28 @@ mod tests {
         );
         assert!(matches!(
             activity.first(),
+            Some(HarnessEvent::Activity(text)) if text.contains("tool_call")
+        ));
+    }
+
+    #[test]
+    fn system_message_steps_never_render_a_chip() {
+        let mut parser = AgyParser::default();
+        for step_type in ["system_message", "user_input", ""] {
+            let line = format!(
+                r#"{{"event":"step_update","step_update":{{"state":"DONE","step_type":"{step_type}","text_delta":"internal"}}}}"#
+            );
+            assert!(
+                parser.on_line(&line).is_empty(),
+                "{step_type:?} emitted an event"
+            );
+        }
+        // A genuine tool step still surfaces its activity marker.
+        let tool = parser.on_line(
+            r#"{"event":"step_update","step_update":{"state":"DONE","step_type":"tool_call"}}"#,
+        );
+        assert!(matches!(
+            tool.first(),
             Some(HarnessEvent::Activity(text)) if text.contains("tool_call")
         ));
     }

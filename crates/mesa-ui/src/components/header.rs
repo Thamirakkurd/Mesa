@@ -3,9 +3,12 @@
 use std::collections::HashMap;
 
 use dioxus::prelude::*;
-use mesa_proto::{ClientBody, HarnessId, HarnessOp, UpdateStage};
+use mesa_proto::{
+    resolve_grouped_slug, thinking_level_pill, ClientBody, GroupedHarnessModel, HarnessId,
+    HarnessOp, ThinkingLevel, UpdateStage,
+};
 
-use crate::app_model::AppModel;
+use crate::app_model::{AppModel, ModelSelection};
 use crate::bridge;
 use crate::components::overlay::Overlay;
 
@@ -34,6 +37,15 @@ impl View {
     }
 }
 
+/// One rendered row of the harness model list.
+struct HarnessRow {
+    slug: String,
+    label: String,
+    /// Muted slug shown only when two base models share a display name.
+    sub: String,
+    selected: bool,
+}
+
 #[component]
 pub fn Header(
     mut view: Signal<View>,
@@ -42,11 +54,8 @@ pub fn Header(
 ) -> Element {
     let selection = app.read().selection.clone();
     let model_id = selection.model_id.clone();
-    let label = if model_id.is_empty() {
-        "Choose model".to_string()
-    } else {
-        model_id.clone()
-    };
+    // Friendly base-model label; the exact slug stays in `selection.model_id`.
+    let label = app.read().selection_label();
     let provider_name = app
         .read()
         .providers
@@ -104,7 +113,7 @@ pub fn Header(
 }
 
 #[component]
-pub fn ModelPicker(mut overlay: Signal<Overlay>, mut app: Signal<AppModel>) -> Element {
+pub fn ModelPicker(mut overlay: Signal<Overlay>, app: Signal<AppModel>) -> Element {
     let options = app.read().model_options();
     let selection = app.read().selection.clone();
     let flags: HashMap<String, (bool, bool)> = app
@@ -132,6 +141,22 @@ pub fn ModelPicker(mut overlay: Signal<Overlay>, mut app: Signal<AppModel>) -> E
         .map(|info| info.model_override.clone())
         .unwrap_or_default();
     let modes: &[&str] = harness.map(HarnessId::permission_modes).unwrap_or(&[]);
+    // Rows per group: a harness with discovered models shows one clean
+    // base-model row each, never a row per thinking level.
+    let rows: HashMap<String, Vec<HarnessRow>> = options
+        .iter()
+        .map(|group| {
+            let grouped = HarnessId::parse(&group.provider_id)
+                .map(|id| app.read().grouped_harness_models(id))
+                .unwrap_or_default();
+            let rows = if grouped.is_empty() {
+                flat_rows(&group.models, &group.provider_id, &selection)
+            } else {
+                harness_rows(&grouped, &group.provider_id, &selection)
+            };
+            (group.provider_id.clone(), rows)
+        })
+        .collect();
     rsx! {
         div {
             class: "scrim",
@@ -154,68 +179,243 @@ pub fn ModelPicker(mut overlay: Signal<Overlay>, mut app: Signal<AppModel>) -> E
                             }
                         }
                     }
-                    for model in group.models {
-                        button {
-                            key: "{group.provider_id}/{model}",
-                            class: if selection.provider_id == group.provider_id
-                                && selection.model_id == model
-                            {
-                                "menu-item selected"
-                            } else {
-                                "menu-item"
-                            },
-                            r#type: "button",
-                            onclick: {
-                                let provider_id = group.provider_id.clone();
-                                let model_id = model.clone();
-                                move |_| {
-                                    app.write().select_model(&provider_id, &model_id);
-                                    overlay.set(Overlay::None);
-                                }
-                            },
-                            "{model}"
-                        }
+                    for row in rows.get(&group.provider_id).into_iter().flatten() {
+                        {harness_row(app, overlay, &group.provider_id, row)}
                     }
                 }
             }
+            {thinking_control(app, &selection)}
             if let Some(id) = harness {
-                div { class: "menu-group",
-                    div { class: "menu-group-title", "Permission mode" }
-                    select {
-                        class: "input",
-                        value: "{current_mode}",
-                        onchange: move |event| bridge::send_body(ClientBody::HarnessCommand {
-                            harness: id,
-                            op: HarnessOp::SetPrefs {
-                                permission_mode: event.value(),
-                                model_override: model_override.clone(),
-                            },
-                        }),
-                        option {
-                            value: "",
-                            selected: current_mode.is_empty(),
-                            "CLI default"
-                        }
-                        for mode in modes {
-                            option {
-                                value: "{mode}",
-                                selected: current_mode == *mode,
-                                "{mode}"
-                            }
-                        }
-                    }
-                    if id == HarnessId::Claude {
-                        p { class: "menu-note",
-                            "Scoped to the active project; may be refused when running as root."
-                        }
-                    }
-                }
+                {permission_group(id, &current_mode, &model_override, modes)}
             }
             button {
                 class: "menu-item menu-note",
                 r#type: "button",
                 onclick: move |_| overlay.set(Overlay::Settings),
                 "Providers & Models…"
+            }
+        }
+    }
+}
+
+/// Plain rows for one provider, or for a harness without a model table.
+fn flat_rows(
+    models: &[String],
+    provider_id: &str,
+    selection: &ModelSelection,
+) -> Vec<HarnessRow> {
+    models
+        .iter()
+        .map(|model| HarnessRow {
+            slug: model.clone(),
+            label: model.clone(),
+            sub: String::new(),
+            selected: selection.provider_id == provider_id && selection.model_id == *model,
+        })
+        .collect()
+}
+
+/// The single `Default` row plus one clean row per discovered base model.
+fn harness_rows(
+    models: &[GroupedHarnessModel],
+    provider_id: &str,
+    selection: &ModelSelection,
+) -> Vec<HarnessRow> {
+    let owned = selection.provider_id == provider_id;
+    let mut rows = vec![HarnessRow {
+        slug: "default".to_owned(),
+        label: "Default".to_owned(),
+        sub: String::new(),
+        selected: owned && matches!(selection.model_id.trim(), "" | "default"),
+    }];
+    rows.extend(models.iter().map(|group| {
+        let duplicate = models
+            .iter()
+            .filter(|other| other.base_slug != group.base_slug)
+            .any(|other| other.display_name == group.display_name);
+        let current = group
+            .variants
+            .iter()
+            .find(|variant| variant.slug == selection.model_id)
+            .map(|variant| variant.level.as_str())
+            .unwrap_or("high");
+        HarnessRow {
+            slug: resolve_grouped_slug(group, current),
+            label: group.display_name.clone(),
+            sub: if duplicate {
+                group.base_slug.clone()
+            } else {
+                String::new()
+            },
+            selected: owned
+                && group
+                    .variants
+                    .iter()
+                    .any(|variant| variant.slug == selection.model_id),
+        }
+    }));
+    rows
+}
+
+/// One picker row: selects the exact slug and closes the sheet.
+fn harness_row(
+    mut app: Signal<AppModel>,
+    mut overlay: Signal<Overlay>,
+    provider_id: &str,
+    row: &HarnessRow,
+) -> Element {
+    let slug = row.slug.clone();
+    let label = row.label.clone();
+    let sub = row.sub.clone();
+    let selected = row.selected;
+    let key = slug.clone();
+    let provider = provider_id.to_owned();
+    let show_sub = !sub.is_empty();
+    rsx! {
+        button {
+            key: "{key}",
+            class: if selected { "menu-item selected" } else { "menu-item" },
+            r#type: "button",
+            onclick: move |_| {
+                app.write().select_model(&provider, &slug);
+                overlay.set(Overlay::None);
+            },
+            span { class: "menu-item-label", "{label}" }
+            if show_sub {
+                span { class: "menu-sub", "{sub}" }
+            }
+        }
+    }
+}
+
+/// The single compact thinking control shared by every selected model.
+fn thinking_control(app: Signal<AppModel>, selection: &ModelSelection) -> Element {
+    if HarnessId::parse(&selection.provider_id).is_some() {
+        return harness_thinking_pills(app, selection);
+    }
+    api_thinking_pills(app)
+}
+
+/// Only the levels the selected base model actually advertises.
+fn harness_thinking_pills(app: Signal<AppModel>, selection: &ModelSelection) -> Element {
+    let Some(group) = app.read().selected_grouped_model() else {
+        return rsx! {};
+    };
+    let current = group
+        .variants
+        .iter()
+        .find(|variant| variant.slug == selection.model_id)
+        .map(|variant| variant.level.clone())
+        .unwrap_or_default();
+    // An ungrouped model has no thinking suffix: no control at all.
+    if current.is_empty() {
+        return rsx! {};
+    }
+    let provider = selection.provider_id.clone();
+    rsx! {
+        div { class: "menu-group",
+            div { class: "menu-group-title", "Thinking level" }
+            div { class: "pill-row",
+                for level in mesa_proto::THINKING_LEVELS {
+                    if group.variants.iter().any(|variant| variant.level == level) {
+                        {level_pill(app, provider.clone(), group.clone(), level, current == level)}
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn level_pill(
+    mut app: Signal<AppModel>,
+    provider: String,
+    group: GroupedHarnessModel,
+    level: &'static str,
+    active: bool,
+) -> Element {
+    let slug = resolve_grouped_slug(&group, level);
+    let label = thinking_level_pill(level).to_owned();
+    let key = slug.clone();
+    rsx! {
+        button {
+            key: "{key}",
+            class: if active { "level-pill on" } else { "level-pill" },
+            r#type: "button",
+            onclick: move |_| app.write().select_model(&provider, &slug),
+            "{label}"
+        }
+    }
+}
+
+/// API providers keep the four budget tiers on the same compact control.
+fn api_thinking_pills(mut app: Signal<AppModel>) -> Element {
+    let current = app.read().thinking;
+    let mut pills: Vec<(ThinkingLevel, &'static str, bool)> = Vec::new();
+    for level in [
+        ThinkingLevel::Off,
+        ThinkingLevel::Low,
+        ThinkingLevel::Medium,
+        ThinkingLevel::High,
+    ] {
+        pills.push((level, level.label(), level == current));
+    }
+    rsx! {
+        div { class: "menu-group",
+            div { class: "menu-group-title", "Thinking level" }
+            div { class: "pill-row",
+                for (level, label, active) in pills {
+                    button {
+                        key: "{label}",
+                        class: if active { "level-pill on" } else { "level-pill" },
+                        r#type: "button",
+                        onclick: move |_| app.write().set_thinking(level),
+                        "{label}"
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn permission_group(
+    id: HarnessId,
+    current_mode: &str,
+    model_override: &str,
+    modes: &[&str],
+) -> Element {
+    let current = current_mode.to_owned();
+    let override_model = model_override.to_owned();
+    let modes: Vec<String> = modes.iter().map(|mode| (*mode).to_owned()).collect();
+    rsx! {
+        div { class: "menu-group",
+            div { class: "menu-group-title", "Permission mode" }
+            select {
+                class: "input",
+                value: "{current}",
+                onchange: move |event| bridge::send_body(ClientBody::HarnessCommand {
+                    harness: id,
+                    op: HarnessOp::SetPrefs {
+                        permission_mode: event.value(),
+                        model_override: override_model.clone(),
+                    },
+                }),
+                option {
+                    value: "",
+                    selected: current.is_empty(),
+                    "CLI default"
+                }
+                for mode in modes {
+                    option {
+                        value: "{mode}",
+                        selected: current == mode,
+                        "{mode}"
+                    }
+                }
+            }
+            if id == HarnessId::Claude {
+                p { class: "menu-note",
+                    "Scoped to the active project; may be refused when running as root."
+                }
             }
         }
     }

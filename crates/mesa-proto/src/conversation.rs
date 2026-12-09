@@ -98,6 +98,49 @@ impl ThinkingLevel {
     }
 }
 
+/// Palette selected in Settings, persisted in `app_meta` and replayed to the UI.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum AppearanceMode {
+    #[default]
+    Dark,
+    Light,
+    System,
+}
+
+impl AppearanceMode {
+    /// Every mode in selector order (Dark is the frame-0 default).
+    pub const ALL: [Self; 3] = [Self::Dark, Self::Light, Self::System];
+
+    /// Stable lowercase value persisted in SQLite, localStorage and the
+    /// `set_theme` host request.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Dark => "dark",
+            Self::Light => "light",
+            Self::System => "system",
+        }
+    }
+
+    /// Parse a persisted or wire value, returning `None` for unknown inputs.
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim() {
+            "dark" => Some(Self::Dark),
+            "light" => Some(Self::Light),
+            "system" => Some(Self::System),
+            _ => None,
+        }
+    }
+
+    /// Compact label used by the three-segment Settings control.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Dark => "Dark",
+            Self::Light => "Light",
+            Self::System => "System",
+        }
+    }
+}
+
 /// Author of a chat message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum MessageRole {
@@ -391,6 +434,9 @@ pub struct HarnessInfo {
     pub model_override: String,
     pub installed: bool,
     pub login_url: String,
+    /// Models advertised by the CLI itself (`agy models`), cached in SQLite.
+    /// Never a closed hard-coded list: an unknown future slug appears here.
+    pub discovered_models: Vec<HarnessModelEntry>,
 }
 
 impl HarnessInfo {
@@ -422,7 +468,8 @@ impl HarnessInfo {
         }
     }
 
-    /// Curated models for this harness, plus a unique non-empty override.
+    /// Curated models for this harness, every dynamically discovered slug and
+    /// a unique non-empty override.
     pub fn picker_models(&self) -> Vec<String> {
         let mut models: Vec<String> = match self.id {
             HarnessId::Agy => vec!["default".to_owned()],
@@ -431,12 +478,272 @@ impl HarnessInfo {
                 .map(str::to_owned)
                 .collect(),
         };
+        for entry in &self.discovered_models {
+            let slug = entry.slug.trim();
+            if !slug.is_empty() && !models.iter().any(|model| model == slug) {
+                models.push(slug.to_owned());
+            }
+        }
         let override_model = self.model_override.trim();
         if !override_model.is_empty() && !models.iter().any(|m| m == override_model) {
             models.push(override_model.to_owned());
         }
         models
     }
+}
+
+/// One model slug advertised by a hosted CLI (`agy models`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HarnessModelEntry {
+    pub slug: String,
+    pub display_name: String,
+}
+
+/// One selectable thinking level of a [`GroupedHarnessModel`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HarnessModelVariant {
+    /// Canonical level (`low`, `medium`, `high`, `xhigh`), or empty when the
+    /// model carries no thinking suffix at all.
+    pub level: String,
+    pub slug: String,
+}
+
+/// A base model plus every thinking level the CLI advertises for it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GroupedHarnessModel {
+    pub base_slug: String,
+    pub display_name: String,
+    pub variants: Vec<HarnessModelVariant>,
+}
+
+/// Thinking-level suffixes recognised on a discovered slug, longest first so
+/// `-xhigh` is never read as `-high`.
+const LEVEL_SUFFIXES: [(&str, &str); 4] = [
+    ("-xhigh", "xhigh"),
+    ("-high", "high"),
+    ("-medium", "medium"),
+    ("-low", "low"),
+];
+
+/// Canonical thinking-level order, weakest first.
+pub const THINKING_LEVELS: [&str; 4] = ["low", "medium", "high", "xhigh"];
+
+/// Split a `-low`/`-medium`/`-high`/`-xhigh` suffix off a discovered slug.
+fn split_level_suffix(slug: &str) -> Option<(&str, &'static str)> {
+    for (suffix, level) in LEVEL_SUFFIXES {
+        if let Some(base) = slug.strip_suffix(suffix) {
+            let base = base.trim_end_matches(['-', '_', '.']);
+            if !base.is_empty() {
+                return Some((base, level));
+            }
+        }
+    }
+    None
+}
+
+/// Map one display-name token to a canonical level, ignoring case/punctuation.
+fn level_token(token: &str) -> Option<&'static str> {
+    let cleaned: String = token
+        .trim()
+        .trim_matches(|c: char| !c.is_alphanumeric())
+        .to_ascii_lowercase();
+    match cleaned.as_str() {
+        "low" => Some("low"),
+        "med" | "medium" => Some("medium"),
+        "high" => Some("high"),
+        "xhigh" | "x-high" | "extra-high" => Some("xhigh"),
+        _ => None,
+    }
+}
+
+/// Strip a trailing `(High)` / bare `High` annotation from a display name.
+fn clean_display_name(name: &str) -> String {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let strip = |head: &str| {
+        let head = head.trim_end_matches(is_name_separator);
+        head.trim_end().to_owned()
+    };
+    if let Some(open) = trimmed.rfind('(') {
+        if trimmed.ends_with(')') && level_token(&trimmed[open + 1..trimmed.len() - 1]).is_some() {
+            let head = strip(&trimmed[..open]);
+            if !head.is_empty() {
+                return head;
+            }
+        }
+    }
+    if let Some(index) = trimmed
+        .char_indices()
+        .rev()
+        .find(|(_, ch)| ch.is_whitespace())
+        .map(|(index, _)| index)
+    {
+        if level_token(&trimmed[index + 1..]).is_some() {
+            let head = strip(&trimmed[..index]);
+            if !head.is_empty() {
+                return head;
+            }
+        }
+    }
+    trimmed.to_owned()
+}
+
+/// Characters that separate a model name from a trailing level annotation.
+fn is_name_separator(c: char) -> bool {
+    matches!(c, '-' | '·' | ':' | '–' | '—') || c.is_whitespace()
+}
+
+/// Display rank of a variant level; ungrouped variants sort last.
+fn level_rank(level: &str) -> usize {
+    match level {
+        "low" => 0,
+        "medium" => 1,
+        "high" => 2,
+        "xhigh" => 3,
+        _ => 4,
+    }
+}
+
+/// Fold `<base>-low|medium|high|xhigh` slugs into one entry per base model.
+///
+/// Models without a thinking suffix stay as a single ungrouped entry whose
+/// only variant has an empty level, so a future CLI model is always visible.
+pub fn group_harness_models(entries: &[HarnessModelEntry]) -> Vec<GroupedHarnessModel> {
+    let mut groups: Vec<GroupedHarnessModel> = Vec::new();
+    for entry in entries {
+        let slug = entry.slug.trim();
+        if slug.is_empty() {
+            continue;
+        }
+        let (base_slug, level) = match split_level_suffix(slug) {
+            Some((base, level)) => (base, level),
+            None => (slug, ""),
+        };
+        let display_name = clean_display_name(&entry.display_name);
+        let display_name = if display_name.is_empty() {
+            base_slug.to_owned()
+        } else {
+            display_name
+        };
+        let variant = HarnessModelVariant {
+            level: level.to_owned(),
+            slug: slug.to_owned(),
+        };
+        match groups.iter_mut().find(|group| group.base_slug == base_slug) {
+            Some(group) => {
+                if !group.variants.iter().any(|v| v.slug == variant.slug) {
+                    group.variants.push(variant);
+                }
+            }
+            None => groups.push(GroupedHarnessModel {
+                base_slug: base_slug.to_owned(),
+                display_name,
+                variants: vec![variant],
+            }),
+        }
+    }
+    for group in &mut groups {
+        group.variants.sort_by_key(|variant| level_rank(&variant.level));
+    }
+    groups
+}
+
+/// Exact level when the base model supports it, else the closest lower one,
+/// else the first variant (`xhigh` → `high` → `medium` → …).
+pub fn resolve_grouped_slug(group: &GroupedHarnessModel, preferred_level: &str) -> String {
+    let preferred = preferred_level.trim().to_ascii_lowercase();
+    let find = |level: &str| {
+        group
+            .variants
+            .iter()
+            .find(|variant| variant.level == level)
+            .map(|variant| variant.slug.clone())
+    };
+    if let Some(slug) = find(&preferred) {
+        return slug;
+    }
+    if let Some(index) = THINKING_LEVELS.iter().position(|level| *level == preferred) {
+        for level in THINKING_LEVELS.iter().take(index).rev() {
+            if let Some(slug) = find(level) {
+                return slug;
+            }
+        }
+        for level in THINKING_LEVELS.iter().skip(index + 1) {
+            if let Some(slug) = find(level) {
+                return slug;
+            }
+        }
+    }
+    group
+        .variants
+        .first()
+        .map(|variant| variant.slug.clone())
+        .unwrap_or_default()
+}
+
+/// Title-case label for one canonical level (`Low`, `Medium`, `High`, `XHigh`).
+pub fn thinking_level_label(level: &str) -> &'static str {
+    match level {
+        "low" => "Low",
+        "medium" => "Medium",
+        "high" => "High",
+        "xhigh" => "XHigh",
+        _ => "",
+    }
+}
+
+/// Compact pill label for one canonical level (`Low`, `Med`, `High`, `XHigh`).
+pub fn thinking_level_pill(level: &str) -> &'static str {
+    match level {
+        "low" => "Low",
+        "medium" => "Med",
+        "high" => "High",
+        "xhigh" => "XHigh",
+        _ => "",
+    }
+}
+
+/// Friendly picker label: `Default`, `"<Display Name> · <Level>"` for a
+/// thinking variant, or the plain display name for an ungrouped model.
+pub fn format_harness_model_label(entries: &[HarnessModelEntry], slug: &str) -> String {
+    let slug = slug.trim();
+    if slug.is_empty() {
+        return String::new();
+    }
+    if slug == "default" {
+        return "Default".to_owned();
+    }
+    for group in group_harness_models(entries) {
+        let found = group.variants.iter().find(|v| v.slug == slug);
+        if let Some(variant) = found {
+            if variant.level.is_empty() {
+                return group.display_name.clone();
+            }
+            let display = group.display_name.clone();
+            let level = thinking_level_label(&variant.level);
+            return format!("{display} · {level}");
+        }
+    }
+    slug.to_owned()
+}
+
+/// Real reasoning text only: blank lines and legacy `▸ system_message`
+/// markers are dropped, and no real reasoning collapses to an empty string.
+pub fn clean_thinking_text(raw: &str) -> String {
+    let mut kept: Vec<&str> = Vec::new();
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with("▸ system_message") {
+            continue;
+        }
+        if trimmed == "system_message" {
+            continue;
+        }
+        kept.push(trimmed);
+    }
+    kept.join("\n")
 }
 
 /// A single terminal keystroke forwarded into a managed login PTY.
@@ -557,6 +864,8 @@ pub struct AppSnapshot {
     pub update: UpdateStatus,
     /// Non-secret status of both hosted CLI harnesses.
     pub harnesses: Vec<HarnessInfo>,
+    /// Persisted palette; the UI applies it before the first paint.
+    pub appearance: AppearanceMode,
 }
 
 /// Coalesced text/thinking delta for an in-flight assistant turn.

@@ -1,5 +1,6 @@
 //! SQLite-backed synchronous store with an in-memory delta buffer.
 
+mod harness_models;
 mod harness_prefs;
 mod harness_sessions;
 mod messages;
@@ -18,8 +19,8 @@ use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBe
 
 use crate::clock::now_ms;
 use crate::conversation::{
-    AppData, ChatMessage, ConversationStore, HarnessPrefRow, MessageFinal, MessagePageData,
-    ProjectSummary, ProviderConfig, SessionSummary, ThinkingLevel,
+    AppData, AppearanceMode, ChatMessage, ConversationStore, HarnessModelEntry, HarnessPrefRow,
+    MessageFinal, MessagePageData, ProjectSummary, ProviderConfig, SessionSummary, ThinkingLevel,
 };
 use crate::error::StoreError;
 use crate::proc_event::{ProcEvent, ProcEventKind};
@@ -387,5 +388,34 @@ impl ConversationStore for SqliteStore {
 
     fn set_harness_pref(&mut self, pref: &HarnessPrefRow, at_ms: u64) -> Result<(), StoreError> {
         self.set_harness_pref_impl(pref, at_ms)
+    }
+
+    fn harness_models(&self, harness: &str) -> Result<Vec<HarnessModelEntry>, StoreError> {
+        self.harness_models_impl(harness)
+    }
+
+    fn replace_harness_models(
+        &mut self,
+        harness: &str,
+        models: &[HarnessModelEntry],
+        at_ms: u64,
+    ) -> Result<(), StoreError> {
+        self.replace_harness_models_impl(harness, models, at_ms)
+    }
+
+    fn get_meta(&self, key: &str) -> Result<Option<String>, StoreError> {
+        self.get_meta_impl(key)
+    }
+
+    fn set_meta(&mut self, key: &str, value: Option<&str>) -> Result<(), StoreError> {
+        self.set_meta_impl(key, value)
+    }
+
+    fn appearance(&self) -> Result<AppearanceMode, StoreError> {
+        self.appearance_impl()
+    }
+
+    fn set_appearance(&mut self, mode: AppearanceMode) -> Result<(), StoreError> {
+        self.set_appearance_impl(mode)
     }
 }

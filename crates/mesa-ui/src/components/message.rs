@@ -39,7 +39,10 @@ fn assistant_content(view: &MessageView, mut overlay: Signal<Overlay>) -> Elemen
     let msg = &view.msg;
     let streaming = msg.status == MessageStatus::Streaming;
     let empty = msg.content.is_empty();
-    let thinking = !msg.thinking.is_empty();
+    // Blank lines and legacy `▸ system_message` markers are not reasoning, so
+    // an assistant turn with no real thinking hides the header entirely.
+    let thinking_text = mesa_proto::clean_thinking_text(&msg.thinking);
+    let thinking = !thinking_text.is_empty();
     let tail = streaming.then(|| view.doc.tail_view());
     let stopped = msg.status == MessageStatus::Cancelled;
     let error = msg.error_text.clone();
@@ -58,7 +61,7 @@ fn assistant_content(view: &MessageView, mut overlay: Signal<Overlay>) -> Elemen
                     summary {
                         if streaming && empty { "Thinking…" } else { "Thinking" }
                     }
-                    div { class: "thinking-body", "{msg.thinking}" }
+                    div { class: "thinking-body", "{thinking_text}" }
                 }
             }
             div { class: "md",

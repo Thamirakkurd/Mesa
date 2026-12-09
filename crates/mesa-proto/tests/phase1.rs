@@ -136,6 +136,7 @@ fn sample_snapshot() -> AppSnapshot {
             model_override: String::new(),
             installed: true,
             login_url: String::new(),
+            discovered_models: Vec::new(),
         }],
         health: ProcHealth {
             daemon_pid: 100,
@@ -160,6 +161,7 @@ fn sample_snapshot() -> AppSnapshot {
             ..ProcHealth::default()
         },
         daemon_sha: "abc123def456".to_owned(),
+        appearance: AppearanceMode::Dark,
     }
 }
 
@@ -235,6 +237,9 @@ fn phase1_client_variants_round_trip() {
         delete_files: false,
     });
     roundtrip_client(ClientBody::InstallUbuntuRootfs { force: true });
+    for mode in AppearanceMode::ALL {
+        roundtrip_client(ClientBody::SetAppearance { mode });
+    }
     roundtrip_client(ClientBody::BootstrapToolchain);
     roundtrip_client(ClientBody::SetGitPat {
         pat: "ghp_example".to_owned(),
@@ -625,4 +630,86 @@ fn harness_picker_includes_installed_but_unverified_harnesses() {
         expected(&["default", "sonnet", "opus", "haiku", "hy4"])
     );
     assert_eq!(HarnessId::Claude.picker_label(), "Claude Code");
+}
+
+#[test]
+fn appearance_mode_round_trips_and_parses() {
+    for mode in AppearanceMode::ALL {
+        assert_eq!(AppearanceMode::parse(mode.as_str()), Some(mode));
+    }
+    assert_eq!(AppearanceMode::default(), AppearanceMode::Dark);
+    assert_eq!(
+        AppearanceMode::parse("  Light "),
+        Some(AppearanceMode::Light)
+    );
+    assert_eq!(AppearanceMode::parse("sepia"), None);
+    assert_eq!(AppearanceMode::System.as_str(), "system");
+    assert_eq!(AppearanceMode::Light.label(), "Light");
+    roundtrip_daemon(DaemonBody::AppSnapshot(AppSnapshot {
+        appearance: AppearanceMode::System,
+        ..sample_snapshot()
+    }));
+}
+
+#[test]
+fn clean_thinking_text_suppresses_empty_and_legacy_markers() {
+    assert_eq!(clean_thinking_text(""), "");
+    assert_eq!(clean_thinking_text("  \n\t\n"), "");
+    assert_eq!(clean_thinking_text("▸ system_message"), "");
+    assert_eq!(clean_thinking_text("system_message"), "");
+    let mixed = clean_thinking_text("\n  \nWeighing options\n▸ system_message\nSecond line\n");
+    assert_eq!(mixed, "Weighing options\nSecond line");
+    let padded = clean_thinking_text("  indented reasoning  ");
+    assert_eq!(padded, "indented reasoning");
+}
+
+#[test]
+fn discovered_models_survive_the_wire_and_extend_the_picker() {
+    let entries = vec![
+        HarnessModelEntry {
+            slug: "gemini-4-neon-low".to_owned(),
+            display_name: "Gemini 4 Neon (Low)".to_owned(),
+        },
+        HarnessModelEntry {
+            slug: "gemini-4-neon-xhigh".to_owned(),
+            display_name: "Gemini 4 Neon (XHigh)".to_owned(),
+        },
+        HarnessModelEntry {
+            slug: "future-model-9".to_owned(),
+            display_name: "Future Model 9".to_owned(),
+        },
+    ];
+    let agy = HarnessInfo {
+        id: HarnessId::Agy,
+        installed: true,
+        state: HarnessState::Ready,
+        discovered_models: entries.clone(),
+        ..HarnessInfo::default()
+    };
+    // An unknown future slug is equally selectable: no closed list is kept.
+    let picker = agy.picker_models();
+    assert_eq!(picker.len(), 4);
+    assert_eq!(picker[0], "default");
+    assert_eq!(picker[1], "gemini-4-neon-low");
+    assert_eq!(picker[2], "gemini-4-neon-xhigh");
+    assert_eq!(picker[3], "future-model-9");
+
+    let groups = group_harness_models(&entries);
+    assert_eq!(groups.len(), 2);
+    assert_eq!(groups[0].display_name, "Gemini 4 Neon");
+    assert_eq!(groups[0].variants.len(), 2);
+    assert_eq!(
+        resolve_grouped_slug(&groups[0], "medium"),
+        "gemini-4-neon-low"
+    );
+    let neon = format_harness_model_label(&entries, "gemini-4-neon-xhigh");
+    assert_eq!(neon, "Gemini 4 Neon · XHigh");
+    let future = format_harness_model_label(&entries, "future-model-9");
+    assert_eq!(future, "Future Model 9");
+    assert_eq!(format_harness_model_label(&entries, "default"), "Default");
+
+    roundtrip_daemon(DaemonBody::AppSnapshot(AppSnapshot {
+        harnesses: vec![agy],
+        ..sample_snapshot()
+    }));
 }

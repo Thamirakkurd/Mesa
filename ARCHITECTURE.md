@@ -72,9 +72,10 @@ WebView storage. See [`docs/PHASE1.md`](docs/PHASE1.md) for the on-device runboo
   SUCCESS result wins over a non-zero teardown exit.
 
 `Transport::host_request` carries non-secret host actions (`install_update`,
-`open_url`) through `onHostRequest` on `MesaService` into `PortBridge`; the Kotlin
-side opens only allow-listed HTTPS sign-in URLs in a dark Custom Tab. No tokens
-or codes travel over this path.
+`open_url`, `set_theme`) through `onHostRequest` on `MesaService` into
+`PortBridge`; the Kotlin side opens only allow-listed HTTPS sign-in URLs in a
+dark Custom Tab and flips the transparent system bar icons for the selected
+palette. No tokens or codes travel over this path.
 
 `mesa-core` stays synchronous. Schema V5 adds
 `harness_sessions(session_id, harness, cli_session_id, updated_at_ms)`, keyed to
@@ -82,7 +83,11 @@ sessions with `ON DELETE CASCADE`, so a harness CLI id survives a WebView restar
 and agy's `conversation_id` is resumed with `--conversation`. Schema V6 adds
 `harness_prefs(harness, permission_mode, model_override, updated_at_ms)`, the
 SQLite source of truth for the Providers & Models permission-mode and model
-overrides (imported once from legacy JSON). No secret value is persisted.
+overrides (imported once from legacy JSON). Schema V7 adds
+`harness_models(harness, slug, display_name, sort_order, updated_at_ms)`, the
+cached `agy models` listing in the CLI's own order, so the picker is populated
+before the first quiet probe returns; the Dark/Light/System palette is one
+`app_meta` key. No secret value is persisted.
 
 CI builds versioned, signed APKs from `MESA_KEYSTORE_B64` /
 `MESA_KEYSTORE_PASS` / `MESA_KEY_ALIAS` / `MESA_KEY_PASS`, verifies the signature

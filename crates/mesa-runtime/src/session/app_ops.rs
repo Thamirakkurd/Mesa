@@ -6,8 +6,8 @@
 
 use mesa_core::{new_id, now_ms, AppData, MessagePageData, ProviderConfig};
 use mesa_proto::{
-    is_chat_provider, is_known_provider, AppSnapshot, ClientBody, DaemonBody, MessagePage,
-    MessageStatus, Notice, ProviderInfo, SessionSummary, ThinkingLevel,
+    is_chat_provider, is_known_provider, AppSnapshot, AppearanceMode, ClientBody, DaemonBody,
+    MessagePage, MessageStatus, Notice, ProviderInfo, SessionSummary, ThinkingLevel,
 };
 use tokio::sync::oneshot;
 
@@ -54,6 +54,7 @@ impl Session {
             has_git_pat: self.shared.has_provider_key("git_pat"),
             update: self.update.clone(),
             harnesses: self.harnesses.to_vec(),
+            appearance: self.appearance,
         };
         self.emit(DaemonBody::AppSnapshot(snapshot)).await;
     }
@@ -61,29 +62,7 @@ impl Session {
     /// Dispatch a Phase 1 control body; Spike 1/2 bodies are handled elsewhere.
     pub(super) async fn on_app_command(&mut self, body: ClientBody) {
         match body {
-            ClientBody::ListSessions => self.send_app_snapshot().await,
-            ClientBody::CreateSession {
-                title,
-                provider_id,
-                model_id,
-                thinking_level,
-            } => {
-                self.create_session(title, provider_id, model_id, thinking_level)
-                    .await;
-                self.send_app_snapshot().await;
-            }
-            ClientBody::SelectSession { session_id } => {
-                self.select_session(session_id);
-                self.send_app_snapshot().await;
-            }
-            ClientBody::DeleteSession { session_id } => {
-                // Cancel the stream first; the writer cascades the rows.
-                self.drop_session_generations(&session_id);
-                self.conv(ConvCmd::DeleteSession { id: session_id });
-                self.send_app_snapshot().await;
-            }
-            ClientBody::RenameSession { session_id, title } => {
-                self.rename_session(session_id, title);
+            ClientBody::ListSessions | ClientBody::ListProjects => {
                 self.send_app_snapshot().await;
             }
             ClientBody::SaveProviderConfig {
@@ -113,6 +92,41 @@ impl Session {
             ClientBody::RefreshProviderModels { provider_id } => {
                 self.refresh_models(provider_id).await;
             }
+            ClientBody::HarnessCommand { harness, op } => {
+                self.harness_command(harness, op).await;
+            }
+            ClientBody::SetAppearance { mode } => self.set_appearance(mode).await,
+            other => self.on_conversation_command(other).await,
+        }
+    }
+
+    /// Session, project, git, rootfs and updater commands.
+    async fn on_conversation_command(&mut self, body: ClientBody) {
+        match body {
+            ClientBody::CreateSession {
+                title,
+                provider_id,
+                model_id,
+                thinking_level,
+            } => {
+                self.create_session(title, provider_id, model_id, thinking_level)
+                    .await;
+                self.send_app_snapshot().await;
+            }
+            ClientBody::SelectSession { session_id } => {
+                self.select_session(session_id);
+                self.send_app_snapshot().await;
+            }
+            ClientBody::DeleteSession { session_id } => {
+                // Cancel the stream first; the writer cascades the rows.
+                self.drop_session_generations(&session_id);
+                self.conv(ConvCmd::DeleteSession { id: session_id });
+                self.send_app_snapshot().await;
+            }
+            ClientBody::RenameSession { session_id, title } => {
+                self.rename_session(session_id, title);
+                self.send_app_snapshot().await;
+            }
             ClientBody::LoadOlderMessages {
                 session_id,
                 before_message_id,
@@ -140,7 +154,6 @@ impl Session {
                     .await;
                 self.send_app_snapshot().await;
             }
-            ClientBody::ListProjects => self.send_app_snapshot().await,
             ClientBody::CreateProject { name } => {
                 self.create_project(name).await;
             }
@@ -162,10 +175,36 @@ impl Session {
             ClientBody::CheckForUpdate => self.check_for_update().await,
             ClientBody::DownloadUpdate => self.download_update().await,
             ClientBody::InstallUpdate => self.install_update().await,
-            ClientBody::HarnessCommand { harness, op } => {
-                self.harness_command(harness, op).await;
-            }
             _ => {}
+        }
+    }
+
+    /// Persist the palette, mirror it onto the host system bars and republish.
+    async fn set_appearance(&mut self, mode: AppearanceMode) {
+        self.appearance = mode;
+        self.conv(ConvCmd::SetAppearance(mode));
+        self.push_host_theme();
+        self.send_app_snapshot().await;
+    }
+
+    /// Load the persisted palette once on cold start. The host request keeps
+    /// the status/navigation icons in sync after a daemon restart.
+    pub(super) async fn load_appearance(&mut self) {
+        let (reply, receiver) = oneshot::channel();
+        self.conv(ConvCmd::LoadAppearance { reply });
+        match receiver.await {
+            Ok(Ok(mode)) => self.appearance = mode,
+            Ok(Err(err)) => log::error!("appearance load failed: {err}"),
+            Err(_) => log::error!("appearance receiver was dropped"),
+        }
+        self.push_host_theme();
+    }
+
+    /// Ask the Android shell to flip its system bar icons; no dim or scrim.
+    pub(super) fn push_host_theme(&self) {
+        let host = &self.shared.transport;
+        if let Err(err) = host.host_request("set_theme", self.appearance.as_str()) {
+            log::error!("theme host request failed: {err}");
         }
     }
 

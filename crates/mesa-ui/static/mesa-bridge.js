@@ -46,13 +46,60 @@
     ptyBytesPerSec: 0,
     pinned: {},
     ctrlArmed: false,
-    imeAnimating: false
+    imeAnimating: false,
+    appearance: 'dark'
   };
 
   var framesAtSample = 0;
   var ptyBytesAtSample = 0;
   var rafCount = 0;
   var sampleAt = 0;
+
+  /* ---- appearance ------------------------------------------------------ */
+  // Runs synchronously while <head> is parsed, so frame 0 is already dark (or
+  // light, once chosen) and the WebView never flashes the wrong palette.
+  var APPEARANCE_KEY = 'mesa.appearance';
+  var appearanceMedia = window.matchMedia
+    ? window.matchMedia('(prefers-color-scheme: light)') : null;
+
+  function readAppearance() {
+    try {
+      var value = window.localStorage.getItem(APPEARANCE_KEY);
+      if (value === 'light' || value === 'system' || value === 'dark') {
+        return value;
+      }
+    } catch (ignored) { /* storage can be unavailable */ }
+    return 'dark';
+  }
+
+  function resolvedTheme(mode) {
+    if (mode === 'system') {
+      return appearanceMedia && appearanceMedia.matches ? 'light' : 'dark';
+    }
+    return mode === 'light' ? 'light' : 'dark';
+  }
+
+  function applyAppearance(mode) {
+    var next = mode === 'light' || mode === 'system' ? mode : 'dark';
+    state.appearance = next;
+    document.documentElement.dataset.theme = resolvedTheme(next);
+    document.documentElement.dataset.appearance = next;
+  }
+
+  function setAppearance(mode) {
+    applyAppearance(mode);
+    try {
+      window.localStorage.setItem(APPEARANCE_KEY, state.appearance);
+    } catch (ignored) { /* storage can be unavailable */ }
+  }
+
+  applyAppearance(readAppearance());
+
+  if (appearanceMedia && appearanceMedia.addEventListener) {
+    appearanceMedia.addEventListener('change', function () {
+      if (state.appearance === 'system') applyAppearance('system');
+    });
+  }
 
   /* ---- horizontal code-block touch scrolling -------------------------- */
   // Android WebView and the drawer edge-swipe handler both watch touchmove at
@@ -562,6 +609,7 @@
     setInsets: setInsets,
     loadPref: loadPref,
     savePref: savePref,
+    setAppearance: setAppearance,
     fps: function () { return state.fps; },
     msgPerSec: function () { return state.msgPerSec; },
     ptyBytesPerSec: function () { return state.ptyBytesPerSec; },

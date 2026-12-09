@@ -34,9 +34,10 @@ if ! grep -q 'mesa-bridge.js' "$INDEX"; then
   TMP="$(mktemp)"
   trap 'rm -f "$INJECT" "$TMP"' EXIT
   cat > "$INJECT" <<'EOF'
-    <meta name="color-scheme" content="dark">
+    <meta name="color-scheme" content="dark light">
     <meta name="theme-color" content="#0D0F10">
-    <style>html,body{background:#0D0F10;margin:0}</style>
+    <script>try{var m=localStorage.getItem('mesa.appearance');if(m==='light'||(m==='system'&&matchMedia('(prefers-color-scheme: light)').matches)){document.documentElement.dataset.theme='light'}}catch(e){}</script>
+    <style>html,body{background:#0D0F10;margin:0}html[data-theme=light],html[data-theme=light] body{background:#F6F7F7}</style>
     <link rel="stylesheet" href="/assets/static/xterm.css">
     <link rel="stylesheet" href="/assets/static/mesa.css">
     <script src="/assets/static/xterm.js"></script>

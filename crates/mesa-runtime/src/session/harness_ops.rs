@@ -83,7 +83,11 @@ impl Session {
     /// Dispatch one UI action; every branch is non-blocking.
     pub(super) async fn harness_command(&mut self, id: HarnessId, op: HarnessOp) {
         match op {
-            HarnessOp::Refresh => self.refresh_harness_async(id).await,
+            HarnessOp::Refresh => {
+                self.refresh_harness_async(id).await;
+                // A manual refresh also re-reads the CLI's own model table.
+                self.spawn_harness_model_discovery(id);
+            }
             HarnessOp::Install => self.install_harness(id),
             HarnessOp::StartLogin => self.start_harness_login(id),
             HarnessOp::OpenLoginUrl => self.open_harness_url(id).await,
@@ -281,6 +285,41 @@ impl Session {
 
     pub(super) async fn emit_harnesses(&self) {
         self.send_app_snapshot().await;
+    }
+
+    /// Load the cached CLI model discovery rows once on cold start.
+    pub(super) async fn load_harness_models(&mut self) {
+        for id in [HarnessId::Agy, HarnessId::Claude] {
+            let (reply, receiver) = oneshot::channel();
+            self.conv(ConvCmd::LoadHarnessModels {
+                harness: id.as_str().to_owned(),
+                reply,
+            });
+            match receiver.await {
+                Ok(Ok(models)) => self.harness_info_mut(id).discovered_models = models,
+                Ok(Err(err)) => log::error!("harness models load failed: {err}"),
+                Err(_) => log::error!("harness models receiver was dropped"),
+            }
+        }
+    }
+
+    /// Re-discover the CLI's model list in the background.
+    ///
+    /// Runs quietly through `spawn_blocking`: no line is ever forwarded to the
+    /// Setup log, so a missing or hung CLI cannot look like an install failure.
+    pub(super) fn spawn_harness_model_discovery(&mut self, id: HarnessId) {
+        if id != HarnessId::Agy || !self.harness_installed(id) {
+            return;
+        }
+        let Some(launcher) = self.shared.launcher() else {
+            return;
+        };
+        let tx = self.aux_tx.clone();
+        tokio::spawn(async move {
+            if let Some(models) = harness::probe_agy_models(&launcher).await {
+                let _ = tx.send(AuxEvent::HarnessModelsDiscovered { id, models });
+            }
+        });
     }
 }
 

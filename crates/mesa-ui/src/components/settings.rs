@@ -5,7 +5,7 @@
 
 use dioxus::prelude::*;
 use gloo_timers::future::TimeoutFuture;
-use mesa_proto::{ClientBody, ProviderInfo};
+use mesa_proto::{AppearanceMode, ClientBody, ProviderInfo};
 
 use crate::app_model::AppModel;
 use crate::bridge;
@@ -21,14 +21,33 @@ const TEXTAREA_STYLE: &str = concat!(
 );
 
 #[component]
-pub fn SettingsSheet(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Element {
+pub fn SettingsSheet(mut app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Element {
     let providers = app.read().providers.clone();
     let notice = app.read().notice.clone();
+    let appearance = app.read().appearance;
+    let modes: Vec<(AppearanceMode, &'static str, bool)> = AppearanceMode::ALL
+        .into_iter()
+        .map(|mode| (mode, mode.label(), mode == appearance))
+        .collect();
     rsx! {
         Sheet {
             title: "Providers & Models".to_string(),
             on_close: move |_| overlay.set(Overlay::None),
             div { class: "settings-sheet",
+                div { class: "menu-group",
+                    div { class: "menu-group-title", "Appearance" }
+                    div { class: "pill-row",
+                        for (mode, label, active) in modes {
+                            button {
+                                key: "{label}",
+                                class: if active { "level-pill on" } else { "level-pill" },
+                                r#type: "button",
+                                onclick: move |_| app.write().set_appearance(mode),
+                                "{label}"
+                            }
+                        }
+                    }
+                }
                 p { class: "menu-group-title",
                     "Keys live in AndroidKeyStore — never in SQLite or the WebView."
                 }

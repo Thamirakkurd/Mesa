@@ -19,7 +19,8 @@ use std::sync::mpsc::Sender as StdSender;
 use std::sync::Arc;
 
 use mesa_proto::{
-    GitResult, HarnessId, HarnessInfo, HarnessLog, RootfsProgress, UpdateStatus, SHELL_STREAM_ID,
+    AppearanceMode, GitResult, HarnessId, HarnessInfo, HarnessLog, HarnessModelEntry,
+    RootfsProgress, UpdateStatus, SHELL_STREAM_ID,
 };
 use tokio::sync::mpsc::{self, Receiver, UnboundedReceiver, UnboundedSender};
 use tokio::time::{interval_at, Instant, MissedTickBehavior};
@@ -102,6 +103,8 @@ pub struct Session {
     harness_urls: HashMap<HarnessId, String>,
     /// Non-secret CLI preferences loaded from SQLite (legacy JSON imported once).
     harness_prefs: harness_ops::HarnessPrefs,
+    /// Persisted Dark/Light/System palette replayed in every snapshot.
+    appearance: AppearanceMode,
     /// Lazily built HTTP client, cheap to clone for each turn.
     http: Option<reqwest::Client>,
     last_run_id: u64,
@@ -168,6 +171,11 @@ pub(crate) enum AuxEvent {
         id: HarnessId,
         signed_in: bool,
     },
+    /// Quietly discovered CLI models (`agy models`) to cache and publish.
+    HarnessModelsDiscovered {
+        id: HarnessId,
+        models: Vec<HarnessModelEntry>,
+    },
 }
 
 /// Mutable state for one in-flight assistant turn, owned by the actor.
@@ -214,6 +222,7 @@ impl Session {
             harness_logins: HashMap::new(),
             harness_urls: HashMap::new(),
             harness_prefs,
+            appearance: AppearanceMode::default(),
             http: None,
             last_run_id: 0,
             pty: PtyState::new(0),
@@ -272,7 +281,12 @@ impl Session {
         }
         // SQLite is authoritative; only a fresh database imports legacy JSON.
         self.load_harness_prefs().await;
+        self.load_appearance().await;
+        // The cached model list keeps the picker populated before the first
+        // quiet `agy models` probe returns.
+        self.load_harness_models().await;
         self.refresh_all_harnesses();
+        self.spawn_harness_model_discovery(HarnessId::Agy);
 
         loop {
             tokio::select! {

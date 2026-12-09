@@ -6,8 +6,8 @@
 //! persisted or sent to the UI.
 
 pub use mesa_proto::{
-    ChatMessage, MessageRole, MessageStatus, ProjectSummary, ProviderConfig, SessionSummary,
-    ThinkingLevel,
+    AppearanceMode, ChatMessage, HarnessModelEntry, MessageRole, MessageStatus, ProjectSummary,
+    ProviderConfig, SessionSummary, ThinkingLevel,
 };
 
 use crate::error::StoreError;
@@ -189,4 +189,27 @@ pub trait ConversationStore {
 
     /// Upsert one harness's non-secret CLI preferences.
     fn set_harness_pref(&mut self, pref: &HarnessPrefRow, at_ms: u64) -> Result<(), StoreError>;
+
+    /// Cached CLI model discovery for one harness, in the CLI's order.
+    fn harness_models(&self, harness: &str) -> Result<Vec<HarnessModelEntry>, StoreError>;
+
+    /// Replace the cached model rows for one harness atomically.
+    fn replace_harness_models(
+        &mut self,
+        harness: &str,
+        models: &[HarnessModelEntry],
+        at_ms: u64,
+    ) -> Result<(), StoreError>;
+
+    /// Read one `app_meta` string setting.
+    fn get_meta(&self, key: &str) -> Result<Option<String>, StoreError>;
+
+    /// Upsert one `app_meta` string setting, or delete it for `None`.
+    fn set_meta(&mut self, key: &str, value: Option<&str>) -> Result<(), StoreError>;
+
+    /// Persisted palette, defaulting to `Dark` when the key is absent.
+    fn appearance(&self) -> Result<AppearanceMode, StoreError>;
+
+    /// Persist the selected palette.
+    fn set_appearance(&mut self, mode: AppearanceMode) -> Result<(), StoreError>;
 }

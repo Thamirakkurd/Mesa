@@ -3,9 +3,9 @@
 use std::collections::HashSet;
 
 use mesa_core::{
-    new_id, ChatMessage, ConversationStore, MessageFinal, MessageRole, MessageStatus,
-    ProjectSummary, ProviderConfig, SessionSummary, SqliteStore, Store, ThinkingLevel,
-    INTERRUPTED_TEXT, SCHEMA_VERSION,
+    new_id, AppearanceMode, ChatMessage, ConversationStore, HarnessModelEntry, MessageFinal,
+    MessageRole, MessageStatus, ProjectSummary, ProviderConfig, SessionSummary, SqliteStore, Store,
+    ThinkingLevel, INTERRUPTED_TEXT, SCHEMA_VERSION,
 };
 use mesa_proto::PROVIDER_IDS;
 
@@ -215,7 +215,7 @@ fn deleting_a_project_nulls_its_session_links() {
 #[test]
 fn fresh_store_has_current_version_and_seeded_providers() {
     let store = SqliteStore::open_in_memory().unwrap();
-    assert_eq!(SCHEMA_VERSION, 6);
+    assert_eq!(SCHEMA_VERSION, 7);
     assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
     let configs = store.list_provider_configs().unwrap();
     let ids: Vec<_> = configs.iter().map(|c| c.provider_id.as_str()).collect();
@@ -458,4 +458,68 @@ fn new_ids_are_unique_over_one_thousand_calls() {
     let unique: HashSet<_> = ids.iter().collect();
     assert_eq!(unique.len(), ids.len());
     assert!(ids.iter().all(|id| id.starts_with("sess_")));
+}
+
+#[test]
+fn harness_models_cache_round_trips_in_cli_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("models.sqlite3");
+    let models = vec![
+        HarnessModelEntry {
+            slug: "gemini-4-neon-low".to_owned(),
+            display_name: "Gemini 4 Neon (Low)".to_owned(),
+        },
+        HarnessModelEntry {
+            slug: "gemini-4-neon-xhigh".to_owned(),
+            display_name: "Gemini 4 Neon (XHigh)".to_owned(),
+        },
+        HarnessModelEntry {
+            slug: "gemini-pro-orchestrator-neon".to_owned(),
+            display_name: "Orchestrator".to_owned(),
+        },
+    ];
+    {
+        let mut store = SqliteStore::open(&path).unwrap();
+        assert!(store.harness_models("agy").unwrap().is_empty());
+        store
+            .replace_harness_models("agy", &models, 1_700_000_000_000)
+            .unwrap();
+    }
+    let mut store = SqliteStore::open(&path).unwrap();
+    assert_eq!(store.harness_models("agy").unwrap(), models);
+    assert!(store.harness_models("claude").unwrap().is_empty());
+
+    // A refresh replaces the cache instead of appending to it.
+    store
+        .replace_harness_models("agy", &models[..1], 1_700_000_100_000)
+        .unwrap();
+    assert_eq!(store.harness_models("agy").unwrap(), models[..1].to_vec());
+
+    // Blank slugs are dropped so a malformed line can never become a row.
+    let blank = [HarnessModelEntry {
+        slug: "   ".to_owned(),
+        display_name: "junk".to_owned(),
+    }];
+    store.replace_harness_models("agy", &blank, 2_000).unwrap();
+    assert!(store.harness_models("agy").unwrap().is_empty());
+}
+
+#[test]
+fn appearance_persists_and_defaults_to_dark() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("appearance.sqlite3");
+    {
+        let mut store = SqliteStore::open(&path).unwrap();
+        assert_eq!(store.appearance().unwrap(), AppearanceMode::Dark);
+        store.set_appearance(AppearanceMode::System).unwrap();
+    }
+    let mut store = SqliteStore::open(&path).unwrap();
+    assert_eq!(store.appearance().unwrap(), AppearanceMode::System);
+    store.set_appearance(AppearanceMode::Light).unwrap();
+    assert_eq!(
+        store.get_meta("appearance").unwrap().as_deref(),
+        Some("light")
+    );
+    store.set_meta("appearance", None).unwrap();
+    assert_eq!(store.appearance().unwrap(), AppearanceMode::Dark);
 }

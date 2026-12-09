@@ -5,8 +5,9 @@
 //! always observes the committed state.
 
 use mesa_core::{
-    now_ms, AppData, ChatMessage, ConversationStore, HarnessPrefRow, MessageFinal, MessagePageData,
-    ProjectSummary, ProviderConfig, SessionSummary, StoreError, ThinkingLevel,
+    now_ms, AppData, AppearanceMode, ChatMessage, ConversationStore, HarnessModelEntry,
+    HarnessPrefRow, MessageFinal, MessagePageData, ProjectSummary, ProviderConfig, SessionSummary,
+    StoreError, ThinkingLevel,
 };
 use tokio::sync::oneshot;
 
@@ -89,6 +90,22 @@ pub enum ConvCmd {
     LoadHarnessPrefs {
         reply: oneshot::Sender<Result<Vec<HarnessPrefRow>, StoreError>>,
     },
+    /// Replace the cached `agy models` rows for one harness.
+    ReplaceHarnessModels {
+        harness: String,
+        models: Vec<HarnessModelEntry>,
+    },
+    /// Cached discovery rows for one harness, in the CLI's listing order.
+    LoadHarnessModels {
+        harness: String,
+        reply: oneshot::Sender<Result<Vec<HarnessModelEntry>, StoreError>>,
+    },
+    /// Persist the Dark/Light/System palette.
+    SetAppearance(AppearanceMode),
+    /// Persisted palette, defaulting to `Dark`.
+    LoadAppearance {
+        reply: oneshot::Sender<Result<AppearanceMode, StoreError>>,
+    },
 }
 
 /// Apply one conversation command. Errors are logged without message content.
@@ -143,9 +160,55 @@ pub(crate) fn handle_conv<S: ConversationStore>(store: &mut S, cmd: ConvCmd) {
         ConvCmd::FinalizeMessage(final_message) => {
             log_err("message finalize", store.finalize_message(&final_message));
         }
+        ConvCmd::CreateProject(project) => {
+            log_err("create project", store.create_project(&project));
+        }
+        ConvCmd::SelectProject { id, at_ms } => {
+            log_err("select project", store.set_active_project(Some(&id)));
+            log_err("touch project", store.touch_project(&id, at_ms));
+        }
+        ConvCmd::DeleteProject { id } => {
+            log_err("delete project", store.delete_project(&id));
+        }
+        other => handle_conv_settings(store, other),
+    }
+}
+
+/// Provider config, harness preferences and cached model discovery.
+fn handle_conv_settings<S: ConversationStore>(store: &mut S, cmd: ConvCmd) {
+    match cmd {
         ConvCmd::SaveProviderConfig(config) => {
             log_err("provider config save", store.save_provider_config(&config));
         }
+        ConvCmd::SetHarnessSession {
+            session_id,
+            harness,
+            cli_session_id,
+        } => {
+            log_err(
+                "harness session save",
+                store.set_harness_session(&session_id, &harness, &cli_session_id, now_ms()),
+            );
+        }
+        ConvCmd::SetHarnessPref(pref) => {
+            log_err("harness pref save", store.set_harness_pref(&pref, now_ms()));
+        }
+        ConvCmd::ReplaceHarnessModels { harness, models } => {
+            log_err(
+                "harness models save",
+                store.replace_harness_models(&harness, &models, now_ms()),
+            );
+        }
+        ConvCmd::SetAppearance(mode) => {
+            log_err("appearance save", store.set_appearance(mode));
+        }
+        other => handle_conv_load(store, other),
+    }
+}
+
+/// Read-only commands that answer through a oneshot reply channel.
+fn handle_conv_load<S: ConversationStore>(store: &mut S, cmd: ConvCmd) {
+    match cmd {
         ConvCmd::LoadApp { reply } => load_app(store, reply),
         ConvCmd::LoadPage {
             session_id,
@@ -159,32 +222,12 @@ pub(crate) fn handle_conv<S: ConversationStore>(store: &mut S, cmd: ConvCmd) {
                 log::debug!("active project receiver was dropped");
             }
         }
-        ConvCmd::CreateProject(project) => {
-            log_err("create project", store.create_project(&project));
-        }
-        ConvCmd::SelectProject { id, at_ms } => {
-            log_err("select project", store.set_active_project(Some(&id)));
-            log_err("touch project", store.touch_project(&id, at_ms));
-        }
-        ConvCmd::DeleteProject { id } => {
-            log_err("delete project", store.delete_project(&id));
-        }
         ConvCmd::LoadGenerationContext {
             session_id,
             provider_id,
             history_limit,
             reply,
         } => load_generation(store, &session_id, &provider_id, history_limit, reply),
-        ConvCmd::SetHarnessSession {
-            session_id,
-            harness,
-            cli_session_id,
-        } => {
-            log_err(
-                "harness session save",
-                store.set_harness_session(&session_id, &harness, &cli_session_id, now_ms()),
-            );
-        }
         ConvCmd::GetHarnessSession {
             session_id,
             harness,
@@ -195,15 +238,25 @@ pub(crate) fn handle_conv<S: ConversationStore>(store: &mut S, cmd: ConvCmd) {
                 log::debug!("harness session receiver was dropped");
             }
         }
-        ConvCmd::SetHarnessPref(pref) => {
-            log_err("harness pref save", store.set_harness_pref(&pref, now_ms()));
-        }
         ConvCmd::LoadHarnessPrefs { reply } => {
             let result = store.harness_prefs();
             if reply.send(result).is_err() {
                 log::debug!("harness prefs receiver was dropped");
             }
         }
+        ConvCmd::LoadHarnessModels { harness, reply } => {
+            let result = store.harness_models(&harness);
+            if reply.send(result).is_err() {
+                log::debug!("harness models receiver was dropped");
+            }
+        }
+        ConvCmd::LoadAppearance { reply } => {
+            let result = store.appearance();
+            if reply.send(result).is_err() {
+                log::debug!("appearance receiver was dropped");
+            }
+        }
+        _ => log::warn!("read handler received a mutating conversation command"),
     }
 }
 

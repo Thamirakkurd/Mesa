@@ -9,8 +9,8 @@ use std::rc::Rc;
 
 use js_sys::Uint8Array;
 use mesa_proto::{
-    decode_daemon_frame, encode_client_frame, ClientBody, ClientFrame, DaemonBody, DaemonFrame,
-    SHELL_STREAM_ID,
+    decode_daemon_frame, encode_client_frame, AppearanceMode, ClientBody, ClientFrame, DaemonBody,
+    DaemonFrame, SHELL_STREAM_ID,
 };
 use wasm_bindgen::prelude::*;
 
@@ -48,6 +48,8 @@ extern "C" {
     fn load_pref(key: &str) -> Option<String>;
     #[wasm_bindgen(js_namespace = mesaBridge, js_name = savePref)]
     fn save_pref(key: &str, value: &str);
+    #[wasm_bindgen(js_namespace = mesaBridge, js_name = setAppearance)]
+    fn js_set_appearance(mode: &str);
     #[wasm_bindgen(js_namespace = mesaBridge)]
     fn fps() -> f64;
     #[wasm_bindgen(js_namespace = mesaBridge, js_name = msgPerSec)]
@@ -225,6 +227,15 @@ pub fn pref(key: &str) -> Option<String> {
 /// Write a non-secret preference to localStorage.
 pub fn set_pref(key: &str, value: &str) {
     save_pref(key, value);
+}
+
+/// Apply the Dark/Light/System palette in the WebView.
+///
+/// The JS bridge writes `data-theme` on `<html>` and (in `system` mode) follows
+/// `prefers-color-scheme`; the daemon mirrors the choice onto the host's
+/// transparent system bars.
+pub fn apply_appearance(mode: AppearanceMode) {
+    js_set_appearance(mode.as_str());
 }
 
 /// Counters sampled from the JS rAF loop.

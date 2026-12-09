@@ -1,0 +1,355 @@
+//! Dynamic `agy models` discovery.
+//!
+//! The CLI owns the model list; Mesa never hard-codes one. Every line is parsed
+//! as `<slug>  <Display Name>`, so a model shipped after this build appears in
+//! the picker automatically. Probe output is internal only: it is never
+//! forwarded to the UI as a `HarnessLog` line.
+
+use std::process::{Command, Stdio};
+
+use mesa_proto::HarnessModelEntry;
+
+use super::ansi::strip_ansi;
+use super::spec::{AGY_BIN, GUEST_BIN_DIR, SENTINEL};
+use crate::shell::{build_exec_plan, ExecPlan, GuestExec, LaunchOptions, ShellLauncher};
+use crate::ubuntu::cstrings_to_args;
+
+/// Script that lists the models known to the installed `agy` build.
+///
+/// `timeout` bounds a hung CLI, stderr is merged into stdout so a version that
+/// prints its table there still parses, and the sentinel is the success signal
+/// (the Android reaper can steal exit codes).
+pub fn agy_models_script() -> String {
+    format!(
+        "set +e\n\
+         if [ ! -x {GUEST_BIN_DIR}/{AGY_BIN} ]; then \
+         echo '{AGY_BIN} is not installed'; exit 127; fi\n\
+         timeout -k 2 10 {GUEST_BIN_DIR}/{AGY_BIN} models 2>&1\n\
+         echo {SENTINEL}\n"
+    )
+}
+
+/// Parse `<slug>  <Display Name>` lines, stopping at the sentinel.
+///
+/// ANSI escapes, blank lines, table headers (`MODEL`, `SLUG`, `Available …`)
+/// and separator rules are skipped; duplicate slugs keep their first display
+/// name so the picker never shows the same model twice.
+pub fn parse_agy_models_output(raw: &str) -> Vec<HarnessModelEntry> {
+    let clean = strip_ansi(raw);
+    let mut models: Vec<HarnessModelEntry> = Vec::new();
+    for line in clean.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if trimmed.contains(SENTINEL) {
+            break;
+        }
+        if is_header_line(trimmed) {
+            continue;
+        }
+        let (slug, rest) = match trimmed.split_once(char::is_whitespace) {
+            Some((slug, rest)) => (slug, rest.trim()),
+            None => (trimmed, ""),
+        };
+        if !is_slug(slug) || has_slug(&models, slug) {
+            continue;
+        }
+        let display_name = if rest.is_empty() {
+            slug.to_owned()
+        } else {
+            rest.to_owned()
+        };
+        models.push(HarnessModelEntry {
+            slug: slug.to_owned(),
+            display_name,
+        });
+    }
+    models
+}
+
+/// Quietly run `agy models` inside PRoot.
+///
+/// Returns `None` when the binary is missing, the probe times out or nothing
+/// parseable arrives, so a failed probe can never look like an install failure.
+pub async fn probe_agy_models(launcher: &ShellLauncher) -> Option<Vec<HarnessModelEntry>> {
+    let launcher = launcher.clone();
+    tokio::task::spawn_blocking(move || {
+        let plan = build_exec_plan(
+            &launcher,
+            &LaunchOptions {
+                no_seccomp: false,
+                cols: 80,
+                rows: 24,
+                workspace: None,
+                guest_cwd: Some("/root".to_owned()),
+                exec: Some(GuestExec {
+                    script: agy_models_script(),
+                    args: Vec::new(),
+                }),
+            },
+        )
+        .ok()?;
+        let output = command(&plan).output().ok()?;
+        let text = String::from_utf8_lossy(&output.stdout);
+        if !text.contains(SENTINEL) {
+            return None;
+        }
+        let models = parse_agy_models_output(&text);
+        (!models.is_empty()).then_some(models)
+    })
+    .await
+    .unwrap_or(None)
+}
+
+/// Model id token: `[a-z0-9][a-z0-9._-]*`, never a header or a message.
+fn is_slug(token: &str) -> bool {
+    let mut chars = token.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    if !(first.is_ascii_lowercase() || first.is_ascii_digit()) {
+        return false;
+    }
+    chars.all(|ch| {
+        ch.is_ascii_lowercase() || ch.is_ascii_digit() || matches!(ch, '.' | '_' | '-')
+    })
+}
+
+/// Table header, notice line or separator rule.
+fn is_header_line(line: &str) -> bool {
+    let lower = line.to_ascii_lowercase();
+    if lower.starts_with("available") {
+        return true;
+    }
+    let first = lower.split_whitespace().next().unwrap_or_default();
+    if first == "model" || first == "slug" {
+        return true;
+    }
+    line.chars()
+        .all(|ch| matches!(ch, '-' | '=' | '+' | '|' | ' ' | '\t'))
+}
+
+fn has_slug(models: &[HarnessModelEntry], slug: &str) -> bool {
+    models.iter().any(|model| model.slug == slug)
+}
+
+/// Command builder mirroring the install/version probes.
+fn command(plan: &ExecPlan) -> Command {
+    let mut cmd = Command::new(plan.program.to_string_lossy().as_ref());
+    cmd.args(cstrings_to_args(&plan.argv).iter().skip(1));
+    cmd.env_clear();
+    for pair in cstrings_to_args(&plan.envp) {
+        if let Some((key, value)) = pair.split_once('=') {
+            cmd.env(key, value);
+        }
+    }
+    cmd.stdin(Stdio::null());
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+    cmd
+}
+
+#[cfg(test)]
+mod tests {
+    use mesa_proto::{format_harness_model_label, group_harness_models, resolve_grouped_slug};
+
+    use super::{agy_models_script, parse_agy_models_output, SENTINEL};
+
+    /// The verified `agy 1.5.27` listing: 20 model rows.
+    const AGY_MODELS_FIXTURE: &str = r#"SLUG                          MODEL
+----------------------------  ----------------------------------
+gemini-4-neon-low             Gemini 4 Neon (Low)
+gemini-4-neon-medium          Gemini 4 Neon (Medium)
+gemini-4-neon-high            Gemini 4 Neon (High)
+gemini-4-neon-xhigh           Gemini 4 Neon (XHigh)
+gemini-4-carbon-low           Gemini 4 Carbon (Low)
+gemini-4-carbon-medium        Gemini 4 Carbon (Medium)
+gemini-4-carbon-high          Gemini 4 Carbon (High)
+gemini-4-hydrogen-low         Gemini 4 Hydrogen (Low)
+gemini-4-hydrogen-medium      Gemini 4 Hydrogen (Medium)
+gemini-4-hydrogen-high        Gemini 4 Hydrogen (High)
+gemini-4-hydrogen-xhigh       Gemini 4 Hydrogen (XHigh)
+claude-opus-5-5-low           Claude Opus 5.5 (Low)
+claude-opus-5-5-medium        Claude Opus 5.5 (Medium)
+claude-opus-5-5-high          Claude Opus 5.5 (High)
+claude-sonnet-5-5-low         Claude Sonnet 5.5 (Low)
+claude-sonnet-5-5-medium      Claude Sonnet 5.5 (Medium)
+claude-sonnet-5-5-high        Claude Sonnet 5.5 (High)
+gemini-pro-orchestrator-neon  Orchestrator
+gemini-pro-orchestrator       Orchestrator
+gemini-pro-orchestrator-argon Orchestrator
+MESA_HARNESS_OK
+"#;
+
+    fn group<'a>(
+        groups: &'a [mesa_proto::GroupedHarnessModel],
+        base: &str,
+    ) -> &'a mesa_proto::GroupedHarnessModel {
+        groups
+            .iter()
+            .find(|group| group.base_slug == base)
+            .unwrap_or_else(|| panic!("missing base model {base}"))
+    }
+
+    fn levels(model: &mesa_proto::GroupedHarnessModel) -> Vec<&str> {
+        model.variants.iter().map(|v| v.level.as_str()).collect()
+    }
+
+    #[test]
+    fn script_runs_the_absolute_binary_and_ends_with_the_sentinel() {
+        let script = agy_models_script();
+        assert!(script.contains("timeout -k 2 10 /root/.local/bin/agy models 2>&1"));
+        assert!(script.ends_with(&format!("echo {SENTINEL}\n")));
+        assert!(script.starts_with("set +e\n"));
+    }
+
+    #[test]
+    fn parses_the_verified_twenty_line_fixture() {
+        let models = parse_agy_models_output(AGY_MODELS_FIXTURE);
+        assert_eq!(models.len(), 20);
+        assert_eq!(models[0].slug, "gemini-4-neon-low");
+        assert_eq!(models[0].display_name, "Gemini 4 Neon (Low)");
+        assert_eq!(models[19].slug, "gemini-pro-orchestrator-argon");
+        assert_eq!(models[19].display_name, "Orchestrator");
+    }
+
+    #[test]
+    fn strips_ansi_and_skips_headers_and_separator_rules() {
+        let raw = "\x1b[1mAvailable models:\x1b[0m\r\n\
+                   MODEL  SLUG\r\n\
+                   ----  ----\r\n\
+                   foo-bar-low  Foo (Low)\r\n\
+                   MESA_HARNESS_OK\r\n";
+        let models = parse_agy_models_output(raw);
+        assert_eq!(models.len(), 1);
+        assert_eq!(models[0].slug, "foo-bar-low");
+        assert_eq!(models[0].display_name, "Foo (Low)");
+    }
+
+    #[test]
+    fn groups_variants_into_one_clean_base_model_entry() {
+        let models = parse_agy_models_output(AGY_MODELS_FIXTURE);
+        let groups = group_harness_models(&models);
+        assert_eq!(groups.len(), 8);
+
+        let neon = group(&groups, "gemini-4-neon");
+        assert_eq!(neon.display_name, "Gemini 4 Neon");
+        assert_eq!(levels(neon), vec!["low", "medium", "high", "xhigh"]);
+        assert_eq!(
+        group(&groups, "gemini-4-carbon").display_name,
+        "Gemini 4 Carbon"
+    );
+        assert_eq!(levels(group(&groups, "gemini-4-carbon")).len(), 3);
+        assert_eq!(
+        group(&groups, "gemini-4-hydrogen").display_name,
+        "Gemini 4 Hydrogen"
+    );
+        assert_eq!(levels(group(&groups, "gemini-4-hydrogen")).len(), 4);
+        assert_eq!(
+        group(&groups, "claude-opus-5-5").display_name,
+        "Claude Opus 5.5"
+    );
+        assert_eq!(
+        group(&groups, "claude-sonnet-5-5").display_name,
+        "Claude Sonnet 5.5"
+    );
+
+        // No duplicated `-low`/`-medium`/`-high`/`-xhigh` rows in the picker.
+        for base in [
+            "gemini-4-neon",
+            "gemini-4-carbon",
+            "gemini-4-hydrogen",
+            "claude-opus-5-5",
+            "claude-sonnet-5-5",
+        ] {
+            assert_eq!(
+                groups.iter().filter(|g| g.base_slug == base).count(),
+                1,
+                "{base} must appear exactly once"
+            );
+        }
+
+        // The three orchestrator slugs share no thinking suffix.
+        for base in [
+            "gemini-pro-orchestrator-neon",
+            "gemini-pro-orchestrator",
+            "gemini-pro-orchestrator-argon",
+        ] {
+            let orchestrator = group(&groups, base);
+            assert_eq!(orchestrator.variants.len(), 1);
+            assert_eq!(orchestrator.variants[0].level, "");
+            assert_eq!(orchestrator.variants[0].slug, base);
+        }
+        assert_eq!(
+        group(&groups, "gemini-pro-orchestrator").display_name,
+        "Orchestrator"
+    );
+    }
+
+    #[test]
+    fn unknown_future_models_are_discovered_not_hard_coded() {
+        let raw = "gemini-5-titan-xhigh  Gemini 5 Titan (XHigh)\n\
+                   gemini-5-titan-low  Gemini 5 Titan Low\n\
+                   mystery-model-9  Mystery Model 9\n\
+                   gemini-6-halo  Gemini 6 Halo\n\
+                   MESA_HARNESS_OK\n";
+        let models = parse_agy_models_output(raw);
+        assert_eq!(models.len(), 4);
+        assert_eq!(models[2].slug, "mystery-model-9");
+        let groups = group_harness_models(&models);
+        assert_eq!(groups.len(), 3);
+        let titan = group(&groups, "gemini-5-titan");
+        assert_eq!(titan.display_name, "Gemini 5 Titan");
+        assert_eq!(levels(titan), vec!["low", "xhigh"]);
+        let halo = group(&groups, "gemini-6-halo");
+        assert_eq!(halo.display_name, "Gemini 6 Halo");
+        assert_eq!(halo.variants[0].level, "");
+        assert_eq!(group(&groups, "mystery-model-9").variants[0].level, "");
+    }
+
+    #[test]
+    fn resolves_the_closest_supported_thinking_level() {
+        let models = parse_agy_models_output(AGY_MODELS_FIXTURE);
+        let groups = group_harness_models(&models);
+        let carbon = group(&groups, "gemini-4-carbon");
+        assert_eq!(
+            resolve_grouped_slug(carbon, "xhigh"),
+            "gemini-4-carbon-high"
+        );
+        assert_eq!(
+            resolve_grouped_slug(carbon, "medium"),
+            "gemini-4-carbon-medium"
+        );
+        assert_eq!(resolve_grouped_slug(carbon, "low"), "gemini-4-carbon-low");
+        assert_eq!(
+            resolve_grouped_slug(carbon, "bogus"),
+            "gemini-4-carbon-low"
+        );
+        assert_eq!(
+            resolve_grouped_slug(group(&groups, "gemini-4-neon"), "xhigh"),
+            "gemini-4-neon-xhigh"
+        );
+    }
+
+    #[test]
+    fn formats_friendly_labels_for_the_header_pill() {
+        let models = parse_agy_models_output(AGY_MODELS_FIXTURE);
+        assert_eq!(format_harness_model_label(&models, "default"), "Default");
+        assert_eq!(
+            format_harness_model_label(&models, "gemini-4-neon-xhigh"),
+            "Gemini 4 Neon · XHigh"
+        );
+        assert_eq!(
+            format_harness_model_label(&models, "claude-sonnet-5-5-medium"),
+            "Claude Sonnet 5.5 · Medium"
+        );
+        assert_eq!(
+            format_harness_model_label(&models, "gemini-pro-orchestrator-argon"),
+            "Orchestrator"
+        );
+        assert_eq!(
+            format_harness_model_label(&models, "unknown-slug"),
+            "unknown-slug"
+        );
+    }
+}

@@ -2,7 +2,8 @@
 //!
 //! V1 is byte-for-byte the original Spike schema, so an existing `runs`,
 //! `events` or `proc_events` table is never rewritten. V2 adds the Phase 1
-//! conversation tables in a single transaction.
+//! conversation tables in a single transaction and V7 caches CLI model
+//! discovery, so the picker is populated before the first probe returns.
 
 use rusqlite::Connection;
 
@@ -10,11 +11,12 @@ use crate::error::StoreError;
 
 use super::schema::{
     MIGRATION_V1, MIGRATION_V2, MIGRATION_V3, MIGRATION_V4, MIGRATION_V5, MIGRATION_V6,
+    MIGRATION_V7,
 };
 use super::SqliteStore;
 
 /// Current on-disk schema version.
-pub const SCHEMA_VERSION: i64 = 6;
+pub const SCHEMA_VERSION: i64 = 7;
 
 /// Read the persisted `user_version`, treating a missing value as `0`.
 fn user_version(conn: &Connection) -> Result<i64, StoreError> {
@@ -38,6 +40,7 @@ pub(super) fn migrate(conn: &Connection) -> Result<(), StoreError> {
         (4_i64, MIGRATION_V4),
         (5_i64, MIGRATION_V5),
         (6_i64, MIGRATION_V6),
+        (7_i64, MIGRATION_V7),
     ] {
         if user_version(conn)? < version {
             let tx = conn.unchecked_transaction()?;

@@ -7,9 +7,10 @@
 use std::collections::HashMap;
 
 use mesa_proto::{
-    is_harness_provider, AppSnapshot, ChatMessage, ClientBody, GitResult, HarnessId, HarnessInfo,
-    HarnessLog, MessagePage, MessageStatus, Notice, ProjectSummary, ProviderInfo, RootfsProgress,
-    SessionSummary, StreamDelta, StreamFinished, ThinkingLevel, UpdateStatus,
+    format_harness_model_label, group_harness_models, AppSnapshot, AppearanceMode, ChatMessage,
+    ClientBody, GitResult, GroupedHarnessModel, HarnessId, HarnessInfo, HarnessLog, MessagePage,
+    MessageStatus, Notice, ProjectSummary, ProviderInfo, RootfsProgress, SessionSummary,
+    StreamDelta, StreamFinished, ThinkingLevel, UpdateStatus,
 };
 
 use crate::bridge;
@@ -18,6 +19,7 @@ use crate::chat::StreamingDoc;
 /// localStorage keys; only non-secret preferences live here.
 pub const MODEL_PREF_KEY: &str = "mesa.model";
 pub const THINKING_PREF_KEY: &str = "mesa.thinking";
+pub const APPEARANCE_PREF_KEY: &str = "mesa.appearance";
 
 const DEFAULT_PROVIDER: &str = "anthropic";
 const DEFAULT_MODEL: &str = "claude-sonnet-5-5";
@@ -67,6 +69,8 @@ pub struct AppModel {
     pub harnesses: HashMap<HarnessId, HarnessInfo>,
     /// Bounded tail of sanitised harness console lines.
     pub harness_log: Vec<HarnessLog>,
+    /// Palette mirrored from SQLite; applied before the first paint.
+    pub appearance: AppearanceMode,
     pub ready: bool,
 }
 
@@ -91,6 +95,10 @@ impl AppModel {
         {
             model.thinking = level;
         }
+        model.appearance = bridge::pref(APPEARANCE_PREF_KEY)
+            .and_then(|value| AppearanceMode::parse(&value))
+            .unwrap_or_default();
+        bridge::apply_appearance(model.appearance);
         model
     }
 
@@ -124,6 +132,13 @@ impl AppModel {
                 };
                 self.thinking = thinking;
             }
+        }
+        // The daemon's SQLite row is authoritative; mirror it into the local
+        // pref so the next frame-0 paint already uses the right palette.
+        if self.appearance != snapshot.appearance {
+            self.appearance = snapshot.appearance;
+            bridge::set_pref(APPEARANCE_PREF_KEY, self.appearance.as_str());
+            bridge::apply_appearance(self.appearance);
         }
         // Keep a still-valid local selection on an unchanged session; on a
         // switch we adopt the session row first, then validate the choice.
@@ -278,9 +293,46 @@ impl AppModel {
         groups
     }
 
-    /// Whether a hosted harness owns the selected model id.
-    pub fn is_harness_selected(&self) -> bool {
-        is_harness_provider(&self.selection.provider_id)
+    /// Grouped models discovered for one harness, in the CLI's own order.
+    pub fn grouped_harness_models(&self, id: HarnessId) -> Vec<GroupedHarnessModel> {
+        self.harnesses
+            .get(&id)
+            .map(|info| group_harness_models(&info.discovered_models))
+            .unwrap_or_default()
+    }
+
+    /// The grouped entry that owns the current selection, if any.
+    pub fn selected_grouped_model(&self) -> Option<GroupedHarnessModel> {
+        let id = HarnessId::parse(&self.selection.provider_id)?;
+        let slug = self.selection.model_id.as_str();
+        self.grouped_harness_models(id)
+            .into_iter()
+            .find(|group| group.variants.iter().any(|variant| variant.slug == slug))
+    }
+
+    /// Friendly header label; the exact slug stays in `selection.model_id`.
+    pub fn selection_label(&self) -> String {
+        let model_id = self.selection.model_id.trim();
+        if model_id.is_empty() {
+            return "Choose model".to_owned();
+        }
+        let Some(id) = HarnessId::parse(&self.selection.provider_id) else {
+            return model_id.to_owned();
+        };
+        match self.harnesses.get(&id) {
+            Some(info) if !info.discovered_models.is_empty() => {
+                format_harness_model_label(&info.discovered_models, model_id)
+            }
+            _ => model_id.to_owned(),
+        }
+    }
+
+    /// Persist and apply the palette, and mirror it onto the host system bars.
+    pub fn set_appearance(&mut self, mode: AppearanceMode) {
+        self.appearance = mode;
+        bridge::set_pref(APPEARANCE_PREF_KEY, mode.as_str());
+        bridge::apply_appearance(mode);
+        bridge::send_body(ClientBody::SetAppearance { mode });
     }
 
     /// Persist a model preference, adopt it immediately and update the active
