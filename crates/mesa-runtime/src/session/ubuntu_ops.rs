@@ -77,16 +77,21 @@ impl Session {
         let args: Vec<String> = cstrings_to_args(&plan.argv).into_iter().skip(1).collect();
         let envp = plan.envp;
         let tx = self.aux_tx.clone();
-        tokio::task::spawn_blocking(move || {
-            let result = run_guest_script(&program, &args, &envp, TOOLCHAIN_SCRIPT);
-            let (ok, text) = match result {
-                Ok((code, output)) => (
-                    code == 0 && output.contains("MESA_TOOLCHAIN_OK"),
-                    format!("exit {code}: {output}"),
-                ),
-                Err(err) => (false, err),
-            };
-            let _ = tx.send(AuxEvent::ToolchainDone { ok, text });
+        let jobs = self.shared.guest_jobs();
+        tokio::spawn(async move {
+            let _guard = jobs.lock().await;
+            let _ = tokio::task::spawn_blocking(move || {
+                let result = run_guest_script(&program, &args, &envp, TOOLCHAIN_SCRIPT);
+                let (ok, text) = match result {
+                    Ok((code, output)) => (
+                        code == 0 && output.contains("MESA_TOOLCHAIN_OK"),
+                        format!("exit {code}: {output}"),
+                    ),
+                    Err(err) => (false, err),
+                };
+                let _ = tx.send(AuxEvent::ToolchainDone { ok, text });
+            })
+            .await;
         });
     }
 }

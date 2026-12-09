@@ -5,6 +5,7 @@
 
 mod download;
 mod fixups;
+mod guest_net;
 mod state;
 
 use std::path::{Path, PathBuf};
@@ -22,6 +23,7 @@ pub use fixups::{
     cstrings_to_args, ensure_guest_groups, missing_group_lines, run_guest_script,
     validate_ubuntu_rootfs, TOOLCHAIN_SCRIPT,
 };
+pub use guest_net::{ensure_guest_network, GuestJobs, APT_LOCK_OPT};
 pub use state::percent;
 
 /// Directory holding the staged Ubuntu rootfs (sibling of the Alpine tree).
@@ -82,6 +84,7 @@ where
     let archive = archive_path(data_dir);
     let current = fs_version(&rootfs).unwrap_or_default();
     if !force && rootfs_installed(&rootfs, &current) && validate_ubuntu_rootfs(&rootfs).is_ok() {
+        ensure_guest_network(&rootfs);
         let done = progress(RootfsStage::Ready, &current, 1, 1, "Ubuntu is ready");
         report(done.clone());
         return Ok(done);
@@ -144,6 +147,7 @@ where
     .await
     .map_err(|err| err.to_string())?
     .map_err(|err| err.to_string())?;
+    ensure_guest_network(&rootfs);
     let done = progress(
         RootfsStage::Ready,
         &version,

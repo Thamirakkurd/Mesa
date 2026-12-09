@@ -17,8 +17,8 @@ pub(super) const UBUNTU_VERSION: &str = "24.04";
 /// Idempotent, non-interactive guest toolchain bootstrap.
 pub const TOOLCHAIN_SCRIPT: &str = "set -eu
 export DEBIAN_FRONTEND=noninteractive
-apt-get update
-apt-get install -y --no-install-recommends \
+apt-get -o DPkg::Lock::Timeout=60 update
+apt-get -o DPkg::Lock::Timeout=60 install -y --no-install-recommends \
   git curl ca-certificates ripgrep nodejs npm
 rm -rf /var/lib/apt/lists/*
 echo MESA_TOOLCHAIN_OK
@@ -193,7 +193,9 @@ mod tests {
     use std::fs;
     use std::io::ErrorKind;
 
-    use super::{ensure_guest_groups, missing_group_lines, shorten, validate_ubuntu_rootfs};
+    use super::{
+        ensure_guest_groups, missing_group_lines, shorten, validate_ubuntu_rootfs, TOOLCHAIN_SCRIPT,
+    };
 
     #[test]
     fn ubuntu_validation_requires_a_real_ubuntu_tree() {
@@ -241,6 +243,13 @@ mod tests {
             fs::read_to_string(root.join("etc/gshadow")).unwrap()
         );
         assert!(root.join("root/.hushlogin").exists());
+    }
+
+    #[test]
+    fn toolchain_script_waits_for_the_dpkg_lock() {
+        assert!(TOOLCHAIN_SCRIPT.contains("DPkg::Lock::Timeout=60"));
+        assert!(TOOLCHAIN_SCRIPT.contains("apt-get -o DPkg::Lock::Timeout=60 update"));
+        assert!(TOOLCHAIN_SCRIPT.contains("apt-get -o DPkg::Lock::Timeout=60 install"));
     }
 
     #[test]

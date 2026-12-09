@@ -24,6 +24,8 @@ pub struct Shared {
     provider_keys: Mutex<HashMap<String, String>>,
     /// App-private data directory: parent of the SQLite file.
     data_dir: PathBuf,
+    /// Serializes guest install/toolchain jobs that contend for the apt lock.
+    guest_jobs: crate::ubuntu::GuestJobs,
     pub stats: Stats,
     pub transport: Arc<dyn Transport>,
 }
@@ -39,6 +41,7 @@ impl Shared {
             last_os_exit: Mutex::new(None),
             provider_keys: Mutex::new(HashMap::new()),
             data_dir,
+            guest_jobs: crate::ubuntu::GuestJobs::default(),
             stats: Stats::default(),
             transport,
         }
@@ -52,6 +55,11 @@ impl Shared {
     /// Directory that holds all project folders and the PRoot `/workspace`.
     pub fn workspace_root(&self) -> PathBuf {
         self.data_dir.join("workspace")
+    }
+
+    /// Clone of the guest-job queue handle used to serialize apt/dpkg work.
+    pub fn guest_jobs(&self) -> crate::ubuntu::GuestJobs {
+        self.guest_jobs.clone()
     }
 
     /// Epoch stamped onto frames produced right now.
@@ -115,6 +123,7 @@ impl Shared {
         if let Err(err) = crate::ubuntu::ensure_guest_groups(&ubuntu) {
             log::warn!("could not add guest groups: {err}");
         }
+        crate::ubuntu::ensure_guest_network(&ubuntu);
         let mut guard = self.launcher.lock().unwrap_or_else(PoisonError::into_inner);
         let Some(launcher) = guard.as_mut() else {
             return false;

@@ -51,8 +51,8 @@ pub fn install_script(id: HarnessId) -> String {
          done\n\
          if [ -n \"$missing\" ]; then\n\
            export DEBIAN_FRONTEND=noninteractive\n\
-           apt-get update\n\
-           apt-get install -y --no-install-recommends $missing\n\
+           apt-get -o DPkg::Lock::Timeout=60 update\n\
+           apt-get -o DPkg::Lock::Timeout=60 install -y --no-install-recommends $missing\n\
          fi\n\
          curl -fsSL {url} | bash\n\
          mkdir -p \"$HOME/.local/bin\"\n\
@@ -155,6 +155,9 @@ mod tests {
             assert!(script.ends_with(&format!("echo {SENTINEL}\n")));
             assert!(script.contains("curl -fsSL"));
             assert!(script.contains("$HOME/.local/bin"));
+            assert!(script.contains("DPkg::Lock::Timeout=60"));
+            assert!(script.contains("apt-get -o DPkg::Lock::Timeout=60 update"));
+            assert!(script.contains("apt-get -o DPkg::Lock::Timeout=60 install"));
         }
         assert!(install_script(HarnessId::Agy).contains("dbus-x11"));
         assert!(!install_script(HarnessId::Claude).contains("dbus-x11"));

@@ -171,6 +171,9 @@ fn build_proot_plan(
         argv.push(c_arg(&bind)?);
     }
     let ubuntu = executable(&rootfs.join("usr/bin/bash"));
+    if ubuntu {
+        crate::ubuntu::ensure_guest_network(rootfs);
+    }
     argv.push(c_arg(if ubuntu { "/bin/bash" } else { "/bin/sh" })?);
     argv.push(c_arg("-l")?);
     if let Some(program) = exec {

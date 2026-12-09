@@ -3,10 +3,10 @@
 use std::fs;
 use std::path::Path;
 
-use mesa_proto::{HarnessId, HarnessInfo, HarnessOp, HarnessState};
+use mesa_proto::{HarnessId, HarnessInfo, HarnessLog, HarnessOp, HarnessState};
 use serde::{Deserialize, Serialize};
 
-use super::Session;
+use super::{AuxEvent, Session};
 use crate::harness::{self, LoginCommand, AGY_BIN, CLAUDE_BIN};
 use crate::ubuntu::{ubuntu_ready, ubuntu_rootfs_dir};
 
@@ -172,6 +172,9 @@ impl Session {
     }
 
     fn install_harness(&mut self, id: HarnessId) {
+        if self.harness_info_mut(id).state == HarnessState::Installing {
+            return;
+        }
         let data_dir = self.shared.data_dir().to_path_buf();
         if !ubuntu_ready(&data_dir) {
             self.harness_info_mut(id).state = HarnessState::Error;
@@ -186,7 +189,15 @@ impl Session {
         self.harness_info_mut(id).state = HarnessState::Installing;
         self.harness_info_mut(id).message = "Installing…".to_owned();
         let tx = self.aux_tx.clone();
+        let shared_jobs = self.shared.guest_jobs();
         tokio::spawn(async move {
+            if shared_jobs.is_busy() {
+                let _ = tx.send(AuxEvent::HarnessLog(HarnessLog {
+                    id,
+                    line: "Waiting for another install to finish…".to_owned(),
+                }));
+            }
+            let _guard = shared_jobs.lock().await;
             let _ = harness::install(id, &launcher, tx).await;
         });
     }
