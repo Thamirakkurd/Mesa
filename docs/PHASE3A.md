@@ -33,9 +33,25 @@ Baseline: Phase 2 `af186d5`. This checklist assumes a release build produced by
    end cleanly with no `groups: cannot find name for group ID` warnings.
 3. **Sign in with Google** / **Sign in with Claude** → **Open sign-in page**
    opens a dark Custom Tab; paste the confirmation code into the inline field
-   and tap **Send code**. Status reaches `Ready · Signed in`.
-4. Use the compact Enter/↑/↓/Esc keys if the CLI shows a menu.
-5. **Sign out** returns to `Installed · Signed out`.
+   and tap **Send code**. The first-run wizard auto-advances each step once:
+   color scheme, `Terms of Service & Data Use`, login method, project trust
+   (`Yes, I trust this folder`) and telemetry. Enter is never sent while
+   `> Previous` is highlighted — the advancer moves to `Done`/`Confirm` first.
+   Status reaches `Ready · Signed in` once the CLI's own credential file is
+   detected on disk. Until then the row may read `unverified`, and it **still
+   appears** in the top header model picker. If sign-in was completed in the
+   **Terminal tab** instead, tap **Refresh** in *Providers & Models*: the same
+   on-disk scan and CLI status probe detect it and promote the row to
+   `Ready · Signed in` without a second in-app login. A headless turn that
+   fails with an auth error demotes the row and shows **Re-authenticate**.
+4. The compact login key bar offers **Enter**, **◀**, **▲**, **▼**, **▶**,
+   **Tab** and **Esc**. Enter always sends a carriage return (`\r`); use
+   `▶`/`Tab` (or `▼`) to move focus onto `Done`/`Confirm` before pressing it,
+   and `▲`/`▼` to choose `Yes, I trust this folder`. Full-screen CLI redraws
+   replace the **Setup log** frame rather than stacking duplicate screens.
+5. **Sign out** returns the row to `signed out` while leaving it selectable in
+   the model picker (with the subtle `unverified` tag): an installed harness is
+   never locked out of the picker.
 
 ## Chat with a harness
 

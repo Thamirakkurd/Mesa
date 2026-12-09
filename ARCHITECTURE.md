@@ -37,7 +37,7 @@ WebView storage. See [`docs/PHASE1.md`](docs/PHASE1.md) for the on-device runboo
 
 ## 2. Phase 3A additions
 
-`mesa-runtime` adds two self-contained modules:
+`mesa-runtime` adds two self-contained module families:
 
 - `update/` — pure GitHub Release parsing (`ReleaseInfo`, `parse_release`,
   `is_newer`, `parse_sha256sums`) plus a streaming downloader that verifies
@@ -45,15 +45,20 @@ WebView storage. See [`docs/PHASE1.md`](docs/PHASE1.md) for the on-device runboo
   `SHA256SUMS.txt`; the body carries a `mesa-version-code:` marker. The updater
   compares version codes only, never prereleases.
 - `harness/` — managed native CLI harnesses (`agy`, `claude`) running inside the
-  Ubuntu 24.04 PRoot rootfs. `spec.rs` holds install/login scripts and credential
-  probes (existence only); `ansi.rs` sanitises PTY output; `install.rs` and
-  `login.rs` own setup and guided sign-in; `stream.rs` parses each harness's
-  NDJSON `stream-json`; `run.rs` executes headless turns with `process_group(0)`
-  and an SIGINT → SIGTERM → SIGKILL stop ladder. Mesa never extracts or stores
-  a CLI OAuth token; it only surfaces the authorization URL for the one-tap
-  browser handoff and Copy-link flow, and never proxies tokens or codes. The
-  NDJSON `result` event is authoritative because the daemon's `waitpid(-1)`
-  reaper may collect a child's status first.
+  Ubuntu 24.04 PRoot rootfs. `spec.rs` now holds install/login scripts, binary
+  names and the version sentinel only; credential probes moved to `auth.rs`,
+  which does name/size-only discovery and a bounded `oauthAccount` presence
+  check (never token extraction). `guest_path.rs` resolves guest-absolute binary
+  symlinks and maintains `/usr/local/bin/{agy,claude}`. `ansi.rs` sanitises PTY
+  output; `install.rs` and `login.rs` own setup and guided sign-in;
+  `login_driver.rs` drives one login PTY with `screen.rs` frames and the
+  `wizard.rs` first-run state machine; `stream.rs` parses each harness's NDJSON
+  `stream-json`; `run.rs` executes headless turns with `process_group(0)` and an
+  SIGINT → SIGTERM → SIGKILL stop ladder. Mesa never extracts or stores a CLI
+  OAuth token; it only surfaces the authorization URL for the one-tap browser
+  handoff and Copy-link flow, and never proxies tokens or codes. The NDJSON
+  `result` event is authoritative because the daemon's `waitpid(-1)` reaper may
+  collect a child's status first.
 
 `Transport::host_request` carries non-secret host actions (`install_update`,
 `open_url`) through `onHostRequest` on `MesaService` into `PortBridge`; the Kotlin
@@ -111,9 +116,10 @@ checking and APK verification) lives in `mesa-core`, `mesa-proto` or
   `https://accounts.google.com/` or `https://claude.ai/` URL across immediately
   following continuation lines of valid URL characters and validates the
   result. Box-drawing, whitespace and blank lines terminate a candidate.
-- `harness/prompts.rs` fires a single `\r` on `Select login method` /
-  `Google OAuth` and on Claude's initial theme/subscription prompts. The
-  manual Enter key also sends `\r` (`0x0d`), never `\n`.
+- `harness/wizard.rs` auto-advances the full first-run prompt sequence exactly
+  once per step, including Terms/telemetry `> Previous  Confirm` screens (it
+  never confirms `Previous`) and workspace trust. The manual Enter key also
+  sends `\r` (`0x0d`), never `\n`.
 - Policy: `HarnessInfo.login_url` carries only the OAuth authorization URL while
   signing in, for the one-tap browser handoff and Copy-link flow. Tokens and
   confirmation codes are still never extracted, stored or echoed by Mesa.
@@ -138,3 +144,79 @@ checking and APK verification) lives in `mesa-core`, `mesa-proto` or
 
 See [`HOTFIX_4568b6d_REPORT.md`](HOTFIX_4568b6d_REPORT.md) for the shell audit,
 root-cause list and test inventory.
+
+---
+
+## 4. Hotfix 948b4e7
+
+This hotfix fixes CLI auth detection, the first-run wizard and the guest PATH.
+All probing, auth state, PTY state machines and environment setup stay in Rust;
+no Kotlin/Java logic was added. The on-device runbook is in
+[`docs/PHASE3A.md`](docs/PHASE3A.md) and the implementation report in
+[`HOTFIX_948b4e7_REPORT.md`](HOTFIX_948b4e7_REPORT.md).
+
+### Unified guest environment
+
+`shell/launch.rs` builds one `ExecPlan` for every PRoot invocation — the
+interactive Terminal tab, install/version/login probes and headless chat runs.
+Its `GUEST_PATH` puts `/root/.local/bin` first
+(`PATH=/root/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin`),
+with `HOME=/root`, `XDG_CONFIG_HOME=/root/.config`, `XDG_DATA_HOME=/root/.local/share`
+and `XDG_CACHE_HOME=/root/.cache` alongside it. The Terminal tab spawns
+`/bin/bash -l` when bash exists in the guest, falling back to `/bin/sh` with the
+same `-l` flag otherwise.
+
+`harness/guest_path.rs` resolves guest-absolute symlinks inside the rootfs
+(normalising each hop, bounded to 16) so a versioned launcher linked from
+`~/.local/bin` still counts as installed. `ensure_cli_symlink` creates or
+repairs `/usr/local/bin/agy -> /root/.local/bin/agy` and
+`/usr/local/bin/claude -> /root/.local/bin/claude` without clobbering regular
+files; `install_script` writes the same links during install/update and
+`Session::refresh_harness` repairs them on cold start and Refresh.
+
+### Auth detection and picker policy
+
+`harness/auth.rs` owns all credential checks. `credential_files` scans
+`/root/.antigravity`, `/root/.config/antigravity`, `/root/.config/agy`,
+`/root/.local/share/antigravity` and `/root/.gemini` to depth two under a shared
+512-entry budget, plus `/root/.claude/.credentials.json` and
+`/root/.config/claude`. Detection is by file name and size only — contents are
+never read, logged or framed. The sole exception is one bounded (1 MiB)
+`serde_json` parse of `/root/.claude.json` for an `oauthAccount` object; the
+parsed value is discarded. `<id>.verified` records a confirmed sign-in,
+`agy.signed_in` is still honoured from the old flow, and `<id>.signed_out`
+suppresses Claude state-file revival after sign-out. `probe_auth_status` runs a
+tri-state `<bin> auth status` probe under `timeout -k 2 8` with a sentinel:
+`None` is inconclusive, never authenticated, and its output never reaches Setup
+log.
+
+`session/harness_status.rs` resolves state with a fixed precedence: positive
+probe → fresh auth failure → on-disk credentials → negative probe →
+`HarnessState::Unverified`. Installation is an explicit boolean: an installed
+harness is **always** in the top header model picker, tagged `unverified` until
+auth is confirmed. A successful headless turn calls `mark_harness_verified` and
+promotes the row to `Ready · Signed in`; an auth-required error demotes it and
+the UI shows **Re-authenticate**. Signing in either in-app or from the Terminal
+is detected on Refresh through the same disk scan and status probe; no SQLite
+"login finished" flag is authoritative.
+
+### Virtual screen, wizard and login driver
+
+`harness/screen.rs` (`VirtualScreen`) renders raw PTY bytes into a bounded
+character grid, applying `\x1b[2J`, `\x1b[H`, `\x1b[?1049h/l`, ink erase,
+carriage-return overwrite and split escapes, so full-screen clear/redraw frames
+replace one another instead of stacking. `harness/wizard.rs`
+(`WizardAdvancer`) recognises theme, Terms, telemetry, login-method, trust and
+continue prompts and answers each once with harmless keys. For
+`> Previous  Confirm` screens it moves focus with `▶`/`Tab`/`▼` and **never**
+sends Enter while `Previous` is highlighted; trust is only confirmed when
+`Yes, I trust this folder` is highlighted. Completion is detected from the chat
+footer or credential creation. `harness/login_driver.rs` (`LoginDriver`) feeds
+each 250 ms tick through the screen and wizard with a two-tick stability gate,
+a six-tick action gap and a 1 s on-disk check needing two consecutive hits
+before closing the login PTY cleanly.
+
+`mesa-proto` carries `HarnessKey::{Left,Right,Tab}` (`◀`/`▶`/`Tab`, Enter still
+`\r`) and `HarnessLog.screen`, so `mesa-ui` keeps only the newest replacement
+frame per harness in **Setup log** and shows a subtle `unverified` tag beside
+picker rows.
