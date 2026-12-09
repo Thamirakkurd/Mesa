@@ -103,7 +103,7 @@ impl WizardAdvancer {
             WizardStep::Theme => self.once(step, ENTER, "Accepted the default theme"),
             WizardStep::LoginMethod => self.login_method(highlight, marked),
             WizardStep::Trust => self.trust(highlight),
-            WizardStep::Terms | WizardStep::Telemetry => self.to_done(step, highlight),
+            WizardStep::Terms | WizardStep::Telemetry => self.confirm_done(step, highlight),
             WizardStep::Continue => None,
         }
     }
@@ -158,7 +158,7 @@ impl WizardAdvancer {
     }
 
     /// Terms and telemetry must land on Done/Confirm before ENTER is safe.
-    fn to_done(&mut self, step: WizardStep, highlight: Option<&str>) -> Option<WizardAction> {
+    fn confirm_done(&mut self, step: WizardStep, highlight: Option<&str>) -> Option<WizardAction> {
         let Some(text) = highlight else {
             return self.hint_once(step, DONE_HINT);
         };
