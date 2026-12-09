@@ -87,6 +87,9 @@ jobs:
         run: cargo ndk --target arm64-v8a --platform 29 clippy -p mesa-runtime -- -D warnings
 
       - name: Upload Cargo.lock
+        # Best-effort: account-wide artifact storage can be exhausted by other
+        # repos. A failed diagnostic upload must not block the release pipeline.
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: cargo-lock
@@ -97,6 +100,8 @@ jobs:
     name: Build APK
     needs: fast-checks
     runs-on: ubuntu-24.04
+    permissions:
+      contents: write
     outputs:
       version_code: ${{ steps.version.outputs.code }}
       version_name: ${{ steps.version.outputs.name }}
@@ -107,6 +112,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Compute version
         id: version
@@ -293,48 +300,16 @@ jobs:
         if: always()
         run: rm -f "$RUNNER_TEMP/mesa-release.p12"
 
-      - name: Upload APK artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: mesa-arm64
-          path: dist/*
-          if-no-files-found: error
-
-      - name: Upload PRoot binaries
-        uses: actions/upload-artifact@v4
-        with:
-          name: proot-arm64-v8a
-          path: .proot-cache/*.so
-          include-hidden-files: true
-          if-no-files-found: error
-
-  publish-release:
-    name: Publish GitHub Release
-    needs: build-spike-apk
-    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publish_release)
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: write
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-
-      - name: Download APK artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: mesa-arm64
-          path: dist
-
-      - name: Write release notes
+      - name: Publish release
+        # Publish from this job's staged dist/ so the release never depends on
+        # artifact storage, which can be exhausted account-wide by other repos.
+        if: env.IS_RELEASE == 'true'
         env:
-          VERSION_CODE: ${{ needs.build-spike-apk.outputs.version_code }}
-          VERSION_NAME: ${{ needs.build-spike-apk.outputs.version_name }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           {
-            echo "mesa-version-code: $VERSION_CODE"
-            echo "mesa-version-name: $VERSION_NAME"
+            echo "mesa-version-code: $MESA_VERSION_CODE"
+            echo "mesa-version-name: $MESA_VERSION_NAME"
             echo "commit: $GITHUB_SHA"
             echo
             PREV="$(git describe --tags --abbrev=0 --match 'v*' "${GITHUB_SHA}^" 2>/dev/null || true)"
@@ -344,28 +319,33 @@ jobs:
               git log --oneline -n 30 "$GITHUB_SHA"
             fi
           } > notes.md
-
-      - name: Publish release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ needs.build-spike-apk.outputs.release_tag }}
-          NAME: ${{ needs.build-spike-apk.outputs.version_name }}
-        run: |
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" dist/mesa-arm64.apk dist/SHA256SUMS.txt --clobber
-            gh release edit "$TAG" --draft=false --prerelease=false --latest --notes-file notes.md
+          if gh release view "$MESA_RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$MESA_RELEASE_TAG" dist/mesa-arm64.apk dist/SHA256SUMS.txt --clobber
+            gh release edit "$MESA_RELEASE_TAG" --draft=false --prerelease=false --latest --notes-file notes.md
           else
-            gh release create "$TAG" --target "$GITHUB_SHA" \
-              --title "Mesa $NAME" --notes-file notes.md --latest \
+            gh release create "$MESA_RELEASE_TAG" --target "$GITHUB_SHA" \
+              --title "Mesa $MESA_VERSION_NAME" --notes-file notes.md --latest \
               dist/mesa-arm64.apk dist/SHA256SUMS.txt
           fi
-
-      - name: Verify published release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ needs.build-spike-apk.outputs.release_tag }}
-        run: |
-          draft="$(gh release view "$TAG" --json isDraft --jq .isDraft)"
+          draft="$(gh release view "$MESA_RELEASE_TAG" --json isDraft --jq .isDraft)"
           [[ "$draft" == "false" ]] || { echo "::error::release is a draft"; exit 1; }
-          assets="$(gh release view "$TAG" --json assets --jq '.assets[].name')"
+          assets="$(gh release view "$MESA_RELEASE_TAG" --json assets --jq '.assets[].name')"
           grep -qx 'mesa-arm64.apk' <<<"$assets" && grep -qx 'SHA256SUMS.txt' <<<"$assets"
+
+      - name: Upload APK artifact
+        # Best-effort; the publish step already consumed dist/ from this runner.
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: mesa-arm64
+          path: dist/*
+          if-no-files-found: error
+
+      - name: Upload PRoot binaries
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: proot-arm64-v8a
+          path: .proot-cache/*.so
+          include-hidden-files: true
+          if-no-files-found: error

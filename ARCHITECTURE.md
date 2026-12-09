@@ -24,7 +24,8 @@ mesa/
 │   └── mesa-ui/                # Dioxus 0.7 WASM: Phase 1 Chat/Terminal + Diagnostics, xterm.js
 ├── android/                    # Minimal Kotlin shell: WebView, WebMessagePort, AndroidKeyStore, FGS,
 │                               # asset staging, Custom Tab, PackageInstaller
-└── .github/workflows/ci.yml    # 2-stage CI: Linux gates -> 16 KB-aligned signed arm64-v8a APK
+└── .github/workflows/ci.yml    # 2-stage CI: Linux gates -> 16 KB-aligned signed arm64-v8a APK,
+                                # published in the build job from staged dist/ (artifacts best-effort)
 ```
 
 Transport is `WebMessagePort` `TYPE_ARRAY_BUFFER` only — no WebSocket fallback.
@@ -130,7 +131,10 @@ checking and APK verification) lives in `mesa-core`, `mesa-proto` or
   an allow-listed path under `filesDir/updates` and hands it to PackageInstaller.
 - CI publishes a non-draft release (`--draft=false`, `--latest`) for `v*` tags
   and manual dispatches, then verifies the release is not a draft and carries
-  both `mesa-arm64.apk` and `SHA256SUMS.txt`.
+  both `mesa-arm64.apk` and `SHA256SUMS.txt`. Publishing runs in the build job
+  against its staged `dist/` and is independent of Actions artifact storage,
+  which can be exhausted account-wide by unrelated repos; artifact uploads are
+  best-effort diagnostics only.
 
 See [`HOTFIX_4568b6d_REPORT.md`](HOTFIX_4568b6d_REPORT.md) for the shell audit,
 root-cause list and test inventory.
