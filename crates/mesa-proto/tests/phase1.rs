@@ -276,6 +276,9 @@ fn phase3a_client_variants_round_trip() {
         HarnessOp::SendKey(HarnessKey::Up),
         HarnessOp::SendKey(HarnessKey::Down),
         HarnessOp::SendKey(HarnessKey::Escape),
+        HarnessOp::SendKey(HarnessKey::Left),
+        HarnessOp::SendKey(HarnessKey::Right),
+        HarnessOp::SendKey(HarnessKey::Tab),
         HarnessOp::CancelLogin,
         HarnessOp::SignOut,
         HarnessOp::SetPrefs {
@@ -350,7 +353,23 @@ fn phase1_daemon_variants_round_trip() {
     roundtrip_daemon(DaemonBody::HarnessLog(HarnessLog {
         id: HarnessId::Agy,
         line: "installing".to_owned(),
+        screen: false,
     }));
+    roundtrip_daemon(DaemonBody::HarnessLog(HarnessLog {
+        id: HarnessId::Agy,
+        line: "Choose your color scheme: [Next]\n[Next] selected".to_owned(),
+        screen: true,
+    }));
+    // A newly observed, not-yet-confirmed harness state survives the wire.
+    let unverified = AppSnapshot {
+        harnesses: vec![HarnessInfo {
+            id: HarnessId::Claude,
+            state: HarnessState::Unverified,
+            ..HarnessInfo::default()
+        }],
+        ..sample_snapshot()
+    };
+    roundtrip_daemon(DaemonBody::AppSnapshot(unverified));
 }
 
 #[test]
@@ -491,4 +510,83 @@ fn harness_provider_ids_and_auth_errors() {
     assert_eq!(auth_required_harness("plain error"), None);
     assert_eq!(auth_required_harness("auth-required:unknown x"), None);
     assert_eq!(HarnessId::parse("codex"), None);
+}
+
+#[test]
+fn harness_picker_includes_installed_but_unverified_harnesses() {
+    assert_eq!(HarnessState::Unverified.as_str(), "unverified");
+    let row = |state, installed| HarnessInfo {
+        id: HarnessId::Agy,
+        state,
+        installed,
+        ..HarnessInfo::default()
+    };
+    let expected = |models: &[&str]| models.iter().map(|m| (*m).to_owned()).collect::<Vec<_>>();
+
+    // Installed harnesses stay in the picker even before auth is confirmed.
+    for state in [
+        HarnessState::SignedOut,
+        HarnessState::Unverified,
+        HarnessState::Error,
+    ] {
+        let info = row(state, true);
+        assert!(info.in_model_picker(), "{state:?} should stay in the picker");
+        assert!(!info.auth_verified(), "{state:?} is not verified");
+        assert_eq!(info.picker_tag(), Some("unverified"), "{state:?}");
+        assert!(info.accepts_turns(), "{state:?} should accept turns");
+    }
+
+    let ready = row(HarnessState::Ready, true);
+    assert!(ready.in_model_picker());
+    assert!(ready.auth_verified());
+    assert_eq!(ready.picker_tag(), None);
+    assert!(ready.accepts_turns());
+    assert_eq!(ready.id.picker_label(), "Antigravity CLI (agy)");
+
+    // Absent or explicitly uninstalled rows never reach the picker.
+    for info in [row(HarnessState::NotInstalled, true), row(HarnessState::Ready, false)] {
+        assert!(!info.in_model_picker(), "{:?} should be hidden", info.state);
+        assert_eq!(info.picker_tag(), None);
+    }
+
+    // Busy rows are visible but cannot own a turn yet.
+    for state in [HarnessState::Installing, HarnessState::SigningIn] {
+        let info = row(state, true);
+        assert!(info.in_model_picker(), "{state:?} should stay visible");
+        assert!(!info.accepts_turns(), "{state:?} must not accept turns");
+    }
+
+    // Promoting a discovered harness clears the subtle tag immediately.
+    let mut promoted = row(HarnessState::Unverified, true);
+    assert_eq!(promoted.picker_tag(), Some("unverified"));
+    promoted.state = HarnessState::Ready;
+    assert_eq!(promoted.picker_tag(), None);
+    assert!(promoted.auth_verified());
+
+    let agy = HarnessInfo {
+        model_override: "  hy4  ".to_owned(),
+        ..promoted
+    };
+    assert_eq!(agy.picker_models(), expected(&["default", "hy4"]));
+
+    let claude = HarnessInfo {
+        id: HarnessId::Claude,
+        state: HarnessState::SignedOut,
+        installed: true,
+        model_override: "  sonnet  ".to_owned(),
+        ..HarnessInfo::default()
+    };
+    assert_eq!(
+        claude.picker_models(),
+        expected(&["default", "sonnet", "opus", "haiku"])
+    );
+    let claude = HarnessInfo {
+        model_override: "hy4".to_owned(),
+        ..claude
+    };
+    assert_eq!(
+        claude.picker_models(),
+        expected(&["default", "sonnet", "opus", "haiku", "hy4"])
+    );
+    assert_eq!(HarnessId::Claude.picker_label(), "Claude Code");
 }

@@ -160,6 +160,7 @@ impl LoginDriver {
         let _ = self.tx.send(AuxEvent::HarnessLog(HarnessLog {
             id: self.id,
             line: line.to_owned(),
+            screen: false,
         }));
     }
 
@@ -182,6 +183,9 @@ fn key_bytes(key: HarnessKey) -> Vec<u8> {
         HarnessKey::Up => b"\x1b[A".to_vec(),
         HarnessKey::Down => b"\x1b[B".to_vec(),
         HarnessKey::Escape => b"\x1b".to_vec(),
+        HarnessKey::Left => b"\x1b[D".to_vec(),
+        HarnessKey::Right => b"\x1b[C".to_vec(),
+        HarnessKey::Tab => b"\t".to_vec(),
     }
 }
 
@@ -205,6 +209,9 @@ mod tests {
         assert_eq!(key_bytes(HarnessKey::Up), b"\x1b[A".to_vec());
         assert_eq!(key_bytes(HarnessKey::Down), b"\x1b[B".to_vec());
         assert_eq!(key_bytes(HarnessKey::Escape), b"\x1b".to_vec());
+        assert_eq!(key_bytes(HarnessKey::Left), b"\x1b[D".to_vec());
+        assert_eq!(key_bytes(HarnessKey::Right), b"\x1b[C".to_vec());
+        assert_eq!(key_bytes(HarnessKey::Tab), b"\t".to_vec());
     }
 
     #[test]

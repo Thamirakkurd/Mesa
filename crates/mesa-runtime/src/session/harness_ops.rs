@@ -201,6 +201,7 @@ impl Session {
                 let _ = tx.send(AuxEvent::HarnessLog(HarnessLog {
                     id,
                     line: "Waiting for another install to finish…".to_owned(),
+                    screen: false,
                 }));
             }
             let _guard = shared_jobs.lock().await;

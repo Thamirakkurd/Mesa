@@ -312,6 +312,14 @@ impl HarnessId {
             Self::Claude => "cli-claude",
         }
     }
+
+    /// Display name used in the top header model picker.
+    pub fn picker_label(self) -> &'static str {
+        match self {
+            Self::Agy => "Antigravity CLI (agy)",
+            Self::Claude => "Claude Code",
+        }
+    }
 }
 
 /// Extract the harness named by an `auth-required:` assistant error.
@@ -332,6 +340,7 @@ pub enum HarnessState {
     SigningIn,
     Ready,
     Error,
+    Unverified,
 }
 
 impl HarnessState {
@@ -343,6 +352,7 @@ impl HarnessState {
             Self::SigningIn => "signing in",
             Self::Ready => "ready",
             Self::Error => "error",
+            Self::Unverified => "unverified",
         }
     }
 }
@@ -363,6 +373,52 @@ pub struct HarnessInfo {
     pub login_url: String,
 }
 
+impl HarnessInfo {
+    /// Auth was confirmed on disk or by a successful headless turn.
+    pub fn auth_verified(&self) -> bool {
+        self.state == HarnessState::Ready
+    }
+
+    /// An installed harness stays in the picker even before auth is confirmed.
+    pub fn in_model_picker(&self) -> bool {
+        self.installed && self.state != HarnessState::NotInstalled
+    }
+
+    /// Whether this harness may own a chat turn right now.
+    pub fn accepts_turns(&self) -> bool {
+        self.installed
+            && !matches!(
+                self.state,
+                HarnessState::NotInstalled | HarnessState::Installing | HarnessState::SigningIn
+            )
+    }
+
+    /// Subtle marker shown when a picker row's auth is not yet confirmed.
+    pub fn picker_tag(&self) -> Option<&'static str> {
+        if self.in_model_picker() && !self.auth_verified() {
+            Some("unverified")
+        } else {
+            None
+        }
+    }
+
+    /// Curated models for this harness, plus a unique non-empty override.
+    pub fn picker_models(&self) -> Vec<String> {
+        let mut models: Vec<String> = match self.id {
+            HarnessId::Agy => vec!["default".to_owned()],
+            HarnessId::Claude => ["default", "sonnet", "opus", "haiku"]
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
+        };
+        let override_model = self.model_override.trim();
+        if !override_model.is_empty() && !models.iter().any(|m| m == override_model) {
+            models.push(override_model.to_owned());
+        }
+        models
+    }
+}
+
 /// A single terminal keystroke forwarded into a managed login PTY.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum HarnessKey {
@@ -370,6 +426,9 @@ pub enum HarnessKey {
     Up,
     Down,
     Escape,
+    Left,
+    Right,
+    Tab,
 }
 
 /// User actions for one harness. Confirmation codes are non-secret one-time
@@ -397,6 +456,9 @@ pub enum HarnessOp {
 pub struct HarnessLog {
     pub id: HarnessId,
     pub line: String,
+    /// true = `line` is a full replacement frame of the login PTY screen
+    /// (newline-joined); the UI keeps only the latest frame per harness.
+    pub screen: bool,
 }
 
 /// Lifecycle of the in-app APK self-updater.

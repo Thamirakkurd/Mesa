@@ -145,7 +145,11 @@ fn finish(tx: &UnboundedSender<AuxEvent>, id: HarnessId, ok: bool) {
 
 fn send_line(tx: &UnboundedSender<AuxEvent>, id: HarnessId, raw: String) {
     if let Some(line) = clean_line(&raw, 300) {
-        let _ = tx.send(AuxEvent::HarnessLog(HarnessLog { id, line }));
+        let _ = tx.send(AuxEvent::HarnessLog(HarnessLog {
+            id,
+            line,
+            screen: false,
+        }));
     }
 }
 
