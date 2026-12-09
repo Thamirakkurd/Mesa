@@ -61,6 +61,7 @@ fn probe_version_line(stdout: &[u8]) -> Option<String> {
     }
     let first = text.lines().next().unwrap_or_default().trim();
     if first.is_empty()
+        || first == SENTINEL
         || first.contains("not found")
         || first.contains("No such file")
         || first.contains("not installed")
