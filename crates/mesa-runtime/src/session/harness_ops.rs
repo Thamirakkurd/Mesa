@@ -118,6 +118,9 @@ impl Session {
             }
             return;
         }
+        if let Err(err) = harness::ensure_cli_symlink(&rootfs, harness_bin(id)) {
+            log::warn!("cannot link {} into /usr/local/bin: {err}", harness_bin(id));
+        }
         if harness::is_signed_in(id, &rootfs, &data_dir) {
             if info.state != HarnessState::SigningIn {
                 info.state = HarnessState::Ready;
@@ -318,8 +321,7 @@ fn harness_bin(id: HarnessId) -> &'static str {
 }
 
 fn harness_installed_at(rootfs: &Path, id: HarnessId) -> bool {
-    let binary = rootfs.join("root/.local/bin").join(harness_bin(id));
-    binary.is_file()
+    harness::guest_is_file(rootfs, &format!("/root/.local/bin/{}", harness_bin(id)))
 }
 
 fn truncate(text: String, limit: usize) -> String {
@@ -347,6 +349,18 @@ mod tests {
         let bin = dir.path().join("root/.local/bin/claude");
         std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
         std::fs::write(&bin, b"binary").unwrap();
+        assert!(harness_installed_at(dir.path(), HarnessId::Claude));
+    }
+
+    #[test]
+    fn install_probe_follows_an_absolute_symlinked_binary() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("root/.local/share/claude/versions/1.0.0");
+        std::fs::create_dir_all(real.parent().unwrap()).unwrap();
+        std::fs::write(&real, b"binary").unwrap();
+        let bin = dir.path().join("root/.local/bin/claude");
+        std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink("/root/.local/share/claude/versions/1.0.0", &bin).unwrap();
         assert!(harness_installed_at(dir.path(), HarnessId::Claude));
     }
 }

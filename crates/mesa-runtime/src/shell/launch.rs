@@ -7,6 +7,11 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
+/// PATH shared by every PRoot guest: the interactive Terminal tab, headless
+/// chat runs and install/login probes must resolve CLIs identically.
+const GUEST_PATH: &str =
+    "PATH=/root/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
+
 /// Where the shell binary comes from: bundled PRoot guest, or a host shell.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ShellLauncher {
@@ -184,14 +189,12 @@ fn build_proot_plan(
             argv.push(c_arg(arg)?);
         }
     }
-    let path = if ubuntu {
-        "PATH=/root/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
-    } else {
-        "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
-    };
     let mut envp = vec![
-        c_arg(path)?,
+        c_arg(GUEST_PATH)?,
         c_arg("HOME=/root")?,
+        c_arg("XDG_CONFIG_HOME=/root/.config")?,
+        c_arg("XDG_DATA_HOME=/root/.local/share")?,
+        c_arg("XDG_CACHE_HOME=/root/.cache")?,
         c_arg("TERM=xterm-256color")?,
         c_arg("COLORTERM=truecolor")?,
         c_arg("LANG=C.UTF-8")?,
@@ -319,8 +322,11 @@ mod tests {
             "-l",
         ];
         let expected_env = vec![
-            "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+            "PATH=/root/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
             "HOME=/root",
+            "XDG_CONFIG_HOME=/root/.config",
+            "XDG_DATA_HOME=/root/.local/share",
+            "XDG_CACHE_HOME=/root/.cache",
             "TERM=xterm-256color",
             "COLORTERM=truecolor",
             "LANG=C.UTF-8",
@@ -330,6 +336,28 @@ mod tests {
         assert_eq!(text(&plan.argv), expected_argv);
         assert_eq!(text(&plan.envp), expected_env);
         assert_eq!(plan.program, plan.argv[0]);
+    }
+
+    #[test]
+    fn ubuntu_terminal_is_bash_login_shell_with_xdg_env() {
+        let dir = tempfile::tempdir().unwrap();
+        let bash = dir.path().join("usr/bin/bash");
+        fs::create_dir_all(bash.parent().unwrap()).unwrap();
+        make_exec(&bash);
+        let launcher = ShellLauncher::Proot {
+            proot: PathBuf::from("/vendor/lib/libproot.so"),
+            loader: PathBuf::from("/vendor/lib/libproot_loader.so"),
+            rootfs: dir.path().to_path_buf(),
+            tmp_dir: PathBuf::from("/data/proot-tmp"),
+        };
+        let plan = build_exec_plan(&launcher, &options(false)).expect("plan");
+        let argv = text(&plan.argv);
+        assert_eq!(&argv[argv.len() - 2..], ["/bin/bash", "-l"]);
+        let env = text(&plan.envp);
+        assert!(env.iter().any(|v| v == "HOME=/root"));
+        assert!(env.iter().any(|v| v == "XDG_CONFIG_HOME=/root/.config"));
+        assert!(env.iter().any(|v| v == "XDG_DATA_HOME=/root/.local/share"));
+        assert!(env.iter().any(|v| v == "XDG_CACHE_HOME=/root/.cache"));
     }
 
     #[test]

@@ -49,7 +49,8 @@ pub fn install_script(id: HarnessId) -> String {
         "set -euo pipefail\nexec 2>&1\n\
          missing=\"\"\n\
          for pkg in {packages}; do\n\
-           if ! dpkg-query -W -f='${{Status}}' \"$pkg\" 2>/dev/null | grep -q 'install ok installed'; then\n\
+           if ! dpkg-query -W -f='${{Status}}' \"$pkg\" 2>/dev/null | \
+           grep -q 'install ok installed'; then\n\
              missing=\"$missing $pkg\"\n\
            fi\n\
          done\n\
@@ -65,6 +66,9 @@ pub fn install_script(id: HarnessId) -> String {
            printf '%s\\n' 'export PATH=\"$HOME/.local/bin:$PATH\"' >> \"$HOME/.profile\"\n\
          fi\n\
          \"$HOME/.local/bin/{bin}\" --version\n\
+         mkdir -p /usr/local/bin\n\
+         ln -sfn \"$HOME/.local/bin/{bin}\" /usr/local/bin/{bin} || \
+         echo 'warning: could not link /usr/local/bin/{bin}'\n\
          echo {SENTINEL}\n"
     )
 }
@@ -173,6 +177,8 @@ mod tests {
             assert!(script.ends_with(&format!("echo {SENTINEL}\n")));
             assert!(script.contains("curl -fsSL"));
             assert!(script.contains("$HOME/.local/bin"));
+            assert!(script.contains("ln -sfn"));
+            assert!(script.contains("/usr/local/bin/"));
             assert!(script.contains("DPkg::Lock::Timeout=60"));
             assert!(script.contains("apt-get -o DPkg::Lock::Timeout=60 update"));
             assert!(script.contains("apt-get -o DPkg::Lock::Timeout=60 install"));

@@ -6,6 +6,7 @@
 //! user's confirmation code into that PTY. No token is read or persisted.
 
 mod ansi;
+mod guest_path;
 mod install;
 mod login;
 mod oauth_url;
@@ -14,6 +15,7 @@ mod run;
 mod spec;
 mod stream;
 
+pub use guest_path::{ensure_cli_symlink, guest_is_file};
 pub(crate) use install::{install, probe_version};
 pub(crate) use login::{start_login, LoginCommand};
 pub use run::{agy_args, claude_args, run, HarnessRun};
