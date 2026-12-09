@@ -134,7 +134,10 @@ pub fn claude_state_has_account(rootfs: &Path) -> bool {
         Err(_) => return false,
     };
     match serde_json::from_slice::<serde_json::Value>(&bytes) {
-        Ok(value) => matches!(value.get("oauthAccount"), Some(serde_json::Value::Object(_))),
+        Ok(value) => matches!(
+            value.get("oauthAccount"),
+            Some(serde_json::Value::Object(_))
+        ),
         Err(_) => false,
     }
 }

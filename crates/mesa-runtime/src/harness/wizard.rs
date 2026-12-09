@@ -89,8 +89,7 @@ impl WizardAdvancer {
     /// True when a prompt this session has not answered is on screen.
     pub fn prompt_visible(&self, frame: &str) -> bool {
         let lower = frame.to_ascii_lowercase();
-        detect_step(self.id, &lower)
-            .is_some_and(|(step, _)| !self.done.contains(&step))
+        detect_step(self.id, &lower).is_some_and(|(step, _)| !self.done.contains(&step))
     }
 
     /// Route a freshly detected step to its per-step reply rule.
@@ -127,9 +126,8 @@ impl WizardAdvancer {
         highlight: Option<&str>,
         marked: Option<&str>,
     ) -> Option<WizardAction> {
-        let default_method = highlight.is_none_or(|text| {
-            text.contains("google oauth") || text.contains("claude account")
-        });
+        let default_method = highlight
+            .is_none_or(|text| text.contains("google oauth") || text.contains("claude account"));
         let first_option = marked.is_some_and(|line| {
             line.trim_start_matches(['[', ']', '(', ' '])
                 .starts_with("1.")

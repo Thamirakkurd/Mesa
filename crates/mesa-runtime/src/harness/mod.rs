@@ -23,8 +23,8 @@ pub use auth::{
     status_script, verified_marker,
 };
 pub use guest_path::{ensure_cli_symlink, guest_is_file};
-pub(crate) use install::{install, probe_version};
 pub use install::probe_auth_status;
+pub(crate) use install::{install, probe_version};
 pub(crate) use login::{start_login, LoginCommand};
 pub use run::{agy_args, claude_args, run, HarnessRun};
 pub use screen::VirtualScreen;
