@@ -9,6 +9,7 @@ mod harness_ops;
 mod harness_status;
 mod health;
 mod models_ops;
+mod pilot_ops;
 mod project_ops;
 mod shell_ops;
 mod ubuntu_ops;
@@ -20,7 +21,7 @@ use std::sync::Arc;
 
 use mesa_proto::{
     AppearanceMode, GitResult, HarnessId, HarnessInfo, HarnessLog, HarnessModelEntry,
-    RootfsProgress, UpdateStatus, SHELL_STREAM_ID,
+    RootfsProgress, ShizukuStatus, UpdateStatus, SHELL_STREAM_ID,
 };
 use tokio::sync::mpsc::{self, Receiver, UnboundedReceiver, UnboundedSender};
 use tokio::time::{interval_at, Instant, MissedTickBehavior};
@@ -105,6 +106,10 @@ pub struct Session {
     harness_prefs: harness_ops::HarnessPrefs,
     /// Persisted Dark/Light/System palette replayed in every snapshot.
     appearance: AppearanceMode,
+    /// Latest Shizuku/`mesa-pilot` bridge status.
+    shizuku: ShizukuStatus,
+    /// Whether a `mesa-pilot` tool call was running at the last poll.
+    pilot_active: bool,
     /// Lazily built HTTP client, cheap to clone for each turn.
     http: Option<reqwest::Client>,
     last_run_id: u64,
@@ -176,6 +181,8 @@ pub(crate) enum AuxEvent {
         id: HarnessId,
         models: Vec<HarnessModelEntry>,
     },
+    /// Result of a background Shizuku probe.
+    ShizukuStatus(ShizukuStatus),
 }
 
 /// Mutable state for one in-flight assistant turn, owned by the actor.
@@ -203,6 +210,9 @@ impl Session {
         let (gen_tx, gen_rx) = mpsc::unbounded_channel();
         let (aux_tx, aux_rx) = mpsc::unbounded_channel();
         let harness_prefs = harness_ops::HarnessPrefs::load(shared.data_dir());
+        let pilot = shared.pilot();
+        let shizuku = pilot.status();
+        let pilot_active = pilot.is_active();
         Self {
             shared,
             writer_tx,
@@ -223,6 +233,8 @@ impl Session {
             harness_urls: HashMap::new(),
             harness_prefs,
             appearance: AppearanceMode::default(),
+            shizuku,
+            pilot_active,
             http: None,
             last_run_id: 0,
             pty: PtyState::new(0),
@@ -294,6 +306,9 @@ impl Session {
                 cmd = cmd_rx.recv() => match cmd {
                     Some(SessionCmd::Reattach { epoch }) => self.on_reattach(epoch).await,
                     Some(SessionCmd::StopSessions { done }) => {
+                        // The notification Stop action aborts pilot automation
+                        // first, so no `rish` child outlives the teardown.
+                        self.shared.pilot().stop_active();
                         let survivors = self.stop_shell("notification stop").await;
                         let _ = done.send(survivors);
                         self.emit_health().await;

@@ -19,7 +19,7 @@ thiserror = "2"
 futures-core = "0.3"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots", "stream", "json"] }
 rusqlite = { version = "0.32", features = ["bundled"] }
-tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "sync", "time", "macros", "net", "fs", "io-util", "process"] }
+tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "sync", "time", "macros", "net", "fs", "io-util", "io-std", "process"] }
 tokio-util = { version = "0.7", default-features = false }
 log = "0.4"
 libc = "0.2"
@@ -34,6 +34,8 @@ tempfile = "3"
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 tar = { version = "0.4", default-features = false }
 sha2 = "0.10"
+base64 = "0.22"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 
 [workspace.lints.clippy]
 too_many_lines = "deny"

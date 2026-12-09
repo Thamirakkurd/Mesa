@@ -48,6 +48,7 @@ pub fn SettingsSheet(mut app: Signal<AppModel>, mut overlay: Signal<Overlay>) ->
                         }
                     }
                 }
+                ShizukuPanel { app }
                 p { class: "menu-group-title",
                     "Keys live in AndroidKeyStore — never in SQLite or the WebView."
                 }
@@ -69,6 +70,46 @@ pub fn SettingsSheet(mut app: Signal<AppModel>, mut overlay: Signal<Overlay>) ->
                         "{models_notice.text}"
                     }
                 }
+            }
+        }
+    }
+}
+
+/// Shizuku host-bridge status plus the one-tap probe and Stop controls.
+#[component]
+fn ShizukuPanel(app: Signal<AppModel>) -> Element {
+    let status = app.read().shizuku.clone();
+    let active = app.read().pilot_active;
+    let connected = status.state.connected();
+    let badge = status.badge();
+    rsx! {
+        div { class: "menu-group",
+            div { class: "menu-group-title", "Shizuku & mesa-pilot" }
+            div { class: "row",
+                span {
+                    class: if connected { "status-badge ok" } else { "status-badge" },
+                    "{badge}"
+                }
+                button {
+                    class: "btn ghost",
+                    r#type: "button",
+                    onclick: move |_| bridge::send_body(ClientBody::CheckShizuku),
+                    "Check Shizuku"
+                }
+                if active {
+                    button {
+                        class: "btn danger",
+                        r#type: "button",
+                        onclick: move |_| bridge::send_body(ClientBody::StopPilot),
+                        "Stop Pilot"
+                    }
+                }
+            }
+            if !status.message.is_empty() {
+                p { class: "menu-note", "{status.message}" }
+            }
+            p { class: "menu-note",
+                "MCP tools run on the Android host through rish — never raw Binder inside PRoot."
             }
         }
     }

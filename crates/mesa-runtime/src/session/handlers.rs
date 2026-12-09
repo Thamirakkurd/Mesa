@@ -186,6 +186,8 @@ impl Session {
 
     /// Publish one telemetry frame with current rates and queue depths.
     pub async fn on_stats_tick(&mut self, elapsed_secs: f64) {
+        // MCP tool calls run outside the actor, so diff their live flag here.
+        self.sync_pilot_status().await;
         let tail = StatsTail {
             pty_queue_depth: self.pty.ring.unsent() as u32,
             pty_in_flight: self.pty.credits.in_flight(),

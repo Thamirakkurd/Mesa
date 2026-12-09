@@ -130,5 +130,6 @@ fn apply_frame(frame: DaemonFrame, stores: &mut Stores) {
         DaemonBody::GitResult(result) => stores.app.write().git = Some(result),
         DaemonBody::UpdateStatus(status) => stores.app.write().update = status,
         DaemonBody::HarnessLog(log) => stores.app.write().push_harness_log(log),
+        DaemonBody::PilotStatus(status) => stores.app.write().apply_pilot_status(status),
     }
 }

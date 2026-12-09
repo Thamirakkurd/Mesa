@@ -837,6 +837,62 @@ pub struct UpdateStatus {
     pub message: String,
 }
 
+/// Lifecycle of the first-party Shizuku host bridge (`mesa-pilot`).
+///
+/// `Unknown` means no probe has run yet; it is the pre-first-check value so
+/// Settings never claims Shizuku is missing before Mesa has looked.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ShizukuState {
+    #[default]
+    Unknown,
+    Connected,
+    PermissionNeeded,
+    NotRunning,
+    MissingDex,
+}
+
+impl ShizukuState {
+    /// Compact Settings/diagnostics label; never contains a secret.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Unknown => "Not checked",
+            Self::Connected => "Connected",
+            Self::PermissionNeeded => "Permission needed",
+            Self::NotRunning => "Shizuku not running",
+            Self::MissingDex => "rish_shizuku.dex missing",
+        }
+    }
+
+    /// Whether `rish` reached a Shizuku shell with a usable uid.
+    pub fn connected(self) -> bool {
+        matches!(self, Self::Connected)
+    }
+}
+
+/// Non-secret Shizuku bridge status replayed to the UI.
+///
+/// The two paths are app-private file locations; no dex contents, command
+/// output or credential ever travels on the wire.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShizukuStatus {
+    pub state: ShizukuState,
+    /// `uid=` reported by `rish id`; zero until a successful probe.
+    pub uid: u32,
+    pub message: String,
+    pub rish_path: String,
+    pub dex_path: String,
+}
+
+impl ShizukuStatus {
+    /// Badge text, for example `Connected (uid=2000)`.
+    pub fn badge(&self) -> String {
+        match self.state {
+            ShizukuState::Connected => format!("Connected (uid={})", self.uid),
+            state => state.label().to_owned(),
+        }
+    }
+}
+
 /// Non-secret, transient operation feedback (models refresh, rootfs, git).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Notice {
@@ -866,6 +922,12 @@ pub struct AppSnapshot {
     pub harnesses: Vec<HarnessInfo>,
     /// Persisted palette; the UI applies it before the first paint.
     pub appearance: AppearanceMode,
+    /// Non-secret Shizuku/`mesa-pilot` bridge status.
+    pub shizuku: ShizukuStatus,
+    /// Whether a `mesa-pilot` MCP tool call is running right now.
+    pub pilot_active: bool,
+    /// True for the `com.thamir.mesa.dev` debug flavor; the UI shows a badge.
+    pub is_dev_flavor: bool,
 }
 
 /// Coalesced text/thinking delta for an in-flight assistant turn.

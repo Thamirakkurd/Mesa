@@ -68,6 +68,7 @@ pub fn Header(
         app.read().update.stage,
         UpdateStage::Available | UpdateStage::Ready
     );
+    let pilot_active = app.read().pilot_active;
     rsx! {
         header { class: "topbar",
             button {
@@ -87,6 +88,16 @@ pub fn Header(
                 onclick: move |_| overlay.set(Overlay::ModelPicker),
                 span { class: "model-label", "{label}" }
                 span { class: "model-chevron", "▾" }
+            }
+            if pilot_active {
+                button {
+                    class: "pilot-pill",
+                    r#type: "button",
+                    title: "Stop pilot automation",
+                    onclick: move |_| bridge::send_body(ClientBody::StopPilot),
+                    span { class: "pilot-dot", "●" }
+                    span { class: "pilot-label", "Pilot" }
+                }
             }
             div { class: "mode-toggle",
                 button {

@@ -9,6 +9,10 @@ object MesaNative {
     @JvmStatic
     external fun nativeStart(service: MesaService, dbPath: String): Boolean
 
+    /** Report the concrete application id so the daemon can label dev builds. */
+    @JvmStatic
+    external fun nativeSetAppId(appId: String)
+
     @JvmStatic
     external fun nativeStop()
 

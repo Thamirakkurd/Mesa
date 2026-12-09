@@ -88,6 +88,18 @@ impl MesaDaemon {
             .enable_all()
             .build()?;
 
+        // Bind the loopback MCP bridge before the actor starts so an early
+        // `agy`/`claude` MCP handshake cannot race the daemon boot.
+        let pilot_port = runtime
+            .block_on(crate::pilot::bridge::start_pilot_bridge(shared.pilot()))
+            .unwrap_or_else(|err| {
+                log::error!("mesa-pilot bridge did not start: {err}");
+                0
+            });
+        if pilot_port > 0 {
+            shared.set_pilot_port(pilot_port);
+        }
+
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
         let (inbound_tx, inbound_rx) = mpsc::channel(INBOUND_CAPACITY);
         let (outbound_tx, outbound_rx) = mpsc::channel(OUTBOUND_CAPACITY);
@@ -128,6 +140,16 @@ impl MesaDaemon {
 
     pub fn epoch(&self) -> u64 {
         self.shared.current_epoch()
+    }
+
+    /// Store the concrete Android application id reported by `MesaService`.
+    ///
+    /// The generated `rish` script is rewritten for the new id, and the `.dev`
+    /// flavor flag is republished so the UI can show its badge.
+    pub fn set_app_id(&self, app_id: &str) {
+        if self.shared.set_app_id(app_id) {
+            let _ = self.cmd_tx.send(SessionCmd::PublishApp);
+        }
     }
 
     /// Install the launcher used for the next Spike 2 shell session.

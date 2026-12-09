@@ -25,6 +25,26 @@ android {
         }
     }
 
+    flavorDimensions += "channel"
+    productFlavors {
+        // Stable install: com.thamir.mesa
+        create("prod") {
+            dimension = "channel"
+            resValue("string", "app_name", "Mesa")
+            buildConfigField("Boolean", "IS_DEV_FLAVOR", "false")
+        }
+        // Side-by-side debug install: com.thamir.mesa.dev. The stable build can
+        // inspect, launch and control it through Shizuku without Android
+        // killing Mesa mid-session.
+        create("dev") {
+            dimension = "channel"
+            applicationIdSuffix = ".dev"
+            versionNameSuffix = "-dev"
+            resValue("string", "app_name", "Mesa Dev")
+            buildConfigField("Boolean", "IS_DEV_FLAVOR", "true")
+        }
+    }
+
     signingConfigs {
         val keystorePath = System.getenv("MESA_KEYSTORE_FILE")
         val keystore = keystorePath?.let(::file)

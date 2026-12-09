@@ -26,13 +26,19 @@ pub fn Drawer(
         })
         .collect();
     let confirm = use_signal(|| None::<String>);
+    let is_dev = app.read().is_dev_flavor;
     rsx! {
         div {
             class: "scrim",
             onclick: move |_| overlay.set(Overlay::None),
         }
         aside { class: "drawer",
-            div { class: "drawer-head", "Mesa" }
+            div { class: "drawer-head",
+                "Mesa"
+                if is_dev {
+                    span { class: "dev-badge", "DEV" }
+                }
+            }
             ProjectSwitcher { app, overlay }
             button {
                 class: "btn drawer-new",

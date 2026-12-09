@@ -17,6 +17,7 @@ pub mod git;
 pub mod global;
 pub mod harness;
 pub mod host;
+pub mod pilot;
 pub mod procmon;
 pub mod provider;
 pub mod pty;

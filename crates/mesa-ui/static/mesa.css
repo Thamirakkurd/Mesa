@@ -98,7 +98,7 @@ button {
   padding-top: var(--sat);
   height: calc(52px + var(--sat));
   display: grid;
-  grid-template-columns: 40px minmax(0, 1fr) auto;
+  grid-template-columns: 40px minmax(0, 1fr) auto auto;
   align-items: center;
   gap: 6px;
   padding-left: 10px;
@@ -189,6 +189,26 @@ button {
   flex: 0 0 auto;
   color: var(--muted);
   font-size: 10px;
+}
+
+/* Live mesa-pilot activity: one subtle pill, tap to abort the host command. */
+.pilot-pill {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 9px;
+  border: 1px solid var(--accent-muted);
+  border-radius: 999px;
+  background: var(--accent-muted);
+  color: var(--accent);
+  font-size: 11px;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.pilot-dot {
+  font-size: 8px;
+  line-height: 1;
 }
 
 .mode-toggle {
@@ -794,9 +814,23 @@ button {
 }
 
 .drawer-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   padding: 16px;
   font-size: 16px;
   font-weight: 600;
+}
+
+/* Side-by-side debug flavor marker; muted, never a boxed card. */
+.dev-badge {
+  padding: 2px 6px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
 }
 
 .drawer-new {

@@ -90,6 +90,10 @@ impl Session {
                 self.latest_release = release;
                 return;
             }
+            AuxEvent::ShizukuStatus(status) => {
+                self.on_shizuku_status(status).await;
+                return;
+            }
             event @ (AuxEvent::HarnessLoginUrl { .. }
             | AuxEvent::HarnessLog(_)
             | AuxEvent::HarnessInstallFinished { .. }

@@ -18,6 +18,10 @@ pub struct ReleaseInfo {
     /// API asset URLs; only these are used when a PAT is available.
     pub apk_api_url: String,
     pub sums_api_url: String,
+    /// Optional side-by-side `mesa-dev-arm64.apk` browser URL.
+    pub dev_apk_url: String,
+    /// Optional side-by-side `mesa-dev-arm64.apk` API asset URL.
+    pub dev_apk_api_url: String,
     pub draft: bool,
 }
 
@@ -38,6 +42,8 @@ pub fn parse_release(json: &Value) -> Option<ReleaseInfo> {
     let mut sums_url = String::new();
     let mut apk_api_url = String::new();
     let mut sums_api_url = String::new();
+    let mut dev_apk_url = String::new();
+    let mut dev_apk_api_url = String::new();
     if let Some(assets) = json.get("assets").and_then(Value::as_array) {
         for asset in assets {
             let name = asset.get("name").and_then(Value::as_str).unwrap_or("");
@@ -55,6 +61,10 @@ pub fn parse_release(json: &Value) -> Option<ReleaseInfo> {
                     sums_url = url.to_owned();
                     sums_api_url = api_url.to_owned();
                 }
+                "mesa-dev-arm64.apk" => {
+                    dev_apk_url = url.to_owned();
+                    dev_apk_api_url = api_url.to_owned();
+                }
                 _ => {}
             }
         }
@@ -67,6 +77,8 @@ pub fn parse_release(json: &Value) -> Option<ReleaseInfo> {
         sums_url,
         apk_api_url,
         sums_api_url,
+        dev_apk_url,
+        dev_apk_api_url,
         draft: json.get("draft").and_then(Value::as_bool).unwrap_or(false),
     })
 }
@@ -130,6 +142,8 @@ mod tests {
                 .to_owned(),
             sums_api_url: "https://api.github.com/repos/Thamirakkurd/Mesa/releases/assets/2"
                 .to_owned(),
+            dev_apk_url: "https://example.test/mesa-dev-arm64.apk".to_owned(),
+            dev_apk_api_url: "https://api.github.com/assets/3".to_owned(),
             draft: false,
         }
     }
@@ -151,6 +165,11 @@ mod tests {
                     "browser_download_url": "https://x/SHA256SUMS.txt",
                     "url": "https://api.github.com/assets/2"
                 },
+                {
+                    "name": "mesa-dev-arm64.apk",
+                    "browser_download_url": "https://x/mesa-dev-arm64.apk",
+                    "url": "https://api.github.com/assets/3"
+                },
                 {"name": "other.txt", "browser_download_url": "https://x/other.txt"}
             ]
         });
@@ -161,6 +180,8 @@ mod tests {
         assert_eq!(info.sums_url, "https://x/SHA256SUMS.txt");
         assert_eq!(info.apk_api_url, "https://api.github.com/assets/1");
         assert_eq!(info.sums_api_url, "https://api.github.com/assets/2");
+        assert_eq!(info.dev_apk_url, "https://x/mesa-dev-arm64.apk");
+        assert_eq!(info.dev_apk_api_url, "https://api.github.com/assets/3");
         assert!(!info.draft);
         assert!(is_newer(1009, &info));
         assert!(!is_newer(1010, &info));
@@ -184,6 +205,8 @@ mod tests {
         assert_eq!(info.version_code, None);
         assert!(info.apk_url.is_empty());
         assert!(info.apk_api_url.is_empty());
+        assert!(info.dev_apk_url.is_empty());
+        assert!(info.dev_apk_api_url.is_empty());
         assert!(!is_newer(4, &info));
         assert!(!is_newer(0, &info));
         let mut missing_assets = current();

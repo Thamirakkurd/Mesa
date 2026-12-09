@@ -39,6 +39,7 @@ class MesaService : Service() {
         ServiceCompat.startForeground(this, NOTIFICATION_ID, keeper.buildNotification(0), type)
 
         MesaNative.nativeStart(this, File(filesDir, "mesa.db").absolutePath)
+        MesaNative.nativeSetAppId(BuildConfig.APPLICATION_ID)
         running = true
         // Keys are decrypted by AndroidKeyStore on the host and loaded into the
         // daemon's in-memory vault; they never enter SQLite or a daemon frame.

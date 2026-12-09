@@ -1,0 +1,293 @@
+//! First-party `mesa-pilot` MCP server: Android control through Shizuku.
+//!
+//! Every command runs on the **Android host side** through `rish`. The guest
+//! Ubuntu PRoot never touches raw Binder: it speaks newline-delimited JSON-RPC
+//! to [`bridge`], which calls back into this module. [`PilotService`] also owns
+//! the foreground-stop safeguard: one rotated [`CancellationToken`] plus a
+//! live in-flight counter, so Mesa's Stop button (or the notification Stop
+//! action) kills the running `rish` process group immediately.
+
+pub mod apps;
+pub mod bridge;
+pub mod input;
+pub mod mcp;
+pub mod rish;
+pub mod ui_tree;
+pub mod vision;
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+
+use mesa_proto::ShizukuStatus;
+use tokio_util::sync::CancellationToken;
+
+use self::rish::{HostRishRunner, RishOutput, RishRunner};
+use self::ui_tree::UiElement;
+
+/// App-private state for the Android host automation plane.
+pub struct PilotService {
+    data_dir: PathBuf,
+    app_id: Mutex<String>,
+    runner: Arc<dyn RishRunner>,
+    /// Cancelled by [`PilotService::stop_active`] and rotated afterwards.
+    cancel: Mutex<CancellationToken>,
+    /// Number of MCP tool calls currently executing.
+    active_calls: AtomicU32,
+    /// Latest parsed `ui_snapshot`, used to resolve `tap(ref_id)`.
+    snapshot: Mutex<Option<Vec<UiElement>>>,
+    status: Mutex<ShizukuStatus>,
+}
+
+impl PilotService {
+    /// Service with the real Android host runner under `data_dir`.
+    pub fn new(data_dir: &Path, app_id: &str) -> Self {
+        let runner: Arc<dyn RishRunner> = Arc::new(HostRishRunner::new(rish::rish_path(data_dir)));
+        Self::with_runner(data_dir, app_id, runner)
+    }
+
+    /// Service with an injected runner (host tests use a mock).
+    pub fn with_runner(data_dir: &Path, app_id: &str, runner: Arc<dyn RishRunner>) -> Self {
+        if let Err(err) = rish::ensure_shizuku_files(data_dir, app_id) {
+            log::warn!("could not prepare the Shizuku bridge: {err}");
+        }
+        let status = rish::initial_status(data_dir);
+        Self {
+            data_dir: data_dir.to_path_buf(),
+            app_id: Mutex::new(app_id.to_owned()),
+            runner,
+            cancel: Mutex::new(CancellationToken::new()),
+            active_calls: AtomicU32::new(0),
+            snapshot: Mutex::new(None),
+            status: Mutex::new(status),
+        }
+    }
+
+    /// App-private root shared with the daemon.
+    pub fn data_dir(&self) -> &Path {
+        &self.data_dir
+    }
+
+    /// Application id reported by the Android host (`com.thamir.mesa[.dev]`).
+    pub fn app_id(&self) -> String {
+        self.app_id
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Runner used by every tool call.
+    pub fn runner(&self) -> Arc<dyn RishRunner> {
+        Arc::clone(&self.runner)
+    }
+
+    /// Directory holding staged screenshots.
+    pub fn screenshot_dir(&self) -> PathBuf {
+        self.data_dir.join("pilot").join("screenshots")
+    }
+
+    /// Latest non-secret Shizuku bridge status.
+    pub fn status(&self) -> ShizukuStatus {
+        self.status
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Replace the cached bridge status.
+    pub fn set_status(&self, status: ShizukuStatus) {
+        *self.status.lock().unwrap_or_else(PoisonError::into_inner) = status;
+    }
+
+    /// Whether at least one tool call is running right now.
+    pub fn is_active(&self) -> bool {
+        self.active_calls.load(Ordering::SeqCst) > 0
+    }
+
+    /// Rewrite the generated `rish` script for a new application id.
+    pub fn set_app_id(&self, app_id: &str) {
+        if !rish::valid_app_id(app_id) {
+            log::warn!("ignoring invalid application id from the host");
+            return;
+        }
+        *self.app_id.lock().unwrap_or_else(PoisonError::into_inner) = app_id.to_owned();
+        if let Err(err) = rish::ensure_rish_script(&rish::shizuku_dir(&self.data_dir), app_id) {
+            log::warn!("could not rewrite the rish script: {err}");
+        }
+        self.set_status(rish::initial_status(&self.data_dir));
+    }
+
+    /// Cache the newest parsed UI snapshot for `tap(ref_id)` resolution.
+    pub fn cache_snapshot(&self, elements: Vec<UiElement>) {
+        *self.snapshot.lock().unwrap_or_else(PoisonError::into_inner) = Some(elements);
+    }
+
+    /// Latest cached UI snapshot, if `ui_snapshot` has run.
+    pub fn cached_snapshot(&self) -> Option<Vec<UiElement>> {
+        self.snapshot
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Begin one cancellable tool call.
+    pub fn begin_call(self: &Arc<Self>) -> PilotCall {
+        self.active_calls.fetch_add(1, Ordering::SeqCst);
+        let token = self
+            .cancel
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        PilotCall {
+            service: Arc::clone(self),
+            token,
+        }
+    }
+
+    /// Cancel every in-flight call and rotate the token for the next one.
+    ///
+    /// Returns whether anything was actually running, so the UI can decide
+    /// between "stopped" and "nothing to stop".
+    pub fn stop_active(&self) -> bool {
+        let active = self.is_active();
+        let mut guard = self.cancel.lock().unwrap_or_else(PoisonError::into_inner);
+        guard.cancel();
+        *guard = CancellationToken::new();
+        active
+    }
+
+    /// Run one command through the host runner with the call's token.
+    pub async fn run(&self, call: &PilotCall, command: &str) -> Result<RishOutput, String> {
+        self.runner.run_shell(command, &call.token).await
+    }
+
+    /// Re-probe Shizuku and cache the result.
+    pub async fn refresh_status(self: &Arc<Self>) -> ShizukuStatus {
+        let call = self.begin_call();
+        let status = rish::check_shizuku_status(
+            self.runner.as_ref(),
+            &call.token,
+            &self.app_id(),
+            &self.data_dir,
+        )
+        .await;
+        self.set_status(status.clone());
+        status
+    }
+}
+
+/// One in-flight MCP tool call; dropping it decrements the live counter.
+pub struct PilotCall {
+    service: Arc<PilotService>,
+    pub token: CancellationToken,
+}
+
+impl PilotCall {
+    /// Whether a foreground Stop already cancelled this call.
+    pub fn is_cancelled(&self) -> bool {
+        self.token.is_cancelled()
+    }
+}
+
+impl Drop for PilotCall {
+    fn drop(&mut self) {
+        self.service.active_calls.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use tempfile::tempdir;
+    use tokio_util::sync::CancellationToken;
+
+    use super::rish::{RishFuture, RishOutput, RishRunner, DEFAULT_APP_ID};
+    use super::PilotService;
+
+    struct SlowRunner;
+
+    impl RishRunner for SlowRunner {
+        fn run_shell<'a>(&'a self, _cmd: &'a str, cancel: &'a CancellationToken) -> RishFuture<'a> {
+            Box::pin(async move {
+                cancel.cancelled().await;
+                Err("stopped".to_owned())
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn stop_active_rotates_the_token_and_counts_calls() {
+        let dir = tempdir().expect("tempdir");
+        let service = Arc::new(PilotService::with_runner(
+            dir.path(),
+            DEFAULT_APP_ID,
+            Arc::new(SlowRunner),
+        ));
+        assert!(!service.is_active());
+        let call = service.begin_call();
+        assert!(service.is_active());
+        assert!(!call.is_cancelled());
+        assert!(service.stop_active());
+        assert!(call.is_cancelled());
+        drop(call);
+        assert!(!service.is_active());
+        assert!(!service.stop_active());
+
+        // The rotated token is fresh, so the next call is not pre-cancelled.
+        let next = service.begin_call();
+        assert!(!next.is_cancelled());
+        assert!(!next.token.is_cancelled());
+    }
+
+    #[test]
+    fn app_id_updates_and_snapshot_cache_round_trips() {
+        let dir = tempdir().expect("tempdir");
+        let service = PilotService::with_runner(dir.path(), DEFAULT_APP_ID, Arc::new(SlowRunner));
+        assert_eq!(service.app_id(), DEFAULT_APP_ID);
+        assert!(service.cached_snapshot().is_none());
+        service.cache_snapshot(Vec::new());
+        assert_eq!(service.cached_snapshot(), Some(Vec::new()));
+        service.set_app_id("com.thamir.mesa.dev");
+        assert_eq!(service.app_id(), "com.thamir.mesa.dev");
+        let script = std::fs::read_to_string(super::rish::rish_path(dir.path()))
+            .expect("rish script");
+        assert!(script.contains("RISH_APPLICATION_ID=com.thamir.mesa.dev"));
+        service.set_app_id("bad id;rm");
+        assert_eq!(service.app_id(), "com.thamir.mesa.dev");
+        assert_eq!(
+            service.screenshot_dir(),
+            dir.path().join("pilot/screenshots")
+        );
+    }
+
+    #[tokio::test]
+    async fn refresh_status_is_bounded_by_the_runner() {
+        let dir = tempdir().expect("tempdir");
+        struct Connected;
+        impl RishRunner for Connected {
+            fn run_shell<'a>(
+                &'a self,
+                _cmd: &'a str,
+                _cancel: &'a CancellationToken,
+            ) -> RishFuture<'a> {
+                Box::pin(async {
+                    Ok(RishOutput {
+                        code: 0,
+                        stdout: b"uid=2000(shell)".to_vec(),
+                        stderr: String::new(),
+                    })
+                })
+            }
+        }
+        // No DEX exists, so the probe reports MissingDex without running `id`.
+        let service = Arc::new(PilotService::with_runner(
+            dir.path(),
+            DEFAULT_APP_ID,
+            Arc::new(Connected),
+        ));
+        let status = service.refresh_status().await;
+        assert_eq!(status.state, mesa_proto::ShizukuState::MissingDex);
+        assert!(!service.is_active());
+    }
+}

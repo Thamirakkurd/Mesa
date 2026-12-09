@@ -11,6 +11,10 @@ on:
         description: Publish a GitHub Release with the built APK
         type: boolean
         default: true
+      build_dev_flavor:
+        description: Build the side-by-side com.thamir.mesa.dev APK
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -109,6 +113,7 @@ jobs:
     env:
       HAS_KEYSTORE: ${{ secrets.MESA_KEYSTORE_B64 != '' }}
       IS_RELEASE: ${{ startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publish_release) }}
+      BUILD_DEV: ${{ github.event_name != 'workflow_dispatch' || inputs.build_dev_flavor }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -226,7 +231,7 @@ jobs:
         run: |
           cargo ndk --target arm64-v8a --platform 29 \
             --output-dir android/app/src/main/jniLibs \
-            build --release -p mesa-runtime
+            build --release -p mesa-runtime --lib
 
       - name: Stage PRoot binaries and gate ELF alignment
         run: |
@@ -254,47 +259,83 @@ jobs:
           chmod 600 "$RUNNER_TEMP/mesa-release.p12"
           echo "MESA_KEYSTORE_FILE=$RUNNER_TEMP/mesa-release.p12" >> "$GITHUB_ENV"
 
-      - name: Assemble signed release APK
+      - name: Assemble signed release APKs
         if: env.HAS_KEYSTORE == 'true'
         working-directory: android
         env:
           MESA_KEYSTORE_PASS: ${{ secrets.MESA_KEYSTORE_PASS }}
           MESA_KEY_ALIAS: ${{ secrets.MESA_KEY_ALIAS }}
           MESA_KEY_PASS: ${{ secrets.MESA_KEY_PASS }}
-        run: gradle --no-daemon :app:assembleRelease
+        run: |
+          if [[ "${BUILD_DEV}" == "true" ]]; then
+            gradle --no-daemon :app:assembleProdRelease :app:assembleDevRelease
+          else
+            gradle --no-daemon :app:assembleProdRelease
+          fi
 
-      - name: Assemble debug APK
+      - name: Assemble debug APKs
         if: env.HAS_KEYSTORE != 'true'
         working-directory: android
-        run: gradle --no-daemon :app:assembleDebug
-
-      - name: Locate APK
         run: |
-          APK="$(find android/app/build/outputs/apk -name '*.apk' | head -n1)"
-          if [[ -z "$APK" ]]; then
-            echo "ERROR: no APK was produced" >&2
+          if [[ "${BUILD_DEV}" == "true" ]]; then
+            gradle --no-daemon :app:assembleProdDebug :app:assembleDevDebug
+          else
+            gradle --no-daemon :app:assembleProdDebug
+          fi
+
+      - name: Locate APKs
+        run: |
+          PROD_APK="$(find android/app/build/outputs/apk/prod -name '*.apk' \
+            -not -name '*-unsigned*' | head -n1)"
+          if [[ -z "$PROD_APK" ]]; then
+            echo "ERROR: the prod APK was not produced" >&2
             exit 1
           fi
-          echo "APK=$APK" >> "$GITHUB_ENV"
+          echo "PROD_APK=$PROD_APK" >> "$GITHUB_ENV"
+          if [[ "${BUILD_DEV}" == "true" ]]; then
+            DEV_APK="$(find android/app/build/outputs/apk/dev -name '*.apk' \
+              -not -name '*-unsigned*' | head -n1)"
+            if [[ -z "$DEV_APK" ]]; then
+              echo "ERROR: the dev APK was not produced" >&2
+              exit 1
+            fi
+            echo "DEV_APK=$DEV_APK" >> "$GITHUB_ENV"
+          fi
 
       - name: Stage release artifacts
         run: |
           mkdir -p dist
-          cp "$APK" dist/mesa-arm64.apk
-          (cd dist && sha256sum mesa-arm64.apk > SHA256SUMS.txt)
+          cp "$PROD_APK" dist/mesa-arm64.apk
+          files=(mesa-arm64.apk)
+          if [[ -n "${DEV_APK:-}" ]]; then
+            cp "$DEV_APK" dist/mesa-dev-arm64.apk
+            files+=(mesa-dev-arm64.apk)
+          fi
+          (cd dist && sha256sum "${files[@]}" > SHA256SUMS.txt)
 
-      - name: Verify signature
+      - name: Verify signatures
         if: env.HAS_KEYSTORE == 'true'
         run: |
           set -o pipefail
-          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs \
-            dist/mesa-arm64.apk | grep -E 'SHA-256 digest'
+          for apk in dist/mesa-arm64.apk dist/mesa-dev-arm64.apk; do
+            [[ -f "$apk" ]] || continue
+            "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs \
+              "$apk" | grep -E 'SHA-256 digest'
+          done
 
       - name: Verify APK contents (PRoot libs + rootfs asset)
-        run: bash scripts/check-apk-contents.sh "$APK"
+        run: |
+          for apk in dist/mesa-arm64.apk dist/mesa-dev-arm64.apk; do
+            [[ -f "$apk" ]] || continue
+            bash scripts/check-apk-contents.sh "$apk"
+          done
 
       - name: Verify 16 KB ELF and APK alignment
-        run: bash scripts/check-16kb.sh "$APK"
+        run: |
+          for apk in dist/mesa-arm64.apk dist/mesa-dev-arm64.apk; do
+            [[ -f "$apk" ]] || continue
+            bash scripts/check-16kb.sh "$apk"
+          done
 
       - name: Remove release keystore
         if: always()
@@ -319,18 +360,26 @@ jobs:
               git log --oneline -n 30 "$GITHUB_SHA"
             fi
           } > notes.md
+          release_assets=(dist/mesa-arm64.apk dist/SHA256SUMS.txt)
+          if [[ -f dist/mesa-dev-arm64.apk ]]; then
+            release_assets+=(dist/mesa-dev-arm64.apk)
+          fi
           if gh release view "$MESA_RELEASE_TAG" >/dev/null 2>&1; then
-            gh release upload "$MESA_RELEASE_TAG" dist/mesa-arm64.apk dist/SHA256SUMS.txt --clobber
+            gh release upload "$MESA_RELEASE_TAG" "${release_assets[@]}" --clobber
             gh release edit "$MESA_RELEASE_TAG" --draft=false --prerelease=false --latest --notes-file notes.md
           else
             gh release create "$MESA_RELEASE_TAG" --target "$GITHUB_SHA" \
               --title "Mesa $MESA_VERSION_NAME" --notes-file notes.md --latest \
-              dist/mesa-arm64.apk dist/SHA256SUMS.txt
+              "${release_assets[@]}"
           fi
           draft="$(gh release view "$MESA_RELEASE_TAG" --json isDraft --jq .isDraft)"
           [[ "$draft" == "false" ]] || { echo "::error::release is a draft"; exit 1; }
-          assets="$(gh release view "$MESA_RELEASE_TAG" --json assets --jq '.assets[].name')"
-          grep -qx 'mesa-arm64.apk' <<<"$assets" && grep -qx 'SHA256SUMS.txt' <<<"$assets"
+          published="$(gh release view "$MESA_RELEASE_TAG" --json assets --jq '.assets[].name')"
+          grep -qx 'mesa-arm64.apk' <<<"$published"
+          grep -qx 'SHA256SUMS.txt' <<<"$published"
+          if [[ "${BUILD_DEV}" == "true" ]]; then
+            grep -qx 'mesa-dev-arm64.apk' <<<"$published"
+          fi
 
       - name: Upload APK artifact
         # Best-effort; the publish step already consumed dist/ from this runner.

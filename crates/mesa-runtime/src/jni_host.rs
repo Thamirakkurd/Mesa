@@ -57,6 +57,34 @@ pub extern "system" fn Java_com_thamir_mesa_MesaNative_nativeReportShellSetup(
     }
 }
 
+/// Store the concrete application id (`com.thamir.mesa` or the `.dev` one).
+///
+/// The daemon rewrites the generated `rish` script for the new id and
+/// republishes the snapshot so the `.dev` badge appears immediately.
+fn set_app_id(env: &mut JNIEnv<'_>, app_id: &JString<'_>) -> Result<bool, jni::errors::Error> {
+    let app_id = text(env, app_id)?;
+    let Some(daemon) = global::current() else {
+        log::warn!("nativeSetAppId ignored: daemon not started");
+        return Ok(false);
+    };
+    daemon.set_app_id(&app_id);
+    Ok(true)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_thamir_mesa_MesaNative_nativeSetAppId(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    app_id: JString<'_>,
+) {
+    let result = std::panic::catch_unwind(AssertUnwindSafe(|| set_app_id(&mut env, &app_id)));
+    match result {
+        Ok(Ok(_)) => {}
+        Ok(Err(err)) => log::error!("nativeSetAppId failed: {err}"),
+        Err(_) => log::error!("nativeSetAppId panicked"),
+    }
+}
+
 /// Report the result of an Android host action; no secret data is accepted.
 fn report_host_notice(
     env: &mut JNIEnv<'_>,

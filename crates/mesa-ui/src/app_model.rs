@@ -9,8 +9,8 @@ use std::collections::HashMap;
 use mesa_proto::{
     format_harness_model_label, group_harness_models, AppSnapshot, AppearanceMode, ChatMessage,
     ClientBody, GitResult, GroupedHarnessModel, HarnessId, HarnessInfo, HarnessLog, MessagePage,
-    MessageStatus, Notice, ProjectSummary, ProviderInfo, RootfsProgress, SessionSummary,
-    StreamDelta, StreamFinished, ThinkingLevel, UpdateStatus,
+    MessageStatus, Notice, PilotStatus, ProjectSummary, ProviderInfo, RootfsProgress,
+    SessionSummary, ShizukuStatus, StreamDelta, StreamFinished, ThinkingLevel, UpdateStatus,
 };
 
 use crate::bridge;
@@ -71,6 +71,12 @@ pub struct AppModel {
     pub harness_log: Vec<HarnessLog>,
     /// Palette mirrored from SQLite; applied before the first paint.
     pub appearance: AppearanceMode,
+    /// Non-secret Shizuku/`mesa-pilot` bridge status.
+    pub shizuku: ShizukuStatus,
+    /// Whether a `mesa-pilot` MCP tool call is running right now.
+    pub pilot_active: bool,
+    /// True for the `com.thamir.mesa.dev` debug flavor.
+    pub is_dev_flavor: bool,
     pub ready: bool,
 }
 
@@ -140,10 +146,19 @@ impl AppModel {
             bridge::set_pref(APPEARANCE_PREF_KEY, self.appearance.as_str());
             bridge::apply_appearance(self.appearance);
         }
+        self.shizuku = snapshot.shizuku;
+        self.pilot_active = snapshot.pilot_active;
+        self.is_dev_flavor = snapshot.is_dev_flavor;
         // Keep a still-valid local selection on an unchanged session; on a
         // switch we adopt the session row first, then validate the choice.
         self.ensure_selection();
         self.ready = true;
+    }
+
+    /// Apply one live `PilotStatus` frame without a full snapshot.
+    pub fn apply_pilot_status(&mut self, status: PilotStatus) {
+        self.shizuku = status.shizuku;
+        self.pilot_active = status.active;
     }
 
     /// Append a bounded, sanitised harness console line (last 200 lines).

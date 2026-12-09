@@ -40,6 +40,7 @@ impl Session {
             .into_iter()
             .map(|config| self.provider_info(config))
             .collect();
+        let pilot = self.shared.pilot();
         let snapshot = AppSnapshot {
             sessions: data.sessions,
             active_session_id: data.active_session_id,
@@ -55,6 +56,9 @@ impl Session {
             update: self.update.clone(),
             harnesses: self.harnesses.to_vec(),
             appearance: self.appearance,
+            shizuku: pilot.status(),
+            pilot_active: pilot.is_active(),
+            is_dev_flavor: self.shared.is_dev_flavor(),
         };
         self.emit(DaemonBody::AppSnapshot(snapshot)).await;
     }
@@ -96,6 +100,10 @@ impl Session {
                 self.harness_command(harness, op).await;
             }
             ClientBody::SetAppearance { mode } => self.set_appearance(mode).await,
+            command @ (ClientBody::CheckShizuku | ClientBody::StopPilot) => {
+                self.on_pilot_command(command).await;
+                self.emit_pilot_status().await;
+            }
             other => self.on_conversation_command(other).await,
         }
     }

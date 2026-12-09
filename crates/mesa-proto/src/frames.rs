@@ -8,7 +8,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::conversation::{
     AppSnapshot, AppearanceMode, ChatMessage, GitOp, GitResult, HarnessId, HarnessLog, HarnessOp,
-    MessagePage, Notice, RootfsProgress, StreamDelta, StreamFinished, ThinkingLevel, UpdateStatus,
+    MessagePage, Notice, RootfsProgress, ShizukuStatus, StreamDelta, StreamFinished, ThinkingLevel,
+    UpdateStatus,
 };
 
 /// A frame sent from the WASM/WebView client to the daemon.
@@ -169,6 +170,10 @@ pub enum ClientBody {
     SetAppearance {
         mode: AppearanceMode,
     },
+    /// Re-run the Shizuku `rish` probe and republish the bridge status.
+    CheckShizuku,
+    /// Abort every in-flight `mesa-pilot` host command immediately.
+    StopPilot,
 }
 
 /// Host-side actions that require the Kotlin shell rather than the daemon.
@@ -224,6 +229,16 @@ pub enum DaemonBody {
     UpdateStatus(UpdateStatus),
     /// Sanitised progress line from a hosted CLI harness.
     HarnessLog(HarnessLog),
+    /// Live Shizuku bridge status plus whether pilot automation is running.
+    PilotStatus(PilotStatus),
+}
+
+/// Live `mesa-pilot`/Shizuku status pushed whenever it changes.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PilotStatus {
+    pub shizuku: ShizukuStatus,
+    /// True while at least one MCP tool call is executing on the host.
+    pub active: bool,
 }
 
 /// Control event emitted whenever a new PTY shell session starts.

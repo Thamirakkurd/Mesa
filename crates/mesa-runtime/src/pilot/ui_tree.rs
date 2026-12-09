@@ -1,0 +1,390 @@
+//! Pure-Rust `uiautomator dump` scanner for the hybrid UI tree.
+//!
+//! The daemon never parses XML on the Android side. `rish` writes the dump to
+//! `/data/local/tmp/mesa_ui.xml` and `cat`s it back; this module turns that
+//! document into a compact, numbered list of `[e1]`, `[e2]`, ... interactive
+//! elements that a multimodal model can reason about and `tap(ref_id)` into.
+
+/// One node from a `uiautomator` window hierarchy.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UiElement {
+    /// Stable per-snapshot reference (`e1`, `e2`, ...).
+    pub ref_id: String,
+    pub text: String,
+    pub content_desc: String,
+    pub resource_id: String,
+    pub class_name: String,
+    pub clickable: bool,
+    pub long_clickable: bool,
+    pub scrollable: bool,
+    pub focusable: bool,
+    pub enabled: bool,
+    pub checked: bool,
+    pub focused: bool,
+    /// Screen bounds as `(left, top, right, bottom)` in display pixels.
+    pub bounds: (i32, i32, i32, i32),
+}
+
+impl UiElement {
+    /// Whether a tap/scroll/typing action can target this node.
+    ///
+    /// Clickable nodes are the obvious targets; a focusable, labelled node is
+    /// also useful because `uiautomator` marks some edit fields that way.
+    pub fn is_interactive(&self) -> bool {
+        self.clickable
+            || self.long_clickable
+            || self.scrollable
+            || (self.focusable && !self.label().is_empty())
+    }
+
+    /// Visible label: `text` first, then `content-desc`.
+    pub fn label(&self) -> &str {
+        let text = self.text.trim();
+        if !text.is_empty() {
+            return text;
+        }
+        self.content_desc.trim()
+    }
+
+    /// True only for a non-empty, non-inverted rectangle.
+    pub fn has_valid_bounds(&self) -> bool {
+        let (left, top, right, bottom) = self.bounds;
+        right > left && bottom > top
+    }
+
+    /// Center of the bounds, or `None` for an empty/inverted rectangle.
+    pub fn center(&self) -> Option<(i32, i32)> {
+        if !self.has_valid_bounds() {
+            return None;
+        }
+        let (left, top, right, bottom) = self.bounds;
+        Some((left + (right - left) / 2, top + (bottom - top) / 2))
+    }
+}
+
+/// Host command that dumps the hierarchy and echoes it back over `rish`.
+pub const UI_DUMP_COMMAND: &str = concat!(
+    "uiautomator dump /data/local/tmp/mesa_ui.xml >/dev/null 2>&1; ",
+    "cat /data/local/tmp/mesa_ui.xml",
+);
+
+/// Longest label kept in the compact rendered snapshot.
+const MAX_LABEL_CHARS: usize = 120;
+
+/// Scan a `uiautomator dump` document into numbered interactive elements.
+pub fn parse_ui_xml(xml: &str) -> Vec<UiElement> {
+    let mut elements: Vec<UiElement> = Vec::new();
+    let mut index = 0usize;
+    while let Some(offset) = xml[index..].find("<node") {
+        let open = index + offset;
+        let Some(end) = tag_end(xml, open) else {
+            break;
+        };
+        let mut element = parse_node(&xml[open + "<node".len()..end]);
+        index = end + 1;
+        if !element.is_interactive() {
+            continue;
+        }
+        element.ref_id = format!("e{}", elements.len() + 1);
+        elements.push(element);
+    }
+    elements
+}
+
+/// Render a snapshot as one compact line per element.
+pub fn render_snapshot(elements: &[UiElement]) -> String {
+    elements
+        .iter()
+        .map(render_element)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Find the `>` that closes a tag, ignoring quoted attribute values.
+fn tag_end(xml: &str, open: usize) -> Option<usize> {
+    let mut quoted = false;
+    for (offset, ch) in xml[open..].char_indices() {
+        match ch {
+            '"' => quoted = !quoted,
+            '>' if !quoted => return Some(open + offset),
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Build one element from the attribute text between `<node` and `>`.
+fn parse_node(body: &str) -> UiElement {
+    let mut element = UiElement::default();
+    for (key, value) in parse_attributes(body) {
+        match key.as_str() {
+            "text" => element.text = value,
+            "content-desc" => element.content_desc = value,
+            "resource-id" => element.resource_id = value,
+            "class" => element.class_name = value,
+            "clickable" => element.clickable = value == "true",
+            "long-clickable" => element.long_clickable = value == "true",
+            "scrollable" => element.scrollable = value == "true",
+            "focusable" => element.focusable = value == "true",
+            "enabled" => element.enabled = value == "true",
+            "checked" => element.checked = value == "true",
+            "focused" => element.focused = value == "true",
+            "bounds" => element.bounds = parse_bounds(&value).unwrap_or_default(),
+            _ => {}
+        }
+    }
+    element
+}
+
+/// Parse `key="value"` pairs; values are entity-decoded.
+fn parse_attributes(body: &str) -> Vec<(String, String)> {
+    let bytes = body.as_bytes();
+    let mut attributes: Vec<(String, String)> = Vec::new();
+    let mut index = 0usize;
+    while index < bytes.len() {
+        while index < bytes.len() && (bytes[index].is_ascii_whitespace() || bytes[index] == b'/') {
+            index += 1;
+        }
+        let start = index;
+        while index < bytes.len() && bytes[index] != b'=' && !bytes[index].is_ascii_whitespace() {
+            index += 1;
+        }
+        if start == index {
+            index += 1;
+            continue;
+        }
+        let key = &body[start..index];
+        while index < bytes.len() && bytes[index].is_ascii_whitespace() {
+            index += 1;
+        }
+        if index >= bytes.len() || bytes[index] != b'=' {
+            attributes.push((key.to_owned(), String::new()));
+            continue;
+        }
+        index += 1;
+        while index < bytes.len() && bytes[index].is_ascii_whitespace() {
+            index += 1;
+        }
+        if index >= bytes.len() || bytes[index] != b'"' {
+            break;
+        }
+        index += 1;
+        let value_start = index;
+        while index < bytes.len() && bytes[index] != b'"' {
+            index += 1;
+        }
+        attributes.push((key.to_owned(), decode_entities(&body[value_start..index])));
+        if index < bytes.len() {
+            index += 1;
+        }
+    }
+    attributes
+}
+
+/// Decode XML entities, including decimal and hexadecimal character refs.
+pub fn decode_entities(value: &str) -> String {
+    if !value.contains('&') {
+        return value.to_owned();
+    }
+    let mut decoded = String::with_capacity(value.len());
+    let mut rest = value;
+    while let Some(position) = rest.find('&') {
+        decoded.push_str(&rest[..position]);
+        let tail = &rest[position..];
+        if let Some(semicolon) = tail.find(';') {
+            if semicolon <= 12 {
+                if let Some(ch) = decode_entity(&tail[1..semicolon]) {
+                    decoded.push(ch);
+                    rest = &tail[semicolon + 1..];
+                    continue;
+                }
+            }
+        }
+        decoded.push('&');
+        rest = &tail[1..];
+    }
+    decoded.push_str(rest);
+    decoded
+}
+
+/// Decode one named or numeric entity body (without `&` and `;`).
+fn decode_entity(entity: &str) -> Option<char> {
+    match entity {
+        "amp" => Some('&'),
+        "quot" => Some('"'),
+        "lt" => Some('<'),
+        "gt" => Some('>'),
+        "apos" => Some('\''),
+        _ => {
+            let digits = entity.strip_prefix('#')?;
+            let hex = digits
+                .strip_prefix('x')
+                .or_else(|| digits.strip_prefix('X'));
+            let code = match hex {
+                Some(hex) => u32::from_str_radix(hex, 16).ok()?,
+                None => digits.parse::<u32>().ok()?,
+            };
+            char::from_u32(code)
+        }
+    }
+}
+
+/// Parse a `[left,top][right,bottom]` bounds attribute.
+pub fn parse_bounds(value: &str) -> Option<(i32, i32, i32, i32)> {
+    let value = value.trim();
+    let open = value.find('[')?;
+    let close = value.rfind(']')?;
+    if close <= open {
+        return None;
+    }
+    let mut parts = value[open + 1..close].split("][");
+    let (x1, y1) = parse_pair(parts.next()?)?;
+    let (x2, y2) = parse_pair(parts.next()?)?;
+    Some((x1, y1, x2, y2))
+}
+
+/// Parse one `x,y` coordinate pair.
+fn parse_pair(text: &str) -> Option<(i32, i32)> {
+    let (x, y) = text.split_once(',')?;
+    Some((x.trim().parse().ok()?, y.trim().parse().ok()?))
+}
+
+/// Drop the package prefix from an Android class name.
+fn short_class(class_name: &str) -> String {
+    match class_name.rsplit_once('.') {
+        Some((_, tail)) if !tail.is_empty() => tail.to_owned(),
+        _ => class_name.to_owned(),
+    }
+}
+
+/// Collapse whitespace and bound a single-line label.
+fn clean_inline(text: &str, max_chars: usize) -> String {
+    let mut cleaned = String::new();
+    for (index, ch) in text.chars().enumerate() {
+        if index >= max_chars {
+            break;
+        }
+        cleaned.push(if ch.is_control() { ' ' } else { ch });
+    }
+    let collapsed = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    collapsed.replace('"', "'")
+}
+
+/// Render one element as a compact, deterministic line.
+fn render_element(element: &UiElement) -> String {
+    let mut parts: Vec<String> = vec![format!("[{}]", element.ref_id)];
+    parts.push(short_class(&element.class_name));
+    let text = clean_inline(&element.text, MAX_LABEL_CHARS);
+    if !text.is_empty() {
+        parts.push(format!("\"{text}\""));
+    }
+    let desc = clean_inline(&element.content_desc, MAX_LABEL_CHARS);
+    if !desc.is_empty() && desc != text {
+        parts.push(format!("desc=\"{desc}\""));
+    }
+    if !element.resource_id.is_empty() {
+        parts.push(format!("id={}", element.resource_id));
+    }
+    let (left, top, right, bottom) = element.bounds;
+    parts.push(format!("bounds=({left},{top},{right},{bottom})"));
+    if !element.enabled {
+        parts.push("disabled".to_owned());
+    }
+    if element.checked {
+        parts.push("checked".to_owned());
+    }
+    if element.focused {
+        parts.push("focused".to_owned());
+    }
+    parts.join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        decode_entities, parse_bounds, parse_ui_xml, render_snapshot, UiElement, UI_DUMP_COMMAND,
+    };
+
+    const DUMP: &str = r#"<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>
+<hierarchy rotation="0">
+  <node index="0" text="" resource-id="" class="android.widget.FrameLayout" package="com.thamir.mesa" content-desc="" checkable="false" checked="false" clickable="false" enabled="true" focusable="false" focused="false" scrollable="false" long-clickable="false" password="false" selected="false" bounds="[0,0][1080,2400]">
+    <node index="1" text="Sign in &amp; sync" resource-id="com.thamir.mesa:id/btn_sign_in" class="android.widget.Button" package="com.thamir.mesa" content-desc="Sign in button" checkable="false" checked="false" clickable="true" enabled="true" focusable="true" focused="false" scrollable="false" long-clickable="false" password="false" selected="false" bounds="[42,300][1038,420]" />
+    <node index="2" text="" resource-id="com.thamir.mesa:id/search" class="android.widget.EditText" package="com.thamir.mesa" content-desc="Search &quot;mesa&quot;" checkable="false" checked="true" clickable="true" enabled="true" focusable="true" focused="true" scrollable="false" long-clickable="true" password="false" selected="false" bounds="[42,500][1038,600]" />
+    <node index="3" text="Zero" resource-id="zero" class="android.widget.Button" clickable="true" enabled="true" bounds="[100,100][100,200]" />
+    <node index="4" text="Label only" resource-id="label" class="android.widget.TextView" clickable="false" enabled="true" focusable="false" bounds="[0,700][300,760]" />
+  </node>
+</hierarchy>"#;
+
+    #[test]
+    fn parses_numbered_interactive_elements_and_entities() {
+        let elements = parse_ui_xml(DUMP);
+        assert_eq!(elements.len(), 3);
+        assert_eq!(elements[0].ref_id, "e1");
+        assert_eq!(elements[0].text, "Sign in & sync");
+        assert_eq!(elements[0].content_desc, "Sign in button");
+        assert_eq!(elements[0].resource_id, "com.thamir.mesa:id/btn_sign_in");
+        assert_eq!(elements[0].class_name, "android.widget.Button");
+        assert!(elements[0].clickable);
+        assert!(elements[0].enabled);
+        assert_eq!(elements[0].bounds, (42, 300, 1038, 420));
+
+        assert_eq!(elements[1].ref_id, "e2");
+        assert_eq!(elements[1].content_desc, "Search \"mesa\"");
+        assert!(elements[1].checked);
+        assert!(elements[1].focused);
+        assert!(elements[1].long_clickable);
+
+        // A labelled TextView without an actionable state is not a target.
+        assert_eq!(elements[2].ref_id, "e3");
+        assert_eq!(elements[2].text, "Zero");
+    }
+
+    #[test]
+    fn center_rejects_empty_and_inverted_bounds() {
+        let elements = parse_ui_xml(DUMP);
+        assert_eq!(elements[0].center(), Some((540, 360)));
+        assert_eq!(elements[1].center(), Some((540, 550)));
+        assert_eq!(elements[2].center(), None);
+        assert!(!elements[2].has_valid_bounds());
+
+        let inverted = UiElement {
+            bounds: (900, 900, 100, 100),
+            ..UiElement::default()
+        };
+        assert_eq!(inverted.center(), None);
+        let zero = UiElement {
+            bounds: (10, 10, 10, 40),
+            ..UiElement::default()
+        };
+        assert_eq!(zero.center(), None);
+    }
+
+    #[test]
+    fn bounds_and_entities_decode_every_form() {
+        assert_eq!(parse_bounds("[10,20][110,60]"), Some((10, 20, 110, 60)));
+        assert_eq!(parse_bounds("bad"), None);
+        assert_eq!(parse_bounds("[1,2]"), None);
+        assert_eq!(decode_entities("a &amp; b"), "a & b");
+        assert_eq!(decode_entities("&quot;quoted&quot;"), "\"quoted\"");
+        assert_eq!(decode_entities("&lt;tag&gt; &apos;x&apos;"), "<tag> 'x'");
+        assert_eq!(decode_entities("&#20320;&#x597D;"), "你好");
+        assert_eq!(decode_entities("100 & 200"), "100 & 200");
+        assert_eq!(decode_entities("&unknown;"), "&unknown;");
+    }
+
+    #[test]
+    fn rendered_snapshot_is_compact_and_numbered() {
+        let elements = parse_ui_xml(DUMP);
+        let rendered = render_snapshot(&elements);
+        let lines: Vec<&str> = rendered.lines().collect();
+        assert_eq!(lines.len(), 3);
+        assert!(lines[0].starts_with("[e1] Button \"Sign in & sync\""));
+        assert!(lines[0].contains("bounds=(42,300,1038,420)"));
+        assert!(lines[1].contains("checked"));
+        assert!(lines[1].contains("focused"));
+        assert!(lines[2].contains("bounds=(100,100,100,200)"));
+        assert!(!rendered.contains("FrameLayout"));
+        assert!(UI_DUMP_COMMAND.contains("uiautomator dump"));
+        assert!(UI_DUMP_COMMAND.contains("/data/local/tmp/mesa_ui.xml"));
+    }
+}

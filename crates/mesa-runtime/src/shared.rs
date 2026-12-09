@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU16, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use mesa_proto::{encode_daemon_frame, DaemonBody, ProtoError};
@@ -26,12 +26,20 @@ pub struct Shared {
     data_dir: PathBuf,
     /// Serializes guest install/toolchain jobs that contend for the apt lock.
     guest_jobs: crate::ubuntu::GuestJobs,
+    /// Concrete Android application id reported by the host.
+    app_id: Mutex<String>,
+    /// First-party Shizuku host bridge shared with the MCP listener.
+    pilot: Arc<crate::pilot::PilotService>,
+    /// Loopback port of the daemon's MCP bridge; 0 until it is bound.
+    pilot_port: AtomicU16,
     pub stats: Stats,
     pub transport: Arc<dyn Transport>,
 }
 
 impl Shared {
     pub fn new(transport: Arc<dyn Transport>, data_dir: PathBuf) -> Self {
+        let app_id = crate::pilot::rish::DEFAULT_APP_ID.to_owned();
+        let pilot = Arc::new(crate::pilot::PilotService::new(&data_dir, &app_id));
         Self {
             epoch: AtomicU64::new(0),
             seq: AtomicU64::new(0),
@@ -42,6 +50,9 @@ impl Shared {
             provider_keys: Mutex::new(HashMap::new()),
             data_dir,
             guest_jobs: crate::ubuntu::GuestJobs::default(),
+            app_id: Mutex::new(app_id),
+            pilot,
+            pilot_port: AtomicU16::new(0),
             stats: Stats::default(),
             transport,
         }
@@ -124,18 +135,83 @@ impl Shared {
             log::warn!("could not add guest groups: {err}");
         }
         crate::ubuntu::ensure_guest_network(&ubuntu);
-        let mut guard = self.launcher.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some(launcher) = guard.as_mut() else {
-            return false;
-        };
-        match launcher {
-            ShellLauncher::Proot { rootfs, .. } if *rootfs == ubuntu => false,
-            ShellLauncher::Proot { rootfs, .. } => {
-                log::info!("activating Ubuntu guest at {}", ubuntu.display());
-                *rootfs = ubuntu;
-                true
+        let switched = {
+            let mut guard = self.launcher.lock().unwrap_or_else(PoisonError::into_inner);
+            let Some(launcher) = guard.as_mut() else {
+                return false;
+            };
+            match launcher {
+                ShellLauncher::Proot { rootfs, .. } if *rootfs == ubuntu => false,
+                ShellLauncher::Proot { rootfs, .. } => {
+                    log::info!("activating Ubuntu guest at {}", ubuntu.display());
+                    *rootfs = ubuntu;
+                    true
+                }
+                ShellLauncher::Direct { .. } => false,
             }
-            ShellLauncher::Direct { .. } => false,
+        };
+        if switched {
+            self.write_pilot_bridge();
+        }
+        switched
+    }
+
+    /// Concrete Android application id reported by `MesaService` (`[.dev]`).
+    pub fn app_id(&self) -> String {
+        self.app_id
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Store a host-reported application id; returns true when it changed.
+    pub fn set_app_id(&self, app_id: &str) -> bool {
+        let app_id = app_id.trim();
+        if !crate::pilot::rish::valid_app_id(app_id) {
+            log::warn!("ignoring invalid application id from the host");
+            return false;
+        }
+        let mut guard = self.app_id.lock().unwrap_or_else(PoisonError::into_inner);
+        if guard.as_str() == app_id {
+            return false;
+        }
+        *guard = app_id.to_owned();
+        drop(guard);
+        self.pilot.set_app_id(app_id);
+        self.write_pilot_bridge();
+        true
+    }
+
+    /// True for the side-by-side `com.thamir.mesa.dev` debug flavor.
+    pub fn is_dev_flavor(&self) -> bool {
+        self.app_id().ends_with(".dev")
+    }
+
+    /// Shared first-party Shizuku bridge service.
+    pub fn pilot(&self) -> Arc<crate::pilot::PilotService> {
+        Arc::clone(&self.pilot)
+    }
+
+    /// Loopback port of the in-daemon MCP bridge (0 when unavailable).
+    pub fn pilot_port(&self) -> u16 {
+        self.pilot_port.load(Ordering::SeqCst)
+    }
+
+    /// Record the bridge port and write the guest relay when Ubuntu is ready.
+    pub fn set_pilot_port(&self, port: u16) {
+        self.pilot_port.store(port, Ordering::SeqCst);
+        self.write_pilot_bridge();
+    }
+
+    /// Write `<ubuntu_rootfs>/usr/local/bin/mesa-pilot` for the bound port.
+    fn write_pilot_bridge(&self) {
+        let port = self.pilot_port();
+        match crate::pilot::bridge::ensure_guest_bridge_if_ready(&self.data_dir, port) {
+            Ok(Some(_)) => {
+                log::info!("mesa-pilot guest bridge ready on 127.0.0.1:{port}");
+            }
+            Ok(None) => {}
+            Err(err) => log::warn!("could not write the mesa-pilot guest bridge: {err}"),
         }
     }
 

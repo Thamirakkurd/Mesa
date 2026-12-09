@@ -162,6 +162,15 @@ fn sample_snapshot() -> AppSnapshot {
         },
         daemon_sha: "abc123def456".to_owned(),
         appearance: AppearanceMode::Dark,
+        shizuku: ShizukuStatus {
+            state: ShizukuState::Connected,
+            uid: 2000,
+            message: "rish ready".to_owned(),
+            rish_path: "/data/user/0/com.thamir.mesa/files/shizuku/rish".to_owned(),
+            dex_path: "/data/user/0/com.thamir.mesa/files/shizuku/rish_shizuku.dex".to_owned(),
+        },
+        pilot_active: true,
+        is_dev_flavor: false,
     }
 }
 
@@ -712,4 +721,46 @@ fn discovered_models_survive_the_wire_and_extend_the_picker() {
         harnesses: vec![agy],
         ..sample_snapshot()
     }));
+}
+
+#[test]
+fn pilot_status_and_dev_flavor_survive_the_wire() {
+    assert_eq!(ShizukuState::default(), ShizukuState::Unknown);
+    assert_eq!(ShizukuState::Unknown.label(), "Not checked");
+    assert_eq!(ShizukuState::PermissionNeeded.label(), "Permission needed");
+    assert_eq!(ShizukuState::NotRunning.label(), "Shizuku not running");
+    assert_eq!(ShizukuState::MissingDex.label(), "rish_shizuku.dex missing");
+    assert!(ShizukuState::Connected.connected());
+    assert!(!ShizukuState::NotRunning.connected());
+
+    let connected = ShizukuStatus {
+        state: ShizukuState::Connected,
+        uid: 2000,
+        message: "uid=2000".to_owned(),
+        rish_path: "/files/shizuku/rish".to_owned(),
+        dex_path: "/files/shizuku/rish_shizuku.dex".to_owned(),
+    };
+    assert_eq!(connected.badge(), "Connected (uid=2000)");
+    assert_eq!(
+        ShizukuStatus::default().badge(),
+        ShizukuState::Unknown.label()
+    );
+
+    roundtrip_client(ClientBody::CheckShizuku);
+    roundtrip_client(ClientBody::StopPilot);
+    roundtrip_daemon(DaemonBody::PilotStatus(PilotStatus {
+        shizuku: connected.clone(),
+        active: true,
+    }));
+    roundtrip_daemon(DaemonBody::AppSnapshot(AppSnapshot {
+        shizuku: connected,
+        pilot_active: true,
+        is_dev_flavor: true,
+        ..sample_snapshot()
+    }));
+    // The default snapshot stays on the safe, unprobed state.
+    let default = AppSnapshot::default();
+    assert_eq!(default.shizuku.state, ShizukuState::Unknown);
+    assert!(!default.pilot_active);
+    assert!(!default.is_dev_flavor);
 }
