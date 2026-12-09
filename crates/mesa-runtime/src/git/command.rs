@@ -1,0 +1,194 @@
+//! Guest git execution through the configured PRoot launcher.
+//!
+//! The PAT is injected only through `GIT_CONFIG_*` environment variables of a
+//! short-lived child process. It is never written to `.git/config`, SQLite, a
+//! frame, a log line or shell history.
+
+use std::path::Path;
+use std::process::Command;
+
+use mesa_proto::{GitOp, GitResult};
+
+use super::parse::{error_detail, strip_exit_marker};
+use crate::shell::{build_exec_plan, LaunchOptions, ShellLauncher};
+use crate::ubuntu::cstrings_to_args;
+
+/// Quote a value for a POSIX shell script.
+fn shell_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+/// Render one git invocation, keeping user-supplied strings quoted.
+fn git_argv(op: &GitOp) -> String {
+    match op {
+        GitOp::Status => "git status --short --branch".to_owned(),
+        GitOp::Log => "git log --oneline -20".to_owned(),
+        GitOp::Fetch => "git fetch --prune".to_owned(),
+        GitOp::Pull => "git pull --ff-only".to_owned(),
+        GitOp::Push => "git push".to_owned(),
+        GitOp::Commit { message } => format!("git commit -am {}", shell_quote(message)),
+        GitOp::Clone { url } => format!("git clone --depth 1 {} .", shell_quote(url)),
+    }
+}
+
+/// Build a script whose final line reports the real git exit code in-band.
+fn script_for(op: &GitOp) -> String {
+    format!(
+        "set +e\n{}\ncode=$?\nprintf '\\n@@MESA_EXIT %d\\n' \"$code\"\n",
+        git_argv(op)
+    )
+}
+
+/// Minimal RFC 4648 base64 encoder for a GitHub basic-auth header.
+fn basic_header(pat: &str) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let raw = format!("x-access-token:{pat}").into_bytes();
+    let mut out = String::with_capacity(raw.len().div_ceil(3) * 4);
+    for chunk in raw.chunks(3) {
+        let first = chunk[0] as u32;
+        let second = chunk.get(1).copied().unwrap_or(0) as u32;
+        let third = chunk.get(2).copied().unwrap_or(0) as u32;
+        let value = (first << 16) | (second << 8) | third;
+        out.push(TABLE[((value >> 18) & 63) as usize] as char);
+        out.push(TABLE[((value >> 12) & 63) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[((value >> 6) & 63) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(value & 63) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+/// Keep git output bounded before it reaches a frame.
+fn shorten(text: &str) -> String {
+    let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.chars().count() <= 600 {
+        return collapsed;
+    }
+    let cut = collapsed
+        .char_indices()
+        .nth(600)
+        .map(|(index, _)| index)
+        .unwrap_or(collapsed.len());
+    format!("{}…", &collapsed[..cut])
+}
+
+/// Bound git output while keeping line breaks for readable status/log frames.
+fn shorten_lines(text: &str) -> String {
+    const LIMIT: usize = 4000;
+    if text.chars().count() <= LIMIT {
+        return text.to_owned();
+    }
+    let cut = text
+        .char_indices()
+        .nth(LIMIT)
+        .map(|(index, _)| index)
+        .unwrap_or(text.len());
+    format!("{}…", &text[..cut])
+}
+
+/// Run one git operation in the guest and decode its in-band exit code.
+pub fn run_git(
+    launcher: &ShellLauncher,
+    workspace: &Path,
+    project_root: Option<&str>,
+    op: GitOp,
+    pat: Option<&str>,
+) -> Result<GitResult, String> {
+    let op_name = op.name().to_owned();
+    let guest_cwd = match project_root {
+        Some(root) => format!("/workspace/{root}"),
+        None => "/workspace".to_owned(),
+    };
+    let options = LaunchOptions {
+        no_seccomp: false,
+        cols: 80,
+        rows: 24,
+        workspace: Some(workspace.to_path_buf()),
+        guest_cwd: Some(guest_cwd),
+    };
+    let plan = build_exec_plan(launcher, &options).map_err(|err| err.to_string())?;
+    let mut command = Command::new(plan.program.to_string_lossy().as_ref());
+    command.args(cstrings_to_args(&plan.argv).iter().skip(1));
+    command.arg("-c").arg(script_for(&op));
+    command.env_clear();
+    for entry in &plan.envp {
+        let text = entry.to_string_lossy();
+        if let Some((key, value)) = text.split_once('=') {
+            command.env(key, value);
+        }
+    }
+    command.env("GIT_TERMINAL_PROMPT", "0");
+    command.env("GIT_AUTHOR_NAME", "Mesa");
+    command.env("GIT_AUTHOR_EMAIL", "mesa@localhost");
+    command.env("GIT_COMMITTER_NAME", "Mesa");
+    command.env("GIT_COMMITTER_EMAIL", "mesa@localhost");
+    if let Some(token) = pat.filter(|value| !value.is_empty()) {
+        command.env("GIT_CONFIG_COUNT", "1");
+        command.env("GIT_CONFIG_KEY_0", "http.https://github.com/.extraHeader");
+        command.env(
+            "GIT_CONFIG_VALUE_0",
+            format!("AUTHORIZATION: basic {}", basic_header(token)),
+        );
+    }
+    let output = command.output().map_err(|err| err.to_string())?;
+    let mut combined = String::from_utf8_lossy(&output.stdout).into_owned();
+    combined.push_str(&String::from_utf8_lossy(&output.stderr));
+    let (clean, code) = strip_exit_marker(&combined);
+    let ok = code == Some(0);
+    let text = if ok {
+        shorten_lines(&clean)
+    } else {
+        shorten(&error_detail(&clean).unwrap_or_else(|| clean.clone()))
+    };
+    let text = match pat.filter(|value| !value.is_empty()) {
+        Some(token) => text.replace(token, "***"),
+        None => text,
+    };
+    Ok(GitResult {
+        op: op_name,
+        ok,
+        output: text,
+        has_pat: pat.is_some_and(|value| !value.is_empty()),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use mesa_proto::GitOp;
+
+    use super::{basic_header, git_argv, script_for, shell_quote};
+
+    #[test]
+    fn user_strings_are_shell_quoted() {
+        assert_eq!(shell_quote("a'b"), "'a'\\''b'");
+        assert_eq!(
+            git_argv(&GitOp::Commit {
+                message: "hi there".into(),
+            }),
+            "git commit -am 'hi there'"
+        );
+        assert_eq!(
+            git_argv(&GitOp::Clone {
+                url: "https://x/y".into(),
+            }),
+            "git clone --depth 1 'https://x/y' ."
+        );
+        assert!(script_for(&GitOp::Status).ends_with("@@MESA_EXIT %d\\n' \"$code\"\n"));
+    }
+
+    #[test]
+    fn basic_header_matches_rfc4648() {
+        assert_eq!(basic_header("t"), "eC1hY2Nlc3MtdG9rZW46dA==");
+        assert_eq!(basic_header("ghp_abc"), "eC1hY2Nlc3MtdG9rZW46Z2hwX2FiYw==");
+        assert_eq!(PathBuf::from("/workspace").to_str(), Some("/workspace"));
+    }
+}

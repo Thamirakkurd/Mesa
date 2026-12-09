@@ -10,6 +10,7 @@ import androidx.core.app.NotificationChannelCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.ServiceCompat
 import java.io.File
+import org.json.JSONObject
 
 /** Bridge from the native daemon's outbound pump to the current renderer. */
 interface FrameSink {
@@ -43,6 +44,15 @@ class MesaService : Service() {
         // daemon's in-memory vault; they never enter SQLite or a daemon frame.
         ProviderKeyStore.loadAll(this).forEach { (id, key) ->
             MesaNative.nativeSetProviderKey(id, key)
+        }
+        // Installed-app OAuth client settings are non-confidential but still
+        // live only in daemon memory; they are never persisted by the daemon.
+        if (BuildConfig.GOOGLE_CLIENT_ID.isNotBlank()) {
+            val oauthClient = JSONObject()
+                .put("client_id", BuildConfig.GOOGLE_CLIENT_ID)
+                .put("client_secret", BuildConfig.GOOGLE_CLIENT_SECRET)
+                .put("project", BuildConfig.GOOGLE_CLOUD_PROJECT)
+            MesaNative.nativeSetProviderKey("gemini_oauth_client", oauthClient.toString())
         }
         // nativeStart creates the daemon; report lifecycle flags now, because
         // the Activity's earlier onStart/onResume reports were dropped while
@@ -89,6 +99,7 @@ class MesaService : Service() {
         when (kind) {
             HOST_EVENT_SESSIONS -> onSessions(value)
             HOST_EVENT_REQUEST_BATTERY_EXEMPTION -> sink?.onHostEvent(kind, value)
+            HOST_EVENT_START_GOOGLE_SIGN_IN -> sink?.onHostEvent(kind, value)
             else -> Log.i(TAG, "unhandled host event $kind=$value")
         }
     }
@@ -127,6 +138,7 @@ class MesaService : Service() {
         const val ACTION_STOP = "com.thamir.mesa.STOP_SESSIONS"
         const val HOST_EVENT_SESSIONS = 1
         const val HOST_EVENT_REQUEST_BATTERY_EXEMPTION = 2
+        const val HOST_EVENT_START_GOOGLE_SIGN_IN = 3
 
         private const val TAG = "MesaSpike"
         private const val CHANNEL_ID = "mesa-runtime"

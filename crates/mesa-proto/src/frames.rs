@@ -7,7 +7,8 @@
 use serde::{Deserialize, Serialize};
 
 use crate::conversation::{
-    AppSnapshot, ChatMessage, MessagePage, StreamDelta, StreamFinished, ThinkingLevel,
+    AppSnapshot, ChatMessage, GitOp, GitResult, MessagePage, Notice, RootfsProgress, StreamDelta,
+    StreamFinished, ThinkingLevel,
 };
 
 /// A frame sent from the WASM/WebView client to the daemon.
@@ -109,12 +110,61 @@ pub enum ClientBody {
         session_id: String,
         before_message_id: String,
     },
+    /// Change the provider/model/thinking of an existing session immediately.
+    /// Sent by the header model picker so the UI selection and the session row
+    /// can never diverge; `SendUserMessage` also carries the authoritative pair.
+    SetSessionModel {
+        session_id: String,
+        provider_id: String,
+        model_id: String,
+        thinking_level: ThinkingLevel,
+    },
+    /// Fetch a fresh model list from the provider's `/models` endpoint.
+    RefreshProviderModels {
+        provider_id: String,
+    },
+    /// Clear a provider's OAuth credentials (currently only Gemini).
+    SignOutProvider {
+        provider_id: String,
+    },
+    /// List projects in the navigation drawer.
+    ListProjects,
+    /// Create an empty project folder in the app workspace.
+    CreateProject {
+        name: String,
+    },
+    /// Select a project; an empty `project_id` selects General.
+    SelectProject {
+        project_id: String,
+    },
+    /// Delete a project row, optionally removing its workspace files.
+    DeleteProject {
+        project_id: String,
+        delete_files: bool,
+    },
+    /// Download and verify the Ubuntu ARM64 rootfs (resumable).
+    InstallUbuntuRootfs {
+        force: bool,
+    },
+    /// Install git/curl/ripgrep/node in the live Ubuntu shell.
+    BootstrapToolchain,
+    /// Store, replace or clear the GitHub PAT in the AndroidKeyStore vault.
+    SetGitPat {
+        pat: String,
+    },
+    /// Run one git operation against a project's workspace folder.
+    GitCommand {
+        project_id: String,
+        op: GitOp,
+    },
 }
 
 /// Host-side actions that require the Kotlin shell rather than the daemon.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum HostAction {
     RequestBatteryExemption,
+    /// Open the Google OAuth Custom Tab and loopback receiver.
+    StartGoogleSignIn,
 }
 
 /// Credit returned for a PTY stream after the client consumed `bytes`.
@@ -153,6 +203,12 @@ pub enum DaemonBody {
     StreamFinished(StreamFinished),
     /// Older messages paged in for replay.
     MessagePage(MessagePage),
+    /// Transient, non-secret feedback for an async operation.
+    Notice(Notice),
+    /// Resumable rootfs download / extraction progress.
+    RootfsProgress(RootfsProgress),
+    /// Non-secret output of a guest git operation.
+    GitResult(GitResult),
 }
 
 /// Control event emitted whenever a new PTY shell session starts.

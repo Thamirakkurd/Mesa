@@ -8,7 +8,7 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use mesa_core::{ConversationStore, ProcEvent, ProcEventKind, SqliteStore, Store};
-use mesa_proto::{is_known_provider, peek_epoch};
+use mesa_proto::{is_vault_id, peek_epoch};
 use tokio::runtime::{Builder, Runtime};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle as TokioJoinHandle;
@@ -59,7 +59,12 @@ impl MesaDaemon {
         if interrupted_messages > 0 {
             log::info!("marked {interrupted_messages} streaming messages as interrupted");
         }
-        let shared = Arc::new(Shared::new(transport));
+        let data_dir = db_path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."))
+            .to_path_buf();
+        let shared = Arc::new(Shared::new(transport, data_dir));
         // Seed the HUD before the store moves to the writer thread. Kotlin
         // re-forwards the same record on every cold start; the timestamp gate
         // in `record_os_exit_reason` keeps it from being persisted twice.
@@ -128,15 +133,24 @@ impl MesaDaemon {
     /// Install the launcher used for the next Spike 2 shell session.
     pub fn configure_shell(&self, launcher: ShellLauncher) {
         self.shared.set_launcher(launcher);
+        // A completed Ubuntu install persists across restarts; reuse it instead
+        // of falling back to Alpine on every cold start.
+        self.shared.activate_ubuntu_rootfs();
         let _ = self.cmd_tx.send(SessionCmd::HealthNow);
+        // On device, top up the Ubuntu rootfs in the background when missing.
+        // Host-only tests must never touch the network here.
+        #[cfg(target_os = "android")]
+        let _ = self.cmd_tx.send(SessionCmd::EnsureUbuntu { force: false });
     }
 
     /// Load a host-decrypted key into the in-memory vault and republish state.
     ///
-    /// Returns `false` for an unknown provider id. This is the load path: the
-    /// host already owns the encrypted record, so nothing is re-persisted.
+    /// Returns `false` for an unknown vault id (provider or secret slot).
+    ///
+    /// This is the load path: the host already owns the encrypted record, so
+    /// nothing is re-persisted here.
     pub fn set_provider_key(&self, provider_id: &str, api_key: &str) -> bool {
-        if !is_known_provider(provider_id) {
+        if !is_vault_id(provider_id) {
             return false;
         }
         self.shared.set_provider_key(provider_id, api_key);

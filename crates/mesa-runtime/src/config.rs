@@ -47,6 +47,8 @@ pub const SHELL_READ_CHUNK: usize = PTY_MAX_CHUNK;
 pub const HOST_EVENT_SESSIONS: u32 = 1;
 /// Host event asking Kotlin to request a battery-optimization exemption.
 pub const HOST_EVENT_REQUEST_BATTERY_EXEMPTION: u32 = 2;
+/// Host event asking Kotlin to start the Google OAuth Custom Tab flow.
+pub const HOST_EVENT_START_GOOGLE_SIGN_IN: u32 = 3;
 
 /// Newest messages replayed into a freshly attached renderer.
 pub const APP_MESSAGE_LIMIT: usize = 200;

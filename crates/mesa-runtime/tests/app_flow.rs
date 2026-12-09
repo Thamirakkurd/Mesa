@@ -95,7 +95,7 @@ fn attach_replays_providers_and_daemon_sha() {
 
     let snapshot =
         wait_for_snapshot(&transport, |_| true, WAIT).expect("an app snapshot on attach");
-    assert_eq!(snapshot.providers.len(), 4);
+    assert_eq!(snapshot.providers.len(), 5);
     assert!(snapshot.providers.iter().all(|p| !p.has_api_key));
     assert!(!snapshot.daemon_sha.is_empty());
     assert!(snapshot.sessions.is_empty());
@@ -153,6 +153,124 @@ fn create_rename_and_delete_session_round_trip() {
 }
 
 #[test]
+fn project_create_select_and_delete_round_trip() {
+    let transport = Arc::new(RecordingTransport::new());
+    let (_dir, path) = db("app_projects.sqlite3");
+    let daemon = MesaDaemon::start(&path, transport.clone()).unwrap();
+    let epoch = daemon.attach_client();
+
+    send(
+        &daemon,
+        epoch,
+        1,
+        ClientBody::CreateProject {
+            name: "My App!".to_owned(),
+        },
+    );
+    let created =
+        wait_for_snapshot(&transport, |s| s.projects.len() == 1, WAIT).expect("project snapshot");
+    let project = &created.projects[0];
+    assert_eq!(project.name, "My App!");
+    assert_eq!(project.root_path, "my-app");
+    assert_eq!(created.active_project_id.as_deref(), Some(project.id.as_str()));
+
+    send(
+        &daemon,
+        epoch,
+        2,
+        ClientBody::CreateSession {
+            title: String::new(),
+            provider_id: "anthropic".to_owned(),
+            model_id: "m".to_owned(),
+            thinking_level: ThinkingLevel::Off,
+        },
+    );
+    let with_session = wait_for_snapshot(&transport, |s| s.sessions.len() == 1, WAIT)
+        .expect("session in the active project");
+    assert_eq!(
+        with_session.sessions[0].project_id.as_deref(),
+        Some(project.id.as_str())
+    );
+
+    send(
+        &daemon,
+        epoch,
+        3,
+        ClientBody::SelectProject {
+            project_id: String::new(),
+        },
+    );
+    assert!(wait_for_snapshot(&transport, |s| s.active_project_id.is_none(), WAIT).is_some());
+
+    send(
+        &daemon,
+        epoch,
+        4,
+        ClientBody::DeleteProject {
+            project_id: project.id.clone(),
+            delete_files: false,
+        },
+    );
+    let deleted =
+        wait_for_snapshot(&transport, |s| s.projects.is_empty(), WAIT).expect("deleted project");
+    assert!(deleted.sessions.iter().all(|session| session.project_id.is_none()));
+    daemon.shutdown();
+}
+
+#[test]
+fn header_model_switch_updates_the_session_row() {
+    let transport = Arc::new(RecordingTransport::new());
+    let (_dir, path) = db("app_model_switch.sqlite3");
+    let daemon = MesaDaemon::start(&path, transport.clone()).unwrap();
+    let epoch = daemon.attach_client();
+
+    send(
+        &daemon,
+        epoch,
+        1,
+        ClientBody::CreateSession {
+            title: "Switch me".to_owned(),
+            provider_id: "anthropic".to_owned(),
+            model_id: "claude-sonnet-5-5".to_owned(),
+            thinking_level: ThinkingLevel::Off,
+        },
+    );
+    let created = wait_for_snapshot(&transport, |s| s.sessions.len() == 1, WAIT)
+        .expect("a snapshot with the new session");
+    let id = created.sessions[0].id.clone();
+    assert_eq!(created.sessions[0].provider_id, "anthropic");
+
+    send(
+        &daemon,
+        epoch,
+        2,
+        ClientBody::SetSessionModel {
+            session_id: id.clone(),
+            provider_id: "openai".to_owned(),
+            model_id: "gpt-5".to_owned(),
+            thinking_level: ThinkingLevel::High,
+        },
+    );
+    let switched = wait_for_snapshot(
+        &transport,
+        |snapshot| {
+            snapshot.sessions.iter().any(|session| {
+                session.id == id
+                    && session.provider_id == "openai"
+                    && session.model_id == "gpt-5"
+                    && session.thinking_level == ThinkingLevel::High
+            })
+        },
+        WAIT,
+    )
+    .expect("session row switched by SetSessionModel");
+    let row = switched.sessions.iter().find(|s| s.id == id).unwrap();
+    assert_eq!(row.provider_id, "openai");
+    assert_eq!(row.model_id, "gpt-5");
+    daemon.shutdown();
+}
+
+#[test]
 fn provider_key_is_vaulted_without_leaking_into_frames() {
     let transport = Arc::new(RecordingTransport::new());
     let (_dir, path) = db("app_keys.sqlite3");
@@ -180,6 +298,46 @@ fn provider_key_is_vaulted_without_leaking_into_frames() {
     for frame in transport.frames() {
         assert!(!frame.windows(needle.len()).any(|window| window == needle));
     }
+    daemon.shutdown();
+}
+
+#[test]
+fn git_pat_is_persisted_as_a_secret_slot_and_never_echoed() {
+    let transport = Arc::new(RecordingTransport::new());
+    let (_dir, path) = db("app_git_pat.sqlite3");
+    let daemon = MesaDaemon::start(&path, transport.clone()).unwrap();
+    let epoch = daemon.attach_client();
+    assert!(wait_for_snapshot(&transport, |_| true, WAIT).is_some());
+
+    send(
+        &daemon,
+        epoch,
+        1,
+        ClientBody::SetGitPat {
+            pat: "ghp_SECRET_VALUE".to_owned(),
+        },
+    );
+    assert!(wait_for_snapshot(&transport, |snapshot| snapshot.has_git_pat, WAIT).is_some());
+    assert!(transport
+        .key_events()
+        .contains(&("git_pat".to_owned(), true)));
+    let needle: &[u8] = b"ghp_SECRET_VALUE";
+    for frame in transport.frames() {
+        assert!(!frame.windows(needle.len()).any(|window| window == needle));
+    }
+
+    send(
+        &daemon,
+        epoch,
+        2,
+        ClientBody::SetGitPat {
+            pat: String::new(),
+        },
+    );
+    assert!(wait_for_snapshot(&transport, |snapshot| !snapshot.has_git_pat, WAIT).is_some());
+    assert!(transport
+        .key_events()
+        .contains(&("git_pat".to_owned(), false)));
     daemon.shutdown();
 }
 

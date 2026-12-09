@@ -1,0 +1,151 @@
+//! Background model refresh for providers with a `/models` endpoint.
+//!
+//! Network work runs in a spawned task; only the parsed, non-secret id list is
+//! returned to the actor through [`AuxEvent`].
+
+use mesa_proto::DaemonBody;
+use serde_json::Value;
+
+use super::{AuxEvent, Session};
+use crate::generation::build_client;
+use crate::provider::opencode_session_uuid;
+
+/// Upper bound on model ids kept from one refresh response.
+const MAX_MODELS: usize = 200;
+
+impl Session {
+    /// Fetch a provider's model list off the actor thread.
+    pub(super) async fn refresh_models(&self, provider_id: String) {
+        if !mesa_proto::is_known_provider(&provider_id) {
+            return;
+        }
+        let Some(data) = self.load_app_data().await else {
+            return;
+        };
+        let Some(config) = data
+            .providers
+            .into_iter()
+            .find(|config| config.provider_id == provider_id)
+        else {
+            return;
+        };
+        if !config.enabled || config.base_url.trim().is_empty() {
+            self.emit_notice("models", false, "Base URL is not set").await;
+            return;
+        }
+        let url = models_url(&provider_id, &config.base_url);
+        let key = self.shared.provider_key(&provider_id).unwrap_or_default();
+        let tx = self.aux_tx.clone();
+        let provider = provider_id.clone();
+        tokio::spawn(async move {
+            let client = build_client();
+            let result = fetch_models(&client, &url, &provider, &key).await;
+            let _ = tx.send(AuxEvent::ModelsRefreshed {
+                provider_id: provider,
+                result,
+            });
+        });
+    }
+
+    /// Apply one background refresh result and republish the app snapshot.
+    pub(super) async fn on_aux_event(&mut self, event: AuxEvent) {
+        match event {
+            AuxEvent::ModelsRefreshed { provider_id, result } => match result {
+                Ok(models) => {
+                    let text = format!("{} models available", models.len());
+                    self.remote_models.insert(provider_id, models);
+                    self.emit_notice("models", true, text).await;
+                }
+                Err(err) => {
+                    let text = format!("Model refresh failed: {err}");
+                    self.emit_notice("models", false, text).await;
+                }
+            },
+            AuxEvent::RootfsProgress(progress) => {
+                self.on_rootfs_progress(progress).await;
+                return;
+            }
+            AuxEvent::ToolchainDone { ok, text } => {
+                self.emit_notice("toolchain", ok, text).await;
+                return;
+            }
+            AuxEvent::GitResult(result) => {
+                self.emit(DaemonBody::GitResult(result)).await;
+                return;
+            }
+            AuxEvent::Notice { scope, ok, text } => {
+                self.emit_notice(&scope, ok, text).await;
+                return;
+            }
+        }
+        self.send_app_snapshot().await;
+    }
+}
+
+/// Endpoint used for live model discovery by provider id.
+fn models_url(provider_id: &str, base_url: &str) -> String {
+    let base = base_url.trim_end_matches('/');
+    if provider_id == "opencode" {
+        format!("{base}/v1/models")
+    } else {
+        format!("{base}/models")
+    }
+}
+
+/// GET a `/models` document, returning sorted, deduplicated ids.
+async fn fetch_models(
+    client: &reqwest::Client,
+    url: &str,
+    provider_id: &str,
+    key: &str,
+) -> Result<Vec<String>, String> {
+    let mut request = client.get(url);
+    if !key.is_empty() {
+        request = request.header("authorization", format!("Bearer {key}"));
+    }
+    if provider_id == "opencode" {
+        request = request
+            .header("x-opencode-session", opencode_session_uuid("models"))
+            .header("user-agent", "mesa-android/0.1");
+    }
+    let response = request
+        .send()
+        .await
+        .map_err(|err| err.without_url().to_string())?;
+    if !response.status().is_success() {
+        return Err(format!("HTTP {}", response.status().as_u16()));
+    }
+    let value: Value = response
+        .json()
+        .await
+        .map_err(|err| err.without_url().to_string())?;
+    let mut models: Vec<String> = value
+        .get("data")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| entry.get("id").and_then(Value::as_str))
+        .map(str::to_owned)
+        .collect();
+    models.sort();
+    models.dedup();
+    models.truncate(MAX_MODELS);
+    Ok(models)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::models_url;
+
+    #[test]
+    fn builds_endpoint_per_provider() {
+        assert_eq!(
+            models_url("opencode", "https://opencode.ai/zen/go/"),
+            "https://opencode.ai/zen/go/v1/models"
+        );
+        assert_eq!(
+            models_url("custom", "https://api.example.test/v1"),
+            "https://api.example.test/v1/models"
+        );
+    }
+}

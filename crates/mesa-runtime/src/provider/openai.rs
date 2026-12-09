@@ -127,6 +127,8 @@ mod tests {
             model: "gpt-test".to_owned(),
             thinking,
             turns: vec![ChatTurn::new(MessageRole::User, "hello")],
+            session_id: "session-1".to_owned(),
+            extra_headers: Vec::new(),
         }
     }
 

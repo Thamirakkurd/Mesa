@@ -11,8 +11,10 @@ pub mod conv_writer;
 pub mod daemon;
 pub mod error;
 pub mod generation;
+pub mod git;
 pub mod global;
 pub mod host;
+pub mod oauth;
 pub mod procmon;
 pub mod provider;
 pub mod pty;
@@ -22,6 +24,7 @@ pub mod shared;
 pub mod shell;
 pub mod stats;
 pub mod transport;
+pub mod ubuntu;
 pub mod writer;
 
 #[cfg(target_os = "android")]

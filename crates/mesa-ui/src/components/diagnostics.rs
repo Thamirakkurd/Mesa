@@ -3,6 +3,7 @@
 use dioxus::prelude::*;
 use mesa_proto::{ClientBody, ProcHealth};
 
+use crate::app_model::AppModel;
 use crate::bridge;
 use crate::chat::ChatModel;
 use crate::components::header::View;
@@ -21,7 +22,9 @@ pub fn DiagnosticsSheet(
     chat: Signal<ChatModel>,
     stats: Signal<TelemetryState>,
     health: Signal<Option<ProcHealth>>,
+    app: Signal<AppModel>,
 ) -> Element {
+    let rootfs = app.read().rootfs.clone();
     rsx! {
         Sheet {
             title: "Diagnostics".to_string(),
@@ -34,6 +37,32 @@ pub fn DiagnosticsSheet(
                 h3 { class: "menu-group-title", "Spike 1 — WebMessagePort" }
                 Spike1Actions {}
                 StressView { model: chat }
+            }
+            div { class: "diag-section",
+                h3 { class: "menu-group-title", "Ubuntu 24.04 rootfs" }
+                p { class: "diag-note", "{rootfs.message} ({rootfs.percent}%)" }
+                div { class: "diag-actions",
+                    button {
+                        class: "btn",
+                        r#type: "button",
+                        onclick: move |_| bridge::send_body(ClientBody::InstallUbuntuRootfs {
+                            force: false,
+                        }),
+                        "Install / Resume"
+                    }
+                    button {
+                        class: "btn",
+                        r#type: "button",
+                        onclick: move |_| bridge::send_body(ClientBody::BootstrapToolchain),
+                        "Install tools"
+                    }
+                    button {
+                        class: "btn",
+                        r#type: "button",
+                        onclick: move |_| overlay.set(Overlay::Git),
+                        "Open Git"
+                    }
+                }
             }
             div { class: "diag-section",
                 h3 { class: "menu-group-title", "Spike 2 — PRoot / PTY / PPK" }

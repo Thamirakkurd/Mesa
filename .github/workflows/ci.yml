@@ -202,11 +202,18 @@ jobs:
           MESA_KEYSTORE_PASSWORD: ${{ secrets.MESA_KEYSTORE_PASSWORD }}
           MESA_KEY_ALIAS: ${{ secrets.MESA_KEY_ALIAS }}
           MESA_KEY_PASSWORD: ${{ secrets.MESA_KEY_PASSWORD }}
+          MESA_GOOGLE_CLIENT_ID: ${{ secrets.MESA_GOOGLE_CLIENT_ID }}
+          MESA_GOOGLE_CLIENT_SECRET: ${{ secrets.MESA_GOOGLE_CLIENT_SECRET }}
+          MESA_GOOGLE_CLOUD_PROJECT: ${{ secrets.MESA_GOOGLE_CLOUD_PROJECT }}
         run: gradle --no-daemon :app:assembleRelease
 
       - name: Assemble debug APK
         if: ${{ !(env.HAS_KEYSTORE == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main') }}
         working-directory: android
+        env:
+          MESA_GOOGLE_CLIENT_ID: ${{ secrets.MESA_GOOGLE_CLIENT_ID }}
+          MESA_GOOGLE_CLIENT_SECRET: ${{ secrets.MESA_GOOGLE_CLIENT_SECRET }}
+          MESA_GOOGLE_CLOUD_PROJECT: ${{ secrets.MESA_GOOGLE_CLOUD_PROJECT }}
         run: gradle --no-daemon :app:assembleDebug
 
       - name: Locate APK
@@ -224,10 +231,10 @@ jobs:
       - name: Verify 16 KB ELF and APK alignment
         run: bash scripts/check-16kb.sh "$APK"
 
-      - name: Upload Phase 1 APK
+      - name: Upload Phase 2 APK
         uses: actions/upload-artifact@v4
         with:
-          name: mesa-phase1-arm64-v8a
+          name: mesa-phase2-arm64-v8a
           path: ${{ env.APK }}
           if-no-files-found: error
 

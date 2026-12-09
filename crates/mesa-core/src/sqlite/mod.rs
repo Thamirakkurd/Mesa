@@ -3,6 +3,7 @@
 mod messages;
 mod migrate;
 mod proc_events;
+mod projects;
 mod providers;
 mod schema;
 mod sessions;
@@ -15,8 +16,8 @@ use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBe
 
 use crate::clock::now_ms;
 use crate::conversation::{
-    AppData, ChatMessage, ConversationStore, MessageFinal, MessagePageData, ProviderConfig,
-    SessionSummary, ThinkingLevel,
+    AppData, ChatMessage, ConversationStore, MessageFinal, MessagePageData, ProjectSummary,
+    ProviderConfig, SessionSummary, ThinkingLevel,
 };
 use crate::error::StoreError;
 use crate::proc_event::{ProcEvent, ProcEventKind};
@@ -321,5 +322,42 @@ impl ConversationStore for SqliteStore {
         session_limit: usize,
     ) -> Result<AppData, StoreError> {
         self.load_app_data_impl(message_limit, session_limit)
+    }
+
+    fn create_project(&mut self, project: &ProjectSummary) -> Result<(), StoreError> {
+        self.create_project_impl(project)
+    }
+
+    fn list_projects(&self) -> Result<Vec<ProjectSummary>, StoreError> {
+        self.list_projects_impl()
+    }
+
+    fn get_project(&self, id: &str) -> Result<Option<ProjectSummary>, StoreError> {
+        self.get_project_impl(id)
+    }
+
+    fn delete_project(&mut self, id: &str) -> Result<bool, StoreError> {
+        self.delete_project_impl(id)
+    }
+
+    fn touch_project(&mut self, id: &str, at_ms: u64) -> Result<(), StoreError> {
+        self.touch_project_impl(id, at_ms)
+    }
+
+    fn update_project_git(
+        &mut self,
+        id: &str,
+        remote: &str,
+        branch: &str,
+    ) -> Result<(), StoreError> {
+        self.update_project_git_impl(id, remote, branch)
+    }
+
+    fn set_active_project(&mut self, id: Option<&str>) -> Result<(), StoreError> {
+        self.set_active_project_impl(id)
+    }
+
+    fn active_project_id(&self) -> Result<Option<String>, StoreError> {
+        self.active_project_id_impl()
     }
 }

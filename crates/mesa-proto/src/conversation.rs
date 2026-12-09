@@ -9,11 +9,24 @@ use serde::{Deserialize, Serialize};
 use crate::frames::ProcHealth;
 
 /// Stable identifiers for the built-in providers.
-pub const PROVIDER_IDS: [&str; 4] = ["anthropic", "openai", "gemini", "custom"];
+pub const PROVIDER_IDS: [&str; 5] = ["anthropic", "openai", "gemini", "opencode", "custom"];
 
 /// Whether `id` is one of the built-in provider identifiers.
 pub fn is_known_provider(id: &str) -> bool {
     PROVIDER_IDS.contains(&id)
+}
+
+/// Non-provider vault ids. These never arrive through `SetProviderApiKey`.
+pub const SECRET_IDS: [&str; 3] = ["gemini_oauth", "gemini_oauth_client", "git_pat"];
+
+/// Whether `id` is a known secret slot in the AndroidKeyStore vault.
+pub fn is_known_secret_id(id: &str) -> bool {
+    SECRET_IDS.contains(&id)
+}
+
+/// Whether `id` may be loaded into the daemon's in-memory vault at all.
+pub fn is_vault_id(id: &str) -> bool {
+    is_known_provider(id) || is_known_secret_id(id)
 }
 
 /// Thinking budget tier for a generation turn.
@@ -130,6 +143,19 @@ impl MessageStatus {
     }
 }
 
+/// A Mesa project: a named folder inside the app's private workspace.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectSummary {
+    pub id: String,
+    pub name: String,
+    /// Directory name relative to the workspace root (not an absolute path).
+    pub root_path: String,
+    pub git_remote: String,
+    pub default_branch: String,
+    pub created_at_ms: u64,
+    pub last_opened_at_ms: u64,
+}
+
 /// Lightweight session row used by lists and snapshots.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionSummary {
@@ -140,6 +166,8 @@ pub struct SessionSummary {
     pub thinking_level: ThinkingLevel,
     pub created_at_ms: u64,
     pub updated_at_ms: u64,
+    /// `None` for a general chat outside any project.
+    pub project_id: Option<String>,
 }
 
 /// One persisted chat turn, including thinking text and token accounting.
@@ -175,6 +203,77 @@ pub struct ProviderInfo {
     pub config: ProviderConfig,
     pub catalog_models: Vec<String>,
     pub has_api_key: bool,
+    /// Signed-in account email for OAuth providers; empty when signed out.
+    pub auth_account: String,
+    /// Whether this build has OAuth client configuration for the provider.
+    pub oauth_available: bool,
+}
+
+/// Guest git operation requested from the Git sheet.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum GitOp {
+    Status,
+    Log,
+    Fetch,
+    Pull,
+    Push,
+    Commit { message: String },
+    Clone { url: String },
+}
+
+impl GitOp {
+    /// Stable, non-secret name used in results and notices.
+    pub fn name(&self) -> &'static str {
+        match self {
+            GitOp::Status => "status",
+            GitOp::Log => "log",
+            GitOp::Fetch => "fetch",
+            GitOp::Pull => "pull",
+            GitOp::Push => "push",
+            GitOp::Commit { .. } => "commit",
+            GitOp::Clone { .. } => "clone",
+        }
+    }
+}
+
+/// Non-secret git result; `has_pat` is the only credential signal.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitResult {
+    pub op: String,
+    pub ok: bool,
+    pub output: String,
+    pub has_pat: bool,
+}
+
+/// Lifecycle of the on-device Ubuntu rootfs bootstrap.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RootfsStage {
+    #[default]
+    Missing,
+    Downloading,
+    Verifying,
+    Extracting,
+    Ready,
+    Error,
+}
+
+/// Non-secret progress replayed to the Terminal view and Diagnostics.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RootfsProgress {
+    pub stage: RootfsStage,
+    pub bytes_done: u64,
+    pub bytes_total: u64,
+    pub percent: u8,
+    pub message: String,
+    pub version: String,
+}
+
+/// Non-secret, transient operation feedback (models refresh, OAuth, rootfs, git).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Notice {
+    pub scope: String,
+    pub ok: bool,
+    pub text: String,
 }
 
 /// Authoritative Phase 1 state for cold-start attach and renderer reattach.
@@ -187,6 +286,11 @@ pub struct AppSnapshot {
     pub providers: Vec<ProviderInfo>,
     pub health: ProcHealth,
     pub daemon_sha: String,
+    pub projects: Vec<ProjectSummary>,
+    pub active_project_id: Option<String>,
+    pub rootfs: RootfsProgress,
+    /// Credential presence only; never the PAT itself.
+    pub has_git_pat: bool,
 }
 
 /// Coalesced text/thinking delta for an in-flight assistant turn.

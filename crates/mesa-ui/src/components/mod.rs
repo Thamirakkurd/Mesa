@@ -3,6 +3,7 @@ pub mod chat_pane;
 pub mod composer;
 pub mod diagnostics;
 pub mod drawer;
+pub mod git_sheet;
 pub mod header;
 pub mod keybar;
 pub mod message;

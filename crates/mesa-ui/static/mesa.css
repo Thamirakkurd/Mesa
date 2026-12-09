@@ -249,6 +249,19 @@ button {
   overflow-wrap: anywhere;
 }
 
+.msg-error-banner {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border: 1px solid rgba(248, 113, 113, 0.22);
+  border-radius: 10px;
+  background: rgba(248, 113, 113, 0.08);
+  color: var(--danger);
+  font-size: 12px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .caret {
   display: inline-block;
   width: 2px;
@@ -557,6 +570,48 @@ button {
 }
 
 /* ---- terminal ---------------------------------------------------------- */
+.term-shell {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.rootfs-strip {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface);
+  font-size: 12px;
+}
+
+.rootfs-badge {
+  flex: 0 0 auto;
+  padding: 2px 8px;
+  border-radius: 10px;
+  background: var(--accent-muted);
+  color: var(--accent);
+}
+
+.rootfs-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+}
+
+.rootfs-percent {
+  flex: 0 0 auto;
+  color: var(--accent);
+}
+
 .term-host {
   flex: 1 1 auto;
   min-height: 0;
@@ -689,6 +744,75 @@ button {
 
 .drawer-new {
   margin: 0 16px 12px;
+}
+
+.project-row {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 14px;
+  text-align: left;
+}
+
+.project-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 4px;
+  border-bottom: 1px solid var(--line);
+}
+
+.project-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 8px 10px;
+  border-radius: 10px;
+  color: var(--text);
+  font-size: 13px;
+}
+
+.project-item.active {
+  background: var(--accent-muted);
+  color: var(--accent);
+}
+
+.project-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-size: inherit;
+  text-align: left;
+}
+
+.project-new {
+  display: flex;
+  gap: 6px;
+  padding: 6px 8px;
+}
+
+.project-new input {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 13px;
 }
 
 .session-list {
@@ -861,9 +985,99 @@ button {
   gap: 8px;
 }
 
+.field-warn {
+  color: var(--danger);
+  font-size: 12px;
+}
+
+/* Wide code lines scroll inside the block; the page never scrolls sideways. */
+.msg-row.assistant > .msg-assistant {
+  flex: 1 1 auto;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.chat-column,
+.md,
+.md > div,
+.code-block,
+.table-wrap {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.md pre,
+.code-block pre,
+.tail-fence pre {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+  white-space: pre;
+  overflow-wrap: normal;
+  word-break: normal;
+}
+
+.md pre code {
+  white-space: pre;
+  overflow-wrap: normal;
+  word-break: normal;
+}
+
 /* ---- diagnostics ------------------------------------------------------- */
 .diag-section {
   margin: 0 0 20px;
+}
+
+.project-git {
+  flex: 0 0 auto;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.git-projects {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.git-row {
+  display: flex;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.git-row input {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 13px;
+}
+
+.git-output {
+  max-height: 32vh;
+  margin: 0;
+  padding: 8px;
+  overflow: auto;
+  border-radius: 8px;
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.diag-note {
+  margin: 0 0 8px;
+  color: var(--muted);
+  font-size: 12px;
 }
 
 .diag-actions {

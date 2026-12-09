@@ -13,6 +13,7 @@ use crate::components::chat_pane::ChatPane;
 use crate::components::composer::Composer;
 use crate::components::diagnostics::DiagnosticsSheet;
 use crate::components::drawer::Drawer;
+use crate::components::git_sheet::GitSheet;
 use crate::components::header::{Header, ModelPicker, View};
 use crate::components::keybar::KeyBar;
 use crate::components::overlay::Overlay;
@@ -82,7 +83,7 @@ pub fn App() -> Element {
                 }
                 div {
                     class: if chat_visible { "term-pane hidden" } else { "term-pane" },
-                    TerminalView { view, health }
+                    TerminalView { view, health, app }
                 }
             }
             footer { class: "skirt",
@@ -96,9 +97,10 @@ pub fn App() -> Element {
                 Overlay::ModelPicker => rsx! { ModelPicker { overlay, app } },
                 Overlay::Drawer => rsx! { Drawer { app, overlay, view } },
                 Overlay::Diagnostics => rsx! {
-                    DiagnosticsSheet { overlay, view, chat, stats, health }
+                    DiagnosticsSheet { overlay, view, chat, stats, health, app }
                 },
                 Overlay::Settings => rsx! { SettingsSheet { app, overlay } },
+                Overlay::Git => rsx! { GitSheet { app, overlay } },
                 Overlay::None => rsx! {},
             }
         }
@@ -123,5 +125,8 @@ fn apply_frame(frame: DaemonFrame, stores: &mut Stores) {
         DaemonBody::StreamDelta(delta) => stores.app.write().apply_delta(delta),
         DaemonBody::StreamFinished(finished) => stores.app.write().apply_finished(finished),
         DaemonBody::MessagePage(page) => stores.app.write().apply_page(page),
+        DaemonBody::Notice(notice) => stores.app.write().notice = Some(notice),
+        DaemonBody::RootfsProgress(progress) => stores.app.write().rootfs = progress,
+        DaemonBody::GitResult(result) => stores.app.write().git = Some(result),
     }
 }

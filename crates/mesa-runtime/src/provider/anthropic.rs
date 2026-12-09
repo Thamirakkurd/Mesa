@@ -176,6 +176,8 @@ mod tests {
                 ChatTurn::new(MessageRole::User, "hello"),
                 ChatTurn::new(MessageRole::Assistant, "hi"),
             ],
+            session_id: "session-1".to_owned(),
+            extra_headers: Vec::new(),
         }
     }
 

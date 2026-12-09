@@ -25,8 +25,21 @@ pub fn rootfs_installed(dest: &Path, version: &str) -> bool {
 /// or a second launch can never observe a half-extracted rootfs. A present
 /// marker over an invalid tree is dropped so the tree gets re-extracted.
 pub fn extract_rootfs(archive: &Path, dest: &Path, version: &str) -> io::Result<bool> {
+    extract_rootfs_with(archive, dest, version, validate_rootfs)
+}
+
+/// Extract a rootfs with a custom post-extraction validator.
+///
+/// The staged tree is renamed into place only after `validate` succeeds, so a
+/// broken or interrupted download can never become the active rootfs.
+pub fn extract_rootfs_with(
+    archive: &Path,
+    dest: &Path,
+    version: &str,
+    validate: fn(&Path) -> io::Result<()>,
+) -> io::Result<bool> {
     if rootfs_installed(dest, version) {
-        if validate_rootfs(dest).is_ok() {
+        if validate(dest).is_ok() {
             return Ok(false);
         }
         fs::remove_file(dest.join(ROOTFS_MARKER))?;
@@ -34,7 +47,7 @@ pub fn extract_rootfs(archive: &Path, dest: &Path, version: &str) -> io::Result<
     let partial = dest.with_extension("partial");
     remove_if_present(&partial)?;
     fs::create_dir_all(&partial)?;
-    if let Err(err) = stage_rootfs(archive, dest, &partial, version) {
+    if let Err(err) = stage_rootfs(archive, dest, &partial, version, validate) {
         let _ = remove_if_present(&partial);
         return Err(err);
     }
@@ -42,9 +55,15 @@ pub fn extract_rootfs(archive: &Path, dest: &Path, version: &str) -> io::Result<
 }
 
 /// Fill and commit the staged tree; any failure leaves `dest` untouched.
-fn stage_rootfs(archive: &Path, dest: &Path, partial: &Path, version: &str) -> io::Result<()> {
+fn stage_rootfs(
+    archive: &Path,
+    dest: &Path,
+    partial: &Path,
+    version: &str,
+    validate: fn(&Path) -> io::Result<()>,
+) -> io::Result<()> {
     unpack(archive, partial)?;
-    validate_rootfs(partial)?;
+    validate(partial)?;
     fs::write(partial.join(ROOTFS_MARKER), version)?;
     remove_if_present(dest)?;
     fs::rename(partial, dest)
@@ -209,7 +228,9 @@ mod tests {
     use flate2::Compression;
     use tar::{Builder, EntryType, Header};
 
-    use super::{extract_rootfs, rootfs_installed, validate_rootfs, ROOTFS_MARKER};
+    use super::{
+        extract_rootfs, extract_rootfs_with, rootfs_installed, validate_rootfs, ROOTFS_MARKER,
+    };
 
     fn add_file<W: Write>(builder: &mut Builder<W>, name: &str, body: &[u8], mode: u32) {
         let mut header = Header::new_gnu();
@@ -276,6 +297,20 @@ mod tests {
         let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
         encoder.write_all(tar).expect("gzip write");
         encoder.finish().expect("finish gzip")
+    }
+
+    #[test]
+    fn custom_validator_can_stage_a_non_alpine_tree() {
+        fn accept(_root: &Path) -> io::Result<()> {
+            Ok(())
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let archive = dir.path().join("custom.tar.gz");
+        fs::write(&archive, rootfs_archive("ID=ubuntu\n")).unwrap();
+        let dest = dir.path().join("ubuntu");
+        assert!(extract_rootfs_with(&archive, &dest, "24.04", accept).unwrap());
+        assert!(dest.join("etc/os-release").exists());
+        assert!(rootfs_installed(&dest, "24.04"));
     }
 
     #[test]

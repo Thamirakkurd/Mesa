@@ -1,5 +1,8 @@
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
+fun buildConfigString(value: String): String =
+    "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -10,15 +13,34 @@ android {
     compileSdk = 36
     ndkVersion = "28.2.13676358"
 
+    buildFeatures {
+        buildConfig = true
+    }
+
     defaultConfig {
         applicationId = "com.thamir.mesa"
         minSdk = 29
         targetSdk = 36
-        versionCode = 3
-        versionName = "0.3.0-phase1"
+        versionCode = 4
+        versionName = "0.4.0-phase2"
         ndk {
             abiFilters += "arm64-v8a"
         }
+        buildConfigField(
+            "String",
+            "GOOGLE_CLIENT_ID",
+            buildConfigString(System.getenv("MESA_GOOGLE_CLIENT_ID") ?: ""),
+        )
+        buildConfigField(
+            "String",
+            "GOOGLE_CLIENT_SECRET",
+            buildConfigString(System.getenv("MESA_GOOGLE_CLIENT_SECRET") ?: ""),
+        )
+        buildConfigField(
+            "String",
+            "GOOGLE_CLOUD_PROJECT",
+            buildConfigString(System.getenv("MESA_GOOGLE_CLOUD_PROJECT") ?: ""),
+        )
     }
 
     signingConfigs {
@@ -70,4 +92,5 @@ dependencies {
     implementation("androidx.core:core-ktx:1.16.0")
     implementation("androidx.activity:activity-ktx:1.10.1")
     implementation("androidx.webkit:webkit:1.14.0")
+    implementation("androidx.browser:browser:1.8.0")
 }

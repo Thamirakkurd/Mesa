@@ -68,7 +68,7 @@ fn assistant_content(view: &MessageView) -> Element {
                 div { class: "msg-meta", "Stopped" }
             }
             if let Some(text) = error {
-                div { class: "msg-error", "{text}" }
+                div { class: "msg-error-banner", "⚠ {text}" }
             }
         }
     }

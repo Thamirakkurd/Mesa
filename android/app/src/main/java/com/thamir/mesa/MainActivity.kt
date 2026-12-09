@@ -49,8 +49,11 @@ class MainActivity : ComponentActivity() {
         portBridge = PortBridge()
         portBridge.crashHandler = { runOnUiThread { webView?.loadUrl("chrome://crash") } }
         portBridge.hostEventHandler = { kind, _ ->
-            if (kind == MesaService.HOST_EVENT_REQUEST_BATTERY_EXEMPTION) {
-                runOnUiThread { HostStatusProbe.requestBatteryExemption(this) }
+            when (kind) {
+                MesaService.HOST_EVENT_REQUEST_BATTERY_EXEMPTION ->
+                    runOnUiThread { HostStatusProbe.requestBatteryExemption(this) }
+                MesaService.HOST_EVENT_START_GOOGLE_SIGN_IN ->
+                    runOnUiThread { GoogleOAuth.start(this) }
             }
         }
         MesaService.sink = portBridge
@@ -159,6 +162,11 @@ class MainActivity : ComponentActivity() {
         dead.destroy()
         webView = null
         buildWebView()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        // The OAuth deep link must not reload the WebView or reset client_epoch.
+        super.onNewIntent(intent)
     }
 
     override fun onStart() {

@@ -1,6 +1,7 @@
 //! Process-wide state shared by the session actor and the outbound pump.
 
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -21,12 +22,14 @@ pub struct Shared {
     last_os_exit: Mutex<Option<OsExitReason>>,
     /// Decrypted provider keys, resident only in daemon memory.
     provider_keys: Mutex<HashMap<String, String>>,
+    /// App-private data directory: parent of the SQLite file.
+    data_dir: PathBuf,
     pub stats: Stats,
     pub transport: Arc<dyn Transport>,
 }
 
 impl Shared {
-    pub fn new(transport: Arc<dyn Transport>) -> Self {
+    pub fn new(transport: Arc<dyn Transport>, data_dir: PathBuf) -> Self {
         Self {
             epoch: AtomicU64::new(0),
             seq: AtomicU64::new(0),
@@ -35,9 +38,20 @@ impl Shared {
             shell_setup: Mutex::new(String::new()),
             last_os_exit: Mutex::new(None),
             provider_keys: Mutex::new(HashMap::new()),
+            data_dir,
             stats: Stats::default(),
             transport,
         }
+    }
+
+    /// App-private root that holds the SQLite file, workspace and rootfs.
+    pub fn data_dir(&self) -> &Path {
+        &self.data_dir
+    }
+
+    /// Directory that holds all project folders and the PRoot `/workspace`.
+    pub fn workspace_root(&self) -> PathBuf {
+        self.data_dir.join("workspace")
     }
 
     /// Epoch stamped onto frames produced right now.
@@ -86,6 +100,31 @@ impl Shared {
     /// Install (or replace) the shell launcher used by Spike 2 sessions.
     pub fn set_launcher(&self, launcher: ShellLauncher) {
         *self.launcher.lock().unwrap_or_else(PoisonError::into_inner) = Some(launcher);
+    }
+
+    /// Point the configured PRoot launcher at a fully staged Ubuntu rootfs.
+    ///
+    /// Alpine stays the default until the Ubuntu tree is complete and valid, so
+    /// an interrupted download can never become the active guest. Returns true
+    /// when a switch actually happened.
+    pub fn activate_ubuntu_rootfs(&self) -> bool {
+        if !crate::ubuntu::ubuntu_ready(&self.data_dir) {
+            return false;
+        }
+        let ubuntu = crate::ubuntu::ubuntu_rootfs_dir(&self.data_dir);
+        let mut guard = self.launcher.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(launcher) = guard.as_mut() else {
+            return false;
+        };
+        match launcher {
+            ShellLauncher::Proot { rootfs, .. } if *rootfs == ubuntu => false,
+            ShellLauncher::Proot { rootfs, .. } => {
+                log::info!("activating Ubuntu guest at {}", ubuntu.display());
+                *rootfs = ubuntu;
+                true
+            }
+            ShellLauncher::Direct { .. } => false,
+        }
     }
 
     /// Clone of the shell setup progress/error reported by the host.

@@ -15,6 +15,8 @@ fn options() -> LaunchOptions {
         no_seccomp: false,
         cols: 80,
         rows: 24,
+        workspace: None,
+        guest_cwd: None,
     }
 }
 

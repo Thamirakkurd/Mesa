@@ -37,12 +37,21 @@ pub fn Header(
     mut overlay: Signal<Overlay>,
     app: Signal<AppModel>,
 ) -> Element {
-    let model_id = app.read().selection.model_id.clone();
+    let selection = app.read().selection.clone();
+    let model_id = selection.model_id.clone();
     let label = if model_id.is_empty() {
         "Choose model".to_string()
     } else {
-        model_id
+        model_id.clone()
     };
+    let provider_name = app
+        .read()
+        .providers
+        .iter()
+        .find(|provider| provider.config.provider_id == selection.provider_id)
+        .map(|provider| provider.config.display_name.clone())
+        .unwrap_or_else(|| selection.provider_id.clone());
+    let title = format!("{provider_name} · {model_id}");
     rsx! {
         header { class: "topbar",
             button {
@@ -55,7 +64,7 @@ pub fn Header(
             button {
                 class: "model-pill",
                 r#type: "button",
-                title: "Choose model",
+                title: "{title}",
                 onclick: move |_| overlay.set(Overlay::ModelPicker),
                 span { class: "model-label", "{label}" }
                 span { class: "model-chevron", "▾" }
@@ -98,8 +107,16 @@ pub fn ModelPicker(mut overlay: Signal<Overlay>, mut app: Signal<AppModel>) -> E
                 div { class: "menu-group",
                     div { class: "menu-group-title",
                         "{provider.config.display_name}"
-                        if !provider.has_api_key && provider.config.provider_id != "custom" {
+                        if !provider.has_api_key
+                            && provider.auth_account.is_empty()
+                            && provider.config.provider_id != "custom"
+                        {
                             span { class: "no-key", " · no key" }
+                        }
+                        if provider.config.provider_id == "custom"
+                            && provider.config.base_url.trim().is_empty()
+                        {
+                            span { class: "no-key", " · no base URL" }
                         }
                     }
                     for model in models {

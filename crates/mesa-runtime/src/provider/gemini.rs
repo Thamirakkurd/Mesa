@@ -82,9 +82,15 @@ impl ProviderAdapter for GeminiAdapter {
             });
         }
         // The key is a header only; it must never appear in a URL or a log.
+        // With OAuth the api_key is empty and `authorization` is supplied by
+        // the generation engine's extra headers instead.
+        let mut headers = Vec::new();
+        if !req.api_key.is_empty() {
+            headers.push(("x-goog-api-key".to_owned(), req.api_key.clone()));
+        }
         Ok(HttpRequestSpec {
             url: endpoint(&req.base_url, &req.model),
-            headers: vec![("x-goog-api-key".to_owned(), req.api_key.clone())],
+            headers,
             body,
         })
     }
@@ -189,6 +195,8 @@ mod tests {
                 ChatTurn::new(MessageRole::User, "hello"),
                 ChatTurn::new(MessageRole::Assistant, "hi"),
             ],
+            session_id: "session-1".to_owned(),
+            extra_headers: Vec::new(),
         }
     }
 
@@ -220,6 +228,15 @@ mod tests {
         assert_eq!(spec.body["contents"][0]["role"], "user");
         assert_eq!(spec.body["contents"][1]["role"], "model");
         assert!(spec.body.get("generationConfig").is_none());
+    }
+
+    #[test]
+    fn omits_api_key_header_when_using_oauth() {
+        let mut req = request(ThinkingLevel::Off);
+        req.api_key.clear();
+        let spec = GeminiAdapter.build_request(&req).expect("request builds");
+        assert!(spec.headers.is_empty());
+        assert!(!spec.url.contains("gemini-secret"));
     }
 
     #[test]

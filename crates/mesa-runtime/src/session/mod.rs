@@ -2,15 +2,19 @@
 
 mod app_ops;
 mod gen_ops;
+mod git_ops;
 mod handlers;
 mod health;
+mod models_ops;
+mod project_ops;
 mod shell_ops;
+mod ubuntu_ops;
 
 use std::collections::HashMap;
 use std::sync::mpsc::Sender as StdSender;
 use std::sync::Arc;
 
-use mesa_proto::SHELL_STREAM_ID;
+use mesa_proto::{GitResult, RootfsProgress, SHELL_STREAM_ID};
 use tokio::sync::mpsc::{self, Receiver, UnboundedReceiver, UnboundedSender};
 use tokio::time::{interval_at, Instant, MissedTickBehavior};
 use tokio_util::sync::CancellationToken;
@@ -43,6 +47,10 @@ pub enum SessionCmd {
     HealthNow,
     /// Republish the Phase 1 app snapshot after a key/state change.
     PublishApp,
+    /// Ensure Ubuntu is installed (best-effort; never blocks the actor).
+    EnsureUbuntu {
+        force: bool,
+    },
     Shutdown,
 }
 
@@ -58,6 +66,14 @@ pub struct Session {
     gen_tx: UnboundedSender<GenEvent>,
     /// Receiver half taken once by `run` to avoid a second `self` borrow.
     gen_rx: Option<UnboundedReceiver<GenEvent>>,
+    /// Producer half cloned into background tasks (model refresh, git, ...).
+    aux_tx: UnboundedSender<AuxEvent>,
+    /// Receiver half taken once by `run`, paired with `aux_tx`.
+    aux_rx: Option<UnboundedReceiver<AuxEvent>>,
+    /// Freshest model ids fetched from a provider's `/models` endpoint.
+    remote_models: HashMap<String, Vec<String>>,
+    /// Latest non-secret Ubuntu bootstrap progress.
+    rootfs: RootfsProgress,
     /// Lazily built HTTP client, cheap to clone for each turn.
     http: Option<reqwest::Client>,
     last_run_id: u64,
@@ -84,6 +100,26 @@ pub struct Session {
     last_proc_at: Instant,
 }
 
+/// Results from background tasks that must be applied on the actor thread.
+pub(crate) enum AuxEvent {
+    ModelsRefreshed {
+        provider_id: String,
+        result: Result<Vec<String>, String>,
+    },
+    RootfsProgress(RootfsProgress),
+    ToolchainDone {
+        ok: bool,
+        text: String,
+    },
+    GitResult(GitResult),
+    /// Non-secret notice emitted from a detached background task.
+    Notice {
+        scope: String,
+        ok: bool,
+        text: String,
+    },
+}
+
 /// Mutable state for one in-flight assistant turn, owned by the actor.
 pub(super) struct LiveGen {
     pub(super) session_id: String,
@@ -106,6 +142,7 @@ impl Session {
     ) -> Self {
         let now = Instant::now();
         let (gen_tx, gen_rx) = mpsc::unbounded_channel();
+        let (aux_tx, aux_rx) = mpsc::unbounded_channel();
         Self {
             shared,
             writer_tx,
@@ -114,6 +151,10 @@ impl Session {
             gens: HashMap::new(),
             gen_tx,
             gen_rx: Some(gen_rx),
+            aux_tx,
+            aux_rx: Some(aux_rx),
+            remote_models: HashMap::new(),
+            rootfs: RootfsProgress::default(),
             http: None,
             last_run_id: 0,
             pty: PtyState::new(0),
@@ -160,6 +201,10 @@ impl Session {
             .gen_rx
             .take()
             .expect("generation receiver is taken exactly once");
+        let mut aux_rx = self
+            .aux_rx
+            .take()
+            .expect("aux receiver is taken exactly once");
 
         loop {
             tokio::select! {
@@ -173,6 +218,7 @@ impl Session {
                     }
                     Some(SessionCmd::HealthNow) => self.emit_health().await,
                     Some(SessionCmd::PublishApp) => self.send_app_snapshot().await,
+                    Some(SessionCmd::EnsureUbuntu { force }) => self.ensure_ubuntu(force),
                     Some(SessionCmd::Shutdown) | None => {
                         self.finalize_all_generations_cancelled().await;
                         self.stop_shell("daemon shutdown").await;
@@ -184,6 +230,7 @@ impl Session {
                     None => break,
                 },
                 Some(ev) = gen_rx.recv() => self.on_gen_event(ev).await,
+                Some(ev) = aux_rx.recv() => self.on_aux_event(ev).await,
                 _ = chat_tick.tick() => {
                     self.on_chat_tick().await;
                     self.flush_generations().await;

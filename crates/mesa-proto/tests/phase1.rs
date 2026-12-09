@@ -49,6 +49,7 @@ fn sample_session(id: &str) -> SessionSummary {
         thinking_level: ThinkingLevel::Medium,
         created_at_ms: 1_700_000_000_000,
         updated_at_ms: 1_700_000_060_000,
+        project_id: Some("proj-1".to_owned()),
     }
 }
 
@@ -79,6 +80,8 @@ fn sample_provider(id: &str) -> ProviderInfo {
         },
         catalog_models: vec!["model-1".to_owned(), "model-2".to_owned()],
         has_api_key: true,
+        auth_account: "user@example.test".to_owned(),
+        oauth_available: true,
     }
 }
 
@@ -92,6 +95,25 @@ fn sample_snapshot() -> AppSnapshot {
         ],
         has_more_messages: true,
         providers: vec![sample_provider("anthropic"), sample_provider("custom")],
+        projects: vec![ProjectSummary {
+            id: "proj-1".to_owned(),
+            name: "Mesa".to_owned(),
+            root_path: "mesa".to_owned(),
+            git_remote: "https://github.com/example/mesa.git".to_owned(),
+            default_branch: "main".to_owned(),
+            created_at_ms: 1_700_000_000_000,
+            last_opened_at_ms: 1_700_000_060_000,
+        }],
+        active_project_id: Some("proj-1".to_owned()),
+        rootfs: RootfsProgress {
+            stage: RootfsStage::Ready,
+            bytes_done: 290_000_000,
+            bytes_total: 290_000_000,
+            percent: 100,
+            message: "Ubuntu ready".to_owned(),
+            version: "24.04".to_owned(),
+        },
+        has_git_pat: true,
         health: ProcHealth {
             daemon_pid: 100,
             shell_generation: 3,
@@ -169,6 +191,53 @@ fn phase1_client_variants_round_trip() {
         session_id: "session-1".to_owned(),
         before_message_id: "m-1".to_owned(),
     });
+    roundtrip_client(ClientBody::SetSessionModel {
+        session_id: "session-1".to_owned(),
+        provider_id: "openai".to_owned(),
+        model_id: "gpt-5".to_owned(),
+        thinking_level: ThinkingLevel::High,
+    });
+    roundtrip_client(ClientBody::RefreshProviderModels {
+        provider_id: "opencode".to_owned(),
+    });
+    roundtrip_client(ClientBody::SignOutProvider {
+        provider_id: "gemini".to_owned(),
+    });
+    roundtrip_client(ClientBody::HostAction(HostAction::StartGoogleSignIn));
+    roundtrip_client(ClientBody::ListProjects);
+    roundtrip_client(ClientBody::CreateProject {
+        name: "my app".to_owned(),
+    });
+    roundtrip_client(ClientBody::SelectProject {
+        project_id: String::new(),
+    });
+    roundtrip_client(ClientBody::DeleteProject {
+        project_id: "proj-1".to_owned(),
+        delete_files: false,
+    });
+    roundtrip_client(ClientBody::InstallUbuntuRootfs { force: true });
+    roundtrip_client(ClientBody::BootstrapToolchain);
+    roundtrip_client(ClientBody::SetGitPat {
+        pat: "ghp_example".to_owned(),
+    });
+    for op in [
+        GitOp::Status,
+        GitOp::Log,
+        GitOp::Fetch,
+        GitOp::Pull,
+        GitOp::Push,
+        GitOp::Commit {
+            message: "m".to_owned(),
+        },
+        GitOp::Clone {
+            url: "https://example.test/r.git".to_owned(),
+        },
+    ] {
+        roundtrip_client(ClientBody::GitCommand {
+            project_id: "proj-1".to_owned(),
+            op,
+        });
+    }
 }
 
 #[test]
@@ -195,6 +264,25 @@ fn phase1_daemon_variants_round_trip() {
         session_id: "session-1".to_owned(),
         messages: vec![sample_message("m-0", MessageRole::User)],
         has_more: false,
+    }));
+    roundtrip_daemon(DaemonBody::Notice(Notice {
+        scope: "models".to_owned(),
+        ok: true,
+        text: "12 models loaded".to_owned(),
+    }));
+    roundtrip_daemon(DaemonBody::RootfsProgress(RootfsProgress {
+        stage: RootfsStage::Extracting,
+        bytes_done: 42,
+        bytes_total: 100,
+        percent: 42,
+        message: "extracting".to_owned(),
+        version: "24.04".to_owned(),
+    }));
+    roundtrip_daemon(DaemonBody::GitResult(GitResult {
+        op: "status".to_owned(),
+        ok: true,
+        output: "## main".to_owned(),
+        has_pat: true,
     }));
 }
 
@@ -299,11 +387,16 @@ fn message_role_and_status_as_str_parse_round_trip() {
 
 #[test]
 fn provider_helpers_recognise_curated_ids() {
-    let expected = ["anthropic", "openai", "gemini", "custom"];
+    let expected = ["anthropic", "openai", "gemini", "opencode", "custom"];
     assert_eq!(PROVIDER_IDS, expected);
     for id in PROVIDER_IDS {
         assert!(is_known_provider(id), "{id} should be known");
     }
     assert!(!is_known_provider(""));
     assert!(!is_known_provider("openrouter"));
+    assert_eq!(SECRET_IDS, ["gemini_oauth", "gemini_oauth_client", "git_pat"]);
+    assert!(is_known_secret_id("gemini_oauth"));
+    assert!(is_vault_id("gemini"));
+    assert!(is_vault_id("git_pat"));
+    assert!(!is_vault_id("openrouter"));
 }

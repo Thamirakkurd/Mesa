@@ -4,8 +4,8 @@ use std::collections::HashSet;
 
 use mesa_core::{
     new_id, ChatMessage, ConversationStore, MessageFinal, MessageRole, MessageStatus,
-    ProviderConfig, SessionSummary, SqliteStore, Store, ThinkingLevel, INTERRUPTED_TEXT,
-    SCHEMA_VERSION,
+    ProjectSummary, ProviderConfig, SessionSummary, SqliteStore, Store, ThinkingLevel,
+    INTERRUPTED_TEXT, SCHEMA_VERSION,
 };
 use mesa_proto::PROVIDER_IDS;
 
@@ -18,6 +18,7 @@ fn session(id: &str, at_ms: u64) -> SessionSummary {
         thinking_level: ThinkingLevel::Low,
         created_at_ms: at_ms,
         updated_at_ms: at_ms,
+        project_id: None,
     }
 }
 
@@ -55,6 +56,52 @@ PRAGMA user_version = 0;
 
 const LEGACY_RUN_INSERT: &str = "INSERT INTO runs VALUES(1,'completed',100,200);";
 
+/// Authentic V2 on-disk schema: Phase 1 tables, no projects column, and the
+/// original four-provider `provider_configs` with a customized `custom` row.
+const V2_SCHEMA: &str = r#"
+CREATE TABLE sessions(
+  id TEXT PRIMARY KEY,
+  title TEXT NOT NULL,
+  provider_id TEXT NOT NULL,
+  model_id TEXT NOT NULL,
+  thinking_level TEXT NOT NULL CHECK(thinking_level IN ('off','low','medium','high')),
+  created_at_ms INTEGER NOT NULL,
+  updated_at_ms INTEGER NOT NULL
+);
+CREATE INDEX sessions_updated ON sessions(updated_at_ms);
+CREATE TABLE messages(
+  id TEXT PRIMARY KEY,
+  session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+  role TEXT NOT NULL CHECK(role IN ('user','assistant','system')),
+  content TEXT NOT NULL DEFAULT '',
+  thinking TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL CHECK(status IN ('streaming','complete','cancelled','error')),
+  error_text TEXT,
+  input_tokens INTEGER,
+  output_tokens INTEGER,
+  created_at_ms INTEGER NOT NULL
+);
+CREATE INDEX messages_session ON messages(session_id, created_at_ms);
+CREATE TABLE provider_configs(
+  provider_id TEXT PRIMARY KEY CHECK(provider_id IN ('anthropic','openai','gemini','custom')),
+  display_name TEXT NOT NULL,
+  base_url TEXT NOT NULL,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  default_model TEXT NOT NULL,
+  custom_models_json TEXT NOT NULL DEFAULT '[]'
+);
+CREATE TABLE app_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+INSERT INTO provider_configs
+  (provider_id,display_name,base_url,enabled,default_model,custom_models_json)
+VALUES
+  ('anthropic','Anthropic','https://api.anthropic.com',1,'claude-sonnet-5-5','[]'),
+  ('openai','OpenAI','https://api.openai.com/v1',1,'gpt-5','[]'),
+  ('gemini','Google Gemini','https://generativelanguage.googleapis.com',1,'gemini-2.5-flash','[]'),
+  ('custom','Local','http://localhost:11434/v1',0,'local','["local-x"]');
+INSERT INTO sessions VALUES('s','t','anthropic','m','off',1,2);
+PRAGMA user_version = 2;
+"#;
+
 fn custom_provider(models: &[&str]) -> ProviderConfig {
     ProviderConfig {
         provider_id: "custom".to_owned(),
@@ -66,10 +113,85 @@ fn custom_provider(models: &[&str]) -> ProviderConfig {
     }
 }
 
+fn project(id: &str, at_ms: u64) -> ProjectSummary {
+    ProjectSummary {
+        id: id.to_owned(),
+        name: format!("Project {id}"),
+        root_path: id.to_owned(),
+        git_remote: String::new(),
+        default_branch: "main".to_owned(),
+        created_at_ms: at_ms,
+        last_opened_at_ms: at_ms,
+    }
+}
+
 #[test]
-fn fresh_store_has_version_two_and_seeded_providers() {
+fn project_crud_and_active_pointer_round_trip() {
+    let mut store = SqliteStore::open_in_memory().unwrap();
+    store.create_project(&project("a", 100)).unwrap();
+    let mut newer = project("b", 200);
+    newer.git_remote = "https://example.test/repo.git".to_owned();
+    store.create_project(&newer).unwrap();
+
+    let listed = store.list_projects().unwrap();
+    assert_eq!(listed.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["b", "a"]);
+    assert_eq!(store.get_project("b").unwrap().unwrap().git_remote, newer.git_remote);
+
+    store.set_active_project(Some("a")).unwrap();
+    assert_eq!(store.active_project_id().unwrap().as_deref(), Some("a"));
+    store.touch_project("a", 300).unwrap();
+    assert_eq!(store.list_projects().unwrap()[0].id, "a");
+    store.update_project_git("a", "https://example.test/a.git", "dev").unwrap();
+    assert_eq!(store.get_project("a").unwrap().unwrap().default_branch, "dev");
+
+    assert!(store.delete_project("a").unwrap());
+    assert_eq!(store.active_project_id().unwrap(), None);
+    assert_eq!(store.list_projects().unwrap().len(), 1);
+}
+
+#[test]
+fn v3_database_gains_projects_and_nullable_session_links() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("v3.sqlite3");
+    {
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE sessions(id TEXT PRIMARY KEY, title TEXT NOT NULL, \
+             provider_id TEXT NOT NULL, model_id TEXT NOT NULL, \
+             thinking_level TEXT NOT NULL, created_at_ms INTEGER NOT NULL, \
+             updated_at_ms INTEGER NOT NULL); \
+             INSERT INTO sessions VALUES('s','t','anthropic','m','off',1,2); \
+             PRAGMA user_version = 3;",
+        )
+        .unwrap();
+    }
+    let store = SqliteStore::open(&path).unwrap();
+    assert_eq!(store.schema_version().unwrap(), 4);
+    assert!(store.list_projects().unwrap().is_empty());
+    let session = store.get_session("s").unwrap().unwrap();
+    assert_eq!(session.project_id, None);
+}
+
+#[test]
+fn deleting_a_project_nulls_its_session_links() {
+    let mut store = SqliteStore::open_in_memory().unwrap();
+    store.create_project(&project("p", 100)).unwrap();
+    let mut session = session("s", 200);
+    session.project_id = Some("p".to_owned());
+    store.create_session(&session).unwrap();
+    assert_eq!(store.get_session("s").unwrap().unwrap().project_id.as_deref(), Some("p"));
+
+    store.delete_project("p").unwrap();
+    assert!(store.get_session("s").unwrap().unwrap().project_id.is_none());
+    let app = store.load_app_data(10, 10).unwrap();
+    assert!(app.projects.is_empty());
+    assert_eq!(app.active_project_id, None);
+}
+
+#[test]
+fn fresh_store_has_version_three_and_seeded_providers() {
     let store = SqliteStore::open_in_memory().unwrap();
-    assert_eq!(SCHEMA_VERSION, 2);
+    assert_eq!(SCHEMA_VERSION, 4);
     assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
     let configs = store.list_provider_configs().unwrap();
     let ids: Vec<_> = configs.iter().map(|c| c.provider_id.as_str()).collect();
@@ -78,7 +200,10 @@ fn fresh_store_has_version_two_and_seeded_providers() {
     assert_eq!(configs[0].default_model, "claude-sonnet-5-5");
     assert_eq!(configs[1].base_url, "https://api.openai.com/v1");
     assert_eq!(configs[2].default_model, "gemini-2.5-flash");
-    assert_eq!(configs[3].display_name, "Custom (OpenAI-compatible)");
+    assert_eq!(configs[3].display_name, "OpenCode Go");
+    assert_eq!(configs[3].base_url, "https://opencode.ai/zen/go");
+    assert_eq!(configs[3].default_model, "deepseek-v4.1-flash");
+    assert_eq!(configs[4].display_name, "Custom (OpenAI-compatible)");
     for config in &configs {
         assert!(config.enabled);
         assert!(config.custom_models.is_empty());
@@ -91,8 +216,8 @@ fn reopening_a_file_database_is_idempotent() {
     let path = dir.path().join("mesa.sqlite3");
     for _ in 0..3 {
         let store = SqliteStore::open(&path).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 2);
-        assert_eq!(store.list_provider_configs().unwrap().len(), 4);
+        assert_eq!(store.schema_version().unwrap(), 4);
+        assert_eq!(store.list_provider_configs().unwrap().len(), 5);
     }
 }
 
@@ -108,7 +233,28 @@ fn legacy_v0_database_upgrades_without_losing_runs() {
     let store = SqliteStore::open(&path).unwrap();
     assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
     assert_eq!(store.load_snapshot().unwrap().runs.len(), 1);
-    assert_eq!(store.list_provider_configs().unwrap().len(), 4);
+    assert_eq!(store.list_provider_configs().unwrap().len(), 5);
+}
+
+#[test]
+fn v2_database_upgrades_to_v4_and_keeps_a_customized_row() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("v2.sqlite3");
+    {
+        // Seed a genuine V2 database so V3 rebuilds `provider_configs` and V4
+        // actually adds the projects table and `sessions.project_id`.
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch(V2_SCHEMA).unwrap();
+    }
+    let store = SqliteStore::open(&path).unwrap();
+    assert_eq!(store.schema_version().unwrap(), 4);
+    let configs = store.list_provider_configs().unwrap();
+    assert_eq!(configs.len(), 5);
+    assert_eq!(configs[3].display_name, "OpenCode Go");
+    assert_eq!(configs[4].display_name, "Local");
+    assert_eq!(configs[4].custom_models, vec!["local-x"]);
+    assert_eq!(store.get_session("s").unwrap().unwrap().project_id, None);
+    assert!(store.list_projects().unwrap().is_empty());
 }
 
 #[test]
@@ -259,9 +405,9 @@ fn provider_upsert_round_trips_custom_models() {
         updated
     );
     let all = store.list_provider_configs().unwrap();
-    assert_eq!(all[3].custom_models, vec!["llama3", "qwen2"]);
-    assert_eq!(all[3].display_name, "Local");
-    assert!(!all[3].enabled);
+    assert_eq!(all[4].custom_models, vec!["llama3", "qwen2"]);
+    assert_eq!(all[4].display_name, "Local");
+    assert!(!all[4].enabled);
 }
 
 #[test]
@@ -276,7 +422,7 @@ fn load_app_data_ignores_dangling_active_id() {
     assert!(app.messages.is_empty());
     assert!(!app.has_more_messages);
     assert_eq!(app.sessions.len(), 1);
-    assert_eq!(app.providers.len(), 4);
+    assert_eq!(app.providers.len(), 5);
 }
 
 #[test]

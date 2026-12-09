@@ -38,10 +38,14 @@ pub fn prepare_launch(l: &ShellLauncher) -> Result<(), String> {
                 return Err(format!("rootfs missing at {}", rootfs.display()));
             }
             let bin = rootfs.join("bin");
-            require_exec(&bin.join("busybox"), "busybox")?;
+            let bash = rootfs.join("usr/bin/bash");
+            if !executable(&bin.join("busybox")) && !executable(&bash) {
+                return Err(format!("no guest shell in {}", rootfs.display()));
+            }
             let sh = bin.join("sh");
-            fs::symlink_metadata(&sh)
-                .map_err(|_| format!("rootfs /bin/sh missing at {}", sh.display()))?;
+            if fs::symlink_metadata(&sh).is_err() && !executable(&bash) {
+                return Err(format!("rootfs /bin/sh missing at {}", sh.display()));
+            }
             fs::create_dir_all(tmp_dir).map_err(|err| {
                 format!("cannot create PROOT_TMP_DIR {}: {err}", tmp_dir.display())
             })?;
@@ -52,6 +56,11 @@ pub fn prepare_launch(l: &ShellLauncher) -> Result<(), String> {
             Err(err) => Err(format!("missing program at {}: {err}", program.display())),
         },
     }
+}
+
+/// A bundled binary must exist and carry at least one POSIX execute bit.
+fn executable(path: &Path) -> bool {
+    fs::metadata(path).is_ok_and(|meta| meta.is_file() && meta.mode() & 0o111 != 0)
 }
 
 /// A bundled binary must exist and carry at least one POSIX execute bit.
@@ -69,11 +78,15 @@ fn require_exec(path: &Path, label: &str) -> Result<(), String> {
 }
 
 /// Startup knobs shared by both launcher variants.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LaunchOptions {
     pub no_seccomp: bool,
     pub cols: u16,
     pub rows: u16,
+    /// Host project workspace bind-mounted at `/workspace`.
+    pub workspace: Option<PathBuf>,
+    /// Guest working directory (`/workspace/<project>`), default `/`.
+    pub guest_cwd: Option<String>,
 }
 
 /// NUL-terminated program, argv and envp, all built before `fork()`.
@@ -92,7 +105,15 @@ pub fn build_exec_plan(l: &ShellLauncher, o: &LaunchOptions) -> io::Result<ExecP
             loader,
             rootfs,
             tmp_dir,
-        } => build_proot_plan(proot, loader, rootfs, tmp_dir, o.no_seccomp),
+        } => build_proot_plan(
+            proot,
+            loader,
+            rootfs,
+            tmp_dir,
+            o.no_seccomp,
+            o.workspace.as_deref(),
+            o.guest_cwd.as_deref(),
+        ),
         ShellLauncher::Direct { program, args } => build_direct_plan(program, args),
     }
 }
@@ -103,8 +124,10 @@ fn build_proot_plan(
     rootfs: &Path,
     tmp_dir: &Path,
     no_seccomp: bool,
+    workspace: Option<&Path>,
+    guest_cwd: Option<&str>,
 ) -> io::Result<ExecPlan> {
-    let argv = vec![
+    let mut argv = vec![
         c_path(proot)?,
         c_arg("--kill-on-exit")?,
         c_arg("--link2symlink")?,
@@ -112,16 +135,22 @@ fn build_proot_plan(
         c_arg("-r")?,
         c_path(rootfs)?,
         c_arg("-w")?,
-        c_arg("/")?,
+        c_arg(guest_cwd.unwrap_or("/"))?,
         c_arg("-b")?,
         c_arg("/dev")?,
         c_arg("-b")?,
         c_arg("/proc")?,
         c_arg("-b")?,
         c_arg("/sys")?,
-        c_arg("/bin/sh")?,
-        c_arg("-l")?,
     ];
+    if let Some(host) = workspace {
+        let bind = format!("{}:/workspace", host.display());
+        argv.push(c_arg("-b")?);
+        argv.push(c_arg(&bind)?);
+    }
+    let ubuntu = executable(&rootfs.join("usr/bin/bash"));
+    argv.push(c_arg(if ubuntu { "/bin/bash" } else { "/bin/sh" })?);
+    argv.push(c_arg("-l")?);
     let mut envp = vec![
         c_arg("PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")?,
         c_arg("HOME=/root")?,
@@ -131,6 +160,10 @@ fn build_proot_plan(
         c_path_env("PROOT_LOADER=", loader)?,
         c_path_env("PROOT_TMP_DIR=", tmp_dir)?,
     ];
+    if ubuntu {
+        envp.push(c_arg("TMPDIR=/tmp")?);
+        envp.push(c_arg("DEBIAN_FRONTEND=noninteractive")?);
+    }
     if no_seccomp {
         envp.push(c_arg("PROOT_NO_SECCOMP=1")?);
     }
@@ -220,6 +253,8 @@ mod tests {
             no_seccomp,
             cols: 100,
             rows: 30,
+            workspace: None,
+            guest_cwd: None,
         }
     }
 
@@ -256,6 +291,19 @@ mod tests {
         assert_eq!(text(&plan.argv), expected_argv);
         assert_eq!(text(&plan.envp), expected_env);
         assert_eq!(plan.program, plan.argv[0]);
+    }
+
+    #[test]
+    fn workspace_bind_and_guest_cwd_are_applied() {
+        let mut opts = options(false);
+        opts.workspace = Some(PathBuf::from("/data/workspace"));
+        opts.guest_cwd = Some("/workspace/my-app".to_owned());
+        let plan = build_exec_plan(&proot(), &opts).expect("plan");
+        let argv = text(&plan.argv);
+        assert!(argv.iter().any(|arg| arg == "/data/workspace:/workspace"));
+        assert!(argv
+            .windows(2)
+            .any(|pair| pair[0] == "-w" && pair[1] == "/workspace/my-app"));
     }
 
     #[test]

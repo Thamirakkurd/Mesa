@@ -33,6 +33,7 @@ pulldown-cmark = { version = "0.12", default-features = false, features = ["html
 tempfile = "3"
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 tar = { version = "0.4", default-features = false }
+sha2 = "0.10"
 
 [workspace.lints.clippy]
 too_many_lines = "deny"

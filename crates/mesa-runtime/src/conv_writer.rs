@@ -5,8 +5,8 @@
 //! always observes the committed state.
 
 use mesa_core::{
-    AppData, ChatMessage, ConversationStore, MessageFinal, MessagePageData, ProviderConfig,
-    SessionSummary, StoreError, ThinkingLevel,
+    AppData, ChatMessage, ConversationStore, MessageFinal, MessagePageData, ProjectSummary,
+    ProviderConfig, SessionSummary, StoreError, ThinkingLevel,
 };
 use tokio::sync::oneshot;
 
@@ -37,6 +37,7 @@ pub enum ConvCmd {
         id: String,
     },
     SetActiveSession(Option<String>),
+    SetActiveProject(Option<String>),
     InsertMessage(ChatMessage),
     MessageProgress {
         id: String,
@@ -56,6 +57,17 @@ pub enum ConvCmd {
     GetSession {
         id: String,
         reply: oneshot::Sender<Result<Option<SessionSummary>, StoreError>>,
+    },
+    GetActiveProject {
+        reply: oneshot::Sender<Result<Option<String>, StoreError>>,
+    },
+    CreateProject(ProjectSummary),
+    SelectProject {
+        id: String,
+        at_ms: u64,
+    },
+    DeleteProject {
+        id: String,
     },
     LoadGenerationContext {
         session_id: String,
@@ -101,6 +113,11 @@ pub(crate) fn handle_conv<S: ConversationStore>(store: &mut S, cmd: ConvCmd) {
                 log::error!("conv active session update failed: {err}");
             }
         }
+        ConvCmd::SetActiveProject(id) => {
+            if let Err(err) = store.set_active_project(id.as_deref()) {
+                log::error!("conv active project update failed: {err}");
+            }
+        }
         ConvCmd::InsertMessage(message) => {
             if let Err(err) = store.insert_message(&message) {
                 log::error!("conv insert message failed: {err}");
@@ -132,6 +149,30 @@ pub(crate) fn handle_conv<S: ConversationStore>(store: &mut S, cmd: ConvCmd) {
             reply,
         } => load_page(store, &session_id, &before_message_id, reply),
         ConvCmd::GetSession { id, reply } => get_session(store, &id, reply),
+        ConvCmd::GetActiveProject { reply } => {
+            let result = store.active_project_id();
+            if reply.send(result).is_err() {
+                log::debug!("active project receiver was dropped");
+            }
+        }
+        ConvCmd::CreateProject(project) => {
+            if let Err(err) = store.create_project(&project) {
+                log::error!("conv create project failed: {err}");
+            }
+        }
+        ConvCmd::SelectProject { id, at_ms } => {
+            if let Err(err) = store.set_active_project(Some(&id)) {
+                log::error!("conv select project failed: {err}");
+            }
+            if let Err(err) = store.touch_project(&id, at_ms) {
+                log::error!("conv touch project failed: {err}");
+            }
+        }
+        ConvCmd::DeleteProject { id } => {
+            if let Err(err) = store.delete_project(&id) {
+                log::error!("conv delete project failed: {err}");
+            }
+        }
         ConvCmd::LoadGenerationContext {
             session_id,
             provider_id,

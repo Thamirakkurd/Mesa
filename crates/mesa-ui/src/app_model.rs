@@ -5,8 +5,9 @@
 //! is synchronous and cheap enough to run inside the 30 Hz coalescing loop.
 
 use mesa_proto::{
-    AppSnapshot, ChatMessage, MessagePage, MessageStatus, ProviderInfo, SessionSummary,
-    StreamDelta, StreamFinished, ThinkingLevel,
+    AppSnapshot, ChatMessage, ClientBody, GitResult, MessagePage, MessageStatus, Notice,
+    ProjectSummary, ProviderInfo, RootfsProgress, SessionSummary, StreamDelta, StreamFinished,
+    ThinkingLevel,
 };
 
 use crate::bridge;
@@ -41,6 +42,13 @@ pub struct AppModel {
     pub daemon_sha: String,
     pub selection: ModelSelection,
     pub thinking: ThinkingLevel,
+    /// Latest transient non-secret notice (models, oauth, rootfs, git).
+    pub notice: Option<Notice>,
+    pub projects: Vec<ProjectSummary>,
+    pub active_project_id: Option<String>,
+    pub rootfs: RootfsProgress,
+    pub has_git_pat: bool,
+    pub git: Option<GitResult>,
     pub ready: bool,
 }
 
@@ -77,19 +85,44 @@ impl AppModel {
         self.has_more = snapshot.has_more_messages;
         self.providers = snapshot.providers;
         self.daemon_sha = snapshot.daemon_sha;
-        if !changed {
-            self.ensure_selection();
-        } else if let Some(session) = self.active_session() {
-            let provider_id = session.provider_id.clone();
-            let model_id = session.model_id.clone();
-            let thinking = session.thinking_level;
-            self.selection = ModelSelection {
-                provider_id,
-                model_id,
-            };
-            self.thinking = thinking;
+        self.projects = snapshot.projects;
+        self.active_project_id = snapshot.active_project_id;
+        self.rootfs = snapshot.rootfs;
+        self.has_git_pat = snapshot.has_git_pat;
+        if changed {
+            if let Some(session) = self.active_session() {
+                let provider_id = session.provider_id.clone();
+                let model_id = session.model_id.clone();
+                let thinking = session.thinking_level;
+                self.selection = ModelSelection {
+                    provider_id,
+                    model_id,
+                };
+                self.thinking = thinking;
+            }
         }
+        // Keep a still-valid local selection on an unchanged session; on a
+        // switch we adopt the session row first, then validate the choice.
+        self.ensure_selection();
         self.ready = true;
+    }
+
+    /// Sessions belonging to the active project, or general chats when none.
+    pub fn visible_sessions(&self) -> Vec<SessionSummary> {
+        self.sessions
+            .iter()
+            .filter(|session| session.project_id.as_deref() == self.active_project_id.as_deref())
+            .cloned()
+            .collect()
+    }
+
+    /// Display name of the selected project, or "General".
+    pub fn active_project_name(&self) -> String {
+        self.projects
+            .iter()
+            .find(|project| Some(project.id.as_str()) == self.active_project_id.as_deref())
+            .map(|project| project.name.clone())
+            .unwrap_or_else(|| "General".to_owned())
     }
 
     /// Add a freshly persisted turn, ignoring duplicates and inactive sessions.
@@ -171,8 +204,9 @@ impl AppModel {
                     .chain(provider.catalog_models.iter())
                     .chain(provider.config.custom_models.iter());
                 for model in choices {
+                    let model = model.trim();
                     if !model.is_empty() && !models.iter().any(|existing| existing == model) {
-                        models.push(model.clone());
+                        models.push(model.to_owned());
                     }
                 }
                 if models.is_empty() {
@@ -184,19 +218,36 @@ impl AppModel {
             .collect()
     }
 
-    /// Persist a model preference and adopt it immediately.
+    /// Persist a model preference, adopt it immediately and update the active
+    /// session row so the header and the provider invoked by the daemon agree.
     pub fn select_model(&mut self, provider_id: &str, model_id: &str) {
         self.selection = ModelSelection {
             provider_id: provider_id.to_owned(),
             model_id: model_id.to_owned(),
         };
         bridge::set_pref(MODEL_PREF_KEY, &format!("{provider_id}/{model_id}"));
+        if let Some(session_id) = self.active_session_id.clone() {
+            bridge::send_body(ClientBody::SetSessionModel {
+                session_id,
+                provider_id: provider_id.to_owned(),
+                model_id: model_id.to_owned(),
+                thinking_level: self.thinking,
+            });
+        }
     }
 
-    /// Persist a thinking preference and adopt it immediately.
+    /// Persist a thinking preference and mirror it onto the active session.
     pub fn set_thinking(&mut self, level: ThinkingLevel) {
         self.thinking = level;
         bridge::set_pref(THINKING_PREF_KEY, level.as_str());
+        if let Some(session_id) = self.active_session_id.clone() {
+            bridge::send_body(ClientBody::SetSessionModel {
+                session_id,
+                provider_id: self.selection.provider_id.clone(),
+                model_id: self.selection.model_id.clone(),
+                thinking_level: level,
+            });
+        }
     }
 
     /// Keep a still-valid preference, else pick the first keyed provider with a

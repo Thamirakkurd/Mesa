@@ -12,4 +12,5 @@ pub enum Overlay {
     ModelPicker,
     Settings,
     Diagnostics,
+    Git,
 }

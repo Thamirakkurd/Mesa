@@ -82,7 +82,7 @@ Keep functions small and split them early — do not approach the limit.
   and `android/app/src/main/jniLibs/` (`libmesa_daemon.so`) are generated in
   CI and are gitignored.
 
-## Scope: Phase 1
+## Scope: Phase 1 + Phase 2
 
 Both spikes are signed off on-device. Spike 1 proved `WebMessagePort`
 (`TYPE_ARRAY_BUFFER`) at 7.82 MB/s @ 120 FPS with 0 dropped chunks, 128 KiB
@@ -113,14 +113,23 @@ Phase 1 builds the production app shell:
 See [`docs/PHASE1.md`](docs/PHASE1.md) for the on-device runbook and
 [`docs/SPIKE2.md`](docs/SPIKE2.md) for the original spike gates.
 
-### Explicit exclusions (do not build yet)
+Phase 2 builds on top of that shell without regressing it:
 
-- No sectioned orchestrator, autonomous tool-calling loop, or skills registry
-  (Phase 2).
-- No CLI agent runners.
-- No Ubuntu rootfs: Alpine minirootfs only.
-- No full Table, Files or Skills product screens, and no Phase 1 UI polish
-  beyond the minimal shell described above.
+1. Project workspaces with a schema migration, a drawer switcher and a
+   bind-mounted guest cwd.
+2. An optional Ubuntu Base ARM64 rootfs with SHA256SUMS-verified resumable
+   download, staged extraction, progress frames and a guest toolchain script.
+3. Google sign-in for Gemini via Custom Tabs + PKCE and a loopback receiver.
+4. Guest git operations scoped to a project, with GitHub PATs stored only in
+   the AndroidKeyStore-backed vault.
+
+See [`docs/PHASE2.md`](docs/PHASE2.md) for the Phase 2 runbook and
+[`PHASE2_REPORT.md`](PHASE2_REPORT.md) for the implementation report.
+
+### Still excluded
+
+- No sectioned orchestrator, autonomous tool-calling loop, or skills registry.
+- No full Table, Files or Skills product screens.
 - No WebSocket or `127.0.0.1` fallback and no cleartext
   `network_security_config`. Keep the `Transport` trait abstract enough that a
   fallback could plug in later, but `WebMessagePort` still ships first.

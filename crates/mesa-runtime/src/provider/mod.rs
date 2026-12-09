@@ -6,13 +6,18 @@
 
 mod anthropic;
 mod catalog;
+mod gateway;
 mod gemini;
 mod openai;
 mod pump;
 mod sse;
 
 pub use anthropic::{AnthropicAdapter, AnthropicParser};
-pub use catalog::catalog_models;
+pub use catalog::{catalog_models, OPENCODE_ANTHROPIC_MODELS, OPENCODE_OPENAI_MODELS};
+pub use gateway::{
+    apply_gateway_headers, is_opencode_host, opencode_route, opencode_session_uuid,
+    resolve_adapter, Route,
+};
 pub use gemini::{GeminiAdapter, GeminiParser};
 pub use openai::{OpenAiCompatibleAdapter, OpenAiParser};
 pub use pump::{pump_sse, ChunkSource, PumpOutcome};
@@ -67,6 +72,10 @@ pub struct GenerationRequest {
     pub model: String,
     pub thinking: ThinkingLevel,
     pub turns: Vec<ChatTurn>,
+    /// Stable SQLite session id, used to derive the OpenCode gateway header.
+    pub session_id: String,
+    /// Extra non-secret request headers (OAuth bearer, gateway session, ...).
+    pub extra_headers: Vec<(String, String)>,
 }
 
 /// A fully described request, ready for a later HTTP layer to execute.
@@ -156,13 +165,31 @@ pub(crate) fn token_u32(value: &Value, key: &str) -> Option<u32> {
 }
 
 /// Best-effort extraction of a provider's error text from a JSON body.
+///
+/// Covers the common `{"error":{"message":...}}`, typed Anthropic/OpenAI
+/// errors and Gemini's top-level `{"message":...}` shape.
 pub fn extract_error_message(body: &str) -> Option<String> {
     let value: Value = serde_json::from_str(body).ok()?;
-    let error = value.get("error")?;
-    if let Some(message) = error.get("message").and_then(Value::as_str) {
-        return Some(message.to_owned());
+    if let Some(error) = value.get("error") {
+        let message = error
+            .get("message")
+            .and_then(Value::as_str)
+            .or_else(|| error.as_str());
+        let kind = error
+            .get("type")
+            .and_then(Value::as_str)
+            .or_else(|| error.get("code").and_then(Value::as_str));
+        match (kind, message) {
+            (Some(kind), Some(message)) => return Some(format!("{kind}: {message}")),
+            (_, Some(message)) => return Some(message.to_owned()),
+            (Some(kind), None) => return Some(kind.to_owned()),
+            _ => {}
+        }
     }
-    error.as_str().map(str::to_owned)
+    value
+        .get("message")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
 }
 
 #[cfg(test)]
@@ -185,6 +212,8 @@ mod tests {
             model: "model-1".to_owned(),
             thinking: ThinkingLevel::Off,
             turns: Vec::new(),
+            session_id: "session-1".to_owned(),
+            extra_headers: Vec::new(),
         }
     }
 
@@ -253,5 +282,14 @@ mod tests {
             Some("plain failure")
         );
         assert_eq!(extract_error_message("not json"), None);
+        assert_eq!(
+            extract_error_message(r#"{"error":{"type":"invalid_request","message":"bad model"}}"#)
+                .as_deref(),
+            Some("invalid_request: bad model")
+        );
+        assert_eq!(
+            extract_error_message(r#"{"message":"top level"}"#).as_deref(),
+            Some("top level")
+        );
     }
 }

@@ -119,18 +119,59 @@ VALUES
   ('custom','Custom (OpenAI-compatible)','',1,'','[]');
 "#;
 
+/// Idempotent V3 migration: widen `provider_configs` to the five built-in ids.
+///
+/// SQLite cannot alter a CHECK constraint, so the table is rebuilt with a
+/// staging name and renamed in one transaction. Existing rows (including a
+/// user-customized `custom` row) are copied verbatim before the drop.
+pub const MIGRATION_V3: &str = r#"
+CREATE TABLE provider_configs_v3(
+  provider_id TEXT PRIMARY KEY CHECK(provider_id IN (
+    'anthropic','openai','gemini','opencode','custom'
+  )),
+  display_name TEXT NOT NULL,
+  base_url TEXT NOT NULL,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  default_model TEXT NOT NULL,
+  custom_models_json TEXT NOT NULL DEFAULT '[]'
+);
+INSERT INTO provider_configs_v3
+  SELECT provider_id,display_name,base_url,enabled,default_model,custom_models_json
+  FROM provider_configs;
+DROP TABLE provider_configs;
+ALTER TABLE provider_configs_v3 RENAME TO provider_configs;
+INSERT OR IGNORE INTO
+  provider_configs(provider_id,display_name,base_url,enabled,default_model,custom_models_json)
+VALUES('opencode','OpenCode Go','https://opencode.ai/zen/go',1,'deepseek-v4.1-flash','[]');
+"#;
+
+/// Idempotent V4 migration: projects and the nullable session→project link.
+pub const MIGRATION_V4: &str = r#"
+CREATE TABLE IF NOT EXISTS projects(
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  root_path TEXT NOT NULL UNIQUE,
+  git_remote TEXT NOT NULL DEFAULT '',
+  default_branch TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  last_opened_at INTEGER NOT NULL
+);
+ALTER TABLE sessions ADD COLUMN project_id TEXT REFERENCES projects(id) ON DELETE SET NULL;
+CREATE INDEX IF NOT EXISTS sessions_project ON sessions(project_id, updated_at_ms);
+"#;
+
 pub const INSERT_SESSION: &str = concat!(
     "INSERT INTO sessions(id,title,provider_id,model_id,thinking_level,",
-    "created_at_ms,updated_at_ms) VALUES(?1,?2,?3,?4,?5,?6,?7)",
+    "created_at_ms,updated_at_ms,project_id) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
 );
 
 pub const SELECT_SESSION: &str = concat!(
-    "SELECT id,title,provider_id,model_id,thinking_level,created_at_ms,updated_at_ms ",
+    "SELECT id,title,provider_id,model_id,thinking_level,created_at_ms,updated_at_ms,project_id ",
     "FROM sessions WHERE id = ?1",
 );
 
 pub const SELECT_SESSIONS: &str = concat!(
-    "SELECT id,title,provider_id,model_id,thinking_level,created_at_ms,updated_at_ms ",
+    "SELECT id,title,provider_id,model_id,thinking_level,created_at_ms,updated_at_ms,project_id ",
     "FROM sessions ORDER BY updated_at_ms DESC, id DESC LIMIT ?1",
 );
 
@@ -154,6 +195,9 @@ pub const DELETE_META: &str = "DELETE FROM app_meta WHERE key = ?1";
 
 pub const CLEAR_ACTIVE_SESSION: &str =
     "DELETE FROM app_meta WHERE key='active_session_id' AND value=?1";
+
+pub const CLEAR_ACTIVE_PROJECT: &str =
+    "DELETE FROM app_meta WHERE key='active_project_id' AND value=?1";
 
 pub const INSERT_MESSAGE: &str = concat!(
     "INSERT INTO messages(id,session_id,role,content,thinking,status,",
@@ -213,3 +257,25 @@ pub const UPSERT_PROVIDER_CONFIG: &str = concat!(
     "base_url=excluded.base_url, enabled=excluded.enabled, ",
     "default_model=excluded.default_model, custom_models_json=excluded.custom_models_json",
 );
+
+pub const INSERT_PROJECT: &str = concat!(
+    "INSERT INTO projects(id,name,root_path,git_remote,default_branch,created_at,",
+    "last_opened_at) VALUES(?1,?2,?3,?4,?5,?6,?7)",
+);
+
+pub const SELECT_PROJECTS: &str = concat!(
+    "SELECT id,name,root_path,git_remote,default_branch,created_at,last_opened_at ",
+    "FROM projects ORDER BY last_opened_at DESC",
+);
+
+pub const SELECT_PROJECT: &str = concat!(
+    "SELECT id,name,root_path,git_remote,default_branch,created_at,last_opened_at ",
+    "FROM projects WHERE id=?1",
+);
+
+pub const DELETE_PROJECT: &str = "DELETE FROM projects WHERE id=?1";
+
+pub const TOUCH_PROJECT: &str = "UPDATE projects SET last_opened_at=?2 WHERE id=?1";
+
+pub const UPDATE_PROJECT_GIT: &str =
+    "UPDATE projects SET git_remote=?2, default_branch=?3 WHERE id=?1";

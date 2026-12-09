@@ -3,6 +3,7 @@
 //! Every teardown here is blocking and runs through `block_in_place` on the
 //! daemon's multi-thread runtime, never on an async worker directly.
 
+use std::fs;
 use std::time::{Duration, Instant};
 
 use mesa_core::{now_ms, ProcEvent, ProcEventKind};
@@ -10,7 +11,8 @@ use mesa_proto::{DaemonBody, HostAction, ShellSpawned, SHELL_STREAM_ID};
 
 use super::Session;
 use crate::config::{
-    HOST_EVENT_REQUEST_BATTERY_EXEMPTION, HOST_EVENT_SESSIONS, SECCOMP_FALLBACK_WINDOW,
+    HOST_EVENT_REQUEST_BATTERY_EXEMPTION, HOST_EVENT_SESSIONS, HOST_EVENT_START_GOOGLE_SIGN_IN,
+    SECCOMP_FALLBACK_WINDOW,
 };
 use crate::shell::launch::prepare_launch;
 use crate::shell::reap::{reap, ExitKind, ExitRecord, ReapMode};
@@ -116,10 +118,35 @@ impl Session {
             self.emit_health().await;
             return;
         }
+        let workspace_root = self.shared.workspace_root();
+        let project_dir = self.active_project_dir().await;
+        let guest_cwd = match &project_dir {
+            Some(root) => format!("/workspace/{root}"),
+            None => "/workspace".to_owned(),
+        };
+        let prepared = tokio::task::spawn_blocking({
+            let root = workspace_root.clone();
+            let dir = project_dir.clone();
+            move || {
+                fs::create_dir_all(&root)?;
+                if let Some(dir) = dir {
+                    fs::create_dir_all(root.join(dir))?;
+                }
+                Ok::<(), std::io::Error>(())
+            }
+        })
+        .await;
+        match prepared {
+            Ok(Ok(())) => {}
+            Ok(Err(err)) => log::error!("workspace prepare failed: {err}"),
+            Err(err) => log::error!("workspace prepare failed: {err}"),
+        }
         let options = LaunchOptions {
             no_seccomp,
             cols,
             rows,
+            workspace: Some(workspace_root),
+            guest_cwd: Some(guest_cwd),
         };
         match ShellSession::start(&launcher, options) {
             Ok(shell) => {
@@ -319,6 +346,15 @@ impl Session {
                     log::error!("battery exemption request failed: {err}");
                 }
             }
+            HostAction::StartGoogleSignIn => {
+                if let Err(err) = self
+                    .shared
+                    .transport
+                    .host_event(HOST_EVENT_START_GOOGLE_SIGN_IN, 0)
+                {
+                    log::error!("Google sign-in request failed: {err}");
+                }
+            }
         }
     }
 }
@@ -383,13 +419,17 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn stale_generation_and_pid_never_clear_active_shell() {
         let transport = Arc::new(RecordingTransport::new());
-        let shared = Arc::new(Shared::new(transport));
+        let dir = tempfile::tempdir().unwrap();
+        let shared = Arc::new(Shared::new(transport, dir.path().to_path_buf()));
         shared.bump_epoch();
         shared.set_launcher(ShellLauncher::Direct {
             program: PathBuf::from("/bin/sh"),
             args: vec!["-i".to_owned()],
         });
-        let (writer_tx, _writer_rx) = std_mpsc::channel();
+        let (writer_tx, writer_rx) = std_mpsc::channel();
+        // No writer task in this unit test: dropping the receiver makes queued
+        // oneshot replies resolve immediately instead of hanging the actor.
+        drop(writer_rx);
         let (outbound_tx, _outbound_rx) = mpsc::channel(64);
         let mut session = Session::new(shared, writer_tx, outbound_tx);
 

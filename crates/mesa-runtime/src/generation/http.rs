@@ -3,6 +3,7 @@
 //! Uses rustls through reqwest only: no OpenSSL, no platform verifier, no
 //! proxy auto-detection. Errors never include URLs with embedded credentials.
 
+use std::error::Error;
 use std::future::Future;
 
 use reqwest::Client;
@@ -24,7 +25,7 @@ pub async fn send(client: &Client, spec: &HttpRequestSpec) -> Result<reqwest::Re
         .json(&spec.body)
         .send()
         .await
-        .map_err(|err| err.without_url().to_string())?;
+        .map_err(describe)?;
     if response.status().is_success() {
         return Ok(response);
     }
@@ -33,19 +34,45 @@ pub async fn send(client: &Client, spec: &HttpRequestSpec) -> Result<reqwest::Re
 
 /// Build a short, non-secret description of a non-2xx response.
 async fn failure(mut response: reqwest::Response) -> String {
-    let code = response.status().as_u16();
+    let status = response.status();
+    let code = status.as_u16();
+    let reason = status.canonical_reason().unwrap_or("");
+    let head = if reason.is_empty() {
+        format!("HTTP {code}")
+    } else {
+        format!("HTTP {code} {reason}")
+    };
     let body = match response.chunk().await {
         Ok(Some(bytes)) => bytes,
-        Ok(None) => return format!("HTTP {code}"),
-        Err(err) => return format!("HTTP {code}: {}", err.without_url()),
+        Ok(None) => return head,
+        Err(err) => return format!("{head}: {}", describe(err)),
     };
     let tail = &body[..body.len().min(MAX_ERROR_BODY)];
     let text = String::from_utf8_lossy(tail);
     let detail = extract_error_message(&text).unwrap_or_else(|| text.trim().to_owned());
+    let detail = shorten(&detail);
     if detail.is_empty() {
-        format!("HTTP {code}")
+        head
     } else {
-        format!("HTTP {code}: {detail}")
+        format!("{head}: {detail}")
+    }
+}
+
+/// Collapse whitespace and cap the upstream detail without cutting a UTF-8 char.
+fn shorten(text: &str) -> String {
+    let joined = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    match joined.char_indices().nth(400) {
+        Some((cut, _)) => format!("{}…", &joined[..cut]),
+        None => joined,
+    }
+}
+
+/// Error text without the URL, plus the first source for connection failures.
+fn describe(err: reqwest::Error) -> String {
+    let base = err.without_url().to_string();
+    match err.source() {
+        Some(source) => format!("{base}: {source}"),
+        None => base,
     }
 }
 
@@ -60,7 +87,7 @@ impl ChunkSource for ResponseSource {
                 .chunk()
                 .await
                 .map(|chunk| chunk.map(|bytes| bytes.to_vec()))
-                .map_err(|err| err.without_url().to_string())
+                .map_err(describe)
         }
     }
 }

@@ -4,6 +4,8 @@
 //! accumulates deltas, flushes them on the shared ~33 ms tick and writes the
 //! terminal row to SQLite through the FIFO writer thread.
 
+use std::sync::Arc;
+
 use mesa_core::{new_id, now_ms, MessageFinal};
 use mesa_proto::{
     is_known_provider, ChatMessage, DaemonBody, MessageRole, MessageStatus, SessionSummary,
@@ -16,7 +18,10 @@ use tokio_util::sync::CancellationToken;
 use super::{LiveGen, Session};
 use crate::config::{GEN_CHECKPOINT, HISTORY_LIMIT, MAX_USER_TEXT_BYTES};
 use crate::conv_writer::{ConvCmd, GenerationContext};
-use crate::generation::{build_client, run_generation, GenEvent, GenEventKind, GenerationJob};
+use crate::generation::{
+    build_client, run_generation, AuthPlan, GenEvent, GenEventKind, GenerationJob,
+};
+use crate::oauth::signed_in_email;
 use crate::provider::{normalize_turns, ChatTurn, GenerationRequest};
 
 impl Session {
@@ -44,15 +49,20 @@ impl Session {
         let assistant_id = self.insert_turns(&session_id, &text).await;
         let (turns, base_url, display_name) =
             self.context(&session_id, &provider_id, &assistant_id).await;
-        if provider_id != "custom" && !self.shared.has_provider_key(&provider_id) {
-            let error =
-                format!("No API key set for {display_name}. Open Providers & Models to add one.");
+        let oauth = provider_id == "gemini" && signed_in_email(&self.shared).is_some();
+        if provider_id != "custom" && !oauth && !self.shared.has_provider_key(&provider_id) {
+            let error = format!(
+                "No API key set for {display_name}. Open Providers & Models to add a key or sign in with Google."
+            );
             // No live generation exists yet, so finalize the placeholder directly.
             self.fail_without_key(&assistant_id, &session_id, error)
                 .await;
             return;
         }
         let api_key = self.shared.provider_key(&provider_id).unwrap_or_default();
+        // The (provider_id, model_id) from the frame are authoritative:
+        // `resolve_session` already queued UpdateSessionModel before dispatch,
+        // so the session row and the dispatched request use the same pair.
         let request = GenerationRequest {
             provider_id,
             base_url,
@@ -60,6 +70,8 @@ impl Session {
             model: model_id,
             thinking,
             turns,
+            session_id: session_id.clone(),
+            extra_headers: Vec::new(),
         };
         self.spawn_generation(&assistant_id, &session_id, request);
     }
@@ -111,6 +123,7 @@ impl Session {
                 thinking_level: thinking,
                 created_at_ms: at_ms,
                 updated_at_ms: at_ms,
+                project_id: self.active_project_id().await,
             };
             let id = session.id.clone();
             self.conv(ConvCmd::CreateSession(session));
@@ -211,12 +224,19 @@ impl Session {
             dirty: false,
         };
         self.gens.insert(message_id.to_owned(), gen);
+        let oauth = request.provider_id == "gemini" && signed_in_email(&self.shared).is_some();
+        let auth = if oauth {
+            AuthPlan::GoogleOAuth(Arc::clone(&self.shared))
+        } else {
+            AuthPlan::Static
+        };
         let job = GenerationJob {
             message_id: message_id.to_owned(),
             request,
             client: self.http_client(),
             token,
             events: self.gen_tx.clone(),
+            auth,
         };
         tokio::spawn(run_generation(job));
     }
@@ -368,7 +388,7 @@ impl Session {
     }
 
     /// Look up one session without blocking any writer mutation.
-    async fn get_session(&self, id: &str) -> Option<SessionSummary> {
+    pub(super) async fn get_session(&self, id: &str) -> Option<SessionSummary> {
         let (reply, receiver) = oneshot::channel();
         self.conv(ConvCmd::GetSession {
             id: id.to_owned(),
@@ -403,7 +423,7 @@ impl Session {
     }
 
     /// Build the HTTP client once and clone its cheap handle per turn.
-    fn http_client(&mut self) -> reqwest::Client {
+    pub(super) fn http_client(&mut self) -> reqwest::Client {
         if self.http.is_none() {
             self.http = Some(build_client());
         }
@@ -412,8 +432,16 @@ impl Session {
 }
 
 /// Reject blank turns, oversized UTF-8 payloads and unknown provider ids.
+/// Only the provider id is ever logged — never the message text.
 fn valid_send(text: &str, provider_id: &str) -> bool {
-    !text.trim().is_empty() && text.len() <= MAX_USER_TEXT_BYTES && is_known_provider(provider_id)
+    if text.trim().is_empty() || text.len() > MAX_USER_TEXT_BYTES {
+        return false;
+    }
+    if !is_known_provider(provider_id) {
+        log::warn!("rejecting message for unknown provider: {provider_id}");
+        return false;
+    }
+    true
 }
 
 /// First non-empty line of a user turn, capped at 48 characters.

@@ -6,7 +6,7 @@
 
 use mesa_core::{new_id, now_ms, AppData, MessagePageData, ProviderConfig};
 use mesa_proto::{
-    is_known_provider, AppSnapshot, ClientBody, DaemonBody, MessagePage, MessageStatus,
+    is_known_provider, AppSnapshot, ClientBody, DaemonBody, MessagePage, MessageStatus, Notice,
     ProviderInfo, SessionSummary, ThinkingLevel,
 };
 use tokio::sync::oneshot;
@@ -14,6 +14,7 @@ use tokio::sync::oneshot;
 use super::Session;
 use crate::config::{DAEMON_SHA, MAX_TITLE_CHARS};
 use crate::conv_writer::ConvCmd;
+use crate::oauth::{signed_in_email, GoogleTokens};
 use crate::provider::catalog_models;
 use crate::writer::WriterCmd;
 
@@ -48,6 +49,10 @@ impl Session {
             providers,
             health: self.build_health(),
             daemon_sha: DAEMON_SHA.to_owned(),
+            projects: data.projects,
+            active_project_id: data.active_project_id,
+            rootfs: self.rootfs.clone(),
+            has_git_pat: self.shared.has_provider_key("git_pat"),
         };
         self.emit(DaemonBody::AppSnapshot(snapshot)).await;
     }
@@ -62,7 +67,8 @@ impl Session {
                 model_id,
                 thinking_level,
             } => {
-                self.create_session(title, provider_id, model_id, thinking_level);
+                self.create_session(title, provider_id, model_id, thinking_level)
+                    .await;
                 self.send_app_snapshot().await;
             }
             ClientBody::SelectSession { session_id } => {
@@ -100,8 +106,14 @@ impl Session {
                 provider_id,
                 api_key,
             } => {
-                self.set_provider_key(provider_id, api_key);
+                self.set_provider_key(provider_id, api_key).await;
                 self.send_app_snapshot().await;
+            }
+            ClientBody::RefreshProviderModels { provider_id } => {
+                self.refresh_models(provider_id).await;
+            }
+            ClientBody::SignOutProvider { provider_id } => {
+                self.sign_out_provider(provider_id).await;
             }
             ClientBody::LoadOlderMessages {
                 session_id,
@@ -120,21 +132,128 @@ impl Session {
             ClientBody::CancelGeneration { session_id } => {
                 self.on_cancel_generation(&session_id);
             }
+            ClientBody::SetSessionModel {
+                session_id,
+                provider_id,
+                model_id,
+                thinking_level,
+            } => {
+                self.set_session_model(session_id, provider_id, model_id, thinking_level)
+                    .await;
+                self.send_app_snapshot().await;
+            }
+            ClientBody::ListProjects => self.send_app_snapshot().await,
+            ClientBody::CreateProject { name } => {
+                self.create_project(name).await;
+            }
+            ClientBody::SelectProject { project_id } => {
+                self.select_project(project_id).await;
+            }
+            ClientBody::DeleteProject {
+                project_id,
+                delete_files,
+            } => {
+                self.delete_project(project_id, delete_files).await;
+            }
+            ClientBody::InstallUbuntuRootfs { force } => self.ensure_ubuntu(force),
+            ClientBody::BootstrapToolchain => self.install_toolchain().await,
+            ClientBody::SetGitPat { pat } => self.set_git_pat(pat).await,
+            ClientBody::GitCommand { project_id, op } => {
+                self.git_command(project_id, op).await;
+            }
             _ => {}
         }
     }
 
+    /// Persist a header model-picker change onto the active session row.
+    /// Unknown providers and sessions are ignored, so a stale UI cannot create
+    /// a dangling row. The writer FIFO keeps the snapshot below consistent.
+    async fn set_session_model(
+        &self,
+        session_id: String,
+        provider_id: String,
+        model_id: String,
+        thinking_level: ThinkingLevel,
+    ) {
+        if !is_known_provider(&provider_id) || session_id.trim().is_empty() {
+            return;
+        }
+        if self.get_session(&session_id).await.is_none() {
+            return;
+        }
+        self.conv(ConvCmd::UpdateSessionModel {
+            id: session_id,
+            provider_id,
+            model_id,
+            thinking: thinking_level,
+            at_ms: now_ms(),
+        });
+    }
+
     fn provider_info(&self, config: ProviderConfig) -> ProviderInfo {
         let id = config.provider_id.clone();
+        let models = self
+            .remote_models
+            .get(&id)
+            .filter(|models| !models.is_empty())
+            .cloned()
+            .unwrap_or_else(|| catalog_models(&id));
         ProviderInfo {
-            catalog_models: catalog_models(&id),
+            catalog_models: models,
             has_api_key: self.shared.has_provider_key(&id),
+            auth_account: if id == "gemini" {
+                signed_in_email(&self.shared).unwrap_or_default()
+            } else {
+                String::new()
+            },
+            oauth_available: id == "gemini" && self.shared.has_provider_key("gemini_oauth_client"),
             config,
         }
     }
 
+    /// Clear Gemini OAuth credentials and best-effort revoke the refresh token.
+    async fn sign_out_provider(&mut self, provider_id: String) {
+        if provider_id != "gemini" {
+            return;
+        }
+        let refresh = self
+            .shared
+            .provider_key("gemini_oauth")
+            .and_then(|json| serde_json::from_str::<GoogleTokens>(&json).ok())
+            .map(|tokens| tokens.refresh_token)
+            .unwrap_or_default();
+        self.shared.set_provider_key("gemini_oauth", "");
+        let host = &self.shared.transport;
+        if let Err(err) = host.persist_provider_key("gemini_oauth", "") {
+            log::error!("Google sign-out persistence failed: {err}");
+        }
+        if !refresh.is_empty() {
+            let client = self.http_client();
+            tokio::spawn(async move {
+                let form = [("token", refresh)];
+                // Errors are ignored; the token is never logged.
+                let _ = client
+                    .post("https://oauth2.googleapis.com/revoke")
+                    .form(&form)
+                    .send()
+                    .await;
+            });
+        }
+        self.send_app_snapshot().await;
+    }
+
+    /// Emit one non-secret operation notice to the UI.
+    pub(super) async fn emit_notice(&self, scope: &str, ok: bool, text: impl Into<String>) {
+        self.emit(DaemonBody::Notice(Notice {
+            scope: scope.to_owned(),
+            ok,
+            text: text.into(),
+        }))
+        .await;
+    }
+
     /// Read app data from the writer, falling back to an empty snapshot.
-    async fn load_app_data(&self) -> Option<AppData> {
+    pub(super) async fn load_app_data(&self) -> Option<AppData> {
         let (reply, receiver) = oneshot::channel();
         let cmd = WriterCmd::Conv(ConvCmd::LoadApp { reply });
         if self.writer_tx.send(cmd).is_err() {
@@ -158,7 +277,7 @@ impl Session {
         }
     }
 
-    fn create_session(
+    async fn create_session(
         &self,
         title: String,
         provider_id: String,
@@ -179,6 +298,7 @@ impl Session {
             thinking_level,
             created_at_ms: at_ms,
             updated_at_ms: at_ms,
+            project_id: self.active_project_id().await,
         };
         let id = session.id.clone();
         self.conv(ConvCmd::CreateSession(session));
@@ -222,9 +342,9 @@ impl Session {
         self.conv(ConvCmd::SaveProviderConfig(ProviderConfig {
             provider_id,
             display_name,
-            base_url,
+            base_url: base_url.trim().to_owned(),
             enabled,
-            default_model,
+            default_model: default_model.trim().to_owned(),
             custom_models: clean_models(custom_models),
         }));
     }
@@ -244,7 +364,7 @@ impl Session {
     }
 
     /// Store a trimmed key in the vault and ask the host to encrypt it.
-    fn set_provider_key(&self, provider_id: String, api_key: String) {
+    async fn set_provider_key(&self, provider_id: String, api_key: String) {
         if !is_known_provider(&provider_id) {
             return;
         }
@@ -253,6 +373,9 @@ impl Session {
         let host = &self.shared.transport;
         if let Err(err) = host.persist_provider_key(&provider_id, &key) {
             log::error!("provider key persistence failed: {err}");
+        }
+        if provider_id == "opencode" && !key.is_empty() {
+            self.refresh_models(provider_id).await;
         }
     }
 

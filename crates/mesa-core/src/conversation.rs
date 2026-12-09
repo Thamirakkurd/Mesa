@@ -6,7 +6,8 @@
 //! persisted or sent to the UI.
 
 pub use mesa_proto::{
-    ChatMessage, MessageRole, MessageStatus, ProviderConfig, SessionSummary, ThinkingLevel,
+    ChatMessage, MessageRole, MessageStatus, ProjectSummary, ProviderConfig, SessionSummary,
+    ThinkingLevel,
 };
 
 use crate::error::StoreError;
@@ -42,6 +43,8 @@ pub struct AppData {
     pub messages: Vec<ChatMessage>,
     pub has_more_messages: bool,
     pub providers: Vec<ProviderConfig>,
+    pub projects: Vec<ProjectSummary>,
+    pub active_project_id: Option<String>,
 }
 
 /// Synchronous, FFI-free CRUD for sessions, messages and provider metadata.
@@ -127,4 +130,33 @@ pub trait ConversationStore {
         message_limit: usize,
         session_limit: usize,
     ) -> Result<AppData, StoreError>;
+
+    /// Insert a project row verbatim.
+    fn create_project(&mut self, project: &ProjectSummary) -> Result<(), StoreError>;
+
+    /// Most recently opened projects first.
+    fn list_projects(&self) -> Result<Vec<ProjectSummary>, StoreError>;
+
+    /// Look up one project, or `None` when the id is unknown.
+    fn get_project(&self, id: &str) -> Result<Option<ProjectSummary>, StoreError>;
+
+    /// Delete a project, nulling its sessions' links and clearing the pointer.
+    fn delete_project(&mut self, id: &str) -> Result<bool, StoreError>;
+
+    /// Bump a project's last-opened timestamp.
+    fn touch_project(&mut self, id: &str, at_ms: u64) -> Result<(), StoreError>;
+
+    /// Update a project's git remote and default branch.
+    fn update_project_git(
+        &mut self,
+        id: &str,
+        remote: &str,
+        branch: &str,
+    ) -> Result<(), StoreError>;
+
+    /// Persist the active project id, removing the row for `None` or `""`.
+    fn set_active_project(&mut self, id: Option<&str>) -> Result<(), StoreError>;
+
+    /// Read the active project id, if one is set.
+    fn active_project_id(&self) -> Result<Option<String>, StoreError>;
 }

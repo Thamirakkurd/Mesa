@@ -14,9 +14,9 @@ use super::SqliteStore;
 const ACTIVE_SESSION_KEY: &str = "active_session_id";
 
 /// Raw column tuple of one `sessions` row, decoded after reading.
-type RawSession = (String, String, String, String, String, i64, i64);
+type RawSession = (String, String, String, String, String, i64, i64, Option<String>);
 
-/// Read the seven persisted columns without interpreting the thinking tier.
+/// Read the eight persisted columns without interpreting the thinking tier.
 fn session_row(row: &Row<'_>) -> Result<RawSession, rusqlite::Error> {
     Ok((
         row.get(0)?,
@@ -26,12 +26,13 @@ fn session_row(row: &Row<'_>) -> Result<RawSession, rusqlite::Error> {
         row.get(4)?,
         row.get(5)?,
         row.get(6)?,
+        row.get(7)?,
     ))
 }
 
 /// Decode a raw row, rejecting an unknown thinking tier as corruption.
 fn decode_session(raw: RawSession) -> Result<SessionSummary, StoreError> {
-    let (id, title, provider_id, model_id, thinking, created, updated) = raw;
+    let (id, title, provider_id, model_id, thinking, created, updated, project_id) = raw;
     let thinking_level = match ThinkingLevel::parse(&thinking) {
         Some(level) => level,
         None => return Err(StoreError::Corrupt(thinking)),
@@ -44,6 +45,7 @@ fn decode_session(raw: RawSession) -> Result<SessionSummary, StoreError> {
         thinking_level,
         created_at_ms: created as u64,
         updated_at_ms: updated as u64,
+        project_id,
     })
 }
 
@@ -63,6 +65,7 @@ impl SqliteStore {
                 s.thinking_level.as_str(),
                 s.created_at_ms as i64,
                 s.updated_at_ms as i64,
+                s.project_id.as_deref(),
             ],
         )?;
         tx.commit()?;
@@ -170,6 +173,8 @@ impl SqliteStore {
     ) -> Result<AppData, StoreError> {
         let sessions = self.list_sessions_impl(session_limit)?;
         let providers = self.list_provider_configs_impl()?;
+        let projects = self.list_projects_impl()?;
+        let active_project_id = self.active_project_id_impl()?;
         let active = match self.active_session_id_impl()? {
             Some(id) if self.get_session_impl(&id)?.is_some() => Some(id),
             _ => None,
@@ -184,6 +189,8 @@ impl SqliteStore {
             messages: page.messages,
             has_more_messages: page.has_more,
             providers,
+            projects,
+            active_project_id,
         })
     }
 }
