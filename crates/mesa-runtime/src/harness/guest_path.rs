@@ -119,7 +119,8 @@ mod tests {
         write_guest_file(rootfs, "root/.local/share/claude/versions/1.0.0");
         let local = rootfs.join("root/.local/bin");
         fs::create_dir_all(&local).unwrap();
-        symlink("/root/.local/share/claude/versions/1.0.0", local.join("claude")).unwrap();
+        let guest = "/root/.local/share/claude/versions/1.0.0";
+        symlink(guest, local.join("claude")).unwrap();
         let usr = rootfs.join("usr/local/bin");
         fs::create_dir_all(&usr).unwrap();
         symlink("/root/.local/bin/claude", usr.join("claude")).unwrap();

@@ -247,6 +247,9 @@ mod tests {
     fn no_signal_is_unverified_but_installed() {
         let (state, message) = resolve_auth(false, None, false);
         assert_eq!(state, HarnessState::Unverified);
-        assert_eq!(message, "Installed · sign-in not detected on disk (unverified)");
+        assert_eq!(
+            message,
+            "Installed · sign-in not detected on disk (unverified)"
+        );
     }
 }

@@ -137,7 +137,7 @@ impl LoginDriver {
 
     /// Confirm completion from real credentials once the wizard is gone.
     fn check_disk(&mut self, frame: &str, rootfs: &Path, data_dir: &Path) -> bool {
-        if self.tick % DISK_CHECK_TICKS != 0 {
+        if !self.tick.is_multiple_of(DISK_CHECK_TICKS) {
             return false;
         }
         let signed = self.oauth_passed
@@ -226,7 +226,10 @@ mod tests {
         // Ink redraws the whole screen with `ESC[2J ESC[H`; the new prompt
         // replaces the old rows instead of stacking on top of them.
         driver.screen.feed("\x1b[2J\x1b[Hnew prompt\n> Confirm");
-        assert_eq!(driver.render_tick().as_deref(), Some("new prompt\n> Confirm"));
+        assert_eq!(
+            driver.render_tick().as_deref(),
+            Some("new prompt\n> Confirm")
+        );
         assert_eq!(frames(&mut rx), vec!["new prompt\n> Confirm"]);
     }
 

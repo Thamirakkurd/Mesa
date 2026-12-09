@@ -76,11 +76,14 @@ impl WizardAdvancer {
             return self.continue_step(frame);
         }
         if self.done.contains(&step) {
-            return None;
+            // The answered prompt may still sit in scrollback above the new
+            // chat footer; check for a completion needle before bailing out.
+            return self.complete(&lower);
         }
         let from_line = line_at(&lower, pos);
-        let highlight = highlighted(&lower, from_line);
-        self.answer(step, highlight.as_deref(), &lower, from_line)
+        let marked = marked_option(&lower, from_line);
+        let highlight = marked.as_deref().map(trim_highlight);
+        self.answer(step, highlight.as_deref(), marked.as_deref())
     }
 
     /// True when a prompt this session has not answered is on screen.
@@ -95,12 +98,11 @@ impl WizardAdvancer {
         &mut self,
         step: WizardStep,
         highlight: Option<&str>,
-        lower: &str,
-        from_line: usize,
+        marked: Option<&str>,
     ) -> Option<WizardAction> {
         match step {
             WizardStep::Theme => self.once(step, ENTER, "Accepted the default theme"),
-            WizardStep::LoginMethod => self.login_method(highlight, lower, from_line),
+            WizardStep::LoginMethod => self.login_method(highlight, marked),
             WizardStep::Trust => self.trust(highlight),
             WizardStep::Terms | WizardStep::Telemetry => self.to_done(step, highlight),
             WizardStep::Continue => None,
@@ -118,21 +120,21 @@ impl WizardAdvancer {
         Some(WizardAction::Send { bytes, note })
     }
 
-    /// The default account is always the first option; never guess otherwise.
+    /// Confirm only when the default account itself is highlighted, not merely
+    /// because option `1.` appears somewhere else in the menu's scrollback.
     fn login_method(
         &mut self,
         highlight: Option<&str>,
-        lower: &str,
-        from_line: usize,
+        marked: Option<&str>,
     ) -> Option<WizardAction> {
-        let first_option = lower
-            .lines()
-            .skip(from_line)
-            .any(|line| line.contains("1."));
-        let is_default = highlight.is_none_or(|text| {
-            text.contains("google oauth") || text.contains("claude account") || first_option
+        let default_method = highlight.is_none_or(|text| {
+            text.contains("google oauth") || text.contains("claude account")
         });
-        if is_default {
+        let first_option = marked.is_some_and(|line| {
+            line.trim_start_matches(['[', ']', '(', ' '])
+                .starts_with("1.")
+        });
+        if default_method || first_option {
             return self.once(WizardStep::LoginMethod, ENTER, "Confirmed default login");
         }
         if let Some(action) = self.nudge(WizardStep::LoginMethod, UP, 4, "Moved up") {
@@ -237,7 +239,10 @@ impl WizardAdvancer {
 type Needles = &'static [(WizardStep, &'static [&'static str])];
 
 const AGY_NEEDLES: Needles = &[
-    (WizardStep::Theme, &["choose your color scheme", "color scheme"]),
+    (
+        WizardStep::Theme,
+        &["choose your color scheme", "color scheme"],
+    ),
     (WizardStep::Terms, &["terms of service", "data use"]),
     (
         WizardStep::Telemetry,
@@ -314,16 +319,17 @@ fn line_at(frame: &str, pos: usize) -> usize {
     frame[..pos].bytes().filter(|byte| *byte == b'\n').count()
 }
 
-/// Last marked option from the prompt's line downwards, with decoration gone.
-fn highlighted(frame_lower: &str, from_line: usize) -> Option<String> {
+/// Raw text after the last marked option, from the prompt line downwards.
+/// Numbering is kept so option `1.` can be told apart from option `2.`.
+fn marked_option(frame_lower: &str, from_line: usize) -> Option<String> {
     let mut result = None;
     for line in frame_lower.lines().skip(from_line) {
         for (index, ch) in line.char_indices() {
             if !MARKERS.contains(&ch) || !valid_marker(line, index, ch) {
                 continue;
             }
-            let after = index + ch.len_utf8();
-            result = Some(trim_highlight(&line[after + 1..]));
+            let after = index + ch.len_utf8() + 1;
+            result = Some(line[after..].trim().to_owned());
         }
     }
     result
@@ -339,12 +345,12 @@ fn valid_marker(line: &str, index: usize, ch: char) -> bool {
 
 /// Drop `[`, `]`, `(`, spaces and `N.` numbering from a highlighted label.
 fn trim_highlight(text: &str) -> String {
-    let stripped = text.trim_start_matches(|ch| matches!(ch, '[' | ']' | '(' | ' '));
+    let stripped = text.trim_start_matches(['[', ']', '(', ' ']);
     let digits = stripped.bytes().take_while(u8::is_ascii_digit).count();
     let numbered = digits > 0 && stripped.as_bytes().get(digits) == Some(&b'.');
     if numbered {
         return stripped[digits + 1..]
-            .trim_start_matches(|ch| matches!(ch, '[' | ']' | '(' | ' '))
+            .trim_start_matches(['[', ']', '(', ' '])
             .to_owned();
     }
     stripped.to_owned()
@@ -415,6 +421,16 @@ mod tests {
     }
 
     #[test]
+    fn login_method_option_two_is_not_confirmed() {
+        let mut advancer = WizardAdvancer::new(HarnessId::Agy);
+        // Option `1.` is present in scrollback, but option `2.` is highlighted.
+        let frame = "Select login method:\n  1. Google OAuth\n> 2. Use Gemini API key";
+        assert_key(advancer.step(frame), UP);
+        assert_key(advancer.step(frame), UP);
+        assert!(advancer.prompt_visible(frame));
+    }
+
+    #[test]
     fn previous_is_never_confirmed() {
         let mut advancer = WizardAdvancer::new(HarnessId::Agy);
         let frame = "Terms of Service & Data Use\n> Previous  Confirm";
@@ -454,10 +470,7 @@ mod tests {
     #[test]
     fn claude_theme_login_trust_continue_and_complete() {
         let mut advancer = WizardAdvancer::new(HarnessId::Claude);
-        assert_key(
-            advancer.step("? Choose the text style\n> Dark mode"),
-            ENTER,
-        );
+        assert_key(advancer.step("? Choose the text style\n> Dark mode"), ENTER);
         assert_key(
             advancer.step("Select login method:\n> 1. Claude account with subscription"),
             ENTER,

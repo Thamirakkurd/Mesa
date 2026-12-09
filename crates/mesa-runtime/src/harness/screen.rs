@@ -296,7 +296,10 @@ mod tests {
     fn home_and_erase_display_leave_no_leftovers() {
         let mut screen = VirtualScreen::new();
         screen.feed("a much longer first line\nsecond long line");
-        assert_eq!(render(&screen), "a much longer first line\nsecond long line");
+        assert_eq!(
+            render(&screen),
+            "a much longer first line\nsecond long line"
+        );
 
         screen.feed("\x1b[Hshort\x1b[J");
         assert_eq!(render(&screen), "short");
@@ -309,10 +312,7 @@ mod tests {
         let erase = "\x1b[2K\x1b[1A\x1b[2K\x1b[1A\x1b[2K\x1b[1A\x1b[2K\x1b[G";
         screen.feed(erase);
         screen.feed("new one\nnew two\nnew three\nnew current");
-        assert_eq!(
-            render(&screen),
-            "new one\nnew two\nnew three\nnew current"
-        );
+        assert_eq!(render(&screen), "new one\nnew two\nnew three\nnew current");
     }
 
     #[test]

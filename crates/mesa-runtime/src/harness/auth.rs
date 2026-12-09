@@ -111,7 +111,8 @@ pub fn credential_files(id: HarnessId, rootfs: &Path) -> Vec<PathBuf> {
             if usable {
                 found.push(primary);
             }
-            found.extend(scan_credential_dir(&rootfs.join(CLAUDE_CONFIG_DIR), &mut budget));
+            let config_dir = rootfs.join(CLAUDE_CONFIG_DIR);
+            found.extend(scan_credential_dir(&config_dir, &mut budget));
             found
         }
     }
@@ -164,10 +165,13 @@ pub fn mark_verified(data_dir: &Path, id: HarnessId) {
     let _ = fs::remove_file(signed_out_tombstone(data_dir, id));
 }
 
-/// Drop both Mesa markers, including the legacy `agy` one.
+/// Drop Mesa's marker for this harness. The legacy marker belongs to `agy`
+/// only, so signing out of Claude must not clear a working Agy login.
 pub fn clear_verified(data_dir: &Path, id: HarnessId) {
     let _ = fs::remove_file(verified_marker(data_dir, id));
-    let _ = fs::remove_file(legacy_signed_in_marker(data_dir));
+    if id == HarnessId::Agy {
+        let _ = fs::remove_file(legacy_signed_in_marker(data_dir));
+    }
 }
 
 /// True when real credentials, a verified marker or Claude's account state
@@ -319,11 +323,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         write(root, "root/.gemini/oauth_creds.json", "not json at all");
-        write(root, "root/.antigravity/accounts/token.json", "x");
-        write(root, "root/.config/agy/google_accounts.json", "x");
+        write(root, "root/.antigravity/accounts/token.json", "{\"t\":1}");
+        write(root, "root/.config/agy/google_accounts.json", "{\"t\":1}");
         write(root, "root/.config/agy/oauth_empty.json", "");
         write(root, "root/.config/agy/token_empty.json", "{}");
-        write(root, "root/.config/agy/settings.json", "x");
+        write(root, "root/.config/agy/settings.json", "{\"t\":1}");
         let found = credential_files(HarnessId::Agy, root);
         assert_eq!(found.len(), 2, "{found:?}");
         assert!(found
@@ -339,8 +343,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         assert!(credential_files(HarnessId::Claude, root).is_empty());
-        write(root, "root/.claude/.credentials.json", "x");
-        write(root, "root/.config/claude/oauth.json", "x");
+        write(root, "root/.claude/.credentials.json", "{\"t\":1}");
+        write(root, "root/.config/claude/oauth.json", "{\"t\":1}");
         let found = credential_files(HarnessId::Claude, root);
         assert_eq!(found.len(), 2, "{found:?}");
         assert!(found
@@ -353,10 +357,16 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         let data = dir.path().join("data");
-        write(root, "root/.claude.json", "{\"oauthAccount\":{\"email\":\"a\"}}");
+        write(
+            root,
+            "root/.claude.json",
+            "{\"oauthAccount\":{\"email\":\"a\"}}",
+        );
         assert!(claude_state_has_account(root));
         assert!(is_signed_in(HarnessId::Claude, root, &data));
-        fs::write(signed_out_tombstone(&data, HarnessId::Claude), b"1\n").unwrap();
+        let tombstone = signed_out_tombstone(&data, HarnessId::Claude);
+        fs::create_dir_all(tombstone.parent().unwrap()).unwrap();
+        fs::write(&tombstone, b"1\n").unwrap();
         assert!(!is_signed_in(HarnessId::Claude, root, &data));
         write(root, "root/.claude.json", "{\"oauthAccount\":null}");
         assert!(!claude_state_has_account(root));
@@ -386,7 +396,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         let data = dir.path().join("data");
-        write(root, "root/.gemini/oauth_creds.json", "x");
+        write(root, "root/.gemini/oauth_creds.json", "{\"t\":1}");
         assert!(is_signed_in(HarnessId::Agy, root, &data));
         sign_out(HarnessId::Agy, root, &data).unwrap();
         assert!(credential_files(HarnessId::Agy, root).is_empty());
@@ -428,7 +438,10 @@ mod tests {
             assert_eq!(parse_status(framed(text).as_bytes()), Some(true), "{text}");
         }
         assert_eq!(parse_status(b"logged in\n"), None);
-        assert_eq!(parse_status(format!("mystery\n{SENTINEL}\n").as_bytes()), None);
+        assert_eq!(
+            parse_status(format!("mystery\n{SENTINEL}\n").as_bytes()),
+            None
+        );
     }
 
     #[test]

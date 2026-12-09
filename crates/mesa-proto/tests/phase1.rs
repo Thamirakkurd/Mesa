@@ -530,7 +530,10 @@ fn harness_picker_includes_installed_but_unverified_harnesses() {
         HarnessState::Error,
     ] {
         let info = row(state, true);
-        assert!(info.in_model_picker(), "{state:?} should stay in the picker");
+        assert!(
+            info.in_model_picker(),
+            "{state:?} should stay in the picker"
+        );
         assert!(!info.auth_verified(), "{state:?} is not verified");
         assert_eq!(info.picker_tag(), Some("unverified"), "{state:?}");
         assert!(info.accepts_turns(), "{state:?} should accept turns");
@@ -544,7 +547,10 @@ fn harness_picker_includes_installed_but_unverified_harnesses() {
     assert_eq!(ready.id.picker_label(), "Antigravity CLI (agy)");
 
     // Absent or explicitly uninstalled rows never reach the picker.
-    for info in [row(HarnessState::NotInstalled, true), row(HarnessState::Ready, false)] {
+    for info in [
+        row(HarnessState::NotInstalled, true),
+        row(HarnessState::Ready, false),
+    ] {
         assert!(!info.in_model_picker(), "{:?} should be hidden", info.state);
         assert_eq!(info.picker_tag(), None);
     }
