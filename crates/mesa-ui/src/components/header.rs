@@ -146,6 +146,9 @@ pub fn ModelPicker(mut overlay: Signal<Overlay>, mut app: Signal<AppModel>) -> E
                 div { class: "menu-group",
                     div { class: "menu-group-title",
                         "{group.label}"
+                        if let Some(tag) = group.tag.as_ref() {
+                            span { class: "no-key", " · {tag}" }
+                        }
                         if let Some(&(has_key, empty_base)) = flags.get(&group.provider_id) {
                             if !has_key && group.provider_id != "custom" {
                                 span { class: "no-key", " · no key" }

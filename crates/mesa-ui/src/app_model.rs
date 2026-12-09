@@ -8,8 +8,8 @@ use std::collections::HashMap;
 
 use mesa_proto::{
     is_harness_provider, AppSnapshot, ChatMessage, ClientBody, GitResult, HarnessId, HarnessInfo,
-    HarnessLog, HarnessState, MessagePage, MessageStatus, Notice, ProjectSummary, ProviderInfo,
-    RootfsProgress, SessionSummary, StreamDelta, StreamFinished, ThinkingLevel, UpdateStatus,
+    HarnessLog, MessagePage, MessageStatus, Notice, ProjectSummary, ProviderInfo, RootfsProgress,
+    SessionSummary, StreamDelta, StreamFinished, ThinkingLevel, UpdateStatus,
 };
 
 use crate::bridge;
@@ -40,6 +40,8 @@ pub struct ModelGroup {
     pub provider_id: String,
     pub label: String,
     pub models: Vec<String>,
+    /// Subtle qualifier (for example `unverified`) shown next to the label.
+    pub tag: Option<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -130,7 +132,12 @@ impl AppModel {
     }
 
     /// Append a bounded, sanitised harness console line (last 200 lines).
+    /// A screen frame replaces earlier frames for that harness so a full-screen
+    /// redraw shows one clean frame instead of stacking duplicate screens.
     pub fn push_harness_log(&mut self, log: HarnessLog) {
+        if log.screen {
+            self.harness_log.retain(|entry| entry.id != log.id || !entry.screen);
+        }
         self.harness_log.push(log);
         if self.harness_log.len() > 200 {
             let excess = self.harness_log.len() - 200;
@@ -224,7 +231,7 @@ impl AppModel {
         self.sessions.iter().find(|session| session.id == id)
     }
 
-    /// API providers first, then every ready hosted CLI harness.
+    /// API providers first, then every installed hosted CLI harness.
     pub fn model_options(&self) -> Vec<ModelGroup> {
         let mut groups: Vec<ModelGroup> = self
             .providers
@@ -248,6 +255,7 @@ impl AppModel {
                         provider_id: provider.config.provider_id.clone(),
                         label: provider.config.display_name.clone(),
                         models,
+                        tag: None,
                     })
                 }
             })
@@ -256,30 +264,14 @@ impl AppModel {
             let Some(info) = self.harnesses.get(&id) else {
                 continue;
             };
-            if info.state != HarnessState::Ready {
+            if !info.in_model_picker() {
                 continue;
-            }
-            let label = if info.id == HarnessId::Agy {
-                "Antigravity CLI (agy)"
-            } else {
-                "Claude Code"
-            };
-            let mut models = if info.id == HarnessId::Claude {
-                vec!["default", "sonnet", "opus", "haiku"]
-                    .into_iter()
-                    .map(str::to_owned)
-                    .collect::<Vec<_>>()
-            } else {
-                vec!["default".to_owned()]
-            };
-            let override_model = info.model_override.trim();
-            if !override_model.is_empty() && !models.iter().any(|m| m == override_model) {
-                models.push(override_model.to_owned());
             }
             groups.push(ModelGroup {
                 provider_id: info.id.provider_id().to_owned(),
-                label: label.to_owned(),
-                models,
+                label: info.id.picker_label().to_owned(),
+                models: info.picker_models(),
+                tag: info.picker_tag().map(str::to_owned),
             });
         }
         groups

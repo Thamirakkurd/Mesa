@@ -184,8 +184,11 @@ fn HarnessLoginControls(id: HarnessId, login_url: String, has_url: bool) -> Elem
             }
             for (label, key) in [
                 ("Enter", HarnessKey::Enter),
+                ("◀", HarnessKey::Left),
                 ("▲", HarnessKey::Up),
                 ("▼", HarnessKey::Down),
+                ("▶", HarnessKey::Right),
+                ("Tab", HarnessKey::Tab),
                 ("Esc", HarnessKey::Escape),
             ] {
                 button {
