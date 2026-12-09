@@ -37,7 +37,7 @@ fn meta_path(archive: &Path) -> PathBuf {
 }
 
 /// Choose a restart/resume strategy for a partial download.
-pub(super) fn generate_range_plan(
+fn generate_range_plan(
     part_len: u64,
     meta: Option<&Checkpoint>,
     version: &str,
@@ -232,6 +232,7 @@ where
     let mut file = OpenOptions::new()
         .create(true)
         .write(true)
+        .truncate(*from == 0)
         .open(part)
         .map_err(|err| err.to_string())?;
     file.seek(SeekFrom::Start(*from))

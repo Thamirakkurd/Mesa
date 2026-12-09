@@ -36,12 +36,7 @@ pub fn error_detail(text: &str) -> Option<String> {
 pub fn branch(text: &str) -> Option<String> {
     text.lines()
         .find_map(|line| line.strip_prefix("## "))
-        .map(|line| {
-            line.split(|ch| ch == '.' || ch == ' ')
-                .next()
-                .unwrap_or("")
-                .to_owned()
-        })
+        .map(|line| line.split(['.', ' ']).next().unwrap_or("").to_owned())
         .filter(|name| !name.is_empty())
 }
 
