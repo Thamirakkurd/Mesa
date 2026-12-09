@@ -13,6 +13,7 @@ mod login;
 mod oauth_url;
 mod prompts;
 mod run;
+mod screen;
 mod spec;
 mod stream;
 
@@ -25,5 +26,6 @@ pub(crate) use install::{install, probe_version};
 pub use install::probe_auth_status;
 pub(crate) use login::{start_login, LoginCommand};
 pub use run::{agy_args, claude_args, run, HarnessRun};
+pub use screen::VirtualScreen;
 pub use spec::{AGY_BIN, AGY_PERMISSION_FLAG, CLAUDE_BIN, SENTINEL};
 pub use stream::{is_auth_error, AgyParser, ClaudeParser, HarnessEvent, HarnessParser};
