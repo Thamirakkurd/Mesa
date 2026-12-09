@@ -49,7 +49,8 @@ impl Session {
         ) {
             return;
         }
-        self.publish(UpdateStage::Checking, "Checking for updates").await;
+        self.publish(UpdateStage::Checking, "Checking for updates")
+            .await;
         let client = self.http_client();
         let tx = self.aux_tx.clone();
         let pat = self
@@ -90,16 +91,23 @@ impl Session {
 
     /// Download the verified asset into the app-private updates directory.
     pub(super) async fn download_update(&mut self) {
-        if !matches!(self.update.stage, UpdateStage::Available | UpdateStage::Error) {
+        if !matches!(
+            self.update.stage,
+            UpdateStage::Available | UpdateStage::Error
+        ) {
             return;
         }
         let Some(rel) = self.latest_release.clone() else {
-            self.publish(UpdateStage::Error, "Check for updates first").await;
+            self.publish(UpdateStage::Error, "Check for updates first")
+                .await;
             return;
         };
         if rel.apk_url.is_empty() || rel.sums_url.is_empty() {
-            self.publish(UpdateStage::Error, "Release is missing its APK or checksums")
-                .await;
+            self.publish(
+                UpdateStage::Error,
+                "Release is missing its APK or checksums",
+            )
+            .await;
             return;
         }
         self.publish(UpdateStage::Verifying, "Verifying release checksums")
@@ -132,8 +140,11 @@ impl Session {
                 };
                 if percent != last {
                     last = percent;
-                    let mut status =
-                        staged(&progress_base, UpdateStage::Downloading, "Downloading update");
+                    let mut status = staged(
+                        &progress_base,
+                        UpdateStage::Downloading,
+                        "Downloading update",
+                    );
                     status.bytes_done = done;
                     status.bytes_total = total;
                     status.percent = percent;
@@ -169,16 +180,22 @@ impl Session {
         }
         let path = self.update_path();
         if !path.exists() {
-            self.publish(UpdateStage::Error, "Verified APK is missing").await;
+            self.publish(UpdateStage::Error, "Verified APK is missing")
+                .await;
             return;
         }
         let payload = path.to_string_lossy().into_owned();
-        if let Err(err) = self.shared.transport.host_request("install_update", &payload) {
+        if let Err(err) = self
+            .shared
+            .transport
+            .host_request("install_update", &payload)
+        {
             self.publish(UpdateStage::Error, format!("Install request failed: {err}"))
                 .await;
             return;
         }
-        self.publish(UpdateStage::Installing, "Installing update").await;
+        self.publish(UpdateStage::Installing, "Installing update")
+            .await;
     }
 
     /// Apply a host-reported action result; `update` also moves the stage.
@@ -193,7 +210,8 @@ impl Session {
             UpdateStage::Error
         };
         self.update.message = text;
-        self.emit(DaemonBody::UpdateStatus(self.update.clone())).await;
+        self.emit(DaemonBody::UpdateStatus(self.update.clone()))
+            .await;
     }
 
     /// Absolute destination of the app-private update APK.

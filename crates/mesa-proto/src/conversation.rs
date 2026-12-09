@@ -377,7 +377,9 @@ pub enum HarnessOp {
     Install,
     StartLogin,
     OpenLoginUrl,
-    SubmitCode { code: String },
+    SubmitCode {
+        code: String,
+    },
     SendKey(HarnessKey),
     CancelLogin,
     SignOut,

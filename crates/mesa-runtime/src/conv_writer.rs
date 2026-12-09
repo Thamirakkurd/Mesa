@@ -112,10 +112,16 @@ pub(crate) fn handle_conv<S: ConversationStore>(store: &mut S, cmd: ConvCmd) {
             log_err("delete session", store.delete_session(&id));
         }
         ConvCmd::SetActiveSession(id) => {
-            log_err("active session update", store.set_active_session(id.as_deref()));
+            log_err(
+                "active session update",
+                store.set_active_session(id.as_deref()),
+            );
         }
         ConvCmd::SetActiveProject(id) => {
-            log_err("active project update", store.set_active_project(id.as_deref()));
+            log_err(
+                "active project update",
+                store.set_active_project(id.as_deref()),
+            );
         }
         ConvCmd::InsertMessage(message) => {
             log_err("insert message", store.insert_message(&message));

@@ -63,7 +63,10 @@ impl Session {
         } else {
             None
         };
-        let guest_cwd = self.active_project_dir().await.map(|dir| format!("/workspace/{dir}"));
+        let guest_cwd = self
+            .active_project_dir()
+            .await
+            .map(|dir| format!("/workspace/{dir}"));
         let Some(launcher) = self.shared.launcher() else {
             self.fail_without_key(
                 assistant_id,

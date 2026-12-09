@@ -19,7 +19,11 @@ pub fn UpdatesCard(app: Signal<AppModel>) -> Element {
             | UpdateStage::Installing
     );
     let good = matches!(update.stage, UpdateStage::Ready | UpdateStage::UpToDate);
-    let badge = if good { "status-badge ok" } else { "status-badge" };
+    let badge = if good {
+        "status-badge ok"
+    } else {
+        "status-badge"
+    };
     let sha = if daemon_sha.is_empty() {
         update.current_sha.as_str()
     } else {

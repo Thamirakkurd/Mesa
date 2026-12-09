@@ -329,13 +329,7 @@ fn finish(run: &HarnessRun, outcome: Outcome, stderr: &str) {
         }
         (MessageStatus::Complete, None)
     };
-    emit(
-        run,
-        GenEventKind::Finished {
-            status,
-            error_text,
-        },
-    );
+    emit(run, GenEventKind::Finished { status, error_text });
 }
 
 #[cfg(test)]

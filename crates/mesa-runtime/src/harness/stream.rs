@@ -132,7 +132,11 @@ impl HarnessParser for ClaudeParser {
         let Ok(value) = serde_json::from_str::<Value>(line) else {
             return Vec::new();
         };
-        match value.get("type").and_then(Value::as_str).unwrap_or_default() {
+        match value
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+        {
             "system" => {
                 if value.get("subtype").and_then(Value::as_str) != Some("init") {
                     return Vec::new();
@@ -155,7 +159,11 @@ fn claude_delta(value: &Value) -> Vec<HarnessEvent> {
     let Some(delta) = value.get("event").and_then(|event| event.get("delta")) else {
         return Vec::new();
     };
-    match delta.get("type").and_then(Value::as_str).unwrap_or_default() {
+    match delta
+        .get("type")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+    {
         "text_delta" => string(delta, "text")
             .map(HarnessEvent::Text)
             .into_iter()
@@ -227,10 +235,7 @@ mod tests {
     use super::{is_auth_error, AgyParser, ClaudeParser, HarnessEvent, HarnessParser};
 
     fn events<P: HarnessParser>(parser: &mut P, lines: &[&str]) -> Vec<HarnessEvent> {
-        lines
-            .iter()
-            .flat_map(|line| parser.on_line(line))
-            .collect()
+        lines.iter().flat_map(|line| parser.on_line(line)).collect()
     }
 
     #[test]

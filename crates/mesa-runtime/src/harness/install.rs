@@ -93,7 +93,11 @@ fn blocking_install(
             return false;
         }
     };
-    let mut child = match command(&plan).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() {
+    let mut child = match command(&plan)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+    {
         Ok(child) => child,
         Err(err) => {
             send_line(&tx, id, format!("install failed: {err}"));

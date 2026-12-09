@@ -107,7 +107,10 @@ pub fn ensure_guest_groups(rootfs: &Path) -> io::Result<()> {
 
 /// Append a generated fragment to a guest text file.
 fn append_lines(path: &Path, text: &str) -> io::Result<()> {
-    let mut file = fs::OpenOptions::new().create(true).append(true).open(path)?;
+    let mut file = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)?;
     file.write_all(text.as_bytes())
 }
 
@@ -233,7 +236,10 @@ mod tests {
         let shadow = fs::read_to_string(root.join("etc/gshadow")).unwrap();
         ensure_guest_groups(root).unwrap();
         assert_eq!(group, fs::read_to_string(root.join("etc/group")).unwrap());
-        assert_eq!(shadow, fs::read_to_string(root.join("etc/gshadow")).unwrap());
+        assert_eq!(
+            shadow,
+            fs::read_to_string(root.join("etc/gshadow")).unwrap()
+        );
         assert!(root.join("root/.hushlogin").exists());
     }
 

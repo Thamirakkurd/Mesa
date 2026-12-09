@@ -114,7 +114,10 @@ pub fn ModelPicker(mut overlay: Signal<Overlay>, mut app: Signal<AppModel>) -> E
         .map(|provider| {
             (
                 provider.config.provider_id.clone(),
-                (provider.has_api_key, provider.config.base_url.trim().is_empty()),
+                (
+                    provider.has_api_key,
+                    provider.config.base_url.trim().is_empty(),
+                ),
             )
         })
         .collect();

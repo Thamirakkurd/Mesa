@@ -27,7 +27,10 @@ pub async fn fetch_sums(client: &Client, url: &str) -> Result<String, String> {
     if !response.status().is_success() {
         return Err(format!("HTTP {}", response.status().as_u16()));
     }
-    response.text().await.map_err(|err| err.without_url().to_string())
+    response
+        .text()
+        .await
+        .map_err(|err| err.without_url().to_string())
 }
 
 /// Fetch and parse the latest release. `pat` is added only when non-empty.
@@ -102,7 +105,9 @@ where
             let _ = tokio::fs::remove_file(&part).await;
             return Err("APK exceeds the 200 MiB limit".to_owned());
         }
-        file.write_all(&chunk).await.map_err(|err| err.to_string())?;
+        file.write_all(&chunk)
+            .await
+            .map_err(|err| err.to_string())?;
         progress(done, total);
     }
     file.flush().await.map_err(|err| err.to_string())?;
@@ -117,8 +122,7 @@ where
 pub async fn verify(dest: &Path, expected: &str) -> Result<(), String> {
     let path = dest.to_path_buf();
     let expected = expected.to_owned();
-    let result =
-        tokio::task::spawn_blocking(move || verify_sha256(&path, &expected)).await;
+    let result = tokio::task::spawn_blocking(move || verify_sha256(&path, &expected)).await;
     match result {
         Ok(Ok(())) => Ok(()),
         Ok(Err(err)) => {

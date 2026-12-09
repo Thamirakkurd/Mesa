@@ -214,10 +214,7 @@ mod tests {
             repo_name_from_url("https://github.com/owner/repo.git"),
             "repo"
         );
-        assert_eq!(
-            repo_name_from_url("https://github.com/owner/repo/"),
-            "repo"
-        );
+        assert_eq!(repo_name_from_url("https://github.com/owner/repo/"), "repo");
         assert_eq!(
             repo_name_from_url("https://github.com/owner/repo?ref=main"),
             "repo"

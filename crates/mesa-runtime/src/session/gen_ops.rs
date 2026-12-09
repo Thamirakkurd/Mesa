@@ -56,9 +56,8 @@ impl Session {
         let (turns, base_url, display_name) =
             self.context(&session_id, &provider_id, &assistant_id).await;
         if provider_id != "custom" && !self.shared.has_provider_key(&provider_id) {
-            let error = format!(
-                "No API key set for {display_name}. Open Providers & Models to add a key."
-            );
+            let error =
+                format!("No API key set for {display_name}. Open Providers & Models to add a key.");
             // No live generation exists yet, so finalize the placeholder directly.
             self.fail_without_key(&assistant_id, &session_id, error)
                 .await;

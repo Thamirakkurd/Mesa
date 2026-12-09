@@ -351,7 +351,9 @@ mod tests {
         });
         let plan = build_exec_plan(&launcher, &opts).expect("plan");
         let argv = text(&plan.argv);
-        assert!(argv.windows(2).any(|pair| pair[0] == "-c" && pair[1] == "exec \"$@\""));
+        assert!(argv
+            .windows(2)
+            .any(|pair| pair[0] == "-c" && pair[1] == "exec \"$@\""));
         let mesa = argv.iter().position(|arg| arg == "mesa").expect("argv0");
         assert_eq!(&argv[mesa + 1..], ["claude", "-p", "say $(hi) \"x\""]);
         let env = text(&plan.envp);

@@ -150,9 +150,18 @@ mod tests {
     fn reads_checksums_with_both_separators() {
         let gnu = format!("{}  mesa-arm64.apk\n", "a".repeat(64));
         let bsd = format!("{} *mesa-arm64.apk\n", "b".repeat(64));
-        assert_eq!(parse_sha256sums(&gnu, "mesa-arm64.apk"), Some("a".repeat(64)));
-        assert_eq!(parse_sha256sums(&bsd, "mesa-arm64.apk"), Some("b".repeat(64)));
+        assert_eq!(
+            parse_sha256sums(&gnu, "mesa-arm64.apk"),
+            Some("a".repeat(64))
+        );
+        assert_eq!(
+            parse_sha256sums(&bsd, "mesa-arm64.apk"),
+            Some("b".repeat(64))
+        );
         assert_eq!(parse_sha256sums(&gnu, "other.apk"), None);
-        assert_eq!(parse_sha256sums("deadbeef  mesa-arm64.apk", "mesa-arm64.apk"), None);
+        assert_eq!(
+            parse_sha256sums("deadbeef  mesa-arm64.apk", "mesa-arm64.apk"),
+            None
+        );
     }
 }

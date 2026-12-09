@@ -44,7 +44,8 @@ impl Session {
             .map(|project| project.root_path.clone());
         if root.is_none() {
             let GitOp::Clone { url } = &op else {
-                self.emit_notice("git", false, "Select a project first").await;
+                self.emit_notice("git", false, "Select a project first")
+                    .await;
                 return;
             };
             let name = repo_name_from_url(url);

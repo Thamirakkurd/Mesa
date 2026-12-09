@@ -29,9 +29,8 @@ pub fn catalog_models(provider_id: &str) -> Vec<String> {
             "gemini-2.5-flash-lite",
         ],
         "opencode" => {
-            let mut ids = Vec::with_capacity(
-                OPENCODE_OPENAI_MODELS.len() + OPENCODE_ANTHROPIC_MODELS.len(),
-            );
+            let mut ids =
+                Vec::with_capacity(OPENCODE_OPENAI_MODELS.len() + OPENCODE_ANTHROPIC_MODELS.len());
             ids.extend_from_slice(&OPENCODE_OPENAI_MODELS);
             ids.extend_from_slice(&OPENCODE_ANTHROPIC_MODELS);
             ids

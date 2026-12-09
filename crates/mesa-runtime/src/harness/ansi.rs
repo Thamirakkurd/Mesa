@@ -49,7 +49,10 @@ pub fn extract_login_url(raw: &str, prefixes: &[&str]) -> Option<String> {
     let clean = strip_ansi(raw);
     for token in clean.split_whitespace() {
         let candidate = token.trim_matches(|ch: char| {
-            matches!(ch, '"' | '\'' | '(' | ')' | '[' | ']' | ',' | ';' | '<' | '>')
+            matches!(
+                ch,
+                '"' | '\'' | '(' | ')' | '[' | ']' | ',' | ';' | '<' | '>'
+            )
         });
         if prefixes.iter().any(|prefix| candidate.starts_with(prefix)) {
             return Some(candidate.to_owned());
@@ -90,14 +93,14 @@ mod tests {
     fn login_urls_are_exact_prefix_matches() {
         let agy = &["https://accounts.google.com/"];
         assert_eq!(
-            extract_login_url("open \x1b]8;;link\x07https://accounts.google.com/o/oauth2?x=1", agy),
+            extract_login_url(
+                "open \x1b]8;;link\x07https://accounts.google.com/o/oauth2?x=1",
+                agy
+            ),
             Some("https://accounts.google.com/o/oauth2?x=1".to_owned())
         );
         assert_eq!(
-            extract_login_url(
-                "https://evil.example/?u=https://accounts.google.com/",
-                agy,
-            ),
+            extract_login_url("https://evil.example/?u=https://accounts.google.com/", agy,),
             None
         );
         assert_eq!(extract_login_url("no url here", agy), None);

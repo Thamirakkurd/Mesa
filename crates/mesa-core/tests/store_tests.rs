@@ -171,7 +171,10 @@ fn v4_upgrade_keeps_existing_rows() {
         .set_harness_session("ses-v5", "claude", "cli-42", now_ms())
         .unwrap();
     assert_eq!(
-        store.harness_session("ses-v5", "claude").unwrap().as_deref(),
+        store
+            .harness_session("ses-v5", "claude")
+            .unwrap()
+            .as_deref(),
         Some("cli-42")
     );
 }
