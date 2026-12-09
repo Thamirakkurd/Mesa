@@ -61,6 +61,10 @@ if awk '{print $NF}' <<<"$listing" | grep -Eq '^assets/rootfs/[^/]*\.tar$'; then
 fi
 
 if (( missing != 0 )); then
+    echo "Actual APK listing ($APK):" >&2
+    printf '%s\n' "$listing" >&2
+    echo "Staged assets/jniLibs:" >&2
+    ls -laR "$SCRIPT_DIR/../android/app/src/main/assets" "$SCRIPT_DIR/../android/app/src/main/jniLibs" >&2 || true
     echo "ERROR: APK contents check failed for $APK" >&2
     exit 1
 fi

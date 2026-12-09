@@ -87,7 +87,7 @@ jobs:
           if-no-files-found: error
 
   build-spike-apk:
-    name: Build Phase 1 APK
+    name: Build Phase 2 APK
     needs: fast-checks
     runs-on: ubuntu-24.04
     env:
