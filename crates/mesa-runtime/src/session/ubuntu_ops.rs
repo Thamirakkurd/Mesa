@@ -37,7 +37,8 @@ impl Session {
     pub(super) async fn on_rootfs_progress(&mut self, progress: RootfsProgress) {
         let stage_changed = self.rootfs.stage != progress.stage;
         self.rootfs = progress.clone();
-        self.emit(DaemonBody::RootfsProgress(progress.clone())).await;
+        self.emit(DaemonBody::RootfsProgress(progress.clone()))
+            .await;
         if progress.stage == RootfsStage::Ready {
             self.shared.activate_ubuntu_rootfs();
         }
@@ -48,9 +49,11 @@ impl Session {
 
     /// Install git/curl/ripgrep/node in the live Ubuntu guest.
     pub(super) async fn install_toolchain(&self) {
-        self.emit_notice("ubuntu", true, "Installing guest toolchain…").await;
+        self.emit_notice("ubuntu", true, "Installing guest toolchain…")
+            .await;
         let Some(launcher) = self.shared.launcher() else {
-            self.emit_notice("ubuntu", false, "Shell launcher is not configured").await;
+            self.emit_notice("ubuntu", false, "Shell launcher is not configured")
+                .await;
             return;
         };
         let options = LaunchOptions {
@@ -63,7 +66,8 @@ impl Session {
         let plan = match build_exec_plan(&launcher, &options) {
             Ok(plan) => plan,
             Err(err) => {
-                self.emit_notice("ubuntu", false, format!("Guest setup failed: {err}")).await;
+                self.emit_notice("ubuntu", false, format!("Guest setup failed: {err}"))
+                    .await;
                 return;
             }
         };

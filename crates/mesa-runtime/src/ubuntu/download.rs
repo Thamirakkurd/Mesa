@@ -92,7 +92,9 @@ pub fn verify_sha256(path: &Path, expected: &str) -> Result<(), String> {
     if actual == expected {
         Ok(())
     } else {
-        Err(format!("checksum mismatch: expected {expected}, got {actual}"))
+        Err(format!(
+            "checksum mismatch: expected {expected}, got {actual}"
+        ))
     }
 }
 
@@ -198,7 +200,11 @@ where
     if *from > 0 && response.status() == StatusCode::RANGE_NOT_SATISFIABLE {
         let _ = fs::remove_file(part);
         *from = 0;
-        response = client.get(url).send().await.map_err(|err| err.to_string())?;
+        response = client
+            .get(url)
+            .send()
+            .await
+            .map_err(|err| err.to_string())?;
     }
     if !response.status().is_success() {
         return Err(format!("download HTTP {}", response.status().as_u16()));

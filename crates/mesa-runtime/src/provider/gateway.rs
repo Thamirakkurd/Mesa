@@ -104,14 +104,17 @@ pub fn apply_gateway_headers(spec: &mut HttpRequestSpec, req: &GenerationRequest
         "x-opencode-session".to_owned(),
         opencode_session_uuid(&req.session_id),
     ));
-    spec.headers.push(("user-agent".to_owned(), "mesa-android/0.1".to_owned()));
+    spec.headers
+        .push(("user-agent".to_owned(), "mesa-android/0.1".to_owned()));
     let has_auth = spec
         .headers
         .iter()
         .any(|(name, _)| name.eq_ignore_ascii_case("authorization"));
     if req.provider_id == "opencode" && !req.api_key.is_empty() && !has_auth {
-        spec.headers
-            .push(("authorization".to_owned(), format!("Bearer {}", req.api_key)));
+        spec.headers.push((
+            "authorization".to_owned(),
+            format!("Bearer {}", req.api_key),
+        ));
     }
 }
 
@@ -166,11 +169,19 @@ mod tests {
 
     #[test]
     fn openai_route_carries_gateway_headers() {
-        let req = request("opencode", "https://opencode.ai/zen/go", "deepseek-v4.1-flash");
+        let req = request(
+            "opencode",
+            "https://opencode.ai/zen/go",
+            "deepseek-v4.1-flash",
+        );
         let (adapter, routed) = resolve_adapter(&req).expect("adapter");
         let mut spec = adapter.build_request(&routed).expect("spec");
         apply_gateway_headers(&mut spec, &req);
-        assert!(spec.url.ends_with("/zen/go/v1/chat/completions"), "{}", spec.url);
+        assert!(
+            spec.url.ends_with("/zen/go/v1/chat/completions"),
+            "{}",
+            spec.url
+        );
         assert_eq!(
             header(&spec, "x-opencode-session"),
             Some(opencode_session_uuid("ses-123").as_str())

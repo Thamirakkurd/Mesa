@@ -184,7 +184,10 @@ mod tests {
             version_from_file("ubuntu-base-24.04.1-base-arm64.tar.gz"),
             "24.04.1"
         );
-        assert_eq!(version_from_file("ubuntu-base-24.04-base-arm64.tar.gz"), "24.04");
+        assert_eq!(
+            version_from_file("ubuntu-base-24.04-base-arm64.tar.gz"),
+            "24.04"
+        );
         assert_eq!(version_from_file("unknown.tar.gz"), "24.04");
     }
 }

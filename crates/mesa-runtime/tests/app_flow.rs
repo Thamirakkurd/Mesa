@@ -172,7 +172,10 @@ fn project_create_select_and_delete_round_trip() {
     let project = &created.projects[0];
     assert_eq!(project.name, "My App!");
     assert_eq!(project.root_path, "my-app");
-    assert_eq!(created.active_project_id.as_deref(), Some(project.id.as_str()));
+    assert_eq!(
+        created.active_project_id.as_deref(),
+        Some(project.id.as_str())
+    );
 
     send(
         &daemon,
@@ -213,7 +216,10 @@ fn project_create_select_and_delete_round_trip() {
     );
     let deleted =
         wait_for_snapshot(&transport, |s| s.projects.is_empty(), WAIT).expect("deleted project");
-    assert!(deleted.sessions.iter().all(|session| session.project_id.is_none()));
+    assert!(deleted
+        .sessions
+        .iter()
+        .all(|session| session.project_id.is_none()));
     daemon.shutdown();
 }
 
@@ -330,9 +336,7 @@ fn git_pat_is_persisted_as_a_secret_slot_and_never_echoed() {
         &daemon,
         epoch,
         2,
-        ClientBody::SetGitPat {
-            pat: String::new(),
-        },
+        ClientBody::SetGitPat { pat: String::new() },
     );
     assert!(wait_for_snapshot(&transport, |snapshot| !snapshot.has_git_pat, WAIT).is_some());
     assert!(transport

@@ -91,7 +91,10 @@ mod tests {
         let text = "## main...origin/main\n M a.rs\nA  b.rs\n?? c.rs\n";
         assert_eq!(branch(text).as_deref(), Some("main"));
         assert_eq!(status_counts(text), (2, 1));
-        assert_eq!(recent_commits("abc first\ndef second\n", 1), vec!["abc first"]);
+        assert_eq!(
+            recent_commits("abc first\ndef second\n", 1),
+            vec!["abc first"]
+        );
         assert_eq!(error_detail(text), None);
         assert_eq!(
             error_detail("hint: try later\nfatal: could not read username").as_deref(),

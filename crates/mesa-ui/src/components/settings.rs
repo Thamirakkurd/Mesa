@@ -73,7 +73,11 @@ pub fn ProviderEditor(info: ProviderInfo) -> Element {
     let placeholder = default_base_url(&provider_id);
     let signed_in = gemini && !auth_account.is_empty();
     let configured = signed_in || info.has_api_key;
-    let badge = if configured { "status-badge ok" } else { "status-badge" };
+    let badge = if configured {
+        "status-badge ok"
+    } else {
+        "status-badge"
+    };
     let badge_text = if signed_in {
         "Signed in"
     } else if info.has_api_key {

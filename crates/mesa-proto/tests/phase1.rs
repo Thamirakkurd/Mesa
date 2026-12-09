@@ -394,7 +394,10 @@ fn provider_helpers_recognise_curated_ids() {
     }
     assert!(!is_known_provider(""));
     assert!(!is_known_provider("openrouter"));
-    assert_eq!(SECRET_IDS, ["gemini_oauth", "gemini_oauth_client", "git_pat"]);
+    assert_eq!(
+        SECRET_IDS,
+        ["gemini_oauth", "gemini_oauth_client", "git_pat"]
+    );
     assert!(is_known_secret_id("gemini_oauth"));
     assert!(is_vault_id("gemini"));
     assert!(is_vault_id("git_pat"));

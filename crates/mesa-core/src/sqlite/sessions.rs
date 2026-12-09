@@ -14,7 +14,16 @@ use super::SqliteStore;
 const ACTIVE_SESSION_KEY: &str = "active_session_id";
 
 /// Raw column tuple of one `sessions` row, decoded after reading.
-type RawSession = (String, String, String, String, String, i64, i64, Option<String>);
+type RawSession = (
+    String,
+    String,
+    String,
+    String,
+    String,
+    i64,
+    i64,
+    Option<String>,
+);
 
 /// Read the eight persisted columns without interpreting the thinking tier.
 fn session_row(row: &Row<'_>) -> Result<RawSession, rusqlite::Error> {

@@ -88,7 +88,9 @@ pub async fn google_bearer(
             .map_err(|err| err.without_url().to_string())?;
         let code = response.status().as_u16();
         if !response.status().is_success() {
-            return Err(format!("Google sign-in expired — sign in again (HTTP {code})"));
+            return Err(format!(
+                "Google sign-in expired — sign in again (HTTP {code})"
+            ));
         }
         let refreshed: RefreshResponse = response
             .json()

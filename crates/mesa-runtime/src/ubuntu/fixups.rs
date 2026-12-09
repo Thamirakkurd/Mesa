@@ -25,7 +25,12 @@ echo MESA_TOOLCHAIN_OK
 
 /// Reject an Alpine tree or a truncated extraction before it can be activated.
 pub fn validate_ubuntu_rootfs(root: &Path) -> io::Result<()> {
-    for relative in ["bin/sh", "usr/bin/bash", "etc/os-release", "usr/bin/apt-get"] {
+    for relative in [
+        "bin/sh",
+        "usr/bin/bash",
+        "etc/os-release",
+        "usr/bin/apt-get",
+    ] {
         let path = root.join(relative);
         if !path.exists() {
             return Err(io::Error::new(
@@ -105,7 +110,12 @@ mod tests {
         let root = dir.path();
         let err = validate_ubuntu_rootfs(root).expect_err("empty tree");
         assert_eq!(err.kind(), ErrorKind::InvalidData);
-        for relative in ["bin/sh", "usr/bin/bash", "etc/os-release", "usr/bin/apt-get"] {
+        for relative in [
+            "bin/sh",
+            "usr/bin/bash",
+            "etc/os-release",
+            "usr/bin/apt-get",
+        ] {
             let path = root.join(relative);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(&path, b"x").unwrap();

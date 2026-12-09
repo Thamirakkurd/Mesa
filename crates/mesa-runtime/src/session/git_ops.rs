@@ -13,7 +13,11 @@ impl Session {
     pub(super) async fn set_git_pat(&self, pat: String) {
         let token = pat.trim().to_owned();
         self.shared.set_provider_key("git_pat", &token);
-        if let Err(err) = self.shared.transport.persist_provider_key("git_pat", &token) {
+        if let Err(err) = self
+            .shared
+            .transport
+            .persist_provider_key("git_pat", &token)
+        {
             log::error!("git PAT persistence failed: {err}");
         }
         let message = if token.is_empty() {
@@ -28,7 +32,8 @@ impl Session {
     /// Run one git operation in the active project's guest workspace.
     pub(super) async fn git_command(&self, project_id: String, op: GitOp) {
         let Some(launcher) = self.shared.launcher() else {
-            self.emit_notice("git", false, "Shell launcher is not configured").await;
+            self.emit_notice("git", false, "Shell launcher is not configured")
+                .await;
             return;
         };
         let data = self.load_app_data().await.unwrap_or_default();
@@ -37,7 +42,10 @@ impl Session {
             .into_iter()
             .find(|project| project.id == project_id)
             .map(|project| project.root_path);
-        let token = self.shared.provider_key("git_pat").filter(|value| !value.is_empty());
+        let token = self
+            .shared
+            .provider_key("git_pat")
+            .filter(|value| !value.is_empty());
         let workspace = self.shared.workspace_root();
         let op_name = op.name().to_owned();
         let tx = self.aux_tx.clone();

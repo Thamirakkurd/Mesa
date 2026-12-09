@@ -134,15 +134,26 @@ fn project_crud_and_active_pointer_round_trip() {
     store.create_project(&newer).unwrap();
 
     let listed = store.list_projects().unwrap();
-    assert_eq!(listed.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["b", "a"]);
-    assert_eq!(store.get_project("b").unwrap().unwrap().git_remote, newer.git_remote);
+    assert_eq!(
+        listed.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
+        ["b", "a"]
+    );
+    assert_eq!(
+        store.get_project("b").unwrap().unwrap().git_remote,
+        newer.git_remote
+    );
 
     store.set_active_project(Some("a")).unwrap();
     assert_eq!(store.active_project_id().unwrap().as_deref(), Some("a"));
     store.touch_project("a", 300).unwrap();
     assert_eq!(store.list_projects().unwrap()[0].id, "a");
-    store.update_project_git("a", "https://example.test/a.git", "dev").unwrap();
-    assert_eq!(store.get_project("a").unwrap().unwrap().default_branch, "dev");
+    store
+        .update_project_git("a", "https://example.test/a.git", "dev")
+        .unwrap();
+    assert_eq!(
+        store.get_project("a").unwrap().unwrap().default_branch,
+        "dev"
+    );
 
     assert!(store.delete_project("a").unwrap());
     assert_eq!(store.active_project_id().unwrap(), None);
@@ -179,10 +190,23 @@ fn deleting_a_project_nulls_its_session_links() {
     let mut session = session("s", 200);
     session.project_id = Some("p".to_owned());
     store.create_session(&session).unwrap();
-    assert_eq!(store.get_session("s").unwrap().unwrap().project_id.as_deref(), Some("p"));
+    assert_eq!(
+        store
+            .get_session("s")
+            .unwrap()
+            .unwrap()
+            .project_id
+            .as_deref(),
+        Some("p")
+    );
 
     store.delete_project("p").unwrap();
-    assert!(store.get_session("s").unwrap().unwrap().project_id.is_none());
+    assert!(store
+        .get_session("s")
+        .unwrap()
+        .unwrap()
+        .project_id
+        .is_none());
     let app = store.load_app_data(10, 10).unwrap();
     assert!(app.projects.is_empty());
     assert_eq!(app.active_project_id, None);

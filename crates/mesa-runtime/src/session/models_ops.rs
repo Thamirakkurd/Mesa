@@ -30,7 +30,8 @@ impl Session {
             return;
         };
         if !config.enabled || config.base_url.trim().is_empty() {
-            self.emit_notice("models", false, "Base URL is not set").await;
+            self.emit_notice("models", false, "Base URL is not set")
+                .await;
             return;
         }
         let url = models_url(&provider_id, &config.base_url);
@@ -50,7 +51,10 @@ impl Session {
     /// Apply one background refresh result and republish the app snapshot.
     pub(super) async fn on_aux_event(&mut self, event: AuxEvent) {
         match event {
-            AuxEvent::ModelsRefreshed { provider_id, result } => match result {
+            AuxEvent::ModelsRefreshed {
+                provider_id,
+                result,
+            } => match result {
                 Ok(models) => {
                     let text = format!("{} models available", models.len());
                     self.remote_models.insert(provider_id, models);

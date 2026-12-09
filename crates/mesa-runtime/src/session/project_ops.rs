@@ -69,11 +69,7 @@ impl Session {
     pub(super) async fn active_project_id(&self) -> Option<String> {
         let (reply, receiver) = oneshot::channel();
         self.conv(ConvCmd::GetActiveProject { reply });
-        receiver
-            .await
-            .ok()
-            .and_then(|result| result.ok())
-            .flatten()
+        receiver.await.ok().and_then(|result| result.ok()).flatten()
     }
 
     /// Root directory name of the active project, if one is selected.
