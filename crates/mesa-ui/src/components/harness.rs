@@ -158,8 +158,6 @@ fn HarnessLoginControls(id: HarnessId, login_url: String, has_url: bool) -> Elem
                     if copied() { "Copied" } else { "Copy link" }
                 }
             }
-        } else {
-            p { class: "diag-note", "Starting login…" }
         }
         div { class: "harness-keys",
             if has_url {
