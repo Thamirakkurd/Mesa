@@ -192,7 +192,10 @@ mod tests {
     #[test]
     fn probe_lines_reject_shell_errors_and_keep_versions() {
         let ok = format!("agy 1.2.3\n{SENTINEL}\n");
-        assert_eq!(probe_version_line(ok.as_bytes()).as_deref(), Some("agy 1.2.3"));
+        assert_eq!(
+            probe_version_line(ok.as_bytes()).as_deref(),
+            Some("agy 1.2.3")
+        );
         for bad in [
             format!("{SENTINEL}\n"),
             format!("\n{SENTINEL}\n"),

@@ -79,7 +79,10 @@ mod tests {
     #[test]
     fn strip_ansi_keeps_crlf_line_endings() {
         assert_eq!(strip_ansi("a\r\nb\r\n"), "a\nb\n");
-        assert_eq!(strip_ansi("\x1b[1mfirst\x1b[0m\r\nsecond\r\n"), "first\nsecond\n");
+        assert_eq!(
+            strip_ansi("\x1b[1mfirst\x1b[0m\r\nsecond\r\n"),
+            "first\nsecond\n"
+        );
     }
 
     #[test]

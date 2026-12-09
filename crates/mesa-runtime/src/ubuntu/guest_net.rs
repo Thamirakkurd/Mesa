@@ -191,7 +191,10 @@ mod tests {
         let meta = fs::symlink_metadata(etc.join("resolv.conf")).unwrap();
         assert!(meta.is_file());
         assert!(!meta.file_type().is_symlink());
-        assert_eq!(fs::read_to_string(etc.join("resolv.conf")).unwrap(), RESOLV_CONF);
+        assert_eq!(
+            fs::read_to_string(etc.join("resolv.conf")).unwrap(),
+            RESOLV_CONF
+        );
         assert!(!resolv_conf_needs_repair(root));
         assert!(!ensure_guest_dns(root).unwrap());
     }
@@ -309,7 +312,11 @@ mod tests {
         assert_eq!(events.len(), 4);
         for pair in events.chunks_exact(2) {
             assert!(pair[0].ends_with("-start"), "unexpected event: {}", pair[0]);
-            assert_eq!(pair[1], pair[0].replace("-start", "-end"), "jobs interleaved");
+            assert_eq!(
+                pair[1],
+                pair[0].replace("-start", "-end"),
+                "jobs interleaved"
+            );
         }
         assert!(!jobs.is_busy());
     }
