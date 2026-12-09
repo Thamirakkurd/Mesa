@@ -7,6 +7,7 @@ use mesa_proto::{HarnessId, HarnessLog};
 use tokio::sync::mpsc::UnboundedSender;
 
 use super::ansi::clean_line;
+use super::auth::{parse_status, status_script};
 use super::spec::{install_script, version_script, SENTINEL};
 use crate::session::AuxEvent;
 use crate::shell::{build_exec_plan, GuestExec, LaunchOptions, ShellLauncher};
@@ -47,6 +48,35 @@ pub async fn probe_version(launcher: &ShellLauncher, binary: &str) -> Option<Str
         .ok()?;
         let output = command(&plan).output().ok()?;
         probe_version_line(&output.stdout)
+    })
+    .await
+    .unwrap_or(None)
+}
+
+/// Run the bounded CLI status probe. Unlike `probe_version`, the result is a
+/// tri-state: `None` means inconclusive (never read as authenticated). Output
+/// is internal only and is never forwarded to the UI as a `HarnessLog`.
+pub async fn probe_auth_status(launcher: &ShellLauncher, id: HarnessId) -> Option<bool> {
+    let launcher = launcher.clone();
+    let script = status_script(id);
+    tokio::task::spawn_blocking(move || {
+        let plan = build_exec_plan(
+            &launcher,
+            &LaunchOptions {
+                no_seccomp: false,
+                cols: 80,
+                rows: 24,
+                workspace: None,
+                guest_cwd: Some("/root".to_owned()),
+                exec: Some(GuestExec {
+                    script,
+                    args: Vec::new(),
+                }),
+            },
+        )
+        .ok()?;
+        let output = command(&plan).output().ok()?;
+        parse_status(&output.stdout)
     })
     .await
     .unwrap_or(None)

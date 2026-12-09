@@ -1,11 +1,7 @@
 //! Static, non-secret descriptions of the two hosted CLI harnesses.
 //!
-//! Credential files are probed by existence only — their contents are never
-//! read, logged or sent through a frame.
-
-use std::fs;
-use std::io;
-use std::path::{Path, PathBuf};
+//! On-disk credential detection lives in [`super::auth`]; nothing here reads
+//! credential contents.
 
 use mesa_proto::HarnessId;
 
@@ -19,16 +15,6 @@ const GUEST_BIN_DIR: &str = "/root/.local/bin";
 
 /// Confirm with `agy --help` on device; isolated here so it is easy to swap.
 pub const AGY_PERMISSION_FLAG: &str = "--approval-mode";
-
-/// Agy credential locations are not documented; verify on device. The Mesa
-/// marker is authoritative for our own sign-in flow regardless.
-pub const AGY_CREDENTIAL_CANDIDATES: [&str; 3] = [
-    "root/.config/antigravity/credentials.json",
-    "root/.antigravity/credentials.json",
-    "root/.config/agy/credentials.json",
-];
-
-const CLAUDE_CREDENTIAL: &str = "root/.claude/.credentials.json";
 
 /// Install script for one harness. All output is merged into stdout and the
 /// final sentinel is the success signal (the Android reaper can steal exit codes).
@@ -108,44 +94,6 @@ pub fn login_url_prefixes(id: HarnessId) -> &'static [&'static str] {
     }
 }
 
-/// Mesa's own marker for an agy sign-in (inside the daemon data directory).
-pub fn agy_marker(data_dir: &Path) -> PathBuf {
-    data_dir.join("harness").join("agy.signed_in")
-}
-
-/// Candidate credential paths, by existence only.
-pub fn credential_paths(id: HarnessId, rootfs: &Path, data_dir: &Path) -> Vec<PathBuf> {
-    match id {
-        HarnessId::Claude => vec![rootfs.join(CLAUDE_CREDENTIAL)],
-        HarnessId::Agy => {
-            let mut paths: Vec<PathBuf> = AGY_CREDENTIAL_CANDIDATES
-                .iter()
-                .map(|relative| rootfs.join(relative))
-                .collect();
-            paths.push(agy_marker(data_dir));
-            paths
-        }
-    }
-}
-
-/// True when a credential probe or the agy marker is present.
-pub fn is_signed_in(id: HarnessId, rootfs: &Path, data_dir: &Path) -> bool {
-    credential_paths(id, rootfs, data_dir)
-        .iter()
-        .any(|path| path.exists())
-}
-
-/// Delete local credential state for a harness. Net revocation is performed by
-/// the CLI's own sign-out command, not by Mesa.
-pub fn sign_out(id: HarnessId, rootfs: &Path, data_dir: &Path) -> io::Result<()> {
-    for path in credential_paths(id, rootfs, data_dir) {
-        if path.exists() {
-            fs::remove_file(path)?;
-        }
-    }
-    Ok(())
-}
-
 /// Version probe script; the sentinel is authoritative, not the exit code.
 /// A missing binary exits before the probe command, so no version line is
 /// emitted and `probe_version` reports no version at all.
@@ -161,11 +109,9 @@ pub fn version_script(bin: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
-
     use super::{
-        install_script, is_signed_in, login_script, login_url_prefixes, sign_out, version_script,
-        AGY_PERMISSION_FLAG, SENTINEL,
+        install_script, login_script, login_url_prefixes, version_script, AGY_PERMISSION_FLAG,
+        SENTINEL,
     };
     use mesa_proto::HarnessId;
 
@@ -204,19 +150,5 @@ mod tests {
         let claude = login_url_prefixes(HarnessId::Claude);
         assert!(claude[0].starts_with("https://claude.ai/"));
         assert!(claude[1].starts_with("https://console.anthropic.com/"));
-    }
-
-    #[test]
-    fn credential_probes_use_existence_only() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().join("rootfs");
-        let data = dir.path().join("data");
-        std::fs::create_dir_all(root.join("root/.claude")).unwrap();
-        assert!(!is_signed_in(HarnessId::Claude, &root, &data));
-        std::fs::write(root.join("root/.claude/.credentials.json"), "x").unwrap();
-        assert!(is_signed_in(HarnessId::Claude, &root, &data));
-        sign_out(HarnessId::Claude, &root, &data).unwrap();
-        assert!(!is_signed_in(HarnessId::Claude, &root, &data));
-        assert_eq!(Path::new("/unused").to_str(), Some("/unused"));
     }
 }

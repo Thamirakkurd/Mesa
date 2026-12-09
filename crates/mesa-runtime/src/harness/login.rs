@@ -3,7 +3,6 @@
 //! The browser URL is delivered to the host through an internal actor event;
 //! it is never placed in a control frame or persisted by Mesa.
 
-use std::fs;
 use std::path::Path;
 use std::time::Duration;
 
@@ -11,9 +10,10 @@ use mesa_proto::{HarnessId, HarnessKey, HarnessLog};
 use tokio::sync::mpsc::{self, UnboundedSender};
 
 use crate::harness::ansi::{clean_line, strip_ansi};
+use crate::harness::auth::{is_signed_in, mark_verified};
 use crate::harness::oauth_url::LoginUrlScanner;
 use crate::harness::prompts::PromptAdvancer;
-use crate::harness::spec::{agy_marker, is_signed_in, login_script, login_url_prefixes};
+use crate::harness::spec::{login_script, login_url_prefixes};
 use crate::session::AuxEvent;
 use crate::shell::{default_reap_mode, GuestExec, LaunchOptions, ShellLauncher, ShellSession};
 
@@ -88,13 +88,15 @@ fn open_session(id: HarnessId, launcher: &ShellLauncher) -> Result<ShellSession,
     .map_err(|err| err.to_string())
 }
 
-/// Tear the session down and update Mesa's own sign-in marker.
+/// Tear the session down, then promote the harness to verified when real
+/// on-disk credentials confirm the completed login.
 fn finish_session(session: ShellSession, id: HarnessId, rootfs: &Path, data_dir: &Path) -> bool {
     let _ = tokio::task::block_in_place(|| session.terminate(default_reap_mode()));
-    if id == HarnessId::Agy && is_signed_in(id, rootfs, data_dir) {
-        mark_agy(data_dir);
+    let signed_in = is_signed_in(id, rootfs, data_dir);
+    if signed_in {
+        mark_verified(data_dir, id);
     }
-    is_signed_in(id, rootfs, data_dir)
+    signed_in
 }
 
 /// Owns the per-login scanners and the one-time event channel.
@@ -187,14 +189,6 @@ fn key_bytes(key: HarnessKey) -> Vec<u8> {
         HarnessKey::Right => b"\x1b[C".to_vec(),
         HarnessKey::Tab => b"\t".to_vec(),
     }
-}
-
-fn mark_agy(data_dir: &Path) {
-    let marker = agy_marker(data_dir);
-    if let Some(parent) = marker.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
-    let _ = fs::write(marker, b"1\n");
 }
 
 #[cfg(test)]
