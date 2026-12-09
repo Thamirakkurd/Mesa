@@ -7,13 +7,13 @@
 use mesa_proto::HarnessId;
 
 /// One auto-advance rule. Any lowercase needle in the recent output fires it.
-pub struct PromptRule {
+struct PromptRule {
     pub needles: &'static [&'static str],
     pub reply: &'static [u8],
 }
 
 /// Rules for the initial, safe-to-confirm prompts of each hosted CLI.
-pub fn rules_for(id: HarnessId) -> &'static [PromptRule] {
+fn rules_for(id: HarnessId) -> &'static [PromptRule] {
     match id {
         HarnessId::Agy => &[PromptRule {
             needles: &["select login method", "google oauth"],

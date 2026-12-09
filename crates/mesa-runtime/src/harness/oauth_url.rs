@@ -7,12 +7,12 @@
 use super::ansi::strip_ansi;
 
 /// Longest URL we are willing to hand to the browser.
-pub const MAX_URL_LEN: usize = 4096;
+const MAX_URL_LEN: usize = 4096;
 /// Ring-buffer cap for accumulated raw PTY text.
 const SCAN_LIMIT: usize = 64 * 1024;
 
 /// Characters permitted inside a URL after ANSI and frame cleanup.
-pub fn is_url_char(ch: char) -> bool {
+fn is_url_char(ch: char) -> bool {
     ch.is_ascii_alphanumeric() || "-._~:/?#[]@!$&'()*+,;=%".contains(ch)
 }
 
@@ -31,7 +31,7 @@ fn trim_frame(line: &str) -> &str {
 /// This must run *before* [`strip_ansi`], which discards OSC payloads. A
 /// sequence without its BEL/ST terminator is incomplete and yields nothing so
 /// that a later `push` can retry with the missing bytes.
-pub fn osc8_urls(raw: &str) -> Vec<String> {
+fn osc8_urls(raw: &str) -> Vec<String> {
     const OPEN: &str = "\x1b]8;";
     let mut urls = Vec::new();
     let mut search = 0usize;
@@ -70,8 +70,8 @@ pub fn osc8_urls(raw: &str) -> Vec<String> {
 
 /// Validate one candidate without normalising it: `Url::parse` would
 /// percent-encode characters and invalidate an OAuth signature.
-pub fn validate_login_url(candidate: &str, prefixes: &[&str]) -> Option<String> {
-    let candidate = candidate.trim_end_matches(|ch: char| ch == '.' || ch == ',');
+fn validate_login_url(candidate: &str, prefixes: &[&str]) -> Option<String> {
+    let candidate = candidate.trim_end_matches(['.', ',']);
     if candidate.is_empty()
         || candidate.len() > MAX_URL_LEN
         || !prefixes.iter().any(|prefix| candidate.starts_with(prefix))
@@ -96,7 +96,7 @@ fn prefix_pos(line: &str, prefixes: &[&str]) -> Option<usize> {
 ///
 /// Only lines before the final element of the `'\n'` split are complete; the
 /// final element is the line currently being typed and never terminates a URL.
-pub fn stitch_wrapped_url(clean: &str, prefixes: &[&str]) -> Option<String> {
+fn stitch_wrapped_url(clean: &str, prefixes: &[&str]) -> Option<String> {
     let lines: Vec<&str> = clean.split('\n').collect();
     let complete = lines.len().saturating_sub(1);
     for (index, line) in lines[..complete].iter().enumerate() {

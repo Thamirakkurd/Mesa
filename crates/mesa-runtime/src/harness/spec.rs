@@ -15,7 +15,7 @@ pub const CLAUDE_BIN: &str = "claude";
 
 /// Absolute guest path holding the managed CLI binaries. The login and probe
 /// scripts must not rely on `PATH`, which the guest shell may not have set.
-pub const GUEST_BIN_DIR: &str = "/root/.local/bin";
+const GUEST_BIN_DIR: &str = "/root/.local/bin";
 
 /// Confirm with `agy --help` on device; isolated here so it is easy to swap.
 pub const AGY_PERMISSION_FLAG: &str = "--approval-mode";
