@@ -61,15 +61,36 @@ a dev-dependency) — zero `tokio`, `reqwest` or `jni`.
    symlink is dangling, so `apt-get update` failed with
    `Temporary failure resolving 'ports.ubuntu.com'`. `ubuntu/guest_net.rs`
    unlinks a missing/symlinked/empty `resolv.conf` and writes a real file with
-   `nameserver 8.8.8.8` and `nameserver 1.1.1.1`, writes
-   `etc/apt/apt.conf.d/99mesa-proot`, passes `-o DPkg::Lock::Timeout=60` to
-   `apt-get`, and serializes installs through the `GuestJobs` tokio mutex.
+   `nameserver 8.8.8.8` and `nameserver 1.1.1.1`. The same module now also
+   writes a minimal `/etc/hosts` (`127.0.0.1 localhost` plus the IPv6 loopback
+   aliases) whenever the file is missing, symlinked, unreadable or has no
+   `localhost` mapping in any non-comment line, so CLI OAuth loopback callbacks
+   resolve locally instead of falling through to public DNS. A valid,
+   user-edited `hosts` file is never clobbered. `ensure_guest_network` also
+   writes `etc/apt/apt.conf.d/99mesa-proot`, passes `-o DPkg::Lock::Timeout=60`
+   to `apt-get`, and serializes installs through the `GuestJobs` tokio mutex.
 5. **`/releases/latest` 404 with no non-prerelease release or a private repo.**
    `latest` returns 404 when only prereleases exist or the token cannot see the
    repo. The updater now falls back to `/releases?per_page=1`, reports
    `No published releases yet` when empty, attaches the stored PAT only to
    `api.github.com`, and returns a clear private-repo hint otherwise. CI now
    publishes a non-draft `--latest` release and verifies it after publishing.
+
+The on-device "Antigravity could not reach Google" report came from v5.0.0,
+before the guest DNS fix (item 4) shipped, so it does not reflect the hotfix
+build: it must be re-tested there using the guest-network checks in
+`docs/PHASE3A.md`.
+
+**Pre-push audit (Sections 1–2).** The pre-push audit made three
+behaviour-preserving fixes: the `manual_pattern_char_comparison` clippy warning
+in `harness/oauth_url.rs` (`trim_end_matches(|ch: char| ch == '.' || ch == ',')`
+became `trim_end_matches(['.', ','])`); a duplicate `Starting login…` fallback
+in `mesa-ui/src/components/harness.rs` that repeated the status
+`session/harness_ops.rs` already sets on the same card; and reducing the API
+surface of module-private helpers — `MAX_URL_LEN`, `is_url_char`, `osc8_urls`,
+`validate_login_url`, `stitch_wrapped_url`, `PromptRule`, `rules_for` and
+`GUEST_BIN_DIR` — from `pub` to private so the workspace's `-D warnings` gate
+does not flag them as dead code.
 
 ## 3. Test inventory (mapped to the verification items)
 
@@ -80,7 +101,7 @@ All tests are Rust unit tests in `mesa-runtime` (`cargo test --workspace
 | --- | --- |
 | 1. OSC-8 hyperlink extraction (`\x1b]8;;https://...\x07`) | `harness/oauth_url.rs`: `osc8_links_yield_exact_https_urls`, `incomplete_osc8_waits_for_its_terminator` |
 | 2. Multi-line wrapped Google/Claude OAuth URL stitching across ANSI + box-drawing | `harness/oauth_url.rs`: `wrapped_google_url_stitches_exactly`, `boxed_claude_url_stitches_exactly`, `scanner_waits_for_a_complete_line_before_stitching`, `rejects_embedded_prefixes_and_non_https_schemes`, `oversized_candidates_are_rejected`; `harness/ansi.rs`: `strip_ansi_removes_csi_osc_and_cr_overwrites`, `strip_ansi_keeps_crlf_line_endings` |
-| 3. `resolv.conf` symlink replacement + apt mutex serialization | `ubuntu/guest_net.rs`: `symlinked_resolv_conf_is_replaced_by_a_regular_file`, `empty_resolv_conf_is_repaired_and_valid_file_is_left_alone`, `apt_conf_is_written_once`, `guest_jobs_serialize_installs` |
+| 3. `resolv.conf` symlink replacement, guest `hosts` repair + apt mutex serialization | `ubuntu/guest_net.rs`: `symlinked_resolv_conf_is_replaced_by_a_regular_file`, `empty_resolv_conf_is_repaired_and_valid_file_is_left_alone`, `missing_hosts_is_written_with_localhost`, `valid_hosts_file_is_left_alone`, `symlinked_hosts_is_replaced_by_a_regular_file`, `apt_conf_is_written_once`, `guest_jobs_serialize_installs` |
 | 4. Updater 404 fallback to `/releases?per_page=1` | `update/fetch.rs`: `falls_back_to_release_list_on_404`, `double_404_without_pat_asks_for_one`, `empty_release_list_is_no_releases`, `asset_get_only_sends_pat_to_api_host`; `update/release.rs`: `release_list_skips_empty_and_draft_entries`, `release_list_returns_the_first_published_entry`, `parses_a_marked_release_and_its_assets` |
 
 Supporting coverage for the related fixes: `harness/prompts.rs` (`agy_login_prompt_fires_once`, `split_needle_still_fires`, `claude_theme_and_login_prompts_each_fire_once`, `claude_continue_prompt_fires_once`, `unrelated_output_fires_nothing`) and `bootstrap.rs` (`missing_lib_names_the_native_library`, `current_marker_and_executable_busybox_mean_no_bootstrap`, `needed_rootfs_without_staged_archive_is_an_error`, `staged_rootfs_is_extracted_and_launcher_is_proot`).

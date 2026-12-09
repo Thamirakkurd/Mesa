@@ -72,6 +72,8 @@ pass:
    `99mesa-proot` apt config is present, and install/setup logs no longer spam
    `exec: agy: not found`; **Sign in** stays disabled until the binary is
    installed.
+   - Also inside the guest, `getent hosts localhost` prints `127.0.0.1` (or
+     `::1`), and `agy` no longer reports "could not reach Google".
 3. **Concurrent installs.** Tap **Install / Update** twice in quick succession
    (or on both harnesses at once). The jobs serialize behind the single guest
    mutex: the second waits for the first, and neither fails on

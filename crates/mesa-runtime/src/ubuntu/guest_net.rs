@@ -2,8 +2,10 @@
 //!
 //! Ubuntu Base ships an `etc/resolv.conf` symlink into systemd-resolved, which
 //! does not exist inside PRoot. Without a real file apt cannot resolve the
-//! archive mirror. These helpers run on the host side (plain `std::fs`) before
-//! any guest process is spawned, so no Android API is involved.
+//! archive mirror. Ubuntu Base also ships no usable `/etc/hosts`, so `localhost`
+//! (used by CLI OAuth loopback callbacks) would otherwise fall through to
+//! public DNS. These helpers run on the host side (plain `std::fs`) before any
+//! guest process is spawned, so no Android API is involved.
 
 use std::fs;
 use std::io::{self, ErrorKind};
@@ -14,6 +16,9 @@ use tokio::sync::{Mutex, OwnedMutexGuard};
 
 /// Public resolvers that work from an Android network without a stub listener.
 pub const RESOLV_CONF: &str = "nameserver 8.8.8.8\nnameserver 1.1.1.1\n";
+
+/// Minimal loopback map so guest CLI OAuth callbacks resolve locally.
+const HOSTS: &str = "127.0.0.1 localhost\n::1 localhost ip6-localhost ip6-loopback\n";
 
 /// Keep apt from trying to drop privileges inside PRoot and retry flaky mirrors.
 pub const APT_PROOT_CONF: &str = "APT::Sandbox::User \"root\";\nAcquire::Retries \"3\";\n";
@@ -66,6 +71,57 @@ pub fn ensure_guest_dns(rootfs: &Path) -> io::Result<bool> {
     Ok(true)
 }
 
+/// True when `etc/hosts` must be replaced with a real loopback map.
+fn hosts_needs_repair(rootfs: &Path) -> bool {
+    let path = rootfs.join("etc").join("hosts");
+    let meta = match fs::symlink_metadata(&path) {
+        Ok(meta) => meta,
+        Err(_) => return true,
+    };
+    if !meta.is_file() {
+        return true;
+    }
+    match fs::read_to_string(&path) {
+        Ok(text) => !text.lines().any(|line| {
+            !line.trim_start().starts_with('#')
+                && line
+                    .split_whitespace()
+                    .skip(1)
+                    .any(|field| field == "localhost")
+        }),
+        Err(_) => true,
+    }
+}
+
+/// Replace a missing, symlinked, unreadable or `localhost`-less `etc/hosts`.
+///
+/// Returns true only when the file was actually rewritten. A valid,
+/// user-edited file is never clobbered. The replacement is staged and renamed
+/// so a concurrent shell never observes a partial file.
+pub fn ensure_guest_hosts(rootfs: &Path) -> io::Result<bool> {
+    if !hosts_needs_repair(rootfs) {
+        return Ok(false);
+    }
+    let etc = rootfs.join("etc");
+    fs::create_dir_all(&etc)?;
+    let path = etc.join("hosts");
+    let is_dir = fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_dir());
+    let removed = if is_dir {
+        fs::remove_dir_all(&path)
+    } else {
+        fs::remove_file(&path)
+    };
+    match removed {
+        Ok(()) => {}
+        Err(err) if err.kind() == ErrorKind::NotFound => {}
+        Err(err) => return Err(err),
+    }
+    let staged = etc.join(".hosts.mesa");
+    fs::write(&staged, HOSTS)?;
+    fs::rename(&staged, &path)?;
+    Ok(true)
+}
+
 /// Write the apt sandbox/retry config, but only when its content changed.
 pub fn ensure_apt_proot_conf(rootfs: &Path) -> io::Result<bool> {
     let dir = rootfs.join("etc").join("apt").join("apt.conf.d");
@@ -78,10 +134,13 @@ pub fn ensure_apt_proot_conf(rootfs: &Path) -> io::Result<bool> {
     Ok(true)
 }
 
-/// Apply both guest network fixups. A failure never blocks a shell launch.
+/// Apply all guest network fixups. A failure never blocks a shell launch.
 pub fn ensure_guest_network(rootfs: &Path) {
     if let Err(err) = ensure_guest_dns(rootfs) {
         log::warn!("could not repair guest DNS: {err}");
+    }
+    if let Err(err) = ensure_guest_hosts(rootfs) {
+        log::warn!("could not repair guest hosts: {err}");
     }
     if let Err(err) = ensure_apt_proot_conf(rootfs) {
         log::warn!("could not write guest apt config: {err}");
@@ -111,8 +170,8 @@ mod tests {
     use std::time::Duration;
 
     use super::{
-        ensure_apt_proot_conf, ensure_guest_dns, resolv_conf_needs_repair, GuestJobs, APT_LOCK_OPT,
-        APT_PROOT_CONF, RESOLV_CONF,
+        ensure_apt_proot_conf, ensure_guest_dns, ensure_guest_hosts, hosts_needs_repair,
+        resolv_conf_needs_repair, GuestJobs, APT_LOCK_OPT, APT_PROOT_CONF, HOSTS, RESOLV_CONF,
     };
 
     #[test]
@@ -154,6 +213,51 @@ mod tests {
         assert!(!resolv_conf_needs_repair(root));
         assert!(!ensure_guest_dns(root).unwrap());
         assert_eq!(fs::read_to_string(&path).unwrap(), "nameserver 1.2.3.4\n");
+    }
+
+    #[test]
+    fn missing_hosts_is_written_with_localhost() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let path = root.join("etc/hosts");
+
+        assert!(hosts_needs_repair(root));
+        assert!(ensure_guest_hosts(root).unwrap());
+        assert_eq!(fs::read_to_string(&path).unwrap(), HOSTS);
+        assert!(!hosts_needs_repair(root));
+        assert!(!ensure_guest_hosts(root).unwrap());
+    }
+
+    #[test]
+    fn valid_hosts_file_is_left_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let etc = root.join("etc");
+        fs::create_dir_all(&etc).unwrap();
+        let path = etc.join("hosts");
+        let original = "10.0.0.5 myhost\n127.0.0.1 localhost\n";
+        fs::write(&path, original).unwrap();
+
+        assert!(!hosts_needs_repair(root));
+        assert!(!ensure_guest_hosts(root).unwrap());
+        assert_eq!(fs::read_to_string(&path).unwrap(), original);
+    }
+
+    #[test]
+    fn symlinked_hosts_is_replaced_by_a_regular_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let etc = root.join("etc");
+        fs::create_dir_all(&etc).unwrap();
+        std::os::unix::fs::symlink("../etc/hostname", etc.join("hosts")).unwrap();
+
+        assert!(hosts_needs_repair(root));
+        assert!(ensure_guest_hosts(root).unwrap());
+        let meta = fs::symlink_metadata(etc.join("hosts")).unwrap();
+        assert!(meta.is_file());
+        assert!(!meta.file_type().is_symlink());
+        assert_eq!(fs::read_to_string(etc.join("hosts")).unwrap(), HOSTS);
+        assert!(!ensure_guest_hosts(root).unwrap());
     }
 
     #[test]
