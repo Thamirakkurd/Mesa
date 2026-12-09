@@ -17,7 +17,7 @@ pub fn strip_ansi(text: &str) -> String {
         match chars.peek().copied() {
             Some('[') => {
                 chars.next();
-                while let Some(value) = chars.next() {
+                for value in chars.by_ref() {
                     if ('@'..='~').contains(&value) {
                         break;
                     }
@@ -25,7 +25,7 @@ pub fn strip_ansi(text: &str) -> String {
             }
             Some(']') => {
                 chars.next();
-                while let Some(value) = chars.next() {
+                for value in chars.by_ref() {
                     if value == '\x07' {
                         break;
                     }

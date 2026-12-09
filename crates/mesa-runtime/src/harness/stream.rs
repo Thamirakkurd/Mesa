@@ -277,7 +277,7 @@ mod tests {
     #[test]
     fn agy_parser_covers_deltas_tools_results_and_auth() {
         let mut parser = AgyParser;
-        let events = events(
+        let got = events(
             &mut parser,
             &[
                 r#"{"type":"init","session_id":"a-1"}"#,
@@ -286,17 +286,17 @@ mod tests {
                 r#"{"type":"result","result":"ok","usage":{"input_tokens":1}}"#,
             ],
         );
-        assert_eq!(events[0], HarnessEvent::SessionId("a-1".to_owned()));
-        assert_eq!(events[1], HarnessEvent::Text("hi".to_owned()));
-        assert!(matches!(events[2], HarnessEvent::Activity(ref a) if a.contains("Bash")));
+        assert_eq!(got[0], HarnessEvent::SessionId("a-1".to_owned()));
+        assert_eq!(got[1], HarnessEvent::Text("hi".to_owned()));
+        assert!(matches!(got[2], HarnessEvent::Activity(ref a) if a.contains("Bash")));
         assert_eq!(
-            events[3],
+            got[3],
             HarnessEvent::Usage {
                 input: Some(1),
                 output: None
             }
         );
-        assert_eq!(events[4], HarnessEvent::Done);
+        assert_eq!(got[4], HarnessEvent::Done);
         let auth = events(
             &mut parser,
             &[r#"{"type":"result","result":"invalid api key","is_error":true}"#],

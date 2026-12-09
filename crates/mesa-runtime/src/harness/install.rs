@@ -13,7 +13,7 @@ use crate::shell::{build_exec_plan, GuestExec, LaunchOptions, ShellLauncher};
 use crate::ubuntu::cstrings_to_args;
 
 /// Install or upgrade one harness. Returns true only on the in-band sentinel.
-pub async fn install(
+pub(crate) async fn install(
     id: HarnessId,
     launcher: &ShellLauncher,
     tx: UnboundedSender<AuxEvent>,

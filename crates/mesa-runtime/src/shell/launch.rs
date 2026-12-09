@@ -138,6 +138,7 @@ pub fn build_exec_plan(l: &ShellLauncher, o: &LaunchOptions) -> io::Result<ExecP
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_proot_plan(
     proot: &Path,
     loader: &Path,

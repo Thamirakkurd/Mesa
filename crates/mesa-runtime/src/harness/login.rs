@@ -26,7 +26,7 @@ pub enum LoginCommand {
 }
 
 /// Spawn a managed login session and return its command channel.
-pub fn start_login(
+pub(crate) fn start_login(
     id: HarnessId,
     launcher: &ShellLauncher,
     rootfs: &Path,
