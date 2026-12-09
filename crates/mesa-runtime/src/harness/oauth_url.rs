@@ -87,8 +87,12 @@ fn validate_login_url(candidate: &str, prefixes: &[&str]) -> Option<String> {
 
 /// Byte offset of the earliest allowed prefix that starts a URL token.
 fn prefix_pos(line: &str, prefixes: &[&str]) -> Option<usize> {
-    let pos = prefixes.iter().filter_map(|prefix| line.find(prefix)).min()?;
-    let boundary = pos == 0 || line[..pos].chars().last().is_some_and(|ch| !is_url_char(ch));
+    let pos = prefixes
+        .iter()
+        .filter_map(|prefix| line.find(prefix))
+        .min()?;
+    let prev = line[..pos].chars().next_back();
+    let boundary = pos == 0 || prev.is_some_and(|ch| !is_url_char(ch));
     boundary.then_some(pos)
 }
 

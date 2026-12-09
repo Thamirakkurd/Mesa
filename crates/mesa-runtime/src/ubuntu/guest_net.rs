@@ -83,11 +83,11 @@ fn hosts_needs_repair(rootfs: &Path) -> bool {
     }
     match fs::read_to_string(&path) {
         Ok(text) => !text.lines().any(|line| {
-            !line.trim_start().starts_with('#')
-                && line
-                    .split_whitespace()
-                    .skip(1)
-                    .any(|field| field == "localhost")
+            let entry = line.split('#').next().unwrap_or("");
+            entry
+                .split_whitespace()
+                .skip(1)
+                .any(|field| field == "localhost")
         }),
         Err(_) => true,
     }
@@ -241,6 +241,20 @@ mod tests {
         assert!(!hosts_needs_repair(root));
         assert!(!ensure_guest_hosts(root).unwrap());
         assert_eq!(fs::read_to_string(&path).unwrap(), original);
+    }
+
+    #[test]
+    fn inline_comment_cannot_spoof_localhost() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let etc = root.join("etc");
+        fs::create_dir_all(&etc).unwrap();
+        let path = etc.join("hosts");
+        fs::write(&path, "10.0.0.5 myhost # localhost\n").unwrap();
+
+        assert!(hosts_needs_repair(root));
+        assert!(ensure_guest_hosts(root).unwrap());
+        assert_eq!(fs::read_to_string(&path).unwrap(), HOSTS);
     }
 
     #[test]

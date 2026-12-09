@@ -131,11 +131,7 @@ fn progress_sender(
         };
         if percent != last {
             last = percent;
-            let mut status = staged(
-                &base,
-                UpdateStage::Downloading,
-                "Downloading update",
-            );
+            let mut status = staged(&base, UpdateStage::Downloading, "Downloading update");
             status.bytes_done = done;
             status.bytes_total = total;
             status.percent = percent;
@@ -172,11 +168,7 @@ impl Session {
                     let _ = tx.send(AuxEvent::UpdateRelease(Some(rel)));
                 }
                 Ok(ReleaseLookup::NoReleases) => {
-                    let status = staged(
-                        &base,
-                        UpdateStage::UpToDate,
-                        "No published releases yet",
-                    );
+                    let status = staged(&base, UpdateStage::UpToDate, "No published releases yet");
                     let _ = tx.send(AuxEvent::Update(status));
                     let _ = tx.send(AuxEvent::UpdateRelease(None));
                 }
