@@ -136,7 +136,8 @@ impl AppModel {
     /// redraw shows one clean frame instead of stacking duplicate screens.
     pub fn push_harness_log(&mut self, log: HarnessLog) {
         if log.screen {
-            self.harness_log.retain(|entry| entry.id != log.id || !entry.screen);
+            let id = log.id;
+            self.harness_log.retain(|e| e.id != id || !e.screen);
         }
         self.harness_log.push(log);
         if self.harness_log.len() > 200 {

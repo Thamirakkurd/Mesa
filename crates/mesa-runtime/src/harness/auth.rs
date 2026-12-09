@@ -141,7 +141,9 @@ pub fn claude_state_has_account(rootfs: &Path) -> bool {
 
 /// Mesa's own post-verification marker, keyed by harness id.
 pub fn verified_marker(data_dir: &Path, id: HarnessId) -> PathBuf {
-    data_dir.join("harness").join(format!("{}.verified", id.as_str()))
+    data_dir
+        .join("harness")
+        .join(format!("{}.verified", id.as_str()))
 }
 
 /// Marker written by the old in-app `agy` login flow; still honoured so an
@@ -152,7 +154,9 @@ pub fn legacy_signed_in_marker(data_dir: &Path) -> PathBuf {
 
 /// Written on explicit sign-out so Claude's state file cannot revive auth.
 pub fn signed_out_tombstone(data_dir: &Path, id: HarnessId) -> PathBuf {
-    data_dir.join("harness").join(format!("{}.signed_out", id.as_str()))
+    data_dir
+        .join("harness")
+        .join(format!("{}.signed_out", id.as_str()))
 }
 
 /// Record a confirmed sign-in; best-effort on every filesystem step.

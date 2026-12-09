@@ -242,7 +242,8 @@ mod tests {
         assert_eq!(frames(&mut rx), vec![prompt]);
 
         // The CLI paints the identical screen again after a keystroke.
-        driver.screen.feed("\x1b[2J\x1b[HSelect login method:\n> 1. Google OAuth");
+        let redraw = format!("\x1b[2J\x1b[H{prompt}");
+        driver.screen.feed(&redraw);
         assert_eq!(driver.render_tick(), None);
         assert!(frames(&mut rx).is_empty());
         assert_eq!(driver.screen.frame(40, 300), prompt);
