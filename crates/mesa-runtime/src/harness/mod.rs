@@ -11,8 +11,8 @@ mod run;
 mod spec;
 mod stream;
 
-pub use install::{install, probe_version};
-pub use login::{start_login, LoginCommand};
+pub(crate) use install::{install, probe_version};
+pub(crate) use login::{start_login, LoginCommand};
 pub use run::{agy_args, claude_args, run, HarnessRun};
 pub use spec::{
     credential_paths, is_signed_in, sign_out, AGY_BIN, AGY_PERMISSION_FLAG, CLAUDE_BIN, SENTINEL,
