@@ -176,58 +176,97 @@ fn claude_delta(value: &Value) -> Vec<HarnessEvent> {
     }
 }
 
-/// Antigravity CLI `stream-json` events. The schema is tolerant because it is
-/// not yet documented; the real flags and fields are verified on device.
+/// Antigravity CLI (`agy` 1.5.27) `stream-json`, verified on device:
+/// `{"event":"init"|"step_update"|"result","<event>":{…}}`.
 #[derive(Debug, Default)]
-pub struct AgyParser;
+pub struct AgyParser {
+    conversation: Option<String>,
+    streamed: bool,
+}
 
 impl HarnessParser for AgyParser {
     fn on_line(&mut self, line: &str) -> Vec<HarnessEvent> {
         let Ok(value) = serde_json::from_str::<Value>(line) else {
             return Vec::new();
         };
-        let kind = value
-            .get("type")
-            .or_else(|| value.get("event"))
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        match kind {
-            "init" => string(&value, "session_id")
-                .map(HarnessEvent::SessionId)
+        let null = Value::Null;
+        let kind = string(&value, "event").unwrap_or_default();
+        match kind.as_str() {
+            "init" => self
+                .conversation(string(&value, "conversation_id"))
                 .into_iter()
                 .collect(),
-            "step_update" => agy_step(&value),
-            "result" => result_event(&value),
+            "step_update" => self.step(value.get("step_update").unwrap_or(&null)),
+            "result" => self.result(value.get("result").unwrap_or(&null)),
             _ => Vec::new(),
         }
     }
 }
 
-fn agy_step(value: &Value) -> Vec<HarnessEvent> {
-    let Some(delta) = value.get("delta").or_else(|| value.get("update")) else {
-        return Vec::new();
-    };
-    let kind = delta
-        .get("type")
-        .or_else(|| delta.get("kind"))
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    if kind.contains("tool") || delta.get("name").is_some() || delta.get("tool_call").is_some() {
-        let name = string(delta, "name")
-            .or_else(|| string(delta, "tool"))
-            .unwrap_or_else(|| "tool".to_owned());
-        return vec![HarnessEvent::Activity(format!("▸ {name}"))];
+impl AgyParser {
+    /// Emit one `SessionId` per run: both `init` and `result` carry the same id.
+    fn conversation(&mut self, id: Option<String>) -> Option<HarnessEvent> {
+        let id = id?;
+        if self.conversation.as_deref() == Some(id.as_str()) {
+            return None;
+        }
+        self.conversation = Some(id.clone());
+        Some(HarnessEvent::SessionId(id))
     }
-    if kind == "text_delta" || kind == "text" || delta.get("text").is_some() {
-        let text = string(delta, "text")
-            .or_else(|| string(delta, "text_delta"))
-            .or_else(|| string(delta, "delta"))
-            .unwrap_or_default();
-        if !text.is_empty() {
-            return vec![HarnessEvent::Text(text)];
+
+    fn step(&mut self, step: &Value) -> Vec<HarnessEvent> {
+        let step_type = string(step, "step_type").unwrap_or_default();
+        let state = string(step, "state").unwrap_or_default();
+        match step_type.as_str() {
+            "agent_response" => {
+                if let Some(text) = string(step, "text_delta") {
+                    self.streamed = true;
+                    vec![HarnessEvent::Text(text)]
+                } else {
+                    Vec::new()
+                }
+            }
+            "" | "user_input" => Vec::new(),
+            other if state.eq_ignore_ascii_case("DONE") => {
+                vec![HarnessEvent::Activity(format!("▸ {other}"))]
+            }
+            _ => Vec::new(),
         }
     }
-    Vec::new()
+
+    fn result(&mut self, result: &Value) -> Vec<HarnessEvent> {
+        let mut out = Vec::new();
+        if let Some(id) = self.conversation(string(result, "conversation_id")) {
+            out.push(id);
+        }
+        let status = string(result, "status").unwrap_or_default();
+        if status.eq_ignore_ascii_case("SUCCESS") {
+            if !self.streamed {
+                if let Some(response) = string(result, "response") {
+                    out.push(HarnessEvent::Text(response));
+                }
+            }
+            let (input, output) = usage(result);
+            out.extend(terminal(String::new(), false, input, output));
+        } else {
+            out.extend(terminal(agy_error_text(result, &status), true, None, None));
+        }
+        out
+    }
+}
+
+/// Prefer an explicit error, then a nested `error.message`, then the response.
+fn agy_error_text(result: &Value, status: &str) -> String {
+    string(result, "error")
+        .or_else(|| result.get("error").and_then(|err| string(err, "message")))
+        .or_else(|| string(result, "response"))
+        .unwrap_or_else(|| {
+            if status.is_empty() {
+                "agy result had no status".to_owned()
+            } else {
+                format!("agy reported status {status}")
+            }
+        })
 }
 
 #[cfg(test)]
@@ -274,34 +313,95 @@ mod tests {
         assert!(matches!(failed[0], HarnessEvent::AuthRequired(_)));
     }
 
+// Byte-for-byte NDJSON captured on device from
+// `agy -p "Hi" --output-format stream-json` inside Mesa's PRoot.
+const AGY_1_5_27_FIXTURE: &str = r#"{"event":"init","conversation_id":"aac7e570-a9e3-4ff4-a2cd-758f788660db","init":{"cwd":"/workspace","tools":["view_file","write_to_file"],"permission_mode":"request-review"}}
+{"event":"step_update","step_update":{"conversation_id":"aac7e570-a9e3-4ff4-a2cd-758f788660db","step_index":0,"state":"DONE","step_type":"user_input"}}
+{"event":"step_update","step_update":{"conversation_id":"aac7e570-a9e3-4ff4-a2cd-758f788660db","step_index":1,"state":"ACTIVE","step_type":"agent_response","text_delta":"Hi! How can I help you t"}}
+{"event":"step_update","step_update":{"conversation_id":"aac7e570-a9e3-4ff4-a2cd-758f788660db","step_index":1,"state":"ACTIVE","step_type":"agent_response","text_delta":"oday?"}}
+{"event":"step_update","step_update":{"conversation_id":"aac7e570-a9e3-4ff4-a2cd-758f788660db","step_index":1,"state":"DONE","step_type":"agent_response","text_delta":"\n","duration_seconds":2.92034078,"usage":{"input_tokens":9827,"output_tokens":26,"thinking_tokens":16,"cache_read_tokens":0,"total_tokens":9853}}}
+{"event":"result","result":{"conversation_id":"aac7e570-a9e3-4ff4-a2cd-758f788660db","status":"SUCCESS","response":"Hi! How can I help you today?\n","duration_seconds":2.977732187,"num_turns":1,"usage":{"input_tokens":9827,"output_tokens":26,"thinking_tokens":16,"cache_read_tokens":0,"total_tokens":9853}}}
+"#;
+
     #[test]
-    fn agy_parser_covers_deltas_tools_results_and_auth() {
-        let mut parser = AgyParser;
-        let got = events(
+    fn agy_parser_matches_verified_1_5_27_fixture() {
+        let mut parser = AgyParser::default();
+        let lines = AGY_1_5_27_FIXTURE.lines().collect::<Vec<_>>();
+        assert_eq!(lines.len(), 6);
+        let got = events(&mut parser, &lines);
+
+        assert_eq!(
+            got.first(),
+            Some(&HarnessEvent::SessionId(
+                "aac7e570-a9e3-4ff4-a2cd-758f788660db".to_owned()
+            ))
+        );
+        assert_eq!(
+            got.iter()
+                .filter(|event| matches!(event, HarnessEvent::SessionId(_)))
+                .count(),
+            1
+        );
+        let streamed = got
+            .iter()
+            .filter_map(|event| match event {
+                HarnessEvent::Text(text) => Some(text.as_str()),
+                _ => None,
+            })
+            .collect::<String>();
+        assert_eq!(streamed, "Hi! How can I help you today?\n");
+        assert!(got.contains(&HarnessEvent::Usage {
+            input: Some(9827),
+            output: Some(26),
+        }));
+        assert_eq!(got.last(), Some(&HarnessEvent::Done));
+        assert!(!got.iter().any(|event| matches!(
+            event,
+            HarnessEvent::Error(_) | HarnessEvent::AuthRequired(_)
+        )));
+    }
+
+    #[test]
+    fn agy_result_only_falls_back_and_reports_errors() {
+        let mut parser = AgyParser::default();
+        let success = events(
             &mut parser,
             &[
-                r#"{"type":"init","session_id":"a-1"}"#,
-                r#"{"type":"step_update","delta":{"type":"text_delta","text":"hi"}}"#,
-                r#"{"type":"step_update","delta":{"kind":"tool_call","name":"Bash"}}"#,
-                r#"{"type":"result","result":"ok","usage":{"input_tokens":1}}"#,
+                r#"{"event":"result","result":{"conversation_id":"c-1","status":"SUCCESS","response":"done\n"}}"#,
             ],
         );
-        assert_eq!(got[0], HarnessEvent::SessionId("a-1".to_owned()));
-        assert_eq!(got[1], HarnessEvent::Text("hi".to_owned()));
-        assert!(matches!(got[2], HarnessEvent::Activity(ref a) if a.contains("Bash")));
         assert_eq!(
-            got[3],
-            HarnessEvent::Usage {
-                input: Some(1),
-                output: None
-            }
+            success,
+            vec![
+                HarnessEvent::SessionId("c-1".to_owned()),
+                HarnessEvent::Text("done\n".to_owned()),
+                HarnessEvent::Done,
+            ]
         );
-        assert_eq!(got[4], HarnessEvent::Done);
+
+        let mut parser = AgyParser::default();
+        let failed = events(
+            &mut parser,
+            &[r#"{"event":"result","result":{"status":"ERROR","error":"quota exceeded"}}"#],
+        );
+        assert_eq!(failed, vec![HarnessEvent::Error("quota exceeded".to_owned())]);
+
+        let mut parser = AgyParser::default();
         let auth = events(
             &mut parser,
-            &[r#"{"type":"result","result":"invalid api key","is_error":true}"#],
+            &[r#"{"event":"result","result":{"status":"ERROR","error":"Not logged in"}}"#],
         );
-        assert!(matches!(auth[0], HarnessEvent::AuthRequired(_)));
+        assert!(matches!(auth.first(), Some(HarnessEvent::AuthRequired(_))));
+
+        let mut parser = AgyParser::default();
+        let activity = events(
+            &mut parser,
+            &[r#"{"event":"step_update","step_update":{"state":"DONE","step_type":"tool_call"}}"#],
+        );
+        assert!(matches!(
+            activity.first(),
+            Some(HarnessEvent::Activity(text)) if text.contains("tool_call")
+        ));
     }
 
     #[test]

@@ -170,6 +170,16 @@ CREATE TABLE IF NOT EXISTS harness_sessions(
 );
 "#;
 
+/// Idempotent V6 migration: non-secret per-harness CLI preferences.
+pub const MIGRATION_V6: &str = r#"
+CREATE TABLE IF NOT EXISTS harness_prefs(
+  harness TEXT PRIMARY KEY,
+  permission_mode TEXT NOT NULL DEFAULT '',
+  model_override TEXT NOT NULL DEFAULT '',
+  updated_at_ms INTEGER NOT NULL
+);
+"#;
+
 pub const INSERT_SESSION: &str = concat!(
     "INSERT INTO sessions(id,title,provider_id,model_id,thinking_level,",
     "created_at_ms,updated_at_ms,project_id) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
@@ -300,4 +310,14 @@ pub const UPSERT_HARNESS_SESSION: &str = concat!(
     "VALUES(?1,?2,?3,?4) ",
     "ON CONFLICT(session_id) DO UPDATE SET harness=excluded.harness, ",
     "cli_session_id=excluded.cli_session_id, updated_at_ms=excluded.updated_at_ms",
+);
+
+pub const SELECT_HARNESS_PREFS: &str =
+    "SELECT harness,permission_mode,model_override FROM harness_prefs ORDER BY harness";
+
+pub const UPSERT_HARNESS_PREF: &str = concat!(
+    "INSERT INTO harness_prefs(harness,permission_mode,model_override,updated_at_ms) ",
+    "VALUES(?1,?2,?3,?4) ",
+    "ON CONFLICT(harness) DO UPDATE SET permission_mode=excluded.permission_mode, ",
+    "model_override=excluded.model_override, updated_at_ms=excluded.updated_at_ms",
 );

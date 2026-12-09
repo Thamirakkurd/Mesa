@@ -4,8 +4,9 @@
 //! `waitpid(-1)` reaper can collect a child's status first, so exit codes are
 //! deliberately not used to decide success.
 
+use std::os::unix::process::ExitStatusExt;
 use std::path::PathBuf;
-use std::process::Stdio;
+use std::process::{ExitStatus, Stdio};
 use std::time::Duration;
 
 use mesa_proto::{HarnessId, MessageStatus, AUTH_REQUIRED_PREFIX};
@@ -16,14 +17,14 @@ use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 
 use super::ansi::strip_ansi;
-use super::spec::AGY_PERMISSION_FLAG;
+use super::spec::{agy_mode_flag, AGY_RESUME_FLAG};
 use super::stream::{is_auth_error, AgyParser, ClaudeParser, HarnessEvent, HarnessParser};
 use crate::generation::{GenEvent, GenEventKind};
 use crate::shell::{build_exec_plan, GuestExec, LaunchOptions, ShellLauncher};
 use crate::ubuntu::cstrings_to_args;
 
-const STDERR_LIMIT: usize = 4096;
-const ERROR_LIMIT: usize = 320;
+const TAIL_LIMIT: usize = 2048;
+const ERROR_LIMIT: usize = 600;
 const EXEC_SCRIPT: &str = "unset ANTHROPIC_API_KEY; exec \"$@\"";
 
 /// Everything needed to run one headless CLI turn. No API key is carried.
@@ -65,8 +66,14 @@ pub fn claude_args(prompt: &str, model: &str, mode: &str, resume: Option<&str>) 
     args
 }
 
-/// Antigravity argv; the permission flag is isolated in `spec.rs`.
-pub fn agy_args(prompt: &str, model: &str, mode: &str) -> Vec<String> {
+/// Antigravity argv: verified `agy` 1.5.27 flags only. The prompt stays one
+/// element immediately after `-p`; no Claude-only flag is ever passed.
+pub fn agy_args(
+    prompt: &str,
+    model: &str,
+    mode: &str,
+    resume: Option<&str>,
+) -> Vec<String> {
     let mut args = vec![
         "agy".to_owned(),
         "-p".to_owned(),
@@ -75,10 +82,12 @@ pub fn agy_args(prompt: &str, model: &str, mode: &str) -> Vec<String> {
         "stream-json".to_owned(),
     ];
     push_model(&mut args, model);
-    let mode = mode.trim();
-    if !mode.is_empty() {
-        args.push(AGY_PERMISSION_FLAG.to_owned());
-        args.push(mode.to_owned());
+    if let Some(flag) = agy_mode_flag(mode) {
+        args.push(flag.to_owned());
+    }
+    if let Some(id) = resume.filter(|id| !id.trim().is_empty()) {
+        args.push(AGY_RESUME_FLAG.to_owned());
+        args.push(id.to_owned());
     }
     args
 }
@@ -118,7 +127,12 @@ pub async fn run(run: HarnessRun) {
 
 fn command(run: &HarnessRun) -> Result<Command, String> {
     let args = match run.id {
-        HarnessId::Agy => agy_args(&run.prompt, &run.model, &run.permission_mode),
+        HarnessId::Agy => agy_args(
+            &run.prompt,
+            &run.model,
+            &run.permission_mode,
+            run.resume.as_deref(),
+        ),
         HarnessId::Claude => claude_args(
             &run.prompt,
             &run.model,
@@ -164,6 +178,10 @@ struct Outcome {
     cancelled: bool,
     input: Option<u32>,
     output: Option<u32>,
+    /// Human-readable wait result, captured even when `reap` stole the status.
+    exit: Option<String>,
+    /// Last non-JSON stdout lines, bounded to [`TAIL_LIMIT`] bytes.
+    stdout_tail: String,
 }
 
 impl Outcome {
@@ -182,7 +200,7 @@ async fn pump(
     pgid: libc::pid_t,
 ) -> Outcome {
     let mut parser: Box<dyn HarnessParser + Send> = match run.id {
-        HarnessId::Agy => Box::new(AgyParser),
+        HarnessId::Agy => Box::new(AgyParser::default()),
         HarnessId::Claude => Box::new(ClaudeParser),
     };
     let mut lines = BufReader::new(stdout).lines();
@@ -201,13 +219,19 @@ async fn pump(
                 Err(_) => break,
             },
         };
+        // Keep CLI diagnostics that were not NDJSON so a failed turn can show
+        // the real reason instead of a generic "no result" message.
+        if !line.trim_start().starts_with('{') {
+            push_tail(&mut outcome.stdout_tail, &line);
+        }
         for event in parser.on_line(&line) {
             apply_event(run, &mut outcome, event);
         }
     }
     if !outcome.cancelled {
         // ECHILD from the Android reaper is fine; the result event decides.
-        let _ = timeout(Duration::from_secs(3), child.wait()).await;
+        let waited = timeout(Duration::from_secs(3), child.wait()).await.ok();
+        outcome.exit = Some(describe_exit(waited));
     }
     outcome
 }
@@ -276,14 +300,14 @@ fn signal(pgid: libc::pid_t, sig: libc::c_int) {
 
 async fn read_stderr(mut reader: ChildStderr) -> String {
     let mut buf = Vec::new();
-    let mut tail = [0_u8; 4096];
+    let mut tail = [0_u8; 2048];
     loop {
         match reader.read(&mut tail).await {
             Ok(0) | Err(_) => break,
             Ok(n) => {
                 buf.extend_from_slice(&tail[..n]);
-                if buf.len() > STDERR_LIMIT {
-                    let excess = buf.len() - STDERR_LIMIT;
+                if buf.len() > TAIL_LIMIT {
+                    let excess = buf.len() - TAIL_LIMIT;
                     buf.drain(..excess);
                 }
             }
@@ -292,49 +316,119 @@ async fn read_stderr(mut reader: ChildStderr) -> String {
     String::from_utf8_lossy(&buf).into_owned()
 }
 
+/// Human-readable outcome of `wait()`, including the reaper-stole-status case.
+fn describe_exit(waited: Option<std::io::Result<ExitStatus>>) -> String {
+    match waited {
+        Some(Ok(status)) => {
+            if let Some(code) = status.code() {
+                format!("exit code {code}")
+            } else if let Some(signal) = status.signal() {
+                format!("signal {signal}")
+            } else {
+                "exit status already reaped".to_owned()
+            }
+        }
+        Some(Err(_)) => "exit status already reaped".to_owned(),
+        None => "still running after stdout closed".to_owned(),
+    }
+}
+
+/// Last `limit` bytes, advancing past a split UTF-8 sequence if necessary.
+fn last_bytes(text: &str, limit: usize) -> &str {
+    if text.len() <= limit {
+        return text;
+    }
+    let mut cut = text.len() - limit;
+    while !text.is_char_boundary(cut) {
+        cut += 1;
+    }
+    &text[cut..]
+}
+
+fn push_tail(tail: &mut String, line: &str) {
+    tail.push_str(line);
+    tail.push('\n');
+    let keep = last_bytes(tail, TAIL_LIMIT).len();
+    tail.drain(..tail.len() - keep);
+}
+
+/// A missing `result` event is never reported bare: attach the exit status and
+/// the last 2 KB of sanitised stderr/stdout so the real CLI error is visible.
+fn failure_text(id: HarnessId, outcome: &Outcome, stderr: &str) -> String {
+    let mut text = format!(
+        "{} exited ({}) without a result event.",
+        id.as_str(),
+        outcome.exit.as_deref().unwrap_or("status unknown")
+    );
+    for (label, source) in [("stderr", stderr), ("stdout", outcome.stdout_tail.as_str())] {
+        let cleaned = strip_ansi(source);
+        let tail = last_bytes(cleaned.trim(), TAIL_LIMIT);
+        if !tail.is_empty() {
+            text.push('\n');
+            text.push_str(label);
+            text.push_str(":\n");
+            text.push_str(tail);
+        }
+    }
+    text
+}
+
 fn short(text: &str) -> String {
-    strip_ansi(text)
-        .lines()
-        .next()
-        .unwrap_or_default()
-        .chars()
-        .take(ERROR_LIMIT)
-        .collect()
+    strip_ansi(text).trim().chars().take(ERROR_LIMIT).collect()
+}
+
+/// Decide the terminal state without emitting anything; a SUCCESS result wins
+/// over a non-zero teardown exit because the NDJSON event is authoritative.
+fn classify(id: HarnessId, outcome: &Outcome, stderr: &str) -> (MessageStatus, Option<String>) {
+    if outcome.cancelled {
+        return (MessageStatus::Cancelled, None);
+    }
+    if outcome.auth.is_some() || (!outcome.done && is_auth_error(stderr)) {
+        return (
+            MessageStatus::Error,
+            Some(format!(
+                "{}{} CLI sign-in expired; use Re-authenticate.",
+                AUTH_REQUIRED_PREFIX,
+                id.as_str()
+            )),
+        );
+    }
+    if let Some(err) = &outcome.error {
+        return (MessageStatus::Error, Some(short(err)));
+    }
+    if !outcome.done {
+        return (
+            MessageStatus::Error,
+            Some(failure_text(id, outcome, stderr)),
+        );
+    }
+    (MessageStatus::Complete, None)
 }
 
 fn finish(run: &HarnessRun, outcome: Outcome, stderr: &str) {
-    let (status, error_text) = if outcome.cancelled {
-        (MessageStatus::Cancelled, None)
-    } else if outcome.auth.is_some() || (!outcome.done && is_auth_error(stderr)) {
-        let text = format!(
-            "{}{} CLI sign-in expired; use Re-authenticate.",
-            AUTH_REQUIRED_PREFIX,
-            run.id.as_str()
+    let (status, error_text) = classify(run.id, &outcome, stderr);
+    if status == MessageStatus::Complete && (outcome.input.is_some() || outcome.output.is_some()) {
+        emit(
+            run,
+            GenEventKind::Usage {
+                input_tokens: outcome.input,
+                output_tokens: outcome.output,
+            },
         );
-        (MessageStatus::Error, Some(text))
-    } else if let Some(err) = outcome
-        .error
-        .or_else(|| (!outcome.done).then(|| "CLI exited without a result".to_owned()))
-    {
-        (MessageStatus::Error, Some(short(&err)))
-    } else {
-        if outcome.input.is_some() || outcome.output.is_some() {
-            emit(
-                run,
-                GenEventKind::Usage {
-                    input_tokens: outcome.input,
-                    output_tokens: outcome.output,
-                },
-            );
-        }
-        (MessageStatus::Complete, None)
-    };
+    }
     emit(run, GenEventKind::Finished { status, error_text });
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{agy_args, claude_args, AGY_PERMISSION_FLAG};
+    use std::os::unix::process::ExitStatusExt;
+    use std::process::ExitStatus;
+
+    use mesa_proto::{HarnessId, MessageStatus, AUTH_REQUIRED_PREFIX};
+
+    use super::{
+        agy_args, claude_args, classify, describe_exit, failure_text, Outcome, TAIL_LIMIT,
+    };
 
     #[test]
     fn claude_args_add_model_and_resume_only_when_set() {
@@ -351,11 +445,128 @@ mod tests {
     }
 
     #[test]
+    fn agy_args_match_verified_cli() {
+        let args = agy_args("Hi", "default", "plan", None);
+        assert_eq!(
+            args,
+            [
+                "agy",
+                "-p",
+                "Hi",
+                "--output-format",
+                "stream-json",
+                "--mode=plan",
+            ]
+        );
+        for model in ["", "default"] {
+            let args = agy_args("Hi", model, "plan", None);
+            assert!(!args.iter().any(|arg| arg == "--model"), "{model:?}");
+        }
+        let args = agy_args("Hi", "default", "accept-edits", None);
+        assert!(args.iter().any(|arg| arg == "--mode=accept-edits"));
+        let args = agy_args("Hi", "default", "auto", None);
+        assert!(args
+            .iter()
+            .any(|arg| arg == "--dangerously-skip-permissions"));
+        assert!(!args.iter().any(|arg| arg == "--mode=auto"));
+        let args = agy_args("Hi", "default", "", None);
+        assert!(!args.iter().any(|arg| arg.starts_with("--mode=")));
+        assert!(!args
+            .iter()
+            .any(|arg| arg == "--dangerously-skip-permissions"));
+        let args = agy_args("Hi", "gemini-3-pro", "plan", None);
+        let position = args.iter().position(|arg| arg == "--model").unwrap();
+        assert_eq!(args[position + 1], "gemini-3-pro");
+        let args = agy_args("Hi", "default", "plan", Some("aac7-570"));
+        let position = args
+            .iter()
+            .position(|arg| arg == "--conversation")
+            .unwrap();
+        assert_eq!(args[position + 1], "aac7-570");
+        for mode in ["plan", "accept-edits", "auto", ""] {
+            let args = agy_args("Hi", "default", mode, None);
+            for forbidden in [
+                "--verbose",
+                "--permission-mode",
+                "--include-partial-messages",
+                "--approval-mode",
+            ] {
+                assert!(
+                    !args.iter().any(|arg| arg == forbidden),
+                    "{mode:?} must not pass {forbidden}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn prompts_are_never_shell_parsed() {
         let prompt = "say \"hi\" $(id)\nnext";
-        let args = agy_args(prompt, "hy4", "auto");
+        let args = agy_args(prompt, "hy4", "auto", None);
         let position = args.iter().position(|arg| arg == "-p").unwrap();
         assert_eq!(args[position + 1], prompt);
-        assert!(args.iter().any(|arg| arg == AGY_PERMISSION_FLAG));
+        assert!(args
+            .iter()
+            .any(|arg| arg == "--dangerously-skip-permissions"));
+    }
+
+    #[test]
+    fn missing_result_surfaces_exit_code_and_stderr() {
+        let outcome = Outcome {
+            exit: Some("exit code 1".to_owned()),
+            stdout_tail: "Error: unknown flag: --approval-mode\n".to_owned(),
+            ..Outcome::default()
+        };
+        let (status, text) = classify(HarnessId::Agy, &outcome, "fatal: boom");
+        assert_eq!(status, MessageStatus::Error);
+        let text = text.unwrap();
+        assert!(text.contains("exit code 1"), "{text}");
+        assert!(text.contains("fatal: boom"), "{text}");
+        assert!(text.contains("unknown flag"), "{text}");
+        assert!(!text.contains("CLI exited without a result"), "{text}");
+    }
+
+    #[test]
+    fn success_result_wins_over_nonzero_exit() {
+        let outcome = Outcome {
+            done: true,
+            exit: Some("exit code 1".to_owned()),
+            ..Outcome::default()
+        };
+        assert_eq!(
+            classify(HarnessId::Agy, &outcome, ""),
+            (MessageStatus::Complete, None)
+        );
+    }
+
+    #[test]
+    fn failure_tail_is_bounded() {
+        let stderr = "x".repeat(10_000);
+        let text = failure_text(HarnessId::Agy, &Outcome::default(), &stderr);
+        assert!(text.len() < 2 * TAIL_LIMIT + 200, "{}", text.len());
+    }
+
+    #[test]
+    fn stderr_auth_maps_to_reauth() {
+        let (status, text) = classify(HarnessId::Agy, &Outcome::default(), "Not logged in");
+        assert_eq!(status, MessageStatus::Error);
+        assert!(text.unwrap().starts_with(AUTH_REQUIRED_PREFIX));
+    }
+
+    #[test]
+    fn describe_exit_reports_code_signal_and_timeout() {
+        assert_eq!(
+            describe_exit(Some(Ok(ExitStatus::from_raw(256)))),
+            "exit code 1"
+        );
+        assert_eq!(
+            describe_exit(Some(Ok(ExitStatus::from_raw(9)))),
+            "signal 9"
+        );
+        assert_eq!(
+            describe_exit(Some(Err(std::io::Error::other("ECHILD")))),
+            "exit status already reaped"
+        );
+        assert_eq!(describe_exit(None), "still running after stdout closed");
     }
 }

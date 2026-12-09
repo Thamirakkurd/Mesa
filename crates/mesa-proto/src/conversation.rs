@@ -320,6 +320,26 @@ impl HarnessId {
             Self::Claude => "Claude Code",
         }
     }
+
+    /// Permission modes offered in the UI; anything else means "CLI default".
+    pub fn permission_modes(self) -> &'static [&'static str] {
+        match self {
+            Self::Agy => &["plan", "accept-edits", "auto"],
+            Self::Claude => &["plan", "acceptEdits", "bypassPermissions"],
+        }
+    }
+
+    /// Keep a known mode verbatim; blank or unknown input becomes `""` (CLI
+    /// default). A mode from the other harness is deliberately rejected so a
+    /// stale value can never reach the CLI's flag builder.
+    pub fn normalize_permission_mode(self, mode: &str) -> String {
+        let mode = mode.trim();
+        if self.permission_modes().contains(&mode) {
+            mode.to_owned()
+        } else {
+            String::new()
+        }
+    }
 }
 
 /// Extract the harness named by an `auth-required:` assistant error.

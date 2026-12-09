@@ -5,8 +5,8 @@
 //! always observes the committed state.
 
 use mesa_core::{
-    now_ms, AppData, ChatMessage, ConversationStore, MessageFinal, MessagePageData, ProjectSummary,
-    ProviderConfig, SessionSummary, StoreError, ThinkingLevel,
+    now_ms, AppData, ChatMessage, ConversationStore, HarnessPrefRow, MessageFinal, MessagePageData,
+    ProjectSummary, ProviderConfig, SessionSummary, StoreError, ThinkingLevel,
 };
 use tokio::sync::oneshot;
 
@@ -84,6 +84,10 @@ pub enum ConvCmd {
         session_id: String,
         harness: String,
         reply: oneshot::Sender<Result<Option<String>, StoreError>>,
+    },
+    SetHarnessPref(HarnessPrefRow),
+    LoadHarnessPrefs {
+        reply: oneshot::Sender<Result<Vec<HarnessPrefRow>, StoreError>>,
     },
 }
 
@@ -189,6 +193,15 @@ pub(crate) fn handle_conv<S: ConversationStore>(store: &mut S, cmd: ConvCmd) {
             let result = store.harness_session(&session_id, &harness);
             if reply.send(result).is_err() {
                 log::debug!("harness session receiver was dropped");
+            }
+        }
+        ConvCmd::SetHarnessPref(pref) => {
+            log_err("harness pref save", store.set_harness_pref(&pref, now_ms()));
+        }
+        ConvCmd::LoadHarnessPrefs { reply } => {
+            let result = store.harness_prefs();
+            if reply.send(result).is_err() {
+                log::debug!("harness prefs receiver was dropped");
             }
         }
     }

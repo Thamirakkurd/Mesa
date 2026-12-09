@@ -51,11 +51,9 @@ impl Session {
             return;
         }
         let prefs = self.harness_prefs.get(harness).clone();
-        let resume = if harness == HarnessId::Claude {
-            self.cli_session_id(session_id, harness).await
-        } else {
-            None
-        };
+        // Both CLIs persist an opaque conversation/session id: agy sends it in
+        // `init`/`result`, Claude in `system`/`result`. Resume on follow-ups.
+        let resume = self.cli_session_id(session_id, harness).await;
         let guest_cwd = self
             .active_project_dir()
             .await
@@ -90,7 +88,8 @@ impl Session {
         tokio::spawn(harness::run(run));
     }
 
-    /// Read the persisted CLI session id used for `--resume`.
+    /// Read the persisted CLI id used for Claude's `--resume` or agy's
+    /// `--conversation` on a follow-up turn in the same chat session.
     async fn cli_session_id(&self, session_id: &str, harness: HarnessId) -> Option<String> {
         let (reply, receiver) = oneshot::channel();
         self.conv(ConvCmd::GetHarnessSession {

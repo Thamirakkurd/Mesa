@@ -47,6 +47,14 @@ pub struct AppData {
     pub active_project_id: Option<String>,
 }
 
+/// Non-secret per-harness CLI preferences (no token or key is ever stored).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HarnessPrefRow {
+    pub harness: String,
+    pub permission_mode: String,
+    pub model_override: String,
+}
+
 /// Synchronous, FFI-free CRUD for sessions, messages and provider metadata.
 ///
 /// Every mutation writes in a single `Immediate` transaction so a crash can
@@ -175,4 +183,10 @@ pub trait ConversationStore {
         cli_session_id: &str,
         at_ms: u64,
     ) -> Result<(), StoreError>;
+
+    /// Every persisted harness preference row, ordered by harness name.
+    fn harness_prefs(&self) -> Result<Vec<HarnessPrefRow>, StoreError>;
+
+    /// Upsert one harness's non-secret CLI preferences.
+    fn set_harness_pref(&mut self, pref: &HarnessPrefRow, at_ms: u64) -> Result<(), StoreError>;
 }

@@ -29,7 +29,8 @@ pub fn ChatPane(app: Signal<AppModel>, overlay: Signal<Overlay>) -> Element {
 
     let state = app.read();
     let has_more = state.has_more;
-    let keyed = state.providers.iter().any(|provider| provider.has_api_key);
+    let keyed = state.providers.iter().any(|provider| provider.has_api_key)
+        || state.harnesses.values().any(|info| info.accepts_turns());
     let session_id = state.active_session_id.clone().unwrap_or_default();
     let first_id = state.messages.first().map(|view| view.msg.id.clone());
     let rows: Vec<(String, MessageView)> = state

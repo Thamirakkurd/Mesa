@@ -131,11 +131,7 @@ pub fn ModelPicker(mut overlay: Signal<Overlay>, mut app: Signal<AppModel>) -> E
         .as_ref()
         .map(|info| info.model_override.clone())
         .unwrap_or_default();
-    let modes: &[&str] = match harness {
-        Some(HarnessId::Agy) => &["plan", "accept-edits", "auto"],
-        Some(HarnessId::Claude) => &["plan", "acceptEdits", "bypassPermissions"],
-        None => &[],
-    };
+    let modes: &[&str] = harness.map(HarnessId::permission_modes).unwrap_or(&[]);
     rsx! {
         div {
             class: "scrim",
@@ -195,8 +191,17 @@ pub fn ModelPicker(mut overlay: Signal<Overlay>, mut app: Signal<AppModel>) -> E
                                 model_override: model_override.clone(),
                             },
                         }),
+                        option {
+                            value: "",
+                            selected: current_mode.is_empty(),
+                            "CLI default"
+                        }
                         for mode in modes {
-                            option { value: "{mode}", "{mode}" }
+                            option {
+                                value: "{mode}",
+                                selected: current_mode == *mode,
+                                "{mode}"
+                            }
                         }
                     }
                     if id == HarnessId::Claude {

@@ -100,7 +100,7 @@ pub struct Session {
     harness_logins: HashMap<HarnessId, UnboundedSender<crate::harness::LoginCommand>>,
     /// One-time login URLs, kept in the actor for the Open Custom Tab button.
     harness_urls: HashMap<HarnessId, String>,
-    /// Non-secret CLI preferences loaded from the data directory.
+    /// Non-secret CLI preferences loaded from SQLite (legacy JSON imported once).
     harness_prefs: harness_ops::HarnessPrefs,
     /// Lazily built HTTP client, cheap to clone for each turn.
     http: Option<reqwest::Client>,
@@ -270,6 +270,8 @@ impl Session {
         if crate::config::app_version_code() > 0 {
             self.check_for_update().await;
         }
+        // SQLite is authoritative; only a fresh database imports legacy JSON.
+        self.load_harness_prefs().await;
         self.refresh_all_harnesses();
 
         loop {

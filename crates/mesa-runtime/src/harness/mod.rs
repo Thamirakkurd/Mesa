@@ -28,6 +28,6 @@ pub(crate) use install::{install, probe_version};
 pub(crate) use login::{start_login, LoginCommand};
 pub use run::{agy_args, claude_args, run, HarnessRun};
 pub use screen::VirtualScreen;
-pub use spec::{AGY_BIN, AGY_PERMISSION_FLAG, CLAUDE_BIN, SENTINEL};
+pub use spec::{agy_mode_flag, AGY_BIN, AGY_RESUME_FLAG, CLAUDE_BIN, SENTINEL};
 pub use stream::{is_auth_error, AgyParser, ClaudeParser, HarnessEvent, HarnessParser};
 pub use wizard::{WizardAction, WizardAdvancer, WizardStep};

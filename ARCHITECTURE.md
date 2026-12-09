@@ -58,7 +58,18 @@ WebView storage. See [`docs/PHASE1.md`](docs/PHASE1.md) for the on-device runboo
   OAuth token; it only surfaces the authorization URL for the one-tap browser
   handoff and Copy-link flow, and never proxies tokens or codes. The NDJSON
   `result` event is authoritative because the daemon's `waitpid(-1)` reaper may
-  collect a child's status first.
+  collect a child's status first. A verified `agy` 1.5.27 turn is
+  `agy -p <prompt> --output-format stream-json`, with `--model` only for a
+  non-empty, non-`default` override and one of `--mode=plan`,
+  `--mode=accept-edits` or `--dangerously-skip-permissions` (Mesa `auto`; plain
+  `--mode=auto` falls back to the default inside PRoot). Follow-up turns pass
+  `--conversation <id>` from the NDJSON `conversation_id`. `stream.rs`
+  discriminates on `event` and reads nested `step_update.text_delta`,
+  `result.status` and `result.response`; Claude-only flags (`--verbose`,
+  `--permission-mode`, `--include-partial-messages`) are never passed to `agy`.
+  A turn without a valid `result` surfaces the exit code plus the last 2 KB of
+  stderr/stdout instead of a bare "CLI exited without a result", while a
+  SUCCESS result wins over a non-zero teardown exit.
 
 `Transport::host_request` carries non-secret host actions (`install_update`,
 `open_url`) through `onHostRequest` on `MesaService` into `PortBridge`; the Kotlin
@@ -67,8 +78,11 @@ or codes travel over this path.
 
 `mesa-core` stays synchronous. Schema V5 adds
 `harness_sessions(session_id, harness, cli_session_id, updated_at_ms)`, keyed to
-sessions with `ON DELETE CASCADE`, so a Claude `--resume` id survives a WebView
-restart. No secret value is persisted.
+sessions with `ON DELETE CASCADE`, so a harness CLI id survives a WebView restart
+and agy's `conversation_id` is resumed with `--conversation`. Schema V6 adds
+`harness_prefs(harness, permission_mode, model_override, updated_at_ms)`, the
+SQLite source of truth for the Providers & Models permission-mode and model
+overrides (imported once from legacy JSON). No secret value is persisted.
 
 CI builds versioned, signed APKs from `MESA_KEYSTORE_B64` /
 `MESA_KEYSTORE_PASS` / `MESA_KEY_ALIAS` / `MESA_KEY_PASS`, verifies the signature

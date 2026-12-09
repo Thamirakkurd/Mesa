@@ -1,5 +1,6 @@
 //! SQLite-backed synchronous store with an in-memory delta buffer.
 
+mod harness_prefs;
 mod harness_sessions;
 mod messages;
 mod migrate;
@@ -17,8 +18,8 @@ use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBe
 
 use crate::clock::now_ms;
 use crate::conversation::{
-    AppData, ChatMessage, ConversationStore, MessageFinal, MessagePageData, ProjectSummary,
-    ProviderConfig, SessionSummary, ThinkingLevel,
+    AppData, ChatMessage, ConversationStore, HarnessPrefRow, MessageFinal, MessagePageData,
+    ProjectSummary, ProviderConfig, SessionSummary, ThinkingLevel,
 };
 use crate::error::StoreError;
 use crate::proc_event::{ProcEvent, ProcEventKind};
@@ -378,5 +379,13 @@ impl ConversationStore for SqliteStore {
         at_ms: u64,
     ) -> Result<(), StoreError> {
         self.set_harness_session_impl(session_id, harness, cli_session_id, at_ms)
+    }
+
+    fn harness_prefs(&self) -> Result<Vec<HarnessPrefRow>, StoreError> {
+        self.harness_prefs_impl()
+    }
+
+    fn set_harness_pref(&mut self, pref: &HarnessPrefRow, at_ms: u64) -> Result<(), StoreError> {
+        self.set_harness_pref_impl(pref, at_ms)
     }
 }

@@ -78,9 +78,13 @@ above, and the 16 KB ELF/APK alignment gates passed.
 
 ## Known on-device unknowns
 
-- `agy`'s stream-json schema, permission flag (`--approval-mode`) and credential
-  paths are isolated constants in `harness/spec.rs`; confirm with `agy --help`
-  and adjust those constants only.
+- `agy`'s permission flag was first guessed as `--approval-mode`, which exits
+  non-zero on 1.5.27; it is now replaced by `--mode=plan`,
+  `--mode=accept-edits` and `--dangerously-skip-permissions` (for Mesa `auto`,
+  because `--mode=auto` silently falls back inside PRoot). The verified NDJSON
+  schema (`event`-discriminated, nested `step_update`/`result`) is captured as a
+  byte-for-byte unit fixture in `harness/stream.rs`. Credential-path discovery
+  remains in `harness/auth.rs`.
 - Claude Code may refuse `bypassPermissions` while PRoot runs as uid 0. Mesa
   surfaces the error in chat and does **not** set `IS_SANDBOX` to bypass it.
 - The Android `waitpid(-1)` reaper in `shell/reap.rs` can collect a child's exit

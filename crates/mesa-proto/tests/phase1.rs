@@ -513,6 +513,33 @@ fn harness_provider_ids_and_auth_errors() {
 }
 
 #[test]
+fn harness_permission_modes_are_normalized_per_harness() {
+    assert_eq!(
+        HarnessId::Agy.permission_modes(),
+        &["plan", "accept-edits", "auto"]
+    );
+    assert_eq!(
+        HarnessId::Claude.permission_modes(),
+        &["plan", "acceptEdits", "bypassPermissions"]
+    );
+    assert_eq!(
+        HarnessId::Agy.normalize_permission_mode(" accept-edits "),
+        "accept-edits"
+    );
+    assert_eq!(HarnessId::Agy.normalize_permission_mode("auto"), "auto");
+    assert_eq!(HarnessId::Agy.normalize_permission_mode("--approval-mode"), "");
+    assert_eq!(HarnessId::Agy.normalize_permission_mode("acceptEdits"), "");
+    assert_eq!(
+        HarnessId::Claude.normalize_permission_mode("accept-edits"),
+        ""
+    );
+    assert_eq!(
+        HarnessId::Claude.normalize_permission_mode("bypassPermissions"),
+        "bypassPermissions"
+    );
+}
+
+#[test]
 fn harness_picker_includes_installed_but_unverified_harnesses() {
     assert_eq!(HarnessState::Unverified.as_str(), "unverified");
     let row = |state, installed| HarnessInfo {

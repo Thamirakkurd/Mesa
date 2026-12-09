@@ -29,6 +29,9 @@ fn send(id: HarnessId, op: HarnessOp) {
 /// One row inside the Providers & Models sheet.
 #[component]
 pub fn HarnessCard(app: Signal<AppModel>, id: HarnessId) -> Element {
+    // Before the first snapshot arrives there is no persisted mode to show;
+    // rendering the row with blank props would seed the select with "plan".
+    let has_info = app.read().harnesses.contains_key(&id);
     let info = app
         .read()
         .harnesses
@@ -69,10 +72,12 @@ pub fn HarnessCard(app: Signal<AppModel>, id: HarnessId) -> Element {
                     has_url,
                 }
             }
-            HarnessPrefsRow {
-                id,
-                initial_mode: info.permission_mode,
-                initial_model: info.model_override,
+            if has_info {
+                HarnessPrefsRow {
+                    id,
+                    mode: info.permission_mode.clone(),
+                    initial_model: info.model_override.clone(),
+                }
             }
             if !log.is_empty() {
                 details { class: "harness-log",
@@ -209,33 +214,39 @@ fn HarnessLoginControls(id: HarnessId, login_url: String, has_url: bool) -> Elem
 }
 
 #[component]
-fn HarnessPrefsRow(id: HarnessId, initial_mode: String, initial_model: String) -> Element {
-    let mut permission = use_signal(|| initial_mode);
+fn HarnessPrefsRow(id: HarnessId, mode: String, initial_model: String) -> Element {
     let mut model = use_signal(|| initial_model);
-    let mode_placeholder = if id == HarnessId::Agy {
-        "approval mode"
-    } else {
-        "permission mode"
-    };
-    let modes: &[&str] = if id == HarnessId::Agy {
-        &["plan", "accept-edits", "auto"]
-    } else {
-        &["plan", "acceptEdits", "bypassPermissions"]
-    };
+    let modes = id.permission_modes();
     let mode_hint = if id == HarnessId::Claude {
         "Scoped to the active project; may be refused when running as root."
     } else {
         ""
     };
+    let save_mode = mode.clone();
     rsx! {
         div { class: "harness-prefs",
             select {
                 class: "input",
-                title: mode_placeholder,
-                value: "{permission()}",
-                onchange: move |event| permission.set(event.value()),
-                for mode in modes {
-                    option { value: "{mode}", "{mode}" }
+                title: "permission mode",
+                value: "{mode}",
+                onchange: move |event| send(
+                    id,
+                    HarnessOp::SetPrefs {
+                        permission_mode: event.value(),
+                        model_override: model.read().clone(),
+                    },
+                ),
+                option {
+                    value: "",
+                    selected: mode.is_empty(),
+                    "CLI default"
+                }
+                for m in modes {
+                    option {
+                        value: "{m}",
+                        selected: mode == *m,
+                        "{m}"
+                    }
                 }
             }
             input {
@@ -251,7 +262,7 @@ fn HarnessPrefsRow(id: HarnessId, initial_mode: String, initial_model: String) -
                 onclick: move |_| send(
                     id,
                     HarnessOp::SetPrefs {
-                        permission_mode: permission.read().clone(),
+                        permission_mode: save_mode.clone(),
                         model_override: model.read().clone(),
                     },
                 ),

@@ -1,6 +1,6 @@
 use mesa_core::{
-    now_ms, tail_on_char_boundary, ConversationStore, RunStatus, SessionSummary, SqliteStore,
-    Store, StoreError, Transition, SCHEMA_VERSION,
+    now_ms, tail_on_char_boundary, ConversationStore, HarnessPrefRow, RunStatus, SessionSummary,
+    SqliteStore, Store, StoreError, Transition, SCHEMA_VERSION,
 };
 
 fn transition(run_id: u64, to: RunStatus) -> Transition {
@@ -147,10 +147,10 @@ fn sample_session() -> SessionSummary {
 }
 
 #[test]
-fn fresh_store_reaches_v5() {
+fn fresh_store_reaches_current_version() {
     let store = SqliteStore::open_in_memory().unwrap();
     assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
-    assert_eq!(SCHEMA_VERSION, 5);
+    assert_eq!(SCHEMA_VERSION, 6);
 }
 
 #[test]
@@ -189,4 +189,49 @@ fn deleting_session_cascades_harness_session() {
     assert!(store.harness_session("ses-v5", "claude").unwrap().is_some());
     assert!(store.delete_session("ses-v5").unwrap());
     assert!(store.harness_session("ses-v5", "claude").unwrap().is_none());
+}
+
+fn pref(harness: &str, mode: &str, model: &str) -> HarnessPrefRow {
+    HarnessPrefRow {
+        harness: harness.to_owned(),
+        permission_mode: mode.to_owned(),
+        model_override: model.to_owned(),
+    }
+}
+
+#[test]
+fn harness_prefs_round_trip_accept_edits_and_auto() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("prefs.sqlite3");
+    {
+        let mut store = SqliteStore::open(&path).unwrap();
+        assert!(store.harness_prefs().unwrap().is_empty());
+        store
+            .set_harness_pref(&pref("agy", "accept-edits", ""), now_ms())
+            .unwrap();
+        store
+            .set_harness_pref(&pref("claude", "bypassPermissions", "opus"), now_ms())
+            .unwrap();
+    }
+    {
+        let mut store = SqliteStore::open(&path).unwrap();
+        assert_eq!(
+            store.harness_prefs().unwrap(),
+            vec![
+                pref("agy", "accept-edits", ""),
+                pref("claude", "bypassPermissions", "opus"),
+            ]
+        );
+        store
+            .set_harness_pref(&pref("agy", "auto", "gemini-3-pro"), now_ms())
+            .unwrap();
+    }
+    let store = SqliteStore::open(&path).unwrap();
+    assert_eq!(
+        store.harness_prefs().unwrap(),
+        vec![
+            pref("agy", "auto", "gemini-3-pro"),
+            pref("claude", "bypassPermissions", "opus"),
+        ]
+    );
 }

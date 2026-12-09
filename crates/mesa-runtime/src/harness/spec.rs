@@ -13,8 +13,21 @@ pub const CLAUDE_BIN: &str = "claude";
 /// scripts must not rely on `PATH`, which the guest shell may not have set.
 const GUEST_BIN_DIR: &str = "/root/.local/bin";
 
-/// Confirm with `agy --help` on device; isolated here so it is easy to swap.
-pub const AGY_PERMISSION_FLAG: &str = "--approval-mode";
+/// `agy` 1.5.27 flags verified on device. Inside PRoot (no unprivileged user
+/// namespaces) `--mode=auto` silently falls back to the default, so Mesa's
+/// `auto` maps to `--dangerously-skip-permissions`. Blank or unknown modes
+/// pass no flag (CLI default).
+pub fn agy_mode_flag(mode: &str) -> Option<&'static str> {
+    match mode.trim() {
+        "plan" => Some("--mode=plan"),
+        "accept-edits" => Some("--mode=accept-edits"),
+        "auto" => Some("--dangerously-skip-permissions"),
+        _ => None,
+    }
+}
+
+/// Follow-up turns resume the same agy conversation.
+pub const AGY_RESUME_FLAG: &str = "--conversation";
 
 /// Install script for one harness. All output is merged into stdout and the
 /// final sentinel is the success signal (the Android reaper can steal exit codes).
@@ -110,8 +123,7 @@ pub fn version_script(bin: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        install_script, login_script, login_url_prefixes, version_script, AGY_PERMISSION_FLAG,
-        SENTINEL,
+        agy_mode_flag, install_script, login_script, login_url_prefixes, version_script, SENTINEL,
     };
     use mesa_proto::HarnessId;
 
@@ -145,7 +157,13 @@ mod tests {
         assert!(claude.contains("exec /root/.local/bin/claude"));
         assert!(version_script("claude").contains(SENTINEL));
         assert!(version_script("claude").contains("\"/root/.local/bin/claude\" --version"));
-        assert_eq!(AGY_PERMISSION_FLAG, "--approval-mode");
+        assert_eq!(agy_mode_flag("plan"), Some("--mode=plan"));
+        assert_eq!(agy_mode_flag("accept-edits"), Some("--mode=accept-edits"));
+        assert_eq!(agy_mode_flag("auto"), Some("--dangerously-skip-permissions"));
+        assert_eq!(agy_mode_flag(""), None);
+        assert_eq!(agy_mode_flag(" --verbose "), None);
+        assert_eq!(agy_mode_flag("--approval-mode"), None);
+        assert_eq!(super::AGY_RESUME_FLAG, "--conversation");
         assert!(login_url_prefixes(HarnessId::Agy)[0].starts_with("https://accounts.google.com/"));
         let claude = login_url_prefixes(HarnessId::Claude);
         assert!(claude[0].starts_with("https://claude.ai/"));
