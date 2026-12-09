@@ -186,6 +186,7 @@ pub struct DaemonFrame {
 ///
 /// append-only: postcard encodes variant index, so new variants go last.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[allow(clippy::large_enum_variant)]
 pub enum DaemonBody {
     StateSnapshot(StateSnapshot),
     ChatDeltaBatch(ChatDeltaBatch),
