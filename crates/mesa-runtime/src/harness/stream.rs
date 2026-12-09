@@ -313,9 +313,9 @@ mod tests {
         assert!(matches!(failed[0], HarnessEvent::AuthRequired(_)));
     }
 
-// Byte-for-byte NDJSON captured on device from
-// `agy -p "Hi" --output-format stream-json` inside Mesa's PRoot.
-const AGY_1_5_27_FIXTURE: &str = r#"{"event":"init","conversation_id":"aac7e570-a9e3-4ff4-a2cd-758f788660db","init":{"cwd":"/workspace","tools":["view_file","write_to_file"],"permission_mode":"request-review"}}
+    // Byte-for-byte NDJSON captured on device from
+    // `agy -p "Hi" --output-format stream-json` inside Mesa's PRoot.
+    const AGY_1_5_27_FIXTURE: &str = r#"{"event":"init","conversation_id":"aac7e570-a9e3-4ff4-a2cd-758f788660db","init":{"cwd":"/workspace","tools":["view_file","write_to_file"],"permission_mode":"request-review"}}
 {"event":"step_update","step_update":{"conversation_id":"aac7e570-a9e3-4ff4-a2cd-758f788660db","step_index":0,"state":"DONE","step_type":"user_input"}}
 {"event":"step_update","step_update":{"conversation_id":"aac7e570-a9e3-4ff4-a2cd-758f788660db","step_index":1,"state":"ACTIVE","step_type":"agent_response","text_delta":"Hi! How can I help you t"}}
 {"event":"step_update","step_update":{"conversation_id":"aac7e570-a9e3-4ff4-a2cd-758f788660db","step_index":1,"state":"ACTIVE","step_type":"agent_response","text_delta":"oday?"}}
@@ -384,7 +384,10 @@ const AGY_1_5_27_FIXTURE: &str = r#"{"event":"init","conversation_id":"aac7e570-
             &mut parser,
             &[r#"{"event":"result","result":{"status":"ERROR","error":"quota exceeded"}}"#],
         );
-        assert_eq!(failed, vec![HarnessEvent::Error("quota exceeded".to_owned())]);
+        assert_eq!(
+            failed,
+            vec![HarnessEvent::Error("quota exceeded".to_owned())]
+        );
 
         let mut parser = AgyParser::default();
         let auth = events(

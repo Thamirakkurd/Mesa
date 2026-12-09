@@ -527,7 +527,10 @@ fn harness_permission_modes_are_normalized_per_harness() {
         "accept-edits"
     );
     assert_eq!(HarnessId::Agy.normalize_permission_mode("auto"), "auto");
-    assert_eq!(HarnessId::Agy.normalize_permission_mode("--approval-mode"), "");
+    assert_eq!(
+        HarnessId::Agy.normalize_permission_mode("--approval-mode"),
+        ""
+    );
     assert_eq!(HarnessId::Agy.normalize_permission_mode("acceptEdits"), "");
     assert_eq!(
         HarnessId::Claude.normalize_permission_mode("accept-edits"),

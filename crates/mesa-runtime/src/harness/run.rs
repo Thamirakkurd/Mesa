@@ -68,12 +68,7 @@ pub fn claude_args(prompt: &str, model: &str, mode: &str, resume: Option<&str>) 
 
 /// Antigravity argv: verified `agy` 1.5.27 flags only. The prompt stays one
 /// element immediately after `-p`; no Claude-only flag is ever passed.
-pub fn agy_args(
-    prompt: &str,
-    model: &str,
-    mode: &str,
-    resume: Option<&str>,
-) -> Vec<String> {
+pub fn agy_args(prompt: &str, model: &str, mode: &str, resume: Option<&str>) -> Vec<String> {
     let mut args = vec![
         "agy".to_owned(),
         "-p".to_owned(),
@@ -427,7 +422,7 @@ mod tests {
     use mesa_proto::{HarnessId, MessageStatus, AUTH_REQUIRED_PREFIX};
 
     use super::{
-        agy_args, claude_args, classify, describe_exit, failure_text, Outcome, TAIL_LIMIT,
+        agy_args, classify, claude_args, describe_exit, failure_text, Outcome, TAIL_LIMIT,
     };
 
     #[test]
@@ -478,10 +473,7 @@ mod tests {
         let position = args.iter().position(|arg| arg == "--model").unwrap();
         assert_eq!(args[position + 1], "gemini-3-pro");
         let args = agy_args("Hi", "default", "plan", Some("aac7-570"));
-        let position = args
-            .iter()
-            .position(|arg| arg == "--conversation")
-            .unwrap();
+        let position = args.iter().position(|arg| arg == "--conversation").unwrap();
         assert_eq!(args[position + 1], "aac7-570");
         for mode in ["plan", "accept-edits", "auto", ""] {
             let args = agy_args("Hi", "default", mode, None);
@@ -559,10 +551,7 @@ mod tests {
             describe_exit(Some(Ok(ExitStatus::from_raw(256)))),
             "exit code 1"
         );
-        assert_eq!(
-            describe_exit(Some(Ok(ExitStatus::from_raw(9)))),
-            "signal 9"
-        );
+        assert_eq!(describe_exit(Some(Ok(ExitStatus::from_raw(9)))), "signal 9");
         assert_eq!(
             describe_exit(Some(Err(std::io::Error::other("ECHILD")))),
             "exit status already reaped"

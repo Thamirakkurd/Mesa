@@ -159,7 +159,10 @@ mod tests {
         assert!(version_script("claude").contains("\"/root/.local/bin/claude\" --version"));
         assert_eq!(agy_mode_flag("plan"), Some("--mode=plan"));
         assert_eq!(agy_mode_flag("accept-edits"), Some("--mode=accept-edits"));
-        assert_eq!(agy_mode_flag("auto"), Some("--dangerously-skip-permissions"));
+        assert_eq!(
+            agy_mode_flag("auto"),
+            Some("--dangerously-skip-permissions")
+        );
         assert_eq!(agy_mode_flag(""), None);
         assert_eq!(agy_mode_flag(" --verbose "), None);
         assert_eq!(agy_mode_flag("--approval-mode"), None);
