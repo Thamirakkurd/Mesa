@@ -6,6 +6,7 @@ mod git_ops;
 mod handlers;
 mod harness_gen_ops;
 mod harness_ops;
+mod harness_status;
 mod health;
 mod models_ops;
 mod project_ops;
@@ -13,7 +14,7 @@ mod shell_ops;
 mod ubuntu_ops;
 mod update_ops;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::Sender as StdSender;
 use std::sync::Arc;
 
@@ -92,6 +93,9 @@ pub struct Session {
     latest_release: Option<ReleaseInfo>,
     /// Non-secret status of both hosted CLI harnesses.
     harnesses: [HarnessInfo; 2],
+    /// Harnesses whose last headless turn reported an auth error. In-memory
+    /// only; cleared on a successful probe, verified turn or completed login.
+    harness_auth_failed: HashSet<HarnessId>,
     /// Login command channels, one per harness while its PTY is live.
     harness_logins: HashMap<HarnessId, UnboundedSender<crate::harness::LoginCommand>>,
     /// One-time login URLs, kept in the actor for the Open Custom Tab button.
@@ -206,6 +210,7 @@ impl Session {
             update: update_ops::seed_status(),
             latest_release: None,
             harnesses: harness_ops::default_harnesses(),
+            harness_auth_failed: HashSet::new(),
             harness_logins: HashMap::new(),
             harness_urls: HashMap::new(),
             harness_prefs,

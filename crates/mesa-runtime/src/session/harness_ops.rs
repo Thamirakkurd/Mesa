@@ -75,64 +75,7 @@ pub(super) fn default_harnesses() -> [HarnessInfo; 2] {
 }
 
 impl Session {
-    /// Cheap existence/credential check at cold start; no version probe.
-    pub(super) fn refresh_all_harnesses(&mut self) {
-        for id in [HarnessId::Agy, HarnessId::Claude] {
-            self.refresh_harness(id);
-        }
-    }
-
-    /// Refresh one row; `probe` also runs the wrapped `--version` command.
-    pub(super) async fn refresh_harness_async(&mut self, id: HarnessId) {
-        if self.harness_installed(id) {
-            if let Some(launcher) = self.shared.launcher() {
-                if let Some(version) = harness::probe_version(&launcher, harness_bin(id)).await {
-                    self.harness_info_mut(id).version = version;
-                }
-            }
-        }
-        self.refresh_harness(id);
-    }
-
-    fn refresh_harness(&mut self, id: HarnessId) {
-        let data_dir = self.shared.data_dir().to_path_buf();
-        let rootfs = ubuntu_rootfs_dir(&data_dir);
-        let pref = self.harness_prefs.get(id).clone();
-        let info = self.harness_info_mut(id);
-        info.permission_mode = pref.permission_mode;
-        info.model_override = pref.model_override;
-        if !ubuntu_ready(&data_dir) {
-            info.installed = false;
-            if info.state != HarnessState::Installing && info.state != HarnessState::SigningIn {
-                info.state = HarnessState::NotInstalled;
-                info.message = "Install Ubuntu 24.04 first".to_owned();
-            }
-            return;
-        }
-        let installed = harness_installed_at(&rootfs, id);
-        info.installed = installed;
-        if !installed {
-            if info.state != HarnessState::Installing {
-                info.state = HarnessState::NotInstalled;
-                info.message = "CLI not installed".to_owned();
-            }
-            return;
-        }
-        if let Err(err) = harness::ensure_cli_symlink(&rootfs, harness_bin(id)) {
-            log::warn!("cannot link {} into /usr/local/bin: {err}", harness_bin(id));
-        }
-        if harness::is_signed_in(id, &rootfs, &data_dir) {
-            if info.state != HarnessState::SigningIn {
-                info.state = HarnessState::Ready;
-                info.message = "Ready".to_owned();
-            }
-        } else if info.state != HarnessState::SigningIn {
-            info.state = HarnessState::SignedOut;
-            info.message = "Not signed in".to_owned();
-        }
-    }
-
-    fn harness_installed(&self, id: HarnessId) -> bool {
+    pub(super) fn harness_installed(&self, id: HarnessId) -> bool {
         let data_dir = self.shared.data_dir();
         harness_installed_at(&ubuntu_rootfs_dir(data_dir), id)
     }
@@ -142,17 +85,6 @@ impl Session {
             HarnessId::Agy => &mut self.harnesses[0],
             HarnessId::Claude => &mut self.harnesses[1],
         }
-    }
-
-    /// A headless turn reported expired credentials: drop Ready and republish.
-    pub(super) async fn mark_harness_auth_required(&mut self, id: HarnessId) {
-        let info = self.harness_info_mut(id);
-        info.state = HarnessState::SignedOut;
-        info.awaiting_code = false;
-        info.login_url_ready = false;
-        info.login_url.clear();
-        info.message = "Sign-in required again".to_owned();
-        self.emit_harnesses().await;
     }
 
     /// Dispatch one UI action; every branch is non-blocking.
@@ -314,14 +246,14 @@ impl Session {
     }
 }
 
-fn harness_bin(id: HarnessId) -> &'static str {
+pub(super) fn harness_bin(id: HarnessId) -> &'static str {
     match id {
         HarnessId::Agy => AGY_BIN,
         HarnessId::Claude => CLAUDE_BIN,
     }
 }
 
-fn harness_installed_at(rootfs: &Path, id: HarnessId) -> bool {
+pub(super) fn harness_installed_at(rootfs: &Path, id: HarnessId) -> bool {
     harness::guest_is_file(rootfs, &format!("/root/.local/bin/{}", harness_bin(id)))
 }
 

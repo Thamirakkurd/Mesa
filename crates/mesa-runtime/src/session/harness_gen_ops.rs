@@ -3,7 +3,7 @@
 //! Both CLIs run as native ARM64 binaries inside the Ubuntu PRoot guest. Mesa
 //! only relays their NDJSON deltas; it implements no tool loop of its own.
 
-use mesa_proto::{HarnessId, HarnessState, AUTH_REQUIRED_PREFIX};
+use mesa_proto::{HarnessId, HarnessState};
 use tokio::sync::oneshot;
 
 use super::Session;
@@ -37,22 +37,15 @@ impl Session {
         let Some(harness) = HarnessId::parse(provider_id) else {
             return;
         };
-        let state = self.harnesses[index(harness)].state;
-        if state != HarnessState::Ready {
-            let error = match state {
-                HarnessState::NotInstalled => format!(
+        let info = &self.harnesses[index(harness)];
+        if !info.accepts_turns() {
+            let error = if !info.installed || info.state == HarnessState::NotInstalled {
+                format!(
                     "{} is not installed. Open Providers & Models to install it.",
                     label(harness)
-                ),
-                HarnessState::Installing | HarnessState::SigningIn => {
-                    format!("{} is still setting up. Try again shortly.", label(harness))
-                }
-                _ => format!(
-                    "{}{} Sign in to {} in Providers & Models.",
-                    AUTH_REQUIRED_PREFIX,
-                    harness.as_str(),
-                    label(harness)
-                ),
+                )
+            } else {
+                format!("{} is still setting up. Try again shortly.", label(harness))
             };
             self.fail_without_key(assistant_id, session_id, error).await;
             return;

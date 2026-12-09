@@ -6,8 +6,8 @@
 
 use mesa_core::{new_id, now_ms, MessageFinal};
 use mesa_proto::{
-    is_chat_provider, is_harness_provider, ChatMessage, DaemonBody, MessageRole, MessageStatus,
-    SessionSummary, StreamDelta, StreamFinished, ThinkingLevel,
+    is_chat_provider, is_harness_provider, ChatMessage, DaemonBody, HarnessId, MessageRole,
+    MessageStatus, SessionSummary, StreamDelta, StreamFinished, ThinkingLevel,
 };
 use tokio::sync::oneshot;
 use tokio::time::Instant;
@@ -316,11 +316,13 @@ impl Session {
                     cli_session = Some((gen.session_id.clone(), gen.provider_id.clone(), cli_id));
                     None
                 }
-                GenEventKind::Finished { status, error_text } => Some((status, error_text)),
+                GenEventKind::Finished { status, error_text } => {
+                    Some((status, error_text, gen.provider_id.clone()))
+                }
             },
         };
         if let Some((session_id, provider_id, cli_id)) = cli_session {
-            if let Some(harness) = mesa_proto::HarnessId::parse(&provider_id) {
+            if let Some(harness) = HarnessId::parse(&provider_id) {
                 self.conv(ConvCmd::SetHarnessSession {
                     session_id,
                     harness: harness.as_str().to_owned(),
@@ -328,12 +330,17 @@ impl Session {
                 });
             }
         }
-        if let Some((status, error_text)) = finished {
+        if let Some((status, error_text, provider_id)) = finished {
             if let Some(harness) = error_text
                 .as_deref()
                 .and_then(mesa_proto::auth_required_harness)
             {
                 self.mark_harness_auth_required(harness).await;
+            }
+            if status == MessageStatus::Complete {
+                if let Some(harness) = HarnessId::parse(&provider_id) {
+                    self.mark_harness_verified(harness).await;
+                }
             }
             self.finalize_gen(&message_id, status, error_text).await;
         }

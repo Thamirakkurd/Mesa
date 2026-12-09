@@ -3,7 +3,7 @@
 //! Network work runs in a spawned task; only the parsed, non-secret id list is
 //! returned to the actor through [`AuxEvent`].
 
-use mesa_proto::{DaemonBody, HarnessState};
+use mesa_proto::DaemonBody;
 use serde_json::Value;
 
 use super::{AuxEvent, Session};
@@ -90,48 +90,11 @@ impl Session {
                 self.latest_release = release;
                 return;
             }
-            AuxEvent::HarnessLoginUrl { id, url } => {
-                self.harness_urls.insert(id, url.clone());
-                let info = self.harness_info_mut(id);
-                info.login_url = url;
-                info.login_url_ready = true;
-                info.awaiting_code = true;
-                info.message = "Open the sign-in page, then paste the confirmation code".to_owned();
-                self.emit_harnesses().await;
-                return;
-            }
-            AuxEvent::HarnessLog(log) => {
-                self.emit(DaemonBody::HarnessLog(log)).await;
-                return;
-            }
-            AuxEvent::HarnessInstallFinished { id, ok } => {
-                if ok {
-                    self.harness_info_mut(id).state = HarnessState::SignedOut;
-                    self.harness_info_mut(id).installed = true;
-                    self.refresh_harness_async(id).await;
-                } else {
-                    let info = self.harness_info_mut(id);
-                    info.state = HarnessState::Error;
-                    info.message = "Install did not complete".to_owned();
-                }
-                self.emit_harnesses().await;
-                return;
-            }
-            AuxEvent::HarnessLoginFinished { id, signed_in } => {
-                self.harness_logins.remove(&id);
-                self.harness_urls.remove(&id);
-                let info = self.harness_info_mut(id);
-                info.login_url_ready = false;
-                info.login_url.clear();
-                info.awaiting_code = false;
-                if signed_in {
-                    info.state = HarnessState::Ready;
-                    info.message = "Signed in".to_owned();
-                } else {
-                    info.state = HarnessState::SignedOut;
-                    info.message = "Sign-in did not complete".to_owned();
-                }
-                self.emit_harnesses().await;
+            event @ (AuxEvent::HarnessLoginUrl { .. }
+            | AuxEvent::HarnessLog(_)
+            | AuxEvent::HarnessInstallFinished { .. }
+            | AuxEvent::HarnessLoginFinished { .. }) => {
+                self.on_harness_aux(event).await;
                 return;
             }
         }
