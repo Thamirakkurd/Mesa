@@ -146,7 +146,8 @@ pub(crate) enum AuxEvent {
     Update(UpdateStatus),
     /// Parsed release metadata; never leaves the actor.
     UpdateRelease(Option<ReleaseInfo>),
-    /// One-time browser URL from a managed login PTY; never sent to the UI.
+    /// One-time browser URL from a managed login PTY, mirrored into
+    /// `HarnessInfo.login_url` for the Copy-link button.
     HarnessLoginUrl {
         id: HarnessId,
         url: String,

@@ -134,6 +134,8 @@ fn sample_snapshot() -> AppSnapshot {
             message: "ready".to_owned(),
             permission_mode: "auto".to_owned(),
             model_override: String::new(),
+            installed: true,
+            login_url: String::new(),
         }],
         health: ProcHealth {
             daemon_pid: 100,

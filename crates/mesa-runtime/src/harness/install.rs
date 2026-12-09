@@ -24,7 +24,8 @@ pub(crate) async fn install(
         .unwrap_or(false)
 }
 
-/// Run a version probe wrapped in the success sentinel.
+/// Run a version probe wrapped in the success sentinel. Probe output is
+/// internal only: it is never forwarded to the UI as a `HarnessLog`.
 pub async fn probe_version(launcher: &ShellLauncher, binary: &str) -> Option<String> {
     let launcher = launcher.clone();
     let script = version_script(binary);
@@ -45,14 +46,28 @@ pub async fn probe_version(launcher: &ShellLauncher, binary: &str) -> Option<Str
         )
         .ok()?;
         let output = command(&plan).output().ok()?;
-        let text = String::from_utf8_lossy(&output.stdout);
-        if !text.contains(SENTINEL) {
-            return None;
-        }
-        clean_line(text.lines().next().unwrap_or_default(), 120)
+        probe_version_line(&output.stdout)
     })
     .await
     .unwrap_or(None)
+}
+
+/// Accept only a real version line. Shell errors and the guard's own notice
+/// are discarded so a quiet probe can never pollute the Setup log or version.
+fn probe_version_line(stdout: &[u8]) -> Option<String> {
+    let text = String::from_utf8_lossy(stdout);
+    if !text.contains(SENTINEL) {
+        return None;
+    }
+    let first = text.lines().next().unwrap_or_default().trim();
+    if first.is_empty()
+        || first.contains("not found")
+        || first.contains("No such file")
+        || first.contains("not installed")
+    {
+        return None;
+    }
+    clean_line(first, 120)
 }
 
 fn command(plan: &crate::shell::ExecPlan) -> Command {
@@ -137,7 +152,7 @@ fn send_line(tx: &UnboundedSender<AuxEvent>, id: HarnessId, raw: String) {
 mod tests {
     use std::path::PathBuf;
 
-    use super::command;
+    use super::{command, probe_version_line, SENTINEL};
     use crate::shell::{build_exec_plan, GuestExec, LaunchOptions, ShellLauncher};
 
     #[test]
@@ -172,5 +187,21 @@ mod tests {
             .iter()
             .all(|(key, _)| matches!(key.to_str(), Some("PATH" | "HOME" | "TERM" | "COLORTERM"))));
         assert_eq!(cmd.get_program(), "/bin/sh");
+    }
+
+    #[test]
+    fn probe_lines_reject_shell_errors_and_keep_versions() {
+        let ok = format!("agy 1.2.3\n{SENTINEL}\n");
+        assert_eq!(probe_version_line(ok.as_bytes()).as_deref(), Some("agy 1.2.3"));
+        for bad in [
+            format!("{SENTINEL}\n"),
+            format!("\n{SENTINEL}\n"),
+            format!("sh: 1: agy: not found\n{SENTINEL}\n"),
+            format!("/bin/sh: /root/.local/bin/agy: No such file or directory\n{SENTINEL}\n"),
+            format!("agy is not installed\n{SENTINEL}\n"),
+            "agy 1.2.3\n".to_owned(),
+        ] {
+            assert_eq!(probe_version_line(bad.as_bytes()), None, "{bad}");
+        }
     }
 }

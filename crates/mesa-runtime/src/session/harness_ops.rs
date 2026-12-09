@@ -102,6 +102,7 @@ impl Session {
         info.permission_mode = pref.permission_mode;
         info.model_override = pref.model_override;
         if !ubuntu_ready(&data_dir) {
+            info.installed = false;
             if info.state != HarnessState::Installing && info.state != HarnessState::SigningIn {
                 info.state = HarnessState::NotInstalled;
                 info.message = "Install Ubuntu 24.04 first".to_owned();
@@ -109,6 +110,7 @@ impl Session {
             return;
         }
         let installed = harness_installed_at(&rootfs, id);
+        info.installed = installed;
         if !installed {
             if info.state != HarnessState::Installing {
                 info.state = HarnessState::NotInstalled;
@@ -145,6 +147,7 @@ impl Session {
         info.state = HarnessState::SignedOut;
         info.awaiting_code = false;
         info.login_url_ready = false;
+        info.login_url.clear();
         info.message = "Sign-in required again".to_owned();
         self.emit_harnesses().await;
     }
@@ -206,6 +209,13 @@ impl Session {
         if self.harness_logins.contains_key(&id) {
             return;
         }
+        if !self.harness_installed(id) {
+            let info = self.harness_info_mut(id);
+            info.state = HarnessState::NotInstalled;
+            info.installed = false;
+            info.message = "Install the CLI first".to_owned();
+            return;
+        }
         let data_dir = self.shared.data_dir().to_path_buf();
         let Some(launcher) = self.shared.launcher() else {
             self.harness_info_mut(id).state = HarnessState::Error;
@@ -220,9 +230,10 @@ impl Session {
                 self.harness_urls.remove(&id);
                 let info = self.harness_info_mut(id);
                 info.state = HarnessState::SigningIn;
-                info.awaiting_code = true;
+                info.awaiting_code = false;
                 info.login_url_ready = false;
-                info.message = "Waiting for browser sign-in".to_owned();
+                info.login_url.clear();
+                info.message = "Starting login…".to_owned();
             }
             Err(err) => {
                 let info = self.harness_info_mut(id);
@@ -246,6 +257,7 @@ impl Session {
         info.state = HarnessState::SignedOut;
         info.awaiting_code = false;
         info.login_url_ready = false;
+        info.login_url.clear();
         info.message = "Sign-in cancelled".to_owned();
     }
 

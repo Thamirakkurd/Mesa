@@ -13,6 +13,10 @@ pub const SENTINEL: &str = "MESA_HARNESS_OK";
 pub const AGY_BIN: &str = "agy";
 pub const CLAUDE_BIN: &str = "claude";
 
+/// Absolute guest path holding the managed CLI binaries. The login and probe
+/// scripts must not rely on `PATH`, which the guest shell may not have set.
+pub const GUEST_BIN_DIR: &str = "/root/.local/bin";
+
 /// Confirm with `agy --help` on device; isolated here so it is easy to swap.
 pub const AGY_PERMISSION_FLAG: &str = "--approval-mode";
 
@@ -66,21 +70,30 @@ pub fn install_script(id: HarnessId) -> String {
 }
 
 /// Login script: a wide PTY (no URL wrapping) with the right auth defaults.
+/// Both binaries are launched by absolute path so a missing `PATH` entry can
+/// never be mistaken for an authentication failure.
 pub fn login_script(id: HarnessId) -> String {
-    match id {
-        HarnessId::Agy => concat!(
+    let bin = match id {
+        HarnessId::Agy => AGY_BIN,
+        HarnessId::Claude => CLAUDE_BIN,
+    };
+    let preamble = if id == HarnessId::Agy {
+        concat!(
             "export SSH_CONNECTION=1\n",
             "if command -v dbus-launch >/dev/null 2>&1 && ",
             "[ -z \"${DBUS_SESSION_BUS_ADDRESS:-}\" ]; then\n",
             "  eval \"$(dbus-launch --sh-syntax)\"\n",
             "fi\n",
-            "exec agy\n",
         )
-        .to_owned(),
-        HarnessId::Claude => {
-            "unset ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN\nexec claude\n".to_owned()
-        }
-    }
+    } else {
+        "unset ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN\n"
+    };
+    format!(
+        "{preamble}\
+         if [ ! -x {GUEST_BIN_DIR}/{bin} ]; then \
+         echo '{bin} is not installed'; exit 127; fi\n\
+         exec {GUEST_BIN_DIR}/{bin}\n"
+    )
 }
 
 /// Allowed URL prefixes for the one-tap browser button.
@@ -130,8 +143,16 @@ pub fn sign_out(id: HarnessId, rootfs: &Path, data_dir: &Path) -> io::Result<()>
 }
 
 /// Version probe script; the sentinel is authoritative, not the exit code.
+/// A missing binary exits before the probe command, so no version line is
+/// emitted and `probe_version` reports no version at all.
 pub fn version_script(bin: &str) -> String {
-    format!("set +e\n{bin} --version 2>&1\necho {SENTINEL}\n")
+    format!(
+        "set +e\n\
+         if [ ! -x {GUEST_BIN_DIR}/{bin} ]; then \
+         echo '{bin} is not installed'; exit 127; fi\n\
+         \"{GUEST_BIN_DIR}/{bin}\" --version 2>&1\n\
+         echo {SENTINEL}\n"
+    )
 }
 
 #[cfg(test)]
@@ -165,10 +186,13 @@ mod tests {
         let agy = login_script(HarnessId::Agy);
         assert!(agy.contains("SSH_CONNECTION=1"));
         assert!(agy.contains("dbus-launch"));
+        assert!(agy.contains("/root/.local/bin/agy"));
+        assert!(agy.contains("exec /root/.local/bin/agy"));
         let claude = login_script(HarnessId::Claude);
         assert!(claude.contains("unset ANTHROPIC_API_KEY"));
-        assert!(claude.contains("exec claude"));
+        assert!(claude.contains("exec /root/.local/bin/claude"));
         assert!(version_script("claude").contains(SENTINEL));
+        assert!(version_script("claude").contains("\"/root/.local/bin/claude\" --version"));
         assert_eq!(AGY_PERMISSION_FLAG, "--approval-mode");
         assert!(login_url_prefixes(HarnessId::Agy)[0].starts_with("https://accounts.google.com/"));
         let claude = login_url_prefixes(HarnessId::Claude);

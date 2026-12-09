@@ -347,7 +347,8 @@ impl HarnessState {
     }
 }
 
-/// Non-secret status of one harness. The login URL is never included.
+/// Non-secret status. `login_url` is the CLI's OAuth authorization URL (no
+/// token or code), set only while signing in and cleared on finish or cancel.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HarnessInfo {
     pub id: HarnessId,
@@ -358,6 +359,8 @@ pub struct HarnessInfo {
     pub message: String,
     pub permission_mode: String,
     pub model_override: String,
+    pub installed: bool,
+    pub login_url: String,
 }
 
 /// A single terminal keystroke forwarded into a managed login PTY.
