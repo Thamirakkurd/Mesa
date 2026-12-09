@@ -69,7 +69,8 @@ fn shorten(text: &str) -> String {
 
 /// Error text without the URL, plus the first source for connection failures.
 fn describe(err: reqwest::Error) -> String {
-    let base = err.without_url().to_string();
+    let err = err.without_url();
+    let base = err.to_string();
     match err.source() {
         Some(source) => format!("{base}: {source}"),
         None => base,
