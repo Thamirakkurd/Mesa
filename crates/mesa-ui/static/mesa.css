@@ -999,6 +999,28 @@ button {
   font-size: 12px;
 }
 
+.settings-sheet, .provider-block, .harness-block, .harness-signin {
+  max-width: 100%; min-width: 0; overflow-x: hidden;
+}
+
+.sheet { max-width: 100%; overflow-x: hidden; }
+
+.harness-signin {
+  display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px;
+}
+
+.harness-log-pre {
+  display: block; max-width: 100%; margin: 6px 0 0; padding: 8px 10px;
+  overflow-x: auto; white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word;
+  user-select: text; -webkit-user-select: text;
+  border-radius: 10px; background: var(--surface-2); font-size: 11px;
+}
+
+.sheet-head, .settings-sheet .menu-group-title, .settings-sheet .btn,
+.harness-log > summary, .harness-block .row, .harness-block h3 {
+  user-select: none; -webkit-user-select: none;
+}
+
 .field {
   display: flex;
   flex-direction: column;

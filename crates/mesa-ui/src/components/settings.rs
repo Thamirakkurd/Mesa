@@ -28,25 +28,27 @@ pub fn SettingsSheet(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Ele
         Sheet {
             title: "Providers & Models".to_string(),
             on_close: move |_| overlay.set(Overlay::None),
-            p { class: "menu-group-title",
-                "Keys live in AndroidKeyStore — never in SQLite or the WebView."
-            }
-            for info in providers {
-                ProviderEditor {
-                    key: "{info.config.provider_id}",
-                    info,
+            div { class: "settings-sheet",
+                p { class: "menu-group-title",
+                    "Keys live in AndroidKeyStore — never in SQLite or the WebView."
                 }
-            }
-            h3 { class: "menu-group-title", "CLI Harnesses (In-App)" }
-            p { class: "menu-group-title",
-                "Official agy and claude binaries run inside Ubuntu PRoot."
-            }
-            HarnessCard { app, id: mesa_proto::HarnessId::Agy }
-            HarnessCard { app, id: mesa_proto::HarnessId::Claude }
-            if let Some(models_notice) = notice.as_ref().filter(|n| n.scope == "models") {
-                span {
-                    class: if models_notice.ok { "status-badge ok" } else { "field-warn" },
-                    "{models_notice.text}"
+                for info in providers {
+                    ProviderEditor {
+                        key: "{info.config.provider_id}",
+                        info,
+                    }
+                }
+                h3 { class: "menu-group-title", "CLI Harnesses (In-App)" }
+                p { class: "menu-group-title",
+                    "Official agy and claude binaries run inside Ubuntu PRoot."
+                }
+                HarnessCard { app, id: mesa_proto::HarnessId::Agy }
+                HarnessCard { app, id: mesa_proto::HarnessId::Claude }
+                if let Some(models_notice) = notice.as_ref().filter(|n| n.scope == "models") {
+                    span {
+                        class: if models_notice.ok { "status-badge ok" } else { "field-warn" },
+                        "{models_notice.text}"
+                    }
                 }
             }
         }

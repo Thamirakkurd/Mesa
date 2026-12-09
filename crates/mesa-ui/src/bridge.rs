@@ -178,7 +178,6 @@ pub fn save_view_pref(v: &str) {
 }
 
 /// Copy plain text through the browser clipboard bridge.
-#[allow(dead_code)]
 pub fn copy_text(text: &str) {
     js_copy_text(text);
 }

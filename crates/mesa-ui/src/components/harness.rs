@@ -1,6 +1,7 @@
 //! Hosted CLI harness card: install, sign in, PTY keys and local prefs.
 
 use dioxus::prelude::*;
+use gloo_timers::future::TimeoutFuture;
 use mesa_proto::{ClientBody, HarnessId, HarnessInfo, HarnessKey, HarnessOp, HarnessState};
 
 use crate::app_model::AppModel;
@@ -49,6 +50,7 @@ pub fn HarnessCard(app: Signal<AppModel>, id: HarnessId) -> Element {
         format!("{name} · {}", info.version)
     };
     let signing_in = info.state == HarnessState::SigningIn;
+    let has_url = !info.login_url.is_empty();
     let log = lines.join("\n");
     rsx! {
         div { class: "harness-block",
@@ -59,9 +61,13 @@ pub fn HarnessCard(app: Signal<AppModel>, id: HarnessId) -> Element {
             if !info.message.is_empty() {
                 p { class: "diag-note", "{info.message}" }
             }
-            HarnessActions { id, state: info.state, login_url_ready: info.login_url_ready }
+            HarnessActions { id, state: info.state, installed: info.installed }
             if signing_in {
-                HarnessLoginControls { id }
+                HarnessLoginControls {
+                    id,
+                    login_url: info.login_url.clone(),
+                    has_url,
+                }
             }
             HarnessPrefsRow {
                 id,
@@ -71,7 +77,7 @@ pub fn HarnessCard(app: Signal<AppModel>, id: HarnessId) -> Element {
             if !log.is_empty() {
                 details { class: "harness-log",
                     summary { "Setup log" }
-                    pre { "{log}" }
+                    pre { class: "harness-log-pre", "{log}" }
                 }
             }
         }
@@ -79,8 +85,7 @@ pub fn HarnessCard(app: Signal<AppModel>, id: HarnessId) -> Element {
 }
 
 #[component]
-fn HarnessActions(id: HarnessId, state: HarnessState, login_url_ready: bool) -> Element {
-    let installed = !matches!(state, HarnessState::NotInstalled);
+fn HarnessActions(id: HarnessId, state: HarnessState, installed: bool) -> Element {
     let signing_in = state == HarnessState::SigningIn;
     let ready = state == HarnessState::Ready;
     let sign_in_label = if id == HarnessId::Agy {
@@ -108,6 +113,7 @@ fn HarnessActions(id: HarnessId, state: HarnessState, login_url_ready: bool) -> 
                 button {
                     class: "btn primary",
                     r#type: "button",
+                    disabled: !installed,
                     onclick: move |_| send(id, HarnessOp::StartLogin),
                     "{sign_in_label}"
                 }
@@ -121,41 +127,62 @@ fn HarnessActions(id: HarnessId, state: HarnessState, login_url_ready: bool) -> 
                 }
             }
         }
-        if login_url_ready {
-            button {
-                class: "btn primary",
-                r#type: "button",
-                onclick: move |_| send(id, HarnessOp::OpenLoginUrl),
-                "Open sign-in page"
-            }
-        }
     }
 }
 
 #[component]
-fn HarnessLoginControls(id: HarnessId) -> Element {
+fn HarnessLoginControls(id: HarnessId, login_url: String, has_url: bool) -> Element {
     let mut code = use_signal(String::new);
+    let mut copied = use_signal(|| false);
+    let copy_url = login_url.clone();
     rsx! {
-        div { class: "harness-keys",
-            input {
-                class: "input",
-                r#type: "password",
-                placeholder: "Confirmation code",
-                value: "{code}",
-                oninput: move |event| code.set(event.value()),
+        if has_url {
+            div { class: "harness-signin",
+                button {
+                    class: "btn primary",
+                    r#type: "button",
+                    onclick: move |_| send(id, HarnessOp::OpenLoginUrl),
+                    "Open Sign-In in Browser"
+                }
+                button {
+                    class: "btn",
+                    r#type: "button",
+                    onclick: move |_| {
+                        bridge::copy_text(&copy_url);
+                        copied.set(true);
+                        spawn(async move {
+                            TimeoutFuture::new(1200).await;
+                            copied.set(false);
+                        });
+                    },
+                    if copied() { "Copied" } else { "Copy link" }
+                }
             }
-            button {
-                class: "btn primary",
-                r#type: "button",
-                disabled: code.read().trim().is_empty(),
-                onclick: move |_| {
-                    let value = code.read().trim().to_owned();
-                    if !value.is_empty() {
-                        send(id, HarnessOp::SubmitCode { code: value });
-                        code.set(String::new());
-                    }
-                },
-                "Send code"
+        } else {
+            p { class: "diag-note", "Starting login…" }
+        }
+        div { class: "harness-keys",
+            if has_url {
+                input {
+                    class: "input",
+                    r#type: "password",
+                    placeholder: "Confirmation code",
+                    value: "{code}",
+                    oninput: move |event| code.set(event.value()),
+                }
+                button {
+                    class: "btn primary",
+                    r#type: "button",
+                    disabled: code.read().trim().is_empty(),
+                    onclick: move |_| {
+                        let value = code.read().trim().to_owned();
+                        if !value.is_empty() {
+                            send(id, HarnessOp::SubmitCode { code: value });
+                            code.set(String::new());
+                        }
+                    },
+                    "Send code"
+                }
             }
             for (label, key) in [
                 ("Enter", HarnessKey::Enter),
