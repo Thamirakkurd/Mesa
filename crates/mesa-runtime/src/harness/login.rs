@@ -6,19 +6,18 @@
 use std::path::Path;
 use std::time::Duration;
 
-use mesa_proto::{HarnessId, HarnessKey, HarnessLog};
+use mesa_proto::{HarnessId, HarnessKey};
 use tokio::sync::mpsc::{self, UnboundedSender};
+use tokio::time::MissedTickBehavior;
 
-use crate::harness::ansi::{clean_line, strip_ansi};
+use super::login_driver::LoginDriver;
 use crate::harness::auth::{is_signed_in, mark_verified};
-use crate::harness::oauth_url::LoginUrlScanner;
-use crate::harness::prompts::PromptAdvancer;
-use crate::harness::spec::{login_script, login_url_prefixes};
+use crate::harness::spec::login_script;
 use crate::session::AuxEvent;
 use crate::shell::{default_reap_mode, GuestExec, LaunchOptions, ShellLauncher, ShellSession};
 
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(600);
-const LOG_LINE_LIMIT: usize = 300;
+const TICK_INTERVAL: Duration = Duration::from_millis(250);
 
 /// Commands accepted by one running login PTY.
 #[derive(Debug, Clone)]
@@ -44,12 +43,22 @@ pub(crate) fn start_login(
     tokio::spawn(async move {
         let timeout = tokio::time::sleep(LOGIN_TIMEOUT);
         tokio::pin!(timeout);
+        let mut tick = tokio::time::interval(TICK_INTERVAL);
+        tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
         let mut session = session;
+        let mut completed = false;
         loop {
             tokio::select! {
                 _ = &mut timeout => break,
+                _ = tick.tick() => {
+                    if driver.on_tick(&session, &rootfs, &data_dir) {
+                        completed = true;
+                        break;
+                    }
+                }
                 command = cmd_rx.recv() => match command {
                     Some(LoginCommand::SubmitCode(code)) => {
+                        driver.note_code_submitted();
                         let _ = session.write_input(code_bytes(&code));
                     }
                     Some(LoginCommand::SendKey(key)) => {
@@ -58,12 +67,12 @@ pub(crate) fn start_login(
                     Some(LoginCommand::Cancel) | None => break,
                 },
                 output = session.output_rx().recv() => match output {
-                    Some(bytes) => driver.on_output(&mut session, &bytes),
+                    Some(bytes) => driver.on_output(&bytes),
                     None => break,
                 },
             }
         }
-        let signed_in = finish_session(session, id, &rootfs, &data_dir);
+        let signed_in = finish_session(session, id, &rootfs, &data_dir, completed);
         driver.finish(signed_in);
     });
     Ok(cmd_tx)
@@ -88,90 +97,21 @@ fn open_session(id: HarnessId, launcher: &ShellLauncher) -> Result<ShellSession,
     .map_err(|err| err.to_string())
 }
 
-/// Tear the session down, then promote the harness to verified when real
-/// on-disk credentials confirm the completed login.
-fn finish_session(session: ShellSession, id: HarnessId, rootfs: &Path, data_dir: &Path) -> bool {
-    let _ = tokio::task::block_in_place(|| session.terminate(default_reap_mode()));
-    let signed_in = is_signed_in(id, rootfs, data_dir);
+/// Promote the harness when completion or real credentials confirm a sign-in,
+/// then tear the session down cleanly through the normal reaper.
+fn finish_session(
+    session: ShellSession,
+    id: HarnessId,
+    rootfs: &Path,
+    data_dir: &Path,
+    completed: bool,
+) -> bool {
+    let signed_in = completed || is_signed_in(id, rootfs, data_dir);
     if signed_in {
         mark_verified(data_dir, id);
     }
+    let _ = tokio::task::block_in_place(|| session.terminate(default_reap_mode()));
     signed_in
-}
-
-/// Owns the per-login scanners and the one-time event channel.
-struct LoginDriver {
-    id: HarnessId,
-    tx: UnboundedSender<AuxEvent>,
-    scanner: LoginUrlScanner,
-    advancer: PromptAdvancer,
-    carry: Vec<u8>,
-}
-
-impl LoginDriver {
-    fn new(id: HarnessId, tx: UnboundedSender<AuxEvent>) -> Self {
-        Self {
-            id,
-            tx,
-            scanner: LoginUrlScanner::new(login_url_prefixes(id)),
-            advancer: PromptAdvancer::new(id),
-            carry: Vec::new(),
-        }
-    }
-
-    /// Decode one PTY chunk, carrying an incomplete trailing UTF-8 scalar.
-    fn decode(&mut self, bytes: &[u8]) -> String {
-        let mut combined = std::mem::take(&mut self.carry);
-        combined.extend_from_slice(bytes);
-        match std::str::from_utf8(&combined) {
-            Ok(text) => {
-                self.carry.clear();
-                text.to_owned()
-            }
-            Err(err) => {
-                let valid = err.valid_up_to();
-                if err.error_len().is_none() {
-                    self.carry.extend_from_slice(&combined[valid..]);
-                    String::from_utf8_lossy(&combined[..valid]).into_owned()
-                } else {
-                    self.carry.clear();
-                    String::from_utf8_lossy(&combined).into_owned()
-                }
-            }
-        }
-    }
-
-    /// Relay sanitised log lines, the one authorization URL and auto-replies.
-    fn on_output(&mut self, session: &mut ShellSession, bytes: &[u8]) {
-        let text = self.decode(bytes);
-        for line in text.lines() {
-            if let Some(line) = clean_line(line, LOG_LINE_LIMIT) {
-                self.log(&line);
-            }
-        }
-        if let Some(url) = self.scanner.push(&text) {
-            let _ = self.tx.send(AuxEvent::HarnessLoginUrl { id: self.id, url });
-        }
-        for reply in self.advancer.push(&strip_ansi(&text)) {
-            let _ = session.write_input(reply.to_vec());
-            self.log("↳ auto-selected default option");
-        }
-    }
-
-    fn log(&self, line: &str) {
-        let _ = self.tx.send(AuxEvent::HarnessLog(HarnessLog {
-            id: self.id,
-            line: line.to_owned(),
-            screen: false,
-        }));
-    }
-
-    fn finish(&self, signed_in: bool) {
-        let _ = self.tx.send(AuxEvent::HarnessLoginFinished {
-            id: self.id,
-            signed_in,
-        });
-    }
 }
 
 /// One-time confirmation codes are typed with CR, never LF.
