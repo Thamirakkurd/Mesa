@@ -16,6 +16,7 @@ mod run;
 mod screen;
 mod spec;
 mod stream;
+mod wizard;
 
 pub use auth::{
     clear_verified, credential_files, is_signed_in, mark_verified, parse_status, sign_out,
@@ -29,3 +30,4 @@ pub use run::{agy_args, claude_args, run, HarnessRun};
 pub use screen::VirtualScreen;
 pub use spec::{AGY_BIN, AGY_PERMISSION_FLAG, CLAUDE_BIN, SENTINEL};
 pub use stream::{is_auth_error, AgyParser, ClaudeParser, HarnessEvent, HarnessParser};
+pub use wizard::{WizardAction, WizardAdvancer, WizardStep};
