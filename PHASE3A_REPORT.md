@@ -37,17 +37,18 @@ in-app updater.
 
 ## Commits and release
 
-All Phase 3A work is committed as a single checkpoint on `main` and tagged
-`v5.0.0`. `git log --oneline af186d5..HEAD` shows that commit; the tag push
-triggers the two-stage CI pipeline, which builds the signed release APK and
-publishes the GitHub Release.
+Phase 3A is committed on `main` (`1fed06a` checkpoint plus five CI-fix commits
+through `4568b6d`) and released under tag `v5.0.0`, which points at `4568b6d`.
+The tag push ran the two-stage pipeline (`48291928686`); all three jobs passed.
 
-Release APK:
-`https://github.com/Thamirakkurd/Mesa/releases/tag/v5.0.0` (appears once CI
-completes). The workflow attaches `mesa-arm64.apk` and `SHA256SUMS.txt` and
-records `mesa-version-code` / `mesa-version-name` in the release notes. Because
-the version code is `1000 + run_number`, it sorts above every Phase 2 release
-and is picked up by the in-app updater.
+Release APK — **live**:
+`https://github.com/Thamirakkurd/Mesa/releases/tag/v5.0.0`. It is a stable
+(non-prerelease) release with `mesa-arm64.apk` (13.3 MB) and `SHA256SUMS.txt`
+attached, version code `1047` and version name `5.0.0` recorded in the notes.
+Because the version code is `1000 + run_number`, it sorts above every Phase 2
+release and is picked up by the in-app updater. `apksigner verify --print-certs`
+confirmed the APK's public certificate SHA-256 matches the fingerprint recorded
+above, and the 16 KB ELF/APK alignment gates passed.
 
 ## Implementation summary
 
