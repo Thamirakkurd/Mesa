@@ -26,6 +26,7 @@ mod table_ops;
 mod tools_ops;
 mod ubuntu_ops;
 mod update_ops;
+mod voice_ops;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::Sender as StdSender;
@@ -100,6 +101,9 @@ pub enum SessionCmd {
     PreviewConsole {
         lines: Vec<String>,
     },
+    /// One `SpeechRecognizer` callback (`partial` | `final` | `error`) from
+    /// the host shim via JNI `nativeSpeechEvent`.
+    SpeechEvent { kind: String, text: String },
     Shutdown,
 }
 
@@ -202,6 +206,15 @@ pub struct Session {
     /// Bounded (500) preview-console lines for the current page session;
     /// cleared whenever a new preview is opened.
     preview_console: Vec<String>,
+    /// Voice-to-prompt engine selection (`speech` default, `whisper`
+    /// opt-in), persisted under the `voice_engine` meta key.
+    voice_engine: String,
+    /// Whether the latest guest probe found `whisper-cli`.
+    voice_whisper_available: bool,
+    /// Whether a voice capture is currently running.
+    voice_listening: bool,
+    /// Host WAV being recorded for the Whisper path, if any.
+    voice_recording: Option<std::path::PathBuf>,
     /// Lazily built HTTP client, cheap to clone for each turn.
     http: Option<reqwest::Client>,
     last_run_id: u64,
@@ -306,6 +319,10 @@ pub(crate) enum AuxEvent {
         result: Result<Vec<CiRun>, String>,
         previous_failures: usize,
     },
+    /// Guest `whisper-cli` detection result for the voice engine toggle.
+    VoiceWhisperProbed(bool),
+    /// Finished Whisper transcription (final text or a voice error).
+    VoiceTranscribed(Result<String, String>),
 }
 
 /// Git state captured before one agent turn begins editing files.
@@ -454,6 +471,10 @@ impl Session {
             pilot_overlay: false,
             quota_settings: QuotaSettings::default(),
             preview_console: Vec::new(),
+            voice_engine: mesa_proto::VOICE_ENGINE_SPEECH.to_owned(),
+            voice_whisper_available: false,
+            voice_listening: false,
+            voice_recording: None,
             http: None,
             last_run_id: 0,
             pty: PtyState::new(0),
@@ -522,6 +543,7 @@ impl Session {
         self.load_tool_loop_cap().await;
         self.load_pilot_overlay().await;
         self.load_quota_settings().await;
+        self.load_voice_engine().await;
         // The cached model list keeps the picker populated before the first
         // quiet `agy models` probe returns.
         self.load_harness_models().await;
@@ -531,6 +553,8 @@ impl Session {
         self.sync_skill_configs().await;
         // Populate the developer-tools panel from the guest on cold start.
         self.refresh_dev_tools().await;
+        // The Whisper toggle exists only when the guest has `whisper-cli`.
+        self.refresh_whisper_detection();
         // Shizuku may already be connected on a cold start; one background
         // probe lets the built-in server auto-enable without a manual check.
         self.check_shizuku();
@@ -565,6 +589,9 @@ impl Session {
                     }
                     Some(SessionCmd::PreviewConsole { lines }) => {
                         self.on_preview_console(lines).await;
+                    }
+                    Some(SessionCmd::SpeechEvent { kind, text }) => {
+                        self.on_speech_event(kind, text).await;
                     }
                     Some(SessionCmd::Shutdown) | None => {
                         self.finalize_all_generations_cancelled().await;

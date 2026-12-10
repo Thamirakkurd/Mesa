@@ -213,6 +213,15 @@ impl MesaDaemon {
         let _ = self.cmd_tx.send(SessionCmd::PreviewConsole { lines });
     }
 
+    /// Forward one `SpeechRecognizer` callback (`partial` | `final` |
+    /// `error`, plain strings only) from the host shim to the actor.
+    pub fn speech_event(&self, kind: &str, text: &str) {
+        let _ = self.cmd_tx.send(SessionCmd::SpeechEvent {
+            kind: kind.to_owned(),
+            text: text.to_owned(),
+        });
+    }
+
     /// Forward a SAF-picked file's staged app-private path to the actor.
     pub fn report_file_picked(&self, request_id: String, path: String, name: String, mime: String) {
         let _ = self.cmd_tx.send(SessionCmd::FilePicked {

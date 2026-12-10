@@ -218,6 +218,8 @@ fn sample_snapshot() -> AppSnapshot {
             digest_after_tool_turns: 4,
             llm_commit_messages: true,
         },
+        voice_engine: "whisper".to_owned(),
+        voice_whisper_available: true,
     }
 }
 

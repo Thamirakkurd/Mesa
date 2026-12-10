@@ -59,6 +59,7 @@ pub fn SettingsSheet(mut app: Signal<AppModel>, mut overlay: Signal<Overlay>) ->
                     }
                 }
                 ShizukuPanel { app }
+                VoicePanel { app }
                 div { class: "menu-group",
                     button {
                         class: "mcp-settings-row",
@@ -432,6 +433,42 @@ fn ShizukuPanel(app: Signal<AppModel>) -> Element {
                 "Floating pill shows the live pilot step over other apps. \
                  Android may ask for the draw-over permission; the pill hides \
                  itself during screenshots and burst captures."
+            }
+        }
+    }
+}
+
+/// Local Whisper voice engine toggle. Hidden entirely when the daemon's
+/// guest probe found no `whisper-cli`; the instant `SpeechRecognizer`
+/// shim stays the default either way.
+#[component]
+fn VoicePanel(app: Signal<AppModel>) -> Element {
+    let available = app.read().voice_whisper_available;
+    let whisper = app.read().voice_engine_is_whisper();
+    if !available {
+        return rsx! {};
+    }
+    rsx! {
+        div { class: "menu-group",
+            div { class: "menu-group-title", "Voice Input" }
+            div { class: "pill-row",
+                button {
+                    class: if whisper { "level-pill on" } else { "level-pill" },
+                    r#type: "button",
+                    onclick: move |_| app.write().set_voice_engine("whisper"),
+                    "Local Whisper"
+                }
+                button {
+                    class: if !whisper { "level-pill on" } else { "level-pill" },
+                    r#type: "button",
+                    onclick: move |_| app.write().set_voice_engine("speech"),
+                    "Android Speech"
+                }
+            }
+            p { class: "menu-note",
+                "Local Whisper records on-device and transcribes in the \
+                 Ubuntu guest; Android Speech is instant and uses the \
+                 device recognizer."
             }
         }
     }

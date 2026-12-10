@@ -1281,6 +1281,44 @@ impl QuotaSettings {
     }
 }
 
+/// Default voice-to-prompt engine: the Android `SpeechRecognizer` shim.
+pub const VOICE_ENGINE_SPEECH: &str = "speech";
+
+/// Optional voice-to-prompt engine: local `whisper-cli` inside PRoot.
+pub const VOICE_ENGINE_WHISPER: &str = "whisper";
+
+/// Normalize a persisted or wire voice-engine value; anything other than
+/// `whisper` (trimmed, case-insensitive) becomes the default `speech`.
+pub fn normalize_voice_engine(value: &str) -> String {
+    if value.trim().eq_ignore_ascii_case(VOICE_ENGINE_WHISPER) {
+        VOICE_ENGINE_WHISPER.to_owned()
+    } else {
+        VOICE_ENGINE_SPEECH.to_owned()
+    }
+}
+
+/// Append a finalized voice transcript to an existing composer draft.
+///
+/// Pure: the draft is never cleared or otherwise rewritten. The transcript
+/// is trimmed; empty transcripts are a no-op. Exactly one separating space
+/// is inserted unless the draft is empty or already ends in whitespace, so
+/// dictating into `hello ` yields `hello world` (never a double space) and
+/// dictating Kurdish/Arabic text keeps every code point verbatim.
+pub fn append_transcript(draft: &str, text: &str) -> String {
+    let text = text.trim();
+    if text.is_empty() {
+        return draft.to_owned();
+    }
+    if draft.is_empty() {
+        return text.to_owned();
+    }
+    if draft.ends_with(char::is_whitespace) {
+        format!("{draft}{text}")
+    } else {
+        format!("{draft} {text}")
+    }
+}
+
 /// Authoritative Phase 1 state for cold-start attach and renderer reattach.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppSnapshot {
@@ -1344,6 +1382,13 @@ pub struct AppSnapshot {
     /// Quota Saver controls for cache breakpoints and history compaction.
     #[serde(default)]
     pub quota_settings: QuotaSettings,
+    /// Voice-to-prompt engine selection (`speech` default, `whisper` opt-in).
+    #[serde(default)]
+    pub voice_engine: String,
+    /// True when `whisper-cli` was detected in the PRoot guest, so the
+    /// Settings toggle exists at all; the daemon re-checks at record time.
+    #[serde(default)]
+    pub voice_whisper_available: bool,
 }
 
 /// Live progress of one API tool call inside an in-flight assistant turn.
@@ -2136,4 +2181,46 @@ pub fn normalize_preview_url(input: &str) -> Option<String> {
         format!("/{tail}")
     };
     Some(format!("http://{host}:{port}{path}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{append_transcript, normalize_voice_engine};
+
+    #[test]
+    fn append_transcript_handles_empty_and_blank_text() {
+        assert_eq!(append_transcript("", "hello"), "hello");
+        assert_eq!(append_transcript("", "  hello  "), "hello");
+        assert_eq!(append_transcript("draft", ""), "draft");
+        assert_eq!(append_transcript("draft", "   "), "draft");
+        assert_eq!(append_transcript("", ""), "");
+    }
+
+    #[test]
+    fn append_transcript_inserts_exactly_one_space_when_needed() {
+        assert_eq!(append_transcript("hello", "world"), "hello world");
+        assert_eq!(append_transcript("hello ", "world"), "hello world");
+        assert_eq!(append_transcript("hello  ", "world"), "hello  world");
+        assert_eq!(append_transcript("hello\n", "world"), "hello\nworld");
+        // Existing text is never cleared or rewritten.
+        assert_eq!(append_transcript("keep  me", "and me"), "keep  me and me");
+    }
+
+    #[test]
+    fn append_transcript_preserves_kurdish_and_arabic_text() {
+        // Kurdish Sorani (Arabic script) and Arabic survive verbatim.
+        assert_eq!(append_transcript("", "سڵاو"), "سڵاو");
+        assert_eq!(append_transcript("سڵاو", "چۆنیت"), "سڵاو چۆنیت");
+        assert_eq!(append_transcript("مرحبا ", "بالعالم"), "مرحبا بالعالم");
+        assert_eq!(append_transcript("hello", "سڵاو چۆنیت"), "hello سڵاو چۆنیت");
+    }
+
+    #[test]
+    fn normalize_voice_engine_defaults_to_speech() {
+        assert_eq!(normalize_voice_engine(""), "speech");
+        assert_eq!(normalize_voice_engine("speech"), "speech");
+        assert_eq!(normalize_voice_engine("bogus"), "speech");
+        assert_eq!(normalize_voice_engine("whisper"), "whisper");
+        assert_eq!(normalize_voice_engine(" Whisper "), "whisper");
+    }
 }

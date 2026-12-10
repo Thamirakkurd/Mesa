@@ -211,6 +211,14 @@ pub struct AppModel {
     pub local_ports: Vec<u16>,
     /// Preview console lines received so far (bounded to the last 500).
     pub preview_console: Vec<String>,
+    /// Voice-to-prompt engine selection (`speech` default, `whisper`).
+    pub voice_engine: String,
+    /// True when `whisper-cli` was detected in the guest (toggle visible).
+    pub voice_whisper_available: bool,
+    /// Whether voice capture is currently running (mic pulses).
+    pub voice_listening: bool,
+    /// Latest interim transcript shown as the composer ghost line.
+    pub voice_partial: String,
 }
 
 /// Preview console lines kept in the UI model.
@@ -329,6 +337,8 @@ impl AppModel {
             40
         };
         self.quota_settings = snapshot.quota_settings.normalized();
+        self.voice_engine = mesa_proto::normalize_voice_engine(&snapshot.voice_engine);
+        self.voice_whisper_available = snapshot.voice_whisper_available;
         // Keep a still-valid local selection on an unchanged session; on a
         // switch we adopt the session row first, then validate the choice.
         self.ensure_selection();
@@ -456,6 +466,43 @@ impl AppModel {
             let excess = self.preview_console.len() - MAX_PREVIEW_CONSOLE_LINES;
             self.preview_console.drain(..excess);
         }
+    }
+
+    /// Apply one voice-to-prompt relay frame. Partials only feed the
+    /// ghost line; a final appends to the draft (existing text kept)
+    /// via the shared pure `append_transcript`.
+    pub fn apply_voice_transcript(&mut self, partial: bool, text: String, error: String) {
+        if !error.is_empty() {
+            self.voice_listening = false;
+            self.voice_partial.clear();
+            self.notice = Some(Notice {
+                scope: "voice".to_owned(),
+                ok: false,
+                text: error,
+            });
+            return;
+        }
+        if partial {
+            self.voice_partial = text;
+            return;
+        }
+        self.voice_listening = false;
+        self.voice_partial.clear();
+        if !text.trim().is_empty() {
+            self.draft = mesa_proto::append_transcript(&self.draft, &text);
+        }
+    }
+
+    /// Whether the selected voice engine is local Whisper.
+    pub fn voice_engine_is_whisper(&self) -> bool {
+        mesa_proto::normalize_voice_engine(&self.voice_engine) == mesa_proto::VOICE_ENGINE_WHISPER
+    }
+
+    /// Adopt and persist a voice engine selection (`speech` | `whisper`).
+    pub fn set_voice_engine(&mut self, engine: &str) {
+        let normalized = mesa_proto::normalize_voice_engine(engine);
+        self.voice_engine = normalized.clone();
+        bridge::send_body(ClientBody::SetVoiceEngine { engine: normalized });
     }
 
     /// Ask the daemon to list `rel` in the active project.
@@ -1193,6 +1240,31 @@ mod tests {
         // Only the explicit clear used by submit/queue/steer empties it.
         model.clear_draft();
         assert!(model.draft.is_empty());
+    }
+
+    #[test]
+    fn voice_final_appends_without_clearing_and_partial_only_ghosts() {
+        let mut model = AppModel {
+            draft: "hello ".to_owned(),
+            voice_listening: true,
+            ..AppModel::default()
+        };
+        // A partial feeds the ghost line only; the draft stays untouched.
+        model.apply_voice_transcript(true, "wor".to_owned(), String::new());
+        assert_eq!(model.voice_partial, "wor");
+        assert_eq!(model.draft, "hello ");
+        assert!(model.voice_listening);
+        // The final appends with exactly one space and stops listening.
+        model.apply_voice_transcript(false, "world".to_owned(), String::new());
+        assert_eq!(model.draft, "hello world");
+        assert!(!model.voice_listening);
+        assert!(model.voice_partial.is_empty());
+        // Kurdish text appends verbatim; errors never touch the draft.
+        model.apply_voice_transcript(false, "سڵاو".to_owned(), String::new());
+        assert_eq!(model.draft, "hello world سڵاو");
+        model.apply_voice_transcript(false, String::new(), "denied".to_owned());
+        assert_eq!(model.draft, "hello world سڵاو");
+        assert!(!model.voice_listening);
     }
 
     /// One API provider (default + catalog + custom models) and one ready

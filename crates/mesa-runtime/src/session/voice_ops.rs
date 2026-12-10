@@ -1,0 +1,335 @@
+//! Voice-to-prompt commands: Android `SpeechRecognizer` relay and the
+//! optional local Whisper (`whisper-cli` in PRoot) recording path.
+//!
+//! The Kotlin shim is strings-only: partial/final/error callbacks cross JNI
+//! as (`kind`, `text`) and are relayed verbatim (bounded) as
+//! [`DaemonBody::VoiceTranscript`]. The UI applies a final transcript to
+//! the composer draft with [`mesa_proto::append_transcript`], which never
+//! clears existing text. Whisper mode records a 16 kHz WAV on the host
+//! (`record_audio` host request), stages it at guest `/tmp/mesa-voice.wav`
+//! and transcribes it in PRoot; the default engine is always the instant
+//! `SpeechRecognizer` shim.
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use mesa_core::now_ms;
+use mesa_proto::{normalize_voice_engine, ClientBody, DaemonBody, VOICE_ENGINE_WHISPER};
+use tokio::sync::oneshot;
+
+use super::tools_ops::guest_output;
+use super::{AuxEvent, Session};
+use crate::conv_writer::ConvCmd;
+use crate::devtools;
+use crate::shell::ShellLauncher;
+
+/// Characters kept per relayed transcript fragment.
+const MAX_TRANSCRIPT_CHARS: usize = 4096;
+
+const DETECT_TIMEOUT: Duration = Duration::from_secs(20);
+const TRANSCRIBE_TIMEOUT: Duration = Duration::from_secs(180);
+
+/// Map one shim `kind` (`partial` | `final` | `error`) to the wire triple
+/// `(partial, text, error)`; unknown kinds are ignored (`None`).
+fn voice_event(kind: &str, text: &str) -> Option<(bool, String, String)> {
+    let bounded: String = text.chars().take(MAX_TRANSCRIPT_CHARS).collect();
+    match kind {
+        "partial" => Some((true, bounded, String::new())),
+        "final" => Some((false, bounded, String::new())),
+        "error" => {
+            let error = if bounded.trim().is_empty() {
+                "Voice recognition failed".to_owned()
+            } else {
+                bounded
+            };
+            Some((false, String::new(), error))
+        }
+        _ => None,
+    }
+}
+
+impl Session {
+    /// Dispatch voice control bodies; other commands are ignored.
+    pub(super) async fn on_voice_command(&mut self, body: ClientBody) {
+        match body {
+            ClientBody::StartVoice { lang } => self.start_voice(lang).await,
+            ClientBody::StopVoice => self.stop_voice().await,
+            ClientBody::SetVoiceEngine { engine } => self.set_voice_engine(engine).await,
+            _ => {}
+        }
+    }
+
+    /// Load the persisted voice engine once on cold start (default speech).
+    pub(super) async fn load_voice_engine(&mut self) {
+        let (reply, receiver) = oneshot::channel();
+        self.conv(ConvCmd::GetMeta {
+            key: "voice_engine".to_owned(),
+            reply,
+        });
+        match receiver.await {
+            Ok(Ok(Some(value))) => self.voice_engine = normalize_voice_engine(&value),
+            Ok(Ok(None)) => {}
+            Ok(Err(err)) => log::error!("voice engine load failed: {err}"),
+            Err(_) => log::error!("voice engine receiver was dropped"),
+        }
+    }
+
+    /// Normalize, persist and republish the voice engine selection. Picking
+    /// Whisper re-runs guest detection so the snapshot flag is fresh.
+    async fn set_voice_engine(&mut self, engine: String) {
+        self.voice_engine = normalize_voice_engine(&engine);
+        self.conv(ConvCmd::SetMeta {
+            key: "voice_engine".to_owned(),
+            value: Some(self.voice_engine.clone()),
+        });
+        self.send_app_snapshot().await;
+        if self.voice_engine == VOICE_ENGINE_WHISPER {
+            self.refresh_whisper_detection();
+        }
+    }
+
+    /// Probe `command -v whisper-cli` in the guest off the actor thread.
+    pub(super) fn refresh_whisper_detection(&self) {
+        let Some(launcher) = self.shared.launcher() else {
+            return;
+        };
+        let tx = self.aux_tx.clone();
+        tokio::spawn(async move {
+            let raw = guest_output(
+                &launcher,
+                &devtools::whisper_detect_script(),
+                DETECT_TIMEOUT,
+                None,
+            )
+            .await;
+            let available = raw
+                .map(|bytes| devtools::parse_whisper_detection(&String::from_utf8_lossy(&bytes)))
+                .unwrap_or(false);
+            let _ = tx.send(AuxEvent::VoiceWhisperProbed(available));
+        });
+    }
+
+    /// Apply a detection result and republish the snapshot flag.
+    pub(super) async fn on_whisper_probed(&mut self, available: bool) {
+        self.voice_whisper_available = available;
+        self.send_app_snapshot().await;
+    }
+
+    /// Whether the Whisper recording path serves this start: selected in
+    /// Settings and detected in the guest. Anything else is the shim.
+    fn whisper_active(&self) -> bool {
+        self.voice_engine == VOICE_ENGINE_WHISPER && self.voice_whisper_available
+    }
+
+    /// Start listening. Whisper mode asks the host shim to record WAV;
+    /// otherwise the `SpeechRecognizer` shim starts (device-default
+    /// language unless `lang` is given).
+    async fn start_voice(&mut self, lang: Option<String>) {
+        if self.voice_listening {
+            return;
+        }
+        if self.whisper_active() {
+            let path = self.voice_wav_path();
+            if let Some(parent) = path.parent() {
+                if std::fs::create_dir_all(parent).is_err() {
+                    self.emit_voice(false, "", "Could not start recording").await;
+                    return;
+                }
+            }
+            self.voice_recording = Some(path.clone());
+            self.voice_listening = true;
+            let _ = self
+                .shared
+                .transport
+                .host_request("record_audio", &path.to_string_lossy());
+            return;
+        }
+        self.voice_listening = true;
+        let lang = lang.unwrap_or_default().trim().to_owned();
+        let _ = self.shared.transport.host_request("start_voice", &lang);
+    }
+
+    /// Stop listening. Whisper mode stops the recorder and transcribes the
+    /// staged WAV in PRoot off the actor; shim mode stops the recognizer
+    /// (its trailing final still arrives and is relayed).
+    async fn stop_voice(&mut self) {
+        if let Some(path) = self.voice_recording.take() {
+            self.voice_listening = false;
+            let _ = self.shared.transport.host_request("stop_record_audio", "");
+            self.spawn_whisper_transcription(path);
+            return;
+        }
+        if self.voice_listening {
+            self.voice_listening = false;
+            let _ = self.shared.transport.host_request("stop_voice", "");
+        }
+    }
+
+    /// Relay one shim callback (`partial` | `final` | `error`) from JNI.
+    /// Partials only flow while listening; finals/errors always land and
+    /// end the listening state.
+    pub(super) async fn on_speech_event(&mut self, kind: String, text: String) {
+        let Some((partial, text, error)) = voice_event(&kind, &text) else {
+            return;
+        };
+        if partial && !self.voice_listening {
+            return;
+        }
+        if !partial {
+            self.voice_listening = false;
+            // A shim error mid-recording abandons the Whisper capture:
+            // drop the staging slot so StopVoice cannot transcribe it.
+            if self.voice_recording.take().is_some() {
+                let _ = self.shared.transport.host_request("stop_record_audio", "");
+            }
+        }
+        self.emit_voice(partial, &text, &error).await;
+    }
+
+    /// Apply a finished Whisper transcription as a final transcript (or a
+    /// voice error the composer surfaces inline).
+    pub(super) async fn on_voice_transcribed(&mut self, result: Result<String, String>) {
+        match result {
+            Ok(text) => self.emit_voice(false, &text, "").await,
+            Err(error) => self.emit_voice(false, "", &error).await,
+        }
+    }
+
+    /// Emit one bounded `VoiceTranscript` frame.
+    async fn emit_voice(&self, partial: bool, text: &str, error: &str) {
+        let bounded: String = text.chars().take(MAX_TRANSCRIPT_CHARS).collect();
+        let error: String = error.chars().take(MAX_TRANSCRIPT_CHARS).collect();
+        self.emit(DaemonBody::VoiceTranscript {
+            partial,
+            text: bounded,
+            error,
+        })
+        .await;
+    }
+
+    /// Host WAV path for one Whisper recording (app-private `voice/` dir).
+    fn voice_wav_path(&self) -> PathBuf {
+        self.shared
+            .data_dir()
+            .join("voice")
+            .join(format!("voice-{}.wav", now_ms()))
+    }
+
+    /// Stage the host WAV at guest `/tmp/mesa-voice.wav` and transcribe it
+    /// in PRoot (`whisper-cli -m <model> -f /tmp/mesa-voice.wav -nt`).
+    fn spawn_whisper_transcription(&self, host_wav: PathBuf) {
+        let Some(launcher) = self.shared.launcher() else {
+            let tx = self.aux_tx.clone();
+            tokio::spawn(async move {
+                let _ = std::fs::remove_file(&host_wav);
+                let _ = tx.send(AuxEvent::VoiceTranscribed(Err(
+                    "Whisper needs the Ubuntu guest".to_owned(),
+                )));
+            });
+            return;
+        };
+        let data_dir = self.shared.data_dir().to_path_buf();
+        let tx = self.aux_tx.clone();
+        tokio::spawn(async move {
+            let result = transcribe_recording(&launcher, &data_dir, &host_wav).await;
+            let _ = tx.send(AuxEvent::VoiceTranscribed(result));
+        });
+    }
+}
+
+/// Copy the recorded WAV into the guest rootfs `/tmp`, run `whisper-cli`
+/// there and return the trimmed transcript. Runs off the actor thread.
+async fn transcribe_recording(
+    launcher: &ShellLauncher,
+    data_dir: &Path,
+    host_wav: &Path,
+) -> Result<String, String> {
+    let staged = tokio::task::spawn_blocking({
+        let launcher = launcher.clone();
+        let data_dir = data_dir.to_path_buf();
+        let host_wav = host_wav.to_path_buf();
+        move || stage_guest_wav(&launcher, &data_dir, &host_wav)
+    })
+    .await
+    .unwrap_or(false);
+    if !staged {
+        return Err("Could not stage the recording for transcription".to_owned());
+    }
+    let script = devtools::whisper_transcribe_script(
+        devtools::WHISPER_MODEL_PATH,
+        devtools::WHISPER_GUEST_WAV_PATH,
+    );
+    let raw = guest_output(launcher, &script, TRANSCRIBE_TIMEOUT, None).await;
+    let text = raw
+        .map(|bytes| String::from_utf8_lossy(&bytes).trim().to_owned())
+        .unwrap_or_default();
+    if text.is_empty() {
+        Err("No speech recognized".to_owned())
+    } else {
+        Ok(text)
+    }
+}
+
+/// Copy the host recording to `<rootfs>/tmp/mesa-voice.wav` (guest `/tmp`)
+/// and remove the host original. False when either step fails.
+fn stage_guest_wav(launcher: &ShellLauncher, data_dir: &Path, host_wav: &Path) -> bool {
+    let file_name = Path::new(devtools::WHISPER_GUEST_WAV_PATH)
+        .file_name()
+        .unwrap_or_default()
+        .to_owned();
+    let tmp_dir = match launcher {
+        ShellLauncher::Proot { rootfs, .. } => rootfs.join("tmp"),
+        ShellLauncher::Direct { .. } => data_dir.join("ubuntu").join("tmp"),
+    };
+    if std::fs::create_dir_all(&tmp_dir).is_err() {
+        return false;
+    }
+    let copied = std::fs::copy(host_wav, tmp_dir.join(file_name)).is_ok();
+    if copied {
+        let _ = std::fs::remove_file(host_wav);
+    }
+    copied
+}
+
+#[cfg(test)]
+mod tests {
+    use mesa_proto::append_transcript;
+
+    use super::voice_event;
+
+    #[test]
+    fn append_transcript_contract_holds_in_the_runtime() {
+        assert_eq!(append_transcript("", "hello"), "hello");
+        assert_eq!(append_transcript("hello ", "world"), "hello world");
+        assert_eq!(append_transcript("hello", "world"), "hello world");
+        assert_eq!(append_transcript("سڵاو", "چۆنیت"), "سڵاو چۆنیت");
+    }
+
+    #[test]
+    fn shim_kinds_map_to_partial_final_and_error_frames() {
+        assert_eq!(
+            voice_event("partial", "hel"),
+            Some((true, "hel".to_owned(), String::new()))
+        );
+        assert_eq!(
+            voice_event("final", "hello"),
+            Some((false, "hello".to_owned(), String::new()))
+        );
+        assert_eq!(
+            voice_event("error", "Microphone permission denied"),
+            Some((false, String::new(), "Microphone permission denied".to_owned()))
+        );
+        assert_eq!(
+            voice_event("error", "  "),
+            Some((false, String::new(), "Voice recognition failed".to_owned()))
+        );
+        assert_eq!(voice_event("ready", "ignored"), None);
+    }
+
+    #[test]
+    fn relayed_text_is_bounded() {
+        let long = "x".repeat(5000);
+        let (_, text, _) = voice_event("final", &long).expect("final maps");
+        assert_eq!(text.chars().count(), 4096);
+    }
+}

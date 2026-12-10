@@ -88,6 +88,13 @@ object MesaNative {
     @JvmStatic
     external fun nativePreviewConsole(lines: String)
 
+    /**
+     * Relay one voice-to-prompt callback (`partial` | `final` | `error`)
+     * from the SpeechRecognizer shim to Rust as plain strings.
+     */
+    @JvmStatic
+    external fun nativeSpeechEvent(kind: String, text: String)
+
     /** Blocks until teardown finishes (up to ~3 s); never call on the main thread. */
     @JvmStatic
     external fun nativeStopSessions(): Int

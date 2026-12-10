@@ -130,6 +130,14 @@ impl Session {
                 self.on_ci_fetched(result, previous_failures).await;
                 return;
             }
+            AuxEvent::VoiceWhisperProbed(available) => {
+                self.on_whisper_probed(available).await;
+                return;
+            }
+            AuxEvent::VoiceTranscribed(result) => {
+                self.on_voice_transcribed(result).await;
+                return;
+            }
             event @ (AuxEvent::HarnessLoginUrl { .. }
             | AuxEvent::HarnessLog(_)
             | AuxEvent::HarnessInstallFinished { .. }

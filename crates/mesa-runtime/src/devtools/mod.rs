@@ -219,7 +219,54 @@ fi
 echo MESA_DEVTOOLS_OK
 "#;
 
-/// Build the install script for a spec id, or `None` for an unknown id.
+/// Binary probed for the optional local Whisper voice engine.
+pub const WHISPER_BINARY: &str = "whisper-cli";
+
+/// Guest model path used by the Whisper transcription script. The binary
+/// and model are user-installed inside PRoot (Developer Tools), never
+/// bundled into the APK.
+pub const WHISPER_MODEL_PATH: &str = "/root/.local/share/whisper/ggml-base.bin";
+
+/// Guest-side scratch WAV the recorder output is staged at before
+/// transcription (guest `/tmp` maps into the PRoot rootfs on the host).
+pub const WHISPER_GUEST_WAV_PATH: &str = "/tmp/mesa-voice.wav";
+
+/// Build the detection script: `command -v whisper-cli` picks the sentinel.
+pub fn whisper_detect_script() -> String {
+    format!(
+        "command -v {WHISPER_BINARY} >/dev/null 2>&1 \
+         && echo MESA_WHISPER_OK || echo MESA_WHISPER_MISSING\n"
+    )
+}
+
+/// Parse detection output: true only for the OK sentinel or a resolved
+/// `whisper-cli` path line; the MISSING sentinel and junk never match.
+pub fn parse_whisper_detection(raw: &str) -> bool {
+    raw.lines().any(|line| {
+        let line = strip_ansi(line).trim().to_owned();
+        line == "MESA_WHISPER_OK"
+            || (line.len() > WHISPER_BINARY.len()
+                && line.ends_with(WHISPER_BINARY)
+                && line.as_bytes()[line.len() - WHISPER_BINARY.len() - 1] == b'/')
+    })
+}
+
+/// Quote a value for a POSIX shell script (single-quote style).
+fn shell_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+/// Build the transcription script: `whisper-cli -m <model> -f <wav> -nt`.
+/// `-nt` suppresses timestamps so stdout is the bare transcript.
+pub fn whisper_transcribe_script(model: &str, guest_wav: &str) -> String {
+    format!(
+        "{WHISPER_BINARY} -m {} -f {} -nt\n",
+        shell_quote(model),
+        shell_quote(guest_wav)
+    )
+}
+
+/// Install (or refresh) one tool inside the guest. Unknown ids are rejected.
 pub fn install_script(id: &str) -> Option<String> {
     match id {
         "gh" => Some(apt_script("gh")),
@@ -236,7 +283,9 @@ pub fn install_script(id: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        install_script, parse_probe_output, probe_all_script, tool_specs, DevToolSpec, SENTINEL,
+        install_script, parse_probe_output, parse_whisper_detection, probe_all_script, tool_specs,
+        whisper_detect_script, whisper_transcribe_script, DevToolSpec, SENTINEL,
+        WHISPER_GUEST_WAV_PATH, WHISPER_MODEL_PATH,
     };
 
     #[test]
@@ -341,5 +390,30 @@ mod tests {
         for spec in tool_specs() {
             assert_eq!(script.matches(&format!("report {}", spec.id)).count(), 1);
         }
+    }
+
+    #[test]
+    fn whisper_detection_parser_accepts_only_ok_sentinel_or_path() {
+        assert!(parse_whisper_detection("MESA_WHISPER_OK\n"));
+        assert!(parse_whisper_detection("junk\r\n/usr/local/bin/whisper-cli\r\n"));
+        assert!(parse_whisper_detection("\u{1b}[32mMESA_WHISPER_OK\u{1b}[0m\n"));
+        assert!(!parse_whisper_detection("MESA_WHISPER_MISSING\n"));
+        assert!(!parse_whisper_detection("whisper-cli not found\n"));
+        assert!(!parse_whisper_detection(""));
+        assert!(whisper_detect_script().contains("command -v whisper-cli"));
+    }
+
+    #[test]
+    fn whisper_transcribe_script_quotes_model_and_wav() {
+        let script = whisper_transcribe_script(WHISPER_MODEL_PATH, WHISPER_GUEST_WAV_PATH);
+        assert_eq!(
+            script,
+            "whisper-cli -m '/root/.local/share/whisper/ggml-base.bin' \
+             -f '/tmp/mesa-voice.wav' -nt\n"
+        );
+        let quoted = whisper_transcribe_script("/tmp/a'b.bin", "/tmp/x y.wav");
+        assert!(quoted.contains("-m '/tmp/a'\\''b.bin'"), "{quoted}");
+        assert!(quoted.contains("-f '/tmp/x y.wav'"), "{quoted}");
+        assert!(quoted.ends_with("-nt\n"), "{quoted}");
     }
 }

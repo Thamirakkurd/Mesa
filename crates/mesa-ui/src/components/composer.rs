@@ -83,6 +83,8 @@ pub fn Composer(mut app: Signal<AppModel>, overlay: Signal<Overlay>) -> Element 
     let matches = slash_matches(&app, slash.as_deref());
     let queue = app.read().queue.clone();
     let attachments = app.read().attachments.clone();
+    let listening = app.read().voice_listening;
+    let voice_partial = app.read().voice_partial.clone();
     rsx! {
         div { class: "composer",
             if !queue.is_empty() {
@@ -93,6 +95,16 @@ pub fn Composer(mut app: Signal<AppModel>, overlay: Signal<Overlay>) -> Element 
             }
             if !matches.is_empty() {
                 SlashPicker { matches, slash, app }
+            }
+            if listening {
+                div { class: "voice-ghost",
+                    span { class: "voice-ghost-dot" }
+                    if voice_partial.is_empty() {
+                        "Listening…"
+                    } else {
+                        "{voice_partial}"
+                    }
+                }
             }
             textarea {
                 id: "{INPUT_ID}",
@@ -108,6 +120,13 @@ pub fn Composer(mut app: Signal<AppModel>, overlay: Signal<Overlay>) -> Element 
             }
             div { class: "composer-row",
                 AttachmentMenu { open: attach_open }
+                button {
+                    class: if listening { "voice-mic listening" } else { "voice-mic" },
+                    r#type: "button",
+                    title: if listening { "Stop voice input" } else { "Voice input" },
+                    onclick: move |_| toggle_voice(app),
+                    "🎙"
+                }
                 if !activity.is_empty() {
                     span {
                         class: "thinking-pill active",
@@ -338,6 +357,26 @@ fn AttachmentMenu(mut open: Signal<bool>) -> Element {
                 }
             }
         }
+    }
+}
+
+/// Toggle voice-to-prompt: start sends `StartVoice` (device-default
+/// language), stop sends `StopVoice`. Interim/final transcripts arrive as
+/// `VoiceTranscript` frames; a final appends to the draft in the model.
+fn toggle_voice(mut app: Signal<AppModel>) {
+    let listening = app.read().voice_listening;
+    if listening {
+        let mut state = app.write();
+        state.voice_listening = false;
+        state.voice_partial.clear();
+        drop(state);
+        bridge::send_body(ClientBody::StopVoice);
+    } else {
+        let mut state = app.write();
+        state.voice_listening = true;
+        state.voice_partial.clear();
+        drop(state);
+        bridge::send_body(ClientBody::StartVoice { lang: None });
     }
 }
 

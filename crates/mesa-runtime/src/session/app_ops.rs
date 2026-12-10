@@ -75,6 +75,8 @@ impl Session {
             tool_loop_cap: self.tool_loop_cap as u32,
             pilot_overlay: self.pilot_overlay,
             quota_settings: self.quota_settings.clone(),
+            voice_engine: self.voice_engine.clone(),
+            voice_whisper_available: self.voice_whisper_available,
         };
         self.emit(DaemonBody::AppSnapshot(snapshot)).await;
         // A freshly attached WebView starts with empty composer state: replay
@@ -189,6 +191,11 @@ impl Session {
             | ClientBody::ListLocalPorts
             | ClientBody::OpenPreview { .. }) => {
                 self.on_files_command(command).await;
+            }
+            command @ (ClientBody::StartVoice { .. }
+            | ClientBody::StopVoice
+            | ClientBody::SetVoiceEngine { .. }) => {
+                self.on_voice_command(command).await;
             }
             other => self.on_conversation_command(other).await,
         }

@@ -468,6 +468,16 @@ pub enum ClientBody {
     ListLocalPorts,
     /// Open the local preview WebView for a validated loopback `url`.
     OpenPreview { url: String, desktop: bool },
+    /// Start voice-to-prompt listening; `lang` is a BCP-47 tag or `None`
+    /// for the device default. Answered by streamed
+    /// [`DaemonBody::VoiceTranscript`] frames.
+    StartVoice { lang: Option<String> },
+    /// Stop voice-to-prompt listening/recording.
+    StopVoice,
+    /// Persist the voice engine selection (`speech` or `whisper`); the
+    /// daemon normalizes it and replays it as
+    /// [`AppSnapshot::voice_engine`].
+    SetVoiceEngine { engine: String },
 }
 
 /// Host-side actions that require the Kotlin shell rather than the daemon.
@@ -581,6 +591,14 @@ pub enum DaemonBody {
     LocalPorts(Vec<u16>),
     /// Preview WebView console lines, streamed from the host shim in order.
     PreviewConsole { lines: Vec<String> },
+    /// Voice-to-prompt relay: interim (`partial`) or final transcript text,
+    /// or a non-empty `error` while listening stopped. The UI appends a
+    /// final `text` to the composer draft without clearing existing text.
+    VoiceTranscript {
+        partial: bool,
+        text: String,
+        error: String,
+    },
 }
 
 /// Live `mesa-pilot`/Shizuku status pushed whenever it changes.

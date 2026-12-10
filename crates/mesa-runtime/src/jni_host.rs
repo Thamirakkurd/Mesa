@@ -278,6 +278,38 @@ fn preview_console(env: &mut JNIEnv<'_>, lines: &JString<'_>) -> Result<(), jni:
     Ok(())
 }
 
+/// Forward one speech-recognition callback (`partial` | `final` | `error`);
+/// both strings cross verbatim and the actor bounds and relays them.
+fn speech_event(
+    env: &mut JNIEnv<'_>,
+    kind_in: &JString<'_>,
+    text_in: &JString<'_>,
+) -> Result<(), jni::errors::Error> {
+    let kind = text(env, kind_in)?;
+    let text = text(env, text_in)?;
+    if let Some(daemon) = global::current() {
+        daemon.speech_event(&kind, &text);
+    }
+    Ok(())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_thamir_mesa_MesaNative_nativeSpeechEvent(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    kind: JString<'_>,
+    text: JString<'_>,
+) {
+    let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
+        speech_event(&mut env, &kind, &text)
+    }));
+    match result {
+        Ok(Ok(())) => {}
+        Ok(Err(err)) => log::error!("nativeSpeechEvent failed: {err}"),
+        Err(_) => log::error!("nativeSpeechEvent panicked"),
+    }
+}
+
 #[no_mangle]
 pub extern "system" fn Java_com_thamir_mesa_MesaNative_nativePreviewConsole(
     mut env: JNIEnv<'_>,

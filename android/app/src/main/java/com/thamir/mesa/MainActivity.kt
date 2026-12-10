@@ -140,6 +140,17 @@ class MainActivity : ComponentActivity() {
                 // Payload "<url>\t<desktop:0|1>" from Rust's preview sheet;
                 // the loopback validation itself lives in Rust.
                 "open_preview" -> runOnUiThread { openPreview(payload) }
+                // Voice-to-prompt: the SpeechRecognizer shim runs on the
+                // main thread; Rust supplies only the language or the
+                // app-private WAV path, and callbacks relay as strings.
+                "start_voice" -> runOnUiThread {
+                    SpeechShim.startSpeech(this, payload) { kind, text -> speechEvent(kind, text) }
+                }
+                "stop_voice" -> runOnUiThread { SpeechShim.stopSpeech() }
+                "record_audio" -> runOnUiThread {
+                    SpeechShim.startRecording(this, payload) { kind, text -> speechEvent(kind, text) }
+                }
+                "stop_record_audio" -> runOnUiThread { SpeechShim.stopRecording() }
                 else -> Log.i(TAG, "unhandled host request: $kind")
             }
         }
@@ -181,6 +192,26 @@ class MainActivity : ComponentActivity() {
             isAppearanceLightStatusBars = light
             isAppearanceLightNavigationBars = light
         }
+    }
+
+    /** Relay one speech shim callback to Rust; never lets a dead daemon crash us. */
+    private fun speechEvent(kind: String, text: String) {
+        try {
+            MesaNative.nativeSpeechEvent(kind, text)
+        } catch (err: Exception) {
+            Log.w(TAG, "speech event relay failed: ${err.javaClass.simpleName}")
+        }
+    }
+
+    /** Resume a deferred voice start once RECORD_AUDIO is decided. */
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray,
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        val granted = grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED
+        SpeechShim.onPermissionResult(requestCode, granted)
     }
 
     /** Open the system draw-over-apps screen for Mesa's own package. */
@@ -507,6 +538,7 @@ class MainActivity : ComponentActivity() {
     )
 
     override fun onDestroy() {
+        SpeechShim.destroy()
         MesaService.sink = null
         portBridge.quit()
         monitor.stop()

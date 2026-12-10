@@ -223,5 +223,15 @@ fn apply_frame(frame: DaemonFrame, stores: &mut Stores) {
         DaemonBody::PreviewConsole { lines } => {
             stores.app.write().apply_preview_console(lines);
         }
+        DaemonBody::VoiceTranscript {
+            partial,
+            text,
+            error,
+        } => {
+            stores
+                .app
+                .write()
+                .apply_voice_transcript(partial, text, error);
+        }
     }
 }
