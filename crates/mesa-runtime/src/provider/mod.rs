@@ -11,17 +11,25 @@ mod gemini;
 mod openai;
 mod pump;
 mod sse;
+pub mod tool_loop;
+pub mod tools;
 
 pub use anthropic::{AnthropicAdapter, AnthropicParser};
 pub use catalog::{catalog_models, OPENCODE_ANTHROPIC_MODELS, OPENCODE_OPENAI_MODELS};
 pub use gateway::{
-    apply_gateway_headers, is_opencode_host, opencode_base, opencode_route, opencode_session_uuid,
-    resolve_adapter, Route,
+    apply_gateway_headers, dialect_for, is_opencode_host, opencode_base, opencode_route,
+    opencode_session_uuid, resolve_adapter, Route,
 };
 pub use gemini::{GeminiAdapter, GeminiParser};
 pub use openai::{OpenAiCompatibleAdapter, OpenAiParser};
 pub use pump::{pump_sse, ChunkSource, PumpOutcome};
 pub use sse::{SseDecoder, SseEvent};
+pub use tool_loop::execute_tool_calls;
+pub use tools::{
+    confine_path, execute_builtin, is_builtin_tool, is_mutating_tool, tool_schemas, Dialect,
+    McpToolDef, ParsedToolCall, ToolResultData, ToolSet, ToolWorkspace, MUTATING_TOOLS,
+    READ_ONLY_TOOLS,
+};
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use mesa_core::{MessageRole, ThinkingLevel};
@@ -33,7 +41,7 @@ use crate::attachments::video::{
 use crate::attachments::StagedAttachment;
 
 /// One decoded, coalescing-friendly event from a provider stream.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum StreamEvent {
     Text(String),
     Thinking(String),
@@ -41,6 +49,8 @@ pub enum StreamEvent {
         input_tokens: Option<u32>,
         output_tokens: Option<u32>,
     },
+    /// One completed set of model tool calls from this SSE response.
+    ToolCalls(Vec<ParsedToolCall>),
     Done,
     Error(String),
 }
@@ -51,10 +61,14 @@ pub trait StreamParser: Send {
 }
 
 /// One conversation turn sent to a provider.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq)]
 pub struct ChatTurn {
     pub role: MessageRole,
     pub content: String,
+    /// Structured calls issued by this (assistant) turn, if any.
+    pub tool_calls: Vec<ParsedToolCall>,
+    /// Structured results answering earlier calls, if any.
+    pub tool_results: Vec<ToolResultData>,
 }
 
 impl ChatTurn {
@@ -62,7 +76,14 @@ impl ChatTurn {
         Self {
             role,
             content: content.into(),
+            tool_calls: Vec::new(),
+            tool_results: Vec::new(),
         }
+    }
+
+    /// Whether this turn carries structured tool data instead of plain text.
+    pub fn has_tool_data(&self) -> bool {
+        !self.tool_calls.is_empty() || !self.tool_results.is_empty()
     }
 }
 
@@ -203,7 +224,7 @@ fn push_note(parts: &mut MultimodalParts, attachment: &StagedAttachment, reason:
 ///
 /// Deliberately has no `Debug` implementation: `api_key` must never appear in
 /// a log line, and neither must the headers derived from it.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq)]
 pub struct GenerationRequest {
     pub provider_id: String,
     pub base_url: String,
@@ -217,6 +238,9 @@ pub struct GenerationRequest {
     pub extra_headers: Vec<(String, String)>,
     /// Staged multimodal inputs attached to the final user turn.
     pub attachments: Vec<crate::attachments::StagedAttachment>,
+    /// Workspace/MCP tools offered in this request; `None` after the
+    /// one-shot HTTP 400 fallback strips tools mid-loop.
+    pub tool_set: Option<ToolSet>,
 }
 
 /// A fully described request, ready for a later HTTP layer to execute.
@@ -257,11 +281,11 @@ pub fn adapter_for(provider_id: &str) -> Option<Box<dyn ProviderAdapter>> {
 pub fn normalize_turns(turns: Vec<ChatTurn>) -> Vec<ChatTurn> {
     let mut merged: Vec<ChatTurn> = Vec::new();
     for turn in turns {
-        if turn.content.trim().is_empty() {
+        if turn.content.trim().is_empty() && !turn.has_tool_data() {
             continue;
         }
         if let Some(last) = merged.last_mut() {
-            if last.role == turn.role {
+            if last.role == turn.role && !last.has_tool_data() && !turn.has_tool_data() {
                 last.content.push_str("\n\n");
                 last.content.push_str(&turn.content);
                 continue;
@@ -408,6 +432,7 @@ mod tests {
             session_id: "session-1".to_owned(),
             extra_headers: Vec::new(),
             attachments: Vec::new(),
+            tool_set: None,
         }
     }
 

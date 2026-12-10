@@ -1,0 +1,394 @@
+//! The capped API tool loop: execute calls, append results, decide the next
+//! turn, and the one-shot HTTP 400 no-tools fallback decision.
+//!
+//! The HTTP leg itself lives in `generation` (reqwest send + SSE pump); this
+//! module owns the pure loop arithmetic plus tool execution so either half
+//! can be unit-tested without a network. Live progress is reported through
+//! [`mesa_proto::ToolCallDelta`] callbacks, which `generation` forwards as
+//! ordinary `StreamDelta` frames.
+
+use std::sync::Arc;
+
+use mesa_core::MessageRole;
+use mesa_proto::ToolCallDelta;
+use serde_json::{json, Value};
+
+use super::tools::{
+    execute_builtin, is_builtin_tool, truncate_output, ParsedToolCall, ToolResultData, ToolSet,
+    ToolWorkspace,
+};
+use crate::pilot::mcp::PilotServer;
+use crate::pilot::PilotService;
+
+/// Maximum provider requests (including tool iterations) per assistant turn.
+pub const MAX_TOOL_ITERATIONS: usize = 15;
+
+/// What the driver does after one provider response.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoopVerdict {
+    /// No tool calls were issued; the turn is complete.
+    Done,
+    /// Tool results were appended; send the next provider request.
+    Continue,
+    /// The iteration cap is spent; finish with whatever text was streamed.
+    Capped,
+}
+
+/// Decide the next step after `iteration` requests (1-based) in this turn.
+///
+/// A response without tool calls always finishes the turn. A response with
+/// tool calls continues only while another request fits under
+/// [`MAX_TOOL_ITERATIONS`]; at the cap the turn stops instead of looping.
+pub fn loop_verdict(iteration: usize, had_tool_calls: bool) -> LoopVerdict {
+    if !had_tool_calls {
+        LoopVerdict::Done
+    } else if iteration >= MAX_TOOL_ITERATIONS {
+        LoopVerdict::Capped
+    } else {
+        LoopVerdict::Continue
+    }
+}
+
+/// Pure 400-fallback decision: retry exactly once without `tools`.
+///
+/// True only for an HTTP 400 whose body mentions tools or functions (the
+/// shapes gateways use when a model rejects function calling) and only when
+/// no fallback has been spent yet on this turn. The workspace system block
+/// is part of the turns, so stripping tools can never remove it.
+pub fn should_retry_without_tools(status: u16, body: &str, already_retried: bool) -> bool {
+    if already_retried || status != 400 {
+        return false;
+    }
+    let lowered = body.to_ascii_lowercase();
+    lowered.contains("tool") || lowered.contains("function")
+}
+
+/// Append one assistant/tool-result turn pair after executing `calls`.
+///
+/// The assistant turn carries the streamed text plus the structured calls,
+/// and the following user turn carries one result block per call, which is
+/// exactly the shape each dialect builder expects on the next request.
+pub fn append_tool_turns(
+    turns: &mut Vec<super::ChatTurn>,
+    assistant_text: &str,
+    calls: &[ParsedToolCall],
+    results: &[ToolResultData],
+) {
+    let mut assistant = super::ChatTurn::new(MessageRole::Assistant, assistant_text);
+    assistant.tool_calls = calls.to_vec();
+    turns.push(assistant);
+    let mut tool_turn = super::ChatTurn::new(MessageRole::User, "");
+    tool_turn.tool_results = results.to_vec();
+    turns.push(tool_turn);
+}
+
+/// Execute every call in order, streaming a running/result delta per call.
+///
+/// Builtins run through the guest executor on a blocking thread; `mesa-pilot`
+/// MCP tools run in-process when a pilot service was supplied (the caller
+/// only offers those schemas while Shizuku is connected). Any other MCP name
+/// has no API-loop transport yet and returns an error result the model can
+/// read. `on_delta` must stay cheap: it forwards one control-lane frame.
+pub async fn execute_tool_calls(
+    calls: &[ParsedToolCall],
+    set: &ToolSet,
+    workspace: Option<&ToolWorkspace>,
+    pilot: Option<&Arc<PilotService>>,
+    on_delta: &mut dyn FnMut(ToolCallDelta),
+) -> Vec<ToolResultData> {
+    let mut results = Vec::with_capacity(calls.len());
+    for call in calls {
+        on_delta(ToolCallDelta {
+            id: call.id.clone(),
+            name: call.name.clone(),
+            arguments: call.arguments_text(),
+            result: None,
+            failed: false,
+        });
+        let result = execute_one(call, set, workspace, pilot).await;
+        on_delta(ToolCallDelta {
+            id: result.id.clone(),
+            name: result.name.clone(),
+            arguments: call.arguments_text(),
+            result: Some(result.content.clone()),
+            failed: result.is_error,
+        });
+        results.push(result);
+    }
+    results
+}
+
+/// Execute one call, preferring an MCP definition over a builtin of any name.
+async fn execute_one(
+    call: &ParsedToolCall,
+    set: &ToolSet,
+    workspace: Option<&ToolWorkspace>,
+    pilot: Option<&Arc<PilotService>>,
+) -> ToolResultData {
+    if set.mcp.iter().any(|tool| tool.name == call.name) {
+        return execute_mcp(call, pilot).await;
+    }
+    if is_builtin_tool(&call.name) {
+        return execute_builtin_blocking(call, set, workspace).await;
+    }
+    ToolResultData {
+        id: call.id.clone(),
+        name: call.name.clone(),
+        content: format!("unknown tool '{}'", call.name),
+        is_error: true,
+    }
+}
+
+/// Run one builtin on a blocking thread so guest I/O never stalls the driver.
+async fn execute_builtin_blocking(
+    call: &ParsedToolCall,
+    set: &ToolSet,
+    workspace: Option<&ToolWorkspace>,
+) -> ToolResultData {
+    let call = call.clone();
+    let set = set.clone();
+    let workspace = workspace.cloned();
+    let joined = tokio::task::spawn_blocking(move || {
+        execute_builtin(&call, &set, workspace.as_ref())
+    })
+    .await;
+    match joined {
+        Ok(result) => result,
+        Err(_) => ToolResultData {
+            id: call.id.clone(),
+            name: call.name.clone(),
+            content: "tool execution task failed".to_owned(),
+            is_error: true,
+        },
+    }
+}
+
+/// Call one `mesa-pilot` tool in-process over its JSON-RPC handler.
+async fn execute_mcp(
+    call: &ParsedToolCall,
+    pilot: Option<&Arc<PilotService>>,
+) -> ToolResultData {
+    let Some(pilot) = pilot else {
+        return ToolResultData {
+            id: call.id.clone(),
+            name: call.name.clone(),
+            content: format!(
+                "MCP tool '{}' is unavailable because Shizuku is not connected",
+                call.name
+            ),
+            is_error: true,
+        };
+    };
+    let request = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": { "name": call.name, "arguments": call.arguments },
+    });
+    let server = PilotServer::new(Arc::clone(pilot));
+    let Some(line) = server.handle_line(&request.to_string()).await else {
+        return ToolResultData {
+            id: call.id.clone(),
+            name: call.name.clone(),
+            content: "MCP tool returned no response".to_owned(),
+            is_error: true,
+        };
+    };
+    let value: Value = match serde_json::from_str(&line) {
+        Ok(value) => value,
+        Err(_) => {
+            return ToolResultData {
+                id: call.id.clone(),
+                name: call.name.clone(),
+                content: "MCP tool returned invalid JSON".to_owned(),
+                is_error: true,
+            };
+        }
+    };
+    if let Some(message) = value.get("error").and_then(|error| error.get("message")) {
+        return ToolResultData {
+            id: call.id.clone(),
+            name: call.name.clone(),
+            content: truncate_output(&format!("MCP error: {message}")),
+            is_error: true,
+        };
+    }
+    let result = value.get("result").cloned().unwrap_or(Value::Null);
+    let failed = result
+        .get("isError")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let text = mcp_result_text(&result);
+    ToolResultData {
+        id: call.id.clone(),
+        name: call.name.clone(),
+        content: truncate_output(&text),
+        is_error: failed,
+    }
+}
+
+/// Join the text blocks of one MCP `CallToolResult`.
+fn mcp_result_text(result: &Value) -> String {
+    let Some(blocks) = result.get("content").and_then(Value::as_array) else {
+        return "(no output)".to_owned();
+    };
+    let parts: Vec<&str> = blocks
+        .iter()
+        .filter_map(|block| block.get("text").and_then(Value::as_str))
+        .collect();
+    if parts.is_empty() {
+        "(no output)".to_owned()
+    } else {
+        parts.join("\n")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::path::PathBuf;
+
+    use mesa_core::MessageRole;
+    use serde_json::json;
+
+    use super::{
+        append_tool_turns, execute_tool_calls, loop_verdict, should_retry_without_tools,
+        LoopVerdict, MAX_TOOL_ITERATIONS,
+    };
+    use crate::provider::tools::{
+        ParsedToolCall, ToolResultData, ToolSet, ToolWorkspace,
+    };
+    use crate::shell::ShellLauncher;
+
+    #[test]
+    fn verdict_caps_at_fifteen_iterations() {
+        assert_eq!(loop_verdict(1, false), LoopVerdict::Done);
+        assert_eq!(loop_verdict(MAX_TOOL_ITERATIONS, false), LoopVerdict::Done);
+        assert_eq!(loop_verdict(1, true), LoopVerdict::Continue);
+        assert_eq!(
+            loop_verdict(MAX_TOOL_ITERATIONS - 1, true),
+            LoopVerdict::Continue
+        );
+        assert_eq!(loop_verdict(MAX_TOOL_ITERATIONS, true), LoopVerdict::Capped);
+        assert_eq!(loop_verdict(MAX_TOOL_ITERATIONS + 5, true), LoopVerdict::Capped);
+        assert_eq!(MAX_TOOL_ITERATIONS, 15);
+    }
+
+    #[test]
+    fn four_hundred_tool_rejections_retry_exactly_once() {
+        let body = r#"{"error":{"message":"tools are not supported by this model"}}"#;
+        assert!(should_retry_without_tools(400, body, false));
+        // The second identical rejection must not retry again.
+        assert!(!should_retry_without_tools(400, body, true));
+        assert!(!should_retry_without_tools(401, body, false));
+        assert!(!should_retry_without_tools(429, body, false));
+        assert!(!should_retry_without_tools(400, "bad model name", false));
+        assert!(should_retry_without_tools(
+            400,
+            "Function calling is unsupported",
+            false
+        ));
+        assert!(should_retry_without_tools(
+            400,
+            "unknown parameter: functions",
+            false
+        ));
+        assert!(!should_retry_without_tools(400, "", false));
+    }
+
+    #[test]
+    fn appended_turns_carry_calls_and_results() {
+        let mut turns = vec![crate::provider::ChatTurn::new(
+            MessageRole::User,
+            "look at the repo",
+        )];
+        let calls = vec![ParsedToolCall {
+            id: "c1".to_owned(),
+            name: "list_dir".to_owned(),
+            arguments: json!({ "path": "." }),
+        }];
+        let results = vec![ToolResultData {
+            id: "c1".to_owned(),
+            name: "list_dir".to_owned(),
+            content: "src".to_owned(),
+            is_error: false,
+        }];
+        append_tool_turns(&mut turns, "checking", &calls, &results);
+        assert_eq!(turns.len(), 3);
+        assert_eq!(turns[1].role, MessageRole::Assistant);
+        assert_eq!(turns[1].content, "checking");
+        assert_eq!(turns[1].tool_calls, calls);
+        assert_eq!(turns[2].role, MessageRole::User);
+        assert_eq!(turns[2].tool_results, results);
+    }
+
+    #[tokio::test]
+    async fn executes_calls_and_streams_running_then_result_deltas() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let project = dir.path().join("proj");
+        fs::create_dir_all(&project).expect("project");
+        fs::write(project.join("hello.txt"), "hi from tools").expect("seed");
+        let workspace = ToolWorkspace {
+            workspace: dir.path().to_path_buf(),
+            root_path: "proj".to_owned(),
+            launcher: Some(ShellLauncher::Direct {
+                program: PathBuf::from("/bin/sh"),
+                args: Vec::new(),
+            }),
+        };
+        let calls = vec![ParsedToolCall {
+            id: "c1".to_owned(),
+            name: "read_file".to_owned(),
+            arguments: json!({ "path": "hello.txt" }),
+        }];
+        let mut deltas = Vec::new();
+        let results = execute_tool_calls(
+            &calls,
+            &ToolSet::read_only(),
+            Some(&workspace),
+            None,
+            &mut |delta| deltas.push(delta),
+        )
+        .await;
+        assert_eq!(results.len(), 1);
+        assert!(!results[0].is_error, "{}", results[0].content);
+        assert_eq!(results[0].content, "hi from tools");
+        assert_eq!(deltas.len(), 2);
+        assert!(deltas[0].result.is_none());
+        assert_eq!(deltas[1].result.as_deref(), Some("hi from tools"));
+        assert!(!deltas[1].failed);
+    }
+
+    #[tokio::test]
+    async fn unknown_and_unavailable_tools_return_error_results() {
+        let calls = vec![
+            ParsedToolCall {
+                id: "c1".to_owned(),
+                name: "nope".to_owned(),
+                arguments: json!({}),
+            },
+            ParsedToolCall {
+                id: "c2".to_owned(),
+                name: "tap".to_owned(),
+                arguments: json!({}),
+            },
+        ];
+        let mut set = ToolSet::read_only();
+        set.mcp.push(crate::provider::tools::McpToolDef {
+            server_id: "builtin-mesa-pilot".to_owned(),
+            name: "tap".to_owned(),
+            description: "Tap.".to_owned(),
+            input_schema: json!({ "type": "object" }),
+        });
+        let results =
+            execute_tool_calls(&calls, &set, None, None, &mut |_| {}).await;
+        assert!(results[0].is_error);
+        assert!(results[0].content.contains("unknown tool"));
+        assert!(results[1].is_error);
+        assert!(
+            results[1].content.contains("Shizuku is not connected"),
+            "{}",
+            results[1].content
+        );
+    }
+}

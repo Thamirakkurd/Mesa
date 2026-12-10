@@ -1214,6 +1214,25 @@ pub struct AppSnapshot {
     pub github_device_flow_available: bool,
 }
 
+/// Live progress of one API tool call inside an in-flight assistant turn.
+///
+/// `result` is `None` while the call runs and `Some` once it finishes
+/// (`failed` marks an error result). The text is already bounded by the
+/// daemon and never carries a credential.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolCallDelta {
+    pub id: String,
+    pub name: String,
+    /// JSON arguments rendered for display; empty until known.
+    pub arguments: String,
+    /// Bounded tool output; `None` while the call is still running.
+    #[serde(default)]
+    pub result: Option<String>,
+    /// Whether the finished call reported an error.
+    #[serde(default)]
+    pub failed: bool,
+}
+
 /// Coalesced text/thinking delta for an in-flight assistant turn.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StreamDelta {
@@ -1221,6 +1240,9 @@ pub struct StreamDelta {
     pub message_id: String,
     pub text_delta: String,
     pub thinking_delta: String,
+    /// One API tool-call progress update; `None` for ordinary text deltas.
+    #[serde(default)]
+    pub tool_call: Option<ToolCallDelta>,
 }
 
 /// Final lifecycle event for an assistant turn.

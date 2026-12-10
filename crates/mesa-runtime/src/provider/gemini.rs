@@ -6,9 +6,9 @@ use serde_json::{json, Value};
 use crate::attachments::video::inline_payload_fits;
 
 use super::{
-    extract_error_message, join_url, multimodal_parts, token_u32, validate_request, ChatTurn,
-    GenerationRequest, HttpRequestSpec, ProviderAdapter, ProviderError, SseEvent, StreamEvent,
-    StreamParser,
+    extract_error_message, join_url, multimodal_parts, token_u32, tool_schemas, validate_request,
+    ChatTurn, Dialect, GenerationRequest, HttpRequestSpec, ParsedToolCall, ProviderAdapter,
+    ProviderError, SseEvent, StreamEvent, StreamParser,
 };
 
 const BUDGET_LOW: u32 = 1024;
@@ -65,6 +65,45 @@ fn contents(turns: &[ChatTurn], request: &GenerationRequest) -> (Vec<Value>, Str
             system.push_str(&turn.content);
             continue;
         }
+        if !turn.tool_results.is_empty() {
+            let parts: Vec<Value> = turn
+                .tool_results
+                .iter()
+                .map(|result| {
+                    let response = if result.is_error {
+                        json!({ "error": result.content })
+                    } else {
+                        json!({ "result": result.content })
+                    };
+                    json!({
+                        "functionResponse": {
+                            "name": result.name,
+                            "response": response,
+                        }
+                    })
+                })
+                .collect();
+            contents.push(json!({ "role": "user", "parts": parts }));
+            continue;
+        }
+        if !turn.tool_calls.is_empty() {
+            let mut parts: Vec<Value> = Vec::new();
+            if !turn.content.is_empty() {
+                parts.push(json!({ "text": turn.content }));
+            }
+            for call in &turn.tool_calls {
+                let mut function_call = json!({
+                    "name": call.name,
+                    "args": call.arguments,
+                });
+                if !call.id.is_empty() {
+                    function_call["id"] = json!(call.id);
+                }
+                parts.push(json!({ "functionCall": function_call }));
+            }
+            contents.push(json!({ "role": "model", "parts": parts }));
+            continue;
+        }
         let role = if turn.role == MessageRole::User {
             "user"
         } else {
@@ -117,6 +156,9 @@ impl ProviderAdapter for GeminiAdapter {
         if !system.is_empty() {
             body["systemInstruction"] = json!({ "parts": [{ "text": system }] });
         }
+        if let Some(set) = &req.tool_set {
+            body["tools"] = tool_schemas(set, Dialect::Gemini);
+        }
         if let Some(budget) = thinking_budget(req.thinking, &req.model) {
             body["generationConfig"] = json!({
                 "thinkingConfig": {
@@ -155,6 +197,29 @@ fn part_events(value: &Value) -> Vec<StreamEvent> {
     };
     let mut out = Vec::new();
     for part in parts {
+        if let Some(function_call) = part.get("functionCall") {
+            let name = function_call
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            let id = function_call
+                .get("id")
+                .and_then(Value::as_str)
+                .filter(|id| !id.is_empty())
+                .unwrap_or(&name)
+                .to_owned();
+            let arguments = function_call
+                .get("args")
+                .cloned()
+                .unwrap_or_else(|| json!({}));
+            out.push(StreamEvent::ToolCalls(vec![ParsedToolCall {
+                id,
+                name,
+                arguments,
+            }]));
+            continue;
+        }
         let Some(text) = part.get("text").and_then(Value::as_str) else {
             continue;
         };
@@ -240,6 +305,7 @@ mod tests {
             session_id: "session-1".to_owned(),
             extra_headers: Vec::new(),
             attachments: Vec::new(),
+            tool_set: None,
         }
     }
 
@@ -346,6 +412,63 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn parses_function_calls_and_builds_tool_requests() {
+        use crate::provider::{tools::ToolSet, ParsedToolCall, ToolResultData};
+        let mut parser = GeminiParser;
+        let data = r#"{"candidates":[{"content":{"parts":[{"functionCall":{"name":"grep_search","args":{"pattern":"fn main"}}}]}}]}"#;
+        let out = parser.on_event(&ev(data));
+        assert_eq!(out.len(), 1);
+        match &out[0] {
+            StreamEvent::ToolCalls(calls) => {
+                assert_eq!(calls[0].name, "grep_search");
+                assert_eq!(calls[0].arguments["pattern"], "fn main");
+            }
+            other => panic!("expected ToolCalls, got {other:?}"),
+        }
+
+        let mut req = request(ThinkingLevel::Off);
+        req.tool_set = Some(ToolSet::read_only());
+        let mut assistant = ChatTurn::new(MessageRole::Assistant, "");
+        assistant.tool_calls = vec![ParsedToolCall {
+            id: "grep_search".to_owned(),
+            name: "grep_search".to_owned(),
+            arguments: serde_json::json!({ "pattern": "fn main" }),
+        }];
+        let mut results = ChatTurn::new(MessageRole::User, "");
+        results.tool_results = vec![ToolResultData {
+            id: "grep_search".to_owned(),
+            name: "grep_search".to_owned(),
+            content: "src/main.rs:1:fn main".to_owned(),
+            is_error: false,
+        }];
+        req.turns = vec![
+            ChatTurn::new(MessageRole::User, "find main"),
+            assistant,
+            results,
+        ];
+        let spec = GeminiAdapter.build_request(&req).expect("request builds");
+        let declarations = spec.body["tools"][0]["function_declarations"]
+            .as_array()
+            .expect("declarations");
+        assert_eq!(declarations.len(), 3);
+        assert_eq!(declarations[0]["name"], "list_dir");
+        assert_eq!(declarations[0]["parameters"]["type"], "OBJECT");
+        assert_eq!(spec.body["contents"][1]["role"], "model");
+        assert_eq!(
+            spec.body["contents"][1]["parts"][0]["functionCall"]["args"]["pattern"],
+            "fn main"
+        );
+        assert_eq!(spec.body["contents"][2]["role"], "user");
+        assert_eq!(
+            spec.body["contents"][2]["parts"][0]["functionResponse"]["response"]["result"],
+            "src/main.rs:1:fn main"
+        );
+        let plain = request(ThinkingLevel::Off);
+        let spec = GeminiAdapter.build_request(&plain).expect("request builds");
+        assert!(spec.body.get("tools").is_none());
     }
 
     #[test]

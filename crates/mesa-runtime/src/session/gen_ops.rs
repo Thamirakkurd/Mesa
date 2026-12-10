@@ -20,7 +20,9 @@ use crate::generation::{
     build_client, collect_workspace_context, render_workspace_block, run_generation, GenEvent,
     GenEventKind, GenerationJob,
 };
-use crate::provider::{normalize_turns, ChatTurn, GenerationRequest};
+use crate::provider::{
+    normalize_turns, ChatTurn, GenerationRequest, McpToolDef, ToolSet, ToolWorkspace,
+};
 
 impl Session {
     /// Begin one assistant turn, auto-creating a session when needed.
@@ -74,9 +76,22 @@ impl Session {
         let api_key = self.shared.provider_key(&provider_id).unwrap_or_default();
         // Direct API models cannot see the guest filesystem, so outside
         // General a leading system turn carries the workspace snapshot
-        // (Anthropic `system`, OpenAI system message, Gemini instructions).
-        if let Some(block) = self.workspace_system_block().await {
-            turns.insert(0, ChatTurn::new(MessageRole::System, block));
+        // (Anthropic `system`, OpenAI system message, Gemini instructions)
+        // and the same project enables the confined PRoot tool loop.
+        let workspace_turn = self.workspace_turn_context().await;
+        let mut tool_set = None;
+        let mut tool_workspace = None;
+        if let Some(turn_context) = &workspace_turn {
+            turns.insert(
+                0,
+                ChatTurn::new(MessageRole::System, turn_context.block.clone()),
+            );
+            tool_set = Some(self.api_tool_set(turn_context.pilot_enabled));
+            tool_workspace = Some(ToolWorkspace {
+                workspace: self.shared.workspace_root(),
+                root_path: turn_context.root_path.clone(),
+                launcher: self.shared.launcher(),
+            });
         }
         // The (provider_id, model_id) from the frame are authoritative:
         // `resolve_session` already queued UpdateSessionModel before dispatch,
@@ -91,8 +106,9 @@ impl Session {
             session_id: session_id.clone(),
             extra_headers: Vec::new(),
             attachments: std::mem::take(&mut self.pending_turn_attachments),
+            tool_set,
         };
-        self.spawn_generation(&assistant_id, &session_id, request)
+        self.spawn_generation(&assistant_id, &session_id, request, tool_workspace)
             .await;
     }
 
@@ -254,14 +270,21 @@ impl Session {
         (turns, provider.base_url, display)
     }
 
-    /// Rendered workspace snapshot for one API turn, outside `General`.
-    async fn workspace_system_block(&self) -> Option<String> {
+    /// Workspace snapshot plus tool-loop inputs for one API turn, outside
+    /// `General`. `pilot_enabled` mirrors the registry row only; the live
+    /// Shizuku connection is checked again in [`Self::api_tool_set`].
+    async fn workspace_turn_context(&self) -> Option<WorkspaceTurn> {
         let project_id = self.active_project_id().await?;
         let data = self.load_app_data().await?;
+        let pilot_enabled = data
+            .mcp_servers
+            .iter()
+            .any(|server| server.is_pilot() && server.enabled);
         let project = data
             .projects
             .into_iter()
             .find(|project| project.id == project_id)?;
+        let root_path = project.root_path.trim().trim_matches('/').to_owned();
         let launcher = self.shared.launcher();
         let ctx = collect_workspace_context(
             launcher.as_ref(),
@@ -269,7 +292,24 @@ impl Session {
             &project,
         )
         .await?;
-        Some(render_workspace_block(&ctx))
+        Some(WorkspaceTurn {
+            block: render_workspace_block(&ctx),
+            root_path,
+            pilot_enabled,
+        })
+    }
+
+    /// Tools offered to one API turn in a project.
+    ///
+    /// Writable by default (read-only gating arrives with the orchestrator
+    /// safety switch); `mesa-pilot` MCP tools join only when the registry
+    /// enables the row AND Shizuku is connected right now.
+    fn api_tool_set(&self, pilot_enabled: bool) -> ToolSet {
+        let mut set = ToolSet::writable();
+        if pilot_enabled && self.shared.pilot().status().state.connected() {
+            set.mcp = pilot_mcp_defs();
+        }
+        set
     }
 
     /// Insert live state and return the token shared with the spawned task.
@@ -290,6 +330,7 @@ impl Session {
             thinking: String::new(),
             pending_text: String::new(),
             pending_thinking: String::new(),
+            pending_tool_calls: Vec::new(),
             token: token.clone(),
             input_tokens: None,
             output_tokens: None,
@@ -306,6 +347,7 @@ impl Session {
         message_id: &str,
         session_id: &str,
         request: GenerationRequest,
+        tool_workspace: Option<ToolWorkspace>,
     ) {
         let hint = request
             .turns
@@ -319,12 +361,19 @@ impl Session {
             gen.prompt_hint = hint;
             gen.checkpoint = checkpoint;
         }
+        // MCP execution needs the live pilot service; the schemas were only
+        // offered when Shizuku was connected at dispatch time.
+        let pilot = tool_workspace
+            .as_ref()
+            .map(|_| self.shared.pilot());
         let job = GenerationJob {
             message_id: message_id.to_owned(),
             request,
             client: self.http_client(),
             token,
             events: self.gen_tx.clone(),
+            tool_workspace,
+            pilot,
         };
         tokio::spawn(run_generation(job));
     }
@@ -371,6 +420,11 @@ impl Session {
                         gen.thinking.push_str(&thinking);
                         gen.pending_thinking.push_str(&thinking);
                     }
+                    gen.dirty = true;
+                    None
+                }
+                GenEventKind::ToolCall(delta) => {
+                    gen.pending_tool_calls.push(delta);
                     gen.dirty = true;
                     None
                 }
@@ -440,6 +494,16 @@ impl Session {
                     message_id: id.clone(),
                     text_delta: std::mem::take(&mut gen.pending_text),
                     thinking_delta: std::mem::take(&mut gen.pending_thinking),
+                    tool_call: None,
+                });
+            }
+            for tool_call in std::mem::take(&mut gen.pending_tool_calls) {
+                deltas.push(StreamDelta {
+                    session_id: gen.session_id.clone(),
+                    message_id: id.clone(),
+                    text_delta: String::new(),
+                    thinking_delta: String::new(),
+                    tool_call: Some(tool_call),
                 });
             }
             if gen.dirty && gen.last_checkpoint.elapsed() >= GEN_CHECKPOINT {
@@ -502,6 +566,17 @@ impl Session {
                 message_id: message_id.to_owned(),
                 text_delta: gen.pending_text,
                 thinking_delta: gen.pending_thinking,
+                tool_call: None,
+            }))
+            .await;
+        }
+        for tool_call in gen.pending_tool_calls {
+            self.emit(DaemonBody::StreamDelta(StreamDelta {
+                session_id: session_id.clone(),
+                message_id: message_id.to_owned(),
+                text_delta: String::new(),
+                thinking_delta: String::new(),
+                tool_call: Some(tool_call),
             }))
             .await;
         }
@@ -575,6 +650,26 @@ impl Session {
         }
         self.http.clone().expect("http client is initialized")
     }
+}
+
+/// Snapshot block and tool inputs gathered for one API turn.
+struct WorkspaceTurn {
+    block: String,
+    root_path: String,
+    pilot_enabled: bool,
+}
+
+/// `mesa-pilot` tool contracts as API-loop MCP definitions.
+fn pilot_mcp_defs() -> Vec<McpToolDef> {
+    crate::pilot::mcp::builtin_tool_specs()
+        .into_iter()
+        .map(|spec| McpToolDef {
+            server_id: crate::mcp::PILOT_SERVER_ID.to_owned(),
+            name: spec.name,
+            description: spec.description,
+            input_schema: spec.input_schema,
+        })
+        .collect()
 }
 
 /// Reject blank turns, oversized UTF-8 payloads and unknown provider ids.

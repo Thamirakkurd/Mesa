@@ -118,7 +118,7 @@ mod tests {
             .expect("done send");
         let token = CancellationToken::new();
         let mut source = TestSource { rx };
-        let mut parser = OpenAiParser;
+        let mut parser = OpenAiParser::default();
         let mut seen = Vec::new();
         let outcome = pump_sse(
             &mut source,
@@ -144,7 +144,7 @@ mod tests {
             canceller.cancel();
         });
         let mut source = TestSource { rx };
-        let mut parser = OpenAiParser;
+        let mut parser = OpenAiParser::default();
         let outcome = pump_sse(
             &mut source,
             &mut parser,
@@ -165,7 +165,7 @@ mod tests {
         tx.send(Ok(Some(data.to_vec()))).await.expect("send");
         let token = CancellationToken::new();
         let mut source = TestSource { rx };
-        let mut parser = AnthropicParser;
+        let mut parser = AnthropicParser::default();
         let outcome = pump_sse(
             &mut source,
             &mut parser,
@@ -184,7 +184,7 @@ mod tests {
         drop(tx);
         let token = CancellationToken::new();
         let mut source = TestSource { rx };
-        let mut parser = OpenAiParser;
+        let mut parser = OpenAiParser::default();
         let mut seen = Vec::new();
         let outcome = pump_sse(
             &mut source,

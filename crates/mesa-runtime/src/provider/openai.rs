@@ -7,9 +7,9 @@ use mesa_core::{MessageRole, ThinkingLevel};
 use serde_json::{json, Value};
 
 use super::{
-    extract_error_message, join_url, multimodal_parts, token_u32, validate_request, ChatTurn,
-    GenerationRequest, HttpRequestSpec, ProviderAdapter, ProviderError, SseEvent, StreamEvent,
-    StreamParser,
+    extract_error_message, join_url, multimodal_parts, token_u32, tool_schemas, validate_request,
+    ChatTurn, Dialect, GenerationRequest, HttpRequestSpec, ParsedToolCall, ProviderAdapter,
+    ProviderError, SseEvent, StreamEvent, StreamParser,
 };
 
 /// Adapter for `POST /chat/completions` on any compatible endpoint.
@@ -17,8 +17,15 @@ use super::{
 pub struct OpenAiCompatibleAdapter;
 
 /// Interprets Chat Completions SSE chunks.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct OpenAiParser;
+///
+/// `delta.tool_calls` fragments are accumulated by their `index` (id and
+/// name usually arrive only on the first fragment) and emitted as one
+/// completed call set when the choice reports a non-null `finish_reason`.
+#[derive(Debug, Clone, Default)]
+pub struct OpenAiParser {
+    pending: Vec<ParsedToolCall>,
+    pending_args: Vec<String>,
+}
 
 fn message_values(turns: &[ChatTurn], request: &GenerationRequest) -> Vec<Value> {
     let parts = multimodal_parts(&request.provider_id, &request.model, &request.attachments);
@@ -26,29 +33,64 @@ fn message_values(turns: &[ChatTurn], request: &GenerationRequest) -> Vec<Value>
         .iter()
         .rposition(|turn| turn.role == MessageRole::User)
         .unwrap_or(usize::MAX);
-    turns
-        .iter()
-        .enumerate()
-        .map(|(index, turn)| {
-            let text = if index == last && !parts.note.is_empty() {
-                format!("{}\n\n{}", turn.content, parts.note)
-            } else {
-                turn.content.clone()
-            };
-            if index == last && !parts.images.is_empty() {
-                let mut content = vec![json!({ "type": "text", "text": text })];
-                for (mime, data) in &parts.images {
-                    content.push(json!({
-                        "type": "image_url",
-                        "image_url": { "url": format!("data:{mime};base64,{data}") },
-                    }));
-                }
-                json!({ "role": turn.role.as_str(), "content": content })
-            } else {
-                json!({ "role": turn.role.as_str(), "content": text })
+    let mut out: Vec<Value> = Vec::with_capacity(turns.len());
+    for (index, turn) in turns.iter().enumerate() {
+        if !turn.tool_results.is_empty() {
+            for result in &turn.tool_results {
+                out.push(json!({
+                    "role": "tool",
+                    "tool_call_id": result.id,
+                    "content": result.content,
+                }));
             }
-        })
-        .collect()
+            continue;
+        }
+        if !turn.tool_calls.is_empty() {
+            let calls: Vec<Value> = turn
+                .tool_calls
+                .iter()
+                .map(|call| {
+                    json!({
+                        "id": call.id,
+                        "type": "function",
+                        "function": {
+                            "name": call.name,
+                            "arguments": call.arguments.to_string(),
+                        },
+                    })
+                })
+                .collect();
+            let content = if turn.content.is_empty() {
+                Value::Null
+            } else {
+                json!(turn.content)
+            };
+            out.push(json!({
+                "role": "assistant",
+                "content": content,
+                "tool_calls": calls,
+            }));
+            continue;
+        }
+        let text = if index == last && !parts.note.is_empty() {
+            format!("{}\n\n{}", turn.content, parts.note)
+        } else {
+            turn.content.clone()
+        };
+        if index == last && !parts.images.is_empty() {
+            let mut content = vec![json!({ "type": "text", "text": text })];
+            for (mime, data) in &parts.images {
+                content.push(json!({
+                    "type": "image_url",
+                    "image_url": { "url": format!("data:{mime};base64,{data}") },
+                }));
+            }
+            out.push(json!({ "role": turn.role.as_str(), "content": content }));
+        } else {
+            out.push(json!({ "role": turn.role.as_str(), "content": text }));
+        }
+    }
+    out
 }
 
 impl ProviderAdapter for OpenAiCompatibleAdapter {
@@ -77,11 +119,15 @@ impl ProviderAdapter for OpenAiCompatibleAdapter {
             };
             body["reasoning_effort"] = json!(effort.as_str());
         }
+        if let Some(set) = &req.tool_set {
+            body["tools"] = tool_schemas(set, Dialect::OpenAi);
+            body["tool_choice"] = json!("auto");
+        }
         Ok(HttpRequestSpec { url, headers, body })
     }
 
     fn parser(&self) -> Box<dyn StreamParser> {
-        Box::new(OpenAiParser)
+        Box::new(OpenAiParser::default())
     }
 }
 
@@ -123,10 +169,87 @@ fn usage_event(value: &Value) -> Option<StreamEvent> {
     })
 }
 
+impl OpenAiParser {
+    /// Absorb one chunk's `delta.tool_calls` fragments into the pending set.
+    fn absorb_tool_calls(&mut self, value: &Value) {
+        let Some(fragments) = value
+            .get("choices")
+            .and_then(Value::as_array)
+            .and_then(|choices| choices.first())
+            .and_then(|choice| choice.get("delta"))
+            .and_then(|delta| delta.get("tool_calls"))
+            .and_then(Value::as_array)
+        else {
+            return;
+        };
+        for fragment in fragments {
+            let index = fragment.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
+            if index >= 64 {
+                continue;
+            }
+            if index >= self.pending.len() {
+                self.pending.resize_with(index + 1, ParsedToolCall::default);
+                self.pending_args.resize_with(index + 1, String::new);
+            }
+            if let Some(id) = fragment.get("id").and_then(Value::as_str) {
+                if !id.is_empty() {
+                    self.pending[index].id = id.to_owned();
+                }
+            }
+            let function = fragment.get("function");
+            if let Some(name) = function
+                .and_then(|function| function.get("name"))
+                .and_then(Value::as_str)
+            {
+                if !name.is_empty() {
+                    self.pending[index].name = name.to_owned();
+                }
+            }
+            if let Some(args) = function
+                .and_then(|function| function.get("arguments"))
+                .and_then(Value::as_str)
+            {
+                self.pending_args[index].push_str(args);
+            }
+        }
+    }
+
+    /// Whether this chunk carries a non-null `finish_reason`.
+    fn has_finish_reason(value: &Value) -> bool {
+        value
+            .get("choices")
+            .and_then(Value::as_array)
+            .and_then(|choices| choices.first())
+            .and_then(|choice| choice.get("finish_reason"))
+            .is_some_and(|reason| !reason.is_null())
+    }
+
+    /// Drain the pending calls, decoding each accumulated arguments string.
+    fn take_pending(&mut self) -> Vec<ParsedToolCall> {
+        let args = std::mem::take(&mut self.pending_args);
+        let mut calls = std::mem::take(&mut self.pending);
+        for (call, raw) in calls.iter_mut().zip(args) {
+            call.arguments = if raw.trim().is_empty() {
+                json!({})
+            } else {
+                serde_json::from_str(&raw).unwrap_or_else(|_| json!({}))
+            };
+        }
+        calls
+    }
+}
+
 impl StreamParser for OpenAiParser {
     fn on_event(&mut self, ev: &SseEvent) -> Vec<StreamEvent> {
         if ev.data.trim() == "[DONE]" {
-            return vec![StreamEvent::Done];
+            // Some compatible gateways close without a finish chunk; surface
+            // any still-pending calls before signalling completion.
+            let mut out: Vec<StreamEvent> = Vec::new();
+            if !self.pending.is_empty() {
+                out.push(StreamEvent::ToolCalls(self.take_pending()));
+            }
+            out.push(StreamEvent::Done);
+            return out;
         }
         let Ok(value) = serde_json::from_str::<Value>(&ev.data) else {
             return Vec::new();
@@ -136,7 +259,11 @@ impl StreamParser for OpenAiParser {
                 extract_error_message(&ev.data).unwrap_or_else(|| "OpenAI stream error".to_owned()),
             )];
         }
+        self.absorb_tool_calls(&value);
         let mut out = delta_events(&value);
+        if Self::has_finish_reason(&value) && !self.pending.is_empty() {
+            out.push(StreamEvent::ToolCalls(self.take_pending()));
+        }
         if let Some(usage) = usage_event(&value) {
             out.push(usage);
         }
@@ -163,6 +290,7 @@ mod tests {
             session_id: "session-1".to_owned(),
             extra_headers: Vec::new(),
             attachments: Vec::new(),
+            tool_set: None,
         }
     }
 
@@ -211,7 +339,7 @@ mod tests {
 
     #[test]
     fn parses_text_reasoning_and_usage() {
-        let mut parser = OpenAiParser;
+        let mut parser = OpenAiParser::default();
         let data = r#"{"choices":[{"delta":{"content":"Hi","reasoning_content":"Plan"}}]}"#;
         assert_eq!(
             parser.on_event(&ev(data)),
@@ -235,8 +363,78 @@ mod tests {
     }
 
     #[test]
+    fn parses_fragmented_tool_calls_on_finish() {
+        let mut parser = OpenAiParser::default();
+        let first = r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"read_file","arguments":"{\"path\":"}}]},"finish_reason":null}]}"#;
+        assert!(parser.on_event(&ev(first)).is_empty());
+        let second = r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\"a.txt\"}"}}]},"finish_reason":null}]}"#;
+        assert!(parser.on_event(&ev(second)).is_empty());
+        let finish = r#"{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}"#;
+        let out = parser.on_event(&ev(finish));
+        assert_eq!(out.len(), 1);
+        match &out[0] {
+            StreamEvent::ToolCalls(calls) => {
+                assert_eq!(calls.len(), 1);
+                assert_eq!(calls[0].id, "call_1");
+                assert_eq!(calls[0].name, "read_file");
+                assert_eq!(calls[0].arguments["path"], "a.txt");
+            }
+            other => panic!("expected ToolCalls, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn builds_tool_request_and_renders_tool_results() {
+        use crate::provider::{tools::ToolSet, ParsedToolCall, ToolResultData};
+        let mut req = request(ThinkingLevel::Off);
+        req.tool_set = Some(ToolSet::read_only());
+        let mut assistant = ChatTurn::new(MessageRole::Assistant, "");
+        assistant.tool_calls = vec![ParsedToolCall {
+            id: "call_1".to_owned(),
+            name: "read_file".to_owned(),
+            arguments: serde_json::json!({ "path": "a.txt" }),
+        }];
+        let mut results = ChatTurn::new(MessageRole::User, "");
+        results.tool_results = vec![ToolResultData {
+            id: "call_1".to_owned(),
+            name: "read_file".to_owned(),
+            content: "file body".to_owned(),
+            is_error: false,
+        }];
+        req.turns = vec![
+            ChatTurn::new(MessageRole::User, "read it"),
+            assistant,
+            results,
+        ];
+        let spec = OpenAiCompatibleAdapter
+            .build_request(&req)
+            .expect("request builds");
+        assert_eq!(spec.body["tools"][0]["type"], "function");
+        assert_eq!(spec.body["tools"][0]["function"]["name"], "list_dir");
+        assert_eq!(spec.body["tools"].as_array().map(Vec::len), Some(3));
+        assert_eq!(spec.body["tool_choice"], "auto");
+        assert_eq!(spec.body["messages"][1]["role"], "assistant");
+        assert_eq!(
+            spec.body["messages"][1]["tool_calls"][0]["id"],
+            "call_1"
+        );
+        assert_eq!(
+            spec.body["messages"][1]["tool_calls"][0]["function"]["arguments"],
+            r#"{"path":"a.txt"}"#
+        );
+        assert_eq!(spec.body["messages"][2]["role"], "tool");
+        assert_eq!(spec.body["messages"][2]["tool_call_id"], "call_1");
+        assert_eq!(spec.body["messages"][2]["content"], "file body");
+        let plain = request(ThinkingLevel::Off);
+        let spec = OpenAiCompatibleAdapter
+            .build_request(&plain)
+            .expect("request builds");
+        assert!(spec.body.get("tools").is_none());
+    }
+
+    #[test]
     fn parses_done_error_and_junk() {
-        let mut parser = OpenAiParser;
+        let mut parser = OpenAiParser::default();
         assert_eq!(parser.on_event(&ev("[DONE]")), vec![StreamEvent::Done]);
         assert!(parser.on_event(&ev("not json")).is_empty());
         assert_eq!(

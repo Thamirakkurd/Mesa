@@ -415,6 +415,7 @@ fn phase1_daemon_variants_round_trip() {
         message_id: "m-2".to_owned(),
         text_delta: "partial text ".to_owned(),
         thinking_delta: "partial thought ".to_owned(),
+        tool_call: None,
     }));
     roundtrip_daemon(DaemonBody::StreamFinished(StreamFinished {
         session_id: "session-1".to_owned(),

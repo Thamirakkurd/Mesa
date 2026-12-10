@@ -8,8 +8,8 @@
 use sha2::{Digest, Sha256};
 
 use super::{
-    adapter_for, AnthropicAdapter, GenerationRequest, HttpRequestSpec, OpenAiCompatibleAdapter,
-    ProviderAdapter, OPENCODE_ANTHROPIC_MODELS,
+    adapter_for, AnthropicAdapter, Dialect, GenerationRequest, HttpRequestSpec,
+    OpenAiCompatibleAdapter, ProviderAdapter, OPENCODE_ANTHROPIC_MODELS,
 };
 
 /// Protocol chosen for one generation request.
@@ -73,6 +73,24 @@ pub fn resolve_adapter(
             routed.base_url = format!("{base}/v1");
             Some((Box::new(OpenAiCompatibleAdapter), routed))
         }
+    }
+}
+
+/// Wire dialect whose tool schema shape `req` must use.
+///
+/// Mirrors [`resolve_adapter`]: OpenCode models split by [`opencode_route`]
+/// (its OpenAI route also covers OpenRouter-style deployments), Anthropic
+/// stays Anthropic, Gemini stays Gemini, and every other compatible
+/// endpoint (OpenAI, Custom) uses the OpenAI shape.
+pub fn dialect_for(req: &GenerationRequest) -> Dialect {
+    match req.provider_id.as_str() {
+        "anthropic" => Dialect::Anthropic,
+        "gemini" => Dialect::Gemini,
+        "opencode" => match opencode_route(&req.model) {
+            Route::Anthropic => Dialect::Anthropic,
+            Route::OpenAi | Route::Gemini => Dialect::OpenAi,
+        },
+        _ => Dialect::OpenAi,
     }
 }
 
@@ -143,10 +161,10 @@ pub fn apply_gateway_headers(spec: &mut HttpRequestSpec, req: &GenerationRequest
 #[cfg(test)]
 mod tests {
     use super::{
-        is_opencode_host, opencode_base, opencode_route, opencode_session_uuid, resolve_adapter,
-        Route,
+        dialect_for, is_opencode_host, opencode_base, opencode_route, opencode_session_uuid,
+        resolve_adapter, Route,
     };
-    use crate::provider::{apply_gateway_headers, ChatTurn, GenerationRequest};
+    use crate::provider::{apply_gateway_headers, ChatTurn, Dialect, GenerationRequest};
     use mesa_core::{MessageRole, ThinkingLevel};
 
     fn request(provider_id: &str, base_url: &str, model: &str) -> GenerationRequest {
@@ -160,6 +178,7 @@ mod tests {
             session_id: "ses-123".to_owned(),
             extra_headers: Vec::new(),
             attachments: Vec::new(),
+            tool_set: None,
         }
     }
 
@@ -229,6 +248,38 @@ mod tests {
             assert!(!spec.url.contains("/v1/v1"), "{}", spec.url);
             assert!(spec.url.ends_with("/v1/messages"), "{}", spec.url);
         }
+    }
+
+    #[test]
+    fn dialect_follows_provider_and_opencode_route() {
+        assert_eq!(
+            dialect_for(&request("anthropic", "https://api.anthropic.test", "claude-test")),
+            Dialect::Anthropic
+        );
+        assert_eq!(
+            dialect_for(&request("gemini", "https://generativelanguage.googleapis.com", "g")),
+            Dialect::Gemini
+        );
+        assert_eq!(
+            dialect_for(&request("openai", "https://api.openai.test/v1", "gpt-test")),
+            Dialect::OpenAi
+        );
+        assert_eq!(
+            dialect_for(&request("custom", "https://openrouter.ai/api/v1", "any-model")),
+            Dialect::OpenAi
+        );
+        assert_eq!(
+            dialect_for(&request("opencode", "https://opencode.ai/zen/go", "minimax-m3")),
+            Dialect::Anthropic
+        );
+        assert_eq!(
+            dialect_for(&request(
+                "opencode",
+                "https://opencode.ai/zen/go",
+                "deepseek-v4.1-flash"
+            )),
+            Dialect::OpenAi
+        );
     }
 
     #[test]

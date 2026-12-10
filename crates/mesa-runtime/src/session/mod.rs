@@ -319,6 +319,8 @@ pub(super) struct LiveGen {
     pub(super) thinking: String,
     pub(super) pending_text: String,
     pub(super) pending_thinking: String,
+    /// Live API tool-call progress awaiting the next coalesced flush.
+    pub(super) pending_tool_calls: Vec<mesa_proto::ToolCallDelta>,
     pub(super) token: CancellationToken,
     pub(super) input_tokens: Option<u32>,
     pub(super) output_tokens: Option<u32>,

@@ -14,8 +14,25 @@ use crate::provider::{extract_error_message, ChunkSource, HttpRequestSpec};
 /// Cap on the response body read from a failed provider request.
 const MAX_ERROR_BODY: usize = 8 * 1024;
 
+/// A failed provider request with its status and raw (bounded) body.
+///
+/// The tool loop needs both to make its one-shot HTTP 400 no-tools decision
+/// without re-reading the response; `message` stays the human-facing form.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HttpFailure {
+    /// HTTP status code, or 0 for a transport failure with no response.
+    pub status: u16,
+    /// Raw response body up to [`MAX_ERROR_BODY`] bytes; empty on transport errors.
+    pub body: String,
+    /// Short user-facing description (existing `HTTP 400: detail` shape).
+    pub message: String,
+}
+
 /// POST one described request, returning the response on any 2xx status.
-pub async fn send(client: &Client, spec: &HttpRequestSpec) -> Result<reqwest::Response, String> {
+pub async fn send(
+    client: &Client,
+    spec: &HttpRequestSpec,
+) -> Result<reqwest::Response, HttpFailure> {
     let mut request = client.post(&spec.url);
     for (name, value) in &spec.headers {
         request = request.header(name.as_str(), value.as_str());
@@ -25,15 +42,19 @@ pub async fn send(client: &Client, spec: &HttpRequestSpec) -> Result<reqwest::Re
         .json(&spec.body)
         .send()
         .await
-        .map_err(describe)?;
+        .map_err(|err| HttpFailure {
+            status: 0,
+            body: String::new(),
+            message: describe(err),
+        })?;
     if response.status().is_success() {
         return Ok(response);
     }
     Err(failure(response).await)
 }
 
-/// Build a short, non-secret description of a non-2xx response.
-async fn failure(mut response: reqwest::Response) -> String {
+/// Build the structured failure for a non-2xx response.
+async fn failure(mut response: reqwest::Response) -> HttpFailure {
     let status = response.status();
     let code = status.as_u16();
     let reason = status.canonical_reason().unwrap_or("");
@@ -44,17 +65,34 @@ async fn failure(mut response: reqwest::Response) -> String {
     };
     let body = match response.chunk().await {
         Ok(Some(bytes)) => bytes,
-        Ok(None) => return head,
-        Err(err) => return format!("{head}: {}", describe(err)),
+        Ok(None) => {
+            return HttpFailure {
+                status: code,
+                body: String::new(),
+                message: head,
+            };
+        }
+        Err(err) => {
+            return HttpFailure {
+                status: code,
+                body: String::new(),
+                message: format!("{head}: {}", describe(err)),
+            };
+        }
     };
     let tail = &body[..body.len().min(MAX_ERROR_BODY)];
-    let text = String::from_utf8_lossy(tail);
+    let text = String::from_utf8_lossy(tail).into_owned();
     let detail = extract_error_message(&text).unwrap_or_else(|| text.trim().to_owned());
     let detail = shorten(&detail);
-    if detail.is_empty() {
+    let message = if detail.is_empty() {
         head
     } else {
         format!("{head}: {detail}")
+    };
+    HttpFailure {
+        status: code,
+        body: text,
+        message,
     }
 }
 
