@@ -125,6 +125,7 @@ impl Session {
         self.load_auto_commit().await;
         self.load_sectioned_settings().await;
         self.load_github_username().await;
+        self.load_tool_loop_cap().await;
         self.load_harness_models().await;
         self.mark_streaming_interrupted().await;
         self.sync_mcp_configs().await;

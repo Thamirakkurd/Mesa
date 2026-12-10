@@ -205,6 +205,14 @@ impl Shared {
 
     /// Write `<ubuntu_rootfs>/usr/local/bin/mesa-pilot` for the bound port.
     fn write_pilot_bridge(&self) {
+        // The GitHub askpass helper rides along wherever the pilot bridge
+        // script is ensured; it carries no credential material itself.
+        if crate::ubuntu::ubuntu_ready(&self.data_dir) {
+            let rootfs = crate::ubuntu::ubuntu_rootfs_dir(&self.data_dir);
+            if let Err(err) = crate::git::ensure_askpass(&rootfs) {
+                log::warn!("could not write the git askpass helper: {err}");
+            }
+        }
         let port = self.pilot_port();
         match crate::pilot::bridge::ensure_guest_bridge_if_ready(&self.data_dir, port) {
             Ok(Some(_)) => {

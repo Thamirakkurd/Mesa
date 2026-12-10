@@ -96,6 +96,9 @@ impl Session {
                 workspace: self.shared.workspace_root(),
                 root_path: turn_context.root_path.clone(),
                 launcher,
+                extra_env: crate::git::github_env(
+                    self.shared.provider_key("git_pat").as_deref(),
+                ),
             });
         }
         // The (provider_id, model_id) from the frame are authoritative:
@@ -112,6 +115,7 @@ impl Session {
             extra_headers: Vec::new(),
             attachments: std::mem::take(&mut self.pending_turn_attachments),
             tool_set,
+            max_iterations: self.tool_loop_cap,
         };
         self.spawn_generation(&assistant_id, &session_id, request, tool_workspace)
             .await;
@@ -141,6 +145,7 @@ impl Session {
             error_text: Some(error),
             input_tokens: None,
             output_tokens: None,
+            capped: false,
         }))
         .await;
         self.drain_session(session_id).await;
@@ -254,7 +259,18 @@ impl Session {
             .into_iter()
             .filter(|m| m.id != assistant_id && !m.content.trim().is_empty())
             .filter(|m| matches!(m.status, MessageStatus::Complete | MessageStatus::Cancelled))
-            .map(|m| ChatTurn::new(m.role, m.content));
+            .map(|m| {
+                // Fold the compact persisted tool-call digest into the turn
+                // the model sees, so a capped turn's Continue (and any
+                // follow-up) remembers prior tool outputs. Provider
+                // reasoning text in `thinking` is not replayed.
+                let content = if m.role == MessageRole::Assistant {
+                    with_tool_digest(&m.content, &m.thinking)
+                } else {
+                    m.content
+                };
+                ChatTurn::new(m.role, content)
+            });
         let mut turns = normalize_turns(turns.collect());
         // Explicitly invoked `/<slug>` skills are injected only into the final
         // user turn of a native API request, never into CLI harness prompts.
@@ -339,6 +355,8 @@ impl Session {
             pending_text: String::new(),
             pending_thinking: String::new(),
             pending_tool_calls: Vec::new(),
+            completed_tool_calls: Vec::new(),
+            tool_capped: false,
             token: token.clone(),
             input_tokens: None,
             output_tokens: None,
@@ -430,8 +448,15 @@ impl Session {
                     None
                 }
                 GenEventKind::ToolCall(delta) => {
+                    if delta.result.is_some() {
+                        gen.completed_tool_calls.push(delta.clone());
+                    }
                     gen.pending_tool_calls.push(delta);
                     gen.dirty = true;
+                    None
+                }
+                GenEventKind::Capped => {
+                    gen.tool_capped = true;
                     None
                 }
                 GenEventKind::Usage {
@@ -613,10 +638,9 @@ impl Session {
         let section_run = gen.section_run_id.clone();
         let table_run = gen.table_run_id.clone();
         if let Some(run_id) = table_run {
+            let history = tool_history_lines(&gen);
             let mut output = gen.content;
-            for tool_call in &gen.pending_tool_calls {
-                output.push_str(&tool_call_line(tool_call));
-            }
+            output.push_str(&history);
             self.finish_table_seat(&run_id, message_id, status, error_text, output)
                 .await;
             // Release a chat turn queued while the table was running.
@@ -624,10 +648,9 @@ impl Session {
             return;
         }
         if let Some(run_id) = section_run {
+            let history = tool_history_lines(&gen);
             let mut output = gen.content;
-            for tool_call in &gen.pending_tool_calls {
-                output.push_str(&tool_call_line(tool_call));
-            }
+            output.push_str(&history);
             self.finish_section(&run_id, message_id, status, error_text, output)
                 .await;
             // Release a chat turn queued while sections were running.
@@ -644,13 +667,12 @@ impl Session {
             }))
             .await;
         }
-        // Persist tool-call lines into thinking so cold-start replay
-        // shows them (the deltas below only reach the live UI). Built
-        // before the by-value emit loop consumes the pending vec.
+        // Persist every completed tool call into thinking so cold-start
+        // replay (and the next turn's digest) shows them; the deltas below
+        // only reach the live UI. Built before the pending vec is consumed.
+        let history = tool_history_lines(&gen);
         let mut thinking = gen.thinking;
-        for tool_call in &gen.pending_tool_calls {
-            thinking.push_str(&tool_call_line(tool_call));
-        }
+        thinking.push_str(&history);
         for tool_call in gen.pending_tool_calls {
             self.emit(DaemonBody::StreamDelta(StreamDelta {
                 session_id: session_id.clone(),
@@ -678,6 +700,7 @@ impl Session {
             error_text,
             input_tokens: gen.input_tokens,
             output_tokens: gen.output_tokens,
+            capped: gen.tool_capped,
         }))
         .await;
         // Even a stopped turn can leave edits worth diffing and reverting.
@@ -781,6 +804,38 @@ fn tool_call_line(call: &mesa_proto::ToolCallDelta) -> String {
     }
     line.push('\n');
     line
+}
+
+/// Every completed tool call of a turn as persisted display lines, plus any
+/// still-running call that never completed (cancellation mid-tool).
+fn tool_history_lines(gen: &LiveGen) -> String {
+    let mut out = String::new();
+    for call in &gen.completed_tool_calls {
+        out.push_str(&tool_call_line(call));
+    }
+    for call in &gen.pending_tool_calls {
+        let finished = gen
+            .completed_tool_calls
+            .iter()
+            .any(|done| done.id == call.id);
+        if call.result.is_none() && !finished {
+            out.push_str(&tool_call_line(call));
+        }
+    }
+    out
+}
+
+/// Append the `▸` tool-call lines found in `thinking` to `content` as a
+/// compact digest for the model; unchanged when no digest exists.
+fn with_tool_digest(content: &str, thinking: &str) -> String {
+    let digest: Vec<&str> = thinking
+        .lines()
+        .filter(|line| line.trim_start().starts_with('▸'))
+        .collect();
+    if digest.is_empty() {
+        return content.to_owned();
+    }
+    format!("{content}\n{}", digest.join("\n"))
 }
 
 /// First non-empty line of a user turn, capped at 48 characters.

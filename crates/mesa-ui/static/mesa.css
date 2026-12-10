@@ -264,6 +264,13 @@ button {
   justify-content: flex-end;
 }
 
+/* Stack the checkpoint bar below the assistant message so the text
+   spans the full row width instead of sharing it with the pill. */
+.msg-row.assistant {
+  display: flex;
+  flex-direction: column;
+}
+
 .msg-user {
   max-width: 85%;
   padding: 10px 14px;
@@ -1889,6 +1896,7 @@ pre > code {
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
+  width: 100%;
   min-width: 0;
   max-width: 100%;
   padding-top: 4px;

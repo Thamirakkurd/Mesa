@@ -20,8 +20,32 @@ use super::tools::{
 use crate::pilot::mcp::PilotServer;
 use crate::pilot::PilotService;
 
-/// Maximum provider requests (including tool iterations) per assistant turn.
-pub const MAX_TOOL_ITERATIONS: usize = 15;
+/// Default provider requests (including tool iterations) per assistant turn.
+pub const DEFAULT_TOOL_ITERATIONS: usize = 40;
+
+/// Smallest configurable tool-loop iteration cap (Settings stepper floor).
+pub const MIN_TOOL_ITERATIONS: usize = 10;
+
+/// Largest configurable tool-loop iteration cap (Settings stepper ceiling).
+pub const MAX_TOOL_ITERATIONS_LIMIT: usize = 100;
+
+/// Clamp a user-configured cap into `MIN_TOOL_ITERATIONS..=MAX_TOOL_ITERATIONS_LIMIT`.
+pub fn clamp_cap(v: u32) -> usize {
+    (v as usize).clamp(MIN_TOOL_ITERATIONS, MAX_TOOL_ITERATIONS_LIMIT)
+}
+
+/// Text separator before the first chunk of a later tool-loop iteration.
+///
+/// When an iteration after the first emits text and a previous iteration
+/// already emitted some, the streamed chunks are joined with a blank line
+/// so the tool call in between does not glue two paragraphs together.
+pub fn separator_for(iteration: usize, prior_text_emitted: bool) -> &'static str {
+    if iteration >= 2 && prior_text_emitted {
+        "\n\n"
+    } else {
+        ""
+    }
+}
 
 /// What the driver does after one provider response.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,12 +61,12 @@ pub enum LoopVerdict {
 /// Decide the next step after `iteration` requests (1-based) in this turn.
 ///
 /// A response without tool calls always finishes the turn. A response with
-/// tool calls continues only while another request fits under
-/// [`MAX_TOOL_ITERATIONS`]; at the cap the turn stops instead of looping.
-pub fn loop_verdict(iteration: usize, had_tool_calls: bool) -> LoopVerdict {
+/// tool calls continues only while another request fits under `cap`; at
+/// the cap the turn stops instead of looping.
+pub fn loop_verdict(iteration: usize, had_tool_calls: bool, cap: usize) -> LoopVerdict {
     if !had_tool_calls {
         LoopVerdict::Done
-    } else if iteration >= MAX_TOOL_ITERATIONS {
+    } else if iteration >= cap {
         LoopVerdict::Capped
     } else {
         LoopVerdict::Continue
@@ -248,27 +272,63 @@ mod tests {
     use serde_json::json;
 
     use super::{
-        append_tool_turns, execute_tool_calls, loop_verdict, should_retry_without_tools,
-        LoopVerdict, MAX_TOOL_ITERATIONS,
+        append_tool_turns, clamp_cap, execute_tool_calls, loop_verdict, separator_for,
+        should_retry_without_tools, LoopVerdict, DEFAULT_TOOL_ITERATIONS, MAX_TOOL_ITERATIONS_LIMIT,
+        MIN_TOOL_ITERATIONS,
     };
     use crate::provider::tools::{ParsedToolCall, ToolResultData, ToolSet, ToolWorkspace};
     use crate::shell::ShellLauncher;
 
     #[test]
-    fn verdict_caps_at_fifteen_iterations() {
-        assert_eq!(loop_verdict(1, false), LoopVerdict::Done);
-        assert_eq!(loop_verdict(MAX_TOOL_ITERATIONS, false), LoopVerdict::Done);
-        assert_eq!(loop_verdict(1, true), LoopVerdict::Continue);
+    fn verdict_caps_at_the_configured_cap() {
+        // The default cap is 40 iterations.
+        assert_eq!(DEFAULT_TOOL_ITERATIONS, 40);
+        assert_eq!(loop_verdict(1, false, DEFAULT_TOOL_ITERATIONS), LoopVerdict::Done);
         assert_eq!(
-            loop_verdict(MAX_TOOL_ITERATIONS - 1, true),
+            loop_verdict(DEFAULT_TOOL_ITERATIONS, false, DEFAULT_TOOL_ITERATIONS),
+            LoopVerdict::Done
+        );
+        assert_eq!(
+            loop_verdict(1, true, DEFAULT_TOOL_ITERATIONS),
             LoopVerdict::Continue
         );
-        assert_eq!(loop_verdict(MAX_TOOL_ITERATIONS, true), LoopVerdict::Capped);
         assert_eq!(
-            loop_verdict(MAX_TOOL_ITERATIONS + 5, true),
+            loop_verdict(DEFAULT_TOOL_ITERATIONS - 1, true, DEFAULT_TOOL_ITERATIONS),
+            LoopVerdict::Continue
+        );
+        assert_eq!(
+            loop_verdict(DEFAULT_TOOL_ITERATIONS, true, DEFAULT_TOOL_ITERATIONS),
             LoopVerdict::Capped
         );
-        assert_eq!(MAX_TOOL_ITERATIONS, 15);
+        assert_eq!(
+            loop_verdict(DEFAULT_TOOL_ITERATIONS + 5, true, DEFAULT_TOOL_ITERATIONS),
+            LoopVerdict::Capped
+        );
+        // A smaller configured cap binds exactly the same way.
+        assert_eq!(loop_verdict(9, true, 10), LoopVerdict::Continue);
+        assert_eq!(loop_verdict(10, true, 10), LoopVerdict::Capped);
+    }
+
+    #[test]
+    fn clamp_cap_honours_the_stepper_bounds() {
+        assert_eq!(MIN_TOOL_ITERATIONS, 10);
+        assert_eq!(MAX_TOOL_ITERATIONS_LIMIT, 100);
+        assert_eq!(clamp_cap(0), MIN_TOOL_ITERATIONS);
+        assert_eq!(clamp_cap(9), MIN_TOOL_ITERATIONS);
+        assert_eq!(clamp_cap(10), MIN_TOOL_ITERATIONS);
+        assert_eq!(clamp_cap(40), 40);
+        assert_eq!(clamp_cap(100), MAX_TOOL_ITERATIONS_LIMIT);
+        assert_eq!(clamp_cap(1_000), MAX_TOOL_ITERATIONS_LIMIT);
+        assert_eq!(clamp_cap(u32::MAX), MAX_TOOL_ITERATIONS_LIMIT);
+    }
+
+    #[test]
+    fn separator_joins_only_later_iterations_after_prior_text() {
+        assert_eq!(separator_for(1, true), "");
+        assert_eq!(separator_for(1, false), "");
+        assert_eq!(separator_for(2, false), "");
+        assert_eq!(separator_for(2, true), "\n\n");
+        assert_eq!(separator_for(40, true), "\n\n");
     }
 
     #[test]
@@ -333,6 +393,7 @@ mod tests {
                 program: PathBuf::from("/bin/sh"),
                 args: Vec::new(),
             }),
+            extra_env: Vec::new(),
         };
         let calls = vec![ParsedToolCall {
             id: "c1".to_owned(),

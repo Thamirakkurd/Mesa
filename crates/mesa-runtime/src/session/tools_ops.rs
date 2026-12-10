@@ -123,6 +123,7 @@ pub(super) async fn guest_output(
                 script: script.to_owned(),
                 args: Vec::new(),
             }),
+            extra_env: Vec::new(),
         },
     )
     .ok()?;

@@ -107,6 +107,8 @@ pub struct ToolWorkspace {
     pub root_path: String,
     /// Configured guest launcher; `None` when no guest is available.
     pub launcher: Option<ShellLauncher>,
+    /// Extra guest environment (GitHub credentials) for every tool run.
+    pub extra_env: Vec<(String, String)>,
 }
 
 impl ToolWorkspace {
@@ -548,6 +550,7 @@ fn run_guest(workspace: &ToolWorkspace, script: &str) -> Result<(Option<i32>, St
         workspace: Some(workspace.workspace.clone()),
         guest_cwd: Some(guest_cwd),
         exec: None,
+        extra_env: workspace.extra_env.clone(),
     };
     let plan = build_exec_plan(launcher, &options).map_err(|err| err.to_string())?;
     let mut command = Command::new(plan.program.to_string_lossy().as_ref());
@@ -1021,6 +1024,7 @@ mod tests {
                 program: PathBuf::from("/bin/sh"),
                 args: Vec::new(),
             }),
+            extra_env: Vec::new(),
         }
     }
 

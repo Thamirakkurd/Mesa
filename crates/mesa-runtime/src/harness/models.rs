@@ -181,6 +181,7 @@ pub async fn probe_agy_models(launcher: &ShellLauncher) -> Option<Vec<HarnessMod
                     script: agy_models_script(),
                     args: Vec::new(),
                 }),
+                extra_env: Vec::new(),
             },
         )
         .ok()?;

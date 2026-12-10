@@ -67,6 +67,7 @@ impl Session {
             workspace: Some(self.shared.workspace_root()),
             guest_cwd: Some("/workspace".to_owned()),
             exec: None,
+            extra_env: Vec::new(),
         };
         let plan = match build_exec_plan(&launcher, &options) {
             Ok(plan) => plan,

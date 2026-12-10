@@ -24,8 +24,8 @@ use tokio_util::sync::CancellationToken;
 use crate::config::GEN_IDLE_TIMEOUT;
 use crate::pilot::PilotService;
 use crate::provider::tool_loop::{
-    append_tool_turns, execute_tool_calls, loop_verdict, should_retry_without_tools, LoopVerdict,
-    MAX_TOOL_ITERATIONS,
+    append_tool_turns, execute_tool_calls, loop_verdict, separator_for,
+    should_retry_without_tools, LoopVerdict,
 };
 use crate::provider::{
     apply_gateway_headers, pump_sse, resolve_adapter, GenerationRequest, ParsedToolCall,
@@ -53,6 +53,9 @@ pub enum GenEventKind {
     },
     /// A CLI session id captured from `stream-json`; persisted for `--resume`.
     CliSession(String),
+    /// The API tool loop stopped at its iteration cap; the turn can resume
+    /// from a synthetic "Continue." user turn.
+    Capped,
     /// Terminal lifecycle of the assistant turn.
     Finished {
         status: MessageStatus,
@@ -136,11 +139,15 @@ async fn stream(
     pilot: Option<&Arc<PilotService>>,
 ) -> Result<(), Failure> {
     let mut current = request.clone();
+    let cap = current.max_iterations.max(1);
     let mut tools_retried = false;
     let mut iteration = 0usize;
+    let mut prior_text_emitted = false;
     loop {
         iteration += 1;
-        let collected = match stream_turn(message_id, &current, client, token, events).await {
+        let prefix = separator_for(iteration, prior_text_emitted);
+        let turn = stream_turn(message_id, &current, client, token, events, prefix).await;
+        let collected = match turn {
             Ok(collected) => collected,
             Err(Failure::Http(failure)) => {
                 let offered = current.tool_set.is_some();
@@ -156,17 +163,25 @@ async fn stream(
             }
             Err(other) => return Err(other),
         };
+        if !collected.text.is_empty() {
+            prior_text_emitted = true;
+        }
         let calls = collected.tool_calls;
-        match loop_verdict(iteration, !calls.is_empty()) {
+        match loop_verdict(iteration, !calls.is_empty(), cap) {
             LoopVerdict::Done => return Ok(()),
             LoopVerdict::Capped => {
-                let note = format!("\n[Tool loop stopped after {MAX_TOOL_ITERATIONS} iterations]");
+                let note =
+                    format!("\n\n[Tool loop paused after {cap} iterations — tap Continue]");
                 let _ = events.send(GenEvent {
                     message_id: message_id.to_owned(),
                     kind: GenEventKind::Delta {
                         text: note,
                         thinking: String::new(),
                     },
+                });
+                let _ = events.send(GenEvent {
+                    message_id: message_id.to_owned(),
+                    kind: GenEventKind::Capped,
                 });
                 return Ok(());
             }
@@ -192,12 +207,18 @@ async fn stream(
 }
 
 /// Build, send and pump one provider request, collecting its tool calls.
+///
+/// A transient send failure (see [`http::is_transient`]) retries the same
+/// request up to twice with the [`http::RETRY_BACKOFF`] sleeps, each of
+/// which stays cancellable. `text_prefix` is emitted ahead of this
+/// iteration's first text chunk only (see `separator_for`).
 async fn stream_turn(
     message_id: &str,
     request: &GenerationRequest,
     client: &reqwest::Client,
     token: &CancellationToken,
     events: &mpsc::UnboundedSender<GenEvent>,
+    text_prefix: &'static str,
 ) -> Result<CollectedTurn, Failure> {
     let (adapter, routed) = resolve_adapter(request)
         .ok_or_else(|| Failure::Error(format!("Unknown provider: {}", request.provider_id)))?;
@@ -205,10 +226,28 @@ async fn stream_turn(
         .build_request(&routed)
         .map_err(|err| Failure::Error(err.to_string()))?;
     apply_gateway_headers(&mut spec, request);
-    let response = tokio::select! {
-        biased;
-        _ = token.cancelled() => return Err(Failure::Cancelled),
-        result = http::send(client, &spec) => result.map_err(Failure::Http)?,
+    let mut retries = 0usize;
+    let response = loop {
+        let result = tokio::select! {
+            biased;
+            _ = token.cancelled() => return Err(Failure::Cancelled),
+            result = http::send(client, &spec) => result,
+        };
+        match result {
+            Ok(response) => break response,
+            Err(failure) => {
+                if retries >= http::RETRY_BACKOFF.len() || !http::is_transient(&failure) {
+                    return Err(Failure::Http(failure));
+                }
+                let delay = http::RETRY_BACKOFF[retries];
+                retries += 1;
+                tokio::select! {
+                    biased;
+                    _ = token.cancelled() => return Err(Failure::Cancelled),
+                    _ = tokio::time::sleep(delay) => {}
+                }
+            }
+        }
     };
     let mut source = http::ResponseSource(response);
     let mut parser = adapter.parser();
@@ -216,6 +255,7 @@ async fn stream_turn(
         text: String::new(),
         tool_calls: Vec::new(),
     };
+    let mut prefix_pending = !text_prefix.is_empty();
     let outcome = pump_sse(
         &mut source,
         &mut *parser,
@@ -224,6 +264,12 @@ async fn stream_turn(
         |event| match event {
             StreamEvent::ToolCalls(calls) => collected.tool_calls.extend(calls),
             StreamEvent::Text(text) => {
+                let text = if prefix_pending {
+                    prefix_pending = false;
+                    format!("{text_prefix}{text}")
+                } else {
+                    text
+                };
                 collected.text.push_str(&text);
                 emit(message_id, events, StreamEvent::Text(text));
             }

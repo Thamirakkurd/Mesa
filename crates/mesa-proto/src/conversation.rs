@@ -1251,6 +1251,9 @@ pub struct AppSnapshot {
     /// flow button is functional. Builds without one offer PAT connect.
     #[serde(default)]
     pub github_device_flow_available: bool,
+    /// API tool-loop iteration cap for one turn (10..=100, default 40).
+    #[serde(default)]
+    pub tool_loop_cap: u32,
 }
 
 /// Live progress of one API tool call inside an in-flight assistant turn.
@@ -1293,6 +1296,9 @@ pub struct StreamFinished {
     pub error_text: Option<String>,
     pub input_tokens: Option<u32>,
     pub output_tokens: Option<u32>,
+    /// True when the API tool loop stopped at its iteration cap.
+    #[serde(default)]
+    pub capped: bool,
 }
 
 /// One page of older messages loaded for replay.

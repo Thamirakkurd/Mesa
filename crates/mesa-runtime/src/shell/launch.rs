@@ -113,6 +113,10 @@ pub struct LaunchOptions {
     pub guest_cwd: Option<String>,
     /// Run one guest program instead of opening an interactive login shell.
     pub exec: Option<GuestExec>,
+    /// Extra guest environment entries appended after the fixed entries.
+    /// Keys must match `[A-Z0-9_]+` and values must not contain NUL; the
+    /// plan builder rejects anything else before `fork`.
+    pub extra_env: Vec<(String, String)>,
 }
 
 /// NUL-terminated program, argv and envp, all built before `fork()`.
@@ -140,8 +144,11 @@ pub fn build_exec_plan(l: &ShellLauncher, o: &LaunchOptions) -> io::Result<ExecP
             o.workspace.as_deref(),
             o.guest_cwd.as_deref(),
             o.exec.as_ref(),
+            &o.extra_env,
         ),
-        ShellLauncher::Direct { program, args } => build_direct_plan(program, args),
+        ShellLauncher::Direct { program, args } => {
+            build_direct_plan(program, args, &o.extra_env)
+        }
     }
 }
 
@@ -155,6 +162,7 @@ fn build_proot_plan(
     workspace: Option<&Path>,
     guest_cwd: Option<&str>,
     exec: Option<&GuestExec>,
+    extra_env: &[(String, String)],
 ) -> io::Result<ExecPlan> {
     let mut argv = vec![
         c_path(proot)?,
@@ -210,6 +218,7 @@ fn build_proot_plan(
     if no_seccomp {
         envp.push(c_arg("PROOT_NO_SECCOMP=1")?);
     }
+    push_extra_env(&mut envp, extra_env)?;
     let program = argv[0].clone();
     Ok(ExecPlan {
         program,
@@ -218,23 +227,60 @@ fn build_proot_plan(
     })
 }
 
-fn build_direct_plan(program: &Path, args: &[String]) -> io::Result<ExecPlan> {
+fn build_direct_plan(
+    program: &Path,
+    args: &[String],
+    extra_env: &[(String, String)],
+) -> io::Result<ExecPlan> {
     let mut argv = vec![c_path(program)?];
     for arg in args {
         argv.push(c_arg(arg)?);
     }
-    let envp = vec![
+    let mut envp = vec![
         c_arg("TERM=xterm-256color")?,
         c_arg("COLORTERM=truecolor")?,
         c_arg("HOME=/tmp")?,
         c_arg("PATH=/usr/bin:/bin")?,
     ];
+    push_extra_env(&mut envp, extra_env)?;
     let program = argv[0].clone();
     Ok(ExecPlan {
         program,
         argv,
         envp,
     })
+}
+
+/// Append validated `KEY=value` entries after the fixed environment.
+///
+/// Keys must be non-empty `[A-Z0-9_]+` and values must not contain NUL;
+/// anything else is rejected before `fork` so a malformed entry can never
+/// smuggle an arg boundary or a second variable through the envp block.
+fn push_extra_env(envp: &mut Vec<CString>, extra_env: &[(String, String)]) -> io::Result<()> {
+    for (key, value) in extra_env {
+        if !valid_env_key(key) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid environment key in launch options",
+            ));
+        }
+        if value.contains('\0') {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "environment value contains NUL",
+            ));
+        }
+        envp.push(c_arg(&format!("{key}={value}"))?);
+    }
+    Ok(())
+}
+
+/// Whether `key` is a non-empty `[A-Z0-9_]+` environment variable name.
+fn valid_env_key(key: &str) -> bool {
+    !key.is_empty()
+        && key
+            .bytes()
+            .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'_')
 }
 
 fn c_arg(value: &str) -> io::Result<CString> {
@@ -299,6 +345,7 @@ mod tests {
             workspace: None,
             guest_cwd: None,
             exec: None,
+            extra_env: Vec::new(),
         }
     }
 
@@ -414,6 +461,38 @@ mod tests {
         assert!(argv
             .windows(2)
             .any(|pair| pair[0] == "-w" && pair[1] == "/workspace/my-app"));
+    }
+
+    #[test]
+    fn extra_env_is_appended_after_the_fixed_entries() {
+        let mut opts = options(false);
+        opts.extra_env = vec![
+            ("GH_TOKEN".to_owned(), "test-token".to_owned()),
+            ("GIT_TERMINAL_PROMPT".to_owned(), "0".to_owned()),
+        ];
+        let plan = build_exec_plan(&proot(), &opts).expect("plan");
+        let env = text(&plan.envp);
+        assert_eq!(env[env.len() - 2], "GH_TOKEN=test-token");
+        assert_eq!(env[env.len() - 1], "GIT_TERMINAL_PROMPT=0");
+        // The fixed entries keep their order ahead of the extras.
+        assert!(env[0].starts_with("PATH="));
+        assert!(env.iter().any(|v| v == "HOME=/root"));
+    }
+
+    #[test]
+    fn extra_env_rejects_bad_keys_and_nul_values() {
+        for extra in [
+            vec![("lower_case".to_owned(), "x".to_owned())],
+            vec![("HAS-DASH".to_owned(), "x".to_owned())],
+            vec![("HAS SPACE".to_owned(), "x".to_owned())],
+            vec![("".to_owned(), "x".to_owned())],
+            vec![("GOOD_KEY".to_owned(), "bad\0value".to_owned())],
+        ] {
+            let mut opts = options(false);
+            opts.extra_env = extra;
+            let err = build_exec_plan(&proot(), &opts).expect_err("must reject");
+            assert_eq!(err.kind(), ErrorKind::InvalidInput);
+        }
     }
 
     #[test]

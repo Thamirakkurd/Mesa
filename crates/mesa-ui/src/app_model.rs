@@ -33,6 +33,8 @@ const DEFAULT_MODEL: &str = "claude-sonnet-5-5";
 pub struct MessageView {
     pub msg: ChatMessage,
     pub doc: StreamingDoc,
+    /// True when the API tool loop stopped at its cap on this turn.
+    pub tool_capped: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -132,6 +134,8 @@ pub struct AppModel {
     pub restore_report: Option<RestoreReport>,
     /// Global auto-commit-after-turn default.
     pub auto_commit_global: bool,
+    /// API tool-loop iteration cap (10..=100); 0 until first snapshot.
+    pub tool_loop_cap: u32,
     /// Checkpoint summaries of the current session, keyed by message id.
     pub checkpoints: Vec<TurnCheckpointSummary>,
     /// Last loaded unified diff for the diff sheet.
@@ -280,6 +284,11 @@ impl AppModel {
         self.sectioned_settings = snapshot.sectioned_settings;
         self.github_username = snapshot.github_username;
         self.github_device_flow_available = snapshot.github_device_flow_available;
+        self.tool_loop_cap = if snapshot.tool_loop_cap > 0 {
+            snapshot.tool_loop_cap
+        } else {
+            40
+        };
         // Keep a still-valid local selection on an unchanged session; on a
         // switch we adopt the session row first, then validate the choice.
         self.ensure_selection();
@@ -654,6 +663,7 @@ impl AppModel {
                 view.msg.error_text = finished.error_text;
                 view.msg.input_tokens = finished.input_tokens;
                 view.msg.output_tokens = finished.output_tokens;
+                view.tool_capped = finished.capped;
                 view.doc.finish();
                 return;
             }
@@ -829,6 +839,23 @@ impl AppModel {
         }
     }
 
+    /// Tool-loop cap for display/stepping: the daemon value, or the default
+    /// 40 before the first snapshot arrives.
+    pub fn tool_loop_cap_or_default(&self) -> u32 {
+        if self.tool_loop_cap == 0 {
+            40
+        } else {
+            self.tool_loop_cap.clamp(10, 100)
+        }
+    }
+
+    /// Clamp, adopt and persist a new tool-loop cap (10..=100).
+    pub fn set_tool_loop_cap(&mut self, cap: u32) {
+        let clamped = cap.clamp(10, 100);
+        self.tool_loop_cap = clamped;
+        bridge::send_body(ClientBody::SetToolLoopCap { cap: clamped });
+    }
+
     /// Persist and apply the palette, and mirror it onto the host system bars.
     pub fn set_appearance(&mut self, mode: AppearanceMode) {
         self.appearance = mode;
@@ -931,7 +958,14 @@ fn message_view(msg: ChatMessage) -> MessageView {
     if msg.status != MessageStatus::Streaming {
         doc.finish();
     }
-    MessageView { msg, doc }
+    // Cold replay has no live capped flag, so recover it from the persisted
+    // note the daemon appends when the tool loop stops at its cap.
+    let tool_capped = msg.content.contains("[Tool loop paused after");
+    MessageView {
+        msg,
+        doc,
+        tool_capped,
+    }
 }
 
 #[cfg(test)]
@@ -985,6 +1019,7 @@ mod tests {
             error_text: None,
             input_tokens: None,
             output_tokens: None,
+            capped: false,
         });
         assert_eq!(model.draft, "half-written follow-up");
         // Snapshot replay (attach/reattach) preserves it too.

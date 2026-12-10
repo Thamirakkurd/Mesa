@@ -1033,6 +1033,9 @@ impl Session {
             },
             read_only: context.read_only,
             resume: None,
+            extra_env: crate::git::github_env(
+                self.shared.provider_key("git_pat").as_deref(),
+            ),
         };
         tokio::spawn(run_harness(run));
     }

@@ -241,6 +241,9 @@ pub struct GenerationRequest {
     /// Workspace/MCP tools offered in this request; `None` after the
     /// one-shot HTTP 400 fallback strips tools mid-loop.
     pub tool_set: Option<ToolSet>,
+    /// Tool-loop iteration cap for this turn (provider requests, clamped
+    /// to `10..=100` when the Settings value is applied at dispatch).
+    pub max_iterations: usize,
 }
 
 /// A fully described request, ready for a later HTTP layer to execute.
@@ -433,6 +436,7 @@ mod tests {
             extra_headers: Vec::new(),
             attachments: Vec::new(),
             tool_set: None,
+            max_iterations: 40,
         }
     }
 

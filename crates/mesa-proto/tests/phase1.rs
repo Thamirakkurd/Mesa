@@ -208,6 +208,7 @@ fn sample_snapshot() -> AppSnapshot {
         sectioned_settings: sample_sectioned_settings(),
         github_username: "octocat".to_owned(),
         github_device_flow_available: true,
+        tool_loop_cap: 40,
     }
 }
 
@@ -437,6 +438,7 @@ fn phase1_daemon_variants_round_trip() {
         error_text: Some("user stopped generation".to_owned()),
         input_tokens: Some(11),
         output_tokens: Some(7),
+        capped: false,
     }));
     roundtrip_daemon(DaemonBody::MessagePage(MessagePage {
         session_id: "session-1".to_owned(),
@@ -513,6 +515,7 @@ fn phase1_optional_fields_round_trip_as_none() {
         error_text: None,
         input_tokens: None,
         output_tokens: None,
+        capped: false,
     }));
     roundtrip_daemon(DaemonBody::AppSnapshot(AppSnapshot {
         active_session_id: None,

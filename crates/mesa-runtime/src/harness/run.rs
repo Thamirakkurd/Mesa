@@ -57,6 +57,8 @@ pub struct HarnessRun {
     /// Orchestrator Read-only safety switch; overrides `permission_mode`.
     pub read_only: bool,
     pub resume: Option<String>,
+    /// Extra guest environment (GitHub credentials) for the CLI process.
+    pub extra_env: Vec<(String, String)>,
 }
 
 /// Claude Code argv: the prompt is always one element, never shell text.
@@ -217,6 +219,7 @@ fn command(run: &HarnessRun) -> Result<Command, String> {
                 script: exec_script(run.id).to_owned(),
                 args,
             }),
+            extra_env: run.extra_env.clone(),
         },
     )
     .map_err(|err| err.to_string())?;

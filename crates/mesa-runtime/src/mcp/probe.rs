@@ -58,6 +58,8 @@ pub struct ProbeRequest {
     pub pilot: Arc<PilotService>,
     pub workspace: Option<PathBuf>,
     pub guest_cwd: Option<String>,
+    /// Extra guest environment (GitHub credentials) for stdio servers.
+    pub extra_env: Vec<(String, String)>,
 }
 
 /// Probe one server and report only a concise, non-secret result.
@@ -111,6 +113,7 @@ async fn probe_stdio(request: &ProbeRequest) -> McpTestResult {
                 script: EXEC_SCRIPT.to_owned(),
                 args,
             }),
+            extra_env: request.extra_env.clone(),
         },
     ) {
         Ok(plan) => plan,

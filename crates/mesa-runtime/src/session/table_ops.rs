@@ -273,6 +273,9 @@ impl Session {
             // seats always run in plan mode regardless of the toggle.
             read_only: true,
             resume: None,
+            extra_env: crate::git::github_env(
+                self.shared.provider_key("git_pat").as_deref(),
+            ),
         };
         tokio::spawn(harness::run(run));
         Ok(())
@@ -322,6 +325,9 @@ impl Session {
                     workspace: self.shared.workspace_root(),
                     root_path: workspace.root_path,
                     launcher,
+                    extra_env: crate::git::github_env(
+                        self.shared.provider_key("git_pat").as_deref(),
+                    ),
                 });
             }
         }
@@ -337,6 +343,7 @@ impl Session {
             extra_headers: Vec::new(),
             attachments: Vec::new(),
             tool_set,
+            max_iterations: self.tool_loop_cap,
         };
         let token = self.tag_table_gen(message_id, session_id, provider_id, run_id);
         let pilot = tool_workspace.as_ref().map(|_| self.shared.pilot());

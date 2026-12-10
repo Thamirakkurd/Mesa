@@ -175,6 +175,9 @@ pub struct Session {
     table_contexts: HashMap<String, table_ops::TableContext>,
     /// Connected GitHub login mirrored from `app_meta` (never a token).
     github_username: String,
+    /// API tool-loop iteration cap (`10..=100`, default 40), persisted
+    /// under the `tool_loop_cap` meta key.
+    tool_loop_cap: usize,
     /// Latest Shizuku/`mesa-pilot` bridge status.
     shizuku: ShizukuStatus,
     /// Whether a `mesa-pilot` tool call was running at the last poll.
@@ -333,6 +336,11 @@ pub(super) struct LiveGen {
     pub(super) pending_thinking: String,
     /// Live API tool-call progress awaiting the next coalesced flush.
     pub(super) pending_tool_calls: Vec<mesa_proto::ToolCallDelta>,
+    /// Completed tool calls kept for the compact persisted digest, so every
+    /// call survives the coalesced flush in SQLite history.
+    pub(super) completed_tool_calls: Vec<mesa_proto::ToolCallDelta>,
+    /// True once the generation reported `GenEventKind::Capped`.
+    pub(super) tool_capped: bool,
     pub(super) token: CancellationToken,
     pub(super) input_tokens: Option<u32>,
     pub(super) output_tokens: Option<u32>,
@@ -396,6 +404,7 @@ impl Session {
             table_runs: HashMap::new(),
             table_contexts: HashMap::new(),
             github_username: String::new(),
+            tool_loop_cap: crate::provider::tool_loop::DEFAULT_TOOL_ITERATIONS,
             shizuku,
             pilot_active,
             http: None,
@@ -463,6 +472,7 @@ impl Session {
         self.load_sectioned_settings().await;
         self.load_table_runs().await;
         self.load_github_username().await;
+        self.load_tool_loop_cap().await;
         // The cached model list keeps the picker populated before the first
         // quiet `agy models` probe returns.
         self.load_harness_models().await;

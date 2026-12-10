@@ -94,6 +94,7 @@ impl GitContext {
             workspace: Some(self.workspace.clone()),
             guest_cwd: Some(guest.clone()),
             exec: None,
+            extra_env: Vec::new(),
         };
         let plan = build_exec_plan(&self.launcher, &options).map_err(|err| err.to_string())?;
         let mut command = Command::new(plan.program.to_string_lossy().as_ref());

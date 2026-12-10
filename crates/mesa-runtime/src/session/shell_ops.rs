@@ -147,6 +147,9 @@ impl Session {
             workspace: Some(workspace_root),
             guest_cwd: Some(guest_cwd),
             exec: None,
+            extra_env: crate::git::github_env(
+                self.shared.provider_key("git_pat").as_deref(),
+            ),
         };
         match ShellSession::start(&launcher, options) {
             Ok(shell) => {

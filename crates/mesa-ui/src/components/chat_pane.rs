@@ -33,20 +33,28 @@ pub fn ChatPane(app: Signal<AppModel>, overlay: Signal<Overlay>) -> Element {
         || state.harnesses.values().any(|info| info.accepts_turns());
     let session_id = state.active_session_id.clone().unwrap_or_default();
     let first_id = state.messages.first().map(|view| view.msg.id.clone());
+    let last_index = state.messages.len().saturating_sub(1);
     let rows: Vec<(
         String,
         MessageView,
         Option<mesa_proto::TurnCheckpointSummary>,
+        bool,
     )> = state
         .messages
         .iter()
-        .map(|view| {
+        .enumerate()
+        .map(|(index, view)| {
             let checkpoint = state
                 .checkpoints
                 .iter()
                 .find(|row| row.message_id == view.msg.id)
                 .cloned();
-            (view.msg.id.clone(), view.clone(), checkpoint)
+            (
+                view.msg.id.clone(),
+                view.clone(),
+                checkpoint,
+                index == last_index,
+            )
         })
         .collect();
     drop(state);
@@ -72,8 +80,8 @@ pub fn ChatPane(app: Signal<AppModel>, overlay: Signal<Overlay>) -> Element {
                 if rows.is_empty() {
                     {empty_state(keyed, overlay)}
                 } else {
-                    for (id, view, checkpoint) in rows {
-                        MessageRow { key: "{id}", app, view, overlay, checkpoint }
+                    for (id, view, checkpoint, is_last) in rows {
+                        MessageRow { key: "{id}", app, view, overlay, checkpoint, is_last }
                     }
                 }
             }

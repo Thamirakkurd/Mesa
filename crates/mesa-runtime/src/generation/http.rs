@@ -5,6 +5,7 @@
 
 use std::error::Error;
 use std::future::Future;
+use std::time::Duration;
 
 use reqwest::Client;
 
@@ -26,6 +27,22 @@ pub struct HttpFailure {
     pub body: String,
     /// Short user-facing description (existing `HTTP 400: detail` shape).
     pub message: String,
+}
+
+/// Backoff before each transient retry of one provider request (`1s`, `2.5s`).
+pub const RETRY_BACKOFF: [Duration; 2] = [Duration::from_secs(1), Duration::from_millis(2500)];
+
+/// Whether `failure` is worth retrying: a transport failure with a connect
+/// or timeout message (status 0), or a gateway status (502/503/504).
+pub fn is_transient(f: &HttpFailure) -> bool {
+    if matches!(f.status, 502 | 503 | 504) {
+        return true;
+    }
+    if f.status != 0 {
+        return false;
+    }
+    let message = f.message.to_ascii_lowercase();
+    message.contains("connect") || message.contains("timeout") || message.contains("timed out")
 }
 
 /// POST one described request, returning the response on any 2xx status.
@@ -128,6 +145,54 @@ impl ChunkSource for ResponseSource {
                 .map(|chunk| chunk.map(|bytes| bytes.to_vec()))
                 .map_err(describe)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::{is_transient, HttpFailure, RETRY_BACKOFF};
+
+    fn failure(status: u16, message: &str) -> HttpFailure {
+        HttpFailure {
+            status,
+            body: String::new(),
+            message: message.to_owned(),
+        }
+    }
+
+    #[test]
+    fn gateway_statuses_are_transient() {
+        for status in [502, 503, 504] {
+            assert!(is_transient(&failure(status, "HTTP bad gateway")), "{status}");
+        }
+        for status in [400, 401, 403, 404, 429, 500] {
+            assert!(!is_transient(&failure(status, "HTTP error")), "{status}");
+        }
+    }
+
+    #[test]
+    fn connect_and_timeout_transport_failures_are_transient() {
+        assert!(is_transient(&failure(
+            0,
+            "error sending request: error connecting: connection refused"
+        )));
+        assert!(is_transient(&failure(0, "operation timed out")));
+        assert!(is_transient(&failure(0, "CONNECT timeout occurred")));
+        // A status-0 failure with an unrelated message is not retried.
+        assert!(!is_transient(&failure(0, "error sending request")));
+        assert!(!is_transient(&failure(0, "")));
+        // Connect/timeout wording on a real HTTP status does not retry.
+        assert!(!is_transient(&failure(400, "connect timeout param invalid")));
+    }
+
+    #[test]
+    fn retry_backoff_is_one_then_two_and_a_half_seconds() {
+        assert_eq!(
+            RETRY_BACKOFF,
+            [Duration::from_secs(1), Duration::from_millis(2500)]
+        );
     }
 }
 

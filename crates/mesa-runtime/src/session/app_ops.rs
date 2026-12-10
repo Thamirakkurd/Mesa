@@ -72,6 +72,7 @@ impl Session {
             sectioned_settings: self.sectioned_settings.clone(),
             github_username: self.github_username.clone(),
             github_device_flow_available: !crate::github::GITHUB_CLIENT_ID.trim().is_empty(),
+            tool_loop_cap: self.tool_loop_cap as u32,
         };
         self.emit(DaemonBody::AppSnapshot(snapshot)).await;
         // A freshly attached WebView starts with empty composer state: replay
@@ -260,6 +261,8 @@ impl Session {
             ClientBody::CancelGeneration { session_id } => {
                 self.on_cancel_generation(&session_id);
             }
+            ClientBody::SetToolLoopCap { cap } => self.set_tool_loop_cap(cap).await,
+            ClientBody::ContinueTurn { session_id } => self.continue_turn(session_id).await,
             ClientBody::SetSessionModel {
                 session_id,
                 provider_id,
@@ -346,6 +349,52 @@ impl Session {
             Ok(Err(err)) => log::error!("github username load failed: {err}"),
             Err(_) => log::error!("github username receiver was dropped"),
         }
+    }
+
+    /// Load the persisted API tool-loop cap once on cold start.
+    pub(super) async fn load_tool_loop_cap(&mut self) {
+        let (reply, receiver) = oneshot::channel();
+        self.conv(ConvCmd::GetMeta {
+            key: "tool_loop_cap".to_owned(),
+            reply,
+        });
+        match receiver.await {
+            Ok(Ok(Some(value))) => {
+                if let Ok(cap) = value.trim().parse::<u32>() {
+                    self.tool_loop_cap = crate::provider::tool_loop::clamp_cap(cap);
+                }
+            }
+            Ok(Ok(None)) => {}
+            Ok(Err(err)) => log::error!("tool loop cap load failed: {err}"),
+            Err(_) => log::error!("tool loop cap receiver was dropped"),
+        }
+    }
+
+    /// Clamp, persist and republish the API tool-loop iteration cap.
+    async fn set_tool_loop_cap(&mut self, cap: u32) {
+        let clamped = crate::provider::tool_loop::clamp_cap(cap);
+        self.tool_loop_cap = clamped;
+        self.conv(ConvCmd::SetMeta {
+            key: "tool_loop_cap".to_owned(),
+            value: Some(clamped.to_string()),
+        });
+        self.send_app_snapshot().await;
+    }
+
+    /// Resume a capped tool-loop turn through the normal send path, using
+    /// the session's saved provider/model/thinking selection.
+    async fn continue_turn(&mut self, session_id: String) {
+        let Some(session) = self.get_session(&session_id).await else {
+            return;
+        };
+        self.on_send_user_message(
+            session_id,
+            "Continue.".to_owned(),
+            session.provider_id,
+            session.model_id,
+            session.thinking_level,
+        )
+        .await;
     }
 
     /// Ask the Android shell to flip its system bar icons; no dim or scrim.

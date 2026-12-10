@@ -97,6 +97,7 @@ pub async fn probe_update_available(
                     script,
                     args: Vec::new(),
                 }),
+                extra_env: Vec::new(),
             },
         )
         .ok()?;
@@ -185,6 +186,7 @@ pub async fn probe_version(launcher: &ShellLauncher, binary: &str) -> Option<Str
                     script,
                     args: Vec::new(),
                 }),
+                extra_env: Vec::new(),
             },
         )
         .ok()?;
@@ -214,6 +216,7 @@ pub async fn probe_auth_status(launcher: &ShellLauncher, id: HarnessId) -> Optio
                     script,
                     args: Vec::new(),
                 }),
+                extra_env: Vec::new(),
             },
         )
         .ok()?;
@@ -274,6 +277,7 @@ fn blocking_run(
                 script,
                 args: Vec::new(),
             }),
+            extra_env: Vec::new(),
         },
     ) {
         Ok(plan) => plan,
@@ -356,6 +360,7 @@ mod tests {
                     script: "echo hi".to_owned(),
                     args: Vec::new(),
                 }),
+                extra_env: Vec::new(),
             },
         )
         .unwrap();

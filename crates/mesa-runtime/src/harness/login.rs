@@ -92,6 +92,7 @@ fn open_session(id: HarnessId, launcher: &ShellLauncher) -> Result<ShellSession,
                 script: login_script(id),
                 args: Vec::new(),
             }),
+            extra_env: Vec::new(),
         },
     )
     .map_err(|err| err.to_string())

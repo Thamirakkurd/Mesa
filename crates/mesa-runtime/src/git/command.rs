@@ -9,6 +9,7 @@ use std::process::Command;
 
 use mesa_proto::{GitOp, GitResult};
 
+use super::auth_env::github_env;
 use super::parse::{error_detail, strip_exit_marker};
 use crate::shell::{build_exec_plan, LaunchOptions, ShellLauncher};
 use crate::ubuntu::cstrings_to_args;
@@ -149,6 +150,7 @@ pub fn run_git(
         workspace: Some(workspace.to_path_buf()),
         guest_cwd: Some(guest_cwd),
         exec: None,
+        extra_env: github_env(pat),
     };
     let plan = build_exec_plan(launcher, &options).map_err(|err| err.to_string())?;
     let mut command = Command::new(plan.program.to_string_lossy().as_ref());

@@ -15,6 +15,15 @@ use crate::bridge;
 use crate::chat::TailView;
 use crate::components::overlay::Overlay;
 
+/// Checkpoint pill file count with correct singular/plural (`1 file`).
+pub fn files_label(n: u32) -> String {
+    if n == 1 {
+        "1 file".to_owned()
+    } else {
+        format!("{n} files")
+    }
+}
+
 /// Bounded data for the inline checkpoint pill; ids are pre-cloned so each
 /// event closure owns its own value.
 struct PillData {
@@ -34,6 +43,7 @@ pub fn MessageRow(
     view: MessageView,
     mut overlay: Signal<Overlay>,
     checkpoint: Option<TurnCheckpointSummary>,
+    is_last: bool,
 ) -> Element {
     let mut confirming = use_signal(|| false);
     let key = view.msg.id.clone();
@@ -58,7 +68,7 @@ pub fn MessageRow(
             }
         }
     } else {
-        assistant_content(&view, overlay)
+        assistant_content(&view, overlay, is_last)
     };
     let pill = checkpoint
         .filter(|row| row.files_changed > 0)
@@ -75,7 +85,7 @@ pub fn MessageRow(
             {inner}
             if let Some(pill) = pill {
                 div { class: "checkpoint-pill",
-                    span { "{pill.files} files · +{pill.insertions} / -{pill.deletions}" }
+                    span { "{files_label(pill.files)} · +{pill.insertions} / -{pill.deletions}" }
                     button {
                         class: "btn ghost",
                         r#type: "button",
@@ -124,7 +134,7 @@ pub fn MessageRow(
     }
 }
 
-fn assistant_content(view: &MessageView, mut overlay: Signal<Overlay>) -> Element {
+fn assistant_content(view: &MessageView, mut overlay: Signal<Overlay>, is_last: bool) -> Element {
     let msg = &view.msg;
     let streaming = msg.status == MessageStatus::Streaming;
     let empty = msg.content.is_empty();
@@ -143,6 +153,8 @@ fn assistant_content(view: &MessageView, mut overlay: Signal<Overlay>) -> Elemen
             .to_owned()
     });
     let id = msg.id.clone();
+    let continue_session = msg.session_id.clone();
+    let show_continue = view.tool_capped && is_last && !streaming;
     rsx! {
         div { class: "msg-assistant",
             if thinking {
@@ -165,6 +177,20 @@ fn assistant_content(view: &MessageView, mut overlay: Signal<Overlay>) -> Elemen
                 }
                 if streaming && empty {
                     span { class: "caret" }
+                }
+            }
+            if show_continue {
+                div { class: "msg-meta",
+                    button {
+                        class: "btn ghost",
+                        r#type: "button",
+                        onclick: move |_| {
+                            bridge::send_body(ClientBody::ContinueTurn {
+                                session_id: continue_session.clone(),
+                            });
+                        },
+                        "Continue"
+                    }
                 }
             }
             if stopped {
@@ -190,6 +216,19 @@ fn assistant_content(view: &MessageView, mut overlay: Signal<Overlay>) -> Elemen
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::files_label;
+
+    #[test]
+    fn files_label_is_singular_only_for_one() {
+        assert_eq!(files_label(1), "1 file");
+        assert_eq!(files_label(0), "0 files");
+        assert_eq!(files_label(2), "2 files");
+        assert_eq!(files_label(74), "74 files");
     }
 }
 

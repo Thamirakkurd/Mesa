@@ -18,6 +18,7 @@ fn options() -> LaunchOptions {
         workspace: None,
         guest_cwd: None,
         exec: None,
+        extra_env: Vec::new(),
     }
 }
 

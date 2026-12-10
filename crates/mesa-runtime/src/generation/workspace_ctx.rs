@@ -225,6 +225,7 @@ fn run_guest_script(
         workspace: Some(workspace.to_path_buf()),
         guest_cwd: Some(guest_cwd.to_owned()),
         exec: None,
+        extra_env: Vec::new(),
     };
     let plan = build_exec_plan(launcher, &options).ok()?;
     let mut command = Command::new(plan.program.to_string_lossy().as_ref());

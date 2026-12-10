@@ -179,6 +179,7 @@ mod tests {
             extra_headers: Vec::new(),
             attachments: Vec::new(),
             tool_set: None,
+            max_iterations: 40,
         }
     }
 
