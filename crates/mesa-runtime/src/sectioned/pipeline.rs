@@ -1,0 +1,408 @@
+//! Pure Orchestrator pipeline state machine: stages, roles and model routing.
+//!
+//! Everything here is deterministic and I/O-free so the actor in
+//! `session::section_ops` can drive runs off these helpers and the stage
+//! sequences can be unit-tested exhaustively. Execution itself (spawning
+//! harnesses, git merges) stays in the actor and [`super::worktree`].
+
+use mesa_proto::{HarnessId, OrchestratorPipeline, SectionedSettings};
+
+/// One stage of an Orchestrator run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stage {
+    /// Inspect the repo and write a plan (or split blind sections).
+    Plan,
+    /// Pause for the user to approve the plan (`auto_run` off only).
+    Approve,
+    /// Implement the task (or the approved plan).
+    Execute,
+    /// Audit the diff in a fresh context and return a JSON verdict.
+    Review,
+    /// Apply fixes for blocking review issues, then review again.
+    Fix,
+    /// Token-free `git merge` of finished section branches.
+    Merge,
+    /// Terminal stage: run finished (passed, failed or out of fix cycles).
+    Done,
+}
+
+impl Stage {
+    /// Row title shown for this stage in the Orchestrator sheet.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Plan => "Plan",
+            Self::Approve => "Approve",
+            Self::Execute => "Execute",
+            Self::Review => "Review",
+            Self::Fix => "Fix",
+            Self::Merge => "Merge",
+            Self::Done => "Done",
+        }
+    }
+
+    /// Whether this stage belongs to the pipeline's role routing.
+    pub fn role(self) -> Option<Role> {
+        match self {
+            Self::Plan => Some(Role::Planner),
+            Self::Execute => Some(Role::Executor),
+            Self::Review => Some(Role::Reviewer),
+            Self::Fix => Some(Role::Fixer),
+            Self::Approve | Self::Merge | Self::Done => None,
+        }
+    }
+}
+
+/// A routed participant in a pipeline.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Role {
+    Planner,
+    Executor,
+    Reviewer,
+    Fixer,
+}
+
+impl Role {
+    /// Stable lowercase name for logs and notices.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Planner => "planner",
+            Self::Executor => "executor",
+            Self::Reviewer => "reviewer",
+            Self::Fixer => "fixer",
+        }
+    }
+}
+
+/// Ordered stages of `pipeline` before any review/fix loop iterates.
+///
+/// The `Fix` stage is dynamic: [`super::autofix::next_after_review`] decides
+/// after each `Review` whether to loop `Fix -> Review` or finish, so it is
+/// deliberately not part of the static sequence. `Approve` appears only
+/// when `auto_run` is off and the pipeline produced a plan to approve.
+pub fn steps(pipeline: OrchestratorPipeline, auto_run: bool) -> Vec<Stage> {
+    steps_for(pipeline, auto_run, false)
+}
+
+/// [`steps`] variant honouring the global Read-only safety switch: in
+/// read-only mode there are no worktrees to merge, so `Merge` is dropped
+/// (the remaining stages still run, strictly read-only).
+pub fn steps_for(pipeline: OrchestratorPipeline, auto_run: bool, read_only: bool) -> Vec<Stage> {
+    let mut stages = match pipeline {
+        OrchestratorPipeline::ExecutorReview => vec![Stage::Execute, Stage::Review],
+        OrchestratorPipeline::PlannerExecutor => vec![Stage::Plan, Stage::Execute],
+        OrchestratorPipeline::PlannerExecutorReviewer => {
+            vec![Stage::Plan, Stage::Execute, Stage::Review]
+        }
+        OrchestratorPipeline::Sectioned => vec![Stage::Plan, Stage::Execute, Stage::Merge],
+    };
+    if !auto_run && stages.contains(&Stage::Plan) {
+        let at = stages.iter().position(|stage| *stage == Stage::Plan).unwrap() + 1;
+        stages.insert(at, Stage::Approve);
+    }
+    if read_only {
+        stages.retain(|stage| *stage != Stage::Merge);
+    }
+    stages
+}
+
+/// Whether `pipeline` pauses at Plan Approval for this `auto_run` setting.
+pub fn pauses_for_approval(pipeline: OrchestratorPipeline, auto_run: bool) -> bool {
+    steps(pipeline, auto_run).contains(&Stage::Approve)
+}
+
+/// Parallel sections in flight at once, clamped to `1..=6` (default `3`).
+pub fn parallel_limit(settings: &SectionedSettings) -> u32 {
+    match settings.parallel_concurrency {
+        0 => 3,
+        value => value.clamp(1, 6),
+    }
+}
+
+/// A concrete provider + model pair a stage executes on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelRef {
+    pub provider_id: String,
+    pub model: String,
+}
+
+impl ModelRef {
+    /// Active-chat model with no explicit provider routing.
+    pub fn new(provider_id: &str, model: &str) -> Self {
+        Self {
+            provider_id: provider_id.to_owned(),
+            model: model.trim().to_owned(),
+        }
+    }
+
+    /// Parse a role slug: `<provider_id>::<model>` routes explicitly, a
+    /// bare slug keeps `active_provider` (the historical picker format).
+    pub fn parse_slug(slug: &str, active_provider: &str) -> Self {
+        let slug = slug.trim();
+        if let Some((provider, model)) = slug.split_once("::") {
+            let model = model.trim();
+            if !provider.trim().is_empty() && !model.is_empty() {
+                return Self::new(provider.trim(), model);
+            }
+        }
+        Self::new(active_provider, slug)
+    }
+
+    /// Whether this ref names a hosted CLI harness.
+    pub fn harness(&self) -> Option<HarnessId> {
+        HarnessId::parse(&self.provider_id)
+    }
+}
+
+/// Slug configured for `role`, when role routing picked something explicit.
+fn role_slug(settings: &SectionedSettings, role: Role) -> Option<&str> {
+    let slug = match role {
+        Role::Planner => settings.planner.as_deref(),
+        Role::Executor => settings.executor.as_deref(),
+        Role::Reviewer => settings.reviewer.as_deref(),
+        Role::Fixer => settings.fixer.as_deref(),
+    };
+    slug.map(str::trim).filter(|value| !value.is_empty())
+}
+
+/// Resolve the model one role runs on.
+///
+/// With role routing off, every role uses the active chat model. With it
+/// on, an explicit slug wins (`provider::model` or a bare model on the
+/// active provider); a role without a slug falls back to the active model.
+pub fn resolve_role(settings: &SectionedSettings, role: Role, active: &ModelRef) -> ModelRef {
+    if !settings.role_routing {
+        return active.clone();
+    }
+    match role_slug(settings, role) {
+        Some(slug) => ModelRef::parse_slug(slug, &active.provider_id),
+        None => active.clone(),
+    }
+}
+
+/// Whether an error/output text reports quota exhaustion or HTTP 429.
+pub fn is_quota_error(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    [
+        "429",
+        "quota",
+        "rate limit",
+        "rate-limit",
+        "rate limited",
+        "ratelimit",
+        "resource_exhausted",
+        "resource exhausted",
+        "too many requests",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+}
+
+/// One-shot quota failover target after `current` hit a quota error.
+///
+/// `None` when role routing is off, when the fallback was already spent
+/// (`already_retried`), when no fallback model is configured, or when the
+/// fallback resolves to the very model that just failed.
+pub fn resolve_quota_fallback(
+    settings: &SectionedSettings,
+    current: &ModelRef,
+    already_retried: bool,
+) -> Option<ModelRef> {
+    if !settings.role_routing || already_retried {
+        return None;
+    }
+    let slug = settings
+        .quota_fallback
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())?;
+    let fallback = ModelRef::parse_slug(slug, &current.provider_id);
+    if fallback == *current {
+        return None;
+    }
+    Some(fallback)
+}
+
+/// Prompt for the Planner stage: inspect the repo, propose steps only.
+pub fn planner_prompt(task: &str) -> String {
+    format!(
+        "You are the Planner in an Orchestrator pipeline. Inspect the \
+         repository and reply with a clear step-by-step execution plan for \
+         the task below. Do not edit anything yet; the Executor implements \
+         the approved plan.\n\nTask:\n{task}"
+    )
+}
+
+/// Prompt for the Executor stage, carrying the approved plan when present.
+pub fn executor_prompt(task: &str, plan: Option<&str>) -> String {
+    match plan.map(str::trim).filter(|value| !value.is_empty()) {
+        Some(plan) => format!(
+            "Implement the approved plan below cleanly, then verify your \
+             changes (build/tests) and summarise what you did.\n\n\
+             Approved plan:\n{plan}\n\nTask:\n{task}"
+        ),
+        None => format!(
+            "Implement the task below, then verify your changes \
+             (build/tests) and summarise what you did.\n\nTask:\n{task}"
+        ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use mesa_proto::{OrchestratorPipeline, SectionedSettings};
+
+    use super::{
+        is_quota_error, parallel_limit, pauses_for_approval, resolve_quota_fallback,
+        resolve_role, steps, steps_for, ModelRef, Role, Stage,
+    };
+
+    fn routed(slug: Option<&str>) -> SectionedSettings {
+        SectionedSettings {
+            role_routing: true,
+            planner: slug.map(str::to_owned),
+            ..SectionedSettings::default()
+        }
+    }
+
+    #[test]
+    fn executor_review_sequence_has_no_plan_or_approval() {
+        for auto_run in [true, false] {
+            assert_eq!(
+                steps(OrchestratorPipeline::ExecutorReview, auto_run),
+                [Stage::Execute, Stage::Review],
+                "auto_run={auto_run}"
+            );
+        }
+    }
+
+    #[test]
+    fn planner_executor_sequence_pauses_only_without_auto_run() {
+        assert_eq!(
+            steps(OrchestratorPipeline::PlannerExecutor, true),
+            [Stage::Plan, Stage::Execute]
+        );
+        assert_eq!(
+            steps(OrchestratorPipeline::PlannerExecutor, false),
+            [Stage::Plan, Stage::Approve, Stage::Execute]
+        );
+    }
+
+    #[test]
+    fn planner_executor_reviewer_sequence() {
+        assert_eq!(
+            steps(OrchestratorPipeline::PlannerExecutorReviewer, false),
+            [Stage::Plan, Stage::Approve, Stage::Execute, Stage::Review]
+        );
+        assert_eq!(
+            steps(OrchestratorPipeline::PlannerExecutorReviewer, true),
+            [Stage::Plan, Stage::Execute, Stage::Review]
+        );
+    }
+
+    #[test]
+    fn sectioned_sequence_ends_in_merge() {
+        assert_eq!(
+            steps(OrchestratorPipeline::Sectioned, true),
+            [Stage::Plan, Stage::Execute, Stage::Merge]
+        );
+        assert_eq!(
+            steps(OrchestratorPipeline::Sectioned, false),
+            [Stage::Plan, Stage::Approve, Stage::Execute, Stage::Merge]
+        );
+    }
+
+    #[test]
+    fn read_only_skips_merge_but_keeps_other_stages() {
+        let stages = steps_for(OrchestratorPipeline::Sectioned, true, true);
+        assert_eq!(stages, [Stage::Plan, Stage::Execute]);
+        assert!(!stages.contains(&Stage::Merge));
+        assert!(steps_for(OrchestratorPipeline::Sectioned, true, false)
+            .contains(&Stage::Merge));
+        assert!(pauses_for_approval(OrchestratorPipeline::PlannerExecutor, false));
+        assert!(!pauses_for_approval(OrchestratorPipeline::PlannerExecutor, true));
+        assert!(!pauses_for_approval(OrchestratorPipeline::ExecutorReview, false));
+    }
+
+    #[test]
+    fn stage_roles_map_to_routed_participants() {
+        assert_eq!(Stage::Plan.role(), Some(Role::Planner));
+        assert_eq!(Stage::Execute.role(), Some(Role::Executor));
+        assert_eq!(Stage::Review.role(), Some(Role::Reviewer));
+        assert_eq!(Stage::Fix.role(), Some(Role::Fixer));
+        assert_eq!(Stage::Merge.role(), None);
+        assert_eq!(Stage::Approve.role(), None);
+    }
+
+    #[test]
+    fn resolve_role_honours_routing_and_slug_forms() {
+        let active = ModelRef::new("cli-agy", "gemini-4-carbon");
+        let off = SectionedSettings {
+            role_routing: false,
+            planner: Some("cli-claude::sonnet".to_owned()),
+            ..SectionedSettings::default()
+        };
+        assert_eq!(resolve_role(&off, Role::Planner, &active), active);
+        let explicit = resolve_role(&routed(Some("cli-claude::sonnet")), Role::Planner, &active);
+        assert_eq!(explicit, ModelRef::new("cli-claude", "sonnet"));
+        let bare = resolve_role(&routed(Some("gemini-4-neon")), Role::Planner, &active);
+        assert_eq!(bare, ModelRef::new("cli-agy", "gemini-4-neon"));
+        let unset = resolve_role(&routed(None), Role::Reviewer, &active);
+        assert_eq!(unset, active);
+        let blank = resolve_role(&routed(Some("  ")), Role::Planner, &active);
+        assert_eq!(blank, active);
+    }
+
+    #[test]
+    fn bare_slug_keeps_provider_and_harness_parse_works() {
+        let parsed = ModelRef::parse_slug("sonnet", "cli-claude");
+        assert_eq!(parsed.provider_id, "cli-claude");
+        assert_eq!(parsed.harness(), Some(mesa_proto::HarnessId::Claude));
+        let bare = ModelRef::parse_slug("gemini-4-neon", "cli-agy");
+        assert_eq!(bare.harness(), Some(mesa_proto::HarnessId::Agy));
+    }
+
+    #[test]
+    fn quota_fallback_is_one_shot_and_routing_gated() {
+        let current = ModelRef::new("cli-agy", "gemini-4-carbon");
+        let mut settings = routed(None);
+        settings.quota_fallback = Some("cli-claude::sonnet".to_owned());
+        let fallback = resolve_quota_fallback(&settings, &current, false)
+            .expect("fallback resolves");
+        assert_eq!(fallback, ModelRef::new("cli-claude", "sonnet"));
+        assert_eq!(resolve_quota_fallback(&settings, &current, true), None);
+        settings.role_routing = false;
+        assert_eq!(resolve_quota_fallback(&settings, &current, false), None);
+        settings.role_routing = true;
+        settings.quota_fallback = Some("gemini-4-carbon".to_owned());
+        assert_eq!(resolve_quota_fallback(&settings, &current, false), None);
+        settings.quota_fallback = None;
+        assert_eq!(resolve_quota_fallback(&settings, &current, false), None);
+    }
+
+    #[test]
+    fn quota_error_detection_covers_http_and_provider_spellings() {
+        for text in [
+            "HTTP 429 Too Many Requests",
+            "quota exceeded for gemini-4-carbon",
+            "rate limited, retry later",
+            "RESOURCE_EXHAUSTED: tokens",
+            "insufficient_quota",
+        ] {
+            assert!(is_quota_error(text), "{text:?}");
+        }
+        for text in ["", "model not found", "build failed: 3 tests"] {
+            assert!(!is_quota_error(text), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn parallel_limit_clamps_and_defaults() {
+        let mut settings = SectionedSettings::default();
+        settings.parallel_concurrency = 0;
+        assert_eq!(parallel_limit(&settings), 3);
+        settings.parallel_concurrency = 9;
+        assert_eq!(parallel_limit(&settings), 6);
+        settings.parallel_concurrency = 2;
+        assert_eq!(parallel_limit(&settings), 2);
+    }
+}

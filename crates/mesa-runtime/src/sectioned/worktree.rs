@@ -20,6 +20,7 @@ pub enum MergeOutcome {
 }
 
 const MAX_HUNK_LINES: usize = 256;
+const MAX_DIFF_LINES: usize = 512;
 
 /// `<workspace_root>/.mesa-worktrees/<run_id>/sec-<n>` for one section.
 pub fn worktree_dir(workspace_root: &Path, run_id: &str, section: u32) -> PathBuf {
@@ -185,6 +186,31 @@ fn collect_conflict(
     Ok(MergeOutcome::Conflict { files, hunks })
 }
 
+/// Bounded working-tree diff for the reviewer stage (empty when clean).
+///
+/// Executor stages edit the main checkout directly, so its uncommitted
+/// diff is the review surface. Output is capped at [`MAX_DIFF_LINES`].
+pub fn bounded_diff_text(ctx: &GitContext, repo_dir: &Path) -> Result<String, String> {
+    let raw = ctx.run(repo_dir, None, &["diff", "--no-color", "--unified=3", "HEAD"])?;
+    Ok(cap_diff_lines(&raw))
+}
+
+/// Cap diff text at [`MAX_DIFF_LINES`] lines, marking truncation.
+fn cap_diff_lines(raw: &str) -> String {
+    let mut out = String::new();
+    for (index, line) in raw.lines().enumerate() {
+        if index >= MAX_DIFF_LINES {
+            out.push_str("\n... (diff truncated)");
+            break;
+        }
+        if index > 0 {
+            out.push('\n');
+        }
+        out.push_str(line);
+    }
+    out
+}
+
 /// Remove a section worktree from git's bookkeeping and disk.
 pub fn remove_worktree(
     ctx: &GitContext,
@@ -201,7 +227,7 @@ pub fn remove_worktree(
 mod tests {
     use std::path::Path;
 
-    use super::{safe_component, section_branch, worktree_dir};
+    use super::{cap_diff_lines, safe_component, section_branch, worktree_dir};
 
     #[test]
     fn worktree_layout_is_stable_and_sanitized() {
@@ -213,5 +239,14 @@ mod tests {
         assert_eq!(section_branch("run-1", 2), "mesa/run-1/sec-2");
         assert_eq!(safe_component("a/b c"), "a_b_c");
         assert_eq!(safe_component(""), "run");
+    }
+
+    #[test]
+    fn diff_cap_bounds_lines_and_marks_truncation() {
+        let raw = (0..600).map(|n| format!("line{n}")).collect::<Vec<_>>().join("\n");
+        let capped = cap_diff_lines(&raw);
+        assert_eq!(capped.lines().count(), 513);
+        assert!(capped.ends_with("... (diff truncated)"));
+        assert_eq!(cap_diff_lines("a\nb"), "a\nb");
     }
 }

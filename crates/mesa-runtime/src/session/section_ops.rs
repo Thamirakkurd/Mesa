@@ -5,8 +5,8 @@ use std::path::PathBuf;
 
 use mesa_core::{new_id, now_ms};
 use mesa_proto::{
-    ClientBody, DaemonBody, HarnessId, MessageStatus, SectionStatus, SectionSummary,
-    SectionedRunStatus, SectionedRunSummary,
+    ClientBody, DaemonBody, HarnessId, MessageStatus, OrchestratorPipeline, SectionStatus,
+    SectionSummary, SectionedRunStatus, SectionedRunSummary,
 };
 
 use super::harness_gen_ops::selected_harness_model;
@@ -14,7 +14,7 @@ use super::Session;
 use crate::conv_writer::ConvCmd;
 use crate::git::checkpoint::GitContext;
 use crate::harness::{run as run_harness, HarnessRun};
-use crate::sectioned::{self, worktree, worktree::MergeOutcome};
+use crate::sectioned::{self, autofix, pipeline, worktree, worktree::MergeOutcome};
 
 /// One section plus the isolated worktree it runs in.
 #[derive(Clone)]
@@ -34,6 +34,17 @@ pub(super) struct SectionContext {
     pub(super) launcher: crate::shell::ShellLauncher,
     pub(super) session_id: String,
     pub(super) git: GitContext,
+    /// Pipeline selected when the run started (snapshot of the setting).
+    pub(super) pipeline: OrchestratorPipeline,
+    pub(super) auto_run: bool,
+    /// Fix stages appended by the auto-fix loop so far.
+    pub(super) fix_cycle: u32,
+    /// Effective auto-fix cap (`0` = off), snapshotted at run start.
+    pub(super) max_fix_cycles: u32,
+    /// Latest reviewer issues, handed to the Fix stage only.
+    pub(super) pending_issues: Vec<autofix::ReviewIssue>,
+    /// Diff lines captured for the reviewer, handed to the Fix stage.
+    pub(super) pending_hunks: Vec<String>,
 }
 
 /// One planned section awaiting its worktree (approval gate / wave queue).
@@ -133,6 +144,7 @@ impl Session {
                 .await;
             return;
         }
+        let settings = self.sectioned_settings.clone();
         let git = GitContext::new(launcher.clone(), self.shared.workspace_root());
         let repo_dir = git.workspace().join(&project);
         if !repo_dir.join(".git").is_dir() {
@@ -141,39 +153,41 @@ impl Session {
             return;
         }
         let run_id = new_id("run");
-        if !self.save_merge_ref(&git, &repo_dir, &run_id).await {
+        // Read-only runs never merge, so no pre-merge checkpoint either.
+        if !settings.read_only && !self.save_merge_ref(&git, &repo_dir, &run_id).await {
             return;
         }
-        let settings = self.sectioned_settings.clone();
-        let routed_model = settings.role_routing.then(|| {
-            if !settings.executor_model.trim().is_empty() {
-                settings.executor_model.clone()
-            } else {
-                settings.planner_model.clone()
-            }
-        });
-        let model = routed_model
-            .filter(|value| !value.trim().is_empty())
-            .unwrap_or_else(|| selected_harness_model(model_id, ""));
-        let context = SectionContext {
-            harness,
-            model: model.clone(),
-            permission_mode: self.harness_prefs.get(harness).permission_mode.clone(),
-            read_only: settings.read_only,
-            launcher,
-            session_id: session_id.to_owned(),
-            git: git.clone(),
-        };
-        let status = if settings.auto_run {
-            SectionedRunStatus::Running
-        } else {
+        let active =
+            pipeline::ModelRef::new(provider_id, &selected_harness_model(model_id, ""));
+        let exec_ref = pipeline::resolve_role(&settings, pipeline::Role::Executor, &active);
+        let model = exec_ref.model.clone();
+        let run_harness = exec_ref.harness().unwrap_or(harness);
+        let context =
+            self.section_context(&settings, &exec_ref, run_harness, launcher, session_id, &git);
+        if settings.pipeline != OrchestratorPipeline::Sectioned {
+            self.start_sequential_run(
+                &run_id,
+                session_id,
+                prompt,
+                &exec_ref,
+                &settings,
+                context,
+                git,
+                repo_dir,
+            )
+            .await;
+            return;
+        }
+        let status = if pipeline::pauses_for_approval(settings.pipeline, settings.auto_run) {
             SectionedRunStatus::AwaitingApproval
+        } else {
+            SectionedRunStatus::Running
         };
         let (run, pending) = plan_sections(
             &run_id,
             session_id,
             prompt,
-            provider_id,
+            &exec_ref.provider_id,
             &model,
             specs,
             status,
@@ -199,6 +213,369 @@ impl Session {
             )
             .await;
         }
+    }
+
+    /// Snapshot spawn inputs for one run from the settings at start time.
+    fn section_context(
+        &self,
+        settings: &mesa_proto::SectionedSettings,
+        exec_ref: &pipeline::ModelRef,
+        harness: HarnessId,
+        launcher: crate::shell::ShellLauncher,
+        session_id: &str,
+        git: &GitContext,
+    ) -> SectionContext {
+        SectionContext {
+            harness,
+            model: exec_ref.model.clone(),
+            permission_mode: self.harness_prefs.get(harness).permission_mode.clone(),
+            read_only: settings.read_only,
+            launcher,
+            session_id: session_id.to_owned(),
+            git: git.clone(),
+            pipeline: settings.pipeline,
+            auto_run: settings.auto_run,
+            fix_cycle: 0,
+            max_fix_cycles: autofix::effective_max_cycles(settings),
+            pending_issues: Vec::new(),
+            pending_hunks: Vec::new(),
+        }
+    }
+
+    /// Start a sequential pipeline (Executor+Review, Planner+Executor,
+    /// Planner+Executor+Reviewer): one row per stage, run in order inside
+    /// the project checkout. Approval pauses after the Plan stage.
+    async fn start_sequential_run(
+        &mut self,
+        run_id: &str,
+        session_id: &str,
+        prompt: &str,
+        active: &pipeline::ModelRef,
+        settings: &mesa_proto::SectionedSettings,
+        context: SectionContext,
+        git: GitContext,
+        repo_dir: PathBuf,
+    ) {
+        let stages = pipeline::steps_for(settings.pipeline, settings.auto_run, settings.read_only);
+        let mut run = SectionedRunSummary {
+            id: run_id.to_owned(),
+            session_id: session_id.to_owned(),
+            prompt: prompt.to_owned(),
+            status: SectionedRunStatus::Running,
+            sections: Vec::new(),
+            merged_output: String::new(),
+            created_at_ms: now_ms(),
+        };
+        for stage in stages
+            .iter()
+            .filter(|stage| **stage != pipeline::Stage::Approve)
+        {
+            run.sections.push(stage_row(run_id, session_id, *stage, settings, active));
+        }
+        self.conv(ConvCmd::UpsertSectionedRun { run: run.clone() });
+        for section in &run.sections {
+            self.conv(ConvCmd::UpsertSection {
+                section: section.clone(),
+            });
+        }
+        self.emit_run(&run).await;
+        self.section_runs.insert(run_id.to_owned(), run);
+        self.section_git.insert(run_id.to_owned(), (git, repo_dir));
+        self.section_contexts.insert(run_id.to_owned(), context);
+        self.emit_notice(
+            "sections",
+            true,
+            format!("Orchestrator run started ({})", settings.pipeline.label()),
+        )
+        .await;
+        self.spawn_next_stage(run_id).await;
+    }
+
+    /// Spawn the first pending stage row of a sequential run, if any.
+    async fn spawn_next_stage(&mut self, run_id: &str) -> bool {
+        let Some(context) = self.section_contexts.get(run_id).cloned() else {
+            return false;
+        };
+        let Some(row) = self
+            .section_runs
+            .get(run_id)
+            .and_then(|run| {
+                run.sections
+                    .iter()
+                    .find(|row| row.status == SectionStatus::Pending)
+                    .cloned()
+            })
+        else {
+            return false;
+        };
+        let repo_dir = self
+            .section_git
+            .get(run_id)
+            .map(|(_, dir)| dir.clone())
+            .unwrap_or_default();
+        let prompt = self.stage_prompt(run_id, &context, &row, &repo_dir).await;
+        let job = SectionJob {
+            row: row.clone(),
+            prompt,
+            worktree_dir: repo_dir,
+        };
+        self.section_jobs.insert(row.id.clone(), job.clone());
+        self.spawn_section(job, &context, None).await;
+        true
+    }
+
+    /// Build the prompt for one sequential stage row.
+    async fn stage_prompt(
+        &mut self,
+        run_id: &str,
+        context: &SectionContext,
+        row: &SectionSummary,
+        repo_dir: &std::path::Path,
+    ) -> String {
+        let run_prompt = self
+            .section_runs
+            .get(run_id)
+            .map(|run| run.prompt.clone())
+            .unwrap_or_default();
+        match stage_of_title(&row.title) {
+            pipeline::Stage::Plan => pipeline::planner_prompt(&run_prompt),
+            pipeline::Stage::Execute => {
+                let plan = self.section_runs.get(run_id).and_then(|run| {
+                    run.sections
+                        .iter()
+                        .find(|row| row.title.starts_with("Plan"))
+                        .map(|row| row.output.clone())
+                });
+                pipeline::executor_prompt(&run_prompt, plan.as_deref())
+            }
+            pipeline::Stage::Fix => {
+                autofix::fix_prompt(&context.pending_issues, &context.pending_hunks)
+            }
+            pipeline::Stage::Review => {
+                let git = context.git.clone();
+                let repo = repo_dir.to_path_buf();
+                let diff = tokio::task::spawn_blocking(move || {
+                    worktree::bounded_diff_text(&git, &repo)
+                })
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .unwrap_or_default();
+                if let Some(ctx) = self.section_contexts.get_mut(run_id) {
+                    ctx.pending_hunks = diff.lines().map(str::to_owned).collect();
+                }
+                let verification = self
+                    .section_runs
+                    .get(run_id)
+                    .map(|run| {
+                        run.sections
+                            .iter()
+                            .filter(|row| {
+                                row.title.starts_with("Execute")
+                                    || row.title.starts_with("Fix")
+                            })
+                            .map(|row| row.output.as_str())
+                            .collect::<Vec<_>>()
+                            .join("\n\n")
+                    })
+                    .unwrap_or_default();
+                let shown = if diff.trim().is_empty() {
+                    "(no tracked diff)".to_owned()
+                } else {
+                    diff
+                };
+                autofix::review_prompt(&shown, &verification)
+            }
+            _ => run_prompt,
+        }
+    }
+
+    /// Advance a sequential run after one stage row reached a terminal state.
+    async fn finish_sequential_stage(
+        &mut self,
+        run_id: &str,
+        section_id: &str,
+        status: MessageStatus,
+    ) {
+        let Some(context) = self.section_contexts.get(run_id).cloned() else {
+            return;
+        };
+        let title = self
+            .section_runs
+            .get(run_id)
+            .and_then(|run| run.sections.iter().find(|row| row.id == section_id))
+            .map(|row| row.title.clone())
+            .unwrap_or_default();
+        let stage = stage_of_title(&title);
+        if status == MessageStatus::Cancelled {
+            self.finish_sequential_run(run_id, SectionedRunStatus::Cancelled, None)
+                .await;
+            return;
+        }
+        if status != MessageStatus::Complete {
+            self.finish_sequential_run(run_id, SectionedRunStatus::Failed, None)
+                .await;
+            return;
+        }
+        match stage {
+            pipeline::Stage::Plan
+                if pipeline::pauses_for_approval(context.pipeline, context.auto_run) =>
+            {
+                let updated = {
+                    let Some(run) = self.section_runs.get_mut(run_id) else {
+                        return;
+                    };
+                    run.status = SectionedRunStatus::AwaitingApproval;
+                    run.clone()
+                };
+                self.conv(ConvCmd::UpsertSectionedRun { run: updated.clone() });
+                self.emit_run(&updated).await;
+                self.emit_notice(
+                    "sections",
+                    true,
+                    "Plan ready — review it, then Approve to execute",
+                )
+                .await;
+            }
+            pipeline::Stage::Review => self.finish_review_stage(run_id, section_id).await,
+            _ => {
+                if !self.spawn_next_stage(run_id).await {
+                    self.finish_sequential_run(run_id, SectionedRunStatus::Completed, None)
+                        .await;
+                }
+            }
+        }
+    }
+
+    /// Apply the auto-fix loop decision after a Review stage finishes.
+    async fn finish_review_stage(&mut self, run_id: &str, section_id: &str) {
+        let (output, cycle, max_cycles, review_ref, session_id) = {
+            let Some(context) = self.section_contexts.get(run_id) else {
+                return;
+            };
+            let Some(run) = self.section_runs.get(run_id) else {
+                return;
+            };
+            let Some(row) = run.sections.iter().find(|row| row.id == section_id) else {
+                return;
+            };
+            (
+                row.output.clone(),
+                context.fix_cycle,
+                context.max_fix_cycles,
+                pipeline::ModelRef::new(&row.provider_id, &row.model_id),
+                run.session_id.clone(),
+            )
+        };
+        let verdict = autofix::parse_verdict(&output);
+        if autofix::next_after_review(&verdict, cycle, max_cycles) != pipeline::Stage::Fix {
+            let status = if verdict.pass {
+                SectionedRunStatus::Completed
+            } else {
+                SectionedRunStatus::Failed
+            };
+            let merged = self.sequential_summary(run_id, &verdict);
+            self.finish_sequential_run(run_id, status, Some(merged)).await;
+            return;
+        }
+        let next_cycle = cycle + 1;
+        if let Some(ctx) = self.section_contexts.get_mut(run_id) {
+            ctx.fix_cycle = next_cycle;
+            ctx.pending_issues.clone_from(&verdict.issues);
+        }
+        let settings = self.sectioned_settings.clone();
+        let fix_ref =
+            pipeline::resolve_role(&settings, autofix::fix_role(&settings), &review_ref);
+        let review_ref2 = pipeline::resolve_role(&settings, pipeline::Role::Reviewer, &review_ref);
+        let mut fix_row =
+            stage_row(run_id, &session_id, pipeline::Stage::Fix, &settings, &fix_ref);
+        fix_row.title = format!("Fix {next_cycle}");
+        let mut review_row = stage_row(
+            run_id,
+            &session_id,
+            pipeline::Stage::Review,
+            &settings,
+            &review_ref2,
+        );
+        review_row.title = format!("Review {}", next_cycle + 1);
+        if let Some(run) = self.section_runs.get_mut(run_id) {
+            run.sections.push(fix_row.clone());
+            run.sections.push(review_row.clone());
+        }
+        self.persist_and_emit_section(fix_row).await;
+        self.persist_and_emit_section(review_row).await;
+        if let Some(run) = self.section_runs.get(run_id).cloned() {
+            self.emit_run(&run).await;
+        }
+        self.emit_notice(
+            "sections",
+            false,
+            format!("Reviewer flagged {} issue(s) — auto-fix {next_cycle}", verdict.issues.len()),
+        )
+        .await;
+        self.spawn_next_stage(run_id).await;
+    }
+
+    /// Executor/Fix outputs plus the verdict summary, for `merged_output`.
+    fn sequential_summary(&self, run_id: &str, verdict: &autofix::ReviewVerdict) -> String {
+        let mut text = self
+            .section_runs
+            .get(run_id)
+            .map(|run| {
+                run.sections
+                    .iter()
+                    .filter(|row| {
+                        row.title.starts_with("Execute") || row.title.starts_with("Fix")
+                    })
+                    .map(|row| format!("## {}\n\n{}", row.title, row.output))
+                    .collect::<Vec<_>>()
+                    .join("\n\n")
+            })
+            .unwrap_or_default();
+        if !text.is_empty() {
+            text.push_str("\n\n");
+        }
+        text.push_str(&verdict.summary());
+        text
+    }
+
+    /// Terminal transition for a sequential run: persist, emit, clean up.
+    async fn finish_sequential_run(
+        &mut self,
+        run_id: &str,
+        status: SectionedRunStatus,
+        merged_output: Option<String>,
+    ) {
+        let final_run = {
+            let Some(run) = self.section_runs.get_mut(run_id) else {
+                return;
+            };
+            run.status = status;
+            match merged_output {
+                Some(text) => run.merged_output = text,
+                None => {
+                    if run.merged_output.is_empty() {
+                        run.merged_output = sectioned::merge_sections(&run.sections);
+                    }
+                }
+            }
+            run.clone()
+        };
+        self.conv(ConvCmd::UpsertSectionedRun {
+            run: final_run.clone(),
+        });
+        self.emit_run(&final_run).await;
+        self.section_runs.remove(run_id);
+        self.forget_run(run_id);
+        let ok = status == SectionedRunStatus::Completed;
+        let text = match status {
+            SectionedRunStatus::Completed => "Orchestrator run finished",
+            SectionedRunStatus::Cancelled => "Orchestrator run cancelled",
+            _ => "Orchestrator run failed",
+        };
+        self.emit_notice("sections", ok, text).await;
+        self.send_app_snapshot().await;
+        self.drain_session(&final_run.session_id).await;
     }
 
     /// Persist the target branch HEAD so a conflict can be rolled back.
@@ -228,6 +605,25 @@ impl Session {
     /// Approve a paused plan: flip to Running and create worktrees + waves.
     async fn approve_sectioned_run(&mut self, run_id: &str) {
         let status = self.section_runs.get(run_id).map(|run| run.status);
+        let sequential = self
+            .section_contexts
+            .get(run_id)
+            .is_some_and(|ctx| ctx.pipeline != OrchestratorPipeline::Sectioned);
+        if sequential {
+            if status != Some(SectionedRunStatus::AwaitingApproval) {
+                self.emit_notice("sections", false, "Run is not awaiting approval")
+                    .await;
+                return;
+            }
+            if let Some(run) = self.section_runs.get_mut(run_id) {
+                run.status = SectionedRunStatus::Running;
+                let run = run.clone();
+                self.conv(ConvCmd::UpsertSectionedRun { run: run.clone() });
+                self.emit_run(&run).await;
+            }
+            self.spawn_next_stage(run_id).await;
+            return;
+        }
         if status != Some(SectionedRunStatus::AwaitingApproval) {
             self.emit_notice("sections", false, "Run is not awaiting approval")
                 .await;
@@ -264,8 +660,19 @@ impl Session {
         self.begin_run_worktrees(run_id).await;
     }
 
+    /// Whether a live run follows a sequential (non-Sectioned) pipeline.
+    fn is_sequential(&self, run_id: &str) -> bool {
+        self.section_contexts
+            .get(run_id)
+            .is_some_and(|ctx| ctx.pipeline != OrchestratorPipeline::Sectioned)
+    }
+
     /// Rename one section of a plan that is still awaiting approval.
     async fn edit_section_plan(&mut self, run_id: &str, section_id: &str, title: &str) {
+        // Sequential stage rows encode their stage in the title; never rename.
+        if self.is_sequential(run_id) {
+            return;
+        }
         let title: String = title.trim().chars().take(80).collect();
         if title.is_empty() {
             return;
@@ -301,6 +708,9 @@ impl Session {
     /// Drop one section of a plan awaiting approval (row stays, cancelled,
     /// so worktree numbering for the surviving sections never shifts).
     async fn drop_section_plan(&mut self, run_id: &str, section_id: &str) {
+        if self.is_sequential(run_id) {
+            return;
+        }
         if let Some(queue) = self.section_pending.get_mut(run_id) {
             queue.retain(|pending| pending.row.id != section_id);
         }
@@ -336,6 +746,12 @@ impl Session {
             .map(|queue| queue.into_iter().collect())
             .unwrap_or_default();
         let mut jobs: VecDeque<SectionJob> = VecDeque::new();
+        // Read-only safety switch: no worktrees; sections run in the
+        // main checkout and are never merged.
+        let read_only = self
+            .section_contexts
+            .get(run_id)
+            .is_some_and(|ctx| ctx.read_only);
         for pending in pending {
             let number = self
                 .section_runs
@@ -344,6 +760,14 @@ impl Session {
                 .map(|index| index as u32 + 1)
                 .unwrap_or(0);
             if number == 0 {
+                continue;
+            }
+            if read_only {
+                jobs.push_back(SectionJob {
+                    row: pending.row,
+                    prompt: pending.spec.prompt,
+                    worktree_dir: repo_dir.clone(),
+                });
                 continue;
             }
             let branch = worktree::section_branch(run_id, number);
@@ -405,7 +829,7 @@ impl Session {
         let Some(context) = self.section_contexts.get(run_id).cloned() else {
             return;
         };
-        let limit = self.sectioned_settings.concurrency.max(1) as usize;
+        let limit = pipeline::parallel_limit(&self.sectioned_settings) as usize;
         loop {
             let running = self
                 .section_runs
@@ -430,29 +854,34 @@ impl Session {
         }
     }
 
-    /// Respawn a failed section once on the quota-fallback model, if routed.
-    async fn try_section_fallback(&mut self, run_id: &str, section_id: &str) -> bool {
-        let settings = self.sectioned_settings.clone();
-        if !settings.role_routing || settings.fallback_model.trim().is_empty() {
+    /// Respawn a quota-failed section once on the quota-fallback model.
+    async fn try_section_fallback(&mut self, run_id: &str, section_id: &str, error: &str) -> bool {
+        if !pipeline::is_quota_error(error) {
             return false;
         }
         if self.section_fallback_used.contains(section_id) {
             return false;
         }
+        let settings = self.sectioned_settings.clone();
         let (Some(job), Some(context)) = (
             self.section_jobs.get(section_id).cloned(),
             self.section_contexts.get(run_id).cloned(),
         ) else {
             return false;
         };
+        let current = pipeline::ModelRef::new(&job.row.provider_id, &job.row.model_id);
+        let Some(fallback) = pipeline::resolve_quota_fallback(&settings, &current, false)
+        else {
+            return false;
+        };
         self.section_fallback_used.insert(section_id.to_owned());
         if let Some(run) = self.section_runs.get_mut(run_id) {
             if let Some(row) = run.sections.iter_mut().find(|row| row.id == section_id) {
-                row.model_id = settings.fallback_model.clone();
+                row.provider_id.clone_from(&fallback.provider_id);
+                row.model_id.clone_from(&fallback.model);
             }
         }
-        self.spawn_section(job, &context, Some(settings.fallback_model.clone()))
-            .await;
+        self.spawn_section(job, &context, Some(fallback)).await;
         true
     }
 
@@ -470,7 +899,7 @@ impl Session {
         &mut self,
         job: SectionJob,
         context: &SectionContext,
-        model_override: Option<String>,
+        model_override: Option<pipeline::ModelRef>,
     ) {
         let section_id = job.row.id.clone();
         let token = self.insert_live_gen(&section_id, &context.session_id, &job.row.provider_id);
@@ -481,13 +910,30 @@ impl Session {
         if let Some(changed) = self.mark_section_running(&job.row.run_id, &section_id) {
             self.persist_and_emit_section(changed).await;
         }
-        let prompt = format!(
-            "{}\n\nVerify with: {}",
-            job.prompt,
-            verify_hint(&job.row.title)
-        );
+        // Plan/Review stage prompts are self-contained (fresh contexts);
+        // executor sections get the deterministic verification hint.
+        let prompt = if job.row.title.starts_with("Plan") || job.row.title.starts_with("Review") {
+            job.prompt.clone()
+        } else {
+            format!(
+                "{}\n\nVerify with: {}",
+                job.prompt,
+                verify_hint(&job.row.title)
+            )
+        };
+        let model_ref = model_override.unwrap_or_else(|| {
+            pipeline::ModelRef::new(
+                &job.row.provider_id,
+                if job.row.model_id.trim().is_empty() {
+                    &context.model
+                } else {
+                    &job.row.model_id
+                },
+            )
+        });
+        let run_harness = model_ref.harness().unwrap_or(context.harness);
         let run = HarnessRun {
-            id: context.harness,
+            id: run_harness,
             message_id: section_id,
             token,
             events: self.gen_tx.clone(),
@@ -495,7 +941,7 @@ impl Session {
             workspace: Some(context.git.workspace().to_path_buf()),
             guest_cwd: Some(context.git.guest_path(&job.worktree_dir)),
             prompt,
-            model: model_override.unwrap_or_else(|| context.model.clone()),
+            model: model_ref.model,
             permission_mode: context.permission_mode.clone(),
             read_only: context.read_only,
             resume: None,
@@ -512,6 +958,16 @@ impl Session {
         error_text: Option<String>,
         output: String,
     ) {
+        // One-shot AI conflict resolver: its output is not section output;
+        // success re-runs the merge, failure restores the conflict state.
+        let is_resolver = self
+            .section_jobs
+            .get(section_id)
+            .is_some_and(|job| job.prompt.starts_with(autofix::RESOLVER_PREFIX));
+        if is_resolver {
+            self.finish_resolver(run_id, section_id, status).await;
+            return;
+        }
         let section_status = match status {
             MessageStatus::Complete => SectionStatus::Completed,
             MessageStatus::Cancelled => SectionStatus::Cancelled,
@@ -523,7 +979,7 @@ impl Session {
             if let Some(section) = run.sections.iter_mut().find(|row| row.id == section_id) {
                 section.status = section_status;
                 section.output = output;
-                section.error = error;
+                section.error.clone_from(&error);
                 row = Some(section.clone());
             }
         }
@@ -531,8 +987,17 @@ impl Session {
             self.persist_and_emit_section(row).await;
         }
         if section_status == SectionStatus::Failed
-            && self.try_section_fallback(run_id, section_id).await
+            && self.try_section_fallback(run_id, section_id, &error).await
         {
+            return;
+        }
+        let sequential = self
+            .section_contexts
+            .get(run_id)
+            .is_some_and(|ctx| ctx.pipeline != OrchestratorPipeline::Sectioned);
+        if sequential {
+            self.finish_sequential_stage(run_id, section_id, status)
+                .await;
             return;
         }
         self.spawn_wave(run_id).await;
@@ -586,8 +1051,124 @@ impl Session {
         self.send_app_snapshot().await;
     }
 
+    /// Finish the one-shot AI resolver for one conflicted section.
+    ///
+    /// The stored resolver prompt is consumed either way, so the action
+    /// can never loop: success retries the merge once, failure restores
+    /// the conflict-failed row for manual retry/drop in the sheet.
+    async fn finish_resolver(&mut self, run_id: &str, section_id: &str, status: MessageStatus) {
+        if let Some(job) = self.section_jobs.get_mut(section_id) {
+            job.prompt.clear();
+        }
+        if status != MessageStatus::Complete {
+            if let Some(changed) = self.section_runs.get_mut(run_id).and_then(|run| {
+                run.sections
+                    .iter_mut()
+                    .find(|row| row.id == section_id)
+                    .map(|row| {
+                        row.status = SectionStatus::Failed;
+                        row.clone()
+                    })
+            }) {
+                self.persist_and_emit_section(changed).await;
+            }
+            self.emit_notice(
+                "sections",
+                false,
+                "AI conflict resolver could not resolve the merge",
+            )
+            .await;
+            return;
+        }
+        self.emit_notice("sections", true, "Resolver finished — retrying the merge")
+            .await;
+        if let Some(changed) = self.retry_section_merge(run_id, section_id).await {
+            self.persist_and_emit_section(changed).await;
+        }
+        if self.has_merge_conflicts(run_id) {
+            if let Some(run) = self.section_runs.get(run_id).cloned() {
+                self.emit_run(&run).await;
+            }
+            return;
+        }
+        self.finalize_resolved_run(run_id).await;
+    }
+
+    /// Re-commit and re-merge one section branch; returns its updated row.
+    async fn retry_section_merge(
+        &mut self,
+        run_id: &str,
+        section_id: &str,
+    ) -> Option<SectionSummary> {
+        let (git, repo_dir) = self.section_git.get(run_id).cloned()?;
+        let (index, title) = self.section_runs.get(run_id).and_then(|run| {
+            run.sections
+                .iter()
+                .position(|row| row.id == section_id)
+                .map(|index| (index as u32 + 1, run.sections[index].title.clone()))
+        })?;
+        let ctx = git.clone();
+        let repo = repo_dir.clone();
+        let dir = worktree::worktree_dir(git.workspace(), run_id, index);
+        let branch = worktree::section_branch(run_id, index);
+        let outcome = tokio::task::spawn_blocking(move || {
+            let _ = worktree::commit_section_changes(&ctx, &dir, &title)?;
+            worktree::merge_section_branch(&ctx, &repo, &dir, &branch, &title)
+        })
+        .await;
+        match self.apply_merge_outcome(run_id, section_id, outcome) {
+            Some(row) => Some(row),
+            None => {
+                // Merged cleanly: the section now counts as completed.
+                let run = self.section_runs.get_mut(run_id)?;
+                let row = run
+                    .sections
+                    .iter_mut()
+                    .find(|row| row.id == section_id)?;
+                row.status = SectionStatus::Completed;
+                row.error.clear();
+                Some(row.clone())
+            }
+        }
+    }
+
+    /// Finalize a run whose conflicts were resolved (completed or failed).
+    async fn finalize_resolved_run(&mut self, run_id: &str) {
+        let final_run = {
+            let Some(run) = self.section_runs.get_mut(run_id) else {
+                return;
+            };
+            let all_ok = run
+                .sections
+                .iter()
+                .all(|row| row.status == SectionStatus::Completed);
+            run.status = if all_ok {
+                SectionedRunStatus::Completed
+            } else {
+                SectionedRunStatus::Failed
+            };
+            run.merged_output = sectioned::merge_sections(&run.sections);
+            run.clone()
+        };
+        self.conv(ConvCmd::UpsertSectionedRun {
+            run: final_run.clone(),
+        });
+        self.emit_run(&final_run).await;
+        self.section_runs.remove(run_id);
+        self.forget_run(run_id);
+        self.send_app_snapshot().await;
+    }
+
     /// Merge completed section branches one at a time with token-free git.
     async fn merge_completed_sections(&mut self, run_id: &str) {
+        // Read-only runs skip worktrees and merges entirely.
+        if self
+            .section_contexts
+            .get(run_id)
+            .is_some_and(|ctx| ctx.read_only)
+        {
+            return;
+        }
         let Some((git, repo_dir)) = self.section_git.get(run_id).cloned() else {
             return;
         };
@@ -621,6 +1202,29 @@ impl Session {
         // in memory so its merge can be retried from the sheet.
     }
 
+    /// Store the one-shot hunk-only resolver prompt on the section job.
+    fn stash_resolver_prompt(
+        &mut self,
+        run_id: &str,
+        section_id: &str,
+        files: &[String],
+        hunks: &[String],
+    ) {
+        let index = self.section_runs.get(run_id).and_then(|run| {
+            run.sections
+                .iter()
+                .position(|row| row.id == section_id)
+                .map(|index| index as u32 + 1)
+        });
+        if let (Some(index), Some(job)) = (index, self.section_jobs.get_mut(section_id)) {
+            job.prompt = autofix::resolver_prompt(
+                &worktree::section_branch(run_id, index),
+                files,
+                hunks,
+            );
+        }
+    }
+
     /// Mark a conflicting section failed with a bounded, secret-free detail.
     fn apply_merge_outcome(
         &mut self,
@@ -630,7 +1234,8 @@ impl Session {
     ) -> Option<SectionSummary> {
         let detail = match outcome {
             Ok(Ok(MergeOutcome::Merged { .. })) => return None,
-            Ok(Ok(MergeOutcome::Conflict { files, .. })) => {
+            Ok(Ok(MergeOutcome::Conflict { files, hunks })) => {
+                self.stash_resolver_prompt(run_id, section_id, &files, &hunks);
                 format!("merge conflict in {}", files.join(", "))
             }
             Ok(Err(err)) => err.chars().take(240).collect(),
@@ -677,21 +1282,18 @@ impl Session {
         self.drain_session(&session_id).await;
     }
 
-    /// Resolve one conflicted section: `retry` re-merges, `drop` discards it.
+    /// Resolve one conflicted section: `retry` re-merges, `drop` discards
+    /// it, `ai` spends the one-shot hunk-only resolver on the Fixer role.
     async fn resolve_section_conflict(&mut self, run_id: &str, section_id: &str, strategy: &str) {
-        let Some((git, repo_dir)) = self.section_git.get(run_id).cloned() else {
+        if !self.section_git.contains_key(run_id) {
             self.emit_notice("sections", false, "Run is no longer live")
                 .await;
             return;
-        };
-        let Some((index, title)) = self.section_runs.get(run_id).and_then(|run| {
-            run.sections
-                .iter()
-                .position(|row| row.id == section_id)
-                .map(|index| (index as u32 + 1, run.sections[index].title.clone()))
-        }) else {
+        }
+        if strategy == "ai" {
+            self.spawn_conflict_resolver(run_id, section_id).await;
             return;
-        };
+        }
         let changed = match strategy {
             "drop" => {
                 let Some(run) = self.section_runs.get_mut(run_id) else {
@@ -704,33 +1306,10 @@ impl Session {
                 row.error = "dropped after merge conflict".to_owned();
                 row.clone()
             }
-            "retry" => {
-                let ctx = git.clone();
-                let repo = repo_dir.clone();
-                let dir = worktree::worktree_dir(git.workspace(), run_id, index);
-                let branch = worktree::section_branch(run_id, index);
-                let outcome = tokio::task::spawn_blocking(move || {
-                    let _ = worktree::commit_section_changes(&ctx, &dir, &title)?;
-                    worktree::merge_section_branch(&ctx, &repo, &dir, &branch, &title)
-                })
-                .await;
-                match self.apply_merge_outcome(run_id, section_id, outcome) {
-                    Some(row) => row,
-                    None => {
-                        // Merged cleanly: the section now counts as completed.
-                        let Some(run) = self.section_runs.get_mut(run_id) else {
-                            return;
-                        };
-                        let Some(row) = run.sections.iter_mut().find(|row| row.id == section_id)
-                        else {
-                            return;
-                        };
-                        row.status = SectionStatus::Completed;
-                        row.error.clear();
-                        row.clone()
-                    }
-                }
-            }
+            "retry" => match self.retry_section_merge(run_id, section_id).await {
+                Some(row) => row,
+                None => return,
+            },
             _ => {
                 self.emit_notice("sections", false, "Unknown conflict strategy")
                     .await;
@@ -744,29 +1323,36 @@ impl Session {
             }
             return;
         }
-        let final_run = {
-            let Some(run) = self.section_runs.get_mut(run_id) else {
-                return;
-            };
-            let all_ok = run
-                .sections
-                .iter()
-                .all(|row| row.status == SectionStatus::Completed);
-            run.status = if all_ok {
-                SectionedRunStatus::Completed
-            } else {
-                SectionedRunStatus::Failed
-            };
-            run.merged_output = sectioned::merge_sections(&run.sections);
-            run.clone()
+        self.finalize_resolved_run(run_id).await;
+    }
+
+    /// Spawn the stored one-shot resolver prompt on the Fixer/Executor role.
+    async fn spawn_conflict_resolver(&mut self, run_id: &str, section_id: &str) {
+        let Some(job) = self.section_jobs.get(section_id).cloned() else {
+            self.emit_notice(
+                "sections",
+                false,
+                "No conflict hunks stored for this section",
+            )
+            .await;
+            return;
         };
-        self.conv(ConvCmd::UpsertSectionedRun {
-            run: final_run.clone(),
-        });
-        self.emit_run(&final_run).await;
-        self.section_runs.remove(run_id);
-        self.forget_run(run_id);
-        self.send_app_snapshot().await;
+        if !job.prompt.starts_with(autofix::RESOLVER_PREFIX) {
+            self.emit_notice(
+                "sections",
+                false,
+                "AI resolver already used — retry the merge or drop the section",
+            )
+            .await;
+            return;
+        }
+        let Some(context) = self.section_contexts.get(run_id).cloned() else {
+            return;
+        };
+        let settings = self.sectioned_settings.clone();
+        let active = pipeline::ModelRef::new(&job.row.provider_id, &job.row.model_id);
+        let fixer = pipeline::resolve_role(&settings, autofix::fix_role(&settings), &active);
+        self.spawn_section(job, &context, Some(fixer)).await;
     }
 
     /// Cancel only the sections of this run, leaving sibling waves untouched.
@@ -888,6 +1474,42 @@ fn plan_sections(
         pending.push_back(PendingSection { row, spec });
     }
     (run, pending)
+}
+
+/// One sequential stage row with its role-resolved model.
+fn stage_row(
+    run_id: &str,
+    session_id: &str,
+    stage: pipeline::Stage,
+    settings: &mesa_proto::SectionedSettings,
+    active: &pipeline::ModelRef,
+) -> SectionSummary {
+    let role = stage.role().unwrap_or(pipeline::Role::Executor);
+    let resolved = pipeline::resolve_role(settings, role, active);
+    SectionSummary {
+        id: new_id("sec"),
+        run_id: run_id.to_owned(),
+        session_id: session_id.to_owned(),
+        title: stage.label().to_owned(),
+        status: SectionStatus::Pending,
+        output: String::new(),
+        error: String::new(),
+        provider_id: resolved.provider_id,
+        model_id: resolved.model,
+    }
+}
+
+/// Stage of a sequential row, recovered from its title prefix.
+fn stage_of_title(title: &str) -> pipeline::Stage {
+    if title.starts_with("Plan") {
+        pipeline::Stage::Plan
+    } else if title.starts_with("Review") {
+        pipeline::Stage::Review
+    } else if title.starts_with("Fix") {
+        pipeline::Stage::Fix
+    } else {
+        pipeline::Stage::Execute
+    }
 }
 
 /// Deterministic verification hint; no model call is involved.

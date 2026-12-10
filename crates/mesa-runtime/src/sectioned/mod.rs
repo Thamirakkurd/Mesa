@@ -3,13 +3,23 @@
 //! Planning and merging stay deterministic and LLM-free; the actor owns
 //! execution, while [`worktree`] performs git-only section integration.
 
+pub mod autofix;
+pub mod pipeline;
 pub mod worktree;
 
 use mesa_proto::{SectionStatus, SectionSummary};
 
+pub use autofix::{
+    effective_max_cycles, fix_prompt, fix_role, next_after_review, parse_verdict,
+    resolver_prompt, review_prompt, ReviewIssue, ReviewVerdict, RESOLVER_PREFIX,
+};
+pub use pipeline::{
+    executor_prompt, is_quota_error, parallel_limit, pauses_for_approval, planner_prompt,
+    resolve_quota_fallback, resolve_role, steps, steps_for, ModelRef, Role, Stage,
+};
 pub use worktree::{
-    commit_section_changes, create_worktree, merge_section_branch, remove_worktree,
-    save_pre_merge_checkpoint, section_branch, worktree_dir, MergeOutcome,
+    bounded_diff_text, commit_section_changes, create_worktree, merge_section_branch,
+    remove_worktree, save_pre_merge_checkpoint, section_branch, worktree_dir, MergeOutcome,
 };
 
 /// Hard cap on concurrently spawned sections in one turn.
