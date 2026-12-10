@@ -9,11 +9,35 @@ use serde::{Deserialize, Serialize};
 use crate::frames::ProcHealth;
 
 /// Stable identifiers for the built-in providers.
-pub const PROVIDER_IDS: [&str; 5] = ["anthropic", "openai", "gemini", "opencode", "custom"];
+pub const PROVIDER_IDS: [&str; 6] = [
+    "anthropic",
+    "openai",
+    "gemini",
+    "opencode",
+    "custom",
+    "local-gguf",
+];
 
 /// Whether `id` is one of the built-in provider identifiers.
 pub fn is_known_provider(id: &str) -> bool {
     PROVIDER_IDS.contains(&id)
+}
+
+/// Provider id of the on-device GGUF runtime (`llama-server` in PRoot).
+pub const LOCAL_GGUF_PROVIDER_ID: &str = "local-gguf";
+
+/// Loopback base URL of the managed `llama-server` (OpenAI-compatible `/v1`).
+pub const LOCAL_LLM_BASE_URL: &str = "http://127.0.0.1:9931/v1";
+
+/// Loopback port the managed `llama-server` listens on.
+pub const LOCAL_LLM_PORT: u16 = 9931;
+
+/// Whether `provider_id` needs an AndroidKeyStore API key to run a turn.
+///
+/// Custom OpenAI-compatible endpoints and the keyless local GGUF runtime are
+/// the only exemptions; every other built-in provider must have a key.
+pub fn provider_needs_api_key(provider_id: &str) -> bool {
+    provider_id != "custom" && provider_id != LOCAL_GGUF_PROVIDER_ID
 }
 
 /// Provider ids used by the hosted CLI harnesses in chat sessions.
@@ -1389,7 +1413,86 @@ pub struct AppSnapshot {
     /// Settings toggle exists at all; the daemon re-checks at record time.
     #[serde(default)]
     pub voice_whisper_available: bool,
+    /// Non-secret local GGUF (`llama-server`) status for the Providers card.
+    #[serde(default)]
+    pub local_llm: LocalLlmStatus,
 }
+
+/// One installed GGUF model file in the guest models directory.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LocalModelInfo {
+    pub name: String,
+    pub size_bytes: u64,
+}
+
+/// Non-secret status of the managed local `llama-server` runtime.
+///
+/// `model` is the loaded model file name while running, else the selected
+/// model (empty when no model is installed). `progress` is percent complete
+/// for an install/download (100 when idle/ready). No paths or secrets beyond
+/// model file names ever travel on the wire.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LocalLlmStatus {
+    /// The `llama-server` binary is installed in the guest.
+    pub installed: bool,
+    pub running: bool,
+    pub model: String,
+    pub ctx: u32,
+    pub threads: u32,
+    pub rss_mb: u32,
+    pub models: Vec<LocalModelInfo>,
+    pub progress: u8,
+    /// Short user-facing detail (busy step or last error); empty when idle.
+    #[serde(default)]
+    pub message: String,
+}
+
+/// One curated one-tap GGUF download preset. Names are plausible public
+/// Hugging Face repos/files and are editable in the UI (custom URL field).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LocalModelPreset {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub repo: &'static str,
+    pub file: &'static str,
+    /// Approximate download size in megabytes, for display only.
+    pub approx_size_mb: u32,
+}
+
+impl LocalModelPreset {
+    /// The resumable `resolve/main` download URL for this preset.
+    pub fn url(self) -> String {
+        format!(
+            "https://huggingface.co/{}/resolve/main/{}",
+            self.repo, self.file
+        )
+    }
+}
+
+/// Curated lightweight (2-4B, Q4_K_M) coding and general GGUF presets.
+pub const LOCAL_MODEL_PRESETS: [LocalModelPreset; 3] = [
+    LocalModelPreset {
+        id: "qwen25-coder-3b",
+        label: "Qwen2.5-Coder 3B Q4_K_M (coding)",
+        repo: "Qwen/Qwen2.5-Coder-3B-Instruct-GGUF",
+        file: "qwen2.5-coder-3b-instruct-q4_k_m.gguf",
+        approx_size_mb: 1930,
+    },
+    LocalModelPreset {
+        id: "llama32-3b",
+        label: "Llama 3.2 3B Q4_K_M (general)",
+        repo: "bartowski/Llama-3.2-3B-Instruct-GGUF",
+        file: "Llama-3.2-3B-Instruct-Q4_K_M.gguf",
+        approx_size_mb: 2020,
+    },
+    LocalModelPreset {
+        id: "phi4-mini",
+        label: "Phi-4-mini 3.8B Q4_K_M (general)",
+        repo: "microsoft/Phi-4-mini-instruct-GGUF",
+        file: "Phi-4-mini-instruct-Q4_K_M.gguf",
+        approx_size_mb: 2490,
+    },
+];
 
 /// Live progress of one API tool call inside an in-flight assistant turn.
 ///
@@ -2213,6 +2316,28 @@ mod tests {
         assert_eq!(append_transcript("سڵاو", "چۆنیت"), "سڵاو چۆنیت");
         assert_eq!(append_transcript("مرحبا ", "بالعالم"), "مرحبا بالعالم");
         assert_eq!(append_transcript("hello", "سڵاو چۆنیت"), "hello سڵاو چۆنیت");
+    }
+
+    #[test]
+    fn local_gguf_is_a_known_keyless_provider() {
+        assert!(super::is_known_provider(super::LOCAL_GGUF_PROVIDER_ID));
+        assert!(super::is_chat_provider(super::LOCAL_GGUF_PROVIDER_ID));
+        assert!(!super::provider_needs_api_key(super::LOCAL_GGUF_PROVIDER_ID));
+        assert!(!super::provider_needs_api_key("custom"));
+        assert!(super::provider_needs_api_key("anthropic"));
+        assert_eq!(super::LOCAL_LLM_PORT, 9931);
+        assert_eq!(super::LOCAL_LLM_BASE_URL, "http://127.0.0.1:9931/v1");
+    }
+
+    #[test]
+    fn local_model_presets_build_resolve_main_urls() {
+        for preset in super::LOCAL_MODEL_PRESETS {
+            let url = preset.url();
+            assert!(url.starts_with("https://huggingface.co/"), "{url}");
+            assert!(url.contains("/resolve/main/"), "{url}");
+            assert!(url.ends_with(".gguf"), "{url}");
+            assert!(preset.approx_size_mb > 0, "{}", preset.id);
+        }
     }
 
     #[test]

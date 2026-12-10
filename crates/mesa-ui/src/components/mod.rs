@@ -13,6 +13,7 @@ pub mod git_sheet;
 pub mod harness;
 pub mod header;
 pub mod keybar;
+pub mod local_llm_card;
 pub mod mcp_sheet;
 pub mod message;
 pub mod new_project_sheet;

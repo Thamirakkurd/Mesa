@@ -298,7 +298,9 @@ impl Session {
             .is_some_and(|ctx| ctx.read_only_ctx);
         let ctx = self.load_generation_context(session_id, provider_id).await;
         let provider = ctx.provider.clone().unwrap_or_default();
-        if provider_id != "custom" && !self.shared.has_provider_key(provider_id) {
+        if mesa_proto::provider_needs_api_key(provider_id)
+            && !self.shared.has_provider_key(provider_id)
+        {
             let display = if provider.display_name.trim().is_empty() {
                 provider_id
             } else {
@@ -351,6 +353,22 @@ impl Session {
         };
         let token = self.tag_table_gen(message_id, session_id, provider_id, run_id);
         let pilot = tool_workspace.as_ref().map(|_| self.shared.pilot());
+        // Local seats pin the loopback base, load the resolved model file
+        // and auto-start `llama-server` like single-agent chat turns.
+        let mut request = request;
+        let local_llm = if provider_id == mesa_proto::LOCAL_GGUF_PROVIDER_ID {
+            request.base_url = mesa_proto::LOCAL_LLM_BASE_URL.to_owned();
+            request.api_key.clear();
+            request.extra_headers.clear();
+            let model_file = self
+                .resolve_local_model(&request.model)
+                .unwrap_or_else(|| request.model.clone());
+            request.model = model_file.clone();
+            self.touch_local_llm();
+            self.local_llm_ensure(model_file)
+        } else {
+            None
+        };
         let job = GenerationJob {
             message_id: message_id.to_owned(),
             request,
@@ -359,6 +377,7 @@ impl Session {
             events: self.gen_tx.clone(),
             tool_workspace,
             pilot,
+            local_llm,
         };
         tokio::spawn(run_generation(job));
         Ok(())

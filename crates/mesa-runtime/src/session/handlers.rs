@@ -188,6 +188,8 @@ impl Session {
     pub async fn on_stats_tick(&mut self, elapsed_secs: f64) {
         // MCP tool calls run outside the actor, so diff their live flag here.
         self.sync_pilot_status().await;
+        // Idle-stop an unused local `llama-server` on the existing tick.
+        self.on_local_llm_tick().await;
         let tail = StatsTail {
             pty_queue_depth: self.pty.ring.unsent() as u32,
             pty_in_flight: self.pty.credits.in_flight(),

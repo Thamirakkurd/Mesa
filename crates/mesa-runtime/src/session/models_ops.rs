@@ -138,6 +138,14 @@ impl Session {
                 self.on_voice_transcribed(result).await;
                 return;
             }
+            AuxEvent::LocalLlmUpdated(status) => {
+                self.on_local_llm_updated(status).await;
+                return;
+            }
+            AuxEvent::LocalLlmProgress { done, total } => {
+                self.on_local_llm_progress(done, total).await;
+                return;
+            }
             event @ (AuxEvent::HarnessLoginUrl { .. }
             | AuxEvent::HarnessLog(_)
             | AuxEvent::HarnessInstallFinished { .. }

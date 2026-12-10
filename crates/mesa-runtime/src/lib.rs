@@ -23,6 +23,7 @@ pub mod github;
 pub mod global;
 pub mod harness;
 pub mod host;
+pub mod local_llm;
 pub mod mcp;
 pub mod pilot;
 pub mod procmon;

@@ -278,7 +278,7 @@ pub trait ProviderAdapter: Send + Sync {
 pub fn adapter_for(provider_id: &str) -> Option<Box<dyn ProviderAdapter>> {
     match provider_id {
         "anthropic" => Some(Box::new(AnthropicAdapter)),
-        "openai" | "custom" => Some(Box::new(OpenAiCompatibleAdapter)),
+        "openai" | "custom" | "local-gguf" => Some(Box::new(OpenAiCompatibleAdapter)),
         "gemini" => Some(Box::new(GeminiAdapter)),
         _ => None,
     }
@@ -496,7 +496,22 @@ mod tests {
         assert!(adapter_for("openai").is_some());
         assert!(adapter_for("custom").is_some());
         assert!(adapter_for("gemini").is_some());
+        assert!(adapter_for("local-gguf").is_some());
         assert!(adapter_for("other").is_none());
+    }
+
+    #[test]
+    fn local_gguf_routes_to_the_openai_adapter_without_a_key() {
+        let mut req = request();
+        req.provider_id = "local-gguf".to_owned();
+        req.base_url = mesa_proto::LOCAL_LLM_BASE_URL.to_owned();
+        req.api_key.clear();
+        req.model = "model-q4_k_m.gguf".to_owned();
+        let (adapter, routed) = crate::provider::resolve_adapter(&req).expect("local adapter");
+        let spec = adapter.build_request(&routed).expect("local request");
+        assert_eq!(spec.url, "http://127.0.0.1:9931/v1/chat/completions");
+        assert_eq!(spec.headers.len(), 1, "no authorization header is sent");
+        assert_eq!(spec.body["model"], "model-q4_k_m.gguf");
     }
 
     #[test]

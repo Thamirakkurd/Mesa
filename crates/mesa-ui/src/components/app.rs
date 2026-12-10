@@ -233,5 +233,6 @@ fn apply_frame(frame: DaemonFrame, stores: &mut Stores) {
                 .write()
                 .apply_voice_transcript(partial, text, error);
         }
+        DaemonBody::LocalLlmStatus(status) => stores.app.write().apply_local_llm(status),
     }
 }

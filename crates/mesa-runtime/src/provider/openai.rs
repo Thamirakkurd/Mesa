@@ -129,7 +129,9 @@ impl ProviderAdapter for OpenAiCompatibleAdapter {
             "stream_options": { "include_usage": true },
             "messages": message_values(&req.turns, req),
         });
-        if req.thinking != ThinkingLevel::Off {
+        // `llama-server` has no reasoning-effort knob; never send one there.
+        let local = req.provider_id == mesa_proto::LOCAL_GGUF_PROVIDER_ID;
+        if !local && req.thinking != ThinkingLevel::Off {
             // OpenAI-compatible reasoning efforts top out at `high`; the
             // five-tier UI `xhigh` pill clamps down instead of sending a
             // value an upstream may reject with HTTP 400.
@@ -144,7 +146,7 @@ impl ProviderAdapter for OpenAiCompatibleAdapter {
             body["tools"] = tool_schemas(set, Dialect::OpenAi);
             body["tool_choice"] = json!("auto");
         }
-        if req.quota.cache_breakpoints {
+        if !local && req.quota.cache_breakpoints {
             super::quota::apply_cache_breakpoints(&mut body, Dialect::OpenAi);
         }
         Ok(HttpRequestSpec { url, headers, body })
@@ -344,6 +346,23 @@ mod tests {
         assert_eq!(spec.body["stream_options"]["include_usage"], true);
         assert_eq!(spec.body["messages"][0]["role"], "user");
         assert!(spec.body.get("reasoning_effort").is_none());
+    }
+
+    #[test]
+    fn local_gguf_request_has_no_key_reasoning_or_cache_marks() {
+        let mut req = request(ThinkingLevel::High);
+        req.provider_id = "local-gguf".to_owned();
+        req.base_url = mesa_proto::LOCAL_LLM_BASE_URL.to_owned();
+        req.api_key.clear();
+        req.model = "local-model.gguf".to_owned();
+        req.turns = vec![ChatTurn::new(MessageRole::User, "hello")];
+        let spec = OpenAiCompatibleAdapter
+            .build_request(&req)
+            .expect("local request builds");
+        assert_eq!(spec.url, "http://127.0.0.1:9931/v1/chat/completions");
+        assert_eq!(spec.headers.len(), 1);
+        assert!(spec.body.get("reasoning_effort").is_none());
+        assert_eq!(spec.body.to_string().matches("cache_control").count(), 0);
     }
 
     #[test]

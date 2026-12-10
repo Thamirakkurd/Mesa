@@ -35,6 +35,12 @@ pub fn catalog_models(provider_id: &str) -> Vec<String> {
             ids.extend_from_slice(&OPENCODE_ANTHROPIC_MODELS);
             ids
         }
+        // Preset file names are only the pre-install defaults; the daemon
+        // replaces this catalog with the installed model file names.
+        "local-gguf" => mesa_proto::LOCAL_MODEL_PRESETS
+            .iter()
+            .map(|preset| preset.file)
+            .collect(),
         _ => vec![],
     };
     models.into_iter().map(str::to_owned).collect()
@@ -81,6 +87,15 @@ mod tests {
             "qwen4-max",
         ] {
             assert!(models.contains(&id.to_owned()), "missing {id}");
+        }
+    }
+
+    #[test]
+    fn local_gguf_catalog_lists_preset_model_files() {
+        let models = catalog_models("local-gguf");
+        assert_eq!(models.len(), mesa_proto::LOCAL_MODEL_PRESETS.len());
+        for model in &models {
+            assert!(model.ends_with(".gguf"), "{model}");
         }
     }
 

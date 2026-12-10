@@ -22,6 +22,7 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use crate::config::GEN_IDLE_TIMEOUT;
+use crate::local_llm::LocalLlmEnsure;
 use crate::pilot::PilotService;
 use crate::provider::tool_loop::{
     append_tool_turns, execute_tool_calls, loop_verdict, separator_for,
@@ -80,6 +81,10 @@ pub struct GenerationJob {
     pub tool_workspace: Option<ToolWorkspace>,
     /// In-process `mesa-pilot` service for MCP tool calls, when offered.
     pub pilot: Option<Arc<PilotService>>,
+    /// Local GGUF auto-start handle (`local-gguf` turns only): ensures the
+    /// managed `llama-server` is healthy before the first stream and
+    /// refreshes its idle timer.
+    pub local_llm: Option<LocalLlmEnsure>,
 }
 
 /// Non-terminal stream failures, mapped to a final status by [`run_generation`].
@@ -100,17 +105,30 @@ pub async fn run_generation(job: GenerationJob) {
         events,
         tool_workspace,
         pilot,
+        local_llm,
     } = job;
-    let result = stream(
-        &message_id,
-        &request,
-        &client,
-        &token,
-        &events,
-        tool_workspace.as_ref(),
-        pilot.as_ref(),
-    )
-    .await;
+    // Local GGUF turns auto-start the managed `llama-server` first; a
+    // startup failure finishes the turn with a readable error instead of a
+    // bare connection-refused from the first provider request.
+    let local_ready = match &local_llm {
+        Some(ensure) => ensure.ensure().await,
+        None => Ok(()),
+    };
+    let result = match local_ready {
+        Ok(()) => {
+            stream(
+                &message_id,
+                &request,
+                &client,
+                &token,
+                &events,
+                tool_workspace.as_ref(),
+                pilot.as_ref(),
+            )
+            .await
+        }
+        Err(err) => Err(Failure::Error(format!("Local model failed to start: {err}"))),
+    };
     let (status, error_text) = match result {
         Ok(()) => (MessageStatus::Complete, None),
         Err(Failure::Cancelled) => (MessageStatus::Cancelled, None),

@@ -10,8 +10,8 @@ use mesa_proto::{
     format_harness_model_label, group_harness_models, AppSnapshot, AppearanceMode,
     AttachmentSummary, BackupFile, CatalogSkill, ChatMessage, CiStatus, ClientBody, DevToolInfo,
     FileContent, FilesListing, GitHubDeviceFlow, GitHubRepo, GitResult, GroupedHarnessModel,
-    HarnessId, HarnessInfo, HarnessLog, McpServerConfig, McpTestResult, MessagePage,
-    MessageStatus, Notice, PilotStatus, ProjectSummary, ProviderInfo, QuotaSettings,
+    HarnessId, HarnessInfo, HarnessLog, LocalLlmStatus, McpServerConfig, McpTestResult,
+    MessagePage, MessageStatus, Notice, PilotStatus, ProjectSummary, ProviderInfo, QuotaSettings,
     QueuedItemSummary, RestoreReport, RootfsProgress, SectionedRunSummary, SectionedSettings,
     SessionSummary, ShizukuStatus, SkillDetail, SkillSummary, StreamDelta, StreamFinished,
     TableRunStatus, TableRunSummary, TableSeatDelta, TableSeatRef, TableStart, TableSynthesis,
@@ -144,6 +144,9 @@ pub struct AppModel {
     pub tool_loop_cap: u32,
     /// Quota Saver controls mirrored from the daemon snapshot.
     pub quota_settings: QuotaSettings,
+    /// Local GGUF (`llama-server`) status mirrored from the snapshot and
+    /// live `LocalLlmStatus` frames.
+    pub local_llm: LocalLlmStatus,
     /// Checkpoint summaries of the current session, keyed by message id.
     pub checkpoints: Vec<TurnCheckpointSummary>,
     /// Last loaded unified diff for the diff sheet.
@@ -339,10 +342,16 @@ impl AppModel {
         self.quota_settings = snapshot.quota_settings.normalized();
         self.voice_engine = mesa_proto::normalize_voice_engine(&snapshot.voice_engine);
         self.voice_whisper_available = snapshot.voice_whisper_available;
+        self.local_llm = snapshot.local_llm;
         // Keep a still-valid local selection on an unchanged session; on a
         // switch we adopt the session row first, then validate the choice.
         self.ensure_selection();
         self.ready = true;
+    }
+
+    /// Apply one live `LocalLlmStatus` frame (install/download progress).
+    pub fn apply_local_llm(&mut self, status: LocalLlmStatus) {
+        self.local_llm = status;
     }
 
     /// Apply one live `PilotStatus` frame without a full snapshot.
@@ -897,11 +906,15 @@ impl AppModel {
                 if models.is_empty() {
                     None
                 } else {
+                    // The local GGUF runtime is metered at exactly $0 and
+                    // always available offline; say so in the picker.
+                    let tag = (provider.config.provider_id == mesa_proto::LOCAL_GGUF_PROVIDER_ID)
+                        .then(|| "Local · $0".to_owned());
                     Some(ModelGroup {
                         provider_id: provider.config.provider_id.clone(),
                         label: provider.config.display_name.clone(),
                         models,
-                        tag: None,
+                        tag,
                     })
                 }
             })

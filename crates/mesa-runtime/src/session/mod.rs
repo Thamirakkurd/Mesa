@@ -13,6 +13,7 @@ mod harness_gen_ops;
 mod harness_ops;
 mod harness_status;
 mod health;
+mod local_llm_ops;
 mod mcp_ops;
 mod models_ops;
 mod notify_ops;
@@ -215,6 +216,12 @@ pub struct Session {
     voice_listening: bool,
     /// Host WAV being recorded for the Whisper path, if any.
     voice_recording: Option<std::path::PathBuf>,
+    /// Local GGUF selections (model file, ctx, threads), persisted under
+    /// the `local_llm_settings` meta key; the provider row itself is
+    /// synthesized in snapshots from the scanned guest models.
+    local_llm_settings: crate::local_llm::LocalLlmSettings,
+    /// Guards overlapping idle-stop tasks for the local server.
+    local_llm_stopping: bool,
     /// Lazily built HTTP client, cheap to clone for each turn.
     http: Option<reqwest::Client>,
     last_run_id: u64,
@@ -323,6 +330,11 @@ pub(crate) enum AuxEvent {
     VoiceWhisperProbed(bool),
     /// Finished Whisper transcription (final text or a voice error).
     VoiceTranscribed(Result<String, String>),
+    /// A background local-LLM task finished; carries the fresh status to
+    /// republish (frame + snapshot so picker gating stays current).
+    LocalLlmUpdated(mesa_proto::LocalLlmStatus),
+    /// Download progress from the resumable GGUF downloader.
+    LocalLlmProgress { done: u64, total: u64 },
 }
 
 /// Git state captured before one agent turn begins editing files.
@@ -475,6 +487,8 @@ impl Session {
             voice_whisper_available: false,
             voice_listening: false,
             voice_recording: None,
+            local_llm_settings: crate::local_llm::LocalLlmSettings::default(),
+            local_llm_stopping: false,
             http: None,
             last_run_id: 0,
             pty: PtyState::new(0),
@@ -544,6 +558,7 @@ impl Session {
         self.load_pilot_overlay().await;
         self.load_quota_settings().await;
         self.load_voice_engine().await;
+        self.load_local_llm_settings().await;
         // The cached model list keeps the picker populated before the first
         // quiet `agy models` probe returns.
         self.load_harness_models().await;

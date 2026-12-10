@@ -9,10 +9,10 @@ use serde::{Deserialize, Serialize};
 use crate::conversation::{
     AppSnapshot, AppearanceMode, AttachmentSummary, BackupFile, ChatMessage, CiStatus, DevToolInfo,
     FileContent, FilesListing, GitHubDeviceFlow, GitHubRepo, GitOp, GitResult, HarnessId,
-    HarnessLog, HarnessOp, McpServerConfig, McpTestResult, MessagePage, Notice, QuotaSettings,
-    QueuedItemSummary, RestoreReport, RootfsProgress, SectionSummary, SectionedRunSummary,
-    SectionedSettings, ShizukuStatus, SkillDetail, StreamDelta, StreamFinished, TableHandoff,
-    TableRunSummary, TableSeatDelta, TableStart, TableSynthesis, ThinkingLevel,
+    HarnessLog, HarnessOp, LocalLlmStatus, McpServerConfig, McpTestResult, MessagePage, Notice,
+    QuotaSettings, QueuedItemSummary, RestoreReport, RootfsProgress, SectionSummary,
+    SectionedRunSummary, SectionedSettings, ShizukuStatus, SkillDetail, StreamDelta, StreamFinished,
+    TableHandoff, TableRunSummary, TableSeatDelta, TableStart, TableSynthesis, ThinkingLevel,
     TurnCheckpointSummary, TurnDiff, UpdateStatus,
 };
 
@@ -478,6 +478,29 @@ pub enum ClientBody {
     /// daemon normalizes it and replays it as
     /// [`AppSnapshot::voice_engine`].
     SetVoiceEngine { engine: String },
+    /// Install the `llama-server` binary in the Ubuntu guest (apt first,
+    /// pinned download fallback). Nothing is bundled into the APK.
+    LocalLlmInstall,
+    /// Start (or restart) `llama-server` with `model` (an installed `.gguf`
+    /// file name), context `ctx` and `threads`; persisted as non-secret
+    /// metadata and answered with [`DaemonBody::LocalLlmStatus`].
+    LocalLlmStart {
+        model: String,
+        ctx: u32,
+        threads: u32,
+    },
+    /// Stop the managed `llama-server` process group.
+    LocalLlmStop,
+    /// Ask the host SAF to pick a `.gguf` file to import (existing
+    /// `pick_file` flow with the `gguf` purpose tag).
+    LocalLlmImport,
+    /// Download a GGUF model from a validated Hugging Face `resolve` URL
+    /// with resumable progress frames.
+    LocalLlmDownload { url: String },
+    /// Delete one installed model file by name.
+    LocalLlmDelete { name: String },
+    /// Re-scan the guest install/models and republish the status.
+    LocalLlmRefresh,
 }
 
 /// Host-side actions that require the Kotlin shell rather than the daemon.
@@ -599,6 +622,9 @@ pub enum DaemonBody {
         text: String,
         error: String,
     },
+    /// Local GGUF runtime status (install/run/models/progress) after any
+    /// local-LLM operation or tick-driven change.
+    LocalLlmStatus(LocalLlmStatus),
 }
 
 /// Live `mesa-pilot`/Shizuku status pushed whenever it changes.

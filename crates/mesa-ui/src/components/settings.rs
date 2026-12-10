@@ -10,6 +10,7 @@ use mesa_proto::{AppearanceMode, ClientBody, ProviderInfo, QuotaSettings};
 use crate::app_model::AppModel;
 use crate::bridge;
 use crate::components::harness::HarnessCard;
+use crate::components::local_llm_card::LocalLlmCard;
 use crate::components::overlay::Overlay;
 use crate::components::sheet::Sheet;
 
@@ -107,11 +108,14 @@ pub fn SettingsSheet(mut app: Signal<AppModel>, mut overlay: Signal<Overlay>) ->
                     "Keys are stored in AndroidKeyStore — never in SQLite or WebView storage."
                 }
                 for info in providers {
-                    ProviderEditor {
-                        key: "{info.config.provider_id}",
-                        info,
+                    if info.config.provider_id != mesa_proto::LOCAL_GGUF_PROVIDER_ID {
+                        ProviderEditor {
+                            key: "{info.config.provider_id}",
+                            info,
+                        }
                     }
                 }
+                LocalLlmCard { app }
                 h3 { class: "menu-group-title", "CLI Harnesses (In-App)" }
                 p { class: "menu-group-title",
                     "Official agy, claude and dsh binaries run inside Ubuntu PRoot."

@@ -32,6 +32,8 @@ pub struct Shared {
     pilot: Arc<crate::pilot::PilotService>,
     /// Loopback port of the daemon's MCP bridge; 0 until it is bound.
     pilot_port: AtomicU16,
+    /// Managed local `llama-server` child (guest PRoot, loopback only).
+    local_llm: Arc<crate::local_llm::LocalLlmService>,
     pub stats: Stats,
     pub transport: Arc<dyn Transport>,
 }
@@ -53,6 +55,7 @@ impl Shared {
             app_id: Mutex::new(app_id),
             pilot,
             pilot_port: AtomicU16::new(0),
+            local_llm: Arc::new(crate::local_llm::LocalLlmService::new()),
             stats: Stats::default(),
             transport,
         }
@@ -71,6 +74,11 @@ impl Shared {
     /// Clone of the guest-job queue handle used to serialize apt/dpkg work.
     pub fn guest_jobs(&self) -> crate::ubuntu::GuestJobs {
         self.guest_jobs.clone()
+    }
+
+    /// Shared handle to the managed local `llama-server` service.
+    pub fn local_llm(&self) -> Arc<crate::local_llm::LocalLlmService> {
+        Arc::clone(&self.local_llm)
     }
 
     /// Epoch stamped onto frames produced right now.

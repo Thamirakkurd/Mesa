@@ -48,6 +48,11 @@ impl Session {
             self.on_project_zip_picked(path, name).await;
             return;
         }
+        if request_id.starts_with("gguf") {
+            self.pending_pick.take();
+            self.on_gguf_picked(path, name).await;
+            return;
+        }
         self.on_media_picked(request_id, path, name, mime).await;
     }
 

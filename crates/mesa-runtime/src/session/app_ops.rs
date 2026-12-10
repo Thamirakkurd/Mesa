@@ -35,11 +35,17 @@ impl Session {
                 message.status = MessageStatus::Streaming;
             }
         }
-        let providers = data
+        let mut providers: Vec<ProviderInfo> = data
             .providers
             .into_iter()
             .map(|config| self.provider_info(config))
             .collect();
+        // The local GGUF provider has no secret row: synthesize its entry
+        // from the scanned guest models so pickers offer it exactly when a
+        // model is installed (replacing any stale synthesized duplicate).
+        let local_llm = self.local_llm_status(100, "");
+        providers.retain(|info| info.config.provider_id != mesa_proto::LOCAL_GGUF_PROVIDER_ID);
+        providers.push(self.local_provider_info(&local_llm));
         let pilot = self.shared.pilot();
         let (skills, skill_catalog) = self.skill_snapshot(&data.skills);
         let active_session = data.active_session_id.clone();
@@ -76,6 +82,7 @@ impl Session {
             pilot_overlay: self.pilot_overlay,
             quota_settings: self.quota_settings.clone(),
             voice_engine: self.voice_engine.clone(),
+            local_llm,
             voice_whisper_available: self.voice_whisper_available,
         };
         self.emit(DaemonBody::AppSnapshot(snapshot)).await;
@@ -196,6 +203,15 @@ impl Session {
             | ClientBody::StopVoice
             | ClientBody::SetVoiceEngine { .. }) => {
                 self.on_voice_command(command).await;
+            }
+            command @ (ClientBody::LocalLlmInstall
+            | ClientBody::LocalLlmStart { .. }
+            | ClientBody::LocalLlmStop
+            | ClientBody::LocalLlmImport
+            | ClientBody::LocalLlmDownload { .. }
+            | ClientBody::LocalLlmDelete { .. }
+            | ClientBody::LocalLlmRefresh) => {
+                self.on_local_llm_command(command).await;
             }
             other => self.on_conversation_command(other).await,
         }
@@ -483,6 +499,12 @@ impl Session {
 
     fn provider_info(&self, config: ProviderConfig) -> ProviderInfo {
         let id = config.provider_id.clone();
+        if id == mesa_proto::LOCAL_GGUF_PROVIDER_ID {
+            // Defensive: snapshots filter this id out and synthesize the
+            // entry from the live model scan instead.
+            let status = self.local_llm_status(100, "");
+            return self.local_provider_info(&status);
+        }
         let models = self
             .remote_models
             .get(&id)
@@ -582,7 +604,7 @@ impl Session {
     }
 
     async fn save_provider_config(
-        &self,
+        &mut self,
         provider_id: String,
         base_url: String,
         default_model: String,
@@ -590,6 +612,16 @@ impl Session {
         enabled: bool,
     ) {
         if !is_known_provider(&provider_id) {
+            return;
+        }
+        if provider_id == mesa_proto::LOCAL_GGUF_PROVIDER_ID {
+            // Keyless loopback provider: only the selected model file is
+            // metadata, stored under the `local_llm_settings` meta key.
+            // The snapshot synthesizes the provider row from the models.
+            self.local_llm_settings.model =
+                crate::local_llm::models::sanitize_model_name(&default_model)
+                    .unwrap_or_default();
+            self.persist_local_llm_settings();
             return;
         }
         let display_name = self.display_name(&provider_id).await;
@@ -620,6 +652,10 @@ impl Session {
     /// Store a trimmed key in the vault and ask the host to encrypt it.
     async fn set_provider_key(&self, provider_id: String, api_key: String) {
         if !is_known_provider(&provider_id) {
+            return;
+        }
+        if provider_id == mesa_proto::LOCAL_GGUF_PROVIDER_ID {
+            // The local runtime is keyless by design; never vault a key.
             return;
         }
         let key = api_key.trim().to_owned();

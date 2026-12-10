@@ -345,6 +345,11 @@ class MainActivity : ComponentActivity() {
      */
     private fun stagePicked(requestId: String, uri: Uri) {
         val backupPick = requestId == PICK_BACKUP_REQUEST_ID
+        // Rust tags GGUF model imports with the "gguf" purpose prefix; those
+        // files are gigabytes, so they get the model-sized staging limit.
+        // The id flows through unchanged to nativeOnFilePicked.
+        val ggufPick = requestId.startsWith("gguf")
+        val pickLimit = if (ggufPick) MAX_GGUF_PICK_BYTES else MAX_PICK_BYTES
         val scope = if (backupPick) "backup" else "files"
         val folder = File(filesDir, if (backupPick) "backups" else "staged")
         if (!folder.mkdirs() && !folder.isDirectory) {
@@ -362,8 +367,8 @@ class MainActivity : ComponentActivity() {
             File(folder, "pick-$requestId-$name")
         }
         try {
-            val copied = copyStream(uri, dest, MAX_PICK_BYTES)
-            if (copied > MAX_PICK_BYTES) {
+            val copied = copyStream(uri, dest, pickLimit)
+            if (copied > pickLimit) {
                 dest.delete()
                 MesaNative.nativeReportHostNotice(scope, false, "Picked file is too large")
                 return
@@ -562,6 +567,7 @@ class MainActivity : ComponentActivity() {
         private const val MAX_ATTACH_RETRIES = 50
         private const val RETRY_DELAY_MS = 100L
         private const val MAX_PICK_BYTES = 100L * 1024 * 1024
+        private const val MAX_GGUF_PICK_BYTES = 8L * 1024 * 1024 * 1024
         // Deliberately not "backup*": Rust restores those immediately on pick.
         private const val PICK_BACKUP_REQUEST_ID = "picked_backup"
 

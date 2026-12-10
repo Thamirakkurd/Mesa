@@ -67,7 +67,9 @@ impl Session {
         }
         let (mut turns, base_url, display_name) =
             self.context(&session_id, &provider_id, &assistant_id).await;
-        if provider_id != "custom" && !self.shared.has_provider_key(&provider_id) {
+        if mesa_proto::provider_needs_api_key(&provider_id)
+            && !self.shared.has_provider_key(&provider_id)
+        {
             let error =
                 format!("No API key set for {display_name}. Open Providers & Models to add a key.");
             self.pending_turn_attachments.clear();
@@ -381,9 +383,25 @@ impl Session {
         &mut self,
         message_id: &str,
         session_id: &str,
-        request: GenerationRequest,
+        mut request: GenerationRequest,
         tool_workspace: Option<ToolWorkspace>,
     ) {
+        // Local GGUF turns pin the loopback base, load the resolved model
+        // file, refresh the idle timer and auto-start `llama-server` in the
+        // generation task when it is stopped.
+        let local_llm = if request.provider_id == mesa_proto::LOCAL_GGUF_PROVIDER_ID {
+            request.base_url = mesa_proto::LOCAL_LLM_BASE_URL.to_owned();
+            request.api_key.clear();
+            request.extra_headers.clear();
+            let model_file = self
+                .resolve_local_model(&request.model)
+                .unwrap_or_else(|| request.model.clone());
+            request.model = model_file.clone();
+            self.touch_local_llm();
+            self.local_llm_ensure(model_file)
+        } else {
+            None
+        };
         let hint = request
             .turns
             .iter()
@@ -407,6 +425,7 @@ impl Session {
             events: self.gen_tx.clone(),
             tool_workspace,
             pilot,
+            local_llm,
         };
         tokio::spawn(run_generation(job));
     }

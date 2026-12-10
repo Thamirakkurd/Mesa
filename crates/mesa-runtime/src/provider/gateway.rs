@@ -59,6 +59,16 @@ pub fn opencode_route(model: &str) -> Route {
 pub fn resolve_adapter(
     req: &GenerationRequest,
 ) -> Option<(Box<dyn ProviderAdapter>, GenerationRequest)> {
+    if req.provider_id == mesa_proto::LOCAL_GGUF_PROVIDER_ID {
+        // The managed `llama-server` is loopback-only and keyless: pin the
+        // base URL and drop any stray key so a stale provider row can never
+        // point a local turn at a remote endpoint.
+        let mut routed = req.clone();
+        routed.base_url = mesa_proto::LOCAL_LLM_BASE_URL.to_owned();
+        routed.api_key.clear();
+        routed.extra_headers.clear();
+        return Some((Box::new(OpenAiCompatibleAdapter), routed));
+    }
     if req.provider_id != "opencode" {
         return adapter_for(&req.provider_id).map(|adapter| (adapter, req.clone()));
     }
@@ -356,6 +366,26 @@ mod tests {
             header(&spec, "x-opencode-session"),
             Some(opencode_session_uuid("ses-123").as_str())
         );
+    }
+
+    #[test]
+    fn local_gguf_pins_the_loopback_base_url_and_drops_the_key() {
+        let mut req = request("local-gguf", "https://remote.example.test/v1", "m.gguf");
+        req.extra_headers
+            .push(("x-extra".to_owned(), "drop-me".to_owned()));
+        let (adapter, routed) = resolve_adapter(&req).expect("local adapter");
+        assert_eq!(routed.base_url, "http://127.0.0.1:9931/v1");
+        assert!(routed.api_key.is_empty());
+        assert!(routed.extra_headers.is_empty());
+        let spec = adapter.build_request(&routed).expect("local spec");
+        assert_eq!(spec.url, "http://127.0.0.1:9931/v1/chat/completions");
+        assert!(
+            !spec
+                .headers
+                .iter()
+                .any(|(name, _)| name.eq_ignore_ascii_case("authorization"))
+        );
+        assert_eq!(dialect_for(&req), Dialect::OpenAi);
     }
 
     #[test]

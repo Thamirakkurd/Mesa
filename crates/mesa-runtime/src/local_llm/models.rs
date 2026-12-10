@@ -1,0 +1,356 @@
+//! GGUF model storage inside the Ubuntu PRoot rootfs (`/root/.mesa/models`).
+//!
+//! Models arrive by SAF import (copied host-side into the rootfs tree) or by
+//! resumable HTTPS download from a validated Hugging Face `resolve` URL.
+//! Nothing model-sized is ever bundled into the APK.
+
+use std::fs::OpenOptions;
+use std::io::{Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+
+use mesa_proto::{LocalModelInfo, LocalModelPreset, LOCAL_MODEL_PRESETS};
+use reqwest::{Client, StatusCode};
+
+use super::MODELS_GUEST_DIR;
+
+/// Curated download presets, re-exported under the module-local name.
+pub const PRESETS: [LocalModelPreset; 3] = LOCAL_MODEL_PRESETS;
+
+/// Guest directory holding every imported/downloaded `.gguf` file.
+pub fn guest_model_path(file_name: &str) -> String {
+    format!("{MODELS_GUEST_DIR}/{file_name}")
+}
+
+/// Host directory mirroring guest [`MODELS_GUEST_DIR`] inside the rootfs.
+///
+/// PRoot maps the rootfs root onto guest `/`, so guest `/root/.mesa/models`
+/// is `<rootfs>/root/.mesa/models` on the host.
+pub fn models_host_dir(rootfs: &Path) -> PathBuf {
+    rootfs.join("root").join(".mesa").join("models")
+}
+
+/// Reduce a user-supplied name to one safe `.gguf` file name.
+///
+/// Directory components, `..` tricks and every character outside
+/// `[A-Za-z0-9._-]` are rejected or `_`-mapped so the result can never
+/// escape the models directory. Returns `None` unless the name ends in `.gguf`
+/// (case-insensitive) with a non-empty stem.
+pub fn sanitize_model_name(name: &str) -> Option<String> {
+    let base = name.rsplit(['/', '\\']).next()?.trim();
+    if base.is_empty() || base == "." || base == ".." {
+        return None;
+    }
+    if !base.to_ascii_lowercase().ends_with(".gguf") {
+        return None;
+    }
+    let stem = &base[..base.len() - ".gguf".len()];
+    if stem.is_empty() || stem == "." || stem == ".." {
+        return None;
+    }
+    let cleaned: String = base
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-') {
+                ch
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    // A name of only dots/dashes stem is useless and pathological.
+    if cleaned[..cleaned.len() - 5].trim_matches(['.', '-', '_']).is_empty() {
+        return None;
+    }
+    Some(cleaned)
+}
+
+/// Whether `url` is exactly of the form
+/// `https://huggingface.co/<repo>/resolve/<rev>/<file>.gguf`.
+pub fn valid_hf_model_url(url: &str) -> bool {
+    hf_model_file(url).is_some()
+}
+
+/// Alias kept for call-site readability (`validate_*` reads as an action).
+pub fn validate_hf_model_url(url: &str) -> bool {
+    valid_hf_model_url(url)
+}
+
+/// Alias: true when `url` passes the strict Hugging Face model-URL rule.
+pub fn is_hf_model_url(url: &str) -> bool {
+    valid_hf_model_url(url)
+}
+
+/// Extract the `.gguf` file name from a valid HF resolve URL, else `None`.
+///
+/// Only `https://huggingface.co/<owner>/<name>/resolve/<rev>/<file>.gguf`
+/// passes: https scheme, that exact host, a two-segment repo, a non-empty
+/// single-segment revision and a single `.gguf` file segment. Query strings,
+/// fragments, credentials, ports and extra path segments are rejected.
+pub fn hf_model_file(url: &str) -> Option<String> {
+    let raw = url.trim();
+    if raw.is_empty() || raw.chars().any(|ch| ch.is_whitespace() || ch.is_control()) {
+        return None;
+    }
+    let rest = raw.strip_prefix("https://")?;
+    let (host, path) = rest.split_once('/')?;
+    if !host.eq_ignore_ascii_case("huggingface.co") {
+        return None;
+    }
+    if path.contains(['?', '#', '@', '\\']) {
+        return None;
+    }
+    let segments: Vec<&str> = path.split('/').collect();
+    if segments.len() != 4 {
+        return None;
+    }
+    let valid_segment = |segment: &str| {
+        !segment.is_empty()
+            && segment != "."
+            && segment != ".."
+            && segment
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-'))
+    };
+    if !valid_segment(segments[0]) || !valid_segment(segments[1]) {
+        return None;
+    }
+    if segments[2] != "resolve" || !valid_segment(segments[3]) {
+        return None;
+    }
+    sanitize_model_name(segments[3])
+}
+
+/// Byte offset a resumable download should continue from.
+///
+/// A partial file at or beyond the known total is treated as complete and
+/// restarts from zero (the caller re-verifies by size); partial files resume
+/// at their current length.
+pub fn resume_offset(part_len: u64, total: u64) -> u64 {
+    if total > 0 && part_len >= total {
+        0
+    } else {
+        part_len
+    }
+}
+
+/// `Range` header value for a resume offset; `None` at offset zero.
+pub fn range_header(offset: u64) -> Option<String> {
+    (offset > 0).then(|| format!("bytes={offset}-"))
+}
+
+/// List installed `.gguf` models in `dir`, sorted by file name.
+pub fn scan_models(dir: &Path) -> Vec<LocalModelInfo> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut models: Vec<LocalModelInfo> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if sanitize_model_name(&name).as_deref() != Some(name.as_str()) {
+                return None;
+            }
+            let size_bytes = entry.metadata().map(|meta| meta.len()).unwrap_or(0);
+            Some(LocalModelInfo { name, size_bytes })
+        })
+        .collect();
+    models.sort_by(|left, right| left.name.cmp(&right.name));
+    models
+}
+
+/// Copy a picked/staged file into the models directory under a safe name.
+///
+/// Runs on a blocking thread (multi-gigabyte copy). The staged source is
+/// removed afterwards so picked bytes never linger in app storage.
+pub fn import_model(source: &Path, picked_name: &str, models_dir: &Path) -> Result<String, String> {
+    let name =
+        sanitize_model_name(picked_name).ok_or_else(|| "Not a .gguf file".to_owned())?;
+    std::fs::create_dir_all(models_dir).map_err(|err| err.to_string())?;
+    let dest = models_dir.join(&name);
+    std::fs::copy(source, &dest).map_err(|err| err.to_string())?;
+    let _ = std::fs::remove_file(source);
+    Ok(name)
+}
+
+/// Download `url` into `models_dir/<file>` with HTTP Range resume.
+///
+/// An existing `<file>.part` resumes at its length when the server honours
+/// the range (206); a 200 answer restarts from zero. `progress` receives
+/// `(bytes_done, bytes_total)`; the total is zero when the server does not
+/// report one. The `.part` file is promoted only when the stream completes.
+pub async fn download_model<F>(
+    client: &Client,
+    url: &str,
+    models_dir: &Path,
+    mut progress: F,
+) -> Result<String, String>
+where
+    F: FnMut(u64, u64),
+{
+    let file_name = hf_model_file(url).ok_or_else(|| "Not a Hugging Face .gguf URL".to_owned())?;
+    std::fs::create_dir_all(models_dir).map_err(|err| err.to_string())?;
+    let dest = models_dir.join(&file_name);
+    let part = dest.with_extension("gguf.part");
+    let part_len = std::fs::metadata(&part).map(|meta| meta.len()).unwrap_or(0);
+    let mut offset = resume_offset(part_len, 0);
+    let mut request = client.get(url);
+    if let Some(range) = range_header(offset) {
+        request = request.header("Range", range);
+    }
+    let mut response = request.send().await.map_err(|err| err.to_string())?;
+    if offset > 0 && response.status() == StatusCode::OK {
+        // Server ignored Range: restart instead of appending a corrupt tail.
+        offset = 0;
+    }
+    if offset > 0 && response.status() == StatusCode::RANGE_NOT_SATISFIABLE {
+        let _ = std::fs::remove_file(&part);
+        offset = 0;
+        response = client.get(url).send().await.map_err(|err| err.to_string())?;
+    }
+    if !response.status().is_success() {
+        return Err(format!("download HTTP {}", response.status().as_u16()));
+    }
+    let total = response.content_length().unwrap_or(0).saturating_add(offset);
+    let mut file = OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(offset == 0)
+        .open(&part)
+        .map_err(|err| err.to_string())?;
+    file.seek(SeekFrom::Start(offset))
+        .map_err(|err| err.to_string())?;
+    let mut done = offset;
+    while let Some(chunk) = response.chunk().await.map_err(|err| err.to_string())? {
+        file.write_all(&chunk).map_err(|err| err.to_string())?;
+        done = done.saturating_add(chunk.len() as u64);
+        progress(done, total);
+    }
+    file.flush().map_err(|err| err.to_string())?;
+    drop(file);
+    std::fs::rename(&part, &dest).map_err(|err| err.to_string())?;
+    Ok(file_name)
+}
+
+/// Sibling `.part` path used while a model download is in flight.
+pub fn part_path(models_dir: &Path, file_name: &str) -> PathBuf {
+    models_dir.join(file_name).with_extension("gguf.part")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        hf_model_file, range_header, resume_offset, sanitize_model_name, scan_models,
+        valid_hf_model_url, MODELS_GUEST_DIR,
+    };
+    use std::path::Path;
+
+    #[test]
+    fn guest_model_paths_live_under_the_models_dir() {
+        assert_eq!(MODELS_GUEST_DIR, "/root/.mesa/models");
+        assert_eq!(
+            super::guest_model_path("a.gguf"),
+            "/root/.mesa/models/a.gguf"
+        );
+        assert_eq!(
+            super::models_host_dir(Path::new("/data/ubuntu")),
+            Path::new("/data/ubuntu/root/.mesa/models")
+        );
+    }
+
+    #[test]
+    fn hf_url_validation_accepts_only_resolve_gguf_urls() {
+        let good = concat!(
+            "https://huggingface.co/Qwen/Qwen2.5-Coder-3B-Instruct-GGUF",
+            "/resolve/main/qwen2.5-coder-3b-instruct-q4_k_m.gguf"
+        );
+        assert!(valid_hf_model_url(good));
+        assert_eq!(
+            hf_model_file(good).as_deref(),
+            Some("qwen2.5-coder-3b-instruct-q4_k_m.gguf")
+        );
+        for bad in [
+            "http://huggingface.co/o/r/resolve/main/m.gguf",
+            "https://huggingface.co/o/r/resolve/main/m.bin",
+            "https://huggingface.co/o/r/resolve/main/m.gguf?download=true",
+            "https://huggingface.co/o/r/resolve/main/sub/m.gguf",
+            "https://huggingface.co/o/resolve/main/m.gguf",
+            "https://huggingface.co/o/r/blob/main/m.gguf",
+            "https://huggingface.co/o/r/resolve/main/m.gguf#x",
+            "https://example.com/o/r/resolve/main/m.gguf",
+            "https://huggingface.co:443/o/r/resolve/main/m.gguf",
+            "https://user@huggingface.co/o/r/resolve/main/m.gguf",
+            "https://huggingface.co/o/r/resolve//m.gguf",
+            "https://huggingface.co/o/r/resolve/main/",
+            "",
+            "not a url",
+        ] {
+            assert!(!valid_hf_model_url(bad), "{bad}");
+            assert_eq!(hf_model_file(bad), None, "{bad}");
+        }
+        // A pinned revision and uppercase host/extension still pass.
+        assert!(valid_hf_model_url(
+            "https://huggingface.co/o/r/resolve/v1.2/M.GGUF"
+        ));
+    }
+
+    #[test]
+    fn resume_offset_and_range_header_track_partial_bytes() {
+        assert_eq!(resume_offset(0, 100), 0);
+        assert_eq!(resume_offset(40, 100), 40);
+        assert_eq!(resume_offset(100, 100), 0);
+        assert_eq!(resume_offset(120, 100), 0);
+        assert_eq!(resume_offset(40, 0), 40);
+        assert_eq!(range_header(0), None);
+        assert_eq!(range_header(40).as_deref(), Some("bytes=40-"));
+    }
+
+    #[test]
+    fn model_names_are_sanitized_to_gguf_basenames() {
+        assert_eq!(
+            sanitize_model_name("/tmp/../evil.gguf").as_deref(),
+            Some("evil.gguf")
+        );
+        assert_eq!(
+            sanitize_model_name("my model (v2).gguf").as_deref(),
+            Some("my_model__v2_.gguf")
+        );
+        assert_eq!(sanitize_model_name("model.bin"), None);
+        assert_eq!(sanitize_model_name(".gguf"), None);
+        assert_eq!(sanitize_model_name(""), None);
+        assert_eq!(sanitize_model_name("..gguf"), None);
+    }
+
+    #[test]
+    fn scan_lists_only_sanitized_gguf_files_sorted() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("b.gguf"), b"12345").unwrap();
+        std::fs::write(dir.path().join("a.gguf"), b"12").unwrap();
+        std::fs::write(dir.path().join("notes.txt"), b"x").unwrap();
+        let models = scan_models(dir.path());
+        assert_eq!(models.len(), 2);
+        assert_eq!(models[0].name, "a.gguf");
+        assert_eq!(models[0].size_bytes, 2);
+        assert_eq!(models[1].name, "b.gguf");
+        assert_eq!(models[1].size_bytes, 5);
+        assert!(scan_models(Path::new("/nonexistent-mesa-models")).is_empty());
+    }
+
+    #[test]
+    fn part_path_appends_after_the_extension() {
+        let part = super::part_path(Path::new("/m"), "a.gguf");
+        assert_eq!(part.to_str().unwrap(), "/m/a.gguf.part");
+    }
+
+    #[test]
+    fn import_copies_into_the_models_dir_and_removes_the_staging_file() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let source = dir.path().join("staged");
+        std::fs::write(&source, b"weights").unwrap();
+        let models = dir.path().join("models");
+        let name = super::import_model(&source, "picked.gguf", &models).expect("import");
+        assert_eq!(name, "picked.gguf");
+        assert_eq!(std::fs::read(models.join("picked.gguf")).unwrap(), b"weights");
+        assert!(!source.exists());
+        assert!(super::import_model(&source, "x.bin", &models).is_err());
+    }
+}
