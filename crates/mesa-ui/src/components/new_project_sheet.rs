@@ -18,11 +18,11 @@ pub fn NewProjectSheet(
     mut overlay: Signal<Overlay>,
     mut view: Signal<View>,
 ) -> Element {
-    let mut name = use_signal(String::new);
-    let mut template = use_signal(|| "Blank".to_owned());
-    let mut url = use_signal(String::new);
-    let mut search = use_signal(String::new);
-    let mut pat = use_signal(String::new);
+    let name = use_signal(String::new);
+    let template = use_signal(|| "Blank".to_owned());
+    let url = use_signal(String::new);
+    let search = use_signal(String::new);
+    let pat = use_signal(String::new);
     let (connected, username, repos, github_error, device_flow, flow_available) = {
         let snapshot = app.read();
         (

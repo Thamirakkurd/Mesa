@@ -20,6 +20,15 @@ fn save(mut settings: SectionedSettings) {
 #[component]
 pub fn SectionSheet(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Element {
     let settings = app.read().sectioned_settings.clone();
+    let enabled = settings.enabled;
+    let concurrency = settings.concurrency;
+    let auto_run = settings.auto_run;
+    let role_routing = settings.role_routing;
+    let for_enabled = settings.clone();
+    let for_decrease = settings.clone();
+    let for_increase = settings.clone();
+    let for_auto_run = settings.clone();
+    let for_routing = settings.clone();
     let runs = app.read().sectioned_runs.clone();
     let mut routing_open = use_signal(|| false);
     rsx! {
@@ -30,9 +39,9 @@ pub fn SectionSheet(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Elem
                 div { class: "menu-group-title", "Sections" }
                 ToggleRow {
                     label: "Sections enabled",
-                    on: settings.enabled,
+                    on: enabled,
                     onclick: move |_| {
-                        let mut next = settings.clone();
+                        let mut next = for_enabled.clone();
                         next.enabled = !next.enabled;
                         save(next);
                     },
@@ -45,21 +54,21 @@ pub fn SectionSheet(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Elem
                     button {
                         class: "btn ghost",
                         r#type: "button",
-                        disabled: settings.concurrency <= 1,
+                        disabled: concurrency <= 1,
                         onclick: move |_| {
-                            let mut next = settings.clone();
+                            let mut next = for_decrease.clone();
                             next.concurrency = (next.concurrency - 1).clamp(1, 6);
                             save(next);
                         },
                         "−"
                     }
-                    span { "{settings.concurrency}" }
+                    span { "{concurrency}" }
                     button {
                         class: "btn ghost",
                         r#type: "button",
-                        disabled: settings.concurrency >= 6,
+                        disabled: concurrency >= 6,
                         onclick: move |_| {
-                            let mut next = settings.clone();
+                            let mut next = for_increase.clone();
                             next.concurrency = (next.concurrency + 1).clamp(1, 6);
                             save(next);
                         },
@@ -68,9 +77,9 @@ pub fn SectionSheet(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Elem
                 }
                 ToggleRow {
                     label: "Auto-run",
-                    on: settings.auto_run,
+                    on: auto_run,
                     onclick: move |_| {
-                        let mut next = settings.clone();
+                        let mut next = for_auto_run.clone();
                         next.auto_run = !next.auto_run;
                         save(next);
                     },
@@ -80,14 +89,14 @@ pub fn SectionSheet(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Elem
                 }
                 ToggleRow {
                     label: "Role routing & quota fallback",
-                    on: settings.role_routing,
+                    on: role_routing,
                     onclick: move |_| {
-                        let mut next = settings.clone();
+                        let mut next = for_routing.clone();
                         next.role_routing = !next.role_routing;
                         save(next);
                     },
                 }
-                if settings.role_routing {
+                if role_routing {
                     button {
                         class: "btn ghost",
                         r#type: "button",
@@ -176,13 +185,17 @@ fn RoutingPickers(app: Signal<AppModel>, settings: SectionedSettings) -> Element
     let executor = settings.executor_model.clone();
     let reviewer = settings.reviewer_model.clone();
     let fallback = settings.fallback_model.clone();
+    let for_planner = settings.clone();
+    let for_executor = settings.clone();
+    let for_reviewer = settings.clone();
+    let for_fallback = settings.clone();
     rsx! {
         ModelPicker {
             label: "Planner".to_owned(),
             value: planner,
             options: options.clone(),
             onchange: move |slug| {
-                let mut next = settings.clone();
+                let mut next = for_planner.clone();
                 next.planner_model = slug;
                 save(next);
             },
@@ -192,7 +205,7 @@ fn RoutingPickers(app: Signal<AppModel>, settings: SectionedSettings) -> Element
             value: executor,
             options: options.clone(),
             onchange: move |slug| {
-                let mut next = settings.clone();
+                let mut next = for_executor.clone();
                 next.executor_model = slug;
                 save(next);
             },
@@ -202,7 +215,7 @@ fn RoutingPickers(app: Signal<AppModel>, settings: SectionedSettings) -> Element
             value: reviewer,
             options: options.clone(),
             onchange: move |slug| {
-                let mut next = settings.clone();
+                let mut next = for_reviewer.clone();
                 next.reviewer_model = slug;
                 save(next);
             },
@@ -212,7 +225,7 @@ fn RoutingPickers(app: Signal<AppModel>, settings: SectionedSettings) -> Element
             value: fallback,
             options,
             onchange: move |slug| {
-                let mut next = settings.clone();
+                let mut next = for_fallback.clone();
                 next.fallback_model = slug;
                 save(next);
             },
@@ -271,7 +284,6 @@ fn SectionRow(run_id: String, section: mesa_proto::SectionSummary, awaiting: boo
     let mut draft = use_signal(|| section.title.clone());
     let conflict =
         section.status == SectionStatus::Failed && section.error.starts_with("merge conflict");
-    let section_id = section.id.clone();
     let edit_id = section.id.clone();
     let drop_id = section.id.clone();
     let retry_id = section.id.clone();
