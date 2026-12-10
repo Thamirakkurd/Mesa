@@ -390,6 +390,9 @@ mod tests {
     };
 
     fn write_dex(path: &std::path::Path) {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).expect("dex dir");
+        }
         std::fs::write(path, b"dex\n035\0").expect("dex written");
     }
 

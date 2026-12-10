@@ -274,6 +274,7 @@ fn sanitized_servers(servers: &[McpServerConfig]) -> Vec<McpServerConfig> {
 /// oversize data. `unpack_in` creates parent folders and refuses paths that
 /// escape through `..`, absolute names or symlinks.
 fn unpack(archive: &Path, dest: &Path) -> Result<usize, String> {
+    fs::create_dir_all(dest).map_err(|err| format!("cannot create unpack dir: {err}"))?;
     let file = File::open(archive).map_err(|err| format!("cannot open archive: {err}"))?;
     let mut tar = Archive::new(GzDecoder::new(file));
     let mut count = 0usize;
