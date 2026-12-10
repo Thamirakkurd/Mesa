@@ -6,8 +6,8 @@
 //! MCP server registry, V9 adds the `SKILL.md` skills metadata table, V10
 //! adds per-turn Git checkpoints, V11 adds parallel sectioned runs, V12
 //! adds the `xhigh` thinking tier plus persisted sectioned settings, V13
-//! adds the Orchestrator Mode pipeline controls to those settings and V14
-//! adds Table Mode runs and seats.
+//! adds the Orchestrator Mode pipeline controls to those settings, V14
+//! adds Table Mode runs and seats and V15 adds the persisted tool trace.
 
 use rusqlite::{Connection, OptionalExtension, Transaction};
 
@@ -15,13 +15,13 @@ use crate::error::StoreError;
 
 use super::schema::{
     MIGRATION_V1, MIGRATION_V10, MIGRATION_V11, MIGRATION_V12, MIGRATION_V13, MIGRATION_V14,
-    MIGRATION_V2, MIGRATION_V3, MIGRATION_V4, MIGRATION_V5, MIGRATION_V6, MIGRATION_V7,
-    MIGRATION_V8, MIGRATION_V9,
+    MIGRATION_V15, MIGRATION_V2, MIGRATION_V3, MIGRATION_V4, MIGRATION_V5, MIGRATION_V6,
+    MIGRATION_V7, MIGRATION_V8, MIGRATION_V9,
 };
 use super::SqliteStore;
 
 /// Current on-disk schema version.
-pub const SCHEMA_VERSION: i64 = 14;
+pub const SCHEMA_VERSION: i64 = 15;
 
 /// Read the persisted `user_version`, treating a missing value as `0`.
 fn user_version(conn: &Connection) -> Result<i64, StoreError> {
@@ -53,6 +53,7 @@ pub(super) fn migrate(conn: &Connection) -> Result<(), StoreError> {
         (12_i64, MIGRATION_V12),
         (13_i64, MIGRATION_V13),
         (14_i64, MIGRATION_V14),
+        (15_i64, MIGRATION_V15),
     ] {
         if user_version(conn)? < version {
             // V12 rebuilds `sessions`, which `messages` references: disabling
@@ -71,6 +72,9 @@ pub(super) fn migrate(conn: &Connection) -> Result<(), StoreError> {
             }
             if version == 13 {
                 add_orchestrator_settings_columns(&tx)?;
+            }
+            if version == 15 {
+                add_tool_trace_column(&tx)?;
             }
             tx.pragma_update(None, "user_version", version)?;
             tx.commit()?;
@@ -126,6 +130,37 @@ fn add_attachment_names_column(tx: &Transaction<'_>) -> Result<(), StoreError> {
     if present.is_none() {
         tx.execute(
             "ALTER TABLE messages ADD COLUMN attachment_names TEXT NOT NULL DEFAULT ''",
+            [],
+        )?;
+    }
+    Ok(())
+}
+
+/// Add V15's `messages.tool_trace` column only when it is missing.
+///
+/// A minimal database without a `messages` table (for example a bare
+/// pre-V2 fixture) has nothing to add the column to, so it is left alone.
+fn add_tool_trace_column(tx: &Transaction<'_>) -> Result<(), StoreError> {
+    let table_present: Option<i64> = tx
+        .query_row(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='messages'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if table_present.is_none() {
+        return Ok(());
+    }
+    let present: Option<i64> = tx
+        .query_row(
+            "SELECT 1 FROM pragma_table_info('messages') WHERE name='tool_trace'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if present.is_none() {
+        tx.execute(
+            "ALTER TABLE messages ADD COLUMN tool_trace TEXT NOT NULL DEFAULT ''",
             [],
         )?;
     }

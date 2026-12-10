@@ -128,6 +128,12 @@ impl StreamingDoc {
         }
     }
 
+    /// Number of completed blocks; live tool pills anchor to this count so
+    /// they render between the text blocks that preceded them.
+    pub fn completed_len(&self) -> usize {
+        self.completed.len()
+    }
+
     /// Render the still-growing tail, exposing an open fence verbatim.
     pub fn tail_view(&self) -> TailView {
         let (prose, fence) = split_open_fence(&self.tail);

@@ -6,7 +6,7 @@
 
 use dioxus::prelude::*;
 use mesa_proto::{
-    auth_required_harness, ClientBody, HarnessOp, MessageRole, MessageStatus,
+    auth_required_harness, ClientBody, HarnessOp, MessageRole, MessageStatus, ToolCallDelta,
     TurnCheckpointSummary, AUTH_REQUIRED_PREFIX,
 };
 
@@ -134,13 +134,90 @@ pub fn MessageRow(
     }
 }
 
+/// Thinking shown in the pill: real reasoning only, with every legacy or
+/// live `▸` tool-activity line filtered out (pills render those instead).
+fn visible_thinking_text(raw: &str) -> String {
+    mesa_proto::clean_thinking_text(raw)
+        .lines()
+        .filter(|line| !line.starts_with('▸'))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Group the view's trace into one bucket per completed-block boundary.
+///
+/// Bucket `i` renders before block `i`; the final bucket renders after the
+/// last block (and before the live tail). Live calls carry a recorded
+/// block mark; replayed traces have none and land in the final bucket.
+fn tool_pill_buckets(view: &MessageView) -> Vec<Vec<ToolCallDelta>> {
+    let end = view.doc.completed_len();
+    let mut buckets: Vec<Vec<ToolCallDelta>> = vec![Vec::new(); end + 1];
+    for call in &view.msg.tool_trace {
+        let at = view
+            .tool_marks
+            .iter()
+            .find(|(_, id)| id == &call.id)
+            .map_or(end, |(block, _)| (*block).min(end));
+        buckets[at].push(call.clone());
+    }
+    buckets
+}
+
+/// Result lines shown inside an expanded pill before the overflow note.
+const TOOL_RESULT_LINES: usize = 40;
+
+/// The first `max` lines of a tool result, with an overflow count.
+fn first_lines(text: &str, max: usize) -> String {
+    let total = text.lines().count();
+    let mut out = text.lines().take(max).collect::<Vec<_>>().join("\n");
+    if total > max {
+        out.push_str(&format!("\n… {} more lines", total - max));
+    }
+    out
+}
+
+/// Compact pill status for one tool call.
+fn tool_status(call: &ToolCallDelta) -> &'static str {
+    if call.failed {
+        "failed"
+    } else if call.result.is_some() {
+        "ok"
+    } else {
+        "running"
+    }
+}
+
+/// One collapsible tool-call pill, shared by live deltas and replayed
+/// traces: `▸ name · ok|failed`, expanding to arguments and result text.
+#[component]
+fn ToolPill(call: ToolCallDelta) -> Element {
+    let status = tool_status(&call);
+    let result = call.result.as_deref().map(|text| first_lines(text, TOOL_RESULT_LINES));
+    rsx! {
+        details { class: "tool-pill",
+            summary { "▸ {call.name} · {status}" }
+            div { class: "tool-pill-body",
+                if !call.arguments.is_empty() {
+                    pre { class: "tool-pill-args", "{call.arguments}" }
+                }
+                if let Some(text) = result {
+                    pre { class: "tool-pill-result", "{text}" }
+                } else {
+                    div { class: "tool-pill-running", "Running…" }
+                }
+            }
+        }
+    }
+}
+
 fn assistant_content(view: &MessageView, mut overlay: Signal<Overlay>, is_last: bool) -> Element {
     let msg = &view.msg;
     let streaming = msg.status == MessageStatus::Streaming;
     let empty = msg.content.is_empty();
-    // Blank lines and legacy `▸ system_message` markers are not reasoning, so
-    // an assistant turn with no real thinking hides the header entirely.
-    let thinking_text = mesa_proto::clean_thinking_text(&msg.thinking);
+    // Blank lines, legacy markers and tool-activity lines are not
+    // reasoning, so an assistant turn with no real thinking hides the
+    // header entirely (tool lines only ever surface as pills now).
+    let thinking_text = visible_thinking_text(&msg.thinking);
     let thinking = !thinking_text.is_empty();
     let tail = streaming.then(|| view.doc.tail_view());
     let stopped = msg.status == MessageStatus::Cancelled;
@@ -155,6 +232,7 @@ fn assistant_content(view: &MessageView, mut overlay: Signal<Overlay>, is_last: 
     let id = msg.id.clone();
     let continue_session = msg.session_id.clone();
     let show_continue = view.tool_capped && is_last && !streaming;
+    let buckets = tool_pill_buckets(view);
     rsx! {
         div { class: "msg-assistant",
             if thinking {
@@ -167,10 +245,16 @@ fn assistant_content(view: &MessageView, mut overlay: Signal<Overlay>, is_last: 
             }
             div { class: "md",
                 for (index, block) in view.doc.completed.iter().enumerate() {
+                    for call in &buckets[index] {
+                        ToolPill { key: "{call.id}", call: call.clone() }
+                    }
                     div {
                         key: "{id}-b{index}",
                         dangerous_inner_html: "{block.html}",
                     }
+                }
+                for call in buckets.last().cloned().unwrap_or_default() {
+                    ToolPill { key: "{call.id}", call }
                 }
                 if let Some(tail) = tail {
                     {render_tail(tail)}
@@ -221,7 +305,9 @@ fn assistant_content(view: &MessageView, mut overlay: Signal<Overlay>, is_last: 
 
 #[cfg(test)]
 mod tests {
-    use super::files_label;
+    use mesa_proto::ToolCallDelta;
+
+    use super::{files_label, first_lines, tool_status, visible_thinking_text};
 
     #[test]
     fn files_label_is_singular_only_for_one() {
@@ -229,6 +315,34 @@ mod tests {
         assert_eq!(files_label(0), "0 files");
         assert_eq!(files_label(2), "2 files");
         assert_eq!(files_label(74), "74 files");
+    }
+
+    #[test]
+    fn thinking_hides_tool_lines_but_keeps_reasoning() {
+        let raw = "Weighing options\n▸ read_file {} → hi\nSecond line";
+        assert_eq!(visible_thinking_text(raw), "Weighing options\nSecond line");
+        assert_eq!(visible_thinking_text("▸ read_file {} → hi"), "");
+    }
+
+    #[test]
+    fn pill_status_and_result_window_follow_the_call() {
+        let running = ToolCallDelta {
+            id: "c1".to_owned(),
+            name: "read_file".to_owned(),
+            arguments: "{}".to_owned(),
+            result: None,
+            failed: false,
+        };
+        assert_eq!(tool_status(&running), "running");
+        let mut done = running.clone();
+        done.result = Some((0..45).map(|n| n.to_string()).collect::<Vec<_>>().join("\n"));
+        assert_eq!(tool_status(&done), "ok");
+        done.failed = true;
+        assert_eq!(tool_status(&done), "failed");
+        let shown = first_lines(done.result.as_deref().unwrap(), 40);
+        assert!(shown.contains("39"));
+        assert!(shown.contains("… 5 more lines"), "{shown}");
+        assert_eq!(first_lines("a\nb", 40), "a\nb");
     }
 }
 

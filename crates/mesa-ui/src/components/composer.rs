@@ -11,6 +11,9 @@ const INPUT_ID: &str = "composer-input";
 const SCROLLER_ID: &str = "chat-scroller";
 
 /// Latest `▸` tool-activity line of the streaming turn, or empty.
+///
+/// API tool calls now live in the trace (rendered as pills), so the
+/// latest trace entry supplies the same line when thinking has none.
 fn streaming_activity(app: &Signal<AppModel>) -> String {
     app.read()
         .messages
@@ -18,13 +21,20 @@ fn streaming_activity(app: &Signal<AppModel>) -> String {
         .rev()
         .find(|view| view.msg.status == MessageStatus::Streaming)
         .and_then(|view| {
-            view.msg
+            let line = view
+                .msg
                 .thinking
                 .lines()
                 .rev()
                 .find(|line| line.trim_start().starts_with('▸'))
+                .map(str::to_owned);
+            line.or_else(|| {
+                view.msg
+                    .tool_trace
+                    .last()
+                    .map(|call| format!("▸ {} {}", call.name, call.arguments))
+            })
         })
-        .map(str::to_owned)
         .unwrap_or_default()
 }
 

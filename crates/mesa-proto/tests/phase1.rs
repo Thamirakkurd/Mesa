@@ -66,6 +66,7 @@ fn sample_message(id: &str, role: MessageRole) -> ChatMessage {
         output_tokens: Some(256),
         created_at_ms: 1_700_000_001_000,
         attachment_names: Vec::new(),
+        tool_trace: Vec::new(),
     }
 }
 

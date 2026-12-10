@@ -46,6 +46,10 @@ pub enum GenEventKind {
     Delta { text: String, thinking: String },
     /// Live progress of one API tool call (running, then its result).
     ToolCall(ToolCallDelta),
+    /// Text of the iteration whose tool calls are about to execute; sent
+    /// once per executed iteration so the actor can group the following
+    /// tool-call deltas into one persisted trace iteration.
+    IterationText(String),
     /// Token accounting reported by the provider.
     Usage {
         input_tokens: Option<u32>,
@@ -198,6 +202,12 @@ async fn stream(
                 kind: GenEventKind::ToolCall(delta),
             });
         };
+        // Group boundary for the persisted trace: this iteration's text
+        // precedes its tool-call deltas (see `GenEventKind::IterationText`).
+        let _ = events.send(GenEvent {
+            message_id: message_id.to_owned(),
+            kind: GenEventKind::IterationText(collected.text.clone()),
+        });
         let results = execute_tool_calls(&calls, &set, tool_workspace, pilot, &mut on_delta).await;
         append_tool_turns(&mut current.turns, &collected.text, &calls, &results);
         if token.is_cancelled() {

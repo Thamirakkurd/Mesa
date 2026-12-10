@@ -339,6 +339,10 @@ pub(super) struct LiveGen {
     /// Completed tool calls kept for the compact persisted digest, so every
     /// call survives the coalesced flush in SQLite history.
     pub(super) completed_tool_calls: Vec<mesa_proto::ToolCallDelta>,
+    /// Closed tool-loop iterations of the persisted trace, in order.
+    pub(super) trace_iterations: Vec<mesa_proto::ToolTraceIteration>,
+    /// Iteration currently collecting tool deltas (text already known).
+    pub(super) trace_current: Option<mesa_proto::ToolTraceIteration>,
     /// True once the generation reported `GenEventKind::Capped`.
     pub(super) tool_capped: bool,
     pub(super) token: CancellationToken,

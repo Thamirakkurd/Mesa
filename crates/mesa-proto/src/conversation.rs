@@ -289,6 +289,11 @@ pub struct ChatMessage {
     /// inert chips on the bubble. Empty for every other message.
     #[serde(default)]
     pub attachment_names: Vec<String>,
+    /// Finished API tool calls of this turn, flattened from the persisted
+    /// iteration trace (`messages.tool_trace`). Empty for ordinary turns;
+    /// never carries image base64, only bounded text results.
+    #[serde(default)]
+    pub tool_trace: Vec<ToolCallDelta>,
 }
 
 /// Non-secret provider metadata persisted by `mesa-core`.
@@ -1273,6 +1278,73 @@ pub struct ToolCallDelta {
     /// Whether the finished call reported an error.
     #[serde(default)]
     pub failed: bool,
+}
+
+/// One tool call inside a persisted trace iteration. `arguments` is the
+/// compact JSON text a [`ToolCallDelta`] carries for display.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolTraceCall {
+    pub id: String,
+    pub name: String,
+    pub arguments: String,
+}
+
+/// One tool result inside a persisted trace iteration. `content` is bounded
+/// text only (never image base64 or a credential).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolTraceResult {
+    pub id: String,
+    pub name: String,
+    pub content: String,
+    pub is_error: bool,
+}
+
+/// One tool-loop iteration of a persisted assistant turn: the text streamed
+/// for that provider response plus every call it issued and their results.
+///
+/// The SQLite `messages.tool_trace` column stores a compact JSON list of
+/// these iterations; [`ChatMessage::tool_trace`] is the flattened projection
+/// the UI renders as collapsible pills.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolTraceIteration {
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub calls: Vec<ToolTraceCall>,
+    #[serde(default)]
+    pub results: Vec<ToolTraceResult>,
+}
+
+/// Merge persisted trace iterations into one finished delta per call.
+///
+/// Calls keep iteration order; a result with no matching call still becomes
+/// a delta (with empty arguments) so no recorded output is ever dropped.
+pub fn flatten_tool_trace(iterations: &[ToolTraceIteration]) -> Vec<ToolCallDelta> {
+    let mut out = Vec::new();
+    for iteration in iterations {
+        for call in &iteration.calls {
+            let result = iteration.results.iter().find(|r| r.id == call.id);
+            out.push(ToolCallDelta {
+                id: call.id.clone(),
+                name: call.name.clone(),
+                arguments: call.arguments.clone(),
+                result: result.map(|r| r.content.clone()),
+                failed: result.is_some_and(|r| r.is_error),
+            });
+        }
+        for result in &iteration.results {
+            if !iteration.calls.iter().any(|c| c.id == result.id) {
+                out.push(ToolCallDelta {
+                    id: result.id.clone(),
+                    name: result.name.clone(),
+                    arguments: String::new(),
+                    result: Some(result.content.clone()),
+                    failed: result.is_error,
+                });
+            }
+        }
+    }
+    out
 }
 
 /// Coalesced text/thinking delta for an in-flight assistant turn.

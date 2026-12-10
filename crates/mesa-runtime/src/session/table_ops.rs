@@ -812,6 +812,7 @@ impl Session {
             output_tokens: None,
             created_at_ms: now_ms(),
             attachment_names: Vec::new(),
+            tool_trace: Vec::new(),
         };
         self.conv(ConvCmd::InsertMessage(message.clone()));
         self.emit(DaemonBody::MessageCreated(message)).await;

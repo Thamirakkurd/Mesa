@@ -150,7 +150,7 @@ fn sample_session() -> SessionSummary {
 fn fresh_store_reaches_current_version() {
     let store = SqliteStore::open_in_memory().unwrap();
     assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
-    assert_eq!(SCHEMA_VERSION, 14);
+    assert_eq!(SCHEMA_VERSION, 15);
 }
 
 #[test]
@@ -439,4 +439,182 @@ fn v12_database_migrates_to_v13_and_preserves_settings() {
     assert_eq!(loaded.pipeline, OrchestratorPipeline::ExecutorReview);
     assert_eq!(loaded.fixer.as_deref(), Some("fixer-x"));
     assert_eq!(loaded.parallel_concurrency, 5);
+}
+
+/// One finished trace iteration as the runtime persists it.
+fn sample_trace() -> (String, Vec<mesa_proto::ToolTraceIteration>) {
+    let iterations = vec![mesa_proto::ToolTraceIteration {
+        text: "checking".to_owned(),
+        calls: vec![mesa_proto::ToolTraceCall {
+            id: "c1".to_owned(),
+            name: "read_file".to_owned(),
+            arguments: "{\"path\":\"hello.txt\"}".to_owned(),
+        }],
+        results: vec![mesa_proto::ToolTraceResult {
+            id: "c1".to_owned(),
+            name: "read_file".to_owned(),
+            content: "hi from tools".to_owned(),
+            is_error: false,
+        }],
+    }];
+    (serde_json::to_string(&iterations).unwrap(), iterations)
+}
+
+/// Insert one streaming assistant placeholder for `ses-v5`.
+fn insert_streaming_assistant(store: &mut SqliteStore) {
+    use mesa_core::{ChatMessage, MessageRole, MessageStatus};
+
+    store
+        .insert_message(&ChatMessage {
+            id: "m-trace".to_owned(),
+            session_id: "ses-v5".to_owned(),
+            role: MessageRole::Assistant,
+            content: String::new(),
+            thinking: String::new(),
+            status: MessageStatus::Streaming,
+            error_text: None,
+            input_tokens: None,
+            output_tokens: None,
+            created_at_ms: now_ms(),
+            attachment_names: Vec::new(),
+            tool_trace: Vec::new(),
+        })
+        .unwrap();
+}
+
+/// Finalize `m-trace` with the reasoning kept clean of tool lines.
+fn finalize_with_trace(store: &mut SqliteStore, trace_json: &str) {
+    use mesa_core::{MessageFinal, MessageStatus};
+
+    store
+        .finalize_message(&MessageFinal {
+            id: "m-trace".to_owned(),
+            content: "done".to_owned(),
+            thinking: "real reasoning".to_owned(),
+            status: MessageStatus::Complete,
+            error_text: None,
+            input_tokens: Some(10),
+            output_tokens: Some(5),
+            tool_trace: trace_json.to_owned(),
+            at_ms: now_ms(),
+        })
+        .unwrap();
+}
+
+#[test]
+fn trace_round_trips_through_finalize_and_load() {
+    let (trace_json, iterations) = sample_trace();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("trace.sqlite3");
+    let mut store = SqliteStore::open(&path).unwrap();
+    store.create_session(&sample_session()).unwrap();
+    insert_streaming_assistant(&mut store);
+    finalize_with_trace(&mut store, &trace_json);
+    let loaded = store.latest_messages("ses-v5", 10).unwrap().messages;
+    assert_eq!(loaded.len(), 1);
+    assert_eq!(loaded[0].content, "done");
+    assert_eq!(loaded[0].thinking, "real reasoning");
+    assert_eq!(
+        loaded[0].tool_trace,
+        vec![mesa_proto::ToolCallDelta {
+            id: "c1".to_owned(),
+            name: "read_file".to_owned(),
+            arguments: "{\"path\":\"hello.txt\"}".to_owned(),
+            result: Some("hi from tools".to_owned()),
+            failed: false,
+        }]
+    );
+    drop(store);
+    // The column itself holds the compact iteration JSON verbatim.
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    let raw: String = conn
+        .query_row("SELECT tool_trace FROM messages WHERE id='m-trace'", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(raw, trace_json);
+    let parsed: Vec<mesa_proto::ToolTraceIteration> = serde_json::from_str(&raw).unwrap();
+    assert_eq!(parsed, iterations);
+}
+
+#[test]
+fn v14_database_migrates_to_v15_and_keeps_rows() {
+    let (trace_json, _) = sample_trace();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("v14.sqlite3");
+    {
+        let mut store = SqliteStore::open(&path).unwrap();
+        store.create_session(&sample_session()).unwrap();
+        insert_streaming_assistant(&mut store);
+        finalize_with_trace(&mut store, &trace_json);
+    }
+    {
+        // Rewind the file to the genuine V14 shape: no trace column.
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "ALTER TABLE messages DROP COLUMN tool_trace; PRAGMA user_version=14;",
+        )
+        .unwrap();
+    }
+    let mut store = SqliteStore::open(&path).unwrap();
+    assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
+    let loaded = store.latest_messages("ses-v5", 10).unwrap().messages;
+    assert_eq!(loaded.len(), 1);
+    assert_eq!(loaded[0].content, "done");
+    // The migrated column defaults to an empty trace, then round-trips.
+    assert!(loaded[0].tool_trace.is_empty());
+    finalize_with_trace(&mut store, &trace_json);
+    let reloaded = store.latest_messages("ses-v5", 10).unwrap().messages;
+    assert_eq!(reloaded[0].tool_trace.len(), 1);
+    assert_eq!(reloaded[0].tool_trace[0].name, "read_file");
+    drop(store);
+    {
+        // Replaying V15 against a file that already has the column is a no-op.
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch("PRAGMA user_version=14;").unwrap();
+    }
+    let store = SqliteStore::open(&path).unwrap();
+    assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
+    let loaded = store.latest_messages("ses-v5", 10).unwrap().messages;
+    assert_eq!(loaded[0].tool_trace.len(), 1);
+}
+
+#[test]
+fn tool_trace_json_round_trip_and_legacy_message_default() {
+    use mesa_proto::{flatten_tool_trace, ChatMessage, ToolTraceIteration};
+
+    let (_, iterations) = sample_trace();
+    let json = serde_json::to_string(&iterations).unwrap();
+    let parsed: Vec<ToolTraceIteration> = serde_json::from_str(&json).unwrap();
+    assert_eq!(parsed, iterations);
+    // Flattening merges each call with its result by id.
+    let flat = flatten_tool_trace(&parsed);
+    assert_eq!(flat.len(), 1);
+    assert_eq!(flat[0].result.as_deref(), Some("hi from tools"));
+    assert!(!flat[0].failed);
+    // A result without a call still flattens instead of being dropped.
+    let orphan = vec![ToolTraceIteration {
+        text: String::new(),
+        calls: Vec::new(),
+        results: vec![mesa_proto::ToolTraceResult {
+            id: "c9".to_owned(),
+            name: "tap".to_owned(),
+            content: "boom".to_owned(),
+            is_error: true,
+        }],
+    }];
+    let flat = flatten_tool_trace(&orphan);
+    assert_eq!(flat.len(), 1);
+    assert_eq!(flat[0].id, "c9");
+    assert!(flat[0].failed);
+    // Wire payloads written before the field existed default to no trace.
+    let legacy = r#"{
+        "id": "m1", "session_id": "s1", "role": "Assistant",
+        "content": "hi", "thinking": "", "status": "Complete",
+        "error_text": null, "input_tokens": null, "output_tokens": null,
+        "created_at_ms": 1
+    }"#;
+    let message: ChatMessage = serde_json::from_str(legacy).unwrap();
+    assert!(message.tool_trace.is_empty());
+    assert!(message.attachment_names.is_empty());
 }

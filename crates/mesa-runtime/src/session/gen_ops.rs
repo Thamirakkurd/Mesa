@@ -8,6 +8,7 @@ use mesa_core::{new_id, now_ms, MessageFinal};
 use mesa_proto::{
     is_chat_provider, is_harness_provider, ChatMessage, DaemonBody, HarnessId, MessageRole,
     MessageStatus, SessionSummary, StreamDelta, StreamFinished, TableSeatDelta, ThinkingLevel,
+    ToolCallDelta, ToolTraceCall, ToolTraceIteration, ToolTraceResult,
 };
 use tokio::sync::oneshot;
 use tokio::time::Instant;
@@ -20,8 +21,11 @@ use crate::generation::{
     build_client, collect_workspace_context, render_workspace_block, run_generation, GenEvent,
     GenEventKind, GenerationJob,
 };
+use crate::provider::tool_loop::append_tool_turns;
+use crate::provider::tools::truncate_output;
 use crate::provider::{
-    normalize_turns, ChatTurn, GenerationRequest, McpToolDef, ToolSet, ToolWorkspace,
+    normalize_turns, ChatTurn, GenerationRequest, McpToolDef, ParsedToolCall, ToolResultData,
+    ToolSet, ToolWorkspace,
 };
 
 impl Session {
@@ -136,6 +140,7 @@ impl Session {
             error_text: Some(error.clone()),
             input_tokens: None,
             output_tokens: None,
+            tool_trace: String::new(),
             at_ms: now_ms(),
         }));
         self.emit(DaemonBody::StreamFinished(StreamFinished {
@@ -224,6 +229,7 @@ impl Session {
                 .iter()
                 .map(|row| row.name.clone())
                 .collect(),
+            tool_trace: Vec::new(),
         };
         let assistant_id = new_id("msg");
         let assistant = ChatMessage {
@@ -238,6 +244,7 @@ impl Session {
             output_tokens: None,
             created_at_ms: at_ms,
             attachment_names: Vec::new(),
+            tool_trace: Vec::new(),
         };
         self.conv(ConvCmd::InsertMessage(user.clone()));
         self.conv(ConvCmd::InsertMessage(assistant.clone()));
@@ -257,20 +264,11 @@ impl Session {
         let turns = ctx
             .history
             .into_iter()
-            .filter(|m| m.id != assistant_id && !m.content.trim().is_empty())
+            .filter(|m| {
+                m.id != assistant_id && (!m.content.trim().is_empty() || !m.tool_trace.is_empty())
+            })
             .filter(|m| matches!(m.status, MessageStatus::Complete | MessageStatus::Cancelled))
-            .map(|m| {
-                // Fold the compact persisted tool-call digest into the turn
-                // the model sees, so a capped turn's Continue (and any
-                // follow-up) remembers prior tool outputs. Provider
-                // reasoning text in `thinking` is not replayed.
-                let content = if m.role == MessageRole::Assistant {
-                    with_tool_digest(&m.content, &m.thinking)
-                } else {
-                    m.content
-                };
-                ChatTurn::new(m.role, content)
-            });
+            .flat_map(expand_history_message);
         let mut turns = normalize_turns(turns.collect());
         // Explicitly invoked `/<slug>` skills are injected only into the final
         // user turn of a native API request, never into CLI harness prompts.
@@ -356,6 +354,8 @@ impl Session {
             pending_thinking: String::new(),
             pending_tool_calls: Vec::new(),
             completed_tool_calls: Vec::new(),
+            trace_iterations: Vec::new(),
+            trace_current: None,
             tool_capped: false,
             token: token.clone(),
             input_tokens: None,
@@ -448,11 +448,16 @@ impl Session {
                     None
                 }
                 GenEventKind::ToolCall(delta) => {
+                    record_trace_tool_call(gen, &delta);
                     if delta.result.is_some() {
                         gen.completed_tool_calls.push(delta.clone());
                     }
                     gen.pending_tool_calls.push(delta);
                     gen.dirty = true;
+                    None
+                }
+                GenEventKind::IterationText(text) => {
+                    begin_trace_iteration(gen, text);
                     None
                 }
                 GenEventKind::Capped => {
@@ -667,12 +672,12 @@ impl Session {
             }))
             .await;
         }
-        // Persist every completed tool call into thinking so cold-start
-        // replay (and the next turn's digest) shows them; the deltas below
-        // only reach the live UI. Built before the pending vec is consumed.
-        let history = tool_history_lines(&gen);
-        let mut thinking = gen.thinking;
-        thinking.push_str(&history);
+        // Tool calls persist as the structured trace (below), never as
+        // thinking text: cold-start replay renders them as pills and the
+        // next turn expands them back into tool turns. Built before the
+        // pending vec is consumed; the deltas only reach the live UI.
+        let tool_trace = finish_trace_json(&gen);
+        let thinking = gen.thinking;
         for tool_call in gen.pending_tool_calls {
             self.emit(DaemonBody::StreamDelta(StreamDelta {
                 session_id: session_id.clone(),
@@ -691,6 +696,7 @@ impl Session {
             error_text: error_text.clone(),
             input_tokens: gen.input_tokens,
             output_tokens: gen.output_tokens,
+            tool_trace,
             at_ms: now_ms(),
         }));
         self.emit(DaemonBody::StreamFinished(StreamFinished {
@@ -825,6 +831,158 @@ fn tool_history_lines(gen: &LiveGen) -> String {
     out
 }
 
+/// Replay one persisted message as provider turns.
+///
+/// An assistant message with a trace expands into the same
+/// assistant(tool_calls) / user(tool_results) pair `append_tool_turns`
+/// produces for a live turn, followed by its final text, so **Continue**
+/// and follow-ups remember earlier tool outputs. Provider reasoning in
+/// `thinking` is never replayed.
+fn expand_history_message(m: ChatMessage) -> Vec<ChatTurn> {
+    if m.role == MessageRole::Assistant && !m.tool_trace.is_empty() {
+        let calls: Vec<ParsedToolCall> = m.tool_trace.iter().map(trace_call).collect();
+        let results: Vec<ToolResultData> = m.tool_trace.iter().map(trace_result).collect();
+        let mut turns = Vec::with_capacity(3);
+        append_tool_turns(&mut turns, "", &calls, &results);
+        turns.push(ChatTurn::new(MessageRole::Assistant, m.content));
+        return turns;
+    }
+    // Legacy rows (written before the trace column) still carry the `▸`
+    // tool lines inside thinking; fold that digest in exactly as before.
+    let content = if m.role == MessageRole::Assistant {
+        with_tool_digest(&m.content, &m.thinking)
+    } else {
+        m.content
+    };
+    vec![ChatTurn::new(m.role, content)]
+}
+
+/// One flattened trace delta back into its structured call.
+fn trace_call(delta: &ToolCallDelta) -> ParsedToolCall {
+    let arguments = serde_json::from_str(&delta.arguments)
+        .unwrap_or_else(|_| serde_json::Value::Object(serde_json::Map::new()));
+    ParsedToolCall {
+        id: delta.id.clone(),
+        name: delta.name.clone(),
+        arguments,
+        thought_signature: None,
+    }
+}
+
+/// One flattened trace delta back into its structured result.
+fn trace_result(delta: &ToolCallDelta) -> ToolResultData {
+    ToolResultData {
+        id: delta.id.clone(),
+        name: delta.name.clone(),
+        content: delta
+            .result
+            .clone()
+            .unwrap_or_else(|| "[tool result unavailable]".to_owned()),
+        is_error: delta.failed || delta.result.is_none(),
+    }
+}
+
+/// Start a new trace iteration with the text that preceded its tool calls,
+/// closing (and keeping) the iteration collected so far.
+fn begin_trace_iteration(gen: &mut LiveGen, text: String) {
+    if let Some(done) = gen.trace_current.take() {
+        if !done.calls.is_empty() || !done.results.is_empty() {
+            gen.trace_iterations.push(done);
+        }
+    }
+    gen.trace_current = Some(ToolTraceIteration {
+        text,
+        calls: Vec::new(),
+        results: Vec::new(),
+    });
+}
+
+/// Upsert one live tool-call delta into the open trace iteration.
+fn record_trace_tool_call(gen: &mut LiveGen, delta: &ToolCallDelta) {
+    let iteration = gen.trace_current.get_or_insert_with(ToolTraceIteration::default);
+    let call = ToolTraceCall {
+        id: delta.id.clone(),
+        name: delta.name.clone(),
+        arguments: delta.arguments.clone(),
+    };
+    match iteration.calls.iter_mut().find(|c| c.id == call.id) {
+        Some(existing) => *existing = call,
+        None => iteration.calls.push(call),
+    }
+    if let Some(content) = &delta.result {
+        let result = ToolTraceResult {
+            id: delta.id.clone(),
+            name: delta.name.clone(),
+            content: cap_trace_result(content),
+            is_error: delta.failed,
+        };
+        match iteration.results.iter_mut().find(|r| r.id == result.id) {
+            Some(existing) => *existing = result,
+            None => iteration.results.push(result),
+        }
+    }
+}
+
+/// Serialize the closed trace (plus the open iteration) as compact JSON.
+///
+/// A call still running at finalization (cancelled mid-tool) gains a
+/// synthesized error result so replayed tool turns stay complete.
+fn finish_trace_json(gen: &LiveGen) -> String {
+    let mut iterations = gen.trace_iterations.clone();
+    if let Some(mut open) = gen.trace_current.clone() {
+        for call in &open.calls {
+            if !open.results.iter().any(|r| r.id == call.id) {
+                open.results.push(ToolTraceResult {
+                    id: call.id.clone(),
+                    name: call.name.clone(),
+                    content: "[tool call interrupted before a result was recorded]".to_owned(),
+                    is_error: true,
+                });
+            }
+        }
+        if !open.calls.is_empty() || !open.results.is_empty() {
+            iterations.push(open);
+        }
+    }
+    if iterations.is_empty() {
+        return String::new();
+    }
+    serde_json::to_string(&iterations).unwrap_or_default()
+}
+
+/// Persisted result ceiling: 6 KiB per tool result in the trace column.
+const TRACE_RESULT_CAP: usize = 6 * 1024;
+
+/// Cap one persisted result at [`TRACE_RESULT_CAP`], keeping head and tail.
+fn cap_trace_result(content: &str) -> String {
+    let content = truncate_output(content);
+    if content.len() <= TRACE_RESULT_CAP {
+        return content;
+    }
+    const MARKER: &str = "\n…[truncated]…\n";
+    let budget = TRACE_RESULT_CAP - MARKER.len();
+    let head = floor_boundary(&content, budget / 2);
+    let tail = tail_start(&content, budget - head);
+    format!("{}{MARKER}{}", &content[..head], &content[tail..])
+}
+
+/// Largest char boundary at or below `at`.
+fn floor_boundary(text: &str, mut at: usize) -> usize {
+    while at > 0 && !text.is_char_boundary(at) {
+        at -= 1;
+    }
+    at
+}
+
+/// First char boundary at or after `len - tail_len`.
+fn tail_start(text: &str, tail_len: usize) -> usize {
+    let mut at = text.len().saturating_sub(tail_len);
+    while at < text.len() && !text.is_char_boundary(at) {
+        at += 1;
+    }
+    at
+}
+
 /// Append the `▸` tool-call lines found in `thinking` to `content` as a
 /// compact digest for the model; unchanged when no digest exists.
 fn with_tool_digest(content: &str, thinking: &str) -> String {
@@ -846,5 +1004,130 @@ fn snippet(text: &str) -> String {
         "New chat".to_owned()
     } else {
         short
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::{
+        begin_trace_iteration, cap_trace_result, expand_history_message, finish_trace_json,
+        record_trace_tool_call, LiveGen,
+    };
+    use mesa_proto::{ChatMessage, MessageRole, MessageStatus, ToolCallDelta, ToolTraceIteration};
+
+    fn delta(id: &str, result: Option<&str>, failed: bool) -> ToolCallDelta {
+        ToolCallDelta {
+            id: id.to_owned(),
+            name: "read_file".to_owned(),
+            arguments: "{\"path\":\"hello.txt\"}".to_owned(),
+            result: result.map(str::to_owned),
+            failed,
+        }
+    }
+
+    fn assistant(content: &str, thinking: &str, trace: Vec<ToolCallDelta>) -> ChatMessage {
+        ChatMessage {
+            id: "m1".to_owned(),
+            session_id: "s1".to_owned(),
+            role: MessageRole::Assistant,
+            content: content.to_owned(),
+            thinking: thinking.to_owned(),
+            status: MessageStatus::Complete,
+            error_text: None,
+            input_tokens: None,
+            output_tokens: None,
+            created_at_ms: 1,
+            attachment_names: Vec::new(),
+            tool_trace: trace,
+        }
+    }
+
+    fn live_gen() -> LiveGen {
+        LiveGen {
+            session_id: "s1".to_owned(),
+            provider_id: "anthropic".to_owned(),
+            prompt_hint: String::new(),
+            checkpoint: None,
+            section_run_id: None,
+            table_run_id: None,
+            content: String::new(),
+            thinking: String::new(),
+            pending_text: String::new(),
+            pending_thinking: String::new(),
+            pending_tool_calls: Vec::new(),
+            completed_tool_calls: Vec::new(),
+            trace_iterations: Vec::new(),
+            trace_current: None,
+            tool_capped: false,
+            token: tokio_util::sync::CancellationToken::new(),
+            input_tokens: None,
+            output_tokens: None,
+            last_checkpoint: tokio::time::Instant::now(),
+            dirty: false,
+        }
+    }
+
+    #[test]
+    fn traced_reply_expands_to_alternating_tool_turns_then_final_text() {
+        let message = assistant(
+            "done",
+            "reasoning stays out",
+            vec![delta("c1", Some("hi"), false), delta("c2", Some("boom"), true)],
+        );
+        let turns = expand_history_message(message);
+        assert_eq!(turns.len(), 3);
+        assert_eq!(turns[0].role, MessageRole::Assistant);
+        assert_eq!(turns[0].tool_calls.len(), 2);
+        assert_eq!(turns[0].tool_calls[0].arguments, json!({ "path": "hello.txt" }));
+        assert_eq!(turns[1].role, MessageRole::User);
+        assert_eq!(turns[1].tool_results.len(), 2);
+        assert_eq!(turns[1].tool_results[0].content, "hi");
+        assert!(!turns[1].tool_results[0].is_error);
+        assert!(turns[1].tool_results[1].is_error);
+        assert_eq!(turns[2].role, MessageRole::Assistant);
+        assert_eq!(turns[2].content, "done");
+    }
+
+    #[test]
+    fn legacy_thinking_digest_still_expands_without_a_trace() {
+        let message = assistant("final", "reason\n▸ read_file {} → hi", Vec::new());
+        let turns = expand_history_message(message);
+        assert_eq!(turns.len(), 1);
+        assert!(turns[0].content.starts_with("final"));
+        assert!(turns[0].content.contains("▸ read_file"));
+        assert!(turns[0].tool_calls.is_empty());
+    }
+
+    #[test]
+    fn trace_groups_iterations_and_synthesizes_interrupted_results() {
+        let mut gen = live_gen();
+        begin_trace_iteration(&mut gen, "checking".to_owned());
+        record_trace_tool_call(&mut gen, &delta("c1", None, false));
+        record_trace_tool_call(&mut gen, &delta("c1", Some("hi"), false));
+        begin_trace_iteration(&mut gen, "again".to_owned());
+        // Cancelled mid-tool: a running call with no result.
+        record_trace_tool_call(&mut gen, &delta("c2", None, false));
+        let parsed: Vec<ToolTraceIteration> =
+            serde_json::from_str(&finish_trace_json(&gen)).unwrap();
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0].text, "checking");
+        assert_eq!(parsed[0].results[0].content, "hi");
+        assert!(!parsed[0].results[0].is_error);
+        assert_eq!(parsed[1].text, "again");
+        assert!(parsed[1].results[0].is_error);
+        assert!(parsed[1].results[0].content.contains("interrupted"));
+    }
+
+    #[test]
+    fn trace_result_cap_keeps_head_and_tail_within_six_kib() {
+        assert_eq!(cap_trace_result("short"), "short");
+        let long = format!("{}TAIL", "a".repeat(7_000));
+        let capped = cap_trace_result(&long);
+        assert!(capped.len() <= 6 * 1024, "len {}", capped.len());
+        assert!(capped.starts_with('a'));
+        assert!(capped.ends_with("TAIL"));
+        assert!(capped.contains("[truncated]"));
     }
 }

@@ -357,6 +357,55 @@ button {
   overflow-wrap: anywhere;
 }
 
+.tool-pill {
+  margin: 6px 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.tool-pill > summary {
+  display: inline-block;
+  max-width: 100%;
+  padding: 4px 10px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  cursor: pointer;
+  list-style: none;
+  overflow: hidden;
+  color: var(--muted);
+  font-family: ui-monospace, monospace;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tool-pill > summary::-webkit-details-marker {
+  display: none;
+}
+
+.tool-pill-body {
+  padding: 4px 0 2px;
+}
+
+.tool-pill-args,
+.tool-pill-result {
+  max-height: 240px;
+  margin: 4px 0;
+  padding: 8px;
+  border-radius: 8px;
+  background: var(--surface-2);
+  overflow: auto;
+  font-size: 11px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.tool-pill-running {
+  padding: 4px 8px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
 .empty-state {
   padding: 48px 16px;
   color: var(--muted);

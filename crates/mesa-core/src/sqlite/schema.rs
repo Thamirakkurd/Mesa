@@ -338,19 +338,19 @@ pub const CLEAR_ACTIVE_PROJECT: &str =
 
 pub const INSERT_MESSAGE: &str = concat!(
     "INSERT INTO messages(id,session_id,role,content,thinking,status,",
-    "error_text,input_tokens,output_tokens,created_at_ms,attachment_names) ",
-    "VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
+    "error_text,input_tokens,output_tokens,created_at_ms,attachment_names,tool_trace) ",
+    "VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
 );
 
 pub const SELECT_LATEST_MESSAGES: &str = concat!(
     "SELECT id,session_id,role,content,thinking,status,error_text,",
-    "input_tokens,output_tokens,created_at_ms,attachment_names FROM messages ",
+    "input_tokens,output_tokens,created_at_ms,attachment_names,tool_trace FROM messages ",
     "WHERE session_id=?1 ORDER BY created_at_ms DESC, rowid DESC LIMIT ?2",
 );
 
 pub const SELECT_MESSAGES_BEFORE: &str = concat!(
     "SELECT id,session_id,role,content,thinking,status,error_text,",
-    "input_tokens,output_tokens,created_at_ms,attachment_names FROM messages ",
+    "input_tokens,output_tokens,created_at_ms,attachment_names,tool_trace FROM messages ",
     "WHERE session_id=?1 AND (created_at_ms < ?2 OR (created_at_ms = ?2 AND rowid < ?3)) ",
     "ORDER BY created_at_ms DESC, rowid DESC LIMIT ?4",
 );
@@ -363,7 +363,7 @@ pub const UPDATE_MESSAGE_PROGRESS: &str =
 
 pub const FINALIZE_MESSAGE: &str = concat!(
     "UPDATE messages SET content=?2, thinking=?3, status=?4, ",
-    "error_text=?5, input_tokens=?6, output_tokens=?7 WHERE id=?1",
+    "error_text=?5, input_tokens=?6, output_tokens=?7, tool_trace=?8 WHERE id=?1",
 );
 
 pub const TOUCH_SESSION_UPDATED: &str =
@@ -597,6 +597,15 @@ pub const MIGRATION_V14: &str = concat!(
     "created_at_ms INTEGER NOT NULL, UNIQUE(run_id, seat_index)); ",
     "CREATE INDEX IF NOT EXISTS table_seats_run ON table_seats(run_id, seat_index); ",
 );
+
+/// Idempotent V15 migration: the persisted API tool-call trace on `messages`.
+///
+/// The column (`tool_trace TEXT NOT NULL DEFAULT ''`, compact JSON list of
+/// iterations) is added by the migrator only when missing, so replaying a
+/// V14 file can never fail on a duplicate column — the same pattern as
+/// V12's `attachment_names` and V13's settings columns.
+pub const MIGRATION_V15: &str =
+    "-- messages.tool_trace column is added idempotently by the migrator.\n";
 
 pub const UPSERT_TABLE_RUN: &str = concat!(
     "INSERT INTO table_runs(id,session_id,prompt,chair_provider_id,chair_model_id,",

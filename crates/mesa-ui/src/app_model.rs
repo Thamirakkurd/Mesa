@@ -14,8 +14,8 @@ use mesa_proto::{
     ProjectSummary, ProviderInfo, QueuedItemSummary, RestoreReport, RootfsProgress,
     SectionedRunSummary, SectionedSettings, SessionSummary, ShizukuStatus, SkillDetail,
     SkillSummary, StreamDelta, StreamFinished, TableRunStatus, TableRunSummary, TableSeatDelta,
-    TableSeatRef, TableStart, TableSynthesis, ThinkingLevel, TurnCheckpointSummary, TurnDiff,
-    UpdateStatus,
+    TableSeatRef, TableStart, TableSynthesis, ThinkingLevel, ToolCallDelta, TurnCheckpointSummary,
+    TurnDiff, UpdateStatus,
 };
 
 use crate::bridge;
@@ -35,6 +35,10 @@ pub struct MessageView {
     pub doc: StreamingDoc,
     /// True when the API tool loop stopped at its cap on this turn.
     pub tool_capped: bool,
+    /// Completed-block count at which each live tool call first appeared,
+    /// keyed by call id. Replayed messages carry no marks, so their pills
+    /// render after the settled text instead of between blocks.
+    pub tool_marks: Vec<(usize, String)>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -644,11 +648,12 @@ impl AppModel {
                 view.msg.content.push_str(&delta.text_delta);
                 view.msg.thinking.push_str(&delta.thinking_delta);
                 if let Some(call) = &delta.tool_call {
-                    // Live tool activity lands in thinking like harness
-                    // `▸` lines (and is persisted there by the daemon).
-                    view.msg
-                        .thinking
-                        .push_str(&format!("\n▸ {} {}\n", call.name, call.arguments));
+                    // Live tool activity renders as an inline pill from
+                    // the trace, never as thinking text. Flush the
+                    // markdown tail first so the pill lands between the
+                    // completed block before it and the next text chunk.
+                    view.doc.finish();
+                    upsert_tool_call(view, call);
                 }
                 return;
             }
@@ -951,6 +956,32 @@ pub fn parse_seat_value(value: &str) -> Option<TableSeatRef> {
     }
 }
 
+/// Record one live tool-call delta in the view's trace.
+///
+/// The running delta creates the entry (and its block mark); the finished
+/// delta for the same id fills in the bounded result in place.
+fn upsert_tool_call(view: &mut MessageView, call: &ToolCallDelta) {
+    let existing = view.msg.tool_trace.iter_mut().find(|row| row.id == call.id);
+    match existing {
+        Some(row) => {
+            row.name.clone_from(&call.name);
+            if !call.arguments.is_empty() {
+                let arguments = call.arguments.clone();
+                row.arguments = arguments;
+            }
+            if call.result.is_some() {
+                row.result.clone_from(&call.result);
+                row.failed = call.failed;
+            }
+        }
+        None => {
+            let mark = (view.doc.completed_len(), call.id.clone());
+            view.tool_marks.push(mark);
+            view.msg.tool_trace.push(call.clone());
+        }
+    }
+}
+
 /// Completed turns render once; streaming turns keep a live markdown tail.
 fn message_view(msg: ChatMessage) -> MessageView {
     let mut doc = StreamingDoc::default();
@@ -965,6 +996,7 @@ fn message_view(msg: ChatMessage) -> MessageView {
         msg,
         doc,
         tool_capped,
+        tool_marks: Vec::new(),
     }
 }
 

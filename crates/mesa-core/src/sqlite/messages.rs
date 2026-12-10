@@ -1,9 +1,11 @@
 //! Message rows: insertion, stream progress, finalization and replay paging.
 
+use mesa_proto::flatten_tool_trace;
 use rusqlite::{params, OptionalExtension, Row, TransactionBehavior};
 
 use crate::conversation::{
-    ChatMessage, MessageFinal, MessagePageData, MessageRole, MessageStatus, INTERRUPTED_TEXT,
+    ChatMessage, MessageFinal, MessagePageData, MessageRole, MessageStatus, ToolCallDelta,
+    ToolTraceIteration, INTERRUPTED_TEXT,
 };
 use crate::error::StoreError;
 
@@ -27,9 +29,10 @@ type RawMessage = (
     Option<i64>,
     i64,
     String,
+    String,
 );
 
-/// Read the eleven persisted columns without interpreting the enum strings.
+/// Read the twelve persisted columns without interpreting the enum strings.
 fn message_row(row: &Row<'_>) -> Result<RawMessage, rusqlite::Error> {
     Ok((
         row.get(0)?,
@@ -43,7 +46,24 @@ fn message_row(row: &Row<'_>) -> Result<RawMessage, rusqlite::Error> {
         row.get(8)?,
         row.get(9)?,
         row.get(10)?,
+        row.get(11)?,
     ))
+}
+
+/// Flatten one persisted iteration-trace JSON value into finished deltas.
+///
+/// Blank or malformed values decode to no calls: a damaged trace must never
+/// brick history replay (the message text itself still loads).
+fn decode_tool_trace(raw: &str) -> Vec<ToolCallDelta> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return Vec::new();
+    }
+    let iterations: Vec<ToolTraceIteration> = match serde_json::from_str(raw) {
+        Ok(iterations) => iterations,
+        Err(_) => return Vec::new(),
+    };
+    flatten_tool_trace(&iterations)
 }
 
 /// Decode a raw row, rejecting unknown role/status strings as corruption.
@@ -60,6 +80,7 @@ fn decode_message(raw: RawMessage) -> Result<ChatMessage, StoreError> {
         output,
         created,
         attachment_names,
+        tool_trace,
     ) = raw;
     let role = match MessageRole::parse(&role) {
         Some(role) => role,
@@ -85,6 +106,7 @@ fn decode_message(raw: RawMessage) -> Result<ChatMessage, StoreError> {
             .filter(|name| !name.is_empty())
             .map(str::to_owned)
             .collect(),
+        tool_trace: decode_tool_trace(&tool_trace),
     })
 }
 
@@ -121,6 +143,8 @@ impl SqliteStore {
                 m.output_tokens.map(|value| value as i64),
                 m.created_at_ms as i64,
                 attachment_names.as_str(),
+                // Placeholder rows start traceless; only finalize writes one.
+                "",
             ],
         )?;
         tx.execute(
@@ -161,6 +185,7 @@ impl SqliteStore {
                 f.error_text.as_deref(),
                 f.input_tokens.map(|value| value as i64),
                 f.output_tokens.map(|value| value as i64),
+                f.tool_trace.as_str(),
             ],
         )?;
         tx.execute(

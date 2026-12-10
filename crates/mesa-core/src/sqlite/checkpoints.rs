@@ -199,6 +199,7 @@ mod tests {
                 output_tokens: None,
                 created_at_ms: at,
                 attachment_names: Vec::new(),
+                tool_trace: Vec::new(),
             })
             .expect("insert message");
         store

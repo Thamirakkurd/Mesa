@@ -37,6 +37,7 @@ fn message(id: &str, session_id: &str, role: MessageRole, at_ms: u64) -> ChatMes
         output_tokens: Some(20),
         created_at_ms: at_ms,
         attachment_names: Vec::new(),
+        tool_trace: Vec::new(),
     }
 }
 
@@ -219,7 +220,7 @@ fn deleting_a_project_nulls_its_session_links() {
 #[test]
 fn fresh_store_has_current_version_and_seeded_providers() {
     let store = SqliteStore::open_in_memory().unwrap();
-    assert_eq!(SCHEMA_VERSION, 14);
+    assert_eq!(SCHEMA_VERSION, 15);
     assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
     let configs = store.list_provider_configs().unwrap();
     let ids: Vec<_> = configs.iter().map(|c| c.provider_id.as_str()).collect();
@@ -343,6 +344,7 @@ fn progress_then_cancel_finalizes_partial_turn() {
         error_text: Some("stopped".to_owned()),
         input_tokens: Some(11),
         output_tokens: Some(7),
+        tool_trace: String::new(),
         at_ms: 900,
     };
     store.finalize_message(&final_state).unwrap();

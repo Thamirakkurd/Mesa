@@ -11,7 +11,8 @@ pub use mesa_proto::{
     AppearanceMode, ChatMessage, HarnessModelEntry, McpEnvEntry, McpServerConfig, McpTestResult,
     McpTransport, MessageRole, MessageStatus, ProjectSummary, ProviderConfig, SectionSummary,
     SectionedRunSummary, SectionedSettings, SessionSummary, TableRunStatus, TableRunSummary,
-    TableSeatRef, TableSeatStatus, TableSeatSummary, ThinkingLevel, TurnCheckpointSummary,
+    TableSeatRef, TableSeatStatus, TableSeatSummary, ThinkingLevel, ToolCallDelta, ToolTraceCall,
+    ToolTraceIteration, ToolTraceResult, TurnCheckpointSummary,
 };
 
 use crate::error::StoreError;
@@ -29,6 +30,10 @@ pub struct MessageFinal {
     pub error_text: Option<String>,
     pub input_tokens: Option<u32>,
     pub output_tokens: Option<u32>,
+    /// Compact JSON list of tool-loop iterations (`ToolTraceIteration`); empty
+    /// when the turn issued no API tool calls. Written only here, at
+    /// finalization — streaming progress never touches the column.
+    pub tool_trace: String,
     pub at_ms: u64,
 }
 
