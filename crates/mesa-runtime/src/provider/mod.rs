@@ -363,7 +363,7 @@ fn error_detail(error: &Value) -> Option<String> {
         Some(provider) => format!("({provider})"),
         None => main,
     };
-    if let Some(error_type) = error_type.filter(|kind| !detail.contains(kind.as_str())) {
+    if let Some(error_type) = error_type.filter(|kind| !detail.contains(*kind)) {
         detail = format!("{detail} [{error_type}]");
     }
     Some(detail)

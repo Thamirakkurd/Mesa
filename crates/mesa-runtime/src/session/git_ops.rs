@@ -10,7 +10,7 @@ use crate::git::{repo_name_from_url, run_git};
 
 impl Session {
     /// Store or clear the GitHub PAT through the host key vault.
-    pub(super) async fn set_git_pat(&self, pat: String) {
+    pub(super) async fn set_git_pat(&mut self, pat: String) {
         let token = pat.trim().to_owned();
         self.shared.set_provider_key("git_pat", &token);
         if let Err(err) = self

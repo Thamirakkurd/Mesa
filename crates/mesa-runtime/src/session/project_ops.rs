@@ -370,7 +370,9 @@ impl Session {
         let source = PathBuf::from(path);
         let slug = slugify(&stem);
         let result = tokio::task::spawn_blocking(move || {
-            fs::create_dir_all(&workspace)?;
+            if let Err(err) = fs::create_dir_all(&workspace) {
+                return Err(format!("cannot create {}: {err}", workspace.display()));
+            }
             let dest = unique_dir(&workspace, &slug);
             match crate::project_import::extract_zip_safely(&source, &dest) {
                 Ok(count) => Ok((dest, count)),
