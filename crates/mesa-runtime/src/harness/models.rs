@@ -16,15 +16,19 @@ use crate::ubuntu::cstrings_to_args;
 
 /// Script that lists the models known to the installed `agy` build.
 ///
-/// `timeout` bounds a hung CLI, stderr is merged into stdout so a version that
-/// prints its table there still parses, and the sentinel is the success signal
-/// (the Android reaper can steal exit codes).
+/// `COLUMNS=200` stops the CLI wrapping/truncating display names at the
+/// narrow PTY width, and the exported `PATH` mirrors the interactive guest
+/// shell so helpers the CLI spawns resolve the same way. `timeout` bounds a
+/// hung CLI, stderr is merged into stdout so a version that prints its table
+/// there still parses, and the sentinel is the success signal (the Android
+/// reaper can steal exit codes).
 pub fn agy_models_script() -> String {
     format!(
         "set +e\n\
          if [ ! -x {GUEST_BIN_DIR}/{AGY_BIN} ]; then \
          echo '{AGY_BIN} is not installed'; exit 127; fi\n\
-         timeout -k 2 10 {GUEST_BIN_DIR}/{AGY_BIN} models 2>&1\n\
+         export PATH={GUEST_BIN_DIR}:/usr/local/bin:$PATH; \
+         COLUMNS=200 timeout -k 2 10 {GUEST_BIN_DIR}/{AGY_BIN} models 2>&1\n\
          echo {SENTINEL}\n"
     )
 }
@@ -79,7 +83,9 @@ pub async fn probe_agy_models(launcher: &ShellLauncher) -> Option<Vec<HarnessMod
             &launcher,
             &LaunchOptions {
                 no_seccomp: false,
-                cols: 80,
+                // Match the script's COLUMNS=200 so a width-aware CLI never
+                // wraps the table at the default 80 columns.
+                cols: 200,
                 rows: 24,
                 workspace: None,
                 guest_cwd: Some("/root".to_owned()),
@@ -196,7 +202,10 @@ MESA_HARNESS_OK
     #[test]
     fn script_runs_the_absolute_binary_and_ends_with_the_sentinel() {
         let script = agy_models_script();
-        assert!(script.contains("timeout -k 2 10 /root/.local/bin/agy models 2>&1"));
+        assert!(script.contains(
+            "export PATH=/root/.local/bin:/usr/local/bin:$PATH; \
+             COLUMNS=200 timeout -k 2 10 /root/.local/bin/agy models 2>&1"
+        ));
         assert!(script.ends_with(&format!("echo {SENTINEL}\n")));
         assert!(script.starts_with("set +e\n"));
     }
@@ -290,6 +299,48 @@ MESA_HARNESS_OK
             group(&groups, "gemini-pro-orchestrator-argon").display_name,
             "Orchestrator (Argon)"
         );
+    }
+
+    #[test]
+    fn fixture_groups_into_the_six_verified_base_models() {
+        // The fixture carries all six verified bases (Gemini 4 Neon, Carbon
+        // and Hydrogen, Claude Opus 5.5, Claude Sonnet 5.5 and Orchestrator)
+        // plus the `-xhigh` slugs for Neon and Hydrogen.
+        let models = parse_agy_models_output(AGY_MODELS_FIXTURE);
+        let groups = group_harness_models(&models);
+        let names: Vec<&str> = groups.iter().map(|group| group.display_name.as_str()).collect();
+        for expected in [
+            "Gemini 4 Neon",
+            "Gemini 4 Carbon",
+            "Gemini 4 Hydrogen",
+            "Claude Opus 5.5",
+            "Claude Sonnet 5.5",
+        ] {
+            assert!(
+                names.contains(&expected),
+                "missing grouped base model {expected}"
+            );
+        }
+        assert!(
+            names.iter().any(|name| name.starts_with("Orchestrator")),
+            "missing Orchestrator base model"
+        );
+
+        // XHigh is offered only where a `-xhigh` slug actually exists:
+        // Neon and Hydrogen ship one, the other thinking bases do not.
+        for base in ["gemini-4-neon", "gemini-4-hydrogen"] {
+            assert!(
+                levels(group(&groups, base)).contains(&"xhigh"),
+                "{base} must offer XHigh"
+            );
+        }
+        for base in ["gemini-4-carbon", "claude-opus-5-5", "claude-sonnet-5-5"] {
+            assert!(
+                !levels(group(&groups, base)).contains(&"xhigh"),
+                "{base} must not offer XHigh"
+            );
+            assert_eq!(levels(group(&groups, base)), vec!["low", "medium", "high"]);
+        }
     }
 
     #[test]

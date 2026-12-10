@@ -107,6 +107,11 @@ pub struct AppModel {
     pub queue: Vec<QueuedItemSummary>,
     /// Staged attachment chip strip.
     pub attachments: Vec<AttachmentSummary>,
+    /// Unsent composer text. Kept on the model (not in the Composer
+    /// component) so a stream finish, a snapshot replay or a view switch
+    /// can never wipe it; only an explicit send clears it — see
+    /// [`AppModel::clear_draft`]. Local UI state only, never serialised.
+    pub draft: String,
     /// Non-secret GitHub Actions watcher state.
     pub ci: CiStatus,
     /// Recent parallel sectioned turns.
@@ -246,6 +251,14 @@ impl AppModel {
     /// Drop submitted attachment chips locally the moment a turn is sent.
     pub fn clear_submitted_attachments(&mut self, ids: &[String]) {
         self.attachments.retain(|row| !ids.contains(&row.id));
+    }
+
+    /// Clear the composer draft. Called only by the explicit
+    /// submit/queue/steer handlers after the daemon body is sent — never
+    /// from `apply_finished` or `apply_snapshot`, so text typed mid-stream
+    /// survives the turn completing and any snapshot replay.
+    pub fn clear_draft(&mut self) {
+        self.draft = String::new();
     }
 
     /// Store the newest probe result for one MCP server.
@@ -642,5 +655,29 @@ mod tests {
         assert_eq!(model.attachments.len(), 1);
         model.clear_submitted_attachments(&["b".to_owned()]);
         assert!(model.attachments.is_empty());
+    }
+
+    #[test]
+    fn draft_survives_stream_finish_and_snapshot_replay() {
+        use mesa_proto::{AppSnapshot, MessageStatus, StreamFinished};
+
+        let mut model = AppModel::default();
+        model.draft = "half-written follow-up".to_owned();
+        // A finished stream must never wipe text typed while it ran.
+        model.apply_finished(StreamFinished {
+            session_id: "s1".to_owned(),
+            message_id: "m1".to_owned(),
+            status: MessageStatus::Complete,
+            error_text: None,
+            input_tokens: None,
+            output_tokens: None,
+        });
+        assert_eq!(model.draft, "half-written follow-up");
+        // Snapshot replay (attach/reattach) preserves it too.
+        model.apply_snapshot(AppSnapshot::default());
+        assert_eq!(model.draft, "half-written follow-up");
+        // Only the explicit clear used by submit/queue/steer empties it.
+        model.clear_draft();
+        assert!(model.draft.is_empty());
     }
 }

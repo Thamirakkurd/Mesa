@@ -47,13 +47,15 @@ fn slash_matches(app: &Signal<AppModel>, token: Option<&str>) -> Vec<mesa_proto:
 }
 
 #[component]
-pub fn Composer(app: Signal<AppModel>, overlay: Signal<Overlay>) -> Element {
-    let mut draft = use_signal(String::new);
+pub fn Composer(mut app: Signal<AppModel>, overlay: Signal<Overlay>) -> Element {
     let mut attach_open = use_signal(|| false);
     let sections_enabled = app.read().sectioned_settings.enabled;
     let generating = app.read().is_generating();
     let activity = streaming_activity(&app);
-    let text = draft.read().clone();
+    // The draft lives on the app model, not in a component-local signal, so
+    // it survives this component unmounting (Terminal view) and is never
+    // reset by stream-finish or snapshot handling.
+    let text = app.read().draft.clone();
     let blank = text.trim().is_empty();
     let slash = slash_token(&text);
     let matches = slash_matches(&app, slash.as_deref());
@@ -68,7 +70,7 @@ pub fn Composer(app: Signal<AppModel>, overlay: Signal<Overlay>) -> Element {
                 AttachmentStrip { items: attachments }
             }
             if !matches.is_empty() {
-                SlashPicker { matches, slash, draft }
+                SlashPicker { matches, slash, app }
             }
             textarea {
                 id: "{INPUT_ID}",
@@ -78,7 +80,7 @@ pub fn Composer(app: Signal<AppModel>, overlay: Signal<Overlay>) -> Element {
                 value: "{text}",
                 onfocus: move |_| attach_open.set(false),
                 oninput: move |event| {
-                    draft.set(event.value());
+                    app.write().draft = event.value();
                     bridge::autosize_textarea(INPUT_ID);
                 },
             }
@@ -97,7 +99,7 @@ pub fn Composer(app: Signal<AppModel>, overlay: Signal<Overlay>) -> Element {
                         r#type: "button",
                         title: "Queue for after this turn",
                         disabled: blank,
-                        onclick: move |_| queue_message(app, draft),
+                        onclick: move |_| queue_message(app),
                         "Queue"
                     }
                     button {
@@ -105,7 +107,7 @@ pub fn Composer(app: Signal<AppModel>, overlay: Signal<Overlay>) -> Element {
                         r#type: "button",
                         title: "Send as steering instruction",
                         disabled: blank,
-                        onclick: move |_| steer_message(app, draft),
+                        onclick: move |_| steer_message(app),
                         "Steer"
                     }
                 } else {
@@ -118,14 +120,15 @@ pub fn Composer(app: Signal<AppModel>, overlay: Signal<Overlay>) -> Element {
                         r#type: "button",
                         title: "Run as parallel CLI sections (empty draft toggles Sections)",
                         onclick: move |_| {
-                            if draft.read().trim().is_empty() {
+                            let draft_blank = app.read().draft.trim().is_empty();
+                            if draft_blank {
                                 let mut next = app.read().sectioned_settings.clone();
                                 next.enabled = !next.enabled;
                                 bridge::send_body(ClientBody::SetSectionedSettings {
                                     settings: next.normalized(),
                                 });
                             } else {
-                                start_sectioned(app, draft);
+                                start_sectioned(app);
                             }
                         },
                         "Sections"
@@ -141,7 +144,7 @@ pub fn Composer(app: Signal<AppModel>, overlay: Signal<Overlay>) -> Element {
                         if app.read().is_generating() {
                             cancel_generation(app);
                         } else {
-                            submit_message(app, overlay, draft);
+                            submit_message(app, overlay);
                         }
                     },
                     if generating { "■" } else { "↑" },
@@ -156,7 +159,7 @@ pub fn Composer(app: Signal<AppModel>, overlay: Signal<Overlay>) -> Element {
 fn SlashPicker(
     matches: Vec<mesa_proto::SkillSummary>,
     slash: Option<String>,
-    mut draft: Signal<String>,
+    mut app: Signal<AppModel>,
 ) -> Element {
     rsx! {
         div { class: "slash-picker",
@@ -169,7 +172,7 @@ fn SlashPicker(
                         let click_token = slash.clone();
                         let slug = skill.slug.clone();
                         move |_| {
-                            let mut current = draft.read().clone();
+                            let mut current = app.read().draft.clone();
                             if let Some(token) = click_token.as_ref() {
                                 let at = current.rfind('/').unwrap_or(current.len());
                                 let mut end = (at + token.len() + 1).min(current.len());
@@ -178,7 +181,7 @@ fn SlashPicker(
                                 }
                                 current.replace_range(at..end, &format!("/{} ", slug));
                             }
-                            draft.set(current);
+                            app.write().draft = current;
                             bridge::autosize_textarea(INPUT_ID);
                         }
                     },
@@ -336,12 +339,9 @@ fn cancel_generation(app: Signal<AppModel>) {
     bridge::send_body(ClientBody::CancelGeneration { session_id });
 }
 
-fn submit_message(
-    mut app: Signal<AppModel>,
-    mut overlay: Signal<Overlay>,
-    mut draft: Signal<String>,
-) {
-    let Some(fields) = turn_fields(&app, &draft, Some(&mut overlay)) else {
+fn submit_message(mut app: Signal<AppModel>, mut overlay: Signal<Overlay>) {
+    let draft_text = app.read().draft.clone();
+    let Some(fields) = turn_fields(&app, &draft_text, Some(&mut overlay)) else {
         return;
     };
     let submitted = fields.attachment_ids.clone();
@@ -353,15 +353,20 @@ fn submit_message(
         thinking_level: fields.thinking,
         attachment_ids: fields.attachment_ids,
     });
-    app.write().clear_submitted_attachments(&submitted);
-    draft.set(String::new());
+    // Explicit send: the only path that clears the draft, alongside the
+    // submitted attachment chips.
+    let mut state = app.write();
+    state.clear_submitted_attachments(&submitted);
+    state.clear_draft();
+    drop(state);
     bridge::autosize_textarea(INPUT_ID);
     bridge::scroll_chat_to_bottom(SCROLLER_ID);
 }
 
 /// Queue the draft behind the active turn so the visible queue is reachable.
-fn queue_message(mut app: Signal<AppModel>, mut draft: Signal<String>) {
-    let Some(fields) = turn_fields(&app, &draft, None) else {
+fn queue_message(mut app: Signal<AppModel>) {
+    let draft_text = app.read().draft.clone();
+    let Some(fields) = turn_fields(&app, &draft_text, None) else {
         return;
     };
     let submitted = fields.attachment_ids.clone();
@@ -373,14 +378,19 @@ fn queue_message(mut app: Signal<AppModel>, mut draft: Signal<String>) {
         thinking_level: fields.thinking,
         attachment_ids: fields.attachment_ids,
     });
-    app.write().clear_submitted_attachments(&submitted);
-    draft.set(String::new());
+    let mut state = app.write();
+    state.clear_submitted_attachments(&submitted);
+    state.clear_draft();
+    drop(state);
     bridge::autosize_textarea(INPUT_ID);
 }
 
 /// Send the draft as a parallel sectioned turn on the selected CLI harness.
-fn start_sectioned(app: Signal<AppModel>, mut draft: Signal<String>) {
-    let Some(fields) = turn_fields(&app, &draft, None) else {
+/// This is an explicit send of the current draft, so it clears it like the
+/// other submit paths.
+fn start_sectioned(mut app: Signal<AppModel>) {
+    let draft_text = app.read().draft.clone();
+    let Some(fields) = turn_fields(&app, &draft_text, None) else {
         return;
     };
     bridge::send_body(ClientBody::StartSectionedTurn {
@@ -392,11 +402,12 @@ fn start_sectioned(app: Signal<AppModel>, mut draft: Signal<String>) {
         // concurrency wave size, not the plan size.
         section_count: 6,
     });
-    draft.set(String::new());
+    app.write().clear_draft();
 }
 
-fn steer_message(mut app: Signal<AppModel>, mut draft: Signal<String>) {
-    let Some(fields) = turn_fields(&app, &draft, None) else {
+fn steer_message(mut app: Signal<AppModel>) {
+    let draft_text = app.read().draft.clone();
+    let Some(fields) = turn_fields(&app, &draft_text, None) else {
         return;
     };
     let submitted = fields.attachment_ids.clone();
@@ -409,8 +420,10 @@ fn steer_message(mut app: Signal<AppModel>, mut draft: Signal<String>) {
         thinking_level: fields.thinking,
         attachment_ids: fields.attachment_ids,
     });
-    app.write().clear_submitted_attachments(&submitted);
-    draft.set(String::new());
+    let mut state = app.write();
+    state.clear_submitted_attachments(&submitted);
+    state.clear_draft();
+    drop(state);
     bridge::autosize_textarea(INPUT_ID);
 }
 
@@ -426,10 +439,10 @@ struct TurnFields {
 
 fn turn_fields(
     app: &Signal<AppModel>,
-    draft: &Signal<String>,
+    draft_text: &str,
     mut overlay: Option<&mut Signal<Overlay>>,
 ) -> Option<TurnFields> {
-    let text = draft.read().trim().to_owned();
+    let text = draft_text.trim().to_owned();
     if text.is_empty() {
         return None;
     }
