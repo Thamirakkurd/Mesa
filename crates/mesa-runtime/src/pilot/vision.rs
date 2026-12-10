@@ -43,8 +43,8 @@ pub fn scaled_size(width: u32, height: u32, max_width: u32) -> (u32, u32) {
     if width == 0 || height == 0 || width <= max_width {
         return (width.max(1), height.max(1));
     }
-    let scaled_height = (u64::from(height) * u64::from(max_width) + u64::from(width) / 2)
-        / u64::from(width);
+    let scaled_height =
+        (u64::from(height) * u64::from(max_width) + u64::from(width) / 2) / u64::from(width);
     (max_width, (scaled_height as u32).max(1))
 }
 
@@ -146,8 +146,8 @@ mod tests {
     fn screenshot_is_a_compact_staged_jpeg() {
         let dir = tempdir().expect("tempdir");
         let screenshots = dir.path().join("pilot").join("screenshots");
-        let shot = encode_screenshot(&png_bytes(1000, 500), &screenshots, Some(400))
-            .expect("screenshot");
+        let shot =
+            encode_screenshot(&png_bytes(1000, 500), &screenshots, Some(400)).expect("screenshot");
         assert_eq!(shot.mime_type, "image/jpeg");
         assert_eq!((shot.width, shot.height), (400, 200));
         assert!(shot.staged_path.starts_with(&screenshots));

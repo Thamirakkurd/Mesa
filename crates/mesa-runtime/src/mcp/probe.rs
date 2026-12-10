@@ -25,6 +25,9 @@ use crate::ubuntu::cstrings_to_args;
 /// Total handshake budget shared by every transport.
 pub const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// Hard cap on one probe response body or stdio line, in bytes.
+const MAX_PROBE_BODY_BYTES: usize = 1024 * 1024;
+
 /// Script used for a stdio server: argv reaches the program without parsing.
 const EXEC_SCRIPT: &str = "exec \"$@\"";
 
@@ -174,6 +177,10 @@ async fn stdio_handshake(stdin: &mut ChildStdin, stdout: ChildStdout) -> Handsha
                 break;
             }
         }
+        if line.len() > MAX_PROBE_BODY_BYTES {
+            outcome.error = Some("MCP server output too large".to_owned());
+            break;
+        }
         let trimmed = line.trim();
         if trimmed.is_empty() {
             continue;
@@ -233,10 +240,7 @@ async fn probe_http(request: &ProbeRequest) -> McpTestResult {
     if url.is_empty() {
         return failure(server, "missing HTTP URL");
     }
-    let client = Client::builder()
-        .timeout(PROBE_TIMEOUT)
-        .no_proxy()
-        .build();
+    let client = Client::builder().timeout(PROBE_TIMEOUT).no_proxy().build();
     let client = match client {
         Ok(client) => client,
         Err(err) => return failure(server, format!("HTTP client failed: {err}")),
@@ -262,19 +266,18 @@ async fn http_handshake(
     headers: &[(String, String)],
 ) -> Result<u32, String> {
     let (session, body) = post_rpc(client, url, INITIALIZE_BODY, headers, None).await?;
-    let value = parse_rpc_body(&body)
-        .ok_or_else(|| "server returned no JSON-RPC response".to_owned())?;
+    let value =
+        parse_rpc_body(&body).ok_or_else(|| "server returned no JSON-RPC response".to_owned())?;
     if value.get("error").is_some() {
         return Err(rpc_error_detail(&value));
     }
     let (_, body) = post_rpc(client, url, TOOLS_BODY, headers, session.as_deref()).await?;
-    let value = parse_rpc_body(&body)
-        .ok_or_else(|| "server returned no tools/list response".to_owned())?;
+    let value =
+        parse_rpc_body(&body).ok_or_else(|| "server returned no tools/list response".to_owned())?;
     if value.get("error").is_some() {
         return Err(rpc_error_detail(&value));
     }
-    rpc_tool_count(&value)
-        .ok_or_else(|| "tools/list response has no tool array".to_owned())
+    rpc_tool_count(&value).ok_or_else(|| "tools/list response has no tool array".to_owned())
 }
 
 /// One JSON-RPC POST; returns any session id plus the raw body.
@@ -307,10 +310,19 @@ async fn post_rpc(
         .and_then(|value| value.to_str().ok())
         .map(str::to_owned)
         .filter(|value| !value.is_empty());
-    let text = response
-        .text()
+    let mut response = response;
+    let mut body: Vec<u8> = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
         .await
-        .map_err(|_| "cannot read HTTP response".to_owned())?;
+        .map_err(|_| "cannot read HTTP response".to_owned())?
+    {
+        if body.len() + chunk.len() > MAX_PROBE_BODY_BYTES {
+            return Err("HTTP response too large".to_owned());
+        }
+        body.extend_from_slice(&chunk);
+    }
+    let text = String::from_utf8_lossy(&body).into_owned();
     if !status.is_success() {
         return Err(format!("HTTP {}", status.as_u16()));
     }

@@ -553,8 +553,7 @@ fn build_server(
         headers,
         enabled: true,
         builtin: false,
-        project_id: Some(state.scope.trim().to_owned())
-            .filter(|scope| !scope.is_empty()),
+        project_id: Some(state.scope.trim().to_owned()).filter(|scope| !scope.is_empty()),
     })
 }
 

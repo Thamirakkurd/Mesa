@@ -26,6 +26,10 @@ pub fn SettingsSheet(mut app: Signal<AppModel>, mut overlay: Signal<Overlay>) ->
     let notice = app.read().notice.clone();
     let appearance = app.read().appearance;
     let mcp_active = app.read().enabled_mcp_count();
+    let skills_count = app.read().skills.iter().filter(|row| row.enabled).count();
+    let dev_installed = app.read().dev_tools.iter().filter(|row| row.installed).count();
+    let dev_total = app.read().dev_tools.len();
+    let auto_commit = app.read().auto_commit_global;
     let modes: Vec<(AppearanceMode, &'static str, bool)> = AppearanceMode::ALL
         .into_iter()
         .map(|mode| (mode, mode.label(), mode == appearance))
@@ -60,6 +64,36 @@ pub fn SettingsSheet(mut app: Signal<AppModel>, mut overlay: Signal<Overlay>) ->
                         span { class: "model-chevron", "▸" }
                     }
                 }
+                div { class: "menu-group",
+                    button {
+                        class: "mcp-settings-row",
+                        r#type: "button",
+                        onclick: move |_| overlay.set(Overlay::Skills),
+                        span { class: "mcp-settings-label", "Skills Hub" }
+                        span { class: "status-badge", "{skills_count} active" }
+                        span { class: "model-chevron", "▸" }
+                    }
+                }
+                AutoCommitPanel { auto_commit }
+                div { class: "menu-group",
+                    button {
+                        class: "mcp-settings-row",
+                        r#type: "button",
+                        onclick: move |_| overlay.set(Overlay::DevTools),
+                        span { class: "mcp-settings-label", "Developer tools" }
+                        span { class: "status-badge", "{dev_installed} / {dev_total} installed" }
+                        span { class: "model-chevron", "▸" }
+                    }
+                }
+                div { class: "menu-group",
+                    button {
+                        class: "mcp-settings-row",
+                        r#type: "button",
+                        onclick: move |_| overlay.set(Overlay::Backup),
+                        span { class: "mcp-settings-label", "Backup & Restore" }
+                        span { class: "model-chevron", "▸" }
+                    }
+                }
                 p { class: "menu-group-title",
                     "Keys are stored in AndroidKeyStore — never in SQLite or WebView storage."
                 }
@@ -82,6 +116,35 @@ pub fn SettingsSheet(mut app: Signal<AppModel>, mut overlay: Signal<Overlay>) ->
                     }
                 }
             }
+        }
+    }
+}
+
+/// Global default for deterministic post-turn commits; projects may override.
+#[component]
+fn AutoCommitPanel(auto_commit: bool) -> Element {
+    rsx! {
+        div { class: "menu-group",
+            div { class: "menu-group-title", "Auto-Commit After Turn" }
+            div { class: "pill-row",
+                button {
+                    class: if !auto_commit { "level-pill on" } else { "level-pill" },
+                    r#type: "button",
+                    onclick: move |_| bridge::send_body(ClientBody::SetAutoCommitGlobal {
+                        enabled: false,
+                    }),
+                    "Off"
+                }
+                button {
+                    class: if auto_commit { "level-pill on" } else { "level-pill" },
+                    r#type: "button",
+                    onclick: move |_| bridge::send_body(ClientBody::SetAutoCommitGlobal {
+                        enabled: true,
+                    }),
+                    "On"
+                }
+            }
+            p { class: "menu-note", "Override in Git. Deterministic message, no extra model call." }
         }
     }
 }
@@ -113,6 +176,14 @@ fn ShizukuPanel(app: Signal<AppModel>) -> Element {
                         r#type: "button",
                         onclick: move |_| bridge::send_body(ClientBody::StopPilot),
                         "Stop Pilot"
+                    }
+                }
+                if !connected {
+                    button {
+                        class: "btn primary",
+                        r#type: "button",
+                        onclick: move |_| bridge::send_body(ClientBody::AutoInstallShizuku),
+                        "Install Shizuku"
                     }
                 }
             }

@@ -2,9 +2,7 @@
 
 use rusqlite::{params, OptionalExtension, Row, TransactionBehavior};
 
-use crate::conversation::{
-    AppData, AppearanceMode, MessagePageData, SessionSummary, ThinkingLevel,
-};
+use crate::conversation::{AppData, AppearanceMode, MessagePageData, SessionSummary, ThinkingLevel};
 use crate::error::StoreError;
 
 use super::schema::{
@@ -17,6 +15,9 @@ const ACTIVE_SESSION_KEY: &str = "active_session_id";
 
 /// `app_meta` key holding the persisted Dark/Light/System palette.
 const APPEARANCE_KEY: &str = "appearance";
+
+/// `app_meta` key holding the global auto-commit-after-turn flag.
+const AUTO_COMMIT_GLOBAL_KEY: &str = "auto_commit_global";
 
 /// Raw column tuple of one `sessions` row, decoded after reading.
 type RawSession = (
@@ -190,9 +191,21 @@ impl SqliteStore {
         let projects = self.list_projects_impl()?;
         let active_project_id = self.active_project_id_impl()?;
         let mcp_servers = self.list_mcp_servers_impl()?;
+        let skills = self.list_skills_impl()?;
         let active = match self.active_session_id_impl()? {
             Some(id) if self.get_session_impl(&id)?.is_some() => Some(id),
             _ => None,
+        };
+        let checkpoints = match &active {
+            Some(id) => self.list_session_checkpoints_impl(id)?,
+            None => Vec::new(),
+        };
+        let auto_commit_global = self
+            .get_meta_impl(AUTO_COMMIT_GLOBAL_KEY)?
+            .is_some_and(|value| value == "1" || value.eq_ignore_ascii_case("true"));
+        let sectioned_runs = match &active {
+            Some(id) => self.list_sectioned_runs_impl(id)?,
+            None => Vec::new(),
         };
         let page = match &active {
             Some(id) => self.latest_messages_impl(id, message_limit)?,
@@ -207,6 +220,10 @@ impl SqliteStore {
             projects,
             active_project_id,
             mcp_servers,
+            skills,
+            checkpoints,
+            auto_commit_global,
+            sectioned_runs,
         })
     }
 

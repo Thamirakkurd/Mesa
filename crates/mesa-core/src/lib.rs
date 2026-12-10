@@ -19,12 +19,12 @@ pub use clock::now_ms;
 pub use conversation::{
     AppData, AppearanceMode, ChatMessage, ConversationStore, HarnessModelEntry, HarnessPrefRow,
     McpEnvEntry, McpServerConfig, McpTestResult, McpTransport, MessageFinal, MessagePageData,
-    MessageRole, MessageStatus, ProjectSummary, ProviderConfig, SessionSummary, ThinkingLevel,
-    INTERRUPTED_TEXT,
+    MessageRole, MessageStatus, ProjectSummary, ProviderConfig, SectionSummary, SectionedRunSummary,
+    SessionSummary, SkillRow, ThinkingLevel, TurnCheckpointSummary, INTERRUPTED_TEXT,
 };
 pub use error::StoreError;
 pub use ids::new_id;
 pub use proc_event::{proc_kind_as_str, proc_kind_from_str, ProcEvent, ProcEventKind};
 pub use run::{can_transition, status_as_str, status_from_str, RunId, RunStatus, Transition};
-pub use sqlite::{tail_on_char_boundary, SqliteStore, SCHEMA_VERSION};
+pub use sqlite::{tail_on_char_boundary, verify_sqlite_file, SqliteStore, SCHEMA_VERSION};
 pub use store::{Store, SNAPSHOT_MAX_RUNS, SNAPSHOT_TEXT_TAIL_BYTES};

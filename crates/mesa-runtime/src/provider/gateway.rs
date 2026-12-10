@@ -159,6 +159,7 @@ mod tests {
             turns: vec![ChatTurn::new(MessageRole::User, "hello")],
             session_id: "ses-123".to_owned(),
             extra_headers: Vec::new(),
+            attachments: Vec::new(),
         }
     }
 

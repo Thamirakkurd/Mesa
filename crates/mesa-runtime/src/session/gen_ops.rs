@@ -30,15 +30,19 @@ impl Session {
         thinking: ThinkingLevel,
     ) {
         if !valid_send(&text, &provider_id) {
+            self.pending_turn_attachments.clear();
             return;
         }
         let Some(session_id) = self
             .resolve_session(&session_id, &text, &provider_id, &model_id, thinking)
             .await
         else {
+            self.pending_turn_attachments.clear();
             return;
         };
         if self.gens.values().any(|gen| gen.session_id == session_id) {
+            self.enqueue_current(session_id, text, provider_id, model_id, thinking)
+                .await;
             return;
         }
         let assistant_id = self.insert_turns(&session_id, &text).await;
@@ -58,6 +62,7 @@ impl Session {
         if provider_id != "custom" && !self.shared.has_provider_key(&provider_id) {
             let error =
                 format!("No API key set for {display_name}. Open Providers & Models to add a key.");
+            self.pending_turn_attachments.clear();
             // No live generation exists yet, so finalize the placeholder directly.
             self.fail_without_key(&assistant_id, &session_id, error)
                 .await;
@@ -76,13 +81,15 @@ impl Session {
             turns,
             session_id: session_id.clone(),
             extra_headers: Vec::new(),
+            attachments: std::mem::take(&mut self.pending_turn_attachments),
         };
-        self.spawn_generation(&assistant_id, &session_id, request);
+        self.spawn_generation(&assistant_id, &session_id, request)
+            .await;
     }
 
     /// Finalize the placeholder when no key is configured and no task was spawned.
     pub(super) async fn fail_without_key(
-        &self,
+        &mut self,
         assistant_id: &str,
         session_id: &str,
         error: String,
@@ -106,6 +113,7 @@ impl Session {
             output_tokens: None,
         }))
         .await;
+        self.drain_session(session_id).await;
     }
 
     /// Find or create the session a user turn belongs to, selecting it.
@@ -207,7 +215,13 @@ impl Session {
             .filter(|m| m.id != assistant_id && !m.content.trim().is_empty())
             .filter(|m| matches!(m.status, MessageStatus::Complete | MessageStatus::Cancelled))
             .map(|m| ChatTurn::new(m.role, m.content));
-        let turns = normalize_turns(turns.collect());
+        let mut turns = normalize_turns(turns.collect());
+        // Explicitly invoked `/<slug>` skills are injected only into the final
+        // user turn of a native API request, never into CLI harness prompts.
+        if let Some(last) = turns.iter_mut().rev().find(|turn| turn.role == MessageRole::User) {
+            let expanded = self.skill_prompt(&last.content, &ctx.skills);
+            last.content = expanded;
+        }
         let provider = ctx.provider.unwrap_or_default();
         let display = if provider.display_name.trim().is_empty() {
             provider_id.to_owned()
@@ -228,6 +242,9 @@ impl Session {
         let gen = LiveGen {
             session_id: session_id.to_owned(),
             provider_id: provider_id.to_owned(),
+            prompt_hint: String::new(),
+            checkpoint: None,
+            section_run_id: None,
             content: String::new(),
             thinking: String::new(),
             pending_text: String::new(),
@@ -243,8 +260,24 @@ impl Session {
     }
 
     /// Insert live state and spawn the cancellable HTTP task.
-    fn spawn_generation(&mut self, message_id: &str, session_id: &str, request: GenerationRequest) {
+    async fn spawn_generation(
+        &mut self,
+        message_id: &str,
+        session_id: &str,
+        request: GenerationRequest,
+    ) {
+        let hint = request
+            .turns
+            .iter()
+            .rev()
+            .find(|turn| turn.role == MessageRole::User)
+            .map_or(String::new(), |turn| turn.content.clone());
+        let checkpoint = self.begin_checkpoint(message_id).await;
         let token = self.insert_live_gen(message_id, session_id, &request.provider_id);
+        if let Some(gen) = self.gens.get_mut(message_id) {
+            gen.prompt_hint = hint;
+            gen.checkpoint = checkpoint;
+        }
         let job = GenerationJob {
             message_id: message_id.to_owned(),
             request,
@@ -313,7 +346,12 @@ impl Session {
                     None
                 }
                 GenEventKind::CliSession(cli_id) => {
-                    cli_session = Some((gen.session_id.clone(), gen.provider_id.clone(), cli_id));
+                    cli_session = Some((
+                        gen.session_id.clone(),
+                        gen.provider_id.clone(),
+                        cli_id,
+                        gen.section_run_id.is_some(),
+                    ));
                     None
                 }
                 GenEventKind::Finished { status, error_text } => {
@@ -321,13 +359,17 @@ impl Session {
                 }
             },
         };
-        if let Some((session_id, provider_id, cli_id)) = cli_session {
-            if let Some(harness) = HarnessId::parse(&provider_id) {
-                self.conv(ConvCmd::SetHarnessSession {
-                    session_id,
-                    harness: harness.as_str().to_owned(),
-                    cli_session_id: cli_id,
-                });
+        if let Some((session_id, provider_id, cli_id, is_section)) = cli_session {
+            // A section's CLI id must never overwrite the chat's `--resume` id:
+            // every section is a blind, isolated subagent with no shared history.
+            if !is_section {
+                if let Some(harness) = HarnessId::parse(&provider_id) {
+                    self.conv(ConvCmd::SetHarnessSession {
+                        session_id,
+                        harness: harness.as_str().to_owned(),
+                        cli_session_id: cli_id,
+                    });
+                }
             }
         }
         if let Some((status, error_text, provider_id)) = finished {
@@ -379,6 +421,9 @@ impl Session {
 
     /// Cancel and finalize every live turn on actor shutdown.
     pub(super) async fn finalize_all_generations_cancelled(&mut self) {
+        // Shutdown must not drain the visible queue into new generations.
+        self.queued.clear();
+        self.pending_steer.clear();
         let ids: Vec<String> = self.gens.keys().cloned().collect();
         for id in ids {
             if let Some(gen) = self.gens.get(&id) {
@@ -398,6 +443,18 @@ impl Session {
         let Some(gen) = self.gens.remove(message_id) else {
             return;
         };
+        let session_id = gen.session_id.clone();
+        let hint = gen.prompt_hint.clone();
+        let checkpoint = gen.checkpoint.clone();
+        let section_run = gen.section_run_id.clone();
+        if let Some(run_id) = section_run {
+            let output = gen.content;
+            self.finish_section(&run_id, message_id, status, error_text, output)
+                .await;
+            // Release a chat turn queued while sections were running.
+            self.drain_session(&session_id).await;
+            return;
+        }
         if !gen.pending_text.is_empty() || !gen.pending_thinking.is_empty() {
             self.emit(DaemonBody::StreamDelta(StreamDelta {
                 session_id: gen.session_id.clone(),
@@ -418,7 +475,7 @@ impl Session {
             at_ms: now_ms(),
         }));
         self.emit(DaemonBody::StreamFinished(StreamFinished {
-            session_id: gen.session_id,
+            session_id: session_id.clone(),
             message_id: message_id.to_owned(),
             status,
             error_text,
@@ -426,6 +483,12 @@ impl Session {
             output_tokens: gen.output_tokens,
         }))
         .await;
+        // Even a stopped turn can leave edits worth diffing and reverting.
+        if let Some(pending) = checkpoint {
+            self.finish_checkpoint(pending, message_id, &session_id, &hint)
+                .await;
+        }
+        self.drain_session(&session_id).await;
     }
 
     /// Look up one session without blocking any writer mutation.
@@ -459,6 +522,7 @@ impl Session {
             _ => GenerationContext {
                 history: Vec::new(),
                 provider: None,
+                skills: Vec::new(),
             },
         }
     }

@@ -134,6 +134,7 @@ impl Session {
             default_branch: "main".to_owned(),
             created_at_ms: at,
             last_opened_at_ms: at,
+            auto_commit: None,
         };
         self.conv(ConvCmd::CreateProject(summary.clone()));
         self.conv(ConvCmd::SetActiveProject(Some(id)));

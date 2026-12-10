@@ -4,21 +4,29 @@ use std::rc::Rc;
 
 use dioxus::prelude::*;
 use gloo_timers::future::TimeoutFuture;
+use js_sys::Reflect;
 use mesa_proto::{DaemonBody, DaemonFrame, ProcHealth};
+use wasm_bindgen::{prelude::Closure, JsCast, JsValue};
 
 use crate::app_model::AppModel;
 use crate::bridge::{self, Inbox};
 use crate::chat::ChatModel;
+use crate::components::backup_sheet::BackupSheet;
 use crate::components::chat_pane::ChatPane;
+use crate::components::ci_sheet::CiSheet;
 use crate::components::composer::Composer;
 use crate::components::diagnostics::DiagnosticsSheet;
+use crate::components::devtools_sheet::DevToolsSheet;
+use crate::components::diff_sheet::DiffSheet;
 use crate::components::drawer::Drawer;
 use crate::components::git_sheet::GitSheet;
 use crate::components::header::{Header, ModelPicker, View};
 use crate::components::keybar::KeyBar;
 use crate::components::mcp_sheet::McpServersSheet;
 use crate::components::overlay::Overlay;
+use crate::components::section_sheet::SectionSheet;
 use crate::components::settings::SettingsSheet;
+use crate::components::skills_sheet::SkillsHubSheet;
 use crate::components::terminal_view::TerminalView;
 use crate::state::Telemetry as TelemetryState;
 
@@ -45,6 +53,26 @@ pub fn App() -> Element {
     let app = use_signal(AppModel::from_prefs);
     let view = use_signal(|| View::from_pref(bridge::load_view_pref()));
     let overlay = use_signal(|| Overlay::None);
+
+    // Android Back closes the topmost sheet before the host exits the Activity.
+    use_hook(move || {
+        let mut back_overlay = overlay;
+        let callback = Closure::wrap(Box::new(move || -> bool {
+            let mut current = back_overlay.write();
+            if *current == Overlay::None {
+                false
+            } else {
+                *current = Overlay::None;
+                true
+            }
+        }) as Box<dyn FnMut() -> bool>);
+        let _ = Reflect::set(
+            &js_sys::global(),
+            &JsValue::from_str("onMesaBack"),
+            callback.as_ref().unchecked_ref(),
+        );
+        callback.forget();
+    });
 
     // One 30 Hz coalescing loop drains the inbox and repaints the signals.
     use_future(move || {
@@ -103,6 +131,12 @@ pub fn App() -> Element {
                 Overlay::Settings => rsx! { SettingsSheet { app, overlay } },
                 Overlay::Git => rsx! { GitSheet { app, overlay } },
                 Overlay::McpServers => rsx! { McpServersSheet { app, overlay } },
+                Overlay::Skills => rsx! { SkillsHubSheet { app, overlay } },
+                Overlay::DevTools => rsx! { DevToolsSheet { app, overlay } },
+                Overlay::Backup => rsx! { BackupSheet { app, overlay } },
+                Overlay::Diff => rsx! { DiffSheet { app, overlay } },
+                Overlay::Ci => rsx! { CiSheet { app, overlay } },
+                Overlay::Sections => rsx! { SectionSheet { app, overlay } },
                 Overlay::None => rsx! {},
             }
         }
@@ -134,5 +168,27 @@ fn apply_frame(frame: DaemonFrame, stores: &mut Stores) {
         DaemonBody::HarnessLog(log) => stores.app.write().push_harness_log(log),
         DaemonBody::PilotStatus(status) => stores.app.write().apply_pilot_status(status),
         DaemonBody::McpTestResult(result) => stores.app.write().apply_mcp_test(result),
+        DaemonBody::SkillDetail(detail) => stores.app.write().apply_skill_detail(detail),
+        DaemonBody::DevToolsUpdated(tools) => stores.app.write().apply_dev_tools(tools),
+        DaemonBody::BackupList(files) => stores.app.write().apply_backup_list(files),
+        DaemonBody::BackupExported(file) => stores.app.write().apply_backup_file(file),
+        DaemonBody::BackupRestored(report) => stores.app.write().apply_restore_report(report),
+        DaemonBody::TurnCheckpointUpdated(checkpoint) => {
+            stores.app.write().apply_checkpoint(checkpoint);
+        }
+        DaemonBody::TurnDiff(diff) => stores.app.write().apply_turn_diff(diff),
+        DaemonBody::QueueUpdated { session_id, items } => {
+            stores.app.write().apply_queue(&session_id, items);
+        }
+        DaemonBody::AttachmentsUpdated { items } => {
+            stores.app.write().apply_attachments(items);
+        }
+        DaemonBody::CiStatus(status) => stores.app.write().apply_ci(status),
+        DaemonBody::SectionedRunUpdated(run) => {
+            stores.app.write().apply_sectioned_run(run);
+        }
+        DaemonBody::SectionUpdated { run_id, section } => {
+            stores.app.write().apply_section_update(&run_id, section);
+        }
     }
 }

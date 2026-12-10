@@ -5,10 +5,12 @@
 //! No API key value appears in any of these types — only non-secret metadata is
 //! persisted or sent to the UI.
 
+use std::path::Path;
+
 pub use mesa_proto::{
     AppearanceMode, ChatMessage, HarnessModelEntry, McpEnvEntry, McpServerConfig, McpTestResult,
-    McpTransport, MessageRole, MessageStatus, ProjectSummary, ProviderConfig, SessionSummary,
-    ThinkingLevel,
+    McpTransport, MessageRole, MessageStatus, ProjectSummary, ProviderConfig, SectionSummary,
+    SectionedRunSummary, SessionSummary, ThinkingLevel, TurnCheckpointSummary,
 };
 
 use crate::error::StoreError;
@@ -48,6 +50,14 @@ pub struct AppData {
     pub active_project_id: Option<String>,
     /// MCP registry rows; secret entries carry only their vault slot.
     pub mcp_servers: Vec<McpServerConfig>,
+    /// Non-secret installed skill metadata rows.
+    pub skills: Vec<SkillRow>,
+    /// Per-message Git checkpoint summaries for the active session.
+    pub checkpoints: Vec<TurnCheckpointSummary>,
+    /// Global auto-commit-after-turn default.
+    pub auto_commit_global: bool,
+    /// Recent sectioned turns for the active session.
+    pub sectioned_runs: Vec<SectionedRunSummary>,
 }
 
 /// Non-secret per-harness CLI preferences (no token or key is ever stored).
@@ -56,6 +66,17 @@ pub struct HarnessPrefRow {
     pub harness: String,
     pub permission_mode: String,
     pub model_override: String,
+}
+
+/// SQLite row for one installed `SKILL.md` skill; optional folders live on disk.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SkillRow {
+    pub slug: String,
+    pub name: String,
+    pub description: String,
+    pub category: String,
+    pub source_url: String,
+    pub enabled: bool,
 }
 
 /// Synchronous, FFI-free CRUD for sessions, messages and provider metadata.
@@ -233,4 +254,72 @@ pub trait ConversationStore {
 
     /// Delete one server; built-in rows are protected and report `false`.
     fn delete_mcp_server(&mut self, id: &str) -> Result<bool, StoreError>;
+
+    /// Every installed skill row, slug order.
+    fn list_skills(&self) -> Result<Vec<SkillRow>, StoreError>;
+
+    /// Insert or update one skill row.
+    fn save_skill(&mut self, row: &SkillRow, at_ms: u64) -> Result<(), StoreError>;
+
+    /// Enable or disable one skill; returns false for an unknown slug.
+    fn toggle_skill(&mut self, slug: &str, enabled: bool, at_ms: u64) -> Result<bool, StoreError>;
+
+    /// Delete one skill row; returns false for an unknown slug.
+    fn delete_skill(&mut self, slug: &str) -> Result<bool, StoreError>;
+
+    /// Write a self-contained, WAL-checkpointed copy of this database.
+    fn vacuum_into(&self, dest: &Path) -> Result<(), StoreError>;
+
+    /// Insert or update one turn checkpoint row.
+    fn upsert_checkpoint(
+        &mut self,
+        checkpoint: &TurnCheckpointSummary,
+        session_id: &str,
+        project_id: &str,
+        pre_ref: &str,
+        post_ref: &str,
+        created_at_ms: u64,
+    ) -> Result<(), StoreError>;
+
+    /// Look up one checkpoint by message id.
+    fn get_checkpoint(&self, message_id: &str) -> Result<Option<TurnCheckpointSummary>, StoreError>;
+
+    /// The exact Git refs and owning project needed to revert one turn:
+    /// `(pre_ref, post_ref, project_id)`.
+    fn checkpoint_refs(
+        &self,
+        message_id: &str,
+    ) -> Result<Option<(String, String, String)>, StoreError>;
+
+    /// Every checkpoint of one session, oldest first.
+    fn list_session_checkpoints(
+        &self,
+        session_id: &str,
+    ) -> Result<Vec<TurnCheckpointSummary>, StoreError>;
+
+    /// Mark one checkpoint as reverted.
+    fn mark_checkpoint_reverted(&mut self, message_id: &str) -> Result<(), StoreError>;
+
+    /// Set a project's auto-commit override (`None` inherits the global).
+    fn set_project_auto_commit(
+        &mut self,
+        project_id: &str,
+        mode: Option<bool>,
+    ) -> Result<(), StoreError>;
+
+    /// Insert or update one sectioned turn row.
+    fn upsert_sectioned_run(
+        &mut self,
+        run: &SectionedRunSummary,
+        created_at_ms: u64,
+    ) -> Result<(), StoreError>;
+
+    /// Insert or update one section row.
+    fn upsert_section(&mut self, section: &SectionSummary) -> Result<(), StoreError>;
+
+    /// Recent sectioned turns for one session, newest first.
+    fn list_sectioned_runs(
+        &self,
+        session_id: &str,
+    ) -> Result<Vec<SectionedRunSummary>, StoreError>;
 }

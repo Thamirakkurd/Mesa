@@ -1,12 +1,16 @@
 package com.thamir.mesa
 
+import android.Manifest
+import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import android.util.Log
 import androidx.core.app.NotificationChannelCompat
+import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.ServiceCompat
 import java.io.File
@@ -29,6 +33,13 @@ class MesaService : Service() {
             .setName("Mesa runtime")
             .build()
         NotificationManagerCompat.from(this).createNotificationChannel(channel)
+        // Daemon alerts need their own, non-muted channel: the FGS channel is
+        // IMPORTANCE_LOW so its runtime notification stays quiet.
+        val alerts = NotificationChannelCompat
+            .Builder(ALERT_CHANNEL_ID, NotificationManagerCompat.IMPORTANCE_DEFAULT)
+            .setName("Mesa alerts")
+            .build()
+        NotificationManagerCompat.from(this).createNotificationChannel(alerts)
 
         keeper = SessionKeeper(this, CHANNEL_ID)
         val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
@@ -97,7 +108,17 @@ class MesaService : Service() {
 
     /** Called from the native daemon when a host side-effect is requested. */
     fun onHostRequest(kind: String, payload: String) {
-        sink?.onHostRequest(kind, payload)
+        // Notifications must not depend on a live renderer: onDestroy clears
+        // the Activity's sink, so handle these two kinds here first.
+        when (kind) {
+            "notify" -> {
+                // Daemon sends "title\nbody"; no JSON or extra fields.
+                val parts = payload.split('\n', limit = 2)
+                if (parts.size == 2) onNotify(parts[0], parts[1])
+            }
+            "clear_notifications" -> onClearNotifications()
+            else -> sink?.onHostRequest(kind, payload)
+        }
     }
 
     /** Called from a permanently attached native JVM daemon thread. */
@@ -116,6 +137,38 @@ class MesaService : Service() {
         } catch (err: Exception) {
             Log.w(TAG, "onPersistProviderKey failed: ${err.javaClass.simpleName}")
         }
+    }
+
+    /** Post a bounded, non-secret notification from the daemon. */
+    fun onNotify(title: String, body: String) {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+        val open = PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val notice = NotificationCompat.Builder(this, ALERT_CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.stat_notify_sync)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setContentIntent(open)
+            .setAutoCancel(true)
+            .build()
+        try {
+            NotificationManagerCompat.from(this).notify(NOTICE_ID, notice)
+        } catch (err: SecurityException) {
+            Log.w(TAG, "cannot post notice: ${err.javaClass.simpleName}")
+        }
+    }
+
+    fun onClearNotifications() {
+        NotificationManagerCompat.from(this).cancel(NOTICE_ID)
     }
 
     private fun onSessions(count: Int) {
@@ -147,6 +200,8 @@ class MesaService : Service() {
 
         private const val TAG = "MesaSpike"
         private const val CHANNEL_ID = "mesa-runtime"
+        private const val ALERT_CHANNEL_ID = "mesa-alerts"
         private const val NOTIFICATION_ID = 1
+        private const val NOTICE_ID = 2
     }
 }

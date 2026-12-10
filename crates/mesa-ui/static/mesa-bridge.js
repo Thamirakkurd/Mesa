@@ -591,6 +591,14 @@
 
   /* ---- public API (called from wasm-bindgen and Kotlin) ---------------- */
 
+  // Android Back callback asks Dioxus to close the topmost sheet first.
+  // Rust installs `onMesaBack`; the return value is a plain boolean string.
+  window.mesaBack = function () {
+    return typeof window.onMesaBack === 'function' && window.onMesaBack()
+      ? 'true'
+      : 'false';
+  };
+
   window.mesaBridge = {
     send: send,
     onControl: registerControl,

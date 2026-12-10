@@ -1,5 +1,7 @@
 //! SQLite-backed synchronous store with an in-memory delta buffer.
 
+mod backup;
+mod checkpoints;
 mod harness_models;
 mod harness_prefs;
 mod harness_sessions;
@@ -10,7 +12,9 @@ mod proc_events;
 mod projects;
 mod providers;
 mod schema;
+mod sectioned;
 mod sessions;
+mod skills;
 mod snapshot;
 
 use std::path::Path;
@@ -21,14 +25,15 @@ use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBe
 use crate::clock::now_ms;
 use crate::conversation::{
     AppData, AppearanceMode, ChatMessage, ConversationStore, HarnessModelEntry, HarnessPrefRow,
-    McpServerConfig, MessageFinal, MessagePageData, ProjectSummary, ProviderConfig, SessionSummary,
-    ThinkingLevel,
+    McpServerConfig, MessageFinal, MessagePageData, ProjectSummary, ProviderConfig, SectionSummary,
+    SectionedRunSummary, SessionSummary, SkillRow, ThinkingLevel, TurnCheckpointSummary,
 };
 use crate::error::StoreError;
 use crate::proc_event::{ProcEvent, ProcEventKind};
 use crate::run::{can_transition, status_as_str, status_from_str, RunId, RunStatus, Transition};
 use crate::store::Store;
 
+pub use backup::verify_sqlite_file;
 pub use migrate::SCHEMA_VERSION;
 pub use snapshot::tail_on_char_boundary;
 
@@ -440,5 +445,96 @@ impl ConversationStore for SqliteStore {
 
     fn delete_mcp_server(&mut self, id: &str) -> Result<bool, StoreError> {
         self.delete_mcp_server_impl(id)
+    }
+
+    fn list_skills(&self) -> Result<Vec<SkillRow>, StoreError> {
+        self.list_skills_impl()
+    }
+
+    fn save_skill(&mut self, skill: &SkillRow, at_ms: u64) -> Result<(), StoreError> {
+        self.save_skill_impl(skill, at_ms)
+    }
+
+    fn toggle_skill(&mut self, slug: &str, enabled: bool, at_ms: u64) -> Result<bool, StoreError> {
+        self.toggle_skill_impl(slug, enabled, at_ms)
+    }
+
+    fn delete_skill(&mut self, slug: &str) -> Result<bool, StoreError> {
+        self.delete_skill_impl(slug)
+    }
+
+    fn vacuum_into(&self, dest: &Path) -> Result<(), StoreError> {
+        self.vacuum_into_impl(dest)
+    }
+
+    fn upsert_checkpoint(
+        &mut self,
+        checkpoint: &TurnCheckpointSummary,
+        session_id: &str,
+        project_id: &str,
+        pre_ref: &str,
+        post_ref: &str,
+        created_at_ms: u64,
+    ) -> Result<(), StoreError> {
+        self.upsert_checkpoint_impl(
+            checkpoint,
+            session_id,
+            project_id,
+            pre_ref,
+            post_ref,
+            created_at_ms,
+        )
+    }
+
+    fn get_checkpoint(
+        &self,
+        message_id: &str,
+    ) -> Result<Option<TurnCheckpointSummary>, StoreError> {
+        self.get_checkpoint_impl(message_id)
+    }
+
+    fn checkpoint_refs(
+        &self,
+        message_id: &str,
+    ) -> Result<Option<(String, String, String)>, StoreError> {
+        self.checkpoint_refs_impl(message_id)
+    }
+
+    fn list_session_checkpoints(
+        &self,
+        session_id: &str,
+    ) -> Result<Vec<TurnCheckpointSummary>, StoreError> {
+        self.list_session_checkpoints_impl(session_id)
+    }
+
+    fn mark_checkpoint_reverted(&mut self, message_id: &str) -> Result<(), StoreError> {
+        self.mark_checkpoint_reverted_impl(message_id)
+    }
+
+    fn set_project_auto_commit(
+        &mut self,
+        project_id: &str,
+        mode: Option<bool>,
+    ) -> Result<(), StoreError> {
+        self.set_project_auto_commit_impl(project_id, mode)
+    }
+
+    fn upsert_sectioned_run(
+        &mut self,
+        run: &SectionedRunSummary,
+        created_at_ms: u64,
+    ) -> Result<(), StoreError> {
+        self.upsert_sectioned_run_impl(run, created_at_ms)
+    }
+
+    fn upsert_section(&mut self, section: &SectionSummary) -> Result<(), StoreError> {
+        self.upsert_section_impl(section)
+    }
+
+    fn list_sectioned_runs(
+        &self,
+        session_id: &str,
+    ) -> Result<Vec<SectionedRunSummary>, StoreError> {
+        self.list_sectioned_runs_impl(session_id)
     }
 }

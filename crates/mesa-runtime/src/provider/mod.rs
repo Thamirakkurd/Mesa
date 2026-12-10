@@ -23,8 +23,14 @@ pub use openai::{OpenAiCompatibleAdapter, OpenAiParser};
 pub use pump::{pump_sse, ChunkSource, PumpOutcome};
 pub use sse::{SseDecoder, SseEvent};
 
+use base64::{engine::general_purpose::STANDARD, Engine as _};
 use mesa_core::{MessageRole, ThinkingLevel};
 use serde_json::Value;
+
+use crate::attachments::video::{
+    choose_video_strategy, inline_payload_fits, video_note, VideoStrategy,
+};
+use crate::attachments::StagedAttachment;
 
 /// One decoded, coalescing-friendly event from a provider stream.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -60,6 +66,135 @@ impl ChatTurn {
     }
 }
 
+/// Binary-ready inputs decoded from staged attachments.
+pub(crate) struct MultimodalParts {
+    /// Plain-text note naming attachments that have no binary representation.
+    pub note: String,
+    pub images: Vec<(String, String)>,
+    pub videos: Vec<(String, String)>,
+}
+
+impl MultimodalParts {
+    pub(crate) fn has_binary(&self) -> bool {
+        !self.images.is_empty() || !self.videos.is_empty()
+    }
+}
+
+const MAX_ATTACHMENT_BYTES: u64 = 20 * 1024 * 1024;
+const MAX_BINARY_INPUTS: usize = 4;
+
+/// Read staged attachments into provider-neutral, base64-encoded parts.
+///
+/// Images with a readable, bounded payload become image parts. Videos are
+/// inlined only when the shared strategy selects native upload and the base64
+/// payload fits Gemini's inline ceiling; every other video is described by a
+/// short text note. An attachment never blocks the text turn from being sent.
+pub(crate) fn multimodal_parts(
+    provider_id: &str,
+    model_id: &str,
+    attachments: &[StagedAttachment],
+) -> MultimodalParts {
+    let mut parts = MultimodalParts {
+        note: String::new(),
+        images: Vec::new(),
+        videos: Vec::new(),
+    };
+    for attachment in attachments.iter().take(MAX_BINARY_INPUTS) {
+        let mime = if attachment.mime.is_empty() {
+            "application/octet-stream".to_owned()
+        } else {
+            attachment.mime.clone()
+        };
+        if mime.starts_with("image/") {
+            match read_bounded(attachment) {
+                Some(bytes) => parts.images.push((mime, STANDARD.encode(bytes))),
+                None => push_note(&mut parts, attachment, "could not be read"),
+            }
+        } else if mime.starts_with("video/") {
+            collect_video(&mut parts, provider_id, model_id, attachment, &mime);
+        } else {
+            push_note(&mut parts, attachment, "unsupported type");
+        }
+    }
+    if attachments.len() > MAX_BINARY_INPUTS {
+        if !parts.note.is_empty() {
+            parts.note.push('\n');
+        }
+        let omitted = attachments.len() - MAX_BINARY_INPUTS;
+        parts
+            .note
+            .push_str(&format!("[{omitted} more attachment(s) omitted]"));
+    }
+    parts
+}
+
+fn read_bounded(attachment: &StagedAttachment) -> Option<Vec<u8>> {
+    use std::io::Read as _;
+
+    if attachment.size_bytes > MAX_ATTACHMENT_BYTES {
+        return None;
+    }
+    // Declared size is metadata only; cap the actual read as well.
+    let mut bytes = Vec::new();
+    std::fs::File::open(&attachment.local_path)
+        .ok()?
+        .take(MAX_ATTACHMENT_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() as u64 > MAX_ATTACHMENT_BYTES {
+        None
+    } else {
+        Some(bytes)
+    }
+}
+
+fn collect_video(
+    parts: &mut MultimodalParts,
+    provider_id: &str,
+    model_id: &str,
+    attachment: &StagedAttachment,
+    mime: &str,
+) {
+    // Request building is pure: no duration probe here. A zero duration selects
+    // the smallest keyframe set for providers without native video support.
+    let strategy = choose_video_strategy(provider_id, model_id, attachment.size_bytes, 0.0);
+    if !matches!(strategy, VideoStrategy::NativeVideo) || provider_id != "gemini" {
+        push_strategy_note(parts, attachment, &strategy);
+        return;
+    }
+    let Some(bytes) = read_bounded(attachment) else {
+        push_note(parts, attachment, "could not be read");
+        return;
+    };
+    let encoded = STANDARD.encode(bytes);
+    if !inline_payload_fits(encoded.len()) {
+        push_note(parts, attachment, "too large to inline");
+        return;
+    }
+    parts.videos.push((mime.to_owned(), encoded));
+}
+
+fn push_strategy_note(
+    parts: &mut MultimodalParts,
+    attachment: &StagedAttachment,
+    strategy: &VideoStrategy,
+) {
+    if !parts.note.is_empty() {
+        parts.note.push('\n');
+    }
+    parts.note.push_str(&video_note(&attachment.name, attachment.size_bytes, strategy));
+}
+
+fn push_note(parts: &mut MultimodalParts, attachment: &StagedAttachment, reason: &str) {
+    if !parts.note.is_empty() {
+        parts.note.push('\n');
+    }
+    parts.note.push_str(&format!(
+        "[{}: {} ({} bytes, {reason})]",
+        attachment.kind, attachment.name, attachment.size_bytes
+    ));
+}
+
 /// Everything needed to build one provider request.
 ///
 /// Deliberately has no `Debug` implementation: `api_key` must never appear in
@@ -76,6 +211,8 @@ pub struct GenerationRequest {
     pub session_id: String,
     /// Extra non-secret request headers (gateway session, ...).
     pub extra_headers: Vec<(String, String)>,
+    /// Staged multimodal inputs attached to the final user turn.
+    pub attachments: Vec<crate::attachments::StagedAttachment>,
 }
 
 /// A fully described request, ready for a later HTTP layer to execute.
@@ -195,9 +332,10 @@ pub fn extract_error_message(body: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        adapter_for, extract_error_message, join_url, normalize_turns, validate_request, ChatTurn,
-        GenerationRequest, ProviderError,
+        adapter_for, extract_error_message, join_url, multimodal_parts, normalize_turns,
+        validate_request, ChatTurn, GenerationRequest, ProviderError,
     };
+    use crate::attachments::{AttachmentKind, StagedAttachment};
     use mesa_core::{MessageRole, ThinkingLevel};
 
     fn turn(role: MessageRole, content: &str) -> ChatTurn {
@@ -214,7 +352,52 @@ mod tests {
             turns: Vec::new(),
             session_id: "session-1".to_owned(),
             extra_headers: Vec::new(),
+            attachments: Vec::new(),
         }
+    }
+
+    fn video_attachment(path: &str) -> StagedAttachment {
+        StagedAttachment {
+            id: "v1".to_owned(),
+            name: "clip.mp4".to_owned(),
+            mime: "video/mp4".to_owned(),
+            size_bytes: 8,
+            guest_path: "/workspace/clip.mp4".to_owned(),
+            local_path: path.to_owned(),
+            thumbnail: String::new(),
+            kind: AttachmentKind::Video,
+        }
+    }
+
+    #[test]
+    fn empty_attachments_add_no_parts_or_notes() {
+        let parts = multimodal_parts("gemini", "gemini-test", &[]);
+        assert!(parts.note.is_empty());
+        assert!(parts.images.is_empty());
+        assert!(parts.videos.is_empty());
+        assert!(!parts.has_binary());
+    }
+
+    #[test]
+    fn videos_are_noted_when_they_cannot_be_sent_natively() {
+        let parts = multimodal_parts("openai", "gpt-4o", &[video_attachment("missing.mp4")]);
+        assert!(parts.videos.is_empty());
+        assert!(parts.note.contains("keyframes advised"));
+        assert!(parts.note.contains("clip.mp4"));
+        let parts = multimodal_parts("gemini", "gemini-test", &[video_attachment("missing.mp4")]);
+        assert!(parts.videos.is_empty());
+        assert!(parts.note.contains("could not be read"));
+    }
+
+    #[test]
+    fn gemini_video_is_inlined_only_within_the_base64_ceiling() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("clip.mp4");
+        std::fs::write(&path, b"12345678").expect("video bytes");
+        let path = path.to_string_lossy().into_owned();
+        let parts = multimodal_parts("gemini", "gemini-test", &[video_attachment(&path)]);
+        assert_eq!(parts.videos.len(), 1);
+        assert!(parts.note.is_empty());
     }
 
     #[test]

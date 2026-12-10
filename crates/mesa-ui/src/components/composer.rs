@@ -1,7 +1,7 @@
-//! Pinned composer: growing text entry, tool activity and a send/stop action.
+//! Pinned composer: attachments, visible queue, and a send/stop/steer action.
 
 use dioxus::prelude::*;
-use mesa_proto::{ClientBody, MessageStatus};
+use mesa_proto::{AttachmentSummary, ClientBody, MessageStatus, QueuedItemSummary};
 
 use crate::app_model::AppModel;
 use crate::bridge;
@@ -31,8 +31,35 @@ pub fn Composer(app: Signal<AppModel>, overlay: Signal<Overlay>) -> Element {
         .unwrap_or_default();
     let text = draft.read().clone();
     let blank = text.trim().is_empty();
+    let slash = slash_token(&text);
+    let matches: Vec<mesa_proto::SkillSummary> = match slash.as_deref() {
+        Some(token) => app
+            .read()
+            .skills
+            .iter()
+            .filter(|skill| skill.enabled)
+            .filter(|skill| {
+                skill.slug.contains(token)
+                    || skill.name.to_ascii_lowercase().contains(&token.to_ascii_lowercase())
+            })
+            .take(8)
+            .cloned()
+            .collect(),
+        None => Vec::new(),
+    };
+    let queue = app.read().queue.clone();
+    let attachments = app.read().attachments.clone();
     rsx! {
         div { class: "composer",
+            if !queue.is_empty() {
+                QueueStrip { items: queue }
+            }
+            if !attachments.is_empty() {
+                AttachmentStrip { items: attachments }
+            }
+            if !matches.is_empty() {
+                SlashPicker { matches, slash, draft }
+            }
             textarea {
                 id: "{INPUT_ID}",
                 class: "composer-input",
@@ -45,12 +72,39 @@ pub fn Composer(app: Signal<AppModel>, overlay: Signal<Overlay>) -> Element {
                 },
             }
             div { class: "composer-row",
-                // The level itself lives once, in the top model dropdown.
+                AttachmentMenu {}
                 if !activity.is_empty() {
                     span {
                         class: "thinking-pill active",
                         title: "Tool activity",
                         span { class: "thinking-activity", "{activity}" }
+                    }
+                }
+                if generating {
+                    button {
+                        class: "btn ghost",
+                        r#type: "button",
+                        title: "Queue for after this turn",
+                        disabled: blank,
+                        onclick: move |_| queue_message(app, draft),
+                        "Queue"
+                    }
+                    button {
+                        class: "btn ghost",
+                        r#type: "button",
+                        title: "Send as steering instruction",
+                        disabled: blank,
+                        onclick: move |_| steer_message(app, draft),
+                        "Steer"
+                    }
+                } else {
+                    button {
+                        class: "btn ghost",
+                        r#type: "button",
+                        title: "Run as parallel CLI sections",
+                        disabled: blank,
+                        onclick: move |_| start_sectioned(app, draft),
+                        "Sections"
                     }
                 }
                 div { style: "flex: 1 1 auto" }
@@ -73,36 +127,289 @@ pub fn Composer(app: Signal<AppModel>, overlay: Signal<Overlay>) -> Element {
     }
 }
 
+/// Skill completions for a trailing `/<prefix>` token.
+#[component]
+fn SlashPicker(
+    matches: Vec<mesa_proto::SkillSummary>,
+    slash: Option<String>,
+    mut draft: Signal<String>,
+) -> Element {
+    rsx! {
+        div { class: "slash-picker",
+            for skill in matches {
+                button {
+                    key: "{skill.slug}",
+                    class: "slash-item",
+                    r#type: "button",
+                    onclick: {
+                        let click_token = slash.clone();
+                        let slug = skill.slug.clone();
+                        move |_| {
+                            let mut current = draft.read().clone();
+                            if let Some(token) = click_token.as_ref() {
+                                let at = current.rfind('/').unwrap_or(current.len());
+                                let mut end = (at + token.len() + 1).min(current.len());
+                                while end > at && !current.is_char_boundary(end) {
+                                    end -= 1;
+                                }
+                                current.replace_range(at..end, &format!("/{} ", slug));
+                            }
+                            draft.set(current);
+                            bridge::autosize_textarea(INPUT_ID);
+                        }
+                    },
+                    span { class: "slash-name", "/{skill.slug}" }
+                    span { class: "slash-desc", "{skill.name}" }
+                }
+            }
+        }
+    }
+}
+
+/// Staged file chips; tapping one removes it before the next send.
+#[component]
+fn AttachmentStrip(items: Vec<AttachmentSummary>) -> Element {
+    rsx! {
+        div { class: "attachment-strip",
+            for item in items {
+                button {
+                    key: "{item.id}",
+                    class: "attachment-chip",
+                    r#type: "button",
+                    title: "Remove attachment",
+                    onclick: move |_| bridge::send_body(ClientBody::RemoveAttachment {
+                        id: item.id.clone(),
+                    }),
+                    if !item.thumbnail.is_empty() {
+                        img {
+                            class: "attachment-thumb",
+                            alt: "{item.name}",
+                            src: "data:image/jpeg;base64,{item.thumbnail}",
+                        }
+                    }
+                    span { class: "attachment-name", "{item.name}" }
+                }
+            }
+        }
+    }
+}
+
+/// One pending turn with edit, reorder and cancel controls.
+#[component]
+fn QueueStrip(items: Vec<QueuedItemSummary>) -> Element {
+    rsx! {
+        div { class: "queue-strip",
+            for (index, item) in items.into_iter().enumerate() {
+                div { key: "{item.id}", class: "queue-item",
+                    span { class: "queue-index", "{index + 1}" }
+                    span { class: "queue-text", "{item.text}" }
+                    button {
+                        class: "btn ghost",
+                        r#type: "button",
+                        title: "Move earlier",
+                        onclick: {
+                            let session_id = item.session_id.clone();
+                            let queue_id = item.id.clone();
+                            move |_| bridge::send_body(ClientBody::ReorderQueuedMessage {
+                                session_id: session_id.clone(),
+                                queue_id: queue_id.clone(),
+                                up: true,
+                            })
+                        },
+                        "↑"
+                    }
+                    button {
+                        class: "btn ghost",
+                        r#type: "button",
+                        title: "Move later",
+                        onclick: {
+                            let session_id = item.session_id.clone();
+                            let queue_id = item.id.clone();
+                            move |_| bridge::send_body(ClientBody::ReorderQueuedMessage {
+                                session_id: session_id.clone(),
+                                queue_id: queue_id.clone(),
+                                up: false,
+                            })
+                        },
+                        "↓"
+                    }
+                    button {
+                        class: "btn ghost",
+                        r#type: "button",
+                        title: "Cancel",
+                        onclick: {
+                            let session_id = item.session_id.clone();
+                            let queue_id = item.id.clone();
+                            move |_| bridge::send_body(ClientBody::CancelQueuedMessage {
+                                session_id: session_id.clone(),
+                                queue_id: queue_id.clone(),
+                            })
+                        },
+                        "×"
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Photo, document and live-screenshot entry points.
+#[component]
+fn AttachmentMenu() -> Element {
+    rsx! {
+        details { class: "attach-menu",
+            summary { title: "Add attachment", "+" }
+            div { class: "attach-menu-items",
+                button {
+                    class: "btn ghost",
+                    r#type: "button",
+                    onclick: move |_| bridge::send_body(ClientBody::PickMedia),
+                    "Photo / video"
+                }
+                button {
+                    class: "btn ghost",
+                    r#type: "button",
+                    onclick: move |_| bridge::send_body(ClientBody::PickFile),
+                    "Document"
+                }
+                button {
+                    class: "btn ghost",
+                    r#type: "button",
+                    onclick: move |_| bridge::send_body(ClientBody::CaptureScreenAttachment),
+                    "Live screenshot"
+                }
+            }
+        }
+    }
+}
+
 fn cancel_generation(app: Signal<AppModel>) {
     let session_id = app.read().active_session_id.clone().unwrap_or_default();
     bridge::send_body(ClientBody::CancelGeneration { session_id });
 }
 
-fn submit_message(app: Signal<AppModel>, mut overlay: Signal<Overlay>, mut draft: Signal<String>) {
-    let text = draft.read().trim().to_owned();
-    if text.is_empty() {
+fn submit_message(
+    app: Signal<AppModel>,
+    mut overlay: Signal<Overlay>,
+    mut draft: Signal<String>,
+) {
+    let Some(fields) = turn_fields(&app, &draft, Some(&mut overlay)) else {
         return;
-    }
-    let state = app.read();
-    if state.selection.model_id.is_empty() {
-        drop(state);
-        overlay.set(Overlay::ModelPicker);
-        return;
-    }
-    let session_id = state.active_session_id.clone().unwrap_or_default();
-    let provider_id = state.selection.provider_id.clone();
-    let model_id = state.selection.model_id.clone();
-    let thinking = state.thinking;
-    drop(state);
-
-    bridge::send_body(ClientBody::SendUserMessage {
-        session_id,
-        text,
-        provider_id,
-        model_id,
-        thinking_level: thinking,
+    };
+    bridge::send_body(ClientBody::SendTurn {
+        session_id: fields.session_id,
+        text: fields.text,
+        provider_id: fields.provider_id,
+        model_id: fields.model_id,
+        thinking_level: fields.thinking,
+        attachment_ids: fields.attachment_ids,
     });
     draft.set(String::new());
     bridge::autosize_textarea(INPUT_ID);
     bridge::scroll_chat_to_bottom(SCROLLER_ID);
+}
+
+/// Queue the draft behind the active turn so the visible queue is reachable.
+fn queue_message(app: Signal<AppModel>, mut draft: Signal<String>) {
+    let Some(fields) = turn_fields(&app, &draft, None) else {
+        return;
+    };
+    bridge::send_body(ClientBody::QueueUserMessage {
+        session_id: fields.session_id,
+        text: fields.text,
+        provider_id: fields.provider_id,
+        model_id: fields.model_id,
+        thinking_level: fields.thinking,
+        attachment_ids: fields.attachment_ids,
+    });
+    draft.set(String::new());
+    bridge::autosize_textarea(INPUT_ID);
+}
+
+/// Send the draft as a parallel sectioned turn on the selected CLI harness.
+fn start_sectioned(app: Signal<AppModel>, mut draft: Signal<String>) {
+    let Some(fields) = turn_fields(&app, &draft, None) else {
+        return;
+    };
+    bridge::send_body(ClientBody::StartSectionedTurn {
+        session_id: fields.session_id,
+        prompt: fields.text,
+        provider_id: fields.provider_id,
+        model_id: fields.model_id,
+        section_count: 4,
+    });
+    draft.set(String::new());
+}
+
+fn steer_message(app: Signal<AppModel>, mut draft: Signal<String>) {
+    let Some(fields) = turn_fields(&app, &draft, None) else {
+        return;
+    };
+    bridge::send_body(ClientBody::SteerGeneration {
+        session_id: fields.session_id,
+        text: fields.text,
+        queue_id: None,
+        provider_id: fields.provider_id,
+        model_id: fields.model_id,
+        thinking_level: fields.thinking,
+        attachment_ids: fields.attachment_ids,
+    });
+    draft.set(String::new());
+    bridge::autosize_textarea(INPUT_ID);
+}
+
+/// Common draft/model/attachment fields, or `None` when the model is unset.
+struct TurnFields {
+    session_id: String,
+    text: String,
+    provider_id: String,
+    model_id: String,
+    thinking: mesa_proto::ThinkingLevel,
+    attachment_ids: Vec<String>,
+}
+
+fn turn_fields(
+    app: &Signal<AppModel>,
+    draft: &Signal<String>,
+    mut overlay: Option<&mut Signal<Overlay>>,
+) -> Option<TurnFields> {
+    let text = draft.read().trim().to_owned();
+    if text.is_empty() {
+        return None;
+    }
+    let state = app.read();
+    if state.selection.model_id.is_empty() {
+        if let Some(overlay) = overlay.as_mut() {
+            overlay.set(Overlay::ModelPicker);
+        }
+        return None;
+    }
+    Some(TurnFields {
+        session_id: state.active_session_id.clone().unwrap_or_default(),
+        text,
+        provider_id: state.selection.provider_id.clone(),
+        model_id: state.selection.model_id.clone(),
+        thinking: state.thinking,
+        attachment_ids: state
+            .attachments
+            .iter()
+            .map(|row| row.id.clone())
+            .collect(),
+    })
+}
+
+/// The active `/<prefix>` token at the end of the draft, when the slash is at
+/// the start of the input or follows whitespace. An empty prefix opens the full
+/// installed-skills list.
+fn slash_token(text: &str) -> Option<String> {
+    let at = text.rfind('/')?;
+    let before = text[..at].chars().next_back();
+    if before.is_some_and(|ch| !ch.is_whitespace()) {
+        return None;
+    }
+    let tail = &text[at + 1..];
+    if tail.chars().any(char::is_whitespace) {
+        return None;
+    }
+    Some(tail.to_owned())
 }

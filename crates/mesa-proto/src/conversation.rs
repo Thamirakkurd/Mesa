@@ -235,6 +235,9 @@ pub struct ProjectSummary {
     pub default_branch: String,
     pub created_at_ms: u64,
     pub last_opened_at_ms: u64,
+    /// `None` inherits the global setting; `Some(false/true)` overrides it.
+    #[serde(default)]
+    pub auto_commit: Option<bool>,
 }
 
 /// Lightweight session row used by lists and snapshots.
@@ -384,6 +387,78 @@ pub struct McpTestResult {
     pub tool_count: u32,
     /// Concise, non-secret diagnostic (transport status or failure class).
     pub detail: String,
+}
+
+/// Non-secret metadata for one installed `SKILL.md` skill.
+///
+/// `has_scripts`/`has_references` are derived from the on-disk folder, not the
+/// SQLite row, so the sheet can show which optional folders exist.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkillSummary {
+    pub slug: String,
+    pub name: String,
+    pub description: String,
+    pub category: String,
+    pub source_url: String,
+    pub enabled: bool,
+    pub has_scripts: bool,
+    pub has_references: bool,
+}
+
+/// One curated, one-tap-installable skill from the Discover catalog.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CatalogSkill {
+    pub slug: String,
+    pub name: String,
+    pub description: String,
+    pub category: String,
+}
+
+/// Full inspected contents of one installed skill; no credentials are included.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkillDetail {
+    pub slug: String,
+    pub raw_markdown: String,
+    pub scripts: Vec<String>,
+    pub references: Vec<String>,
+}
+
+/// Stable category chip labels of the Skills Hub Discover tab.
+pub const SKILL_CATEGORIES: [&str; 6] = [
+    "All",
+    "UI & Motion",
+    "Rust",
+    "Android",
+    "Debugging",
+    "Artifacts",
+];
+
+/// Non-secret status of one guest developer tool inside Ubuntu PRoot.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DevToolInfo {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub installed: bool,
+    pub version: String,
+    pub busy: bool,
+}
+
+/// One locally stored backup archive.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BackupFile {
+    pub name: String,
+    pub path: String,
+    pub size_bytes: u64,
+    pub created_ms: u64,
+}
+
+/// Non-secret result of one restore operation.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RestoreReport {
+    pub sessions: u32,
+    pub skills: u32,
+    pub safety_backup: String,
 }
 
 /// Guest git operation requested from the Git sheet.
@@ -767,7 +842,9 @@ pub fn group_harness_models(entries: &[HarnessModelEntry]) -> Vec<GroupedHarness
         }
     }
     for group in &mut groups {
-        group.variants.sort_by_key(|variant| level_rank(&variant.level));
+        group
+            .variants
+            .sort_by_key(|variant| level_rank(&variant.level));
     }
     groups
 }
@@ -1023,6 +1100,36 @@ pub struct Notice {
     pub text: String,
 }
 
+/// Non-diff summary of one completed agent turn in a Git-backed project.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TurnCheckpointSummary {
+    pub message_id: String,
+    pub session_id: String,
+    pub files_changed: u32,
+    pub insertions: u32,
+    pub deletions: u32,
+    pub auto_commit_sha: String,
+    pub reverted: bool,
+}
+
+/// One file's bounded unified diff for the mobile diff sheet.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiffFile {
+    pub path: String,
+    pub status: String,
+    pub insertions: u32,
+    pub deletions: u32,
+    pub hunks: Vec<String>,
+    pub truncated: bool,
+}
+
+/// Full bounded diff payload for one agent turn.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TurnDiff {
+    pub message_id: String,
+    pub files: Vec<DiffFile>,
+}
+
 /// Authoritative Phase 1 state for cold-start attach and renderer reattach.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppSnapshot {
@@ -1052,6 +1159,18 @@ pub struct AppSnapshot {
     pub is_dev_flavor: bool,
     /// Non-secret MCP registry rows (secret entries carry only their slot).
     pub mcp_servers: Vec<McpServerConfig>,
+    /// Non-secret installed skill metadata (no inline SKILL.md body).
+    pub skills: Vec<SkillSummary>,
+    /// Curated one-tap skill catalog for the Discover tab.
+    pub skill_catalog: Vec<CatalogSkill>,
+    /// Non-secret status of the seven guest developer tools.
+    pub dev_tools: Vec<DevToolInfo>,
+    /// Global "auto-commit after turn" default.
+    pub auto_commit_global: bool,
+    /// Per-message Git checkpoint summaries for the current session.
+    pub checkpoints: Vec<TurnCheckpointSummary>,
+    /// Recent parallel sectioned turns for the current session.
+    pub sectioned_runs: Vec<SectionedRunSummary>,
 }
 
 /// Coalesced text/thinking delta for an in-flight assistant turn.
@@ -1080,4 +1199,143 @@ pub struct MessagePage {
     pub session_id: String,
     pub messages: Vec<ChatMessage>,
     pub has_more: bool,
+}
+
+/// One pending turn in a session's visible composer queue.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QueuedItemSummary {
+    pub id: String,
+    pub session_id: String,
+    pub text: String,
+    pub attachment_count: u32,
+}
+
+/// Non-secret composer chip for one staged attachment.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AttachmentSummary {
+    pub id: String,
+    pub name: String,
+    pub kind: String,
+    pub size_bytes: u64,
+    /// Small base64 JPEG preview; empty for files without an image decoder.
+    pub thumbnail: String,
+}
+
+/// One GitHub Actions workflow run shown in the CI sheet.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CiRun {
+    pub id: String,
+    pub workflow: String,
+    pub conclusion: String,
+    pub branch: String,
+    pub html_url: String,
+    pub created_at_ms: u64,
+    pub failed: bool,
+}
+
+/// Non-secret CI watcher state; the token never leaves the daemon.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CiStatus {
+    pub runs: Vec<CiRun>,
+    pub last_checked_ms: u64,
+    pub watching: bool,
+    pub error: String,
+}
+
+/// Lifecycle of one sectioned turn.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SectionedRunStatus {
+    #[default]
+    Running,
+    Merging,
+    Completed,
+    Failed,
+    Cancelled,
+}
+
+impl SectionedRunStatus {
+    /// Stable lowercase wire label used in SQLite.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Running => "running",
+            Self::Merging => "merging",
+            Self::Completed => "completed",
+            Self::Failed => "failed",
+            Self::Cancelled => "cancelled",
+        }
+    }
+
+    /// Parse the lowercase label stored in SQLite.
+    pub fn parse(raw: &str) -> Self {
+        match raw {
+            "merging" => Self::Merging,
+            "completed" => Self::Completed,
+            "failed" => Self::Failed,
+            "cancelled" => Self::Cancelled,
+            _ => Self::Running,
+        }
+    }
+}
+
+/// Lifecycle of one parallel section inside a sectioned turn.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SectionStatus {
+    #[default]
+    Pending,
+    Running,
+    Completed,
+    Failed,
+    Cancelled,
+}
+
+impl SectionStatus {
+    /// Stable lowercase wire label used in SQLite.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Running => "running",
+            Self::Completed => "completed",
+            Self::Failed => "failed",
+            Self::Cancelled => "cancelled",
+        }
+    }
+
+    /// Parse the lowercase label stored in SQLite.
+    pub fn parse(raw: &str) -> Self {
+        match raw {
+            "running" => Self::Running,
+            "completed" => Self::Completed,
+            "failed" => Self::Failed,
+            "cancelled" => Self::Cancelled,
+            _ => Self::Pending,
+        }
+    }
+}
+
+/// One parallel section of a sectioned turn.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SectionSummary {
+    pub id: String,
+    pub run_id: String,
+    pub session_id: String,
+    pub title: String,
+    pub status: SectionStatus,
+    pub output: String,
+    pub error: String,
+    pub provider_id: String,
+    pub model_id: String,
+}
+
+/// One sectioned turn with its sections and merged output.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SectionedRunSummary {
+    pub id: String,
+    pub session_id: String,
+    pub prompt: String,
+    pub status: SectionedRunStatus,
+    pub sections: Vec<SectionSummary>,
+    pub merged_output: String,
+    pub created_at_ms: u64,
 }

@@ -1,7 +1,12 @@
 //! Single actor task that owns chat and PTY state for one daemon.
 
 mod app_ops;
+mod attach_ops;
+mod backup_ops;
+mod checkpoint_ops;
+mod ci_ops;
 mod gen_ops;
+mod queue_ops;
 mod git_ops;
 mod handlers;
 mod harness_gen_ops;
@@ -10,9 +15,13 @@ mod harness_status;
 mod health;
 mod mcp_ops;
 mod models_ops;
+mod notify_ops;
 mod pilot_ops;
 mod project_ops;
+mod section_ops;
 mod shell_ops;
+mod skill_ops;
+mod tools_ops;
 mod ubuntu_ops;
 mod update_ops;
 
@@ -21,16 +30,19 @@ use std::sync::mpsc::Sender as StdSender;
 use std::sync::Arc;
 
 use mesa_proto::{
-    AppearanceMode, GitResult, HarnessId, HarnessInfo, HarnessLog, HarnessModelEntry,
-    McpTestResult, RootfsProgress, ShizukuStatus, UpdateStatus, SHELL_STREAM_ID,
+    AppearanceMode, CiRun, DevToolInfo, GitResult, HarnessId, HarnessInfo, HarnessLog,
+    HarnessModelEntry, McpTestResult, QueuedItemSummary, RootfsProgress, SectionedRunSummary,
+    ShizukuStatus, ThinkingLevel, TurnCheckpointSummary, UpdateStatus, SHELL_STREAM_ID,
 };
 use tokio::sync::mpsc::{self, Receiver, UnboundedReceiver, UnboundedSender};
 use tokio::time::{interval_at, Instant, MissedTickBehavior};
 use tokio_util::sync::CancellationToken;
 
+use crate::attachments::StagedAttachment;
 use crate::chat::ChatFlood;
 use crate::config::{
-    CHAT_TICK, PROC_SCAN_INTERVAL, PTY_TICK, REAP_INTERVAL, SHELL_READ_CHUNK, STATS_TICK,
+    CHAT_TICK, CI_POLL_INTERVAL, PROC_SCAN_INTERVAL, PTY_TICK, REAP_INTERVAL, SHELL_READ_CHUNK,
+    STATS_TICK,
 };
 use crate::generation::GenEvent;
 use crate::procmon::{clk_tck, online_cpus, CpuMeter, ProcScanner, TreeSummary};
@@ -68,6 +80,13 @@ pub enum SessionCmd {
         scope: String,
         ok: bool,
         text: String,
+    },
+    /// A SAF-picked file was copied into app-private storage by the shell.
+    FilePicked {
+        request_id: String,
+        path: String,
+        name: String,
+        mime: String,
     },
     Shutdown,
 }
@@ -109,6 +128,33 @@ pub struct Session {
     harness_prefs: harness_ops::HarnessPrefs,
     /// Persisted Dark/Light/System palette replayed in every snapshot.
     appearance: AppearanceMode,
+    /// Non-secret status of the seven guest developer tools.
+    dev_tools: Vec<DevToolInfo>,
+    /// Global auto-commit-after-turn default from `app_meta`.
+    auto_commit_global: bool,
+    /// Checkpoint summaries for the active session.
+    checkpoints: Vec<TurnCheckpointSummary>,
+    /// Visible per-session send queue.
+    queued: HashMap<String, Vec<QueuedTurn>>,
+    /// Steering turns waiting for the interrupted generation to finalize.
+    pending_steer: HashMap<String, QueuedTurn>,
+    /// Staged attachment chips shared by the composer and the next turn.
+    attachments: Vec<StagedAttachment>,
+    /// Attachments consumed by the next `GenerationRequest`.
+    pending_turn_attachments: Vec<StagedAttachment>,
+    /// Pending host file pick: `(request_id, "media" | "file")`.
+    pending_pick: Option<(String, String)>,
+    next_queue_id: u64,
+    /// Non-secret GitHub Actions watcher state.
+    ci: mesa_proto::CiStatus,
+    /// `owner/repo` currently watched, empty when disabled.
+    ci_repository: String,
+    /// Guards against overlapping CI polls from control bodies and the tick.
+    ci_inflight: bool,
+    /// Live sectioned turns keyed by run id.
+    section_runs: HashMap<String, SectionedRunSummary>,
+    /// Guest git context and project repo retained for section merges.
+    section_git: HashMap<String, (crate::git::checkpoint::GitContext, std::path::PathBuf)>,
     /// Latest Shizuku/`mesa-pilot` bridge status.
     shizuku: ShizukuStatus,
     /// Whether a `mesa-pilot` tool call was running at the last poll.
@@ -188,12 +234,62 @@ pub(crate) enum AuxEvent {
     ShizukuStatus(ShizukuStatus),
     /// Result of a background MCP connection/tool-count probe.
     McpTestResult(McpTestResult),
+    /// Result of a background developer-tools probe/install.
+    DevToolsProbed(Vec<DevToolInfo>),
+    DevToolInstalled { id: String, ok: bool },
+    /// Detached video preparation finished: renamed chip plus staged frames.
+    VideoPrepared {
+        id: String,
+        name: String,
+        frames: Vec<StagedAttachment>,
+    },
+    /// Result of a detached GitHub Actions poll.
+    CiFetched {
+        result: Result<Vec<CiRun>, String>,
+        previous_failures: usize,
+    },
+}
+
+/// Git state captured before one agent turn begins editing files.
+#[derive(Debug, Clone)]
+pub(super) struct PendingCheckpoint {
+    pub(super) project_id: String,
+    pub(super) project_dir: std::path::PathBuf,
+    pub(super) pre_ref: String,
+}
+
+/// One pending turn in the visible composer queue.
+#[derive(Debug, Clone)]
+pub(super) struct QueuedTurn {
+    pub(super) id: String,
+    pub(super) session_id: String,
+    pub(super) text: String,
+    pub(super) provider_id: String,
+    pub(super) model_id: String,
+    pub(super) thinking_level: ThinkingLevel,
+    pub(super) attachments: Vec<StagedAttachment>,
+}
+
+impl QueuedTurn {
+    /// Non-secret wire summary for the composer queue strip.
+    pub(super) fn to_summary(&self) -> QueuedItemSummary {
+        QueuedItemSummary {
+            id: self.id.clone(),
+            session_id: self.session_id.clone(),
+            text: self.text.clone(),
+            attachment_count: self.attachments.len() as u32,
+        }
+    }
 }
 
 /// Mutable state for one in-flight assistant turn, owned by the actor.
 pub(super) struct LiveGen {
     pub(super) session_id: String,
     pub(super) provider_id: String,
+    pub(super) prompt_hint: String,
+    pub(super) checkpoint: Option<PendingCheckpoint>,
+    /// Set when this generation belongs to a parallel sectioned turn.
+    pub(super) section_run_id: Option<String>,
     pub(super) content: String,
     pub(super) thinking: String,
     pub(super) pending_text: String,
@@ -238,6 +334,20 @@ impl Session {
             harness_urls: HashMap::new(),
             harness_prefs,
             appearance: AppearanceMode::default(),
+            dev_tools: Vec::new(),
+            auto_commit_global: false,
+            checkpoints: Vec::new(),
+            queued: HashMap::new(),
+            pending_steer: HashMap::new(),
+            attachments: Vec::new(),
+            pending_turn_attachments: Vec::new(),
+            pending_pick: None,
+            next_queue_id: 0,
+            ci: mesa_proto::CiStatus::default(),
+            ci_repository: String::new(),
+            ci_inflight: false,
+            section_runs: HashMap::new(),
+            section_git: HashMap::new(),
             shizuku,
             pilot_active,
             http: None,
@@ -273,12 +383,14 @@ impl Session {
         let mut stats_tick = interval_at(Instant::now() + STATS_TICK, STATS_TICK);
         let mut proc_tick = interval_at(Instant::now() + PROC_SCAN_INTERVAL, PROC_SCAN_INTERVAL);
         let mut reap_tick = interval_at(Instant::now() + REAP_INTERVAL, REAP_INTERVAL);
+        let mut ci_tick = interval_at(Instant::now() + CI_POLL_INTERVAL, CI_POLL_INTERVAL);
         for tick in [
             &mut chat_tick,
             &mut pty_tick,
             &mut stats_tick,
             &mut proc_tick,
             &mut reap_tick,
+            &mut ci_tick,
         ] {
             tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
         }
@@ -299,12 +411,16 @@ impl Session {
         // SQLite is authoritative; only a fresh database imports legacy JSON.
         self.load_harness_prefs().await;
         self.load_appearance().await;
+        self.load_auto_commit().await;
         // The cached model list keeps the picker populated before the first
         // quiet `agy models` probe returns.
         self.load_harness_models().await;
         // Reconcile harness configs with the authoritative registry before the
         // first CLI turn, dropping any stale Mesa-managed entries.
         self.sync_mcp_configs().await;
+        self.sync_skill_configs().await;
+        // Populate the developer-tools panel from the guest on cold start.
+        self.refresh_dev_tools().await;
         // Shizuku may already be connected on a cold start; one background
         // probe lets the built-in server auto-enable without a manual check.
         self.check_shizuku();
@@ -331,6 +447,9 @@ impl Session {
                     Some(SessionCmd::HostNotice { scope, ok, text }) => {
                         self.on_host_notice(&scope, ok, text).await;
                     }
+                    Some(SessionCmd::FilePicked { request_id, path, name, mime }) => {
+                        self.on_file_picked(&request_id, &path, &name, &mime).await;
+                    }
                     Some(SessionCmd::Shutdown) | None => {
                         self.finalize_all_generations_cancelled().await;
                         self.stop_shell("daemon shutdown").await;
@@ -355,6 +474,7 @@ impl Session {
                 }
                 _ = proc_tick.tick() => self.on_proc_tick().await,
                 _ = reap_tick.tick() => self.on_reap_tick().await,
+                _ = ci_tick.tick() => self.on_ci_tick(),
                 // Disabled while the ring cannot hold a whole chunk: the reader
                 // thread then blocks and kernel PTY backpressure applies.
                 out = next_shell_output(&mut self.shell),

@@ -6,18 +6,36 @@
 
 use dioxus::prelude::*;
 use mesa_proto::{
-    auth_required_harness, ClientBody, HarnessOp, MessageRole, MessageStatus, AUTH_REQUIRED_PREFIX,
+    auth_required_harness, ClientBody, HarnessOp, MessageRole, MessageStatus,
+    TurnCheckpointSummary, AUTH_REQUIRED_PREFIX,
 };
 
-use crate::app_model::MessageView;
+use crate::app_model::{AppModel, MessageView};
 use crate::bridge;
 use crate::chat::TailView;
 use crate::components::overlay::Overlay;
 
+/// Bounded data for the inline checkpoint pill; ids are pre-cloned so each
+/// event closure owns its own value.
+struct PillData {
+    files: u32,
+    insertions: u32,
+    deletions: u32,
+    reverted: bool,
+    diff_id: String,
+    revert_id: String,
+}
+
 /// A single message row, keyed by its persisted id so a turn keeps its
 /// identity across snapshots, deltas and renderer reattach.
 #[component]
-pub fn MessageRow(view: MessageView, overlay: Signal<Overlay>) -> Element {
+pub fn MessageRow(
+    mut app: Signal<AppModel>,
+    view: MessageView,
+    mut overlay: Signal<Overlay>,
+    checkpoint: Option<TurnCheckpointSummary>,
+) -> Element {
+    let mut confirming = use_signal(|| false);
     let key = view.msg.id.clone();
     let is_user = view.msg.role == MessageRole::User;
     let class = if is_user {
@@ -30,8 +48,67 @@ pub fn MessageRow(view: MessageView, overlay: Signal<Overlay>) -> Element {
     } else {
         assistant_content(&view, overlay)
     };
+    let pill = checkpoint
+        .filter(|row| row.files_changed > 0)
+        .map(|row| PillData {
+            files: row.files_changed,
+            insertions: row.insertions,
+            deletions: row.deletions,
+            reverted: row.reverted,
+            diff_id: row.message_id.clone(),
+            revert_id: row.message_id,
+        });
     rsx! {
-        div { key: "{key}", class: "{class}", {inner} }
+        div { key: "{key}", class: "{class}",
+            {inner}
+            if let Some(pill) = pill {
+                div { class: "checkpoint-pill",
+                    span { "{pill.files} files · +{pill.insertions} / -{pill.deletions}" }
+                    button {
+                        class: "btn ghost",
+                        r#type: "button",
+                        onclick: move |_| {
+                            // Drop the previous turn's diff before requesting the
+                            // new one so the sheet can never show stale hunks.
+                            app.write().turn_diff = None;
+                            bridge::send_body(ClientBody::LoadTurnDiff {
+                                message_id: pill.diff_id.clone(),
+                            });
+                            overlay.set(Overlay::Diff);
+                        },
+                        "Diff"
+                    }
+                    if pill.reverted {
+                        span { class: "status-badge", "Reverted" }
+                    } else if confirming() {
+                        button {
+                            class: "btn danger",
+                            r#type: "button",
+                            onclick: move |_| {
+                                confirming.set(false);
+                                bridge::send_body(ClientBody::RevertTurnCheckpoint {
+                                    message_id: pill.revert_id.clone(),
+                                });
+                            },
+                            "Confirm revert"
+                        }
+                        button {
+                            class: "btn ghost",
+                            r#type: "button",
+                            onclick: move |_| confirming.set(false),
+                            "Cancel"
+                        }
+                    } else {
+                        button {
+                            class: "btn ghost",
+                            r#type: "button",
+                            onclick: move |_| confirming.set(true),
+                            "Revert"
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 

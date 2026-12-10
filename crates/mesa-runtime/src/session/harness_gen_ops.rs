@@ -3,10 +3,13 @@
 //! Both CLIs run as native ARM64 binaries inside the Ubuntu PRoot guest. Mesa
 //! only relays their NDJSON deltas; it implements no tool loop of its own.
 
+use std::path::Path;
+
 use mesa_proto::{HarnessId, HarnessState};
 use tokio::sync::oneshot;
 
 use super::Session;
+use crate::attachments::{guest_path_for, StagedAttachment};
 use crate::conv_writer::ConvCmd;
 use crate::harness::{self, HarnessRun};
 
@@ -37,9 +40,19 @@ impl Session {
         let Some(harness) = HarnessId::parse(provider_id) else {
             return;
         };
+        // Chips claimed for this turn must not leak into the next one.
+        let attachments = std::mem::take(&mut self.pending_turn_attachments);
+        let footer = self.attachment_footer(&attachments).await;
+        let mut prompt = text.to_owned();
+        if !footer.is_empty() {
+            prompt.push_str("\n\n");
+            prompt.push_str(&footer);
+        }
         let info = &self.harnesses[index(harness)];
+        let not_installed = !info.accepts_turns()
+            && (!info.installed || info.state == HarnessState::NotInstalled);
         if !info.accepts_turns() {
-            let error = if !info.installed || info.state == HarnessState::NotInstalled {
+            let error = if not_installed {
                 format!(
                     "{} is not installed. Open Providers & Models to install it.",
                     label(harness)
@@ -68,7 +81,12 @@ impl Session {
             return;
         };
         let model = selected_harness_model(model_id, &prefs.model_override);
+        let checkpoint = self.begin_checkpoint(assistant_id).await;
         let token = self.insert_live_gen(assistant_id, session_id, provider_id);
+        if let Some(gen) = self.gens.get_mut(assistant_id) {
+            gen.prompt_hint = text.to_owned();
+            gen.checkpoint = checkpoint;
+        }
         let run = HarnessRun {
             id: harness,
             message_id: assistant_id.to_owned(),
@@ -77,12 +95,30 @@ impl Session {
             launcher,
             workspace: Some(self.shared.workspace_root()),
             guest_cwd,
-            prompt: text.to_owned(),
+            prompt,
             model,
             permission_mode: prefs.permission_mode,
             resume,
         };
         tokio::spawn(harness::run(run));
+    }
+
+    /// Reference staged chips by guest path; the CLI reads them itself.
+    async fn attachment_footer(&self, attachments: &[StagedAttachment]) -> String {
+        if attachments.is_empty() {
+            return String::new();
+        }
+        let project = self.active_project_dir().await.unwrap_or_default();
+        let mut lines = vec!["[Attached files]".to_owned()];
+        for item in attachments {
+            let file = Path::new(&item.local_path)
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy();
+            let relative = format!(".mesa/attachments/{file}");
+            lines.push(format!("- {}: {}", item.name, guest_path_for(&project, &relative)));
+        }
+        lines.join("\n")
     }
 
     /// Read the persisted CLI id used for Claude's `--resume` or agy's

@@ -97,7 +97,7 @@ fn ProjectSwitcher(app: Signal<AppModel>, overlay: Signal<Overlay>) -> Element {
             span { class: "model-chevron", if expanded() { "▴" } else { "▾" } }
         }
         button {
-            class: "btn drawer-new project-create-toggle",
+            class: "btn drawer-new",
             r#type: "button",
             onclick: move |_| {
                 creating.set(true);
@@ -308,6 +308,24 @@ fn DrawerFoot(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Element {
                 r#type: "button",
                 onclick: move |_| overlay.set(Overlay::Settings),
                 "Providers & Models"
+            }
+            button {
+                class: "drawer-link",
+                r#type: "button",
+                onclick: move |_| overlay.set(Overlay::Skills),
+                "Skills Hub"
+            }
+            button {
+                class: "drawer-link",
+                r#type: "button",
+                onclick: move |_| overlay.set(Overlay::Ci),
+                "CI Watcher"
+            }
+            button {
+                class: "drawer-link",
+                r#type: "button",
+                onclick: move |_| overlay.set(Overlay::Sections),
+                "Sectioned Mode"
             }
             button {
                 class: "drawer-link",

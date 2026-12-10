@@ -14,4 +14,10 @@ pub enum Overlay {
     Diagnostics,
     Git,
     McpServers,
+    Skills,
+    DevTools,
+    Backup,
+    Diff,
+    Ci,
+    Sections,
 }

@@ -10,7 +10,7 @@ use rusqlite::{params, OptionalExtension, Row, TransactionBehavior};
 use crate::error::StoreError;
 
 use super::schema::{
-    DELETE_MCP_SERVER, SELECT_MCP_SERVER_BUILTIN, SELECT_MCP_SERVERS, TOGGLE_MCP_SERVER,
+    DELETE_MCP_SERVER, SELECT_MCP_SERVERS, SELECT_MCP_SERVER_BUILTIN, TOGGLE_MCP_SERVER,
     UPSERT_MCP_SERVER,
 };
 use super::SqliteStore;

@@ -41,9 +41,11 @@ impl Session {
             .map(|config| self.provider_info(config))
             .collect();
         let pilot = self.shared.pilot();
+        let (skills, skill_catalog) = self.skill_snapshot(&data.skills);
+        let active_session = data.active_session_id.clone();
         let snapshot = AppSnapshot {
             sessions: data.sessions,
-            active_session_id: data.active_session_id,
+            active_session_id: active_session.clone(),
             messages,
             has_more_messages: data.has_more_messages,
             providers,
@@ -60,8 +62,18 @@ impl Session {
             pilot_active: pilot.is_active(),
             is_dev_flavor: self.shared.is_dev_flavor(),
             mcp_servers: self.mark_mcp_secrets(data.mcp_servers),
+            skills,
+            skill_catalog,
+            dev_tools: self.dev_tools.clone(),
+            auto_commit_global: data.auto_commit_global,
+            checkpoints: data.checkpoints,
+            sectioned_runs: data.sectioned_runs,
         };
         self.emit(DaemonBody::AppSnapshot(snapshot)).await;
+        // A freshly attached WebView starts with empty composer state: replay
+        // the authoritative queue and chip strip alongside the snapshot.
+        self.emit_queue(&active_session).await;
+        self.emit_attachments().await;
     }
 
     /// Dispatch a Phase 1 control body; Spike 1/2 bodies are handled elsewhere.
@@ -110,6 +122,46 @@ impl Session {
             | ClientBody::DeleteMcpServer { .. }
             | ClientBody::SetMcpSecret { .. }
             | ClientBody::TestMcpServer { .. }) => self.on_mcp_command(command).await,
+            command @ (ClientBody::InstallCatalogSkill { .. }
+            | ClientBody::CreateCustomSkill { .. }
+            | ClientBody::ImportSkillFromUrl { .. }
+            | ClientBody::ToggleSkill { .. }
+            | ClientBody::UpdateSkill { .. }
+            | ClientBody::UninstallSkill { .. }
+            | ClientBody::InspectSkill { .. }) => self.on_skill_command(command).await,
+            command @ (ClientBody::RefreshDevTools | ClientBody::InstallDevTool { .. }) => {
+                self.on_devtools_command(command).await;
+            }
+            command @ (ClientBody::ExportBackup
+            | ClientBody::ListBackups
+            | ClientBody::RestoreBackup { .. }
+            | ClientBody::SaveBackupCopy { .. }
+            | ClientBody::PickBackupFile) => self.on_backup_command(command).await,
+            command @ (ClientBody::SetAutoCommitGlobal { .. }
+            | ClientBody::SetProjectAutoCommit { .. }
+            | ClientBody::LoadTurnDiff { .. }
+            | ClientBody::RevertTurnCheckpoint { .. }) => {
+                self.on_checkpoint_command(command).await;
+            }
+            command @ (ClientBody::SendTurn { .. }
+            | ClientBody::QueueUserMessage { .. }
+            | ClientBody::EditQueuedMessage { .. }
+            | ClientBody::ReorderQueuedMessage { .. }
+            | ClientBody::CancelQueuedMessage { .. }
+            | ClientBody::SteerGeneration { .. }) => self.on_queue_command(command).await,
+            command @ (ClientBody::PickMedia
+            | ClientBody::PickFile
+            | ClientBody::RemoveAttachment { .. }
+            | ClientBody::CaptureScreenAttachment) => self.on_attachment_command(command).await,
+            command @ (ClientBody::WatchCi { .. }
+            | ClientBody::CheckCi) => self.on_ci_command(command).await,
+            command @ (ClientBody::SendNotification { .. }
+            | ClientBody::ClearNotifications) => self.on_notify_command(command).await,
+            ClientBody::AutoInstallShizuku => {
+                let _ = self.shared.transport.host_request("install_shizuku", "");
+            }
+            command @ (ClientBody::StartSectionedTurn { .. }
+            | ClientBody::CancelSectionedRun { .. }) => self.on_section_command(command).await,
             other => self.on_conversation_command(other).await,
         }
     }

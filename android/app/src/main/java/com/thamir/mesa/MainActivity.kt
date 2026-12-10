@@ -1,6 +1,7 @@
 package com.thamir.mesa
 
 import android.Manifest
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
@@ -20,14 +21,22 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.ActivityResultLauncher
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import android.net.Uri
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.webkit.WebViewAssetLoader
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.io.IOException
+import java.util.concurrent.Executors
 
 class MainActivity : ComponentActivity() {
     private var webView: WebView? = null
@@ -37,9 +46,51 @@ class MainActivity : ComponentActivity() {
     private lateinit var portBridge: PortBridge
     private lateinit var insets: InsetsBridge
     private lateinit var monitor: FrameMonitor
+    private lateinit var pickBackup: ActivityResultLauncher<Array<String>>
+    private lateinit var pickMedia: ActivityResultLauncher<Array<String>>
+    private lateinit var pickFile: ActivityResultLauncher<Array<String>>
+    private lateinit var saveBackup: ActivityResultLauncher<String>
+    private var pendingExportPath: String? = null
+    private var pendingPickId: String? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        pickMedia = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            val id = pendingPickId
+            pendingPickId = null
+            if (uri != null && id != null) IO_EXECUTOR.execute { stagePicked(id, uri) }
+        }
+        pickFile = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            val id = pendingPickId
+            pendingPickId = null
+            if (uri != null && id != null) IO_EXECUTOR.execute { stagePicked(id, uri) }
+        }
+        pickBackup = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            if (uri != null) IO_EXECUTOR.execute { stagePicked(PICK_BACKUP_REQUEST_ID, uri) }
+        }
+        saveBackup =
+            registerForActivityResult(ActivityResultContracts.CreateDocument("application/gzip")) {
+                uri ->
+                val source = pendingExportPath
+                pendingExportPath = null
+                if (uri != null && source != null) {
+                    IO_EXECUTOR.execute { copyOutBackup(source, uri) }
+                }
+            }
+        onBackPressedDispatcher.addCallback(
+            this,
+            object : OnBackPressedCallback(true) {
+                override fun handleOnBackPressed() {
+                    webView?.evaluateJavascript("window.mesaBack && window.mesaBack()") { result ->
+                        if (result?.contains("true") != true) {
+                            isEnabled = false
+                            onBackPressedDispatcher.onBackPressed()
+                            isEnabled = true
+                        }
+                    } ?: finish()
+                }
+            },
+        )
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
@@ -65,6 +116,23 @@ class MainActivity : ComponentActivity() {
                 "install_update" -> runOnUiThread { UpdateInstaller.install(this, payload) }
                 "open_url" -> runOnUiThread { openExternalUrl(payload) }
                 "set_theme" -> runOnUiThread { applyAppearance(payload) }
+                "pick_backup" -> runOnUiThread {
+                    pendingExportPath = null
+                    pickBackup.launch(arrayOf("application/gzip", "*/*"))
+                }
+                "pick_media", "pick_file" -> runOnUiThread {
+                    pendingPickId = payload.ifEmpty { "media" }
+                    val types = if (kind == "pick_media") {
+                        arrayOf("image/*", "video/*")
+                    } else {
+                        arrayOf("*/*")
+                    }
+                    if (kind == "pick_media") pickMedia.launch(types) else pickFile.launch(types)
+                }
+                "export_file" -> runOnUiThread { requestBackupCopy(payload) }
+                // "notify" and "clear_notifications" are handled in
+                // MesaService.onHostRequest so they survive a destroyed Activity.
+                "install_shizuku" -> runOnUiThread { openShizukuInstall() }
                 else -> Log.i(TAG, "unhandled host request: $kind")
             }
         }
@@ -108,6 +176,29 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /** Open the store listing for Shizuku; the daemon never downloads code. */
+    private fun openShizukuInstall() {
+        val uri = Uri.parse("market://details?id=moe.shizuku.privileged.api")
+        val intent = Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        try {
+            startActivity(intent)
+        } catch (err: ActivityNotFoundException) {
+            val web = Intent(
+                Intent.ACTION_VIEW,
+                Uri.parse("https://play.google.com/store/apps/details?id=moe.shizuku.privileged.api"),
+            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            try {
+                if (web.resolveActivity(packageManager) != null) {
+                    startActivity(web)
+                } else {
+                    Log.w(TAG, "no store or browser can open the Shizuku link")
+                }
+            } catch (err: ActivityNotFoundException) {
+                Log.w(TAG, "Shizuku install link could not be opened")
+            }
+        }
+    }
+
     /** Open an allow-listed sign-in URL in a Custom Tab; no token is proxied. */
     private fun openExternalUrl(payload: String) {
         val uri = try {
@@ -132,6 +223,125 @@ class MainActivity : ComponentActivity() {
             Log.w(TAG, "open_url failed: ${err.javaClass.simpleName}")
         }
     }
+
+    /** Resolve a SAF path only when it stays inside app-private backups. */
+    private fun canonicalBackupPath(path: String): String? {
+        if (path.isBlank()) return null
+        val canonical = try {
+            File(path).canonicalPath
+        } catch (err: IOException) {
+            return null
+        }
+        val allowed = try {
+            File(filesDir, "backups").canonicalPath + File.separator
+        } catch (err: IOException) {
+            return null
+        }
+        return if (canonical.startsWith(allowed)) canonical else null
+    }
+
+    /** Only backups inside app-private storage may be exported through SAF. */
+    private fun requestBackupCopy(payload: String) {
+        // canonicalPath does realpath I/O; keep it off the UI thread.
+        IO_EXECUTOR.execute {
+            val source = canonicalBackupPath(payload)
+            if (source == null) {
+                Log.w(TAG, "export_file blocked outside backups folder")
+                return@execute
+            }
+            runOnUiThread {
+                pendingExportPath = source
+                saveBackup.launch(safeName(File(source).name))
+            }
+        }
+    }
+
+    /**
+     * Copy a SAF document into app-private storage. Called on IO_EXECUTOR,
+     * never on the UI thread; both native bridges are thread-safe.
+     */
+    private fun stagePicked(requestId: String, uri: Uri) {
+        val backupPick = requestId == PICK_BACKUP_REQUEST_ID
+        val scope = if (backupPick) "backup" else "files"
+        val folder = File(filesDir, if (backupPick) "backups" else "staged")
+        if (!folder.mkdirs() && !folder.isDirectory) {
+            MesaNative.nativeReportHostNotice(scope, false, "Cannot stage picked file")
+            return
+        }
+        val name = safeName(uri.lastPathSegment ?: "picked")
+        // The Rust on_file_picked path restores immediately whenever the id
+        // starts with "backup", and has no pending-restore handler for any
+        // other id. Stage this archive as a local backup instead: the sheet's
+        // Restore -> Confirm restore two-tap gate then still applies.
+        val dest = if (backupPick) {
+            File(folder, "mesa-backup-picked-${System.currentTimeMillis()}.gz")
+        } else {
+            File(folder, "pick-$requestId-$name")
+        }
+        try {
+            val copied = copyStream(uri, dest, MAX_PICK_BYTES)
+            if (copied > MAX_PICK_BYTES) {
+                dest.delete()
+                MesaNative.nativeReportHostNotice(scope, false, "Picked file is too large")
+                return
+            }
+            if (backupPick) {
+                // No FilePicked JNI here: it cannot surface a pending restore
+                // and would consume an unrelated pending media/file pick.
+                MesaNative.nativeReportHostNotice(
+                    "backup",
+                    true,
+                    "Backup imported - tap Refresh, then Restore to confirm",
+                )
+            } else {
+                val mime = contentResolver.getType(uri) ?: "application/octet-stream"
+                MesaNative.nativeOnFilePicked(requestId, dest.absolutePath, name, mime)
+            }
+        } catch (err: IOException) {
+            dest.delete()
+            Log.w(TAG, "pick failed: ${err.javaClass.simpleName}")
+            MesaNative.nativeReportHostNotice(scope, false, "Could not read picked file")
+        }
+    }
+
+    /** Stream a SAF document into `dest`, returning its size; no parsing here. */
+    private fun copyStream(uri: Uri, dest: File, limit: Long): Long {
+        val input = contentResolver.openInputStream(uri)
+            ?: throw IOException("no input stream")
+        var total = 0L
+        input.use { source ->
+            FileOutputStream(dest).use { out ->
+                val buffer = ByteArray(64 * 1024)
+                while (true) {
+                    val read = source.read(buffer)
+                    if (read < 0) break
+                    total += read.toLong()
+                    if (total > limit) return total
+                    out.write(buffer, 0, read)
+                }
+            }
+        }
+        return total
+    }
+
+    /** Copy an allow-listed local backup to the SAF destination URI. */
+    private fun copyOutBackup(sourcePath: String, uri: Uri) {
+        val source = canonicalBackupPath(sourcePath) ?: return
+        try {
+            FileInputStream(File(source)).use { input ->
+                val output = contentResolver.openOutputStream(uri)
+                    ?: throw IOException("no output stream")
+                output.use { input.copyTo(it, 64 * 1024) }
+            }
+            MesaNative.nativeReportHostNotice("backup", true, "Backup copy saved")
+        } catch (err: IOException) {
+            Log.w(TAG, "export copy failed: ${err.javaClass.simpleName}")
+            MesaNative.nativeReportHostNotice("backup", false, "Could not save backup copy")
+        }
+    }
+
+    private fun safeName(raw: String): String =
+        raw.replace(Regex("[^A-Za-z0-9._-]"), "_").take(120).ifEmpty { "picked" }
 
     private fun buildWebView() {
         val view = WebView(this)
@@ -267,5 +477,12 @@ class MainActivity : ComponentActivity() {
         private const val THEME_SYSTEM = "system"
         private const val MAX_ATTACH_RETRIES = 50
         private const val RETRY_DELAY_MS = 100L
+        private const val MAX_PICK_BYTES = 100L * 1024 * 1024
+        // Deliberately not "backup*": Rust restores those immediately on pick.
+        private const val PICK_BACKUP_REQUEST_ID = "picked_backup"
+
+        private val IO_EXECUTOR = Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "mesa-saf-io").apply { isDaemon = true }
+        }
     }
 }

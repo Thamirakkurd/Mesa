@@ -65,6 +65,15 @@ object MesaNative {
     @JvmStatic
     external fun nativeSetProviderKey(providerId: String, apiKey: String): Boolean
 
+    /** Report an SAF-picked file that the shell copied into app storage. */
+    @JvmStatic
+    external fun nativeOnFilePicked(
+        requestId: String,
+        path: String,
+        name: String,
+        mime: String,
+    ): Boolean
+
     /** Blocks until teardown finishes (up to ~3 s); never call on the main thread. */
     @JvmStatic
     external fun nativeStopSessions(): Int

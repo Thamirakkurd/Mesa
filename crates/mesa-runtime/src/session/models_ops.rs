@@ -98,6 +98,30 @@ impl Session {
                 self.emit(DaemonBody::McpTestResult(result)).await;
                 return;
             }
+            AuxEvent::DevToolsProbed(tools) => {
+                self.on_devtool_result(tools).await;
+                return;
+            }
+            AuxEvent::DevToolInstalled { id, ok } => {
+                self.on_devtool_installed(&id, ok).await;
+                return;
+            }
+            AuxEvent::VideoPrepared { id, name, frames } => {
+                let index = self.attachments.iter().position(|row| row.id == id);
+                if let Some(index) = index {
+                    self.attachments[index].name = name;
+                    self.attachments.extend(frames);
+                    self.emit_attachments().await;
+                }
+                return;
+            }
+            AuxEvent::CiFetched {
+                result,
+                previous_failures,
+            } => {
+                self.on_ci_fetched(result, previous_failures).await;
+                return;
+            }
             event @ (AuxEvent::HarnessLoginUrl { .. }
             | AuxEvent::HarnessLog(_)
             | AuxEvent::HarnessInstallFinished { .. }

@@ -150,7 +150,7 @@ fn sample_session() -> SessionSummary {
 fn fresh_store_reaches_current_version() {
     let store = SqliteStore::open_in_memory().unwrap();
     assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
-    assert_eq!(SCHEMA_VERSION, 8);
+    assert_eq!(SCHEMA_VERSION, 11);
 }
 
 #[test]
@@ -234,4 +234,39 @@ fn harness_prefs_round_trip_accept_edits_and_auto() {
             pref("claude", "bypassPermissions", "opus"),
         ]
     );
+}
+
+#[test]
+fn sectioned_runs_and_sections_round_trip() {
+    use mesa_proto::{SectionStatus, SectionSummary, SectionedRunStatus, SectionedRunSummary};
+
+    let mut store = SqliteStore::open_in_memory().unwrap();
+    let run = SectionedRunSummary {
+        id: "run-1".to_owned(),
+        session_id: "session-1".to_owned(),
+        prompt: "Investigate".to_owned(),
+        status: SectionedRunStatus::Running,
+        sections: Vec::new(),
+        merged_output: String::new(),
+        created_at_ms: now_ms(),
+    };
+    store.upsert_sectioned_run(&run, now_ms()).unwrap();
+    let section = SectionSummary {
+        id: "sec-1".to_owned(),
+        run_id: run.id.clone(),
+        session_id: run.session_id.clone(),
+        title: "Review logs".to_owned(),
+        status: SectionStatus::Completed,
+        output: "clean".to_owned(),
+        error: String::new(),
+        provider_id: "cli-claude".to_owned(),
+        model_id: "sonnet".to_owned(),
+    };
+    store.upsert_section(&section).unwrap();
+    let rows = store.list_sectioned_runs("session-1").unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].status, SectionedRunStatus::Running);
+    assert_eq!(rows[0].sections.len(), 1);
+    assert_eq!(rows[0].sections[0].status, SectionStatus::Completed);
+    assert_eq!(rows[0].sections[0].output, "clean");
 }

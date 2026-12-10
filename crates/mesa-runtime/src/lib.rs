@@ -6,11 +6,15 @@
 //! the exact same daemon logic through the `Transport` trait without any JVM
 //! present.
 
+pub mod attachments;
+pub mod backup;
 pub mod bootstrap;
 pub mod chat;
+pub mod ci;
 pub mod config;
 pub mod conv_writer;
 pub mod daemon;
+pub mod devtools;
 pub mod error;
 pub mod generation;
 pub mod git;
@@ -23,9 +27,11 @@ pub mod procmon;
 pub mod provider;
 pub mod pty;
 pub mod rootfs;
+pub mod sectioned;
 pub mod session;
 pub mod shared;
 pub mod shell;
+pub mod skills;
 pub mod stats;
 pub mod transport;
 pub mod ubuntu;

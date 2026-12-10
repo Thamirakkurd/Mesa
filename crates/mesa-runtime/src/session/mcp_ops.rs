@@ -69,11 +69,7 @@ impl Session {
         if builtin {
             self.conv(ConvCmd::SetMeta {
                 key: PILOT_DISABLED_META_KEY.to_owned(),
-                value: if enabled {
-                    None
-                } else {
-                    Some("1".to_owned())
-                },
+                value: if enabled { None } else { Some("1".to_owned()) },
             });
         }
         self.sync_mcp_configs().await;
@@ -249,11 +245,7 @@ impl Session {
             key: PILOT_DISABLED_META_KEY.to_owned(),
             reply,
         });
-        let value = receiver
-            .await
-            .ok()
-            .and_then(|result| result.ok())
-            .flatten();
+        let value = receiver.await.ok().and_then(|result| result.ok()).flatten();
         value.is_some()
     }
 }

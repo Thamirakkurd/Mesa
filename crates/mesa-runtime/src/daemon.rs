@@ -79,7 +79,7 @@ impl MesaDaemon {
         let last_os_exit_at =
             AtomicU64::new(shared.last_os_exit().map_or(0, |reason| reason.at_ms));
 
-        let (writer_tx, writer_handle) = spawn_writer(store)?;
+        let (writer_tx, writer_handle) = spawn_writer(store, db_path.to_path_buf())?;
         // Provider streams use reqwest/hyper, which need Tokio's IO driver in
         // addition to timers; without it a generation cannot open a socket.
         let runtime = Builder::new_multi_thread()
@@ -197,6 +197,16 @@ impl MesaDaemon {
         self.cmd_tx
             .send(SessionCmd::HostNotice { scope, ok, text })
             .is_ok()
+    }
+
+    /// Forward a SAF-picked file's staged app-private path to the actor.
+    pub fn report_file_picked(&self, request_id: String, path: String, name: String, mime: String) {
+        let _ = self.cmd_tx.send(SessionCmd::FilePicked {
+            request_id,
+            path,
+            name,
+            mime,
+        });
     }
 
     /// Mirror the latest Kotlin host lifecycle flags into the HUD.

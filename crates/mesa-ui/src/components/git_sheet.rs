@@ -43,6 +43,10 @@ pub fn GitSheet(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Element 
             )
         })
         .collect();
+    let auto_mode = projects
+        .iter()
+        .find(|project| project.id == project_id)
+        .and_then(|project| project.auto_commit);
     let has_project = !project_id.is_empty();
 
     rsx! {
@@ -62,6 +66,7 @@ pub fn GitSheet(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Element 
                 }
             }
             GitPatSection { has_pat, pat }
+            GitAutoCommit { auto_mode, project_id: project_id.clone() }
             if !has_project {
                 p { class: "field-warn",
                     "General has no repository. Select a project, or use Clone — \
@@ -109,6 +114,40 @@ pub fn GitSheet(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Element 
                 div { class: "diag-section",
                     h3 { class: "menu-group-title", "{output.op} — {status(output.ok)}" }
                     pre { class: "git-output", "{output.output}" }
+                }
+            }
+        }
+    }
+}
+
+/// Per-project auto-commit override; `None` inherits the global default.
+#[component]
+fn GitAutoCommit(auto_mode: Option<bool>, project_id: String) -> Element {
+    if project_id.is_empty() {
+        return rsx! {};
+    }
+    rsx! {
+        div { class: "git-auto-commit",
+            div { class: "menu-group-title", "Auto-commit after turn" }
+            div { class: "pill-row",
+                for (mode, label, active) in [
+                    (None, "Inherit", auto_mode.is_none()),
+                    (Some(true), "On", auto_mode == Some(true)),
+                    (Some(false), "Off", auto_mode == Some(false)),
+                ] {
+                    button {
+                        key: "{label}",
+                        class: if active { "level-pill on" } else { "level-pill" },
+                        r#type: "button",
+                        onclick: {
+                            let pid = project_id.clone();
+                            move |_| bridge::send_body(ClientBody::SetProjectAutoCommit {
+                                project_id: pid.clone(),
+                                mode,
+                            })
+                        },
+                        "{label}"
+                    }
                 }
             }
         }

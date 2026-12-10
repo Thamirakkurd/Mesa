@@ -101,6 +101,7 @@ fn sample_snapshot() -> AppSnapshot {
             default_branch: "main".to_owned(),
             created_at_ms: 1_700_000_000_000,
             last_opened_at_ms: 1_700_000_060_000,
+            auto_commit: None,
         }],
         active_project_id: Some("proj-1".to_owned()),
         rootfs: RootfsProgress {
@@ -138,28 +139,7 @@ fn sample_snapshot() -> AppSnapshot {
             login_url: String::new(),
             discovered_models: Vec::new(),
         }],
-        health: ProcHealth {
-            daemon_pid: 100,
-            shell_generation: 3,
-            shell_pid: 200,
-            shell_pgid: 200,
-            shell_alive: true,
-            shell_ready: true,
-            active_sessions: 1,
-            descendant_count: 8,
-            peak_descendants: 12,
-            tracer_count: 1,
-            tracee_count: 7,
-            zombie_count: 0,
-            unexpected_sigkills: 0,
-            bg_cpu_permille: 200,
-            host_page_size: 16_384,
-            no_seccomp: false,
-            ui_foreground: true,
-            fgs_active: true,
-            battery_exempt: true,
-            ..ProcHealth::default()
-        },
+        health: sample_health(),
         daemon_sha: "abc123def456".to_owned(),
         appearance: AppearanceMode::Dark,
         shizuku: ShizukuStatus {
@@ -171,25 +151,111 @@ fn sample_snapshot() -> AppSnapshot {
         },
         pilot_active: true,
         is_dev_flavor: false,
-        mcp_servers: vec![McpServerConfig {
-            id: "builtin-mesa-pilot".to_owned(),
-            name: "mesa-pilot".to_owned(),
-            transport: McpTransport::Stdio,
-            command: "/usr/local/bin/mesa-pilot".to_owned(),
-            args: Vec::new(),
-            url: String::new(),
-            env: vec![McpEnvEntry {
-                key: "MESA_TOKEN".to_owned(),
-                value: String::new(),
-                secret_slot: Some("mcp_secret:mesa_token".to_owned()),
-                has_secret: true,
-            }],
-            headers: Vec::new(),
+        mcp_servers: sample_mcp_servers(),
+        skills: vec![SkillSummary {
+            slug: "systematic-debugging".to_owned(),
+            name: "Systematic Debugging".to_owned(),
+            description: "Isolate a failure before changing code.".to_owned(),
+            category: "Debugging".to_owned(),
+            source_url: String::new(),
             enabled: true,
-            builtin: true,
-            project_id: None,
+            has_scripts: false,
+            has_references: true,
         }],
+        skill_catalog: vec![CatalogSkill {
+            slug: "systematic-debugging".to_owned(),
+            name: "Systematic Debugging".to_owned(),
+            description: "Isolate a failure before changing code.".to_owned(),
+            category: "Debugging".to_owned(),
+        }],
+        dev_tools: vec![DevToolInfo {
+            id: "gh".to_owned(),
+            name: "GitHub CLI".to_owned(),
+            description: "GitHub operations".to_owned(),
+            installed: true,
+            version: "2.60.0".to_owned(),
+            busy: false,
+        }],
+        auto_commit_global: false,
+        checkpoints: vec![TurnCheckpointSummary {
+            message_id: "m-1".to_owned(),
+            session_id: "session-1".to_owned(),
+            files_changed: 3,
+            insertions: 42,
+            deletions: 11,
+            auto_commit_sha: "deadbeef".to_owned(),
+            reverted: false,
+        }],
+        sectioned_runs: sample_sectioned_runs(),
     }
+}
+
+fn sample_mcp_servers() -> Vec<McpServerConfig> {
+    vec![McpServerConfig {
+        id: "builtin-mesa-pilot".to_owned(),
+        name: "mesa-pilot".to_owned(),
+        transport: McpTransport::Stdio,
+        command: "/usr/local/bin/mesa-pilot".to_owned(),
+        args: Vec::new(),
+        url: String::new(),
+        env: vec![McpEnvEntry {
+            key: "MESA_TOKEN".to_owned(),
+            value: String::new(),
+            secret_slot: Some("mcp_secret:mesa_token".to_owned()),
+            has_secret: true,
+        }],
+        headers: Vec::new(),
+        enabled: true,
+        builtin: true,
+        project_id: None,
+    }]
+}
+
+fn sample_health() -> ProcHealth {
+    ProcHealth {
+        daemon_pid: 100,
+        shell_generation: 3,
+        shell_pid: 200,
+        shell_pgid: 200,
+        shell_alive: true,
+        shell_ready: true,
+        active_sessions: 1,
+        descendant_count: 8,
+        peak_descendants: 12,
+        tracer_count: 1,
+        tracee_count: 7,
+        zombie_count: 0,
+        unexpected_sigkills: 0,
+        bg_cpu_permille: 200,
+        host_page_size: 16_384,
+        no_seccomp: false,
+        ui_foreground: true,
+        fgs_active: true,
+        battery_exempt: true,
+        ..ProcHealth::default()
+    }
+}
+
+fn sample_sectioned_runs() -> Vec<SectionedRunSummary> {
+    vec![SectionedRunSummary {
+        id: "run-1".to_owned(),
+        session_id: "session-1".to_owned(),
+        prompt: "Investigate the failure".to_owned(),
+        status: SectionedRunStatus::Completed,
+        sections: vec![SectionSummary {
+            id: "sec-1".to_owned(),
+            run_id: "run-1".to_owned(),
+            session_id: "session-1".to_owned(),
+            title: "Review logs".to_owned(),
+            status: SectionStatus::Completed,
+            output: "No errors".to_owned(),
+            error: String::new(),
+            provider_id: "cli-claude".to_owned(),
+            model_id: "sonnet".to_owned(),
+        }],
+        merged_output: "No errors".to_owned(),
+        created_at_ms: 1_704_164_645_000,
+    }]
 }
 
 #[test]
@@ -860,4 +926,228 @@ fn mcp_transport_and_secret_slots_round_trip() {
     roundtrip_daemon(DaemonBody::AppSnapshot(snapshot.clone()));
     assert_eq!(snapshot.mcp_servers.len(), 2);
     assert!(snapshot.mcp_servers[1].is_pilot());
+}
+
+#[test]
+fn devtools_and_backup_frames_round_trip_without_secrets() {
+    roundtrip_client(ClientBody::RefreshDevTools);
+    roundtrip_client(ClientBody::InstallDevTool {
+        id: "ffmpeg".to_owned(),
+    });
+    roundtrip_client(ClientBody::ExportBackup);
+    roundtrip_client(ClientBody::ListBackups);
+    roundtrip_client(ClientBody::RestoreBackup {
+        path: "/data/user/0/com.thamir.mesa/backups/mesa-backup-1.tar.gz".to_owned(),
+    });
+    roundtrip_client(ClientBody::SaveBackupCopy {
+        path: "/data/user/0/com.thamir.mesa/backups/mesa-backup-1.tar.gz".to_owned(),
+    });
+
+    roundtrip_daemon(DaemonBody::DevToolsUpdated(vec![DevToolInfo {
+        id: "rg".to_owned(),
+        name: "ripgrep".to_owned(),
+        description: "Fast search".to_owned(),
+        installed: true,
+        version: "14.1.0".to_owned(),
+        busy: false,
+    }]));
+    roundtrip_daemon(DaemonBody::BackupList(vec![BackupFile {
+        name: "mesa-backup-1.tar.gz".to_owned(),
+        path: "/data/backups/mesa-backup-1.tar.gz".to_owned(),
+        size_bytes: 4096,
+        created_ms: 1234,
+    }]));
+    roundtrip_daemon(DaemonBody::BackupExported(BackupFile {
+        name: "mesa-backup-1.tar.gz".to_owned(),
+        path: "/data/backups/mesa-backup-1.tar.gz".to_owned(),
+        size_bytes: 4096,
+        created_ms: 1234,
+    }));
+    roundtrip_daemon(DaemonBody::BackupRestored(RestoreReport {
+        sessions: 3,
+        skills: 2,
+        safety_backup: "/data/backups/pre-restore-1.db".to_owned(),
+    }));
+
+    let mut snapshot = sample_snapshot();
+    snapshot.dev_tools.push(DevToolInfo {
+        id: "jq".to_owned(),
+        name: "jq".to_owned(),
+        description: "JSON tool".to_owned(),
+        installed: false,
+        version: String::new(),
+        busy: true,
+    });
+    roundtrip_daemon(DaemonBody::AppSnapshot(snapshot));
+}
+
+#[test]
+fn checkpoint_and_diff_frames_round_trip() {
+    roundtrip_client(ClientBody::SetAutoCommitGlobal { enabled: true });
+    roundtrip_client(ClientBody::SetProjectAutoCommit {
+        project_id: "proj-1".to_owned(),
+        mode: Some(false),
+    });
+    roundtrip_client(ClientBody::LoadTurnDiff {
+        message_id: "m-1".to_owned(),
+    });
+    roundtrip_client(ClientBody::RevertTurnCheckpoint {
+        message_id: "m-1".to_owned(),
+    });
+    let summary = TurnCheckpointSummary {
+        message_id: "m-1".to_owned(),
+        session_id: "session-1".to_owned(),
+        files_changed: 2,
+        insertions: 7,
+        deletions: 3,
+        auto_commit_sha: "abc123".to_owned(),
+        reverted: false,
+    };
+    roundtrip_daemon(DaemonBody::TurnCheckpointUpdated(summary));
+    roundtrip_daemon(DaemonBody::TurnDiff(TurnDiff {
+        message_id: "m-1".to_owned(),
+        files: vec![DiffFile {
+            path: "src/main.rs".to_owned(),
+            status: "modified".to_owned(),
+            insertions: 2,
+            deletions: 1,
+            hunks: vec!["@@ -1,2 +1,3 @@\n context\n+new".to_owned()],
+            truncated: false,
+        }],
+    }));
+    let mut snapshot = sample_snapshot();
+    snapshot.auto_commit_global = true;
+    assert_eq!(snapshot.checkpoints.len(), 1);
+    assert!(snapshot.projects[0].auto_commit.is_none());
+    roundtrip_daemon(DaemonBody::AppSnapshot(snapshot));
+}
+
+#[test]
+fn queue_and_attachment_frames_round_trip() {
+    roundtrip_client(ClientBody::QueueUserMessage {
+        session_id: "session-1".to_owned(),
+        text: "Next turn".to_owned(),
+        provider_id: "anthropic".to_owned(),
+        model_id: "claude".to_owned(),
+        thinking_level: ThinkingLevel::Medium,
+        attachment_ids: vec!["att-1".to_owned()],
+    });
+    roundtrip_client(ClientBody::EditQueuedMessage {
+        session_id: "session-1".to_owned(),
+        queue_id: "q-1".to_owned(),
+        text: "Edited".to_owned(),
+    });
+    roundtrip_client(ClientBody::ReorderQueuedMessage {
+        session_id: "session-1".to_owned(),
+        queue_id: "q-1".to_owned(),
+        up: true,
+    });
+    roundtrip_client(ClientBody::CancelQueuedMessage {
+        session_id: "session-1".to_owned(),
+        queue_id: "q-1".to_owned(),
+    });
+    roundtrip_client(ClientBody::SteerGeneration {
+        session_id: "session-1".to_owned(),
+        text: "Actually, stop".to_owned(),
+        queue_id: None,
+        provider_id: "anthropic".to_owned(),
+        model_id: "claude".to_owned(),
+        thinking_level: ThinkingLevel::Low,
+        attachment_ids: Vec::new(),
+    });
+    roundtrip_client(ClientBody::PickMedia);
+    roundtrip_client(ClientBody::PickFile);
+    roundtrip_client(ClientBody::RemoveAttachment {
+        id: "att-1".to_owned(),
+    });
+    roundtrip_client(ClientBody::CaptureScreenAttachment);
+    roundtrip_daemon(DaemonBody::QueueUpdated {
+        session_id: "session-1".to_owned(),
+        items: vec![QueuedItemSummary {
+            id: "q-1".to_owned(),
+            session_id: "session-1".to_owned(),
+            text: "Next turn".to_owned(),
+            attachment_count: 1,
+        }],
+    });
+    roundtrip_daemon(DaemonBody::AttachmentsUpdated {
+        items: vec![AttachmentSummary {
+            id: "att-1".to_owned(),
+            name: "shot.jpg".to_owned(),
+            kind: "image".to_owned(),
+            size_bytes: 1024,
+            thumbnail: "AAAA".to_owned(),
+        }],
+    });
+}
+
+#[test]
+fn ci_and_notification_frames_round_trip() {
+    roundtrip_client(ClientBody::WatchCi {
+        enabled: true,
+        repository: "owner/repo".to_owned(),
+    });
+    roundtrip_client(ClientBody::CheckCi);
+    roundtrip_client(ClientBody::SendNotification {
+        title: "Mesa CI".to_owned(),
+        body: "build failed".to_owned(),
+    });
+    roundtrip_client(ClientBody::ClearNotifications);
+    roundtrip_client(ClientBody::AutoInstallShizuku);
+    let status = CiStatus {
+        watching: true,
+        runs: vec![CiRun {
+            id: "123".to_owned(),
+            workflow: "build".to_owned(),
+            conclusion: "failure".to_owned(),
+            branch: "main".to_owned(),
+            html_url: "https://github.com/owner/repo/actions/runs/123".to_owned(),
+            created_at_ms: 1_704_164_645_000,
+            failed: true,
+        }],
+        last_checked_ms: 1_704_164_645_000,
+        error: String::new(),
+    };
+    roundtrip_daemon(DaemonBody::CiStatus(status));
+}
+
+#[test]
+fn sectioned_frames_round_trip() {
+    roundtrip_client(ClientBody::StartSectionedTurn {
+        session_id: "session-1".to_owned(),
+        prompt: "- A\n- B".to_owned(),
+        provider_id: "cli-claude".to_owned(),
+        model_id: "sonnet".to_owned(),
+        section_count: 2,
+    });
+    roundtrip_client(ClientBody::CancelSectionedRun {
+        run_id: "run-1".to_owned(),
+    });
+    let snapshot = sample_snapshot();
+    assert_eq!(snapshot.sectioned_runs.len(), 1);
+    assert_eq!(snapshot.sectioned_runs[0].sections.len(), 1);
+    roundtrip_daemon(DaemonBody::AppSnapshot(snapshot));
+    roundtrip_daemon(DaemonBody::SectionedRunUpdated(SectionedRunSummary {
+        id: "run-2".to_owned(),
+        session_id: "session-1".to_owned(),
+        prompt: "Investigate".to_owned(),
+        status: SectionedRunStatus::Running,
+        sections: Vec::new(),
+        merged_output: String::new(),
+        created_at_ms: 7,
+    }));
+    roundtrip_daemon(DaemonBody::SectionUpdated {
+        run_id: "run-2".to_owned(),
+        section: SectionSummary {
+            id: "sec-2".to_owned(),
+            run_id: "run-2".to_owned(),
+            session_id: "session-1".to_owned(),
+            title: "Review".to_owned(),
+            status: SectionStatus::Completed,
+            output: "ok".to_owned(),
+            error: String::new(),
+            provider_id: "cli-claude".to_owned(),
+            model_id: "sonnet".to_owned(),
+        },
+    });
 }

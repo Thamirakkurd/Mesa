@@ -250,8 +250,8 @@ mod tests {
         assert_eq!(service.cached_snapshot(), Some(Vec::new()));
         service.set_app_id("com.thamir.mesa.dev");
         assert_eq!(service.app_id(), "com.thamir.mesa.dev");
-        let script = std::fs::read_to_string(super::rish::rish_path(dir.path()))
-            .expect("rish script");
+        let script =
+            std::fs::read_to_string(super::rish::rish_path(dir.path())).expect("rish script");
         assert!(script.contains("RISH_APPLICATION_ID=com.thamir.mesa.dev"));
         service.set_app_id("bad id;rm");
         assert_eq!(service.app_id(), "com.thamir.mesa.dev");

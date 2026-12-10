@@ -210,11 +210,7 @@ pub fn ModelPicker(mut overlay: Signal<Overlay>, app: Signal<AppModel>) -> Eleme
 }
 
 /// Plain rows for one provider, or for a harness without a model table.
-fn flat_rows(
-    models: &[String],
-    provider_id: &str,
-    selection: &ModelSelection,
-) -> Vec<HarnessRow> {
+fn flat_rows(models: &[String], provider_id: &str, selection: &ModelSelection) -> Vec<HarnessRow> {
     models
         .iter()
         .map(|model| HarnessRow {

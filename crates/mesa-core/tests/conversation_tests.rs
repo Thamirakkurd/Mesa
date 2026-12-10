@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use mesa_core::{
     new_id, AppearanceMode, ChatMessage, ConversationStore, HarnessModelEntry, McpEnvEntry,
     McpServerConfig, McpTransport, MessageFinal, MessageRole, MessageStatus, ProjectSummary,
-    ProviderConfig, SessionSummary, SqliteStore, Store, ThinkingLevel, INTERRUPTED_TEXT,
+    ProviderConfig, SessionSummary, SkillRow, SqliteStore, Store, ThinkingLevel, INTERRUPTED_TEXT,
     SCHEMA_VERSION,
 };
 use mesa_proto::PROVIDER_IDS;
@@ -123,6 +123,7 @@ fn project(id: &str, at_ms: u64) -> ProjectSummary {
         default_branch: "main".to_owned(),
         created_at_ms: at_ms,
         last_opened_at_ms: at_ms,
+        auto_commit: None,
     }
 }
 
@@ -216,7 +217,7 @@ fn deleting_a_project_nulls_its_session_links() {
 #[test]
 fn fresh_store_has_current_version_and_seeded_providers() {
     let store = SqliteStore::open_in_memory().unwrap();
-    assert_eq!(SCHEMA_VERSION, 8);
+    assert_eq!(SCHEMA_VERSION, 11);
     assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
     let configs = store.list_provider_configs().unwrap();
     let ids: Vec<_> = configs.iter().map(|c| c.provider_id.as_str()).collect();
@@ -579,7 +580,9 @@ fn builtin_mesa_pilot_is_seeded_and_cannot_be_deleted() {
     assert!(!pilot.enabled);
     assert_eq!(pilot.project_id, None);
 
-    assert!(store.toggle_mcp_server("builtin-mesa-pilot", true, 100).unwrap());
+    assert!(store
+        .toggle_mcp_server("builtin-mesa-pilot", true, 100)
+        .unwrap());
     assert!(store.list_mcp_servers().unwrap()[0].enabled);
     assert!(!store.delete_mcp_server("builtin-mesa-pilot").unwrap());
     assert_eq!(store.list_mcp_servers().unwrap().len(), 1);
@@ -626,13 +629,15 @@ fn mcp_server_crud_never_persists_a_secret_value() {
     assert!(!updated.enabled);
 
     assert!(store.toggle_mcp_server("mcp-a", true, 300).unwrap());
-    assert!(store
-        .list_mcp_servers()
-        .unwrap()
-        .iter()
-        .find(|row| row.id == "mcp-a")
-        .unwrap()
-        .enabled);
+    assert!(
+        store
+            .list_mcp_servers()
+            .unwrap()
+            .iter()
+            .find(|row| row.id == "mcp-a")
+            .unwrap()
+            .enabled
+    );
     assert!(store.delete_mcp_server("mcp-a").unwrap());
     assert!(!store.delete_mcp_server("mcp-a").unwrap());
     assert_eq!(store.list_mcp_servers().unwrap().len(), 1);
@@ -670,4 +675,31 @@ fn project_scoped_mcp_rows_cascade_and_reload() {
         .unwrap()
         .iter()
         .all(|row| row.id != "mcp-p"));
+}
+
+#[test]
+fn skills_crud_round_trips_metadata_without_a_body() {
+    let mut store = SqliteStore::open_in_memory().unwrap();
+    let skill = SkillRow {
+        slug: "systematic-debugging".to_owned(),
+        name: "Systematic Debugging".to_owned(),
+        description: "Isolate before editing.".to_owned(),
+        category: "Debugging".to_owned(),
+        source_url: "https://github.com/example/skill".to_owned(),
+        enabled: true,
+    };
+    store.save_skill(&skill, 100).unwrap();
+    let rows = store.list_skills().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0], skill);
+
+    // AppData carries the same metadata so a cold snapshot can build summaries.
+    let data = store.load_app_data(10, 10).unwrap();
+    assert_eq!(data.skills, vec![skill.clone()]);
+
+    assert!(store.toggle_skill(&skill.slug, false, 200).unwrap());
+    assert!(!store.list_skills().unwrap()[0].enabled);
+    assert!(!store.toggle_skill("unknown", true, 300).unwrap());
+    assert!(store.delete_skill(&skill.slug).unwrap());
+    assert!(store.list_skills().unwrap().is_empty());
 }

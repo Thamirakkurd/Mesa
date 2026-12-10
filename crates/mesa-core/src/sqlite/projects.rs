@@ -15,7 +15,7 @@ use super::SqliteStore;
 const ACTIVE_PROJECT_KEY: &str = "active_project_id";
 
 /// Raw column tuple of one `projects` row.
-type RawProject = (String, String, String, String, String, i64, i64);
+type RawProject = (String, String, String, String, String, i64, i64, Option<i64>);
 
 fn project_row(row: &Row<'_>) -> Result<RawProject, rusqlite::Error> {
     Ok((
@@ -26,11 +26,12 @@ fn project_row(row: &Row<'_>) -> Result<RawProject, rusqlite::Error> {
         row.get(4)?,
         row.get(5)?,
         row.get(6)?,
+        row.get(7)?,
     ))
 }
 
 fn decode_project(raw: RawProject) -> ProjectSummary {
-    let (id, name, root_path, git_remote, default_branch, created, opened) = raw;
+    let (id, name, root_path, git_remote, default_branch, created, opened, auto_commit) = raw;
     ProjectSummary {
         id,
         name,
@@ -39,6 +40,7 @@ fn decode_project(raw: RawProject) -> ProjectSummary {
         default_branch,
         created_at_ms: created as u64,
         last_opened_at_ms: opened as u64,
+        auto_commit: auto_commit.map(|value| value != 0),
     }
 }
 
@@ -61,6 +63,7 @@ impl SqliteStore {
                 project.default_branch.as_str(),
                 project.created_at_ms as i64,
                 project.last_opened_at_ms as i64,
+                project.auto_commit.map(i64::from),
             ],
         )?;
         tx.commit()?;

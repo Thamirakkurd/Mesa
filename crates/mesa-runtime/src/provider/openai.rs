@@ -3,12 +3,13 @@
 //! Covers OpenAI itself plus OpenRouter, DeepSeek, Groq and local servers: a
 //! custom `base_url` is the only difference between those deployments.
 
-use mesa_core::ThinkingLevel;
+use mesa_core::{MessageRole, ThinkingLevel};
 use serde_json::{json, Value};
 
 use super::{
-    extract_error_message, join_url, token_u32, validate_request, ChatTurn, GenerationRequest,
-    HttpRequestSpec, ProviderAdapter, ProviderError, SseEvent, StreamEvent, StreamParser,
+    extract_error_message, join_url, multimodal_parts, token_u32, validate_request, ChatTurn,
+    GenerationRequest, HttpRequestSpec, ProviderAdapter, ProviderError, SseEvent, StreamEvent,
+    StreamParser,
 };
 
 /// Adapter for `POST /chat/completions` on any compatible endpoint.
@@ -19,10 +20,34 @@ pub struct OpenAiCompatibleAdapter;
 #[derive(Debug, Clone, Copy, Default)]
 pub struct OpenAiParser;
 
-fn message_values(turns: &[ChatTurn]) -> Vec<Value> {
+fn message_values(turns: &[ChatTurn], request: &GenerationRequest) -> Vec<Value> {
+    let parts = multimodal_parts(&request.provider_id, &request.model, &request.attachments);
+    let last = turns
+        .iter()
+        .rposition(|turn| turn.role == MessageRole::User)
+        .unwrap_or(usize::MAX);
     turns
         .iter()
-        .map(|t| json!({"role": t.role.as_str(), "content": t.content}))
+        .enumerate()
+        .map(|(index, turn)| {
+            let text = if index == last && !parts.note.is_empty() {
+                format!("{}\n\n{}", turn.content, parts.note)
+            } else {
+                turn.content.clone()
+            };
+            if index == last && !parts.images.is_empty() {
+                let mut content = vec![json!({ "type": "text", "text": text })];
+                for (mime, data) in &parts.images {
+                    content.push(json!({
+                        "type": "image_url",
+                        "image_url": { "url": format!("data:{mime};base64,{data}") },
+                    }));
+                }
+                json!({ "role": turn.role.as_str(), "content": content })
+            } else {
+                json!({ "role": turn.role.as_str(), "content": text })
+            }
+        })
         .collect()
 }
 
@@ -39,7 +64,7 @@ impl ProviderAdapter for OpenAiCompatibleAdapter {
             "model": req.model,
             "stream": true,
             "stream_options": { "include_usage": true },
-            "messages": message_values(&req.turns),
+            "messages": message_values(&req.turns, req),
         });
         if req.thinking != ThinkingLevel::Off {
             body["reasoning_effort"] = json!(req.thinking.as_str());
@@ -129,6 +154,7 @@ mod tests {
             turns: vec![ChatTurn::new(MessageRole::User, "hello")],
             session_id: "session-1".to_owned(),
             extra_headers: Vec::new(),
+            attachments: Vec::new(),
         }
     }
 

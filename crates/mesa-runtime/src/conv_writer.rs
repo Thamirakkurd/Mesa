@@ -7,7 +7,8 @@
 use mesa_core::{
     now_ms, AppData, AppearanceMode, ChatMessage, ConversationStore, HarnessModelEntry,
     HarnessPrefRow, McpServerConfig, MessageFinal, MessagePageData, ProjectSummary, ProviderConfig,
-    SessionSummary, StoreError, ThinkingLevel,
+    SectionSummary, SectionedRunSummary, SessionSummary, SkillRow, StoreError, ThinkingLevel,
+    TurnCheckpointSummary,
 };
 use tokio::sync::oneshot;
 
@@ -17,6 +18,7 @@ use crate::config::{APP_MESSAGE_LIMIT, APP_SESSION_LIMIT, PAGE_LIMIT};
 pub struct GenerationContext {
     pub history: Vec<ChatMessage>,
     pub provider: Option<ProviderConfig>,
+    pub skills: Vec<SkillRow>,
 }
 
 /// Commands drained by the writer thread for the Phase 1 app state.
@@ -106,6 +108,10 @@ pub enum ConvCmd {
     LoadAppearance {
         reply: oneshot::Sender<Result<AppearanceMode, StoreError>>,
     },
+    /// Flip orphaned streaming rows to `interrupted` after a database restore.
+    MarkStreamingInterrupted {
+        reply: oneshot::Sender<Result<usize, StoreError>>,
+    },
     /// Insert or update one MCP server row.
     SaveMcpServer(McpServerConfig),
     /// Enable or disable one MCP server.
@@ -126,6 +132,51 @@ pub enum ConvCmd {
     GetMeta {
         key: String,
         reply: oneshot::Sender<Result<Option<String>, StoreError>>,
+    },
+    /// Insert or update one installed skill row.
+    SaveSkill(SkillRow),
+    /// Enable or disable one installed skill.
+    ToggleSkill {
+        slug: String,
+        enabled: bool,
+    },
+    /// Delete one installed skill row.
+    DeleteSkill {
+        slug: String,
+    },
+    /// Persist one completed turn's Git checkpoint.
+    UpsertCheckpoint {
+        checkpoint: TurnCheckpointSummary,
+        session_id: String,
+        project_id: String,
+        pre_ref: String,
+        post_ref: String,
+    },
+    /// Read the exact pre/post refs needed to revert or diff one turn.
+    LoadCheckpointRefs {
+        message_id: String,
+        reply: oneshot::Sender<Result<Option<(String, String, String)>, StoreError>>,
+    },
+    /// Mark one checkpoint reverted after a successful restore.
+    MarkCheckpointReverted {
+        message_id: String,
+    },
+    /// Persist the global auto-commit default.
+    SetAutoCommitGlobal {
+        enabled: bool,
+    },
+    /// Persist one project's auto-commit override.
+    SetProjectAutoCommit {
+        project_id: String,
+        mode: Option<bool>,
+    },
+    /// Persist one sectioned turn row.
+    UpsertSectionedRun {
+        run: SectionedRunSummary,
+    },
+    /// Persist one section row.
+    UpsertSection {
+        section: SectionSummary,
     },
 }
 
@@ -245,6 +296,70 @@ fn handle_conv_mcp<S: ConversationStore>(store: &mut S, cmd: ConvCmd) {
         ConvCmd::SetMeta { key, value } => {
             log_err("meta save", store.set_meta(&key, value.as_deref()));
         }
+        other => handle_conv_checkpoints(store, other),
+    }
+}
+
+/// Per-turn Git checkpoint and auto-commit setting mutations.
+fn handle_conv_checkpoints<S: ConversationStore>(store: &mut S, cmd: ConvCmd) {
+    match cmd {
+        ConvCmd::UpsertCheckpoint {
+            checkpoint,
+            session_id,
+            project_id,
+            pre_ref,
+            post_ref,
+        } => log_err(
+            "checkpoint save",
+            store.upsert_checkpoint(
+                &checkpoint,
+                &session_id,
+                &project_id,
+                &pre_ref,
+                &post_ref,
+                now_ms(),
+            ),
+        ),
+        ConvCmd::LoadCheckpointRefs { message_id, reply } => {
+            let result = store.checkpoint_refs(&message_id);
+            if reply.send(result).is_err() {
+                log::debug!("checkpoint ref receiver was dropped");
+            }
+        }
+        ConvCmd::MarkCheckpointReverted { message_id } => {
+            log_err("checkpoint revert", store.mark_checkpoint_reverted(&message_id));
+        }
+        ConvCmd::SetAutoCommitGlobal { enabled } => log_err(
+            "auto commit setting",
+            store.set_meta("auto_commit_global", Some(if enabled { "1" } else { "0" })),
+        ),
+        ConvCmd::SetProjectAutoCommit { project_id, mode } => log_err(
+            "project auto commit setting",
+            store.set_project_auto_commit(&project_id, mode),
+        ),
+        ConvCmd::UpsertSectionedRun { run } => {
+            let created = run.created_at_ms;
+            log_err("sectioned run save", store.upsert_sectioned_run(&run, created));
+        }
+        ConvCmd::UpsertSection { section } => {
+            log_err("section save", store.upsert_section(&section));
+        }
+        other => handle_conv_skills(store, other),
+    }
+}
+
+/// Installed skill metadata mutations.
+fn handle_conv_skills<S: ConversationStore>(store: &mut S, cmd: ConvCmd) {
+    match cmd {
+        ConvCmd::SaveSkill(skill) => {
+            log_err("skill save", store.save_skill(&skill, now_ms()));
+        }
+        ConvCmd::ToggleSkill { slug, enabled } => {
+            log_err("skill toggle", store.toggle_skill(&slug, enabled, now_ms()));
+        }
+        ConvCmd::DeleteSkill { slug } => {
+            log_err("skill delete", store.delete_skill(&slug));
+        }
         other => handle_conv_load(store, other),
     }
 }
@@ -297,6 +412,12 @@ fn handle_conv_load<S: ConversationStore>(store: &mut S, cmd: ConvCmd) {
             let result = store.appearance();
             if reply.send(result).is_err() {
                 log::debug!("appearance receiver was dropped");
+            }
+        }
+        ConvCmd::MarkStreamingInterrupted { reply } => {
+            let result = store.mark_streaming_messages_interrupted();
+            if reply.send(result).is_err() {
+                log::debug!("interrupt receiver was dropped");
             }
         }
         ConvCmd::GetMeta { key, reply } => {
@@ -367,6 +488,7 @@ fn load_generation<S: ConversationStore>(
         Ok(GenerationContext {
             history: page.messages,
             provider,
+            skills: store.list_skills()?,
         })
     })();
     if let Err(err) = &result {

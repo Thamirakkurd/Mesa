@@ -3,9 +3,12 @@
 use mesa_core::{MessageRole, ThinkingLevel};
 use serde_json::{json, Value};
 
+use crate::attachments::video::inline_payload_fits;
+
 use super::{
-    extract_error_message, join_url, token_u32, validate_request, ChatTurn, GenerationRequest,
-    HttpRequestSpec, ProviderAdapter, ProviderError, SseEvent, StreamEvent, StreamParser,
+    extract_error_message, join_url, multimodal_parts, token_u32, validate_request, ChatTurn,
+    GenerationRequest, HttpRequestSpec, ProviderAdapter, ProviderError, SseEvent, StreamEvent,
+    StreamParser,
 };
 
 const BUDGET_LOW: u32 = 1024;
@@ -30,10 +33,15 @@ fn thinking_budget(level: ThinkingLevel) -> Option<u32> {
     }
 }
 
-fn contents(turns: &[ChatTurn]) -> (Vec<Value>, String) {
+fn contents(turns: &[ChatTurn], request: &GenerationRequest) -> (Vec<Value>, String) {
+    let parts = multimodal_parts(&request.provider_id, &request.model, &request.attachments);
     let mut contents = Vec::new();
     let mut system = String::new();
-    for turn in turns {
+    let last = turns
+        .iter()
+        .rposition(|turn| turn.role == MessageRole::User)
+        .unwrap_or(usize::MAX);
+    for (index, turn) in turns.iter().enumerate() {
         if turn.role == MessageRole::System {
             if !system.is_empty() {
                 system.push_str("\n\n");
@@ -46,10 +54,30 @@ fn contents(turns: &[ChatTurn]) -> (Vec<Value>, String) {
         } else {
             "model"
         };
-        contents.push(json!({
-            "role": role,
-            "parts": [{ "text": turn.content }],
-        }));
+        let text = if index == last && !parts.note.is_empty() {
+            format!("{}\n\n{}", turn.content, parts.note)
+        } else {
+            turn.content.clone()
+        };
+        let mut message_parts = vec![json!({ "text": text })];
+        if index == last {
+            for (mime, data) in &parts.images {
+                message_parts.push(json!({
+                    "inline_data": { "mime_type": mime, "data": data }
+                }));
+            }
+            for (mime, data) in &parts.videos {
+                // Defense in depth: never inline a base64 payload above the
+                // provider's ceiling, even if an upstream caller changed.
+                if !inline_payload_fits(data.len()) {
+                    continue;
+                }
+                message_parts.push(json!({
+                    "inline_data": { "mime_type": mime, "data": data }
+                }));
+            }
+        }
+        contents.push(json!({ "role": role, "parts": message_parts }));
     }
     (contents, system)
 }
@@ -68,7 +96,7 @@ fn endpoint(base_url: &str, model: &str) -> String {
 impl ProviderAdapter for GeminiAdapter {
     fn build_request(&self, req: &GenerationRequest) -> Result<HttpRequestSpec, ProviderError> {
         validate_request(req)?;
-        let (turns, system) = contents(&req.turns);
+        let (turns, system) = contents(&req.turns, req);
         let mut body = json!({ "contents": turns });
         if !system.is_empty() {
             body["systemInstruction"] = json!({ "parts": [{ "text": system }] });
@@ -195,6 +223,7 @@ mod tests {
             ],
             session_id: "session-1".to_owned(),
             extra_headers: Vec::new(),
+            attachments: Vec::new(),
         }
     }
 

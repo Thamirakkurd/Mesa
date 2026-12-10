@@ -7,9 +7,11 @@
 use serde::{Deserialize, Serialize};
 
 use crate::conversation::{
-    AppSnapshot, AppearanceMode, ChatMessage, GitOp, GitResult, HarnessId, HarnessLog, HarnessOp,
-    McpServerConfig, McpTestResult, MessagePage, Notice, RootfsProgress, ShizukuStatus, StreamDelta,
-    StreamFinished, ThinkingLevel, UpdateStatus,
+    AppSnapshot, AppearanceMode, AttachmentSummary, BackupFile, ChatMessage, CiStatus, DevToolInfo,
+    GitOp, GitResult, HarnessId, HarnessLog, HarnessOp, McpServerConfig, McpTestResult,
+    MessagePage, Notice, QueuedItemSummary, RestoreReport, RootfsProgress, SectionSummary,
+    SectionedRunSummary, ShizukuStatus, SkillDetail, StreamDelta, StreamFinished, ThinkingLevel,
+    TurnCheckpointSummary, TurnDiff, UpdateStatus,
 };
 
 /// A frame sent from the WASM/WebView client to the daemon.
@@ -199,6 +201,159 @@ pub enum ClientBody {
     TestMcpServer {
         id: String,
     },
+    /// Install one curated Discover-catalog skill by slug.
+    InstallCatalogSkill {
+        slug: String,
+    },
+    /// Create a custom skill from an inline editor.
+    CreateCustomSkill {
+        slug: String,
+        name: String,
+        description: String,
+        category: String,
+        body: String,
+    },
+    /// Import a skill from a GitHub repo/tree URL or a raw `SKILL.md` URL.
+    ImportSkillFromUrl {
+        url: String,
+    },
+    /// Enable or disable one installed skill.
+    ToggleSkill {
+        slug: String,
+        enabled: bool,
+    },
+    /// Re-fetch a URL-backed skill from its recorded source.
+    UpdateSkill {
+        slug: String,
+    },
+    /// Uninstall one skill and remove both harness sync copies.
+    UninstallSkill {
+        slug: String,
+    },
+    /// Inspect the full `SKILL.md` and optional folders of one skill.
+    InspectSkill {
+        slug: String,
+    },
+    /// Refresh the cached guest developer-tool status.
+    RefreshDevTools,
+    /// Install or update one guest developer tool (serialized on the actor).
+    InstallDevTool {
+        id: String,
+    },
+    /// Write a consistent `.tar.gz` backup into app-private storage.
+    ExportBackup,
+    /// List locally stored backup archives.
+    ListBackups,
+    /// Restore a local archive after manifest and SQLite validation.
+    RestoreBackup {
+        path: String,
+    },
+    /// Ask the host SAF to save a copy of the newest local backup.
+    SaveBackupCopy {
+        path: String,
+    },
+    /// Ask the host SAF to pick an archive and copy it into app storage.
+    PickBackupFile,
+    /// Set the global auto-commit-after-turn default.
+    SetAutoCommitGlobal {
+        enabled: bool,
+    },
+    /// Per-project override: `None` inherits the global setting.
+    SetProjectAutoCommit {
+        project_id: String,
+        mode: Option<bool>,
+    },
+    /// Load the bounded unified diff for one completed turn.
+    LoadTurnDiff {
+        message_id: String,
+    },
+    /// Restore a turn's exact pre-edit working tree.
+    RevertTurnCheckpoint {
+        message_id: String,
+    },
+    /// Queue a turn while the current one is streaming.
+    QueueUserMessage {
+        session_id: String,
+        text: String,
+        provider_id: String,
+        model_id: String,
+        thinking_level: ThinkingLevel,
+        attachment_ids: Vec<String>,
+    },
+    /// Edit the text of one queued turn.
+    EditQueuedMessage {
+        session_id: String,
+        queue_id: String,
+        text: String,
+    },
+    /// Move one queued turn up or down by one slot.
+    ReorderQueuedMessage {
+        session_id: String,
+        queue_id: String,
+        up: bool,
+    },
+    /// Cancel one queued turn.
+    CancelQueuedMessage {
+        session_id: String,
+        queue_id: String,
+    },
+    /// Interrupt the active turn and immediately send this steering instruction.
+    SteerGeneration {
+        session_id: String,
+        text: String,
+        queue_id: Option<String>,
+        provider_id: String,
+        model_id: String,
+        thinking_level: ThinkingLevel,
+        attachment_ids: Vec<String>,
+    },
+    /// Ask the host SAF to pick an image or video.
+    PickMedia,
+    /// Ask the host SAF to pick any document.
+    PickFile,
+    /// Remove one staged attachment chip.
+    RemoveAttachment {
+        id: String,
+    },
+    /// Capture a live Shizuku screenshot and stage it as an attachment.
+    CaptureScreenAttachment,
+    /// Send one turn with staged attachments, queueing it when a turn is active.
+    SendTurn {
+        session_id: String,
+        text: String,
+        provider_id: String,
+        model_id: String,
+        thinking_level: ThinkingLevel,
+        attachment_ids: Vec<String>,
+    },
+    /// Start or stop periodic GitHub Actions polling.
+    WatchCi {
+        enabled: bool,
+        repository: String,
+    },
+    /// Poll once immediately without changing the watch setting.
+    CheckCi,
+    /// Ask the host to post a notification; content is non-secret.
+    SendNotification {
+        title: String,
+        body: String,
+    },
+    /// Clear all Mesa-hosted notifications.
+    ClearNotifications,
+    /// Open the host's Shizuku installation flow when it is not running.
+    AutoInstallShizuku,
+    /// Start a parallel sectioned turn across the selected harness.
+    StartSectionedTurn {
+        session_id: String,
+        prompt: String,
+        provider_id: String,
+        model_id: String,
+        section_count: u32,
+    },
+    /// Cancel every section of one sectioned turn.
+    CancelSectionedRun {
+        run_id: String,
+    },
 }
 
 /// Host-side actions that require the Kotlin shell rather than the daemon.
@@ -258,6 +413,38 @@ pub enum DaemonBody {
     PilotStatus(PilotStatus),
     /// Result of one live MCP connection/tool-count probe.
     McpTestResult(McpTestResult),
+    /// Full inspected contents of one installed skill.
+    SkillDetail(SkillDetail),
+    /// Live guest developer-tool status.
+    DevToolsUpdated(Vec<DevToolInfo>),
+    /// Locally stored backup archives.
+    BackupList(Vec<BackupFile>),
+    /// A backup export completed and produced `BackupFile`.
+    BackupExported(BackupFile),
+    /// A restore finished with this non-secret report.
+    BackupRestored(RestoreReport),
+    /// One turn's checkpoint row changed (commit or revert).
+    TurnCheckpointUpdated(TurnCheckpointSummary),
+    /// Bounded unified diff payload for one turn.
+    TurnDiff(TurnDiff),
+    /// The visible composer queue for one session changed.
+    QueueUpdated {
+        session_id: String,
+        items: Vec<QueuedItemSummary>,
+    },
+    /// The staged attachment chip list changed.
+    AttachmentsUpdated {
+        items: Vec<AttachmentSummary>,
+    },
+    /// GitHub Actions watcher state after a poll.
+    CiStatus(CiStatus),
+    /// One sectioned turn changed state.
+    SectionedRunUpdated(SectionedRunSummary),
+    /// One section inside a sectioned turn changed state.
+    SectionUpdated {
+        run_id: String,
+        section: SectionSummary,
+    },
 }
 
 /// Live `mesa-pilot`/Shizuku status pushed whenever it changes.

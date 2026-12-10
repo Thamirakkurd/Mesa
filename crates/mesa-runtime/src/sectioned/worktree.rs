@@ -1,0 +1,214 @@
+//! Git-only section worktrees: isolated branches and token-free merges.
+//!
+//! Every git command runs inside the configured PRoot guest through
+//! [`GitContext`]. A merge is a plain `git merge`: no model is consulted.
+
+use std::path::{Path, PathBuf};
+
+use crate::git::checkpoint::{validate_ref_name, validate_tracked_path, GitContext};
+
+/// Result of merging one section branch into the main worktree.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MergeOutcome {
+    /// Clean merge: the worktree and the section branch have been removed.
+    Merged { commit_sha: String },
+    /// Conflict: unmerged paths and hunks; branch and worktree stay intact.
+    Conflict { files: Vec<String>, hunks: Vec<String> },
+}
+
+const MAX_HUNK_LINES: usize = 256;
+
+/// `<workspace_root>/.mesa-worktrees/<run_id>/sec-<n>` for one section.
+pub fn worktree_dir(workspace_root: &Path, run_id: &str, section: u32) -> PathBuf {
+    workspace_root
+        .join(".mesa-worktrees")
+        .join(safe_component(run_id))
+        .join(format!("sec-{section}"))
+}
+
+/// `mesa/<run_id>/sec-<n>` branch name for one section.
+pub fn section_branch(run_id: &str, section: u32) -> String {
+    format!("mesa/{}/sec-{}", safe_component(run_id), section)
+}
+
+fn safe_component(raw: &str) -> String {
+    let filtered: String = raw
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_') {
+                ch
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if filtered.is_empty() {
+        "run".to_owned()
+    } else {
+        filtered
+    }
+}
+
+fn validate_worktree_path(path: &str) -> Result<&str, String> {
+    if path.is_empty()
+        || path.contains('\0')
+        || path.split('/').any(|part| matches!(part, "." | ".."))
+    {
+        return Err(format!("unsafe worktree path: {path}"));
+    }
+    Ok(path)
+}
+
+/// Create an isolated worktree on a fresh section branch at `base_ref`.
+pub fn create_worktree(
+    ctx: &GitContext,
+    repo_dir: &Path,
+    worktree_dir: &Path,
+    branch: &str,
+    base_ref: &str,
+) -> Result<(), String> {
+    validate_ref_name(branch)?;
+    validate_ref_name(base_ref)?;
+    let guest = ctx.guest_path(worktree_dir);
+    let path = validate_worktree_path(&guest)?;
+    ctx.run(
+        repo_dir,
+        None,
+        &["worktree", "add", "-b", branch, path, base_ref],
+    )?;
+    Ok(())
+}
+
+/// Store current HEAD at `refs/mesa/pre-merge/<run_id>` before merging.
+pub fn save_pre_merge_checkpoint(
+    ctx: &GitContext,
+    repo_dir: &Path,
+    run_id: &str,
+) -> Result<String, String> {
+    let sha = ctx
+        .run(repo_dir, None, &["rev-parse", "HEAD"])?
+        .trim()
+        .to_owned();
+    if sha.is_empty() || !sha.chars().all(|ch| ch.is_ascii_hexdigit()) {
+        return Err("could not resolve HEAD for the pre-merge checkpoint".to_owned());
+    }
+    let reference = format!("refs/mesa/pre-merge/{}", safe_component(run_id));
+    validate_ref_name(&reference)?;
+    ctx.run(repo_dir, None, &["update-ref", &reference, &sha])?;
+    Ok(sha)
+}
+
+/// Commit an agent's edits inside its throwaway section worktree.
+///
+/// `git add -A` is safe here: the worktree is isolated and holds no user files.
+/// Returns `None` when the worktree is clean. Identity comes from `GitContext`.
+pub fn commit_section_changes(
+    ctx: &GitContext,
+    worktree_repo: &Path,
+    title: &str,
+) -> Result<Option<String>, String> {
+    let status = ctx.run(worktree_repo, None, &["status", "--porcelain"])?;
+    if status.trim().is_empty() {
+        return Ok(None);
+    }
+    let message = format!("mesa: section {title}");
+    ctx.run(worktree_repo, None, &["add", "-A"])?;
+    let staged = ctx.run(worktree_repo, None, &["diff", "--cached", "--name-only"])?;
+    if staged.trim().is_empty() {
+        return Ok(None);
+    }
+    ctx.run(worktree_repo, None, &["commit", "-m", message.as_str()])?;
+    let sha = ctx
+        .run(worktree_repo, None, &["rev-parse", "HEAD"])?
+        .trim()
+        .to_owned();
+    Ok(Some(sha))
+}
+
+/// Merge a section branch with a plain git merge; never call a model.
+pub fn merge_section_branch(
+    ctx: &GitContext,
+    repo_dir: &Path,
+    worktree_dir: &Path,
+    branch: &str,
+    title: &str,
+) -> Result<MergeOutcome, String> {
+    validate_ref_name(branch)?;
+    let message = format!("mesa: merge {title}");
+    if let Err(err) = ctx.run(
+        repo_dir,
+        None,
+        &["merge", "--no-ff", "-m", message.as_str(), branch],
+    ) {
+        return collect_conflict(ctx, repo_dir, err);
+    }
+    let sha = ctx
+        .run(repo_dir, None, &["rev-parse", "HEAD"])?
+        .trim()
+        .to_owned();
+    remove_worktree(ctx, repo_dir, worktree_dir)?;
+    ctx.run(repo_dir, None, &["branch", "-d", branch])?;
+    Ok(MergeOutcome::Merged { commit_sha: sha })
+}
+
+/// Capture unmerged paths and hunks, then abort while keeping branch/worktree.
+fn collect_conflict(
+    ctx: &GitContext,
+    repo_dir: &Path,
+    merge_error: String,
+) -> Result<MergeOutcome, String> {
+    let names = ctx
+        .run(repo_dir, None, &["diff", "--name-only", "--diff-filter=U"])
+        .unwrap_or_default();
+    let diff = ctx
+        .run(repo_dir, None, &["diff", "--no-color", "--unified=3"])
+        .unwrap_or_default();
+    let files: Vec<String> = names
+        .lines()
+        .map(str::trim)
+        .filter(|path| validate_tracked_path(path))
+        .map(str::to_owned)
+        .collect();
+    let hunks: Vec<String> = diff
+        .lines()
+        .take(MAX_HUNK_LINES)
+        .map(str::to_owned)
+        .collect();
+    // Abort only after the conflict text has been captured in full.
+    let _ = ctx.run(repo_dir, None, &["merge", "--abort"]);
+    if files.is_empty() {
+        return Err(merge_error);
+    }
+    Ok(MergeOutcome::Conflict { files, hunks })
+}
+
+/// Remove a section worktree from git's bookkeeping and disk.
+pub fn remove_worktree(
+    ctx: &GitContext,
+    repo_dir: &Path,
+    worktree_dir: &Path,
+) -> Result<(), String> {
+    let guest = ctx.guest_path(worktree_dir);
+    let path = validate_worktree_path(&guest)?;
+    ctx.run(repo_dir, None, &["worktree", "remove", "--force", path])?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::{safe_component, section_branch, worktree_dir};
+
+    #[test]
+    fn worktree_layout_is_stable_and_sanitized() {
+        let root = Path::new("/data/user/0/com.thamir.mesa/files/workspace");
+        assert_eq!(
+            worktree_dir(root, "run-1", 0),
+            root.join(".mesa-worktrees/run-1/sec-0")
+        );
+        assert_eq!(section_branch("run-1", 2), "mesa/run-1/sec-2");
+        assert_eq!(safe_component("a/b c"), "a_b_c");
+        assert_eq!(safe_component(""), "run");
+    }
+}

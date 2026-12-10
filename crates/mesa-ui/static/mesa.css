@@ -1600,3 +1600,563 @@ pre > code {
     grid-column: 3;
   }
 }
+
+/* Skills Hub: Discover / Installed / create + import, plus the `/` picker. */
+.skills-sheet,
+.skill-discover,
+.skill-installed,
+.skill-create,
+.skill-form,
+.skill-row,
+.skill-row-text,
+.skill-actions,
+.skill-detail,
+.slash-picker,
+.slash-item {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.skills-sheet {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.skill-tabs {
+  margin-bottom: 4px;
+}
+
+.skill-discover,
+.skill-installed,
+.skill-create {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.skill-search,
+.field-input {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 13px;
+}
+
+.skill-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.skill-row-text {
+  flex: 1 1 180px;
+}
+
+.skill-row-text .row {
+  flex-wrap: wrap;
+}
+
+.skill-category {
+  margin-left: 6px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.skill-description,
+.mcp-detail {
+  min-width: 0;
+  max-width: 100%;
+  font-size: 12px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.skill-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.skill-detail {
+  padding: 8px 0;
+}
+
+.skill-md-pre {
+  max-width: 100%;
+  min-width: 0;
+  overflow-x: auto;
+  white-space: pre;
+  touch-action: pan-x pan-y;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 12px;
+}
+
+.skill-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.skill-body-input {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 13px;
+  resize: vertical;
+}
+
+.slash-picker {
+  position: absolute;
+  bottom: 100%;
+  left: 0;
+  right: 0;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  max-height: 220px;
+  overflow-y: auto;
+  min-width: 0;
+  max-width: 100%;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+}
+
+.slash-item {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 7px 10px;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  font-size: 13px;
+}
+
+.slash-name {
+  min-width: 0;
+  max-width: 100%;
+  color: var(--accent);
+}
+
+.slash-desc {
+  min-width: 0;
+  max-width: 100%;
+  color: var(--muted);
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Developer tools: one dense row per guest tool, no card chrome. */
+.devtools-sheet,
+.backup-sheet {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.devtools-head,
+.backup-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.devtools-log {
+  min-width: 0;
+  max-width: 100%;
+  color: var(--muted);
+}
+
+.devtool-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.devtool-text,
+.backup-text {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.devtool-desc,
+.backup-meta {
+  color: var(--muted);
+  font-size: 11px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+/* Backup & Restore: explicit device-bound secret note and gated restore. */
+.backup-note {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.45;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.backup-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.backup-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 10px 0;
+}
+
+/* Per-turn Git checkpoint pill and bounded mobile diff viewer. */
+.checkpoint-pill {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  padding-top: 4px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.diff-sheet,
+.diff-file,
+.git-auto-commit {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.diff-summary,
+.diff-truncated {
+  margin: 0;
+  color: var(--muted);
+  font-size: 11px;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.diff-file summary {
+  color: var(--text);
+  font-size: 12px;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.diff-pre {
+  max-width: 100%;
+  min-width: 0;
+  overflow-x: auto;
+  white-space: pre;
+  touch-action: pan-x pan-y;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 11px;
+  line-height: 1.35;
+}
+
+/* Composer attachment chips and visible send queue. */
+.attachment-strip,
+.queue-strip {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.attachment-strip {
+  flex-direction: row;
+  flex-wrap: wrap;
+  overflow-x: auto;
+  touch-action: pan-x;
+}
+
+.attachment-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  max-width: 160px;
+  padding: 3px 6px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 11px;
+}
+
+.attachment-thumb {
+  width: 22px;
+  height: 22px;
+  border-radius: 4px;
+  object-fit: cover;
+  flex: 0 0 auto;
+}
+
+.attachment-name,
+.queue-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.queue-item {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 3px 6px;
+  border-left: 2px solid var(--accent);
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.queue-index {
+  flex: 0 0 auto;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+
+.queue-text {
+  flex: 1 1 auto;
+}
+
+.attach-menu {
+  position: relative;
+  flex: 0 0 auto;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.attach-menu summary {
+  list-style: none;
+  padding: 2px 9px;
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  color: var(--accent);
+  cursor: pointer;
+}
+
+.attach-menu summary::-webkit-details-marker {
+  display: none;
+}
+
+.attach-menu-items {
+  position: absolute;
+  bottom: 100%;
+  left: 0;
+  z-index: 8;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg);
+  min-width: 0;
+  max-width: 100%;
+}
+
+/* GitHub Actions watcher sheet. */
+.ci-sheet,
+.ci-runs,
+.ci-run,
+.ci-run-head,
+.ci-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.ci-controls {
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.ci-controls .text-input {
+  flex: 1 1 140px;
+  min-width: 0;
+}
+
+.ci-run {
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.ci-run-head {
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+}
+
+.ci-run-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+  font-size: 12px;
+}
+
+.ci-run-meta {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.status-badge.fail {
+  color: var(--danger);
+  border-color: var(--danger);
+}
+
+/* Sectioned mode: bounded per-section output and merged result. */
+.section-sheet,
+.section-run,
+.section-run-head,
+.section-row,
+.section-merged {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.section-run {
+  padding: 7px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.section-run-head,
+.section-row {
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+}
+
+.section-prompt,
+.section-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+  font-size: 12px;
+}
+
+.section-output {
+  max-width: 100%;
+  min-width: 0;
+  max-height: 180px;
+  overflow: auto;
+  touch-action: pan-x pan-y;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  padding: 6px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 11px;
+}
+
+/* Section 11: safe-area insets for the drawer footer and long-label wrapping.
+   Sheet bodies keep the IME-aware padding-bottom from their base rule; the
+   composer already sits inside `.skirt`, which owns the IME inset. */
+.drawer-foot {
+  padding-left: max(10px, env(safe-area-inset-left));
+  padding-right: max(10px, env(safe-area-inset-right));
+  padding-bottom: max(6px, env(safe-area-inset-bottom));
+}
+
+.drawer-foot {
+  max-height: 40vh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
+}
+
+.drawer-link,
+.menu-group-title,
+.status-badge,
+.btn {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+textarea,
+input {
+  max-width: 100%;
+}

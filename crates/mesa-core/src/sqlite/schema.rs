@@ -250,6 +250,41 @@ pub const TOGGLE_MCP_SERVER: &str =
 /// Built-in rows are protected in SQL as well as in the runtime.
 pub const DELETE_MCP_SERVER: &str = "DELETE FROM mcp_servers WHERE id=?1 AND builtin=0";
 
+/// Idempotent V9 migration: the installed `SKILL.md` metadata registry.
+///
+/// The canonical skill folders (including `scripts/` and `references/`) live on
+/// disk under the app-private skills directory; SQLite stores only the small
+/// non-secret frontmatter needed to render lists and drive dual-harness sync.
+pub const MIGRATION_V9: &str = r#"
+CREATE TABLE IF NOT EXISTS skills(
+  slug TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  description TEXT NOT NULL,
+  category TEXT NOT NULL DEFAULT 'General',
+  source_url TEXT NOT NULL DEFAULT '',
+  enabled INTEGER NOT NULL DEFAULT 1,
+  updated_at_ms INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS skills_enabled ON skills(enabled, slug);
+"#;
+
+pub const SELECT_SKILLS: &str = concat!(
+    "SELECT slug,name,description,category,source_url,enabled ",
+    "FROM skills ORDER BY slug COLLATE NOCASE",
+);
+
+pub const UPSERT_SKILL: &str = concat!(
+    "INSERT INTO skills(slug,name,description,category,source_url,enabled,updated_at_ms) ",
+    "VALUES(?1,?2,?3,?4,?5,?6,?7) ",
+    "ON CONFLICT(slug) DO UPDATE SET name=excluded.name, description=excluded.description, ",
+    "category=excluded.category, source_url=excluded.source_url, ",
+    "enabled=excluded.enabled, updated_at_ms=excluded.updated_at_ms",
+);
+
+pub const TOGGLE_SKILL: &str = "UPDATE skills SET enabled=?2, updated_at_ms=?3 WHERE slug=?1";
+
+pub const DELETE_SKILL: &str = "DELETE FROM skills WHERE slug=?1";
+
 pub const SELECT_HARNESS_MODELS: &str = concat!(
     "SELECT slug,display_name FROM harness_models ",
     "WHERE harness=?1 ORDER BY sort_order, slug",
@@ -362,16 +397,16 @@ pub const UPSERT_PROVIDER_CONFIG: &str = concat!(
 
 pub const INSERT_PROJECT: &str = concat!(
     "INSERT INTO projects(id,name,root_path,git_remote,default_branch,created_at,",
-    "last_opened_at) VALUES(?1,?2,?3,?4,?5,?6,?7)",
+    "last_opened_at,auto_commit) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
 );
 
 pub const SELECT_PROJECTS: &str = concat!(
-    "SELECT id,name,root_path,git_remote,default_branch,created_at,last_opened_at ",
+    "SELECT id,name,root_path,git_remote,default_branch,created_at,last_opened_at,auto_commit ",
     "FROM projects ORDER BY last_opened_at DESC",
 );
 
 pub const SELECT_PROJECT: &str = concat!(
-    "SELECT id,name,root_path,git_remote,default_branch,created_at,last_opened_at ",
+    "SELECT id,name,root_path,git_remote,default_branch,created_at,last_opened_at,auto_commit ",
     "FROM projects WHERE id=?1",
 );
 
@@ -402,4 +437,88 @@ pub const UPSERT_HARNESS_PREF: &str = concat!(
     "VALUES(?1,?2,?3,?4) ",
     "ON CONFLICT(harness) DO UPDATE SET permission_mode=excluded.permission_mode, ",
     "model_override=excluded.model_override, updated_at_ms=excluded.updated_at_ms",
+);
+
+/// Idempotent V10 migration: per-turn Git checkpoints and auto-commit overrides.
+pub const MIGRATION_V10: &str = r#"
+CREATE TABLE IF NOT EXISTS turn_checkpoints(
+  message_id TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+  session_id TEXT NOT NULL,
+  project_id TEXT NOT NULL,
+  pre_ref TEXT NOT NULL,
+  post_ref TEXT NOT NULL DEFAULT '',
+  auto_commit_sha TEXT NOT NULL DEFAULT '',
+  files_changed INTEGER NOT NULL DEFAULT 0,
+  insertions INTEGER NOT NULL DEFAULT 0,
+  deletions INTEGER NOT NULL DEFAULT 0,
+  reverted INTEGER NOT NULL DEFAULT 0,
+  created_at_ms INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS checkpoints_session ON turn_checkpoints(session_id, created_at_ms);
+"#;
+
+pub const UPSERT_CHECKPOINT: &str = concat!(
+    "INSERT INTO turn_checkpoints(message_id,session_id,project_id,pre_ref,post_ref,",
+    "auto_commit_sha,files_changed,insertions,deletions,reverted,created_at_ms) ",
+    "VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11) ",
+    "ON CONFLICT(message_id) DO UPDATE SET post_ref=excluded.post_ref, ",
+    "auto_commit_sha=excluded.auto_commit_sha, files_changed=excluded.files_changed, ",
+    "insertions=excluded.insertions, deletions=excluded.deletions, ",
+    "reverted=excluded.reverted, created_at_ms=excluded.created_at_ms",
+);
+
+pub const SELECT_CHECKPOINT: &str = concat!(
+    "SELECT message_id,session_id,project_id,pre_ref,post_ref,auto_commit_sha,",
+    "files_changed,insertions,deletions,reverted FROM turn_checkpoints WHERE message_id=?1",
+);
+
+pub const SELECT_SESSION_CHECKPOINTS: &str = concat!(
+    "SELECT message_id,session_id,project_id,pre_ref,post_ref,auto_commit_sha,",
+    "files_changed,insertions,deletions,reverted FROM turn_checkpoints ",
+    "WHERE session_id=?1 ORDER BY created_at_ms ASC",
+);
+
+pub const MARK_CHECKPOINT_REVERTED: &str =
+    "UPDATE turn_checkpoints SET reverted=1 WHERE message_id=?1";
+
+pub const SET_PROJECT_AUTO_COMMIT: &str =
+    "UPDATE projects SET auto_commit=?2 WHERE id=?1";
+
+pub const MIGRATION_V11: &str = concat!(
+    "CREATE TABLE IF NOT EXISTS sectioned_runs (",
+    "id TEXT PRIMARY KEY, session_id TEXT NOT NULL, prompt TEXT NOT NULL, ",
+    "status TEXT NOT NULL DEFAULT 'running', merged_output TEXT NOT NULL DEFAULT '', ",
+    "created_at_ms INTEGER NOT NULL); ",
+    "CREATE INDEX IF NOT EXISTS sectioned_runs_session ",
+    "ON sectioned_runs(session_id, created_at_ms); ",
+    "CREATE TABLE IF NOT EXISTS sections (",
+    "id TEXT PRIMARY KEY, run_id TEXT NOT NULL REFERENCES sectioned_runs(id) ON DELETE CASCADE, ",
+    "session_id TEXT NOT NULL, title TEXT NOT NULL, prompt TEXT NOT NULL DEFAULT '', ",
+    "status TEXT NOT NULL DEFAULT 'pending', output TEXT NOT NULL DEFAULT '', ",
+    "error TEXT NOT NULL DEFAULT '', provider_id TEXT NOT NULL DEFAULT '', ",
+    "model_id TEXT NOT NULL DEFAULT '', created_at_ms INTEGER NOT NULL); ",
+    "CREATE INDEX IF NOT EXISTS sections_run ON sections(run_id, created_at_ms); ",
+);
+
+pub const UPSERT_SECTIONED_RUN: &str = concat!(
+    "INSERT INTO sectioned_runs(id,session_id,prompt,status,merged_output,created_at_ms) ",
+    "VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT(id) DO UPDATE SET status=excluded.status, ",
+    "merged_output=excluded.merged_output",
+);
+
+pub const UPSERT_SECTION: &str = concat!(
+    "INSERT INTO sections(id,run_id,session_id,title,status,output,error,",
+    "provider_id,model_id,created_at_ms) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10) ",
+    "ON CONFLICT(id) DO UPDATE SET status=excluded.status, output=excluded.output, ",
+    "error=excluded.error",
+);
+
+pub const SELECT_SECTIONED_RUNS: &str = concat!(
+    "SELECT id,session_id,prompt,status,merged_output,created_at_ms ",
+    "FROM sectioned_runs WHERE session_id=?1 ORDER BY created_at_ms DESC LIMIT 20",
+);
+
+pub const SELECT_RUN_SECTIONS: &str = concat!(
+    "SELECT id,run_id,session_id,title,status,output,error,provider_id,model_id ",
+    "FROM sections WHERE run_id=?1 ORDER BY created_at_ms ASC, rowid ASC",
 );

@@ -71,8 +71,8 @@ fn rish_script(app_id: &str, dex: &Path) -> String {
 
 /// Set an exact POSIX mode on an existing path.
 fn set_mode(path: &Path, mode: u32) -> Result<(), String> {
-    let metadata = std::fs::metadata(path)
-        .map_err(|err| format!("missing {}: {err}", path.display()))?;
+    let metadata =
+        std::fs::metadata(path).map_err(|err| format!("missing {}: {err}", path.display()))?;
     let mut permissions = metadata.permissions();
     permissions.set_mode(mode);
     std::fs::set_permissions(path, permissions)
@@ -427,8 +427,8 @@ mod tests {
     #[test]
     fn rish_script_is_0700_and_references_the_app_id() {
         let dir = tempdir().expect("tempdir");
-        let script = ensure_rish_script(&dir.path().join("shizuku"), "com.thamir.mesa.dev")
-            .expect("script");
+        let script =
+            ensure_rish_script(&dir.path().join("shizuku"), "com.thamir.mesa.dev").expect("script");
         assert_eq!(
             std::fs::metadata(&script).unwrap().permissions().mode() & 0o777,
             0o700
@@ -453,7 +453,8 @@ mod tests {
             std::fs::metadata(rish_path(dir.path()))
                 .unwrap()
                 .permissions()
-                .mode() & 0o777,
+                .mode()
+                & 0o777,
             0o700
         );
         assert!(dex_path(dir.path()).ends_with("rish_shizuku.dex"));

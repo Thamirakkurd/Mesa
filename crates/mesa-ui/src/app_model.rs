@@ -7,11 +7,13 @@
 use std::collections::{HashMap, HashSet};
 
 use mesa_proto::{
-    format_harness_model_label, group_harness_models, AppSnapshot, AppearanceMode, ChatMessage,
-    ClientBody, GitResult, GroupedHarnessModel, HarnessId, HarnessInfo, HarnessLog, McpServerConfig,
+    format_harness_model_label, group_harness_models, AppSnapshot, AppearanceMode,
+    AttachmentSummary, BackupFile, CatalogSkill, ChatMessage, CiStatus, ClientBody, DevToolInfo,
+    GitResult, GroupedHarnessModel, HarnessId, HarnessInfo, HarnessLog, McpServerConfig,
     McpTestResult, MessagePage, MessageStatus, Notice, PilotStatus, ProjectSummary, ProviderInfo,
-    RootfsProgress, SessionSummary, ShizukuStatus, StreamDelta, StreamFinished, ThinkingLevel,
-    UpdateStatus,
+    QueuedItemSummary, RestoreReport, RootfsProgress, SectionedRunSummary, SessionSummary,
+    ShizukuStatus, SkillDetail, SkillSummary, StreamDelta, StreamFinished, ThinkingLevel,
+    TurnCheckpointSummary, TurnDiff, UpdateStatus,
 };
 
 use crate::bridge;
@@ -82,6 +84,32 @@ pub struct AppModel {
     pub mcp_servers: Vec<McpServerConfig>,
     /// Latest transient probe result per MCP server id.
     pub mcp_tests: HashMap<String, McpTestResult>,
+    /// Non-secret installed skill metadata.
+    pub skills: Vec<SkillSummary>,
+    /// Curated Discover catalog.
+    pub skill_catalog: Vec<CatalogSkill>,
+    /// Last inspected skill (full SKILL.md body), populated on demand.
+    pub skill_detail: Option<SkillDetail>,
+    /// Live non-secret status of the seven guest developer tools.
+    pub dev_tools: Vec<DevToolInfo>,
+    /// Locally stored backup archives.
+    pub backups: Vec<BackupFile>,
+    /// Non-secret report of the last completed restore.
+    pub restore_report: Option<RestoreReport>,
+    /// Global auto-commit-after-turn default.
+    pub auto_commit_global: bool,
+    /// Checkpoint summaries of the current session, keyed by message id.
+    pub checkpoints: Vec<TurnCheckpointSummary>,
+    /// Last loaded unified diff for the diff sheet.
+    pub turn_diff: Option<TurnDiff>,
+    /// Visible composer queue for the active session.
+    pub queue: Vec<QueuedItemSummary>,
+    /// Staged attachment chip strip.
+    pub attachments: Vec<AttachmentSummary>,
+    /// Non-secret GitHub Actions watcher state.
+    pub ci: CiStatus,
+    /// Recent parallel sectioned turns.
+    pub sectioned_runs: Vec<SectionedRunSummary>,
     pub ready: bool,
 }
 
@@ -133,6 +161,10 @@ impl AppModel {
             .map(|info| (info.id, info))
             .collect();
         if changed {
+            // The queue is keyed to a session; never let a previous session's
+            // pending turns bleed into the newly active one.
+            self.queue.clear();
+            self.attachments.clear();
             if let Some(session) = self.active_session() {
                 let provider_id = session.provider_id.clone();
                 let model_id = session.model_id.clone();
@@ -162,6 +194,12 @@ impl AppModel {
             .collect();
         self.mcp_tests.retain(|id, _| live.contains(id));
         self.mcp_servers = snapshot.mcp_servers;
+        self.skills = snapshot.skills;
+        self.skill_catalog = snapshot.skill_catalog;
+        self.dev_tools = snapshot.dev_tools;
+        self.auto_commit_global = snapshot.auto_commit_global;
+        self.checkpoints = snapshot.checkpoints;
+        self.sectioned_runs = snapshot.sectioned_runs;
         // Keep a still-valid local selection on an unchanged session; on a
         // switch we adopt the session row first, then validate the choice.
         self.ensure_selection();
@@ -177,6 +215,96 @@ impl AppModel {
     /// Store the newest probe result for one MCP server.
     pub fn apply_mcp_test(&mut self, result: McpTestResult) {
         self.mcp_tests.insert(result.server_id.clone(), result);
+    }
+
+    /// Show the inspected `SKILL.md` body in the Skills Hub.
+    pub fn apply_skill_detail(&mut self, detail: SkillDetail) {
+        self.skill_detail = Some(detail);
+    }
+
+    /// Update the live guest developer-tool status from a daemon frame.
+    pub fn apply_dev_tools(&mut self, tools: Vec<DevToolInfo>) {
+        self.dev_tools = tools;
+    }
+
+    /// Replace the locally stored backup list.
+    pub fn apply_backup_list(&mut self, files: Vec<BackupFile>) {
+        self.backups = files;
+    }
+
+    /// Insert or refresh one exported archive without dropping the others.
+    pub fn apply_backup_file(&mut self, file: BackupFile) {
+        if let Some(existing) = self.backups.iter_mut().find(|row| row.path == file.path) {
+            *existing = file;
+        } else {
+            self.backups.push(file);
+        }
+    }
+
+    /// Remember the non-secret report of a completed restore.
+    pub fn apply_restore_report(&mut self, report: RestoreReport) {
+        self.restore_report = Some(report);
+    }
+
+    /// Apply one changed checkpoint row without a full snapshot.
+    pub fn apply_checkpoint(&mut self, checkpoint: TurnCheckpointSummary) {
+        self.checkpoints
+            .retain(|row| row.message_id != checkpoint.message_id);
+        self.checkpoints.push(checkpoint);
+    }
+
+    /// Show the bounded unified diff of one turn.
+    pub fn apply_turn_diff(&mut self, diff: TurnDiff) {
+        self.turn_diff = Some(diff);
+    }
+
+    /// Replace the visible composer queue.
+    pub fn apply_queue(&mut self, session_id: &str, items: Vec<QueuedItemSummary>) {
+        if self.active_session_id.as_deref() == Some(session_id) {
+            self.queue = items;
+        }
+    }
+
+    /// Replace the staged attachment chip strip.
+    pub fn apply_attachments(&mut self, items: Vec<AttachmentSummary>) {
+        self.attachments = items;
+    }
+
+    /// Apply one CI watcher snapshot.
+    pub fn apply_ci(&mut self, status: CiStatus) {
+        self.ci = status;
+    }
+
+    /// Apply one changed sectioned run without a full snapshot.
+    pub fn apply_sectioned_run(&mut self, run: SectionedRunSummary) {
+        self.sectioned_runs
+            .retain(|row| row.id != run.id);
+        self.sectioned_runs.insert(0, run);
+    }
+
+    /// Apply one changed section to its run.
+    pub fn apply_section_update(&mut self, run_id: &str, section: mesa_proto::SectionSummary) {
+        if let Some(run) = self.sectioned_runs.iter_mut().find(|row| row.id == run_id) {
+            run.sections
+                .retain(|row| row.id != section.id);
+            run.sections.push(section);
+        }
+    }
+
+    /// Look up the checkpoint of one assistant message.
+    pub fn checkpoint_for(&self, message_id: &str) -> Option<&TurnCheckpointSummary> {
+        self.checkpoints
+            .iter()
+            .find(|row| row.message_id == message_id)
+    }
+
+    /// Enabled installed skills, slug order.
+    pub fn enabled_skills(&self) -> Vec<SkillSummary> {
+        self.skills
+            .iter()
+            .filter(|skill| skill.enabled)
+            .cloned()
+            .collect()
     }
 
     /// Number of enabled MCP servers (the Settings entry row count).

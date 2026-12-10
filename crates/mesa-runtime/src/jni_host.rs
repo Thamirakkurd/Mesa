@@ -179,6 +179,42 @@ pub extern "system" fn Java_com_thamir_mesa_MesaNative_nativeSetProviderKey(
     }
 }
 
+/// Forward a SAF-picked file from Kotlin; the bytes are already staged by the
+/// shell and only non-secret paths and labels cross this boundary.
+#[no_mangle]
+pub extern "system" fn Java_com_thamir_mesa_MesaNative_nativeOnFilePicked(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    request_id: JString<'_>,
+    path: JString<'_>,
+    name: JString<'_>,
+    mime: JString<'_>,
+) -> jboolean {
+    let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
+        let request_id = text(&mut env, &request_id)?;
+        let path = text(&mut env, &path)?;
+        let name = text(&mut env, &name)?;
+        let mime = text(&mut env, &mime)?;
+        let Some(daemon) = global::current() else {
+            return Ok(false);
+        };
+        daemon.report_file_picked(request_id, path, name, mime);
+        Ok::<bool, jni::errors::Error>(true)
+    }));
+    match result {
+        Ok(Ok(true)) => JNI_TRUE,
+        Ok(Ok(false)) => JNI_FALSE,
+        Ok(Err(err)) => {
+            log::error!("nativeOnFilePicked failed: {err}");
+            JNI_FALSE
+        }
+        Err(_) => {
+            log::error!("nativeOnFilePicked panicked");
+            JNI_FALSE
+        }
+    }
+}
+
 #[no_mangle]
 pub extern "system" fn Java_com_thamir_mesa_MesaNative_nativeRecordExitReason(
     mut env: JNIEnv<'_>,

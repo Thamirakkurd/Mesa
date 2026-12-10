@@ -402,8 +402,8 @@ impl PilotServer {
     ) -> Result<ToolOutcome, String> {
         let text = match name {
             "install_apk" => {
-                let command = required_str(args, "path")
-                    .and_then(|path| apps::install_apk_command(&path));
+                let command =
+                    required_str(args, "path").and_then(|path| apps::install_apk_command(&path));
                 self.command_text(call, command).await?
             }
             "launch_app" => {

@@ -111,9 +111,7 @@ fn is_slug(token: &str) -> bool {
     if !(first.is_ascii_lowercase() || first.is_ascii_digit()) {
         return false;
     }
-    chars.all(|ch| {
-        ch.is_ascii_lowercase() || ch.is_ascii_digit() || matches!(ch, '.' | '_' | '-')
-    })
+    chars.all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || matches!(ch, '.' | '_' | '-'))
 }
 
 /// Table header, notice line or separator rule.
@@ -236,23 +234,23 @@ MESA_HARNESS_OK
         assert_eq!(neon.display_name, "Gemini 4 Neon");
         assert_eq!(levels(neon), vec!["low", "medium", "high", "xhigh"]);
         assert_eq!(
-        group(&groups, "gemini-4-carbon").display_name,
-        "Gemini 4 Carbon"
-    );
+            group(&groups, "gemini-4-carbon").display_name,
+            "Gemini 4 Carbon"
+        );
         assert_eq!(levels(group(&groups, "gemini-4-carbon")).len(), 3);
         assert_eq!(
-        group(&groups, "gemini-4-hydrogen").display_name,
-        "Gemini 4 Hydrogen"
-    );
+            group(&groups, "gemini-4-hydrogen").display_name,
+            "Gemini 4 Hydrogen"
+        );
         assert_eq!(levels(group(&groups, "gemini-4-hydrogen")).len(), 4);
         assert_eq!(
-        group(&groups, "claude-opus-5-5").display_name,
-        "Claude Opus 5.5"
-    );
+            group(&groups, "claude-opus-5-5").display_name,
+            "Claude Opus 5.5"
+        );
         assert_eq!(
-        group(&groups, "claude-sonnet-5-5").display_name,
-        "Claude Sonnet 5.5"
-    );
+            group(&groups, "claude-sonnet-5-5").display_name,
+            "Claude Sonnet 5.5"
+        );
 
         // No duplicated `-low`/`-medium`/`-high`/`-xhigh` rows in the picker.
         for base in [
@@ -281,9 +279,9 @@ MESA_HARNESS_OK
             assert_eq!(orchestrator.variants[0].slug, base);
         }
         assert_eq!(
-        group(&groups, "gemini-pro-orchestrator").display_name,
-        "Orchestrator"
-    );
+            group(&groups, "gemini-pro-orchestrator").display_name,
+            "Orchestrator"
+        );
     }
 
     #[test]
@@ -321,10 +319,7 @@ MESA_HARNESS_OK
             "gemini-4-carbon-medium"
         );
         assert_eq!(resolve_grouped_slug(carbon, "low"), "gemini-4-carbon-low");
-        assert_eq!(
-            resolve_grouped_slug(carbon, "bogus"),
-            "gemini-4-carbon-low"
-        );
+        assert_eq!(resolve_grouped_slug(carbon, "bogus"), "gemini-4-carbon-low");
         assert_eq!(
             resolve_grouped_slug(group(&groups, "gemini-4-neon"), "xhigh"),
             "gemini-4-neon-xhigh"

@@ -9,8 +9,10 @@ use std::path::{Path, PathBuf};
 
 /// PATH shared by every PRoot guest: the interactive Terminal tab, headless
 /// chat runs and install/login probes must resolve CLIs identically.
-const GUEST_PATH: &str =
-    "PATH=/root/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
+const GUEST_PATH: &str = concat!(
+    "PATH=/root/.local/bin:/root/.cargo/bin:",
+    "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+);
 
 /// Where the shell binary comes from: bundled PRoot guest, or a host shell.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -322,7 +324,10 @@ mod tests {
             "-l",
         ];
         let expected_env = vec![
-            "PATH=/root/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+            concat!(
+                "PATH=/root/.local/bin:/root/.cargo/bin:",
+                "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+            ),
             "HOME=/root",
             "XDG_CONFIG_HOME=/root/.config",
             "XDG_DATA_HOME=/root/.local/share",
@@ -391,7 +396,10 @@ mod tests {
         let env = text(&plan.envp);
         assert_eq!(
             env[0],
-            "PATH=/root/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+            concat!(
+                "PATH=/root/.local/bin:/root/.cargo/bin:",
+                "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+            )
         );
     }
 

@@ -4,8 +4,9 @@ use mesa_core::{MessageRole, ThinkingLevel};
 use serde_json::{json, Value};
 
 use super::{
-    extract_error_message, join_url, token_u32, validate_request, ChatTurn, GenerationRequest,
-    HttpRequestSpec, ProviderAdapter, ProviderError, SseEvent, StreamEvent, StreamParser,
+    extract_error_message, join_url, multimodal_parts, token_u32, validate_request, ChatTurn,
+    GenerationRequest, HttpRequestSpec, ProviderAdapter, ProviderError, SseEvent, StreamEvent,
+    StreamParser,
 };
 
 const BUDGET_LOW: u32 = 2048;
@@ -34,19 +35,44 @@ fn max_tokens(level: ThinkingLevel) -> u32 {
     thinking_budget(level).map_or(HEADROOM, |budget| budget + HEADROOM)
 }
 
-fn collect_turns(turns: &[ChatTurn]) -> (String, Vec<Value>) {
+fn collect_turns(turns: &[ChatTurn], request: &GenerationRequest) -> (String, Vec<Value>) {
+    let parts = multimodal_parts(&request.provider_id, &request.model, &request.attachments);
     let mut system = String::new();
     let mut messages = Vec::new();
-    for turn in turns {
+    let last_user = turns
+        .iter()
+        .rposition(|turn| turn.role == MessageRole::User);
+    for (index, turn) in turns.iter().enumerate() {
         if turn.role == MessageRole::System {
             if !system.is_empty() {
                 system.push_str("\n\n");
             }
             system.push_str(&turn.content);
+            continue;
+        }
+        let is_last_user = Some(index) == last_user;
+        let text = if is_last_user && !parts.note.is_empty() {
+            format!("{}\n\n{}", turn.content, parts.note)
+        } else {
+            turn.content.clone()
+        };
+        if is_last_user && parts.has_binary() {
+            let mut content = vec![json!({ "type": "text", "text": text })];
+            for (mime, data) in &parts.images {
+                content.push(json!({
+                    "type": "image",
+                    "source": {
+                        "type": "base64",
+                        "media_type": mime,
+                        "data": data,
+                    }
+                }));
+            }
+            messages.push(json!({ "role": turn.role.as_str(), "content": content }));
         } else {
             messages.push(json!({
                 "role": turn.role.as_str(),
-                "content": turn.content,
+                "content": text,
             }));
         }
     }
@@ -62,7 +88,7 @@ impl ProviderAdapter for AnthropicAdapter {
         } else {
             join_url(base, "v1/messages")
         };
-        let (system, messages) = collect_turns(&req.turns);
+        let (system, messages) = collect_turns(&req.turns, req);
         let mut body = json!({
             "model": req.model,
             "max_tokens": max_tokens(req.thinking),
@@ -178,6 +204,7 @@ mod tests {
             ],
             session_id: "session-1".to_owned(),
             extra_headers: Vec::new(),
+            attachments: Vec::new(),
         }
     }
 
