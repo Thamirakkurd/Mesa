@@ -94,7 +94,20 @@ fn add_auto_commit_column(tx: &Transaction<'_>) -> Result<(), StoreError> {
 }
 
 /// Add V12's `messages.attachment_names` column only when it is missing.
+///
+/// A minimal database without a `messages` table (for example a bare
+/// pre-V2 fixture) has nothing to add the column to, so it is left alone.
 fn add_attachment_names_column(tx: &Transaction<'_>) -> Result<(), StoreError> {
+    let table_present: Option<i64> = tx
+        .query_row(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='messages'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if table_present.is_none() {
+        return Ok(());
+    }
     let present: Option<i64> = tx
         .query_row(
             "SELECT 1 FROM pragma_table_info('messages') WHERE name='attachment_names'",
