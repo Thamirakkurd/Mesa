@@ -2,10 +2,11 @@
 
 use rusqlite::{params, TransactionBehavior};
 
-use mesa_proto::{SectionSummary, SectionedRunSummary};
+use mesa_proto::{SectionSummary, SectionedRunSummary, SectionedSettings};
 
 use super::schema::{
-    SELECT_RUN_SECTIONS, SELECT_SECTIONED_RUNS, UPSERT_SECTION, UPSERT_SECTIONED_RUN,
+    SELECT_RUN_SECTIONS, SELECT_SECTIONED_RUNS, SELECT_SECTIONED_SETTINGS, UPSERT_SECTION,
+    UPSERT_SECTIONED_RUN, UPSERT_SECTIONED_SETTINGS,
 };
 use super::SqliteStore;
 use crate::error::StoreError;
@@ -93,6 +94,70 @@ impl SqliteStore {
             });
         }
         Ok(runs)
+    }
+
+    /// Read the singleton settings row, defaulting when absent (pre-V12 rows).
+    pub(crate) fn sectioned_settings_impl(&self) -> Result<SectionedSettings, StoreError> {
+        use rusqlite::OptionalExtension;
+        type SettingsRow = (i64, i64, i64, i64, String, String, String, String);
+        let row: Option<SettingsRow> = self
+            .conn
+            .query_row(SELECT_SECTIONED_SETTINGS, [], |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                    row.get(6)?,
+                    row.get(7)?,
+                ))
+            })
+            .optional()?;
+        Ok(match row {
+            Some((enabled, concurrency, auto_run, routing, planner, executor, reviewer, fb)) => {
+                SectionedSettings {
+                    enabled: enabled != 0,
+                    concurrency: concurrency.max(0) as u32,
+                    auto_run: auto_run != 0,
+                    role_routing: routing != 0,
+                    planner_model: planner,
+                    executor_model: executor,
+                    reviewer_model: reviewer,
+                    fallback_model: fb,
+                }
+                .normalized()
+            }
+            None => SectionedSettings::default(),
+        })
+    }
+
+    /// Write the singleton settings row in one immediate transaction.
+    pub(crate) fn set_sectioned_settings_impl(
+        &mut self,
+        settings: &SectionedSettings,
+    ) -> Result<(), StoreError> {
+        let settings = settings.clone().normalized();
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute(
+            UPSERT_SECTIONED_SETTINGS,
+            params![
+                i64::from(settings.enabled),
+                i64::from(settings.concurrency),
+                i64::from(settings.auto_run),
+                i64::from(settings.role_routing),
+                settings.planner_model.as_str(),
+                settings.executor_model.as_str(),
+                settings.reviewer_model.as_str(),
+                settings.fallback_model.as_str(),
+                crate::now_ms() as i64,
+            ],
+        )?;
+        tx.commit()?;
+        Ok(())
     }
 
     /// Sections of one run in creation order.

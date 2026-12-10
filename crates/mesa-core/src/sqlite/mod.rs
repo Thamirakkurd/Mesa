@@ -26,7 +26,8 @@ use crate::clock::now_ms;
 use crate::conversation::{
     AppData, AppearanceMode, ChatMessage, ConversationStore, HarnessModelEntry, HarnessPrefRow,
     McpServerConfig, MessageFinal, MessagePageData, ProjectSummary, ProviderConfig, SectionSummary,
-    SectionedRunSummary, SessionSummary, SkillRow, ThinkingLevel, TurnCheckpointSummary,
+    SectionedRunSummary, SectionedSettings, SessionSummary, SkillRow, ThinkingLevel,
+    TurnCheckpointSummary,
 };
 use crate::error::StoreError;
 use crate::proc_event::{ProcEvent, ProcEventKind};
@@ -536,5 +537,16 @@ impl ConversationStore for SqliteStore {
         session_id: &str,
     ) -> Result<Vec<SectionedRunSummary>, StoreError> {
         self.list_sectioned_runs_impl(session_id)
+    }
+
+    fn sectioned_settings(&self) -> Result<SectionedSettings, StoreError> {
+        self.sectioned_settings_impl()
+    }
+
+    fn set_sectioned_settings(
+        &mut self,
+        settings: &SectionedSettings,
+    ) -> Result<(), StoreError> {
+        self.set_sectioned_settings_impl(settings)
     }
 }

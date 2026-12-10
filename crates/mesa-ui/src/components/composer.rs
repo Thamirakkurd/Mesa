@@ -10,12 +10,9 @@ use crate::components::overlay::Overlay;
 const INPUT_ID: &str = "composer-input";
 const SCROLLER_ID: &str = "chat-scroller";
 
-#[component]
-pub fn Composer(app: Signal<AppModel>, overlay: Signal<Overlay>) -> Element {
-    let mut draft = use_signal(String::new);
-    let generating = app.read().is_generating();
-    let activity = app
-        .read()
+/// Latest `▸` tool-activity line of the streaming turn, or empty.
+fn streaming_activity(app: &Signal<AppModel>) -> String {
+    app.read()
         .messages
         .iter()
         .rev()
@@ -28,28 +25,38 @@ pub fn Composer(app: Signal<AppModel>, overlay: Signal<Overlay>) -> Element {
                 .find(|line| line.trim_start().starts_with('▸'))
         })
         .map(str::to_owned)
-        .unwrap_or_default();
+        .unwrap_or_default()
+}
+
+/// Enabled installed skills matching a trailing `/<prefix>` token (max 8).
+fn slash_matches(app: &Signal<AppModel>, token: Option<&str>) -> Vec<mesa_proto::SkillSummary> {
+    let Some(token) = token else {
+        return Vec::new();
+    };
+    let lowered = token.to_ascii_lowercase();
+    app.read()
+        .skills
+        .iter()
+        .filter(|skill| skill.enabled)
+        .filter(|skill| {
+            skill.slug.contains(token) || skill.name.to_ascii_lowercase().contains(&lowered)
+        })
+        .take(8)
+        .cloned()
+        .collect()
+}
+
+#[component]
+pub fn Composer(app: Signal<AppModel>, overlay: Signal<Overlay>) -> Element {
+    let mut draft = use_signal(String::new);
+    let mut attach_open = use_signal(|| false);
+    let sections_enabled = app.read().sectioned_settings.enabled;
+    let generating = app.read().is_generating();
+    let activity = streaming_activity(&app);
     let text = draft.read().clone();
     let blank = text.trim().is_empty();
     let slash = slash_token(&text);
-    let matches: Vec<mesa_proto::SkillSummary> = match slash.as_deref() {
-        Some(token) => app
-            .read()
-            .skills
-            .iter()
-            .filter(|skill| skill.enabled)
-            .filter(|skill| {
-                skill.slug.contains(token)
-                    || skill
-                        .name
-                        .to_ascii_lowercase()
-                        .contains(&token.to_ascii_lowercase())
-            })
-            .take(8)
-            .cloned()
-            .collect(),
-        None => Vec::new(),
-    };
+    let matches = slash_matches(&app, slash.as_deref());
     let queue = app.read().queue.clone();
     let attachments = app.read().attachments.clone();
     rsx! {
@@ -69,13 +76,14 @@ pub fn Composer(app: Signal<AppModel>, overlay: Signal<Overlay>) -> Element {
                 placeholder: "Message Mesa",
                 rows: "1",
                 value: "{text}",
+                onfocus: move |_| attach_open.set(false),
                 oninput: move |event| {
                     draft.set(event.value());
                     bridge::autosize_textarea(INPUT_ID);
                 },
             }
             div { class: "composer-row",
-                AttachmentMenu {}
+                AttachmentMenu { open: attach_open }
                 if !activity.is_empty() {
                     span {
                         class: "thinking-pill active",
@@ -102,11 +110,24 @@ pub fn Composer(app: Signal<AppModel>, overlay: Signal<Overlay>) -> Element {
                     }
                 } else {
                     button {
-                        class: "btn ghost",
+                        class: if sections_enabled {
+                            "btn ghost sections-on"
+                        } else {
+                            "btn ghost"
+                        },
                         r#type: "button",
-                        title: "Run as parallel CLI sections",
-                        disabled: blank,
-                        onclick: move |_| start_sectioned(app, draft),
+                        title: "Run as parallel CLI sections (empty draft toggles Sections)",
+                        onclick: move |_| {
+                            if draft.read().trim().is_empty() {
+                                let mut next = app.read().sectioned_settings.clone();
+                                next.enabled = !next.enabled;
+                                bridge::send_body(ClientBody::SetSectionedSettings {
+                                    settings: next.normalized(),
+                                });
+                            } else {
+                                start_sectioned(app, draft);
+                            }
+                        },
                         "Sections"
                     }
                 }
@@ -256,30 +277,54 @@ fn QueueStrip(items: Vec<QueuedItemSummary>) -> Element {
     }
 }
 
-/// Photo, document and live-screenshot entry points.
+/// Photo, document and live-screenshot entry points (signal popover).
+///
+/// Closes on pick, on an outside tap (transparent scrim), and when the
+/// composer textarea regains focus.
 #[component]
-fn AttachmentMenu() -> Element {
+fn AttachmentMenu(mut open: Signal<bool>) -> Element {
     rsx! {
-        details { class: "attach-menu",
-            summary { title: "Add attachment", "+" }
-            div { class: "attach-menu-items",
-                button {
-                    class: "btn ghost",
-                    r#type: "button",
-                    onclick: move |_| bridge::send_body(ClientBody::PickMedia),
-                    "Photo / video"
+        div { class: "attach-menu",
+            button {
+                class: "btn ghost",
+                r#type: "button",
+                title: "Add attachment",
+                onclick: move |_| open.set(!open()),
+                "+"
+            }
+            if open() {
+                div {
+                    class: "attach-scrim",
+                    onclick: move |_| open.set(false),
                 }
-                button {
-                    class: "btn ghost",
-                    r#type: "button",
-                    onclick: move |_| bridge::send_body(ClientBody::PickFile),
-                    "Document"
-                }
-                button {
-                    class: "btn ghost",
-                    r#type: "button",
-                    onclick: move |_| bridge::send_body(ClientBody::CaptureScreenAttachment),
-                    "Live screenshot"
+                div { class: "attach-menu-items",
+                    button {
+                        class: "btn ghost",
+                        r#type: "button",
+                        onclick: move |_| {
+                            open.set(false);
+                            bridge::send_body(ClientBody::PickMedia);
+                        },
+                        "Photo / video"
+                    }
+                    button {
+                        class: "btn ghost",
+                        r#type: "button",
+                        onclick: move |_| {
+                            open.set(false);
+                            bridge::send_body(ClientBody::PickFile);
+                        },
+                        "Document"
+                    }
+                    button {
+                        class: "btn ghost",
+                        r#type: "button",
+                        onclick: move |_| {
+                            open.set(false);
+                            bridge::send_body(ClientBody::CaptureScreenAttachment);
+                        },
+                        "Live screenshot"
+                    }
                 }
             }
         }
@@ -291,10 +336,15 @@ fn cancel_generation(app: Signal<AppModel>) {
     bridge::send_body(ClientBody::CancelGeneration { session_id });
 }
 
-fn submit_message(app: Signal<AppModel>, mut overlay: Signal<Overlay>, mut draft: Signal<String>) {
+fn submit_message(
+    mut app: Signal<AppModel>,
+    mut overlay: Signal<Overlay>,
+    mut draft: Signal<String>,
+) {
     let Some(fields) = turn_fields(&app, &draft, Some(&mut overlay)) else {
         return;
     };
+    let submitted = fields.attachment_ids.clone();
     bridge::send_body(ClientBody::SendTurn {
         session_id: fields.session_id,
         text: fields.text,
@@ -303,16 +353,18 @@ fn submit_message(app: Signal<AppModel>, mut overlay: Signal<Overlay>, mut draft
         thinking_level: fields.thinking,
         attachment_ids: fields.attachment_ids,
     });
+    app.write().clear_submitted_attachments(&submitted);
     draft.set(String::new());
     bridge::autosize_textarea(INPUT_ID);
     bridge::scroll_chat_to_bottom(SCROLLER_ID);
 }
 
 /// Queue the draft behind the active turn so the visible queue is reachable.
-fn queue_message(app: Signal<AppModel>, mut draft: Signal<String>) {
+fn queue_message(mut app: Signal<AppModel>, mut draft: Signal<String>) {
     let Some(fields) = turn_fields(&app, &draft, None) else {
         return;
     };
+    let submitted = fields.attachment_ids.clone();
     bridge::send_body(ClientBody::QueueUserMessage {
         session_id: fields.session_id,
         text: fields.text,
@@ -321,6 +373,7 @@ fn queue_message(app: Signal<AppModel>, mut draft: Signal<String>) {
         thinking_level: fields.thinking,
         attachment_ids: fields.attachment_ids,
     });
+    app.write().clear_submitted_attachments(&submitted);
     draft.set(String::new());
     bridge::autosize_textarea(INPUT_ID);
 }
@@ -335,15 +388,18 @@ fn start_sectioned(app: Signal<AppModel>, mut draft: Signal<String>) {
         prompt: fields.text,
         provider_id: fields.provider_id,
         model_id: fields.model_id,
-        section_count: 4,
+        // Plan up to six sections; how many run at once is the persisted
+        // concurrency wave size, not the plan size.
+        section_count: 6,
     });
     draft.set(String::new());
 }
 
-fn steer_message(app: Signal<AppModel>, mut draft: Signal<String>) {
+fn steer_message(mut app: Signal<AppModel>, mut draft: Signal<String>) {
     let Some(fields) = turn_fields(&app, &draft, None) else {
         return;
     };
+    let submitted = fields.attachment_ids.clone();
     bridge::send_body(ClientBody::SteerGeneration {
         session_id: fields.session_id,
         text: fields.text,
@@ -353,6 +409,7 @@ fn steer_message(app: Signal<AppModel>, mut draft: Signal<String>) {
         thinking_level: fields.thinking,
         attachment_ids: fields.attachment_ids,
     });
+    app.write().clear_submitted_attachments(&submitted);
     draft.set(String::new());
     bridge::autosize_textarea(INPUT_ID);
 }

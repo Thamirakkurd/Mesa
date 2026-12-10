@@ -65,6 +65,7 @@ fn sample_message(id: &str, role: MessageRole) -> ChatMessage {
         input_tokens: Some(1_024),
         output_tokens: Some(256),
         created_at_ms: 1_700_000_001_000,
+        attachment_names: Vec::new(),
     }
 }
 
@@ -187,6 +188,18 @@ fn sample_snapshot() -> AppSnapshot {
             reverted: false,
         }],
         sectioned_runs: sample_sectioned_runs(),
+        sectioned_settings: mesa_proto::SectionedSettings {
+            enabled: true,
+            concurrency: 2,
+            auto_run: false,
+            role_routing: true,
+            planner_model: "planner-x".to_owned(),
+            executor_model: "executor-x".to_owned(),
+            reviewer_model: "reviewer-x".to_owned(),
+            fallback_model: "fallback-x".to_owned(),
+        },
+        github_username: "octocat".to_owned(),
+        github_device_flow_available: true,
     }
 }
 
@@ -527,6 +540,7 @@ fn thinking_level_as_str_parse_and_cycle() {
         (ThinkingLevel::Low, "low", "Low"),
         (ThinkingLevel::Medium, "medium", "Med"),
         (ThinkingLevel::High, "high", "High"),
+        (ThinkingLevel::XHigh, "xhigh", "XHigh"),
     ];
     for (level, value, label) in cases {
         assert_eq!(level.as_str(), value);
@@ -540,7 +554,10 @@ fn thinking_level_as_str_parse_and_cycle() {
     assert_eq!(ThinkingLevel::Off.next(), ThinkingLevel::Low);
     assert_eq!(ThinkingLevel::Low.next(), ThinkingLevel::Medium);
     assert_eq!(ThinkingLevel::Medium.next(), ThinkingLevel::High);
-    assert_eq!(ThinkingLevel::High.next(), ThinkingLevel::Off);
+    assert_eq!(ThinkingLevel::High.next(), ThinkingLevel::XHigh);
+    assert_eq!(ThinkingLevel::XHigh.next(), ThinkingLevel::Off);
+    assert_eq!(ThinkingLevel::XHigh.as_str(), "xhigh");
+    assert_eq!(ThinkingLevel::parse("xhigh"), Some(ThinkingLevel::XHigh));
 }
 
 #[test]

@@ -9,11 +9,12 @@ use std::collections::{HashMap, HashSet};
 use mesa_proto::{
     format_harness_model_label, group_harness_models, AppSnapshot, AppearanceMode,
     AttachmentSummary, BackupFile, CatalogSkill, ChatMessage, CiStatus, ClientBody, DevToolInfo,
-    GitResult, GroupedHarnessModel, HarnessId, HarnessInfo, HarnessLog, McpServerConfig,
-    McpTestResult, MessagePage, MessageStatus, Notice, PilotStatus, ProjectSummary, ProviderInfo,
-    QueuedItemSummary, RestoreReport, RootfsProgress, SectionedRunSummary, SessionSummary,
-    ShizukuStatus, SkillDetail, SkillSummary, StreamDelta, StreamFinished, ThinkingLevel,
-    TurnCheckpointSummary, TurnDiff, UpdateStatus,
+    GitHubDeviceFlow, GitHubRepo, GitResult, GroupedHarnessModel, HarnessId, HarnessInfo,
+    HarnessLog, McpServerConfig, McpTestResult, MessagePage, MessageStatus, Notice, PilotStatus,
+    ProjectSummary, ProviderInfo, QueuedItemSummary, RestoreReport, RootfsProgress,
+    SectionedRunSummary, SectionedSettings, SessionSummary, ShizukuStatus, SkillDetail,
+    SkillSummary, StreamDelta, StreamFinished, ThinkingLevel, TurnCheckpointSummary, TurnDiff,
+    UpdateStatus,
 };
 
 use crate::bridge;
@@ -110,6 +111,18 @@ pub struct AppModel {
     pub ci: CiStatus,
     /// Recent parallel sectioned turns.
     pub sectioned_runs: Vec<SectionedRunSummary>,
+    /// Persisted sectioned-mode controls (Sectioned Mode sheet + pill).
+    pub sectioned_settings: SectionedSettings,
+    /// Connected GitHub login, or empty when disconnected.
+    pub github_username: String,
+    /// Whether this build can offer the GitHub device-flow button.
+    pub github_device_flow_available: bool,
+    /// Latest fetched GitHub repositories for the clone picker.
+    pub github_repos: Vec<GitHubRepo>,
+    /// Last GitHub fetch error shown inside the connect modal.
+    pub github_error: String,
+    /// Pending device-flow prompt (user code + verification URL).
+    pub github_device_flow: Option<GitHubDeviceFlow>,
     pub ready: bool,
 }
 
@@ -200,6 +213,9 @@ impl AppModel {
         self.auto_commit_global = snapshot.auto_commit_global;
         self.checkpoints = snapshot.checkpoints;
         self.sectioned_runs = snapshot.sectioned_runs;
+        self.sectioned_settings = snapshot.sectioned_settings;
+        self.github_username = snapshot.github_username;
+        self.github_device_flow_available = snapshot.github_device_flow_available;
         // Keep a still-valid local selection on an unchanged session; on a
         // switch we adopt the session row first, then validate the choice.
         self.ensure_selection();
@@ -210,6 +226,26 @@ impl AppModel {
     pub fn apply_pilot_status(&mut self, status: PilotStatus) {
         self.shizuku = status.shizuku;
         self.pilot_active = status.active;
+    }
+
+    /// Replace the GitHub repository list after a fetch.
+    pub fn apply_github_repos(&mut self, username: String, repos: Vec<GitHubRepo>, error: String) {
+        if !username.is_empty() {
+            self.github_username = username;
+        }
+        self.github_repos = repos;
+        self.github_error = error;
+        self.github_device_flow = None;
+    }
+
+    /// Show the device-flow prompt in the GitHub connect modal.
+    pub fn apply_github_device_flow(&mut self, flow: GitHubDeviceFlow) {
+        self.github_device_flow = Some(flow);
+    }
+
+    /// Drop submitted attachment chips locally the moment a turn is sent.
+    pub fn clear_submitted_attachments(&mut self, ids: &[String]) {
+        self.attachments.retain(|row| !ids.contains(&row.id));
     }
 
     /// Store the newest probe result for one MCP server.
@@ -571,4 +607,36 @@ fn message_view(msg: ChatMessage) -> MessageView {
         doc.finish();
     }
     MessageView { msg, doc }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::AppModel;
+    use mesa_proto::AttachmentSummary;
+
+    fn summary(id: &str) -> AttachmentSummary {
+        AttachmentSummary {
+            id: id.to_owned(),
+            name: format!("{id}.png"),
+            kind: "image".to_owned(),
+            size_bytes: 10,
+            thumbnail: String::new(),
+        }
+    }
+
+    #[test]
+    fn submitted_attachments_clear_immediately_and_never_resend() {
+        let mut model = AppModel::default();
+        model.apply_attachments(vec![summary("a"), summary("b"), summary("c")]);
+        assert_eq!(model.attachments.len(), 3);
+        // The composer clears exactly the submitted ids on send.
+        model.clear_submitted_attachments(&["a".to_owned(), "c".to_owned()]);
+        let remaining: Vec<&str> = model.attachments.iter().map(|row| row.id.as_str()).collect();
+        assert_eq!(remaining, vec!["b"]);
+        // Unknown ids are a no-op and clearing the rest empties the strip.
+        model.clear_submitted_attachments(&["missing".to_owned()]);
+        assert_eq!(model.attachments.len(), 1);
+        model.clear_submitted_attachments(&["b".to_owned()]);
+        assert!(model.attachments.is_empty());
+    }
 }

@@ -13,6 +13,7 @@ pub mod header;
 pub mod keybar;
 pub mod mcp_sheet;
 pub mod message;
+pub mod new_project_sheet;
 pub mod overlay;
 pub mod section_sheet;
 pub mod settings;

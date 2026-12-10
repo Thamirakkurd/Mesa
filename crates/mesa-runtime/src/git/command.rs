@@ -49,7 +49,8 @@ fn git_argv(op: &GitOp) -> String {
         GitOp::Pull => "git pull --ff-only".to_owned(),
         GitOp::Push => "git push".to_owned(),
         GitOp::Commit { message } => format!("git commit -am {}", shell_quote(message)),
-        GitOp::Clone { url } => format!("git clone --depth 1 {} .", shell_quote(url)),
+        // Full clone: complete history and the repository's current branch.
+        GitOp::Clone { url } => format!("git clone {} .", shell_quote(url)),
     }
 }
 
@@ -85,6 +86,19 @@ fn basic_header(pat: &str) -> String {
         });
     }
     out
+}
+
+/// `GIT_CONFIG_VALUE_0` payload for one child process, if a PAT is set.
+///
+/// This env value is the only place the token travels: the rendered shell
+/// script (and therefore `.git/config`, written by git from the script's
+/// clone URL) never contains the token or its base64 form.
+fn git_auth_env_value(token: &str) -> Option<String> {
+    let token = token.trim();
+    if token.is_empty() {
+        return None;
+    }
+    Some(format!("AUTHORIZATION: basic {}", basic_header(token)))
 }
 
 /// Keep git output bounded before it reaches a frame.
@@ -152,13 +166,10 @@ pub fn run_git(
     command.env("GIT_AUTHOR_EMAIL", "mesa@localhost");
     command.env("GIT_COMMITTER_NAME", "Mesa");
     command.env("GIT_COMMITTER_EMAIL", "mesa@localhost");
-    if let Some(token) = pat.filter(|value| !value.is_empty()) {
+    if let Some(value) = pat.and_then(git_auth_env_value) {
         command.env("GIT_CONFIG_COUNT", "1");
         command.env("GIT_CONFIG_KEY_0", "http.https://github.com/.extraHeader");
-        command.env(
-            "GIT_CONFIG_VALUE_0",
-            format!("AUTHORIZATION: basic {}", basic_header(token)),
-        );
+        command.env("GIT_CONFIG_VALUE_0", value);
     }
     let output = command.output().map_err(|err| err.to_string())?;
     let mut combined = String::from_utf8_lossy(&output.stdout).into_owned();
@@ -188,7 +199,9 @@ mod tests {
 
     use mesa_proto::GitOp;
 
-    use super::{basic_header, git_argv, repo_name_from_url, script_for, shell_quote};
+    use super::{
+        basic_header, git_argv, git_auth_env_value, repo_name_from_url, script_for, shell_quote,
+    };
 
     #[test]
     fn user_strings_are_shell_quoted() {
@@ -203,9 +216,36 @@ mod tests {
             git_argv(&GitOp::Clone {
                 url: "https://x/y".into(),
             }),
-            "git clone --depth 1 'https://x/y' ."
+            "git clone 'https://x/y' ."
         );
         assert!(script_for(&GitOp::Status).ends_with("@@MESA_EXIT %d\\n' \"$code\"\n"));
+    }
+
+    #[test]
+    fn clone_script_is_full_and_never_contains_the_token() {
+        let token = "ghp_SENTINELTOKEN123";
+        let op = GitOp::Clone {
+            url: "https://github.com/owner/repo.git".to_owned(),
+        };
+        let script = script_for(&op);
+        // Exact rendering: interpolating the credential (or its base64
+        // form) into the script template would break this equality, which
+        // is what keeps the token out of shell history and `.git/config`.
+        assert_eq!(
+            script,
+            "set +e\ngit clone 'https://github.com/owner/repo.git' .\n\
+             code=$?\nprintf '\\n@@MESA_EXIT %d\\n' \"$code\"\n"
+        );
+        assert!(!script.contains(token));
+        assert!(!script.contains(&basic_header(token)));
+        assert!(!script.contains("@github.com"));
+        assert!(!script.contains("--depth"));
+        // The only credential channel is the child-process env value.
+        let env_value = git_auth_env_value(token).expect("env value");
+        assert!(env_value.contains(&basic_header(token)));
+        assert!(!env_value.contains(token));
+        assert_eq!(git_auth_env_value("  "), None);
+        assert_eq!(git_auth_env_value(""), None);
     }
 
     #[test]

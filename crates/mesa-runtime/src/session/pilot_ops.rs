@@ -4,6 +4,7 @@
 //! actor only applies their small, non-secret results and keeps the UI badges
 //! in sync.
 
+use mesa_core::new_id;
 use mesa_proto::{ClientBody, DaemonBody, PilotStatus, ShizukuStatus};
 
 use super::{AuxEvent, Session};
@@ -14,8 +15,43 @@ impl Session {
         match body {
             ClientBody::CheckShizuku => self.check_shizuku(),
             ClientBody::StopPilot => self.stop_pilot().await,
+            ClientBody::ProvisionShizuku => self.provision_shizuku().await,
+            ClientBody::ImportShizukuDex => self.request_shizuku_dex_import().await,
             _ => {}
         }
+    }
+
+    /// Provision `files/shizuku/` in Rust and publish every failure inline.
+    async fn provision_shizuku(&mut self) {
+        let pilot = self.shared.pilot();
+        let client = self.http_client();
+        let tx = self.aux_tx.clone();
+        tokio::spawn(async move {
+            let status = pilot.provision(&client).await;
+            let _ = tx.send(AuxEvent::ShizukuStatus(status));
+        });
+        self.emit_notice("shizuku", true, "Installing Shizuku bridge…")
+            .await;
+    }
+
+    /// Ask the host SAF for a `rish_shizuku.dex` (existing file-picker bridge).
+    async fn request_shizuku_dex_import(&mut self) {
+        let id = format!("shizuku-{}", new_id("pick"));
+        self.pending_pick = Some((id.clone(), "shizuku".to_owned()));
+        let _ = self.shared.transport.host_request("pick_file", &id);
+        self.emit_notice("shizuku", true, "Waiting for the rish_shizuku.dex picker")
+            .await;
+    }
+
+    /// Install an imported DEX (`chmod 400`, bound `rish`) and verify `uid`.
+    pub(super) async fn on_shizuku_dex_picked(&mut self, path: &str) {
+        let pilot = self.shared.pilot();
+        let tx = self.aux_tx.clone();
+        let source = std::path::PathBuf::from(path);
+        tokio::spawn(async move {
+            let status = pilot.import_dex(&source).await;
+            let _ = tx.send(AuxEvent::ShizukuStatus(status));
+        });
     }
 
     /// Probe `rish` off the actor thread and report through [`AuxEvent`].

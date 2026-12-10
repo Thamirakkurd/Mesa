@@ -69,6 +69,8 @@ impl Session {
                 attachment_ids,
             } => {
                 let attachments = self.take_attachments(&attachment_ids);
+                // Chips move onto the sent turn now; never leave them staged.
+                self.emit_attachments().await;
                 let id = self.new_queue_id();
                 let turn = QueuedTurn {
                     id,
@@ -86,8 +88,12 @@ impl Session {
     }
 
     /// Move the composer's claimed chips into the next turn's attachment set.
+    ///
+    /// The chip strip is cleared the moment the turn is submitted (the sent
+    /// user bubble keeps the names), so a chip can never be resent twice.
     async fn attachments_for(&mut self, ids: &[String]) {
         self.pending_turn_attachments = self.take_attachments(ids);
+        self.emit_attachments().await;
     }
 
     /// Allocate a short, monotonically increasing queue id.

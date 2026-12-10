@@ -187,8 +187,14 @@ fn ShizukuPanel(app: Signal<AppModel>) -> Element {
                     button {
                         class: "btn primary",
                         r#type: "button",
-                        onclick: move |_| bridge::send_body(ClientBody::AutoInstallShizuku),
+                        onclick: move |_| bridge::send_body(ClientBody::ProvisionShizuku),
                         "Install Shizuku"
+                    }
+                    button {
+                        class: "btn ghost",
+                        r#type: "button",
+                        onclick: move |_| bridge::send_body(ClientBody::ImportShizukuDex),
+                        "Import rish_shizuku.dex"
                     }
                 }
             }

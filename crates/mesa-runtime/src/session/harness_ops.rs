@@ -303,6 +303,24 @@ impl Session {
         }
     }
 
+    /// Startup sync: probe `agy models` once when the CLI is installed and
+    /// signed in but the cached picker list is still empty.
+    pub(super) fn spawn_agy_models_if_needed(&mut self) {
+        let id = HarnessId::Agy;
+        if !self.harness_installed(id) {
+            return;
+        }
+        if !self.harness_info_mut(id).discovered_models.is_empty() {
+            return;
+        }
+        let data_dir = self.shared.data_dir().to_path_buf();
+        let rootfs = ubuntu_rootfs_dir(&data_dir);
+        if !harness::is_signed_in(id, &rootfs, &data_dir) {
+            return;
+        }
+        self.spawn_harness_model_discovery(id);
+    }
+
     /// Re-discover the CLI's model list in the background.
     ///
     /// Runs quietly through `spawn_blocking`: no line is ever forwarded to the

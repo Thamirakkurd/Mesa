@@ -38,6 +38,16 @@ impl Session {
             self.restore_backup(path).await;
             return;
         }
+        if request_id.starts_with("shizuku") {
+            self.pending_pick.take();
+            self.on_shizuku_dex_picked(path).await;
+            return;
+        }
+        if request_id.starts_with("zip") {
+            self.pending_pick.take();
+            self.on_project_zip_picked(path, name).await;
+            return;
+        }
         self.on_media_picked(request_id, path, name, mime).await;
     }
 
@@ -113,6 +123,8 @@ impl Session {
         self.load_appearance().await;
         self.load_harness_prefs().await;
         self.load_auto_commit().await;
+        self.load_sectioned_settings().await;
+        self.load_github_username().await;
         self.load_harness_models().await;
         self.mark_streaming_interrupted().await;
         self.sync_mcp_configs().await;

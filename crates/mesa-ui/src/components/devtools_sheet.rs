@@ -52,22 +52,37 @@ pub fn DevToolsSheet(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Ele
     }
 }
 
+/// First version-like token of a probe string (`gh version 2.45.0` → `2.45.0`).
+fn concise_version(raw: &str) -> String {
+    raw.split_whitespace()
+        .find(|token| token.chars().any(|ch| ch.is_ascii_digit()))
+        .map(|token| token.trim_matches(|ch: char| !ch.is_ascii_digit() && ch != '.'))
+        .unwrap_or_else(|| raw.trim())
+        .chars()
+        .take(24)
+        .collect()
+}
+
 /// One guest tool with its status and single install/update action.
 #[component]
 fn DevToolRow(tool: DevToolInfo) -> Element {
     let id = tool.id.clone();
     let installed = tool.installed;
+    let version = concise_version(&tool.version);
     let label = if installed { "Update" } else { "Install" };
     rsx! {
         div { class: "devtool-row",
             div { class: "devtool-text",
                 strong { "{tool.name}" }
                 p { class: "devtool-desc", "{tool.description}" }
+                if !tool.busy && installed {
+                    span { class: "status-badge ok devtool-version", "{version}" }
+                }
             }
             if tool.busy {
                 span { class: "status-badge", "Checking" }
             } else if installed {
-                span { class: "status-badge ok", "{tool.version}" }
+                span { class: "status-badge ok", "Installed" }
             } else {
                 span { class: "status-badge", "Missing" }
             }

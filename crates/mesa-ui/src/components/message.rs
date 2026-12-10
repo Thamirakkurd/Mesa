@@ -44,7 +44,19 @@ pub fn MessageRow(
         "msg-row assistant"
     };
     let inner = if is_user {
-        rsx! { div { class: "msg-user", "{view.msg.content}" } }
+        let names = view.msg.attachment_names.clone();
+        rsx! {
+            div { class: "msg-user",
+                if !names.is_empty() {
+                    div { class: "msg-attachments",
+                        for name in names {
+                            span { class: "attachment-chip inert", "📎 {name}" }
+                        }
+                    }
+                }
+                "{view.msg.content}"
+            }
+        }
     } else {
         assistant_content(&view, overlay)
     };

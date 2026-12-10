@@ -7,8 +7,8 @@
 use mesa_core::{
     now_ms, AppData, AppearanceMode, ChatMessage, ConversationStore, HarnessModelEntry,
     HarnessPrefRow, McpServerConfig, MessageFinal, MessagePageData, ProjectSummary, ProviderConfig,
-    SectionSummary, SectionedRunSummary, SessionSummary, SkillRow, StoreError, ThinkingLevel,
-    TurnCheckpointSummary,
+    SectionSummary, SectionedRunSummary, SectionedSettings, SessionSummary, SkillRow, StoreError,
+    ThinkingLevel, TurnCheckpointSummary,
 };
 use tokio::sync::oneshot;
 
@@ -181,6 +181,18 @@ pub enum ConvCmd {
     UpsertSection {
         section: SectionSummary,
     },
+    /// Persist the sectioned-mode controls.
+    SetSectionedSettings(SectionedSettings),
+    /// Read the sectioned-mode controls.
+    LoadSectionedSettings {
+        reply: oneshot::Sender<Result<SectionedSettings, StoreError>>,
+    },
+    /// Remember a project's git remote and default branch after a clone.
+    UpdateProjectGit {
+        id: String,
+        remote: String,
+        branch: String,
+    },
 }
 
 /// Apply one conversation command. Errors are logged without message content.
@@ -352,6 +364,24 @@ fn handle_conv_checkpoints<S: ConversationStore>(store: &mut S, cmd: ConvCmd) {
         }
         ConvCmd::UpsertSection { section } => {
             log_err("section save", store.upsert_section(&section));
+        }
+        ConvCmd::SetSectionedSettings(settings) => {
+            log_err(
+                "sectioned settings save",
+                store.set_sectioned_settings(&settings),
+            );
+        }
+        ConvCmd::LoadSectionedSettings { reply } => {
+            let result = store.sectioned_settings();
+            if reply.send(result).is_err() {
+                log::debug!("sectioned settings receiver was dropped");
+            }
+        }
+        ConvCmd::UpdateProjectGit { id, remote, branch } => {
+            log_err(
+                "project git update",
+                store.update_project_git(&id, &remote, &branch),
+            );
         }
         other => handle_conv_skills(store, other),
     }

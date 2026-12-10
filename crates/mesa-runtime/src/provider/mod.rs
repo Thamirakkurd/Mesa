@@ -312,21 +312,72 @@ pub(crate) fn token_u32(value: &Value, key: &str) -> Option<u32> {
 pub fn extract_error_message(body: &str) -> Option<String> {
     let value: Value = serde_json::from_str(body).ok()?;
     if let Some(error) = value.get("error") {
-        let message = error
-            .get("message")
-            .and_then(Value::as_str)
-            .or_else(|| error.as_str());
-        let kind = error
-            .get("type")
-            .and_then(Value::as_str)
-            .or_else(|| error.get("code").and_then(Value::as_str));
-        match (kind, message) {
-            (Some(kind), Some(message)) => return Some(format!("{kind}: {message}")),
-            (_, Some(message)) => return Some(message.to_owned()),
-            (Some(kind), None) => return Some(kind.to_owned()),
-            _ => {}
-        }
+        return error_detail(error).or_else(|| top_level_detail(&value));
     }
+    top_level_detail(&value)
+}
+
+/// One upstream error detail, preferring OpenRouter's `error.metadata` block
+/// (`provider_name`, verbatim `raw`, `error_type`) over the generic fields.
+fn error_detail(error: &Value) -> Option<String> {
+    let message = error
+        .get("message")
+        .and_then(Value::as_str)
+        .or_else(|| error.as_str());
+    let metadata = error.get("metadata");
+    let raw = metadata
+        .and_then(|meta| meta.get("raw"))
+        .and_then(Value::as_str)
+        .filter(|text| !text.trim().is_empty());
+    let provider_name = metadata
+        .and_then(|meta| meta.get("provider_name"))
+        .and_then(Value::as_str)
+        .filter(|text| !text.trim().is_empty());
+    let error_type = metadata
+        .and_then(|meta| meta.get("error_type"))
+        .and_then(Value::as_str)
+        .filter(|text| !text.trim().is_empty());
+    let kind = error
+        .get("type")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .or_else(|| error.get("code").and_then(code_text));
+    if raw.is_none() && message.is_none() && kind.is_none() && provider_name.is_none() {
+        return None;
+    }
+    // The verbatim upstream reason wins; `error.message` is the fallback.
+    let main = raw.or(message).unwrap_or_default();
+    let main = if let Some(kind) = kind.filter(|kind| !main.contains(kind.as_str())) {
+        if main.is_empty() {
+            kind
+        } else if metadata.is_some() {
+            main.to_owned()
+        } else {
+            format!("{kind}: {main}")
+        }
+    } else {
+        main.to_owned()
+    };
+    let mut detail = match provider_name {
+        Some(provider) if !main.is_empty() => format!("({provider}): {main}"),
+        Some(provider) => format!("({provider})"),
+        None => main,
+    };
+    if let Some(error_type) = error_type.filter(|kind| !detail.contains(kind.as_str())) {
+        detail = format!("{detail} [{error_type}]");
+    }
+    Some(detail)
+}
+
+/// `error.code` may be numeric (OpenRouter uses `403`) or a string slug.
+fn code_text(code: &Value) -> Option<String> {
+    code.as_str()
+        .map(str::to_owned)
+        .or_else(|| code.as_i64().map(|number| number.to_string()))
+        .or_else(|| code.as_u64().map(|number| number.to_string()))
+}
+
+fn top_level_detail(value: &Value) -> Option<String> {
     value
         .get("message")
         .and_then(Value::as_str)
@@ -477,6 +528,23 @@ mod tests {
         assert_eq!(
             extract_error_message(r#"{"message":"top level"}"#).as_deref(),
             Some("top level")
+        );
+    }
+
+    #[test]
+    fn extracts_openrouter_metadata_403_detail() {
+        let body = r#"{"error":{"message":"Provider returned error","code":403,"metadata":{"provider_name":"OpenAI","raw":"This account is not eligible to use this model","error_type":"forbidden","moderation":"none"}}}"#;
+        let detail = extract_error_message(body).expect("detail");
+        assert!(detail.contains("(OpenAI)"), "{detail}");
+        assert!(
+            detail.contains("not eligible to use this model"),
+            "{detail}"
+        );
+        assert!(detail.contains("[forbidden]"), "{detail}");
+        // No metadata: numeric code still surfaces as the kind prefix.
+        assert_eq!(
+            extract_error_message(r#"{"error":{"message":"boom","code":429}}"#).as_deref(),
+            Some("429: boom")
         );
     }
 }

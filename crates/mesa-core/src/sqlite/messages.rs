@@ -26,9 +26,10 @@ type RawMessage = (
     Option<i64>,
     Option<i64>,
     i64,
+    String,
 );
 
-/// Read the ten persisted columns without interpreting the enum strings.
+/// Read the eleven persisted columns without interpreting the enum strings.
 fn message_row(row: &Row<'_>) -> Result<RawMessage, rusqlite::Error> {
     Ok((
         row.get(0)?,
@@ -41,12 +42,25 @@ fn message_row(row: &Row<'_>) -> Result<RawMessage, rusqlite::Error> {
         row.get(7)?,
         row.get(8)?,
         row.get(9)?,
+        row.get(10)?,
     ))
 }
 
 /// Decode a raw row, rejecting unknown role/status strings as corruption.
 fn decode_message(raw: RawMessage) -> Result<ChatMessage, StoreError> {
-    let (id, session_id, role, content, thinking, status, error_text, input, output, created) = raw;
+    let (
+        id,
+        session_id,
+        role,
+        content,
+        thinking,
+        status,
+        error_text,
+        input,
+        output,
+        created,
+        attachment_names,
+    ) = raw;
     let role = match MessageRole::parse(&role) {
         Some(role) => role,
         None => return Err(StoreError::Corrupt(role)),
@@ -66,6 +80,11 @@ fn decode_message(raw: RawMessage) -> Result<ChatMessage, StoreError> {
         input_tokens: input.map(|value| value as u32),
         output_tokens: output.map(|value| value as u32),
         created_at_ms: created as u64,
+        attachment_names: attachment_names
+            .split('\n')
+            .filter(|name| !name.is_empty())
+            .map(str::to_owned)
+            .collect(),
     })
 }
 
@@ -84,6 +103,7 @@ fn page_from_rows(mut rows: Vec<RawMessage>, limit: usize) -> Result<MessagePage
 impl SqliteStore {
     /// Insert a message and advance its session's update time.
     pub(crate) fn insert_message_impl(&mut self, m: &ChatMessage) -> Result<(), StoreError> {
+        let attachment_names = m.attachment_names.join("\n");
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -100,6 +120,7 @@ impl SqliteStore {
                 m.input_tokens.map(|value| value as i64),
                 m.output_tokens.map(|value| value as i64),
                 m.created_at_ms as i64,
+                attachment_names.as_str(),
             ],
         )?;
         tx.execute(

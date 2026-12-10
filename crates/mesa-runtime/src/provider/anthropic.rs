@@ -12,6 +12,7 @@ use super::{
 const BUDGET_LOW: u32 = 2048;
 const BUDGET_MEDIUM: u32 = 8192;
 const BUDGET_HIGH: u32 = 24576;
+const BUDGET_XHIGH: u32 = 49152;
 const HEADROOM: u32 = 8192;
 
 /// Adapter for `POST /v1/messages`.
@@ -28,6 +29,7 @@ fn thinking_budget(level: ThinkingLevel) -> Option<u32> {
         ThinkingLevel::Low => Some(BUDGET_LOW),
         ThinkingLevel::Medium => Some(BUDGET_MEDIUM),
         ThinkingLevel::High => Some(BUDGET_HIGH),
+        ThinkingLevel::XHigh => Some(BUDGET_XHIGH),
     }
 }
 
@@ -262,6 +264,7 @@ mod tests {
             (ThinkingLevel::Low, 2048, 10240),
             (ThinkingLevel::Medium, 8192, 16384),
             (ThinkingLevel::High, 24576, 32768),
+            (ThinkingLevel::XHigh, 49152, 57344),
         ] {
             let spec = AnthropicAdapter
                 .build_request(&request(level))

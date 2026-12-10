@@ -8,10 +8,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::conversation::{
     AppSnapshot, AppearanceMode, AttachmentSummary, BackupFile, ChatMessage, CiStatus, DevToolInfo,
-    GitOp, GitResult, HarnessId, HarnessLog, HarnessOp, McpServerConfig, McpTestResult,
-    MessagePage, Notice, QueuedItemSummary, RestoreReport, RootfsProgress, SectionSummary,
-    SectionedRunSummary, ShizukuStatus, SkillDetail, StreamDelta, StreamFinished, ThinkingLevel,
-    TurnCheckpointSummary, TurnDiff, UpdateStatus,
+    GitHubDeviceFlow, GitHubRepo, GitOp, GitResult, HarnessId, HarnessLog, HarnessOp,
+    McpServerConfig, McpTestResult, MessagePage, Notice, QueuedItemSummary, RestoreReport,
+    RootfsProgress, SectionSummary, SectionedRunSummary, SectionedSettings, ShizukuStatus,
+    SkillDetail, StreamDelta, StreamFinished, ThinkingLevel, TurnCheckpointSummary, TurnDiff,
+    UpdateStatus,
 };
 
 /// A frame sent from the WASM/WebView client to the daemon.
@@ -343,6 +344,8 @@ pub enum ClientBody {
     /// Open the host's Shizuku installation flow when it is not running.
     AutoInstallShizuku,
     /// Start a parallel sectioned turn across the selected harness.
+    /// `section_count` caps how many sections the plan may contain; how
+    /// many of them run at once is the persisted sectioned concurrency.
     StartSectionedTurn {
         session_id: String,
         prompt: String,
@@ -353,6 +356,63 @@ pub enum ClientBody {
     /// Cancel every section of one sectioned turn.
     CancelSectionedRun {
         run_id: String,
+    },
+    /// Provision `files/shizuku/` in Rust: download/extract the official DEX,
+    /// write the Mesa-bound `rish`, chmod 700/400 and probe `uid=2000`.
+    ProvisionShizuku,
+    /// Ask the host SAF to pick a `rish_shizuku.dex` to import.
+    ImportShizukuDex,
+    /// One-tap scratch workspace under a unique `/workspace/<slug>` directory.
+    CreateQuickProject,
+    /// Scaffold a named project from a starter template.
+    CreateProjectTemplate {
+        name: String,
+        template: String,
+    },
+    /// Ask the host SAF to pick a `.zip` archive to import as a project.
+    ImportProjectZip,
+    /// Clone a public HTTPS repository into a new project (full history).
+    CloneProjectUrl {
+        url: String,
+    },
+    /// Fetch repos visible to the stored GitHub token (`/user/repos`).
+    ListGitHubRepos,
+    /// Start the GitHub OAuth device flow (token stays in the daemon vault).
+    StartGitHubDeviceFlow,
+    /// Clone one browsed GitHub repository with the stored token.
+    CloneGitHubRepo {
+        full_name: String,
+        clone_url: String,
+        default_branch: String,
+    },
+    /// Persist sectioned-mode controls (also fired by the composer pill).
+    SetSectionedSettings {
+        settings: SectionedSettings,
+    },
+    /// Approve a paused plan and spawn its sections.
+    ApproveSectionedRun {
+        run_id: String,
+    },
+    /// Rename one section of a plan awaiting approval.
+    EditSectionPlan {
+        run_id: String,
+        section_id: String,
+        title: String,
+    },
+    /// Drop one section of a plan awaiting approval.
+    DropSectionPlan {
+        run_id: String,
+        section_id: String,
+    },
+    /// Resolve a merge-conflict section: `retry` re-merges, `drop` discards it.
+    ResolveSectionConflict {
+        run_id: String,
+        section_id: String,
+        strategy: String,
+    },
+    /// Ask the host shell to open an allowlisted HTTPS page (device flow).
+    OpenUrl {
+        url: String,
     },
 }
 
@@ -445,6 +505,14 @@ pub enum DaemonBody {
         run_id: String,
         section: SectionSummary,
     },
+    /// GitHub repository browse result (public and private when tokenized).
+    GitHubRepos {
+        username: String,
+        repos: Vec<GitHubRepo>,
+        error: String,
+    },
+    /// GitHub device-flow prompt for the connect modal.
+    GitHubDeviceFlow(GitHubDeviceFlow),
 }
 
 /// Live `mesa-pilot`/Shizuku status pushed whenever it changes.

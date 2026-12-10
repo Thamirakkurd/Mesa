@@ -20,4 +20,5 @@ pub enum Overlay {
     Diff,
     Ci,
     Sections,
+    NewProject,
 }

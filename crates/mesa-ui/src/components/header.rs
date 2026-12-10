@@ -300,7 +300,7 @@ fn thinking_control(app: Signal<AppModel>, selection: &ModelSelection) -> Elemen
     if HarnessId::parse(&selection.provider_id).is_some() {
         return harness_thinking_pills(app, selection);
     }
-    api_thinking_pills(app)
+    api_thinking_pills(app, selection)
 }
 
 /// Only the levels the selected base model actually advertises.
@@ -324,8 +324,16 @@ fn harness_thinking_pills(app: Signal<AppModel>, selection: &ModelSelection) -> 
             div { class: "menu-group-title", "Thinking level" }
             div { class: "pill-row",
                 for level in mesa_proto::THINKING_LEVELS {
-                    if group.variants.iter().any(|variant| variant.level == level) {
-                        {level_pill(app, provider.clone(), group.clone(), level, current == level)}
+                    {
+                        let supported = group.variants.iter().any(|variant| variant.level == level);
+                        level_pill(
+                            app,
+                            provider.clone(),
+                            group.clone(),
+                            level,
+                            current == level,
+                            supported,
+                        )
                     }
                 }
             }
@@ -339,6 +347,7 @@ fn level_pill(
     group: GroupedHarnessModel,
     level: &'static str,
     active: bool,
+    supported: bool,
 ) -> Element {
     let slug = resolve_grouped_slug(&group, level);
     let label = thinking_level_pill(level).to_owned();
@@ -348,33 +357,43 @@ fn level_pill(
             key: "{key}",
             class: if active { "level-pill on" } else { "level-pill" },
             r#type: "button",
+            disabled: !supported,
+            title: if supported { "" } else { "Not offered for this model" },
             onclick: move |_| app.write().select_model(&provider, &slug),
             "{label}"
         }
     }
 }
 
-/// API providers keep the four budget tiers on the same compact control.
-fn api_thinking_pills(mut app: Signal<AppModel>) -> Element {
+/// API providers keep the five budget tiers on the same compact control.
+/// `XHigh` is disabled unless the provider accepts it: Anthropic budgets
+/// and Gemini (clamped to its ceiling) do; OpenAI-compatible reasoning
+/// effort values top out at `high`, so the pill is not offered there.
+fn api_thinking_pills(mut app: Signal<AppModel>, selection: &ModelSelection) -> Element {
     let current = app.read().thinking;
-    let mut pills: Vec<(ThinkingLevel, &'static str, bool)> = Vec::new();
+    let xhigh_offered = matches!(selection.provider_id.as_str(), "anthropic" | "gemini");
+    let mut pills: Vec<(ThinkingLevel, &'static str, bool, bool)> = Vec::new();
     for level in [
         ThinkingLevel::Off,
         ThinkingLevel::Low,
         ThinkingLevel::Medium,
         ThinkingLevel::High,
+        ThinkingLevel::XHigh,
     ] {
-        pills.push((level, level.label(), level == current));
+        let supported = level != ThinkingLevel::XHigh || xhigh_offered;
+        pills.push((level, level.label(), level == current, supported));
     }
     rsx! {
         div { class: "menu-group",
             div { class: "menu-group-title", "Thinking level" }
             div { class: "pill-row",
-                for (level, label, active) in pills {
+                for (level, label, active, supported) in pills {
                     button {
                         key: "{label}",
                         class: if active { "level-pill on" } else { "level-pill" },
                         r#type: "button",
+                        disabled: !supported,
+                        title: if supported { "" } else { "Not offered for this model" },
                         onclick: move |_| app.write().set_thinking(level),
                         "{label}"
                     }

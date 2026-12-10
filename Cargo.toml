@@ -36,6 +36,7 @@ tar = { version = "0.4", default-features = false }
 sha2 = "0.10"
 base64 = "0.22"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+zip = { version = "2", default-features = false, features = ["deflate"] }
 
 [workspace.lints.clippy]
 too_many_lines = "deny"

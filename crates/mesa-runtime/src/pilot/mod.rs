@@ -161,6 +161,49 @@ impl PilotService {
         self.runner.run_shell(command, &call.token).await
     }
 
+    /// Provision the DEX in Rust (download when absent), then probe `uid`.
+    pub async fn provision(self: &Arc<Self>, client: &reqwest::Client) -> ShizukuStatus {
+        let call = self.begin_call();
+        let client = client.clone();
+        let status = rish::provision_shizuku(
+            &client,
+            self.runner.as_ref(),
+            &call.token,
+            &self.app_id(),
+            &self.data_dir,
+        )
+        .await;
+        self.set_status(status.clone());
+        status
+    }
+
+    /// Import a picked DEX, then immediately verify `uid=2000`.
+    pub async fn import_dex(self: &Arc<Self>, source: &Path) -> ShizukuStatus {
+        let data_dir = self.data_dir.clone();
+        let app_id = self.app_id();
+        let source = source.to_path_buf();
+        let installed = tokio::task::spawn_blocking(move || {
+            rish::import_dex_file(&data_dir, &app_id, &source)
+        })
+        .await;
+        match installed {
+            Ok(Ok(_)) => self.refresh_status().await,
+            Ok(Err(err)) => {
+                let mut status = rish::initial_status(&self.data_dir);
+                status.state = mesa_proto::ShizukuState::MissingDex;
+                status.message = format!("Import rish_shizuku.dex: {err}");
+                self.set_status(status.clone());
+                status
+            }
+            Err(_) => {
+                let mut status = rish::initial_status(&self.data_dir);
+                status.message = "Import rish_shizuku.dex: install task failed".to_owned();
+                self.set_status(status.clone());
+                status
+            }
+        }
+    }
+
     /// Re-probe Shizuku and cache the result.
     pub async fn refresh_status(self: &Arc<Self>) -> ShizukuStatus {
         let call = self.begin_call();

@@ -5,8 +5,8 @@ use std::collections::HashSet;
 use mesa_core::{
     new_id, AppearanceMode, ChatMessage, ConversationStore, HarnessModelEntry, McpEnvEntry,
     McpServerConfig, McpTransport, MessageFinal, MessageRole, MessageStatus, ProjectSummary,
-    ProviderConfig, SessionSummary, SkillRow, SqliteStore, Store, ThinkingLevel, INTERRUPTED_TEXT,
-    SCHEMA_VERSION,
+    ProviderConfig, SectionedSettings, SessionSummary, SkillRow, SqliteStore, Store,
+    ThinkingLevel, INTERRUPTED_TEXT, SCHEMA_VERSION,
 };
 use mesa_proto::PROVIDER_IDS;
 
@@ -35,6 +35,7 @@ fn message(id: &str, session_id: &str, role: MessageRole, at_ms: u64) -> ChatMes
         input_tokens: Some(10),
         output_tokens: Some(20),
         created_at_ms: at_ms,
+        attachment_names: Vec::new(),
     }
 }
 
@@ -217,7 +218,7 @@ fn deleting_a_project_nulls_its_session_links() {
 #[test]
 fn fresh_store_has_current_version_and_seeded_providers() {
     let store = SqliteStore::open_in_memory().unwrap();
-    assert_eq!(SCHEMA_VERSION, 11);
+    assert_eq!(SCHEMA_VERSION, 12);
     assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
     let configs = store.list_provider_configs().unwrap();
     let ids: Vec<_> = configs.iter().map(|c| c.provider_id.as_str()).collect();
@@ -702,4 +703,46 @@ fn skills_crud_round_trips_metadata_without_a_body() {
     assert!(!store.toggle_skill("unknown", true, 300).unwrap());
     assert!(store.delete_skill(&skill.slug).unwrap());
     assert!(store.list_skills().unwrap().is_empty());
+}
+
+#[test]
+fn sectioned_settings_persist_and_clamp_concurrency() {
+    let mut store = SqliteStore::open_in_memory().unwrap();
+    assert_eq!(store.sectioned_settings().unwrap(), SectionedSettings::default());
+    let settings = SectionedSettings {
+        enabled: true,
+        concurrency: 99,
+        auto_run: false,
+        role_routing: true,
+        planner_model: "planner-x".to_owned(),
+        executor_model: "executor-x".to_owned(),
+        reviewer_model: "reviewer-x".to_owned(),
+        fallback_model: "fallback-x".to_owned(),
+    };
+    store.set_sectioned_settings(&settings).unwrap();
+    let loaded = store.sectioned_settings().unwrap();
+    assert_eq!(loaded.concurrency, 6);
+    assert!(!loaded.auto_run);
+    assert!(loaded.role_routing);
+    assert_eq!(loaded.planner_model, "planner-x");
+    assert_eq!(loaded.executor_model, "executor-x");
+    assert_eq!(loaded.reviewer_model, "reviewer-x");
+    assert_eq!(loaded.fallback_model, "fallback-x");
+}
+
+#[test]
+fn xhigh_thinking_and_attachment_names_round_trip() {
+    let mut store = SqliteStore::open_in_memory().unwrap();
+    let mut session = session("a", 100);
+    session.thinking_level = ThinkingLevel::XHigh;
+    store.create_session(&session).unwrap();
+    assert_eq!(
+        store.get_session("a").unwrap().unwrap().thinking_level,
+        ThinkingLevel::XHigh
+    );
+    let mut user = message("m1", "a", MessageRole::User, 200);
+    user.attachment_names = vec!["photo.jpg".to_owned(), "notes.md".to_owned()];
+    store.insert_message(&user).unwrap();
+    let page = store.latest_messages("a", 10).unwrap();
+    assert_eq!(page.messages[0].attachment_names, user.attachment_names);
 }

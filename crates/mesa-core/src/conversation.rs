@@ -10,7 +10,8 @@ use std::path::Path;
 pub use mesa_proto::{
     AppearanceMode, ChatMessage, HarnessModelEntry, McpEnvEntry, McpServerConfig, McpTestResult,
     McpTransport, MessageRole, MessageStatus, ProjectSummary, ProviderConfig, SectionSummary,
-    SectionedRunSummary, SessionSummary, ThinkingLevel, TurnCheckpointSummary,
+    SectionedRunSummary, SectionedSettings, SessionSummary, ThinkingLevel,
+    TurnCheckpointSummary,
 };
 
 use crate::error::StoreError;
@@ -321,4 +322,10 @@ pub trait ConversationStore {
     /// Recent sectioned turns for one session, newest first.
     fn list_sectioned_runs(&self, session_id: &str)
         -> Result<Vec<SectionedRunSummary>, StoreError>;
+
+    /// Persisted sectioned-mode controls (defaults when never written).
+    fn sectioned_settings(&self) -> Result<SectionedSettings, StoreError>;
+
+    /// Persist sectioned-mode controls, clamping concurrency to `1..=6`.
+    fn set_sectioned_settings(&mut self, settings: &SectionedSettings) -> Result<(), StoreError>;
 }

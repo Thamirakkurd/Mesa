@@ -280,7 +280,15 @@ MESA_HARNESS_OK
         }
         assert_eq!(
             group(&groups, "gemini-pro-orchestrator").display_name,
-            "Orchestrator"
+            "Orchestrator (Carbon)"
+        );
+        assert_eq!(
+            group(&groups, "gemini-pro-orchestrator-neon").display_name,
+            "Orchestrator (Neon)"
+        );
+        assert_eq!(
+            group(&groups, "gemini-pro-orchestrator-argon").display_name,
+            "Orchestrator (Argon)"
         );
     }
 
@@ -339,8 +347,12 @@ MESA_HARNESS_OK
             "Claude Sonnet 5.5 · Medium"
         );
         assert_eq!(
+            format_harness_model_label(&models, "gemini-pro-orchestrator"),
+            "Orchestrator (Carbon)"
+        );
+        assert_eq!(
             format_harness_model_label(&models, "gemini-pro-orchestrator-argon"),
-            "Orchestrator"
+            "Orchestrator (Argon)"
         );
         assert_eq!(
             format_harness_model_label(&models, "unknown-slug"),

@@ -14,6 +14,10 @@ use super::{
 const BUDGET_LOW: u32 = 1024;
 const BUDGET_MEDIUM: u32 = 8192;
 const BUDGET_HIGH: u32 = 24576;
+/// Gemini Pro's documented ceiling is 32768 thinking tokens; anything
+/// larger is rejected with HTTP 400, so XHigh clamps to that maximum.
+/// Flash models top out at 24576 (the `BUDGET_HIGH` value) instead.
+const BUDGET_XHIGH: u32 = 32768;
 const BLOCKED: [&str; 4] = ["SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT"];
 
 /// Adapter for `POST /v1beta/models/{model}:streamGenerateContent?alt=sse`.
@@ -24,12 +28,24 @@ pub struct GeminiAdapter;
 #[derive(Debug, Clone, Copy, Default)]
 pub struct GeminiParser;
 
-fn thinking_budget(level: ThinkingLevel) -> Option<u32> {
+fn is_flash_model(model: &str) -> bool {
+    model.to_ascii_lowercase().contains("flash")
+}
+
+fn thinking_budget(level: ThinkingLevel, model: &str) -> Option<u32> {
     match level {
         ThinkingLevel::Off => None,
         ThinkingLevel::Low => Some(BUDGET_LOW),
         ThinkingLevel::Medium => Some(BUDGET_MEDIUM),
         ThinkingLevel::High => Some(BUDGET_HIGH),
+        ThinkingLevel::XHigh => {
+            // Flash models reject budgets above 24576 with HTTP 400.
+            if is_flash_model(model) {
+                Some(BUDGET_HIGH)
+            } else {
+                Some(BUDGET_XHIGH)
+            }
+        }
     }
 }
 
@@ -101,7 +117,7 @@ impl ProviderAdapter for GeminiAdapter {
         if !system.is_empty() {
             body["systemInstruction"] = json!({ "parts": [{ "text": system }] });
         }
-        if let Some(budget) = thinking_budget(req.thinking) {
+        if let Some(budget) = thinking_budget(req.thinking, &req.model) {
             body["generationConfig"] = json!({
                 "thinkingConfig": {
                     "thinkingBudget": budget,
@@ -292,6 +308,7 @@ mod tests {
             (ThinkingLevel::Low, 1024),
             (ThinkingLevel::Medium, 8192),
             (ThinkingLevel::High, 24576),
+            (ThinkingLevel::XHigh, 32768),
         ] {
             let spec = GeminiAdapter
                 .build_request(&request(level))
@@ -301,6 +318,17 @@ mod tests {
                 budget
             );
         }
+    }
+
+    #[test]
+    fn xhigh_clamps_to_flash_ceiling() {
+        let mut req = request(ThinkingLevel::XHigh);
+        req.model = "gemini-2.5-flash".to_owned();
+        let spec = GeminiAdapter.build_request(&req).expect("request builds");
+        assert_eq!(
+            spec.body["generationConfig"]["thinkingConfig"]["thinkingBudget"],
+            BUDGET_HIGH
+        );
     }
 
     #[test]

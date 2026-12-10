@@ -23,6 +23,7 @@ use crate::components::git_sheet::GitSheet;
 use crate::components::header::{Header, ModelPicker, View};
 use crate::components::keybar::KeyBar;
 use crate::components::mcp_sheet::McpServersSheet;
+use crate::components::new_project_sheet::NewProjectSheet;
 use crate::components::overlay::Overlay;
 use crate::components::section_sheet::SectionSheet;
 use crate::components::settings::SettingsSheet;
@@ -137,6 +138,7 @@ pub fn App() -> Element {
                 Overlay::Diff => rsx! { DiffSheet { app, overlay } },
                 Overlay::Ci => rsx! { CiSheet { app, overlay } },
                 Overlay::Sections => rsx! { SectionSheet { app, overlay } },
+                Overlay::NewProject => rsx! { NewProjectSheet { app, overlay, view } },
                 Overlay::None => rsx! {},
             }
         }
@@ -164,6 +166,12 @@ fn apply_frame(frame: DaemonFrame, stores: &mut Stores) {
         DaemonBody::Notice(notice) => stores.app.write().notice = Some(notice),
         DaemonBody::RootfsProgress(progress) => stores.app.write().rootfs = progress,
         DaemonBody::GitResult(result) => stores.app.write().git = Some(result),
+        DaemonBody::GitHubRepos {
+            username,
+            repos,
+            error,
+        } => stores.app.write().apply_github_repos(username, repos, error),
+        DaemonBody::GitHubDeviceFlow(flow) => stores.app.write().apply_github_device_flow(flow),
         DaemonBody::UpdateStatus(status) => stores.app.write().update = status,
         DaemonBody::HarnessLog(log) => stores.app.write().push_harness_log(log),
         DaemonBody::PilotStatus(status) => stores.app.write().apply_pilot_status(status),

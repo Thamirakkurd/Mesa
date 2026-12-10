@@ -68,6 +68,9 @@ impl Session {
             auto_commit_global: data.auto_commit_global,
             checkpoints: data.checkpoints,
             sectioned_runs: data.sectioned_runs,
+            sectioned_settings: self.sectioned_settings.clone(),
+            github_username: self.github_username.clone(),
+            github_device_flow_available: !crate::github::GITHUB_CLIENT_ID.trim().is_empty(),
         };
         self.emit(DaemonBody::AppSnapshot(snapshot)).await;
         // A freshly attached WebView starts with empty composer state: replay
@@ -161,11 +164,37 @@ impl Session {
             command @ (ClientBody::SendNotification { .. } | ClientBody::ClearNotifications) => {
                 self.on_notify_command(command).await
             }
+            ClientBody::OpenUrl { url } => {
+                if url.starts_with("https://github.com/") {
+                    let _ = self.shared.transport.host_request("open_url", &url);
+                }
+            }
             ClientBody::AutoInstallShizuku => {
                 let _ = self.shared.transport.host_request("install_shizuku", "");
             }
+            command @ (ClientBody::ProvisionShizuku
+            | ClientBody::ImportShizukuDex) => {
+                self.on_pilot_command(command).await;
+                self.send_app_snapshot().await;
+            }
+            command @ (ClientBody::CreateQuickProject
+            | ClientBody::CreateProjectTemplate { .. }
+            | ClientBody::ImportProjectZip
+            | ClientBody::CloneProjectUrl { .. }
+            | ClientBody::ListGitHubRepos
+            | ClientBody::StartGitHubDeviceFlow
+            | ClientBody::CloneGitHubRepo { .. }) => {
+                self.on_project_create_command(command).await;
+            }
             command @ (ClientBody::StartSectionedTurn { .. }
-            | ClientBody::CancelSectionedRun { .. }) => self.on_section_command(command).await,
+            | ClientBody::CancelSectionedRun { .. }
+            | ClientBody::SetSectionedSettings { .. }
+            | ClientBody::ApproveSectionedRun { .. }
+            | ClientBody::EditSectionPlan { .. }
+            | ClientBody::DropSectionPlan { .. }
+            | ClientBody::ResolveSectionConflict { .. }) => {
+                self.on_section_command(command).await;
+            }
             other => self.on_conversation_command(other).await,
         }
     }
@@ -274,6 +303,32 @@ impl Session {
             Err(_) => log::error!("appearance receiver was dropped"),
         }
         self.push_host_theme();
+    }
+
+    /// Load the persisted sectioned-mode controls once on cold start.
+    pub(super) async fn load_sectioned_settings(&mut self) {
+        let (reply, receiver) = oneshot::channel();
+        self.conv(ConvCmd::LoadSectionedSettings { reply });
+        match receiver.await {
+            Ok(Ok(settings)) => self.sectioned_settings = settings.normalized(),
+            Ok(Err(err)) => log::error!("sectioned settings load failed: {err}"),
+            Err(_) => log::error!("sectioned settings receiver was dropped"),
+        }
+    }
+
+    /// Load the connected GitHub login (display only) from `app_meta`.
+    pub(super) async fn load_github_username(&mut self) {
+        let (reply, receiver) = oneshot::channel();
+        self.conv(ConvCmd::GetMeta {
+            key: "github_username".to_owned(),
+            reply,
+        });
+        match receiver.await {
+            Ok(Ok(Some(value))) => self.github_username = value,
+            Ok(Ok(None)) => {}
+            Ok(Err(err)) => log::error!("github username load failed: {err}"),
+            Err(_) => log::error!("github username receiver was dropped"),
+        }
     }
 
     /// Ask the Android shell to flip its system bar icons; no dim or scrim.

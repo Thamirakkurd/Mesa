@@ -26,7 +26,19 @@ impl Session {
             "GitHub token saved in AndroidKeyStore"
         };
         self.emit_notice("git", true, message).await;
+        if token.is_empty() {
+            self.github_username.clear();
+            self.conv(crate::conv_writer::ConvCmd::SetMeta {
+                key: "github_username".to_owned(),
+                value: None,
+            });
+        }
         self.send_app_snapshot().await;
+        if !token.is_empty() {
+            // The same vault token feeds PRoot git, the CI watcher and the
+            // updater; resolve the login + repo list right away.
+            self.spawn_github_repos_fetch();
+        }
     }
 
     /// Run one git operation in a project's guest workspace.

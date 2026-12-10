@@ -167,6 +167,10 @@ impl Session {
     }
 
     /// Persist the user turn and its empty streaming assistant placeholder.
+    ///
+    /// The user bubble carries the sent attachments' names as inert chips;
+    /// the pending set is copied (not taken) because the harness/API paths
+    /// still own consuming the staged files for this turn.
     async fn insert_turns(&self, session_id: &str, text: &str) -> String {
         let at_ms = now_ms();
         let user = ChatMessage {
@@ -180,6 +184,11 @@ impl Session {
             input_tokens: None,
             output_tokens: None,
             created_at_ms: at_ms,
+            attachment_names: self
+                .pending_turn_attachments
+                .iter()
+                .map(|row| row.name.clone())
+                .collect(),
         };
         let assistant_id = new_id("msg");
         let assistant = ChatMessage {
@@ -193,6 +202,7 @@ impl Session {
             input_tokens: None,
             output_tokens: None,
             created_at_ms: at_ms,
+            attachment_names: Vec::new(),
         };
         self.conv(ConvCmd::InsertMessage(user.clone()));
         self.conv(ConvCmd::InsertMessage(assistant.clone()));

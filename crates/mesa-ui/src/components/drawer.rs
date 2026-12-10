@@ -71,7 +71,7 @@ pub fn Drawer(
 }
 
 #[component]
-fn ProjectSwitcher(app: Signal<AppModel>, overlay: Signal<Overlay>) -> Element {
+fn ProjectSwitcher(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Element {
     let active_name = app.read().active_project_name();
     let active_id = app.read().active_project_id.clone();
     let projects: Vec<(String, String, bool)> = app
@@ -84,10 +84,7 @@ fn ProjectSwitcher(app: Signal<AppModel>, overlay: Signal<Overlay>) -> Element {
         })
         .collect();
     let mut expanded = use_signal(|| false);
-    let mut creating = use_signal(|| false);
     let confirm = use_signal(|| None::<String>);
-    let mut name = use_signal(String::new);
-    let can_create = !name.read().trim().is_empty();
     rsx! {
         button {
             class: "project-row",
@@ -99,10 +96,7 @@ fn ProjectSwitcher(app: Signal<AppModel>, overlay: Signal<Overlay>) -> Element {
         button {
             class: "btn drawer-new",
             r#type: "button",
-            onclick: move |_| {
-                creating.set(true);
-                expanded.set(true);
-            },
+            onclick: move |_| overlay.set(Overlay::NewProject),
             "+ New project"
         }
         if expanded() {
@@ -120,38 +114,6 @@ fn ProjectSwitcher(app: Signal<AppModel>, overlay: Signal<Overlay>) -> Element {
                 }
                 for (id, project_name, is_active) in projects {
                     ProjectRow { id, name: project_name, is_active, confirm, overlay }
-                }
-                if creating() {
-                    div { class: "project-new",
-                        input {
-                            r#type: "text",
-                            placeholder: "New project",
-                            value: "{name()}",
-                            oninput: move |event| name.set(event.value()),
-                        }
-                        button {
-                            r#type: "button",
-                            disabled: !can_create,
-                            onclick: move |_| {
-                                bridge::send_body(ClientBody::CreateProject {
-                                    name: name.read().trim().to_owned(),
-                                });
-                                name.set(String::new());
-                                creating.set(false);
-                                expanded.set(false);
-                            },
-                            "Create"
-                        }
-                        button {
-                            r#type: "button",
-                            class: "btn ghost",
-                            onclick: move |_| {
-                                name.set(String::new());
-                                creating.set(false);
-                            },
-                            "Cancel"
-                        }
-                    }
                 }
             }
         }

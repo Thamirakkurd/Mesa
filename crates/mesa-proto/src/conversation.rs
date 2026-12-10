@@ -75,6 +75,7 @@ pub enum ThinkingLevel {
     Low,
     Medium,
     High,
+    XHigh,
 }
 
 impl ThinkingLevel {
@@ -85,6 +86,7 @@ impl ThinkingLevel {
             Self::Low => "low",
             Self::Medium => "medium",
             Self::High => "high",
+            Self::XHigh => "xhigh",
         }
     }
 
@@ -95,6 +97,7 @@ impl ThinkingLevel {
             "low" => Some(Self::Low),
             "medium" => Some(Self::Medium),
             "high" => Some(Self::High),
+            "xhigh" => Some(Self::XHigh),
             _ => None,
         }
     }
@@ -106,16 +109,18 @@ impl ThinkingLevel {
             Self::Low => "Low",
             Self::Medium => "Med",
             Self::High => "High",
+            Self::XHigh => "XHigh",
         }
     }
 
-    /// Cycle to the next tier, wrapping `High` back to `Off`.
+    /// Cycle to the next tier, wrapping `XHigh` back to `Off`.
     pub fn next(self) -> Self {
         match self {
             Self::Off => Self::Low,
             Self::Low => Self::Medium,
             Self::Medium => Self::High,
-            Self::High => Self::Off,
+            Self::High => Self::XHigh,
+            Self::XHigh => Self::Off,
         }
     }
 }
@@ -267,6 +272,10 @@ pub struct ChatMessage {
     pub input_tokens: Option<u32>,
     pub output_tokens: Option<u32>,
     pub created_at_ms: u64,
+    /// Display names of attachments sent with this (user) turn, rendered as
+    /// inert chips on the bubble. Empty for every other message.
+    #[serde(default)]
+    pub attachment_names: Vec<String>,
 }
 
 /// Non-secret provider metadata persisted by `mesa-core`.
@@ -845,6 +854,24 @@ pub fn group_harness_models(entries: &[HarnessModelEntry]) -> Vec<GroupedHarness
         group
             .variants
             .sort_by_key(|variant| level_rank(&variant.level));
+        // `agy` prints a bare "Orchestrator" for the neon/carbon/argon bases;
+        // keep the qualifier so the three rows stay tellable apart. The Carbon
+        // base is the bare slug itself (no `-carbon` suffix ever appears).
+        if group.display_name == "Orchestrator" {
+            let mut label = if group.base_slug == "gemini-pro-orchestrator" {
+                Some("Carbon")
+            } else {
+                None
+            };
+            for (suffix, name) in [("-neon", "Neon"), ("-carbon", "Carbon"), ("-argon", "Argon")] {
+                if group.base_slug.ends_with(suffix) {
+                    label = Some(name);
+                }
+            }
+            if let Some(label) = label {
+                group.display_name = format!("Orchestrator ({label})");
+            }
+        }
     }
     groups
 }
@@ -1171,6 +1198,16 @@ pub struct AppSnapshot {
     pub checkpoints: Vec<TurnCheckpointSummary>,
     /// Recent parallel sectioned turns for the current session.
     pub sectioned_runs: Vec<SectionedRunSummary>,
+    /// Persisted sectioned-mode controls (concurrency, auto-run, routing).
+    #[serde(default)]
+    pub sectioned_settings: SectionedSettings,
+    /// Connected GitHub login (for example `octocat`); empty when disconnected.
+    #[serde(default)]
+    pub github_username: String,
+    /// Whether this build registered a GitHub OAuth app, so the device
+    /// flow button is functional. Builds without one offer PAT connect.
+    #[serde(default)]
+    pub github_device_flow_available: bool,
 }
 
 /// Coalesced text/thinking delta for an in-flight assistant turn.
@@ -1252,6 +1289,7 @@ pub enum SectionedRunStatus {
     Completed,
     Failed,
     Cancelled,
+    AwaitingApproval,
 }
 
 impl SectionedRunStatus {
@@ -1263,6 +1301,7 @@ impl SectionedRunStatus {
             Self::Completed => "completed",
             Self::Failed => "failed",
             Self::Cancelled => "cancelled",
+            Self::AwaitingApproval => "awaiting_approval",
         }
     }
 
@@ -1273,6 +1312,7 @@ impl SectionedRunStatus {
             "completed" => Self::Completed,
             "failed" => Self::Failed,
             "cancelled" => Self::Cancelled,
+            "awaiting_approval" => Self::AwaitingApproval,
             _ => Self::Running,
         }
     }
@@ -1338,4 +1378,62 @@ pub struct SectionedRunSummary {
     pub sections: Vec<SectionSummary>,
     pub merged_output: String,
     pub created_at_ms: u64,
+}
+
+/// Persisted sectioned-mode controls shared by the composer `Sections` pill
+/// and the Sectioned Mode sheet. Model slots hold non-secret model ids only.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SectionedSettings {
+    /// Master toggle synced with the composer `Sections` pill highlight.
+    pub enabled: bool,
+    /// Parallel sections in flight at once, clamped to `1..=6`.
+    pub concurrency: u32,
+    /// `true` runs hands-off; `false` pauses at Plan Approval.
+    pub auto_run: bool,
+    /// Reveals the role-routing model pickers when enabled.
+    pub role_routing: bool,
+    pub planner_model: String,
+    pub executor_model: String,
+    pub reviewer_model: String,
+    pub fallback_model: String,
+}
+
+impl Default for SectionedSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            concurrency: 3,
+            auto_run: true,
+            role_routing: false,
+            planner_model: String::new(),
+            executor_model: String::new(),
+            reviewer_model: String::new(),
+            fallback_model: String::new(),
+        }
+    }
+}
+
+impl SectionedSettings {
+    /// Clamp concurrency to the supported wave size.
+    pub fn normalized(mut self) -> Self {
+        self.concurrency = self.concurrency.clamp(1, 6);
+        self
+    }
+}
+
+/// One repository row in the GitHub browser; never carries a token.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitHubRepo {
+    pub full_name: String,
+    pub private: bool,
+    pub default_branch: String,
+    pub clone_url: String,
+    pub html_url: String,
+}
+
+/// Short-lived GitHub device-flow prompt shown to the user (not a token).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitHubDeviceFlow {
+    pub user_code: String,
+    pub verification_url: String,
 }

@@ -797,6 +797,17 @@ button {
   color: var(--accent);
 }
 
+.level-pill:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.sections-on {
+  border-color: var(--accent-muted);
+  background: var(--accent-muted);
+  color: var(--accent);
+}
+
 /* ---- drawer and sheets ------------------------------------------------- */
 .drawer {
   position: fixed;
@@ -1813,12 +1824,24 @@ pre > code {
 .devtool-text,
 .backup-text {
   display: flex;
-  flex: 1 1 0;
+  flex: 1 1 auto;
   flex-direction: column;
   gap: 2px;
   min-width: 0;
   max-width: 100%;
   overflow-wrap: anywhere;
+}
+
+.devtool-row > .status-badge,
+.devtool-row > .btn {
+  flex-shrink: 0;
+}
+
+.devtool-version {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .devtool-desc,
@@ -2010,7 +2033,7 @@ pre > code {
   position: absolute;
   bottom: 100%;
   left: 0;
-  z-index: 8;
+  z-index: 50;
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -2018,8 +2041,22 @@ pre > code {
   border: 1px solid var(--line);
   border-radius: 8px;
   background: var(--bg);
-  min-width: 0;
-  max-width: 100%;
+  min-width: 190px;
+  width: max-content;
+  max-width: calc(100vw - 32px);
+  white-space: nowrap;
+}
+
+.attach-menu-items .btn {
+  white-space: nowrap;
+  text-align: left;
+}
+
+.attach-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 49;
+  background: transparent;
 }
 
 /* GitHub Actions watcher sheet. */
@@ -2159,4 +2196,81 @@ pre > code {
 textarea,
 input {
   max-width: 100%;
+}
+
+/* New project + GitHub picker + sectioned runs. */
+.repo-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 8px 4px;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+}
+
+.repo-icon {
+  flex-shrink: 0;
+  font-size: 13px;
+}
+
+.repo-text {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.repo-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+}
+
+.repo-sub {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.msg-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-bottom: 4px;
+}
+
+.attachment-chip.inert {
+  pointer-events: none;
+}
+
+.section-run {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--line);
+  min-width: 0;
+  max-width: 100%;
+}
+
+.section-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.section-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
 }

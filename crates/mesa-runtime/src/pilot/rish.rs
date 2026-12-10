@@ -28,6 +28,13 @@ pub const RISH_NAME: &str = "rish";
 pub const DEX_NAME: &str = "rish_shizuku.dex";
 /// Timeout applied to one host command before its process group is killed.
 pub const RISH_TIMEOUT: Duration = Duration::from_secs(60);
+/// Latest official Shizuku release; its APK carries `assets/rish_shizuku.dex`.
+pub const SHIZUKU_RELEASE_API: &str =
+    "https://api.github.com/repos/RikkaApps/Shizuku/releases/latest";
+/// Download ceiling for the Shizuku APK (release assets are a few MiB).
+const MAX_SHIZUKU_APK_BYTES: usize = 64 * 1024 * 1024;
+/// Import ceiling for a user-picked DEX file.
+const MAX_DEX_BYTES: usize = 16 * 1024 * 1024;
 
 /// Error text returned when a foreground Stop cancels an in-flight command.
 pub const CANCELLED: &str = "mesa-pilot automation was stopped";
@@ -375,6 +382,149 @@ pub async fn check_shizuku_status(
     status
 }
 
+/// Install validated DEX bytes as a read-only `0400` file and rewrite `rish`.
+///
+/// The write goes through a sibling temp file so a crash can never leave a
+/// half-written DEX at the path `app_process` will load.
+pub fn install_dex_bytes(data_dir: &Path, app_id: &str, bytes: &[u8]) -> Result<PathBuf, String> {
+    if bytes.len() < 4 || !bytes.starts_with(b"dex\n") {
+        return Err("file is not a DEX (missing dex\\n magic)".to_owned());
+    }
+    if bytes.len() > MAX_DEX_BYTES {
+        return Err(format!(
+            "DEX exceeds the {} MiB import limit",
+            MAX_DEX_BYTES / (1024 * 1024)
+        ));
+    }
+    let dir = shizuku_dir(data_dir);
+    std::fs::create_dir_all(&dir)
+        .map_err(|err| format!("cannot create {}: {err}", dir.display()))?;
+    let temporary = dir.join("rish_shizuku.dex.tmp");
+    // A crash after chmod 400 leaves a read-only temp behind; remove it
+    // first or the next write would be denied for the file owner.
+    let _ = std::fs::remove_file(&temporary);
+    std::fs::write(&temporary, bytes)
+        .map_err(|err| format!("cannot write {}: {err}", temporary.display()))?;
+    set_mode(&temporary, 0o400)?;
+    let dex = dex_path(data_dir);
+    std::fs::rename(&temporary, &dex)
+        .map_err(|err| format!("cannot install {}: {err}", dex.display()))?;
+    ensure_rish_script(&dir, app_id)?;
+    harden_dex_permissions(&dex)?;
+    Ok(dex)
+}
+
+/// Import a user-picked `rish_shizuku.dex` from app-private staging.
+pub fn import_dex_file(data_dir: &Path, app_id: &str, source: &Path) -> Result<PathBuf, String> {
+    let bytes = std::fs::read(source)
+        .map_err(|err| format!("cannot read {}: {err}", source.display()))?;
+    install_dex_bytes(data_dir, app_id, &bytes)
+}
+
+/// Pick the Shizuku APK asset URL out of a GitHub latest-release document.
+pub fn apk_asset_url(release_json: &str) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_str(release_json).ok()?;
+    let assets = value.get("assets")?.as_array()?;
+    let mut fallback: Option<String> = None;
+    for asset in assets {
+        let Some(name) = asset.get("name").and_then(serde_json::Value::as_str) else {
+            continue;
+        };
+        let Some(url) = asset
+            .get("browser_download_url")
+            .and_then(serde_json::Value::as_str)
+        else {
+            continue;
+        };
+        if !name.to_ascii_lowercase().ends_with(".apk") {
+            continue;
+        }
+        if name.to_ascii_lowercase().contains("shizuku") {
+            return Some(url.to_owned());
+        }
+        if fallback.is_none() {
+            fallback = Some(url.to_owned());
+        }
+    }
+    fallback
+}
+
+/// Provision `files/shizuku/` end to end and probe the result.
+///
+/// Failures are returned as a `MissingDex`/`NotRunning` status whose message
+/// names the failing step; nothing fails silently.
+pub async fn provision_shizuku(
+    client: &reqwest::Client,
+    runner: &dyn RishRunner,
+    cancel: &CancellationToken,
+    app_id: &str,
+    data_dir: &Path,
+) -> ShizukuStatus {
+    let mut status = initial_status(data_dir);
+    let fail = |status: &mut ShizukuStatus, err: String| {
+        status.state = ShizukuState::MissingDex;
+        status.message = format!("Install Shizuku: {err}");
+        status.clone()
+    };
+    if let Err(err) = ensure_rish_script(&shizuku_dir(data_dir), app_id) {
+        let mut failed = status.clone();
+        failed.state = ShizukuState::NotRunning;
+        failed.message = format!("Install Shizuku: {err}");
+        return failed;
+    }
+    let dex = dex_path(data_dir);
+    if verify_dex_permissions(&dex).is_err() {
+        match download_shizuku_dex(client).await {
+            Ok(bytes) => {
+                if let Err(err) = install_dex_bytes(data_dir, app_id, &bytes) {
+                    return fail(&mut status, err);
+                }
+            }
+            Err(err) => return fail(&mut status, err),
+        }
+    } else if let Err(err) = harden_dex_permissions(&dex) {
+        return fail(&mut status, err);
+    }
+    check_shizuku_status(runner, cancel, app_id, data_dir).await
+}
+
+/// Download the official Shizuku APK and extract its bundled DEX.
+async fn download_shizuku_dex(client: &reqwest::Client) -> Result<Vec<u8>, String> {
+    let release = client
+        .get(SHIZUKU_RELEASE_API)
+        .header("accept", "application/vnd.github+json")
+        .header("user-agent", "Mesa")
+        .send()
+        .await
+        .map_err(|err| format!("cannot reach the Shizuku release API: {err}"))?;
+    if !release.status().is_success() {
+        return Err(format!(
+            "Shizuku release API returned HTTP {}",
+            release.status().as_u16()
+        ));
+    }
+    let release_text = release
+        .text()
+        .await
+        .map_err(|err| format!("cannot read the Shizuku release: {err}"))?;
+    let apk_url = apk_asset_url(&release_text)
+        .ok_or_else(|| "latest Shizuku release has no APK asset".to_owned())?;
+    let apk = client
+        .get(&apk_url)
+        .header("user-agent", "Mesa")
+        .send()
+        .await
+        .map_err(|err| format!("cannot download the Shizuku APK: {err}"))?;
+    let bytes = apk
+        .bytes()
+        .await
+        .map_err(|err| format!("cannot read the Shizuku APK: {err}"))?;
+    if bytes.len() > MAX_SHIZUKU_APK_BYTES {
+        return Err("Shizuku APK exceeds the download limit".to_owned());
+    }
+    crate::project_import::extract_dex_from_apk(&bytes)
+}
+
 #[cfg(test)]
 mod tests {
     use std::os::unix::fs::PermissionsExt;
@@ -384,9 +534,10 @@ mod tests {
     use tokio_util::sync::CancellationToken;
 
     use super::{
-        check_shizuku_status, dex_path, ensure_rish_script, ensure_shizuku_files,
-        harden_dex_permissions, initial_status, rish_path, valid_app_id, verify_dex_permissions,
-        HostRishRunner, RishFuture, RishOutput, RishRunner, DEFAULT_APP_ID,
+        apk_asset_url, check_shizuku_status, dex_path, ensure_rish_script, ensure_shizuku_files,
+        harden_dex_permissions, initial_status, install_dex_bytes, rish_path, valid_app_id,
+        verify_dex_permissions, HostRishRunner, RishFuture, RishOutput, RishRunner,
+        DEFAULT_APP_ID,
     };
 
     fn write_dex(path: &std::path::Path) {
@@ -536,6 +687,48 @@ mod tests {
         assert_eq!(status.state, ShizukuState::PermissionNeeded);
         assert_eq!(status.uid, 0);
         assert!(status.message.contains("Shizuku"));
+    }
+
+    #[test]
+    fn install_dex_bytes_writes_mode_400_and_bound_rish() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempdir().expect("tempdir");
+        let dex = install_dex_bytes(dir.path(), DEFAULT_APP_ID, b"dex\n035\x00payload")
+            .expect("install dex");
+        assert_eq!(dex, dex_path(dir.path()));
+        let mode = std::fs::metadata(&dex).expect("metadata").permissions().mode();
+        assert_eq!(mode & 0o777, 0o400);
+        let script = std::fs::read_to_string(rish_path(dir.path())).expect("script");
+        assert!(script.contains("RISH_APPLICATION_ID=com.thamir.mesa"));
+        let script_mode = std::fs::metadata(rish_path(dir.path()))
+            .expect("script metadata")
+            .permissions()
+            .mode();
+        assert_eq!(script_mode & 0o777, 0o700);
+        // Non-DEX bytes are rejected before anything is written.
+        assert!(install_dex_bytes(dir.path(), DEFAULT_APP_ID, b"MZ not dex").is_err());
+        // A stale read-only temp from a crashed install must not block the
+        // next one: it is removed and replaced.
+        let stale = dir.path().join("shizuku/rish_shizuku.dex.tmp");
+        std::fs::write(&stale, b"stale").expect("stale temp");
+        let mut perms = std::fs::metadata(&stale).expect("metadata").permissions();
+        perms.set_mode(0o400);
+        std::fs::set_permissions(&stale, perms).expect("chmod stale temp read-only");
+        let dex = install_dex_bytes(dir.path(), DEFAULT_APP_ID, b"dex\n035\x00fresh")
+            .expect("reinstall over stale temp");
+        assert_eq!(std::fs::read(&dex).expect("read dex"), b"dex\n035\x00fresh");
+        assert!(!stale.exists());
+    }
+
+    #[test]
+    fn apk_asset_url_prefers_the_shizuku_apk() {
+        let json = r#"{"assets":[
+            {"name":"notes.txt","browser_download_url":"https://x/notes.txt"},
+            {"name":"shizuku-13.5.2.apk","browser_download_url":"https://x/shizuku.apk"},
+            {"name":"other.apk","browser_download_url":"https://x/other.apk"}
+        ]}"#;
+        assert_eq!(apk_asset_url(json).as_deref(), Some("https://x/shizuku.apk"));
+        assert_eq!(apk_asset_url(r#"{"assets":[]}"#), None);
     }
 
     #[test]

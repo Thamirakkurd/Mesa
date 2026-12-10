@@ -30,9 +30,10 @@ use std::sync::mpsc::Sender as StdSender;
 use std::sync::Arc;
 
 use mesa_proto::{
-    AppearanceMode, CiRun, DevToolInfo, GitResult, HarnessId, HarnessInfo, HarnessLog,
-    HarnessModelEntry, McpTestResult, QueuedItemSummary, RootfsProgress, SectionedRunSummary,
-    ShizukuStatus, ThinkingLevel, TurnCheckpointSummary, UpdateStatus, SHELL_STREAM_ID,
+    AppearanceMode, CiRun, DevToolInfo, GitHubDeviceFlow, GitHubRepo, GitResult, HarnessId,
+    HarnessInfo, HarnessLog, HarnessModelEntry, McpTestResult, QueuedItemSummary, RootfsProgress,
+    SectionedRunSummary, SectionedSettings, ShizukuStatus, ThinkingLevel, TurnCheckpointSummary,
+    UpdateStatus, SHELL_STREAM_ID,
 };
 use tokio::sync::mpsc::{self, Receiver, UnboundedReceiver, UnboundedSender};
 use tokio::time::{interval_at, Instant, MissedTickBehavior};
@@ -155,6 +156,20 @@ pub struct Session {
     section_runs: HashMap<String, SectionedRunSummary>,
     /// Guest git context and project repo retained for section merges.
     section_git: HashMap<String, (crate::git::checkpoint::GitContext, std::path::PathBuf)>,
+    /// Spawn inputs retained per live run (waves, approval, conflict retry).
+    section_contexts: HashMap<String, section_ops::SectionContext>,
+    /// Planned sections awaiting approval/worktrees (the pre-wave plan queue).
+    section_pending: HashMap<String, std::collections::VecDeque<section_ops::PendingSection>>,
+    /// Worktree-ready jobs not yet spawned because the concurrency wave is full.
+    section_ready: HashMap<String, std::collections::VecDeque<section_ops::SectionJob>>,
+    /// Spawned jobs by section id (quota-fallback retries, conflict retry).
+    section_jobs: HashMap<String, section_ops::SectionJob>,
+    /// Section ids whose quota-fallback attempt was already spent.
+    section_fallback_used: HashSet<String>,
+    /// Persisted sectioned-mode controls mirrored into every snapshot.
+    sectioned_settings: SectionedSettings,
+    /// Connected GitHub login mirrored from `app_meta` (never a token).
+    github_username: String,
     /// Latest Shizuku/`mesa-pilot` bridge status.
     shizuku: ShizukuStatus,
     /// Whether a `mesa-pilot` tool call was running at the last poll.
@@ -245,6 +260,13 @@ pub(crate) enum AuxEvent {
         id: String,
         name: String,
         frames: Vec<StagedAttachment>,
+    },
+    /// GitHub device-flow prompt to present in the connect modal.
+    GitHubDeviceFlow(GitHubDeviceFlow),
+    /// Result of a detached GitHub repository fetch.
+    GitHubReposFetched {
+        username: String,
+        result: Result<Vec<GitHubRepo>, String>,
     },
     /// Result of a detached GitHub Actions poll.
     CiFetched {
@@ -351,6 +373,13 @@ impl Session {
             ci_inflight: false,
             section_runs: HashMap::new(),
             section_git: HashMap::new(),
+            section_contexts: HashMap::new(),
+            section_pending: HashMap::new(),
+            section_ready: HashMap::new(),
+            section_jobs: HashMap::new(),
+            section_fallback_used: HashSet::new(),
+            sectioned_settings: SectionedSettings::default(),
+            github_username: String::new(),
             shizuku,
             pilot_active,
             http: None,
@@ -415,6 +444,8 @@ impl Session {
         self.load_harness_prefs().await;
         self.load_appearance().await;
         self.load_auto_commit().await;
+        self.load_sectioned_settings().await;
+        self.load_github_username().await;
         // The cached model list keeps the picker populated before the first
         // quiet `agy models` probe returns.
         self.load_harness_models().await;
@@ -428,7 +459,7 @@ impl Session {
         // probe lets the built-in server auto-enable without a manual check.
         self.check_shizuku();
         self.refresh_all_harnesses();
-        self.spawn_harness_model_discovery(HarnessId::Agy);
+        self.spawn_agy_models_if_needed();
 
         loop {
             tokio::select! {

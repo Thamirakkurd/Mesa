@@ -28,6 +28,15 @@ impl Session {
         }
     }
 
+    /// Ask the host SAF for a project `.zip` (label keeps the reply routable).
+    pub(super) async fn request_zip_import(&mut self) {
+        let id = format!("zip-{}", new_id("pick"));
+        self.pending_pick = Some((id.clone(), "zip".to_owned()));
+        let _ = self.shared.transport.host_request("pick_file", &id);
+        self.emit_notice("projects", true, "Waiting for the ZIP picker")
+            .await;
+    }
+
     /// Ask the Kotlin shell to open SAF; the id is echoed back on delivery.
     async fn request_pick(&mut self, kind: &str, label: &str) {
         let id = format!("{label}-{}", new_id("pick"));

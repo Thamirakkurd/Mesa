@@ -67,7 +67,15 @@ impl ProviderAdapter for OpenAiCompatibleAdapter {
             "messages": message_values(&req.turns, req),
         });
         if req.thinking != ThinkingLevel::Off {
-            body["reasoning_effort"] = json!(req.thinking.as_str());
+            // OpenAI-compatible reasoning efforts top out at `high`; the
+            // five-tier UI `xhigh` pill clamps down instead of sending a
+            // value an upstream may reject with HTTP 400.
+            let effort = if req.thinking == ThinkingLevel::XHigh {
+                ThinkingLevel::High
+            } else {
+                req.thinking
+            };
+            body["reasoning_effort"] = json!(effort.as_str());
         }
         Ok(HttpRequestSpec { url, headers, body })
     }
@@ -194,6 +202,11 @@ mod tests {
             ("authorization".to_owned(), "Bearer sk-test".to_owned())
         );
         assert_eq!(spec.body["reasoning_effort"], "medium");
+        // XHigh clamps to the highest effort upstream models accept.
+        let spec = OpenAiCompatibleAdapter
+            .build_request(&request(ThinkingLevel::XHigh))
+            .expect("request builds");
+        assert_eq!(spec.body["reasoning_effort"], "high");
     }
 
     #[test]

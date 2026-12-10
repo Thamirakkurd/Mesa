@@ -209,7 +209,8 @@ class MainActivity : ComponentActivity() {
         }
         val host = uri.host ?: ""
         val allowed = host == "accounts.google.com" ||
-            host == "claude.ai" || host == "console.anthropic.com"
+            host == "claude.ai" || host == "console.anthropic.com" ||
+            host == "github.com"
         if (uri.scheme != "https" || !allowed) {
             Log.w(TAG, "open_url blocked: $host")
             return

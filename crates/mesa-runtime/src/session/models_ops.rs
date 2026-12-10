@@ -77,6 +77,14 @@ impl Session {
                 self.emit(DaemonBody::GitResult(result)).await;
                 return;
             }
+            AuxEvent::GitHubDeviceFlow(flow) => {
+                self.emit(DaemonBody::GitHubDeviceFlow(flow)).await;
+                return;
+            }
+            AuxEvent::GitHubReposFetched { username, result } => {
+                self.on_github_repos_fetched(username, result).await;
+                return;
+            }
             AuxEvent::Notice { scope, ok, text } => {
                 self.emit_notice(&scope, ok, text).await;
                 return;

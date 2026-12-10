@@ -9,10 +9,14 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use mesa_core::{new_id, now_ms, ProjectSummary};
+use mesa_proto::{ClientBody, GitHubRepo, GitOp};
 use tokio::sync::oneshot;
 
-use super::Session;
+use super::{AuxEvent, Session};
 use crate::conv_writer::ConvCmd;
+use crate::git::repo_name_from_url;
+use crate::github;
+use crate::writer::WriterCmd;
 
 /// Normalize a user-entered project name into a safe directory component.
 pub(super) fn slugify(name: &str) -> String {
@@ -119,6 +123,11 @@ impl Session {
                 return None;
             }
         };
+        Some(self.register_project_dir(name, directory))
+    }
+
+    /// Insert the project row for an existing directory and select it.
+    fn register_project_dir(&self, name: String, directory: PathBuf) -> ProjectSummary {
         let root_path = directory
             .file_name()
             .and_then(|name| name.to_str())
@@ -138,7 +147,7 @@ impl Session {
         };
         self.conv(ConvCmd::CreateProject(summary.clone()));
         self.conv(ConvCmd::SetActiveProject(Some(id)));
-        Some(summary)
+        summary
     }
 
     /// Select a project, or General for an empty id.
@@ -196,9 +205,357 @@ impl Session {
     }
 }
 
+/// Strip any `userinfo@` from a clone URL so a token can never ride in it.
+pub(super) fn sanitize_clone_url(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.chars().any(char::is_whitespace) {
+        return None;
+    }
+    let with_scheme = if trimmed.contains("://") {
+        trimmed.to_owned()
+    } else {
+        format!("https://{trimmed}")
+    };
+    let (scheme, rest) = with_scheme.split_once("://")?;
+    if scheme != "https" {
+        return None;
+    }
+    // Strip userinfo only from the authority segment, never from the path.
+    let authority_end = rest.find('/').unwrap_or(rest.len());
+    let (authority, path) = rest.split_at(authority_end);
+    let host = authority.rsplit('@').next().unwrap_or(authority);
+    let host_and_path = format!("{host}{path}");
+    let cleaned = format!("https://{host_and_path}");
+    cleaned.strip_prefix("https://")?.contains('.').then_some(cleaned)
+}
+
+/// Starter files for the template flow; each template stays a few plain files.
+fn scaffold_template(dir: &Path, template: &str, name: &str) -> io::Result<()> {
+    let write = |rel: &str, body: &str| -> io::Result<()> {
+        let target = dir.join(rel);
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(target, body)
+    };
+    match template {
+        "rust" => {
+            let package = slugify(name).replace('-', "_");
+            write(
+                "Cargo.toml",
+                &format!(
+                    "[package]\nname = \"{package}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"
+                ),
+            )?;
+            write("src/main.rs", "fn main() { println!(\"Hello from Mesa\"); }\n")?;
+        }
+        "android" => {
+            write(
+                "app/build.gradle.kts",
+                "// Mesa Android starter placeholder.\n",
+            )?;
+        }
+        "web" => {
+            write(
+                "index.html",
+                "<!doctype html>\n<html><head><title>Mesa project</title></head>\n<body>\n\
+                 <h1>Hello from Mesa</h1>\n</body></html>\n",
+            )?;
+        }
+        _ => {}
+    }
+    write("README.md", &format!("# {name}\n\nCreated in Mesa.\n"))
+}
+
+impl Session {
+    /// Dispatch the unified `+ New project` sheet commands.
+    pub(super) async fn on_project_create_command(&mut self, body: ClientBody) {
+        match body {
+            ClientBody::CreateQuickProject => {
+                if self.create_project_inner("Quick project".to_owned()).await.is_some() {
+                    self.sync_mcp_configs().await;
+                    self.send_app_snapshot().await;
+                }
+            }
+            ClientBody::CreateProjectTemplate { name, template } => {
+                self.create_project_template(name, &template).await;
+            }
+            ClientBody::ImportProjectZip => self.request_zip_import().await,
+            ClientBody::CloneProjectUrl { url } => self.clone_project_url(url).await,
+            ClientBody::CloneGitHubRepo {
+                full_name,
+                clone_url,
+                default_branch,
+            } => {
+                let name = full_name
+                    .rsplit('/')
+                    .next()
+                    .filter(|part| !part.is_empty())
+                    .unwrap_or("repo")
+                    .to_owned();
+                self.clone_into_new_project(name, clone_url, default_branch).await;
+            }
+            ClientBody::ListGitHubRepos => {
+                if self.shared.has_provider_key("git_pat") {
+                    self.spawn_github_repos_fetch();
+                } else {
+                    self.emit(mesa_proto::DaemonBody::GitHubRepos {
+                        username: String::new(),
+                        repos: Vec::new(),
+                        error: "Connect GitHub first".to_owned(),
+                    })
+                    .await;
+                }
+            }
+            ClientBody::StartGitHubDeviceFlow => self.start_github_device_flow(),
+            _ => {}
+        }
+    }
+
+    /// Named template project: register, scaffold plain files, open Chat.
+    async fn create_project_template(&mut self, name: String, template: &str) {
+        let template = template.trim().to_ascii_lowercase();
+        if !matches!(template.as_str(), "blank" | "rust" | "android" | "web") {
+            self.emit_notice("projects", false, "Unknown template")
+                .await;
+            return;
+        }
+        let Some(summary) = self.create_project_inner(name).await else {
+            return;
+        };
+        let dir = self.shared.workspace_root().join(&summary.root_path);
+        let display = summary.name.clone();
+        let scaffolded = tokio::task::spawn_blocking(move || {
+            scaffold_template(&dir, &template, &display)
+        })
+        .await;
+        match scaffolded {
+            Ok(Ok(())) => {
+                self.sync_mcp_configs().await;
+                self.send_app_snapshot().await;
+            }
+            Ok(Err(err)) => {
+                self.emit_notice("projects", false, format!("Template scaffold failed: {err}"))
+                    .await;
+            }
+            Err(_) => {
+                self.emit_notice("projects", false, "Template scaffold task failed")
+                    .await;
+            }
+        }
+    }
+
+    /// Extract a picked ZIP into a fresh project (Rust-only, slip-guarded).
+    pub(super) async fn on_project_zip_picked(&mut self, path: &str, name: &str) {
+        let stem = Path::new(name)
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .filter(|stem| !stem.is_empty())
+            .unwrap_or("imported-project")
+            .to_owned();
+        let workspace = self.shared.workspace_root();
+        let source = PathBuf::from(path);
+        let slug = slugify(&stem);
+        let result = tokio::task::spawn_blocking(move || {
+            fs::create_dir_all(&workspace)?;
+            let dest = unique_dir(&workspace, &slug);
+            match crate::project_import::extract_zip_safely(&source, &dest) {
+                Ok(count) => Ok((dest, count)),
+                Err(err) => {
+                    let _ = fs::remove_dir_all(&dest);
+                    Err(err)
+                }
+            }
+        })
+        .await;
+        match result {
+            Ok(Ok((dest, count))) => {
+                self.register_project_dir(stem, dest);
+                self.sync_mcp_configs().await;
+                self.send_app_snapshot().await;
+                self.emit_notice("projects", true, format!("Imported ZIP ({count} files)"))
+                    .await;
+            }
+            Ok(Err(err)) => {
+                self.emit_notice("projects", false, format!("ZIP import failed: {err}"))
+                    .await;
+            }
+            Err(_) => {
+                self.emit_notice("projects", false, "ZIP import task failed")
+                    .await;
+            }
+        }
+    }
+
+    /// Clone a typed HTTPS URL into a new project (full history).
+    async fn clone_project_url(&mut self, url: String) {
+        let Some(clean) = sanitize_clone_url(&url) else {
+            self.emit_notice("projects", false, "Enter a valid HTTPS Git URL")
+                .await;
+            return;
+        };
+        let name = repo_name_from_url(&clean);
+        self.clone_into_new_project(name, clean, "main".to_owned()).await;
+    }
+
+    /// Shared tail: create/select the project, remember the remote, clone.
+    async fn clone_into_new_project(&mut self, name: String, url: String, branch: String) {
+        let Some(clean) = sanitize_clone_url(&url) else {
+            self.emit_notice("projects", false, "Invalid clone URL")
+                .await;
+            return;
+        };
+        let Some(summary) = self.create_project_inner(name).await else {
+            return;
+        };
+        self.conv(ConvCmd::UpdateProjectGit {
+            id: summary.id.clone(),
+            remote: clean.clone(),
+            branch,
+        });
+        self.send_app_snapshot().await;
+        self.git_command(summary.id, GitOp::Clone { url: clean }).await;
+    }
+
+    /// Fetch `/user` + `/user/repos` off-actor with the vault token.
+    pub(super) fn spawn_github_repos_fetch(&mut self) {
+        let token = self.shared.provider_key("git_pat").unwrap_or_default();
+        if token.trim().is_empty() {
+            return;
+        }
+        let client = self.http_client();
+        let tx = self.aux_tx.clone();
+        tokio::spawn(async move {
+            let result = github::fetch_repos(&client, &token).await;
+            let (username, repos) = match result {
+                Ok((login, repos)) => (login, Ok(repos)),
+                Err(err) => (String::new(), Err(err)),
+            };
+            let _ = tx.send(AuxEvent::GitHubReposFetched {
+                username,
+                result: repos,
+            });
+        });
+    }
+
+    /// Apply one repository fetch and republish the connect state.
+    pub(super) async fn on_github_repos_fetched(
+        &mut self,
+        username: String,
+        result: Result<Vec<GitHubRepo>, String>,
+    ) {
+        match result {
+            Ok(repos) => {
+                if !username.is_empty() {
+                    self.github_username.clone_from(&username);
+                    self.conv(ConvCmd::SetMeta {
+                        key: "github_username".to_owned(),
+                        value: Some(username.clone()),
+                    });
+                }
+                self.emit(mesa_proto::DaemonBody::GitHubRepos {
+                    username,
+                    repos,
+                    error: String::new(),
+                })
+                .await;
+                self.send_app_snapshot().await;
+            }
+            Err(err) => {
+                self.emit(mesa_proto::DaemonBody::GitHubRepos {
+                    username: self.github_username.clone(),
+                    repos: Vec::new(),
+                    error: err.clone(),
+                })
+                .await;
+                self.emit_notice("git", false, err).await;
+            }
+        }
+    }
+
+    /// Device flow: prompt frame first, then poll and store the token.
+    pub(super) fn start_github_device_flow(&mut self) {
+        let client = self.http_client();
+        let tx = self.aux_tx.clone();
+        let shared = self.shared.clone();
+        let writer_tx = self.writer_tx.clone();
+        tokio::spawn(async move {
+            let (flow, device_code, interval) = match github::request_device_code(&client).await {
+                    Ok(parts) => parts,
+                    Err(err) => {
+                        let _ = tx.send(AuxEvent::GitHubReposFetched {
+                            username: String::new(),
+                            result: Err(err),
+                        });
+                        return;
+                    }
+                };
+            let _ = tx.send(AuxEvent::GitHubDeviceFlow(flow));
+            match github::poll_device_token(&client, &device_code, interval).await {
+                Ok(token) => {
+                    shared.set_provider_key("git_pat", &token);
+                    if let Err(err) = shared.transport.persist_provider_key("git_pat", &token) {
+                        log::error!("GitHub token persistence failed: {err}");
+                    }
+                    match github::fetch_repos(&client, &token).await {
+                        Ok((login, repos)) => {
+                            let _ = writer_tx.send(WriterCmd::Conv(ConvCmd::SetMeta {
+                                key: "github_username".to_owned(),
+                                value: Some(login.clone()),
+                            }));
+                            let _ = tx.send(AuxEvent::GitHubReposFetched {
+                                username: login,
+                                result: Ok(repos),
+                            });
+                        }
+                        Err(err) => {
+                            let _ = tx.send(AuxEvent::GitHubReposFetched {
+                                username: String::new(),
+                                result: Err(err),
+                            });
+                        }
+                    }
+                }
+                Err(err) => {
+                    let _ = tx.send(AuxEvent::GitHubReposFetched {
+                        username: String::new(),
+                        result: Err(err),
+                    });
+                }
+            }
+        });
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::slugify;
+    use super::{sanitize_clone_url, scaffold_template, slugify};
+
+    #[test]
+    fn clone_urls_drop_embedded_credentials() {
+        assert_eq!(
+            sanitize_clone_url("https://token:hunter2@github.com/owner/repo.git").as_deref(),
+            Some("https://github.com/owner/repo.git")
+        );
+        assert_eq!(
+            sanitize_clone_url("github.com/owner/repo").as_deref(),
+            Some("https://github.com/owner/repo")
+        );
+        assert_eq!(sanitize_clone_url("http://github.com/owner/repo"), None);
+        assert_eq!(sanitize_clone_url(""), None);
+        assert_eq!(sanitize_clone_url("https://github.com/a b"), None);
+    }
+
+    #[test]
+    fn templates_scaffold_marker_files() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        scaffold_template(dir.path(), "rust", "My App").expect("rust template");
+        assert!(dir.path().join("Cargo.toml").is_file());
+        assert!(dir.path().join("src/main.rs").is_file());
+        assert!(dir.path().join("README.md").is_file());
+        scaffold_template(dir.path(), "web", "Site").expect("web template");
+        assert!(dir.path().join("index.html").is_file());
+    }
 
     #[test]
     fn slugify_is_safe_and_bounded() {

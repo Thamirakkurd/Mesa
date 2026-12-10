@@ -338,19 +338,19 @@ pub const CLEAR_ACTIVE_PROJECT: &str =
 
 pub const INSERT_MESSAGE: &str = concat!(
     "INSERT INTO messages(id,session_id,role,content,thinking,status,",
-    "error_text,input_tokens,output_tokens,created_at_ms) ",
-    "VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
+    "error_text,input_tokens,output_tokens,created_at_ms,attachment_names) ",
+    "VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
 );
 
 pub const SELECT_LATEST_MESSAGES: &str = concat!(
     "SELECT id,session_id,role,content,thinking,status,error_text,",
-    "input_tokens,output_tokens,created_at_ms FROM messages WHERE session_id=?1 ",
-    "ORDER BY created_at_ms DESC, rowid DESC LIMIT ?2",
+    "input_tokens,output_tokens,created_at_ms,attachment_names FROM messages ",
+    "WHERE session_id=?1 ORDER BY created_at_ms DESC, rowid DESC LIMIT ?2",
 );
 
 pub const SELECT_MESSAGES_BEFORE: &str = concat!(
     "SELECT id,session_id,role,content,thinking,status,error_text,",
-    "input_tokens,output_tokens,created_at_ms FROM messages ",
+    "input_tokens,output_tokens,created_at_ms,attachment_names FROM messages ",
     "WHERE session_id=?1 AND (created_at_ms < ?2 OR (created_at_ms = ?2 AND rowid < ?3)) ",
     "ORDER BY created_at_ms DESC, rowid DESC LIMIT ?4",
 );
@@ -509,7 +509,7 @@ pub const UPSERT_SECTION: &str = concat!(
     "INSERT INTO sections(id,run_id,session_id,title,status,output,error,",
     "provider_id,model_id,created_at_ms) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10) ",
     "ON CONFLICT(id) DO UPDATE SET status=excluded.status, output=excluded.output, ",
-    "error=excluded.error",
+    "error=excluded.error, title=excluded.title",
 );
 
 pub const SELECT_SECTIONED_RUNS: &str = concat!(
@@ -520,4 +520,64 @@ pub const SELECT_SECTIONED_RUNS: &str = concat!(
 pub const SELECT_RUN_SECTIONS: &str = concat!(
     "SELECT id,run_id,session_id,title,status,output,error,provider_id,model_id ",
     "FROM sections WHERE run_id=?1 ORDER BY created_at_ms ASC, rowid ASC",
+);
+
+/// Idempotent V12 migration: the `xhigh` thinking tier, user-turn attachment
+/// names and the singleton sectioned-settings row.
+///
+/// SQLite cannot alter a CHECK constraint, so `sessions` is rebuilt with
+/// staging-table copy (foreign keys are disabled by the migrator around this
+/// step so the drop cannot cascade into `messages`). The `messages` column is
+/// added by the migrator only when missing, so a replayed file cannot fail.
+pub const MIGRATION_V12: &str = r#"
+DROP TABLE IF EXISTS sessions_v12;
+CREATE TABLE sessions_v12(
+  id TEXT PRIMARY KEY,
+  title TEXT NOT NULL,
+  provider_id TEXT NOT NULL,
+  model_id TEXT NOT NULL,
+  thinking_level TEXT NOT NULL CHECK(
+    thinking_level IN ('off','low','medium','high','xhigh')
+  ),
+  created_at_ms INTEGER NOT NULL,
+  updated_at_ms INTEGER NOT NULL,
+  project_id TEXT REFERENCES projects(id) ON DELETE SET NULL
+);
+INSERT INTO sessions_v12(id,title,provider_id,model_id,thinking_level,
+  created_at_ms,updated_at_ms,project_id)
+  SELECT id,title,provider_id,model_id,thinking_level,created_at_ms,updated_at_ms,
+  project_id FROM sessions;
+DROP TABLE sessions;
+ALTER TABLE sessions_v12 RENAME TO sessions;
+CREATE INDEX IF NOT EXISTS sessions_updated ON sessions(updated_at_ms);
+CREATE INDEX IF NOT EXISTS sessions_project ON sessions(project_id, updated_at_ms);
+CREATE TABLE IF NOT EXISTS sectioned_settings(
+  id INTEGER PRIMARY KEY CHECK(id = 1),
+  enabled INTEGER NOT NULL DEFAULT 1,
+  concurrency INTEGER NOT NULL DEFAULT 3 CHECK(concurrency BETWEEN 1 AND 6),
+  auto_run INTEGER NOT NULL DEFAULT 1,
+  role_routing INTEGER NOT NULL DEFAULT 0,
+  planner_model TEXT NOT NULL DEFAULT '',
+  executor_model TEXT NOT NULL DEFAULT '',
+  reviewer_model TEXT NOT NULL DEFAULT '',
+  fallback_model TEXT NOT NULL DEFAULT '',
+  updated_at_ms INTEGER NOT NULL DEFAULT 0
+);
+INSERT OR IGNORE INTO sectioned_settings(id) VALUES(1);
+"#;
+
+pub const SELECT_SECTIONED_SETTINGS: &str = concat!(
+    "SELECT enabled,concurrency,auto_run,role_routing,planner_model,",
+    "executor_model,reviewer_model,fallback_model FROM sectioned_settings WHERE id=1",
+);
+
+pub const UPSERT_SECTIONED_SETTINGS: &str = concat!(
+    "INSERT INTO sectioned_settings(id,enabled,concurrency,auto_run,role_routing,",
+    "planner_model,executor_model,reviewer_model,fallback_model,updated_at_ms) ",
+    "VALUES(1,?1,?2,?3,?4,?5,?6,?7,?8,?9) ON CONFLICT(id) DO UPDATE SET ",
+    "enabled=excluded.enabled, concurrency=excluded.concurrency, ",
+    "auto_run=excluded.auto_run, role_routing=excluded.role_routing, ",
+    "planner_model=excluded.planner_model, executor_model=excluded.executor_model, ",
+    "reviewer_model=excluded.reviewer_model, fallback_model=excluded.fallback_model, ",
+    "updated_at_ms=excluded.updated_at_ms",
 );
