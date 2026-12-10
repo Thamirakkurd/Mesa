@@ -98,6 +98,8 @@ impl Session {
             prompt,
             model,
             permission_mode: prefs.permission_mode,
+            // Global Orchestrator safety switch: forces plan-equivalent flags.
+            read_only: self.sectioned_settings.enabled && self.sectioned_settings.read_only,
             resume,
         };
         tokio::spawn(harness::run(run));

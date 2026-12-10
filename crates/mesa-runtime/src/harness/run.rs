@@ -17,7 +17,8 @@ use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 
 use super::ansi::strip_ansi;
-use super::spec::{agy_mode_flag, AGY_RESUME_FLAG};
+use super::permissions::{permission_args, PermMode};
+use super::spec::AGY_RESUME_FLAG;
 use super::stream::{is_auth_error, AgyParser, ClaudeParser, HarnessEvent, HarnessParser};
 use crate::generation::{GenEvent, GenEventKind};
 use crate::shell::{build_exec_plan, GuestExec, LaunchOptions, ShellLauncher};
@@ -39,11 +40,20 @@ pub struct HarnessRun {
     pub prompt: String,
     pub model: String,
     pub permission_mode: String,
+    /// Orchestrator Read-only safety switch; overrides `permission_mode`.
+    pub read_only: bool,
     pub resume: Option<String>,
 }
 
 /// Claude Code argv: the prompt is always one element, never shell text.
-pub fn claude_args(prompt: &str, model: &str, mode: &str, resume: Option<&str>) -> Vec<String> {
+/// `read_only` (the Orchestrator safety switch) overrides `mode`.
+pub fn claude_args(
+    prompt: &str,
+    model: &str,
+    mode: &str,
+    read_only: bool,
+    resume: Option<&str>,
+) -> Vec<String> {
     let mut args = vec![
         "claude".to_owned(),
         "-p".to_owned(),
@@ -54,11 +64,7 @@ pub fn claude_args(prompt: &str, model: &str, mode: &str, resume: Option<&str>) 
         "--include-partial-messages".to_owned(),
     ];
     push_model(&mut args, model);
-    let mode = mode.trim();
-    if !mode.is_empty() {
-        args.push("--permission-mode".to_owned());
-        args.push(mode.to_owned());
-    }
+    extend_permission_args(&mut args, HarnessId::Claude, mode, read_only);
     if let Some(id) = resume.filter(|id| !id.trim().is_empty()) {
         args.push("--resume".to_owned());
         args.push(id.to_owned());
@@ -68,7 +74,14 @@ pub fn claude_args(prompt: &str, model: &str, mode: &str, resume: Option<&str>) 
 
 /// Antigravity argv: verified `agy` 1.5.27 flags only. The prompt stays one
 /// element immediately after `-p`; no Claude-only flag is ever passed.
-pub fn agy_args(prompt: &str, model: &str, mode: &str, resume: Option<&str>) -> Vec<String> {
+/// `read_only` (the Orchestrator safety switch) overrides `mode`.
+pub fn agy_args(
+    prompt: &str,
+    model: &str,
+    mode: &str,
+    read_only: bool,
+    resume: Option<&str>,
+) -> Vec<String> {
     let mut args = vec![
         "agy".to_owned(),
         "-p".to_owned(),
@@ -77,14 +90,25 @@ pub fn agy_args(prompt: &str, model: &str, mode: &str, resume: Option<&str>) -> 
         "stream-json".to_owned(),
     ];
     push_model(&mut args, model);
-    if let Some(flag) = agy_mode_flag(mode) {
-        args.push(flag.to_owned());
-    }
+    extend_permission_args(&mut args, HarnessId::Agy, mode, read_only);
     if let Some(id) = resume.filter(|id| !id.trim().is_empty()) {
         args.push(AGY_RESUME_FLAG.to_owned());
         args.push(id.to_owned());
     }
     args
+}
+
+/// Append the harness's permission flags for a stored mode string.
+///
+/// Blank or unknown modes keep the historical CLI-default behaviour (no
+/// flag) — except under Read-only, which always forces the plan flag so the
+/// safety switch can never be bypassed by a stale stored mode.
+fn extend_permission_args(args: &mut Vec<String>, id: HarnessId, mode: &str, read_only: bool) {
+    match PermMode::from_mode_str(mode) {
+        Some(mode) => args.extend(permission_args(id, mode, read_only)),
+        None if read_only => args.extend(permission_args(id, PermMode::Plan, read_only)),
+        None => {}
+    }
 }
 
 fn push_model(args: &mut Vec<String>, model: &str) {
@@ -126,12 +150,14 @@ fn command(run: &HarnessRun) -> Result<Command, String> {
             &run.prompt,
             &run.model,
             &run.permission_mode,
+            run.read_only,
             run.resume.as_deref(),
         ),
         HarnessId::Claude => claude_args(
             &run.prompt,
             &run.model,
             &run.permission_mode,
+            run.read_only,
             run.resume.as_deref(),
         ),
     };
@@ -427,12 +453,12 @@ mod tests {
 
     #[test]
     fn claude_args_add_model_and_resume_only_when_set() {
-        let args = claude_args("hi", "default", "plan", None);
+        let args = claude_args("hi", "default", "plan", false, None);
         assert_eq!(args[0], "claude");
         assert_eq!(args[2], "hi");
         assert!(!args.iter().any(|arg| arg == "--model"));
         assert!(!args.iter().any(|arg| arg == "--resume"));
-        let args = claude_args("hi", "opus", "acceptEdits", Some("s-9"));
+        let args = claude_args("hi", "opus", "acceptEdits", false, Some("s-9"));
         assert!(args.iter().any(|arg| arg == "--model"));
         assert!(args.iter().any(|arg| arg == "opus"));
         assert!(args.iter().any(|arg| arg == "--resume"));
@@ -441,7 +467,7 @@ mod tests {
 
     #[test]
     fn agy_args_match_verified_cli() {
-        let args = agy_args("Hi", "default", "plan", None);
+        let args = agy_args("Hi", "default", "plan", false, None);
         assert_eq!(
             args,
             [
@@ -454,29 +480,29 @@ mod tests {
             ]
         );
         for model in ["", "default"] {
-            let args = agy_args("Hi", model, "plan", None);
+            let args = agy_args("Hi", model, "plan", false, None);
             assert!(!args.iter().any(|arg| arg == "--model"), "{model:?}");
         }
-        let args = agy_args("Hi", "default", "accept-edits", None);
+        let args = agy_args("Hi", "default", "accept-edits", false, None);
         assert!(args.iter().any(|arg| arg == "--mode=accept-edits"));
-        let args = agy_args("Hi", "default", "auto", None);
+        let args = agy_args("Hi", "default", "auto", false, None);
         assert!(args
             .iter()
             .any(|arg| arg == "--dangerously-skip-permissions"));
         assert!(!args.iter().any(|arg| arg == "--mode=auto"));
-        let args = agy_args("Hi", "default", "", None);
+        let args = agy_args("Hi", "default", "", false, None);
         assert!(!args.iter().any(|arg| arg.starts_with("--mode=")));
         assert!(!args
             .iter()
             .any(|arg| arg == "--dangerously-skip-permissions"));
-        let args = agy_args("Hi", "gemini-3-pro", "plan", None);
+        let args = agy_args("Hi", "gemini-3-pro", "plan", false, None);
         let position = args.iter().position(|arg| arg == "--model").unwrap();
         assert_eq!(args[position + 1], "gemini-3-pro");
-        let args = agy_args("Hi", "default", "plan", Some("aac7-570"));
+        let args = agy_args("Hi", "default", "plan", false, Some("aac7-570"));
         let position = args.iter().position(|arg| arg == "--conversation").unwrap();
         assert_eq!(args[position + 1], "aac7-570");
         for mode in ["plan", "accept-edits", "auto", ""] {
-            let args = agy_args("Hi", "default", mode, None);
+            let args = agy_args("Hi", "default", mode, false, None);
             for forbidden in [
                 "--verbose",
                 "--permission-mode",
@@ -492,9 +518,30 @@ mod tests {
     }
 
     #[test]
+    fn read_only_overrides_mode_in_both_argv_builders() {
+        for mode in ["plan", "accept-edits", "auto", ""] {
+            let args = agy_args("Hi", "default", mode, true, None);
+            assert!(args.iter().any(|arg| arg == "--mode=plan"), "agy {mode:?}");
+            assert!(
+                !args.iter().any(|arg| arg == "--dangerously-skip-permissions"),
+                "agy {mode:?} must not skip permissions under read-only"
+            );
+            assert!(!args.iter().any(|arg| arg == "--mode=accept-edits"), "agy {mode:?}");
+        }
+        for mode in ["plan", "acceptEdits", "bypassPermissions", ""] {
+            let args = claude_args("hi", "default", mode, true, None);
+            let position = args.iter().position(|arg| arg == "--permission-mode").unwrap();
+            assert_eq!(args[position + 1], "plan", "claude {mode:?}");
+        }
+        // Without read-only, a blank Claude mode still passes no flag.
+        let args = claude_args("hi", "default", "", false, None);
+        assert!(!args.iter().any(|arg| arg == "--permission-mode"));
+    }
+
+    #[test]
     fn prompts_are_never_shell_parsed() {
         let prompt = "say \"hi\" $(id)\nnext";
-        let args = agy_args(prompt, "hy4", "auto", None);
+        let args = agy_args(prompt, "hy4", "auto", false, None);
         let position = args.iter().position(|arg| arg == "-p").unwrap();
         assert_eq!(args[position + 1], prompt);
         assert!(args

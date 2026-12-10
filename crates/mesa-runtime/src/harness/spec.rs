@@ -17,7 +17,9 @@ pub(crate) const GUEST_BIN_DIR: &str = "/root/.local/bin";
 /// `agy` 1.5.27 flags verified on device. Inside PRoot (no unprivileged user
 /// namespaces) `--mode=auto` silently falls back to the default, so Mesa's
 /// `auto` maps to `--dangerously-skip-permissions`. Blank or unknown modes
-/// pass no flag (CLI default).
+/// pass no flag (CLI default). The Read-only-aware equivalent spanning every
+/// harness is [`super::permissions::permission_args`]; keep the tables in
+/// sync.
 pub fn agy_mode_flag(mode: &str) -> Option<&'static str> {
     match mode.trim() {
         "plan" => Some("--mode=plan"),

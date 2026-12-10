@@ -30,6 +30,7 @@ pub(super) struct SectionContext {
     pub(super) harness: HarnessId,
     pub(super) model: String,
     pub(super) permission_mode: String,
+    pub(super) read_only: bool,
     pub(super) launcher: crate::shell::ShellLauncher,
     pub(super) session_id: String,
     pub(super) git: GitContext,
@@ -158,6 +159,7 @@ impl Session {
             harness,
             model: model.clone(),
             permission_mode: self.harness_prefs.get(harness).permission_mode.clone(),
+            read_only: settings.read_only,
             launcher,
             session_id: session_id.to_owned(),
             git: git.clone(),
@@ -495,6 +497,7 @@ impl Session {
             prompt,
             model: model_override.unwrap_or_else(|| context.model.clone()),
             permission_mode: context.permission_mode.clone(),
+            read_only: context.read_only,
             resume: None,
         };
         tokio::spawn(run_harness(run));
