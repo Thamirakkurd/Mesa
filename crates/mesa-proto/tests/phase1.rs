@@ -84,6 +84,21 @@ fn sample_provider(id: &str) -> ProviderInfo {
     }
 }
 
+fn sample_sectioned_settings() -> mesa_proto::SectionedSettings {
+    mesa_proto::SectionedSettings {
+        enabled: true,
+        concurrency: 2,
+        auto_run: false,
+        role_routing: true,
+        planner_model: "planner-x".to_owned(),
+        executor_model: "executor-x".to_owned(),
+        reviewer_model: "reviewer-x".to_owned(),
+        fallback_model: "fallback-x".to_owned(),
+        parallel_concurrency: 2,
+        ..Default::default()
+    }
+}
+
 fn sample_snapshot() -> AppSnapshot {
     AppSnapshot {
         sessions: vec![sample_session("session-1"), sample_session("session-2")],
@@ -190,18 +205,7 @@ fn sample_snapshot() -> AppSnapshot {
         }],
         sectioned_runs: sample_sectioned_runs(),
         table_runs: Vec::new(),
-        sectioned_settings: mesa_proto::SectionedSettings {
-            enabled: true,
-            concurrency: 2,
-            auto_run: false,
-            role_routing: true,
-            planner_model: "planner-x".to_owned(),
-            executor_model: "executor-x".to_owned(),
-            reviewer_model: "reviewer-x".to_owned(),
-            fallback_model: "fallback-x".to_owned(),
-            parallel_concurrency: 2,
-            ..Default::default()
-        },
+        sectioned_settings: sample_sectioned_settings(),
         github_username: "octocat".to_owned(),
         github_device_flow_available: true,
     }

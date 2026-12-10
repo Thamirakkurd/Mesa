@@ -325,9 +325,7 @@ fn dsh_json_events(value: &Value) -> Vec<HarnessEvent> {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        is_auth_error, AgyParser, ClaudeParser, DshParser, HarnessEvent, HarnessParser,
-    };
+    use super::{is_auth_error, AgyParser, ClaudeParser, DshParser, HarnessEvent, HarnessParser};
 
     fn events<P: HarnessParser>(parser: &mut P, lines: &[&str]) -> Vec<HarnessEvent> {
         lines.iter().flat_map(|line| parser.on_line(line)).collect()

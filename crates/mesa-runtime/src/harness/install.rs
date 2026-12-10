@@ -392,15 +392,24 @@ mod tests {
     fn claude_install_kind_follows_the_local_bin_link() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        assert_eq!(detect_install_kind(root, mesa_proto::HarnessId::Claude), InstallKind::Unknown);
+        assert_eq!(
+            detect_install_kind(root, mesa_proto::HarnessId::Claude),
+            InstallKind::Unknown
+        );
         let bin = root.join("root/.local/bin/claude");
         std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
         std::os::unix::fs::symlink("/root/.local/share/claude/versions/2.0.0", &bin).unwrap();
-        assert_eq!(detect_install_kind(root, mesa_proto::HarnessId::Claude), InstallKind::Native);
+        assert_eq!(
+            detect_install_kind(root, mesa_proto::HarnessId::Claude),
+            InstallKind::Native
+        );
         std::fs::remove_file(&bin).unwrap();
         std::os::unix::fs::symlink("/usr/lib/node_modules/@anthropic-ai/claude-code/cli.js", &bin)
             .unwrap();
-        assert_eq!(detect_install_kind(root, mesa_proto::HarnessId::Claude), InstallKind::Npm);
+        assert_eq!(
+            detect_install_kind(root, mesa_proto::HarnessId::Claude),
+            InstallKind::Npm
+        );
         assert_eq!(
             detect_install_kind(root, mesa_proto::HarnessId::Deepseek),
             InstallKind::Unknown

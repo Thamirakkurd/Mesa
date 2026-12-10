@@ -50,9 +50,11 @@ fn collect_turns(turns: &[ChatTurn], request: &GenerationRequest) -> (String, Ve
     let parts = multimodal_parts(&request.provider_id, &request.model, &request.attachments);
     let mut system = String::new();
     let mut messages = Vec::new();
+    // Attachments belong to the real prompt turn, never to a later
+    // tool-result turn (also role User) appended by the tool loop.
     let last_user = turns
         .iter()
-        .rposition(|turn| turn.role == MessageRole::User);
+        .rposition(|turn| turn.role == MessageRole::User && turn.tool_results.is_empty());
     for (index, turn) in turns.iter().enumerate() {
         if turn.role == MessageRole::System {
             if !system.is_empty() {
@@ -142,7 +144,10 @@ impl ProviderAdapter for AnthropicAdapter {
             body["system"] = json!(system);
         }
         // Extended thinking cannot round-trip through tool-use turns here
-        // (ChatTurn carries no signed thinking blocks), so tools win.
+        // (ChatTurn carries no signed thinking blocks, and Anthropic
+        // requires them back unmodified once tool_use follows), so tools
+        // win for the whole turn: thinking stays off while tool_set is
+        // offered, including the first iteration.
         if req.tool_set.is_none() {
             if let Some(budget) = thinking_budget(req.thinking) {
                 body["thinking"] = json!({ "type": "enabled", "budget_tokens": budget });
@@ -218,6 +223,7 @@ impl AnthropicParser {
             id: std::mem::take(&mut self.tool_id),
             name: std::mem::take(&mut self.tool_name),
             arguments,
+            thought_signature: None,
         };
         self.tool_json.clear();
         self.tool_active = false;
@@ -244,9 +250,7 @@ impl AnthropicParser {
                 .collect(),
             "input_json_delta" => {
                 if self.tool_active {
-                    if let Some(fragment) =
-                        delta.get("partial_json").and_then(Value::as_str)
-                    {
+                    if let Some(fragment) = delta.get("partial_json").and_then(Value::as_str) {
                         self.tool_json.push_str(fragment);
                     }
                 }
@@ -481,6 +485,7 @@ mod tests {
             id: "toolu_1".to_owned(),
             name: "list_dir".to_owned(),
             arguments: serde_json::json!({ "path": "src" }),
+            thought_signature: None,
         }];
         let mut results = ChatTurn::new(MessageRole::User, "");
         results.tool_results = vec![ToolResultData {

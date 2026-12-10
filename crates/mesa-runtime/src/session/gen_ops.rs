@@ -86,11 +86,16 @@ impl Session {
                 0,
                 ChatTurn::new(MessageRole::System, turn_context.block.clone()),
             );
-            tool_set = Some(self.api_tool_set(turn_context.pilot_enabled));
+            let launcher = self.shared.launcher();
+            // Without a guest launcher every tool call would fail; offer
+            // no tools at all (the workspace system block still applies).
+            if launcher.is_some() {
+                tool_set = Some(self.api_tool_set(turn_context.pilot_enabled));
+            }
             tool_workspace = Some(ToolWorkspace {
                 workspace: self.shared.workspace_root(),
                 root_path: turn_context.root_path.clone(),
-                launcher: self.shared.launcher(),
+                launcher,
             });
         }
         // The (provider_id, model_id) from the frame are authoritative:
@@ -301,11 +306,16 @@ impl Session {
 
     /// Tools offered to one API turn in a project.
     ///
-    /// Writable by default (read-only gating arrives with the orchestrator
-    /// safety switch); `mesa-pilot` MCP tools join only when the registry
-    /// enables the row AND Shizuku is connected right now.
+    /// The Orchestrator Read-only safety switch gates mutating tools
+    /// exactly like the harness path; `mesa-pilot` MCP tools join only
+    /// when the registry enables the row AND Shizuku is connected now.
     fn api_tool_set(&self, pilot_enabled: bool) -> ToolSet {
-        let mut set = ToolSet::writable();
+        let read_only = self.sectioned_settings.enabled && self.sectioned_settings.read_only;
+        let mut set = if read_only {
+            ToolSet::read_only()
+        } else {
+            ToolSet::writable()
+        };
         if pilot_enabled && self.shared.pilot().status().state.connected() {
             set.mcp = pilot_mcp_defs();
         }
@@ -364,9 +374,7 @@ impl Session {
         }
         // MCP execution needs the live pilot service; the schemas were only
         // offered when Shizuku was connected at dispatch time.
-        let pilot = tool_workspace
-            .as_ref()
-            .map(|_| self.shared.pilot());
+        let pilot = tool_workspace.as_ref().map(|_| self.shared.pilot());
         let job = GenerationJob {
             message_id: message_id.to_owned(),
             request,
@@ -519,7 +527,12 @@ impl Session {
         let mut progress: Vec<(String, String, String)> = Vec::new();
         for (id, gen) in self.gens.iter_mut() {
             if gen.table_run_id.is_some() {
-                gen.pending_tool_calls.clear();
+                // Seat tool calls ride the seat's thinking delta instead
+                // of being silently discarded.
+                for tool_call in std::mem::take(&mut gen.pending_tool_calls) {
+                    gen.pending_thinking
+                        .push_str(&tool_call_line(&tool_call));
+                }
                 gen.dirty = false;
                 if !gen.pending_text.is_empty() || !gen.pending_thinking.is_empty() {
                     let (run_id, seat_index, label, round) = seat_meta
@@ -604,7 +617,10 @@ impl Session {
         let section_run = gen.section_run_id.clone();
         let table_run = gen.table_run_id.clone();
         if let Some(run_id) = table_run {
-            let output = gen.content;
+            let mut output = gen.content;
+            for tool_call in &gen.pending_tool_calls {
+                output.push_str(&tool_call_line(tool_call));
+            }
             self.finish_table_seat(&run_id, message_id, status, error_text, output)
                 .await;
             // Release a chat turn queued while the table was running.
@@ -612,7 +628,10 @@ impl Session {
             return;
         }
         if let Some(run_id) = section_run {
-            let output = gen.content;
+            let mut output = gen.content;
+            for tool_call in &gen.pending_tool_calls {
+                output.push_str(&tool_call_line(tool_call));
+            }
             self.finish_section(&run_id, message_id, status, error_text, output)
                 .await;
             // Release a chat turn queued while sections were running.
@@ -629,6 +648,13 @@ impl Session {
             }))
             .await;
         }
+        // Persist tool-call lines into thinking so cold-start replay
+        // shows them (the deltas below only reach the live UI). Built
+        // before the by-value emit loop consumes the pending vec.
+        let mut thinking = gen.thinking;
+        for tool_call in &gen.pending_tool_calls {
+            thinking.push_str(&tool_call_line(tool_call));
+        }
         for tool_call in gen.pending_tool_calls {
             self.emit(DaemonBody::StreamDelta(StreamDelta {
                 session_id: session_id.clone(),
@@ -642,7 +668,7 @@ impl Session {
         self.conv(ConvCmd::FinalizeMessage(MessageFinal {
             id: message_id.to_owned(),
             content: gen.content,
-            thinking: gen.thinking,
+            thinking,
             status,
             error_text: error_text.clone(),
             input_tokens: gen.input_tokens,
@@ -742,6 +768,23 @@ fn valid_send(text: &str, provider_id: &str) -> bool {
         return false;
     }
     true
+}
+
+/// One display line for a finished tool call (`▸ name args → result`).
+///
+/// The same rendering feeds live deltas, persisted thinking and seat
+/// output so a call looks identical before and after a restart.
+fn tool_call_line(call: &mesa_proto::ToolCallDelta) -> String {
+    let mut line = format!("\n▸ {} {}", call.name, call.arguments);
+    if let Some(result) = &call.result {
+        let first = result.lines().next().unwrap_or_default();
+        line.push_str(&format!(" → {first}"));
+    }
+    if call.failed {
+        line.push_str(" (failed)");
+    }
+    line.push('\n');
+    line
 }
 
 /// First non-empty line of a user turn, capped at 48 characters.

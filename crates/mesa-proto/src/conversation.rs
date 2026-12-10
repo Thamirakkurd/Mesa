@@ -1512,10 +1512,6 @@ fn default_max_fix_cycles() -> u32 {
     DEFAULT_MAX_FIX_CYCLES
 }
 
-fn default_parallel_concurrency() -> u32 {
-    DEFAULT_PARALLEL_CONCURRENCY
-}
-
 /// Trim a role slug, mapping blank input to `None` (the Default picker row).
 fn clean_role(slug: Option<String>) -> Option<String> {
     slug.map(|value| value.trim().to_owned())
@@ -1566,8 +1562,10 @@ pub struct SectionedSettings {
     /// Global safety switch: every agent in the pipeline runs read-only.
     #[serde(default)]
     pub read_only: bool,
-    /// Parallel sections in flight at once, clamped to `1..=6`.
-    #[serde(default = "default_parallel_concurrency")]
+    /// Parallel sections in flight at once, clamped to `1..=6`. A missing
+    /// (legacy-payload) value deserializes to `0`; `normalized` then falls
+    /// back to the legacy `concurrency` field instead of the default.
+    #[serde(default)]
     pub parallel_concurrency: u32,
     /// Role model slugs; `None` = the active chat model (Default picker row).
     #[serde(default)]
@@ -1587,7 +1585,9 @@ pub struct SectionedSettings {
 impl Default for SectionedSettings {
     fn default() -> Self {
         Self {
-            enabled: true,
+            // Fresh installs start in Single Agent: defaulting to enabled
+            // turned a plain API chat Send into a rejected orchestrator run.
+            enabled: false,
             concurrency: DEFAULT_PARALLEL_CONCURRENCY,
             auto_run: true,
             role_routing: false,
@@ -1617,7 +1617,15 @@ impl SectionedSettings {
     /// non-blank legacy value (pre-V13 rows and payloads). Blank slugs trim
     /// to `None` and their mirrors to `""` (the active chat model).
     pub fn normalized(mut self) -> Self {
-        self.parallel_concurrency = self.parallel_concurrency.clamp(1, 6);
+        let mut parallel = self.parallel_concurrency;
+        if parallel == 0 {
+            parallel = if self.concurrency == 0 {
+                DEFAULT_PARALLEL_CONCURRENCY
+            } else {
+                self.concurrency
+            };
+        }
+        self.parallel_concurrency = parallel.clamp(1, 6);
         self.concurrency = self.parallel_concurrency;
         self.max_fix_cycles = self.max_fix_cycles.clamp(1, 5);
         self.planner = reconcile_role(self.planner, &self.planner_model);

@@ -12,6 +12,7 @@ use mesa_proto::{
 use super::harness_gen_ops::selected_harness_model;
 use super::Session;
 use crate::conv_writer::ConvCmd;
+use crate::generation::{GenEvent, GenEventKind};
 use crate::git::checkpoint::GitContext;
 use crate::harness::{run as run_harness, HarnessRun};
 use crate::sectioned::{self, autofix, pipeline, worktree, worktree::MergeOutcome};
@@ -45,6 +46,9 @@ pub(super) struct SectionContext {
     pub(super) pending_issues: Vec<autofix::ReviewIssue>,
     /// Diff lines captured for the reviewer, handed to the Fix stage.
     pub(super) pending_hunks: Vec<String>,
+    /// Settings snapshot from run start; waves and later stages must not
+    /// observe edits the user makes to the live settings mid-run.
+    pub(super) settings: mesa_proto::SectionedSettings,
 }
 
 /// One planned section awaiting its worktree (approval gate / wave queue).
@@ -52,6 +56,19 @@ pub(super) struct SectionContext {
 pub(super) struct PendingSection {
     pub(super) row: SectionSummary,
     pub(super) spec: sectioned::SectionSpec,
+}
+
+/// Validated inputs for one orchestrator run, built before dispatch so
+/// `start_run` only routes between the sequential and parallel pipelines.
+struct RunPrep {
+    run_id: String,
+    settings: mesa_proto::SectionedSettings,
+    active: pipeline::ModelRef,
+    exec_ref: pipeline::ModelRef,
+    context: SectionContext,
+    git: GitContext,
+    repo_dir: PathBuf,
+    specs: Vec<sectioned::SectionSpec>,
 }
 
 impl Session {
@@ -157,19 +174,37 @@ impl Session {
         if !settings.read_only && !self.save_merge_ref(&git, &repo_dir, &run_id).await {
             return;
         }
-        let active =
-            pipeline::ModelRef::new(provider_id, &selected_harness_model(model_id, ""));
+        let active = pipeline::ModelRef::new(provider_id, &selected_harness_model(model_id, ""));
         let exec_ref = pipeline::resolve_role(&settings, pipeline::Role::Executor, &active);
-        let model = exec_ref.model.clone();
-        let run_harness = exec_ref.harness().unwrap_or(harness);
-        let context =
-            self.section_context(&settings, &exec_ref, run_harness, launcher, session_id, &git);
+        // Stages run on hosted CLIs; an API-provider role slug must fail
+        // loudly here instead of silently running on the run's harness.
+        if exec_ref.harness().is_none() {
+            self.emit_notice(
+                "sections",
+                false,
+                format!(
+                    "Orchestrator needs a CLI harness; role '{}::{}' is an API provider",
+                    exec_ref.provider_id, exec_ref.model
+                ),
+            )
+            .await;
+            return;
+        }
+        let harness_id = exec_ref.harness().unwrap_or(harness);
+        let context = self.section_context(
+            &settings,
+            &exec_ref,
+            harness_id,
+            launcher,
+            session_id,
+            &git,
+        );
         if settings.pipeline != OrchestratorPipeline::Sectioned {
             self.start_sequential_run(
                 &run_id,
                 session_id,
                 prompt,
-                &exec_ref,
+                &active,
                 &settings,
                 context,
                 git,
@@ -178,6 +213,31 @@ impl Session {
             .await;
             return;
         }
+        let prep = RunPrep {
+            run_id,
+            settings,
+            active,
+            exec_ref,
+            context,
+            git,
+            repo_dir,
+            specs,
+        };
+        self.start_parallel_run(prep, session_id, prompt).await;
+    }
+
+    /// Persist and spawn the parallel-blind-worktree (Sectioned) pipeline.
+    async fn start_parallel_run(&mut self, prep: RunPrep, session_id: &str, prompt: &str) {
+        let RunPrep {
+            run_id,
+            settings,
+            active: _,
+            exec_ref,
+            context,
+            git,
+            repo_dir,
+            specs,
+        } = prep;
         let status = if pipeline::pauses_for_approval(settings.pipeline, settings.auto_run) {
             SectionedRunStatus::AwaitingApproval
         } else {
@@ -188,7 +248,7 @@ impl Session {
             session_id,
             prompt,
             &exec_ref.provider_id,
-            &model,
+            &exec_ref.model,
             specs,
             status,
         );
@@ -239,12 +299,14 @@ impl Session {
             max_fix_cycles: autofix::effective_max_cycles(settings),
             pending_issues: Vec::new(),
             pending_hunks: Vec::new(),
+            settings: settings.clone(),
         }
     }
 
     /// Start a sequential pipeline (Executor+Review, Planner+Executor,
     /// Planner+Executor+Reviewer): one row per stage, run in order inside
     /// the project checkout. Approval pauses after the Plan stage.
+    #[allow(clippy::too_many_arguments)]
     async fn start_sequential_run(
         &mut self,
         run_id: &str,
@@ -449,7 +511,7 @@ impl Session {
 
     /// Apply the auto-fix loop decision after a Review stage finishes.
     async fn finish_review_stage(&mut self, run_id: &str, section_id: &str) {
-        let (output, cycle, max_cycles, review_ref, session_id) = {
+        let (output, cycle, max_cycles, active_ref, settings, session_id) = {
             let Some(context) = self.section_contexts.get(run_id) else {
                 return;
             };
@@ -463,7 +525,11 @@ impl Session {
                 row.output.clone(),
                 context.fix_cycle,
                 context.max_fix_cycles,
-                pipeline::ModelRef::new(&row.provider_id, &row.model_id),
+                // Roles without a slug fall back to the active chat model
+                // (the run's harness + executor model), never to whichever
+                // model the Reviewer itself happened to run on.
+                pipeline::ModelRef::new(context.harness.provider_id(), &context.model),
+                context.settings.clone(),
                 run.session_id.clone(),
             )
         };
@@ -483,12 +549,15 @@ impl Session {
             ctx.fix_cycle = next_cycle;
             ctx.pending_issues.clone_from(&verdict.issues);
         }
-        let settings = self.sectioned_settings.clone();
-        let fix_ref =
-            pipeline::resolve_role(&settings, autofix::fix_role(&settings), &review_ref);
-        let review_ref2 = pipeline::resolve_role(&settings, pipeline::Role::Reviewer, &review_ref);
-        let mut fix_row =
-            stage_row(run_id, &session_id, pipeline::Stage::Fix, &settings, &fix_ref);
+        let fix_ref = pipeline::resolve_role(&settings, autofix::fix_role(&settings), &active_ref);
+        let review_ref2 = pipeline::resolve_role(&settings, pipeline::Role::Reviewer, &active_ref);
+        let mut fix_row = stage_row(
+            run_id,
+            &session_id,
+            pipeline::Stage::Fix,
+            &settings,
+            &fix_ref,
+        );
         fix_row.title = format!("Fix {next_cycle}");
         let mut review_row = stage_row(
             run_id,
@@ -829,7 +898,7 @@ impl Session {
         let Some(context) = self.section_contexts.get(run_id).cloned() else {
             return;
         };
-        let limit = pipeline::parallel_limit(&self.sectioned_settings) as usize;
+        let limit = pipeline::parallel_limit(&context.settings) as usize;
         loop {
             let running = self
                 .section_runs
@@ -862,7 +931,6 @@ impl Session {
         if self.section_fallback_used.contains(section_id) {
             return false;
         }
-        let settings = self.sectioned_settings.clone();
         let (Some(job), Some(context)) = (
             self.section_jobs.get(section_id).cloned(),
             self.section_contexts.get(run_id).cloned(),
@@ -870,10 +938,14 @@ impl Session {
             return false;
         };
         let current = pipeline::ModelRef::new(&job.row.provider_id, &job.row.model_id);
-        let Some(fallback) = pipeline::resolve_quota_fallback(&settings, &current, false)
+        let Some(fallback) =
+            pipeline::resolve_quota_fallback(&context.settings, &current, false)
         else {
             return false;
         };
+        if fallback.harness().is_none() {
+            return false;
+        }
         self.section_fallback_used.insert(section_id.to_owned());
         if let Some(run) = self.section_runs.get_mut(run_id) {
             if let Some(row) = run.sections.iter_mut().find(|row| row.id == section_id) {
@@ -891,6 +963,15 @@ impl Session {
         self.section_contexts.remove(run_id);
         self.section_pending.remove(run_id);
         self.section_ready.remove(run_id);
+        let spent: Vec<String> = self
+            .section_jobs
+            .iter()
+            .filter(|(_, job)| job.row.run_id == run_id)
+            .map(|(id, _)| id.clone())
+            .collect();
+        for section_id in spent {
+            self.section_fallback_used.remove(&section_id);
+        }
         self.section_jobs.retain(|_, job| job.row.run_id != run_id);
     }
 
@@ -931,9 +1012,24 @@ impl Session {
                 },
             )
         });
-        let run_harness = model_ref.harness().unwrap_or(context.harness);
+        let Some(harness_id) = model_ref.harness() else {
+            // An API-provider role slug can never run on a CLI harness:
+            // fail the section through the ordinary terminal-event path
+            // (with a non-quota error) instead of spawning the wrong CLI.
+            let _ = self.gen_tx.send(GenEvent {
+                message_id: section_id.clone(),
+                kind: GenEventKind::Finished {
+                    status: MessageStatus::Error,
+                    error_text: Some(format!(
+                        "Role '{}::{}' is an API provider; Orchestrator needs a CLI harness",
+                        model_ref.provider_id, model_ref.model
+                    )),
+                },
+            });
+            return;
+        };
         let run = HarnessRun {
-            id: run_harness,
+            id: harness_id,
             message_id: section_id,
             token,
             events: self.gen_tx.clone(),
@@ -942,7 +1038,18 @@ impl Session {
             guest_cwd: Some(context.git.guest_path(&job.worktree_dir)),
             prompt,
             model: model_ref.model,
-            permission_mode: context.permission_mode.clone(),
+            // Sequential Planner/Reviewer stages only inspect: they always
+            // run in plan mode, never with the Executor's write permission.
+            // (Parallel sections are executor work even when a section
+            // title happens to start with "Plan".)
+            permission_mode: if context.pipeline != OrchestratorPipeline::Sectioned
+                && (job.row.title.starts_with("Plan")
+                    || job.row.title.starts_with("Review"))
+            {
+                "plan".to_owned()
+            } else {
+                context.permission_mode.clone()
+            },
             read_only: context.read_only,
             resume: None,
         };
@@ -1049,6 +1156,7 @@ impl Session {
         self.emit_notice("sections", all_ok, "Sectioned turn finished")
             .await;
         self.send_app_snapshot().await;
+        self.drain_session(&final_run.session_id).await;
     }
 
     /// Finish the one-shot AI resolver for one conflicted section.
@@ -1157,6 +1265,7 @@ impl Session {
         self.section_runs.remove(run_id);
         self.forget_run(run_id);
         self.send_app_snapshot().await;
+        self.drain_session(&final_run.session_id).await;
     }
 
     /// Merge completed section branches one at a time with token-free git.

@@ -78,6 +78,18 @@ pub fn parse_verdict(text: &str) -> ReviewVerdict {
         }
     }
     let lower = text.to_ascii_lowercase();
+    let rejected = [
+        "not approved",
+        "not pass",
+        "do not approve",
+        "don't approve",
+        "verdict: fail",
+        "verdict:fail",
+        "review failed",
+        "rejected",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle));
     let approved = [
         "verdict: pass",
         "verdict:pass",
@@ -89,7 +101,7 @@ pub fn parse_verdict(text: &str) -> ReviewVerdict {
     ]
     .iter()
     .any(|needle| lower.contains(needle));
-    if approved && !lower.contains("issue") {
+    if approved && !rejected && !lower.contains("issue") {
         return ReviewVerdict {
             pass: true,
             issues: Vec::new(),
@@ -148,7 +160,7 @@ fn verdict_from_value(value: &serde_json::Value, raw: &str) -> ReviewVerdict {
         .and_then(|map| map.get("verdict"))
         .and_then(|v| v.as_str())
         .map(|word| word.trim().eq_ignore_ascii_case("pass"));
-    let mut issues = object
+    let mut issues: Vec<ReviewIssue> = object
         .and_then(|map| map.get("issues"))
         .and_then(|v| v.as_array())
         .map(|items| items.iter().filter_map(issue_from_value).collect())
@@ -156,10 +168,14 @@ fn verdict_from_value(value: &serde_json::Value, raw: &str) -> ReviewVerdict {
     let pass = match (pass_flag, verdict_word) {
         (Some(flag), _) => flag,
         (None, Some(word)) => word,
-        _ => raw.to_ascii_lowercase().contains("\"pass\":true")
-            || raw.to_ascii_lowercase().contains("\"pass\": true"),
+        _ => {
+            raw.to_ascii_lowercase().contains("\"pass\":true")
+                || raw.to_ascii_lowercase().contains("\"pass\": true")
+        }
     };
-    let pass = pass && issues.is_empty() || (pass_flag == Some(true) && !issues.is_empty());
+    // A pass flag never waves listed issues through: any blocking issue
+    // keeps the verdict a fail so Auto-fix can hand them to the Fixer.
+    let pass = pass && issues.is_empty();
     if pass {
         issues.clear();
         return ReviewVerdict { pass: true, issues };
@@ -383,6 +399,16 @@ mod tests {
     #[test]
     fn prose_only_verdicts_are_conservative() {
         assert!(parse_verdict("Verdict: PASS — looks good").pass);
+        // Negated approvals must never read as a pass.
+        assert!(!parse_verdict("This change is not approved").pass);
+        assert!(!parse_verdict("I do not approve this diff").pass);
+        assert!(!parse_verdict("Verdict: FAIL — broken auth").pass);
+        // A pass flag carrying listed issues is still a fail.
+        let flagged = parse_verdict(
+            r#"{"pass":true,"issues":[{"file":"a.rs","detail":"still broken"}]}"#,
+        );
+        assert!(!flagged.pass);
+        assert_eq!(flagged.issues.len(), 1);
         let rejected = parse_verdict("This fails: the parser drops input");
         assert!(!rejected.pass);
         assert_eq!(rejected.issues.len(), 1);

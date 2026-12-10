@@ -553,7 +553,7 @@ CREATE INDEX IF NOT EXISTS sessions_updated ON sessions(updated_at_ms);
 CREATE INDEX IF NOT EXISTS sessions_project ON sessions(project_id, updated_at_ms);
 CREATE TABLE IF NOT EXISTS sectioned_settings(
   id INTEGER PRIMARY KEY CHECK(id = 1),
-  enabled INTEGER NOT NULL DEFAULT 1,
+  enabled INTEGER NOT NULL DEFAULT 0,
   concurrency INTEGER NOT NULL DEFAULT 3 CHECK(concurrency BETWEEN 1 AND 6),
   auto_run INTEGER NOT NULL DEFAULT 1,
   role_routing INTEGER NOT NULL DEFAULT 0,

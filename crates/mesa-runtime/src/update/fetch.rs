@@ -633,4 +633,28 @@ mod tests {
         );
         assert!(!signed_raw.contains("secret-token"));
     }
+
+    #[tokio::test]
+    async fn verify_deletes_mismatched_download() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let dest = dir.path().join("mesa-arm64.apk");
+        std::fs::write(&dest, b"tampered").expect("seed");
+        let result = super::verify(&dest, &"0".repeat(64)).await;
+        assert!(result.is_err(), "checksum mismatch must fail");
+        assert!(!dest.exists(), "mismatched download must be deleted");
+    }
+
+    #[tokio::test]
+    async fn verify_accepts_matching_download() {
+        use sha2::{Digest, Sha256};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let dest = dir.path().join("mesa-arm64.apk");
+        std::fs::write(&dest, b"good-bytes").expect("seed");
+        let expected = format!("{:x}", Sha256::digest(b"good-bytes"));
+        super::verify(&dest, &expected)
+            .await
+            .expect("matching checksum verifies");
+        assert!(dest.exists(), "matching download is kept");
+    }
 }

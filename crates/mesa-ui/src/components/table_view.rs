@@ -34,7 +34,7 @@ fn dispatch_start(app: &Signal<AppModel>, prompt: &str) -> Result<(), String> {
 
 /// Table Mode setup, live runs and synthesis handoffs.
 #[component]
-pub fn TableSheet(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Element {
+pub fn TableSheet(mut app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Element {
     let notice = app.read().notice.clone();
     let table_notice = notice.filter(|note| note.scope == "table");
     let runs = app.read().table_runs.clone();
@@ -90,7 +90,7 @@ pub fn TableSheet(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Elemen
 
 /// Current composer mode plus its cycle switch (mirrors the composer pill).
 #[component]
-fn ModeRow(app: Signal<AppModel>) -> Element {
+fn ModeRow(mut app: Signal<AppModel>) -> Element {
     let mode = app.read().composer_mode();
     rsx! {
         div { class: "row",
@@ -149,7 +149,7 @@ fn seat_option(
 
 /// Chair designation over the same model list as the seats.
 #[component]
-fn ChairPicker(app: Signal<AppModel>) -> Element {
+fn ChairPicker(mut app: Signal<AppModel>) -> Element {
     let mut options = app.read().table_seat_options();
     let value = seat_value(&app.read().table_chair_ref());
     if !value.is_empty() && !options.iter().any(|(slug, _)| slug == &value) {
@@ -178,7 +178,7 @@ fn ChairPicker(app: Signal<AppModel>) -> Element {
 
 /// Read-only context and Round 2 cross-critique toggles.
 #[component]
-fn TogglesGroup(app: Signal<AppModel>) -> Element {
+fn TogglesGroup(mut app: Signal<AppModel>) -> Element {
     let read_only = app.read().table_read_only_ctx;
     let cross = app.read().table_cross_critique;
     rsx! {

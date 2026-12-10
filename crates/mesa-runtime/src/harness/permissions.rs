@@ -83,7 +83,7 @@ pub fn permission_args(id: HarnessId, mode: PermMode, read_only: bool) -> Vec<St
             PermMode::Auto => claude_permission_args("bypassPermissions"),
         },
         HarnessId::Deepseek => {
-            let mut args = vec!["--permission-mode".to-owned()];
+            let mut args = vec!["--permission-mode".to_owned()];
             args.extend(dsh_permission_args(mode, false));
             args
         }

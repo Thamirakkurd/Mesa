@@ -34,6 +34,8 @@ pub use models::{agy_models_script, dsh_models_at, parse_agy_models_output, prob
 pub use permissions::{dsh_permission_args, permission_args, PermMode};
 pub use run::{agy_args, claude_args, dsh_args, run, HarnessRun};
 pub use screen::VirtualScreen;
-pub use spec::{agy_mode_flag, AGY_BIN, AGY_RESUME_FLAG, CLAUDE_BIN, DSH_BIN, InstallKind, SENTINEL};
+pub use spec::{
+    agy_mode_flag, InstallKind, AGY_BIN, AGY_RESUME_FLAG, CLAUDE_BIN, DSH_BIN, SENTINEL,
+};
 pub use stream::{is_auth_error, AgyParser, ClaudeParser, DshParser, HarnessEvent, HarnessParser};
 pub use wizard::{WizardAction, WizardAdvancer, WizardStep};

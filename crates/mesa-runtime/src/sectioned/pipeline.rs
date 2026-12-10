@@ -199,15 +199,16 @@ pub fn is_quota_error(text: &str) -> bool {
 
 /// One-shot quota failover target after `current` hit a quota error.
 ///
-/// `None` when role routing is off, when the fallback was already spent
-/// (`already_retried`), when no fallback model is configured, or when the
-/// fallback resolves to the very model that just failed.
+/// The Quota Fallback picker is honored whenever a fallback model is
+/// configured, whether or not full role routing is on. `None` when the
+/// fallback was already spent (`already_retried`), when no fallback model
+/// is configured, or when the fallback resolves to the model that failed.
 pub fn resolve_quota_fallback(
     settings: &SectionedSettings,
     current: &ModelRef,
     already_retried: bool,
 ) -> Option<ModelRef> {
-    if !settings.role_routing || already_retried {
+    if already_retried {
         return None;
     }
     let slug = settings
@@ -370,8 +371,12 @@ mod tests {
             .expect("fallback resolves");
         assert_eq!(fallback, ModelRef::new("cli-claude", "sonnet"));
         assert_eq!(resolve_quota_fallback(&settings, &current, true), None);
+        // The fallback picker works even with role routing off.
         settings.role_routing = false;
-        assert_eq!(resolve_quota_fallback(&settings, &current, false), None);
+        assert_eq!(
+            resolve_quota_fallback(&settings, &current, false),
+            Some(ModelRef::new("cli-claude", "sonnet"))
+        );
         settings.role_routing = true;
         settings.quota_fallback = Some("gemini-4-carbon".to_owned());
         assert_eq!(resolve_quota_fallback(&settings, &current, false), None);
@@ -397,12 +402,20 @@ mod tests {
 
     #[test]
     fn parallel_limit_clamps_and_defaults() {
-        let mut settings = SectionedSettings::default();
-        settings.parallel_concurrency = 0;
+        let settings = SectionedSettings {
+            parallel_concurrency: 0,
+            ..SectionedSettings::default()
+        };
         assert_eq!(parallel_limit(&settings), 3);
-        settings.parallel_concurrency = 9;
+        let settings = SectionedSettings {
+            parallel_concurrency: 9,
+            ..SectionedSettings::default()
+        };
         assert_eq!(parallel_limit(&settings), 6);
-        settings.parallel_concurrency = 2;
+        let settings = SectionedSettings {
+            parallel_concurrency: 2,
+            ..SectionedSettings::default()
+        };
         assert_eq!(parallel_limit(&settings), 2);
     }
 }

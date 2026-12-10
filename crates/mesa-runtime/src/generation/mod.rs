@@ -183,14 +183,7 @@ async fn stream(
                 kind: GenEventKind::ToolCall(delta),
             });
         };
-        let results = execute_tool_calls(
-            &calls,
-            &set,
-            tool_workspace,
-            pilot,
-            &mut on_delta,
-        )
-        .await;
+        let results = execute_tool_calls(&calls, &set, tool_workspace, pilot, &mut on_delta).await;
         append_tool_turns(&mut current.turns, &collected.text, &calls, &results);
         if token.is_cancelled() {
             return Err(Failure::Cancelled);

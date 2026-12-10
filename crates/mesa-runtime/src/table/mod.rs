@@ -9,7 +9,7 @@
 pub use mesa_proto::seat_label;
 pub use mesa_proto::{TABLE_MAX_SEATS, TABLE_MIN_SEATS};
 
-use mesa_proto::{TableSeatRef, TableSeatStatus, TableSeatSummary, TableStart};
+use mesa_proto::{TableSeatRef, TableSeatStatus, TableSeatSummary};
 
 /// Cap on one answer quoted into a Round 2 or Chair prompt (8 KiB).
 const ANSWER_PROMPT_CAP: usize = 8 * 1024;
@@ -79,9 +79,10 @@ fn bounded(text: &str, cap: usize) -> String {
     format!("{}…", &text[..end])
 }
 
-/// Round 2 prompt for one seat: every *other* seat's answer, anonymized
-/// with fresh `Seat A/B…` labels in seat order. The seat's own answer is
-/// never included, and labels carry no model identity.
+/// Round 2 prompt for one seat: every *other* seat's answer under its real
+/// `Seat A/B…` label (the same labels the Chair prompt and stored rows
+/// use, so critiques reference the seats the Chair sees). The seat's own
+/// answer is never included, and labels carry no model identity.
 pub fn round2_prompt(prompt: &str, own_index: u32, answers: &[SeatAnswer]) -> String {
     let mut ordered: Vec<&SeatAnswer> = answers
         .iter()
@@ -95,10 +96,10 @@ pub fn round2_prompt(prompt: &str, own_index: u32, answers: &[SeatAnswer]) -> St
          disagreements, and say what each answer missed or got wrong. Do \
          not rewrite a full answer of your own.\n\nQuestion:\n{prompt}\n"
     );
-    for (position, answer) in ordered.iter().enumerate() {
+    for answer in ordered {
         text.push_str(&format!(
             "\n--- {} ---\n{}\n",
-            seat_label(position as u32),
+            seat_label(answer.seat_index),
             bounded(&answer.content, ANSWER_PROMPT_CAP)
         ));
     }
@@ -238,8 +239,11 @@ mod tests {
         assert!(!prompt.contains("MY-OWN-ANSWER"));
         assert!(prompt.contains("other one says reject"));
         assert!(prompt.contains("other two says tolerate"));
-        assert!(prompt.contains("--- Seat A ---"));
+        // Labels keep the seats' real identities (Seat B and Seat C here):
+        // re-lettering would point each critique at the wrong seat.
+        assert!(!prompt.contains("--- Seat A ---"));
         assert!(prompt.contains("--- Seat B ---"));
+        assert!(prompt.contains("--- Seat C ---"));
         assert!(!prompt.contains("model-"));
     }
 

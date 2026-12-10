@@ -94,7 +94,7 @@ pub async fn execute_tool_calls(
     set: &ToolSet,
     workspace: Option<&ToolWorkspace>,
     pilot: Option<&Arc<PilotService>>,
-    on_delta: &mut dyn FnMut(ToolCallDelta),
+    on_delta: &mut (dyn FnMut(ToolCallDelta) + Send),
 ) -> Vec<ToolResultData> {
     let mut results = Vec::with_capacity(calls.len());
     for call in calls {
@@ -164,10 +164,7 @@ async fn execute_builtin_blocking(
 }
 
 /// Call one `mesa-pilot` tool in-process over its JSON-RPC handler.
-async fn execute_mcp(
-    call: &ParsedToolCall,
-    pilot: Option<&Arc<PilotService>>,
-) -> ToolResultData {
+async fn execute_mcp(call: &ParsedToolCall, pilot: Option<&Arc<PilotService>>) -> ToolResultData {
     let Some(pilot) = pilot else {
         return ToolResultData {
             id: call.id.clone(),
@@ -255,9 +252,7 @@ mod tests {
         append_tool_turns, execute_tool_calls, loop_verdict, should_retry_without_tools,
         LoopVerdict, MAX_TOOL_ITERATIONS,
     };
-    use crate::provider::tools::{
-        ParsedToolCall, ToolResultData, ToolSet, ToolWorkspace,
-    };
+    use crate::provider::tools::{ParsedToolCall, ToolResultData, ToolSet, ToolWorkspace};
     use crate::shell::ShellLauncher;
 
     #[test]
@@ -270,7 +265,10 @@ mod tests {
             LoopVerdict::Continue
         );
         assert_eq!(loop_verdict(MAX_TOOL_ITERATIONS, true), LoopVerdict::Capped);
-        assert_eq!(loop_verdict(MAX_TOOL_ITERATIONS + 5, true), LoopVerdict::Capped);
+        assert_eq!(
+            loop_verdict(MAX_TOOL_ITERATIONS + 5, true),
+            LoopVerdict::Capped
+        );
         assert_eq!(MAX_TOOL_ITERATIONS, 15);
     }
 
@@ -283,16 +281,8 @@ mod tests {
         assert!(!should_retry_without_tools(401, body, false));
         assert!(!should_retry_without_tools(429, body, false));
         assert!(!should_retry_without_tools(400, "bad model name", false));
-        assert!(should_retry_without_tools(
-            400,
-            "Function calling is unsupported",
-            false
-        ));
-        assert!(should_retry_without_tools(
-            400,
-            "unknown parameter: functions",
-            false
-        ));
+        assert!(should_retry_without_tools(400, "Function calling is unsupported", false));
+        assert!(should_retry_without_tools(400, "unknown parameter: functions", false));
         assert!(!should_retry_without_tools(400, "", false));
     }
 
@@ -306,6 +296,7 @@ mod tests {
             id: "c1".to_owned(),
             name: "list_dir".to_owned(),
             arguments: json!({ "path": "." }),
+            thought_signature: None,
         }];
         let results = vec![ToolResultData {
             id: "c1".to_owned(),
@@ -340,6 +331,7 @@ mod tests {
             id: "c1".to_owned(),
             name: "read_file".to_owned(),
             arguments: json!({ "path": "hello.txt" }),
+            thought_signature: None,
         }];
         let mut deltas = Vec::new();
         let results = execute_tool_calls(
@@ -366,11 +358,13 @@ mod tests {
                 id: "c1".to_owned(),
                 name: "nope".to_owned(),
                 arguments: json!({}),
+                thought_signature: None,
             },
             ParsedToolCall {
                 id: "c2".to_owned(),
                 name: "tap".to_owned(),
                 arguments: json!({}),
+                thought_signature: None,
             },
         ];
         let mut set = ToolSet::read_only();
@@ -380,8 +374,7 @@ mod tests {
             description: "Tap.".to_owned(),
             input_schema: json!({ "type": "object" }),
         });
-        let results =
-            execute_tool_calls(&calls, &set, None, None, &mut |_| {}).await;
+        let results = execute_tool_calls(&calls, &set, None, None, &mut |_| {}).await;
         assert!(results[0].is_error);
         assert!(results[0].content.contains("unknown tool"));
         assert!(results[1].is_error);

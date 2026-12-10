@@ -76,6 +76,10 @@ pub struct ParsedToolCall {
     pub id: String,
     pub name: String,
     pub arguments: Value,
+    /// Gemini `thoughtSignature` captured beside a `functionCall`, echoed
+    /// back verbatim on the next turn (newer models reject calls without
+    /// it). Always `None` for the other dialects.
+    pub thought_signature: Option<String>,
 }
 
 impl ParsedToolCall {
@@ -350,6 +354,10 @@ fn gemini_schema(schema: &Value) -> Value {
         Value::Object(map) => {
             let mut out = serde_json::Map::with_capacity(map.len());
             for (key, value) in map {
+                // Gemini's parameters schema rejects `additionalProperties`.
+                if key == "additionalProperties" {
+                    continue;
+                }
                 let converted = if key == "type" {
                     match value {
                         Value::String(kind) => Value::String(kind.to_ascii_uppercase()),
@@ -412,9 +420,7 @@ pub fn confine_path(guest_cwd: &str, raw: &str) -> Result<String, String> {
             match raw.strip_prefix(root).and_then(|tail| tail.strip_prefix('/')) {
                 Some(tail) => tail,
                 None => {
-                    return Err(format!(
-                        "path '{raw}' is outside the project workspace"
-                    ));
+                    return Err(format!("path '{raw}' is outside the project workspace"));
                 }
             }
         }
@@ -530,10 +536,7 @@ fn confined_arg(
 /// Mirrors `git::run_git` / `workspace_ctx`: the exec plan supplies argv and
 /// environment and the script rides the trailing `-c`, so the Direct (host
 /// test) launcher takes the same path as PRoot.
-fn run_guest(
-    workspace: &ToolWorkspace,
-    script: &str,
-) -> Result<(Option<i32>, String), String> {
+fn run_guest(workspace: &ToolWorkspace, script: &str) -> Result<(Option<i32>, String), String> {
     let launcher = workspace
         .launcher
         .as_ref()
@@ -561,7 +564,8 @@ fn run_guest(
     let output = command.output().map_err(|err| err.to_string())?;
     let mut combined = String::from_utf8_lossy(&output.stdout).into_owned();
     combined.push_str(&String::from_utf8_lossy(&output.stderr));
-    Ok(strip_exit_marker(&combined))
+    let (clean, code) = strip_exit_marker(&combined);
+    Ok((code, clean))
 }
 
 /// Wrap one confined shell body with `cd` into the project and an exit marker.
@@ -602,11 +606,39 @@ fn tool_list_dir(call: &ParsedToolCall, workspace: &ToolWorkspace) -> ToolResult
         Ok(rel) => rel,
         Err(result) => return result,
     };
-    let body = format!("ls -1A {}", shell_quote(&rel));
+    if let Err(result) = check_resolved_inside(call, workspace, &rel) {
+        return result;
+    }
+    let body = format!("timeout -k 2 10 ls -1A -- {}", shell_quote(&rel));
     match run_checked(call, workspace, &body) {
-        Ok(text) => ok(call, if text.trim().is_empty() { "(empty)".into() } else { text }),
+        Ok(text) if text.trim().is_empty() => ok(call, "(empty)".to_owned()),
+        Ok(text) => ok(call, text),
         Err(result) => result,
     }
+}
+
+/// Refuse a confined path whose symlink resolution leaves the project.
+///
+/// Textual confinement ([`confine_path`]) cannot see a symlink inside a
+/// cloned repo pointing at e.g. `/root/.dsh/.credentials.yaml`; resolving
+/// with `readlink -f` in the guest closes that hole for read tools. When
+/// `readlink` is unavailable the check fails closed.
+fn check_resolved_inside(
+    call: &ParsedToolCall,
+    workspace: &ToolWorkspace,
+    rel: &str,
+) -> Result<(), ToolResultData> {
+    let root = workspace.guest_cwd();
+    let body = format!(
+        "resolved=$(readlink -f -- {} 2>/dev/null) || exit 3\n\
+         case \"$resolved\" in {}|{}/*) ;; \
+         *) echo \"path resolves outside the project workspace\"; exit 3;; esac",
+        shell_quote(rel),
+        shell_quote(&root),
+        shell_quote(&root)
+    );
+    run_checked(call, workspace, &body)?;
+    Ok(())
 }
 
 /// `read_file`: one confined `cat`, bounded as a whole before truncation.
@@ -619,21 +651,39 @@ fn tool_read_file(call: &ParsedToolCall, workspace: &ToolWorkspace) -> ToolResul
         Ok(rel) => rel,
         Err(result) => return result,
     };
-    let text = match read_guest_file(call, workspace, &rel) {
-        Ok(text) => text,
+    let bytes = match read_guest_bytes(call, workspace, &rel) {
+        Ok(bytes) => bytes,
         Err(result) => return result,
     };
-    ok(call, text)
+    ok(call, String::from_utf8_lossy(&bytes).into_owned())
 }
 
-/// Read one confined file in full (the caller bounds what it then returns).
-fn read_guest_file(
+/// Read one confined file's exact bytes via a base64 round-trip.
+///
+/// Plain `cat` through the exit-marker stripper joins lines and trims, which
+/// corrupts edits (lost trailing newline, leading blank lines, CRLF). The
+/// guest caps the stream at [`MAX_FILE_BYTES`] + 1 so callers can enforce
+/// the limit, and `base64` output survives the stripper untouched.
+fn read_guest_bytes(
     call: &ParsedToolCall,
     workspace: &ToolWorkspace,
     rel: &str,
-) -> Result<String, ToolResultData> {
-    let body = format!("cat {}", shell_quote(rel));
-    run_checked(call, workspace, &body)
+) -> Result<Vec<u8>, ToolResultData> {
+    check_resolved_inside(call, workspace, rel)?;
+    // The whole pipeline runs under `timeout` so a FIFO or special file
+    // cannot hang the turn, and its exit code (124 on timeout) surfaces
+    // through `run_checked` instead of the last pipeline stage's status.
+    let pipeline = format!(
+        "cat -- {} | head -c {} | base64",
+        shell_quote(rel),
+        MAX_FILE_BYTES + 1
+    );
+    let body = format!("timeout -k 2 10 sh -c {}", shell_quote(&pipeline));
+    let encoded = run_checked(call, workspace, &body)?;
+    let compact: String = encoded.chars().filter(|ch| !ch.is_whitespace()).collect();
+    STANDARD
+        .decode(compact.as_bytes())
+        .map_err(|_| err(call, "guest returned undecodable file content"))
 }
 
 /// `grep_search`: fixed-string recursive grep; exit 1 means no matches.
@@ -647,8 +697,11 @@ fn tool_grep_search(call: &ParsedToolCall, workspace: &ToolWorkspace) -> ToolRes
         Ok(rel) => rel,
         Err(result) => return result,
     };
+    if let Err(result) = check_resolved_inside(call, workspace, &rel) {
+        return result;
+    }
     let body = format!(
-        "grep -rnF -e {} {}",
+        "timeout -k 2 30 grep -rnF -e {} -- {}",
         shell_quote(&pattern),
         shell_quote(&rel)
     );
@@ -660,14 +713,7 @@ fn tool_grep_search(call: &ParsedToolCall, workspace: &ToolWorkspace) -> ToolRes
     match code {
         Some(0) => ok(call, clean),
         Some(1) => ok(call, "(no matches)".to_owned()),
-        other => err(
-            call,
-            format!(
-                "exit {}: {}",
-                other.unwrap_or(-1),
-                clean.trim().to_owned()
-            ),
-        ),
+        other => err(call, format!("exit {}: {}", other.unwrap_or(-1), clean.trim())),
     }
 }
 
@@ -679,10 +725,15 @@ fn parent_of(rel: &str) -> &str {
     }
 }
 
-/// Write bytes to one confined guest file via a base64 payload.
+/// Per-command raw chunk for [`write_guest_file`] (24 KiB of file bytes).
+const WRITE_CHUNK_BYTES: usize = 24 * 1024;
+
+/// Write bytes to one confined guest file via chunked base64 payloads.
 ///
-/// The payload rides the `-c` script, so oversized content is refused before
-/// it can approach `ARG_MAX`; parent directories are created in the guest.
+/// One `-c` argument is capped near 128 KiB (`MAX_ARG_STRLEN`), so a whole
+/// 1 MiB payload in a single script would fail with "Argument list too
+/// long". Writing in 24 KiB chunks (the first truncates, the rest append)
+/// keeps every script far below the cap; parents are created in the guest.
 fn write_guest_file(
     call: &ParsedToolCall,
     workspace: &ToolWorkspace,
@@ -693,13 +744,26 @@ fn write_guest_file(
         return Err(err(call, "content exceeds the 1 MiB tool limit"));
     }
     let parent = parent_of(rel);
-    let body = format!(
-        "mkdir -p {} && printf %s {} | base64 -d > {}",
-        shell_quote(parent),
-        shell_quote(&STANDARD.encode(bytes)),
-        shell_quote(rel)
-    );
-    run_checked(call, workspace, &body)?;
+    let mkdir = format!("mkdir -p {}", shell_quote(parent));
+    run_checked(call, workspace, &mkdir)?;
+    // Parents now exist, so symlink resolution is meaningful: refuse to
+    // write through a symlink (file or parent dir) leaving the project.
+    check_resolved_inside(call, workspace, rel)?;
+    if bytes.is_empty() {
+        let truncate = format!(": > {}", shell_quote(rel));
+        run_checked(call, workspace, &truncate)?;
+        return Ok(());
+    }
+    for (index, chunk) in bytes.chunks(WRITE_CHUNK_BYTES).enumerate() {
+        let op = if index == 0 { ">" } else { ">>" };
+        let body = format!(
+            "printf %s {} | base64 -d {} {}",
+            shell_quote(&STANDARD.encode(chunk)),
+            op,
+            shell_quote(rel)
+        );
+        run_checked(call, workspace, &body)?;
+    }
     Ok(())
 }
 
@@ -747,13 +811,17 @@ fn tool_edit_file(call: &ParsedToolCall, workspace: &ToolWorkspace) -> ToolResul
         Ok(rel) => rel,
         Err(result) => return result,
     };
-    let original = match read_guest_file(call, workspace, &rel) {
-        Ok(text) => text,
+    let original_bytes = match read_guest_bytes(call, workspace, &rel) {
+        Ok(bytes) => bytes,
         Err(result) => return result,
     };
-    if original.len() > MAX_FILE_BYTES {
+    if original_bytes.len() > MAX_FILE_BYTES {
         return err(call, "file exceeds the 1 MiB tool limit");
     }
+    let original = match String::from_utf8(original_bytes) {
+        Ok(text) => text,
+        Err(_) => return err(call, "file is not valid UTF-8 text"),
+    };
     let replace_all = call
         .arguments
         .get("replace_all")
@@ -889,6 +957,25 @@ mod tests {
             "OBJECT"
         );
         assert_eq!(gemini[0]["function_declarations"][3]["name"], "tap");
+        // Gemini rejects `additionalProperties` anywhere in parameters.
+        assert_no_additional_properties(&gemini);
+    }
+
+    fn assert_no_additional_properties(value: &Value) {
+        match value {
+            Value::Object(map) => {
+                assert!(!map.contains_key("additionalProperties"), "{value}");
+                for nested in map.values() {
+                    assert_no_additional_properties(nested);
+                }
+            }
+            Value::Array(items) => {
+                for nested in items {
+                    assert_no_additional_properties(nested);
+                }
+            }
+            _ => {}
+        }
     }
 
     #[test]
@@ -903,7 +990,10 @@ mod tests {
             confine_path(root, "/workspace/kml-creator/src/a.rs").expect("abs in"),
             "src/a.rs"
         );
-        assert_eq!(confine_path(root, "/workspace/kml-creator").expect("root"), ".");
+        assert_eq!(
+            confine_path(root, "/workspace/kml-creator").expect("root"),
+            "."
+        );
         assert!(confine_path(root, "../secret.txt").is_err());
         assert!(confine_path(root, "a/../../secret.txt").is_err());
         assert!(confine_path(root, "/etc/passwd").is_err());
@@ -937,15 +1027,13 @@ mod tests {
             id: "call-1".to_owned(),
             name: name.to_owned(),
             arguments,
+            thought_signature: None,
         }
     }
 
     #[test]
     fn read_only_executor_refuses_mutating_tools() {
-        let write = call(
-            "write_file",
-            json!({ "path": "a.txt", "content": "x" }),
-        );
+        let write = call("write_file", json!({ "path": "a.txt", "content": "x" }));
         let result = execute_builtin(&write, &ToolSet::read_only(), None);
         assert!(result.is_error);
         assert!(result.content.contains("read-only"), "{}", result.content);
@@ -973,8 +1061,8 @@ mod tests {
             &set,
             Some(&workspace),
         );
-        // The guest exit-marker stripper trims surrounding whitespace.
-        assert_eq!(read.content, "fn main() {}");
+        // Exact bytes round-trip: the trailing newline survives.
+        assert_eq!(read.content, "fn main() {}\n");
 
         let escaped = execute_builtin(
             &call("read_file", json!({ "path": "../outside.txt" })),
@@ -1031,5 +1119,77 @@ mod tests {
         );
         assert!(!ran.is_error, "{}", ran.content);
         assert!(ran.content.contains("main.rs"), "{}", ran.content);
+    }
+
+    #[test]
+    fn executor_preserves_bytes_and_chunks_large_writes() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let project = dir.path().join("proj");
+        fs::create_dir_all(project.join("notes")).expect("project");
+        let workspace = direct_workspace(dir.path());
+        let set = ToolSet::writable();
+
+        // Edits preserve leading whitespace, blank lines and the final
+        // newline byte-for-byte (the old line-joining read corrupted them).
+        let seeded = execute_builtin(
+            &call(
+                "write_file",
+                json!({
+                    "path": "notes/exact.txt",
+                    "content": "\n  indented\nsecond line\n",
+                }),
+            ),
+            &set,
+            Some(&workspace),
+        );
+        assert!(!seeded.is_error, "{}", seeded.content);
+        let exact = execute_builtin(
+            &call(
+                "edit_file",
+                json!({
+                    "path": "notes/exact.txt",
+                    "old_string": "second",
+                    "new_string": "third",
+                }),
+            ),
+            &set,
+            Some(&workspace),
+        );
+        assert!(!exact.is_error, "{}", exact.content);
+        assert_eq!(
+            fs::read_to_string(project.join("notes/exact.txt")).expect("exact"),
+            "\n  indented\nthird line\n"
+        );
+
+        // Writes past one `MAX_ARG_STRLEN`-sized script argument are
+        // chunked, so a >128 KiB payload still lands intact.
+        let big = "x".repeat(150_000);
+        let chunked = execute_builtin(
+            &call(
+                "write_file",
+                json!({ "path": "notes/big.txt", "content": big }),
+            ),
+            &set,
+            Some(&workspace),
+        );
+        assert!(!chunked.is_error, "{}", chunked.content);
+        assert_eq!(
+            fs::read(project.join("notes/big.txt")).expect("big").len(),
+            150_000
+        );
+
+        // A symlink out of the project is refused for reads.
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("/etc/hostname", project.join("notes/escape"))
+                .expect("link");
+            let escaped = execute_builtin(
+                &call("read_file", json!({ "path": "notes/escape" })),
+                &set,
+                Some(&workspace),
+            );
+            assert!(escaped.is_error, "{}", escaped.content);
+            assert!(escaped.content.contains("outside"), "{}", escaped.content);
+        }
     }
 }

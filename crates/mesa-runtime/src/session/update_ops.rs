@@ -75,13 +75,13 @@ fn asset_urls(rel: &ReleaseInfo, use_api: bool, dev_flavor: bool) -> (String, St
     } else {
         rel.apk_browser_url(dev_flavor)
     };
-    (sums.clone(), apk.clone())
+    (sums.clone(), apk.to_owned())
 }
 
 /// Resolve the expected checksum; `Err(())` means an error status was sent.
 ///
-/// `Ok(None)` when the release publishes no checksum manifest: the download
-/// then proceeds unverified, per the "verify when present" rule.
+/// Verification is mandatory: a release without a checksum manifest (or
+/// without this APK's entry) is refused rather than installed unverified.
 async fn fetch_expected(
     client: &Client,
     sums_url: &str,
@@ -89,13 +89,19 @@ async fn fetch_expected(
     pat: Option<&str>,
     tx: &UnboundedSender<AuxEvent>,
     base: &UpdateStatus,
-) -> Result<Option<String>, ()> {
+) -> Result<String, ()> {
     if sums_url.is_empty() {
-        return Ok(None);
+        send_status(
+            tx,
+            base,
+            UpdateStage::Error,
+            "Release has no SHA256SUMS.txt — refusing unverified install",
+        );
+        return Err(());
     }
     match fetch_sums(client, sums_url, pat).await {
         Ok(text) => match parse_sha256sums(&text, apk_name) {
-            Some(expected) => Ok(Some(expected)),
+            Some(expected) => Ok(expected),
             None => {
                 send_status(tx, base, UpdateStage::Error, "APK checksum not found");
                 Err(())
@@ -133,11 +139,7 @@ async fn download_job(
     // A previously downloaded APK that still matches the published checksum
     // (e.g. after returning from the install-permission settings screen)
     // is reused instead of downloaded again. `verify` deletes mismatches.
-    let reusable = if let Some(expected) = &expected {
-        dest.exists() && verify(dest, expected).await.is_ok()
-    } else {
-        false
-    };
+    let reusable = dest.exists() && verify(dest, &expected).await.is_ok();
     if reusable {
         send_status(
             tx,
@@ -153,15 +155,6 @@ async fn download_job(
         send_status(tx, base, UpdateStage::Error, msg);
         return;
     }
-    let Some(expected) = expected else {
-        send_status(
-            tx,
-            base,
-            UpdateStage::Ready,
-            "Update downloaded — ready to install",
-        );
-        return;
-    };
     send_status(tx, base, UpdateStage::Verifying, "Verifying SHA-256");
     match verify(dest, &expected).await {
         Ok(()) => send_status(
@@ -230,8 +223,7 @@ impl Session {
         ) {
             return;
         }
-        self.publish(UpdateStage::Checking, "Checking…")
-            .await;
+        self.publish(UpdateStage::Checking, "Checking…").await;
         let client = build_update_client();
         let tx = self.aux_tx.clone();
         let pat = self
@@ -284,8 +276,7 @@ impl Session {
             .await;
             return;
         }
-        self.publish(UpdateStage::Downloading, "Downloading…")
-            .await;
+        self.publish(UpdateStage::Downloading, "Downloading…").await;
         let client = build_update_client();
         let tx = self.aux_tx.clone();
         let dest = self.update_path();
@@ -330,8 +321,7 @@ impl Session {
                 .await;
             return;
         }
-        self.publish(UpdateStage::Installing, "Installing")
-            .await;
+        self.publish(UpdateStage::Installing, "Installing").await;
     }
 
     /// Apply a host-reported action result; `update` also moves the stage.

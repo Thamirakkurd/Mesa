@@ -339,16 +339,26 @@ fn cancel_generation(app: Signal<AppModel>) {
 fn submit_message(mut app: Signal<AppModel>, mut overlay: Signal<Overlay>) {
     // Send follows the pill mode: Orchestrator and Table runs consume the
     // draft as their prompt; Single Agent sends a plain chat turn below.
-    match app.read().composer_mode() {
+    // The mode is copied out first: matching on the read guard would keep
+    // it borrowed while the arms take a write lock and panic.
+    let mode = app.read().composer_mode();
+    // Orchestrator runs need a CLI harness; with an API provider selected
+    // the send falls through to a plain chat turn instead of being
+    // rejected by the daemon after the draft was already cleared.
+    let selected_harness = {
+        let state = app.read();
+        mesa_proto::HarnessId::parse(&state.selection.provider_id).is_some()
+    };
+    match mode {
         ComposerMode::Table => {
             start_table_run(app, overlay);
             return;
         }
-        ComposerMode::Orchestrator => {
+        ComposerMode::Orchestrator if selected_harness => {
             start_orchestrator_run(app);
             return;
         }
-        ComposerMode::Single => {}
+        ComposerMode::Orchestrator | ComposerMode::Single => {}
     }
     let draft_text = app.read().draft.clone();
     let Some(fields) = turn_fields(&app, &draft_text, Some(&mut overlay)) else {

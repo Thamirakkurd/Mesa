@@ -107,11 +107,18 @@ pub fn sync_all(
         sync_target(&rootfs.join(CLAUDE_CONFIG_REL), &global, secrets)?,
         global.len(),
     );
-    // `dsh` owns settings.yaml as YAML; a pre-existing non-JSON document is
-    // preserved untouched instead of failing the whole sync. A missing or
-    // JSON-shaped file receives the standard merged `mcpServers` document.
-    if let Ok(files) = sync_target(&rootfs.join(DSH_CONFIG_REL), &agy, secrets) {
-        report.add(files, agy.len());
+    // `dsh` owns settings.yaml as YAML. A missing or JSON-shaped file
+    // receives the standard merged `mcpServers` document; real YAML (the
+    // normal case once dsh has run) gets a textual `mcpServers:` merge via
+    // [`sync_dsh_yaml`] so user entries and other keys survive.
+    let dsh_path = rootfs.join(DSH_CONFIG_REL);
+    match sync_target(&dsh_path, &agy, secrets) {
+        Ok(files) => report.add(files, agy.len()),
+        Err(_) => {
+            if let Ok(files) = sync_dsh_yaml(&dsh_path, &agy, secrets) {
+                report.add(files, agy.len());
+            }
+        }
     }
     if let Some(active) = active_project {
         let target = workspace.join(&active.root_path).join(".mcp.json");
@@ -148,6 +155,127 @@ fn sync_target(
     write_json_atomic(path, &document)?;
     write_managed(&sidecar, &managed_now)?;
     Ok(1)
+}
+
+/// YAML fallback for a `dsh` settings file dsh itself wrote.
+///
+/// The JSON path cannot parse block YAML, so without this the sync silently
+/// never ran on any real install. The merge is textual: the existing
+/// `mcpServers:` block's unmanaged entries are kept verbatim, Mesa's
+/// entries are appended as compact JSON flow mappings (valid YAML), and
+/// every other top-level key is untouched.
+fn sync_dsh_yaml(
+    path: &Path,
+    servers: &[&McpServerConfig],
+    secrets: &HashMap<String, String>,
+) -> Result<usize, String> {
+    let sidecar = sidecar_path(path);
+    let managed = read_managed(&sidecar);
+    if servers.is_empty() && managed.is_empty() {
+        return Ok(0);
+    }
+    let existing = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(err) => return Err(format!("cannot read {}: {err}", path.display())),
+    };
+    if existing.trim_start().starts_with('{') {
+        return Err("dsh settings is JSON-shaped; the JSON sync owns it".to_owned());
+    }
+    let mut managed_now: BTreeSet<&str> = BTreeSet::new();
+    let mut fresh: Vec<String> = Vec::new();
+    let mut drop_names: BTreeSet<String> = managed.clone();
+    for server in servers {
+        let entry = server_json(server, secrets)?;
+        let name = serde_json::to_string(&server.name).map_err(|err| err.to_string())?;
+        fresh.push(format!("  {name}: {entry}"));
+        managed_now.insert(server.name.as_str());
+        drop_names.insert(server.name.clone());
+    }
+    let (prefix, kept, suffix) = yaml_mcp_parts(&existing, &drop_names);
+    let mut lines = prefix;
+    if !kept.is_empty() || !fresh.is_empty() {
+        lines.push("mcpServers:".to_owned());
+        lines.extend(kept);
+        lines.extend(fresh);
+    }
+    lines.extend(suffix);
+    let mut body = lines.join("\n");
+    if !body.is_empty() && !body.ends_with('\n') {
+        body.push('\n');
+    }
+    write_text_atomic(path, &body)?;
+    write_managed(&sidecar, &managed_now)?;
+    Ok(1)
+}
+
+/// Split a YAML document around its `mcpServers:` block, returning the
+/// lines before it, the unmanaged entry lines inside it, and the rest.
+fn yaml_mcp_parts(
+    existing: &str,
+    drop_names: &BTreeSet<String>,
+) -> (Vec<String>, Vec<String>, Vec<String>) {
+    let lines: Vec<&str> = existing.lines().collect();
+    let to_owned = |slice: &[&str]| slice.iter().map(|line| (*line).to_owned()).collect();
+    let Some(start) = lines.iter().position(|line| line.trim_end() == "mcpServers:") else {
+        return (to_owned(&lines), Vec::new(), Vec::new());
+    };
+    let mut end = lines.len();
+    for (index, line) in lines.iter().enumerate().skip(start + 1) {
+        if !line.trim().is_empty() && !line.starts_with(' ') && !line.starts_with('\t') {
+            end = index;
+            break;
+        }
+    }
+    let entry_indent = lines[start + 1..end]
+        .iter()
+        .find(|line| !line.trim().is_empty())
+        .map_or(2, |line| line.len() - line.trim_start().len());
+    let mut kept: Vec<String> = Vec::new();
+    let mut chunk: Vec<&str> = Vec::new();
+    let mut chunk_name = String::new();
+    for line in &lines[start + 1..end] {
+        let indent = line.len() - line.trim_start().len();
+        let starts_entry = indent == entry_indent && !line.trim().is_empty();
+        if starts_entry && !chunk.is_empty() {
+            if !drop_names.contains(&chunk_name) {
+                kept.extend(chunk.iter().map(|l| (*l).to_owned()));
+            }
+            chunk.clear();
+        }
+        if starts_entry && chunk.is_empty() {
+            chunk_name = line
+                .trim()
+                .split(':')
+                .next()
+                .unwrap_or_default()
+                .trim()
+                .trim_matches('"')
+                .to_owned();
+        }
+        chunk.push(line);
+    }
+    if !chunk.is_empty() && !drop_names.contains(&chunk_name) {
+        kept.extend(chunk.iter().map(|l| (*l).to_owned()));
+    }
+    (to_owned(&lines[..start]), kept, to_owned(&lines[end..]))
+}
+
+/// Write `<path>.tmp`, flush it, then rename over the target (text body).
+fn write_text_atomic(path: &Path, body: &str) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|err| format!("cannot create {}: {err}", parent.display()))?;
+    }
+    let tmp = path.with_file_name(tmp_name(path));
+    if let Err(err) = write_tmp(&tmp, body.as_bytes()) {
+        let _ = fs::remove_file(&tmp);
+        return Err(err);
+    }
+    fs::rename(&tmp, path).map_err(|err| {
+        let _ = fs::remove_file(&tmp);
+        format!("cannot replace {}: {err}", path.display())
+    })
 }
 
 /// The existing `mcpServers` object, or an empty one when absent.
@@ -497,14 +625,35 @@ mod tests {
         fs::write(&dsh_path, "model: deepseek-v4-pro\ntheme: dark\n").expect("seed yaml");
         let servers = vec![stdio_server("mesa-pilot", None)];
         let secrets = collect_secrets(&servers, |_| None);
-        // The YAML document is left byte-identical while the JSON harnesses
-        // still sync cleanly around it.
+        // The YAML document gains an mcpServers block while its own keys
+        // stay intact, and the JSON harnesses still sync cleanly.
         sync_all(&rootfs, &workspace, None, &servers, &secrets).expect("sync succeeds");
-        assert_eq!(
-            fs::read_to_string(&dsh_path).expect("yaml kept"),
-            "model: deepseek-v4-pro\ntheme: dark\n"
-        );
+        let merged = fs::read_to_string(&dsh_path).expect("yaml kept");
+        assert!(merged.starts_with("model: deepseek-v4-pro\ntheme: dark\n"), "{merged}");
+        assert!(merged.contains("mcpServers:"), "{merged}");
+        assert!(merged.contains("mesa-pilot"), "{merged}");
         assert!(read(&rootfs.join("root/.claude.json"))["mcpServers"]["mesa-pilot"].is_object());
+    }
+
+    #[test]
+    fn dsh_yaml_merge_keeps_user_mcp_entries() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let (rootfs, workspace) = roots(temp.path());
+        let dsh_path = rootfs.join("root/.dsh/settings.yaml");
+        fs::create_dir_all(dsh_path.parent().expect("parent")).expect("dsh dir");
+        let yaml = "model: deepseek-v4-pro\n\
+                    mcpServers:\n  \
+                    user-tool:\n    \
+                    command: /usr/bin/user\ntheme: dark\n";
+        fs::write(&dsh_path, yaml).expect("seed yaml");
+        let servers = vec![stdio_server("mesa-pilot", None)];
+        let secrets = collect_secrets(&servers, |_| None);
+        sync_all(&rootfs, &workspace, None, &servers, &secrets).expect("sync succeeds");
+        let merged = fs::read_to_string(&dsh_path).expect("dsh file");
+        assert!(merged.contains("user-tool"), "user entry kept: {merged}");
+        assert!(merged.contains("mesa-pilot"), "mesa entry added: {merged}");
+        assert!(merged.ends_with("theme: dark\n"), "suffix kept: {merged}");
+        assert!(merged.contains("model: deepseek-v4-pro"), "{merged}");
     }
 
     #[test]

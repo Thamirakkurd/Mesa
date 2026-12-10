@@ -49,6 +49,7 @@ pub fn parse_dsh_settings_models(raw: &str) -> Vec<HarnessModelEntry> {
         if trimmed.is_empty() || trimmed.starts_with('#') {
             continue;
         }
+        let was_list_item = trimmed.starts_with("- ");
         let candidate = trimmed.strip_prefix("- ").unwrap_or(trimmed);
         let token_source = match candidate.split_once(':') {
             Some((key, value)) => {
@@ -57,7 +58,7 @@ pub fn parse_dsh_settings_models(raw: &str) -> Vec<HarnessModelEntry> {
                     .trim_matches(|c: char| matches!(c, '{' | '}' | '"' | '\'' | ',' | ' ' | '\t'));
                 if matches!(key, "model" | "default_model" | "default" | "id") {
                     value
-                } else if candidate.starts_with("- ") {
+                } else if was_list_item {
                     candidate
                 } else {
                     continue;

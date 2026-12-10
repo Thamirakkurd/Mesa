@@ -461,6 +461,7 @@ impl Session {
         self.load_appearance().await;
         self.load_auto_commit().await;
         self.load_sectioned_settings().await;
+        self.load_table_runs().await;
         self.load_github_username().await;
         // The cached model list keeps the picker populated before the first
         // quiet `agy models` probe returns.

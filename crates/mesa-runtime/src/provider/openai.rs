@@ -29,9 +29,11 @@ pub struct OpenAiParser {
 
 fn message_values(turns: &[ChatTurn], request: &GenerationRequest) -> Vec<Value> {
     let parts = multimodal_parts(&request.provider_id, &request.model, &request.attachments);
+    // Attachments belong to the real prompt turn, never to a later
+    // tool-result turn (also role User) appended by the tool loop.
     let last = turns
         .iter()
-        .rposition(|turn| turn.role == MessageRole::User)
+        .rposition(|turn| turn.role == MessageRole::User && turn.tool_results.is_empty())
         .unwrap_or(usize::MAX);
     let mut out: Vec<Value> = Vec::with_capacity(turns.len());
     for (index, turn) in turns.iter().enumerate() {
@@ -393,6 +395,7 @@ mod tests {
             id: "call_1".to_owned(),
             name: "read_file".to_owned(),
             arguments: serde_json::json!({ "path": "a.txt" }),
+            thought_signature: None,
         }];
         let mut results = ChatTurn::new(MessageRole::User, "");
         results.tool_results = vec![ToolResultData {
@@ -414,10 +417,7 @@ mod tests {
         assert_eq!(spec.body["tools"].as_array().map(Vec::len), Some(3));
         assert_eq!(spec.body["tool_choice"], "auto");
         assert_eq!(spec.body["messages"][1]["role"], "assistant");
-        assert_eq!(
-            spec.body["messages"][1]["tool_calls"][0]["id"],
-            "call_1"
-        );
+        assert_eq!(spec.body["messages"][1]["tool_calls"][0]["id"], "call_1");
         assert_eq!(
             spec.body["messages"][1]["tool_calls"][0]["function"]["arguments"],
             r#"{"path":"a.txt"}"#

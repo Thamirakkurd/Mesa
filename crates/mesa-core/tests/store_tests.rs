@@ -319,8 +319,11 @@ fn orchestrator_settings_clamp_cycles_and_concurrency() {
     use mesa_proto::SectionedSettings;
 
     let mut store = SqliteStore::open_in_memory().unwrap();
+    // A `0` canonical parallel value means "missing" (legacy payloads):
+    // normalization falls back to legacy `concurrency` (the struct
+    // default, 3) instead of clamping up to 1. Cycles still clamp 0 -> 1.
     for (given_parallel, given_cycles, want_parallel, want_cycles) in
-        [(99_u32, 99_u32, 6_u32, 5_u32), (0, 0, 1, 1)]
+        [(99_u32, 99_u32, 6_u32, 5_u32), (0, 0, 3, 1)]
     {
         let settings = SectionedSettings {
             parallel_concurrency: given_parallel,
@@ -341,7 +344,7 @@ fn orchestrator_settings_old_payload_defaults_new_fields() {
 
     let old = r#"{
         "enabled": true,
-        "concurrency": 3,
+        "concurrency": 4,
         "auto_run": true,
         "role_routing": true,
         "planner_model": "planner-x",
@@ -354,9 +357,12 @@ fn orchestrator_settings_old_payload_defaults_new_fields() {
     assert!(!parsed.auto_fix);
     assert_eq!(parsed.max_fix_cycles, 2);
     assert!(!parsed.read_only);
-    assert_eq!(parsed.parallel_concurrency, 3);
+    // Missing canonical field stays 0 until normalization promotes legacy.
+    assert_eq!(parsed.parallel_concurrency, 0);
     assert_eq!(parsed.planner, None);
     let normalized = parsed.normalized();
+    assert_eq!(normalized.parallel_concurrency, 4);
+    assert_eq!(normalized.concurrency, 4);
     assert_eq!(normalized.planner.as_deref(), Some("planner-x"));
     assert_eq!(normalized.quota_fallback.as_deref(), Some("fallback-x"));
     assert_eq!(normalized.fixer, None);
@@ -395,7 +401,7 @@ fn v12_database_migrates_to_v13_and_preserves_settings() {
              ALTER TABLE sectioned_settings DROP COLUMN role_quota_fallback; \
              PRAGMA user_version=12;",
         )
-            .unwrap();
+        .unwrap();
     }
     let mut store = SqliteStore::open(&path).unwrap();
     assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);

@@ -5,7 +5,7 @@
 //! `/root/.claude.json` for the presence of an `oauthAccount` object, which is
 //! discarded immediately.
 
-use std::fs;
+use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -24,7 +24,6 @@ pub const AGY_CREDENTIAL_DIRS: [&str; 5] = [
     "root/.gemini",
 ];
 
-pub const DSH_DIR_REL: &str = "root/.dsh";
 pub const DSH_CREDENTIALS_REL: &str = "root/.dsh/.credentials.yaml";
 
 pub const CLAUDE_CREDENTIAL_FILE: &str = "root/.claude/.credentials.json";

@@ -179,10 +179,7 @@ fn display_name(project: &ProjectSummary) -> String {
 fn guest_cwd_for(launcher: &ShellLauncher, workspace: &Path, root_path: &str) -> String {
     match launcher {
         ShellLauncher::Proot { .. } => format!("/workspace/{root_path}"),
-        ShellLauncher::Direct { .. } => workspace
-            .join(root_path)
-            .to_string_lossy()
-            .into_owned(),
+        ShellLauncher::Direct { .. } => workspace.join(root_path).to_string_lossy().into_owned(),
     }
 }
 

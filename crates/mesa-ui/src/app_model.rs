@@ -57,8 +57,8 @@ pub struct ModelGroup {
 /// leaves the other.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum ComposerMode {
-    Single,
     #[default]
+    Single,
     Orchestrator,
     Table,
 }
@@ -627,6 +627,14 @@ impl AppModel {
                 view.doc.push(&delta.text_delta);
                 view.msg.content.push_str(&delta.text_delta);
                 view.msg.thinking.push_str(&delta.thinking_delta);
+                if let Some(call) = &delta.tool_call {
+                    // Live tool activity lands in thinking like harness
+                    // `▸` lines (and is persisted there by the daemon).
+                    view.msg.thinking.push_str(&format!(
+                        "\n▸ {} {}\n",
+                        call.name, call.arguments
+                    ));
+                }
                 return;
             }
         }
@@ -959,8 +967,10 @@ mod tests {
     fn draft_survives_stream_finish_and_snapshot_replay() {
         use mesa_proto::{AppSnapshot, MessageStatus, StreamFinished};
 
-        let mut model = AppModel::default();
-        model.draft = "half-written follow-up".to_owned();
+        let mut model = AppModel {
+            draft: "half-written follow-up".to_owned(),
+            ..AppModel::default()
+        };
         // A finished stream must never wipe text typed while it ran.
         model.apply_finished(StreamFinished {
             session_id: "s1".to_owned(),
@@ -986,19 +996,21 @@ mod tests {
             HarnessId, HarnessInfo, HarnessModelEntry, HarnessState, ProviderConfig, ProviderInfo,
         };
 
-        let mut model = AppModel::default();
-        model.providers = vec![ProviderInfo {
-            config: ProviderConfig {
-                provider_id: "openai".to_owned(),
-                display_name: "OpenRouter".to_owned(),
-                base_url: "https://openrouter.ai/api/v1".to_owned(),
-                enabled: true,
-                default_model: "openai/gpt-5".to_owned(),
-                custom_models: vec!["acme/tuned-1".to_owned()],
-            },
-            catalog_models: vec!["anthropic/claude-sonnet-4".to_owned()],
-            has_api_key: true,
-        }];
+        let mut model = AppModel {
+            providers: vec![ProviderInfo {
+                config: ProviderConfig {
+                    provider_id: "openai".to_owned(),
+                    display_name: "OpenRouter".to_owned(),
+                    base_url: "https://openrouter.ai/api/v1".to_owned(),
+                    enabled: true,
+                    default_model: "openai/gpt-5".to_owned(),
+                    custom_models: vec!["acme/tuned-1".to_owned()],
+                },
+                catalog_models: vec!["anthropic/claude-sonnet-4".to_owned()],
+                has_api_key: true,
+            }],
+            ..AppModel::default()
+        };
         model.harnesses.insert(
             HarnessId::Agy,
             HarnessInfo {

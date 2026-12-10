@@ -53,9 +53,11 @@ fn contents(turns: &[ChatTurn], request: &GenerationRequest) -> (Vec<Value>, Str
     let parts = multimodal_parts(&request.provider_id, &request.model, &request.attachments);
     let mut contents = Vec::new();
     let mut system = String::new();
+    // Attachments belong to the real prompt turn, never to a later
+    // tool-result turn (also role User) appended by the tool loop.
     let last = turns
         .iter()
-        .rposition(|turn| turn.role == MessageRole::User)
+        .rposition(|turn| turn.role == MessageRole::User && turn.tool_results.is_empty())
         .unwrap_or(usize::MAX);
     for (index, turn) in turns.iter().enumerate() {
         if turn.role == MessageRole::System {
@@ -99,7 +101,11 @@ fn contents(turns: &[ChatTurn], request: &GenerationRequest) -> (Vec<Value>, Str
                 if !call.id.is_empty() {
                     function_call["id"] = json!(call.id);
                 }
-                parts.push(json!({ "functionCall": function_call }));
+                let mut part = json!({ "functionCall": function_call });
+                if let Some(signature) = &call.thought_signature {
+                    part["thoughtSignature"] = json!(signature);
+                }
+                parts.push(part);
             }
             contents.push(json!({ "role": "model", "parts": parts }));
             continue;
@@ -213,10 +219,16 @@ fn part_events(value: &Value) -> Vec<StreamEvent> {
                 .get("args")
                 .cloned()
                 .unwrap_or_else(|| json!({}));
+            let thought_signature = part
+                .get("thoughtSignature")
+                .and_then(Value::as_str)
+                .filter(|sig| !sig.is_empty())
+                .map(str::to_owned);
             out.push(StreamEvent::ToolCalls(vec![ParsedToolCall {
                 id,
                 name,
                 arguments,
+                thought_signature,
             }]));
             continue;
         }
@@ -418,13 +430,14 @@ mod tests {
     fn parses_function_calls_and_builds_tool_requests() {
         use crate::provider::{tools::ToolSet, ParsedToolCall, ToolResultData};
         let mut parser = GeminiParser;
-        let data = r#"{"candidates":[{"content":{"parts":[{"functionCall":{"name":"grep_search","args":{"pattern":"fn main"}}}]}}]}"#;
+        let data = r#"{"candidates":[{"content":{"parts":[{"functionCall":{"name":"grep_search","args":{"pattern":"fn main"}},"thoughtSignature":"sig-9"}]}}]}"#;
         let out = parser.on_event(&ev(data));
         assert_eq!(out.len(), 1);
         match &out[0] {
             StreamEvent::ToolCalls(calls) => {
                 assert_eq!(calls[0].name, "grep_search");
                 assert_eq!(calls[0].arguments["pattern"], "fn main");
+                assert_eq!(calls[0].thought_signature.as_deref(), Some("sig-9"));
             }
             other => panic!("expected ToolCalls, got {other:?}"),
         }
@@ -436,6 +449,7 @@ mod tests {
             id: "grep_search".to_owned(),
             name: "grep_search".to_owned(),
             arguments: serde_json::json!({ "pattern": "fn main" }),
+            thought_signature: Some("sig-1".to_owned()),
         }];
         let mut results = ChatTurn::new(MessageRole::User, "");
         results.tool_results = vec![ToolResultData {
@@ -457,6 +471,7 @@ mod tests {
         assert_eq!(declarations[0]["name"], "list_dir");
         assert_eq!(declarations[0]["parameters"]["type"], "OBJECT");
         assert_eq!(spec.body["contents"][1]["role"], "model");
+        assert_eq!(spec.body["contents"][1]["parts"][0]["thoughtSignature"], "sig-1");
         assert_eq!(
             spec.body["contents"][1]["parts"][0]["functionCall"]["args"]["pattern"],
             "fn main"
