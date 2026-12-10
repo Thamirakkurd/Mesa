@@ -49,6 +49,31 @@ fn thinking_budget(level: ThinkingLevel, model: &str) -> Option<u32> {
     }
 }
 
+/// Parts for one tool-result turn: each `functionResponse`, followed by
+/// `inlineData` parts for any images attached to that result.
+fn tool_result_parts(results: &[super::ToolResultData]) -> Vec<Value> {
+    let mut parts: Vec<Value> = Vec::new();
+    for result in results {
+        let response = if result.is_error {
+            json!({ "error": result.content })
+        } else {
+            json!({ "result": result.content })
+        };
+        parts.push(json!({
+            "functionResponse": {
+                "name": result.name,
+                "response": response,
+            }
+        }));
+        for (mime, data) in &result.images {
+            parts.push(json!({
+                "inlineData": { "mimeType": mime, "data": data }
+            }));
+        }
+    }
+    parts
+}
+
 fn contents(turns: &[ChatTurn], request: &GenerationRequest) -> (Vec<Value>, String) {
     let parts = multimodal_parts(&request.provider_id, &request.model, &request.attachments);
     let mut contents = Vec::new();
@@ -68,24 +93,10 @@ fn contents(turns: &[ChatTurn], request: &GenerationRequest) -> (Vec<Value>, Str
             continue;
         }
         if !turn.tool_results.is_empty() {
-            let parts: Vec<Value> = turn
-                .tool_results
-                .iter()
-                .map(|result| {
-                    let response = if result.is_error {
-                        json!({ "error": result.content })
-                    } else {
-                        json!({ "result": result.content })
-                    };
-                    json!({
-                        "functionResponse": {
-                            "name": result.name,
-                            "response": response,
-                        }
-                    })
-                })
-                .collect();
-            contents.push(json!({ "role": "user", "parts": parts }));
+            contents.push(json!({
+                "role": "user",
+                "parts": tool_result_parts(&turn.tool_results),
+            }));
             continue;
         }
         if !turn.tool_calls.is_empty() {
@@ -458,6 +469,7 @@ mod tests {
             name: "grep_search".to_owned(),
             content: "src/main.rs:1:fn main".to_owned(),
             is_error: false,
+            images: vec![("image/jpeg".to_owned(), "QUJD".to_owned())],
         }];
         req.turns = vec![
             ChatTurn::new(MessageRole::User, "find main"),
@@ -485,6 +497,13 @@ mod tests {
             spec.body["contents"][2]["parts"][0]["functionResponse"]["response"]["result"],
             "src/main.rs:1:fn main"
         );
+        // The attached image follows as an inlineData part.
+        assert_eq!(
+            spec.body["contents"][2]["parts"][1]["inlineData"]["mimeType"],
+            "image/jpeg"
+        );
+        assert_eq!(spec.body["contents"][2]["parts"][1]["inlineData"]["data"], "QUJD");
+        assert_eq!(spec.body["contents"][2]["parts"].as_array().map(Vec::len), Some(2));
         let plain = request(ThinkingLevel::Off);
         let spec = GeminiAdapter.build_request(&plain).expect("request builds");
         assert!(spec.body.get("tools").is_none());

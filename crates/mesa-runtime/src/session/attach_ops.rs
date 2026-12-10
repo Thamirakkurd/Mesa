@@ -95,8 +95,15 @@ impl Session {
         let pilot = self.shared.pilot();
         let token = CancellationToken::new();
         let dir = self.shared.pilot().screenshot_dir();
-        let shot =
-            vision::capture_screenshot(pilot.runner().as_ref(), &token, &dir, None, None).await;
+        let shot = vision::capture_screenshot(
+            pilot.runner().as_ref(),
+            &token,
+            &dir,
+            None,
+            None,
+            None,
+        )
+        .await;
         let shot = match shot {
             Ok(shot) => shot,
             Err(_) => {

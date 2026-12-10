@@ -20,8 +20,14 @@ pub const DEFAULT_MAX_WIDTH: u32 = 720;
 pub const MIN_MAX_WIDTH: u32 = 240;
 /// Largest accepted downscale width (bounded for the control lane).
 pub const MAX_MAX_WIDTH: u32 = 1440;
-/// Compact JPEG quality used for screenshots.
-pub const JPEG_QUALITY: u8 = 75;
+/// Compact JPEG quality used for screenshots (quota-efficient default).
+pub const JPEG_QUALITY: u8 = 72;
+/// Smallest accepted JPEG quality for `screenshot(quality)`.
+pub const MIN_QUALITY: u8 = 40;
+/// Largest accepted JPEG quality for `screenshot(quality)`.
+pub const MAX_QUALITY: u8 = 90;
+/// Width used by `screenshot(high_res: true)`.
+pub const HIGH_RES_MAX_WIDTH: u32 = 1440;
 
 /// One captured, staged screenshot.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,6 +42,20 @@ pub struct Screenshot {
 /// Clamp a requested width into `240..=1440`.
 pub fn clamp_max_width(value: u32) -> u32 {
     value.clamp(MIN_MAX_WIDTH, MAX_MAX_WIDTH)
+}
+
+/// Clamp a requested JPEG quality into `40..=90`.
+pub fn clamp_quality(value: u8) -> u8 {
+    value.clamp(MIN_QUALITY, MAX_QUALITY)
+}
+
+/// Effective `screenshot` width: `high_res` always wins with 1440.
+pub fn screenshot_width(max_width: Option<u32>, high_res: bool) -> u32 {
+    if high_res {
+        HIGH_RES_MAX_WIDTH
+    } else {
+        clamp_max_width(max_width.unwrap_or(DEFAULT_MAX_WIDTH))
+    }
 }
 
 /// Proportional target size for one downscale.
@@ -55,6 +75,7 @@ pub async fn capture_screenshot(
     screenshots_dir: &Path,
     display_id: Option<u32>,
     max_width: Option<u32>,
+    quality: Option<u8>,
 ) -> Result<Screenshot, String> {
     let command = match display_id {
         Some(id) => format!("screencap -d {id} -p"),
@@ -67,7 +88,7 @@ pub async fn capture_screenshot(
     if output.stdout.is_empty() {
         return Err("screencap returned no image data".to_owned());
     }
-    encode_screenshot(&output.stdout, screenshots_dir, max_width)
+    encode_screenshot(&output.stdout, screenshots_dir, max_width, quality)
 }
 
 /// Decode a PNG, downscale it and stage a compact JPEG.
@@ -78,6 +99,7 @@ pub fn encode_screenshot(
     png: &[u8],
     screenshots_dir: &Path,
     max_width: Option<u32>,
+    quality: Option<u8>,
 ) -> Result<Screenshot, String> {
     let image = image::load_from_memory_with_format(png, ImageFormat::Png)
         .map_err(|err| format!("cannot decode screenshot PNG: {err}"))?;
@@ -91,7 +113,8 @@ pub fn encode_screenshot(
     };
     let rgb = scaled.to_rgb8();
     let mut jpeg: Vec<u8> = Vec::new();
-    let mut encoder = JpegEncoder::new_with_quality(&mut jpeg, JPEG_QUALITY);
+    let quality = clamp_quality(quality.unwrap_or(JPEG_QUALITY));
+    let mut encoder = JpegEncoder::new_with_quality(&mut jpeg, quality);
     encoder
         .encode(
             rgb.as_raw(),
@@ -120,7 +143,10 @@ mod tests {
     use image::{codecs::png::PngEncoder, ExtendedColorType, ImageEncoder, Rgb, RgbImage};
     use tempfile::tempdir;
 
-    use super::{clamp_max_width, encode_screenshot, scaled_size};
+    use super::{
+        clamp_max_width, clamp_quality, encode_screenshot, scaled_size, screenshot_width,
+        HIGH_RES_MAX_WIDTH, JPEG_QUALITY,
+    };
 
     fn png_bytes(width: u32, height: u32) -> Vec<u8> {
         let buffer = RgbImage::from_pixel(width, height, Rgb([24, 32, 48]));
@@ -146,8 +172,8 @@ mod tests {
     fn screenshot_is_a_compact_staged_jpeg() {
         let dir = tempdir().expect("tempdir");
         let screenshots = dir.path().join("pilot").join("screenshots");
-        let shot =
-            encode_screenshot(&png_bytes(1000, 500), &screenshots, Some(400)).expect("screenshot");
+        let shot = encode_screenshot(&png_bytes(1000, 500), &screenshots, Some(400), None)
+            .expect("screenshot");
         assert_eq!(shot.mime_type, "image/jpeg");
         assert_eq!((shot.width, shot.height), (400, 200));
         assert!(shot.staged_path.starts_with(&screenshots));
@@ -165,7 +191,35 @@ mod tests {
     #[test]
     fn invalid_png_is_reported_without_panicking() {
         let dir = tempdir().expect("tempdir");
-        let error = encode_screenshot(b"not a png", dir.path(), None).expect_err("rejected");
+        let error = encode_screenshot(b"not a png", dir.path(), None, None).expect_err("rejected");
         assert!(error.contains("PNG"));
+    }
+
+    #[test]
+    fn quality_defaults_to_72_and_clamps_to_40_through_90() {
+        assert_eq!(JPEG_QUALITY, 72);
+        assert_eq!(clamp_quality(0), 40);
+        assert_eq!(clamp_quality(39), 40);
+        assert_eq!(clamp_quality(72), 72);
+        assert_eq!(clamp_quality(90), 90);
+        assert_eq!(clamp_quality(255), 90);
+    }
+
+    #[test]
+    fn high_res_forces_the_1440_width() {
+        assert_eq!(HIGH_RES_MAX_WIDTH, 1440);
+        assert_eq!(screenshot_width(None, true), 1440);
+        assert_eq!(screenshot_width(Some(400), true), 1440);
+        assert_eq!(screenshot_width(Some(400), false), 400);
+        assert_eq!(screenshot_width(None, false), 720);
+    }
+
+    #[test]
+    fn explicit_quality_still_produces_a_jpeg() {
+        let dir = tempdir().expect("tempdir");
+        let shot = encode_screenshot(&png_bytes(320, 200), dir.path(), None, Some(95))
+            .expect("screenshot at clamped quality");
+        assert_eq!((shot.width, shot.height), (320, 200));
+        assert!(shot.base64.len() > 16);
     }
 }

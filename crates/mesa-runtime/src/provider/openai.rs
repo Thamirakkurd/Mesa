@@ -27,6 +27,29 @@ pub struct OpenAiParser {
     pending_args: Vec<String>,
 }
 
+/// Append one tool result: the text-only `tool` message, plus — when the
+/// result carries images — a following user message of `image_url`
+/// data-URI parts.
+fn tool_result_messages(result: &super::ToolResultData, out: &mut Vec<Value>) {
+    out.push(json!({
+        "role": "tool",
+        "tool_call_id": result.id,
+        "content": result.content,
+    }));
+    if result.images.is_empty() {
+        return;
+    }
+    let mut content =
+        vec![json!({ "type": "text", "text": format!("{} image(s):", result.name) })];
+    for (mime, data) in &result.images {
+        content.push(json!({
+            "type": "image_url",
+            "image_url": { "url": format!("data:{mime};base64,{data}") },
+        }));
+    }
+    out.push(json!({ "role": "user", "content": content }));
+}
+
 fn message_values(turns: &[ChatTurn], request: &GenerationRequest) -> Vec<Value> {
     let parts = multimodal_parts(&request.provider_id, &request.model, &request.attachments);
     // Attachments belong to the real prompt turn, never to a later
@@ -39,11 +62,7 @@ fn message_values(turns: &[ChatTurn], request: &GenerationRequest) -> Vec<Value>
     for (index, turn) in turns.iter().enumerate() {
         if !turn.tool_results.is_empty() {
             for result in &turn.tool_results {
-                out.push(json!({
-                    "role": "tool",
-                    "tool_call_id": result.id,
-                    "content": result.content,
-                }));
+                tool_result_messages(result, &mut out);
             }
             continue;
         }
@@ -404,6 +423,7 @@ mod tests {
             name: "read_file".to_owned(),
             content: "file body".to_owned(),
             is_error: false,
+            images: vec![("image/jpeg".to_owned(), "QUJD".to_owned())],
         }];
         req.turns = vec![
             ChatTurn::new(MessageRole::User, "read it"),
@@ -426,6 +446,15 @@ mod tests {
         assert_eq!(spec.body["messages"][2]["role"], "tool");
         assert_eq!(spec.body["messages"][2]["tool_call_id"], "call_1");
         assert_eq!(spec.body["messages"][2]["content"], "file body");
+        // Images follow as a user message of image_url data URIs.
+        assert_eq!(spec.body["messages"][3]["role"], "user");
+        assert_eq!(spec.body["messages"][3]["content"][0]["type"], "text");
+        assert_eq!(spec.body["messages"][3]["content"][1]["type"], "image_url");
+        assert_eq!(
+            spec.body["messages"][3]["content"][1]["image_url"]["url"],
+            "data:image/jpeg;base64,QUJD"
+        );
+        assert_eq!(spec.body["messages"].as_array().map(Vec::len), Some(4));
         let plain = request(ThinkingLevel::Off);
         let spec = OpenAiCompatibleAdapter
             .build_request(&plain)

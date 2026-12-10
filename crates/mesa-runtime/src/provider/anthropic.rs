@@ -46,6 +46,22 @@ fn max_tokens(level: ThinkingLevel) -> u32 {
     thinking_budget(level).map_or(HEADROOM, |budget| budget + HEADROOM)
 }
 
+/// `tool_result` content for one result: plain text, or text plus one
+/// base64 image block per attached image (screenshots, burst sheets).
+fn tool_result_content(result: &super::ToolResultData) -> Value {
+    if result.images.is_empty() {
+        return json!(result.content);
+    }
+    let mut content = vec![json!({ "type": "text", "text": result.content })];
+    for (mime, data) in &result.images {
+        content.push(json!({
+            "type": "image",
+            "source": { "type": "base64", "media_type": mime, "data": data },
+        }));
+    }
+    Value::Array(content)
+}
+
 fn collect_turns(turns: &[ChatTurn], request: &GenerationRequest) -> (String, Vec<Value>) {
     let parts = multimodal_parts(&request.provider_id, &request.model, &request.attachments);
     let mut system = String::new();
@@ -71,7 +87,7 @@ fn collect_turns(turns: &[ChatTurn], request: &GenerationRequest) -> (String, Ve
                     json!({
                         "type": "tool_result",
                         "tool_use_id": result.id,
-                        "content": result.content,
+                        "content": tool_result_content(result),
                         "is_error": result.is_error,
                     })
                 })
@@ -494,6 +510,7 @@ mod tests {
             name: "list_dir".to_owned(),
             content: "main.rs".to_owned(),
             is_error: false,
+            images: vec![("image/jpeg".to_owned(), "QUJD".to_owned())],
         }];
         req.turns = vec![ChatTurn::new(MessageRole::User, "look"), assistant, results];
         let spec = AnthropicAdapter
@@ -512,7 +529,15 @@ mod tests {
             spec.body["messages"][2]["content"][0]["type"],
             "tool_result"
         );
-        assert_eq!(spec.body["messages"][2]["content"][0]["content"], "main.rs");
+        // Image-bearing results carry text + base64 image blocks inside the
+        // tool_result content; text-only results keep the plain string form.
+        let tool_result = &spec.body["messages"][2]["content"][0]["content"];
+        assert_eq!(tool_result[0]["type"], "text");
+        assert_eq!(tool_result[0]["text"], "main.rs");
+        assert_eq!(tool_result[1]["type"], "image");
+        assert_eq!(tool_result[1]["source"]["type"], "base64");
+        assert_eq!(tool_result[1]["source"]["media_type"], "image/jpeg");
+        assert_eq!(tool_result[1]["source"]["data"], "QUJD");
         // No tool set, no tools key (the 400 fallback path).
         let plain = request(ThinkingLevel::Off);
         let spec = AnthropicAdapter

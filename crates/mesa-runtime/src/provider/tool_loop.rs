@@ -150,7 +150,7 @@ async fn execute_one(
     pilot: Option<&Arc<PilotService>>,
 ) -> ToolResultData {
     if set.mcp.iter().any(|tool| tool.name == call.name) {
-        return execute_mcp(call, pilot).await;
+        return execute_mcp(call, pilot, workspace).await;
     }
     if is_builtin_tool(&call.name) {
         return execute_builtin_blocking(call, set, workspace).await;
@@ -160,6 +160,7 @@ async fn execute_one(
         name: call.name.clone(),
         content: format!("unknown tool '{}'", call.name),
         is_error: true,
+        images: Vec::new(),
     }
 }
 
@@ -182,12 +183,22 @@ async fn execute_builtin_blocking(
             name,
             content: "tool execution task failed".to_owned(),
             is_error: true,
+            images: Vec::new(),
         },
     }
 }
 
 /// Call one `mesa-pilot` tool in-process over its JSON-RPC handler.
-async fn execute_mcp(call: &ParsedToolCall, pilot: Option<&Arc<PilotService>>) -> ToolResultData {
+///
+/// Image blocks in the MCP result (screenshots, burst contact sheets) are
+/// collected into [`ToolResultData::images`] so each dialect builder can
+/// attach them natively; the text content stays the readable summary, which
+/// names the staged JPEG paths the persisted tool trace keeps.
+async fn execute_mcp(
+    call: &ParsedToolCall,
+    pilot: Option<&Arc<PilotService>>,
+    workspace: Option<&ToolWorkspace>,
+) -> ToolResultData {
     let Some(pilot) = pilot else {
         return ToolResultData {
             id: call.id.clone(),
@@ -197,6 +208,7 @@ async fn execute_mcp(call: &ParsedToolCall, pilot: Option<&Arc<PilotService>>) -
                 call.name
             ),
             is_error: true,
+            images: Vec::new(),
         };
     };
     let request = json!({
@@ -205,13 +217,15 @@ async fn execute_mcp(call: &ParsedToolCall, pilot: Option<&Arc<PilotService>>) -
         "method": "tools/call",
         "params": { "name": call.name, "arguments": call.arguments },
     });
-    let server = PilotServer::new(Arc::clone(pilot));
+    let server =
+        PilotServer::new(Arc::clone(pilot)).with_guest_workspace(workspace.cloned());
     let Some(line) = server.handle_line(&request.to_string()).await else {
         return ToolResultData {
             id: call.id.clone(),
             name: call.name.clone(),
             content: "MCP tool returned no response".to_owned(),
             is_error: true,
+            images: Vec::new(),
         };
     };
     let value: Value = match serde_json::from_str(&line) {
@@ -222,6 +236,7 @@ async fn execute_mcp(call: &ParsedToolCall, pilot: Option<&Arc<PilotService>>) -
                 name: call.name.clone(),
                 content: "MCP tool returned invalid JSON".to_owned(),
                 is_error: true,
+                images: Vec::new(),
             };
         }
     };
@@ -231,6 +246,7 @@ async fn execute_mcp(call: &ParsedToolCall, pilot: Option<&Arc<PilotService>>) -
             name: call.name.clone(),
             content: truncate_output(&format!("MCP error: {message}")),
             is_error: true,
+            images: Vec::new(),
         };
     }
     let result = value.get("result").cloned().unwrap_or(Value::Null);
@@ -239,12 +255,42 @@ async fn execute_mcp(call: &ParsedToolCall, pilot: Option<&Arc<PilotService>>) -
         .and_then(Value::as_bool)
         .unwrap_or(false);
     let text = mcp_result_text(&result);
+    let images = mcp_result_images(&result);
     ToolResultData {
         id: call.id.clone(),
         name: call.name.clone(),
         content: truncate_output(&text),
         is_error: failed,
+        images,
     }
+}
+
+/// Collect the image blocks of one MCP `CallToolResult` as
+/// `(mime_type, base64)` pairs, skipping malformed or empty entries.
+fn mcp_result_images(result: &Value) -> Vec<(String, String)> {
+    let Some(blocks) = result.get("content").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut images: Vec<(String, String)> = Vec::new();
+    for block in blocks {
+        if block.get("type").and_then(Value::as_str) != Some("image") {
+            continue;
+        }
+        let Some(data) = block.get("data").and_then(Value::as_str) else {
+            continue;
+        };
+        if data.is_empty() {
+            continue;
+        }
+        let mime = block
+            .get("mimeType")
+            .and_then(Value::as_str)
+            .filter(|mime| !mime.trim().is_empty())
+            .unwrap_or("image/jpeg")
+            .to_owned();
+        images.push((mime, data.to_owned()));
+    }
+    images
 }
 
 /// Join the text blocks of one MCP `CallToolResult`.
@@ -272,9 +318,9 @@ mod tests {
     use serde_json::json;
 
     use super::{
-        append_tool_turns, clamp_cap, execute_tool_calls, loop_verdict, separator_for,
-        should_retry_without_tools, LoopVerdict, DEFAULT_TOOL_ITERATIONS, MAX_TOOL_ITERATIONS_LIMIT,
-        MIN_TOOL_ITERATIONS,
+        append_tool_turns, clamp_cap, execute_tool_calls, loop_verdict, mcp_result_images,
+        separator_for, should_retry_without_tools, LoopVerdict, DEFAULT_TOOL_ITERATIONS,
+        MAX_TOOL_ITERATIONS_LIMIT, MIN_TOOL_ITERATIONS,
     };
     use crate::provider::tools::{ParsedToolCall, ToolResultData, ToolSet, ToolWorkspace};
     use crate::shell::ShellLauncher;
@@ -370,6 +416,7 @@ mod tests {
             name: "list_dir".to_owned(),
             content: "src".to_owned(),
             is_error: false,
+            images: Vec::new(),
         }];
         append_tool_turns(&mut turns, "checking", &calls, &results);
         assert_eq!(turns.len(), 3);
@@ -451,5 +498,27 @@ mod tests {
             "{}",
             results[1].content
         );
+    }
+
+    #[test]
+    fn mcp_image_blocks_are_collected_in_order() {
+        let result = json!({
+            "content": [
+                { "type": "text", "text": "720x1600 JPEG" },
+                { "type": "image", "data": "QUJD", "mimeType": "image/jpeg" },
+                { "type": "image", "data": "", "mimeType": "image/jpeg" },
+                { "type": "image", "data": "REVG" },
+                { "type": "resource", "text": "ignored" }
+            ],
+            "isError": false
+        });
+        assert_eq!(
+            mcp_result_images(&result),
+            vec![
+                ("image/jpeg".to_owned(), "QUJD".to_owned()),
+                ("image/jpeg".to_owned(), "REVG".to_owned()),
+            ]
+        );
+        assert!(mcp_result_images(&json!({})).is_empty());
     }
 }

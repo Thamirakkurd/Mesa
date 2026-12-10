@@ -11,10 +11,11 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 
 use super::{
-    apps, input, paths,
+    apps, burst, input, paths,
     rish::{self, RishOutput},
     ui_tree, vision, PilotCall, PilotService,
 };
+use crate::provider::tools::ToolWorkspace;
 
 /// MCP protocol revision implemented by the built-in tool set.
 pub const PROTOCOL_VERSION: &str = "2025-06-18";
@@ -49,8 +50,8 @@ pub struct ToolSpec {
 #[derive(Debug, Clone, Default)]
 pub struct ToolOutcome {
     pub text: String,
-    pub mime_type: String,
-    pub image_base64: String,
+    /// Inline images as `(mime_type, base64)` pairs, in attachment order.
+    pub images: Vec<(String, String)>,
     pub is_error: bool,
 }
 
@@ -74,10 +75,14 @@ impl ToolOutcome {
 
     /// Text plus one inline image part.
     pub fn image(mime_type: String, image_base64: String, text: String) -> Self {
+        Self::with_images(vec![(mime_type, image_base64)], text)
+    }
+
+    /// Text plus any number of inline image parts (e.g. burst sheets).
+    pub fn with_images(images: Vec<(String, String)>, text: String) -> Self {
         Self {
             text,
-            mime_type,
-            image_base64,
+            images,
             is_error: false,
         }
     }
@@ -85,11 +90,11 @@ impl ToolOutcome {
     /// MCP `CallToolResult`.
     pub fn to_json(&self) -> Value {
         let mut content = vec![json!({"type": "text", "text": self.text})];
-        if !self.image_base64.is_empty() {
+        for (mime_type, data) in &self.images {
             content.push(json!({
                 "type": "image",
-                "data": self.image_base64,
-                "mimeType": self.mime_type,
+                "data": data,
+                "mimeType": mime_type,
             }));
         }
         json!({"content": content, "isError": self.is_error})
@@ -215,7 +220,58 @@ fn vision_tool_specs() -> Vec<ToolSpec> {
                     "maximum": 1440,
                     "description": "Downscale width in pixels (default 720).",
                 },
+                "quality": {
+                    "type": "integer",
+                    "minimum": 40,
+                    "maximum": 90,
+                    "description": "JPEG quality 40..=90 (default 72, clamped).",
+                },
+                "high_res": {
+                    "type": "boolean",
+                    "description": "Capture at max_width=1440 for finer detail.",
+                },
                 "display_id": display_id_property(),
+            }),
+            &[],
+        ),
+        tool(
+            "capture_burst",
+            "Record the screen for duration_sec at fps (0.5..=4.0), optionally firing \
+             a trigger_action ~150ms in, and attach the result as timestamped 2x2 JPEG \
+             contact sheets (layout=grid, default) or individual frames \
+             (layout=individual). Near-identical static frames are deduplicated and \
+             their timestamps reported.",
+            json!({
+                "duration_sec": {
+                    "type": "number",
+                    "minimum": 0.5,
+                    "maximum": 6.0,
+                    "description": "Burst length in seconds (default 1.0, clamped 0.5..=6.0).",
+                },
+                "fps": {
+                    "type": "number",
+                    "minimum": 0.5,
+                    "maximum": 4.0,
+                    "description": "Frames per second (default 2.0, clamped 0.5..=4.0).",
+                },
+                "layout": {
+                    "type": "string",
+                    "enum": ["grid", "individual"],
+                    "description": "grid (default): 2x2 contact sheets; individual: one JPEG per kept frame.",
+                },
+                "max_width": {
+                    "type": "integer",
+                    "minimum": 240,
+                    "maximum": 1440,
+                    "description": "Frame downscale width in pixels (default 720).",
+                },
+                "trigger_action": {
+                    "type": "object",
+                    "description": "Optional gesture fired ~150ms after recording starts: \
+                                    {\"tap\":{\"ref_id\":\"e1\"}} or {\"tap\":{\"x\":1,\"y\":2}}, \
+                                    {\"swipe\":{\"x1\":0,\"y1\":0,\"x2\":10,\"y2\":10}}, or \
+                                    {\"press_key\":\"BACK\"}.",
+                },
             }),
             &[],
         ),
@@ -331,20 +387,37 @@ pub fn builtin_tool_specs() -> Vec<ToolSpec> {
 pub struct PilotServer {
     service: Arc<PilotService>,
     tools: Vec<ToolSpec>,
+    /// Guest workspace for PRoot-side burst frame extraction (`ffmpeg`).
+    ///
+    /// The loopback bridge has no project context, so `capture_burst` falls
+    /// back to timed `screencap` there; the API tool loop supplies its
+    /// active workspace (see `provider::tool_loop::execute_mcp`).
+    guest_workspace: Option<ToolWorkspace>,
 }
 
 impl PilotServer {
-    /// Server exposing the fourteen built-in tools.
+    /// Server exposing the fifteen built-in tools.
     pub fn new(service: Arc<PilotService>) -> Self {
         Self {
             service,
             tools: builtin_tool_specs(),
+            guest_workspace: None,
         }
     }
 
     /// Server with an explicit tool list (host tests and future sections).
     pub fn with_tools(service: Arc<PilotService>, tools: Vec<ToolSpec>) -> Self {
-        Self { service, tools }
+        Self {
+            service,
+            tools,
+            guest_workspace: None,
+        }
+    }
+
+    /// Attach the active guest workspace used for burst `ffmpeg` extraction.
+    pub fn with_guest_workspace(mut self, workspace: Option<ToolWorkspace>) -> Self {
+        self.guest_workspace = workspace;
+        self
     }
 
     /// Register one additional tool (Section 8 CI tools).
@@ -437,7 +510,9 @@ impl PilotServer {
             "install_apk" | "launch_app" | "force_stop" | "list_packages" | "watch_logs" => {
                 self.call_app_tool(name, args, call).await
             }
-            "ui_snapshot" | "screenshot" => self.call_vision_tool(name, args, call).await,
+            "ui_snapshot" | "screenshot" | "capture_burst" => {
+                self.call_vision_tool(name, args, call).await
+            }
             "get_current_activity" | "wait_for_ui" | "return_to_mesa" => {
                 self.call_nav_tool(name, args, call).await
             }
@@ -670,12 +745,17 @@ impl PilotServer {
             }
             "screenshot" => {
                 let runner = self.service.runner();
+                let quality = optional_u32(args, "quality").map(|value| value.clamp(40, 90) as u8);
                 let shot = vision::capture_screenshot(
                     runner.as_ref(),
                     &call.token,
                     &self.service.screenshot_dir(),
                     optional_u32(args, "display_id"),
-                    optional_u32(args, "max_width"),
+                    Some(vision::screenshot_width(
+                        optional_u32(args, "max_width"),
+                        optional_bool(args, "high_res").unwrap_or(false),
+                    )),
+                    quality,
                 )
                 .await?;
                 let text = format!(
@@ -685,6 +765,20 @@ impl PilotServer {
                     shot.staged_path.display()
                 );
                 Ok(ToolOutcome::image(shot.mime_type, shot.base64, text))
+            }
+            "capture_burst" => {
+                let params = burst::burst_params(args)?;
+                let elements = self.service.cached_snapshot().unwrap_or_default();
+                let trigger = burst::trigger_commands(args, &elements, None)?;
+                let result = burst::capture_burst(
+                    &self.service,
+                    call,
+                    self.guest_workspace.as_ref(),
+                    &params,
+                    &trigger,
+                )
+                .await?;
+                Ok(ToolOutcome::with_images(result.images, result.text))
             }
             other => Err(format!("unknown vision tool: {other}")),
         }
@@ -970,7 +1064,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn initialize_and_tools_list_expose_the_fourteen_tools() {
+    async fn initialize_and_tools_list_expose_the_fifteen_tools() {
         let (_dir, _service, server, _runner) = server();
         let init = response(
             &server,
@@ -989,8 +1083,8 @@ mod tests {
 
         let listed = response(&server, r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#).await;
         let tools = listed["result"]["tools"].as_array().expect("tools");
-        assert_eq!(tools.len(), 14);
-        assert_eq!(builtin_tool_specs().len(), 14);
+        assert_eq!(tools.len(), 15);
+        assert_eq!(builtin_tool_specs().len(), 15);
         let names: Vec<&str> = tools
             .iter()
             .filter_map(|tool| tool["name"].as_str())
@@ -1003,6 +1097,7 @@ mod tests {
             "watch_logs",
             "ui_snapshot",
             "screenshot",
+            "capture_burst",
             "tap",
             "swipe",
             "type_text",
@@ -1150,6 +1245,33 @@ mod tests {
             .as_str()
             .expect("text")
             .contains("timed out"));
+    }
+
+    #[tokio::test]
+    async fn capture_burst_rejects_bad_layout_and_trigger_before_recording() {
+        let (_dir, _service, server, runner) = server();
+        let bad_layout = response(
+            &server,
+            r#"{"jsonrpc":"2.0","id":30,"method":"tools/call","params":{
+                "name":"capture_burst","arguments":{"duration_sec":1.0,"fps":2.0,"layout":"filmstrip"}}}"#,
+        )
+        .await;
+        assert_eq!(bad_layout["result"]["isError"], true);
+        assert!(bad_layout["result"]["content"][0]["text"]
+            .as_str()
+            .expect("text")
+            .contains("layout"));
+
+        let bad_trigger = response(
+            &server,
+            r#"{"jsonrpc":"2.0","id":31,"method":"tools/call","params":{
+                "name":"capture_burst","arguments":{"trigger_action":{"press_key":"NOPE"}}}}"#,
+        )
+        .await;
+        assert_eq!(bad_trigger["result"]["isError"], true);
+
+        // Validation failed before any host command ran.
+        assert!(runner.calls().is_empty());
     }
 
     #[tokio::test]

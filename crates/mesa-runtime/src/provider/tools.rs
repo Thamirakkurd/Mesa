@@ -96,6 +96,10 @@ pub struct ToolResultData {
     pub name: String,
     pub content: String,
     pub is_error: bool,
+    /// Inline images as `(mime_type, base64)` pairs (e.g. pilot screenshots
+    /// and burst contact sheets). Empty for plain text results; never
+    /// persisted to SQLite — the trace stores the staged file path instead.
+    pub images: Vec<(String, String)>,
 }
 
 /// Host side of the project workspace the executor confines itself to.
@@ -475,6 +479,7 @@ fn ok(call: &ParsedToolCall, text: String) -> ToolResultData {
         name: call.name.clone(),
         content: truncate_output(&text),
         is_error: false,
+        images: Vec::new(),
     }
 }
 
@@ -485,6 +490,7 @@ fn err(call: &ParsedToolCall, text: impl Into<String>) -> ToolResultData {
         name: call.name.clone(),
         content: truncate_output(&text.into()),
         is_error: true,
+        images: Vec::new(),
     }
 }
 
@@ -537,7 +543,10 @@ fn confined_arg(
 /// Mirrors `git::run_git` / `workspace_ctx`: the exec plan supplies argv and
 /// environment and the script rides the trailing `-c`, so the Direct (host
 /// test) launcher takes the same path as PRoot.
-fn run_guest(workspace: &ToolWorkspace, script: &str) -> Result<(Option<i32>, String), String> {
+pub(crate) fn run_guest(
+    workspace: &ToolWorkspace,
+    script: &str,
+) -> Result<(Option<i32>, String), String> {
     let launcher = workspace
         .launcher
         .as_ref()

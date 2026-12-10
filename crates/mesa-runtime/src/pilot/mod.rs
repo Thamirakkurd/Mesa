@@ -9,6 +9,7 @@
 
 pub mod apps;
 pub mod bridge;
+pub mod burst;
 pub mod input;
 pub mod mcp;
 pub mod paths;
@@ -137,6 +138,20 @@ impl PilotService {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
+    }
+
+    /// Hide the pilot progress overlay for the duration of a capture.
+    ///
+    /// Section 4 stub: the `TYPE_APPLICATION_OVERLAY` pill (Section 6) does
+    /// not exist yet, so this is intentionally a no-op hook. `capture_burst`
+    /// calls it so the real overlay hide/show lands behind the same seam.
+    pub fn begin_capture(&self) {
+        log::debug!("mesa-pilot capture starting (overlay hide stub)");
+    }
+
+    /// Show the pilot progress overlay again after a capture.
+    pub fn end_capture(&self) {
+        log::debug!("mesa-pilot capture finished (overlay show stub)");
     }
 
     /// Begin one cancellable tool call.

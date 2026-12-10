@@ -871,6 +871,9 @@ fn trace_call(delta: &ToolCallDelta) -> ParsedToolCall {
 
 /// One flattened trace delta back into its structured result.
 fn trace_result(delta: &ToolCallDelta) -> ToolResultData {
+    // History replay carries the persisted text only: the trace stores the
+    // staged image file path in that text, never base64 payloads, so no
+    // inline images are re-attached on replay.
     ToolResultData {
         id: delta.id.clone(),
         name: delta.name.clone(),
@@ -879,6 +882,7 @@ fn trace_result(delta: &ToolCallDelta) -> ToolResultData {
             .clone()
             .unwrap_or_else(|| "[tool result unavailable]".to_owned()),
         is_error: delta.failed || delta.result.is_none(),
+        images: Vec::new(),
     }
 }
 
