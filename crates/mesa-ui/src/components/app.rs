@@ -170,7 +170,10 @@ fn apply_frame(frame: DaemonFrame, stores: &mut Stores) {
             username,
             repos,
             error,
-        } => stores.app.write().apply_github_repos(username, repos, error),
+        } => stores
+            .app
+            .write()
+            .apply_github_repos(username, repos, error),
         DaemonBody::GitHubDeviceFlow(flow) => stores.app.write().apply_github_device_flow(flow),
         DaemonBody::UpdateStatus(status) => stores.app.write().update = status,
         DaemonBody::HarnessLog(log) => stores.app.write().push_harness_log(log),

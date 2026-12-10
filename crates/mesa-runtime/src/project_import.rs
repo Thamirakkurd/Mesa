@@ -51,8 +51,7 @@ pub fn extract_zip_safely(zip_path: &Path, dest: &Path) -> Result<u32, String> {
             archive.len()
         ));
     }
-    fs::create_dir_all(dest)
-        .map_err(|err| format!("cannot create {}: {err}", dest.display()))?;
+    fs::create_dir_all(dest).map_err(|err| format!("cannot create {}: {err}", dest.display()))?;
     let root = dest
         .canonicalize()
         .map_err(|err| format!("cannot resolve {}: {err}", dest.display()))?;
@@ -122,7 +121,11 @@ fn single_top_level(archive: &mut ZipArchive<fs::File>) -> Option<String> {
             _ => {}
         }
     }
-    if nested { top } else { None }
+    if nested {
+        top
+    } else {
+        None
+    }
 }
 
 /// Normalise one entry name to a safe relative path, or reject it outright.

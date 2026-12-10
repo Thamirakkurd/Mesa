@@ -631,7 +631,11 @@ mod tests {
         assert_eq!(model.attachments.len(), 3);
         // The composer clears exactly the submitted ids on send.
         model.clear_submitted_attachments(&["a".to_owned(), "c".to_owned()]);
-        let remaining: Vec<&str> = model.attachments.iter().map(|row| row.id.as_str()).collect();
+        let remaining: Vec<&str> = model
+            .attachments
+            .iter()
+            .map(|row| row.id.as_str())
+            .collect();
         assert_eq!(remaining, vec!["b"]);
         // Unknown ids are a no-op and clearing the rest empties the strip.
         model.clear_submitted_attachments(&["missing".to_owned()]);

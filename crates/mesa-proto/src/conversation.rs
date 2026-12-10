@@ -863,7 +863,11 @@ pub fn group_harness_models(entries: &[HarnessModelEntry]) -> Vec<GroupedHarness
             } else {
                 None
             };
-            for (suffix, name) in [("-neon", "Neon"), ("-carbon", "Carbon"), ("-argon", "Argon")] {
+            for (suffix, name) in [
+                ("-neon", "Neon"),
+                ("-carbon", "Carbon"),
+                ("-argon", "Argon"),
+            ] {
                 if group.base_slug.ends_with(suffix) {
                     label = Some(name);
                 }

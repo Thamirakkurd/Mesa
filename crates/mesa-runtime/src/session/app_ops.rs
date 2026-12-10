@@ -172,8 +172,7 @@ impl Session {
             ClientBody::AutoInstallShizuku => {
                 let _ = self.shared.transport.host_request("install_shizuku", "");
             }
-            command @ (ClientBody::ProvisionShizuku
-            | ClientBody::ImportShizukuDex) => {
+            command @ (ClientBody::ProvisionShizuku | ClientBody::ImportShizukuDex) => {
                 self.on_pilot_command(command).await;
                 self.send_app_snapshot().await;
             }

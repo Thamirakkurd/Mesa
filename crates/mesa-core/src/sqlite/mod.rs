@@ -543,10 +543,7 @@ impl ConversationStore for SqliteStore {
         self.sectioned_settings_impl()
     }
 
-    fn set_sectioned_settings(
-        &mut self,
-        settings: &SectionedSettings,
-    ) -> Result<(), StoreError> {
+    fn set_sectioned_settings(&mut self, settings: &SectionedSettings) -> Result<(), StoreError> {
         self.set_sectioned_settings_impl(settings)
     }
 }

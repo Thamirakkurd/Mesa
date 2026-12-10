@@ -182,10 +182,9 @@ impl PilotService {
         let data_dir = self.data_dir.clone();
         let app_id = self.app_id();
         let source = source.to_path_buf();
-        let installed = tokio::task::spawn_blocking(move || {
-            rish::import_dex_file(&data_dir, &app_id, &source)
-        })
-        .await;
+        let installed =
+            tokio::task::spawn_blocking(move || rish::import_dex_file(&data_dir, &app_id, &source))
+                .await;
         match installed {
             Ok(Ok(_)) => self.refresh_status().await,
             Ok(Err(err)) => {

@@ -5,8 +5,8 @@ use std::collections::HashSet;
 use mesa_core::{
     new_id, AppearanceMode, ChatMessage, ConversationStore, HarnessModelEntry, McpEnvEntry,
     McpServerConfig, McpTransport, MessageFinal, MessageRole, MessageStatus, ProjectSummary,
-    ProviderConfig, SectionedSettings, SessionSummary, SkillRow, SqliteStore, Store,
-    ThinkingLevel, INTERRUPTED_TEXT, SCHEMA_VERSION,
+    ProviderConfig, SectionedSettings, SessionSummary, SkillRow, SqliteStore, Store, ThinkingLevel,
+    INTERRUPTED_TEXT, SCHEMA_VERSION,
 };
 use mesa_proto::PROVIDER_IDS;
 
@@ -708,7 +708,10 @@ fn skills_crud_round_trips_metadata_without_a_body() {
 #[test]
 fn sectioned_settings_persist_and_clamp_concurrency() {
     let mut store = SqliteStore::open_in_memory().unwrap();
-    assert_eq!(store.sectioned_settings().unwrap(), SectionedSettings::default());
+    assert_eq!(
+        store.sectioned_settings().unwrap(),
+        SectionedSettings::default()
+    );
     let settings = SectionedSettings {
         enabled: true,
         concurrency: 99,

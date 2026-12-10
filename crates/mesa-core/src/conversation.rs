@@ -10,8 +10,7 @@ use std::path::Path;
 pub use mesa_proto::{
     AppearanceMode, ChatMessage, HarnessModelEntry, McpEnvEntry, McpServerConfig, McpTestResult,
     McpTransport, MessageRole, MessageStatus, ProjectSummary, ProviderConfig, SectionSummary,
-    SectionedRunSummary, SectionedSettings, SessionSummary, ThinkingLevel,
-    TurnCheckpointSummary,
+    SectionedRunSummary, SectionedSettings, SessionSummary, ThinkingLevel, TurnCheckpointSummary,
 };
 
 use crate::error::StoreError;

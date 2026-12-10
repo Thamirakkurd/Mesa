@@ -71,15 +71,17 @@ impl Session {
                 section_id,
                 title,
             } => self.edit_section_plan(&run_id, &section_id, &title).await,
-            ClientBody::DropSectionPlan {
-                run_id,
-                section_id,
-            } => self.drop_section_plan(&run_id, &section_id).await,
+            ClientBody::DropSectionPlan { run_id, section_id } => {
+                self.drop_section_plan(&run_id, &section_id).await
+            }
             ClientBody::ResolveSectionConflict {
                 run_id,
                 section_id,
                 strategy,
-            } => self.resolve_section_conflict(&run_id, &section_id, &strategy).await,
+            } => {
+                self.resolve_section_conflict(&run_id, &section_id, &strategy)
+                    .await
+            }
             _ => {}
         }
     }
@@ -241,7 +243,9 @@ impl Session {
                 run.status = SectionedRunStatus::Cancelled;
                 run.clone()
             };
-            self.conv(ConvCmd::UpsertSectionedRun { run: updated.clone() });
+            self.conv(ConvCmd::UpsertSectionedRun {
+                run: updated.clone(),
+            });
             self.emit_run(&updated).await;
             self.forget_run(run_id);
             self.emit_notice("sections", false, "All sections were dropped")
@@ -445,7 +449,8 @@ impl Session {
                 row.model_id = settings.fallback_model.clone();
             }
         }
-        self.spawn_section(job, &context, Some(settings.fallback_model.clone())).await;
+        self.spawn_section(job, &context, Some(settings.fallback_model.clone()))
+            .await;
         true
     }
 
@@ -642,8 +647,7 @@ impl Session {
     fn has_merge_conflicts(&self, run_id: &str) -> bool {
         self.section_runs.get(run_id).is_some_and(|run| {
             run.sections.iter().any(|row| {
-                row.status == SectionStatus::Failed
-                    && row.error.starts_with("merge conflict")
+                row.status == SectionStatus::Failed && row.error.starts_with("merge conflict")
             })
         })
     }
@@ -671,12 +675,7 @@ impl Session {
     }
 
     /// Resolve one conflicted section: `retry` re-merges, `drop` discards it.
-    async fn resolve_section_conflict(
-        &mut self,
-        run_id: &str,
-        section_id: &str,
-        strategy: &str,
-    ) {
+    async fn resolve_section_conflict(&mut self, run_id: &str, section_id: &str, strategy: &str) {
         let Some((git, repo_dir)) = self.section_git.get(run_id).cloned() else {
             self.emit_notice("sections", false, "Run is no longer live")
                 .await;

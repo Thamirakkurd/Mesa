@@ -269,8 +269,8 @@ fn RunCard(run: mesa_proto::SectionedRunSummary) -> Element {
 fn SectionRow(run_id: String, section: mesa_proto::SectionSummary, awaiting: bool) -> Element {
     let mut editing = use_signal(|| false);
     let mut draft = use_signal(|| section.title.clone());
-    let conflict = section.status == SectionStatus::Failed
-        && section.error.starts_with("merge conflict");
+    let conflict =
+        section.status == SectionStatus::Failed && section.error.starts_with("merge conflict");
     let section_id = section.id.clone();
     let edit_id = section.id.clone();
     let drop_id = section.id.clone();

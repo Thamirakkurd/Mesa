@@ -416,8 +416,8 @@ pub fn install_dex_bytes(data_dir: &Path, app_id: &str, bytes: &[u8]) -> Result<
 
 /// Import a user-picked `rish_shizuku.dex` from app-private staging.
 pub fn import_dex_file(data_dir: &Path, app_id: &str, source: &Path) -> Result<PathBuf, String> {
-    let bytes = std::fs::read(source)
-        .map_err(|err| format!("cannot read {}: {err}", source.display()))?;
+    let bytes =
+        std::fs::read(source).map_err(|err| format!("cannot read {}: {err}", source.display()))?;
     install_dex_bytes(data_dir, app_id, &bytes)
 }
 
@@ -536,8 +536,7 @@ mod tests {
     use super::{
         apk_asset_url, check_shizuku_status, dex_path, ensure_rish_script, ensure_shizuku_files,
         harden_dex_permissions, initial_status, install_dex_bytes, rish_path, valid_app_id,
-        verify_dex_permissions, HostRishRunner, RishFuture, RishOutput, RishRunner,
-        DEFAULT_APP_ID,
+        verify_dex_permissions, HostRishRunner, RishFuture, RishOutput, RishRunner, DEFAULT_APP_ID,
     };
 
     fn write_dex(path: &std::path::Path) {
@@ -696,7 +695,10 @@ mod tests {
         let dex = install_dex_bytes(dir.path(), DEFAULT_APP_ID, b"dex\n035\x00payload")
             .expect("install dex");
         assert_eq!(dex, dex_path(dir.path()));
-        let mode = std::fs::metadata(&dex).expect("metadata").permissions().mode();
+        let mode = std::fs::metadata(&dex)
+            .expect("metadata")
+            .permissions()
+            .mode();
         assert_eq!(mode & 0o777, 0o400);
         let script = std::fs::read_to_string(rish_path(dir.path())).expect("script");
         assert!(script.contains("RISH_APPLICATION_ID=com.thamir.mesa"));
@@ -727,7 +729,10 @@ mod tests {
             {"name":"shizuku-13.5.2.apk","browser_download_url":"https://x/shizuku.apk"},
             {"name":"other.apk","browser_download_url":"https://x/other.apk"}
         ]}"#;
-        assert_eq!(apk_asset_url(json).as_deref(), Some("https://x/shizuku.apk"));
+        assert_eq!(
+            apk_asset_url(json).as_deref(),
+            Some("https://x/shizuku.apk")
+        );
         assert_eq!(apk_asset_url(r#"{"assets":[]}"#), None);
     }
 

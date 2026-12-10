@@ -46,7 +46,10 @@ pub fn parse_repos(body: &str) -> Result<Vec<GitHubRepo>, String> {
             .get("clone_url")
             .and_then(Value::as_str)
             .filter(|url| !url.trim().is_empty())
-            .map_or_else(|| format!("https://github.com/{full_name}.git"), str::to_owned);
+            .map_or_else(
+                || format!("https://github.com/{full_name}.git"),
+                str::to_owned,
+            );
         repos.push(GitHubRepo {
             full_name: full_name.to_owned(),
             private: entry

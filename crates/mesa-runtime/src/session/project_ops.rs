@@ -226,7 +226,10 @@ pub(super) fn sanitize_clone_url(raw: &str) -> Option<String> {
     let host = authority.rsplit('@').next().unwrap_or(authority);
     let host_and_path = format!("{host}{path}");
     let cleaned = format!("https://{host_and_path}");
-    cleaned.strip_prefix("https://")?.contains('.').then_some(cleaned)
+    cleaned
+        .strip_prefix("https://")?
+        .contains('.')
+        .then_some(cleaned)
 }
 
 /// Starter files for the template flow; each template stays a few plain files.
@@ -247,7 +250,10 @@ fn scaffold_template(dir: &Path, template: &str, name: &str) -> io::Result<()> {
                     "[package]\nname = \"{package}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"
                 ),
             )?;
-            write("src/main.rs", "fn main() { println!(\"Hello from Mesa\"); }\n")?;
+            write(
+                "src/main.rs",
+                "fn main() { println!(\"Hello from Mesa\"); }\n",
+            )?;
         }
         "android" => {
             write(
@@ -272,7 +278,11 @@ impl Session {
     pub(super) async fn on_project_create_command(&mut self, body: ClientBody) {
         match body {
             ClientBody::CreateQuickProject => {
-                if self.create_project_inner("Quick project".to_owned()).await.is_some() {
+                if self
+                    .create_project_inner("Quick project".to_owned())
+                    .await
+                    .is_some()
+                {
                     self.sync_mcp_configs().await;
                     self.send_app_snapshot().await;
                 }
@@ -293,7 +303,8 @@ impl Session {
                     .filter(|part| !part.is_empty())
                     .unwrap_or("repo")
                     .to_owned();
-                self.clone_into_new_project(name, clone_url, default_branch).await;
+                self.clone_into_new_project(name, clone_url, default_branch)
+                    .await;
             }
             ClientBody::ListGitHubRepos => {
                 if self.shared.has_provider_key("git_pat") {
@@ -325,18 +336,20 @@ impl Session {
         };
         let dir = self.shared.workspace_root().join(&summary.root_path);
         let display = summary.name.clone();
-        let scaffolded = tokio::task::spawn_blocking(move || {
-            scaffold_template(&dir, &template, &display)
-        })
-        .await;
+        let scaffolded =
+            tokio::task::spawn_blocking(move || scaffold_template(&dir, &template, &display)).await;
         match scaffolded {
             Ok(Ok(())) => {
                 self.sync_mcp_configs().await;
                 self.send_app_snapshot().await;
             }
             Ok(Err(err)) => {
-                self.emit_notice("projects", false, format!("Template scaffold failed: {err}"))
-                    .await;
+                self.emit_notice(
+                    "projects",
+                    false,
+                    format!("Template scaffold failed: {err}"),
+                )
+                .await;
             }
             Err(_) => {
                 self.emit_notice("projects", false, "Template scaffold task failed")
@@ -395,7 +408,8 @@ impl Session {
             return;
         };
         let name = repo_name_from_url(&clean);
-        self.clone_into_new_project(name, clean, "main".to_owned()).await;
+        self.clone_into_new_project(name, clean, "main".to_owned())
+            .await;
     }
 
     /// Shared tail: create/select the project, remember the remote, clone.
@@ -414,7 +428,8 @@ impl Session {
             branch,
         });
         self.send_app_snapshot().await;
-        self.git_command(summary.id, GitOp::Clone { url: clean }).await;
+        self.git_command(summary.id, GitOp::Clone { url: clean })
+            .await;
     }
 
     /// Fetch `/user` + `/user/repos` off-actor with the vault token.
@@ -481,15 +496,15 @@ impl Session {
         let writer_tx = self.writer_tx.clone();
         tokio::spawn(async move {
             let (flow, device_code, interval) = match github::request_device_code(&client).await {
-                    Ok(parts) => parts,
-                    Err(err) => {
-                        let _ = tx.send(AuxEvent::GitHubReposFetched {
-                            username: String::new(),
-                            result: Err(err),
-                        });
-                        return;
-                    }
-                };
+                Ok(parts) => parts,
+                Err(err) => {
+                    let _ = tx.send(AuxEvent::GitHubReposFetched {
+                        username: String::new(),
+                        result: Err(err),
+                    });
+                    return;
+                }
+            };
             let _ = tx.send(AuxEvent::GitHubDeviceFlow(flow));
             match github::poll_device_token(&client, &device_code, interval).await {
                 Ok(token) => {

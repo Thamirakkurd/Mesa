@@ -113,11 +113,10 @@ fn add_attachment_names_column(tx: &Transaction<'_>) -> Result<(), StoreError> {
 
 /// Fail the migration when the V12 rebuild left any FK violation behind.
 fn verify_foreign_keys(conn: &Connection) -> Result<(), StoreError> {
-    let violations: i64 = conn.query_row(
-        "SELECT count(*) FROM pragma_foreign_key_check",
-        [],
-        |row| row.get(0),
-    )?;
+    let violations: i64 =
+        conn.query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |row| {
+            row.get(0)
+        })?;
     if violations != 0 {
         return Err(StoreError::Corrupt(format!(
             "foreign_key_check reported {violations} violations after V12"
