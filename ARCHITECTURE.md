@@ -44,8 +44,8 @@ WebView storage. See [`docs/PHASE1.md`](docs/PHASE1.md) for the on-device runboo
   SHA-256 before any install. Release assets are `mesa-arm64.apk` and
   `SHA256SUMS.txt`; the body carries a `mesa-version-code:` marker. The updater
   compares version codes only, never prereleases.
-- `harness/` — managed native CLI harnesses (`agy`, `claude`) running inside the
-  Ubuntu 24.04 PRoot rootfs. `spec.rs` now holds install/login scripts, binary
+- `harness/` — managed native CLI harnesses (`agy`, `claude`; `dsh` joins in
+  §5) running inside the Ubuntu 24.04 PRoot rootfs. `spec.rs` now holds install/login scripts, binary
   names and the version sentinel only; credential probes moved to `auth.rs`,
   which does name/size-only discovery and a bounded `oauthAccount` presence
   check (never token extraction). `guest_path.rs` resolves guest-absolute binary
@@ -239,3 +239,248 @@ before closing the login PTY cleanly.
 `\r`) and `HarnessLog.screen`, so `mesa-ui` keeps only the newest replacement
 frame per harness in **Setup log** and shows a subtle `unverified` tag beside
 picker rows.
+
+---
+
+## 5. Phase 3B additions (user-authorized scope change)
+
+Baseline `3d72109`. The user explicitly authorized bringing **Orchestrator
+Mode**, the **API agentic tool loop** and **Table Mode** into scope; this
+supersedes the Phase 3A "no tool loop / no orchestrator of its own" statement
+in §2 and the older exclusions in `AGENTS.md`. Everything below stays in Rust
+(`mesa-core` / `mesa-proto` / `mesa-runtime` / `mesa-ui`): zero new business
+logic, HTTP clients or parsers in Kotlin/Java, crate boundaries and the
+`WebMessagePort`-only transport are unchanged, and `mesa-core` stays
+synchronous and FFI-free. The full runbook and CI verification matrix live in
+[`docs/PHASE3B.md`](docs/PHASE3B.md).
+
+### Workspace context + API agentic tool loop (`mesa-runtime`)
+
+- Whenever the active project is not `General`, every direct-API turn
+  (OpenAI-compatible/OpenRouter, Anthropic, Gemini, OpenCode Go) is preceded
+  by a concise system workspace block: project name, guest cwd
+  `/workspace/<project>`, git remote URL, current branch, bounded
+  `git status --short`, and a bounded top-level directory listing
+  (`generation/workspace_ctx.rs`: `collect_workspace_context` /
+  `render_workspace_block`). Credentials embedded in remote URLs are stripped
+  before rendering; collection failures degrade to a partial block, never a
+  failed turn.
+- The generation engine runs a bounded tool loop (`MAX_TOOL_ITERATIONS = 15`,
+  `provider/tool_loop.rs` + `provider/tools.rs`) over PRoot-confined tools:
+  `list_dir`, `read_file`, `grep_search` always; `write_file`, `edit_file`,
+  `run_command` only when the turn is not read-only; plus enabled MCP tools
+  (including `mesa-pilot` when Shizuku is connected). Every path is confined
+  to `/workspace/<project>` and every tool output is truncated to 32 KiB on a
+  char boundary. Tool calls stream live; the loop stops cleanly at the cap
+  with an explicit stopped note. If a provider rejects `tools` with HTTP 400,
+  the turn retries exactly once without `tools` (keeping the workspace system
+  block) — the 400 fallback spends no iteration and fires at most once.
+
+### Live `agy` models, `XHigh`, draft preservation
+
+- `COLUMNS=200 agy models` runs with the full guest `PATH`
+  (`/root/.local/bin` first) and ANSI stripping, under a bounded timeout, on
+  startup when the `harness_models` cache is empty, on **Refresh**, and after
+  sign-in. `parse_agy_models_output` folds `<base>-low|medium|high|xhigh`
+  slugs into one picker entry per base model — the verified bases are
+  `Gemini 4 Neon`, `Gemini 4 Carbon`, `Gemini 4 Hydrogen`, `Claude Opus 5.5`,
+  `Claude Sonnet 5.5` and `Orchestrator` — and `XHigh` is offered only for
+  bases with a real `-xhigh` slug (e.g. `gemini-4-neon-xhigh`,
+  `gemini-4-hydrogen-xhigh`). Results persist to SQLite `harness_models` in
+  CLI order and broadcast to `mesa-ui` immediately.
+- A finished assistant stream never wipes unsent composer text; the draft is
+  cleared only by explicit **Send**, **Queue** or **Steer**.
+
+### Orchestrator Mode (4 pipelines, Auto-fix, Read-only, role pickers)
+
+Sectioned Mode is renamed/promoted to **Orchestrator Mode** in the UI; the
+internal `SectionedSettings` / `sectioned_settings` / `sectioned_*` names are
+retained to limit churn. Single Agent remains clean (zero orchestrator
+clutter) and the composer mode toggle is synced strictly with the
+Orchestrator screen state. The four selectable pipelines
+(`OrchestratorPipeline`, persisted labels in parentheses) are:
+
+1. **Executor + Review** (`executor_review`): Executor implements → Reviewer
+   audits the actual diff/output in a fresh context.
+2. **Planner + Executor** (`planner_executor`): Planner inspects and plans →
+   Plan Approval pause (unless `Auto-run` is ON) → Executor executes.
+3. **Planner + Executor + Reviewer** (`planner_executor_reviewer`): plan →
+   (optional approval) → execute → review in a fresh context.
+4. **Sectioned / Parallel Blind Worktrees** (`sectioned`, the persisted
+   default): Planner splits independent JSON sections → (optional approval)
+   → up to `parallel_concurrency` (default 3, clamped `1..=6`) isolated
+   blind subagents in dedicated `git worktree` branches
+   (`mesa/<run-id>/sec-<n>`, zero shared chat history) → optional per-section
+   / post-merge Reviewer → deterministic `git merge --no-ff` (0 LLM tokens on
+   a clean merge; `git merge --abort` + pause-and-notify on conflict, with a
+   1-shot hunk-only AI resolver option).
+
+- **Auto-fix** (applies whenever a Reviewer runs): when ON and the Reviewer
+  flags blocking issues, Mesa launches the Executor (or the dedicated Fixer
+  role model when Role Routing is enabled) with only the structured issue
+  list + relevant diff hunks, applies fixes, re-runs verification and returns
+  to the Reviewer until approval or `max_fix_cycles` (default 2, clamped
+  `1..=5`) is exhausted.
+- **Read-only** (global Orchestrator safety switch; also the per-turn API
+  tool gate): every agent in the pipeline runs read-only — zero file writes,
+  zero worktree writes/merges. Enforcement is per harness/tool surface through
+  the single translation table in `harness/permissions.rs` (canonical Mesa
+  modes `plan` / `accept-edits` / `auto`): `agy` → `--mode=plan`; `claude` →
+  `--permission-mode plan`; `dsh` → `--permission-mode read-only`; direct-API
+  providers receive only `list_dir` / `read_file` / `grep_search` (mutating
+  tools are omitted from the schema entirely). Read-only overrides any
+  selected permission mode.
+- **Role Routing & Quota Fallback pickers** are populated for Planner,
+  Executor / Parallel Executors, Reviewer, Fixer (Auto-fix / conflict) and
+  Quota Fallback: `Default (active chat model)` plus every usable model from
+  configured API providers and every ready CLI harness (`AGY` grouped models,
+  `CLAUDE`, `DEEPSEEK`). Selections persist in SQLite (schema V13, below) and
+  are enforced during runs, including automatic failover to the Quota
+  Fallback model on `429` / quota exhaustion.
+
+### Table Mode (`مێزە`) — multi-model roundtable
+
+Table Mode sits alongside Single Agent and Orchestrator Mode (Drawer +
+composer mode pill):
+
+- **Seat picker:** 2–5 seats (`TABLE_MIN_SEATS`/`TABLE_MAX_SEATS`) from any
+  mix of ready CLI harnesses (`AGY`, `CLAUDE`, `DEEPSEEK`) and configured API
+  providers, plus a designated **Chair** (`TableSeatRef`; blank/invalid chairs
+  are rejected at validation).
+- **Read-only workspace context:** optional toggle, ON by default inside a
+  project, giving every seat read-only repo context without file modification.
+- **Round 1 (blind parallel):** the prompt is dispatched to all seats
+  simultaneously in isolated sessions; each seat's card streams live.
+- **Round 2 (cross-critique, optional toggle):** every seat receives the
+  labelled Round 1 responses of the other seats to surface flaws, edge cases
+  and disagreements.
+- **Chair synthesis & handoff:** the Chair distils consensus, unresolved
+  trade-offs and a recommended spec/decision, with 1-tap **Send to
+  Orchestrator** and **Send to Chat** handoffs (`TableHandoff`).
+
+### Schema V13 / V14 (`SCHEMA_VERSION = 14`)
+
+`mesa-core` migrations replay in order, each in its own transaction stamping
+its `user_version` (see `sqlite/migrate.rs`); no secret value is persisted by
+either new version.
+
+- **V13 — Orchestrator Mode controls.** Ten columns are added to the singleton
+  `sectioned_settings` row, each only when missing (`pragma_table_info`), so a
+  replay against a newer file cannot fail on a duplicate column (the V10/V12
+  pattern; `MIGRATION_V13` itself is a comment-only no-op):
+  `pipeline TEXT NOT NULL DEFAULT 'sectioned'`,
+  `auto_fix INTEGER NOT NULL DEFAULT 0`,
+  `max_fix_cycles INTEGER NOT NULL DEFAULT 2`,
+  `read_only INTEGER NOT NULL DEFAULT 0`,
+  `parallel_concurrency INTEGER NOT NULL DEFAULT 3`, and five nullable role
+  columns `role_planner` / `role_executor` / `role_reviewer` / `role_fixer` /
+  `role_quota_fallback` (`NULL` = "Default (active chat model)"). Freshly
+  added columns are backfilled in the same transaction from the legacy V12
+  columns: `parallel_concurrency ← concurrency`, and each role ← its legacy
+  `*_model` string via `NULLIF(..., '')`. Proto-side `normalized()` clamps
+  `parallel_concurrency` to `1..=6` and `max_fix_cycles` to `1..=5` and keeps
+  the legacy mirror fields in sync; new code mutates only the canonical
+  fields.
+- **V14 — Table Mode runs and seats.**
+  `table_runs(id TEXT PK, session_id, prompt, chair_provider_id,
+  chair_model_id, read_only_ctx INTEGER DEFAULT 1, cross_critique INTEGER
+  DEFAULT 0, status TEXT DEFAULT 'running', synthesis, created_at_ms)` with
+  index `table_runs_session(session_id, created_at_ms)`;
+  `table_seats(id TEXT PK, run_id FK → table_runs ON DELETE CASCADE,
+  session_id, seat_index, label, provider_id, model_id, round DEFAULT 1,
+  content, error, status DEFAULT 'pending', created_at_ms,
+  UNIQUE(run_id, seat_index))` with index
+  `table_seats_run(run_id, seat_index)`. Runs replay into `AppSnapshot` and
+  onto cold-start conversation state; seat content is the settled Round 1 /
+  Round 2 text, with live deltas carried separately over the Control lane.
+
+### DeepSeek `dsh` harness (third CLI harness) + one-tap CLI updates
+
+`DEEPSEEK` (`cli-deepseek`, slugs `deepseek` / `dsh` / `cli-dsh`) joins `AGY`
+and `CLAUDE` as a first-class harness in Providers & Models, the top model
+dropdown, Orchestrator Mode and Table Mode (`HarnessId::Deepseek`,
+`HARNESS_PROVIDER_IDS`).
+
+- **Install:** Node `>=22.19` (NodeSource `setup_24.x`, behind the serialized
+  guest-jobs mutex) if missing, then
+  `npm install -g @deepseek-ai/dsh@latest`, symlink
+  `/usr/local/bin/dsh → /root/.local/bin/dsh`, verify `dsh --version`.
+- **Auth/config:** the key and optional base URL live only in the
+  AndroidKeyStore vault slots `deepseek` / `deepseek_base_url`
+  (`SECRET_IDS`; default base `https://api.deepseek.com`). Rust materialises
+  `<rootfs>/root/.dsh/.credentials.yaml` at mode `0600` from the vault and
+  clears it on sign-out; the value is never in SQLite, logs or JS/WebView
+  storage and is never echoed to the UI. Runs pin
+  `DSH_HOME=/root/.dsh` and `DSH_TELEMETRY_DISABLED=1` (telemetry off by
+  default). Presence of the credentials file is the signed-in signal — Mesa
+  never reads a harness OAuth token (none exists for `dsh`; auth is the
+  API-key file above).
+- **Headless execution:** `dsh --profile headless "<prompt>"` in the active
+  `/workspace/<project>`, model passed only for a non-empty/non-`default`
+  override, permission policy via `--permission-mode` (`plan` → `read-only`,
+  `accept-edits` → `workspace-write`, `auto` → `danger-full-access`; the
+  Orchestrator Read-only switch forces `read-only`). There is no known `dsh`
+  resume flag, so stored CLI session ids are ignored for `dsh`; a clean exit
+  counts as done (the headless profile may never emit a `result` event), and
+  real exit codes + stderr tail surface on failure.
+- **Models & MCP:** models are discovered from `~/.dsh/settings.yaml`
+  (`model:` scalar / `models:` list, tolerant of YAML and JSON) falling back
+  to the shipped defaults `deepseek-v4-pro` and `deepseek-v4-flash` (thinking
+  / effort via the canonical tiers). Enabled MCP servers (including
+  `mesa-pilot`) sync into `root/.dsh/settings.yaml` as JSON (a YAML superset);
+  a pre-existing non-JSON YAML settings document is preserved untouched.
+- **One-tap updates** (Providers & Models, next to **Refresh**, with a live
+  log and automatic post-update `--version` + model-list refresh; version
+  status on Refresh is non-blocking): `agy update` (clean-reinstall fallback
+  via `curl -fsSL https://antigravity.google/cli/install.sh | bash` + symlink
+  refresh if the update fails on a stale lock/broken binary); `claude update`
+  for native installs or `npm install -g @anthropic-ai/claude-code@latest`
+  for npm installs (+ symlink refresh); `npm install -g
+  @deepseek-ai/dsh@latest` for `dsh` (+ symlink refresh). All stay behind the
+  serialized `GuestJobs` mutex with the unified guest `PATH`/`HOME` (§4).
+
+### In-app updater hardening (supersedes §3 fallback details)
+
+- Every GitHub Releases API request (`mesa-runtime/src/update/`) carries
+  `Authorization: Bearer <github_token>` (the token saved in AndroidKeyStore
+  from GitHub Device Login / PAT), `Accept: application/vnd.github+json` and
+  `User-Agent: Mesa-Android`. Version comparison is by version code only.
+- Discovery queries `GET /repos/Thamirakkurd/Mesa/releases/latest`; on `404`
+  (prerelease-only / private-repo edge cases) it falls back to
+  `GET /repos/Thamirakkurd/Mesa/releases?per_page=10` and selects the newest
+  non-draft release carrying an ARM64 APK matching the running flavor
+  (`mesa-arm64.apk` for `com.thamir.mesa`, `mesa-dev-arm64.apk` for
+  `com.thamir.mesa.dev`). (The §3 hotfix text recording `per_page=1` is
+  historical; `per_page=10` + flavor selection is current.)
+- **Private-repo asset download:** the APK is fetched from the GitHub API
+  asset URL (`asset.url`, never `browser_download_url`) with
+  `Accept: application/octet-stream`; the custom `reqwest` redirect policy
+  strips `Authorization` on cross-origin redirects (GitHub redirects to
+  `objects.githubusercontent.com` / S3, which rejects a forwarded Bearer with
+  `400`/`403`), so the token only ever reaches `api.github.com`. The
+  downloaded bytes are verified against `SHA256SUMS.txt` when present in the
+  release, saved to app-private cache, and handed to the minimal Kotlin
+  `PackageInstaller` / `FileProvider` shim — the only Android-side logic. If
+  `canRequestPackageInstalls()` is false the shim opens
+  `ACTION_MANAGE_UNKNOWN_APP_SOURCES` for Mesa with a clear prompt. Progress
+  is staged (`Checking…` → `Downloading X / Y MB` → `Verifying SHA-256` →
+  `Installing`) with exact HTTP/OS error details surfaced on failure.
+
+### Invariants carried forward
+
+- `mesa-core` remains synchronous-only (zero `tokio` / `reqwest` / `jni` /
+  `mesa-runtime`; CI purity gate unchanged); `reqwest` appears only in
+  `mesa-runtime` with pure-Rust TLS; `mesa-ui` still never depends on
+  `mesa-core`. Orchestrator/Table settings and run rows persist only
+  non-secret ids, labels and content — never keys, tokens or codes.
+- No WebSocket / `127.0.0.1` fallback and no cleartext
+  `network_security_config` were added; `Transport` stays `WebMessagePort`.
+  No skills registry and no full Files/Skills screens were added. Google
+  sign-in for Gemini remains removed (API-key provider only).
+- CI must pass the Phase 3B verification matrix in
+  [`docs/PHASE3B.md`](docs/PHASE3B.md): workspace tests for the workspace
+  block + tool schemas + 400 fallback, the `COLUMNS=200 agy models` parser,
+  all four pipelines + Auto-fix termination + Read-only enforcement, Table
+  Mode rounds/handoff, updater fallback/redirect/SHA-256, and CLI-update /
+  `dsh` argv builders — plus fmt/clippy `-D warnings`, the core-purity gate,
+  `cargo deny`, 16 KB alignment and signed flavor APK publication.
