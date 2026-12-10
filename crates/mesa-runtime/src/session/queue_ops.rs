@@ -198,14 +198,17 @@ impl Session {
     /// Start one queued turn through the normal generation path.
     async fn dispatch_turn(&mut self, turn: QueuedTurn) {
         self.pending_turn_attachments = turn.attachments;
-        self.on_send_user_message(
+        // Boxed: the send path can fail back into `drain_session` (via
+        // `fail_without_key`), which dispatches the next turn - an async
+        // recursion cycle that needs indirection.
+        let send = Box::pin(self.on_send_user_message(
             turn.session_id,
             turn.text,
             turn.provider_id,
             turn.model_id,
             turn.thinking_level,
-        )
-        .await;
+        ));
+        send.await;
         self.pending_turn_attachments.clear();
     }
 
