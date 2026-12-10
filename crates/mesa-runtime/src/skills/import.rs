@@ -222,7 +222,7 @@ fn is_api_github(url: &str) -> bool {
         return false;
     }
     let end = rest
-        .find(|ch: char| matches!(ch, '/' | '?' | ':'))
+        .find(['/', '?', ':'])
         .unwrap_or(rest.len());
     let authority = &rest[..end];
     authority.eq_ignore_ascii_case("api.github.com")
@@ -409,14 +409,14 @@ mod tests {
             name: "Demo".to_string(),
             body: "Use demo rules.".to_string(),
         };
-        let expanded = expand_invoked_skills("please /demo now", &[skill.clone()]);
+        let expanded = expand_invoked_skills("please /demo now", std::slice::from_ref(&skill));
         assert_eq!(
             expanded,
             "<skill name=\"Demo\">\nUse demo rules.\n</skill>\nplease /demo now",
         );
         let unrelated = "no skill mentioned here";
         assert_eq!(
-            expand_invoked_skills(unrelated, &[skill.clone()]),
+            expand_invoked_skills(unrelated, std::slice::from_ref(&skill)),
             unrelated
         );
         let longer = InvokableSkill {

@@ -18,6 +18,7 @@ const UA: &str = "mesa-android/0.1";
 
 /// Result of a release lookup: a usable release, or no published releases.
 #[derive(Debug, PartialEq, Eq)]
+#[allow(clippy::large_enum_variant)]
 pub enum ReleaseLookup {
     Found(ReleaseInfo),
     NoReleases,

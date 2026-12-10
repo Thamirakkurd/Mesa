@@ -127,7 +127,7 @@ fn sync_target(
     }
     let mut managed_now: BTreeSet<&str> = BTreeSet::new();
     for server in servers {
-        entries.insert(server.name.clone(), server_json(*server, secrets)?);
+        entries.insert(server.name.clone(), server_json(server, secrets)?);
         managed_now.insert(server.name.as_str());
     }
     let object = document

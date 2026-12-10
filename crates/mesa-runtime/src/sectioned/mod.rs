@@ -180,12 +180,12 @@ mod tests {
             output: "ok".to_owned(),
             ..SectionSummary::default()
         };
-        assert!(!all_terminal(&[section.clone()]));
+        assert!(!all_terminal(std::slice::from_ref(&section)));
         let done = SectionSummary {
             status: SectionStatus::Completed,
             ..section
         };
-        assert!(all_terminal(&[done.clone()]));
+        assert!(all_terminal(std::slice::from_ref(&done)));
         assert_eq!(merge_sections(&[done]), "## Review\n\nok");
     }
 }

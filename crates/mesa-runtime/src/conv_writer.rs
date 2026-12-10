@@ -21,6 +21,9 @@ pub struct GenerationContext {
     pub skills: Vec<SkillRow>,
 }
 
+/// Exact `(pre_ref, post_ref, project_id)` tuple read for one checkpoint.
+pub type CheckpointRefs = (String, String, String);
+
 /// Commands drained by the writer thread for the Phase 1 app state.
 pub enum ConvCmd {
     CreateSession(SessionSummary),
@@ -155,7 +158,7 @@ pub enum ConvCmd {
     /// Read the exact pre/post refs needed to revert or diff one turn.
     LoadCheckpointRefs {
         message_id: String,
-        reply: oneshot::Sender<Result<Option<(String, String, String)>, StoreError>>,
+        reply: oneshot::Sender<Result<Option<CheckpointRefs>, StoreError>>,
     },
     /// Mark one checkpoint reverted after a successful restore.
     MarkCheckpointReverted {
