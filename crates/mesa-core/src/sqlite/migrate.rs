@@ -5,22 +5,23 @@
 //! conversation tables, V7 caches CLI model discovery, V8 seeds the unified
 //! MCP server registry, V9 adds the `SKILL.md` skills metadata table, V10
 //! adds per-turn Git checkpoints, V11 adds parallel sectioned runs, V12
-//! adds the `xhigh` thinking tier plus persisted sectioned settings and V13
-//! adds the Orchestrator Mode pipeline controls to those settings.
+//! adds the `xhigh` thinking tier plus persisted sectioned settings, V13
+//! adds the Orchestrator Mode pipeline controls to those settings and V14
+//! adds Table Mode runs and seats.
 
 use rusqlite::{Connection, OptionalExtension, Transaction};
 
 use crate::error::StoreError;
 
 use super::schema::{
-    MIGRATION_V1, MIGRATION_V10, MIGRATION_V11, MIGRATION_V12, MIGRATION_V13, MIGRATION_V2,
-    MIGRATION_V3, MIGRATION_V4, MIGRATION_V5, MIGRATION_V6, MIGRATION_V7, MIGRATION_V8,
-    MIGRATION_V9,
+    MIGRATION_V1, MIGRATION_V10, MIGRATION_V11, MIGRATION_V12, MIGRATION_V13, MIGRATION_V14,
+    MIGRATION_V2, MIGRATION_V3, MIGRATION_V4, MIGRATION_V5, MIGRATION_V6, MIGRATION_V7,
+    MIGRATION_V8, MIGRATION_V9,
 };
 use super::SqliteStore;
 
 /// Current on-disk schema version.
-pub const SCHEMA_VERSION: i64 = 13;
+pub const SCHEMA_VERSION: i64 = 14;
 
 /// Read the persisted `user_version`, treating a missing value as `0`.
 fn user_version(conn: &Connection) -> Result<i64, StoreError> {
@@ -51,6 +52,7 @@ pub(super) fn migrate(conn: &Connection) -> Result<(), StoreError> {
         (11_i64, MIGRATION_V11),
         (12_i64, MIGRATION_V12),
         (13_i64, MIGRATION_V13),
+        (14_i64, MIGRATION_V14),
     ] {
         if user_version(conn)? < version {
             // V12 rebuilds `sessions`, which `messages` references: disabling

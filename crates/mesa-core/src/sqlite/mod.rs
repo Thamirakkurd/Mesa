@@ -16,6 +16,7 @@ mod sectioned;
 mod sessions;
 mod skills;
 mod snapshot;
+mod table;
 
 use std::path::Path;
 
@@ -26,8 +27,8 @@ use crate::clock::now_ms;
 use crate::conversation::{
     AppData, AppearanceMode, ChatMessage, ConversationStore, HarnessModelEntry, HarnessPrefRow,
     McpServerConfig, MessageFinal, MessagePageData, ProjectSummary, ProviderConfig, SectionSummary,
-    SectionedRunSummary, SectionedSettings, SessionSummary, SkillRow, ThinkingLevel,
-    TurnCheckpointSummary,
+    SectionedRunSummary, SectionedSettings, SessionSummary, SkillRow, TableRunSummary,
+    TableSeatSummary, ThinkingLevel, TurnCheckpointSummary,
 };
 use crate::error::StoreError;
 use crate::proc_event::{ProcEvent, ProcEventKind};
@@ -545,5 +546,21 @@ impl ConversationStore for SqliteStore {
 
     fn set_sectioned_settings(&mut self, settings: &SectionedSettings) -> Result<(), StoreError> {
         self.set_sectioned_settings_impl(settings)
+    }
+
+    fn upsert_table_run(
+        &mut self,
+        run: &TableRunSummary,
+        created_at_ms: u64,
+    ) -> Result<(), StoreError> {
+        self.upsert_table_run_impl(run, created_at_ms)
+    }
+
+    fn upsert_table_seat(&mut self, seat: &TableSeatSummary) -> Result<(), StoreError> {
+        self.upsert_table_seat_impl(seat)
+    }
+
+    fn list_table_runs(&self, session_id: &str) -> Result<Vec<TableRunSummary>, StoreError> {
+        self.list_table_runs_impl(session_id)
     }
 }

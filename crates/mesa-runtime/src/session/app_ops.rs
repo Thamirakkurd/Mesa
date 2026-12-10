@@ -68,6 +68,7 @@ impl Session {
             auto_commit_global: data.auto_commit_global,
             checkpoints: data.checkpoints,
             sectioned_runs: data.sectioned_runs,
+            table_runs: data.table_runs,
             sectioned_settings: self.sectioned_settings.clone(),
             github_username: self.github_username.clone(),
             github_device_flow_available: !crate::github::GITHUB_CLIENT_ID.trim().is_empty(),
@@ -193,6 +194,11 @@ impl Session {
             | ClientBody::DropSectionPlan { .. }
             | ClientBody::ResolveSectionConflict { .. }) => {
                 self.on_section_command(command).await;
+            }
+            command @ (ClientBody::StartTableTurn { .. }
+            | ClientBody::CancelTableRun { .. }
+            | ClientBody::TableHandoff { .. }) => {
+                self.on_table_command(command).await;
             }
             other => self.on_conversation_command(other).await,
         }

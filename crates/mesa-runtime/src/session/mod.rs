@@ -21,6 +21,7 @@ mod queue_ops;
 mod section_ops;
 mod shell_ops;
 mod skill_ops;
+mod table_ops;
 mod tools_ops;
 mod ubuntu_ops;
 mod update_ops;
@@ -168,6 +169,10 @@ pub struct Session {
     section_fallback_used: HashSet<String>,
     /// Persisted sectioned-mode controls mirrored into every snapshot.
     sectioned_settings: SectionedSettings,
+    /// Table Mode runs (live and just-finished) keyed by run id.
+    table_runs: HashMap<String, mesa_proto::TableRunSummary>,
+    /// Spawn inputs retained per live table run.
+    table_contexts: HashMap<String, table_ops::TableContext>,
     /// Connected GitHub login mirrored from `app_meta` (never a token).
     github_username: String,
     /// Latest Shizuku/`mesa-pilot` bridge status.
@@ -315,6 +320,8 @@ pub(super) struct LiveGen {
     pub(super) checkpoint: Option<PendingCheckpoint>,
     /// Set when this generation belongs to a parallel sectioned turn.
     pub(super) section_run_id: Option<String>,
+    /// Set when this generation is one seat (or the Chair) of a table run.
+    pub(super) table_run_id: Option<String>,
     pub(super) content: String,
     pub(super) thinking: String,
     pub(super) pending_text: String,
@@ -381,6 +388,8 @@ impl Session {
             section_jobs: HashMap::new(),
             section_fallback_used: HashSet::new(),
             sectioned_settings: SectionedSettings::default(),
+            table_runs: HashMap::new(),
+            table_contexts: HashMap::new(),
             github_username: String::new(),
             shizuku,
             pilot_active,

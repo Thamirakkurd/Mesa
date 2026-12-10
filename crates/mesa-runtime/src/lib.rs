@@ -35,6 +35,7 @@ pub mod shared;
 pub mod shell;
 pub mod skills;
 pub mod stats;
+pub mod table;
 pub mod transport;
 pub mod ubuntu;
 pub mod update;

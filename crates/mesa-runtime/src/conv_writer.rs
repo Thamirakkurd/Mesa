@@ -7,8 +7,8 @@
 use mesa_core::{
     now_ms, AppData, AppearanceMode, ChatMessage, ConversationStore, HarnessModelEntry,
     HarnessPrefRow, McpServerConfig, MessageFinal, MessagePageData, ProjectSummary, ProviderConfig,
-    SectionSummary, SectionedRunSummary, SectionedSettings, SessionSummary, SkillRow, StoreError,
-    ThinkingLevel, TurnCheckpointSummary,
+    SectionSummary, SectionedRunSummary, SectionedSettings, SessionSummary, SkillRow,
+    TableRunSummary, TableSeatSummary, StoreError, ThinkingLevel, TurnCheckpointSummary,
 };
 use tokio::sync::oneshot;
 
@@ -186,6 +186,14 @@ pub enum ConvCmd {
     /// Read the sectioned-mode controls.
     LoadSectionedSettings {
         reply: oneshot::Sender<Result<SectionedSettings, StoreError>>,
+    },
+    /// Persist one table run row.
+    UpsertTableRun {
+        run: TableRunSummary,
+    },
+    /// Persist one table seat row.
+    UpsertTableSeat {
+        seat: TableSeatSummary,
     },
     /// Remember a project's git remote and default branch after a clone.
     UpdateProjectGit {
@@ -376,6 +384,13 @@ fn handle_conv_checkpoints<S: ConversationStore>(store: &mut S, cmd: ConvCmd) {
             if reply.send(result).is_err() {
                 log::debug!("sectioned settings receiver was dropped");
             }
+        }
+        ConvCmd::UpsertTableRun { run } => {
+            let created = run.created_at_ms;
+            log_err("table run save", store.upsert_table_run(&run, created));
+        }
+        ConvCmd::UpsertTableSeat { seat } => {
+            log_err("table seat save", store.upsert_table_seat(&seat));
         }
         ConvCmd::UpdateProjectGit { id, remote, branch } => {
             log_err(

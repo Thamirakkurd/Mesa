@@ -10,7 +10,8 @@ use std::path::Path;
 pub use mesa_proto::{
     AppearanceMode, ChatMessage, HarnessModelEntry, McpEnvEntry, McpServerConfig, McpTestResult,
     McpTransport, MessageRole, MessageStatus, ProjectSummary, ProviderConfig, SectionSummary,
-    SectionedRunSummary, SectionedSettings, SessionSummary, ThinkingLevel, TurnCheckpointSummary,
+    SectionedRunSummary, SectionedSettings, SessionSummary, TableRunStatus, TableRunSummary,
+    TableSeatRef, TableSeatStatus, TableSeatSummary, ThinkingLevel, TurnCheckpointSummary,
 };
 
 use crate::error::StoreError;
@@ -58,6 +59,8 @@ pub struct AppData {
     pub auto_commit_global: bool,
     /// Recent sectioned turns for the active session.
     pub sectioned_runs: Vec<SectionedRunSummary>,
+    /// Recent Table Mode runs for the active session.
+    pub table_runs: Vec<TableRunSummary>,
 }
 
 /// Non-secret per-harness CLI preferences (no token or key is ever stored).
@@ -327,4 +330,17 @@ pub trait ConversationStore {
 
     /// Persist sectioned-mode controls, clamping concurrency to `1..=6`.
     fn set_sectioned_settings(&mut self, settings: &SectionedSettings) -> Result<(), StoreError>;
+
+    /// Insert or update one table run row.
+    fn upsert_table_run(
+        &mut self,
+        run: &TableRunSummary,
+        created_at_ms: u64,
+    ) -> Result<(), StoreError>;
+
+    /// Insert or update one seat row.
+    fn upsert_table_seat(&mut self, seat: &TableSeatSummary) -> Result<(), StoreError>;
+
+    /// Recent table runs for one session, newest first.
+    fn list_table_runs(&self, session_id: &str) -> Result<Vec<TableRunSummary>, StoreError>;
 }

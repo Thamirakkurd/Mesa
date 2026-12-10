@@ -20,7 +20,8 @@ pub use conversation::{
     AppData, AppearanceMode, ChatMessage, ConversationStore, HarnessModelEntry, HarnessPrefRow,
     McpEnvEntry, McpServerConfig, McpTestResult, McpTransport, MessageFinal, MessagePageData,
     MessageRole, MessageStatus, ProjectSummary, ProviderConfig, SectionSummary,
-    SectionedRunSummary, SectionedSettings, SessionSummary, SkillRow, ThinkingLevel,
+    SectionedRunSummary, SectionedSettings, SessionSummary, SkillRow, TableRunStatus,
+    TableRunSummary, TableSeatRef, TableSeatStatus, TableSeatSummary, ThinkingLevel,
     TurnCheckpointSummary, INTERRUPTED_TEXT,
 };
 pub use error::StoreError;

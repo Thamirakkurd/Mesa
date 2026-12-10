@@ -188,6 +188,7 @@ fn sample_snapshot() -> AppSnapshot {
             reverted: false,
         }],
         sectioned_runs: sample_sectioned_runs(),
+        table_runs: Vec::new(),
         sectioned_settings: mesa_proto::SectionedSettings {
             enabled: true,
             concurrency: 2,

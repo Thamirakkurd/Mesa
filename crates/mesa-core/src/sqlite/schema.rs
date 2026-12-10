@@ -577,6 +577,54 @@ INSERT OR IGNORE INTO sectioned_settings(id) VALUES(1);
 pub const MIGRATION_V13: &str =
     "-- Orchestrator settings columns are added idempotently by the migrator.\n";
 
+/// Idempotent V14 migration: Table Mode runs and their seats.
+pub const MIGRATION_V14: &str = concat!(
+    "CREATE TABLE IF NOT EXISTS table_runs (",
+    "id TEXT PRIMARY KEY, session_id TEXT NOT NULL, prompt TEXT NOT NULL, ",
+    "chair_provider_id TEXT NOT NULL DEFAULT '', chair_model_id TEXT NOT NULL DEFAULT '', ",
+    "read_only_ctx INTEGER NOT NULL DEFAULT 1, cross_critique INTEGER NOT NULL DEFAULT 0, ",
+    "status TEXT NOT NULL DEFAULT 'running', synthesis TEXT NOT NULL DEFAULT '', ",
+    "created_at_ms INTEGER NOT NULL); ",
+    "CREATE INDEX IF NOT EXISTS table_runs_session ",
+    "ON table_runs(session_id, created_at_ms); ",
+    "CREATE TABLE IF NOT EXISTS table_seats (",
+    "id TEXT PRIMARY KEY, run_id TEXT NOT NULL ",
+    "REFERENCES table_runs(id) ON DELETE CASCADE, session_id TEXT NOT NULL, ",
+    "seat_index INTEGER NOT NULL, label TEXT NOT NULL DEFAULT '', ",
+    "provider_id TEXT NOT NULL, model_id TEXT NOT NULL DEFAULT '', ",
+    "round INTEGER NOT NULL DEFAULT 1, content TEXT NOT NULL DEFAULT '', ",
+    "error TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'pending', ",
+    "created_at_ms INTEGER NOT NULL, UNIQUE(run_id, seat_index)); ",
+    "CREATE INDEX IF NOT EXISTS table_seats_run ON table_seats(run_id, seat_index); ",
+);
+
+pub const UPSERT_TABLE_RUN: &str = concat!(
+    "INSERT INTO table_runs(id,session_id,prompt,chair_provider_id,chair_model_id,",
+    "read_only_ctx,cross_critique,status,synthesis,created_at_ms) ",
+    "VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10) ",
+    "ON CONFLICT(id) DO UPDATE SET status=excluded.status, synthesis=excluded.synthesis",
+);
+
+pub const UPSERT_TABLE_SEAT: &str = concat!(
+    "INSERT INTO table_seats(id,run_id,session_id,seat_index,label,provider_id,",
+    "model_id,round,content,error,status,created_at_ms) ",
+    "VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12) ",
+    "ON CONFLICT(id) DO UPDATE SET round=excluded.round, content=excluded.content, ",
+    "error=excluded.error, status=excluded.status",
+);
+
+pub const SELECT_TABLE_RUNS: &str = concat!(
+    "SELECT id,session_id,prompt,chair_provider_id,chair_model_id,read_only_ctx,",
+    "cross_critique,status,synthesis,created_at_ms ",
+    "FROM table_runs WHERE session_id=?1 ORDER BY created_at_ms DESC LIMIT 20",
+);
+
+pub const SELECT_RUN_SEATS: &str = concat!(
+    "SELECT id,run_id,session_id,seat_index,label,provider_id,model_id,round,",
+    "content,error,status FROM table_seats WHERE run_id=?1 ",
+    "ORDER BY seat_index ASC",
+);
+
 pub const SELECT_SECTIONED_SETTINGS: &str = concat!(
     "SELECT enabled,concurrency,auto_run,role_routing,planner_model,",
     "executor_model,reviewer_model,fallback_model,pipeline,auto_fix,",

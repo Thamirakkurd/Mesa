@@ -7,7 +7,7 @@
 use mesa_core::{new_id, now_ms, MessageFinal};
 use mesa_proto::{
     is_chat_provider, is_harness_provider, ChatMessage, DaemonBody, HarnessId, MessageRole,
-    MessageStatus, SessionSummary, StreamDelta, StreamFinished, ThinkingLevel,
+    MessageStatus, SessionSummary, StreamDelta, StreamFinished, TableSeatDelta, ThinkingLevel,
 };
 use tokio::sync::oneshot;
 use tokio::time::Instant;
@@ -273,7 +273,7 @@ impl Session {
     /// Workspace snapshot plus tool-loop inputs for one API turn, outside
     /// `General`. `pilot_enabled` mirrors the registry row only; the live
     /// Shizuku connection is checked again in [`Self::api_tool_set`].
-    async fn workspace_turn_context(&self) -> Option<WorkspaceTurn> {
+    pub(super) async fn workspace_turn_context(&self) -> Option<WorkspaceTurn> {
         let project_id = self.active_project_id().await?;
         let data = self.load_app_data().await?;
         let pilot_enabled = data
@@ -326,6 +326,7 @@ impl Session {
             prompt_hint: String::new(),
             checkpoint: None,
             section_run_id: None,
+            table_run_id: None,
             content: String::new(),
             thinking: String::new(),
             pending_text: String::new(),
@@ -445,7 +446,7 @@ impl Session {
                         gen.session_id.clone(),
                         gen.provider_id.clone(),
                         cli_id,
-                        gen.section_run_id.is_some(),
+                        gen.section_run_id.is_some() || gen.table_run_id.is_some(),
                     ));
                     None
                 }
@@ -485,26 +486,75 @@ impl Session {
 
     /// Coalesce pending deltas at ~30 Hz and checkpoint text into SQLite.
     pub(super) async fn flush_generations(&mut self) {
-        let mut deltas: Vec<StreamDelta> = Vec::new();
+        // Table seats and the Chair stream as `TableSeatDelta`, never as chat
+        // `StreamDelta`: look their labels up before the mutable gen sweep.
+        let mut seat_meta: std::collections::HashMap<String, (String, u32, String, u32)> =
+            std::collections::HashMap::new();
+        for (run_id, run) in &self.table_runs {
+            for seat in &run.seats {
+                seat_meta.insert(
+                    seat.id.clone(),
+                    (
+                        run_id.clone(),
+                        seat.seat_index,
+                        seat.label.clone(),
+                        seat.round,
+                    ),
+                );
+            }
+        }
+        for (run_id, ctx) in &self.table_contexts {
+            if let Some(chair_id) = &ctx.chair_gen_id {
+                let index = self
+                    .table_runs
+                    .get(run_id)
+                    .map_or(0, |run| run.seats.len() as u32);
+                seat_meta.insert(
+                    chair_id.clone(),
+                    (run_id.clone(), index, "Chair".to_owned(), 3),
+                );
+            }
+        }
+        let mut frames: Vec<DaemonBody> = Vec::new();
         let mut progress: Vec<(String, String, String)> = Vec::new();
         for (id, gen) in self.gens.iter_mut() {
+            if gen.table_run_id.is_some() {
+                gen.pending_tool_calls.clear();
+                gen.dirty = false;
+                if !gen.pending_text.is_empty() || !gen.pending_thinking.is_empty() {
+                    let (run_id, seat_index, label, round) = seat_meta
+                        .get(id)
+                        .cloned()
+                        .unwrap_or_else(|| (String::new(), 0, "Seat".to_owned(), 1));
+                    frames.push(DaemonBody::TableSeatDelta(TableSeatDelta {
+                        run_id,
+                        seat_id: id.clone(),
+                        seat_index,
+                        label,
+                        round,
+                        text_delta: std::mem::take(&mut gen.pending_text),
+                        thinking_delta: std::mem::take(&mut gen.pending_thinking),
+                    }));
+                }
+                continue;
+            }
             if !gen.pending_text.is_empty() || !gen.pending_thinking.is_empty() {
-                deltas.push(StreamDelta {
+                frames.push(DaemonBody::StreamDelta(StreamDelta {
                     session_id: gen.session_id.clone(),
                     message_id: id.clone(),
                     text_delta: std::mem::take(&mut gen.pending_text),
                     thinking_delta: std::mem::take(&mut gen.pending_thinking),
                     tool_call: None,
-                });
+                }));
             }
             for tool_call in std::mem::take(&mut gen.pending_tool_calls) {
-                deltas.push(StreamDelta {
+                frames.push(DaemonBody::StreamDelta(StreamDelta {
                     session_id: gen.session_id.clone(),
                     message_id: id.clone(),
                     text_delta: String::new(),
                     thinking_delta: String::new(),
                     tool_call: Some(tool_call),
-                });
+                }));
             }
             if gen.dirty && gen.last_checkpoint.elapsed() >= GEN_CHECKPOINT {
                 gen.last_checkpoint = Instant::now();
@@ -512,8 +562,8 @@ impl Session {
                 progress.push((id.clone(), gen.content.clone(), gen.thinking.clone()));
             }
         }
-        for delta in deltas {
-            self.emit(DaemonBody::StreamDelta(delta)).await;
+        for frame in frames {
+            self.emit(frame).await;
         }
         for (id, content, thinking) in progress {
             self.conv(ConvCmd::MessageProgress {
@@ -552,6 +602,15 @@ impl Session {
         let hint = gen.prompt_hint.clone();
         let checkpoint = gen.checkpoint.clone();
         let section_run = gen.section_run_id.clone();
+        let table_run = gen.table_run_id.clone();
+        if let Some(run_id) = table_run {
+            let output = gen.content;
+            self.finish_table_seat(&run_id, message_id, status, error_text, output)
+                .await;
+            // Release a chat turn queued while the table was running.
+            self.drain_session(&session_id).await;
+            return;
+        }
         if let Some(run_id) = section_run {
             let output = gen.content;
             self.finish_section(&run_id, message_id, status, error_text, output)
@@ -621,7 +680,7 @@ impl Session {
     }
 
     /// Read the bounded history and provider config for a new turn.
-    async fn load_generation_context(
+    pub(super) async fn load_generation_context(
         &self,
         session_id: &str,
         provider_id: &str,
@@ -653,10 +712,10 @@ impl Session {
 }
 
 /// Snapshot block and tool inputs gathered for one API turn.
-struct WorkspaceTurn {
-    block: String,
-    root_path: String,
-    pilot_enabled: bool,
+pub(super) struct WorkspaceTurn {
+    pub(super) block: String,
+    pub(super) root_path: String,
+    pub(super) pilot_enabled: bool,
 }
 
 /// `mesa-pilot` tool contracts as API-loop MCP definitions.

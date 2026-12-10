@@ -11,8 +11,8 @@ use crate::conversation::{
     GitHubDeviceFlow, GitHubRepo, GitOp, GitResult, HarnessId, HarnessLog, HarnessOp,
     McpServerConfig, McpTestResult, MessagePage, Notice, QueuedItemSummary, RestoreReport,
     RootfsProgress, SectionSummary, SectionedRunSummary, SectionedSettings, ShizukuStatus,
-    SkillDetail, StreamDelta, StreamFinished, ThinkingLevel, TurnCheckpointSummary, TurnDiff,
-    UpdateStatus,
+    SkillDetail, StreamDelta, StreamFinished, TableHandoff, TableRunSummary, TableSeatDelta,
+    TableStart, TableSynthesis, ThinkingLevel, TurnCheckpointSummary, TurnDiff, UpdateStatus,
 };
 
 /// A frame sent from the WASM/WebView client to the daemon.
@@ -414,6 +414,18 @@ pub enum ClientBody {
     OpenUrl {
         url: String,
     },
+    /// Start a Table Mode roundtable: blind parallel seats, optional
+    /// cross-critique, then Chair synthesis. `start.seats` holds 2..=5.
+    StartTableTurn {
+        session_id: String,
+        start: TableStart,
+    },
+    /// Cancel every live seat (and the Chair) of one table run.
+    CancelTableRun {
+        run_id: String,
+    },
+    /// Hand a finished synthesis off to Chat or Orchestrator Mode.
+    TableHandoff(TableHandoff),
 }
 
 /// Host-side actions that require the Kotlin shell rather than the daemon.
@@ -513,6 +525,12 @@ pub enum DaemonBody {
     },
     /// GitHub device-flow prompt for the connect modal.
     GitHubDeviceFlow(GitHubDeviceFlow),
+    /// One Table Mode run changed state (seats, status or synthesis).
+    TableRunUpdated(TableRunSummary),
+    /// Live streaming chunk for one seat (or the Chair) of a table run.
+    TableSeatDelta(TableSeatDelta),
+    /// Terminal Chair synthesis for a table run.
+    TableSynthesis(TableSynthesis),
 }
 
 /// Live `mesa-pilot`/Shizuku status pushed whenever it changes.

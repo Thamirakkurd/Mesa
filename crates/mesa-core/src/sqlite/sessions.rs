@@ -209,6 +209,10 @@ impl SqliteStore {
             Some(id) => self.list_sectioned_runs_impl(id)?,
             None => Vec::new(),
         };
+        let table_runs = match &active {
+            Some(id) => self.list_table_runs_impl(id)?,
+            None => Vec::new(),
+        };
         let page = match &active {
             Some(id) => self.latest_messages_impl(id, message_limit)?,
             None => MessagePageData::default(),
@@ -226,6 +230,7 @@ impl SqliteStore {
             checkpoints,
             auto_commit_global,
             sectioned_runs,
+            table_runs,
         })
     }
 

@@ -5,8 +5,9 @@ use std::collections::HashSet;
 use mesa_core::{
     new_id, AppearanceMode, ChatMessage, ConversationStore, HarnessModelEntry, McpEnvEntry,
     McpServerConfig, McpTransport, MessageFinal, MessageRole, MessageStatus, ProjectSummary,
-    ProviderConfig, SectionedSettings, SessionSummary, SkillRow, SqliteStore, Store, ThinkingLevel,
-    INTERRUPTED_TEXT, SCHEMA_VERSION,
+    ProviderConfig, SectionedSettings, SessionSummary, SkillRow, SqliteStore, Store,
+    TableRunStatus, TableRunSummary, TableSeatRef, TableSeatStatus, TableSeatSummary,
+    ThinkingLevel, INTERRUPTED_TEXT, SCHEMA_VERSION,
 };
 use mesa_proto::PROVIDER_IDS;
 
@@ -218,7 +219,7 @@ fn deleting_a_project_nulls_its_session_links() {
 #[test]
 fn fresh_store_has_current_version_and_seeded_providers() {
     let store = SqliteStore::open_in_memory().unwrap();
-    assert_eq!(SCHEMA_VERSION, 13);
+    assert_eq!(SCHEMA_VERSION, 14);
     assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
     let configs = store.list_provider_configs().unwrap();
     let ids: Vec<_> = configs.iter().map(|c| c.provider_id.as_str()).collect();
@@ -750,4 +751,51 @@ fn xhigh_thinking_and_attachment_names_round_trip() {
     store.insert_message(&user).unwrap();
     let page = store.latest_messages("a", 10).unwrap();
     assert_eq!(page.messages[0].attachment_names, user.attachment_names);
+}
+
+#[test]
+fn table_runs_and_seats_round_trip() {
+    let mut store = SqliteStore::open_in_memory().unwrap();
+    store.create_session(&session("a", 100)).unwrap();
+    let seat = |index: u32, model: &str| TableSeatSummary {
+        id: format!("seat-{index}"),
+        run_id: "tbl-1".to_owned(),
+        session_id: "a".to_owned(),
+        seat_index: index,
+        label: format!("Seat {}", char::from(b'A' + u8::try_from(index).unwrap())),
+        provider_id: "cli-agy".to_owned(),
+        model_id: model.to_owned(),
+        round: 1,
+        content: format!("answer {index}"),
+        error: String::new(),
+        status: TableSeatStatus::Completed,
+    };
+    let run = TableRunSummary {
+        id: "tbl-1".to_owned(),
+        session_id: "a".to_owned(),
+        prompt: "Pick a parser strategy".to_owned(),
+        chair: TableSeatRef {
+            provider_id: "cli-claude".to_owned(),
+            model_id: "sonnet".to_owned(),
+        },
+        read_only_ctx: true,
+        cross_critique: true,
+        status: TableRunStatus::Completed,
+        seats: vec![seat(0, "model-a"), seat(1, "model-b")],
+        synthesis: "Consensus: tolerate and log".to_owned(),
+        created_at_ms: 500,
+    };
+    store.upsert_table_run(&run, 500).unwrap();
+    for row in &run.seats {
+        store.upsert_table_seat(row).unwrap();
+    }
+    let loaded = store.list_table_runs("a").unwrap();
+    assert_eq!(loaded.len(), 1);
+    assert_eq!(loaded[0].seats.len(), 2);
+    assert_eq!(loaded[0].seats[1].label, "Seat B");
+    assert_eq!(loaded[0].seats[0].content, "answer 0");
+    assert_eq!(loaded[0].synthesis, "Consensus: tolerate and log");
+    assert_eq!(loaded[0].chair.model_id, "sonnet");
+    assert!(loaded[0].read_only_ctx && loaded[0].cross_critique);
+    assert!(store.list_table_runs("missing").unwrap().is_empty());
 }

@@ -201,5 +201,9 @@ fn apply_frame(frame: DaemonFrame, stores: &mut Stores) {
         DaemonBody::SectionUpdated { run_id, section } => {
             stores.app.write().apply_section_update(&run_id, section);
         }
+        // Table Mode frames arrive with the Table UI; ignore for now.
+        DaemonBody::TableRunUpdated(_)
+        | DaemonBody::TableSeatDelta(_)
+        | DaemonBody::TableSynthesis(_) => {}
     }
 }
