@@ -1,10 +1,26 @@
 //! Pure parsing helpers for GitHub Releases and `SHA256SUMS.txt`.
 //!
 //! No network access and no secret handling live here. A release is only
-//! considered installable when it carries both expected assets and an explicit
-//! `mesa-version-code:` marker in its notes.
+//! considered installable when it carries the running flavor's APK asset and
+//! an explicit `mesa-version-code:` marker in its notes.
 
 use serde_json::Value;
+
+/// APK asset for the stable flavor (`com.thamir.mesa`).
+pub const PROD_APK_NAME: &str = "mesa-arm64.apk";
+/// APK asset for the side-by-side flavor (`com.thamir.mesa.dev`).
+pub const DEV_APK_NAME: &str = "mesa-dev-arm64.apk";
+/// Checksum manifest asset published alongside the APKs.
+pub const SUMS_NAME: &str = "SHA256SUMS.txt";
+
+/// Asset name of the APK matching the running flavor.
+pub fn apk_name_for(dev_flavor: bool) -> &'static str {
+    if dev_flavor {
+        DEV_APK_NAME
+    } else {
+        PROD_APK_NAME
+    }
+}
 
 /// Non-secret metadata extracted from a GitHub release.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -23,6 +39,43 @@ pub struct ReleaseInfo {
     /// Optional side-by-side `mesa-dev-arm64.apk` API asset URL.
     pub dev_apk_api_url: String,
     pub draft: bool,
+}
+
+impl ReleaseInfo {
+    /// Name of this flavor's APK: its [`SUMS_NAME`] entry and on-disk file.
+    pub fn apk_name(&self, dev_flavor: bool) -> &'static str {
+        apk_name_for(dev_flavor)
+    }
+
+    /// Browser-download URL for the flavor's APK (`""` when absent).
+    pub fn apk_browser_url(&self, dev_flavor: bool) -> &str {
+        if dev_flavor {
+            &self.dev_apk_url
+        } else {
+            &self.apk_url
+        }
+    }
+
+    /// API asset URL for the flavor's APK (`asset.url`, never the browser URL).
+    pub fn apk_api_url_for(&self, dev_flavor: bool) -> &str {
+        if dev_flavor {
+            &self.dev_apk_api_url
+        } else {
+            &self.apk_api_url
+        }
+    }
+
+    /// True when either URL form of this flavor's APK is present.
+    pub fn has_apk(&self, dev_flavor: bool) -> bool {
+        let browser = self.apk_browser_url(dev_flavor);
+        let api = self.apk_api_url_for(dev_flavor);
+        !browser.is_empty() || !api.is_empty()
+    }
+
+    /// True when a checksum manifest asset carries either URL form.
+    pub fn has_sums(&self) -> bool {
+        !self.sums_url.is_empty() || !self.sums_api_url.is_empty()
+    }
 }
 
 /// Parse the JSON shape returned by the GitHub releases API.
@@ -83,20 +136,30 @@ pub fn parse_release(json: &Value) -> Option<ReleaseInfo> {
     })
 }
 
-/// First non-draft entry of a release list, or `None` if there is none.
-pub fn parse_release_list(json: &Value) -> Option<ReleaseInfo> {
+/// Newest non-draft list entry carrying this flavor's APK, or `None`.
+///
+/// Entries without the flavor's APK are skipped: they cannot install here
+/// even when newer. Drafts never install.
+pub fn parse_release_list_for(json: &Value, dev_flavor: bool) -> Option<ReleaseInfo> {
     let entries = json.as_array()?;
     entries
         .iter()
         .filter(|entry| !entry.get("draft").and_then(Value::as_bool).unwrap_or(false))
-        .find_map(parse_release)
+        .filter_map(parse_release)
+        .find(|rel| rel.has_apk(dev_flavor))
 }
 
-/// True only for a release with a higher version code and both assets.
+/// True only for a release with a higher version code and this flavor's APK.
+///
+/// Checksums are verified when the release publishes them, so their absence
+/// no longer disqualifies an otherwise usable release.
+pub fn is_newer_for(current_code: u32, rel: &ReleaseInfo, dev_flavor: bool) -> bool {
+    matches!(rel.version_code, Some(code) if code > current_code) && rel.has_apk(dev_flavor)
+}
+
+/// Stable-flavor convenience wrapper around [`is_newer_for`].
 pub fn is_newer(current_code: u32, rel: &ReleaseInfo) -> bool {
-    matches!(rel.version_code, Some(code) if code > current_code)
-        && !rel.apk_url.is_empty()
-        && !rel.sums_url.is_empty()
+    is_newer_for(current_code, rel, false)
 }
 
 /// Read the lowercase SHA-256 for `name` from a checksum manifest.
@@ -129,7 +192,10 @@ pub fn parse_sha256sums(text: &str, name: &str) -> Option<String> {
 mod tests {
     use serde_json::json;
 
-    use super::{is_newer, parse_release, parse_release_list, parse_sha256sums, ReleaseInfo};
+    use super::{
+        apk_name_for, is_newer, is_newer_for, parse_release, parse_release_list_for,
+        parse_sha256sums, ReleaseInfo, DEV_APK_NAME, PROD_APK_NAME,
+    };
 
     fn current() -> ReleaseInfo {
         ReleaseInfo {
@@ -186,6 +252,10 @@ mod tests {
         assert!(is_newer(1009, &info));
         assert!(!is_newer(1010, &info));
         assert!(!is_newer(1011, &info));
+        assert_eq!(apk_name_for(false), PROD_APK_NAME);
+        assert_eq!(apk_name_for(true), DEV_APK_NAME);
+        assert_eq!(info.apk_name(true), DEV_APK_NAME);
+        assert!(info.has_sums());
     }
 
     #[test]
@@ -210,33 +280,95 @@ mod tests {
         assert!(!is_newer(4, &info));
         assert!(!is_newer(0, &info));
         let mut missing_assets = current();
-        missing_assets.sums_url.clear();
+        missing_assets.apk_url.clear();
+        missing_assets.apk_api_url.clear();
         assert!(!is_newer(0, &missing_assets));
+        // Checksums are verified when published but never gate usability.
+        let mut no_sums = current();
+        no_sums.sums_url.clear();
+        no_sums.sums_api_url.clear();
+        assert!(!no_sums.has_sums());
+        assert!(is_newer(0, &no_sums));
     }
 
     #[test]
-    fn release_list_skips_empty_and_draft_entries() {
-        assert_eq!(parse_release_list(&json!([])), None);
+    fn release_list_skips_empty_draft_and_apk_less_entries() {
+        assert_eq!(parse_release_list_for(&json!([]), false), None);
         let only_draft = json!([{
             "tag_name": "v9.9.9",
             "draft": true,
             "body": "mesa-version-code: 9999",
-            "assets": []
+            "assets": [{"name": "mesa-arm64.apk", "url": "https://api.github.com/assets/1"}]
         }]);
-        assert_eq!(parse_release_list(&only_draft), None);
-    }
-
-    #[test]
-    fn release_list_returns_the_first_published_entry() {
-        let list = json!([{
+        assert_eq!(parse_release_list_for(&only_draft, false), None);
+        let apk_less = json!([{
             "tag_name": "v9.9.9",
             "draft": false,
             "body": "mesa-version-code: 9999",
             "assets": []
         }]);
-        let info = parse_release_list(&list).expect("published release");
-        assert_eq!(info.tag, "v9.9.9");
-        assert_eq!(info.version_code, Some(9999));
+        assert_eq!(parse_release_list_for(&apk_less, false), None);
+    }
+
+    #[test]
+    fn release_list_returns_first_published_entry_with_flavor_apk() {
+        let list = json!([
+            {
+                "tag_name": "v9.9.9",
+                "draft": true,
+                "body": "mesa-version-code: 9999",
+                "assets": [{"name": "mesa-arm64.apk", "url": "https://api.github.com/assets/1"}]
+            },
+            {
+                "tag_name": "v9.9.8",
+                "draft": false,
+                "body": "mesa-version-code: 9998",
+                "assets": []
+            },
+            {
+                "tag_name": "v9.9.7",
+                "draft": false,
+                "body": "mesa-version-code: 9997",
+                "assets": [{"name": "mesa-arm64.apk", "url": "https://api.github.com/assets/2"}]
+            }
+        ]);
+        let info = parse_release_list_for(&list, false).expect("published release");
+        assert_eq!(info.tag, "v9.9.7");
+        assert_eq!(info.version_code, Some(9997));
+    }
+
+    #[test]
+    fn flavor_selection_picks_the_dev_apk_for_dev_installs() {
+        let value = json!({
+            "tag_name": "v5.0.0",
+            "draft": false,
+            "body": "mesa-version-code: 1010",
+            "assets": [
+                {
+                    "name": "mesa-arm64.apk",
+                    "browser_download_url": "https://x/mesa-arm64.apk",
+                    "url": "https://api.github.com/assets/1"
+                },
+                {
+                    "name": "mesa-dev-arm64.apk",
+                    "browser_download_url": "https://x/mesa-dev-arm64.apk",
+                    "url": "https://api.github.com/assets/3"
+                }
+            ]
+        });
+        let info = parse_release(&value).expect("release");
+        assert_eq!(info.apk_browser_url(false), "https://x/mesa-arm64.apk");
+        assert_eq!(info.apk_api_url_for(false), "https://api.github.com/assets/1");
+        assert_eq!(info.apk_browser_url(true), "https://x/mesa-dev-arm64.apk");
+        assert_eq!(info.apk_api_url_for(true), "https://api.github.com/assets/3");
+        assert!(is_newer_for(1009, &info, true));
+        let mut prod_only = info;
+        prod_only.dev_apk_url.clear();
+        prod_only.dev_apk_api_url.clear();
+        assert!(!prod_only.has_apk(true));
+        assert!(prod_only.has_apk(false));
+        assert!(!is_newer_for(0, &prod_only, true));
+        assert!(is_newer_for(0, &prod_only, false));
     }
 
     #[test]

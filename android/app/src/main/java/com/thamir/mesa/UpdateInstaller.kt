@@ -31,7 +31,7 @@ object UpdateInstaller {
                 Uri.parse("package:${activity.packageName}"),
             ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             activity.startActivity(settings)
-            report(false, "Allow installs from Mesa, then tap Install update again")
+            report(false, "Allow installs from Mesa, then tap Download again")
             return
         }
         Thread { commit(activity, apk) }.start()

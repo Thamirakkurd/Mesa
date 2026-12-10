@@ -39,6 +39,19 @@ pub fn UpdatesCard(app: Signal<AppModel>) -> Element {
         )
     };
     let progress = update.percent > 0;
+    let download_line = if update.bytes_total > 0 {
+        format!(
+            "Downloading {:.1} / {:.1} MB · {}%",
+            update.bytes_done as f64 / 1_048_576.0,
+            update.bytes_total as f64 / 1_048_576.0,
+            update.percent,
+        )
+    } else {
+        format!(
+            "{} / {} bytes · {}%",
+            update.bytes_done, update.bytes_total, update.percent,
+        )
+    };
     let can_download = update.stage == UpdateStage::Available || update.stage == UpdateStage::Error;
     let can_install = update.stage == UpdateStage::Ready;
     rsx! {
@@ -69,9 +82,7 @@ pub fn UpdatesCard(app: Signal<AppModel>) -> Element {
                         style: "width: {update.percent}%",
                     }
                 }
-                p { class: "diag-note",
-                    "{update.bytes_done} / {update.bytes_total} bytes · {update.percent}%"
-                }
+                p { class: "diag-note", "{download_line}" }
             }
             div { class: "diag-actions",
                 button {

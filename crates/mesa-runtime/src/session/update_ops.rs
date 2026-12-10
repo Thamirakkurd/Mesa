@@ -12,11 +12,10 @@ use tokio::sync::mpsc::UnboundedSender;
 use super::{AuxEvent, Session};
 use crate::config::{app_version_code, APP_VERSION_NAME, DAEMON_SHA};
 use crate::update::{
-    download_apk, fetch_release, fetch_sums, is_newer, parse_sha256sums, verify, ReleaseInfo,
-    ReleaseLookup, REPO_API,
+    apk_name_for, build_update_client, download_apk, fetch_release, fetch_sums, is_newer_for,
+    parse_sha256sums, verify, ReleaseInfo, ReleaseLookup, REPO_API,
 };
 
-const APK_NAME: &str = "mesa-arm64.apk";
 const CHANGELOG_LIMIT: usize = 4000;
 
 /// Build a status from the current snapshot with a new stage and message.
@@ -43,8 +42,8 @@ fn changelog(text: &str) -> String {
 }
 
 /// Translate a parsed release into the status shown in Diagnostics.
-fn release_status(base: &UpdateStatus, rel: &ReleaseInfo) -> UpdateStatus {
-    let newer = is_newer(base.current_version_code, rel);
+fn release_status(base: &UpdateStatus, rel: &ReleaseInfo, dev_flavor: bool) -> UpdateStatus {
+    let newer = is_newer_for(base.current_version_code, rel, dev_flavor);
     let stage = if newer {
         UpdateStage::Available
     } else {
@@ -62,22 +61,58 @@ fn release_status(base: &UpdateStatus, rel: &ReleaseInfo) -> UpdateStatus {
     status
 }
 
-/// Prefer authenticated API asset URLs when a PAT is available.
-fn asset_urls(rel: &ReleaseInfo, use_api: bool) -> (String, String) {
+/// Prefer authenticated API asset URLs when a PAT is available; the APK is
+/// the running flavor's (`mesa-arm64.apk` or `mesa-dev-arm64.apk`).
+fn asset_urls(rel: &ReleaseInfo, use_api: bool, dev_flavor: bool) -> (String, String) {
     let sums = if use_api && !rel.sums_api_url.is_empty() {
         &rel.sums_api_url
     } else {
         &rel.sums_url
     };
-    let apk = if use_api && !rel.apk_api_url.is_empty() {
-        &rel.apk_api_url
+    let api_apk = rel.apk_api_url_for(dev_flavor);
+    let apk = if use_api && !api_apk.is_empty() {
+        api_apk
     } else {
-        &rel.apk_url
+        rel.apk_browser_url(dev_flavor)
     };
     (sums.clone(), apk.clone())
 }
 
+/// Resolve the expected checksum; `Err(())` means an error status was sent.
+///
+/// `Ok(None)` when the release publishes no checksum manifest: the download
+/// then proceeds unverified, per the "verify when present" rule.
+async fn fetch_expected(
+    client: &Client,
+    sums_url: &str,
+    apk_name: &str,
+    pat: Option<&str>,
+    tx: &UnboundedSender<AuxEvent>,
+    base: &UpdateStatus,
+) -> Result<Option<String>, ()> {
+    if sums_url.is_empty() {
+        return Ok(None);
+    }
+    match fetch_sums(client, sums_url, pat).await {
+        Ok(text) => match parse_sha256sums(&text, apk_name) {
+            Some(expected) => Ok(Some(expected)),
+            None => {
+                send_status(tx, base, UpdateStage::Error, "APK checksum not found");
+                Err(())
+            }
+        },
+        Err(err) => {
+            let msg = format!("Checksum fetch failed: {err}");
+            send_status(tx, base, UpdateStage::Error, msg);
+            Err(())
+        }
+    }
+}
+
 /// Fetch checksums, download and verify the APK without touching any secret.
+///
+/// The checksum entry name is the destination file name, which
+/// `update_path` already set to this flavor's APK asset name.
 async fn download_job(
     client: &Client,
     sums_url: &str,
@@ -87,32 +122,74 @@ async fn download_job(
     tx: &UnboundedSender<AuxEvent>,
     base: &UpdateStatus,
 ) {
-    let sums = match fetch_sums(client, sums_url, pat).await {
-        Ok(text) => parse_sha256sums(&text, APK_NAME),
-        Err(err) => {
-            let msg = format!("Checksum fetch failed: {err}");
-            send_status(tx, base, UpdateStage::Error, msg);
-            return;
-        }
+    let apk_name = dest
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("");
+    let expected = match fetch_expected(client, sums_url, apk_name, pat, tx, base).await {
+        Ok(expected) => expected,
+        Err(()) => return,
     };
-    let Some(expected) = sums else {
-        send_status(tx, base, UpdateStage::Error, "APK checksum not found");
+    // A previously downloaded APK that still matches the published checksum
+    // (e.g. after returning from the install-permission settings screen)
+    // is reused instead of downloaded again. `verify` deletes mismatches.
+    let reusable = if let Some(expected) = &expected {
+        dest.exists() && verify(dest, expected).await.is_ok()
+    } else {
+        false
+    };
+    if reusable {
+        send_status(
+            tx,
+            base,
+            UpdateStage::Ready,
+            "Update verified — ready to install",
+        );
         return;
-    };
+    }
     let mut progress = progress_sender(tx, base);
     if let Err(err) = download_apk(client, apk_url, pat, dest, &mut progress).await {
         let msg = format!("Download failed: {err}");
         send_status(tx, base, UpdateStage::Error, msg);
         return;
     }
-    let (stage, message) = match verify(dest, &expected).await {
-        Ok(()) => (
+    let Some(expected) = expected else {
+        send_status(
+            tx,
+            base,
             UpdateStage::Ready,
-            "Update verified — ready to install".to_owned(),
-        ),
-        Err(err) => (UpdateStage::Error, format!("Verification failed: {err}")),
+            "Update downloaded — ready to install",
+        );
+        return;
     };
-    send_status(tx, base, stage, message);
+    send_status(tx, base, UpdateStage::Verifying, "Verifying SHA-256");
+    match verify(dest, &expected).await {
+        Ok(()) => send_status(
+            tx,
+            base,
+            UpdateStage::Ready,
+            "Update verified — ready to install",
+        ),
+        Err(err) => send_status(
+            tx,
+            base,
+            UpdateStage::Error,
+            format!("Verification failed: {err}"),
+        ),
+    }
+}
+
+/// `Downloading X / Y MB`, or a bare label while the total is unknown.
+fn download_message(done: u64, total: u64) -> String {
+    if total == 0 {
+        "Downloading…".to_owned()
+    } else {
+        format!(
+            "Downloading {:.1} / {:.1} MB",
+            done as f64 / 1_048_576.0,
+            total as f64 / 1_048_576.0,
+        )
+    }
 }
 
 /// Progress callback that only emits a status when the percentage changes.
@@ -131,7 +208,8 @@ fn progress_sender(
         };
         if percent != last {
             last = percent;
-            let mut status = staged(&base, UpdateStage::Downloading, "Downloading update");
+            let message = download_message(done, total);
+            let mut status = staged(&base, UpdateStage::Downloading, message);
             status.bytes_done = done;
             status.bytes_total = total;
             status.percent = percent;
@@ -152,19 +230,21 @@ impl Session {
         ) {
             return;
         }
-        self.publish(UpdateStage::Checking, "Checking for updates")
+        self.publish(UpdateStage::Checking, "Checking…")
             .await;
-        let client = self.http_client();
+        let client = build_update_client();
         let tx = self.aux_tx.clone();
         let pat = self
             .shared
             .provider_key("git_pat")
             .filter(|value| !value.is_empty());
+        let dev_flavor = self.shared.is_dev_flavor();
         let base = self.update.clone();
         tokio::spawn(async move {
-            match fetch_release(&client, REPO_API, pat.as_deref()).await {
+            match fetch_release(&client, REPO_API, pat.as_deref(), dev_flavor).await {
                 Ok(ReleaseLookup::Found(rel)) => {
-                    let _ = tx.send(AuxEvent::Update(release_status(&base, &rel)));
+                    let status = release_status(&base, &rel, dev_flavor);
+                    let _ = tx.send(AuxEvent::Update(status));
                     let _ = tx.send(AuxEvent::UpdateRelease(Some(rel)));
                 }
                 Ok(ReleaseLookup::NoReleases) => {
@@ -195,17 +275,18 @@ impl Session {
                 .await;
             return;
         };
-        if rel.apk_url.is_empty() || rel.sums_url.is_empty() {
+        let dev_flavor = self.shared.is_dev_flavor();
+        if !rel.has_apk(dev_flavor) {
             self.publish(
                 UpdateStage::Error,
-                "Release is missing its APK or checksums",
+                "Release is missing this flavor's APK",
             )
             .await;
             return;
         }
-        self.publish(UpdateStage::Verifying, "Verifying release checksums")
+        self.publish(UpdateStage::Downloading, "Downloading…")
             .await;
-        let client = self.http_client();
+        let client = build_update_client();
         let tx = self.aux_tx.clone();
         let dest = self.update_path();
         let base = self.update.clone();
@@ -213,7 +294,7 @@ impl Session {
             .shared
             .provider_key("git_pat")
             .filter(|value| !value.is_empty());
-        let (sums_url, apk_url) = asset_urls(&rel, pat.is_some());
+        let (sums_url, apk_url) = asset_urls(&rel, pat.is_some(), dev_flavor);
         tokio::spawn(async move {
             download_job(
                 &client,
@@ -249,7 +330,7 @@ impl Session {
                 .await;
             return;
         }
-        self.publish(UpdateStage::Installing, "Installing update")
+        self.publish(UpdateStage::Installing, "Installing")
             .await;
     }
 
@@ -269,9 +350,12 @@ impl Session {
             .await;
     }
 
-    /// Absolute destination of the app-private update APK.
+    /// Absolute destination of the app-private update APK for this flavor.
     fn update_path(&self) -> PathBuf {
-        self.shared.data_dir().join("updates").join(APK_NAME)
+        self.shared
+            .data_dir()
+            .join("updates")
+            .join(apk_name_for(self.shared.is_dev_flavor()))
     }
 
     /// Set a stage locally and publish it immediately.
