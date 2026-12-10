@@ -191,7 +191,11 @@ fn collect_conflict(
 /// Executor stages edit the main checkout directly, so its uncommitted
 /// diff is the review surface. Output is capped at [`MAX_DIFF_LINES`].
 pub fn bounded_diff_text(ctx: &GitContext, repo_dir: &Path) -> Result<String, String> {
-    let raw = ctx.run(repo_dir, None, &["diff", "--no-color", "--unified=3", "HEAD"])?;
+    let raw = ctx.run(
+        repo_dir,
+        None,
+        &["diff", "--no-color", "--unified=3", "HEAD"],
+    )?;
     Ok(cap_diff_lines(&raw))
 }
 
@@ -243,7 +247,10 @@ mod tests {
 
     #[test]
     fn diff_cap_bounds_lines_and_marks_truncation() {
-        let raw = (0..600).map(|n| format!("line{n}")).collect::<Vec<_>>().join("\n");
+        let raw = (0..600)
+            .map(|n| format!("line{n}"))
+            .collect::<Vec<_>>()
+            .join("\n");
         let capped = cap_diff_lines(&raw);
         assert_eq!(capped.lines().count(), 513);
         assert!(capped.ends_with("... (diff truncated)"));

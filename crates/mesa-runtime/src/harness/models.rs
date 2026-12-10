@@ -89,11 +89,9 @@ pub fn parse_dsh_settings_models(raw: &str) -> Vec<HarnessModelEntry> {
 pub fn dsh_models_at(rootfs: &Path) -> Vec<HarnessModelEntry> {
     let path = rootfs.join(DSH_SETTINGS_REL);
     let mut models = match fs::metadata(&path) {
-        Ok(meta) if meta.is_file() && meta.len() <= MAX_SETTINGS_BYTES => {
-            fs::read(&path)
-                .map(|bytes| parse_dsh_settings_models(&String::from_utf8_lossy(&bytes)))
-                .unwrap_or_default()
-        }
+        Ok(meta) if meta.is_file() && meta.len() <= MAX_SETTINGS_BYTES => fs::read(&path)
+            .map(|bytes| parse_dsh_settings_models(&String::from_utf8_lossy(&bytes)))
+            .unwrap_or_default(),
         _ => Vec::new(),
     };
     for fallback in default_dsh_models() {
@@ -401,7 +399,10 @@ MESA_HARNESS_OK
         // plus the `-xhigh` slugs for Neon and Hydrogen.
         let models = parse_agy_models_output(AGY_MODELS_FIXTURE);
         let groups = group_harness_models(&models);
-        let names: Vec<&str> = groups.iter().map(|group| group.display_name.as_str()).collect();
+        let names: Vec<&str> = groups
+            .iter()
+            .map(|group| group.display_name.as_str())
+            .collect();
         for expected in [
             "Gemini 4 Neon",
             "Gemini 4 Carbon",
@@ -489,7 +490,10 @@ MESA_HARNESS_OK
                     theme: dark\n";
         let models = parse_dsh_settings_models(yaml);
         let slugs: Vec<&str> = models.iter().map(|model| model.slug.as_str()).collect();
-        assert_eq!(slugs, vec!["deepseek-v4-pro", "deepseek-v4-flash", "deepseek-r2"]);
+        assert_eq!(
+            slugs,
+            vec!["deepseek-v4-pro", "deepseek-v4-flash", "deepseek-r2"]
+        );
         let json = "{\"model\": \"deepseek-v4-flash\", \"theme\": \"dark\"}";
         let models = parse_dsh_settings_models(json);
         assert_eq!(models.len(), 1);

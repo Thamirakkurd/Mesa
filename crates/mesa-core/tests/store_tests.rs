@@ -278,10 +278,16 @@ fn orchestrator_settings_round_trip_new_fields() {
     for pipeline in OrchestratorPipeline::ALL {
         assert_eq!(OrchestratorPipeline::parse(pipeline.as_str()), pipeline);
     }
-    assert_eq!(OrchestratorPipeline::parse("bogus"), OrchestratorPipeline::Sectioned);
+    assert_eq!(
+        OrchestratorPipeline::parse("bogus"),
+        OrchestratorPipeline::Sectioned
+    );
 
     let mut store = SqliteStore::open_in_memory().unwrap();
-    assert_eq!(store.sectioned_settings().unwrap(), SectionedSettings::default());
+    assert_eq!(
+        store.sectioned_settings().unwrap(),
+        SectionedSettings::default()
+    );
     let settings = SectionedSettings {
         pipeline: OrchestratorPipeline::PlannerExecutorReviewer,
         auto_fix: true,
@@ -297,7 +303,10 @@ fn orchestrator_settings_round_trip_new_fields() {
     };
     store.set_sectioned_settings(&settings).unwrap();
     let loaded = store.sectioned_settings().unwrap();
-    assert_eq!(loaded.pipeline, OrchestratorPipeline::PlannerExecutorReviewer);
+    assert_eq!(
+        loaded.pipeline,
+        OrchestratorPipeline::PlannerExecutorReviewer
+    );
     assert!(loaded.auto_fix);
     assert_eq!(loaded.max_fix_cycles, 4);
     assert!(loaded.read_only);

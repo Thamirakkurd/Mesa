@@ -121,9 +121,7 @@ impl Session {
         };
         self.conv(ConvCmd::UpsertTableRun { run: run.clone() });
         for seat in &run.seats {
-            self.conv(ConvCmd::UpsertTableSeat {
-                seat: seat.clone(),
-            });
+            self.conv(ConvCmd::UpsertTableSeat { seat: seat.clone() });
         }
         self.emit_table_run(&run).await;
         self.table_runs.insert(run_id.clone(), run);
@@ -190,9 +188,7 @@ impl Session {
             }
         }
         for seat in &spawned {
-            self.conv(ConvCmd::UpsertTableSeat {
-                seat: seat.clone(),
-            });
+            self.conv(ConvCmd::UpsertTableSeat { seat: seat.clone() });
         }
         if let Some(run) = self.table_runs.get(run_id).cloned() {
             self.emit_table_run(&run).await;
@@ -219,8 +215,15 @@ impl Session {
                 .spawn_table_harness(message_id, session_id, harness, model_id, prompt, run_id)
                 .await;
         }
-        self.spawn_table_api(message_id, session_id, provider_id, model_id, prompt, run_id)
-            .await
+        self.spawn_table_api(
+            message_id,
+            session_id,
+            provider_id,
+            model_id,
+            prompt,
+            run_id,
+        )
+        .await
     }
 
     /// Run one seat on a hosted CLI harness with no resumed history.
@@ -585,9 +588,7 @@ impl Session {
             .map(|run| {
                 run.seats
                     .iter()
-                    .filter(|seat| {
-                        seat.round == 2 && seat.status == TableSeatStatus::Completed
-                    })
+                    .filter(|seat| seat.round == 2 && seat.status == TableSeatStatus::Completed)
                     .map(|seat| SeatAnswer {
                         seat_index: seat.seat_index,
                         content: critique_part(&seat.content),
@@ -678,7 +679,8 @@ impl Session {
     /// Cancel every live seat/Chair of one run; finalization drains it.
     async fn cancel_table_run(&mut self, run_id: &str) {
         if !self.table_runs.contains_key(run_id) {
-            self.emit_notice("table", false, "Table run not found").await;
+            self.emit_notice("table", false, "Table run not found")
+                .await;
             return;
         }
         let changed = {
@@ -744,13 +746,18 @@ impl Session {
     /// Hand a finished synthesis off to Chat or Orchestrator Mode.
     async fn table_handoff(&mut self, handoff: TableHandoff) {
         let Some(run) = self.find_table_run(&handoff.run_id).await else {
-            self.emit_notice("table", false, "Table run not found").await;
+            self.emit_notice("table", false, "Table run not found")
+                .await;
             return;
         };
         let synthesis = run.synthesis.trim().to_owned();
         if synthesis.is_empty() {
-            self.emit_notice("table", false, "Nothing to hand off yet — the Chair has not run")
-                .await;
+            self.emit_notice(
+                "table",
+                false,
+                "Nothing to hand off yet — the Chair has not run",
+            )
+            .await;
             return;
         }
         match handoff.target {
@@ -801,7 +808,8 @@ impl Session {
         };
         self.conv(ConvCmd::InsertMessage(message.clone()));
         self.emit(DaemonBody::MessageCreated(message)).await;
-        self.emit_notice("table", true, "Synthesis sent to chat").await;
+        self.emit_notice("table", true, "Synthesis sent to chat")
+            .await;
         self.send_app_snapshot().await;
     }
 
@@ -828,19 +836,17 @@ impl Session {
             if interrupted {
                 run.status = TableRunStatus::Failed;
                 for seat in &mut run.seats {
-                    if matches!(seat.status, TableSeatStatus::Pending | TableSeatStatus::Running)
-                    {
+                    if matches!(
+                        seat.status,
+                        TableSeatStatus::Pending | TableSeatStatus::Running
+                    ) {
                         seat.status = TableSeatStatus::Failed;
                         seat.error = "Interrupted by a daemon restart".to_owned();
                     }
                 }
-                self.conv(ConvCmd::UpsertTableRun {
-                    run: run.clone(),
-                });
+                self.conv(ConvCmd::UpsertTableRun { run: run.clone() });
                 for seat in &run.seats {
-                    self.conv(ConvCmd::UpsertTableSeat {
-                        seat: seat.clone(),
-                    });
+                    self.conv(ConvCmd::UpsertTableSeat { seat: seat.clone() });
                 }
             }
             self.table_runs.insert(run.id.clone(), run);
@@ -895,9 +901,7 @@ fn harness_target(run: &TableRunSummary) -> Option<(String, String)> {
 fn seat_answers(seats: &[TableSeatSummary]) -> Vec<SeatAnswer> {
     seats
         .iter()
-        .filter(|seat| {
-            seat.status == TableSeatStatus::Completed && !seat.content.trim().is_empty()
-        })
+        .filter(|seat| seat.status == TableSeatStatus::Completed && !seat.content.trim().is_empty())
         .map(|seat| SeatAnswer {
             seat_index: seat.seat_index,
             content: round1_part(&seat.content, seat.round),
@@ -922,7 +926,11 @@ fn round1_part(content: &str, round: u32) -> String {
 /// critique never landed (empty Round 2 output), so the result is empty
 /// rather than a second copy of the Round 1 answer.
 fn critique_part(content: &str) -> String {
-    content.split(ROUND2_MARKER).nth(1).unwrap_or_default().to_owned()
+    content
+        .split(ROUND2_MARKER)
+        .nth(1)
+        .unwrap_or_default()
+        .to_owned()
 }
 
 /// Next executable step of a table run, decided synchronously.

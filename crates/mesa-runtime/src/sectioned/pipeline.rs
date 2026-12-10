@@ -96,7 +96,11 @@ pub fn steps_for(pipeline: OrchestratorPipeline, auto_run: bool, read_only: bool
         OrchestratorPipeline::Sectioned => vec![Stage::Plan, Stage::Execute, Stage::Merge],
     };
     if !auto_run && stages.contains(&Stage::Plan) {
-        let at = stages.iter().position(|stage| *stage == Stage::Plan).unwrap() + 1;
+        let at = stages
+            .iter()
+            .position(|stage| *stage == Stage::Plan)
+            .unwrap()
+            + 1;
         stages.insert(at, Stage::Approve);
     }
     if read_only {
@@ -253,8 +257,8 @@ mod tests {
     use mesa_proto::{OrchestratorPipeline, SectionedSettings};
 
     use super::{
-        is_quota_error, parallel_limit, pauses_for_approval, resolve_quota_fallback,
-        resolve_role, steps, steps_for, ModelRef, Role, Stage,
+        is_quota_error, parallel_limit, pauses_for_approval, resolve_quota_fallback, resolve_role,
+        steps, steps_for, ModelRef, Role, Stage,
     };
 
     fn routed(slug: Option<&str>) -> SectionedSettings {
@@ -317,11 +321,19 @@ mod tests {
         let stages = steps_for(OrchestratorPipeline::Sectioned, true, true);
         assert_eq!(stages, [Stage::Plan, Stage::Execute]);
         assert!(!stages.contains(&Stage::Merge));
-        assert!(steps_for(OrchestratorPipeline::Sectioned, true, false)
-            .contains(&Stage::Merge));
-        assert!(pauses_for_approval(OrchestratorPipeline::PlannerExecutor, false));
-        assert!(!pauses_for_approval(OrchestratorPipeline::PlannerExecutor, true));
-        assert!(!pauses_for_approval(OrchestratorPipeline::ExecutorReview, false));
+        assert!(steps_for(OrchestratorPipeline::Sectioned, true, false).contains(&Stage::Merge));
+        assert!(pauses_for_approval(
+            OrchestratorPipeline::PlannerExecutor,
+            false
+        ));
+        assert!(!pauses_for_approval(
+            OrchestratorPipeline::PlannerExecutor,
+            true
+        ));
+        assert!(!pauses_for_approval(
+            OrchestratorPipeline::ExecutorReview,
+            false
+        ));
     }
 
     #[test]
@@ -367,8 +379,8 @@ mod tests {
         let current = ModelRef::new("cli-agy", "gemini-4-carbon");
         let mut settings = routed(None);
         settings.quota_fallback = Some("cli-claude::sonnet".to_owned());
-        let fallback = resolve_quota_fallback(&settings, &current, false)
-            .expect("fallback resolves");
+        let fallback =
+            resolve_quota_fallback(&settings, &current, false).expect("fallback resolves");
         assert_eq!(fallback, ModelRef::new("cli-claude", "sonnet"));
         assert_eq!(resolve_quota_fallback(&settings, &current, true), None);
         // The fallback picker works even with role routing off.

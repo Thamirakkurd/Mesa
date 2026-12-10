@@ -32,8 +32,7 @@ const EXEC_SCRIPT: &str = "unset ANTHROPIC_API_KEY; exec \"$@\"";
 
 /// `dsh` runs with its home/telemetry pinned; the API key itself comes from
 /// the mode-0600 `.credentials.yaml` written from the vault, never argv/env.
-const DSH_EXEC_SCRIPT: &str =
-    "export DSH_HOME=/root/.dsh DSH_TELEMETRY_DISABLED=1; \
+const DSH_EXEC_SCRIPT: &str = "export DSH_HOME=/root/.dsh DSH_TELEMETRY_DISABLED=1; \
      unset ANTHROPIC_API_KEY; exec \"$@\"";
 
 fn exec_script(id: HarnessId) -> &'static str {
@@ -584,14 +583,22 @@ mod tests {
             let args = agy_args("Hi", "default", mode, true, None);
             assert!(args.iter().any(|arg| arg == "--mode=plan"), "agy {mode:?}");
             assert!(
-                !args.iter().any(|arg| arg == "--dangerously-skip-permissions"),
+                !args
+                    .iter()
+                    .any(|arg| arg == "--dangerously-skip-permissions"),
                 "agy {mode:?} must not skip permissions under read-only"
             );
-            assert!(!args.iter().any(|arg| arg == "--mode=accept-edits"), "agy {mode:?}");
+            assert!(
+                !args.iter().any(|arg| arg == "--mode=accept-edits"),
+                "agy {mode:?}"
+            );
         }
         for mode in ["plan", "acceptEdits", "bypassPermissions", ""] {
             let args = claude_args("hi", "default", mode, true, None);
-            let position = args.iter().position(|arg| arg == "--permission-mode").unwrap();
+            let position = args
+                .iter()
+                .position(|arg| arg == "--permission-mode")
+                .unwrap();
             assert_eq!(args[position + 1], "plan", "claude {mode:?}");
         }
         // Without read-only, a blank Claude mode still passes no flag.
@@ -613,14 +620,23 @@ mod tests {
                 "hi",
             ]
         );
-        let args = dsh_args("hi", "deepseek-v4-pro", "accept-edits", false, Some("ignored"));
+        let args = dsh_args(
+            "hi",
+            "deepseek-v4-pro",
+            "accept-edits",
+            false,
+            Some("ignored"),
+        );
         assert_eq!(args[0], "dsh");
         assert_eq!(&args[1..3], ["--profile", "headless"]);
         assert!(args.iter().any(|arg| arg == "workspace-write"));
         let position = args.iter().position(|arg| arg == "--model").unwrap();
         assert_eq!(args[position + 1], "deepseek-v4-pro");
         assert_eq!(args.last().map(String::as_str), Some("hi"));
-        assert!(!args.iter().any(|arg| arg == "ignored"), "no resume flag is known");
+        assert!(
+            !args.iter().any(|arg| arg == "ignored"),
+            "no resume flag is known"
+        );
         let args = dsh_args("hi", "default", "auto", false, None);
         assert!(args.iter().any(|arg| arg == "danger-full-access"));
         let args = dsh_args("hi", "default", "", false, None);
@@ -631,9 +647,15 @@ mod tests {
     fn read_only_forces_the_dsh_read_only_policy() {
         for mode in ["plan", "accept-edits", "auto", ""] {
             let args = dsh_args("hi", "default", mode, true, None);
-            let position = args.iter().position(|arg| arg == "--permission-mode").unwrap();
+            let position = args
+                .iter()
+                .position(|arg| arg == "--permission-mode")
+                .unwrap();
             assert_eq!(args[position + 1], "read-only", "dsh {mode:?}");
-            assert!(!args.iter().any(|arg| arg == "danger-full-access"), "dsh {mode:?}");
+            assert!(
+                !args.iter().any(|arg| arg == "danger-full-access"),
+                "dsh {mode:?}"
+            );
         }
         assert!(exec_script(HarnessId::Deepseek).contains("DSH_HOME=/root/.dsh"));
         assert!(exec_script(HarnessId::Deepseek).contains("DSH_TELEMETRY_DISABLED=1"));

@@ -148,15 +148,14 @@ async fn execute_builtin_blocking(
     let call = call.clone();
     let set = set.clone();
     let workspace = workspace.cloned();
-    let joined = tokio::task::spawn_blocking(move || {
-        execute_builtin(&call, &set, workspace.as_ref())
-    })
-    .await;
+    let (id, name) = (call.id.clone(), call.name.clone());
+    let joined =
+        tokio::task::spawn_blocking(move || execute_builtin(&call, &set, workspace.as_ref())).await;
     match joined {
         Ok(result) => result,
         Err(_) => ToolResultData {
-            id: call.id.clone(),
-            name: call.name.clone(),
+            id,
+            name,
             content: "tool execution task failed".to_owned(),
             is_error: true,
         },
@@ -281,8 +280,16 @@ mod tests {
         assert!(!should_retry_without_tools(401, body, false));
         assert!(!should_retry_without_tools(429, body, false));
         assert!(!should_retry_without_tools(400, "bad model name", false));
-        assert!(should_retry_without_tools(400, "Function calling is unsupported", false));
-        assert!(should_retry_without_tools(400, "unknown parameter: functions", false));
+        assert!(should_retry_without_tools(
+            400,
+            "Function calling is unsupported",
+            false
+        ));
+        assert!(should_retry_without_tools(
+            400,
+            "unknown parameter: functions",
+            false
+        ));
         assert!(!should_retry_without_tools(400, "", false));
     }
 

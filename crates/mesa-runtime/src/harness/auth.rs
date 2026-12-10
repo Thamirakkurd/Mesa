@@ -125,7 +125,11 @@ pub fn credential_files(id: HarnessId, rootfs: &Path) -> Vec<PathBuf> {
             let usable = fs::metadata(&primary)
                 .map(|meta| meta.is_file() && meta.len() > MIN_CREDENTIAL_BYTES)
                 .unwrap_or(false);
-            if usable { vec![primary] } else { Vec::new() }
+            if usable {
+                vec![primary]
+            } else {
+                Vec::new()
+            }
         }
     }
 }
@@ -563,7 +567,10 @@ mod tests {
             body,
             "api_key: \"sk-secret\"\nbase_url: \"https://api.deepseek.com\"\n"
         );
-        assert_eq!(credential_files(HarnessId::Deepseek, root), vec![path.clone()]);
+        assert_eq!(
+            credential_files(HarnessId::Deepseek, root),
+            vec![path]
+        );
         assert!(is_signed_in(HarnessId::Deepseek, root, &data));
         // A custom base URL and YAML-hostile characters stay inside quotes.
         let yaml = dsh_credentials_yaml("a\"b\\c\nd", "https://x.test/v1");
@@ -580,7 +587,10 @@ mod tests {
         assert!(script.contains("logged in"), "{script}");
         assert!(script.ends_with(&format!("echo {SENTINEL}\n")), "{script}");
         assert_eq!(parse_status(b"logged in\nMESA_HARNESS_OK\n"), Some(true));
-        assert_eq!(parse_status(b"not logged in\nMESA_HARNESS_OK\n"), Some(false));
+        assert_eq!(
+            parse_status(b"not logged in\nMESA_HARNESS_OK\n"),
+            Some(false)
+        );
     }
 
     #[test]

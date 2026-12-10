@@ -291,12 +291,9 @@ impl Session {
             .find(|project| project.id == project_id)?;
         let root_path = project.root_path.trim().trim_matches('/').to_owned();
         let launcher = self.shared.launcher();
-        let ctx = collect_workspace_context(
-            launcher.as_ref(),
-            &self.shared.workspace_root(),
-            &project,
-        )
-        .await?;
+        let ctx =
+            collect_workspace_context(launcher.as_ref(), &self.shared.workspace_root(), &project)
+                .await?;
         Some(WorkspaceTurn {
             block: render_workspace_block(&ctx),
             root_path,
@@ -530,8 +527,7 @@ impl Session {
                 // Seat tool calls ride the seat's thinking delta instead
                 // of being silently discarded.
                 for tool_call in std::mem::take(&mut gen.pending_tool_calls) {
-                    gen.pending_thinking
-                        .push_str(&tool_call_line(&tool_call));
+                    gen.pending_thinking.push_str(&tool_call_line(&tool_call));
                 }
                 gen.dirty = false;
                 if !gen.pending_text.is_empty() || !gen.pending_thinking.is_empty() {

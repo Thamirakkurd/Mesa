@@ -547,11 +547,7 @@ mod tests {
                         buffer.push(byte[0]);
                     }
                     let raw = String::from_utf8_lossy(&buffer).into_owned();
-                    let path = raw
-                        .split_whitespace()
-                        .nth(1)
-                        .unwrap_or("/")
-                        .to_owned();
+                    let path = raw.split_whitespace().nth(1).unwrap_or("/").to_owned();
                     recorded.lock().expect("recorded").push(raw);
                     let (code, location, body) = respond(&path);
                     let location = if location.is_empty() {

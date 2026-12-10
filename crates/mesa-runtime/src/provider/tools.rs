@@ -114,11 +114,9 @@ impl ToolWorkspace {
     pub fn guest_cwd(&self) -> String {
         let root = self.root_path.trim().trim_matches('/');
         match &self.launcher {
-            Some(ShellLauncher::Direct { .. }) => self
-                .workspace
-                .join(root)
-                .to_string_lossy()
-                .into_owned(),
+            Some(ShellLauncher::Direct { .. }) => {
+                self.workspace.join(root).to_string_lossy().into_owned()
+            }
             _ => format!("/workspace/{root}"),
         }
     }
@@ -365,9 +363,7 @@ fn gemini_schema(schema: &Value) -> Value {
                             kinds
                                 .iter()
                                 .map(|kind| match kind {
-                                    Value::String(kind) => {
-                                        Value::String(kind.to_ascii_uppercase())
-                                    }
+                                    Value::String(kind) => Value::String(kind.to_ascii_uppercase()),
                                     other => other.clone(),
                                 })
                                 .collect(),
@@ -417,7 +413,10 @@ pub fn confine_path(guest_cwd: &str, raw: &str) -> Result<String, String> {
         if raw == root {
             ""
         } else {
-            match raw.strip_prefix(root).and_then(|tail| tail.strip_prefix('/')) {
+            match raw
+                .strip_prefix(root)
+                .and_then(|tail| tail.strip_prefix('/'))
+            {
                 Some(tail) => tail,
                 None => {
                     return Err(format!("path '{raw}' is outside the project workspace"));
@@ -713,7 +712,10 @@ fn tool_grep_search(call: &ParsedToolCall, workspace: &ToolWorkspace) -> ToolRes
     match code {
         Some(0) => ok(call, clean),
         Some(1) => ok(call, "(no matches)".to_owned()),
-        other => err(call, format!("exit {}: {}", other.unwrap_or(-1), clean.trim())),
+        other => err(
+            call,
+            format!("exit {}: {}", other.unwrap_or(-1), clean.trim()),
+        ),
     }
 }
 
@@ -872,8 +874,8 @@ mod tests {
     use serde_json::{json, Value};
 
     use super::{
-        confine_path, execute_builtin, is_mutating_tool, tool_schemas, truncate_output,
-        Dialect, McpToolDef, ParsedToolCall, ToolSet, ToolWorkspace, MAX_TOOL_OUTPUT_BYTES,
+        confine_path, execute_builtin, is_mutating_tool, tool_schemas, truncate_output, Dialect,
+        McpToolDef, ParsedToolCall, ToolSet, ToolWorkspace, MAX_TOOL_OUTPUT_BYTES,
     };
     use crate::shell::ShellLauncher;
 

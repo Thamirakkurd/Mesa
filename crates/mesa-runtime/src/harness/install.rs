@@ -375,9 +375,15 @@ mod tests {
     #[test]
     fn npm_latest_parsing_requires_the_sentinel_and_a_version() {
         let ok = format!("1.4.2\n{SENTINEL}\n");
-        assert_eq!(parse_npm_latest_version(ok.as_bytes()).as_deref(), Some("1.4.2"));
+        assert_eq!(
+            parse_npm_latest_version(ok.as_bytes()).as_deref(),
+            Some("1.4.2")
+        );
         let noisy = format!("npm warn old lockfile\nv2.0.0-beta.1\n{SENTINEL}\n");
-        assert_eq!(parse_npm_latest_version(noisy.as_bytes()).as_deref(), Some("2.0.0"));
+        assert_eq!(
+            parse_npm_latest_version(noisy.as_bytes()).as_deref(),
+            Some("2.0.0")
+        );
         assert_eq!(parse_npm_latest_version(b"1.4.2\n"), None);
         assert_eq!(parse_npm_latest_version(b"no version here\n"), None);
         assert!(version_is_newer("1.2.3", "1.2.4"));
@@ -404,8 +410,11 @@ mod tests {
             InstallKind::Native
         );
         std::fs::remove_file(&bin).unwrap();
-        std::os::unix::fs::symlink("/usr/lib/node_modules/@anthropic-ai/claude-code/cli.js", &bin)
-            .unwrap();
+        std::os::unix::fs::symlink(
+            "/usr/lib/node_modules/@anthropic-ai/claude-code/cli.js",
+            &bin,
+        )
+        .unwrap();
         assert_eq!(
             detect_install_kind(root, mesa_proto::HarnessId::Claude),
             InstallKind::Npm

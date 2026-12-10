@@ -111,7 +111,10 @@ fn ModeRow(mut app: Signal<AppModel>) -> Element {
 fn SeatPicker(app: Signal<AppModel>) -> Element {
     let options = app.read().table_seat_options();
     let selected = app.read().table_seats.clone();
-    let note = format!("{} of {TABLE_MIN_SEATS}–{TABLE_MAX_SEATS} seats selected", selected.len());
+    let note = format!(
+        "{} of {TABLE_MIN_SEATS}–{TABLE_MAX_SEATS} seats selected",
+        selected.len()
+    );
     rsx! {
         span { class: "menu-note", "Seats" }
         span { class: "menu-note", "{note}" }
@@ -337,7 +340,11 @@ fn TableRunCard(app: Signal<AppModel>, run: TableRunSummary) -> Element {
 #[component]
 fn SeatCard(app: Signal<AppModel>, run_id: String, seat: TableSeatSummary) -> Element {
     let live = app.read().table_live_text(&run_id, &seat.id, seat.round);
-    let content = if live.is_empty() { seat.content.clone() } else { live };
+    let content = if live.is_empty() {
+        seat.content.clone()
+    } else {
+        live
+    };
     rsx! {
         div { class: "table-seat-card",
             div { class: "row",

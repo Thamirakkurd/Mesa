@@ -73,9 +73,11 @@ pub fn install_script(id: HarnessId) -> String {
             "https://antigravity.google/cli/install.sh",
             AGY_BIN,
         ),
-        HarnessId::Claude => {
-            curl_install_script("curl ca-certificates", "https://claude.ai/install.sh", CLAUDE_BIN)
-        }
+        HarnessId::Claude => curl_install_script(
+            "curl ca-certificates",
+            "https://claude.ai/install.sh",
+            CLAUDE_BIN,
+        ),
     }
 }
 
@@ -368,9 +370,18 @@ mod tests {
         assert!(install_script(HarnessId::Agy).contains("dbus-x11"));
         assert!(!install_script(HarnessId::Claude).contains("dbus-x11"));
         let dsh = install_script(HarnessId::Deepseek);
-        assert!(dsh.contains("https://deb.nodesource.com/setup_24.x"), "{dsh}");
-        assert!(dsh.contains("npm install -g @deepseek-ai/dsh@latest"), "{dsh}");
-        assert!(dsh.contains("mkdir -p \"$HOME/.local/bin\" /root/.dsh"), "{dsh}");
+        assert!(
+            dsh.contains("https://deb.nodesource.com/setup_24.x"),
+            "{dsh}"
+        );
+        assert!(
+            dsh.contains("npm install -g @deepseek-ai/dsh@latest"),
+            "{dsh}"
+        );
+        assert!(
+            dsh.contains("mkdir -p \"$HOME/.local/bin\" /root/.dsh"),
+            "{dsh}"
+        );
         assert!(dsh.contains("-ge 19"), "Node >= 22.19 gate missing: {dsh}");
     }
 
@@ -380,10 +391,16 @@ mod tests {
             for kind in [InstallKind::Native, InstallKind::Npm, InstallKind::Unknown] {
                 let script = update_script(id, kind);
                 // `-e` makes a failed updater exit before the sentinel.
-                assert!(script.starts_with("set -euo pipefail\nexec 2>&1\n"), "{id:?}");
+                assert!(
+                    script.starts_with("set -euo pipefail\nexec 2>&1\n"),
+                    "{id:?}"
+                );
                 assert!(script.contains("export HOME=/root\n"), "{id:?}");
                 assert!(script.contains("export PATH=\"/root/.local/bin:"), "{id:?}");
-                assert!(script.contains("ln -sfn"), "{id:?} must refresh the symlink");
+                assert!(
+                    script.contains("ln -sfn"),
+                    "{id:?} must refresh the symlink"
+                );
                 assert!(script.contains("/usr/local/bin/"), "{id:?}");
                 assert!(script.contains("--version"), "{id:?} must prove the binary");
                 assert!(script.ends_with(&format!("echo {SENTINEL}\n")), "{id:?}");
@@ -397,18 +414,33 @@ mod tests {
         );
         let native = update_script(HarnessId::Claude, InstallKind::Native);
         assert!(native.contains("\nclaude update\n"), "{native}");
-        assert!(!native.contains("npm install -g @anthropic-ai/claude-code"), "{native}");
+        assert!(
+            !native.contains("npm install -g @anthropic-ai/claude-code"),
+            "{native}"
+        );
         let npm = update_script(HarnessId::Claude, InstallKind::Npm);
-        assert!(npm.contains("npm install -g @anthropic-ai/claude-code@latest"), "{npm}");
+        assert!(
+            npm.contains("npm install -g @anthropic-ai/claude-code@latest"),
+            "{npm}"
+        );
         assert!(!npm.contains("\nclaude update\n"), "{npm}");
         let unknown = update_script(HarnessId::Claude, InstallKind::Unknown);
         assert!(unknown.contains("claude update"), "{unknown}");
-        assert!(unknown.contains("npm install -g @anthropic-ai/claude-code@latest"), "{unknown}");
+        assert!(
+            unknown.contains("npm install -g @anthropic-ai/claude-code@latest"),
+            "{unknown}"
+        );
         assert!(unknown.contains(".local/share/claude"), "{unknown}");
         let dsh = update_script(HarnessId::Deepseek, InstallKind::Unknown);
-        assert!(dsh.contains("npm install -g @deepseek-ai/dsh@latest"), "{dsh}");
+        assert!(
+            dsh.contains("npm install -g @deepseek-ai/dsh@latest"),
+            "{dsh}"
+        );
         assert_eq!(npm_package(HarnessId::Agy), None);
-        assert_eq!(npm_package(HarnessId::Claude), Some("@anthropic-ai/claude-code"));
+        assert_eq!(
+            npm_package(HarnessId::Claude),
+            Some("@anthropic-ai/claude-code")
+        );
         assert_eq!(npm_package(HarnessId::Deepseek), Some("@deepseek-ai/dsh"));
     }
 

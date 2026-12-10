@@ -7,8 +7,8 @@
 use mesa_core::{
     now_ms, AppData, AppearanceMode, ChatMessage, ConversationStore, HarnessModelEntry,
     HarnessPrefRow, McpServerConfig, MessageFinal, MessagePageData, ProjectSummary, ProviderConfig,
-    SectionSummary, SectionedRunSummary, SectionedSettings, SessionSummary, SkillRow,
-    StoreError, TableRunSummary, TableSeatSummary, ThinkingLevel, TurnCheckpointSummary,
+    SectionSummary, SectionedRunSummary, SectionedSettings, SessionSummary, SkillRow, StoreError,
+    TableRunSummary, TableSeatSummary, ThinkingLevel, TurnCheckpointSummary,
 };
 use tokio::sync::oneshot;
 

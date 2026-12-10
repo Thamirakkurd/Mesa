@@ -253,11 +253,19 @@ mod tests {
     #[test]
     fn dialect_follows_provider_and_opencode_route() {
         assert_eq!(
-            dialect_for(&request("anthropic", "https://api.anthropic.test", "claude-test")),
+            dialect_for(&request(
+                "anthropic",
+                "https://api.anthropic.test",
+                "claude-test"
+            )),
             Dialect::Anthropic
         );
         assert_eq!(
-            dialect_for(&request("gemini", "https://generativelanguage.googleapis.com", "g")),
+            dialect_for(&request(
+                "gemini",
+                "https://generativelanguage.googleapis.com",
+                "g"
+            )),
             Dialect::Gemini
         );
         assert_eq!(
@@ -265,11 +273,19 @@ mod tests {
             Dialect::OpenAi
         );
         assert_eq!(
-            dialect_for(&request("custom", "https://openrouter.ai/api/v1", "any-model")),
+            dialect_for(&request(
+                "custom",
+                "https://openrouter.ai/api/v1",
+                "any-model"
+            )),
             Dialect::OpenAi
         );
         assert_eq!(
-            dialect_for(&request("opencode", "https://opencode.ai/zen/go", "minimax-m3")),
+            dialect_for(&request(
+                "opencode",
+                "https://opencode.ai/zen/go",
+                "minimax-m3"
+            )),
             Dialect::Anthropic
         );
         assert_eq!(

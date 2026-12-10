@@ -88,32 +88,10 @@ impl Session {
             ClientBody::ListSessions | ClientBody::ListProjects => {
                 self.send_app_snapshot().await;
             }
-            ClientBody::SaveProviderConfig {
-                provider_id,
-                base_url,
-                default_model,
-                custom_models,
-                enabled,
-            } => {
-                self.save_provider_config(
-                    provider_id,
-                    base_url,
-                    default_model,
-                    custom_models,
-                    enabled,
-                )
-                .await;
-                self.send_app_snapshot().await;
-            }
-            ClientBody::SetProviderApiKey {
-                provider_id,
-                api_key,
-            } => {
-                self.set_provider_key(provider_id, api_key).await;
-                self.send_app_snapshot().await;
-            }
-            ClientBody::RefreshProviderModels { provider_id } => {
-                self.refresh_models(provider_id).await;
+            command @ (ClientBody::SaveProviderConfig { .. }
+            | ClientBody::SetProviderApiKey { .. }
+            | ClientBody::RefreshProviderModels { .. }) => {
+                self.on_provider_config_command(command).await;
             }
             ClientBody::HarnessCommand { harness, op } => {
                 self.harness_command(harness, op).await;
@@ -197,10 +175,44 @@ impl Session {
             }
             command @ (ClientBody::StartTableTurn { .. }
             | ClientBody::CancelTableRun { .. }
-            | ClientBody::TableHandoff { .. }) => {
+            | ClientBody::TableHandoff(..)) => {
                 self.on_table_command(command).await;
             }
             other => self.on_conversation_command(other).await,
+        }
+    }
+
+    /// Provider configuration commands (keys are never echoed back).
+    async fn on_provider_config_command(&mut self, body: ClientBody) {
+        match body {
+            ClientBody::SaveProviderConfig {
+                provider_id,
+                base_url,
+                default_model,
+                custom_models,
+                enabled,
+            } => {
+                self.save_provider_config(
+                    provider_id,
+                    base_url,
+                    default_model,
+                    custom_models,
+                    enabled,
+                )
+                .await;
+                self.send_app_snapshot().await;
+            }
+            ClientBody::SetProviderApiKey {
+                provider_id,
+                api_key,
+            } => {
+                self.set_provider_key(provider_id, api_key).await;
+                self.send_app_snapshot().await;
+            }
+            ClientBody::RefreshProviderModels { provider_id } => {
+                self.refresh_models(provider_id).await;
+            }
+            _ => {}
         }
     }
 

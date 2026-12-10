@@ -420,12 +420,19 @@ impl AppModel {
             return;
         }
         let key = table_live_key(&delta.run_id, &delta.seat_id, delta.round);
-        self.table_live.entry(key).or_default().push_str(&delta.text_delta);
+        self.table_live
+            .entry(key)
+            .or_default()
+            .push_str(&delta.text_delta);
     }
 
     /// Apply the terminal Chair synthesis onto its run card.
     pub fn apply_table_synthesis(&mut self, synthesis: TableSynthesis) {
-        if let Some(run) = self.table_runs.iter_mut().find(|row| row.id == synthesis.run_id) {
+        if let Some(run) = self
+            .table_runs
+            .iter_mut()
+            .find(|row| row.id == synthesis.run_id)
+        {
             run.synthesis = synthesis.content;
         }
     }
@@ -630,10 +637,9 @@ impl AppModel {
                 if let Some(call) = &delta.tool_call {
                     // Live tool activity lands in thinking like harness
                     // `▸` lines (and is persisted there by the daemon).
-                    view.msg.thinking.push_str(&format!(
-                        "\n▸ {} {}\n",
-                        call.name, call.arguments
-                    ));
+                    view.msg
+                        .thinking
+                        .push_str(&format!("\n▸ {} {}\n", call.name, call.arguments));
                 }
                 return;
             }

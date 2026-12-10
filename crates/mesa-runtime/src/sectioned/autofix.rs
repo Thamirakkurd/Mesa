@@ -155,7 +155,9 @@ fn extract_json_object(text: &str) -> Option<String> {
 /// Build a verdict from a parsed JSON value, tolerating key variants.
 fn verdict_from_value(value: &serde_json::Value, raw: &str) -> ReviewVerdict {
     let object = value.as_object();
-    let pass_flag = object.and_then(|map| map.get("pass")).and_then(|v| v.as_bool());
+    let pass_flag = object
+        .and_then(|map| map.get("pass"))
+        .and_then(|v| v.as_bool());
     let verdict_word = object
         .and_then(|map| map.get("verdict"))
         .and_then(|v| v.as_str())
@@ -187,7 +189,10 @@ fn verdict_from_value(value: &serde_json::Value, raw: &str) -> ReviewVerdict {
             detail: "reviewer failed without listing issues".to_owned(),
         });
     }
-    ReviewVerdict { pass: false, issues }
+    ReviewVerdict {
+        pass: false,
+        issues,
+    }
 }
 
 /// One issue object/string from a verdict's `issues` array.
@@ -389,9 +394,8 @@ mod tests {
         assert_eq!(verdict.issues[0].detail, "broken");
         let passed = parse_verdict(r#"prefix {"verdict":"PASS"} suffix"#);
         assert!(passed.pass);
-        let spaced = parse_verdict(
-            r#"noise {"pass" : false, "issues":[{"path":"a.rs","message":"bad"}]}"#,
-        );
+        let spaced =
+            parse_verdict(r#"noise {"pass" : false, "issues":[{"path":"a.rs","message":"bad"}]}"#);
         assert!(!spaced.pass);
         assert_eq!(spaced.issues[0].file, "a.rs");
     }
@@ -404,9 +408,8 @@ mod tests {
         assert!(!parse_verdict("I do not approve this diff").pass);
         assert!(!parse_verdict("Verdict: FAIL — broken auth").pass);
         // A pass flag carrying listed issues is still a fail.
-        let flagged = parse_verdict(
-            r#"{"pass":true,"issues":[{"file":"a.rs","detail":"still broken"}]}"#,
-        );
+        let flagged =
+            parse_verdict(r#"{"pass":true,"issues":[{"file":"a.rs","detail":"still broken"}]}"#);
         assert!(!flagged.pass);
         assert_eq!(flagged.issues.len(), 1);
         let rejected = parse_verdict("This fails: the parser drops input");
@@ -433,14 +436,23 @@ mod tests {
 
     #[test]
     fn fix_role_follows_role_routing() {
-        let mut settings = SectionedSettings::default();
+        let settings = SectionedSettings::default();
         assert_eq!(fix_role(&settings), Role::Executor);
-        settings.role_routing = true;
+        let settings = SectionedSettings {
+            role_routing: true,
+            ..settings
+        };
         assert_eq!(fix_role(&settings), Role::Fixer);
-        settings.auto_fix = true;
-        settings.max_fix_cycles = 99;
+        let settings = SectionedSettings {
+            auto_fix: true,
+            max_fix_cycles: 99,
+            ..settings
+        };
         assert_eq!(effective_max_cycles(&settings), 5);
-        settings.auto_fix = false;
+        let settings = SectionedSettings {
+            auto_fix: false,
+            ..settings
+        };
         assert_eq!(effective_max_cycles(&settings), 0);
     }
 

@@ -494,11 +494,7 @@ mod tests {
             content: "main.rs".to_owned(),
             is_error: false,
         }];
-        req.turns = vec![
-            ChatTurn::new(MessageRole::User, "look"),
-            assistant,
-            results,
-        ];
+        req.turns = vec![ChatTurn::new(MessageRole::User, "look"), assistant, results];
         let spec = AnthropicAdapter
             .build_request(&req)
             .expect("request builds");
@@ -507,8 +503,14 @@ mod tests {
         assert_eq!(tools[0]["name"], "list_dir");
         assert_eq!(spec.body["tool_choice"]["type"], "auto");
         assert_eq!(spec.body["messages"][1]["content"][1]["type"], "tool_use");
-        assert_eq!(spec.body["messages"][1]["content"][1]["input"]["path"], "src");
-        assert_eq!(spec.body["messages"][2]["content"][0]["type"], "tool_result");
+        assert_eq!(
+            spec.body["messages"][1]["content"][1]["input"]["path"],
+            "src"
+        );
+        assert_eq!(
+            spec.body["messages"][2]["content"][0]["type"],
+            "tool_result"
+        );
         assert_eq!(spec.body["messages"][2]["content"][0]["content"], "main.rs");
         // No tool set, no tools key (the 400 fallback path).
         let plain = request(ThinkingLevel::Off);

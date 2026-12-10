@@ -471,7 +471,10 @@ mod tests {
         assert_eq!(declarations[0]["name"], "list_dir");
         assert_eq!(declarations[0]["parameters"]["type"], "OBJECT");
         assert_eq!(spec.body["contents"][1]["role"], "model");
-        assert_eq!(spec.body["contents"][1]["parts"][0]["thoughtSignature"], "sig-1");
+        assert_eq!(
+            spec.body["contents"][1]["parts"][0]["thoughtSignature"],
+            "sig-1"
+        );
         assert_eq!(
             spec.body["contents"][1]["parts"][0]["functionCall"]["args"]["pattern"],
             "fn main"

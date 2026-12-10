@@ -269,11 +269,8 @@ impl Session {
         };
         let dev_flavor = self.shared.is_dev_flavor();
         if !rel.has_apk(dev_flavor) {
-            self.publish(
-                UpdateStage::Error,
-                "Release is missing this flavor's APK",
-            )
-            .await;
+            self.publish(UpdateStage::Error, "Release is missing this flavor's APK")
+                .await;
             return;
         }
         self.publish(UpdateStage::Downloading, "Downloading…").await;

@@ -187,10 +187,22 @@ fn add_orchestrator_settings_columns(tx: &Transaction<'_>) -> Result<(), StoreEr
             "ALTER TABLE sectioned_settings ADD COLUMN parallel_concurrency \
              INTEGER NOT NULL DEFAULT 3",
         ),
-        ("role_planner", "ALTER TABLE sectioned_settings ADD COLUMN role_planner TEXT"),
-        ("role_executor", "ALTER TABLE sectioned_settings ADD COLUMN role_executor TEXT"),
-        ("role_reviewer", "ALTER TABLE sectioned_settings ADD COLUMN role_reviewer TEXT"),
-        ("role_fixer", "ALTER TABLE sectioned_settings ADD COLUMN role_fixer TEXT"),
+        (
+            "role_planner",
+            "ALTER TABLE sectioned_settings ADD COLUMN role_planner TEXT",
+        ),
+        (
+            "role_executor",
+            "ALTER TABLE sectioned_settings ADD COLUMN role_executor TEXT",
+        ),
+        (
+            "role_reviewer",
+            "ALTER TABLE sectioned_settings ADD COLUMN role_reviewer TEXT",
+        ),
+        (
+            "role_fixer",
+            "ALTER TABLE sectioned_settings ADD COLUMN role_fixer TEXT",
+        ),
         (
             "role_quota_fallback",
             "ALTER TABLE sectioned_settings ADD COLUMN role_quota_fallback TEXT",

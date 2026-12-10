@@ -1026,7 +1026,10 @@ pub enum HarnessOp {
     /// Save the DeepSeek API key (and optional base URL) into the vault.
     /// Only meaningful for [`HarnessId::Deepseek`]; the daemon ignores it for
     /// the OAuth harnesses. An empty key clears the saved key.
-    SetDeepseekKey { key: String, base_url: String },
+    SetDeepseekKey {
+        key: String,
+        base_url: String,
+    },
     StartLogin,
     OpenLoginUrl,
     SubmitCode {

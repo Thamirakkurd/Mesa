@@ -184,7 +184,7 @@ fn sync_dsh_yaml(
     }
     let mut managed_now: BTreeSet<&str> = BTreeSet::new();
     let mut fresh: Vec<String> = Vec::new();
-    let mut drop_names: BTreeSet<String> = managed.clone();
+    let mut drop_names: BTreeSet<String> = managed;
     for server in servers {
         let entry = server_json(server, secrets)?;
         let name = serde_json::to_string(&server.name).map_err(|err| err.to_string())?;
@@ -216,9 +216,14 @@ fn yaml_mcp_parts(
     drop_names: &BTreeSet<String>,
 ) -> (Vec<String>, Vec<String>, Vec<String>) {
     let lines: Vec<&str> = existing.lines().collect();
-    let to_owned = |slice: &[&str]| slice.iter().map(|line| (*line).to_owned()).collect();
-    let Some(start) = lines.iter().position(|line| line.trim_end() == "mcpServers:") else {
-        return (to_owned(&lines), Vec::new(), Vec::new());
+    fn owned_lines(slice: &[&str]) -> Vec<String> {
+        slice.iter().map(|line| (*line).to_owned()).collect()
+    }
+    let Some(start) = lines
+        .iter()
+        .position(|line| line.trim_end() == "mcpServers:")
+    else {
+        return (owned_lines(&lines), Vec::new(), Vec::new());
     };
     let mut end = lines.len();
     for (index, line) in lines.iter().enumerate().skip(start + 1) {
@@ -258,7 +263,7 @@ fn yaml_mcp_parts(
     if !chunk.is_empty() && !drop_names.contains(&chunk_name) {
         kept.extend(chunk.iter().map(|l| (*l).to_owned()));
     }
-    (to_owned(&lines[..start]), kept, to_owned(&lines[end..]))
+    (owned_lines(&lines[..start]), kept, owned_lines(&lines[end..]))
 }
 
 /// Write `<path>.tmp`, flush it, then rename over the target (text body).
@@ -629,7 +634,10 @@ mod tests {
         // stay intact, and the JSON harnesses still sync cleanly.
         sync_all(&rootfs, &workspace, None, &servers, &secrets).expect("sync succeeds");
         let merged = fs::read_to_string(&dsh_path).expect("yaml kept");
-        assert!(merged.starts_with("model: deepseek-v4-pro\ntheme: dark\n"), "{merged}");
+        assert!(
+            merged.starts_with("model: deepseek-v4-pro\ntheme: dark\n"),
+            "{merged}"
+        );
         assert!(merged.contains("mcpServers:"), "{merged}");
         assert!(merged.contains("mesa-pilot"), "{merged}");
         assert!(read(&rootfs.join("root/.claude.json"))["mcpServers"]["mesa-pilot"].is_object());

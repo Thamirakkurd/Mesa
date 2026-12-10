@@ -124,8 +124,7 @@ pub async fn collect_workspace_context(
 
 /// A real project has a root directory and is not the `General` pseudo-project.
 fn is_project(project: &ProjectSummary) -> bool {
-    !project.root_path.trim().is_empty()
-        && !project.name.trim().eq_ignore_ascii_case("general")
+    !project.root_path.trim().is_empty() && !project.name.trim().eq_ignore_ascii_case("general")
 }
 
 /// Blocking half of [`collect_workspace_context`]; runs on a blocking thread.
@@ -364,7 +363,10 @@ mod tests {
         let block = render_workspace_block(&sample());
         assert!(block.contains("no repository is attached"), "{block}");
         assert!(block.contains("Project: KML-creator"), "{block}");
-        assert!(block.contains("Working directory: /workspace/kml-creator"), "{block}");
+        assert!(
+            block.contains("Working directory: /workspace/kml-creator"),
+            "{block}"
+        );
         assert!(
             block.contains("Git remote: https://github.com/example/KML-creator.git"),
             "{block}"
@@ -413,7 +415,10 @@ mod tests {
         assert_eq!(ctx, None);
         // A project-shaped row for General is still General.
         let named = project("general", "general");
-        assert_eq!(collect_workspace_context(None, &workspace, &named).await, None);
+        assert_eq!(
+            collect_workspace_context(None, &workspace, &named).await,
+            None
+        );
     }
 
     #[test]
@@ -465,7 +470,13 @@ mod tests {
         // Not a git repository: stored metadata is the fallback.
         assert_eq!(ctx.remote, "https://github.com/example/demo.git");
         assert_eq!(ctx.branch, "main");
-        assert!(ctx.top_level.iter().any(|name| name == "hello.txt"), "{ctx:?}");
-        assert!(ctx.top_level.iter().any(|name| name == ".hidden"), "{ctx:?}");
+        assert!(
+            ctx.top_level.iter().any(|name| name == "hello.txt"),
+            "{ctx:?}"
+        );
+        assert!(
+            ctx.top_level.iter().any(|name| name == ".hidden"),
+            "{ctx:?}"
+        );
     }
 }

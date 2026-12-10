@@ -133,8 +133,14 @@ mod tests {
     fn claude_permission_args_map_every_mode() {
         let cases = [
             (PermMode::Plan, vec!["--permission-mode", "plan"]),
-            (PermMode::AcceptEdits, vec!["--permission-mode", "acceptEdits"]),
-            (PermMode::Auto, vec!["--permission-mode", "bypassPermissions"]),
+            (
+                PermMode::AcceptEdits,
+                vec!["--permission-mode", "acceptEdits"],
+            ),
+            (
+                PermMode::Auto,
+                vec!["--permission-mode", "bypassPermissions"],
+            ),
         ];
         for (mode, expected) in cases {
             assert_eq!(
@@ -149,8 +155,14 @@ mod tests {
     fn deepseek_permission_args_wrap_the_policy_flag() {
         let cases = [
             (PermMode::Plan, vec!["--permission-mode", "read-only"]),
-            (PermMode::AcceptEdits, vec!["--permission-mode", "workspace-write"]),
-            (PermMode::Auto, vec!["--permission-mode", "danger-full-access"]),
+            (
+                PermMode::AcceptEdits,
+                vec!["--permission-mode", "workspace-write"],
+            ),
+            (
+                PermMode::Auto,
+                vec!["--permission-mode", "danger-full-access"],
+            ),
         ];
         for (mode, expected) in cases {
             assert_eq!(
@@ -191,7 +203,11 @@ mod tests {
                 ["--permission-mode", "read-only"],
                 "deepseek {mode:?}"
             );
-            assert_eq!(dsh_permission_args(mode, true), ["read-only"], "dsh {mode:?}");
+            assert_eq!(
+                dsh_permission_args(mode, true),
+                ["read-only"],
+                "dsh {mode:?}"
+            );
         }
     }
 
@@ -209,7 +225,11 @@ mod tests {
             (" accept-edits ", PermMode::AcceptEdits),
         ];
         for (spelling, expected) in cases {
-            assert_eq!(PermMode::from_mode_str(spelling), Some(expected), "{spelling:?}");
+            assert_eq!(
+                PermMode::from_mode_str(spelling),
+                Some(expected),
+                "{spelling:?}"
+            );
             assert_eq!(PermMode::from_mode_str(expected.as_str()), Some(expected));
         }
         for unknown in ["", " ", "--verbose", "--approval-mode", "yolo"] {

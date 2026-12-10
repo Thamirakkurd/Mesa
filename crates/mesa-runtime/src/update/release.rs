@@ -358,9 +358,15 @@ mod tests {
         });
         let info = parse_release(&value).expect("release");
         assert_eq!(info.apk_browser_url(false), "https://x/mesa-arm64.apk");
-        assert_eq!(info.apk_api_url_for(false), "https://api.github.com/assets/1");
+        assert_eq!(
+            info.apk_api_url_for(false),
+            "https://api.github.com/assets/1"
+        );
         assert_eq!(info.apk_browser_url(true), "https://x/mesa-dev-arm64.apk");
-        assert_eq!(info.apk_api_url_for(true), "https://api.github.com/assets/3");
+        assert_eq!(
+            info.apk_api_url_for(true),
+            "https://api.github.com/assets/3"
+        );
         assert!(is_newer_for(1009, &info, true));
         let mut prod_only = info;
         prod_only.dev_apk_url.clear();

@@ -223,7 +223,8 @@ impl Session {
         {
             log::error!("DeepSeek key persistence failed: {err}");
         }
-        self.shared.set_provider_key(DEEPSEEK_BASE_URL_SLOT, &base_url);
+        self.shared
+            .set_provider_key(DEEPSEEK_BASE_URL_SLOT, &base_url);
         if let Err(err) = self
             .shared
             .transport
@@ -268,7 +269,10 @@ impl Session {
             .provider_key(DEEPSEEK_BASE_URL_SLOT)
             .unwrap_or_default();
         let rootfs = ubuntu_rootfs_dir(self.shared.data_dir());
-        matches!(harness::write_dsh_credentials(&rootfs, &key, &base_url), Ok(true))
+        matches!(
+            harness::write_dsh_credentials(&rootfs, &key, &base_url),
+            Ok(true)
+        )
     }
 
     fn start_harness_login(&mut self, id: HarnessId) {
