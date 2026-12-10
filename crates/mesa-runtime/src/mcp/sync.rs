@@ -263,7 +263,11 @@ fn yaml_mcp_parts(
     if !chunk.is_empty() && !drop_names.contains(&chunk_name) {
         kept.extend(chunk.iter().map(|l| (*l).to_owned()));
     }
-    (owned_lines(&lines[..start]), kept, owned_lines(&lines[end..]))
+    (
+        owned_lines(&lines[..start]),
+        kept,
+        owned_lines(&lines[end..]),
+    )
 }
 
 /// Write `<path>.tmp`, flush it, then rename over the target (text body).

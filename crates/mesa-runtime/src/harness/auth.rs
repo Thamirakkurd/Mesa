@@ -567,10 +567,7 @@ mod tests {
             body,
             "api_key: \"sk-secret\"\nbase_url: \"https://api.deepseek.com\"\n"
         );
-        assert_eq!(
-            credential_files(HarnessId::Deepseek, root),
-            vec![path]
-        );
+        assert_eq!(credential_files(HarnessId::Deepseek, root), vec![path]);
         assert!(is_signed_in(HarnessId::Deepseek, root, &data));
         // A custom base URL and YAML-hostile characters stay inside quotes.
         let yaml = dsh_credentials_yaml("a\"b\\c\nd", "https://x.test/v1");
