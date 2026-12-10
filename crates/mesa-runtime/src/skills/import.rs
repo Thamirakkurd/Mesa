@@ -221,9 +221,7 @@ fn is_api_github(url: &str) -> bool {
     if rest.contains('@') || rest.contains('#') || rest.contains('\\') {
         return false;
     }
-    let end = rest
-        .find(['/', '?', ':'])
-        .unwrap_or(rest.len());
+    let end = rest.find(['/', '?', ':']).unwrap_or(rest.len());
     let authority = &rest[..end];
     authority.eq_ignore_ascii_case("api.github.com")
         && matches!(rest.as_bytes().get(end), None | Some(&b'/') | Some(&b'?'))

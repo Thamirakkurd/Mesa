@@ -446,7 +446,8 @@ impl Session {
             });
         }
         self.emit_run(&updated).await;
-        self.cleanup_run_worktrees(run_id, updated.sections.len()).await;
+        self.cleanup_run_worktrees(run_id, updated.sections.len())
+            .await;
         self.section_runs.remove(run_id);
         self.section_git.remove(run_id);
         self.send_app_snapshot().await;
