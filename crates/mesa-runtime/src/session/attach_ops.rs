@@ -95,6 +95,8 @@ impl Session {
         let pilot = self.shared.pilot();
         let token = CancellationToken::new();
         let dir = self.shared.pilot().screenshot_dir();
+        // Keep the pilot pill out of the staged frame, like a pilot capture.
+        pilot.begin_capture().await;
         let shot = vision::capture_screenshot(
             pilot.runner().as_ref(),
             &token,
@@ -104,6 +106,7 @@ impl Session {
             None,
         )
         .await;
+        pilot.end_capture();
         let shot = match shot {
             Ok(shot) => shot,
             Err(_) => {

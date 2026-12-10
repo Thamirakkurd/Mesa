@@ -118,6 +118,8 @@ pub struct AppModel {
     pub shizuku: ShizukuStatus,
     /// Whether a `mesa-pilot` MCP tool call is running right now.
     pub pilot_active: bool,
+    /// Optional floating pilot-progress pill overlay toggle.
+    pub pilot_overlay: bool,
     /// True for the `com.thamir.mesa.dev` debug flavor.
     pub is_dev_flavor: bool,
     /// Non-secret MCP registry rows; secret entries keep only their slot.
@@ -264,6 +266,7 @@ impl AppModel {
         }
         self.shizuku = snapshot.shizuku;
         self.pilot_active = snapshot.pilot_active;
+        self.pilot_overlay = snapshot.pilot_overlay;
         self.is_dev_flavor = snapshot.is_dev_flavor;
         // Drop stale probe badges for servers that no longer exist.
         let live: HashSet<String> = snapshot

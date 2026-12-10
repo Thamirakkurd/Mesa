@@ -74,6 +74,13 @@ object MesaNative {
         mime: String,
     ): Boolean
 
+    /**
+     * Forward a pilot notification/pill action (`stop` / `back_to_mesa`)
+     * to the daemon. Non-secret, non-blocking.
+     */
+    @JvmStatic
+    external fun nativePilotAction(action: String)
+
     /** Blocks until teardown finishes (up to ~3 s); never call on the main thread. */
     @JvmStatic
     external fun nativeStopSessions(): Int

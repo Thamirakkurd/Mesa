@@ -210,6 +210,7 @@ fn sample_snapshot() -> AppSnapshot {
         github_username: "octocat".to_owned(),
         github_device_flow_available: true,
         tool_loop_cap: 40,
+        pilot_overlay: true,
     }
 }
 
@@ -283,6 +284,7 @@ fn sample_sectioned_runs() -> Vec<SectionedRunSummary> {
 
 #[test]
 fn phase1_client_variants_round_trip() {
+    roundtrip_client(ClientBody::SetPilotOverlay { enabled: true });
     roundtrip_client(ClientBody::ListSessions);
     roundtrip_client(ClientBody::CreateSession {
         title: "New chat".to_owned(),

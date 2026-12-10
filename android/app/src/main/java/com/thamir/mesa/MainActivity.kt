@@ -10,6 +10,7 @@ import android.content.res.Configuration
 import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.util.Log
 import android.view.ViewGroup
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
@@ -133,6 +134,9 @@ class MainActivity : ComponentActivity() {
                 // "notify" and "clear_notifications" are handled in
                 // MesaService.onHostRequest so they survive a destroyed Activity.
                 "install_shizuku" -> runOnUiThread { openShizukuInstall() }
+                // Forwarded by MesaService when the pilot pill is enabled
+                // without the draw-over permission; Rust never sees a URI.
+                "open_overlay_settings" -> runOnUiThread { openOverlaySettings() }
                 else -> Log.i(TAG, "unhandled host request: $kind")
             }
         }
@@ -173,6 +177,19 @@ class MainActivity : ComponentActivity() {
         WindowInsetsControllerCompat(window, window.decorView).apply {
             isAppearanceLightStatusBars = light
             isAppearanceLightNavigationBars = light
+        }
+    }
+
+    /** Open the system draw-over-apps screen for Mesa's own package. */
+    private fun openOverlaySettings() {
+        val intent = Intent(
+            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+            Uri.parse("package:$packageName"),
+        )
+        try {
+            startActivity(intent)
+        } catch (err: Exception) {
+            Log.w(TAG, "overlay settings could not be opened: ${err.javaClass.simpleName}")
         }
     }
 

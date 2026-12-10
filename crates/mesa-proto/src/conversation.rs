@@ -1259,6 +1259,9 @@ pub struct AppSnapshot {
     /// API tool-loop iteration cap for one turn (10..=100, default 40).
     #[serde(default)]
     pub tool_loop_cap: u32,
+    /// Optional floating pilot-progress pill overlay toggle.
+    #[serde(default)]
+    pub pilot_overlay: bool,
 }
 
 /// Live progress of one API tool call inside an in-flight assistant turn.

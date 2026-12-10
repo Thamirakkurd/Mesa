@@ -199,6 +199,14 @@ impl MesaDaemon {
             .is_ok()
     }
 
+    /// Forward a pilot notification/overlay action (`stop` /
+    /// `back_to_mesa`) from the host shims to the actor. Non-secret.
+    pub fn pilot_action(&self, action: &str) {
+        let _ = self.cmd_tx.send(SessionCmd::PilotAction {
+            action: action.to_owned(),
+        });
+    }
+
     /// Forward a SAF-picked file's staged app-private path to the actor.
     pub fn report_file_picked(&self, request_id: String, path: String, name: String, mime: String) {
         let _ = self.cmd_tx.send(SessionCmd::FilePicked {

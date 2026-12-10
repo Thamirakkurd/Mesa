@@ -6,8 +6,10 @@
 
 use mesa_core::new_id;
 use mesa_proto::{ClientBody, DaemonBody, PilotStatus, ShizukuStatus};
+use tokio::sync::oneshot;
 
 use super::{AuxEvent, Session};
+use crate::conv_writer::ConvCmd;
 
 impl Session {
     /// Dispatch the two pilot control bodies; other commands are ignored.
@@ -17,8 +19,78 @@ impl Session {
             ClientBody::StopPilot => self.stop_pilot().await,
             ClientBody::ProvisionShizuku => self.provision_shizuku().await,
             ClientBody::ImportShizukuDex => self.request_shizuku_dex_import().await,
+            ClientBody::SetPilotOverlay { enabled } => self.set_pilot_overlay(enabled).await,
             _ => {}
         }
+    }
+
+    /// Handle a notification/overlay action forwarded by the host shim
+    /// (`stop` / `back_to_mesa` via JNI `nativePilotAction`).
+    pub(super) async fn on_pilot_action(&mut self, action: String) {
+        match action.as_str() {
+            "stop" => {
+                let pilot = self.shared.pilot();
+                pilot.stop_active();
+                pilot.clear_left_mesa();
+                let _ = self.shared.transport.host_request("pilot_clear", "");
+                self.emit_pilot_status().await;
+            }
+            "back_to_mesa" => {
+                // Best-effort and off the actor: the 5s bound lives in the
+                // spawned task so the actor never stalls on `rish`.
+                let pilot = self.shared.pilot();
+                tokio::spawn(async move {
+                    pilot.return_to_mesa(crate::pilot::AUTO_RETURN_TIMEOUT).await;
+                });
+            }
+            _ => log::debug!("ignoring unknown pilot action from the host"),
+        }
+    }
+
+    /// Persist and publish the overlay-pill toggle. The host shim owns the
+    /// `SYSTEM_ALERT_WINDOW` permission dance (`open_overlay_settings`).
+    async fn set_pilot_overlay(&mut self, enabled: bool) {
+        self.pilot_overlay = enabled;
+        self.conv(ConvCmd::SetMeta {
+            key: "pilot_overlay".to_owned(),
+            value: Some(if enabled { "1".to_owned() } else { "0".to_owned() }),
+        });
+        let host = &self.shared.transport;
+        let _ = host.host_request("pilot_overlay", if enabled { "1" } else { "0" });
+        self.send_app_snapshot().await;
+    }
+
+    /// Load the persisted overlay toggle once on cold start, then tell the
+    /// host shim so a previously granted pill re-arms without a UI visit.
+    pub(super) async fn load_pilot_overlay(&mut self) {
+        let (reply, receiver) = oneshot::channel();
+        self.conv(ConvCmd::GetMeta {
+            key: "pilot_overlay".to_owned(),
+            reply,
+        });
+        if let Ok(Ok(Some(value))) = receiver.await {
+            self.pilot_overlay = matches!(value.trim(), "1" | "true");
+        }
+        if self.pilot_overlay {
+            let _ = self.shared.transport.host_request("pilot_overlay", "1");
+        }
+    }
+
+    /// Bring the user back to Mesa after a turn that left it, exactly once.
+    ///
+    /// `left` combines the finishing turn's own record with the
+    /// service-wide atomic set at MCP dispatch time (the API tool loop and
+    /// the harness/bridge paths both funnel through the same atomic). The
+    /// return command is best-effort with a 5s bound; the host notification
+    /// and pill are cleared whether or not Shizuku is connected.
+    pub(super) async fn auto_return_pilot(&self, left: bool) {
+        if !left {
+            return;
+        }
+        let pilot = self.shared.pilot();
+        pilot.mark_left_mesa();
+        pilot.auto_return_to_mesa(crate::pilot::AUTO_RETURN_TIMEOUT).await;
+        let _ = self.shared.transport.host_request("pilot_clear", "");
     }
 
     /// Provision `files/shizuku/` in Rust and publish every failure inline.
@@ -66,7 +138,12 @@ impl Session {
 
     /// Foreground Stop: cancel in-flight tool calls and kill their children.
     async fn stop_pilot(&mut self) {
-        let stopped = self.shared.pilot().stop_active();
+        let pilot = self.shared.pilot();
+        let stopped = pilot.stop_active();
+        // The user took manual control: drop the pending auto-return and
+        // clear the live notification/pill right away.
+        pilot.clear_left_mesa();
+        let _ = self.shared.transport.host_request("pilot_clear", "");
         self.emit_pilot_status().await;
         if stopped {
             self.emit_notice("pilot", true, "Pilot automation stopped")
@@ -131,5 +208,67 @@ impl Session {
             self.sync_mcp_configs().await;
         }
         enabled
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{mpsc as std_mpsc, Arc};
+
+    use mesa_proto::MessageStatus;
+    use tokio::sync::mpsc;
+
+    use crate::session::Session;
+    use crate::shared::Shared;
+    use crate::transport::RecordingTransport;
+
+    fn pilot_clears(transport: &RecordingTransport) -> usize {
+        transport
+            .host_requests()
+            .iter()
+            .filter(|(kind, _)| kind == "pilot_clear")
+            .count()
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn finalize_auto_returns_exactly_once_and_clears_the_pilot_host_state() {
+        let transport = Arc::new(RecordingTransport::new());
+        let dir = tempfile::tempdir().expect("tempdir");
+        let shared = Arc::new(Shared::new(transport.clone(), dir.path().to_path_buf()));
+        let (writer_tx, writer_rx) = std_mpsc::channel();
+        // No writer task: queued commands just log; nothing may hang.
+        drop(writer_rx);
+        let (outbound_tx, _outbound_rx) = mpsc::channel(64);
+        let mut session = Session::new(shared, writer_tx, outbound_tx);
+
+        // A turn whose pilot tool left Mesa finalizes with exactly one
+        // `pilot_clear` host request (the return command itself is
+        // asserted at the PilotService level with a mock runner; here
+        // Shizuku is disconnected in the tempdir, so only the consume +
+        // clear half runs).
+        let _token = session.insert_live_gen("msg-1", "ses-1", "anthropic");
+        if let Some(gen) = session.gens.get_mut("msg-1") {
+            gen.pilot_left_mesa = true;
+        }
+        session
+            .finalize_gen("msg-1", MessageStatus::Complete, None)
+            .await;
+        assert_eq!(pilot_clears(&transport), 1);
+
+        // A later turn that never left Mesa stays quiet.
+        let _token = session.insert_live_gen("msg-2", "ses-1", "anthropic");
+        session
+            .finalize_gen("msg-2", MessageStatus::Cancelled, None)
+            .await;
+        assert_eq!(pilot_clears(&transport), 1);
+
+        // The harness/bridge path: only the service atomic is marked.
+        session.shared.pilot().mark_left_mesa();
+        let _token = session.insert_live_gen("msg-3", "ses-1", "cli-agy");
+        session
+            .finalize_gen("msg-3", MessageStatus::Error, None)
+            .await;
+        assert_eq!(pilot_clears(&transport), 2);
+        assert!(!session.shared.pilot().pilot_left_mesa());
     }
 }

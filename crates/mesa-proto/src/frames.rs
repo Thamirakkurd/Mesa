@@ -434,6 +434,13 @@ pub enum ClientBody {
     ContinueTurn {
         session_id: String,
     },
+    /// Toggle the optional floating pilot-progress pill overlay
+    /// (Settings → Shizuku/Pilot). Persisted by the daemon and replayed
+    /// as [`AppSnapshot::pilot_overlay`]; the draw permission itself is a
+    /// host concern handled by the thin Android shim.
+    SetPilotOverlay {
+        enabled: bool,
+    },
 }
 
 /// Host-side actions that require the Kotlin shell rather than the daemon.

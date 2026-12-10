@@ -244,6 +244,30 @@ pub extern "system" fn Java_com_thamir_mesa_MesaNative_nativeRecordExitReason(
     }
 }
 
+/// Forward a pilot notification/pill action (`stop` / `back_to_mesa`); the
+/// string crosses verbatim and the daemon decides what it means.
+fn pilot_action(env: &mut JNIEnv<'_>, action: &JString<'_>) -> Result<(), jni::errors::Error> {
+    let action = text(env, action)?;
+    if let Some(daemon) = global::current() {
+        daemon.pilot_action(&action);
+    }
+    Ok(())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_thamir_mesa_MesaNative_nativePilotAction(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    action: JString<'_>,
+) {
+    let result = std::panic::catch_unwind(AssertUnwindSafe(|| pilot_action(&mut env, &action)));
+    match result {
+        Ok(Ok(())) => {}
+        Ok(Err(err)) => log::error!("nativePilotAction failed: {err}"),
+        Err(_) => log::error!("nativePilotAction panicked"),
+    }
+}
+
 #[no_mangle]
 pub extern "system" fn Java_com_thamir_mesa_MesaNative_nativeStopSessions(
     _env: JNIEnv<'_>,

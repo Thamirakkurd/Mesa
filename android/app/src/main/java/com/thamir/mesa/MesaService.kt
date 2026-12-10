@@ -25,6 +25,7 @@ interface FrameSink {
 
 class MesaService : Service() {
     private lateinit var keeper: SessionKeeper
+    private lateinit var pilotNotifier: PilotProgressNotifier
 
     override fun onCreate() {
         super.onCreate()
@@ -40,6 +41,9 @@ class MesaService : Service() {
             .setName("Mesa alerts")
             .build()
         NotificationManagerCompat.from(this).createNotificationChannel(alerts)
+        // Live pilot progress gets its own channel (Mesa Pilot / mesa_pilot).
+        pilotNotifier = PilotProgressNotifier(this)
+        pilotNotifier.ensureChannel()
 
         keeper = SessionKeeper(this, CHANNEL_ID)
         val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
@@ -75,9 +79,15 @@ class MesaService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_STOP) {
-            // Teardown blocks until the process group is reaped; never on main.
-            Thread { MesaNative.nativeStopSessions(); stopSelf() }.start()
+        when (intent?.action) {
+            ACTION_STOP -> {
+                // Teardown blocks until the process group is reaped; never on main.
+                Thread { MesaNative.nativeStopSessions(); stopSelf() }.start()
+            }
+            // Pilot notification/pill actions: Rust owns the decision, the
+            // JNI call itself is a non-blocking actor hop.
+            ACTION_PILOT_STOP -> MesaNative.nativePilotAction("stop")
+            ACTION_PILOT_BACK -> MesaNative.nativePilotAction("back_to_mesa")
         }
         return START_NOT_STICKY
     }
@@ -117,6 +127,16 @@ class MesaService : Service() {
                 if (parts.size == 2) onNotify(parts[0], parts[1])
             }
             "clear_notifications" -> onClearNotifications()
+            // Live pilot progress must not depend on a live renderer either:
+            // the notification and the pill are rendered here, without a sink.
+            "pilot_status" -> onPilotStatus(payload)
+            "pilot_clear" -> {
+                pilotNotifier.clear()
+                PilotOverlay.hide(this)
+            }
+            "pilot_overlay_hide" -> PilotOverlay.hide(this)
+            "pilot_overlay_show" -> PilotOverlay.showIfEnabled(this)
+            "pilot_overlay" -> onPilotOverlayToggle(payload)
             else -> sink?.onHostRequest(kind, payload)
         }
     }
@@ -171,6 +191,36 @@ class MesaService : Service() {
         NotificationManagerCompat.from(this).cancel(NOTICE_ID)
     }
 
+    /**
+     * Render one Rust pilot-status payload. The only parsing is the tab
+     * split framing (`active \t current \t total \t step`); every label
+     * and number stays Rust-owned.
+     */
+    private fun onPilotStatus(payload: String) {
+        val parts = payload.split('\t')
+        if (parts.firstOrNull() != "1") {
+            pilotNotifier.clear()
+            PilotOverlay.hide(this)
+            return
+        }
+        val current = parts.getOrNull(1)?.toIntOrNull() ?: -1
+        val total = parts.getOrNull(2)?.toIntOrNull() ?: -1
+        val step = parts.getOrNull(3)?.takeIf { it.isNotBlank() } ?: "Pilot: Working"
+        pilotNotifier.show(step, current, total)
+        PilotOverlay.showIfEnabled(this, step)
+    }
+
+    /** Apply the pill opt-in toggle; missing permission routes to settings. */
+    private fun onPilotOverlayToggle(payload: String) {
+        val on = payload == "1"
+        val allowed = PilotOverlay.setEnabled(this, on)
+        if (on && !allowed) {
+            // The Activity owns the settings screen; without one there is
+            // simply nothing to open (the next toggle retries).
+            sink?.onHostRequest("open_overlay_settings", "")
+        }
+    }
+
     private fun onSessions(count: Int) {
         activeSessions = count
         keeper.update(count)
@@ -194,6 +244,8 @@ class MesaService : Service() {
         var running = false
 
         const val ACTION_STOP = "com.thamir.mesa.STOP_SESSIONS"
+        const val ACTION_PILOT_STOP = "com.thamir.mesa.PILOT_STOP"
+        const val ACTION_PILOT_BACK = "com.thamir.mesa.PILOT_BACK"
         const val HOST_EVENT_SESSIONS = 1
         const val HOST_EVENT_REQUEST_BATTERY_EXEMPTION = 2
         // 3 reserved (removed Google OAuth)

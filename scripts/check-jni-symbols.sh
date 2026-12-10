@@ -17,6 +17,8 @@ if ! symbols="$("$LLVM_NM" -D --defined-only "$SO")"; then
     echo "ERROR: llvm-nm failed on $SO" >&2
     exit 1
 fi
+# Every `external fun` is checked, including `nativePilotAction` (pilot
+# notification/pill actions) added with the Live Update shims.
 names="$(grep -oE 'external fun [a-zA-Z]+' "$KT" | awk '{ print $3 }')"
 if [[ -z "$names" ]]; then
     echo "ERROR: no external fun declarations found in $KT" >&2

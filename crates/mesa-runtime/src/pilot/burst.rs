@@ -581,11 +581,13 @@ async fn recorded_frames(
 
 /// Fallback capture: a timed `screencap -p` loop at `1/fps`.
 async fn screencap_frames(
-    runner: &Arc<dyn RishRunner>,
+    service: &PilotService,
     token: &CancellationToken,
     params: &BurstParams,
 ) -> Result<Vec<BurstFrame>, String> {
+    let runner = service.runner();
     let timestamps = frame_timestamps(params.fps, params.duration_sec);
+    let total = timestamps.len() as u32;
     let interval = Duration::from_secs_f32(1.0 / clamp_fps(params.fps));
     let mut frames: Vec<BurstFrame> = Vec::new();
     for (index, ts) in timestamps.iter().enumerate() {
@@ -598,6 +600,7 @@ async fn screencap_frames(
                 frames.push(frame);
             }
         }
+        burst_progress(service, params, index as u32 + 1, total);
         if index + 1 < timestamps.len() {
             tokio::select! {
                 biased;
@@ -642,10 +645,20 @@ fn stage_images(
     Ok((images, paths))
 }
 
+/// Live progress update for one burst: `Pilot: 4fps burst (2/4)`.
+fn burst_progress(service: &PilotService, params: &BurstParams, current: u32, total: u32) {
+    let step = format!(
+        "Pilot: {}fps burst ({current}/{total})",
+        super::status::format_fps(clamp_fps(params.fps))
+    );
+    service.emit_status(super::PilotStatusUpdate::progress(step, current, total));
+}
+
 /// Capture one burst and shape it for the MCP tool result.
 ///
-/// Hides the pilot overlay for the capture duration through the
-/// `begin_capture`/`end_capture` hooks (Section 6 wires the real shims).
+/// Hides the pilot overlay for the whole capture through the
+/// `begin_capture`/`end_capture` hooks (the hide is given 120ms to land
+/// before recording starts) and publishes per-frame burst progress.
 pub async fn capture_burst(
     service: &PilotService,
     call: &PilotCall,
@@ -653,7 +666,9 @@ pub async fn capture_burst(
     params: &BurstParams,
     trigger: &[String],
 ) -> Result<BurstResult, String> {
-    service.begin_capture();
+    let total = frame_timestamps(params.fps, params.duration_sec).len() as u32;
+    burst_progress(service, params, 0, total);
+    service.begin_capture().await;
     let result = capture_burst_run(service, call, workspace, params, trigger).await;
     service.end_capture();
     result
@@ -671,8 +686,12 @@ async fn capture_burst_run(
     let size = scaled_display_size(&runner, &call.token, params.max_width).await;
     let frames = match recorded_frames(service, &call.token, workspace, params, size, trigger).await
     {
-        Ok(frames) => frames,
-        Err(_) => screencap_frames(&runner, &call.token, params).await?,
+        Ok(frames) => {
+            let total = frame_timestamps(params.fps, params.duration_sec).len() as u32;
+            burst_progress(service, params, (frames.len() as u32).min(total), total);
+            frames
+        }
+        Err(_) => screencap_frames(service, &call.token, params).await?,
     };
     let (kept, skipped) = dedup_frames(&frames, DEFAULT_DEDUP_THRESHOLD);
     let (images, paths) = stage_images(&kept, params, &service.screenshot_dir())?;

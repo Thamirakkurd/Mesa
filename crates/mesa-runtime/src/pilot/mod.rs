@@ -15,11 +15,12 @@ pub mod input;
 pub mod mcp;
 pub mod paths;
 pub mod rish;
+pub mod status;
 pub mod ui_tree;
 pub mod vision;
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -30,6 +31,20 @@ use self::rish::{HostRishRunner, RishOutput, RishRunner};
 use self::ui_tree::UiElement;
 
 pub use self::rish::{CAPTURE_TIMEOUT, INSTALL_TIMEOUT};
+pub use self::status::{leaves_mesa, step_label, PilotStatusUpdate};
+
+/// Callback the session installs so MCP dispatches can publish live pilot
+/// progress to the Android host shims without the pilot plane knowing
+/// about transports.
+pub type StatusSink = Arc<dyn Fn(PilotStatusUpdate) + Send + Sync>;
+/// Callback the session installs for direct host requests (`pilot_overlay_hide`
+/// / `pilot_overlay_show`), forwarded verbatim to the transport.
+pub type HostRequestSink = Arc<dyn Fn(&str, &str) + Send + Sync>;
+/// How long `begin_capture` waits after asking the host to hide the pill,
+/// so the hide lands before `screencap`/`screenrecord` starts.
+pub const CAPTURE_HIDE_DELAY: Duration = Duration::from_millis(120);
+/// Timeout for the best-effort automatic return-to-Mesa command.
+pub const AUTO_RETURN_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// App-private state for the Android host automation plane.
 pub struct PilotService {
@@ -61,6 +76,16 @@ pub struct PilotService {
     /// Active project's GitHub origin (`owner/repo` or URL), pushed by the
     /// session; the CI tools' default repository when none is passed.
     default_repo: Mutex<String>,
+    /// Live-progress sink installed by the session; `None` in host tests
+    /// and before the actor boots (updates are then simply dropped).
+    status_sink: Mutex<Option<StatusSink>>,
+    /// Direct host-request sink used for overlay hide/show around captures.
+    host_sink: Mutex<Option<HostRequestSink>>,
+    /// Set when a dispatched tool left Mesa for another app; the session
+    /// reads (and consumes) it when the owning turn finishes so it can
+    /// bring the user back. Process-wide by design: one pilot plane, one
+    /// foreground, and the first finalize wins.
+    left_mesa: AtomicBool,
 }
 
 impl PilotService {
@@ -88,6 +113,9 @@ impl PilotService {
             github_token: Mutex::new(String::new()),
             http: crate::update::build_update_client(),
             default_repo: Mutex::new(String::new()),
+            status_sink: Mutex::new(None),
+            host_sink: Mutex::new(None),
+            left_mesa: AtomicBool::new(false),
         }
     }
 
@@ -202,18 +230,93 @@ impl PilotService {
             .clone()
     }
 
+    /// Install the live-progress sink (the session forwards each update to
+    /// the Android host as `pilot_status`). Passing `None` detaches it.
+    pub fn set_status_sink(&self, sink: Option<StatusSink>) {
+        *self.status_sink.lock().unwrap_or_else(PoisonError::into_inner) = sink;
+    }
+
+    /// Publish one live-progress update to the installed sink, if any.
+    pub fn emit_status(&self, update: PilotStatusUpdate) {
+        let sink = self.status_sink.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        if let Some(sink) = sink {
+            sink(update);
+        }
+    }
+
+    /// Install the direct host-request sink (overlay hide/show). Passing
+    /// `None` detaches it.
+    pub fn set_host_request_sink(&self, sink: Option<HostRequestSink>) {
+        *self.host_sink.lock().unwrap_or_else(PoisonError::into_inner) = sink;
+    }
+
+    /// Forward one host request (`kind`, `payload`) to the installed sink.
+    pub fn emit_host_request(&self, kind: &str, payload: &str) {
+        let sink = self.host_sink.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        if let Some(sink) = sink {
+            sink(kind, payload);
+        }
+    }
+
+    /// Record that a dispatched tool left Mesa for another app.
+    pub fn mark_left_mesa(&self) {
+        self.left_mesa.store(true, Ordering::SeqCst);
+    }
+
+    /// Forget the left-Mesa record without running the return command.
+    pub fn clear_left_mesa(&self) {
+        self.left_mesa.store(false, Ordering::SeqCst);
+    }
+
+    /// Whether a dispatched tool left Mesa and it has not been consumed.
+    pub fn pilot_left_mesa(&self) -> bool {
+        self.left_mesa.load(Ordering::SeqCst)
+    }
+
+    /// Read and clear the left-Mesa record in one step.
+    pub fn take_left_mesa(&self) -> bool {
+        self.left_mesa.swap(false, Ordering::SeqCst)
+    }
+
+    /// Best-effort `return_to_mesa` through `rish` (5s at the call site).
+    ///
+    /// Goes through the serialized runner like every other host command and
+    /// reports whether the command ran to completion; failures are the
+    /// caller's to log, never a reason to fail a turn.
+    pub async fn return_to_mesa(self: &Arc<Self>, timeout: Duration) -> bool {
+        if !self.status().state.connected() {
+            return false;
+        }
+        let call = self.begin_call();
+        let command = apps::return_to_mesa_command(&self.app_id());
+        self.run_with_timeout(&call, &command, timeout).await.is_ok()
+    }
+
+    /// Consume the left-Mesa record and run the return command exactly
+    /// once for it. Returns whether a record was consumed. When Shizuku is
+    /// not connected the record is still consumed (the session clears the
+    /// host notification either way) but no command runs.
+    pub async fn auto_return_to_mesa(self: &Arc<Self>, timeout: Duration) -> bool {
+        if !self.take_left_mesa() {
+            return false;
+        }
+        self.return_to_mesa(timeout).await;
+        true
+    }
+
     /// Hide the pilot progress overlay for the duration of a capture.
     ///
-    /// Section 4 stub: the `TYPE_APPLICATION_OVERLAY` pill (Section 6) does
-    /// not exist yet, so this is intentionally a no-op hook. `capture_burst`
-    /// calls it so the real overlay hide/show lands behind the same seam.
-    pub fn begin_capture(&self) {
-        log::debug!("mesa-pilot capture starting (overlay hide stub)");
+    /// Sends `pilot_overlay_hide` to the host (a no-op there when the pill
+    /// is disabled) and waits [`CAPTURE_HIDE_DELAY`] so the pill is gone
+    /// before `screencap`/`screenrecord` starts.
+    pub async fn begin_capture(&self) {
+        self.emit_host_request("pilot_overlay_hide", "");
+        tokio::time::sleep(CAPTURE_HIDE_DELAY).await;
     }
 
     /// Show the pilot progress overlay again after a capture.
     pub fn end_capture(&self) {
-        log::debug!("mesa-pilot capture finished (overlay show stub)");
+        self.emit_host_request("pilot_overlay_show", "");
     }
 
     /// Begin one cancellable tool call.
@@ -359,7 +462,7 @@ impl Drop for PilotCall {
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::Arc;
+    use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
     use tempfile::tempdir;
@@ -541,5 +644,125 @@ mod tests {
         let status = service.refresh_status().await;
         assert_eq!(status.state, mesa_proto::ShizukuState::MissingDex);
         assert!(!service.is_active());
+    }
+
+    #[derive(Default)]
+    struct RecordingRunner {
+        calls: Mutex<Vec<String>>,
+    }
+
+    impl RishRunner for RecordingRunner {
+        fn run_shell<'a>(&'a self, cmd: &'a str, _cancel: &'a CancellationToken) -> RishFuture<'a> {
+            Box::pin(async move {
+                self.calls.lock().expect("calls").push(cmd.to_owned());
+                Ok(RishOutput {
+                    code: 0,
+                    stdout: b"ok".to_vec(),
+                    stderr: String::new(),
+                })
+            })
+        }
+    }
+
+    fn connected_status() -> mesa_proto::ShizukuStatus {
+        mesa_proto::ShizukuStatus {
+            state: mesa_proto::ShizukuState::Connected,
+            uid: 2000,
+            message: String::new(),
+            rish_path: String::new(),
+            dex_path: String::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn capture_wraps_in_hide_then_show_through_the_host_sink() {
+        let dir = tempdir().expect("tempdir");
+        let service = Arc::new(PilotService::with_runner(
+            dir.path(),
+            DEFAULT_APP_ID,
+            Arc::new(RecordingRunner::default()),
+        ));
+        let requests: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
+        let captured = Arc::clone(&requests);
+        service.set_host_request_sink(Some(Arc::new(move |kind, payload| {
+            captured
+                .lock()
+                .expect("requests")
+                .push((kind.to_owned(), payload.to_owned()));
+        })));
+        let updates: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let captured_updates = Arc::clone(&updates);
+        service.set_status_sink(Some(Arc::new(move |update| {
+            captured_updates.lock().expect("updates").push(update.encode());
+        })));
+        service.emit_status(super::PilotStatusUpdate::active("Pilot: Tapping"));
+        service.begin_capture().await;
+        service.end_capture();
+        assert_eq!(
+            updates.lock().expect("updates").clone(),
+            vec!["1\t-1\t-1\tPilot: Tapping".to_owned()]
+        );
+        assert_eq!(
+            requests.lock().expect("requests").clone(),
+            vec![
+                ("pilot_overlay_hide".to_owned(), String::new()),
+                ("pilot_overlay_show".to_owned(), String::new()),
+            ]
+        );
+        // Detaching the sinks drops further traffic silently.
+        service.set_status_sink(None);
+        service.set_host_request_sink(None);
+        service.emit_status(super::PilotStatusUpdate::cleared());
+        service.end_capture();
+        assert_eq!(requests.lock().expect("requests").len(), 2);
+    }
+
+    #[tokio::test]
+    async fn auto_return_runs_the_command_exactly_once_per_left_record() {
+        let dir = tempdir().expect("tempdir");
+        let runner = Arc::new(RecordingRunner::default());
+        let service = Arc::new(PilotService::with_runner(
+            dir.path(),
+            DEFAULT_APP_ID,
+            runner.clone(),
+        ));
+        service.set_status(connected_status());
+        let expected = super::apps::return_to_mesa_command(DEFAULT_APP_ID);
+
+        // Nothing left Mesa: no command, nothing consumed.
+        assert!(!service.auto_return_to_mesa(Duration::from_secs(5)).await);
+        assert!(runner.calls.lock().expect("calls").is_empty());
+
+        service.mark_left_mesa();
+        assert!(service.pilot_left_mesa());
+        assert!(service.auto_return_to_mesa(Duration::from_secs(5)).await);
+        assert!(!service.pilot_left_mesa());
+        // A second finalize (complete + cancelled races) must not re-run it.
+        assert!(!service.auto_return_to_mesa(Duration::from_secs(5)).await);
+        let calls = runner.calls.lock().expect("calls").clone();
+        assert_eq!(calls, vec![expected]);
+
+        // An explicit return (or Stop) clears the record beforehand.
+        service.mark_left_mesa();
+        service.clear_left_mesa();
+        assert!(!service.auto_return_to_mesa(Duration::from_secs(5)).await);
+        assert_eq!(runner.calls.lock().expect("calls").len(), 1);
+    }
+
+    #[tokio::test]
+    async fn auto_return_without_a_connection_consumes_without_running() {
+        let dir = tempdir().expect("tempdir");
+        let runner = Arc::new(RecordingRunner::default());
+        let service = Arc::new(PilotService::with_runner(
+            dir.path(),
+            DEFAULT_APP_ID,
+            runner.clone(),
+        ));
+        // Fresh tempdir: the probe state is MissingDex, i.e. not connected.
+        assert!(!service.status().state.connected());
+        service.mark_left_mesa();
+        assert!(service.auto_return_to_mesa(Duration::from_secs(5)).await);
+        assert!(!service.pilot_left_mesa());
+        assert!(runner.calls.lock().expect("calls").is_empty());
     }
 }

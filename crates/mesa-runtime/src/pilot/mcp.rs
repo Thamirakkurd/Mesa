@@ -505,7 +505,23 @@ impl PilotServer {
             .cloned()
             .unwrap_or_else(|| json!({}));
         let call = self.service.begin_call();
+        // Live user progress: the session forwards this to the Android 16
+        // Live Update notification (and the optional overlay pill), and
+        // records whether this tool leaves Mesa so the finished turn can
+        // bring the user back automatically.
+        let app_id = self.service.app_id();
+        if super::leaves_mesa(name, &arguments, &app_id) {
+            self.service.mark_left_mesa();
+        }
+        self.service.emit_status(super::PilotStatusUpdate::active(
+            super::step_label(name, &arguments),
+        ));
         let outcome = self.dispatch(name, &arguments, &call).await;
+        if name == "return_to_mesa" && !outcome.is_error {
+            // The agent already came back; the turn finalize must not
+            // run the return command a second time.
+            self.service.clear_left_mesa();
+        }
         success_response(id, outcome.to_json())
     }
 
@@ -775,6 +791,11 @@ impl PilotServer {
             .and_then(|name| name.to_str())
             .ok_or_else(|| "downloaded APK has no file name".to_owned())?;
         let guest_path = format!("/workspace/.mesa/apks/{file_name}");
+        self.service.emit_status(super::PilotStatusUpdate::active(
+            super::step_label("install_apk", &json!({})),
+        ));
+        // The install leg installs a foreign APK just like a direct call.
+        self.service.mark_left_mesa();
         let install_args = json!({ "path": guest_path });
         let install_text = self.install_apk_tool(&install_args, call).await?;
         Ok(ToolOutcome::text(format!(
@@ -812,6 +833,9 @@ impl PilotServer {
             "screenshot" => {
                 let runner = self.service.runner();
                 let quality = optional_u32(args, "quality").map(|value| value.clamp(40, 90) as u8);
+                // The overlay pill must never appear in the captured frame:
+                // hide it and let the hide land before `screencap` runs.
+                self.service.begin_capture().await;
                 let shot = vision::capture_screenshot(
                     runner.as_ref(),
                     &call.token,
@@ -823,7 +847,9 @@ impl PilotServer {
                     )),
                     quality,
                 )
-                .await?;
+                .await;
+                self.service.end_capture();
+                let shot = shot?;
                 let text = format!(
                     "{}x{} JPEG staged at {}",
                     shot.width,

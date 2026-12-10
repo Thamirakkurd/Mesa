@@ -52,6 +52,7 @@ use crate::pty::PtyState;
 use crate::shared::Shared;
 use crate::shell::{default_reap_mode, ReapMode, ShellSession};
 use crate::stats::RateMeter;
+use crate::transport::Transport;
 use crate::update::ReleaseInfo;
 use crate::writer::WriterCmd;
 
@@ -89,6 +90,10 @@ pub enum SessionCmd {
         path: String,
         name: String,
         mime: String,
+    },
+    /// Notification/overlay action (`stop` / `back_to_mesa`) from the host.
+    PilotAction {
+        action: String,
     },
     Shutdown,
 }
@@ -182,6 +187,10 @@ pub struct Session {
     shizuku: ShizukuStatus,
     /// Whether a `mesa-pilot` tool call was running at the last poll.
     pilot_active: bool,
+    /// Optional floating-pill overlay toggle (Settings → Shizuku/Pilot),
+    /// persisted under the `pilot_overlay` meta key and replayed in every
+    /// snapshot. The pill itself is rendered by the thin Kotlin shim.
+    pilot_overlay: bool,
     /// Lazily built HTTP client, cheap to clone for each turn.
     http: Option<reqwest::Client>,
     last_run_id: u64,
@@ -345,6 +354,9 @@ pub(super) struct LiveGen {
     pub(super) trace_current: Option<mesa_proto::ToolTraceIteration>,
     /// True once the generation reported `GenEventKind::Capped`.
     pub(super) tool_capped: bool,
+    /// Set (via the service-wide atomic at the next finalize) when a pilot
+    /// tool of this turn left Mesa for another app.
+    pub(super) pilot_left_mesa: bool,
     pub(super) token: CancellationToken,
     pub(super) input_tokens: Option<u32>,
     pub(super) output_tokens: Option<u32>,
@@ -365,6 +377,23 @@ impl Session {
         let pilot = shared.pilot();
         let shizuku = pilot.status();
         let pilot_active = pilot.is_active();
+        // Forward live pilot progress to the host shims (Android 16 Live
+        // Update notification + optional pill) and overlay hide/show around
+        // captures. The pilot plane stays transport-agnostic.
+        let status_transport: Arc<dyn Transport> = Arc::clone(&shared.transport);
+        pilot.set_status_sink(Some(Arc::new(
+            move |update: crate::pilot::PilotStatusUpdate| {
+                if update.active {
+                    let _ = status_transport.host_request("pilot_status", &update.encode());
+                } else {
+                    let _ = status_transport.host_request("pilot_clear", "");
+                }
+            },
+        )));
+        let host_transport: Arc<dyn Transport> = Arc::clone(&shared.transport);
+        pilot.set_host_request_sink(Some(Arc::new(move |kind, payload| {
+            let _ = host_transport.host_request(kind, payload);
+        })));
         Self {
             shared,
             writer_tx,
@@ -411,6 +440,7 @@ impl Session {
             tool_loop_cap: crate::provider::tool_loop::DEFAULT_TOOL_ITERATIONS,
             shizuku,
             pilot_active,
+            pilot_overlay: false,
             http: None,
             last_run_id: 0,
             pty: PtyState::new(0),
@@ -477,6 +507,7 @@ impl Session {
         self.load_table_runs().await;
         self.load_github_username().await;
         self.load_tool_loop_cap().await;
+        self.load_pilot_overlay().await;
         // The cached model list keeps the picker populated before the first
         // quiet `agy models` probe returns.
         self.load_harness_models().await;
@@ -514,6 +545,9 @@ impl Session {
                     }
                     Some(SessionCmd::FilePicked { request_id, path, name, mime }) => {
                         self.on_file_picked(&request_id, &path, &name, &mime).await;
+                    }
+                    Some(SessionCmd::PilotAction { action }) => {
+                        self.on_pilot_action(action).await;
                     }
                     Some(SessionCmd::Shutdown) | None => {
                         self.finalize_all_generations_cancelled().await;

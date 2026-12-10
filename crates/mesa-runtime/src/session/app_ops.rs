@@ -73,6 +73,7 @@ impl Session {
             github_username: self.github_username.clone(),
             github_device_flow_available: !crate::github::GITHUB_CLIENT_ID.trim().is_empty(),
             tool_loop_cap: self.tool_loop_cap as u32,
+            pilot_overlay: self.pilot_overlay,
         };
         self.emit(DaemonBody::AppSnapshot(snapshot)).await;
         // A freshly attached WebView starts with empty composer state: replay
@@ -98,7 +99,9 @@ impl Session {
                 self.harness_command(harness, op).await;
             }
             ClientBody::SetAppearance { mode } => self.set_appearance(mode).await,
-            command @ (ClientBody::CheckShizuku | ClientBody::StopPilot) => {
+            command @ (ClientBody::CheckShizuku
+            | ClientBody::StopPilot
+            | ClientBody::SetPilotOverlay { .. }) => {
                 self.on_pilot_command(command).await;
                 self.emit_pilot_status().await;
             }

@@ -190,6 +190,7 @@ fn ToolLoopPanel(app: Signal<AppModel>) -> Element {
 fn ShizukuPanel(app: Signal<AppModel>) -> Element {
     let status = app.read().shizuku.clone();
     let active = app.read().pilot_active;
+    let overlay_on = app.read().pilot_overlay;
     let connected = status.state.connected();
     let badge = status.badge();
     rsx! {
@@ -234,6 +235,29 @@ fn ShizukuPanel(app: Signal<AppModel>) -> Element {
             }
             p { class: "menu-note",
                 "MCP tools run on the Android host through rish — never raw Binder inside PRoot."
+            }
+            div { class: "pill-row",
+                button {
+                    class: if overlay_on { "level-pill on" } else { "level-pill" },
+                    r#type: "button",
+                    onclick: move |_| bridge::send_body(ClientBody::SetPilotOverlay {
+                        enabled: true,
+                    }),
+                    "Pill On"
+                }
+                button {
+                    class: if !overlay_on { "level-pill on" } else { "level-pill" },
+                    r#type: "button",
+                    onclick: move |_| bridge::send_body(ClientBody::SetPilotOverlay {
+                        enabled: false,
+                    }),
+                    "Pill Off"
+                }
+            }
+            p { class: "menu-note",
+                "Floating pill shows the live pilot step over other apps. \
+                 Android may ask for the draw-over permission; the pill hides \
+                 itself during screenshots and burst captures."
             }
         }
     }

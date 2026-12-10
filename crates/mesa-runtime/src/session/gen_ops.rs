@@ -361,6 +361,7 @@ impl Session {
             trace_iterations: Vec::new(),
             trace_current: None,
             tool_capped: false,
+            pilot_left_mesa: false,
             token: token.clone(),
             input_tokens: None,
             output_tokens: None,
@@ -632,7 +633,7 @@ impl Session {
     }
 
     /// Remove one live turn, flush its tail, persist and announce the status.
-    async fn finalize_gen(
+    pub(super) async fn finalize_gen(
         &mut self,
         message_id: &str,
         status: MessageStatus,
@@ -646,22 +647,44 @@ impl Session {
         let checkpoint = gen.checkpoint.clone();
         let section_run = gen.section_run_id.clone();
         let table_run = gen.table_run_id.clone();
+        // The turn left Mesa when its own record says so or when a pilot
+        // dispatch marked the service-wide atomic (API loop, harness and
+        // bridge paths all share it); finalize consumes it exactly once.
+        let pilot_left = gen.pilot_left_mesa || self.shared.pilot().pilot_left_mesa();
         if let Some(run_id) = table_run {
+            let run_key = run_id.clone();
             let history = tool_history_lines(&gen);
             let mut output = gen.content;
             output.push_str(&history);
             self.finish_table_seat(&run_id, message_id, status, error_text, output)
                 .await;
+            // Only the last finishing seat brings the user back.
+            let run_open = self
+                .gens
+                .values()
+                .any(|other| other.table_run_id.as_deref() == Some(run_key.as_str()));
+            if !run_open {
+                self.auto_return_pilot(pilot_left).await;
+            }
             // Release a chat turn queued while the table was running.
             self.drain_session(&session_id).await;
             return;
         }
         if let Some(run_id) = section_run {
+            let run_key = run_id.clone();
             let history = tool_history_lines(&gen);
             let mut output = gen.content;
             output.push_str(&history);
             self.finish_section(&run_id, message_id, status, error_text, output)
                 .await;
+            // Only the last finishing section brings the user back.
+            let run_open = self
+                .gens
+                .values()
+                .any(|other| other.section_run_id.as_deref() == Some(run_key.as_str()));
+            if !run_open {
+                self.auto_return_pilot(pilot_left).await;
+            }
             // Release a chat turn queued while sections were running.
             self.drain_session(&session_id).await;
             return;
@@ -718,6 +741,10 @@ impl Session {
             self.finish_checkpoint(pending, message_id, &session_id, &hint)
                 .await;
         }
+        // Complete, Error and Cancelled all land here: when the turn left
+        // Mesa for another app, bring the user back before the next
+        // queued turn starts in the foreground.
+        self.auto_return_pilot(pilot_left).await;
         self.drain_session(&session_id).await;
     }
 
@@ -1069,6 +1096,7 @@ mod tests {
             trace_iterations: Vec::new(),
             trace_current: None,
             tool_capped: false,
+            pilot_left_mesa: false,
             token: tokio_util::sync::CancellationToken::new(),
             input_tokens: None,
             output_tokens: None,
