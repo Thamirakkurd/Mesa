@@ -49,7 +49,9 @@ fn slash_matches(app: &Signal<AppModel>, token: Option<&str>) -> Vec<mesa_proto:
 #[component]
 pub fn Composer(mut app: Signal<AppModel>, overlay: Signal<Overlay>) -> Element {
     let mut attach_open = use_signal(|| false);
-    let sections_enabled = app.read().sectioned_settings.enabled;
+    // Same app-model signal the Orchestrator sheet reads and writes, so the
+    // pill highlight and the sheet switch always agree.
+    let orchestrator_enabled = app.read().sectioned_settings.enabled;
     let generating = app.read().is_generating();
     let activity = streaming_activity(&app);
     // The draft lives on the app model, not in a component-local signal, so
@@ -112,26 +114,27 @@ pub fn Composer(mut app: Signal<AppModel>, overlay: Signal<Overlay>) -> Element 
                     }
                 } else {
                     button {
-                        class: if sections_enabled {
-                            "btn ghost sections-on"
+                        class: if orchestrator_enabled {
+                            "btn ghost orchestrator-on"
                         } else {
                             "btn ghost"
                         },
                         r#type: "button",
-                        title: "Run as parallel CLI sections (empty draft toggles Sections)",
+                        title: "Toggle Orchestrator Mode; with a draft, runs the pipeline",
                         onclick: move |_| {
+                            let enabled = app.read().sectioned_settings.enabled;
                             let draft_blank = app.read().draft.trim().is_empty();
-                            if draft_blank {
+                            if !enabled || draft_blank {
                                 let mut next = app.read().sectioned_settings.clone();
                                 next.enabled = !next.enabled;
                                 bridge::send_body(ClientBody::SetSectionedSettings {
                                     settings: next.normalized(),
                                 });
                             } else {
-                                start_sectioned(app);
+                                start_orchestrator_run(app);
                             }
                         },
-                        "Sections"
+                        "Orchestrator Mode"
                     }
                 }
                 div { style: "flex: 1 1 auto" }
@@ -385,10 +388,10 @@ fn queue_message(mut app: Signal<AppModel>) {
     bridge::autosize_textarea(INPUT_ID);
 }
 
-/// Send the draft as a parallel sectioned turn on the selected CLI harness.
+/// Send the draft as an Orchestrator Mode run on the selected CLI harness.
 /// This is an explicit send of the current draft, so it clears it like the
 /// other submit paths.
-fn start_sectioned(mut app: Signal<AppModel>) {
+fn start_orchestrator_run(mut app: Signal<AppModel>) {
     let draft_text = app.read().draft.clone();
     let Some(fields) = turn_fields(&app, &draft_text, None) else {
         return;
@@ -398,8 +401,8 @@ fn start_sectioned(mut app: Signal<AppModel>) {
         prompt: fields.text,
         provider_id: fields.provider_id,
         model_id: fields.model_id,
-        // Plan up to six sections; how many run at once is the persisted
-        // concurrency wave size, not the plan size.
+        // Plan up to six parallel worktrees; how many run at once is the
+        // persisted concurrency wave size, not the plan size.
         section_count: 6,
     });
     app.write().clear_draft();

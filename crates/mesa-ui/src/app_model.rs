@@ -114,9 +114,9 @@ pub struct AppModel {
     pub draft: String,
     /// Non-secret GitHub Actions watcher state.
     pub ci: CiStatus,
-    /// Recent parallel sectioned turns.
+    /// Recent orchestrator runs.
     pub sectioned_runs: Vec<SectionedRunSummary>,
-    /// Persisted sectioned-mode controls (Sectioned Mode sheet + pill).
+    /// Persisted Orchestrator Mode controls (sheet + composer pill).
     pub sectioned_settings: SectionedSettings,
     /// Connected GitHub login, or empty when disconnected.
     pub github_username: String,
@@ -324,7 +324,7 @@ impl AppModel {
         self.ci = status;
     }
 
-    /// Apply one changed sectioned run without a full snapshot.
+    /// Apply one changed orchestrator run without a full snapshot.
     pub fn apply_sectioned_run(&mut self, run: SectionedRunSummary) {
         self.sectioned_runs.retain(|row| row.id != run.id);
         self.sectioned_runs.insert(0, run);
@@ -509,6 +509,64 @@ impl AppModel {
         groups
     }
 
+    /// Flat `(value, label)` options for the Orchestrator role pickers.
+    ///
+    /// Sourced from [`Self::model_options`] — the same list the header model
+    /// picker shows — so every enabled API provider model and every model of
+    /// an installed, picker-visible harness (grouped `agy` slugs included)
+    /// is routable, instead of the pickers collapsing to just the Default
+    /// row. Values encode `<provider_id>::<model_id>` so a role can route
+    /// across providers; the empty value is the Default row.
+    pub fn role_model_options(&self) -> Vec<(String, String)> {
+        let mut options: Vec<(String, String)> =
+            vec![(String::new(), "Default (active chat model)".to_owned())];
+        for group in self.model_options() {
+            let discovered: &[mesa_proto::HarnessModelEntry] = HarnessId::parse(&group.provider_id)
+                .and_then(|id| self.harnesses.get(&id))
+                .map(|info| info.discovered_models.as_slice())
+                .unwrap_or(&[]);
+            for model in &group.models {
+                let label = if discovered.is_empty() {
+                    model.clone()
+                } else {
+                    format_harness_model_label(discovered, model)
+                };
+                let value = format!("{}::{model}", group.provider_id);
+                if !options.iter().any(|(existing, _)| existing == &value) {
+                    options.push((value, format!("{} · {label}", group.label)));
+                }
+            }
+        }
+        options
+    }
+
+    /// Map a stored role slug to the picker option value that displays it.
+    ///
+    /// An encoded `<provider_id>::<model_id>` value passes through. A bare
+    /// legacy slug (rows written before encoding existed) resolves exactly
+    /// like the runtime resolves it: against the active chat provider first,
+    /// then against any provider offering that model. Unmatched slugs pass
+    /// through so the picker can show them verbatim instead of silently
+    /// falling back to Default.
+    pub fn resolve_role_value(&self, stored: &str) -> String {
+        let stored = stored.trim();
+        if stored.is_empty() || stored.contains("::") {
+            return stored.to_owned();
+        }
+        let options = self.role_model_options();
+        let own = format!("{}::{stored}", self.selection.provider_id);
+        if options.iter().any(|(value, _)| value == &own) {
+            return own;
+        }
+        let suffix = format!("::{stored}");
+        for (value, _) in &options {
+            if value.ends_with(&suffix) {
+                return value.clone();
+            }
+        }
+        stored.to_owned()
+    }
+
     /// Grouped models discovered for one harness, in the CLI's own order.
     pub fn grouped_harness_models(&self, id: HarnessId) -> Vec<GroupedHarnessModel> {
         self.harnesses
@@ -679,5 +737,96 @@ mod tests {
         // Only the explicit clear used by submit/queue/steer empties it.
         model.clear_draft();
         assert!(model.draft.is_empty());
+    }
+
+    /// One API provider (default + catalog + custom models) and one ready
+    /// harness with a discovered XHigh slug, mirroring a phone snapshot.
+    fn role_test_model() -> AppModel {
+        use mesa_proto::{
+            HarnessId, HarnessInfo, HarnessModelEntry, HarnessState, ProviderConfig, ProviderInfo,
+        };
+
+        let mut model = AppModel::default();
+        model.providers = vec![ProviderInfo {
+            config: ProviderConfig {
+                provider_id: "openai".to_owned(),
+                display_name: "OpenRouter".to_owned(),
+                base_url: "https://openrouter.ai/api/v1".to_owned(),
+                enabled: true,
+                default_model: "openai/gpt-5".to_owned(),
+                custom_models: vec!["acme/tuned-1".to_owned()],
+            },
+            catalog_models: vec!["anthropic/claude-sonnet-4".to_owned()],
+            has_api_key: true,
+        }];
+        model.harnesses.insert(
+            HarnessId::Agy,
+            HarnessInfo {
+                id: HarnessId::Agy,
+                state: HarnessState::Ready,
+                installed: true,
+                discovered_models: vec![HarnessModelEntry {
+                    slug: "gemini-4-neon-xhigh".to_owned(),
+                    display_name: "Gemini 4 Neon (XHigh)".to_owned(),
+                }],
+                ..HarnessInfo::default()
+            },
+        );
+        model.selection.provider_id = "cli-agy".to_owned();
+        model.selection.model_id = "default".to_owned();
+        model
+    }
+
+    #[test]
+    fn role_options_offer_default_plus_provider_and_harness_models() {
+        let options = role_test_model().role_model_options();
+        // Default is first and names the row the runtime falls back to.
+        assert_eq!(
+            options.first().map(|row| row.1.as_str()),
+            Some("Default (active chat model)")
+        );
+        assert_eq!(options[0].0, "");
+        // Every header-picker model is routable, encoded with its provider.
+        for value in [
+            "openai::openai/gpt-5",
+            "openai::anthropic/claude-sonnet-4",
+            "openai::acme/tuned-1",
+            "cli-agy::gemini-4-neon-xhigh",
+        ] {
+            assert!(
+                options.iter().any(|(candidate, _)| candidate == value),
+                "missing role option {value}"
+            );
+        }
+        // Harness rows keep the friendly grouped label, thinking level and all.
+        let (_, label) = options
+            .iter()
+            .find(|(value, _)| value == "cli-agy::gemini-4-neon-xhigh")
+            .expect("harness role option");
+        assert!(label.contains("XHigh"), "{label}");
+    }
+
+    #[test]
+    fn resolve_role_value_binds_bare_slugs_like_the_runtime() {
+        let model = role_test_model();
+        assert_eq!(model.resolve_role_value(""), "");
+        assert_eq!(model.resolve_role_value("  "), "");
+        // Encoded values pass through untouched.
+        assert_eq!(
+            model.resolve_role_value("openai::acme/tuned-1"),
+            "openai::acme/tuned-1"
+        );
+        // Bare slugs bind to the active chat provider (cli-agy) first.
+        assert_eq!(
+            model.resolve_role_value("gemini-4-neon-xhigh"),
+            "cli-agy::gemini-4-neon-xhigh"
+        );
+        // ...and otherwise to the provider offering that model.
+        assert_eq!(
+            model.resolve_role_value("acme/tuned-1"),
+            "openai::acme/tuned-1"
+        );
+        // Unknown slugs survive verbatim so the picker can show them.
+        assert_eq!(model.resolve_role_value("retired-model"), "retired-model");
     }
 }

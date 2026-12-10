@@ -802,7 +802,7 @@ button {
   cursor: not-allowed;
 }
 
-.sections-on {
+.orchestrator-on {
   border-color: var(--accent-muted);
   background: var(--accent-muted);
   color: var(--accent);
@@ -2117,7 +2117,7 @@ pre > code {
   border-color: var(--danger);
 }
 
-/* Sectioned mode: bounded per-section output and merged result. */
+/* Orchestrator runs: bounded per-step output and merged result. */
 .section-sheet,
 .section-run,
 .section-run-head,
@@ -2198,7 +2198,7 @@ input {
   max-width: 100%;
 }
 
-/* New project + GitHub picker + sectioned runs. */
+/* New project + GitHub picker + orchestrator runs. */
 .repo-row {
   display: flex;
   align-items: center;

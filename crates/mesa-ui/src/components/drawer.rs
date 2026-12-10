@@ -287,7 +287,7 @@ fn DrawerFoot(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Element {
                 class: "drawer-link",
                 r#type: "button",
                 onclick: move |_| overlay.set(Overlay::Sections),
-                "Sectioned Mode"
+                "Orchestrator Mode"
             }
             button {
                 class: "drawer-link",
