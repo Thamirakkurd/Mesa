@@ -21,17 +21,19 @@ mod stream;
 mod wizard;
 
 pub use auth::{
-    clear_verified, credential_files, is_signed_in, mark_verified, parse_status, sign_out,
-    status_script, verified_marker,
+    clear_dsh_credentials, clear_verified, credential_files, is_signed_in, mark_verified,
+    parse_status, sign_out, status_script, verified_marker, write_dsh_credentials,
 };
 pub use guest_path::{ensure_cli_symlink, guest_is_file};
 pub use install::probe_auth_status;
-pub(crate) use install::{install, probe_version};
+pub(crate) use install::{
+    detect_install_kind, install, probe_update_available, probe_version, update,
+};
 pub(crate) use login::{start_login, LoginCommand};
-pub use models::{agy_models_script, parse_agy_models_output, probe_agy_models};
+pub use models::{agy_models_script, dsh_models_at, parse_agy_models_output, probe_agy_models};
 pub use permissions::{dsh_permission_args, permission_args, PermMode};
-pub use run::{agy_args, claude_args, run, HarnessRun};
+pub use run::{agy_args, claude_args, dsh_args, run, HarnessRun};
 pub use screen::VirtualScreen;
-pub use spec::{agy_mode_flag, AGY_BIN, AGY_RESUME_FLAG, CLAUDE_BIN, SENTINEL};
-pub use stream::{is_auth_error, AgyParser, ClaudeParser, HarnessEvent, HarnessParser};
+pub use spec::{agy_mode_flag, AGY_BIN, AGY_RESUME_FLAG, CLAUDE_BIN, DSH_BIN, InstallKind, SENTINEL};
+pub use stream::{is_auth_error, AgyParser, ClaudeParser, DshParser, HarnessEvent, HarnessParser};
 pub use wizard::{WizardAction, WizardAdvancer, WizardStep};

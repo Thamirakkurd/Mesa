@@ -110,10 +110,11 @@ pub fn SettingsSheet(mut app: Signal<AppModel>, mut overlay: Signal<Overlay>) ->
                 }
                 h3 { class: "menu-group-title", "CLI Harnesses (In-App)" }
                 p { class: "menu-group-title",
-                    "Official agy and claude binaries run inside Ubuntu PRoot."
+                    "Official agy, claude and dsh binaries run inside Ubuntu PRoot."
                 }
                 HarnessCard { app, id: mesa_proto::HarnessId::Agy }
                 HarnessCard { app, id: mesa_proto::HarnessId::Claude }
+                HarnessCard { app, id: mesa_proto::HarnessId::Deepseek }
                 if let Some(models_notice) = notice.as_ref().filter(|n| n.scope == "models") {
                     span {
                         class: if models_notice.ok { "status-badge ok" } else { "field-warn" },

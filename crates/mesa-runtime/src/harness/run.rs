@@ -19,7 +19,9 @@ use tokio_util::sync::CancellationToken;
 use super::ansi::strip_ansi;
 use super::permissions::{permission_args, PermMode};
 use super::spec::AGY_RESUME_FLAG;
-use super::stream::{is_auth_error, AgyParser, ClaudeParser, HarnessEvent, HarnessParser};
+use super::stream::{
+    is_auth_error, AgyParser, ClaudeParser, DshParser, HarnessEvent, HarnessParser,
+};
 use crate::generation::{GenEvent, GenEventKind};
 use crate::shell::{build_exec_plan, GuestExec, LaunchOptions, ShellLauncher};
 use crate::ubuntu::cstrings_to_args;
@@ -27,6 +29,19 @@ use crate::ubuntu::cstrings_to_args;
 const TAIL_LIMIT: usize = 2048;
 const ERROR_LIMIT: usize = 600;
 const EXEC_SCRIPT: &str = "unset ANTHROPIC_API_KEY; exec \"$@\"";
+
+/// `dsh` runs with its home/telemetry pinned; the API key itself comes from
+/// the mode-0600 `.credentials.yaml` written from the vault, never argv/env.
+const DSH_EXEC_SCRIPT: &str =
+    "export DSH_HOME=/root/.dsh DSH_TELEMETRY_DISABLED=1; \
+     unset ANTHROPIC_API_KEY; exec \"$@\"";
+
+fn exec_script(id: HarnessId) -> &'static str {
+    match id {
+        HarnessId::Deepseek => DSH_EXEC_SCRIPT,
+        HarnessId::Agy | HarnessId::Claude => EXEC_SCRIPT,
+    }
+}
 
 /// Everything needed to run one headless CLI turn. No API key is carried.
 pub struct HarnessRun {
@@ -98,6 +113,29 @@ pub fn agy_args(
     args
 }
 
+/// DeepSeek argv: `dsh --profile headless "<prompt>"` in the guest cwd (the
+/// launcher's `-w`), with Section 5's policy mapping wrapped as
+/// `--permission-mode <policy>`. The prompt is always the final positional
+/// element, never shell text. `dsh` has no known resume flag, so a stored
+/// CLI session id is deliberately not passed. `read_only` overrides `mode`.
+pub fn dsh_args(
+    prompt: &str,
+    model: &str,
+    mode: &str,
+    read_only: bool,
+    _resume: Option<&str>,
+) -> Vec<String> {
+    let mut args = vec![
+        "dsh".to_owned(),
+        "--profile".to_owned(),
+        "headless".to_owned(),
+    ];
+    extend_permission_args(&mut args, HarnessId::Deepseek, mode, read_only);
+    push_model(&mut args, model);
+    args.push(prompt.to_owned());
+    args
+}
+
 /// Append the harness's permission flags for a stored mode string.
 ///
 /// Blank or unknown modes keep the historical CLI-default behaviour (no
@@ -160,6 +198,13 @@ fn command(run: &HarnessRun) -> Result<Command, String> {
             run.read_only,
             run.resume.as_deref(),
         ),
+        HarnessId::Deepseek => dsh_args(
+            &run.prompt,
+            &run.model,
+            &run.permission_mode,
+            run.read_only,
+            run.resume.as_deref(),
+        ),
     };
     let plan = build_exec_plan(
         &run.launcher,
@@ -170,7 +215,7 @@ fn command(run: &HarnessRun) -> Result<Command, String> {
             workspace: run.workspace.clone(),
             guest_cwd: run.guest_cwd.clone(),
             exec: Some(GuestExec {
-                script: EXEC_SCRIPT.to_owned(),
+                script: exec_script(run.id).to_owned(),
                 args,
             }),
         },
@@ -223,6 +268,7 @@ async fn pump(
     let mut parser: Box<dyn HarnessParser + Send> = match run.id {
         HarnessId::Agy => Box::new(AgyParser::default()),
         HarnessId::Claude => Box::new(ClaudeParser),
+        HarnessId::Deepseek => Box::new(DshParser),
     };
     let mut lines = BufReader::new(stdout).lines();
     let mut outcome = Outcome::default();
@@ -253,8 +299,22 @@ async fn pump(
         // ECHILD from the Android reaper is fine; the result event decides.
         let waited = timeout(Duration::from_secs(3), child.wait()).await.ok();
         outcome.exit = Some(describe_exit(waited));
+        mark_clean_exit_done(run.id, &mut outcome);
     }
     outcome
+}
+
+/// `dsh --profile headless` streams plain text and may never emit a result
+/// event, so a clean exit with no error is its completion signal. The other
+/// harnesses keep requiring their authoritative NDJSON result.
+fn mark_clean_exit_done(id: HarnessId, outcome: &mut Outcome) {
+    if id == HarnessId::Deepseek
+        && outcome.exit.as_deref() == Some("exit code 0")
+        && outcome.error.is_none()
+        && outcome.auth.is_none()
+    {
+        outcome.done = true;
+    }
 }
 
 fn apply_event(run: &HarnessRun, outcome: &mut Outcome, event: HarnessEvent) {
@@ -448,7 +508,8 @@ mod tests {
     use mesa_proto::{HarnessId, MessageStatus, AUTH_REQUIRED_PREFIX};
 
     use super::{
-        agy_args, classify, claude_args, describe_exit, failure_text, Outcome, TAIL_LIMIT,
+        agy_args, classify, claude_args, describe_exit, dsh_args, exec_script, failure_text,
+        mark_clean_exit_done, Outcome, TAIL_LIMIT,
     };
 
     #[test]
@@ -536,6 +597,73 @@ mod tests {
         // Without read-only, a blank Claude mode still passes no flag.
         let args = claude_args("hi", "default", "", false, None);
         assert!(!args.iter().any(|arg| arg == "--permission-mode"));
+    }
+
+    #[test]
+    fn dsh_args_are_headless_with_the_section5_policy_mapping() {
+        let args = dsh_args("hi", "default", "plan", false, None);
+        assert_eq!(
+            args,
+            [
+                "dsh",
+                "--profile",
+                "headless",
+                "--permission-mode",
+                "read-only",
+                "hi",
+            ]
+        );
+        let args = dsh_args("hi", "deepseek-v4-pro", "accept-edits", false, Some("ignored"));
+        assert_eq!(args[0], "dsh");
+        assert_eq!(&args[1..3], ["--profile", "headless"]);
+        assert!(args.iter().any(|arg| arg == "workspace-write"));
+        let position = args.iter().position(|arg| arg == "--model").unwrap();
+        assert_eq!(args[position + 1], "deepseek-v4-pro");
+        assert_eq!(args.last().map(String::as_str), Some("hi"));
+        assert!(!args.iter().any(|arg| arg == "ignored"), "no resume flag is known");
+        let args = dsh_args("hi", "default", "auto", false, None);
+        assert!(args.iter().any(|arg| arg == "danger-full-access"));
+        let args = dsh_args("hi", "default", "", false, None);
+        assert!(!args.iter().any(|arg| arg == "--permission-mode"));
+    }
+
+    #[test]
+    fn read_only_forces_the_dsh_read_only_policy() {
+        for mode in ["plan", "accept-edits", "auto", ""] {
+            let args = dsh_args("hi", "default", mode, true, None);
+            let position = args.iter().position(|arg| arg == "--permission-mode").unwrap();
+            assert_eq!(args[position + 1], "read-only", "dsh {mode:?}");
+            assert!(!args.iter().any(|arg| arg == "danger-full-access"), "dsh {mode:?}");
+        }
+        assert!(exec_script(HarnessId::Deepseek).contains("DSH_HOME=/root/.dsh"));
+        assert!(exec_script(HarnessId::Deepseek).contains("DSH_TELEMETRY_DISABLED=1"));
+        assert!(!exec_script(HarnessId::Deepseek).contains("DEEPSEEK_API_KEY"));
+    }
+
+    #[test]
+    fn dsh_clean_exit_counts_as_done_but_other_harnesses_do_not() {
+        let mut outcome = Outcome {
+            exit: Some("exit code 0".to_owned()),
+            ..Outcome::default()
+        };
+        mark_clean_exit_done(HarnessId::Deepseek, &mut outcome);
+        assert!(outcome.done);
+        assert_eq!(
+            classify(HarnessId::Deepseek, &outcome, ""),
+            (MessageStatus::Complete, None)
+        );
+        let mut outcome = Outcome {
+            exit: Some("exit code 0".to_owned()),
+            ..Outcome::default()
+        };
+        mark_clean_exit_done(HarnessId::Agy, &mut outcome);
+        assert!(!outcome.done);
+        let mut failed = Outcome {
+            exit: Some("exit code 1".to_owned()),
+            ..Outcome::default()
+        };
+        mark_clean_exit_done(HarnessId::Deepseek, &mut failed);
+        assert!(!failed.done);
     }
 
     #[test]

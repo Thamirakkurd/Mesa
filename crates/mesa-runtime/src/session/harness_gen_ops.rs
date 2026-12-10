@@ -17,6 +17,7 @@ fn index(id: HarnessId) -> usize {
     match id {
         HarnessId::Agy => 0,
         HarnessId::Claude => 1,
+        HarnessId::Deepseek => 2,
     }
 }
 
@@ -24,6 +25,7 @@ fn label(id: HarnessId) -> &'static str {
     match id {
         HarnessId::Agy => "Antigravity CLI",
         HarnessId::Claude => "Claude Code",
+        HarnessId::Deepseek => "DeepSeek CLI (dsh)",
     }
 }
 
@@ -62,6 +64,11 @@ impl Session {
             };
             self.fail_without_key(assistant_id, session_id, error).await;
             return;
+        }
+        if harness == HarnessId::Deepseek {
+            // The key reaches the guest only through the mode-0600
+            // credentials file, refreshed from the vault for this turn.
+            self.apply_deepseek_credentials();
         }
         let prefs = self.harness_prefs.get(harness).clone();
         // Both CLIs persist an opaque conversation/session id: agy sends it in

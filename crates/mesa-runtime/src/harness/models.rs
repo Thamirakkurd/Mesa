@@ -5,6 +5,8 @@
 //! the picker automatically. Probe output is internal only: it is never
 //! forwarded to the UI as a `HarnessLog` line.
 
+use std::fs;
+use std::path::Path;
 use std::process::{Command, Stdio};
 
 use mesa_proto::HarnessModelEntry;
@@ -13,6 +15,93 @@ use super::ansi::strip_ansi;
 use super::spec::{AGY_BIN, GUEST_BIN_DIR, SENTINEL};
 use crate::shell::{build_exec_plan, ExecPlan, GuestExec, LaunchOptions, ShellLauncher};
 use crate::ubuntu::cstrings_to_args;
+
+/// `dsh` settings file, relative to the Ubuntu rootfs.
+pub const DSH_SETTINGS_REL: &str = "root/.dsh/settings.yaml";
+
+const MAX_SETTINGS_BYTES: u64 = 256 * 1024;
+
+/// Models `dsh` ships with when `settings.yaml` names none.
+pub fn default_dsh_models() -> Vec<HarnessModelEntry> {
+    [
+        ("deepseek-v4-pro", "DeepSeek V4 Pro"),
+        ("deepseek-v4-flash", "DeepSeek V4 Flash"),
+    ]
+    .into_iter()
+    .map(|(slug, display_name)| HarnessModelEntry {
+        slug: slug.to_owned(),
+        display_name: display_name.to_owned(),
+    })
+    .collect()
+}
+
+/// Parse model slugs out of a `dsh` `settings.yaml` document.
+///
+/// Tolerant by design (no YAML dependency): `model:`/`default_model:` scalars,
+/// `- <slug>` list items and `- id: <slug>` entries under a `models:` list
+/// are collected in order, duplicates and non-slug tokens are skipped, and
+/// JSON-shaped documents (valid YAML) parse the same way.
+pub fn parse_dsh_settings_models(raw: &str) -> Vec<HarnessModelEntry> {
+    let clean = strip_ansi(raw);
+    let mut models: Vec<HarnessModelEntry> = Vec::new();
+    for line in clean.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let candidate = trimmed.strip_prefix("- ").unwrap_or(trimmed);
+        let token_source = match candidate.split_once(':') {
+            Some((key, value)) => {
+                let key = key
+                    .trim()
+                    .trim_matches(|c: char| matches!(c, '{' | '}' | '"' | '\'' | ',' | ' ' | '\t'));
+                if matches!(key, "model" | "default_model" | "default" | "id") {
+                    value
+                } else if candidate.starts_with("- ") {
+                    candidate
+                } else {
+                    continue;
+                }
+            }
+            None => candidate,
+        };
+        let token = token_source
+            .trim()
+            .trim_matches(|c: char| matches!(c, '"' | '\'' | ','))
+            .split_whitespace()
+            .next()
+            .unwrap_or_default()
+            .trim_matches(|c: char| matches!(c, '"' | '\'' | ','));
+        if is_slug(token) && !has_slug(&models, token) {
+            models.push(HarnessModelEntry {
+                slug: token.to_owned(),
+                display_name: token.to_owned(),
+            });
+        }
+    }
+    models
+}
+
+/// Models for the picker: whatever `settings.yaml` names, plus the shipped
+/// defaults it does not mention. Read host-side only (model names are not
+/// secrets); a missing or oversized file falls back to the defaults alone.
+pub fn dsh_models_at(rootfs: &Path) -> Vec<HarnessModelEntry> {
+    let path = rootfs.join(DSH_SETTINGS_REL);
+    let mut models = match fs::metadata(&path) {
+        Ok(meta) if meta.is_file() && meta.len() <= MAX_SETTINGS_BYTES => {
+            fs::read(&path)
+                .map(|bytes| parse_dsh_settings_models(&String::from_utf8_lossy(&bytes)))
+                .unwrap_or_default()
+        }
+        _ => Vec::new(),
+    };
+    for fallback in default_dsh_models() {
+        if !has_slug(&models, &fallback.slug) {
+            models.push(fallback);
+        }
+    }
+    models
+}
 
 /// Script that lists the models known to the installed `agy` build.
 ///
@@ -157,7 +246,10 @@ fn command(plan: &ExecPlan) -> Command {
 mod tests {
     use mesa_proto::{format_harness_model_label, group_harness_models, resolve_grouped_slug};
 
-    use super::{agy_models_script, parse_agy_models_output, SENTINEL};
+    use super::{
+        agy_models_script, default_dsh_models, dsh_models_at, parse_agy_models_output,
+        parse_dsh_settings_models, SENTINEL,
+    };
 
     /// The verified `agy 1.5.27` listing: 20 model rows.
     const AGY_MODELS_FIXTURE: &str = r#"SLUG                          MODEL
@@ -382,6 +474,44 @@ MESA_HARNESS_OK
         assert_eq!(
             resolve_grouped_slug(group(&groups, "gemini-4-neon"), "xhigh"),
             "gemini-4-neon-xhigh"
+        );
+    }
+
+    #[test]
+    fn dsh_settings_models_parse_scalars_lists_and_json() {
+        let yaml = "# comment\n\
+                    model: deepseek-v4-pro\n\
+                    models:\n\
+                      - deepseek-v4-flash\n\
+                      - id: deepseek-r2\n\
+                      - deepseek-r2\n\
+                    theme: dark\n";
+        let models = parse_dsh_settings_models(yaml);
+        let slugs: Vec<&str> = models.iter().map(|model| model.slug.as_str()).collect();
+        assert_eq!(slugs, vec!["deepseek-v4-pro", "deepseek-v4-flash", "deepseek-r2"]);
+        let json = "{\"model\": \"deepseek-v4-flash\", \"theme\": \"dark\"}";
+        let models = parse_dsh_settings_models(json);
+        assert_eq!(models.len(), 1);
+        assert_eq!(models[0].slug, "deepseek-v4-flash");
+        assert!(parse_dsh_settings_models("theme: dark\n").is_empty());
+        let defaults = default_dsh_models();
+        assert_eq!(defaults[0].slug, "deepseek-v4-pro");
+        assert_eq!(defaults[1].slug, "deepseek-v4-flash");
+    }
+
+    #[test]
+    fn dsh_models_at_falls_back_to_the_shipped_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let models = dsh_models_at(dir.path());
+        assert_eq!(models.len(), 2);
+        let settings = dir.path().join("root/.dsh/settings.yaml");
+        std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+        std::fs::write(&settings, "models:\n  - deepseek-r2\n").unwrap();
+        let models = dsh_models_at(dir.path());
+        let slugs: Vec<&str> = models.iter().map(|model| model.slug.as_str()).collect();
+        assert_eq!(
+            slugs,
+            vec!["deepseek-r2", "deepseek-v4-pro", "deepseek-v4-flash"]
         );
     }
 

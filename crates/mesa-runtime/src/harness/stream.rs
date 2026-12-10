@@ -1,4 +1,4 @@
-//! Tolerant NDJSON parsers for the two hosted CLI harnesses.
+//! Tolerant NDJSON/plain-text parsers for the hosted CLI harnesses.
 //!
 //! Unknown fields and non-JSON lines are ignored: the CLI schemas may change
 //! between versions. No credential or token text is ever parsed or forwarded.
@@ -269,9 +269,65 @@ fn agy_error_text(result: &Value, status: &str) -> String {
         })
 }
 
+/// DeepSeek `dsh --profile headless` output. The headless profile streams
+/// plain assistant text on stdout (JSON result/delta lines are tolerated when
+/// present); completion is inferred by the runner from a clean exit, so this
+/// parser never invents a `Done` from a stray filename that looks like JSON.
+#[derive(Debug, Default)]
+pub struct DshParser;
+
+impl HarnessParser for DshParser {
+    fn on_line(&mut self, line: &str) -> Vec<HarnessEvent> {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            return Vec::new();
+        }
+        if trimmed.starts_with('{') {
+            if let Ok(value) = serde_json::from_str::<Value>(trimmed) {
+                return dsh_json_events(&value);
+            }
+        }
+        vec![HarnessEvent::Text(format!("{line}\n"))]
+    }
+}
+
+fn dsh_json_events(value: &Value) -> Vec<HarnessEvent> {
+    let is_error = value
+        .get("is_error")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let text = string(value, "text")
+        .or_else(|| string(value, "delta"))
+        .or_else(|| string(value, "content"))
+        .or_else(|| string(value, "response"))
+        .or_else(|| string(value, "result"))
+        .unwrap_or_default();
+    if is_error {
+        return terminal(text, true, None, None);
+    }
+    let kind = string(value, "type").unwrap_or_default();
+    let status = string(value, "status").unwrap_or_default();
+    if kind == "result" || status.eq_ignore_ascii_case("success") {
+        let mut out = Vec::new();
+        if !text.is_empty() {
+            out.push(HarnessEvent::Text(text));
+        }
+        let (input, output) = usage(value);
+        out.extend(terminal(String::new(), false, input, output));
+        return out;
+    }
+    if text.is_empty() {
+        Vec::new()
+    } else {
+        vec![HarnessEvent::Text(text)]
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{is_auth_error, AgyParser, ClaudeParser, HarnessEvent, HarnessParser};
+    use super::{
+        is_auth_error, AgyParser, ClaudeParser, DshParser, HarnessEvent, HarnessParser,
+    };
 
     fn events<P: HarnessParser>(parser: &mut P, lines: &[&str]) -> Vec<HarnessEvent> {
         lines.iter().flat_map(|line| parser.on_line(line)).collect()
@@ -427,6 +483,47 @@ mod tests {
             tool.first(),
             Some(HarnessEvent::Activity(text)) if text.contains("tool_call")
         ));
+    }
+
+    #[test]
+    fn dsh_parser_streams_plain_text_and_tolerates_json() {
+        let mut parser = DshParser;
+        let plain = events(&mut parser, &["hello ", "", "world"]);
+        assert_eq!(
+            plain,
+            vec![
+                HarnessEvent::Text("hello \n".to_owned()),
+                HarnessEvent::Text("world\n".to_owned()),
+            ]
+        );
+        let json = events(
+            &mut parser,
+            &[
+                r#"{"type":"delta","text":"hi "}"#,
+                concat!(
+                    r#"{"type":"result","result":"there","#,
+                    r#""usage":{"input_tokens":3,"output_tokens":2}}"#
+                ),
+            ],
+        );
+        assert_eq!(json[0], HarnessEvent::Text("hi ".to_owned()));
+        assert_eq!(json[1], HarnessEvent::Text("there".to_owned()));
+        assert_eq!(
+            json[2],
+            HarnessEvent::Usage {
+                input: Some(3),
+                output: Some(2)
+            }
+        );
+        assert_eq!(json[3], HarnessEvent::Done);
+        let failed = events(
+            &mut parser,
+            &[r#"{"type":"result","result":"invalid api key","is_error":true}"#],
+        );
+        assert!(matches!(failed[0], HarnessEvent::AuthRequired(_)));
+        // A JSON-looking line that never parses is still visible text.
+        let broken = events(&mut parser, &[r#"{"type":"delta""#]);
+        assert_eq!(broken.len(), 1);
     }
 
     #[test]

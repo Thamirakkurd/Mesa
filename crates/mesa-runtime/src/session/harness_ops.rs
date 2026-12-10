@@ -4,13 +4,16 @@ use std::fs;
 use std::path::Path;
 
 use mesa_core::HarnessPrefRow;
-use mesa_proto::{HarnessId, HarnessInfo, HarnessLog, HarnessOp, HarnessState};
+use mesa_proto::{
+    HarnessId, HarnessInfo, HarnessLog, HarnessOp, HarnessState, DEEPSEEK_API_KEY_SLOT,
+    DEEPSEEK_BASE_URL_SLOT,
+};
 use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
 
 use super::{AuxEvent, Session};
 use crate::conv_writer::ConvCmd;
-use crate::harness::{self, LoginCommand, AGY_BIN, CLAUDE_BIN};
+use crate::harness::{self, LoginCommand, AGY_BIN, CLAUDE_BIN, DSH_BIN};
 use crate::ubuntu::{ubuntu_ready, ubuntu_rootfs_dir};
 
 /// Legacy JSON prefs, read once on cold start to import settings written by
@@ -27,6 +30,7 @@ pub(super) struct HarnessPref {
 pub(super) struct HarnessPrefs {
     pub agy: HarnessPref,
     pub claude: HarnessPref,
+    pub deepseek: HarnessPref,
 }
 
 impl HarnessPrefs {
@@ -42,6 +46,7 @@ impl HarnessPrefs {
         match id {
             HarnessId::Agy => &self.agy,
             HarnessId::Claude => &self.claude,
+            HarnessId::Deepseek => &self.deepseek,
         }
     }
 
@@ -49,12 +54,13 @@ impl HarnessPrefs {
         match id {
             HarnessId::Agy => &mut self.agy,
             HarnessId::Claude => &mut self.claude,
+            HarnessId::Deepseek => &mut self.deepseek,
         }
     }
 }
 
-/// Fresh, unprobed status for both harness rows.
-pub(super) fn default_harnesses() -> [HarnessInfo; 2] {
+/// Fresh, unprobed status for all harness rows.
+pub(super) fn default_harnesses() -> [HarnessInfo; 3] {
     [
         HarnessInfo {
             id: HarnessId::Agy,
@@ -62,6 +68,10 @@ pub(super) fn default_harnesses() -> [HarnessInfo; 2] {
         },
         HarnessInfo {
             id: HarnessId::Claude,
+            ..HarnessInfo::default()
+        },
+        HarnessInfo {
+            id: HarnessId::Deepseek,
             ..HarnessInfo::default()
         },
     ]
@@ -77,6 +87,7 @@ impl Session {
         match id {
             HarnessId::Agy => &mut self.harnesses[0],
             HarnessId::Claude => &mut self.harnesses[1],
+            HarnessId::Deepseek => &mut self.harnesses[2],
         }
     }
 
@@ -84,11 +95,22 @@ impl Session {
     pub(super) async fn harness_command(&mut self, id: HarnessId, op: HarnessOp) {
         match op {
             HarnessOp::Refresh => {
+                if id == HarnessId::Deepseek {
+                    self.apply_deepseek_credentials();
+                }
                 self.refresh_harness_async(id).await;
                 // A manual refresh also re-reads the CLI's own model table.
                 self.spawn_harness_model_discovery(id);
+                // Non-blocking registry check behind the Update badge.
+                self.spawn_update_available_check(id);
             }
             HarnessOp::Install => self.install_harness(id),
+            HarnessOp::Update => self.update_harness(id),
+            HarnessOp::SetDeepseekKey { key, base_url } => {
+                if id == HarnessId::Deepseek {
+                    self.set_deepseek_key(key, base_url).await;
+                }
+            }
             HarnessOp::StartLogin => self.start_harness_login(id),
             HarnessOp::OpenLoginUrl => self.open_harness_url(id).await,
             HarnessOp::SubmitCode { code } => {
@@ -138,7 +160,130 @@ impl Session {
         });
     }
 
+    /// Update one installed harness in place behind the same guest-job lock
+    /// as installs (the Developer Tools mutex), streaming to the Setup log.
+    /// Completion rides the install-finished event, which re-probes
+    /// `--version` and re-discovers models.
+    fn update_harness(&mut self, id: HarnessId) {
+        if self.harness_info_mut(id).state == HarnessState::Installing {
+            return;
+        }
+        if !self.harness_installed(id) {
+            let info = self.harness_info_mut(id);
+            info.state = HarnessState::NotInstalled;
+            info.message = "Install the CLI first".to_owned();
+            return;
+        }
+        let data_dir = self.shared.data_dir().to_path_buf();
+        if !ubuntu_ready(&data_dir) {
+            self.harness_info_mut(id).state = HarnessState::Error;
+            self.harness_info_mut(id).message = "Install Ubuntu 24.04 first".to_owned();
+            return;
+        }
+        let Some(launcher) = self.shared.launcher() else {
+            self.harness_info_mut(id).state = HarnessState::Error;
+            self.harness_info_mut(id).message = "Shell launcher unavailable".to_owned();
+            return;
+        };
+        if id == HarnessId::Deepseek {
+            self.apply_deepseek_credentials();
+        }
+        let kind = harness::detect_install_kind(&ubuntu_rootfs_dir(&data_dir), id);
+        let info = self.harness_info_mut(id);
+        info.state = HarnessState::Installing;
+        info.message = "Updating…".to_owned();
+        info.update_available = false;
+        let tx = self.aux_tx.clone();
+        let shared_jobs = self.shared.guest_jobs();
+        tokio::spawn(async move {
+            if shared_jobs.is_busy() {
+                let _ = tx.send(AuxEvent::HarnessLog(HarnessLog {
+                    id,
+                    line: "Waiting for another install to finish…".to_owned(),
+                    screen: false,
+                }));
+            }
+            let _guard = shared_jobs.lock().await;
+            let _ = harness::update(id, &launcher, tx, kind).await;
+        });
+    }
+
+    /// Persist the DeepSeek key (+ optional base URL) in the AndroidKeyStore
+    /// vault via the JNI bridge, mirror it into the guest's mode-0600
+    /// `.credentials.yaml`, then republish the row. Values are never logged;
+    /// an empty key clears both the vault slots and the guest file.
+    async fn set_deepseek_key(&mut self, key: String, base_url: String) {
+        let key = key.trim().to_owned();
+        let base_url = base_url.trim().to_owned();
+        self.shared.set_provider_key(DEEPSEEK_API_KEY_SLOT, &key);
+        if let Err(err) = self
+            .shared
+            .transport
+            .persist_provider_key(DEEPSEEK_API_KEY_SLOT, &key)
+        {
+            log::error!("DeepSeek key persistence failed: {err}");
+        }
+        self.shared.set_provider_key(DEEPSEEK_BASE_URL_SLOT, &base_url);
+        if let Err(err) = self
+            .shared
+            .transport
+            .persist_provider_key(DEEPSEEK_BASE_URL_SLOT, &base_url)
+        {
+            log::error!("DeepSeek base URL persistence failed: {err}");
+        }
+        let data_dir = self.shared.data_dir().to_path_buf();
+        let rootfs = ubuntu_rootfs_dir(&data_dir);
+        if key.is_empty() {
+            let _ = harness::clear_dsh_credentials(&rootfs);
+            harness::clear_verified(&data_dir, HarnessId::Deepseek);
+            self.harness_auth_failed.insert(HarnessId::Deepseek);
+        } else {
+            match harness::write_dsh_credentials(&rootfs, &key, &base_url) {
+                Ok(true) => {
+                    harness::mark_verified(&data_dir, HarnessId::Deepseek);
+                    self.harness_auth_failed.remove(&HarnessId::Deepseek);
+                }
+                Ok(false) => {}
+                Err(err) => log::error!("DeepSeek credentials write failed: {err}"),
+            }
+        }
+        self.refresh_harness_async(HarnessId::Deepseek).await;
+        if !key.is_empty() && !self.harness_info_mut(HarnessId::Deepseek).installed {
+            self.harness_info_mut(HarnessId::Deepseek).message =
+                "Key saved · install the DeepSeek CLI".to_owned();
+        }
+    }
+
+    /// Rewrite the guest credentials file from the in-memory vault. Returns
+    /// true when a key was present and written. Never logs the key.
+    pub(super) fn apply_deepseek_credentials(&self) -> bool {
+        let Some(key) = self.shared.provider_key(DEEPSEEK_API_KEY_SLOT) else {
+            return false;
+        };
+        if key.trim().is_empty() {
+            return false;
+        }
+        let base_url = self
+            .shared
+            .provider_key(DEEPSEEK_BASE_URL_SLOT)
+            .unwrap_or_default();
+        let rootfs = ubuntu_rootfs_dir(self.shared.data_dir());
+        matches!(harness::write_dsh_credentials(&rootfs, &key, &base_url), Ok(true))
+    }
+
     fn start_harness_login(&mut self, id: HarnessId) {
+        if id == HarnessId::Deepseek {
+            // API-key auth only: saving the key (SetDeepseekKey) is sign-in.
+            let saved = self.apply_deepseek_credentials();
+            let info = self.harness_info_mut(id);
+            if saved {
+                info.message = "Key saved · credentials written to the guest".to_owned();
+            } else {
+                info.state = HarnessState::SignedOut;
+                info.message = "Save your DeepSeek API key first".to_owned();
+            }
+            return;
+        }
         if self.harness_logins.contains_key(&id) {
             return;
         }
@@ -196,6 +341,16 @@ impl Session {
 
     fn harness_sign_out(&mut self, id: HarnessId) {
         self.cancel_harness_login(id);
+        if id == HarnessId::Deepseek {
+            // Sign-out must clear the vault too, or the next Refresh would
+            // rewrite `.credentials.yaml` and silently sign back in.
+            self.shared.set_provider_key(DEEPSEEK_API_KEY_SLOT, "");
+            let _ = self
+                .shared
+                .transport
+                .persist_provider_key(DEEPSEEK_API_KEY_SLOT, "");
+            self.harness_auth_failed.insert(id);
+        }
         let data_dir = self.shared.data_dir();
         let rootfs = ubuntu_rootfs_dir(data_dir);
         match harness::sign_out(id, &rootfs, data_dir) {
@@ -265,7 +420,7 @@ impl Session {
             }
         };
         if rows.is_empty() {
-            for id in [HarnessId::Agy, HarnessId::Claude] {
+            for id in [HarnessId::Agy, HarnessId::Claude, HarnessId::Deepseek] {
                 let pref = self.harness_prefs.get(id);
                 if !pref.permission_mode.is_empty() || !pref.model_override.is_empty() {
                     self.persist_harness_pref(id);
@@ -289,7 +444,7 @@ impl Session {
 
     /// Load the cached CLI model discovery rows once on cold start.
     pub(super) async fn load_harness_models(&mut self) {
-        for id in [HarnessId::Agy, HarnessId::Claude] {
+        for id in [HarnessId::Agy, HarnessId::Claude, HarnessId::Deepseek] {
             let (reply, receiver) = oneshot::channel();
             self.conv(ConvCmd::LoadHarnessModels {
                 harness: id.as_str().to_owned(),
@@ -304,26 +459,68 @@ impl Session {
     }
 
     /// Startup sync: probe `agy models` once when the CLI is installed but
-    /// the cached picker list is still empty. Sign-in state does not gate
-    /// the probe: a signed-out CLI simply returns nothing parseable, and
-    /// Refresh or a completed sign-in re-probes on top of this.
+    /// the cached picker list is still empty, and read `dsh`'s
+    /// `settings.yaml` (or its shipped defaults) the same way. Sign-in state
+    /// does not gate the probe: a signed-out CLI simply returns nothing
+    /// parseable, and Refresh or a completed sign-in re-probes on top of this.
     pub(super) fn spawn_agy_models_if_needed(&mut self) {
-        let id = HarnessId::Agy;
-        if !self.harness_installed(id) {
-            return;
+        for id in [HarnessId::Agy, HarnessId::Deepseek] {
+            if !self.harness_installed(id) {
+                continue;
+            }
+            if !self.harness_info_mut(id).discovered_models.is_empty() {
+                continue;
+            }
+            self.spawn_harness_model_discovery(id);
         }
-        if !self.harness_info_mut(id).discovered_models.is_empty() {
-            return;
-        }
-        self.spawn_harness_model_discovery(id);
     }
 
     /// Re-discover the CLI's model list in the background.
     ///
     /// Runs quietly through `spawn_blocking`: no line is ever forwarded to the
     /// Setup log, so a missing or hung CLI cannot look like an install failure.
+    /// `agy` probes the guest binary; `dsh` reads its host-side settings file;
+    /// Claude keeps its curated picker list and discovers nothing.
     pub(super) fn spawn_harness_model_discovery(&mut self, id: HarnessId) {
-        if id != HarnessId::Agy || !self.harness_installed(id) {
+        if !self.harness_installed(id) {
+            return;
+        }
+        match id {
+            HarnessId::Claude => {}
+            HarnessId::Agy => {
+                let Some(launcher) = self.shared.launcher() else {
+                    return;
+                };
+                let tx = self.aux_tx.clone();
+                tokio::spawn(async move {
+                    if let Some(models) = harness::probe_agy_models(&launcher).await {
+                        let _ = tx.send(AuxEvent::HarnessModelsDiscovered { id, models });
+                    }
+                });
+            }
+            HarnessId::Deepseek => {
+                let rootfs = ubuntu_rootfs_dir(self.shared.data_dir());
+                let tx = self.aux_tx.clone();
+                tokio::spawn(async move {
+                    let joined =
+                        tokio::task::spawn_blocking(move || harness::dsh_models_at(&rootfs)).await;
+                    let models = joined.unwrap_or_default();
+                    if !models.is_empty() {
+                        let _ = tx.send(AuxEvent::HarnessModelsDiscovered { id, models });
+                    }
+                });
+            }
+        }
+    }
+
+    /// Non-blocking registry check behind the Update badge: compares the
+    /// installed `--version` with the latest npm build off the actor thread.
+    pub(super) fn spawn_update_available_check(&mut self, id: HarnessId) {
+        if !self.harness_installed(id) {
+            return;
+        }
+        let version = self.harness_info_mut(id).version.clone();
+        if version.trim().is_empty() {
             return;
         }
         let Some(launcher) = self.shared.launcher() else {
@@ -331,8 +528,9 @@ impl Session {
         };
         let tx = self.aux_tx.clone();
         tokio::spawn(async move {
-            if let Some(models) = harness::probe_agy_models(&launcher).await {
-                let _ = tx.send(AuxEvent::HarnessModelsDiscovered { id, models });
+            if let Some(available) = harness::probe_update_available(&launcher, id, &version).await
+            {
+                let _ = tx.send(AuxEvent::HarnessUpdateAvailable { id, available });
             }
         });
     }
@@ -342,6 +540,7 @@ pub(super) fn harness_bin(id: HarnessId) -> &'static str {
     match id {
         HarnessId::Agy => AGY_BIN,
         HarnessId::Claude => CLAUDE_BIN,
+        HarnessId::Deepseek => DSH_BIN,
     }
 }
 
@@ -363,8 +562,10 @@ mod tests {
         let rows = default_harnesses();
         assert_eq!(rows[0].id, HarnessId::Agy);
         assert_eq!(rows[1].id, HarnessId::Claude);
+        assert_eq!(rows[2].id, HarnessId::Deepseek);
         assert_eq!(harness_bin(HarnessId::Agy), "agy");
         assert_eq!(harness_bin(HarnessId::Claude), "claude");
+        assert_eq!(harness_bin(HarnessId::Deepseek), "dsh");
     }
 
     #[test]

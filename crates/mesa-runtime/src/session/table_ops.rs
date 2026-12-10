@@ -777,6 +777,7 @@ fn harness_index(id: HarnessId) -> usize {
     match id {
         HarnessId::Agy => 0,
         HarnessId::Claude => 1,
+        HarnessId::Deepseek => 2,
     }
 }
 
@@ -784,5 +785,6 @@ fn harness_label(id: HarnessId) -> &'static str {
     match id {
         HarnessId::Agy => "Antigravity CLI",
         HarnessId::Claude => "Claude Code",
+        HarnessId::Deepseek => "DeepSeek CLI (dsh)",
     }
 }

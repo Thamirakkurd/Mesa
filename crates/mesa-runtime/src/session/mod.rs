@@ -117,8 +117,8 @@ pub struct Session {
     update: UpdateStatus,
     /// Parsed latest release, kept only in the actor (never on the wire).
     latest_release: Option<ReleaseInfo>,
-    /// Non-secret status of both hosted CLI harnesses.
-    harnesses: [HarnessInfo; 2],
+    /// Non-secret status of all hosted CLI harnesses.
+    harnesses: [HarnessInfo; 3],
     /// Harnesses whose last headless turn reported an auth error. In-memory
     /// only; cleared on a successful probe, verified turn or completed login.
     harness_auth_failed: HashSet<HarnessId>,
@@ -249,6 +249,11 @@ pub(crate) enum AuxEvent {
     HarnessModelsDiscovered {
         id: HarnessId,
         models: Vec<HarnessModelEntry>,
+    },
+    /// Registry probe result behind the harness Update badge.
+    HarnessUpdateAvailable {
+        id: HarnessId,
+        available: bool,
     },
     /// Result of a background Shizuku probe.
     ShizukuStatus(ShizukuStatus),

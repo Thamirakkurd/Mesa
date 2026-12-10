@@ -134,7 +134,8 @@ impl Session {
             | AuxEvent::HarnessLog(_)
             | AuxEvent::HarnessInstallFinished { .. }
             | AuxEvent::HarnessLoginFinished { .. }
-            | AuxEvent::HarnessModelsDiscovered { .. }) => {
+            | AuxEvent::HarnessModelsDiscovered { .. }
+            | AuxEvent::HarnessUpdateAvailable { .. }) => {
                 self.on_harness_aux(event).await;
                 return;
             }

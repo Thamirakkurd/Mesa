@@ -16,8 +16,8 @@ pub fn is_known_provider(id: &str) -> bool {
     PROVIDER_IDS.contains(&id)
 }
 
-/// Provider ids used by the two hosted CLI harnesses in chat sessions.
-pub const HARNESS_PROVIDER_IDS: [&str; 2] = ["cli-agy", "cli-claude"];
+/// Provider ids used by the hosted CLI harnesses in chat sessions.
+pub const HARNESS_PROVIDER_IDS: [&str; 3] = ["cli-agy", "cli-claude", "cli-deepseek"];
 
 /// Whether `id` is a hosted CLI harness used as a chat provider.
 pub fn is_harness_provider(id: &str) -> bool {
@@ -32,8 +32,21 @@ pub fn is_chat_provider(id: &str) -> bool {
 /// Prefix on an assistant error when a CLI harness needs re-authentication.
 pub const AUTH_REQUIRED_PREFIX: &str = "auth-required:";
 
-/// Non-provider vault ids. These never arrive through `SetProviderApiKey`.
-pub const SECRET_IDS: [&str; 1] = ["git_pat"];
+/// Non-provider vault ids. `git_pat` never arrives through
+/// `SetProviderApiKey`; the DeepSeek slots are saved from the harness card
+/// (`HarnessOp::SetDeepseekKey`) and loaded here through the JNI key bridge.
+pub const SECRET_IDS: [&str; 3] = ["git_pat", "deepseek", "deepseek_base_url"];
+
+/// Vault slot holding the DeepSeek (`dsh`) API key. The value lives only in
+/// the AndroidKeyStore-backed vault, daemon memory and the guest's mode-0600
+/// `.credentials.yaml`; it is never echoed to the UI.
+pub const DEEPSEEK_API_KEY_SLOT: &str = "deepseek";
+
+/// Vault slot holding the optional DeepSeek base URL override.
+pub const DEEPSEEK_BASE_URL_SLOT: &str = "deepseek_base_url";
+
+/// Default DeepSeek API base URL when no override is saved.
+pub const DEEPSEEK_DEFAULT_BASE_URL: &str = "https://api.deepseek.com";
 
 /// Prefix identifying an MCP env/header secret held in the AndroidKeyStore
 /// vault; the suffix is a stable `[A-Za-z0-9_-]` slot name.
@@ -529,12 +542,13 @@ pub struct RootfsProgress {
     pub version: String,
 }
 
-/// Stable ids for the two in-app CLI harnesses hosted in PRoot.
+/// Stable ids for the in-app CLI harnesses hosted in PRoot.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum HarnessId {
     #[default]
     Agy,
     Claude,
+    Deepseek,
 }
 
 impl HarnessId {
@@ -542,6 +556,7 @@ impl HarnessId {
         match self {
             Self::Agy => "agy",
             Self::Claude => "claude",
+            Self::Deepseek => "deepseek",
         }
     }
 
@@ -550,6 +565,7 @@ impl HarnessId {
         match value.trim() {
             "agy" | "cli-agy" => Some(Self::Agy),
             "claude" | "cli-claude" => Some(Self::Claude),
+            "deepseek" | "dsh" | "cli-deepseek" | "cli-dsh" => Some(Self::Deepseek),
             _ => None,
         }
     }
@@ -559,6 +575,7 @@ impl HarnessId {
         match self {
             Self::Agy => "cli-agy",
             Self::Claude => "cli-claude",
+            Self::Deepseek => "cli-deepseek",
         }
     }
 
@@ -567,6 +584,7 @@ impl HarnessId {
         match self {
             Self::Agy => "Antigravity CLI (agy)",
             Self::Claude => "Claude Code",
+            Self::Deepseek => "DeepSeek CLI (dsh)",
         }
     }
 
@@ -575,6 +593,7 @@ impl HarnessId {
         match self {
             Self::Agy => &["plan", "accept-edits", "auto"],
             Self::Claude => &["plan", "acceptEdits", "bypassPermissions"],
+            Self::Deepseek => &["read-only", "workspace-write", "danger-full-access"],
         }
     }
 
@@ -643,6 +662,10 @@ pub struct HarnessInfo {
     /// Models advertised by the CLI itself (`agy models`), cached in SQLite.
     /// Never a closed hard-coded list: an unknown future slug appears here.
     pub discovered_models: Vec<HarnessModelEntry>,
+    /// Set by a non-blocking Refresh probe when the registry carries a newer
+    /// CLI build than the installed `--version`. Cleared after an update.
+    #[serde(default)]
+    pub update_available: bool,
 }
 
 impl HarnessInfo {
@@ -680,6 +703,10 @@ impl HarnessInfo {
         let mut models: Vec<String> = match self.id {
             HarnessId::Agy => vec!["default".to_owned()],
             HarnessId::Claude => ["default", "sonnet", "opus", "haiku"]
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
+            HarnessId::Deepseek => ["default", "deepseek-v4-pro", "deepseek-v4-flash"]
                 .into_iter()
                 .map(str::to_owned)
                 .collect(),
@@ -994,6 +1021,12 @@ pub enum HarnessKey {
 pub enum HarnessOp {
     Refresh,
     Install,
+    /// Update an installed harness in place (streams to the Setup log).
+    Update,
+    /// Save the DeepSeek API key (and optional base URL) into the vault.
+    /// Only meaningful for [`HarnessId::Deepseek`]; the daemon ignores it for
+    /// the OAuth harnesses. An empty key clears the saved key.
+    SetDeepseekKey { key: String, base_url: String },
     StartLogin,
     OpenLoginUrl,
     SubmitCode {

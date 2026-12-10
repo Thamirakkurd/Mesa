@@ -7,10 +7,9 @@
 //! mode: with `read_only` set, every harness receives its plan-equivalent
 //! flag and nothing else.
 //!
-//! `dsh` has no [`HarnessId`] variant yet (its harness lands in a later
-//! section), so its policy strings are exposed through
-//! [`dsh_permission_args`]; adding the variant later reduces to one match
-//! arm in [`permission_args`] delegating to it.
+//! `dsh` takes its policy as a `--permission-mode <policy>` flag pair;
+//! [`dsh_permission_args`] exposes the bare policy name for callers that
+//! wrap it differently.
 
 use mesa_proto::HarnessId;
 
@@ -83,6 +82,11 @@ pub fn permission_args(id: HarnessId, mode: PermMode, read_only: bool) -> Vec<St
             PermMode::AcceptEdits => claude_permission_args("acceptEdits"),
             PermMode::Auto => claude_permission_args("bypassPermissions"),
         },
+        HarnessId::Deepseek => {
+            let mut args = vec!["--permission-mode".to-owned()];
+            args.extend(dsh_permission_args(mode, false));
+            args
+        }
     }
 }
 
@@ -93,8 +97,7 @@ fn claude_permission_args(mode: &'static str) -> Vec<String> {
 /// `dsh` permission policy for `mode`; Read-only overrides it to `read-only`.
 ///
 /// Returns the bare policy name (`read-only` / `workspace-write` /
-/// `danger-full-access`); the future `dsh` argv builder wraps it in whatever
-/// flag the CLI accepts when the harness is integrated.
+/// `danger-full-access`); [`permission_args`] wraps it for the `dsh` argv.
 pub fn dsh_permission_args(mode: PermMode, read_only: bool) -> Vec<String> {
     let policy = match effective_mode(mode, read_only) {
         PermMode::Plan => "read-only",
@@ -143,6 +146,22 @@ mod tests {
     }
 
     #[test]
+    fn deepseek_permission_args_wrap_the_policy_flag() {
+        let cases = [
+            (PermMode::Plan, vec!["--permission-mode", "read-only"]),
+            (PermMode::AcceptEdits, vec!["--permission-mode", "workspace-write"]),
+            (PermMode::Auto, vec!["--permission-mode", "danger-full-access"]),
+        ];
+        for (mode, expected) in cases {
+            assert_eq!(
+                permission_args(HarnessId::Deepseek, mode, false),
+                expected,
+                "{mode:?}"
+            );
+        }
+    }
+
+    #[test]
     fn dsh_permission_args_map_every_mode() {
         let cases = [
             (PermMode::Plan, vec!["read-only"]),
@@ -166,6 +185,11 @@ mod tests {
                 permission_args(HarnessId::Claude, mode, true),
                 ["--permission-mode", "plan"],
                 "claude {mode:?}"
+            );
+            assert_eq!(
+                permission_args(HarnessId::Deepseek, mode, true),
+                ["--permission-mode", "read-only"],
+                "deepseek {mode:?}"
             );
             assert_eq!(dsh_permission_args(mode, true), ["read-only"], "dsh {mode:?}");
         }

@@ -706,7 +706,7 @@ impl AppModel {
                 }
             })
             .collect();
-        for id in [HarnessId::Agy, HarnessId::Claude] {
+        for id in [HarnessId::Agy, HarnessId::Claude, HarnessId::Deepseek] {
             let Some(info) = self.harnesses.get(&id) else {
                 continue;
             };

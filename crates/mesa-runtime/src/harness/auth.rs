@@ -6,12 +6,13 @@
 //! discarded immediately.
 
 use std::fs;
-use std::io;
+use std::io::{self, Write};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
-use mesa_proto::HarnessId;
+use mesa_proto::{HarnessId, DEEPSEEK_DEFAULT_BASE_URL};
 
-use super::spec::{AGY_BIN, CLAUDE_BIN, SENTINEL};
+use super::spec::{AGY_BIN, CLAUDE_BIN, DSH_BIN, SENTINEL};
 
 /// Guest directories that may hold `agy` OAuth state. Verified on device;
 /// each is scanned to depth two under a shared, bounded entry budget.
@@ -22,6 +23,9 @@ pub const AGY_CREDENTIAL_DIRS: [&str; 5] = [
     "root/.local/share/antigravity",
     "root/.gemini",
 ];
+
+pub const DSH_DIR_REL: &str = "root/.dsh";
+pub const DSH_CREDENTIALS_REL: &str = "root/.dsh/.credentials.yaml";
 
 pub const CLAUDE_CREDENTIAL_FILE: &str = "root/.claude/.credentials.json";
 pub const CLAUDE_CONFIG_DIR: &str = "root/.config/claude";
@@ -114,6 +118,15 @@ pub fn credential_files(id: HarnessId, rootfs: &Path) -> Vec<PathBuf> {
             let config_dir = rootfs.join(CLAUDE_CONFIG_DIR);
             found.extend(scan_credential_dir(&config_dir, &mut budget));
             found
+        }
+        HarnessId::Deepseek => {
+            // Presence + size only, exactly like the OAuth harnesses: the
+            // file Mesa itself wrote from the vault is the sign-in signal.
+            let primary = rootfs.join(DSH_CREDENTIALS_REL);
+            let usable = fs::metadata(&primary)
+                .map(|meta| meta.is_file() && meta.len() > MIN_CREDENTIAL_BYTES)
+                .unwrap_or(false);
+            if usable { vec![primary] } else { Vec::new() }
         }
     }
 }
@@ -214,6 +227,71 @@ pub fn sign_out(id: HarnessId, rootfs: &Path, data_dir: &Path) -> io::Result<()>
     fs::write(tombstone, b"1\n")
 }
 
+/// YAML body for `dsh`'s credentials file. Both values are double-quoted
+/// with backslash escapes and stripped of line breaks, so a stray quote or
+/// newline in a pasted key can never inject extra YAML keys. The body is a
+/// secret: callers must write it privately and never log it.
+pub fn dsh_credentials_yaml(key: &str, base_url: &str) -> String {
+    let base_url = base_url.trim();
+    let base_url = if base_url.is_empty() {
+        DEEPSEEK_DEFAULT_BASE_URL
+    } else {
+        base_url
+    };
+    format!(
+        "api_key: \"{}\"\nbase_url: \"{}\"\n",
+        yaml_escape(key.trim()),
+        yaml_escape(base_url)
+    )
+}
+
+fn yaml_escape(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for ch in value.chars() {
+        match ch {
+            '\r' | '\n' => {}
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+/// Write the vault key into `<rootfs>/root/.dsh/.credentials.yaml` at mode
+/// 0600. Returns `false` (writing nothing) for an empty key. The parent
+/// directory is created; an existing looser file is tightened to 0600.
+pub fn write_dsh_credentials(rootfs: &Path, key: &str, base_url: &str) -> io::Result<bool> {
+    let key = key.trim();
+    if key.is_empty() {
+        return Ok(false);
+    }
+    let path = rootfs.join(DSH_CREDENTIALS_REL);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let body = dsh_credentials_yaml(key, base_url);
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(&path)?;
+    file.set_permissions(fs::Permissions::from_mode(0o600))?;
+    file.write_all(body.as_bytes())?;
+    file.sync_all()?;
+    Ok(true)
+}
+
+/// Remove the guest credentials file; a missing file is not an error.
+pub fn clear_dsh_credentials(rootfs: &Path) -> io::Result<()> {
+    match fs::remove_file(rootfs.join(DSH_CREDENTIALS_REL)) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(err),
+    }
+}
+
 /// Status subcommands for each CLI. Verify on device; isolated so it is easy
 /// to swap when a harness changes its command surface.
 pub const CLAUDE_STATUS_ARGS: &[&str] = &["auth", "status"];
@@ -222,19 +300,36 @@ pub const AGY_STATUS_ARGS: &[&str] = &["auth", "status"];
 /// Script whose sentinel proves the probe really ran. The CLI is only ever
 /// invoked under `timeout`; without it the guard is a no-op.
 pub fn status_script(id: HarnessId) -> String {
-    let (bin, args) = match id {
-        HarnessId::Agy => (AGY_BIN, AGY_STATUS_ARGS),
-        HarnessId::Claude => (CLAUDE_BIN, CLAUDE_STATUS_ARGS),
-    };
-    let args = args.join(" ");
-    format!(
-        "set +e\n\
-         if [ ! -x /root/.local/bin/{bin} ]; then exit 127; fi\n\
-         if command -v timeout >/dev/null 2>&1; then\n\
-           timeout -k 2 8 /root/.local/bin/{bin} {args} </dev/null 2>&1\n\
-         fi\n\
-         echo {SENTINEL}\n"
-    )
+    match id {
+        // No `auth status` subcommand is assumed: the vault-written
+        // credentials file (presence + size, contents never read) is the
+        // probe, reported in the shared logged-in/out vocabulary.
+        HarnessId::Deepseek => format!(
+            "set +e\n\
+             if [ ! -x /root/.local/bin/{DSH_BIN} ]; then exit 127; fi\n\
+             if [ -s /root/.dsh/.credentials.yaml ]; then\n\
+               echo \"logged in\"\n\
+             else\n\
+               echo \"not logged in\"\n\
+             fi\n\
+             echo {SENTINEL}\n"
+        ),
+        HarnessId::Agy | HarnessId::Claude => {
+            let (bin, args) = match id {
+                HarnessId::Agy => (AGY_BIN, AGY_STATUS_ARGS),
+                _ => (CLAUDE_BIN, CLAUDE_STATUS_ARGS),
+            };
+            let args = args.join(" ");
+            format!(
+                "set +e\n\
+                 if [ ! -x /root/.local/bin/{bin} ]; then exit 127; fi\n\
+                 if command -v timeout >/dev/null 2>&1; then\n\
+                   timeout -k 2 8 /root/.local/bin/{bin} {args} </dev/null 2>&1\n\
+                 fi\n\
+                 echo {SENTINEL}\n"
+            )
+        }
+    }
 }
 
 /// Interpret a bounded status probe. Without the sentinel the CLI never ran,
@@ -290,9 +385,9 @@ mod tests {
     use mesa_proto::HarnessId;
 
     use super::{
-        claude_state_has_account, credential_files, is_credential_name, is_signed_in,
-        mark_verified, parse_status, sign_out, signed_out_tombstone, status_script,
-        verified_marker, SENTINEL,
+        claude_state_has_account, clear_dsh_credentials, credential_files, dsh_credentials_yaml,
+        is_credential_name, is_signed_in, mark_verified, parse_status, sign_out,
+        signed_out_tombstone, status_script, verified_marker, write_dsh_credentials, SENTINEL,
     };
 
     fn write(root: &Path, relative: &str, contents: &str) {
@@ -449,6 +544,44 @@ mod tests {
             parse_status(format!("mystery\n{SENTINEL}\n").as_bytes()),
             None
         );
+    }
+
+    #[test]
+    fn dsh_credentials_write_at_0600_and_sign_in_by_presence() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let data = dir.path().join("data");
+        assert!(credential_files(HarnessId::Deepseek, root).is_empty());
+        assert!(!write_dsh_credentials(root, "  ", "").unwrap());
+        assert!(write_dsh_credentials(root, "sk-secret", "").unwrap());
+        let path = root.join("root/.dsh/.credentials.yaml");
+        let meta = fs::metadata(&path).unwrap();
+        assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+        let body = fs::read_to_string(&path).unwrap();
+        assert_eq!(
+            body,
+            "api_key: \"sk-secret\"\nbase_url: \"https://api.deepseek.com\"\n"
+        );
+        assert_eq!(credential_files(HarnessId::Deepseek, root), vec![path.clone()]);
+        assert!(is_signed_in(HarnessId::Deepseek, root, &data));
+        // A custom base URL and YAML-hostile characters stay inside quotes.
+        let yaml = dsh_credentials_yaml("a\"b\\c\nd", "https://x.test/v1");
+        assert_eq!(
+            yaml,
+            "api_key: \"a\\\"b\\\\cd\"\nbase_url: \"https://x.test/v1\"\n"
+        );
+        clear_dsh_credentials(root).unwrap();
+        clear_dsh_credentials(root).unwrap();
+        assert!(credential_files(HarnessId::Deepseek, root).is_empty());
+        assert!(!is_signed_in(HarnessId::Deepseek, root, &data));
+        let script = status_script(HarnessId::Deepseek);
+        assert!(script.contains("/root/.dsh/.credentials.yaml"), "{script}");
+        assert!(script.contains("logged in"), "{script}");
+        assert!(script.ends_with(&format!("echo {SENTINEL}\n")), "{script}");
+        assert_eq!(parse_status(b"logged in\nMESA_HARNESS_OK\n"), Some(true));
+        assert_eq!(parse_status(b"not logged in\nMESA_HARNESS_OK\n"), Some(false));
     }
 
     #[test]

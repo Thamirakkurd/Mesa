@@ -48,7 +48,10 @@ pub(super) fn resolve_auth(
 impl Session {
     /// Cheap existence/credential check at cold start; no version or CLI probe.
     pub(super) fn refresh_all_harnesses(&mut self) {
-        for id in [HarnessId::Agy, HarnessId::Claude] {
+        for id in [HarnessId::Agy, HarnessId::Claude, HarnessId::Deepseek] {
+            if id == HarnessId::Deepseek {
+                self.apply_deepseek_credentials();
+            }
             self.refresh_harness(id, None);
         }
     }
@@ -170,7 +173,10 @@ impl Session {
                 if ok {
                     self.harness_info_mut(id).state = HarnessState::SignedOut;
                     self.harness_info_mut(id).installed = true;
+                    self.harness_info_mut(id).update_available = false;
+                    // Post-install/update: fresh `--version`, then models.
                     self.refresh_harness_async(id).await;
+                    self.spawn_harness_model_discovery(id);
                 } else {
                     let info = self.harness_info_mut(id);
                     info.state = HarnessState::Error;
@@ -199,6 +205,10 @@ impl Session {
                 if signed_in {
                     self.spawn_harness_model_discovery(id);
                 }
+                self.emit_harnesses().await;
+            }
+            AuxEvent::HarnessUpdateAvailable { id, available } => {
+                self.harness_info_mut(id).update_available = available;
                 self.emit_harnesses().await;
             }
             AuxEvent::HarnessModelsDiscovered { id, models } => {

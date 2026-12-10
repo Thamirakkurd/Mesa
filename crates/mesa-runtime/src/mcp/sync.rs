@@ -21,6 +21,10 @@ pub const ANTIGRAVITY_CONFIG_REL: &str = "root/.gemini/config/mcp_config.json";
 /// Claude Code CLI MCP config, relative to the Ubuntu rootfs.
 pub const CLAUDE_CONFIG_REL: &str = "root/.claude.json";
 
+/// DeepSeek `dsh` settings, relative to the Ubuntu rootfs. YAML is a JSON
+/// superset, so the JSON document written here parses as YAML in `dsh`.
+pub const DSH_CONFIG_REL: &str = "root/.dsh/settings.yaml";
+
 /// Sidecar listing the server names Mesa inserted into one target file.
 const MANAGED_FILE: &str = ".mesa_managed_mcp.json";
 
@@ -65,10 +69,11 @@ pub fn collect_secrets(
     secrets
 }
 
-/// Write enabled servers into both harness configs plus the active project.
+/// Write enabled servers into every harness config plus the active project.
 ///
 /// * Antigravity: enabled global servers and enabled active-project servers.
 /// * Claude Code: enabled global servers (`oauthAccount`, `projects`, ... kept).
+/// * DeepSeek `dsh`: like Antigravity, best-effort (see below).
 /// * Active project: enabled project-scoped servers in `<project>/.mcp.json`.
 pub fn sync_all(
     rootfs: &Path,
@@ -102,6 +107,12 @@ pub fn sync_all(
         sync_target(&rootfs.join(CLAUDE_CONFIG_REL), &global, secrets)?,
         global.len(),
     );
+    // `dsh` owns settings.yaml as YAML; a pre-existing non-JSON document is
+    // preserved untouched instead of failing the whole sync. A missing or
+    // JSON-shaped file receives the standard merged `mcpServers` document.
+    if let Ok(files) = sync_target(&rootfs.join(DSH_CONFIG_REL), &agy, secrets) {
+        report.add(files, agy.len());
+    }
     if let Some(active) = active_project {
         let target = workspace.join(&active.root_path).join(".mcp.json");
         report.add(sync_target(&target, &project, secrets)?, project.len());
@@ -423,7 +434,7 @@ mod tests {
         });
         let report = sync_all(&rootfs, &workspace, Some(&project()), &servers, &secrets)
             .expect("sync succeeds");
-        assert_eq!(report.files_written, 3);
+        assert_eq!(report.files_written, 4);
 
         let agy = read(&agy_path);
         assert_eq!(agy["theme"], "dark");
@@ -465,6 +476,35 @@ mod tests {
         let raw = fs::read_to_string(&claude_path).expect("claude file");
         assert!(!raw.contains("raw-secret-value"));
         assert!(raw.contains("resolved-token"));
+
+        // `dsh` receives the same global + project set as Antigravity,
+        // including mesa-pilot style global rows, in its settings document.
+        let dsh_path = rootfs.join("root/.dsh/settings.yaml");
+        let dsh = read(&dsh_path);
+        assert_eq!(
+            dsh["mcpServers"]["mesa-global"]["env"]["API_TOKEN"],
+            "resolved-token"
+        );
+        assert!(dsh["mcpServers"]["mesa-project"].is_object());
+    }
+
+    #[test]
+    fn dsh_yaml_settings_are_preserved_when_not_json() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let (rootfs, workspace) = roots(temp.path());
+        let dsh_path = rootfs.join("root/.dsh/settings.yaml");
+        fs::create_dir_all(dsh_path.parent().expect("parent")).expect("dsh dir");
+        fs::write(&dsh_path, "model: deepseek-v4-pro\ntheme: dark\n").expect("seed yaml");
+        let servers = vec![stdio_server("mesa-pilot", None)];
+        let secrets = collect_secrets(&servers, |_| None);
+        // The YAML document is left byte-identical while the JSON harnesses
+        // still sync cleanly around it.
+        sync_all(&rootfs, &workspace, None, &servers, &secrets).expect("sync succeeds");
+        assert_eq!(
+            fs::read_to_string(&dsh_path).expect("yaml kept"),
+            "model: deepseek-v4-pro\ntheme: dark\n"
+        );
+        assert!(read(&rootfs.join("root/.claude.json"))["mcpServers"]["mesa-pilot"].is_object());
     }
 
     #[test]

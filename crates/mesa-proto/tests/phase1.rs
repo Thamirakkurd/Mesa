@@ -139,6 +139,7 @@ fn sample_snapshot() -> AppSnapshot {
             installed: true,
             login_url: String::new(),
             discovered_models: Vec::new(),
+            update_available: true,
         }],
         health: sample_health(),
         daemon_sha: "abc123def456".to_owned(),
@@ -381,6 +382,11 @@ fn phase3a_client_variants_round_trip() {
     for op in [
         HarnessOp::Refresh,
         HarnessOp::Install,
+        HarnessOp::Update,
+        HarnessOp::SetDeepseekKey {
+            key: "sk-test".to_owned(),
+            base_url: "https://api.deepseek.com".to_owned(),
+        },
         HarnessOp::StartLogin,
         HarnessOp::OpenLoginUrl,
         HarnessOp::SubmitCode {
@@ -599,8 +605,11 @@ fn provider_helpers_recognise_curated_ids() {
     }
     assert!(!is_known_provider(""));
     assert!(!is_known_provider("openrouter"));
-    assert_eq!(SECRET_IDS, ["git_pat"]);
+    assert_eq!(SECRET_IDS, ["git_pat", "deepseek", "deepseek_base_url"]);
     assert!(is_known_secret_id("git_pat"));
+    assert!(is_known_secret_id("deepseek"));
+    assert!(is_vault_id("deepseek"));
+    assert!(is_vault_id("deepseek_base_url"));
     assert!(!is_known_secret_id("gemini_oauth"));
     assert!(is_vault_id("gemini"));
     assert!(is_vault_id("git_pat"));
@@ -615,7 +624,10 @@ fn provider_helpers_recognise_curated_ids() {
 
 #[test]
 fn harness_provider_ids_and_auth_errors() {
-    assert_eq!(HARNESS_PROVIDER_IDS, ["cli-agy", "cli-claude"]);
+    assert_eq!(
+        HARNESS_PROVIDER_IDS,
+        ["cli-agy", "cli-claude", "cli-deepseek"]
+    );
     for id in HARNESS_PROVIDER_IDS {
         assert!(is_harness_provider(id));
         assert!(is_chat_provider(id));
@@ -625,7 +637,11 @@ fn harness_provider_ids_and_auth_errors() {
     assert!(is_chat_provider("anthropic"));
     assert!(!is_chat_provider("openrouter"));
 
-    for (id, name) in [(HarnessId::Agy, "agy"), (HarnessId::Claude, "claude")] {
+    for (id, name) in [
+        (HarnessId::Agy, "agy"),
+        (HarnessId::Claude, "claude"),
+        (HarnessId::Deepseek, "deepseek"),
+    ] {
         assert_eq!(id.as_str(), name);
         assert_eq!(HarnessId::parse(name), Some(id));
         assert_eq!(HarnessId::parse(id.provider_id()), Some(id));
@@ -647,6 +663,15 @@ fn harness_permission_modes_are_normalized_per_harness() {
         HarnessId::Claude.permission_modes(),
         &["plan", "acceptEdits", "bypassPermissions"]
     );
+    assert_eq!(
+        HarnessId::Deepseek.permission_modes(),
+        &["read-only", "workspace-write", "danger-full-access"]
+    );
+    assert_eq!(
+        HarnessId::Deepseek.normalize_permission_mode("workspace-write"),
+        "workspace-write"
+    );
+    assert_eq!(HarnessId::Deepseek.normalize_permission_mode("auto"), "");
     assert_eq!(
         HarnessId::Agy.normalize_permission_mode(" accept-edits "),
         "accept-edits"

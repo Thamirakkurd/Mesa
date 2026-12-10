@@ -2,7 +2,10 @@
 
 use dioxus::prelude::*;
 use gloo_timers::future::TimeoutFuture;
-use mesa_proto::{ClientBody, HarnessId, HarnessInfo, HarnessKey, HarnessOp, HarnessState};
+use mesa_proto::{
+    ClientBody, HarnessId, HarnessInfo, HarnessKey, HarnessOp, HarnessState,
+    DEEPSEEK_DEFAULT_BASE_URL,
+};
 
 use crate::app_model::AppModel;
 use crate::bridge;
@@ -60,11 +63,22 @@ pub fn HarnessCard(app: Signal<AppModel>, id: HarnessId) -> Element {
             div { class: "row",
                 h3 { class: "menu-group-title", "{title}" }
                 span { class: "{badge(info.state)}", "{state}" }
+                if info.update_available {
+                    span { class: "status-badge ok", "Update available" }
+                }
             }
             if !info.message.is_empty() {
                 p { class: "diag-note", "{info.message}" }
             }
-            HarnessActions { id, state: info.state, installed: info.installed }
+            HarnessActions {
+                id,
+                state: info.state,
+                installed: info.installed,
+                update_available: info.update_available,
+            }
+            if id == HarnessId::Deepseek {
+                DeepSeekKeyControls { configured: info.state == HarnessState::Ready }
+            }
             if signing_in {
                 HarnessLoginControls {
                     id,
@@ -90,13 +104,24 @@ pub fn HarnessCard(app: Signal<AppModel>, id: HarnessId) -> Element {
 }
 
 #[component]
-fn HarnessActions(id: HarnessId, state: HarnessState, installed: bool) -> Element {
+fn HarnessActions(
+    id: HarnessId,
+    state: HarnessState,
+    installed: bool,
+    update_available: bool,
+) -> Element {
     let signing_in = state == HarnessState::SigningIn;
+    let installing = state == HarnessState::Installing;
     let ready = state == HarnessState::Ready;
     let sign_in_label = if id == HarnessId::Agy {
         "Sign in with Google"
     } else {
         "Sign in with Claude"
+    };
+    let update_label = if update_available {
+        "Update available"
+    } else {
+        "Update"
     };
     rsx! {
         div { class: "diag-actions",
@@ -106,6 +131,15 @@ fn HarnessActions(id: HarnessId, state: HarnessState, installed: bool) -> Elemen
                 onclick: move |_| send(id, HarnessOp::Refresh),
                 "Refresh"
             }
+            if installed && !signing_in {
+                button {
+                    class: "btn",
+                    r#type: "button",
+                    disabled: installing,
+                    onclick: move |_| send(id, HarnessOp::Update),
+                    "{update_label}"
+                }
+            }
             if !installed || state == HarnessState::Error {
                 button {
                     class: "btn primary",
@@ -114,7 +148,7 @@ fn HarnessActions(id: HarnessId, state: HarnessState, installed: bool) -> Elemen
                     "Install"
                 }
             }
-            if installed && !ready && !signing_in {
+            if id != HarnessId::Deepseek && installed && !ready && !signing_in {
                 button {
                     class: "btn primary",
                     r#type: "button",
@@ -131,6 +165,67 @@ fn HarnessActions(id: HarnessId, state: HarnessState, installed: bool) -> Elemen
                     "Sign out"
                 }
             }
+        }
+    }
+}
+
+/// DeepSeek API-key entry: the password starts empty (the saved key is never
+/// echoed back), the optional base URL defaults to `api.deepseek.com`, and
+/// saving stores both slots in AndroidKeyStore.
+#[component]
+fn DeepSeekKeyControls(configured: bool) -> Element {
+    let mut key_input = use_signal(String::new);
+    let mut base_url = use_signal(String::new);
+    rsx! {
+        div { class: "harness-prefs",
+            input {
+                class: "input",
+                r#type: "password",
+                autocomplete: "off",
+                placeholder: "DEEPSEEK_API_KEY",
+                value: "{key_input}",
+                oninput: move |event| key_input.set(event.value()),
+            }
+            input {
+                class: "input",
+                r#type: "text",
+                autocomplete: "off",
+                placeholder: "{DEEPSEEK_DEFAULT_BASE_URL}",
+                value: "{base_url}",
+                oninput: move |event| base_url.set(event.value()),
+            }
+            button {
+                class: "btn primary",
+                r#type: "button",
+                onclick: move |_| {
+                    send(
+                        HarnessId::Deepseek,
+                        HarnessOp::SetDeepseekKey {
+                            key: key_input.read().clone(),
+                            base_url: base_url.read().clone(),
+                        },
+                    );
+                    key_input.set(String::new());
+                },
+                "Save key"
+            }
+            if configured {
+                button {
+                    class: "btn ghost",
+                    r#type: "button",
+                    onclick: move |_| send(
+                        HarnessId::Deepseek,
+                        HarnessOp::SetDeepseekKey {
+                            key: String::new(),
+                            base_url: String::new(),
+                        },
+                    ),
+                    "Clear"
+                }
+            }
+        }
+        p { class: "diag-note",
+            "Stored in AndroidKeyStore; written to ~/.dsh/.credentials.yaml (0600)."
         }
     }
 }
