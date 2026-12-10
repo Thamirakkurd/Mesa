@@ -63,7 +63,6 @@ pub(super) struct PendingSection {
 struct RunPrep {
     run_id: String,
     settings: mesa_proto::SectionedSettings,
-    active: pipeline::ModelRef,
     exec_ref: pipeline::ModelRef,
     context: SectionContext,
     git: GitContext,
@@ -203,7 +202,6 @@ impl Session {
         let prep = RunPrep {
             run_id,
             settings,
-            active,
             exec_ref,
             context,
             git,
@@ -218,7 +216,6 @@ impl Session {
         let RunPrep {
             run_id,
             settings,
-            active: _,
             exec_ref,
             context,
             git,
