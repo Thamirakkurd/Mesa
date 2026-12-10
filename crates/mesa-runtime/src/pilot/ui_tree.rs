@@ -92,9 +92,14 @@ pub fn parse_ui_xml(xml: &str) -> Vec<UiElement> {
 }
 
 /// Render a snapshot as one compact line per element.
+///
+/// Interactive elements always render; a non-interactive leaf renders only
+/// when it carries visible text (its label), so decoration-only nodes never
+/// spend tokens in the snapshot.
 pub fn render_snapshot(elements: &[UiElement]) -> String {
     elements
         .iter()
+        .filter(|element| element.is_interactive() || !element.label().is_empty())
         .map(render_element)
         .collect::<Vec<_>>()
         .join("\n")
@@ -292,23 +297,22 @@ fn clean_inline(text: &str, max_chars: usize) -> String {
     collapsed.replace('"', "'")
 }
 
-/// Render one element as a compact, deterministic line.
+/// Render one element as a compact, deterministic line, e.g.
+/// `[e1] Button "Export" (540,1820)` — ref, short class, quoted label and
+/// the bounds center; state flags trail only when they differ from plain.
 pub fn render_element(element: &UiElement) -> String {
     let mut parts: Vec<String> = vec![format!("[{}]", element.ref_id)];
-    parts.push(short_class(&element.class_name));
-    let text = clean_inline(&element.text, MAX_LABEL_CHARS);
-    if !text.is_empty() {
-        parts.push(format!("\"{text}\""));
+    let class = short_class(&element.class_name);
+    if !class.is_empty() {
+        parts.push(class);
     }
-    let desc = clean_inline(&element.content_desc, MAX_LABEL_CHARS);
-    if !desc.is_empty() && desc != text {
-        parts.push(format!("desc=\"{desc}\""));
+    let label = clean_inline(element.label(), MAX_LABEL_CHARS);
+    if !label.is_empty() {
+        parts.push(format!("\"{label}\""));
     }
-    if !element.resource_id.is_empty() {
-        parts.push(format!("id={}", element.resource_id));
+    if let Some((x, y)) = element.center() {
+        parts.push(format!("({x},{y})"));
     }
-    let (left, top, right, bottom) = element.bounds;
-    parts.push(format!("bounds=({left},{top},{right},{bottom})"));
     if !element.enabled {
         parts.push("disabled".to_owned());
     }
@@ -402,13 +406,62 @@ mod tests {
         let lines: Vec<&str> = rendered.lines().collect();
         assert_eq!(lines.len(), 3);
         assert!(lines[0].starts_with("[e1] Button \"Sign in & sync\""));
-        assert!(lines[0].contains("bounds=(42,300,1038,420)"));
+        assert!(lines[0].contains("(540,360)"), "{}", lines[0]);
+        assert!(!lines[0].contains("bounds="), "{}", lines[0]);
         assert!(lines[1].contains("checked"));
         assert!(lines[1].contains("focused"));
-        assert!(lines[2].contains("bounds=(100,100,100,200)"));
+        assert!(lines[2].contains("\"Zero\""));
         assert!(!rendered.contains("FrameLayout"));
         assert!(UI_DUMP_COMMAND.contains("uiautomator dump"));
         assert!(UI_DUMP_COMMAND.contains("/data/local/tmp/mesa_ui.xml"));
+    }
+
+    #[test]
+    fn rendered_line_is_compact_ref_class_label_center() {
+        let element = UiElement {
+            ref_id: "e1".to_owned(),
+            text: "Export".to_owned(),
+            class_name: "android.widget.Button".to_owned(),
+            clickable: true,
+            enabled: true,
+            bounds: (500, 1800, 580, 1840),
+            ..UiElement::default()
+        };
+        assert_eq!(render_element(&element), "[e1] Button \"Export\" (540,1820)");
+    }
+
+    #[test]
+    fn snapshot_drops_non_interactive_leaves_without_text() {
+        let button = UiElement {
+            ref_id: "e1".to_owned(),
+            text: "Export".to_owned(),
+            class_name: "android.widget.Button".to_owned(),
+            clickable: true,
+            enabled: true,
+            bounds: (500, 1800, 580, 1840),
+            ..UiElement::default()
+        };
+        let frame = UiElement {
+            ref_id: "e2".to_owned(),
+            class_name: "android.widget.FrameLayout".to_owned(),
+            enabled: true,
+            bounds: (0, 0, 1080, 2400),
+            ..UiElement::default()
+        };
+        let label = UiElement {
+            ref_id: "e3".to_owned(),
+            text: "Title".to_owned(),
+            class_name: "android.widget.TextView".to_owned(),
+            enabled: true,
+            bounds: (0, 0, 300, 60),
+            ..UiElement::default()
+        };
+        let rendered = render_snapshot(&[button, frame, label]);
+        let lines: Vec<&str> = rendered.lines().collect();
+        assert_eq!(lines.len(), 2, "{rendered}");
+        assert!(lines[0].starts_with("[e1] Button \"Export\""));
+        assert!(lines[1].contains("\"Title\""), "{rendered}");
+        assert!(!rendered.contains("FrameLayout"));
     }
 
     #[test]

@@ -1202,6 +1202,85 @@ pub struct TurnDiff {
     pub files: Vec<DiffFile>,
 }
 
+/// Smallest configurable per-tool-output cap in bytes (Quota Saver floor).
+pub const QUOTA_MIN_TOOL_OUTPUT_BYTES: u32 = 2048;
+
+/// Largest configurable per-tool-output cap in bytes (Quota Saver ceiling).
+pub const QUOTA_MAX_TOOL_OUTPUT_BYTES: u32 = 32_768;
+
+/// Default per-tool-output cap in bytes before head+tail compaction.
+pub const QUOTA_DEFAULT_TOOL_OUTPUT_BYTES: u32 = 6144;
+
+/// Default image-bearing history turns kept inline when replaying prompts.
+pub const QUOTA_DEFAULT_PRUNE_KEEP_TURNS: u32 = 2;
+
+/// Default tool turns kept verbatim before older results become digests.
+pub const QUOTA_DEFAULT_DIGEST_AFTER_TOOL_TURNS: u32 = 6;
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_prune_keep_turns() -> u32 {
+    QUOTA_DEFAULT_PRUNE_KEEP_TURNS
+}
+
+fn default_tool_output_cap_bytes() -> u32 {
+    QUOTA_DEFAULT_TOOL_OUTPUT_BYTES
+}
+
+fn default_digest_after_tool_turns() -> u32 {
+    QUOTA_DEFAULT_DIGEST_AFTER_TOOL_TURNS
+}
+
+/// Non-secret Quota Saver controls (Settings), persisted in `app_meta`
+/// under the `quota_settings` key and replayed in every snapshot. Every
+/// field only decides how much context a request carries; nothing here can
+/// hold a credential.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuotaSettings {
+    /// Attach Anthropic/OpenRouter ephemeral cache breakpoints (default on).
+    #[serde(default = "default_true")]
+    pub cache_breakpoints: bool,
+    /// Image-bearing history turns kept inline; older ones are pruned.
+    #[serde(default = "default_prune_keep_turns")]
+    pub prune_images_keep_turns: u32,
+    /// Per-tool-output byte cap, clamped to `2048..=32768`.
+    #[serde(default = "default_tool_output_cap_bytes")]
+    pub tool_output_cap_bytes: u32,
+    /// Tool turns kept verbatim; older results replay as one-line digests.
+    #[serde(default = "default_digest_after_tool_turns")]
+    pub digest_after_tool_turns: u32,
+    /// Use a prompt-derived commit message instead of the deterministic
+    /// stat-only one after a turn (default off: zero extra model calls).
+    #[serde(default)]
+    pub llm_commit_messages: bool,
+}
+
+impl Default for QuotaSettings {
+    fn default() -> Self {
+        Self {
+            cache_breakpoints: true,
+            prune_images_keep_turns: QUOTA_DEFAULT_PRUNE_KEEP_TURNS,
+            tool_output_cap_bytes: QUOTA_DEFAULT_TOOL_OUTPUT_BYTES,
+            digest_after_tool_turns: QUOTA_DEFAULT_DIGEST_AFTER_TOOL_TURNS,
+            llm_commit_messages: false,
+        }
+    }
+}
+
+impl QuotaSettings {
+    /// Clamp the tool-output cap into its supported range; other fields pass
+    /// through verbatim (zero prune/digest keeps are meaningful).
+    pub fn normalized(mut self) -> Self {
+        self.tool_output_cap_bytes = self.tool_output_cap_bytes.clamp(
+            QUOTA_MIN_TOOL_OUTPUT_BYTES,
+            QUOTA_MAX_TOOL_OUTPUT_BYTES,
+        );
+        self
+    }
+}
+
 /// Authoritative Phase 1 state for cold-start attach and renderer reattach.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppSnapshot {
@@ -1262,6 +1341,9 @@ pub struct AppSnapshot {
     /// Optional floating pilot-progress pill overlay toggle.
     #[serde(default)]
     pub pilot_overlay: bool,
+    /// Quota Saver controls for cache breakpoints and history compaction.
+    #[serde(default)]
+    pub quota_settings: QuotaSettings,
 }
 
 /// Live progress of one API tool call inside an in-flight assistant turn.

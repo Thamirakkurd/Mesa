@@ -22,10 +22,9 @@ use crate::generation::{
     GenEventKind, GenerationJob,
 };
 use crate::provider::tool_loop::append_tool_turns;
-use crate::provider::tools::truncate_output;
 use crate::provider::{
-    normalize_turns, ChatTurn, GenerationRequest, McpToolDef, ParsedToolCall, ToolResultData,
-    ToolSet, ToolWorkspace,
+    compact_history, normalize_turns, ChatTurn, GenerationRequest, McpToolDef, ParsedToolCall,
+    ToolResultData, ToolSet, ToolWorkspace,
 };
 
 impl Session {
@@ -120,6 +119,7 @@ impl Session {
             attachments: std::mem::take(&mut self.pending_turn_attachments),
             tool_set,
             max_iterations: self.tool_loop_cap,
+            quota: self.quota_settings.clone(),
         };
         self.spawn_generation(&assistant_id, &session_id, request, tool_workspace)
             .await;
@@ -280,6 +280,9 @@ impl Session {
             let expanded = self.skill_prompt(&last.content, &ctx.skills);
             last.content = expanded;
         }
+        // Quota Saver replay: digest stale tool results and prune older
+        // history images in this copy only; persisted rows are untouched.
+        compact_history(&mut turns, &self.quota_settings);
         let provider = ctx.provider.unwrap_or_default();
         let display = if provider.display_name.trim().is_empty() {
             provider_id.to_owned()
@@ -331,6 +334,7 @@ impl Session {
         } else {
             ToolSet::writable()
         };
+        set.tool_output_cap_bytes = self.quota_settings.tool_output_cap_bytes as usize;
         if pilot_enabled && self.shared.pilot().status().state.connected() {
             set.mcp = pilot_mcp_defs();
         }
@@ -988,34 +992,10 @@ fn finish_trace_json(gen: &LiveGen) -> String {
 /// Persisted result ceiling: 6 KiB per tool result in the trace column.
 const TRACE_RESULT_CAP: usize = 6 * 1024;
 
-/// Cap one persisted result at [`TRACE_RESULT_CAP`], keeping head and tail.
+/// Cap one persisted result at [`TRACE_RESULT_CAP`] with the shared
+/// ANSI-stripping head+tail compaction used for live tool outputs.
 fn cap_trace_result(content: &str) -> String {
-    let content = truncate_output(content);
-    if content.len() <= TRACE_RESULT_CAP {
-        return content;
-    }
-    const MARKER: &str = "\n…[truncated]…\n";
-    let budget = TRACE_RESULT_CAP - MARKER.len();
-    let head = floor_boundary(&content, budget / 2);
-    let tail = tail_start(&content, budget - head);
-    format!("{}{MARKER}{}", &content[..head], &content[tail..])
-}
-
-/// Largest char boundary at or below `at`.
-fn floor_boundary(text: &str, mut at: usize) -> usize {
-    while at > 0 && !text.is_char_boundary(at) {
-        at -= 1;
-    }
-    at
-}
-
-/// First char boundary at or after `len - tail_len`.
-fn tail_start(text: &str, tail_len: usize) -> usize {
-    let mut at = text.len().saturating_sub(tail_len);
-    while at < text.len() && !text.is_char_boundary(at) {
-        at += 1;
-    }
-    at
+    crate::provider::quota::head_tail_truncate(content, TRACE_RESULT_CAP)
 }
 
 /// Append the `▸` tool-call lines found in `thinking` to `content` as a
@@ -1164,6 +1144,6 @@ mod tests {
         assert!(capped.len() <= 6 * 1024, "len {}", capped.len());
         assert!(capped.starts_with('a'));
         assert!(capped.ends_with("TAIL"));
-        assert!(capped.contains("[truncated]"));
+        assert!(capped.contains("lines total"), "{capped}");
     }
 }

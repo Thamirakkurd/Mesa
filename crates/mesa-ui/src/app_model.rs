@@ -11,11 +11,11 @@ use mesa_proto::{
     AttachmentSummary, BackupFile, CatalogSkill, ChatMessage, CiStatus, ClientBody, DevToolInfo,
     GitHubDeviceFlow, GitHubRepo, GitResult, GroupedHarnessModel, HarnessId, HarnessInfo,
     HarnessLog, McpServerConfig, McpTestResult, MessagePage, MessageStatus, Notice, PilotStatus,
-    ProjectSummary, ProviderInfo, QueuedItemSummary, RestoreReport, RootfsProgress,
-    SectionedRunSummary, SectionedSettings, SessionSummary, ShizukuStatus, SkillDetail,
-    SkillSummary, StreamDelta, StreamFinished, TableRunStatus, TableRunSummary, TableSeatDelta,
-    TableSeatRef, TableStart, TableSynthesis, ThinkingLevel, ToolCallDelta, TurnCheckpointSummary,
-    TurnDiff, UpdateStatus,
+    ProjectSummary, ProviderInfo, QuotaSettings, QueuedItemSummary, RestoreReport,
+    RootfsProgress, SectionedRunSummary, SectionedSettings, SessionSummary, ShizukuStatus,
+    SkillDetail, SkillSummary, StreamDelta, StreamFinished, TableRunStatus, TableRunSummary,
+    TableSeatDelta, TableSeatRef, TableStart, TableSynthesis, ThinkingLevel, ToolCallDelta,
+    TurnCheckpointSummary, TurnDiff, UpdateStatus,
 };
 
 use crate::bridge;
@@ -142,6 +142,8 @@ pub struct AppModel {
     pub auto_commit_global: bool,
     /// API tool-loop iteration cap (10..=100); 0 until first snapshot.
     pub tool_loop_cap: u32,
+    /// Quota Saver controls mirrored from the daemon snapshot.
+    pub quota_settings: QuotaSettings,
     /// Checkpoint summaries of the current session, keyed by message id.
     pub checkpoints: Vec<TurnCheckpointSummary>,
     /// Last loaded unified diff for the diff sheet.
@@ -296,6 +298,7 @@ impl AppModel {
         } else {
             40
         };
+        self.quota_settings = snapshot.quota_settings.normalized();
         // Keep a still-valid local selection on an unchanged session; on a
         // switch we adopt the session row first, then validate the choice.
         self.ensure_selection();
@@ -862,6 +865,15 @@ impl AppModel {
         let clamped = cap.clamp(10, 100);
         self.tool_loop_cap = clamped;
         bridge::send_body(ClientBody::SetToolLoopCap { cap: clamped });
+    }
+
+    /// Clamp, adopt and persist the Quota Saver controls.
+    pub fn set_quota_settings(&mut self, settings: QuotaSettings) {
+        let normalized = settings.normalized();
+        self.quota_settings = normalized.clone();
+        bridge::send_body(ClientBody::SetQuotaSettings {
+            settings: normalized,
+        });
     }
 
     /// Persist and apply the palette, and mirror it onto the host system bars.

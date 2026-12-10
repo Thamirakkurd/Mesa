@@ -65,11 +65,10 @@ impl Session {
         let should_commit =
             stats.files_changed > 0 && self.auto_commit_enabled(&pending.project_id).await;
         let commit_sha = if should_commit {
-            let message = checkpoint::deterministic_commit_message(
+            let message = commit_message_for(
+                &stats,
                 prompt_hint,
-                &stats.file_paths,
-                stats.insertions,
-                stats.deletions,
+                self.quota_settings.llm_commit_messages,
             );
             commit_changes(&ctx, &pending.project_dir, &message, &stats.file_paths)
                 .await
@@ -291,6 +290,48 @@ async fn diff_stats(
         .await
         .ok()?
         .ok()
+}
+
+/// Auto-commit message for one finished turn. The Quota Saver default is
+/// the deterministic stat-only message (zero model tokens); with
+/// `llm_commit_messages` on, the existing prompt-derived deterministic
+/// message is kept instead, so a checkpoint never blocks on a provider
+/// round-trip after the turn has already finished.
+fn commit_message_for(
+    stats: &checkpoint::DiffStats,
+    prompt_hint: &str,
+    prompt_derived: bool,
+) -> String {
+    if prompt_derived {
+        checkpoint::deterministic_commit_message(
+            prompt_hint,
+            &stats.file_paths,
+            stats.insertions,
+            stats.deletions,
+        )
+    } else {
+        crate::provider::quota::commit_message_from_stat(&stat_text(stats))
+    }
+}
+
+/// Rebuild the `git diff --stat` text the counts came from, for
+/// [`crate::provider::quota::commit_message_from_stat`].
+fn stat_text(stats: &checkpoint::DiffStats) -> String {
+    let mut lines: Vec<String> = stats
+        .file_paths
+        .iter()
+        .map(|path| format!(" {path} | 1 +"))
+        .collect();
+    let noun = if stats.files_changed == 1 {
+        "file"
+    } else {
+        "files"
+    };
+    lines.push(format!(
+        " {} {noun} changed, {} insertions(+), {} deletions(-)",
+        stats.files_changed, stats.insertions, stats.deletions
+    ));
+    lines.join("\n")
 }
 
 async fn commit_changes(

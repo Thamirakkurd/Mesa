@@ -20,6 +20,7 @@ mod spec;
 mod stream;
 mod wizard;
 
+pub(crate) use ansi::strip_ansi;
 pub use auth::{
     clear_dsh_credentials, clear_verified, credential_files, is_signed_in, mark_verified,
     parse_status, sign_out, status_script, verified_marker, write_dsh_credentials,

@@ -173,6 +173,9 @@ impl ProviderAdapter for AnthropicAdapter {
             body["tools"] = tool_schemas(set, Dialect::Anthropic);
             body["tool_choice"] = json!({ "type": "auto" });
         }
+        if req.quota.cache_breakpoints {
+            super::quota::apply_cache_breakpoints(&mut body, Dialect::Anthropic);
+        }
         Ok(HttpRequestSpec {
             url,
             headers: vec![
@@ -338,6 +341,7 @@ mod tests {
             attachments: Vec::new(),
             tool_set: None,
             max_iterations: 40,
+            quota: mesa_proto::QuotaSettings::default(),
         }
     }
 
@@ -382,7 +386,9 @@ mod tests {
             .build_request(&req)
             .expect("request builds");
         assert_eq!(spec.url, "https://api.anthropic.test/v1/messages");
-        assert_eq!(spec.body["system"], "one\n\ntwo");
+        // The folded system text rides one cacheable text block.
+        assert_eq!(spec.body["system"][0]["text"], "one\n\ntwo");
+        assert_eq!(spec.body["system"][0]["cache_control"]["type"], "ephemeral");
         assert_eq!(spec.body["thinking"]["type"], "enabled");
         assert_eq!(spec.body["thinking"]["budget_tokens"], BUDGET_HIGH);
         assert_eq!(spec.body["max_tokens"], BUDGET_HIGH + HEADROOM);
@@ -544,6 +550,29 @@ mod tests {
             .build_request(&plain)
             .expect("request builds");
         assert!(spec.body.get("tools").is_none());
+    }
+
+    #[test]
+    fn cache_breakpoints_follow_the_quota_toggle() {
+        use crate::provider::tools::ToolSet;
+        let mut req = request(ThinkingLevel::Off);
+        req.turns = vec![
+            ChatTurn::new(MessageRole::System, "sys"),
+            ChatTurn::new(MessageRole::User, "hi"),
+        ];
+        req.tool_set = Some(ToolSet::read_only());
+        let spec = AnthropicAdapter
+            .build_request(&req)
+            .expect("request builds");
+        let marks = spec.body.to_string().matches("cache_control").count();
+        assert_eq!(marks, 3, "{}", spec.body);
+        assert!(marks <= 4);
+        req.quota.cache_breakpoints = false;
+        let spec = AnthropicAdapter
+            .build_request(&req)
+            .expect("request builds");
+        assert_eq!(spec.body.to_string().matches("cache_control").count(), 0);
+        assert_eq!(spec.body["system"], "sys");
     }
 
     #[test]

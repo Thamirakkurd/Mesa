@@ -4,7 +4,7 @@
 //! of scoped tools. Read tools are always offered; write tools appear only
 //! when the set is not read-only. Every builtin runs through the configured
 //! shell launcher inside `/workspace/<project>` after pure path confinement,
-//! and every output is truncated to [`MAX_TOOL_OUTPUT_BYTES`].
+//! and every output is compacted to the set's Quota Saver byte cap.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -15,9 +15,6 @@ use serde_json::{json, Value};
 use crate::git::strip_exit_marker;
 use crate::shell::{build_exec_plan, LaunchOptions, ShellLauncher};
 use crate::ubuntu::cstrings_to_args;
-
-/// Hard cap on one tool result sent back to a model (32 KiB).
-pub const MAX_TOOL_OUTPUT_BYTES: usize = 32 * 1024;
 
 /// Cap on a file read back for an in-guest edit or one write payload (1 MiB).
 const MAX_FILE_BYTES: usize = 1024 * 1024;
@@ -50,6 +47,9 @@ pub struct ToolSet {
     pub read_only: bool,
     /// Enabled MCP tools appended after the builtins.
     pub mcp: Vec<McpToolDef>,
+    /// Per-result byte cap for head+tail compaction (Quota Saver, default
+    /// 6144); applied to every builtin/MCP result of the turn.
+    pub tool_output_cap_bytes: usize,
 }
 
 impl ToolSet {
@@ -58,6 +58,7 @@ impl ToolSet {
         Self {
             read_only: false,
             mcp: Vec::new(),
+            tool_output_cap_bytes: default_tool_output_cap(),
         }
     }
 
@@ -66,8 +67,13 @@ impl ToolSet {
         Self {
             read_only: true,
             mcp: Vec::new(),
+            tool_output_cap_bytes: default_tool_output_cap(),
         }
     }
+}
+
+fn default_tool_output_cap() -> usize {
+    mesa_proto::QUOTA_DEFAULT_TOOL_OUTPUT_BYTES as usize
 }
 
 /// One parsed tool call, arguments already decoded from the wire dialect.
@@ -177,6 +183,16 @@ fn read_only_contracts() -> [ToolContract; 3] {
                     "path": {
                         "type": "string",
                         "description": "Workspace-relative file path.",
+                    },
+                    "start_line": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "Optional 1-based first line to include.",
+                    },
+                    "end_line": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "Optional 1-based last line to include.",
                     }
                 },
                 "required": ["path"],
@@ -275,7 +291,7 @@ fn mutating_contracts() -> [ToolContract; 3] {
 /// Every `(name, description, schema)` pair a set offers, builtins first.
 ///
 /// Mutating builtins appear only when `set.read_only` is false; enabled MCP
-/// tools follow in registration order.
+/// tools follow sorted by name so the prompt prefix stays deterministic.
 fn offered_tools(set: &ToolSet) -> Vec<(String, String, Value)> {
     let mut contracts: Vec<ToolContract> = read_only_contracts().into_iter().collect();
     if !set.read_only {
@@ -291,7 +307,11 @@ fn offered_tools(set: &ToolSet) -> Vec<(String, String, Value)> {
             )
         })
         .collect();
-    for tool in &set.mcp {
+    // Deterministic prefix for prompt caching: builtins first (contract
+    // order above), then MCP tools sorted by name on every request.
+    let mut mcp = set.mcp.clone();
+    mcp.sort_by(|left, right| left.name.cmp(&right.name));
+    for tool in &mcp {
         out.push((
             tool.name.clone(),
             tool.description.clone(),
@@ -388,16 +408,10 @@ fn gemini_schema(schema: &Value) -> Value {
     }
 }
 
-/// Truncate tool output to [`MAX_TOOL_OUTPUT_BYTES`] on a char boundary.
-pub fn truncate_output(text: &str) -> String {
-    if text.len() <= MAX_TOOL_OUTPUT_BYTES {
-        return text.to_owned();
-    }
-    let mut cut = MAX_TOOL_OUTPUT_BYTES;
-    while cut > 0 && !text.is_char_boundary(cut) {
-        cut -= 1;
-    }
-    format!("{}…", &text[..cut])
+/// Apply the set's Quota Saver cap: ANSI-stripped head+tail compaction with
+/// the omitted-line marker (see `provider::quota::head_tail_truncate`).
+fn cap_output(text: &str, cap: usize) -> String {
+    super::quota::head_tail_truncate(text, cap.max(1))
 }
 
 /// Confine one model-supplied path to the project root.
@@ -472,12 +486,12 @@ fn optional_str(args: &Value, key: &str) -> Option<String> {
         .filter(|value| !value.trim().is_empty())
 }
 
-/// Successful tool result with bounded content.
+/// Successful tool result; the cap is applied once by [`execute_builtin`].
 fn ok(call: &ParsedToolCall, text: String) -> ToolResultData {
     ToolResultData {
         id: call.id.clone(),
         name: call.name.clone(),
-        content: truncate_output(&text),
+        content: text,
         is_error: false,
         images: Vec::new(),
     }
@@ -488,7 +502,7 @@ fn err(call: &ParsedToolCall, text: impl Into<String>) -> ToolResultData {
     ToolResultData {
         id: call.id.clone(),
         name: call.name.clone(),
-        content: truncate_output(&text.into()),
+        content: text.into(),
         is_error: true,
         images: Vec::new(),
     }
@@ -499,6 +513,18 @@ fn err(call: &ParsedToolCall, text: impl Into<String>) -> ToolResultData {
 /// Read-only sets refuse mutating names here even if a gateway echoed a schema
 /// the model should never have seen. All file paths pass [`confine_path`].
 pub fn execute_builtin(
+    call: &ParsedToolCall,
+    set: &ToolSet,
+    workspace: Option<&ToolWorkspace>,
+) -> ToolResultData {
+    let result = execute_builtin_inner(call, set, workspace);
+    ToolResultData {
+        content: cap_output(&result.content, set.tool_output_cap_bytes),
+        ..result
+    }
+}
+
+fn execute_builtin_inner(
     call: &ParsedToolCall,
     set: &ToolSet,
     workspace: Option<&ToolWorkspace>,
@@ -666,7 +692,44 @@ fn tool_read_file(call: &ParsedToolCall, workspace: &ToolWorkspace) -> ToolResul
         Ok(bytes) => bytes,
         Err(result) => return result,
     };
-    ok(call, String::from_utf8_lossy(&bytes).into_owned())
+    let text = String::from_utf8_lossy(&bytes).into_owned();
+    match slice_line_range(call, &text) {
+        Ok(view) => ok(call, view),
+        Err(result) => result,
+    }
+}
+
+/// Optional `start_line`/`end_line` window of `read_file` (1-based,
+/// inclusive, clamped to the file). No arguments returns the whole text;
+/// an inverted range is a tool error the model can correct.
+fn slice_line_range(call: &ParsedToolCall, text: &str) -> Result<String, ToolResultData> {
+    let start_arg = call.arguments.get("start_line").and_then(Value::as_u64);
+    let end_arg = call.arguments.get("end_line").and_then(Value::as_u64);
+    if start_arg.is_none() && end_arg.is_none() {
+        return Ok(text.to_owned());
+    }
+    let lines: Vec<&str> = text.lines().collect();
+    let start = usize::try_from(start_arg.unwrap_or(1))
+        .unwrap_or(usize::MAX)
+        .max(1);
+    let end = usize::try_from(end_arg.unwrap_or(lines.len() as u64))
+        .unwrap_or(usize::MAX)
+        .min(lines.len());
+    if end < start && end != 0 && start <= lines.len() {
+        return Err(err(call, "end_line must be >= start_line"));
+    }
+    if start > lines.len() || lines.is_empty() || end == 0 {
+        return Ok(String::new());
+    }
+    let selected = &lines[start - 1..end];
+    if selected.is_empty() {
+        return Ok(String::new());
+    }
+    let mut view = selected.join("\n");
+    if end < lines.len() || text.ends_with('\n') {
+        view.push('\n');
+    }
+    Ok(view)
 }
 
 /// Read one confined file's exact bytes via a base64 round-trip.
@@ -886,8 +949,8 @@ mod tests {
     use serde_json::{json, Value};
 
     use super::{
-        confine_path, execute_builtin, is_mutating_tool, tool_schemas, truncate_output, Dialect,
-        McpToolDef, ParsedToolCall, ToolSet, ToolWorkspace, MAX_TOOL_OUTPUT_BYTES,
+        confine_path, execute_builtin, is_mutating_tool, tool_schemas, Dialect, McpToolDef,
+        ParsedToolCall, ToolSet, ToolWorkspace,
     };
     use crate::shell::ShellLauncher;
 
@@ -1017,12 +1080,21 @@ mod tests {
     }
 
     #[test]
-    fn output_truncation_is_byte_bounded_on_char_boundaries() {
-        let text = "é".repeat(20_000);
-        let cut = truncate_output(&text);
-        assert!(cut.len() <= MAX_TOOL_OUTPUT_BYTES + "…".len());
-        assert!(cut.ends_with('…'));
-        assert_eq!(truncate_output("short"), "short");
+    fn mcp_tools_sort_by_name_after_the_builtins() {
+        let mut set = ToolSet::read_only();
+        for name in ["zeta", "alpha", "mid"] {
+            set.mcp.push(McpToolDef {
+                server_id: "srv".to_owned(),
+                name: name.to_owned(),
+                description: "d".to_owned(),
+                input_schema: json!({ "type": "object" }),
+            });
+        }
+        let read_names = names(&tool_schemas(&set, Dialect::Anthropic), Dialect::Anthropic);
+        assert_eq!(
+            read_names,
+            vec!["list_dir", "read_file", "grep_search", "alpha", "mid", "zeta"]
+        );
     }
 
     fn direct_workspace(root: &std::path::Path) -> ToolWorkspace {
@@ -1134,6 +1206,65 @@ mod tests {
         );
         assert!(!ran.is_error, "{}", ran.content);
         assert!(ran.content.contains("main.rs"), "{}", ran.content);
+    }
+
+    #[test]
+    fn read_file_line_ranges_slice_and_validate() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let project = dir.path().join("proj");
+        fs::create_dir_all(project.join("notes")).expect("notes");
+        fs::write(project.join("notes/multi.txt"), "l1\nl2\nl3\nl4\n").expect("seed");
+        let workspace = direct_workspace(dir.path());
+        let set = ToolSet::read_only();
+        let ranged = execute_builtin(
+            &call(
+                "read_file",
+                json!({ "path": "notes/multi.txt", "start_line": 2, "end_line": 3 }),
+            ),
+            &set,
+            Some(&workspace),
+        );
+        assert_eq!(ranged.content, "l2\nl3\n");
+        let tailed = execute_builtin(
+            &call(
+                "read_file",
+                json!({ "path": "notes/multi.txt", "start_line": 3 }),
+            ),
+            &set,
+            Some(&workspace),
+        );
+        assert_eq!(tailed.content, "l3\nl4\n");
+        let inverted = execute_builtin(
+            &call(
+                "read_file",
+                json!({ "path": "notes/multi.txt", "start_line": 3, "end_line": 2 }),
+            ),
+            &set,
+            Some(&workspace),
+        );
+        assert!(inverted.is_error, "{}", inverted.content);
+    }
+
+    #[test]
+    fn executor_caps_results_at_the_set_output_cap() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let project = dir.path().join("proj");
+        fs::create_dir_all(&project).expect("project");
+        let body: String = (0..200).map(|index| format!("line {index}\n")).collect();
+        fs::write(project.join("big.txt"), &body).expect("seed");
+        let workspace = direct_workspace(dir.path());
+        let mut set = ToolSet::read_only();
+        set.tool_output_cap_bytes = 300;
+        let read = execute_builtin(
+            &call("read_file", json!({ "path": "big.txt" })),
+            &set,
+            Some(&workspace),
+        );
+        assert!(!read.is_error, "{}", read.content);
+        assert!(read.content.len() <= 300, "len {}", read.content.len());
+        assert!(read.content.contains("200 lines total"), "{}", read.content);
+        assert!(read.content.starts_with("line 0\n"), "{}", read.content);
+        assert!(read.content.ends_with("line 199\n"), "{}", read.content);
     }
 
     #[test]

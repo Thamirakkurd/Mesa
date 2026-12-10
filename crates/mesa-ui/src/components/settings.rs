@@ -5,7 +5,7 @@
 
 use dioxus::prelude::*;
 use gloo_timers::future::TimeoutFuture;
-use mesa_proto::{AppearanceMode, ClientBody, ProviderInfo};
+use mesa_proto::{AppearanceMode, ClientBody, ProviderInfo, QuotaSettings};
 
 use crate::app_model::AppModel;
 use crate::bridge;
@@ -81,6 +81,8 @@ pub fn SettingsSheet(mut app: Signal<AppModel>, mut overlay: Signal<Overlay>) ->
                 }
                 AutoCommitPanel { auto_commit }
                 ToolLoopPanel { app }
+                QuotaSaverPanel { app }
+                QuotaHistoryPanel { app }
                 div { class: "menu-group",
                     button {
                         class: "mcp-settings-row",
@@ -180,6 +182,178 @@ fn ToolLoopPanel(app: Signal<AppModel>) -> Element {
             }
             p { class: "menu-note",
                 "Max tool iterations per turn (10-100, default 40). A capped turn offers Continue."
+            }
+        }
+    }
+}
+
+/// Assemble Quota Saver values from the panel's current primitives.
+fn quota_values(
+    cache_breakpoints: bool,
+    prune_images_keep_turns: u32,
+    tool_output_cap_bytes: u32,
+    digest_after_tool_turns: u32,
+    llm_commit_messages: bool,
+) -> QuotaSettings {
+    QuotaSettings {
+        cache_breakpoints,
+        prune_images_keep_turns,
+        tool_output_cap_bytes,
+        digest_after_tool_turns,
+        llm_commit_messages,
+    }
+}
+
+/// Quota Saver: prompt-cache breakpoints and tool-output compaction.
+#[component]
+fn QuotaSaverPanel(app: Signal<AppModel>) -> Element {
+    let settings = app.read().quota_settings.clone();
+    let cache = settings.cache_breakpoints;
+    let prune = settings.prune_images_keep_turns;
+    let cap = settings.tool_output_cap_bytes;
+    let digest = settings.digest_after_tool_turns;
+    let llm = settings.llm_commit_messages;
+    let cap_down = cap.saturating_sub(1024).max(2048);
+    let cap_up = cap.saturating_add(1024).min(32_768);
+    rsx! {
+        div { class: "menu-group",
+            div { class: "menu-group-title", "Quota Saver" }
+            p { class: "menu-note", "Prompt cache breakpoints" }
+            div { class: "pill-row",
+                button {
+                    class: if cache { "level-pill" } else { "level-pill on" },
+                    r#type: "button",
+                    onclick: move |_| {
+                        app.write().set_quota_settings(quota_values(false, prune, cap, digest, llm))
+                    },
+                    "Off"
+                }
+                button {
+                    class: if cache { "level-pill on" } else { "level-pill" },
+                    r#type: "button",
+                    onclick: move |_| {
+                        app.write().set_quota_settings(quota_values(true, prune, cap, digest, llm))
+                    },
+                    "On"
+                }
+            }
+            p { class: "menu-note",
+                "Marks system, tools and the newest turn (Anthropic/gateway)."
+            }
+            p { class: "menu-note", "Keep recent screenshots (image turns)" }
+            div { class: "pill-row",
+                button {
+                    class: "level-pill",
+                    r#type: "button",
+                    onclick: move |_| {
+                        app.write().set_quota_settings(
+                            quota_values(cache, prune.saturating_sub(1), cap, digest, llm),
+                        )
+                    },
+                    "-"
+                }
+                span { class: "status-badge", "{prune}" }
+                button {
+                    class: "level-pill",
+                    r#type: "button",
+                    onclick: move |_| {
+                        app.write().set_quota_settings(
+                            quota_values(cache, prune.saturating_add(1).min(10), cap, digest, llm),
+                        )
+                    },
+                    "+"
+                }
+            }
+            p { class: "menu-note", "Tool output cap (bytes, 2048-32768)" }
+            div { class: "pill-row",
+                button {
+                    class: "level-pill",
+                    r#type: "button",
+                    onclick: move |_| {
+                        app.write().set_quota_settings(
+                            quota_values(cache, prune, cap_down, digest, llm),
+                        )
+                    },
+                    "-"
+                }
+                span { class: "status-badge", "{cap} B" }
+                button {
+                    class: "level-pill",
+                    r#type: "button",
+                    onclick: move |_| {
+                        app.write().set_quota_settings(
+                            quota_values(cache, prune, cap_up, digest, llm),
+                        )
+                    },
+                    "+"
+                }
+            }
+        }
+    }
+}
+
+/// Rolling history digests and the auto-commit message style.
+#[component]
+fn QuotaHistoryPanel(app: Signal<AppModel>) -> Element {
+    let settings = app.read().quota_settings.clone();
+    let cache = settings.cache_breakpoints;
+    let prune = settings.prune_images_keep_turns;
+    let cap = settings.tool_output_cap_bytes;
+    let digest = settings.digest_after_tool_turns;
+    let llm = settings.llm_commit_messages;
+    let digest_up = digest.saturating_add(1).min(20);
+    rsx! {
+        div { class: "menu-group",
+            div { class: "menu-group-title", "Quota History & Commits" }
+            p { class: "menu-note", "Digest older tool results after (tool turns)" }
+            div { class: "pill-row",
+                button {
+                    class: "level-pill",
+                    r#type: "button",
+                    onclick: move |_| {
+                        app.write().set_quota_settings(
+                            quota_values(cache, prune, cap, digest.saturating_sub(1), llm),
+                        )
+                    },
+                    "-"
+                }
+                span { class: "status-badge", "{digest}" }
+                button {
+                    class: "level-pill",
+                    r#type: "button",
+                    onclick: move |_| {
+                        app.write().set_quota_settings(
+                            quota_values(cache, prune, cap, digest_up, llm),
+                        )
+                    },
+                    "+"
+                }
+            }
+            p { class: "menu-note", "Prompt-derived commit messages" }
+            div { class: "pill-row",
+                button {
+                    class: if llm { "level-pill" } else { "level-pill on" },
+                    r#type: "button",
+                    onclick: move |_| {
+                        app.write().set_quota_settings(
+                            quota_values(cache, prune, cap, digest, false),
+                        )
+                    },
+                    "Off"
+                }
+                button {
+                    class: if llm { "level-pill on" } else { "level-pill" },
+                    r#type: "button",
+                    onclick: move |_| {
+                        app.write().set_quota_settings(
+                            quota_values(cache, prune, cap, digest, true),
+                        )
+                    },
+                    "On"
+                }
+            }
+            p { class: "menu-note",
+                "Off uses the deterministic stat-only commit message; zero extra model calls."
             }
         }
     }

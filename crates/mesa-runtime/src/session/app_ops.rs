@@ -7,7 +7,7 @@
 use mesa_core::{new_id, now_ms, AppData, MessagePageData, ProviderConfig};
 use mesa_proto::{
     is_chat_provider, is_known_provider, AppSnapshot, AppearanceMode, ClientBody, DaemonBody,
-    MessagePage, MessageStatus, Notice, ProviderInfo, SessionSummary, ThinkingLevel,
+    MessagePage, MessageStatus, Notice, ProviderInfo, QuotaSettings, SessionSummary, ThinkingLevel,
 };
 use tokio::sync::oneshot;
 
@@ -74,6 +74,7 @@ impl Session {
             github_device_flow_available: !crate::github::GITHUB_CLIENT_ID.trim().is_empty(),
             tool_loop_cap: self.tool_loop_cap as u32,
             pilot_overlay: self.pilot_overlay,
+            quota_settings: self.quota_settings.clone(),
         };
         self.emit(DaemonBody::AppSnapshot(snapshot)).await;
         // A freshly attached WebView starts with empty composer state: replay
@@ -265,6 +266,7 @@ impl Session {
                 self.on_cancel_generation(&session_id);
             }
             ClientBody::SetToolLoopCap { cap } => self.set_tool_loop_cap(cap).await,
+            ClientBody::SetQuotaSettings { settings } => self.set_quota_settings(settings).await,
             ClientBody::ContinueTurn { session_id } => self.continue_turn(session_id).await,
             ClientBody::SetSessionModel {
                 session_id,
@@ -381,6 +383,38 @@ impl Session {
             key: "tool_loop_cap".to_owned(),
             value: Some(clamped.to_string()),
         });
+        self.send_app_snapshot().await;
+    }
+
+    /// Load the persisted Quota Saver controls once on cold start.
+    pub(super) async fn load_quota_settings(&mut self) {
+        let (reply, receiver) = oneshot::channel();
+        self.conv(ConvCmd::GetMeta {
+            key: "quota_settings".to_owned(),
+            reply,
+        });
+        match receiver.await {
+            Ok(Ok(Some(value))) => {
+                if let Ok(settings) = serde_json::from_str::<QuotaSettings>(&value) {
+                    self.quota_settings = settings.normalized();
+                }
+            }
+            Ok(Ok(None)) => {}
+            Ok(Err(err)) => log::error!("quota settings load failed: {err}"),
+            Err(_) => log::error!("quota settings receiver was dropped"),
+        }
+    }
+
+    /// Clamp, persist and republish the Quota Saver controls.
+    async fn set_quota_settings(&mut self, settings: QuotaSettings) {
+        let normalized = settings.normalized();
+        self.quota_settings = normalized.clone();
+        if let Ok(value) = serde_json::to_string(&normalized) {
+            self.conv(ConvCmd::SetMeta {
+                key: "quota_settings".to_owned(),
+                value: Some(value),
+            });
+        }
         self.send_app_snapshot().await;
     }
 

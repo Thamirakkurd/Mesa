@@ -211,6 +211,13 @@ fn sample_snapshot() -> AppSnapshot {
         github_device_flow_available: true,
         tool_loop_cap: 40,
         pilot_overlay: true,
+        quota_settings: QuotaSettings {
+            cache_breakpoints: true,
+            prune_images_keep_turns: 3,
+            tool_output_cap_bytes: 8192,
+            digest_after_tool_turns: 4,
+            llm_commit_messages: true,
+        },
     }
 }
 

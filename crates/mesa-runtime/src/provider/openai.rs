@@ -144,6 +144,9 @@ impl ProviderAdapter for OpenAiCompatibleAdapter {
             body["tools"] = tool_schemas(set, Dialect::OpenAi);
             body["tool_choice"] = json!("auto");
         }
+        if req.quota.cache_breakpoints {
+            super::quota::apply_cache_breakpoints(&mut body, Dialect::OpenAi);
+        }
         Ok(HttpRequestSpec { url, headers, body })
     }
 
@@ -313,6 +316,7 @@ mod tests {
             attachments: Vec::new(),
             tool_set: None,
             max_iterations: 40,
+            quota: mesa_proto::QuotaSettings::default(),
         }
     }
 
@@ -460,6 +464,37 @@ mod tests {
             .build_request(&plain)
             .expect("request builds");
         assert!(spec.body.get("tools").is_none());
+    }
+
+    #[test]
+    fn cache_breakpoints_only_for_cacheable_gateway_models() {
+        let mut req = request(ThinkingLevel::Off);
+        req.model = "anthropic/claude-test".to_owned();
+        req.turns = vec![
+            ChatTurn::new(MessageRole::System, "sys"),
+            ChatTurn::new(MessageRole::User, "hi"),
+        ];
+        let spec = OpenAiCompatibleAdapter
+            .build_request(&req)
+            .expect("request builds");
+        let marks = spec.body.to_string().matches("cache_control").count();
+        assert_eq!(marks, 2, "{}", spec.body);
+        assert!(marks <= 4);
+        assert_eq!(
+            spec.body["messages"][0]["content"][0]["cache_control"]["type"],
+            "ephemeral"
+        );
+        // Plain OpenAI models never carry the marker.
+        let plain = OpenAiCompatibleAdapter
+            .build_request(&request(ThinkingLevel::Off))
+            .expect("request builds");
+        assert_eq!(plain.body.to_string().matches("cache_control").count(), 0);
+        // The Quota Saver toggle suppresses even cacheable routes.
+        req.quota.cache_breakpoints = false;
+        let off = OpenAiCompatibleAdapter
+            .build_request(&req)
+            .expect("request builds");
+        assert_eq!(off.body.to_string().matches("cache_control").count(), 0);
     }
 
     #[test]

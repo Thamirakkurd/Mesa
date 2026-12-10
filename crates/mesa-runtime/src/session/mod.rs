@@ -32,9 +32,9 @@ use std::sync::Arc;
 
 use mesa_proto::{
     AppearanceMode, CiRun, DevToolInfo, GitHubDeviceFlow, GitHubRepo, GitResult, HarnessId,
-    HarnessInfo, HarnessLog, HarnessModelEntry, McpTestResult, QueuedItemSummary, RootfsProgress,
-    SectionedRunSummary, SectionedSettings, ShizukuStatus, ThinkingLevel, TurnCheckpointSummary,
-    UpdateStatus, SHELL_STREAM_ID,
+    HarnessInfo, HarnessLog, HarnessModelEntry, McpTestResult, QuotaSettings, QueuedItemSummary,
+    RootfsProgress, SectionedRunSummary, SectionedSettings, ShizukuStatus, ThinkingLevel,
+    TurnCheckpointSummary, UpdateStatus, SHELL_STREAM_ID,
 };
 use tokio::sync::mpsc::{self, Receiver, UnboundedReceiver, UnboundedSender};
 use tokio::time::{interval_at, Instant, MissedTickBehavior};
@@ -191,6 +191,9 @@ pub struct Session {
     /// persisted under the `pilot_overlay` meta key and replayed in every
     /// snapshot. The pill itself is rendered by the thin Kotlin shim.
     pilot_overlay: bool,
+    /// Quota Saver controls, persisted under the `quota_settings` meta key
+    /// (JSON) and replayed in every snapshot; applied to each API turn.
+    quota_settings: QuotaSettings,
     /// Lazily built HTTP client, cheap to clone for each turn.
     http: Option<reqwest::Client>,
     last_run_id: u64,
@@ -441,6 +444,7 @@ impl Session {
             shizuku,
             pilot_active,
             pilot_overlay: false,
+            quota_settings: QuotaSettings::default(),
             http: None,
             last_run_id: 0,
             pty: PtyState::new(0),
@@ -508,6 +512,7 @@ impl Session {
         self.load_github_username().await;
         self.load_tool_loop_cap().await;
         self.load_pilot_overlay().await;
+        self.load_quota_settings().await;
         // The cached model list keeps the picker populated before the first
         // quiet `agy models` probe returns.
         self.load_harness_models().await;

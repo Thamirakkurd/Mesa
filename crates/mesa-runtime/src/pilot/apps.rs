@@ -270,14 +270,16 @@ pub fn bounded_log(text: &str, max_bytes: usize) -> String {
     text[start..].to_owned()
 }
 
-/// Final `watch_logs` text: stdout plus stderr, bounded to [`MAX_LOG_BYTES`].
+/// Final `watch_logs` text: stdout plus stderr, ANSI-stripped and bounded
+/// to [`MAX_LOG_BYTES`] with the shared head+tail compaction so both the
+/// first lines and the newest tail survive a long log.
 pub fn log_output(output: &RishOutput) -> String {
     let combined = output.combined();
     let trimmed = combined.trim();
     if trimmed.is_empty() {
         return format!("logcat returned no output (exit {})", output.code);
     }
-    bounded_log(trimmed, MAX_LOG_BYTES)
+    crate::provider::quota::head_tail_truncate(trimmed, MAX_LOG_BYTES)
 }
 
 #[cfg(test)]
@@ -457,5 +459,22 @@ mod tests {
         };
         assert!(log_output(&visible).contains("FATAL EXCEPTION"));
         assert!(log_output(&visible).contains("WebView"));
+    }
+
+    #[test]
+    fn watch_logs_output_keeps_head_and_tail_within_the_bound() {
+        let body: String = (0..5000)
+            .map(|index| format!("log line {index}\n"))
+            .collect();
+        let output = RishOutput {
+            code: 0,
+            stdout: body.into_bytes(),
+            stderr: String::new(),
+        };
+        let text = log_output(&output);
+        assert!(text.len() <= MAX_LOG_BYTES, "len {}", text.len());
+        assert!(text.starts_with("log line 0\n"), "{:.40}", text);
+        assert!(text.ends_with("log line 4999"), "{:.60}", &text[text.len().saturating_sub(60)..]);
+        assert!(text.contains("5000 lines total"), "{:.200}", text);
     }
 }

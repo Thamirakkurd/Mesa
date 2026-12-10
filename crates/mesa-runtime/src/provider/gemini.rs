@@ -330,6 +330,7 @@ mod tests {
             attachments: Vec::new(),
             tool_set: None,
             max_iterations: 40,
+            quota: mesa_proto::QuotaSettings::default(),
         }
     }
 

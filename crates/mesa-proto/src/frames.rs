@@ -9,10 +9,11 @@ use serde::{Deserialize, Serialize};
 use crate::conversation::{
     AppSnapshot, AppearanceMode, AttachmentSummary, BackupFile, ChatMessage, CiStatus, DevToolInfo,
     GitHubDeviceFlow, GitHubRepo, GitOp, GitResult, HarnessId, HarnessLog, HarnessOp,
-    McpServerConfig, McpTestResult, MessagePage, Notice, QueuedItemSummary, RestoreReport,
-    RootfsProgress, SectionSummary, SectionedRunSummary, SectionedSettings, ShizukuStatus,
-    SkillDetail, StreamDelta, StreamFinished, TableHandoff, TableRunSummary, TableSeatDelta,
-    TableStart, TableSynthesis, ThinkingLevel, TurnCheckpointSummary, TurnDiff, UpdateStatus,
+    McpServerConfig, McpTestResult, MessagePage, Notice, QuotaSettings, QueuedItemSummary,
+    RestoreReport, RootfsProgress, SectionSummary, SectionedRunSummary, SectionedSettings,
+    ShizukuStatus, SkillDetail, StreamDelta, StreamFinished, TableHandoff, TableRunSummary,
+    TableSeatDelta, TableStart, TableSynthesis, ThinkingLevel, TurnCheckpointSummary, TurnDiff,
+    UpdateStatus,
 };
 
 /// A frame sent from the WASM/WebView client to the daemon.
@@ -441,6 +442,9 @@ pub enum ClientBody {
     SetPilotOverlay {
         enabled: bool,
     },
+    /// Persist Quota Saver controls; the daemon clamps and replays them as
+    /// [`AppSnapshot::quota_settings`]. Non-secret by construction.
+    SetQuotaSettings { settings: QuotaSettings },
 }
 
 /// Host-side actions that require the Kotlin shell rather than the daemon.

@@ -10,6 +10,7 @@ mod gateway;
 mod gemini;
 mod openai;
 mod pump;
+pub mod quota;
 mod sse;
 pub mod tool_loop;
 pub mod tools;
@@ -23,6 +24,7 @@ pub use gateway::{
 pub use gemini::{GeminiAdapter, GeminiParser};
 pub use openai::{OpenAiCompatibleAdapter, OpenAiParser};
 pub use pump::{pump_sse, ChunkSource, PumpOutcome};
+pub use quota::compact_history;
 pub use sse::{SseDecoder, SseEvent};
 pub use tool_loop::execute_tool_calls;
 pub use tools::{
@@ -244,6 +246,9 @@ pub struct GenerationRequest {
     /// Tool-loop iteration cap for this turn (provider requests, clamped
     /// to `10..=100` when the Settings value is applied at dispatch).
     pub max_iterations: usize,
+    /// Quota Saver controls for this turn (cache breakpoints, history
+    /// compaction budgets); defaults come from Settings at dispatch.
+    pub quota: mesa_proto::QuotaSettings,
 }
 
 /// A fully described request, ready for a later HTTP layer to execute.
@@ -437,6 +442,7 @@ mod tests {
             attachments: Vec::new(),
             tool_set: None,
             max_iterations: 40,
+            quota: mesa_proto::QuotaSettings::default(),
         }
     }
 

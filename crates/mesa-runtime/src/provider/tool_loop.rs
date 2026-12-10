@@ -13,9 +13,9 @@ use mesa_core::MessageRole;
 use mesa_proto::ToolCallDelta;
 use serde_json::{json, Value};
 
+use super::quota::head_tail_truncate;
 use super::tools::{
-    execute_builtin, is_builtin_tool, truncate_output, ParsedToolCall, ToolResultData, ToolSet,
-    ToolWorkspace,
+    execute_builtin, is_builtin_tool, ParsedToolCall, ToolResultData, ToolSet, ToolWorkspace,
 };
 use crate::pilot::mcp::PilotServer;
 use crate::pilot::PilotService;
@@ -150,7 +150,7 @@ async fn execute_one(
     pilot: Option<&Arc<PilotService>>,
 ) -> ToolResultData {
     if set.mcp.iter().any(|tool| tool.name == call.name) {
-        return execute_mcp(call, pilot, workspace).await;
+        return execute_mcp(call, pilot, workspace, set.tool_output_cap_bytes).await;
     }
     if is_builtin_tool(&call.name) {
         return execute_builtin_blocking(call, set, workspace).await;
@@ -198,6 +198,7 @@ async fn execute_mcp(
     call: &ParsedToolCall,
     pilot: Option<&Arc<PilotService>>,
     workspace: Option<&ToolWorkspace>,
+    cap: usize,
 ) -> ToolResultData {
     let Some(pilot) = pilot else {
         return ToolResultData {
@@ -244,7 +245,7 @@ async fn execute_mcp(
         return ToolResultData {
             id: call.id.clone(),
             name: call.name.clone(),
-            content: truncate_output(&format!("MCP error: {message}")),
+            content: head_tail_truncate(&format!("MCP error: {message}"), cap.max(1)),
             is_error: true,
             images: Vec::new(),
         };
@@ -259,7 +260,7 @@ async fn execute_mcp(
     ToolResultData {
         id: call.id.clone(),
         name: call.name.clone(),
-        content: truncate_output(&text),
+        content: head_tail_truncate(&text, cap.max(1)),
         is_error: failed,
         images,
     }

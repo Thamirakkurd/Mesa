@@ -319,7 +319,10 @@ impl Session {
                 // offer no tools (the workspace block still applies).
                 let launcher = self.shared.launcher();
                 if launcher.is_some() {
-                    tool_set = Some(ToolSet::read_only());
+                    let mut set = ToolSet::read_only();
+                    set.tool_output_cap_bytes =
+                        self.quota_settings.tool_output_cap_bytes as usize;
+                    tool_set = Some(set);
                 }
                 tool_workspace = Some(ToolWorkspace {
                     workspace: self.shared.workspace_root(),
@@ -344,6 +347,7 @@ impl Session {
             attachments: Vec::new(),
             tool_set,
             max_iterations: self.tool_loop_cap,
+            quota: self.quota_settings.clone(),
         };
         let token = self.tag_table_gen(message_id, session_id, provider_id, run_id);
         let pilot = tool_workspace.as_ref().map(|_| self.shared.pilot());

@@ -28,8 +28,8 @@ use crate::provider::tool_loop::{
     should_retry_without_tools, LoopVerdict,
 };
 use crate::provider::{
-    apply_gateway_headers, pump_sse, resolve_adapter, GenerationRequest, ParsedToolCall,
-    PumpOutcome, StreamEvent, ToolWorkspace,
+    apply_gateway_headers, compact_history, pump_sse, resolve_adapter, GenerationRequest,
+    ParsedToolCall, PumpOutcome, StreamEvent, ToolWorkspace,
 };
 
 /// One coalescing-friendly event produced by a generation task.
@@ -149,6 +149,9 @@ async fn stream(
     let mut prior_text_emitted = false;
     loop {
         iteration += 1;
+        // Rolling compaction: stale tool results digest and older images
+        // prune before every request, so loop turns stay quota-cheap.
+        compact_history(&mut current.turns, &current.quota);
         let prefix = separator_for(iteration, prior_text_emitted);
         let turn = stream_turn(message_id, &current, client, token, events, prefix).await;
         let collected = match turn {
