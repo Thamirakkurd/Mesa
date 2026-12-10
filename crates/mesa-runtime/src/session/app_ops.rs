@@ -80,6 +80,7 @@ impl Session {
             github_device_flow_available: !crate::github::GITHUB_CLIENT_ID.trim().is_empty(),
             tool_loop_cap: self.tool_loop_cap as u32,
             pilot_overlay: self.pilot_overlay,
+            usage_footer: self.usage_footer,
             quota_settings: self.quota_settings.clone(),
             voice_engine: self.voice_engine.clone(),
             local_llm,
@@ -212,6 +213,13 @@ impl Session {
             | ClientBody::LocalLlmDelete { .. }
             | ClientBody::LocalLlmRefresh) => {
                 self.on_local_llm_command(command).await;
+            }
+            command @ (ClientBody::SearchSessions { .. }
+            | ClientBody::ForkSession { .. }
+            | ClientBody::ExportSession { .. }
+            | ClientBody::RequestUsageSummary
+            | ClientBody::SetUsageFooter { .. }) => {
+                self.on_history_command(command).await;
             }
             other => self.on_conversation_command(other).await,
         }

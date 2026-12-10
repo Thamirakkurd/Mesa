@@ -12,11 +12,13 @@ mod proc_events;
 mod projects;
 mod providers;
 mod schema;
+pub mod search;
 mod sectioned;
 mod sessions;
 mod skills;
 mod snapshot;
 mod table;
+pub mod usage;
 
 use std::path::Path;
 
@@ -25,10 +27,11 @@ use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBe
 
 use crate::clock::now_ms;
 use crate::conversation::{
-    AppData, AppearanceMode, ChatMessage, ConversationStore, HarnessModelEntry, HarnessPrefRow,
-    McpServerConfig, MessageFinal, MessagePageData, ProjectSummary, ProviderConfig, SectionSummary,
-    SectionedRunSummary, SectionedSettings, SessionSummary, SkillRow, TableRunSummary,
-    TableSeatSummary, ThinkingLevel, TurnCheckpointSummary,
+    AppData, AppearanceMode, ChatMessage, ConversationStore, ExportData, HarnessModelEntry,
+    HarnessPrefRow, McpServerConfig, MessageFinal, MessagePageData, MessageUsage, ProjectSummary,
+    ProviderConfig, SearchHit, SectionSummary, SectionedRunSummary, SectionedSettings,
+    SessionSummary, SkillRow, TableRunSummary, TableSeatSummary, ThinkingLevel,
+    TurnCheckpointSummary, UsageEvent, UsageSummary,
 };
 use crate::error::StoreError;
 use crate::proc_event::{ProcEvent, ProcEventKind};
@@ -562,5 +565,37 @@ impl ConversationStore for SqliteStore {
 
     fn list_table_runs(&self, session_id: &str) -> Result<Vec<TableRunSummary>, StoreError> {
         self.list_table_runs_impl(session_id)
+    }
+
+    fn search_messages(&self, query: &str, limit: usize) -> Result<Vec<SearchHit>, StoreError> {
+        self.search_messages_impl(query, limit)
+    }
+
+    fn fts_available(&self) -> Result<bool, StoreError> {
+        self.fts_available_impl()
+    }
+
+    fn fork_session(&mut self, message_id: &str) -> Result<Option<String>, StoreError> {
+        self.fork_session_impl(message_id)
+    }
+
+    fn all_messages(&self, session_id: &str) -> Result<Vec<ChatMessage>, StoreError> {
+        self.all_messages_impl(session_id)
+    }
+
+    fn export_data(&self, session_id: &str) -> Result<Option<ExportData>, StoreError> {
+        self.export_data_impl(session_id)
+    }
+
+    fn record_usage(&mut self, event: &UsageEvent) -> Result<(), StoreError> {
+        self.record_usage_impl(event)
+    }
+
+    fn message_usage(&self, message_id: &str) -> Result<Option<MessageUsage>, StoreError> {
+        self.message_usage_impl(message_id)
+    }
+
+    fn usage_summary(&self, now_ms: u64) -> Result<UsageSummary, StoreError> {
+        self.usage_summary_impl(now_ms)
     }
 }

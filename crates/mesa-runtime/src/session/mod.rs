@@ -13,6 +13,7 @@ mod harness_gen_ops;
 mod harness_ops;
 mod harness_status;
 mod health;
+mod history_ops;
 mod local_llm_ops;
 mod mcp_ops;
 mod models_ops;
@@ -201,6 +202,12 @@ pub struct Session {
     /// persisted under the `pilot_overlay` meta key and replayed in every
     /// snapshot. The pill itself is rendered by the thin Kotlin shim.
     pilot_overlay: bool,
+    /// Show the per-turn token/cost footer (Settings → Usage & Quota),
+    /// persisted under the `usage_footer` meta key, default on.
+    usage_footer: bool,
+    /// User USD rate overrides (`pricing_overrides` meta JSON), reloaded at
+    /// startup and whenever a usage summary is requested.
+    pricing_overrides: String,
     /// Quota Saver controls, persisted under the `quota_settings` meta key
     /// (JSON) and replayed in every snapshot; applied to each API turn.
     quota_settings: QuotaSettings,
@@ -373,6 +380,8 @@ impl QueuedTurn {
 pub(super) struct LiveGen {
     pub(super) session_id: String,
     pub(super) provider_id: String,
+    /// Model id the turn runs on (rate-card + billing classification).
+    pub(super) model_id: String,
     pub(super) prompt_hint: String,
     pub(super) checkpoint: Option<PendingCheckpoint>,
     /// Set when this generation belongs to a parallel sectioned turn.
@@ -400,6 +409,12 @@ pub(super) struct LiveGen {
     pub(super) token: CancellationToken,
     pub(super) input_tokens: Option<u32>,
     pub(super) output_tokens: Option<u32>,
+    /// Latest provider-reported prompt-cache reads for this turn.
+    pub(super) cached_input_tokens: u32,
+    /// Latest provider-reported reasoning tokens for this turn.
+    pub(super) thinking_tokens: u32,
+    /// Inline vision images handed to this turn (counted locally).
+    pub(super) vision_images: u32,
     pub(super) last_checkpoint: Instant,
     pub(super) dirty: bool,
 }
@@ -481,6 +496,8 @@ impl Session {
             shizuku,
             pilot_active,
             pilot_overlay: false,
+            usage_footer: true,
+            pricing_overrides: String::new(),
             quota_settings: QuotaSettings::default(),
             preview_console: Vec::new(),
             voice_engine: mesa_proto::VOICE_ENGINE_SPEECH.to_owned(),
@@ -556,6 +573,8 @@ impl Session {
         self.load_github_username().await;
         self.load_tool_loop_cap().await;
         self.load_pilot_overlay().await;
+        self.load_usage_footer().await;
+        self.load_pricing_overrides().await;
         self.load_quota_settings().await;
         self.load_voice_engine().await;
         self.load_local_llm_settings().await;

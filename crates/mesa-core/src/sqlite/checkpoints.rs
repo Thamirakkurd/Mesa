@@ -200,6 +200,11 @@ mod tests {
                 created_at_ms: at,
                 attachment_names: Vec::new(),
                 tool_trace: Vec::new(),
+                cached_input_tokens: 0,
+                thinking_tokens: 0,
+                vision_images: 0,
+                usage_cost_micro_usd: 0,
+                usage_billing: String::new(),
             })
             .expect("insert message");
         store

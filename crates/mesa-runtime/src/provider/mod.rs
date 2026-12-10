@@ -50,6 +50,10 @@ pub enum StreamEvent {
     Usage {
         input_tokens: Option<u32>,
         output_tokens: Option<u32>,
+        /// Prompt-cache read tokens (subset of the total input count).
+        cached_input_tokens: u32,
+        /// Reasoning/thinking tokens reported beside the output count.
+        thinking_tokens: u32,
     },
     /// One completed set of model tool calls from this SSE response.
     ToolCalls(Vec<ParsedToolCall>),

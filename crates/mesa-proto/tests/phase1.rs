@@ -67,6 +67,11 @@ fn sample_message(id: &str, role: MessageRole) -> ChatMessage {
         created_at_ms: 1_700_000_001_000,
         attachment_names: Vec::new(),
         tool_trace: Vec::new(),
+        cached_input_tokens: 0,
+        thinking_tokens: 0,
+        vision_images: 0,
+        usage_cost_micro_usd: 0,
+        usage_billing: String::new(),
     }
 }
 
@@ -451,6 +456,11 @@ fn phase1_daemon_variants_round_trip() {
         input_tokens: Some(11),
         output_tokens: Some(7),
         capped: false,
+        cached_input_tokens: None,
+        thinking_tokens: None,
+        vision_images: None,
+        usage_cost_micro_usd: 0,
+        usage_billing: String::new(),
     }));
     roundtrip_daemon(DaemonBody::MessagePage(MessagePage {
         session_id: "session-1".to_owned(),
@@ -528,6 +538,11 @@ fn phase1_optional_fields_round_trip_as_none() {
         input_tokens: None,
         output_tokens: None,
         capped: false,
+        cached_input_tokens: None,
+        thinking_tokens: None,
+        vision_images: None,
+        usage_cost_micro_usd: 0,
+        usage_billing: String::new(),
     }));
     roundtrip_daemon(DaemonBody::AppSnapshot(AppSnapshot {
         active_session_id: None,

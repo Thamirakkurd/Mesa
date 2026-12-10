@@ -9,11 +9,11 @@ use serde::{Deserialize, Serialize};
 use crate::conversation::{
     AppSnapshot, AppearanceMode, AttachmentSummary, BackupFile, ChatMessage, CiStatus, DevToolInfo,
     FileContent, FilesListing, GitHubDeviceFlow, GitHubRepo, GitOp, GitResult, HarnessId,
-    HarnessLog, HarnessOp, LocalLlmStatus, McpServerConfig, McpTestResult, MessagePage, Notice,
-    QuotaSettings, QueuedItemSummary, RestoreReport, RootfsProgress, SectionSummary,
-    SectionedRunSummary, SectionedSettings, ShizukuStatus, SkillDetail, StreamDelta, StreamFinished,
-    TableHandoff, TableRunSummary, TableSeatDelta, TableStart, TableSynthesis, ThinkingLevel,
-    TurnCheckpointSummary, TurnDiff, UpdateStatus,
+    HarnessLog, HarnessOp, LocalLlmStatus, McpServerConfig, McpTestResult, MessagePage,
+    MessageUsage, Notice, QuotaSettings, QueuedItemSummary, RestoreReport, RootfsProgress,
+    SearchHit, SectionSummary, SectionedRunSummary, SectionedSettings, ShizukuStatus, SkillDetail,
+    StreamDelta, StreamFinished, TableHandoff, TableRunSummary, TableSeatDelta, TableStart,
+    TableSynthesis, ThinkingLevel, TurnCheckpointSummary, TurnDiff, UpdateStatus, UsageSummary,
 };
 
 /// A frame sent from the WASM/WebView client to the daemon.
@@ -501,6 +501,20 @@ pub enum ClientBody {
     LocalLlmDelete { name: String },
     /// Re-scan the guest install/models and republish the status.
     LocalLlmRefresh,
+    /// Full-text search across every session's messages; answered with
+    /// [`DaemonBody::SearchResults`] (FTS5 when available, `LIKE` otherwise).
+    SearchSessions { q: String },
+    /// Clone the conversation up to `message_id` into a new branch session
+    /// (`"<title> (fork)"`); the daemon selects the fork and snapshots.
+    ForkSession { message_id: String },
+    /// Export one session as Markdown: the daemon writes
+    /// `<cache>/exports/<slug>.md`, hands it to the `export_file` host
+    /// action and answers with [`DaemonBody::SessionExported`].
+    ExportSession { session_id: String },
+    /// Ask for a fresh Usage & Quota summary (today / 7-day / total, USD).
+    RequestUsageSummary,
+    /// Toggle the per-turn token/cost footer (persisted in `app_meta`).
+    SetUsageFooter { enabled: bool },
 }
 
 /// Host-side actions that require the Kotlin shell rather than the daemon.
@@ -625,6 +639,24 @@ pub enum DaemonBody {
     /// Local GGUF runtime status (install/run/models/progress) after any
     /// local-LLM operation or tick-driven change.
     LocalLlmStatus(LocalLlmStatus),
+    /// Full-text search answer for the drawer search bar.
+    SearchResults {
+        query: String,
+        hits: Vec<SearchHit>,
+        /// False when FTS5 was unavailable and `LIKE` search answered.
+        fts_available: bool,
+    },
+    /// Per-turn token/cost accounting for a just-finalized assistant turn.
+    MessageUsage(MessageUsage),
+    /// Settings → Usage & Quota rollup (tokens, cache %, USD by group).
+    UsageSummary(UsageSummary),
+    /// Markdown export finished: the file handed to the host `export_file`
+    /// action (`path`) and the same text for clipboard copy (`markdown`).
+    SessionExported {
+        session_id: String,
+        path: String,
+        markdown: String,
+    },
 }
 
 /// Live `mesa-pilot`/Shizuku status pushed whenever it changes.

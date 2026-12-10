@@ -36,6 +36,8 @@ extern "C" {
     fn js_chat_after_render(id: &str);
     #[wasm_bindgen(js_namespace = mesaBridge, js_name = scrollChatToBottom)]
     fn js_scroll_chat_to_bottom(id: &str);
+    #[wasm_bindgen(js_namespace = mesaBridge, js_name = scrollToMessage)]
+    fn js_scroll_to_message(id: &str) -> bool;
     #[wasm_bindgen(js_namespace = mesaBridge, js_name = termKey)]
     fn js_term_key(name: &str);
     #[wasm_bindgen(js_namespace = mesaBridge, js_name = toggleCtrl)]
@@ -193,6 +195,12 @@ pub fn chat_after_render(id: &str) {
 #[allow(dead_code)]
 pub fn scroll_chat_to_bottom(id: &str) {
     js_scroll_chat_to_bottom(id);
+}
+
+/// Scroll one message row (DOM id `msg-<message_id>`) into view.
+/// Returns false while the row has not rendered yet (paging in flight).
+pub fn scroll_to_message(element_id: &str) -> bool {
+    js_scroll_to_message(element_id)
 }
 
 /// Send one accessory-key sequence into the shell PTY.

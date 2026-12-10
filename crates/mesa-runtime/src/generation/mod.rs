@@ -55,6 +55,10 @@ pub enum GenEventKind {
     Usage {
         input_tokens: Option<u32>,
         output_tokens: Option<u32>,
+        /// Prompt-cache read tokens (subset of the total input count).
+        cached_input_tokens: u32,
+        /// Reasoning/thinking tokens reported beside the output count.
+        thinking_tokens: u32,
     },
     /// A CLI session id captured from `stream-json`; persisted for `--resume`.
     CliSession(String),
@@ -329,9 +333,13 @@ fn emit(message_id: &str, events: &mpsc::UnboundedSender<GenEvent>, event: Strea
         StreamEvent::Usage {
             input_tokens,
             output_tokens,
+            cached_input_tokens,
+            thinking_tokens,
         } => GenEventKind::Usage {
             input_tokens,
             output_tokens,
+            cached_input_tokens,
+            thinking_tokens,
         },
         // Tool calls are collected by `stream_turn`, not forwarded as text.
         StreamEvent::ToolCalls(_) | StreamEvent::Done | StreamEvent::Error(_) => return,

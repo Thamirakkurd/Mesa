@@ -38,6 +38,11 @@ fn message(id: &str, session_id: &str, role: MessageRole, at_ms: u64) -> ChatMes
         created_at_ms: at_ms,
         attachment_names: Vec::new(),
         tool_trace: Vec::new(),
+        cached_input_tokens: 0,
+        thinking_tokens: 0,
+        vision_images: 0,
+        usage_cost_micro_usd: 0,
+        usage_billing: String::new(),
     }
 }
 
@@ -345,6 +350,11 @@ fn progress_then_cancel_finalizes_partial_turn() {
         input_tokens: Some(11),
         output_tokens: Some(7),
         tool_trace: String::new(),
+        cached_input_tokens: 0,
+        thinking_tokens: 0,
+        vision_images: 0,
+        usage_cost_micro_usd: 0,
+        usage_billing: String::new(),
         at_ms: 900,
     };
     store.finalize_message(&final_state).unwrap();

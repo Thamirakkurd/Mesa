@@ -318,6 +318,25 @@ pub struct ChatMessage {
     /// never carries image base64, only bounded text results.
     #[serde(default)]
     pub tool_trace: Vec<ToolCallDelta>,
+    /// Prompt-cache read tokens for this turn (subset of `input_tokens`
+    /// for OpenAI/Gemini; Anthropic totals include the cache reads).
+    #[serde(default)]
+    pub cached_input_tokens: u32,
+    /// Reasoning/thinking tokens reported beside the output count.
+    #[serde(default)]
+    pub thinking_tokens: u32,
+    /// Inline vision images sent with this turn (user turns) or consumed
+    /// by it; counted locally, never reported by the provider.
+    #[serde(default)]
+    pub vision_images: u32,
+    /// Estimated metered cost in micro-USD (`$0.0000` = 4 decimals when
+    /// formatted); `0` for free/local/subscription billing.
+    #[serde(default)]
+    pub usage_cost_micro_usd: u64,
+    /// Billing class (`metered`, `free`, `local`, `subscription`), or
+    /// empty when no usage was recorded for the turn.
+    #[serde(default)]
+    pub usage_billing: String,
 }
 
 /// Non-secret provider metadata persisted by `mesa-core`.
@@ -1416,6 +1435,20 @@ pub struct AppSnapshot {
     /// Non-secret local GGUF (`llama-server`) status for the Providers card.
     #[serde(default)]
     pub local_llm: LocalLlmStatus,
+    /// Show the per-turn token/cost footer under assistant messages
+    /// (Settings → Usage & Quota toggle; default on).
+    #[serde(default = "default_true")]
+    pub usage_footer: bool,
+}
+
+/// Human-readable billing label for a persisted billing class value.
+pub fn billing_label(billing: &str) -> &'static str {
+    match billing {
+        "free" => "Free",
+        "local" => "Local",
+        "subscription" => "Subscription",
+        _ => "Metered",
+    }
 }
 
 /// One installed GGUF model file in the guest models directory.
@@ -1604,6 +1637,94 @@ pub struct StreamFinished {
     /// True when the API tool loop stopped at its iteration cap.
     #[serde(default)]
     pub capped: bool,
+    /// Prompt-cache read tokens reported for this turn.
+    #[serde(default)]
+    pub cached_input_tokens: Option<u32>,
+    /// Reasoning/thinking tokens reported for this turn.
+    #[serde(default)]
+    pub thinking_tokens: Option<u32>,
+    /// Inline vision images consumed by this turn.
+    #[serde(default)]
+    pub vision_images: Option<u32>,
+    /// Estimated metered cost in micro-USD; `0` for free/local/subscription.
+    #[serde(default)]
+    pub usage_cost_micro_usd: u64,
+    /// Billing class (`metered`, `free`, `local`, `subscription`).
+    #[serde(default)]
+    pub usage_billing: String,
+}
+
+/// One full-text search hit: the matching message plus its session title
+/// and a snippet with the matched terms wrapped in `[` … `]`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SearchHit {
+    pub session_id: String,
+    pub message_id: String,
+    pub title: String,
+    pub snippet: String,
+}
+
+/// Per-turn token/cost accounting replayed beside `StreamFinished` and
+/// mirrored onto the persisted `ChatMessage` usage fields.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MessageUsage {
+    pub message_id: String,
+    pub session_id: String,
+    pub input_tokens: u32,
+    pub cached_input_tokens: u32,
+    pub output_tokens: u32,
+    pub thinking_tokens: u32,
+    pub vision_images: u32,
+    /// Estimated metered cost in micro-USD; `0` unless billed `metered`.
+    pub cost_micro_usd: u64,
+    /// Billing class (`metered`, `free`, `local`, `subscription`).
+    pub billing: String,
+}
+
+/// Token/cost totals over one window (today, last 7 days, or all time).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsageBucket {
+    pub input_tokens: u64,
+    pub cached_input_tokens: u64,
+    pub output_tokens: u64,
+    pub thinking_tokens: u64,
+    pub vision_images: u64,
+    pub cost_micro_usd: u64,
+    pub turns: u64,
+}
+
+impl UsageBucket {
+    /// Cache hit rate over the window as a whole percent (`cached / input`).
+    pub fn cache_hit_percent(&self) -> u32 {
+        if self.input_tokens == 0 {
+            return 0;
+        }
+        let percent = self.cached_input_tokens.saturating_mul(100) / self.input_tokens;
+        percent.min(100) as u32
+    }
+}
+
+/// Token/cost totals grouped by one provider id or harness name.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsageBreakdown {
+    pub key: String,
+    pub input_tokens: u64,
+    pub cached_input_tokens: u64,
+    pub output_tokens: u64,
+    pub cost_micro_usd: u64,
+    pub turns: u64,
+}
+
+/// Settings → Usage & Quota summary (USD `$` always included by the UI).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsageSummary {
+    pub today: UsageBucket,
+    pub last_7_days: UsageBucket,
+    pub total: UsageBucket,
+    /// Per-provider totals, highest estimated cost first.
+    pub by_provider: Vec<UsageBreakdown>,
+    /// Per-harness totals (`api` plus `agy`/`claude`/`deepseek`), cost first.
+    pub by_harness: Vec<UsageBreakdown>,
 }
 
 /// One page of older messages loaded for replay.

@@ -89,7 +89,7 @@ impl Session {
         };
         let model = selected_harness_model(model_id, &prefs.model_override);
         let checkpoint = self.begin_checkpoint(assistant_id).await;
-        let token = self.insert_live_gen(assistant_id, session_id, provider_id);
+        let token = self.insert_live_gen(assistant_id, session_id, provider_id, &model);
         if let Some(gen) = self.gens.get_mut(assistant_id) {
             gen.prompt_hint = text.to_owned();
             gen.checkpoint = checkpoint;

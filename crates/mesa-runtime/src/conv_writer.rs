@@ -5,10 +5,11 @@
 //! always observes the committed state.
 
 use mesa_core::{
-    now_ms, AppData, AppearanceMode, ChatMessage, ConversationStore, HarnessModelEntry,
+    now_ms, AppData, AppearanceMode, ChatMessage, ConversationStore, ExportData, HarnessModelEntry,
     HarnessPrefRow, McpServerConfig, MessageFinal, MessagePageData, ProjectSummary, ProviderConfig,
-    SectionSummary, SectionedRunSummary, SectionedSettings, SessionSummary, SkillRow, StoreError,
-    TableRunSummary, TableSeatSummary, ThinkingLevel, TurnCheckpointSummary,
+    SearchHit, SectionSummary, SectionedRunSummary, SectionedSettings, SessionSummary, SkillRow,
+    StoreError, TableRunSummary, TableSeatSummary, ThinkingLevel, TurnCheckpointSummary,
+    UsageEvent, UsageSummary,
 };
 use tokio::sync::oneshot;
 
@@ -200,6 +201,29 @@ pub enum ConvCmd {
         id: String,
         remote: String,
         branch: String,
+    },
+    /// Append one usage-telemetry row at turn finalize.
+    RecordUsage(UsageEvent),
+    /// Full-text search over every message (FTS5 or `LIKE` fallback).
+    SearchMessages {
+        query: String,
+        limit: usize,
+        reply: oneshot::Sender<Result<(Vec<SearchHit>, bool), StoreError>>,
+    },
+    /// Fork the session owning `message_id` at that exact turn.
+    ForkSession {
+        message_id: String,
+        reply: oneshot::Sender<Result<Option<String>, StoreError>>,
+    },
+    /// Load one session plus its runs for the Markdown exporter.
+    LoadExport {
+        session_id: String,
+        reply: oneshot::Sender<Result<Option<ExportData>, StoreError>>,
+    },
+    /// Usage & Quota rollup as of `at_ms`.
+    LoadUsageSummary {
+        at_ms: u64,
+        reply: oneshot::Sender<Result<UsageSummary, StoreError>>,
     },
 }
 
@@ -413,6 +437,48 @@ fn handle_conv_skills<S: ConversationStore>(store: &mut S, cmd: ConvCmd) {
         }
         ConvCmd::DeleteSkill { slug } => {
             log_err("skill delete", store.delete_skill(&slug));
+        }
+        other => handle_conv_history(store, other),
+    }
+}
+
+/// Search, fork, export and usage-telemetry commands (Section 11).
+fn handle_conv_history<S: ConversationStore>(store: &mut S, cmd: ConvCmd) {
+    match cmd {
+        ConvCmd::RecordUsage(event) => {
+            log_err("usage record", store.record_usage(&event));
+        }
+        ConvCmd::SearchMessages {
+            query,
+            limit,
+            reply,
+        } => {
+            let result = (|| {
+                let hits = store.search_messages(&query, limit)?;
+                let available = store.fts_available()?;
+                Ok((hits, available))
+            })();
+            if reply.send(result).is_err() {
+                log::debug!("search receiver was dropped");
+            }
+        }
+        ConvCmd::ForkSession { message_id, reply } => {
+            let result = store.fork_session(&message_id);
+            if reply.send(result).is_err() {
+                log::debug!("fork receiver was dropped");
+            }
+        }
+        ConvCmd::LoadExport { session_id, reply } => {
+            let result = store.export_data(&session_id);
+            if reply.send(result).is_err() {
+                log::debug!("export receiver was dropped");
+            }
+        }
+        ConvCmd::LoadUsageSummary { at_ms, reply } => {
+            let result = store.usage_summary(at_ms);
+            if reply.send(result).is_err() {
+                log::debug!("usage summary receiver was dropped");
+            }
         }
         other => handle_conv_load(store, other),
     }

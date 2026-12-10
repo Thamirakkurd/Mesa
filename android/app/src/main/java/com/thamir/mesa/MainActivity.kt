@@ -307,7 +307,7 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    /** Resolve a SAF path only when it stays inside app-private backups. */
+    /** Resolve a SAF path only inside app-private backups or Markdown exports. */
     private fun canonicalBackupPath(path: String): String? {
         if (path.isBlank()) return null
         val canonical = try {
@@ -315,12 +315,25 @@ class MainActivity : ComponentActivity() {
         } catch (err: IOException) {
             return null
         }
-        val allowed = try {
-            File(filesDir, "backups").canonicalPath + File.separator
-        } catch (err: IOException) {
-            return null
+        // Backups live in files/backups; Rust writes session Markdown exports
+        // to files/cache/exports. Both are Mesa-owned export allow-lists.
+        val allowedRoots = listOf(
+            try {
+                File(filesDir, "backups").canonicalPath + File.separator
+            } catch (err: IOException) {
+                null
+            },
+            try {
+                File(File(filesDir, "cache"), "exports").canonicalPath + File.separator
+            } catch (err: IOException) {
+                null
+            }
+        )
+        return if (allowedRoots.any { root -> root != null && canonical.startsWith(root) }) {
+            canonical
+        } else {
+            null
         }
-        return if (canonical.startsWith(allowed)) canonical else null
     }
 
     /** Only backups inside app-private storage may be exported through SAF. */

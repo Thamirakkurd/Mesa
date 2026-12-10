@@ -234,5 +234,21 @@ fn apply_frame(frame: DaemonFrame, stores: &mut Stores) {
                 .apply_voice_transcript(partial, text, error);
         }
         DaemonBody::LocalLlmStatus(status) => stores.app.write().apply_local_llm(status),
+        DaemonBody::SearchResults {
+            query,
+            hits,
+            fts_available,
+        } => stores
+            .app
+            .write()
+            .apply_search_results(query, hits, fts_available),
+        DaemonBody::MessageUsage(usage) => stores.app.write().apply_message_usage(usage),
+        DaemonBody::UsageSummary(summary) => stores.app.write().apply_usage_summary(summary),
+        DaemonBody::SessionExported { markdown, .. } => {
+            // The daemon already handed the file to the SAF export action;
+            // mirror the same text onto the clipboard for instant paste.
+            bridge::copy_text(&markdown);
+            stores.app.write().last_export_markdown = Some(markdown);
+        }
     }
 }

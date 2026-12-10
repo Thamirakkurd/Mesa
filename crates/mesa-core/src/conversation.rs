@@ -9,10 +9,11 @@ use std::path::Path;
 
 pub use mesa_proto::{
     AppearanceMode, ChatMessage, HarnessModelEntry, McpEnvEntry, McpServerConfig, McpTestResult,
-    McpTransport, MessageRole, MessageStatus, ProjectSummary, ProviderConfig, SectionSummary,
-    SectionedRunSummary, SectionedSettings, SessionSummary, TableRunStatus, TableRunSummary,
-    TableSeatRef, TableSeatStatus, TableSeatSummary, ThinkingLevel, ToolCallDelta, ToolTraceCall,
-    ToolTraceIteration, ToolTraceResult, TurnCheckpointSummary,
+    McpTransport, MessageRole, MessageStatus, MessageUsage, ProjectSummary, ProviderConfig,
+    SearchHit, SectionSummary, SectionedRunSummary, SectionedSettings, SessionSummary,
+    TableRunStatus, TableRunSummary, TableSeatRef, TableSeatStatus, TableSeatSummary, ThinkingLevel,
+    ToolCallDelta, ToolTraceCall, ToolTraceIteration, ToolTraceResult, TurnCheckpointSummary,
+    UsageBucket, UsageSummary,
 };
 
 use crate::error::StoreError;
@@ -34,6 +35,16 @@ pub struct MessageFinal {
     /// when the turn issued no API tool calls. Written only here, at
     /// finalization — streaming progress never touches the column.
     pub tool_trace: String,
+    /// Prompt-cache read tokens (subset of the total input count).
+    pub cached_input_tokens: u32,
+    /// Reasoning/thinking tokens reported beside the output count.
+    pub thinking_tokens: u32,
+    /// Inline vision images consumed by this turn.
+    pub vision_images: u32,
+    /// Estimated metered cost in micro-USD; `0` unless billed metered.
+    pub usage_cost_micro_usd: u64,
+    /// Billing class (`metered`, `free`, `local`, `subscription`).
+    pub usage_billing: String,
     pub at_ms: u64,
 }
 
@@ -85,6 +96,36 @@ pub struct SkillRow {
     pub category: String,
     pub source_url: String,
     pub enabled: bool,
+}
+
+/// One persisted usage-telemetry row (`usage_events`): token counts, the
+/// estimated USD cost in micro-USD and the billing class for one turn.
+/// Pure numbers and non-secret ids — never message content or credentials.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UsageEvent {
+    pub message_id: String,
+    pub session_id: String,
+    pub provider_id: String,
+    pub model_id: String,
+    /// `api`, or the CLI harness name (`agy`/`claude`/`deepseek`).
+    pub harness: String,
+    pub input_tokens: u64,
+    pub cached_input_tokens: u64,
+    pub output_tokens: u64,
+    pub thinking_tokens: u64,
+    pub vision_images: u64,
+    pub cost_micro_usd: u64,
+    pub billing: crate::pricing::Billing,
+    pub created_at_ms: u64,
+}
+
+/// Everything the Markdown exporter needs for one session, in replay order.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ExportData {
+    pub session: SessionSummary,
+    pub messages: Vec<ChatMessage>,
+    pub sectioned_runs: Vec<SectionedRunSummary>,
+    pub table_runs: Vec<TableRunSummary>,
 }
 
 /// Synchronous, FFI-free CRUD for sessions, messages and provider metadata.
@@ -348,4 +389,33 @@ pub trait ConversationStore {
 
     /// Recent table runs for one session, newest first.
     fn list_table_runs(&self, session_id: &str) -> Result<Vec<TableRunSummary>, StoreError>;
+
+    /// Full-text search over every message (FTS5 when available, `LIKE`
+    /// fallback otherwise), newest matches first, at most `limit` hits.
+    fn search_messages(&self, query: &str, limit: usize) -> Result<Vec<SearchHit>, StoreError>;
+
+    /// Whether the FTS5 virtual table was created by the V17 migration.
+    fn fts_available(&self) -> Result<bool, StoreError>;
+
+    /// Clone the session owning `message_id` up to and including that exact
+    /// turn into a new branch session (`"<title> (fork)"`, same project),
+    /// copying checkpoint rows for the copied messages. Returns the new
+    /// session id, or `None` when the message is unknown.
+    fn fork_session(&mut self, message_id: &str) -> Result<Option<String>, StoreError>;
+
+    /// All messages of one session, oldest first (Markdown export source).
+    fn all_messages(&self, session_id: &str) -> Result<Vec<ChatMessage>, StoreError>;
+
+    /// Everything [`crate::export_markdown`] needs for one session.
+    fn export_data(&self, session_id: &str) -> Result<Option<ExportData>, StoreError>;
+
+    /// Append one usage-telemetry row (finalize-time accounting).
+    fn record_usage(&mut self, event: &UsageEvent) -> Result<(), StoreError>;
+
+    /// Per-turn usage as persisted on the message row (footer replay).
+    fn message_usage(&self, message_id: &str) -> Result<Option<MessageUsage>, StoreError>;
+
+    /// Today / 7-day / total rollup plus per-provider and per-harness USD
+    /// breakdowns as of `now_ms` (UTC day windows).
+    fn usage_summary(&self, now_ms: u64) -> Result<UsageSummary, StoreError>;
 }

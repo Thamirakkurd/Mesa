@@ -192,14 +192,32 @@ impl ProviderAdapter for AnthropicAdapter {
     }
 }
 
-fn usage(input: Option<u32>, output: Option<u32>) -> Option<StreamEvent> {
-    if input.is_none() && output.is_none() {
+fn usage(
+    input: Option<u32>,
+    output: Option<u32>,
+    cached_input_tokens: u32,
+) -> Option<StreamEvent> {
+    if input.is_none() && output.is_none() && cached_input_tokens == 0 {
         return None;
     }
     Some(StreamEvent::Usage {
         input_tokens: input,
         output_tokens: output,
+        cached_input_tokens,
+        // Anthropic reports no separate thinking count; thinking tokens
+        // are already inside `output_tokens`.
+        thinking_tokens: 0,
     })
+}
+
+/// Total prompt tokens for one Anthropic usage object: Anthropic splits the
+/// prompt into uncached `input_tokens` plus cache reads/creations, and the
+/// telemetry contract prices `cached` as a subset of the total input.
+fn total_input(usage_obj: &Value) -> Option<u32> {
+    let input = token_u32(usage_obj, "input_tokens")?;
+    let cached = token_u32(usage_obj, "cache_read_input_tokens").unwrap_or(0);
+    let created = token_u32(usage_obj, "cache_creation_input_tokens").unwrap_or(0);
+    Some(input.saturating_add(cached).saturating_add(created))
 }
 
 impl AnthropicParser {
@@ -292,8 +310,13 @@ impl StreamParser for AnthropicParser {
             .unwrap_or(&ev.event);
         match kind {
             "message_start" => usage(
-                token_u32(&value["message"]["usage"], "input_tokens"),
+                total_input(&value["message"]["usage"]),
                 token_u32(&value["message"]["usage"], "output_tokens"),
+                token_u32(
+                    &value["message"]["usage"],
+                    "cache_read_input_tokens",
+                )
+                .unwrap_or(0),
             )
             .into_iter()
             .collect(),
@@ -303,9 +326,13 @@ impl StreamParser for AnthropicParser {
             }
             "content_block_stop" => self.tool_stop(),
             "content_block_delta" => self.delta(&value),
-            "message_delta" => usage(None, token_u32(&value["usage"], "output_tokens"))
-                .into_iter()
-                .collect(),
+            "message_delta" => usage(
+                None,
+                token_u32(&value["usage"], "output_tokens"),
+                token_u32(&value["usage"], "cache_read_input_tokens").unwrap_or(0),
+            )
+            .into_iter()
+            .collect(),
             "message_stop" => vec![StreamEvent::Done],
             "error" => vec![StreamEvent::Error(
                 extract_error_message(&ev.data)
@@ -450,6 +477,8 @@ mod tests {
                 StreamEvent::Usage {
                     input_tokens: Some(12),
                     output_tokens: Some(1),
+                    cached_input_tokens: 0,
+                    thinking_tokens: 0,
                 },
                 StreamEvent::Text("Hello".to_owned()),
                 StreamEvent::Thinking("Plan".to_owned()),
@@ -457,6 +486,8 @@ mod tests {
                 StreamEvent::Usage {
                     input_tokens: None,
                     output_tokens: Some(9),
+                    cached_input_tokens: 0,
+                    thinking_tokens: 0,
                 },
                 StreamEvent::Done,
             ]
@@ -589,4 +620,20 @@ mod tests {
             vec![StreamEvent::Error("rate limited".to_owned())]
         );
     }
+
+    #[test]
+    fn anthropic_usage_totals_cache_reads_and_creations() {
+        let mut parser = AnthropicParser::default();
+        let data = r#"{"type":"message_start","message":{"usage":{"input_tokens":10,"cache_read_input_tokens":5,"cache_creation_input_tokens":2,"output_tokens":1}}}"#;
+        assert_eq!(
+            parser.on_event(&ev("message_start", data)),
+            vec![StreamEvent::Usage {
+                input_tokens: Some(17),
+                output_tokens: Some(1),
+                cached_input_tokens: 5,
+                thinking_tokens: 0,
+            }]
+        );
+    }
+
 }

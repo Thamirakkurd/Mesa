@@ -11,11 +11,12 @@ use mesa_proto::{
     AttachmentSummary, BackupFile, CatalogSkill, ChatMessage, CiStatus, ClientBody, DevToolInfo,
     FileContent, FilesListing, GitHubDeviceFlow, GitHubRepo, GitResult, GroupedHarnessModel,
     HarnessId, HarnessInfo, HarnessLog, LocalLlmStatus, McpServerConfig, McpTestResult,
-    MessagePage, MessageStatus, Notice, PilotStatus, ProjectSummary, ProviderInfo, QuotaSettings,
-    QueuedItemSummary, RestoreReport, RootfsProgress, SectionedRunSummary, SectionedSettings,
-    SessionSummary, ShizukuStatus, SkillDetail, SkillSummary, StreamDelta, StreamFinished,
-    TableRunStatus, TableRunSummary, TableSeatDelta, TableSeatRef, TableStart, TableSynthesis,
-    ThinkingLevel, ToolCallDelta, TurnCheckpointSummary, TurnDiff, UpdateStatus,
+    MessagePage, MessageStatus, MessageUsage, Notice, PilotStatus, ProjectSummary, ProviderInfo,
+    QuotaSettings, QueuedItemSummary, RestoreReport, RootfsProgress, SearchHit,
+    SectionedRunSummary, SectionedSettings, SessionSummary, ShizukuStatus, SkillDetail,
+    SkillSummary, StreamDelta, StreamFinished, TableRunStatus, TableRunSummary, TableSeatDelta,
+    TableSeatRef, TableStart, TableSynthesis, ThinkingLevel, ToolCallDelta, TurnCheckpointSummary,
+    TurnDiff, UpdateStatus, UsageBucket, UsageSummary,
 };
 
 use crate::bridge;
@@ -222,6 +223,21 @@ pub struct AppModel {
     pub voice_listening: bool,
     /// Latest interim transcript shown as the composer ghost line.
     pub voice_partial: String,
+    /// Drawer full-text search hits for the latest query (newest first).
+    pub search_hits: Vec<SearchHit>,
+    /// Query that produced `search_hits`.
+    pub search_query: String,
+    /// Whether the daemon answered search with FTS5 (vs the LIKE fallback).
+    pub search_fts_available: bool,
+    /// Usage & Quota rollup from the last `UsageSummary` frame.
+    pub usage_summary: Option<UsageSummary>,
+    /// Per-turn token/cost footer visibility (snapshot-mirrored toggle).
+    pub usage_footer_enabled: bool,
+    /// Markdown of the last session export, kept for clipboard copy.
+    pub last_export_markdown: Option<String>,
+    /// Pending jump-to-message target `(session_id, message_id)`; the chat
+    /// pane scrolls (paging older messages in) until the row exists.
+    pub scroll_target: Option<(String, String)>,
 }
 
 /// Preview console lines kept in the UI model.
@@ -260,6 +276,7 @@ impl AppModel {
         let changed = self.active_session_id != snapshot.active_session_id;
         let prev_project = self.active_project_id.clone();
         self.sessions = snapshot.sessions;
+        self.usage_footer_enabled = snapshot.usage_footer;
         self.active_session_id = snapshot.active_session_id;
         self.messages = snapshot.messages.into_iter().map(message_view).collect();
         self.has_more = snapshot.has_more_messages;
@@ -848,11 +865,55 @@ impl AppModel {
                 view.msg.error_text = finished.error_text;
                 view.msg.input_tokens = finished.input_tokens;
                 view.msg.output_tokens = finished.output_tokens;
+                if let Some(cached) = finished.cached_input_tokens {
+                    view.msg.cached_input_tokens = cached;
+                }
+                if let Some(thinking) = finished.thinking_tokens {
+                    view.msg.thinking_tokens = thinking;
+                }
+                if let Some(vision) = finished.vision_images {
+                    view.msg.vision_images = vision;
+                }
+                view.msg.usage_cost_micro_usd = finished.usage_cost_micro_usd;
+                view.msg.usage_billing = finished.usage_billing;
                 view.tool_capped = finished.capped;
                 view.doc.finish();
                 return;
             }
         }
+    }
+
+    /// Store one drawer search answer.
+    pub fn apply_search_results(&mut self, query: String, hits: Vec<SearchHit>, fts: bool) {
+        self.search_query = query;
+        self.search_hits = hits;
+        self.search_fts_available = fts;
+    }
+
+    /// Mirror per-turn usage onto the matching message view (footer data).
+    pub fn apply_message_usage(&mut self, usage: MessageUsage) {
+        for view in &mut self.messages {
+            if view.msg.id == usage.message_id && view.msg.session_id == usage.session_id {
+                view.msg.input_tokens = Some(usage.input_tokens);
+                view.msg.cached_input_tokens = usage.cached_input_tokens;
+                view.msg.output_tokens = Some(usage.output_tokens);
+                view.msg.thinking_tokens = usage.thinking_tokens;
+                view.msg.vision_images = usage.vision_images;
+                view.msg.usage_cost_micro_usd = usage.cost_micro_usd;
+                view.msg.usage_billing = usage.billing;
+                return;
+            }
+        }
+    }
+
+    /// Store the latest Usage & Quota rollup for the Settings panel.
+    pub fn apply_usage_summary(&mut self, summary: UsageSummary) {
+        self.usage_summary = Some(summary);
+    }
+
+    /// Arm a jump to `message_id` in `session_id` (drawer search hits).
+    pub fn jump_to_message(&mut self, session_id: &str, message_id: &str) {
+        self.scroll_target = Some((session_id.to_owned(), message_id.to_owned()));
     }
 
     /// Prepend a page of older messages for replay in the active session.
@@ -1131,6 +1192,86 @@ fn table_live_key(run_id: &str, seat_id: &str, round: u32) -> String {
 
 /// Encode a seat as a picker value (`<provider_id>::<model_id>`), matching
 /// [`AppModel::role_model_options`].
+/// Format micro-USD as `$0.0000`. Mirrors `mesa_core::format_usd` (this
+/// crate never depends on `mesa-core`, whose SQLite cannot build for WASM).
+pub fn format_usd(micro_usd: u64) -> String {
+    let whole = micro_usd / 1_000_000;
+    let frac = (micro_usd % 1_000_000) / 100;
+    format!("${whole}.{frac:04}")
+}
+
+/// Compact token count: `999`, `1.2k`, `3.4M`.
+pub fn compact_tokens(count: u64) -> String {
+    if count < 1_000 {
+        return count.to_string();
+    }
+    if count < 1_000_000 {
+        return trim_tenths(count as f64 / 1_000.0, "k");
+    }
+    trim_tenths(count as f64 / 1_000_000.0, "M")
+}
+
+fn trim_tenths(value: f64, suffix: &str) -> String {
+    let text = format!("{value:.1}");
+    let text = text.strip_suffix(".0").unwrap_or(&text);
+    format!("{text}{suffix}")
+}
+
+/// One-line per-turn usage footer: `1.2k in · 800 cached · 340 out · $0.0042`,
+/// or `$0.00 (Subscription)` / `(Free)` / `(Local)` for non-metered billing.
+/// `None` when the turn recorded no usage at all.
+pub fn usage_footer_text(msg: &ChatMessage) -> Option<String> {
+    let billing = msg.usage_billing.as_str();
+    let has_tokens = msg.input_tokens.is_some() || msg.output_tokens.is_some();
+    if !has_tokens && billing.is_empty() {
+        return None;
+    }
+    let cost = match billing {
+        "subscription" => "$0.00 (Subscription)".to_owned(),
+        "free" => "$0.00 (Free)".to_owned(),
+        "local" => "$0.00 (Local)".to_owned(),
+        _ => format_usd(msg.usage_cost_micro_usd),
+    };
+    if !has_tokens {
+        return Some(cost);
+    }
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(input) = msg.input_tokens {
+        parts.push(format!("{} in", compact_tokens(u64::from(input))));
+    }
+    if msg.cached_input_tokens > 0 {
+        parts.push(format!(
+            "{} cached",
+            compact_tokens(u64::from(msg.cached_input_tokens))
+        ));
+    }
+    if let Some(output) = msg.output_tokens {
+        parts.push(format!("{} out", compact_tokens(u64::from(output))));
+    }
+    if msg.thinking_tokens > 0 {
+        parts.push(format!(
+            "{} thinking",
+            compact_tokens(u64::from(msg.thinking_tokens))
+        ));
+    }
+    if msg.vision_images > 0 {
+        parts.push(format!("{} img", msg.vision_images));
+    }
+    parts.push(cost);
+    Some(parts.join(" · "))
+}
+
+/// One Usage & Quota bucket line (today / 7-day / total).
+pub fn usage_bucket_line(label: &str, bucket: &UsageBucket) -> String {
+    format!(
+        "{label} — {} in · {} cached · {} out · {}",
+        compact_tokens(bucket.input_tokens),
+        compact_tokens(bucket.cached_input_tokens),
+        compact_tokens(bucket.output_tokens),
+        format_usd(bucket.cost_micro_usd)
+    )
+}
+
 pub fn seat_value(seat: &TableSeatRef) -> String {
     format!("{}::{}", seat.provider_id, seat.model_id)
 }
@@ -1245,6 +1386,11 @@ mod tests {
             input_tokens: None,
             output_tokens: None,
             capped: false,
+            cached_input_tokens: None,
+            thinking_tokens: None,
+            vision_images: None,
+            usage_cost_micro_usd: 0,
+            usage_billing: String::new(),
         });
         assert_eq!(model.draft, "half-written follow-up");
         // Snapshot replay (attach/reattach) preserves it too.
@@ -1430,4 +1576,59 @@ mod tests {
             Some("line 520")
         );
     }
+
+    #[test]
+    fn usage_footer_and_formatting() {
+        use mesa_proto::{ChatMessage, MessageRole, MessageStatus};
+        fn msg() -> ChatMessage {
+            ChatMessage {
+                id: "m1".to_owned(),
+                session_id: "s1".to_owned(),
+                role: MessageRole::Assistant,
+                content: "hi".to_owned(),
+                thinking: String::new(),
+                status: MessageStatus::Complete,
+                error_text: None,
+                input_tokens: Some(1200),
+                output_tokens: Some(340),
+                created_at_ms: 1,
+                attachment_names: Vec::new(),
+                tool_trace: Vec::new(),
+                cached_input_tokens: 800,
+                thinking_tokens: 0,
+                vision_images: 0,
+                usage_cost_micro_usd: 4200,
+                usage_billing: "metered".to_owned(),
+            }
+        }
+        assert_eq!(super::format_usd(4200), "$0.0042");
+        assert_eq!(super::compact_tokens(999), "999");
+        assert_eq!(super::compact_tokens(1200), "1.2k");
+        assert_eq!(super::compact_tokens(3_400_000), "3.4M");
+        assert_eq!(
+            super::usage_footer_text(&msg()).as_deref(),
+            Some("1.2k in · 800 cached · 340 out · $0.0042")
+        );
+        let mut sub = msg();
+        sub.usage_billing = "subscription".to_owned();
+        sub.usage_cost_micro_usd = 0;
+        assert_eq!(
+            super::usage_footer_text(&sub).as_deref(),
+            Some("1.2k in · 800 cached · 340 out · $0.00 (Subscription)")
+        );
+        let mut bare = msg();
+        bare.input_tokens = None;
+        bare.output_tokens = None;
+        bare.usage_billing = String::new();
+        assert_eq!(super::usage_footer_text(&bare), None);
+        let mut free = msg();
+        free.input_tokens = None;
+        free.output_tokens = None;
+        free.usage_billing = "free".to_owned();
+        assert_eq!(
+            super::usage_footer_text(&free).as_deref(),
+            Some("$0.00 (Free)")
+        );
+    }
+
 }

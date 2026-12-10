@@ -18,12 +18,42 @@ pub fn ChatPane(app: Signal<AppModel>, overlay: Signal<Overlay>) -> Element {
     use_effect(move || {
         // Reading the turn count and the live tail lengths re-pins the scroller
         // after each coalesced delta while the user has not scrolled away.
-        let state = app.read();
-        let _count = state.messages.len();
-        let _tail = state
-            .messages
-            .last()
-            .map(|view| (view.msg.content.len(), view.msg.thinking.len()));
+        let jump = {
+            let state = app.read();
+            let _count = state.messages.len();
+            let _tail = state
+                .messages
+                .last()
+                .map(|view| (view.msg.content.len(), view.msg.thinking.len()));
+            state.scroll_target.clone().map(|(session, id)| {
+                let active = state.active_session_id.as_deref() == Some(session.as_str());
+                let found = state.messages.iter().any(|view| view.msg.id == id);
+                let first = state.messages.first().map(|view| view.msg.id.clone());
+                (session, id, active, found, state.has_more, first)
+            })
+        };
+        if let Some((_, id, true, found, has_more, first)) = jump {
+            if found {
+                if bridge::scroll_to_message(&format!("msg-{id}")) {
+                    app.write().scroll_target = None;
+                }
+                return;
+            }
+            // Target sits on an older page: request the next page (each
+            // answer re-runs this effect, so paging converges to the row
+            // or to the end of history, which clears the target).
+            if has_more {
+                if let Some(before) = first {
+                    let session_id = app.read().active_session_id.clone().unwrap_or_default();
+                    bridge::send_body(ClientBody::LoadOlderMessages {
+                        session_id,
+                        before_message_id: before,
+                    });
+                }
+                return;
+            }
+            app.write().scroll_target = None;
+        }
         bridge::chat_after_render(SCROLLER_ID);
     });
 

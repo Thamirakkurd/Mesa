@@ -256,7 +256,7 @@ impl Session {
         } else {
             None
         };
-        let token = self.tag_table_gen(message_id, session_id, harness.as_str(), run_id);
+        let token = self.tag_table_gen(message_id, session_id, harness.as_str(), model_id, run_id);
         let run = HarnessRun {
             id: harness,
             message_id: message_id.to_owned(),
@@ -351,7 +351,7 @@ impl Session {
             max_iterations: self.tool_loop_cap,
             quota: self.quota_settings.clone(),
         };
-        let token = self.tag_table_gen(message_id, session_id, provider_id, run_id);
+        let token = self.tag_table_gen(message_id, session_id, provider_id, &request.model, run_id);
         let pilot = tool_workspace.as_ref().map(|_| self.shared.pilot());
         // Local seats pin the loopback base, load the resolved model file
         // and auto-start `llama-server` like single-agent chat turns.
@@ -389,9 +389,10 @@ impl Session {
         message_id: &str,
         session_id: &str,
         provider_id: &str,
+        model_id: &str,
         run_id: &str,
     ) -> tokio_util::sync::CancellationToken {
-        let token = self.insert_live_gen(message_id, session_id, provider_id);
+        let token = self.insert_live_gen(message_id, session_id, provider_id, model_id);
         if let Some(gen) = self.gens.get_mut(message_id) {
             gen.table_run_id = Some(run_id.to_owned());
         }
@@ -836,6 +837,11 @@ impl Session {
             created_at_ms: now_ms(),
             attachment_names: Vec::new(),
             tool_trace: Vec::new(),
+            cached_input_tokens: 0,
+            thinking_tokens: 0,
+            vision_images: 0,
+            usage_cost_micro_usd: 0,
+            usage_billing: String::new(),
         };
         self.conv(ConvCmd::InsertMessage(message.clone()));
         self.emit(DaemonBody::MessageCreated(message)).await;

@@ -61,6 +61,7 @@ pub fn SettingsSheet(mut app: Signal<AppModel>, mut overlay: Signal<Overlay>) ->
                 }
                 ShizukuPanel { app }
                 VoicePanel { app }
+                UsagePanel { app }
                 div { class: "menu-group",
                     button {
                         class: "mcp-settings-row",
@@ -683,6 +684,105 @@ fn KeyField(provider_id: String, configured: bool, mut key_input: Signal<String>
                             api_key: String::new(),
                         }),
                         "Clear"
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Usage & Quota: today / 7-day / total tokens with USD (`$`) estimates,
+/// cache hit rate, and per-provider / per-harness breakdowns. Refresh
+/// re-asks the daemon; the footer toggle persists on the daemon side.
+#[component]
+fn UsagePanel(app: Signal<AppModel>) -> Element {
+    let mut requested = use_signal(|| false);
+    use_effect(move || {
+        if !requested() {
+            requested.set(true);
+            bridge::send_body(ClientBody::RequestUsageSummary);
+        }
+    });
+    let summary = app.read().usage_summary.clone();
+    let footer_on = app.read().usage_footer_enabled;
+    let (today, week, total, hit, providers, harnesses) = match &summary {
+        Some(s) => (
+            crate::app_model::usage_bucket_line("Today", &s.today),
+            crate::app_model::usage_bucket_line("7-day", &s.last_7_days),
+            crate::app_model::usage_bucket_line("Total", &s.total),
+            s.total.cache_hit_percent(),
+            s.by_provider
+                .iter()
+                .map(|row| {
+                    format!(
+                        "{} — {} · {} turns",
+                        row.key,
+                        crate::app_model::format_usd(row.cost_micro_usd),
+                        row.turns
+                    )
+                })
+                .collect::<Vec<_>>(),
+            s.by_harness
+                .iter()
+                .map(|row| {
+                    format!(
+                        "{} — {} · {} turns",
+                        row.key,
+                        crate::app_model::format_usd(row.cost_micro_usd),
+                        row.turns
+                    )
+                })
+                .collect::<Vec<_>>(),
+        ),
+        None => (
+            "Today — loading…".to_owned(),
+            "7-day — loading…".to_owned(),
+            "Total — loading…".to_owned(),
+            0,
+            Vec::new(),
+            Vec::new(),
+        ),
+    };
+    rsx! {
+        div { class: "menu-group usage-panel",
+            div { class: "menu-group-title", "Usage & Quota" }
+            div { class: "usage-line", "{today}" }
+            div { class: "usage-line", "{week}" }
+            div { class: "usage-line", "{total}" }
+            div { class: "usage-line", "Cache hit {hit}%" }
+            if !providers.is_empty() {
+                div { class: "menu-group-title", "By provider" }
+                for line in providers {
+                    div { class: "usage-line", "{line}" }
+                }
+            }
+            if !harnesses.is_empty() {
+                div { class: "menu-group-title", "By harness" }
+                for line in harnesses {
+                    div { class: "usage-line", "{line}" }
+                }
+            }
+            div { class: "pill-row",
+                button {
+                    class: "btn ghost",
+                    r#type: "button",
+                    onclick: move |_| {
+                        bridge::send_body(ClientBody::RequestUsageSummary);
+                    },
+                    "Refresh"
+                }
+                button {
+                    class: "btn ghost",
+                    r#type: "button",
+                    onclick: move |_| {
+                        bridge::send_body(ClientBody::SetUsageFooter {
+                            enabled: !footer_on,
+                        });
+                    },
+                    if footer_on {
+                        "Per-turn footer: On"
+                    } else {
+                        "Per-turn footer: Off"
                     }
                 }
             }

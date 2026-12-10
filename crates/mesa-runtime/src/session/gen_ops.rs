@@ -4,11 +4,11 @@
 //! accumulates deltas, flushes them on the shared ~33 ms tick and writes the
 //! terminal row to SQLite through the FIFO writer thread.
 
-use mesa_core::{new_id, now_ms, MessageFinal};
+use mesa_core::{new_id, now_ms, Billing, MessageFinal, UsageEvent};
 use mesa_proto::{
     is_chat_provider, is_harness_provider, ChatMessage, DaemonBody, HarnessId, MessageRole,
-    MessageStatus, SessionSummary, StreamDelta, StreamFinished, TableSeatDelta, ThinkingLevel,
-    ToolCallDelta, ToolTraceCall, ToolTraceIteration, ToolTraceResult,
+    MessageStatus, MessageUsage, SessionSummary, StreamDelta, StreamFinished, TableSeatDelta,
+    ThinkingLevel, ToolCallDelta, ToolTraceCall, ToolTraceIteration, ToolTraceResult,
 };
 use tokio::sync::oneshot;
 use tokio::time::Instant;
@@ -143,6 +143,11 @@ impl Session {
             input_tokens: None,
             output_tokens: None,
             tool_trace: String::new(),
+            cached_input_tokens: 0,
+            thinking_tokens: 0,
+            vision_images: 0,
+            usage_cost_micro_usd: 0,
+            usage_billing: String::new(),
             at_ms: now_ms(),
         }));
         self.emit(DaemonBody::StreamFinished(StreamFinished {
@@ -153,6 +158,11 @@ impl Session {
             input_tokens: None,
             output_tokens: None,
             capped: false,
+            cached_input_tokens: None,
+            thinking_tokens: None,
+            vision_images: None,
+            usage_cost_micro_usd: 0,
+            usage_billing: String::new(),
         }))
         .await;
         self.drain_session(session_id).await;
@@ -232,6 +242,11 @@ impl Session {
                 .map(|row| row.name.clone())
                 .collect(),
             tool_trace: Vec::new(),
+            cached_input_tokens: 0,
+            thinking_tokens: 0,
+            vision_images: 0,
+            usage_cost_micro_usd: 0,
+            usage_billing: String::new(),
         };
         let assistant_id = new_id("msg");
         let assistant = ChatMessage {
@@ -247,6 +262,11 @@ impl Session {
             created_at_ms: at_ms,
             attachment_names: Vec::new(),
             tool_trace: Vec::new(),
+            cached_input_tokens: 0,
+            thinking_tokens: 0,
+            vision_images: 0,
+            usage_cost_micro_usd: 0,
+            usage_billing: String::new(),
         };
         self.conv(ConvCmd::InsertMessage(user.clone()));
         self.conv(ConvCmd::InsertMessage(assistant.clone()));
@@ -349,11 +369,13 @@ impl Session {
         message_id: &str,
         session_id: &str,
         provider_id: &str,
+        model_id: &str,
     ) -> CancellationToken {
         let token = CancellationToken::new();
         let gen = LiveGen {
             session_id: session_id.to_owned(),
             provider_id: provider_id.to_owned(),
+            model_id: model_id.to_owned(),
             prompt_hint: String::new(),
             checkpoint: None,
             section_run_id: None,
@@ -371,6 +393,9 @@ impl Session {
             token: token.clone(),
             input_tokens: None,
             output_tokens: None,
+            cached_input_tokens: 0,
+            thinking_tokens: 0,
+            vision_images: 0,
             last_checkpoint: Instant::now(),
             dirty: false,
         };
@@ -409,10 +434,24 @@ impl Session {
             .find(|turn| turn.role == MessageRole::User)
             .map_or(String::new(), |turn| turn.content.clone());
         let checkpoint = self.begin_checkpoint(message_id).await;
-        let token = self.insert_live_gen(message_id, session_id, &request.provider_id);
+        let vision_images = request
+            .attachments
+            .iter()
+            .filter(|item| {
+                item.kind == crate::attachments::AttachmentKind::Image
+                    || item.kind == crate::attachments::AttachmentKind::Screenshot
+            })
+            .count() as u32;
+        let token = self.insert_live_gen(
+            message_id,
+            session_id,
+            &request.provider_id,
+            &request.model,
+        );
         if let Some(gen) = self.gens.get_mut(message_id) {
             gen.prompt_hint = hint;
             gen.checkpoint = checkpoint;
+            gen.vision_images = vision_images;
         }
         // MCP execution needs the live pilot service; the schemas were only
         // offered when Shizuku was connected at dispatch time.
@@ -495,12 +534,20 @@ impl Session {
                 GenEventKind::Usage {
                     input_tokens,
                     output_tokens,
+                    cached_input_tokens,
+                    thinking_tokens,
                 } => {
                     if input_tokens.is_some() {
                         gen.input_tokens = input_tokens;
                     }
                     if output_tokens.is_some() {
                         gen.output_tokens = output_tokens;
+                    }
+                    if cached_input_tokens > 0 {
+                        gen.cached_input_tokens = cached_input_tokens;
+                    }
+                    if thinking_tokens > 0 {
+                        gen.thinking_tokens = thinking_tokens;
                     }
                     None
                 }
@@ -655,6 +702,46 @@ impl Session {
         }
     }
 
+    /// Price one finished turn and append its `usage_events` row when any
+    /// token accounting exists. Returns `(cost_micro_usd, billing)` for the
+    /// chat finalize path (message row + wire frames); the dollar cost is
+    /// only ever nonzero for metered API billing.
+    fn record_gen_usage(&self, gen: &LiveGen, message_id: &str) -> (u64, String) {
+        let input = u64::from(gen.input_tokens.unwrap_or(0));
+        let cached = u64::from(gen.cached_input_tokens);
+        let output = u64::from(gen.output_tokens.unwrap_or(0));
+        let thinking = u64::from(gen.thinking_tokens);
+        let vision = u64::from(gen.vision_images);
+        let harness = HarnessId::parse(&gen.provider_id)
+            .map(|id| id.as_str().to_owned())
+            .unwrap_or_else(|| "api".to_owned());
+        let billing = mesa_core::billing_for(&gen.provider_id, &harness, &gen.model_id);
+        let cost = if billing == Billing::Metered {
+            let rates = mesa_core::rates_for(&gen.model_id, Some(&self.pricing_overrides));
+            mesa_core::cost_micro(&rates, input, cached, output)
+        } else {
+            0
+        };
+        if input + cached + output + thinking + vision > 0 {
+            self.conv(ConvCmd::RecordUsage(UsageEvent {
+                message_id: message_id.to_owned(),
+                session_id: gen.session_id.clone(),
+                provider_id: gen.provider_id.clone(),
+                model_id: gen.model_id.clone(),
+                harness,
+                input_tokens: input,
+                cached_input_tokens: cached,
+                output_tokens: output,
+                thinking_tokens: thinking,
+                vision_images: vision,
+                cost_micro_usd: cost,
+                billing,
+                created_at_ms: now_ms(),
+            }));
+        }
+        (cost, billing.as_str().to_owned())
+    }
+
     /// Remove one live turn, flush its tail, persist and announce the status.
     pub(super) async fn finalize_gen(
         &mut self,
@@ -674,6 +761,9 @@ impl Session {
         // dispatch marked the service-wide atomic (API loop, harness and
         // bridge paths all share it); finalize consumes it exactly once.
         let pilot_left = gen.pilot_left_mesa || self.shared.pilot().pilot_left_mesa();
+        // Telemetry for every branch (chat finalize replays the returned
+        // `(cost, billing)` on the message row and the wire frames).
+        let (usage_cost, usage_billing) = self.record_gen_usage(&gen, message_id);
         if let Some(run_id) = table_run {
             let run_key = run_id.clone();
             let history = tool_history_lines(&gen);
@@ -747,16 +837,38 @@ impl Session {
             input_tokens: gen.input_tokens,
             output_tokens: gen.output_tokens,
             tool_trace,
+            cached_input_tokens: gen.cached_input_tokens,
+            thinking_tokens: gen.thinking_tokens,
+            vision_images: gen.vision_images,
+            usage_cost_micro_usd: usage_cost,
+            usage_billing: usage_billing.clone(),
             at_ms: now_ms(),
         }));
         self.emit(DaemonBody::StreamFinished(StreamFinished {
             session_id: session_id.clone(),
             message_id: message_id.to_owned(),
             status,
-            error_text,
+            error_text: error_text.clone(),
             input_tokens: gen.input_tokens,
             output_tokens: gen.output_tokens,
             capped: gen.tool_capped,
+            cached_input_tokens: Some(gen.cached_input_tokens),
+            thinking_tokens: Some(gen.thinking_tokens),
+            vision_images: Some(gen.vision_images),
+            usage_cost_micro_usd: usage_cost,
+            usage_billing: usage_billing.clone(),
+        }))
+        .await;
+        self.emit(DaemonBody::MessageUsage(MessageUsage {
+            message_id: message_id.to_owned(),
+            session_id: session_id.clone(),
+            input_tokens: gen.input_tokens.unwrap_or(0),
+            cached_input_tokens: gen.cached_input_tokens,
+            output_tokens: gen.output_tokens.unwrap_or(0),
+            thinking_tokens: gen.thinking_tokens,
+            vision_images: gen.vision_images,
+            cost_micro_usd: usage_cost,
+            billing: usage_billing,
         }))
         .await;
         // Even a stopped turn can leave edits worth diffing and reverting.
@@ -1075,6 +1187,11 @@ mod tests {
             created_at_ms: 1,
             attachment_names: Vec::new(),
             tool_trace: trace,
+            cached_input_tokens: 0,
+            thinking_tokens: 0,
+            vision_images: 0,
+            usage_cost_micro_usd: 0,
+            usage_billing: String::new(),
         }
     }
 
@@ -1082,6 +1199,7 @@ mod tests {
         LiveGen {
             session_id: "s1".to_owned(),
             provider_id: "anthropic".to_owned(),
+            model_id: "claude-test".to_owned(),
             prompt_hint: String::new(),
             checkpoint: None,
             section_run_id: None,
@@ -1099,6 +1217,9 @@ mod tests {
             token: tokio_util::sync::CancellationToken::new(),
             input_tokens: None,
             output_tokens: None,
+            cached_input_tokens: 0,
+            thinking_tokens: 0,
+            vision_images: 0,
             last_checkpoint: tokio::time::Instant::now(),
             dirty: false,
         }

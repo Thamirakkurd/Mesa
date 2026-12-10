@@ -246,7 +246,7 @@ mod tests {
         // asserted at the PilotService level with a mock runner; here
         // Shizuku is disconnected in the tempdir, so only the consume +
         // clear half runs).
-        let _token = session.insert_live_gen("msg-1", "ses-1", "anthropic");
+        let _token = session.insert_live_gen("msg-1", "ses-1", "anthropic", "claude-test");
         if let Some(gen) = session.gens.get_mut("msg-1") {
             gen.pilot_left_mesa = true;
         }
@@ -256,7 +256,7 @@ mod tests {
         assert_eq!(pilot_clears(&transport), 1);
 
         // A later turn that never left Mesa stays quiet.
-        let _token = session.insert_live_gen("msg-2", "ses-1", "anthropic");
+        let _token = session.insert_live_gen("msg-2", "ses-1", "anthropic", "claude-test");
         session
             .finalize_gen("msg-2", MessageStatus::Cancelled, None)
             .await;
@@ -264,7 +264,7 @@ mod tests {
 
         // The harness/bridge path: only the service atomic is marked.
         session.shared.pilot().mark_left_mesa();
-        let _token = session.insert_live_gen("msg-3", "ses-1", "cli-agy");
+        let _token = session.insert_live_gen("msg-3", "ses-1", "cli-agy", "default");
         session
             .finalize_gen("msg-3", MessageStatus::Error, None)
             .await;

@@ -478,6 +478,11 @@ fn insert_streaming_assistant(store: &mut SqliteStore) {
             created_at_ms: now_ms(),
             attachment_names: Vec::new(),
             tool_trace: Vec::new(),
+            cached_input_tokens: 0,
+            thinking_tokens: 0,
+            vision_images: 0,
+            usage_cost_micro_usd: 0,
+            usage_billing: String::new(),
         })
         .unwrap();
 }
@@ -496,6 +501,11 @@ fn finalize_with_trace(store: &mut SqliteStore, trace_json: &str) {
             input_tokens: Some(10),
             output_tokens: Some(5),
             tool_trace: trace_json.to_owned(),
+            cached_input_tokens: 0,
+            thinking_tokens: 0,
+            vision_images: 0,
+            usage_cost_micro_usd: 0,
+            usage_billing: String::new(),
             at_ms: now_ms(),
         })
         .unwrap();
@@ -617,4 +627,261 @@ fn tool_trace_json_round_trip_and_legacy_message_default() {
     let message: ChatMessage = serde_json::from_str(legacy).unwrap();
     assert!(message.tool_trace.is_empty());
     assert!(message.attachment_names.is_empty());
+}
+
+fn hist_session(id: &str, title: &str, at_ms: u64) -> SessionSummary {
+    use mesa_core::ThinkingLevel;
+
+    SessionSummary {
+        id: id.to_owned(),
+        title: title.to_owned(),
+        provider_id: "anthropic".to_owned(),
+        model_id: "claude-sonnet-5-5".to_owned(),
+        thinking_level: ThinkingLevel::Off,
+        created_at_ms: at_ms,
+        updated_at_ms: at_ms,
+        project_id: None,
+    }
+}
+
+fn hist_message(
+    id: &str,
+    session_id: &str,
+    role: mesa_core::MessageRole,
+    content: &str,
+    at_ms: u64,
+) -> mesa_core::ChatMessage {
+    mesa_core::ChatMessage {
+        id: id.to_owned(),
+        session_id: session_id.to_owned(),
+        role,
+        content: content.to_owned(),
+        thinking: String::new(),
+        status: mesa_core::MessageStatus::Complete,
+        error_text: None,
+        input_tokens: None,
+        output_tokens: None,
+        created_at_ms: at_ms,
+        attachment_names: Vec::new(),
+        tool_trace: Vec::new(),
+        cached_input_tokens: 0,
+        thinking_tokens: 0,
+        vision_images: 0,
+        usage_cost_micro_usd: 0,
+        usage_billing: String::new(),
+    }
+}
+
+#[test]
+fn schema_is_v17_and_search_tracks_updates_and_deletes() {
+    use mesa_core::MessageRole;
+
+    let mut store = SqliteStore::open_in_memory().unwrap();
+    assert_eq!(SCHEMA_VERSION, 17);
+    assert_eq!(store.schema_version().unwrap(), 17);
+    store.create_session(&hist_session("s-search", "Parser work", 10)).unwrap();
+    store
+        .insert_message(&hist_message(
+            "m-search-1",
+            "s-search",
+            MessageRole::Assistant,
+            "the quick parser handles tokens",
+            11,
+        ))
+        .unwrap();
+    store
+        .insert_message(&hist_message(
+            "m-search-2",
+            "s-search",
+            MessageRole::User,
+            "unrelated lunch plans",
+            12,
+        ))
+        .unwrap();
+    let hits = store.search_messages("parser", 50).unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].message_id, "m-search-1");
+    assert_eq!(hits[0].title, "Parser work");
+    assert!(hits[0].snippet.contains("[parser]"), "{}", hits[0].snippet);
+    // Streaming progress rewrites content: the trigger must follow.
+    store
+        .update_message_progress("m-search-1", "rewritten zebra content", "")
+        .unwrap();
+    assert!(store.search_messages("parser", 50).unwrap().is_empty());
+    let zebra = store.search_messages("zebra", 50).unwrap();
+    assert_eq!(zebra.len(), 1);
+    assert_eq!(zebra[0].message_id, "m-search-1");
+    // Deleting the session cascade-deletes the message and its FTS row.
+    store.delete_session("s-search").unwrap();
+    assert!(store.search_messages("zebra", 50).unwrap().is_empty());
+    assert!(store.search_messages("", 50).unwrap().is_empty());
+    assert!(store.search_messages("   ", 50).unwrap().is_empty());
+}
+
+#[test]
+fn fork_copies_turns_up_to_target_with_checkpoint() {
+    use mesa_core::{MessageRole, TurnCheckpointSummary};
+
+    let mut store = SqliteStore::open_in_memory().unwrap();
+    store.create_session(&hist_session("s-fork", "Branch me", 10)).unwrap();
+    store.insert_message(&hist_message("m-f1", "s-fork", MessageRole::User, "first", 11)).unwrap();
+    store
+        .insert_message(&hist_message("m-f2", "s-fork", MessageRole::Assistant, "second", 12))
+        .unwrap();
+    store.insert_message(&hist_message("m-f3", "s-fork", MessageRole::User, "third", 13)).unwrap();
+    store
+        .upsert_checkpoint(
+            &TurnCheckpointSummary {
+                message_id: "m-f2".to_owned(),
+                session_id: "s-fork".to_owned(),
+                files_changed: 2,
+                insertions: 10,
+                deletions: 3,
+                auto_commit_sha: "abc123".to_owned(),
+                reverted: false,
+            },
+            "s-fork",
+            "proj-1",
+            "pre-ref",
+            "post-ref",
+            12,
+        )
+        .unwrap();
+    let fork_id = store.fork_session("m-f2").unwrap().expect("fork id");
+    assert_ne!(fork_id, "s-fork");
+    let fork = store.get_session(&fork_id).unwrap().expect("fork session");
+    assert_eq!(fork.title, "Branch me (fork)");
+    assert_eq!(fork.provider_id, "anthropic");
+    let messages = store.all_messages(&fork_id).unwrap();
+    assert_eq!(messages.len(), 2);
+    assert_eq!(messages[0].content, "first");
+    assert_eq!(messages[1].content, "second");
+    assert!(messages.iter().all(|m| m.id != "m-f1" && m.id != "m-f2"));
+    assert!(messages.iter().all(|m| m.session_id == fork_id));
+    // Checkpoint copied onto the forked copy of m-f2, original untouched.
+    let copied_id = messages[1].id.clone();
+    let copied = store
+        .get_checkpoint(&copied_id)
+        .unwrap()
+        .expect("checkpoint copied");
+    assert_eq!(copied.auto_commit_sha, "abc123");
+    assert_eq!(copied.files_changed, 2);
+    let original = store.get_checkpoint("m-f2").unwrap().expect("original kept");
+    assert_eq!(original.session_id, "s-fork");
+    // The original session still holds all three turns.
+    assert_eq!(store.all_messages("s-fork").unwrap().len(), 3);
+    // Forked messages are searchable under the branch session.
+    let hits = store.search_messages("second", 50).unwrap();
+    assert!(hits.iter().any(|h| h.session_id == fork_id));
+    assert!(store.fork_session("no-such-message").unwrap().is_none());
+}
+
+#[test]
+fn usage_events_rollup_and_message_usage_round_trip() {
+    use mesa_core::{
+        billing_for, cost_micro, format_usd, Billing, MessageFinal, MessageRole, MessageStatus,
+        UsageEvent,
+    };
+
+    let mut store = SqliteStore::open_in_memory().unwrap();
+    store.create_session(&hist_session("s-usage", "Metered", 10)).unwrap();
+    store
+        .insert_message(&hist_message("m-u1", "s-usage", MessageRole::Assistant, "hi", 11))
+        .unwrap();
+    // Finalize persists the denormalized footer columns.
+    store
+        .finalize_message(&MessageFinal {
+            id: "m-u1".to_owned(),
+            content: "hi".to_owned(),
+            thinking: String::new(),
+            status: MessageStatus::Complete,
+            error_text: None,
+            input_tokens: Some(1500),
+            output_tokens: Some(200),
+            tool_trace: String::new(),
+            cached_input_tokens: 500,
+            thinking_tokens: 40,
+            vision_images: 1,
+            usage_cost_micro_usd: 6150,
+            usage_billing: "metered".to_owned(),
+            at_ms: 12,
+        })
+        .unwrap();
+    let usage = store.message_usage("m-u1").unwrap().expect("usage row");
+    assert_eq!(usage.input_tokens, 1500);
+    assert_eq!(usage.cached_input_tokens, 500);
+    assert_eq!(usage.thinking_tokens, 40);
+    assert_eq!(usage.vision_images, 1);
+    assert_eq!(usage.cost_micro_usd, 6150);
+    assert_eq!(usage.billing, "metered");
+    let loaded = store.latest_messages("s-usage", 10).unwrap().messages;
+    assert_eq!(loaded[0].cached_input_tokens, 500);
+    assert_eq!(loaded[0].usage_cost_micro_usd, 6150);
+    // Ledger + rollup windows (windows are UTC days around `now`).
+    let day = 86_400_000_u64;
+    let now = 100 * day + 3_600_000;
+    for (message_id, at_ms, cost, provider, harness, billing) in [
+        ("m-u1", now - 1_000, 6150, "anthropic", "api", Billing::Metered),
+        ("m-u2", now - day, 100, "openai", "api", Billing::Metered),
+        ("m-u3", now - 9 * day, 0, "cli-agy", "agy", Billing::Subscription),
+    ] {
+        store
+            .record_usage(&UsageEvent {
+                message_id: message_id.to_owned(),
+                session_id: "s-usage".to_owned(),
+                provider_id: provider.to_owned(),
+                model_id: "m".to_owned(),
+                harness: harness.to_owned(),
+                input_tokens: 1500,
+                cached_input_tokens: 500,
+                output_tokens: 200,
+                thinking_tokens: 0,
+                vision_images: 0,
+                cost_micro_usd: cost,
+                billing,
+                created_at_ms: at_ms,
+            })
+            .unwrap();
+    }
+    let summary = store.usage_summary(now).unwrap();
+    assert_eq!(summary.today.turns, 1);
+    assert_eq!(summary.today.cost_micro_usd, 6150);
+    assert_eq!(summary.last_7_days.turns, 2);
+    assert_eq!(summary.total.turns, 3);
+    assert_eq!(summary.total.cache_hit_percent(), 33);
+    assert_eq!(summary.by_provider[0].key, "anthropic");
+    assert!(summary.by_harness.iter().any(|row| row.key == "agy"));
+    // Pricing primitives agree with the persisted numbers.
+    let rates = mesa_core::rates_for("claude-sonnet-5-5", None);
+    assert_eq!(cost_micro(&rates, 1500, 500, 200), 6150);
+    assert_eq!(format_usd(6150), "$0.0061");
+    assert_eq!(billing_for("cli-claude", "", "x"), Billing::Subscription);
+    assert_eq!(billing_for("local-gguf", "", "x.gguf"), Billing::Local);
+    assert_eq!(billing_for("custom", "", "m:free"), Billing::Free);
+}
+
+#[test]
+fn export_data_feeds_markdown_export() {
+    use mesa_core::MessageRole;
+
+    let mut store = SqliteStore::open_in_memory().unwrap();
+    store.create_session(&hist_session("s-exp", "Export Me!", 10)).unwrap();
+    store
+        .insert_message(&hist_message("m-e1", "s-exp", MessageRole::User, "question", 11))
+        .unwrap();
+    store
+        .insert_message(&hist_message("m-e2", "s-exp", MessageRole::Assistant, "answer", 12))
+        .unwrap();
+    let data = store.export_data("s-exp").unwrap().expect("export data");
+    let markdown = mesa_core::export_markdown(
+        &data.session,
+        &data.messages,
+        &data.sectioned_runs,
+        &data.table_runs,
+    );
+    assert!(markdown.starts_with("# Export Me!\n"));
+    assert!(markdown.contains("**User**\n\nquestion"));
+    assert!(markdown.contains("**Assistant (claude-sonnet-5-5)**\n\nanswer"));
+    assert_eq!(mesa_core::export_slug("Export Me!"), "export-me");
+    assert!(store.export_data("missing").unwrap().is_none());
 }

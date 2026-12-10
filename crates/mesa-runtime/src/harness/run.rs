@@ -496,6 +496,8 @@ fn finish(run: &HarnessRun, outcome: Outcome, stderr: &str) {
             GenEventKind::Usage {
                 input_tokens: outcome.input,
                 output_tokens: outcome.output,
+                cached_input_tokens: 0,
+                thinking_tokens: 0,
             },
         );
     }

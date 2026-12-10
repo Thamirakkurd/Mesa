@@ -186,12 +186,17 @@ fn usage_event(value: &Value) -> Option<StreamEvent> {
     let usage = value.get("usage").filter(|usage| !usage.is_null())?;
     let input = token_u32(usage, "prompt_tokens");
     let output = token_u32(usage, "completion_tokens");
-    if input.is_none() && output.is_none() {
+    let cached = token_u32(&usage["prompt_tokens_details"], "cached_tokens").unwrap_or(0);
+    let thinking =
+        token_u32(&usage["completion_tokens_details"], "reasoning_tokens").unwrap_or(0);
+    if input.is_none() && output.is_none() && cached == 0 && thinking == 0 {
         return None;
     }
     Some(StreamEvent::Usage {
         input_tokens: input,
         output_tokens: output,
+        cached_input_tokens: cached,
+        thinking_tokens: thinking,
     })
 }
 
@@ -403,6 +408,8 @@ mod tests {
             vec![StreamEvent::Usage {
                 input_tokens: Some(7),
                 output_tokens: Some(9),
+                cached_input_tokens: 0,
+                thinking_tokens: 0,
             }]
         );
     }
@@ -528,4 +535,20 @@ mod tests {
         let empty = r#"{"choices":[{"delta":{"content":""}}]}"#;
         assert!(parser.on_event(&ev(empty)).is_empty());
     }
+
+    #[test]
+    fn openai_usage_reads_cached_and_reasoning_details() {
+        let mut parser = OpenAiParser::default();
+        let data = r#"{"choices":[],"usage":{"prompt_tokens":20,"completion_tokens":9,"prompt_tokens_details":{"cached_tokens":6},"completion_tokens_details":{"reasoning_tokens":4}}}"#;
+        assert_eq!(
+            parser.on_event(&ev(data)),
+            vec![StreamEvent::Usage {
+                input_tokens: Some(20),
+                output_tokens: Some(9),
+                cached_input_tokens: 6,
+                thinking_tokens: 4,
+            }]
+        );
+    }
+
 }

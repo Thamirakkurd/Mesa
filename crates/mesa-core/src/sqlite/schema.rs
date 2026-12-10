@@ -344,15 +344,26 @@ pub const INSERT_MESSAGE: &str = concat!(
 
 pub const SELECT_LATEST_MESSAGES: &str = concat!(
     "SELECT id,session_id,role,content,thinking,status,error_text,",
-    "input_tokens,output_tokens,created_at_ms,attachment_names,tool_trace FROM messages ",
+    "input_tokens,output_tokens,created_at_ms,attachment_names,tool_trace,",
+    "cached_input_tokens,thinking_tokens,vision_images,usage_cost_micro_usd,usage_billing ",
+    "FROM messages ",
     "WHERE session_id=?1 ORDER BY created_at_ms DESC, rowid DESC LIMIT ?2",
 );
 
 pub const SELECT_MESSAGES_BEFORE: &str = concat!(
     "SELECT id,session_id,role,content,thinking,status,error_text,",
-    "input_tokens,output_tokens,created_at_ms,attachment_names,tool_trace FROM messages ",
+    "input_tokens,output_tokens,created_at_ms,attachment_names,tool_trace,",
+    "cached_input_tokens,thinking_tokens,vision_images,usage_cost_micro_usd,usage_billing ",
+    "FROM messages ",
     "WHERE session_id=?1 AND (created_at_ms < ?2 OR (created_at_ms = ?2 AND rowid < ?3)) ",
     "ORDER BY created_at_ms DESC, rowid DESC LIMIT ?4",
+);
+
+pub const SELECT_ALL_MESSAGES: &str = concat!(
+    "SELECT id,session_id,role,content,thinking,status,error_text,",
+    "input_tokens,output_tokens,created_at_ms,attachment_names,tool_trace,",
+    "cached_input_tokens,thinking_tokens,vision_images,usage_cost_micro_usd,usage_billing ",
+    "FROM messages WHERE session_id=?1 ORDER BY created_at_ms ASC, rowid ASC",
 );
 
 pub const SELECT_MESSAGE_ANCHOR: &str =
@@ -363,7 +374,9 @@ pub const UPDATE_MESSAGE_PROGRESS: &str =
 
 pub const FINALIZE_MESSAGE: &str = concat!(
     "UPDATE messages SET content=?2, thinking=?3, status=?4, ",
-    "error_text=?5, input_tokens=?6, output_tokens=?7, tool_trace=?8 WHERE id=?1",
+    "error_text=?5, input_tokens=?6, output_tokens=?7, tool_trace=?8, ",
+    "cached_input_tokens=?9, thinking_tokens=?10, vision_images=?11, ",
+    "usage_cost_micro_usd=?12, usage_billing=?13 WHERE id=?1",
 );
 
 pub const TOUCH_SESSION_UPDATED: &str =
@@ -606,6 +619,114 @@ pub const MIGRATION_V14: &str = concat!(
 /// V12's `attachment_names` and V13's settings columns.
 pub const MIGRATION_V15: &str =
     "-- messages.tool_trace column is added idempotently by the migrator.\n";
+
+/// Idempotent V16 migration: per-turn usage telemetry.
+///
+/// The five `messages` columns (`cached_input_tokens`, `thinking_tokens`,
+/// `vision_images`, `usage_cost_micro_usd`, `usage_billing`) are added by
+/// the migrator only when missing; the `usage_events` append-only ledger
+/// and its `created_at_ms` index are created here.
+pub const MIGRATION_V16: &str = r#"
+CREATE TABLE IF NOT EXISTS usage_events(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  message_id TEXT NOT NULL,
+  session_id TEXT NOT NULL,
+  provider_id TEXT NOT NULL DEFAULT '',
+  model_id TEXT NOT NULL DEFAULT '',
+  harness TEXT NOT NULL DEFAULT '',
+  input_tokens INTEGER NOT NULL DEFAULT 0,
+  cached_input_tokens INTEGER NOT NULL DEFAULT 0,
+  output_tokens INTEGER NOT NULL DEFAULT 0,
+  thinking_tokens INTEGER NOT NULL DEFAULT 0,
+  vision_images INTEGER NOT NULL DEFAULT 0,
+  cost_micro_usd INTEGER NOT NULL DEFAULT 0,
+  billing TEXT NOT NULL DEFAULT 'metered' CHECK(billing IN (
+    'metered','free','local','subscription'
+  )),
+  created_at_ms INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS usage_events_created ON usage_events(created_at_ms);
+"#;
+
+pub const INSERT_USAGE_EVENT: &str = concat!(
+    "INSERT INTO usage_events(message_id,session_id,provider_id,model_id,harness,",
+    "input_tokens,cached_input_tokens,output_tokens,thinking_tokens,vision_images,",
+    "cost_micro_usd,billing,created_at_ms) ",
+    "VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)",
+);
+
+pub const SELECT_USAGE_EVENTS: &str = concat!(
+    "SELECT message_id,session_id,provider_id,model_id,harness,",
+    "input_tokens,cached_input_tokens,output_tokens,thinking_tokens,vision_images,",
+    "cost_micro_usd,billing,created_at_ms FROM usage_events ORDER BY created_at_ms ASC, id ASC",
+);
+
+pub const SELECT_MESSAGE_USAGE: &str = concat!(
+    "SELECT session_id,input_tokens,cached_input_tokens,output_tokens,",
+    "thinking_tokens,vision_images,usage_cost_micro_usd,usage_billing ",
+    "FROM messages WHERE id=?1"
+);
+
+/// Idempotent V17 migration: FTS5 full-text index over `messages.content`
+/// (session/message ids stored unindexed) kept current by insert, update
+/// and delete triggers, plus a full backfill rebuild so replaying the
+/// migration over an indexed file can never duplicate rows. The migrator
+/// probes FTS5 support first and falls back to `LIKE` search (recording
+/// `fts_available=false` in `app_meta`) when the module is unavailable.
+pub const MIGRATION_V17: &str = r#"
+CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
+  content,
+  session_id UNINDEXED,
+  message_id UNINDEXED,
+  tokenize='unicode61'
+);
+CREATE TRIGGER IF NOT EXISTS messages_fts_ai AFTER INSERT ON messages BEGIN
+  INSERT INTO messages_fts(rowid,content,session_id,message_id)
+  VALUES(NEW.rowid,NEW.content,NEW.session_id,NEW.id);
+END;
+CREATE TRIGGER IF NOT EXISTS messages_fts_au AFTER UPDATE OF content ON messages BEGIN
+  UPDATE messages_fts SET content=NEW.content WHERE rowid=OLD.rowid;
+END;
+CREATE TRIGGER IF NOT EXISTS messages_fts_ad AFTER DELETE ON messages BEGIN
+  DELETE FROM messages_fts WHERE rowid=OLD.rowid;
+END;
+DELETE FROM messages_fts;
+INSERT INTO messages_fts(rowid,content,session_id,message_id)
+  SELECT rowid,content,session_id,id FROM messages;
+"#;
+
+pub const SELECT_FTS_HITS: &str = concat!(
+    "SELECT f.session_id,f.message_id,s.title,",
+    "snippet(messages_fts,0,'[',']','…',12) ",
+    "FROM messages_fts f JOIN sessions s ON s.id=f.session_id ",
+    "WHERE messages_fts MATCH ?1 ORDER BY f.rowid DESC LIMIT ?2",
+);
+
+pub const SELECT_MESSAGE_FOR_FORK: &str = concat!(
+    "SELECT session_id,created_at_ms,rowid FROM messages WHERE id=?1"
+);
+
+pub const SELECT_FORK_MESSAGES: &str = concat!(
+    "SELECT id,session_id,role,content,thinking,status,error_text,",
+    "input_tokens,output_tokens,created_at_ms,attachment_names,tool_trace,",
+    "cached_input_tokens,thinking_tokens,vision_images,usage_cost_micro_usd,usage_billing ",
+    "FROM messages WHERE session_id=?1 ",
+    "AND (created_at_ms < ?2 OR (created_at_ms = ?2 AND rowid <= ?3)) ",
+    "ORDER BY created_at_ms ASC, rowid ASC"
+);
+
+pub const INSERT_FORK_MESSAGE: &str = concat!(
+    "INSERT INTO messages(id,session_id,role,content,thinking,status,error_text,",
+    "input_tokens,output_tokens,created_at_ms,attachment_names,tool_trace,",
+    "cached_input_tokens,thinking_tokens,vision_images,usage_cost_micro_usd,usage_billing) ",
+    "VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)",
+);
+
+pub const SELECT_FORK_CHECKPOINTS: &str = concat!(
+    "SELECT message_id,session_id,project_id,pre_ref,post_ref,auto_commit_sha,",
+    "files_changed,insertions,deletions,reverted,created_at_ms FROM turn_checkpoints ",
+    "WHERE message_id=?1"
+);
 
 pub const UPSERT_TABLE_RUN: &str = concat!(
     "INSERT INTO table_runs(id,session_id,prompt,chair_provider_id,chair_model_id,",

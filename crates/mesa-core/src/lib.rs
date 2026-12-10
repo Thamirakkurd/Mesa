@@ -8,7 +8,9 @@ mod backend;
 mod clock;
 mod conversation;
 mod error;
+mod export;
 mod ids;
+mod pricing;
 mod proc_event;
 mod run;
 mod sqlite;
@@ -17,16 +19,23 @@ mod store;
 pub use backend::{AgentBackend, AgentEvent, BackendError, EventStream, RunHandle, RunRequest};
 pub use clock::now_ms;
 pub use conversation::{
-    AppData, AppearanceMode, ChatMessage, ConversationStore, HarnessModelEntry, HarnessPrefRow,
-    McpEnvEntry, McpServerConfig, McpTestResult, McpTransport, MessageFinal, MessagePageData,
-    MessageRole, MessageStatus, ProjectSummary, ProviderConfig, SectionSummary,
-    SectionedRunSummary, SectionedSettings, SessionSummary, SkillRow, TableRunStatus,
-    TableRunSummary, TableSeatRef, TableSeatStatus, TableSeatSummary, ThinkingLevel,
-    TurnCheckpointSummary, INTERRUPTED_TEXT,
+    AppData, AppearanceMode, ChatMessage, ConversationStore, ExportData, HarnessModelEntry,
+    HarnessPrefRow, McpEnvEntry, McpServerConfig, McpTestResult, McpTransport, MessageFinal,
+    MessagePageData, MessageRole, MessageStatus, MessageUsage, ProjectSummary, ProviderConfig,
+    SearchHit, SectionSummary, SectionedRunSummary, SectionedSettings, SessionSummary, SkillRow,
+    TableRunStatus, TableRunSummary, TableSeatRef, TableSeatStatus, TableSeatSummary,
+    ThinkingLevel, TurnCheckpointSummary, UsageBucket, UsageEvent, UsageSummary,
+    INTERRUPTED_TEXT,
+};
+pub use export::{export_markdown, export_slug};
+pub use pricing::{
+    billing_for, cost_micro, format_usd, rates_for, Billing, RateCard, DEFAULT_RATES,
 };
 pub use error::StoreError;
 pub use ids::new_id;
 pub use proc_event::{proc_kind_as_str, proc_kind_from_str, ProcEvent, ProcEventKind};
 pub use run::{can_transition, status_as_str, status_from_str, RunId, RunStatus, Transition};
+pub use sqlite::search::fts_query;
+pub use sqlite::usage::usage_rollup;
 pub use sqlite::{tail_on_char_boundary, verify_sqlite_file, SqliteStore, SCHEMA_VERSION};
 pub use store::{Store, SNAPSHOT_MAX_RUNS, SNAPSHOT_TEXT_TAIL_BYTES};

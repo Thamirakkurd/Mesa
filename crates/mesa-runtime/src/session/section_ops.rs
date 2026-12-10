@@ -965,7 +965,12 @@ impl Session {
         model_override: Option<pipeline::ModelRef>,
     ) {
         let section_id = job.row.id.clone();
-        let token = self.insert_live_gen(&section_id, &context.session_id, &job.row.provider_id);
+        let token = self.insert_live_gen(
+            &section_id,
+            &context.session_id,
+            &job.row.provider_id,
+            &job.row.model_id,
+        );
         if let Some(gen) = self.gens.get_mut(&section_id) {
             gen.section_run_id = Some(job.row.run_id.clone());
             gen.prompt_hint = job.row.title.clone();

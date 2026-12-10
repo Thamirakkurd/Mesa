@@ -7,21 +7,26 @@
 //! adds per-turn Git checkpoints, V11 adds parallel sectioned runs, V12
 //! adds the `xhigh` thinking tier plus persisted sectioned settings, V13
 //! adds the Orchestrator Mode pipeline controls to those settings, V14
-//! adds Table Mode runs and seats and V15 adds the persisted tool trace.
+//! adds Table Mode runs and seats, V15 adds the persisted tool trace, V16
+//! adds per-turn usage telemetry and V17 adds the FTS5 message index
+//! (with a recorded `LIKE`-search fallback when FTS5 is unavailable).
 
-use rusqlite::{Connection, OptionalExtension, Transaction};
+use rusqlite::{params, Connection, OptionalExtension, Transaction};
 
 use crate::error::StoreError;
 
 use super::schema::{
     MIGRATION_V1, MIGRATION_V10, MIGRATION_V11, MIGRATION_V12, MIGRATION_V13, MIGRATION_V14,
-    MIGRATION_V15, MIGRATION_V2, MIGRATION_V3, MIGRATION_V4, MIGRATION_V5, MIGRATION_V6,
-    MIGRATION_V7, MIGRATION_V8, MIGRATION_V9,
+    MIGRATION_V15, MIGRATION_V16, MIGRATION_V17, MIGRATION_V2, MIGRATION_V3, MIGRATION_V4,
+    MIGRATION_V5, MIGRATION_V6, MIGRATION_V7, MIGRATION_V8, MIGRATION_V9, UPSERT_META,
 };
 use super::SqliteStore;
 
 /// Current on-disk schema version.
-pub const SCHEMA_VERSION: i64 = 15;
+pub const SCHEMA_VERSION: i64 = 17;
+
+/// `app_meta` key recording whether the V17 FTS5 index was created.
+const FTS_AVAILABLE_KEY: &str = "fts_available";
 
 /// Read the persisted `user_version`, treating a missing value as `0`.
 fn user_version(conn: &Connection) -> Result<i64, StoreError> {
@@ -54,6 +59,8 @@ pub(super) fn migrate(conn: &Connection) -> Result<(), StoreError> {
         (13_i64, MIGRATION_V13),
         (14_i64, MIGRATION_V14),
         (15_i64, MIGRATION_V15),
+        (16_i64, MIGRATION_V16),
+        (17_i64, MIGRATION_V17),
     ] {
         if user_version(conn)? < version {
             // V12 rebuilds `sessions`, which `messages` references: disabling
@@ -62,8 +69,14 @@ pub(super) fn migrate(conn: &Connection) -> Result<(), StoreError> {
             if version == 12 {
                 conn.pragma_update(None, "foreign_keys", "OFF")?;
             }
+            // V17 needs FTS5 from the bundled SQLite; probe once so a build
+            // without the module records the fallback instead of failing
+            // every open on the CREATE VIRTUAL TABLE.
+            let fts_ready = version != 17 || fts5_available(conn);
             let tx = conn.unchecked_transaction()?;
-            tx.execute_batch(sql)?;
+            if fts_ready {
+                tx.execute_batch(sql)?;
+            }
             if version == 10 {
                 add_auto_commit_column(&tx)?;
             }
@@ -76,6 +89,12 @@ pub(super) fn migrate(conn: &Connection) -> Result<(), StoreError> {
             if version == 15 {
                 add_tool_trace_column(&tx)?;
             }
+            if version == 16 {
+                add_usage_columns(&tx)?;
+            }
+            if version == 17 {
+                record_fts_availability(&tx, fts_ready)?;
+            }
             tx.pragma_update(None, "user_version", version)?;
             tx.commit()?;
             if version == 12 {
@@ -83,6 +102,37 @@ pub(super) fn migrate(conn: &Connection) -> Result<(), StoreError> {
                 verify_foreign_keys(conn)?;
             }
         }
+    }
+    Ok(())
+}
+
+/// Whether this SQLite build can create an FTS5 virtual table (probed on a
+/// throwaway temp table so the real schema is never touched by the check).
+fn fts5_available(conn: &Connection) -> bool {
+    let created = conn
+        .execute("CREATE VIRTUAL TABLE temp.mesa_fts_probe USING fts5(x)", [])
+        .is_ok();
+    if created {
+        let _ = conn.execute("DROP TABLE IF EXISTS temp.mesa_fts_probe", []);
+    }
+    created
+}
+
+/// Record the V17 outcome in `app_meta` (`fts_available` = `1`/`0`) when the
+/// meta table exists, so search can fall back to `LIKE` without re-probing.
+fn record_fts_availability(tx: &Transaction<'_>, available: bool) -> Result<(), StoreError> {
+    let meta_present: Option<i64> = tx
+        .query_row(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='app_meta'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if meta_present.is_some() {
+        tx.execute(
+            UPSERT_META,
+            params![FTS_AVAILABLE_KEY, if available { "1" } else { "0" }],
+        )?;
     }
     Ok(())
 }
@@ -163,6 +213,58 @@ fn add_tool_trace_column(tx: &Transaction<'_>) -> Result<(), StoreError> {
             "ALTER TABLE messages ADD COLUMN tool_trace TEXT NOT NULL DEFAULT ''",
             [],
         )?;
+    }
+    Ok(())
+}
+
+/// Add V16's `messages` usage columns, each only when actually missing, so
+/// replaying a newer file (for example after a test rewinds `user_version`)
+/// cannot fail on a duplicate column. A minimal database without a
+/// `messages` table has nothing to add the columns to.
+fn add_usage_columns(tx: &Transaction<'_>) -> Result<(), StoreError> {
+    let table_present: Option<i64> = tx
+        .query_row(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='messages'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if table_present.is_none() {
+        return Ok(());
+    }
+    let columns: [(&str, &str); 5] = [
+        (
+            "cached_input_tokens",
+            "ALTER TABLE messages ADD COLUMN cached_input_tokens INTEGER NOT NULL DEFAULT 0",
+        ),
+        (
+            "thinking_tokens",
+            "ALTER TABLE messages ADD COLUMN thinking_tokens INTEGER NOT NULL DEFAULT 0",
+        ),
+        (
+            "vision_images",
+            "ALTER TABLE messages ADD COLUMN vision_images INTEGER NOT NULL DEFAULT 0",
+        ),
+        (
+            "usage_cost_micro_usd",
+            "ALTER TABLE messages ADD COLUMN usage_cost_micro_usd INTEGER NOT NULL DEFAULT 0",
+        ),
+        (
+            "usage_billing",
+            "ALTER TABLE messages ADD COLUMN usage_billing TEXT NOT NULL DEFAULT ''",
+        ),
+    ];
+    let mut statement = tx.prepare("SELECT name FROM pragma_table_info('messages')")?;
+    let names = statement.query_map([], |row| row.get::<_, String>(0))?;
+    let mut present: Vec<String> = Vec::new();
+    for name in names {
+        present.push(name?);
+    }
+    drop(statement);
+    for (name, ddl) in columns {
+        if !present.iter().any(|column| column == name) {
+            tx.execute(ddl, [])?;
+        }
     }
     Ok(())
 }
@@ -300,5 +402,61 @@ impl SqliteStore {
     /// Persisted `PRAGMA user_version` of the underlying database.
     pub fn schema_version(&self) -> Result<i64, StoreError> {
         user_version(&self.conn)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Simulate a genuine V14 file (no V16 columns/ledger, no V17 index),
+    /// then prove the V15→V17 replay lands intact with search working.
+    #[test]
+    fn v14_file_replays_through_v17() {
+        let conn = Connection::open_in_memory().expect("conn");
+        conn.pragma_update(None, "foreign_keys", "ON").expect("fk");
+        migrate(&conn).expect("migrate to v17");
+        assert_eq!(user_version(&conn).expect("version"), SCHEMA_VERSION);
+        conn.execute_batch(
+            "INSERT INTO sessions(id,title,provider_id,model_id,thinking_level,\
+             created_at_ms,updated_at_ms) VALUES('s1','T','anthropic','m','off',1,1); \
+             INSERT INTO messages(id,session_id,role,content,thinking,status,created_at_ms) \
+             VALUES('m1','s1','user','hello parser world','',  'complete',2);",
+        )
+        .expect("seed");
+        conn.execute_batch(
+            "DROP TRIGGER IF EXISTS messages_fts_ai; \
+             DROP TRIGGER IF EXISTS messages_fts_au; \
+             DROP TRIGGER IF EXISTS messages_fts_ad; \
+             DROP TABLE IF EXISTS messages_fts; \
+             DROP TABLE IF EXISTS usage_events; \
+             ALTER TABLE messages DROP COLUMN cached_input_tokens; \
+             ALTER TABLE messages DROP COLUMN thinking_tokens; \
+             ALTER TABLE messages DROP COLUMN vision_images; \
+             ALTER TABLE messages DROP COLUMN usage_cost_micro_usd; \
+             ALTER TABLE messages DROP COLUMN usage_billing;",
+        )
+        .expect("downgrade to v14 shape");
+        conn.pragma_update(None, "user_version", 14).expect("rewind");
+        migrate(&conn).expect("replay v15-v17");
+        assert_eq!(user_version(&conn).expect("version"), 17);
+        let hits: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM messages_fts WHERE messages_fts MATCH '\"parser\"*'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("fts survives replay");
+        assert_eq!(hits, 1);
+        let cached: i64 = conn
+            .query_row("SELECT cached_input_tokens FROM messages WHERE id='m1'", [], |row| {
+                row.get(0)
+            })
+            .expect("v16 column backfilled");
+        assert_eq!(cached, 0);
+        // A second replay over the finished file stays a no-op.
+        conn.pragma_update(None, "user_version", 14).expect("rewind again");
+        migrate(&conn).expect("idempotent replay");
+        assert_eq!(user_version(&conn).expect("version"), 17);
     }
 }

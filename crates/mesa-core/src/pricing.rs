@@ -1,0 +1,247 @@
+//! USD rate cards and billing classification for token telemetry.
+//!
+//! Rates are micro-USD per 1M tokens from a deterministic prefix table
+//! ([`DEFAULT_RATES`], most-specific prefix first) with user overrides from
+//! the `pricing_overrides` `app_meta` JSON object (`{"<prefix>":[in,cached,out]}`).
+//! `input_tokens` passed to [`cost_micro`] is the *total* prompt count
+//! including cached reads (providers report it that way, or the runtime
+//! normalizes Anthropic's split counts), so cached tokens are priced at the
+//! cached rate instead of the input rate — never double-counted.
+
+/// Per-1M-token rates in micro-USD (`$1` = `1_000_000`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RateCard {
+    pub input: u64,
+    pub cached_input: u64,
+    pub output: u64,
+}
+
+/// How one turn is billed; persisted as the lowercase [`Billing::as_str`] in
+/// `usage_events.billing` and replayed on `ChatMessage::usage_billing`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum Billing {
+    /// Metered API usage priced from the rate card.
+    #[default]
+    Metered,
+    /// Free-tier model (provider model id carries the `:free` suffix).
+    Free,
+    /// On-device GGUF runtime (`local-gguf` provider).
+    Local,
+    /// Hosted CLI harness (agy/claude/dsh) on the user's subscription.
+    Subscription,
+}
+
+impl Billing {
+    /// Stable lowercase value stored in SQLite and sent on the wire.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Metered => "metered",
+            Self::Free => "free",
+            Self::Local => "local",
+            Self::Subscription => "subscription",
+        }
+    }
+
+    /// Parse a persisted value, defaulting to `Metered` for unknown input.
+    pub fn parse(value: &str) -> Self {
+        match value.trim() {
+            "free" => Self::Free,
+            "local" => Self::Local,
+            "subscription" => Self::Subscription,
+            _ => Self::Metered,
+        }
+    }
+}
+
+/// Classify one turn's billing from its provider, harness and model ids.
+///
+/// CLI harnesses (`cli-agy`/`cli-claude`/`cli-deepseek`, or a bare harness
+/// name) are subscription, `local-gguf` is local, and any model id ending in
+/// `:free` (OpenRouter's free tier) is free; everything else is metered.
+pub fn billing_for(provider_id: &str, harness: &str, model_id: &str) -> Billing {
+    let provider = provider_id.trim().to_ascii_lowercase();
+    let harness = harness.trim().to_ascii_lowercase();
+    if provider == mesa_proto::LOCAL_GGUF_PROVIDER_ID {
+        return Billing::Local;
+    }
+    let is_harness = mesa_proto::is_harness_provider(&provider)
+        || mesa_proto::HarnessId::parse(&harness).is_some()
+        || mesa_proto::HarnessId::parse(&provider).is_some();
+    if is_harness {
+        return Billing::Subscription;
+    }
+    if model_id.trim().to_ascii_lowercase().ends_with(":free") {
+        return Billing::Free;
+    }
+    Billing::Metered
+}
+
+/// Default rate prefixes in match order (longest/most-specific first).
+/// Values are public list prices in micro-USD per 1M tokens; unknown models
+/// price at zero in the fallback card.
+pub const DEFAULT_RATES: &[(&str, RateCard)] = &[
+    // Anthropic
+    ("claude-haiku", RateCard { input: 1_000_000, cached_input: 100_000, output: 5_000_000 }),
+    ("claude-opus", RateCard { input: 15_000_000, cached_input: 1_500_000, output: 75_000_000 }),
+    ("claude-sonnet", RateCard { input: 3_000_000, cached_input: 300_000, output: 15_000_000 }),
+    ("claude-3-5-sonnet", RateCard { input: 3_000_000, cached_input: 300_000, output: 15_000_000 }),
+    ("claude-3-5-haiku", RateCard { input: 1_000_000, cached_input: 100_000, output: 5_000_000 }),
+    ("claude-3-opus", RateCard { input: 15_000_000, cached_input: 1_500_000, output: 75_000_000 }),
+    ("claude", RateCard { input: 3_000_000, cached_input: 300_000, output: 15_000_000 }),
+    // OpenAI
+    ("gpt-4o-mini", RateCard { input: 150_000, cached_input: 75_000, output: 600_000 }),
+    ("gpt-4o", RateCard { input: 2_500_000, cached_input: 1_250_000, output: 10_000_000 }),
+    ("gpt-5", RateCard { input: 1_250_000, cached_input: 125_000, output: 10_000_000 }),
+    ("gpt-4.1-mini", RateCard { input: 400_000, cached_input: 100_000, output: 1_600_000 }),
+    ("gpt-4.1", RateCard { input: 2_000_000, cached_input: 500_000, output: 8_000_000 }),
+    ("o4-", RateCard { input: 1_100_000, cached_input: 275_000, output: 4_400_000 }),
+    ("o3-", RateCard { input: 2_000_000, cached_input: 500_000, output: 8_000_000 }),
+    ("o1-", RateCard { input: 15_000_000, cached_input: 7_500_000, output: 60_000_000 }),
+    // Google Gemini
+    ("gemini-2.5-pro", RateCard { input: 1_250_000, cached_input: 315_000, output: 10_000_000 }),
+    ("gemini-2.5-flash", RateCard { input: 300_000, cached_input: 30_000, output: 2_500_000 }),
+    ("gemini-2.0-flash", RateCard { input: 100_000, cached_input: 25_000, output: 400_000 }),
+    ("gemini-1.5-pro", RateCard { input: 1_250_000, cached_input: 315_000, output: 5_000_000 }),
+    ("gemini-1.5-flash", RateCard { input: 75_000, cached_input: 19_000, output: 300_000 }),
+    ("gemini", RateCard { input: 300_000, cached_input: 30_000, output: 2_500_000 }),
+    // DeepSeek / other OpenAI-compatible gateways
+    ("deepseek", RateCard { input: 270_000, cached_input: 70_000, output: 1_100_000 }),
+];
+
+/// Parse one `pricing_overrides` JSON object into prefix/rate pairs.
+/// Malformed entries are skipped; a non-object document yields no pairs.
+fn parse_overrides(overrides_json: &str) -> Vec<(String, RateCard)> {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(overrides_json) else {
+        return Vec::new();
+    };
+    let Some(map) = value.as_object() else {
+        return Vec::new();
+    };
+    let mut pairs = Vec::new();
+    for (prefix, rates) in map {
+        let Some(parts) = rates.as_array().filter(|parts| parts.len() == 3) else {
+            continue;
+        };
+        let numbers: Option<Vec<u64>> = parts.iter().map(serde_json::Value::as_u64).collect();
+        if let Some([input, cached_input, output]) = numbers.as_deref() {
+            let prefix = prefix.trim().to_ascii_lowercase();
+            if !prefix.is_empty() {
+                let card = RateCard { input, cached_input, output };
+                pairs.push((prefix, card));
+            }
+        }
+    }
+    pairs
+}
+
+/// Rate card for `model_id`: the longest matching override prefix wins,
+/// then the first matching [`DEFAULT_RATES`] prefix, else the zero card.
+pub fn rates_for(model_id: &str, overrides_json: Option<&str>) -> RateCard {
+    let model = model_id.trim().to_ascii_lowercase();
+    if let Some(json) = overrides_json.filter(|json| !json.trim().is_empty()) {
+        let mut best: Option<(usize, RateCard)> = None;
+        for (prefix, card) in parse_overrides(json) {
+            if model.starts_with(prefix.as_str()) {
+                let len = prefix.len();
+                if best.is_none_or(|(best_len, _)| len > best_len) {
+                    best = Some((len, card));
+                }
+            }
+        }
+        if let Some((_, card)) = best {
+            return card;
+        }
+    }
+    for (prefix, card) in DEFAULT_RATES {
+        if model.starts_with(prefix) {
+            return *card;
+        }
+    }
+    RateCard::default()
+}
+
+/// Estimated cost in micro-USD for one turn. `input_tokens` is the total
+/// prompt count *including* `cached_input_tokens`; reasoning tokens are
+/// already inside `output_tokens` for every provider Mesa parses, so they
+/// are never priced twice. Rounds half-up to the nearest micro-USD.
+pub fn cost_micro(
+    rates: &RateCard,
+    input_tokens: u64,
+    cached_input_tokens: u64,
+    output_tokens: u64,
+) -> u64 {
+    let uncached = input_tokens.saturating_sub(cached_input_tokens);
+    let total = u128::from(uncached) * u128::from(rates.input)
+        + u128::from(cached_input_tokens) * u128::from(rates.cached_input)
+        + u128::from(output_tokens) * u128::from(rates.output);
+    let micro = (total + 500_000) / 1_000_000;
+    u64::try_from(micro).unwrap_or(u64::MAX)
+}
+
+/// Format micro-USD as `$0.0000` (four decimals, truncating sub-$0.0001).
+pub fn format_usd(micro_usd: u64) -> String {
+    let whole = micro_usd / 1_000_000;
+    let frac = (micro_usd % 1_000_000) / 100;
+    format!("${whole}.{frac:04}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{billing_for, cost_micro, format_usd, rates_for, Billing, RateCard};
+
+    #[test]
+    fn cost_micro_prices_cached_subset_at_cached_rate() {
+        let card = RateCard { input: 3_000_000, cached_input: 300_000, output: 15_000_000 };
+        // 1000 uncached in ($3/1M) + 500 cached ($0.30/1M) + 200 out ($15/1M).
+        assert_eq!(cost_micro(&card, 1500, 500, 200), 3_000 + 150 + 3_000);
+        // Cached can never exceed the priced input total.
+        assert_eq!(cost_micro(&card, 100, 900, 0), 270);
+        assert_eq!(cost_micro(&RateCard::default(), 10_000, 0, 10_000), 0);
+    }
+
+    #[test]
+    fn format_usd_uses_four_decimals() {
+        assert_eq!(format_usd(0), "$0.0000");
+        assert_eq!(format_usd(4_200), "$0.0042");
+        assert_eq!(format_usd(1_234_567), "$1.2345");
+        assert_eq!(format_usd(1_000_000), "$1.0000");
+        assert_eq!(format_usd(999), "$0.0000");
+    }
+
+    #[test]
+    fn rates_match_longest_known_prefixes() {
+        assert_eq!(rates_for("claude-sonnet-5-5", None).input, 3_000_000);
+        assert_eq!(rates_for("claude-opus-4-1", None).output, 75_000_000);
+        assert_eq!(rates_for("GPT-4O-MINI", None).input, 150_000);
+        assert_eq!(rates_for("gemini-2.5-flash-lite", None).input, 300_000);
+        assert_eq!(rates_for("deepseek-v4-pro", None).input, 270_000);
+        assert_eq!(rates_for("llama-3.2-3b.gguf", None), RateCard::default());
+        assert_eq!(rates_for("", None), RateCard::default());
+    }
+
+    #[test]
+    fn overrides_win_by_longest_prefix_and_bad_json_is_ignored() {
+        let json = r#"{"gpt-":[9,9,9],"gpt-5":[1,2,3],"bad":"x"}"#;
+        assert_eq!(
+            rates_for("gpt-5-mini", Some(json)),
+            RateCard { input: 1, cached_input: 2, output: 3 }
+        );
+        assert_eq!(rates_for("gpt-9", Some(json)).input, 9);
+        // Malformed documents fall back to the built-in table.
+        assert_eq!(rates_for("gpt-5", Some("not json")).input, 1_250_000);
+        assert_eq!(rates_for("gpt-5", Some("[]")).input, 1_250_000);
+    }
+
+    #[test]
+    fn billing_classification_covers_all_four_kinds() {
+        assert_eq!(billing_for("local-gguf", "", "qwen.gguf"), Billing::Local);
+        assert_eq!(billing_for("cli-agy", "", "default"), Billing::Subscription);
+        assert_eq!(billing_for("anthropic", "claude", "default"), Billing::Subscription);
+        assert_eq!(billing_for("agy", "", "default"), Billing::Subscription);
+        assert_eq!(billing_for("custom", "", "vendor/model:free"), Billing::Free);
+        assert_eq!(billing_for("anthropic", "", "claude-sonnet-5-5"), Billing::Metered);
+        assert_eq!(billing_for("openai", "api", "gpt-5"), Billing::Metered);
+        assert_eq!(Billing::parse("subscription"), Billing::Subscription);
+        assert_eq!(Billing::parse("bogus"), Billing::Metered);
+    }
+}

@@ -35,8 +35,16 @@ struct PillData {
     revert_id: String,
 }
 
+/// Owned ids/text for the per-message `⋯` action menu closures.
+struct MenuData {
+    content: String,
+    message_id: String,
+    session_id: String,
+}
+
 /// A single message row, keyed by its persisted id so a turn keeps its
-/// identity across snapshots, deltas and renderer reattach.
+/// identity across snapshots, deltas and renderer reattach. The DOM id
+/// (`msg-<id>`) is the search-jump scroll target.
 #[component]
 pub fn MessageRow(
     mut app: Signal<AppModel>,
@@ -80,9 +88,68 @@ pub fn MessageRow(
             diff_id: row.message_id.clone(),
             revert_id: row.message_id,
         });
+    let mut menu_open = use_signal(|| false);
+    let menu = MenuData {
+        content: view.msg.content.clone(),
+        message_id: view.msg.id.clone(),
+        session_id: view.msg.session_id.clone(),
+    };
+    let footer = if app.read().usage_footer_enabled && !is_user {
+        crate::app_model::usage_footer_text(&view.msg)
+    } else {
+        None
+    };
+    let dom_id = format!("msg-{key}");
     rsx! {
-        div { key: "{key}", class: "{class}",
+        div { key: "{key}", id: "{dom_id}", class: "{class}",
             {inner}
+            if let Some(text) = footer {
+                div { class: "msg-usage", "{text}" }
+            }
+            div { class: "msg-actions",
+                button {
+                    class: "msg-menu-btn",
+                    r#type: "button",
+                    "aria-label": "Message actions",
+                    onclick: move |_| menu_open.set(!menu_open()),
+                    "⋯"
+                }
+                if menu_open() {
+                    div { class: "msg-menu",
+                        button {
+                            class: "msg-menu-item",
+                            r#type: "button",
+                            onclick: move |_| {
+                                bridge::copy_text(&menu.content);
+                                menu_open.set(false);
+                            },
+                            "Copy"
+                        }
+                        button {
+                            class: "msg-menu-item",
+                            r#type: "button",
+                            onclick: move |_| {
+                                bridge::send_body(ClientBody::ForkSession {
+                                    message_id: menu.message_id.clone(),
+                                });
+                                menu_open.set(false);
+                            },
+                            "Fork from here"
+                        }
+                        button {
+                            class: "msg-menu-item",
+                            r#type: "button",
+                            onclick: move |_| {
+                                bridge::send_body(ClientBody::ExportSession {
+                                    session_id: menu.session_id.clone(),
+                                });
+                                menu_open.set(false);
+                            },
+                            "Export .md"
+                        }
+                    }
+                }
+            }
             if let Some(pill) = pill {
                 div { class: "checkpoint-pill",
                     span { "{files_label(pill.files)} · +{pill.insertions} / -{pill.deletions}" }

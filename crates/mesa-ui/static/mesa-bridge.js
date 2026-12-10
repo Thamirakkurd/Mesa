@@ -509,6 +509,16 @@
     el.scrollTop = el.scrollHeight;
   }
 
+  function scrollToMessage(id) {
+    var el = document.getElementById(id);
+    if (!el) return false;
+    if (state.pinned[CHAT_SCROLLERS[0]] !== undefined) {
+      state.pinned[CHAT_SCROLLERS[0]] = false;
+    }
+    el.scrollIntoView({ block: 'center' });
+    return true;
+  }
+
   function repinChat() {
     var ids = CHAT_SCROLLERS.slice();
     for (var key in state.pinned) {
@@ -609,6 +619,7 @@
     resetTerminal: resetTerminal,
     chatAfterRender: chatAfterRender,
     scrollChatToBottom: scrollChatToBottom,
+    scrollToMessage: scrollToMessage,
     copyText: copyText,
     termKey: termKey,
     toggleCtrl: toggleCtrl,

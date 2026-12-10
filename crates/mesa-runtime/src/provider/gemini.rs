@@ -265,12 +265,15 @@ fn usage_event(value: &Value) -> Option<StreamEvent> {
     let input = token_u32(usage, "promptTokenCount");
     let candidates = token_u32(usage, "candidatesTokenCount");
     let thoughts = token_u32(usage, "thoughtsTokenCount");
-    if input.is_none() && candidates.is_none() && thoughts.is_none() {
+    let cached = token_u32(usage, "cachedContentTokenCount").unwrap_or(0);
+    if input.is_none() && candidates.is_none() && thoughts.is_none() && cached == 0 {
         return None;
     }
     Some(StreamEvent::Usage {
         input_tokens: input,
         output_tokens: Some(candidates.unwrap_or(0) + thoughts.unwrap_or(0)),
+        cached_input_tokens: cached,
+        thinking_tokens: thoughts.unwrap_or(0),
     })
 }
 
@@ -434,6 +437,8 @@ mod tests {
                 StreamEvent::Usage {
                     input_tokens: Some(5),
                     output_tokens: Some(10),
+                    cached_input_tokens: 0,
+                    thinking_tokens: 2,
                 },
             ]
         );
@@ -524,4 +529,20 @@ mod tests {
         );
         assert!(parser.on_event(&ev("not json")).is_empty());
     }
+
+    #[test]
+    fn gemini_usage_reads_cached_content_count() {
+        let mut parser = GeminiParser;
+        let data = r#"{"candidates":[],"usageMetadata":{"promptTokenCount":11,"candidatesTokenCount":3,"thoughtsTokenCount":2,"cachedContentTokenCount":4}}"#;
+        assert_eq!(
+            parser.on_event(&ev(data)),
+            vec![StreamEvent::Usage {
+                input_tokens: Some(11),
+                output_tokens: Some(5),
+                cached_input_tokens: 4,
+                thinking_tokens: 2,
+            }]
+        );
+    }
+
 }

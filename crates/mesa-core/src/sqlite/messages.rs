@@ -10,9 +10,9 @@ use crate::conversation::{
 use crate::error::StoreError;
 
 use super::schema::{
-    FINALIZE_MESSAGE, INSERT_MESSAGE, MARK_STREAMING_INTERRUPTED, SELECT_LATEST_MESSAGES,
-    SELECT_MESSAGES_BEFORE, SELECT_MESSAGE_ANCHOR, TOUCH_SESSION_FOR_MESSAGE,
-    TOUCH_SESSION_UPDATED, UPDATE_MESSAGE_PROGRESS,
+    FINALIZE_MESSAGE, INSERT_MESSAGE, MARK_STREAMING_INTERRUPTED, SELECT_ALL_MESSAGES,
+    SELECT_LATEST_MESSAGES, SELECT_MESSAGES_BEFORE, SELECT_MESSAGE_ANCHOR,
+    TOUCH_SESSION_FOR_MESSAGE, TOUCH_SESSION_UPDATED, UPDATE_MESSAGE_PROGRESS,
 };
 use super::SqliteStore;
 
@@ -30,10 +30,15 @@ type RawMessage = (
     i64,
     String,
     String,
+    i64,
+    i64,
+    i64,
+    i64,
+    String,
 );
 
-/// Read the twelve persisted columns without interpreting the enum strings.
-fn message_row(row: &Row<'_>) -> Result<RawMessage, rusqlite::Error> {
+/// Read the seventeen persisted columns without interpreting the enum strings.
+pub(super) fn message_row(row: &Row<'_>) -> Result<RawMessage, rusqlite::Error> {
     Ok((
         row.get(0)?,
         row.get(1)?,
@@ -47,6 +52,11 @@ fn message_row(row: &Row<'_>) -> Result<RawMessage, rusqlite::Error> {
         row.get(9)?,
         row.get(10)?,
         row.get(11)?,
+        row.get(12)?,
+        row.get(13)?,
+        row.get(14)?,
+        row.get(15)?,
+        row.get(16)?,
     ))
 }
 
@@ -67,7 +77,7 @@ fn decode_tool_trace(raw: &str) -> Vec<ToolCallDelta> {
 }
 
 /// Decode a raw row, rejecting unknown role/status strings as corruption.
-fn decode_message(raw: RawMessage) -> Result<ChatMessage, StoreError> {
+pub(super) fn decode_message(raw: RawMessage) -> Result<ChatMessage, StoreError> {
     let (
         id,
         session_id,
@@ -81,6 +91,11 @@ fn decode_message(raw: RawMessage) -> Result<ChatMessage, StoreError> {
         created,
         attachment_names,
         tool_trace,
+        cached,
+        thinking_tokens,
+        vision,
+        cost,
+        billing,
     ) = raw;
     let role = match MessageRole::parse(&role) {
         Some(role) => role,
@@ -107,6 +122,11 @@ fn decode_message(raw: RawMessage) -> Result<ChatMessage, StoreError> {
             .map(str::to_owned)
             .collect(),
         tool_trace: decode_tool_trace(&tool_trace),
+        cached_input_tokens: cached.max(0) as u32,
+        thinking_tokens: thinking_tokens.max(0) as u32,
+        vision_images: vision.max(0) as u32,
+        usage_cost_micro_usd: cost.max(0) as u64,
+        usage_billing: billing,
     })
 }
 
@@ -186,6 +206,11 @@ impl SqliteStore {
                 f.input_tokens.map(|value| value as i64),
                 f.output_tokens.map(|value| value as i64),
                 f.tool_trace.as_str(),
+                f.cached_input_tokens as i64,
+                f.thinking_tokens as i64,
+                f.vision_images as i64,
+                f.usage_cost_micro_usd as i64,
+                f.usage_billing.as_str(),
             ],
         )?;
         tx.execute(
@@ -244,6 +269,18 @@ impl SqliteStore {
             )?
             .collect::<Result<Vec<_>, _>>()?;
         page_from_rows(rows, limit)
+    }
+
+    /// Every message of one session, oldest first (export source).
+    pub(crate) fn all_messages_impl(
+        &self,
+        session_id: &str,
+    ) -> Result<Vec<ChatMessage>, StoreError> {
+        let mut stmt = self.conn.prepare(SELECT_ALL_MESSAGES)?;
+        let rows = stmt
+            .query_map(params![session_id], message_row)?
+            .collect::<Result<Vec<_>, _>>()?;
+        rows.into_iter().map(decode_message).collect()
     }
 
     /// Mark every streaming turn errored after a daemon restart.
