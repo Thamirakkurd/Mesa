@@ -52,8 +52,18 @@ fn activity_component(package: &str, activity: &str) -> String {
     }
 }
 
-/// `pm install -r <path>` after validating the APK path.
-pub fn install_apk_command(path: &str) -> Result<String, String> {
+/// Largest APK streamed through `rish` stdin (512 MiB).
+pub const MAX_APK_BYTES: u64 = 512 * 1024 * 1024;
+/// Host-side staging path handed to `pm install`; never an app-private path.
+pub const INSTALL_STAGING_PATH: &str = "/data/local/tmp/mesa-pilot-install.apk";
+/// Host command that reports the resumed (foreground) activity.
+pub const CURRENT_ACTIVITY_COMMAND: &str =
+    "dumpsys activity activities | grep -E \"mResumedActivity|topResumedActivity\"";
+/// Fully-qualified Mesa activity started by `return_to_mesa`.
+pub const MAIN_ACTIVITY: &str = "com.thamir.mesa.MainActivity";
+
+/// Validate an `install_apk` path argument before translation.
+pub fn validate_apk_path(path: &str) -> Result<&str, String> {
     let path = path.trim();
     if path.is_empty() {
         return Err("install_apk requires a path".to_owned());
@@ -64,7 +74,116 @@ pub fn install_apk_command(path: &str) -> Result<String, String> {
     if !path.to_ascii_lowercase().ends_with(".apk") {
         return Err(format!("not an .apk file: {path}"));
     }
-    Ok(format!("pm install -r {}", shell_quote(path)))
+    Ok(path)
+}
+
+/// Exact host command for a stdin-streamed install.
+///
+/// The APK bytes arrive on stdin, are written to the shell-owned staging
+/// path, installed from there, and the staging file is always removed. The
+/// install exit code is preserved as the command's exit code.
+pub fn install_apk_stdin_command() -> &'static str {
+    concat!(
+        "cat > /data/local/tmp/mesa-pilot-install.apk && ",
+        "pm install -r -t /data/local/tmp/mesa-pilot-install.apk; ",
+        "rc=$?; rm -f /data/local/tmp/mesa-pilot-install.apk; exit $rc"
+    )
+}
+
+/// `dumpsys package <pkg> | grep -E "versionName|versionCode"` after validation.
+pub fn dumpsys_package_command(package: &str) -> Result<String, String> {
+    let package = require_package(package)?;
+    Ok(format!(
+        "dumpsys package {} | grep -E \"versionName|versionCode\"",
+        shell_quote(package)
+    ))
+}
+
+/// Extract one `key=value` token (first whitespace-delimited value) from text.
+fn version_value(text: &str, key: &str) -> Option<String> {
+    let marker = format!("{key}=");
+    let start = text.find(&marker)? + marker.len();
+    let value: String = text[start..]
+        .chars()
+        .take_while(|ch| !ch.is_whitespace() && *ch != ';')
+        .collect();
+    let value = value.trim_end_matches(',').trim();
+    if value.is_empty() {
+        None
+    } else {
+        Some(value.to_owned())
+    }
+}
+
+/// Parse `(versionName, versionCode)` out of `dumpsys package` grep output.
+pub fn parse_dumpsys_version(text: &str) -> Option<(String, String)> {
+    let version_name = version_value(text, "versionName")?;
+    let version_code = version_value(text, "versionCode")?;
+    Some((version_name, version_code))
+}
+
+/// Package named by `pm install` output, falling back to the caller's hint.
+///
+/// `pm` does not always print the package, so an explicit valid `package`
+/// argument is the fallback; garbage tokens never qualify.
+pub fn parse_installed_package(output: &str, fallback: Option<&str>) -> Option<String> {
+    for raw in output.split_whitespace() {
+        let token = raw.trim_matches(|ch| matches!(ch, '[' | ']' | '(' | ')' | ',' | ';'));
+        let candidate = token.strip_prefix("package:").unwrap_or(token);
+        if valid_package(candidate) {
+            return Some(candidate.to_owned());
+        }
+    }
+    fallback
+        .map(str::trim)
+        .filter(|candidate| valid_package(candidate))
+        .map(str::to_owned)
+}
+
+/// Parse the resumed/top activity component (`pkg/.Class`) from dumpsys text.
+pub fn parse_resumed_activity(text: &str) -> Option<String> {
+    for line in text.lines() {
+        if !line.contains("mResumedActivity") && !line.contains("topResumedActivity") {
+            continue;
+        }
+        for raw in line.split_whitespace() {
+            let token = raw.trim_matches(|ch| matches!(ch, '{' | '}' | ',' | ';'));
+            let candidate = match token.rfind('=') {
+                Some(index) => &token[index + 1..],
+                None => token,
+            };
+            let candidate = candidate.trim_end_matches('}');
+            let is_component = candidate
+                .split_once('/')
+                .is_some_and(|(package, _class)| valid_package(package));
+            if is_component {
+                return Some(candidate.to_owned());
+            }
+        }
+    }
+    None
+}
+
+/// `<app_id>/com.thamir.mesa.MainActivity` for either build flavor.
+///
+/// The class is fully qualified on purpose: the release activity name does
+/// not resolve under the `.dev` application id.
+pub fn return_to_mesa_component(app_id: &str) -> String {
+    let app_id = app_id.trim();
+    let app_id = if valid_package(app_id) {
+        app_id
+    } else {
+        super::rish::DEFAULT_APP_ID
+    };
+    format!("{app_id}/{MAIN_ACTIVITY}")
+}
+
+/// `am start -n <app_id>/com.thamir.mesa.MainActivity --activity-reorder-to-front`.
+pub fn return_to_mesa_command(app_id: &str) -> String {
+    format!(
+        "am start -n {} --activity-reorder-to-front",
+        return_to_mesa_component(app_id)
+    )
 }
 
 /// `am start` for an explicit activity, else `monkey` for the launcher intent.
@@ -164,20 +283,94 @@ pub fn log_output(output: &RishOutput) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        bounded_log, force_stop_command, install_apk_command, launch_app_command, log_output,
-        parse_packages, valid_package, watch_logs_command, MAX_LOG_BYTES,
+        bounded_log, dumpsys_package_command, force_stop_command, install_apk_stdin_command,
+        launch_app_command, log_output, parse_dumpsys_version, parse_installed_package,
+        parse_packages, parse_resumed_activity, return_to_mesa_command, return_to_mesa_component,
+        valid_package, validate_apk_path, watch_logs_command, CURRENT_ACTIVITY_COMMAND,
+        MAX_LOG_BYTES,
     };
     use crate::pilot::rish::RishOutput;
 
     #[test]
-    fn install_requires_an_apk_file() {
+    fn install_requires_an_apk_file_and_streams_over_stdin() {
         assert_eq!(
-            install_apk_command("/tmp/app-release.apk"),
-            Ok("pm install -r '/tmp/app-release.apk'".to_owned())
+            validate_apk_path("/workspace/app-release.apk"),
+            Ok("/workspace/app-release.apk")
         );
-        assert!(install_apk_command("/tmp/app.zip").is_err());
-        assert!(install_apk_command("  ").is_err());
-        assert!(install_apk_command("/tmp/x.apk\nrm -rf /").is_err());
+        assert!(validate_apk_path("/tmp/app.zip").is_err());
+        assert!(validate_apk_path("  ").is_err());
+        assert!(validate_apk_path("/tmp/x.apk\nrm -rf /").is_err());
+        // Exact stdin install command: bytes land on the shell-owned staging
+        // path, never on an app-private path handed to `pm`.
+        assert_eq!(
+            install_apk_stdin_command(),
+            "cat > /data/local/tmp/mesa-pilot-install.apk && \
+             pm install -r -t /data/local/tmp/mesa-pilot-install.apk; \
+             rc=$?; rm -f /data/local/tmp/mesa-pilot-install.apk; exit $rc"
+        );
+        assert_eq!(
+            dumpsys_package_command("com.thamir.mesa.dev").expect("dumpsys command"),
+            "dumpsys package 'com.thamir.mesa.dev' | grep -E \"versionName|versionCode\""
+        );
+        assert!(dumpsys_package_command("bad package").is_err());
+    }
+
+    #[test]
+    fn dumpsys_version_and_installed_package_parse() {
+        let text = "versionCode=42 minSdk=24 targetSdk=35\nversionName=1.2.3\n";
+        assert_eq!(
+            parse_dumpsys_version(text),
+            Some(("1.2.3".to_owned(), "42".to_owned()))
+        );
+        assert_eq!(parse_dumpsys_version("versionName=1.2.3\n"), None);
+        assert_eq!(parse_dumpsys_version(""), None);
+
+        assert_eq!(
+            parse_installed_package("Success\npackage:com.thamir.mesa.dev\n", None),
+            Some("com.thamir.mesa.dev".to_owned())
+        );
+        assert_eq!(
+            parse_installed_package("Success", Some("com.example.app")),
+            Some("com.example.app".to_owned())
+        );
+        assert_eq!(parse_installed_package("Success", Some("bad pkg")), None);
+        assert_eq!(parse_installed_package("Success", None), None);
+    }
+
+    #[test]
+    fn resumed_activity_and_return_to_mesa_parse() {
+        let top = "topResumedActivity=ActivityRecord{9f2c u0 \
+                   com.example.app/.MainActivity t42}\n";
+        assert_eq!(
+            parse_resumed_activity(top),
+            Some("com.example.app/.MainActivity".to_owned())
+        );
+        let resumed = "mResumedActivity: ActivityRecord{9f2c u0 \
+                       com.thamir.mesa.dev/com.thamir.mesa.MainActivity t42}\n";
+        assert_eq!(
+            parse_resumed_activity(resumed),
+            Some("com.thamir.mesa.dev/com.thamir.mesa.MainActivity".to_owned())
+        );
+        assert_eq!(parse_resumed_activity("nothing here"), None);
+        assert!(CURRENT_ACTIVITY_COMMAND.contains("dumpsys activity activities"));
+        assert!(CURRENT_ACTIVITY_COMMAND.contains("mResumedActivity|topResumedActivity"));
+
+        // The dev flavor keeps its own application id but the fully
+        // qualified release activity class.
+        assert_eq!(
+            return_to_mesa_component("com.thamir.mesa.dev"),
+            "com.thamir.mesa.dev/com.thamir.mesa.MainActivity"
+        );
+        assert_eq!(
+            return_to_mesa_command("com.thamir.mesa.dev"),
+            "am start -n com.thamir.mesa.dev/com.thamir.mesa.MainActivity \
+             --activity-reorder-to-front"
+        );
+        assert_eq!(
+            return_to_mesa_command("com.thamir.mesa"),
+            "am start -n com.thamir.mesa/com.thamir.mesa.MainActivity \
+             --activity-reorder-to-front"
+        );
     }
 
     #[test]

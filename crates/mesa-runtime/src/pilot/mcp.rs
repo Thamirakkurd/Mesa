@@ -6,10 +6,15 @@
 //! [`PilotServer::register_tool`].
 
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
-use super::{apps, input, rish::RishOutput, ui_tree, vision, PilotCall, PilotService};
+use super::{
+    apps, input, paths,
+    rish::{self, RishOutput},
+    ui_tree, vision, PilotCall, PilotService,
+};
 
 /// MCP protocol revision implemented by the built-in tool set.
 pub const PROTOCOL_VERSION: &str = "2025-06-18";
@@ -27,6 +32,10 @@ const INVALID_PARAMS: i64 = -32602;
 const MAX_SNAPSHOT_BYTES: usize = 32 * 1024;
 /// Longest per-command echo in an input tool result.
 const MAX_COMMAND_BYTES: usize = 2 * 1024;
+/// Default `wait_for_ui` timeout in seconds.
+const DEFAULT_WAIT_TIMEOUT_SEC: u32 = 10;
+/// Poll interval for `wait_for_ui` while the deadline has not passed.
+const WAIT_POLL_INTERVAL: Duration = Duration::from_millis(700);
 
 /// One MCP tool contract.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -118,11 +127,18 @@ fn app_tool_specs() -> Vec<ToolSpec> {
     vec![
         tool(
             "install_apk",
-            "Install or update an APK on the device with `pm install -r`.",
+            "Install or update an APK on the device by streaming it to `pm install` \
+             over Shizuku stdin. Accepts /workspace/..., /root/... and /tmp/... \
+             guest paths directly; the bytes are read on the Mesa host and never \
+             handed to `pm` by app-private path.",
             json!({
                 "path": {
                     "type": "string",
-                    "description": "Absolute on-device path to an .apk file.",
+                    "description": "Guest path to an .apk file, e.g. /workspace/app-release.apk.",
+                },
+                "package": {
+                    "type": "string",
+                    "description": "Optional Android package name used to verify the installed version.",
                 }
             }),
             &["path"],
@@ -266,11 +282,48 @@ fn input_tool_specs() -> Vec<ToolSpec> {
     ]
 }
 
+/// Navigation/activity tools.
+fn nav_tool_specs() -> Vec<ToolSpec> {
+    vec![
+        tool(
+            "get_current_activity",
+            "Report the currently resumed/top Android activity (package/component).",
+            json!({}),
+            &[],
+        ),
+        tool(
+            "wait_for_ui",
+            "Poll the UI hierarchy until an element with the given text, content-desc, \
+             resource-id or ref_id appears; returns the matched element line.",
+            json!({
+                "text_or_id": {
+                    "type": "string",
+                    "description": "Label text, resource-id or snapshot ref (e.g. e3) to wait for.",
+                },
+                "timeout_sec": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 30,
+                    "description": "Seconds to keep polling (default 10, clamped 1..=30).",
+                }
+            }),
+            &["text_or_id"],
+        ),
+        tool(
+            "return_to_mesa",
+            "Bring Mesa back to the foreground after controlling another app.",
+            json!({}),
+            &[],
+        ),
+    ]
+}
+
 /// Every first-party tool contract, in registration order.
 pub fn builtin_tool_specs() -> Vec<ToolSpec> {
     let mut specs = app_tool_specs();
     specs.extend(vision_tool_specs());
     specs.extend(input_tool_specs());
+    specs.extend(nav_tool_specs());
     specs
 }
 
@@ -281,7 +334,7 @@ pub struct PilotServer {
 }
 
 impl PilotServer {
-    /// Server exposing the eleven built-in tools.
+    /// Server exposing the fourteen built-in tools.
     pub fn new(service: Arc<PilotService>) -> Self {
         Self {
             service,
@@ -385,6 +438,9 @@ impl PilotServer {
                 self.call_app_tool(name, args, call).await
             }
             "ui_snapshot" | "screenshot" => self.call_vision_tool(name, args, call).await,
+            "get_current_activity" | "wait_for_ui" | "return_to_mesa" => {
+                self.call_nav_tool(name, args, call).await
+            }
             _ => self.call_input_tool(name, args, call).await,
         };
         match result {
@@ -401,11 +457,7 @@ impl PilotServer {
         call: &PilotCall,
     ) -> Result<ToolOutcome, String> {
         let text = match name {
-            "install_apk" => {
-                let command =
-                    required_str(args, "path").and_then(|path| apps::install_apk_command(&path));
-                self.command_text(call, command).await?
-            }
+            "install_apk" => self.install_apk_tool(args, call).await?,
             "launch_app" => {
                 let package = required_str(args, "package")?;
                 let activity = optional_str(args, "activity");
@@ -446,6 +498,147 @@ impl PilotServer {
             other => return Err(format!("unknown app tool: {other}")),
         };
         Ok(ToolOutcome::text(text))
+    }
+
+    /// Stream an APK from the Mesa host into `pm install` over `rish` stdin.
+    ///
+    /// The guest path is translated to its host path, the bytes are read here
+    /// (bounded), and `pm` only ever sees the shell-owned staging path. The
+    /// installed version is then verified with `dumpsys package` when the
+    /// package can be determined.
+    async fn install_apk_tool(&self, args: &Value, call: &PilotCall) -> Result<String, String> {
+        let raw_path = required_str(args, "path")?;
+        let guest_path = apps::validate_apk_path(&raw_path)?;
+        let host_path = paths::guest_to_host(self.service.data_dir(), guest_path)?;
+        let metadata = tokio::fs::metadata(&host_path)
+            .await
+            .map_err(|err| format!("cannot read APK {}: {err}", host_path.display()))?;
+        if metadata.len() > apps::MAX_APK_BYTES {
+            return Err(format!(
+                "APK {} exceeds the 512 MiB mesa-pilot install limit",
+                host_path.display()
+            ));
+        }
+        let bytes = tokio::fs::read(&host_path)
+            .await
+            .map_err(|err| format!("cannot read APK {}: {err}", host_path.display()))?;
+        if bytes.len() as u64 > apps::MAX_APK_BYTES {
+            return Err(format!(
+                "APK {} exceeds the 512 MiB mesa-pilot install limit",
+                host_path.display()
+            ));
+        }
+        let output = self
+            .service
+            .run_stdin(
+                call,
+                apps::install_apk_stdin_command(),
+                bytes,
+                rish::INSTALL_TIMEOUT,
+            )
+            .await?;
+        let mut text = render_output(&output);
+        let package = apps::parse_installed_package(
+            &output.combined(),
+            optional_str(args, "package").as_deref(),
+        );
+        match package {
+            Some(package) => self.append_installed_version(call, &package, &mut text).await,
+            None => text.push_str(
+                "\ninstalled package unknown; pass package=... to verify \
+                     versionName/versionCode",
+            ),
+        }
+        Ok(text)
+    }
+
+    /// Append `versionName`/`versionCode` lines for `package` to `text`.
+    async fn append_installed_version(&self, call: &PilotCall, package: &str, text: &mut String) {
+        let command = match apps::dumpsys_package_command(package) {
+            Ok(command) => command,
+            Err(err) => {
+                text.push_str(&format!("\n{err}"));
+                return;
+            }
+        };
+        match self
+            .service
+            .run_with_timeout(call, &command, rish::CAPTURE_TIMEOUT)
+            .await
+        {
+            Ok(verify) => {
+                let raw = verify.stdout_text();
+                if let Some((version_name, version_code)) = apps::parse_dumpsys_version(&raw) {
+                    text.push_str(&format!(
+                        "\nversionName={version_name}\nversionCode={version_code}"
+                    ));
+                } else if !raw.trim().is_empty() {
+                    text.push_str(&format!("\n{}", raw.trim()));
+                }
+            }
+            Err(err) => {
+                text.push_str(&format!("\ndumpsys package {package} failed: {err}"));
+            }
+        }
+    }
+
+    /// Navigation tools: current activity, wait-for-UI and return-to-Mesa.
+    async fn call_nav_tool(
+        &self,
+        name: &str,
+        args: &Value,
+        call: &PilotCall,
+    ) -> Result<ToolOutcome, String> {
+        match name {
+            "get_current_activity" => {
+                let output = self.service.run(call, apps::CURRENT_ACTIVITY_COMMAND).await?;
+                match apps::parse_resumed_activity(&output.stdout_text()) {
+                    Some(activity) => Ok(ToolOutcome::text(activity)),
+                    None => Err(format!(
+                        "could not determine current activity (exit {})\n{}",
+                        output.code,
+                        apps::bounded_log(output.combined().trim(), 4000)
+                    )),
+                }
+            }
+            "return_to_mesa" => {
+                let command = apps::return_to_mesa_command(&self.service.app_id());
+                let output = self.service.run(call, &command).await?;
+                Ok(ToolOutcome::text(render_output(&output)))
+            }
+            "wait_for_ui" => {
+                let needle = required_str(args, "text_or_id")?;
+                let timeout_sec = optional_u32(args, "timeout_sec")
+                    .unwrap_or(DEFAULT_WAIT_TIMEOUT_SEC)
+                    .clamp(1, 30);
+                let deadline = Instant::now() + Duration::from_secs(u64::from(timeout_sec));
+                loop {
+                    let output = self.service.run(call, ui_tree::UI_DUMP_COMMAND).await?;
+                    let elements = ui_tree::parse_ui_xml(&output.stdout_text());
+                    if let Some(element) = ui_tree::find_element(&elements, &needle) {
+                        let line = ui_tree::render_element(element);
+                        self.service.cache_snapshot(elements);
+                        return Ok(ToolOutcome::text(format!("found '{needle}':\n{line}")));
+                    }
+                    if Instant::now() >= deadline {
+                        return Err(format!(
+                            "timed out after {timeout_sec}s waiting for UI element \
+                             matching '{needle}'"
+                        ));
+                    }
+                    let remaining = deadline.saturating_duration_since(Instant::now());
+                    let poll = WAIT_POLL_INTERVAL.min(remaining);
+                    tokio::select! {
+                        biased;
+                        _ = call.token.cancelled() => {
+                            return Err(rish::CANCELLED.to_owned());
+                        }
+                        _ = tokio::time::sleep(poll) => {}
+                    }
+                }
+            }
+            other => Err(format!("unknown nav tool: {other}")),
+        }
     }
 
     /// UI tree and vision tools.
@@ -692,11 +885,16 @@ mod tests {
     #[derive(Default)]
     struct MockRunner {
         calls: Mutex<Vec<String>>,
+        stdin_calls: Mutex<Vec<(String, Vec<u8>, Duration)>>,
     }
 
     impl MockRunner {
         fn calls(&self) -> Vec<String> {
             self.calls.lock().expect("calls").clone()
+        }
+
+        fn stdin_calls(&self) -> Vec<(String, Vec<u8>, Duration)> {
+            self.stdin_calls.lock().expect("stdin calls").clone()
         }
     }
 
@@ -711,6 +909,12 @@ mod tests {
                                clickable=\"true\" enabled=\"true\" bounds=\"[10,20][110,60]\"/>\
                                </hierarchy>";
                     xml.as_bytes().to_vec()
+                } else if cmd.contains("dumpsys package") {
+                    b"versionName=1.2.3\nversionCode=42 minSdk=24\n".to_vec()
+                } else if cmd.contains("dumpsys activity activities") {
+                    b"topResumedActivity=ActivityRecord{abc u0 \
+                      com.example.app/.MainActivity t1}\n"
+                        .to_vec()
                 } else if cmd == "id" {
                     b"uid=2000(shell)".to_vec()
                 } else {
@@ -719,6 +923,26 @@ mod tests {
                 Ok(RishOutput {
                     code: 0,
                     stdout,
+                    stderr: String::new(),
+                })
+            })
+        }
+
+        fn run_shell_stdin<'a>(
+            &'a self,
+            cmd: &'a str,
+            stdin: Vec<u8>,
+            timeout: Duration,
+            _cancel: &'a CancellationToken,
+        ) -> RishFuture<'a> {
+            Box::pin(async move {
+                self.stdin_calls
+                    .lock()
+                    .expect("stdin calls")
+                    .push((cmd.to_owned(), stdin, timeout));
+                Ok(RishOutput {
+                    code: 0,
+                    stdout: b"Success\npackage:com.thamir.mesa.dev\n".to_vec(),
                     stderr: String::new(),
                 })
             })
@@ -746,7 +970,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn initialize_and_tools_list_expose_the_eleven_tools() {
+    async fn initialize_and_tools_list_expose_the_fourteen_tools() {
         let (_dir, _service, server, _runner) = server();
         let init = response(
             &server,
@@ -765,8 +989,8 @@ mod tests {
 
         let listed = response(&server, r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#).await;
         let tools = listed["result"]["tools"].as_array().expect("tools");
-        assert_eq!(tools.len(), 11);
-        assert_eq!(builtin_tool_specs().len(), 11);
+        assert_eq!(tools.len(), 14);
+        assert_eq!(builtin_tool_specs().len(), 14);
         let names: Vec<&str> = tools
             .iter()
             .filter_map(|tool| tool["name"].as_str())
@@ -783,6 +1007,9 @@ mod tests {
             "swipe",
             "type_text",
             "press_key",
+            "get_current_activity",
+            "wait_for_ui",
+            "return_to_mesa",
         ] {
             assert!(names.contains(&expected), "missing tool {expected}");
         }
@@ -852,6 +1079,77 @@ mod tests {
         let calls = runner.calls();
         assert!(calls.iter().any(|call| call == "pm list packages"));
         assert!(calls.iter().any(|call| call == "input tap 60 40"));
+    }
+
+    #[tokio::test]
+    async fn stdin_install_and_nav_tools_run_through_the_service() {
+        let (dir, _service, server, runner) = server();
+        let workspace = dir.path().join("workspace");
+        std::fs::create_dir_all(&workspace).expect("workspace dir");
+        std::fs::write(workspace.join("app.apk"), b"fake-apk-bytes").expect("apk bytes");
+
+        let installed = response(
+            &server,
+            r#"{"jsonrpc":"2.0","id":20,"method":"tools/call","params":{
+                "name":"install_apk","arguments":{"path":"/workspace/app.apk"}}}"#,
+        )
+        .await;
+        assert_eq!(installed["result"]["isError"], false);
+        let text = installed["result"]["content"][0]["text"].as_str().expect("text");
+        assert!(text.contains("Success"), "{text}");
+        assert!(text.contains("versionName=1.2.3"), "{text}");
+        assert!(text.contains("versionCode=42"), "{text}");
+        let stdin_calls = runner.stdin_calls();
+        assert_eq!(stdin_calls.len(), 1);
+        assert_eq!(stdin_calls[0].0, crate::pilot::apps::install_apk_stdin_command());
+        assert_eq!(stdin_calls[0].1, b"fake-apk-bytes");
+        assert_eq!(stdin_calls[0].2, Duration::from_secs(60));
+
+        let activity = response(
+            &server,
+            r#"{"jsonrpc":"2.0","id":21,"method":"tools/call","params":{
+                "name":"get_current_activity","arguments":{}}}"#,
+        )
+        .await;
+        assert_eq!(activity["result"]["isError"], false);
+        assert!(activity["result"]["content"][0]["text"]
+            .as_str()
+            .expect("text")
+            .contains("com.example.app/.MainActivity"));
+
+        let returned = response(
+            &server,
+            r#"{"jsonrpc":"2.0","id":22,"method":"tools/call","params":{
+                "name":"return_to_mesa","arguments":{}}}"#,
+        )
+        .await;
+        assert_eq!(returned["result"]["isError"], false);
+        assert!(runner.calls().iter().any(|call| call
+            == "am start -n com.thamir.mesa/com.thamir.mesa.MainActivity \
+                --activity-reorder-to-front"));
+
+        let found = response(
+            &server,
+            r#"{"jsonrpc":"2.0","id":23,"method":"tools/call","params":{
+                "name":"wait_for_ui","arguments":{"text_or_id":"Go","timeout_sec":2}}}"#,
+        )
+        .await;
+        assert_eq!(found["result"]["isError"], false);
+        let text = found["result"]["content"][0]["text"].as_str().expect("text");
+        assert!(text.contains("[e1]"), "{text}");
+        assert!(text.contains("Go"), "{text}");
+
+        let missing = response(
+            &server,
+            r#"{"jsonrpc":"2.0","id":24,"method":"tools/call","params":{
+                "name":"wait_for_ui","arguments":{"text_or_id":"Missing","timeout_sec":1}}}"#,
+        )
+        .await;
+        assert_eq!(missing["result"]["isError"], true);
+        assert!(missing["result"]["content"][0]["text"]
+            .as_str()
+            .expect("text")
+            .contains("timed out"));
     }
 
     #[tokio::test]

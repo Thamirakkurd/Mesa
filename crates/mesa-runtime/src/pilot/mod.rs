@@ -11,6 +11,7 @@ pub mod apps;
 pub mod bridge;
 pub mod input;
 pub mod mcp;
+pub mod paths;
 pub mod rish;
 pub mod ui_tree;
 pub mod vision;
@@ -18,6 +19,7 @@ pub mod vision;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use mesa_proto::ShizukuStatus;
 use tokio_util::sync::CancellationToken;
@@ -25,11 +27,17 @@ use tokio_util::sync::CancellationToken;
 use self::rish::{HostRishRunner, RishOutput, RishRunner};
 use self::ui_tree::UiElement;
 
+pub use self::rish::{CAPTURE_TIMEOUT, INSTALL_TIMEOUT};
+
 /// App-private state for the Android host automation plane.
 pub struct PilotService {
     data_dir: PathBuf,
     app_id: Mutex<String>,
     runner: Arc<dyn RishRunner>,
+    /// Serializes every `rish` invocation so concurrent tool calls (or a
+    /// burst capture plus a UI dump) can never collide on the host side.
+    /// Provisioning/status probes bypass it on purpose.
+    rish_lock: tokio::sync::Mutex<()>,
     /// Cancelled by [`PilotService::stop_active`] and rotated afterwards.
     cancel: Mutex<CancellationToken>,
     /// Number of MCP tool calls currently executing.
@@ -56,6 +64,7 @@ impl PilotService {
             data_dir: data_dir.to_path_buf(),
             app_id: Mutex::new(app_id.to_owned()),
             runner,
+            rish_lock: tokio::sync::Mutex::new(()),
             cancel: Mutex::new(CancellationToken::new()),
             active_calls: AtomicU32::new(0),
             snapshot: Mutex::new(None),
@@ -157,8 +166,41 @@ impl PilotService {
     }
 
     /// Run one command through the host runner with the call's token.
+    ///
+    /// Every `rish` call made on behalf of a tool takes `rish_lock` for its
+    /// whole lifetime, so two concurrent tool calls never overlap on the
+    /// Android host. Provisioning and status probes call the runner directly
+    /// (single-flight by construction) and bypass the lock.
     pub async fn run(&self, call: &PilotCall, command: &str) -> Result<RishOutput, String> {
+        let _guard = self.rish_lock.lock().await;
         self.runner.run_shell(command, &call.token).await
+    }
+
+    /// Run one command with an explicit per-call timeout, serialized.
+    pub async fn run_with_timeout(
+        &self,
+        call: &PilotCall,
+        command: &str,
+        timeout: Duration,
+    ) -> Result<RishOutput, String> {
+        let _guard = self.rish_lock.lock().await;
+        self.runner
+            .run_shell_timeout(command, timeout, &call.token)
+            .await
+    }
+
+    /// Run one command with `stdin` bytes piped through, serialized.
+    pub async fn run_stdin(
+        &self,
+        call: &PilotCall,
+        command: &str,
+        stdin: Vec<u8>,
+        timeout: Duration,
+    ) -> Result<RishOutput, String> {
+        let _guard = self.rish_lock.lock().await;
+        self.runner
+            .run_shell_stdin(command, stdin, timeout, &call.token)
+            .await
     }
 
     /// Provision the DEX in Rust (download when absent), then probe `uid`.
@@ -239,7 +281,9 @@ impl Drop for PilotCall {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
+    use std::time::Duration;
 
     use tempfile::tempdir;
     use tokio_util::sync::CancellationToken;
@@ -280,6 +324,78 @@ mod tests {
         let next = service.begin_call();
         assert!(!next.is_cancelled());
         assert!(!next.token.is_cancelled());
+    }
+
+    struct OverlapRunner {
+        in_flight: AtomicBool,
+        overlapped: AtomicBool,
+    }
+
+    impl RishRunner for OverlapRunner {
+        fn run_shell<'a>(
+            &'a self,
+            _cmd: &'a str,
+            _cancel: &'a CancellationToken,
+        ) -> RishFuture<'a> {
+            Box::pin(async move {
+                if self.in_flight.swap(true, Ordering::SeqCst) {
+                    self.overlapped.store(true, Ordering::SeqCst);
+                }
+                tokio::time::sleep(Duration::from_millis(60)).await;
+                self.in_flight.store(false, Ordering::SeqCst);
+                Ok(RishOutput {
+                    code: 0,
+                    stdout: b"ok".to_vec(),
+                    stderr: String::new(),
+                })
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn concurrent_rish_calls_never_overlap() {
+        let dir = tempdir().expect("tempdir");
+        let runner = Arc::new(OverlapRunner {
+            in_flight: AtomicBool::new(false),
+            overlapped: AtomicBool::new(false),
+        });
+        let service = Arc::new(PilotService::with_runner(
+            dir.path(),
+            DEFAULT_APP_ID,
+            runner.clone(),
+        ));
+        let first_call = service.begin_call();
+        let second_call = service.begin_call();
+        let first_service = Arc::clone(&service);
+        let first = tokio::spawn(async move { first_service.run(&first_call, "first").await });
+        let second_service = Arc::clone(&service);
+        let second =
+            tokio::spawn(async move { second_service.run(&second_call, "second").await });
+        let first_output = first.await.expect("first task").expect("first call");
+        let second_output = second.await.expect("second task").expect("second call");
+        assert_eq!(first_output.stdout_text(), "ok");
+        assert_eq!(second_output.stdout_text(), "ok");
+        assert!(
+            !runner.overlapped.load(Ordering::SeqCst),
+            "two rish calls ran at the same time"
+        );
+        assert!(!runner.in_flight.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn stdin_defaults_to_unsupported_for_plain_runners() {
+        let dir = tempdir().expect("tempdir");
+        let service = Arc::new(PilotService::with_runner(
+            dir.path(),
+            DEFAULT_APP_ID,
+            Arc::new(SlowRunner),
+        ));
+        let call = service.begin_call();
+        let err = service
+            .run_stdin(&call, "cat", b"bytes".to_vec(), Duration::from_secs(5))
+            .await
+            .expect_err("plain runners cannot pipe stdin");
+        assert_eq!(err, "stdin unsupported");
     }
 
     #[test]

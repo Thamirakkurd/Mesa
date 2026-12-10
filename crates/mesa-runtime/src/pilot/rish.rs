@@ -17,6 +17,7 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use mesa_proto::{ShizukuState, ShizukuStatus};
+use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 use tokio_util::sync::CancellationToken;
 
@@ -26,8 +27,14 @@ pub const DEFAULT_APP_ID: &str = "com.thamir.mesa";
 pub const RISH_NAME: &str = "rish";
 /// File name of the read-only Shizuku shell DEX.
 pub const DEX_NAME: &str = "rish_shizuku.dex";
+/// Default timeout for one capture/UI host command (the `run_shell` wrapper).
+pub const CAPTURE_TIMEOUT: Duration = Duration::from_secs(20);
+/// Timeout for a stdin-streamed APK install, which streams and verifies.
+pub const INSTALL_TIMEOUT: Duration = Duration::from_secs(60);
 /// Timeout applied to one host command before its process group is killed.
-pub const RISH_TIMEOUT: Duration = Duration::from_secs(60);
+pub const RISH_TIMEOUT: Duration = CAPTURE_TIMEOUT;
+/// Grace period between SIGINT and SIGKILL in [`run_until_interrupt`].
+pub const INTERRUPT_GRACE: Duration = Duration::from_secs(3);
 /// Latest official Shizuku release; its APK carries `assets/rish_shizuku.dex`.
 pub const SHIZUKU_RELEASE_API: &str =
     "https://api.github.com/repos/RikkaApps/Shizuku/releases/latest";
@@ -193,6 +200,36 @@ pub type RishFuture<'a> = Pin<Box<dyn Future<Output = Result<RishOutput, String>
 pub trait RishRunner: Send + Sync + 'static {
     /// Run `cmd` with `rish`; cancellation must kill the child process group.
     fn run_shell<'a>(&'a self, cmd: &'a str, cancel: &'a CancellationToken) -> RishFuture<'a>;
+
+    /// Run `cmd` with an explicit per-call timeout.
+    ///
+    /// The default delegates to [`RishRunner::run_shell`], so host-test mocks
+    /// only implement the timeout variant when they need to observe it.
+    /// [`HostRishRunner`] honours the timeout exactly.
+    fn run_shell_timeout<'a>(
+        &'a self,
+        cmd: &'a str,
+        _timeout: Duration,
+        cancel: &'a CancellationToken,
+    ) -> RishFuture<'a> {
+        self.run_shell(cmd, cancel)
+    }
+
+    /// Run `cmd` with `stdin` bytes piped to the child's standard input.
+    ///
+    /// Termination is signalled by EOF: the runner writes every byte on a
+    /// spawned task and then drops stdin. Runners that cannot pipe stdin
+    /// (host-test mocks) keep the default `stdin unsupported` error; the APK
+    /// installer must surface that rather than silently install nothing.
+    fn run_shell_stdin<'a>(
+        &'a self,
+        _cmd: &'a str,
+        _stdin: Vec<u8>,
+        _timeout: Duration,
+        _cancel: &'a CancellationToken,
+    ) -> RishFuture<'a> {
+        Box::pin(async move { Err("stdin unsupported".to_owned()) })
+    }
 }
 
 /// Real runner: `/system/bin/sh <rish> -c <cmd>` on the Android host.
@@ -224,21 +261,44 @@ impl HostRishRunner {
         &self.rish_path
     }
 
-    async fn execute(&self, cmd: &str, cancel: &CancellationToken) -> Result<RishOutput, String> {
+    /// Spawn one host command, optionally feeding `stdin` bytes over a pipe.
+    async fn execute(
+        &self,
+        cmd: &str,
+        stdin: Option<Vec<u8>>,
+        timeout: Duration,
+        cancel: &CancellationToken,
+    ) -> Result<RishOutput, String> {
         let mut command = Command::new(&self.shell);
         command
             .arg(&self.rish_path)
             .arg("-c")
             .arg(cmd)
-            .stdin(Stdio::null())
+            .stdin(if stdin.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
         command.process_group(0);
-        let child = command
+        let mut child = command
             .spawn()
             .map_err(|err| format!("cannot start rish: {err}"))?;
         let pid = child.id();
+        if let Some(bytes) = stdin {
+            if let Some(mut writer) = child.stdin.take() {
+                // Write on a spawned task so a slow reader (or a full pipe
+                // buffer while `cat` streams to disk) can never deadlock the
+                // waiter below; dropping the handle afterwards signals EOF.
+                tokio::spawn(async move {
+                    let _ = writer.write_all(&bytes).await;
+                    let _ = writer.flush().await;
+                    drop(writer);
+                });
+            }
+        }
         let mut handle = tokio::spawn(async move { child.wait_with_output().await });
         tokio::select! {
             biased;
@@ -247,12 +307,12 @@ impl HostRishRunner {
                 handle.abort();
                 Err(CANCELLED.to_owned())
             }
-            _ = tokio::time::sleep(self.timeout) => {
+            _ = tokio::time::sleep(timeout) => {
                 kill_group(pid);
                 handle.abort();
                 Err(format!(
                     "rish command timed out after {}s",
-                    self.timeout.as_secs()
+                    timeout.as_secs()
                 ))
             }
             result = &mut handle => match result {
@@ -270,19 +330,77 @@ impl HostRishRunner {
 
 impl RishRunner for HostRishRunner {
     fn run_shell<'a>(&'a self, cmd: &'a str, cancel: &'a CancellationToken) -> RishFuture<'a> {
-        Box::pin(async move { self.execute(cmd, cancel).await })
+        // 20s wrapper (CAPTURE_TIMEOUT unless a host test overrode it).
+        Box::pin(async move { self.execute(cmd, None, self.timeout, cancel).await })
+    }
+
+    fn run_shell_timeout<'a>(
+        &'a self,
+        cmd: &'a str,
+        timeout: Duration,
+        cancel: &'a CancellationToken,
+    ) -> RishFuture<'a> {
+        Box::pin(async move { self.execute(cmd, None, timeout, cancel).await })
+    }
+
+    fn run_shell_stdin<'a>(
+        &'a self,
+        cmd: &'a str,
+        stdin: Vec<u8>,
+        timeout: Duration,
+        cancel: &'a CancellationToken,
+    ) -> RishFuture<'a> {
+        Box::pin(async move { self.execute(cmd, Some(stdin), timeout, cancel).await })
     }
 }
 
-/// Kill the whole `rish` process group (the shell plus every guest child).
-fn kill_group(pid: Option<u32>) {
+/// Send `sig` to the whole process group of `pid` (shell plus every child).
+pub fn kill_group_signal(pid: Option<u32>, sig: i32) {
     if let Some(pid) = pid {
         let pgid = pid as i32;
         // SAFETY: `kill` only reads the pid/pgid integer and has no Rust
         // aliasing requirements. A negative pid targets the child's group.
         unsafe {
-            libc::kill(-pgid, libc::SIGKILL);
+            libc::kill(-pgid, sig);
         }
+    }
+}
+
+/// Kill the whole `rish` process group (the shell plus every guest child).
+fn kill_group(pid: Option<u32>) {
+    kill_group_signal(pid, libc::SIGKILL);
+}
+
+/// Run `work` until it finishes or `cancel` fires.
+///
+/// On cancellation the child's process group first receives SIGINT (so a
+/// recording such as `screenrecord` can finalize its file instead of being
+/// destroyed by SIGKILL); `work` then gets [`INTERRUPT_GRACE`] to return its
+/// real result. Only a child that ignores SIGINT is SIGKILLed, and the call
+/// then reports [`CANCELLED`]. Section 4's burst capture drives its
+/// screenrecord stop through this helper.
+pub async fn run_until_interrupt<F, T>(
+    work: F,
+    pid: Option<u32>,
+    cancel: &CancellationToken,
+) -> Result<T, String>
+where
+    F: Future<Output = Result<T, String>>,
+{
+    tokio::pin!(work);
+    tokio::select! {
+        biased;
+        _ = cancel.cancelled() => {
+            kill_group_signal(pid, libc::SIGINT);
+            match tokio::time::timeout(INTERRUPT_GRACE, &mut work).await {
+                Ok(result) => result,
+                Err(_) => {
+                    kill_group_signal(pid, libc::SIGKILL);
+                    Err(CANCELLED.to_owned())
+                }
+            }
+        }
+        result = &mut work => result,
     }
 }
 
@@ -743,5 +861,43 @@ mod tests {
             runner.rish_path(),
             std::path::Path::new("/files/shizuku/rish")
         );
+        // `run_shell` is the 20s capture wrapper; installs get their own 60s.
+        assert_eq!(runner.timeout, super::CAPTURE_TIMEOUT);
+        assert_eq!(super::CAPTURE_TIMEOUT, std::time::Duration::from_secs(20));
+        assert_eq!(super::INSTALL_TIMEOUT, std::time::Duration::from_secs(60));
+    }
+
+    #[tokio::test]
+    async fn default_stdin_is_unsupported_and_timeout_delegates_to_run_shell() {
+        let cancel = CancellationToken::new();
+        let err = IdRunner
+            .run_shell_stdin("cat", b"bytes".to_vec(), std::time::Duration::from_secs(5), &cancel)
+            .await
+            .expect_err("stdin unsupported by default");
+        assert_eq!(err, "stdin unsupported");
+        // Existing mocks stay valid: the timeout variant falls back to
+        // `run_shell` unless a runner overrides it.
+        let output = IdRunner
+            .run_shell_timeout("id", std::time::Duration::from_secs(5), &cancel)
+            .await
+            .expect("timeout delegates to run_shell");
+        assert_eq!(output.stdout_text(), "uid=2000(shell) gid=2000(shell)\n");
+    }
+
+    #[tokio::test]
+    async fn run_until_interrupt_returns_the_work_result_after_sigint() {
+        super::kill_group_signal(None, libc::SIGINT);
+        let cancel = CancellationToken::new();
+        cancel.cancel();
+        let result = super::run_until_interrupt(
+            async {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                Ok::<u32, String>(7)
+            },
+            None,
+            &cancel,
+        )
+        .await;
+        assert_eq!(result, Ok(7));
     }
 }

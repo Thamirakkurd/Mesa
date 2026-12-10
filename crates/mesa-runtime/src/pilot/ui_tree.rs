@@ -100,6 +100,28 @@ pub fn render_snapshot(elements: &[UiElement]) -> String {
         .join("\n")
 }
 
+/// Find the first element matching `needle` by ref, resource-id or label.
+///
+/// Exact ref/resource-id/label matches win; otherwise the first
+/// case-insensitive label substring or resource-id substring matches, so
+/// `wait_for_ui("btn_export")` and `wait_for_ui("Export")` both land.
+pub fn find_element<'a>(elements: &'a [UiElement], needle: &str) -> Option<&'a UiElement> {
+    let needle = needle.trim();
+    if needle.is_empty() {
+        return None;
+    }
+    let exact = elements
+        .iter()
+        .find(|element| element.ref_id == needle || element.resource_id == needle);
+    exact.or_else(|| elements.iter().find(|element| element.label() == needle)).or_else(|| {
+        let lowered = needle.to_lowercase();
+        elements.iter().find(|element| {
+            element.label().to_lowercase().contains(&lowered)
+                || element.resource_id.contains(needle)
+        })
+    })
+}
+
 /// Find the `>` that closes a tag, ignoring quoted attribute values.
 fn tag_end(xml: &str, open: usize) -> Option<usize> {
     let mut quoted = false;
@@ -271,7 +293,7 @@ fn clean_inline(text: &str, max_chars: usize) -> String {
 }
 
 /// Render one element as a compact, deterministic line.
-fn render_element(element: &UiElement) -> String {
+pub fn render_element(element: &UiElement) -> String {
     let mut parts: Vec<String> = vec![format!("[{}]", element.ref_id)];
     parts.push(short_class(&element.class_name));
     let text = clean_inline(&element.text, MAX_LABEL_CHARS);
@@ -302,7 +324,8 @@ fn render_element(element: &UiElement) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        decode_entities, parse_bounds, parse_ui_xml, render_snapshot, UiElement, UI_DUMP_COMMAND,
+        decode_entities, find_element, parse_bounds, parse_ui_xml, render_element,
+        render_snapshot, UiElement, UI_DUMP_COMMAND,
     };
 
     const DUMP: &str = r#"<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>
@@ -386,5 +409,27 @@ mod tests {
         assert!(!rendered.contains("FrameLayout"));
         assert!(UI_DUMP_COMMAND.contains("uiautomator dump"));
         assert!(UI_DUMP_COMMAND.contains("/data/local/tmp/mesa_ui.xml"));
+    }
+
+    #[test]
+    fn find_element_matches_ref_resource_and_label() {
+        let elements = parse_ui_xml(DUMP);
+        assert_eq!(find_element(&elements, "e1").map(|el| el.ref_id.as_str()), Some("e1"));
+        assert_eq!(
+            find_element(&elements, "com.thamir.mesa:id/btn_sign_in")
+                .map(|el| el.ref_id.as_str()),
+            Some("e1")
+        );
+        assert_eq!(
+            find_element(&elements, "Sign in & sync").map(|el| el.ref_id.as_str()),
+            Some("e1")
+        );
+        assert_eq!(
+            find_element(&elements, "sign in").map(|el| el.ref_id.as_str()),
+            Some("e1")
+        );
+        assert_eq!(find_element(&elements, "missing"), None);
+        assert_eq!(find_element(&elements, "  "), None);
+        assert!(render_element(&elements[0]).starts_with("[e1] Button"));
     }
 }
