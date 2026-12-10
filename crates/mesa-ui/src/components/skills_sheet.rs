@@ -57,7 +57,12 @@ fn DiscoverTab(app: Signal<AppModel>) -> Element {
     let mut query = use_signal(String::new);
     let mut category = use_signal(|| "All".to_owned());
     let catalog = app.read().skill_catalog.clone();
-    let installed: Vec<String> = app.read().skills.iter().map(|row| row.slug.clone()).collect();
+    let installed: Vec<String> = app
+        .read()
+        .skills
+        .iter()
+        .map(|row| row.slug.clone())
+        .collect();
     let search = query.read().trim().to_ascii_lowercase();
     let selected = category();
     let rows: Vec<_> = catalog

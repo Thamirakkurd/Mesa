@@ -202,10 +202,18 @@ mod tests {
         let user = dest.join("alpha");
         fs::create_dir_all(&user).expect("create user folder");
         fs::write(user.join("SKILL.md"), "user").expect("write user SKILL.md");
-        sync_all(&skills_root, &dest, &dest.join("claude"), &[skill_row("alpha")])
-            .expect("sync");
+        sync_all(
+            &skills_root,
+            &dest,
+            &dest.join("claude"),
+            &[skill_row("alpha")],
+        )
+        .expect("sync");
         assert_eq!(fs::read_to_string(user.join("SKILL.md")).unwrap(), "user");
-        assert!(!user.join(MANAGED_MARKER).exists(), "user folder was marked");
+        assert!(
+            !user.join(MANAGED_MARKER).exists(),
+            "user folder was marked"
+        );
         fs::remove_dir_all(&base).expect("clean up");
     }
 

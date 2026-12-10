@@ -13,14 +13,18 @@ impl Session {
     /// Dispatch CI control bodies.
     pub(super) async fn on_ci_command(&mut self, body: ClientBody) {
         match body {
-            ClientBody::WatchCi { enabled, repository } => {
+            ClientBody::WatchCi {
+                enabled,
+                repository,
+            } => {
                 let parsed = if enabled {
                     ci::parse_repository(&repository)
                 } else {
                     None
                 };
                 if enabled && parsed.is_none() {
-                    self.emit_notice("ci", false, "Use owner/repo or a GitHub URL").await;
+                    self.emit_notice("ci", false, "Use owner/repo or a GitHub URL")
+                        .await;
                     return;
                 }
                 self.ci_repository = parsed
@@ -34,7 +38,8 @@ impl Session {
             }
             ClientBody::CheckCi => {
                 if self.ci_repository.is_empty() {
-                    self.emit_notice("ci", false, "No repository is being watched").await;
+                    self.emit_notice("ci", false, "No repository is being watched")
+                        .await;
                     return;
                 }
                 self.poll_ci();

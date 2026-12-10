@@ -153,10 +153,12 @@ impl Session {
             | ClientBody::PickFile
             | ClientBody::RemoveAttachment { .. }
             | ClientBody::CaptureScreenAttachment) => self.on_attachment_command(command).await,
-            command @ (ClientBody::WatchCi { .. }
-            | ClientBody::CheckCi) => self.on_ci_command(command).await,
-            command @ (ClientBody::SendNotification { .. }
-            | ClientBody::ClearNotifications) => self.on_notify_command(command).await,
+            command @ (ClientBody::WatchCi { .. } | ClientBody::CheckCi) => {
+                self.on_ci_command(command).await
+            }
+            command @ (ClientBody::SendNotification { .. } | ClientBody::ClearNotifications) => {
+                self.on_notify_command(command).await
+            }
             ClientBody::AutoInstallShizuku => {
                 let _ = self.shared.transport.host_request("install_shizuku", "");
             }

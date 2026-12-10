@@ -29,7 +29,9 @@ impl SqliteStore {
     /// Every installed skill, slug order.
     pub(crate) fn list_skills_impl(&self) -> Result<Vec<SkillRow>, StoreError> {
         let mut stmt = self.conn.prepare(SELECT_SKILLS)?;
-        let rows = stmt.query_map([], skill_row)?.collect::<Result<Vec<_>, _>>()?;
+        let rows = stmt
+            .query_map([], skill_row)?
+            .collect::<Result<Vec<_>, _>>()?;
         Ok(rows)
     }
 

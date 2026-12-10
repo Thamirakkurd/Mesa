@@ -243,7 +243,10 @@ mod tests {
     fn specs_are_seven_in_stable_order() {
         let specs: Vec<DevToolSpec> = tool_specs();
         let ids: Vec<&str> = specs.iter().map(|spec| spec.id).collect();
-        assert_eq!(ids, vec!["gh", "rustup", "node", "python3", "ripgrep", "jq", "ffmpeg"]);
+        assert_eq!(
+            ids,
+            vec!["gh", "rustup", "node", "python3", "ripgrep", "jq", "ffmpeg"]
+        );
         for spec in &specs {
             assert!(!spec.name.is_empty(), "{}", spec.id);
             assert!(!spec.description.is_empty(), "{}", spec.id);
@@ -296,11 +299,20 @@ mod tests {
         for id in ids {
             let script = install_script(id).unwrap_or_else(|| panic!("missing {id}"));
             assert!(script.starts_with("set -e\n"), "{id}");
-            assert!(script.contains("export DEBIAN_FRONTEND=noninteractive"), "{id}");
-            assert!(script.trim_end().ends_with(&format!("echo {SENTINEL}")), "{id}");
+            assert!(
+                script.contains("export DEBIAN_FRONTEND=noninteractive"),
+                "{id}"
+            );
+            assert!(
+                script.trim_end().ends_with(&format!("echo {SENTINEL}")),
+                "{id}"
+            );
             if id != "rustup" {
                 assert!(script.contains("DPkg::Lock::Timeout=60"), "{id}");
-                assert!(script.contains("apt-get -o DPkg::Lock::Timeout=60 install -y"), "{id}");
+                assert!(
+                    script.contains("apt-get -o DPkg::Lock::Timeout=60 install -y"),
+                    "{id}"
+                );
             }
         }
         let rustup = install_script("rustup").unwrap();

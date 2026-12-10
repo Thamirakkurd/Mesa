@@ -127,7 +127,8 @@ pub fn stage_file(
     if metadata.len() > MAX_ATTACHMENT_BYTES {
         return Err(too_large());
     }
-    let bytes = fs::read(source).map_err(|err| format!("cannot read {}: {err}", source.display()))?;
+    let bytes =
+        fs::read(source).map_err(|err| format!("cannot read {}: {err}", source.display()))?;
     store_attachment(attachments_dir, name, id, mime, bytes, kind_from_mime(mime))
 }
 
@@ -167,7 +168,8 @@ pub fn ensure_git_exclude(project_dir: &Path) -> Result<bool, String> {
         return Ok(false);
     }
     let parent = exclude.parent().unwrap_or(project_dir);
-    fs::create_dir_all(parent).map_err(|err| format!("cannot create {}: {err}", parent.display()))?;
+    fs::create_dir_all(parent)
+        .map_err(|err| format!("cannot create {}: {err}", parent.display()))?;
     let mut updated = existing;
     if !updated.is_empty() && !updated.ends_with('\n') {
         updated.push('\n');
@@ -186,10 +188,7 @@ pub fn ensure_git_exclude(project_dir: &Path) -> Result<bool, String> {
 pub fn attachments_dir(data_dir: &Path, project_dir: Option<&Path>) -> PathBuf {
     let dir = match project_dir {
         Some(project) => project.join(".mesa").join("attachments"),
-        None => data_dir
-            .join("workspace")
-            .join(".mesa")
-            .join("attachments"),
+        None => data_dir.join("workspace").join(".mesa").join("attachments"),
     };
     if let Err(err) = fs::create_dir_all(&dir) {
         log::debug!("cannot create {}: {err}", dir.display());
@@ -198,7 +197,10 @@ pub fn attachments_dir(data_dir: &Path, project_dir: Option<&Path>) -> PathBuf {
 }
 
 fn too_large() -> String {
-    format!("attachment exceeds {} MiB", MAX_ATTACHMENT_BYTES / (1024 * 1024))
+    format!(
+        "attachment exceeds {} MiB",
+        MAX_ATTACHMENT_BYTES / (1024 * 1024)
+    )
 }
 
 fn kind_from_mime(mime: &str) -> AttachmentKind {
@@ -267,7 +269,15 @@ fn thumbnail_base64(bytes: &[u8]) -> String {
     let rgb = scaled.to_rgb8();
     let mut jpeg: Vec<u8> = Vec::new();
     let mut encoder = JpegEncoder::new_with_quality(&mut jpeg, THUMBNAIL_QUALITY);
-    if encoder.encode(rgb.as_raw(), target_width, target_height, ExtendedColorType::Rgb8).is_err() {
+    if encoder
+        .encode(
+            rgb.as_raw(),
+            target_width,
+            target_height,
+            ExtendedColorType::Rgb8,
+        )
+        .is_err()
+    {
         return String::new();
     }
     STANDARD.encode(&jpeg)
@@ -277,8 +287,8 @@ fn thumbnail_size(width: u32, height: u32) -> (u32, u32) {
     if width == 0 || height == 0 || width <= THUMBNAIL_WIDTH {
         return (width.max(1), height.max(1));
     }
-    let scaled_height = (u64::from(height) * u64::from(THUMBNAIL_WIDTH) + u64::from(width) / 2)
-        / u64::from(width);
+    let scaled_height =
+        (u64::from(height) * u64::from(THUMBNAIL_WIDTH) + u64::from(width) / 2) / u64::from(width);
     (THUMBNAIL_WIDTH, scaled_height.max(1) as u32)
 }
 
@@ -368,21 +378,18 @@ mod tests {
         let root = dir.path().join("attachments");
         let bytes = png_bytes();
         let expected_size = bytes.len() as u64;
-        let staged = stage_bytes(
-            &root,
-            "photo.png",
-            "image/png".to_owned(),
-            bytes,
-            "att-1",
-        )
-        .expect("staged");
+        let staged = stage_bytes(&root, "photo.png", "image/png".to_owned(), bytes, "att-1")
+            .expect("staged");
         assert_eq!(staged.id, "att-1");
         assert_eq!(staged.name, "photo.png");
         assert_eq!(staged.kind, AttachmentKind::Image);
         assert_eq!(staged.size_bytes, expected_size);
         assert!(staged.thumbnail.starts_with("/9j/"));
         assert!(staged.guest_path.is_empty());
-        assert_eq!(staged.local_path, root.join("att-1-photo.png").to_string_lossy());
+        assert_eq!(
+            staged.local_path,
+            root.join("att-1-photo.png").to_string_lossy()
+        );
         assert!(root.join("att-1-photo.png").is_file());
     }
 

@@ -15,7 +15,16 @@ use super::SqliteStore;
 const ACTIVE_PROJECT_KEY: &str = "active_project_id";
 
 /// Raw column tuple of one `projects` row.
-type RawProject = (String, String, String, String, String, i64, i64, Option<i64>);
+type RawProject = (
+    String,
+    String,
+    String,
+    String,
+    String,
+    i64,
+    i64,
+    Option<i64>,
+);
 
 fn project_row(row: &Row<'_>) -> Result<RawProject, rusqlite::Error> {
     Ok((

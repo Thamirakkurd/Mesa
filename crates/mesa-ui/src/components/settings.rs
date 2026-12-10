@@ -27,7 +27,12 @@ pub fn SettingsSheet(mut app: Signal<AppModel>, mut overlay: Signal<Overlay>) ->
     let appearance = app.read().appearance;
     let mcp_active = app.read().enabled_mcp_count();
     let skills_count = app.read().skills.iter().filter(|row| row.enabled).count();
-    let dev_installed = app.read().dev_tools.iter().filter(|row| row.installed).count();
+    let dev_installed = app
+        .read()
+        .dev_tools
+        .iter()
+        .filter(|row| row.installed)
+        .count();
     let dev_total = app.read().dev_tools.len();
     let auto_commit = app.read().auto_commit_global;
     let modes: Vec<(AppearanceMode, &'static str, bool)> = AppearanceMode::ALL

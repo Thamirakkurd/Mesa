@@ -46,11 +46,13 @@ impl Session {
     /// Install one tool in a detached task, serialized behind the guest lock.
     async fn install_dev_tool(&mut self, id: &str) {
         let Some(script) = devtools::install_script(id) else {
-            self.emit_notice("devtools", false, "Unknown developer tool").await;
+            self.emit_notice("devtools", false, "Unknown developer tool")
+                .await;
             return;
         };
         let Some(launcher) = self.shared.launcher() else {
-            self.emit_notice("devtools", false, "Ubuntu guest is not ready").await;
+            self.emit_notice("devtools", false, "Ubuntu guest is not ready")
+                .await;
             return;
         };
         let id_owned = id.to_owned();
@@ -60,10 +62,7 @@ impl Session {
             let guard: OwnedMutexGuard<()> = jobs.lock().await;
             let ok = run_install(&launcher, &script).await;
             drop(guard);
-            let _ = tx.send(super::AuxEvent::DevToolInstalled {
-                id: id_owned,
-                ok,
-            });
+            let _ = tx.send(super::AuxEvent::DevToolInstalled { id: id_owned, ok });
         });
     }
 
@@ -128,7 +127,10 @@ pub(super) async fn guest_output(
     )
     .ok()?;
     let mut cmd = guest_command(&plan);
-    let output = tokio::time::timeout(timeout, cmd.output()).await.ok()?.ok()?;
+    let output = tokio::time::timeout(timeout, cmd.output())
+        .await
+        .ok()?
+        .ok()?;
     Some(output.stdout)
 }
 

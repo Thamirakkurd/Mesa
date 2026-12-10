@@ -6,7 +6,6 @@ mod backup_ops;
 mod checkpoint_ops;
 mod ci_ops;
 mod gen_ops;
-mod queue_ops;
 mod git_ops;
 mod handlers;
 mod harness_gen_ops;
@@ -18,6 +17,7 @@ mod models_ops;
 mod notify_ops;
 mod pilot_ops;
 mod project_ops;
+mod queue_ops;
 mod section_ops;
 mod shell_ops;
 mod skill_ops;
@@ -236,7 +236,10 @@ pub(crate) enum AuxEvent {
     McpTestResult(McpTestResult),
     /// Result of a background developer-tools probe/install.
     DevToolsProbed(Vec<DevToolInfo>),
-    DevToolInstalled { id: String, ok: bool },
+    DevToolInstalled {
+        id: String,
+        ok: bool,
+    },
     /// Detached video preparation finished: renamed chip plus staged frames.
     VideoPrepared {
         id: String,

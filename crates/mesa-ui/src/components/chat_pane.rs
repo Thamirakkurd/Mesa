@@ -33,7 +33,11 @@ pub fn ChatPane(app: Signal<AppModel>, overlay: Signal<Overlay>) -> Element {
         || state.harnesses.values().any(|info| info.accepts_turns());
     let session_id = state.active_session_id.clone().unwrap_or_default();
     let first_id = state.messages.first().map(|view| view.msg.id.clone());
-    let rows: Vec<(String, MessageView, Option<mesa_proto::TurnCheckpointSummary>)> = state
+    let rows: Vec<(
+        String,
+        MessageView,
+        Option<mesa_proto::TurnCheckpointSummary>,
+    )> = state
         .messages
         .iter()
         .map(|view| {

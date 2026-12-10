@@ -145,10 +145,12 @@ fn decode_git_output(label: &str, output: Output) -> Result<String, String> {
     if code == Some(0) {
         return Ok(clean);
     }
-    let detail = error_detail(&stderr).or_else(|| error_detail(&clean)).unwrap_or_else(|| {
-        let fallback = if clean.is_empty() { &stderr } else { &clean };
-        fallback.trim().chars().take(400).collect()
-    });
+    let detail = error_detail(&stderr)
+        .or_else(|| error_detail(&clean))
+        .unwrap_or_else(|| {
+            let fallback = if clean.is_empty() { &stderr } else { &clean };
+            fallback.trim().chars().take(400).collect()
+        });
     Err(format!("git {label} failed: {detail}"))
 }
 
@@ -213,11 +215,7 @@ pub fn capture_tree_snapshot(
     capture_tree(ctx, repo_dir, ref_name)
 }
 
-fn capture_tree(
-    ctx: &GitContext,
-    repo_dir: &Path,
-    ref_name: &str,
-) -> Result<String, String> {
+fn capture_tree(ctx: &GitContext, repo_dir: &Path, ref_name: &str) -> Result<String, String> {
     let index = TempIndex(temp_index_path(repo_dir));
     let guest_index = ctx.guest_path(&index.0);
     ctx.run(repo_dir, Some(&guest_index), &["add", "-A"])?;
@@ -252,7 +250,14 @@ pub fn diff_stats(
     let raw = ctx.run(
         repo_dir,
         None,
-        &["-c", "core.quotePath=false", "diff", "--numstat", pre_ref, post_ref],
+        &[
+            "-c",
+            "core.quotePath=false",
+            "diff",
+            "--numstat",
+            pre_ref,
+            post_ref,
+        ],
     )?;
     Ok(parse_numstat(&raw))
 }
@@ -440,7 +445,10 @@ pub fn deterministic_commit_message(
 ) -> String {
     let collapsed = prompt_hint.split_whitespace().collect::<Vec<_>>().join(" ");
     let snippet: String = collapsed.chars().take(72).collect();
-    format!("mesa: {snippet} ({} files, +{insertions}/-{deletions})", files.len())
+    format!(
+        "mesa: {snippet} ({} files, +{insertions}/-{deletions})",
+        files.len()
+    )
 }
 
 /// Commit only the turn's paths, returning the new HEAD, or `None` when clean.
@@ -546,7 +554,10 @@ mod tests {
         assert_eq!(stats.files_changed, 3);
         assert_eq!(stats.insertions, 3);
         assert_eq!(stats.deletions, 1);
-        assert_eq!(stats.file_paths, vec!["src/main.rs", "assets/logo.png", "binary.bin"]);
+        assert_eq!(
+            stats.file_paths,
+            vec!["src/main.rs", "assets/logo.png", "binary.bin"]
+        );
     }
 
     #[test]
@@ -604,7 +615,8 @@ mod tests {
         }
         ctx.run(repo, None, &["init", "-q"]).expect("git init");
         fs::write(repo.join("hello.txt"), "original\n").expect("initial file");
-        ctx.run(repo, None, &["add", "hello.txt"]).expect("add initial");
+        ctx.run(repo, None, &["add", "hello.txt"])
+            .expect("add initial");
         ctx.run(repo, None, &["commit", "-m", "initial"])
             .expect("initial commit");
 

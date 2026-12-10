@@ -69,8 +69,8 @@ pub fn import_request(target: &ImportTarget, pat: Option<&str>) -> ImportRequest
 /// the authenticated API response directly without a second raw-host request.
 pub fn api_skill_bytes(body: &[u8]) -> Result<Vec<u8>, String> {
     const MAX_API_CONTENT_BYTES: usize = 1024 * 1024;
-    let value: serde_json::Value =
-        serde_json::from_slice(body).map_err(|err| format!("invalid GitHub API response: {err}"))?;
+    let value: serde_json::Value = serde_json::from_slice(body)
+        .map_err(|err| format!("invalid GitHub API response: {err}"))?;
     let content = value
         .get("content")
         .and_then(serde_json::Value::as_str)
@@ -298,15 +298,21 @@ mod tests {
     #[test]
     fn normalizes_github_forms_and_raw_urls() {
         let repo = normalize_url("owner/repo").expect("owner/repo");
-        assert_eq!(repo.api_url, "https://api.github.com/repos/owner/repo/contents");
+        assert_eq!(
+            repo.api_url,
+            "https://api.github.com/repos/owner/repo/contents"
+        );
         assert_eq!(
             repo.download_url,
             "https://raw.githubusercontent.com/owner/repo/HEAD/SKILL.md",
         );
         assert!(repo.subdir.is_empty());
-        assert_eq!(normalize_url("https://github.com/owner/repo").unwrap(), repo);
-        let tree = normalize_url("https://github.com/owner/repo/tree/main/skills/demo")
-            .expect("tree URL");
+        assert_eq!(
+            normalize_url("https://github.com/owner/repo").unwrap(),
+            repo
+        );
+        let tree =
+            normalize_url("https://github.com/owner/repo/tree/main/skills/demo").expect("tree URL");
         assert_eq!(
             tree.api_url,
             "https://api.github.com/repos/owner/repo/contents/skills/demo?ref=main",
@@ -409,7 +415,10 @@ mod tests {
             "<skill name=\"Demo\">\nUse demo rules.\n</skill>\nplease /demo now",
         );
         let unrelated = "no skill mentioned here";
-        assert_eq!(expand_invoked_skills(unrelated, &[skill.clone()]), unrelated);
+        assert_eq!(
+            expand_invoked_skills(unrelated, &[skill.clone()]),
+            unrelated
+        );
         let longer = InvokableSkill {
             slug: "demo-pro".to_string(),
             name: "Demo Pro".to_string(),

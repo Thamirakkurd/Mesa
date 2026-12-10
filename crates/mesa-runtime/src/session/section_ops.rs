@@ -71,32 +71,38 @@ impl Session {
         section_count: u32,
     ) {
         let Some(harness) = HarnessId::parse(provider_id) else {
-            self.emit_notice("sections", false, "Sectioned mode needs a CLI harness").await;
+            self.emit_notice("sections", false, "Sectioned mode needs a CLI harness")
+                .await;
             return;
         };
         if session_id.trim().is_empty() {
-            self.emit_notice("sections", false, "Select a chat session first").await;
+            self.emit_notice("sections", false, "Select a chat session first")
+                .await;
             return;
         }
         if self.gens.values().any(|gen| gen.session_id == session_id) {
-            self.emit_notice("sections", false, "Session is busy; wait for its turn").await;
+            self.emit_notice("sections", false, "Session is busy; wait for its turn")
+                .await;
             return;
         }
         let launcher = self.shared.launcher();
         let project = self.active_project_dir().await;
         let (Some(launcher), Some(project)) = (launcher, project) else {
-            self.emit_notice("sections", false, "Shell launcher or project unavailable").await;
+            self.emit_notice("sections", false, "Shell launcher or project unavailable")
+                .await;
             return;
         };
         let specs = sectioned::split_sections(prompt, section_count);
         if specs.is_empty() {
-            self.emit_notice("sections", false, "Nothing to split into sections").await;
+            self.emit_notice("sections", false, "Nothing to split into sections")
+                .await;
             return;
         }
         let git = GitContext::new(launcher.clone(), self.shared.workspace_root());
         let repo_dir = git.workspace().join(&project);
         if !repo_dir.join(".git").is_dir() {
-            self.emit_notice("sections", false, "Active project is not a Git repo").await;
+            self.emit_notice("sections", false, "Active project is not a Git repo")
+                .await;
             return;
         }
         let run_id = new_id("run");
@@ -120,9 +126,7 @@ impl Session {
             merged_output: String::new(),
             created_at_ms: now_ms(),
         };
-        self.conv(ConvCmd::UpsertSectionedRun {
-            run: run.clone(),
-        });
+        self.conv(ConvCmd::UpsertSectionedRun { run: run.clone() });
         self.section_runs.insert(run_id.clone(), run);
         self.section_git
             .insert(run_id.clone(), (context.git.clone(), repo_dir.clone()));
@@ -149,9 +153,7 @@ impl Session {
             // leaving it Running with no generation left to finalize it.
             if let Some(mut run) = self.section_runs.remove(&run_id) {
                 run.status = SectionedRunStatus::Failed;
-                self.conv(ConvCmd::UpsertSectionedRun {
-                    run: run.clone(),
-                });
+                self.conv(ConvCmd::UpsertSectionedRun { run: run.clone() });
                 self.emit_run(&run).await;
             }
             self.section_git.remove(&run_id);
@@ -183,7 +185,8 @@ impl Session {
         match saved {
             Ok(Ok(_)) => true,
             _ => {
-                self.emit_notice("sections", false, "Could not snapshot the target branch").await;
+                self.emit_notice("sections", false, "Could not snapshot the target branch")
+                    .await;
                 false
             }
         }
@@ -258,7 +261,11 @@ impl Session {
         if let Some(changed) = self.mark_section_running(&job.row.run_id, &section_id) {
             self.persist_and_emit_section(changed).await;
         }
-        let prompt = format!("{}\n\nVerify with: {}", job.prompt, verify_hint(&job.row.title));
+        let prompt = format!(
+            "{}\n\nVerify with: {}",
+            job.prompt,
+            verify_hint(&job.row.title)
+        );
         let run = HarnessRun {
             id: context.harness,
             message_id: section_id,
@@ -342,7 +349,8 @@ impl Session {
         });
         self.emit_run(&final_run).await;
         self.section_runs.remove(run_id);
-        self.emit_notice("sections", all_ok, "Sectioned turn finished").await;
+        self.emit_notice("sections", all_ok, "Sectioned turn finished")
+            .await;
         self.send_app_snapshot().await;
     }
 
@@ -482,7 +490,8 @@ impl Session {
 
     /// Publish one sectioned run.
     async fn emit_run(&self, run: &SectionedRunSummary) {
-        self.emit(DaemonBody::SectionedRunUpdated(run.clone())).await;
+        self.emit(DaemonBody::SectionedRunUpdated(run.clone()))
+            .await;
     }
 }
 

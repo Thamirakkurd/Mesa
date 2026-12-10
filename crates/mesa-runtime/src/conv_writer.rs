@@ -327,7 +327,10 @@ fn handle_conv_checkpoints<S: ConversationStore>(store: &mut S, cmd: ConvCmd) {
             }
         }
         ConvCmd::MarkCheckpointReverted { message_id } => {
-            log_err("checkpoint revert", store.mark_checkpoint_reverted(&message_id));
+            log_err(
+                "checkpoint revert",
+                store.mark_checkpoint_reverted(&message_id),
+            );
         }
         ConvCmd::SetAutoCommitGlobal { enabled } => log_err(
             "auto commit setting",
@@ -339,7 +342,10 @@ fn handle_conv_checkpoints<S: ConversationStore>(store: &mut S, cmd: ConvCmd) {
         ),
         ConvCmd::UpsertSectionedRun { run } => {
             let created = run.created_at_ms;
-            log_err("sectioned run save", store.upsert_sectioned_run(&run, created));
+            log_err(
+                "sectioned run save",
+                store.upsert_sectioned_run(&run, created),
+            );
         }
         ConvCmd::UpsertSection { section } => {
             log_err("section save", store.upsert_section(&section));

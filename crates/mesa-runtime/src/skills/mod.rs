@@ -67,7 +67,10 @@ impl SkillStore {
         let skill_md = dir.join("SKILL.md");
         fs::write(&skill_md, rendered.as_bytes())
             .map_err(|e| io_err("write SKILL.md", &skill_md, e))?;
-        log::debug!("installed skill {slug} with_source={}", !source_url.is_empty());
+        log::debug!(
+            "installed skill {slug} with_source={}",
+            !source_url.is_empty()
+        );
         Ok(())
     }
 
@@ -78,8 +81,8 @@ impl SkillStore {
         }
         let dir = self.skill_dir(slug);
         let skill_md = dir.join("SKILL.md");
-        let raw_markdown = fs::read_to_string(&skill_md)
-            .map_err(|e| io_err("read SKILL.md", &skill_md, e))?;
+        let raw_markdown =
+            fs::read_to_string(&skill_md).map_err(|e| io_err("read SKILL.md", &skill_md, e))?;
         Ok(SkillDetail {
             slug: slug.to_string(),
             raw_markdown,
@@ -237,8 +240,12 @@ mod tests {
         assert_eq!(detail.slug, "demo");
         assert_eq!(detail.raw_markdown, super::render_skill_md(&skill));
         assert!(detail.scripts.is_empty() && detail.references.is_empty());
-        store.write_extra("demo", "scripts/run.sh", b"echo hi").expect("script");
-        store.write_extra("demo", "references/a.md", b"ref").expect("reference");
+        store
+            .write_extra("demo", "scripts/run.sh", b"echo hi")
+            .expect("script");
+        store
+            .write_extra("demo", "references/a.md", b"ref")
+            .expect("reference");
         let detail = store.detail("demo").expect("detail after extras");
         assert_eq!(detail.scripts, vec!["scripts/run.sh"]);
         assert_eq!(detail.references, vec!["references/a.md"]);

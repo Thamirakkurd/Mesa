@@ -282,7 +282,8 @@ pub trait ConversationStore {
     ) -> Result<(), StoreError>;
 
     /// Look up one checkpoint by message id.
-    fn get_checkpoint(&self, message_id: &str) -> Result<Option<TurnCheckpointSummary>, StoreError>;
+    fn get_checkpoint(&self, message_id: &str)
+        -> Result<Option<TurnCheckpointSummary>, StoreError>;
 
     /// The exact Git refs and owning project needed to revert one turn:
     /// `(pre_ref, post_ref, project_id)`.
@@ -318,8 +319,6 @@ pub trait ConversationStore {
     fn upsert_section(&mut self, section: &SectionSummary) -> Result<(), StoreError>;
 
     /// Recent sectioned turns for one session, newest first.
-    fn list_sectioned_runs(
-        &self,
-        session_id: &str,
-    ) -> Result<Vec<SectionedRunSummary>, StoreError>;
+    fn list_sectioned_runs(&self, session_id: &str)
+        -> Result<Vec<SectionedRunSummary>, StoreError>;
 }

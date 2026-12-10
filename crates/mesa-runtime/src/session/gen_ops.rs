@@ -218,7 +218,11 @@ impl Session {
         let mut turns = normalize_turns(turns.collect());
         // Explicitly invoked `/<slug>` skills are injected only into the final
         // user turn of a native API request, never into CLI harness prompts.
-        if let Some(last) = turns.iter_mut().rev().find(|turn| turn.role == MessageRole::User) {
+        if let Some(last) = turns
+            .iter_mut()
+            .rev()
+            .find(|turn| turn.role == MessageRole::User)
+        {
             let expanded = self.skill_prompt(&last.content, &ctx.skills);
             last.content = expanded;
         }

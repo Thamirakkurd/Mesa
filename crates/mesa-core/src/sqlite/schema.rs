@@ -481,8 +481,7 @@ pub const SELECT_SESSION_CHECKPOINTS: &str = concat!(
 pub const MARK_CHECKPOINT_REVERTED: &str =
     "UPDATE turn_checkpoints SET reverted=1 WHERE message_id=?1";
 
-pub const SET_PROJECT_AUTO_COMMIT: &str =
-    "UPDATE projects SET auto_commit=?2 WHERE id=?1";
+pub const SET_PROJECT_AUTO_COMMIT: &str = "UPDATE projects SET auto_commit=?2 WHERE id=?1";
 
 pub const MIGRATION_V11: &str = concat!(
     "CREATE TABLE IF NOT EXISTS sectioned_runs (",

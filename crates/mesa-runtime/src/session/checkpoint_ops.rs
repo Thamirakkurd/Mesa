@@ -164,14 +164,16 @@ impl Session {
     /// Emit a bounded unified diff for the mobile diff sheet.
     async fn load_diff(&self, message_id: &str) {
         let Some((pre, post, project_id)) = self.checkpoint_refs(message_id).await else {
-            self.emit_notice("git", false, "No checkpoint for this turn").await;
+            self.emit_notice("git", false, "No checkpoint for this turn")
+                .await;
             return;
         };
         let Some(ctx) = self.git_context() else {
             return;
         };
         let Some(repo) = self.repo_dir_for_checkpoint(&ctx, &project_id).await else {
-            self.emit_notice("git", false, "No checkpoint for this turn").await;
+            self.emit_notice("git", false, "No checkpoint for this turn")
+                .await;
             return;
         };
         let result = tokio::task::spawn_blocking(move || {
@@ -191,7 +193,8 @@ impl Session {
                 })
                 .collect(),
             _ => {
-                self.emit_notice("git", false, "Could not load the turn diff").await;
+                self.emit_notice("git", false, "Could not load the turn diff")
+                    .await;
                 return;
             }
         };
@@ -205,14 +208,16 @@ impl Session {
     /// Restore the exact pre-turn working tree after an inline confirmation.
     async fn revert_turn(&mut self, message_id: &str) {
         let Some((pre, post, project_id)) = self.checkpoint_refs(message_id).await else {
-            self.emit_notice("git", false, "No checkpoint for this turn").await;
+            self.emit_notice("git", false, "No checkpoint for this turn")
+                .await;
             return;
         };
         let Some(ctx) = self.git_context() else {
             return;
         };
         let Some(repo) = self.repo_dir_for_checkpoint(&ctx, &project_id).await else {
-            self.emit_notice("git", false, "Could not revert this turn").await;
+            self.emit_notice("git", false, "Could not revert this turn")
+                .await;
             return;
         };
         let result = tokio::task::spawn_blocking(move || {
@@ -233,7 +238,8 @@ impl Session {
             self.emit_notice("git", true, "Turn reverted").await;
             self.send_app_snapshot().await;
         } else {
-            self.emit_notice("git", false, "Could not revert this turn").await;
+            self.emit_notice("git", false, "Could not revert this turn")
+                .await;
         }
     }
 }
@@ -265,12 +271,10 @@ async fn capture_post(
     let ref_name = format!("post-{}", safe_ref_part(message_id));
     let ctx = ctx.clone();
     let path = repo.to_path_buf();
-    tokio::task::spawn_blocking(move || {
-        checkpoint::capture_tree_snapshot(&ctx, &path, &ref_name)
-    })
-    .await
-    .ok()?
-    .ok()
+    tokio::task::spawn_blocking(move || checkpoint::capture_tree_snapshot(&ctx, &path, &ref_name))
+        .await
+        .ok()?
+        .ok()
 }
 
 async fn diff_stats(

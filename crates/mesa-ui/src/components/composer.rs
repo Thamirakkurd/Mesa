@@ -40,7 +40,10 @@ pub fn Composer(app: Signal<AppModel>, overlay: Signal<Overlay>) -> Element {
             .filter(|skill| skill.enabled)
             .filter(|skill| {
                 skill.slug.contains(token)
-                    || skill.name.to_ascii_lowercase().contains(&token.to_ascii_lowercase())
+                    || skill
+                        .name
+                        .to_ascii_lowercase()
+                        .contains(&token.to_ascii_lowercase())
             })
             .take(8)
             .cloned()
@@ -288,11 +291,7 @@ fn cancel_generation(app: Signal<AppModel>) {
     bridge::send_body(ClientBody::CancelGeneration { session_id });
 }
 
-fn submit_message(
-    app: Signal<AppModel>,
-    mut overlay: Signal<Overlay>,
-    mut draft: Signal<String>,
-) {
+fn submit_message(app: Signal<AppModel>, mut overlay: Signal<Overlay>, mut draft: Signal<String>) {
     let Some(fields) = turn_fields(&app, &draft, Some(&mut overlay)) else {
         return;
     };
@@ -390,11 +389,7 @@ fn turn_fields(
         provider_id: state.selection.provider_id.clone(),
         model_id: state.selection.model_id.clone(),
         thinking: state.thinking,
-        attachment_ids: state
-            .attachments
-            .iter()
-            .map(|row| row.id.clone())
-            .collect(),
+        attachment_ids: state.attachments.iter().map(|row| row.id.clone()).collect(),
     })
 }
 

@@ -244,7 +244,10 @@ mod tests {
         let missing_name = parse_skill_md("---\ndescription: hi\n---\n\nbody").unwrap_err();
         assert!(missing_name.contains("name"), "{missing_name}");
         let missing_description = parse_skill_md("---\nname: hi\n---\n\nbody").unwrap_err();
-        assert!(missing_description.contains("description"), "{missing_description}");
+        assert!(
+            missing_description.contains("description"),
+            "{missing_description}"
+        );
         let empty_body = parse_skill_md("---\nname: hi\ndescription: hi\n---\n\n").unwrap_err();
         assert!(empty_body.contains("body"), "{empty_body}");
         let unclosed = parse_skill_md("---\nname: hi\ndescription: hi\n").unwrap_err();

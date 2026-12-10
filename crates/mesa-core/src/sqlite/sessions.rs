@@ -2,7 +2,9 @@
 
 use rusqlite::{params, OptionalExtension, Row, TransactionBehavior};
 
-use crate::conversation::{AppData, AppearanceMode, MessagePageData, SessionSummary, ThinkingLevel};
+use crate::conversation::{
+    AppData, AppearanceMode, MessagePageData, SessionSummary, ThinkingLevel,
+};
 use crate::error::StoreError;
 
 use super::schema::{

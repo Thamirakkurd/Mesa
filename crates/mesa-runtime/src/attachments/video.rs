@@ -190,10 +190,34 @@ mod tests {
         let mib: u64 = 1024 * 1024;
         let keyframes = |frame_count| VideoStrategy::ExtractKeyframes { frame_count };
         let cases = [
-            ("gemini", "gemini-2.5-flash", 20 * mib, 60.0, VideoStrategy::NativeVideo),
-            ("gemini", "gemini-2.5-flash", 20 * mib + 1, 60.0, keyframes(8)),
-            ("cli-agy", "gemini-3-pro", 50 * mib, 60.0, VideoStrategy::NativeVideo),
-            ("cli-agy", "default", 50 * mib, 10.0, VideoStrategy::NativeVideo),
+            (
+                "gemini",
+                "gemini-2.5-flash",
+                20 * mib,
+                60.0,
+                VideoStrategy::NativeVideo,
+            ),
+            (
+                "gemini",
+                "gemini-2.5-flash",
+                20 * mib + 1,
+                60.0,
+                keyframes(8),
+            ),
+            (
+                "cli-agy",
+                "gemini-3-pro",
+                50 * mib,
+                60.0,
+                VideoStrategy::NativeVideo,
+            ),
+            (
+                "cli-agy",
+                "default",
+                50 * mib,
+                10.0,
+                VideoStrategy::NativeVideo,
+            ),
             ("cli-agy", "", 50 * mib, 30.0, VideoStrategy::NativeVideo),
             ("cli-agy", "claude-sonnet", mib, 10.0, keyframes(4)),
             ("cli-agy", "gemini", 50 * mib + 1, 15.0, keyframes(4)),
@@ -220,14 +244,20 @@ mod tests {
             {"codec_type": "video", "codec_name": "h264", "width": 640, "height": 360}
           ]
         }"#;
-        assert_eq!(parse_ffprobe(raw), Some((12.5, 640, 360, "h264".to_owned())));
+        assert_eq!(
+            parse_ffprobe(raw),
+            Some((12.5, 640, 360, "h264".to_owned()))
+        );
         assert_eq!(parse_ffprobe(r#"{"format":{"duration":"0.0"}}"#), None);
         assert_eq!(parse_ffprobe("not json"), None);
     }
 
     #[test]
     fn metadata_summary_is_one_compact_line() {
-        assert_eq!(metadata_summary(12.5, 640, 360, "h264"), "640x360 h264, 12.5s");
+        assert_eq!(
+            metadata_summary(12.5, 640, 360, "h264"),
+            "640x360 h264, 12.5s"
+        );
         assert!(!metadata_summary(30.0, 1920, 1080, "vp9").contains('\n'));
     }
 

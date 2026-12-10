@@ -49,8 +49,8 @@ impl Session {
             prompt.push_str(&footer);
         }
         let info = &self.harnesses[index(harness)];
-        let not_installed = !info.accepts_turns()
-            && (!info.installed || info.state == HarnessState::NotInstalled);
+        let not_installed =
+            !info.accepts_turns() && (!info.installed || info.state == HarnessState::NotInstalled);
         if !info.accepts_turns() {
             let error = if not_installed {
                 format!(
@@ -116,7 +116,11 @@ impl Session {
                 .unwrap_or_default()
                 .to_string_lossy();
             let relative = format!(".mesa/attachments/{file}");
-            lines.push(format!("- {}: {}", item.name, guest_path_for(&project, &relative)));
+            lines.push(format!(
+                "- {}: {}",
+                item.name,
+                guest_path_for(&project, &relative)
+            ));
         }
         lines.join("\n")
     }

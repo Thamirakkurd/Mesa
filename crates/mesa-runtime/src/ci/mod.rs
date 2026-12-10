@@ -48,7 +48,8 @@ fn valid_segment(segment: &str) -> bool {
 /// A malformed entry is skipped; only an unparseable document or a missing
 /// `workflow_runs` array is an error.
 pub fn parse_runs(raw: &str) -> Result<Vec<CiRun>, String> {
-    let value: Value = serde_json::from_str(raw).map_err(|err| format!("invalid CI JSON: {err}"))?;
+    let value: Value =
+        serde_json::from_str(raw).map_err(|err| format!("invalid CI JSON: {err}"))?;
     let array = value
         .get("workflow_runs")
         .and_then(Value::as_array)
@@ -399,7 +400,10 @@ mod tests {
     #[test]
     fn converts_rfc3339_timestamps() {
         assert_eq!(rfc3339_to_ms("2024-01-02T03:04:05Z"), 1_704_164_645_000);
-        assert_eq!(rfc3339_to_ms("2024-01-02T03:04:05.123456Z"), 1_704_164_645_123);
+        assert_eq!(
+            rfc3339_to_ms("2024-01-02T03:04:05.123456Z"),
+            1_704_164_645_123
+        );
         assert_eq!(rfc3339_to_ms("1970-01-01T00:00:00Z"), 0);
         assert_eq!(rfc3339_to_ms("2024-02-29T00:00:00Z"), 1_709_164_800_000);
         let invalid = [

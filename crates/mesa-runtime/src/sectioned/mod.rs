@@ -122,9 +122,7 @@ pub fn all_terminal(sections: &[SectionSummary]) -> bool {
         && sections.iter().all(|section| {
             matches!(
                 section.status,
-                SectionStatus::Completed
-                    | SectionStatus::Failed
-                    | SectionStatus::Cancelled
+                SectionStatus::Completed | SectionStatus::Failed | SectionStatus::Cancelled
             )
         })
 }

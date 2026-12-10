@@ -182,7 +182,11 @@ fn push_strategy_note(
     if !parts.note.is_empty() {
         parts.note.push('\n');
     }
-    parts.note.push_str(&video_note(&attachment.name, attachment.size_bytes, strategy));
+    parts.note.push_str(&video_note(
+        &attachment.name,
+        attachment.size_bytes,
+        strategy,
+    ));
 }
 
 fn push_note(parts: &mut MultimodalParts, attachment: &StagedAttachment, reason: &str) {

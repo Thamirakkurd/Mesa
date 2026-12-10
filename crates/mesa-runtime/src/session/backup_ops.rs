@@ -66,7 +66,10 @@ impl Session {
                 self.list_backups().await;
             }
             Ok(Err(err)) => self.emit_notice("backup", false, err).await,
-            Err(_) => self.emit_notice("backup", false, "Backup task failed").await,
+            Err(_) => {
+                self.emit_notice("backup", false, "Backup task failed")
+                    .await
+            }
         }
     }
 
@@ -82,7 +85,8 @@ impl Session {
     /// Validate and restore one archive, then replay fresh state.
     async fn restore_backup(&mut self, path: &str) {
         if !self.gens.is_empty() {
-            self.emit_notice("backup", false, "Stop active turns before restoring").await;
+            self.emit_notice("backup", false, "Stop active turns before restoring")
+                .await;
             return;
         }
         let data_dir = self.shared.data_dir().to_path_buf();
@@ -96,7 +100,10 @@ impl Session {
         match result {
             Ok(Ok(report)) => self.finish_restore(report).await,
             Ok(Err(err)) => self.emit_notice("backup", false, err).await,
-            Err(_) => self.emit_notice("backup", false, "Restore task failed").await,
+            Err(_) => {
+                self.emit_notice("backup", false, "Restore task failed")
+                    .await
+            }
         }
     }
 

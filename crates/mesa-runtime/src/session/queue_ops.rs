@@ -23,14 +23,8 @@ impl Session {
                 attachment_ids,
             } => {
                 self.attachments_for(&attachment_ids).await;
-                self.on_send_user_message(
-                    session_id,
-                    text,
-                    provider_id,
-                    model_id,
-                    thinking_level,
-                )
-                .await;
+                self.on_send_user_message(session_id, text, provider_id, model_id, thinking_level)
+                    .await;
             }
             ClientBody::QueueUserMessage {
                 session_id,
@@ -41,14 +35,8 @@ impl Session {
                 attachment_ids,
             } => {
                 self.attachments_for(&attachment_ids).await;
-                self.on_send_user_message(
-                    session_id,
-                    text,
-                    provider_id,
-                    model_id,
-                    thinking_level,
-                )
-                .await;
+                self.on_send_user_message(session_id, text, provider_id, model_id, thinking_level)
+                    .await;
             }
             ClientBody::EditQueuedMessage {
                 session_id,
@@ -133,7 +121,10 @@ impl Session {
     /// Add one turn to the visible queue and publish it.
     async fn enqueue(&mut self, turn: QueuedTurn) {
         let session_id = turn.session_id.clone();
-        self.queued.entry(session_id.clone()).or_default().push(turn);
+        self.queued
+            .entry(session_id.clone())
+            .or_default()
+            .push(turn);
         self.emit_queue(&session_id).await;
     }
 
@@ -190,7 +181,11 @@ impl Session {
         turn.text = format!("{STEER_PREFIX}{}", turn.text);
         let busy = self.gens.values().any(|gen| gen.session_id == session_id);
         if busy {
-            for gen in self.gens.values().filter(|gen| gen.session_id == session_id) {
+            for gen in self
+                .gens
+                .values()
+                .filter(|gen| gen.session_id == session_id)
+            {
                 gen.token.cancel();
             }
             self.pending_steer.insert(session_id, turn);
@@ -224,10 +219,13 @@ impl Session {
             self.dispatch_turn(steer).await;
             return;
         }
-        let next = self
-            .queued
-            .get_mut(session_id)
-            .and_then(|rows| if rows.is_empty() { None } else { Some(rows.remove(0)) });
+        let next = self.queued.get_mut(session_id).and_then(|rows| {
+            if rows.is_empty() {
+                None
+            } else {
+                Some(rows.remove(0))
+            }
+        });
         if let Some(turn) = next {
             self.emit_queue(session_id).await;
             self.dispatch_turn(turn).await;

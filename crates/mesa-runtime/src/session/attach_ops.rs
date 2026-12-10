@@ -33,7 +33,8 @@ impl Session {
         let id = format!("{label}-{}", new_id("pick"));
         self.pending_pick = Some((id.clone(), label.to_owned()));
         let _ = self.shared.transport.host_request(kind, &id);
-        self.emit_notice("files", true, format!("Waiting for the {label} picker")).await;
+        self.emit_notice("files", true, format!("Waiting for the {label} picker"))
+            .await;
     }
 
     /// Stage a document copied into app-private storage by the SAF launcher.
@@ -73,7 +74,10 @@ impl Session {
                     }
                 }
             }
-            _ => self.emit_notice("files", false, "Could not stage that file").await,
+            _ => {
+                self.emit_notice("files", false, "Could not stage that file")
+                    .await
+            }
         }
     }
 
@@ -82,12 +86,13 @@ impl Session {
         let pilot = self.shared.pilot();
         let token = CancellationToken::new();
         let dir = self.shared.pilot().screenshot_dir();
-        let shot = vision::capture_screenshot(pilot.runner().as_ref(), &token, &dir, None, None)
-            .await;
+        let shot =
+            vision::capture_screenshot(pilot.runner().as_ref(), &token, &dir, None, None).await;
         let shot = match shot {
             Ok(shot) => shot,
             Err(_) => {
-                self.emit_notice("files", false, "Screenshot needs Shizuku access").await;
+                self.emit_notice("files", false, "Screenshot needs Shizuku access")
+                    .await;
                 return;
             }
         };
@@ -96,12 +101,15 @@ impl Session {
         let name = format!("screen-{id}.jpg");
         let bytes = std::fs::read(&shot.staged_path);
         let result = match bytes {
-            Ok(bytes) => tokio::task::spawn_blocking(move || {
-                attachments::stage_bytes(&target, &name, shot.mime_type.clone(), bytes, &id)
-            })
-            .await,
+            Ok(bytes) => {
+                tokio::task::spawn_blocking(move || {
+                    attachments::stage_bytes(&target, &name, shot.mime_type.clone(), bytes, &id)
+                })
+                .await
+            }
             Err(_) => {
-                self.emit_notice("files", false, "Could not read the screenshot").await;
+                self.emit_notice("files", false, "Could not read the screenshot")
+                    .await;
                 return;
             }
         };
@@ -112,7 +120,10 @@ impl Session {
                 self.emit_attachments().await;
                 self.emit_notice("files", true, "Screenshot attached").await;
             }
-            _ => self.emit_notice("files", false, "Could not attach the screenshot").await,
+            _ => {
+                self.emit_notice("files", false, "Could not attach the screenshot")
+                    .await
+            }
         }
     }
 
@@ -179,12 +190,8 @@ async fn prepare_video(
     };
     let summary = crate::attachments::video::metadata_summary(duration, width, height, &codec);
     let mut name = format!("{} · {summary}", attachment.name);
-    let strategy = crate::attachments::video::choose_video_strategy(
-        "",
-        "",
-        attachment.size_bytes,
-        duration,
-    );
+    let strategy =
+        crate::attachments::video::choose_video_strategy("", "", attachment.size_bytes, duration);
     use crate::attachments::video::VideoStrategy;
 
     if let VideoStrategy::ExtractKeyframes { frame_count } = strategy {
@@ -235,13 +242,9 @@ fn stage_video_frames(attachment: &StagedAttachment) -> Vec<StagedAttachment> {
         };
         let frame_name = format!("{base}-frame-{:02}.jpg", index + 1);
         let id = new_id("att");
-        if let Ok(staged) = attachments::stage_bytes(
-            &parent,
-            &frame_name,
-            "image/jpeg".to_owned(),
-            bytes,
-            &id,
-        ) {
+        if let Ok(staged) =
+            attachments::stage_bytes(&parent, &frame_name, "image/jpeg".to_owned(), bytes, &id)
+        {
             frames.push(staged);
         }
     }

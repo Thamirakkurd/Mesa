@@ -215,13 +215,28 @@ mod tests {
         assert_eq!(row.insertions, 42);
         assert_eq!(row.deletions, 11);
         assert!(!row.reverted);
-        let refs = store.checkpoint_refs("m-1").expect("refs").expect("present");
+        let refs = store
+            .checkpoint_refs("m-1")
+            .expect("refs")
+            .expect("present");
         assert_eq!(refs.0, "refs/mesa/checkpoints/pre");
         assert_eq!(refs.1, "refs/mesa/checkpoints/post");
         assert_eq!(refs.2, "project-1");
         store.mark_checkpoint_reverted("m-1").expect("revert");
-        assert!(store.get_checkpoint("m-1").expect("get").expect("row").reverted);
-        assert_eq!(store.list_session_checkpoints("session-1").expect("list").len(), 1);
+        assert!(
+            store
+                .get_checkpoint("m-1")
+                .expect("get")
+                .expect("row")
+                .reverted
+        );
+        assert_eq!(
+            store
+                .list_session_checkpoints("session-1")
+                .expect("list")
+                .len(),
+            1
+        );
     }
 
     #[test]
@@ -238,7 +253,10 @@ mod tests {
         store
             .set_project_auto_commit("p-1", Some(true))
             .expect("set on");
-        assert_eq!(store.list_projects().expect("list")[0].auto_commit, Some(true));
+        assert_eq!(
+            store.list_projects().expect("list")[0].auto_commit,
+            Some(true)
+        );
         store
             .set_project_auto_commit("p-1", None)
             .expect("set inherit");

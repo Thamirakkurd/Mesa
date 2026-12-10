@@ -13,7 +13,10 @@ pub enum MergeOutcome {
     /// Clean merge: the worktree and the section branch have been removed.
     Merged { commit_sha: String },
     /// Conflict: unmerged paths and hunks; branch and worktree stay intact.
-    Conflict { files: Vec<String>, hunks: Vec<String> },
+    Conflict {
+        files: Vec<String>,
+        hunks: Vec<String>,
+    },
 }
 
 const MAX_HUNK_LINES: usize = 256;

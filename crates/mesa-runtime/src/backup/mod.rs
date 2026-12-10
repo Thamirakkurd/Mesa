@@ -77,8 +77,11 @@ pub fn export_backup(
         let encoder = GzEncoder::new(file, Compression::default());
         let mut builder = Builder::new(encoder);
         append_bytes(&mut builder, "manifest.json", &manifest_json)?;
-        append_bytes(&mut builder, "mesa.db", &fs::read(&staged_db)
-            .map_err(|err| format!("cannot read database snapshot: {err}"))?)?;
+        append_bytes(
+            &mut builder,
+            "mesa.db",
+            &fs::read(&staged_db).map_err(|err| format!("cannot read database snapshot: {err}"))?,
+        )?;
         append_bytes(&mut builder, "mcp_servers.json", &servers_json)?;
         append_bytes(&mut builder, "prefs.json", &prefs_json)?;
         if skills_root.is_dir() {
@@ -162,7 +165,10 @@ pub fn restore_backup(
         return Err("unsupported or unsafe backup manifest".to_owned());
     }
     if !(1..=SCHEMA_VERSION).contains(&manifest.schema_version) {
-        return Err(format!("unsupported backup schema version {}", manifest.schema_version));
+        return Err(format!(
+            "unsupported backup schema version {}",
+            manifest.schema_version
+        ));
     }
     let staged_db = staging.join("mesa.db");
     verify_sqlite_file(&staged_db).map_err(|err| format!("invalid backup database: {err}"))?;
@@ -272,7 +278,10 @@ fn unpack(archive: &Path, dest: &Path) -> Result<usize, String> {
     let mut tar = Archive::new(GzDecoder::new(file));
     let mut count = 0usize;
     let mut total = 0u64;
-    for entry in tar.entries().map_err(|err| format!("cannot read archive: {err}"))? {
+    for entry in tar
+        .entries()
+        .map_err(|err| format!("cannot read archive: {err}"))?
+    {
         let mut entry = entry.map_err(|err| format!("cannot read archive entry: {err}"))?;
         let path = entry
             .path()
@@ -307,8 +316,8 @@ fn safe_relative(path: &Path) -> bool {
 
 /// Count sessions in a validated candidate database before it replaces live.
 fn count_sessions(path: &Path) -> Result<u32, String> {
-    let store = SqliteStore::open(path)
-        .map_err(|err| format!("cannot open backup database: {err}"))?;
+    let store =
+        SqliteStore::open(path).map_err(|err| format!("cannot open backup database: {err}"))?;
     let sessions = store
         .list_sessions(usize::MAX)
         .map_err(|err| format!("cannot count backup sessions: {err}"))?;
@@ -474,14 +483,21 @@ mod tests {
         append_bytes(&mut builder, "mesa.db", b"database bytes").expect("db");
         append_bytes(&mut builder, "mcp_servers.json", b"[]").expect("servers");
         append_bytes(&mut builder, "prefs.json", br#"{"appearance":"dark"}"#).expect("prefs");
-        let bytes = builder.into_inner().expect("finish").finish().expect("compress");
+        let bytes = builder
+            .into_inner()
+            .expect("finish")
+            .finish()
+            .expect("compress");
         assert!(!bytes.windows(11).any(|window| window == b"sk-secret-1"));
         let archive = dir.path().join("sample.tar.gz");
         fs::write(&archive, &bytes).expect("archive");
         let dest = dir.path().join("unpacked");
         let count = unpack(&archive, &dest).expect("unpack");
         assert_eq!(count, 4);
-        assert_eq!(fs::read(dest.join("mesa.db")).expect("read"), b"database bytes");
+        assert_eq!(
+            fs::read(dest.join("mesa.db")).expect("read"),
+            b"database bytes"
+        );
     }
 
     #[test]
@@ -497,7 +513,11 @@ mod tests {
         header.as_old_mut().name[..11].copy_from_slice(b"../evil.txt");
         header.set_cksum();
         builder.append(&header, &b"nope"[..]).expect("entry");
-        let bytes = builder.into_inner().expect("finish").finish().expect("compress");
+        let bytes = builder
+            .into_inner()
+            .expect("finish")
+            .finish()
+            .expect("compress");
         let archive = dir.path().join("evil.tar.gz");
         fs::write(&archive, &bytes).expect("archive");
         assert!(unpack(&archive, &dir.path().join("out")).is_err());
@@ -516,7 +536,11 @@ mod tests {
         header.as_old_mut().linkname[..7].copy_from_slice(b"mesa.db");
         header.set_cksum();
         builder.append(&header, std::io::empty()).expect("entry");
-        let bytes = builder.into_inner().expect("finish").finish().expect("compress");
+        let bytes = builder
+            .into_inner()
+            .expect("finish")
+            .finish()
+            .expect("compress");
         let archive = dir.path().join("link.tar.gz");
         fs::write(&archive, &bytes).expect("archive");
         assert!(unpack(&archive, &dir.path().join("out")).is_err());

@@ -26,7 +26,10 @@ impl Session {
                 description,
                 category,
                 body,
-            } => self.create_custom(slug, name, description, category, body).await,
+            } => {
+                self.create_custom(slug, name, description, category, body)
+                    .await
+            }
             ClientBody::ImportSkillFromUrl { url } => self.import_url(&url).await,
             ClientBody::ToggleSkill { slug, enabled } => self.toggle_skill(&slug, enabled).await,
             ClientBody::UpdateSkill { slug } => self.update_skill(&slug).await,
@@ -52,15 +55,18 @@ impl Session {
     /// Install one curated Discover skill and register its metadata.
     async fn install_catalog(&mut self, slug: &str) {
         let Some(entry) = catalog::catalog_detail(slug) else {
-            self.emit_notice("skills", false, "Unknown catalog skill").await;
+            self.emit_notice("skills", false, "Unknown catalog skill")
+                .await;
             return;
         };
         let Ok(parsed) = frontmatter::parse_skill_md(&entry.body) else {
-            self.emit_notice("skills", false, "Catalog skill is malformed").await;
+            self.emit_notice("skills", false, "Catalog skill is malformed")
+                .await;
             return;
         };
         if self.skill_exists(slug).await {
-            self.emit_notice("skills", false, "Skill already installed").await;
+            self.emit_notice("skills", false, "Skill already installed")
+                .await;
             return;
         }
         let row = SkillRow {
@@ -91,11 +97,13 @@ impl Session {
     ) {
         let slug = slug.trim().to_ascii_lowercase();
         if !frontmatter::valid_slug(&slug) || name.trim().is_empty() || body.trim().is_empty() {
-            self.emit_notice("skills", false, "Invalid slug, name or body").await;
+            self.emit_notice("skills", false, "Invalid slug, name or body")
+                .await;
             return;
         }
         if self.skill_exists(&slug).await {
-            self.emit_notice("skills", false, "A skill with this slug already exists").await;
+            self.emit_notice("skills", false, "A skill with this slug already exists")
+                .await;
             return;
         }
         let parsed = frontmatter::ParsedSkill {
@@ -120,10 +128,9 @@ impl Session {
             enabled: true,
         };
         let root = self.skill_root();
-        let written = tokio::task::spawn_blocking(move || {
-            SkillStore::new(root).install(&slug, &parsed, "")
-        })
-        .await;
+        let written =
+            tokio::task::spawn_blocking(move || SkillStore::new(root).install(&slug, &parsed, ""))
+                .await;
         self.finish_install(row, written).await;
     }
 
@@ -137,10 +144,14 @@ impl Session {
             Ok(Ok(())) => {
                 self.conv(ConvCmd::SaveSkill(row));
                 self.sync_skill_configs().await;
-                self.emit_notice("skills", true, "Skill installed and synced").await;
+                self.emit_notice("skills", true, "Skill installed and synced")
+                    .await;
             }
             Ok(Err(err)) => self.emit_notice("skills", false, err).await,
-            Err(_) => self.emit_notice("skills", false, "Skill install task failed").await,
+            Err(_) => {
+                self.emit_notice("skills", false, "Skill install task failed")
+                    .await
+            }
         }
         self.send_app_snapshot().await;
     }
@@ -164,7 +175,8 @@ impl Session {
             .map(|row| row.source_url)
             .filter(|url| !url.is_empty());
         let Some(url) = source else {
-            self.emit_notice("skills", false, "Skill has no source URL").await;
+            self.emit_notice("skills", false, "Skill has no source URL")
+                .await;
             return;
         };
         self.import_url(&url).await;
@@ -174,8 +186,8 @@ impl Session {
     async fn uninstall_skill(&mut self, slug: &str) {
         let root = self.skill_root();
         let owned_slug = slug.to_owned();
-        let removed = tokio::task::spawn_blocking(move || SkillStore::new(root).remove(&owned_slug))
-            .await;
+        let removed =
+            tokio::task::spawn_blocking(move || SkillStore::new(root).remove(&owned_slug)).await;
         match removed {
             Ok(Ok(())) => {
                 self.conv(ConvCmd::DeleteSkill {
@@ -185,7 +197,10 @@ impl Session {
                 self.emit_notice("skills", true, "Skill uninstalled").await;
             }
             Ok(Err(err)) => self.emit_notice("skills", false, err).await,
-            Err(_) => self.emit_notice("skills", false, "Skill removal task failed").await,
+            Err(_) => {
+                self.emit_notice("skills", false, "Skill removal task failed")
+                    .await
+            }
         }
         self.send_app_snapshot().await;
     }
@@ -199,7 +214,10 @@ impl Session {
         match detail {
             Ok(Ok(detail)) => self.emit(DaemonBody::SkillDetail(detail)).await,
             Ok(Err(err)) => self.emit_notice("skills", false, err).await,
-            Err(_) => self.emit_notice("skills", false, "Skill inspect task failed").await,
+            Err(_) => {
+                self.emit_notice("skills", false, "Skill inspect task failed")
+                    .await
+            }
         }
     }
 
@@ -222,25 +240,29 @@ impl Session {
         let response = match request.send().await {
             Ok(response) => response,
             Err(_) => {
-                self.emit_notice("skills", false, "Skill download failed").await;
+                self.emit_notice("skills", false, "Skill download failed")
+                    .await;
                 return;
             }
         };
         if !response.status().is_success() {
-            self.emit_notice("skills", false, "Skill download was rejected").await;
+            self.emit_notice("skills", false, "Skill download was rejected")
+                .await;
             return;
         }
         if response
             .content_length()
             .is_some_and(|len| len > MAX_IMPORT_BYTES as u64)
         {
-            self.emit_notice("skills", false, "Skill download is too large").await;
+            self.emit_notice("skills", false, "Skill download is too large")
+                .await;
             return;
         }
         let bytes = match bounded_bytes(response).await {
             Some(bytes) => bytes,
             None => {
-                self.emit_notice("skills", false, "Skill download is too large").await;
+                self.emit_notice("skills", false, "Skill download is too large")
+                    .await;
                 return;
             }
         };
@@ -262,12 +284,14 @@ impl Session {
     async fn install_imported(&mut self, bytes: &[u8], source_url: &str) {
         let raw = String::from_utf8_lossy(bytes);
         let Ok(parsed) = frontmatter::parse_skill_md(&raw) else {
-            self.emit_notice("skills", false, "Imported SKILL.md is invalid").await;
+            self.emit_notice("skills", false, "Imported SKILL.md is invalid")
+                .await;
             return;
         };
         let slug = import_slug(source_url, &parsed.name);
         if !frontmatter::valid_slug(&slug) {
-            self.emit_notice("skills", false, "Imported skill slug is invalid").await;
+            self.emit_notice("skills", false, "Imported skill slug is invalid")
+                .await;
             return;
         }
         // A URL import must not silently replace a curated or hand-written
@@ -278,7 +302,8 @@ impl Session {
             .and_then(|data| data.skills.into_iter().find(|row| row.slug == slug))
             .is_some_and(|row| row.source_url.is_empty());
         if occupied {
-            self.emit_notice("skills", false, "A skill with this name already exists").await;
+            self.emit_notice("skills", false, "A skill with this name already exists")
+                .await;
             return;
         }
         let row = SkillRow {
@@ -291,9 +316,10 @@ impl Session {
         };
         let root = self.skill_root();
         let url = source_url.to_owned();
-        let written =
-            tokio::task::spawn_blocking(move || SkillStore::new(root).install(&slug, &parsed, &url))
-                .await;
+        let written = tokio::task::spawn_blocking(move || {
+            SkillStore::new(root).install(&slug, &parsed, &url)
+        })
+        .await;
         self.finish_install(row, written).await;
     }
 
@@ -344,11 +370,14 @@ impl Session {
             .iter()
             .filter(|row| row.enabled)
             .filter_map(|row| {
-                store.detail(&row.slug).ok().map(|detail| import::InvokableSkill {
-                    slug: row.slug.clone(),
-                    name: row.name.clone(),
-                    body: detail.raw_markdown,
-                })
+                store
+                    .detail(&row.slug)
+                    .ok()
+                    .map(|detail| import::InvokableSkill {
+                        slug: row.slug.clone(),
+                        name: row.name.clone(),
+                        body: detail.raw_markdown,
+                    })
             })
             .collect();
         import::expand_invoked_skills(prompt, &invoked)

@@ -21,7 +21,8 @@ impl SqliteStore {
             })?;
         }
         let path = dest.to_string_lossy();
-        self.conn.execute("VACUUM INTO ?1", params![path.as_ref()])?;
+        self.conn
+            .execute("VACUUM INTO ?1", params![path.as_ref()])?;
         Ok(())
     }
 }
