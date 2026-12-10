@@ -13,6 +13,9 @@ impl Session {
     pub(super) async fn set_git_pat(&mut self, pat: String) {
         let token = pat.trim().to_owned();
         self.shared.set_provider_key("git_pat", &token);
+        // Mirror into the pilot CI tools (set and clear both land here; the
+        // startup vault load mirrors through `Shared::set_provider_key`).
+        self.shared.pilot().set_github_token(&token);
         if let Err(err) = self
             .shared
             .transport

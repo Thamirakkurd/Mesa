@@ -10,6 +10,7 @@
 pub mod apps;
 pub mod bridge;
 pub mod burst;
+pub mod ci_tools;
 pub mod input;
 pub mod mcp;
 pub mod paths;
@@ -46,6 +47,20 @@ pub struct PilotService {
     /// Latest parsed `ui_snapshot`, used to resolve `tap(ref_id)`.
     snapshot: Mutex<Option<Vec<UiElement>>>,
     status: Mutex<ShizukuStatus>,
+    /// Vault GitHub token mirrored here for the closed-loop CI tools.
+    ///
+    /// Pushed by the session whenever the `git_pat` vault entry is set,
+    /// cleared or loaded at startup. Never logged, never framed to the UI:
+    /// only [`Self::has_github_token`] is safe to surface as state.
+    github_token: Mutex<String>,
+    /// HTTP client for GitHub API/asset calls on the CI tools.
+    ///
+    /// Built with the updater redirect policy, so `Authorization` is dropped
+    /// on cross-origin redirects to signed asset/log URLs.
+    http: reqwest::Client,
+    /// Active project's GitHub origin (`owner/repo` or URL), pushed by the
+    /// session; the CI tools' default repository when none is passed.
+    default_repo: Mutex<String>,
 }
 
 impl PilotService {
@@ -70,6 +85,9 @@ impl PilotService {
             active_calls: AtomicU32::new(0),
             snapshot: Mutex::new(None),
             status: Mutex::new(status),
+            github_token: Mutex::new(String::new()),
+            http: crate::update::build_update_client(),
+            default_repo: Mutex::new(String::new()),
         }
     }
 
@@ -107,6 +125,50 @@ impl PilotService {
     /// Replace the cached bridge status.
     pub fn set_status(&self, status: ShizukuStatus) {
         *self.status.lock().unwrap_or_else(PoisonError::into_inner) = status;
+    }
+
+    /// Mirror the vault GitHub token for the CI tools (empty clears it).
+    ///
+    /// The value is trimmed and stored in memory only; callers must never
+    /// log it or frame it to the UI. CI tool results pass through token
+    /// redaction before leaving `pilot::ci_tools`.
+    pub fn set_github_token(&self, token: &str) {
+        *self.github_token.lock().unwrap_or_else(PoisonError::into_inner) =
+            token.trim().to_owned();
+    }
+
+    /// Clone of the mirrored GitHub token for API-host requests only.
+    pub fn github_token(&self) -> String {
+        self.github_token
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Whether a GitHub token is mirrored, without exposing the value.
+    pub fn has_github_token(&self) -> bool {
+        !self.github_token().is_empty()
+    }
+
+    /// HTTP client used by the closed-loop CI tools.
+    pub fn http_client(&self) -> &reqwest::Client {
+        &self.http
+    }
+
+    /// Remember the active project's GitHub origin as the CI default repo.
+    ///
+    /// Empty clears the default (for example when General is selected).
+    pub fn set_default_repo(&self, repo: &str) {
+        *self.default_repo.lock().unwrap_or_else(PoisonError::into_inner) =
+            repo.trim().to_owned();
+    }
+
+    /// The CI default repository (`owner/repo` or URL), possibly empty.
+    pub fn default_repo(&self) -> String {
+        self.default_repo
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     /// Whether at least one tool call is running right now.
@@ -432,6 +494,23 @@ mod tests {
             service.screenshot_dir(),
             dir.path().join("pilot/screenshots")
         );
+    }
+
+    #[test]
+    fn github_token_and_default_repo_round_trip_and_clear() {
+        let dir = tempdir().expect("tempdir");
+        let service = PilotService::with_runner(dir.path(), DEFAULT_APP_ID, Arc::new(SlowRunner));
+        assert!(!service.has_github_token());
+        assert_eq!(service.default_repo(), "");
+        service.set_github_token("  ghp_secret  ");
+        assert!(service.has_github_token());
+        assert_eq!(service.github_token(), "ghp_secret");
+        service.set_default_repo("https://github.com/o/r.git");
+        assert_eq!(service.default_repo(), "https://github.com/o/r.git");
+        service.set_github_token("");
+        assert!(!service.has_github_token());
+        service.set_default_repo("");
+        assert_eq!(service.default_repo(), "");
     }
 
     #[tokio::test]

@@ -1,9 +1,8 @@
 //! Newline-delimited JSON-RPC 2.0 MCP server for `mesa-pilot`.
 //!
 //! The server owns no Android logic of its own: every tool validates its
-//! arguments in Rust and delegates one bounded `rish` command. Section 8 can
-//! register the three CI tools on the same registry through
-//! [`PilotServer::register_tool`].
+//! arguments in Rust and delegates one bounded `rish` command. The three
+//! closed-loop CI tools live in [`super::ci_tools`] on the same registry.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -11,7 +10,7 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 
 use super::{
-    apps, burst, input, paths,
+    apps, burst, ci_tools, input, paths,
     rish::{self, RishOutput},
     ui_tree, vision, PilotCall, PilotService,
 };
@@ -102,7 +101,12 @@ impl ToolOutcome {
 }
 
 /// Build one tool schema with `additionalProperties: false`.
-fn tool(name: &str, description: &str, properties: Value, required: &[&str]) -> ToolSpec {
+pub(super) fn tool(
+    name: &str,
+    description: &str,
+    properties: Value,
+    required: &[&str],
+) -> ToolSpec {
     let mut schema = json!({
         "type": "object",
         "properties": properties,
@@ -380,6 +384,7 @@ pub fn builtin_tool_specs() -> Vec<ToolSpec> {
     specs.extend(vision_tool_specs());
     specs.extend(input_tool_specs());
     specs.extend(nav_tool_specs());
+    specs.extend(ci_tools::ci_tool_specs());
     specs
 }
 
@@ -396,7 +401,7 @@ pub struct PilotServer {
 }
 
 impl PilotServer {
-    /// Server exposing the fifteen built-in tools.
+    /// Server exposing the eighteen built-in tools.
     pub fn new(service: Arc<PilotService>) -> Self {
         Self {
             service,
@@ -420,7 +425,7 @@ impl PilotServer {
         self
     }
 
-    /// Register one additional tool (Section 8 CI tools).
+    /// Register one additional tool.
     pub fn register_tool(&mut self, spec: ToolSpec) {
         if self.tools.iter().any(|tool| tool.name == spec.name) {
             return;
@@ -515,6 +520,9 @@ impl PilotServer {
             }
             "get_current_activity" | "wait_for_ui" | "return_to_mesa" => {
                 self.call_nav_tool(name, args, call).await
+            }
+            "ci_trigger_or_watch" | "ci_create_release" | "ci_download_and_install_apk" => {
+                self.call_ci_tool(name, args, call).await
             }
             _ => self.call_input_tool(name, args, call).await,
         };
@@ -716,6 +724,64 @@ impl PilotServer {
         }
     }
 
+    /// Closed-loop GitHub CI tools (HTTP leg lives in `ci_tools`).
+    async fn call_ci_tool(
+        &self,
+        name: &str,
+        args: &Value,
+        call: &PilotCall,
+    ) -> Result<ToolOutcome, String> {
+        match name {
+            "ci_trigger_or_watch" => {
+                let text = ci_tools::trigger_or_watch(
+                    &self.service,
+                    self.guest_workspace.as_ref(),
+                    args,
+                    call,
+                )
+                .await?;
+                Ok(ToolOutcome::text(text))
+            }
+            "ci_create_release" => {
+                let text = ci_tools::create_release(
+                    &self.service,
+                    self.guest_workspace.as_ref(),
+                    args,
+                )
+                .await?;
+                Ok(ToolOutcome::text(text))
+            }
+            "ci_download_and_install_apk" => self.download_and_install_tool(args, call).await,
+            other => Err(format!("unknown ci tool: {other}")),
+        }
+    }
+
+    /// Download a run/release APK, then install it through the regular
+    /// stdin-streamed `install_apk` path (guest path `/workspace/.mesa/apks/`).
+    async fn download_and_install_tool(
+        &self,
+        args: &Value,
+        call: &PilotCall,
+    ) -> Result<ToolOutcome, String> {
+        let host_path = ci_tools::download_apk_to_workspace(
+            &self.service,
+            self.guest_workspace.as_ref(),
+            args,
+            call,
+        )
+        .await?;
+        let file_name = host_path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or_else(|| "downloaded APK has no file name".to_owned())?;
+        let guest_path = format!("/workspace/.mesa/apks/{file_name}");
+        let install_args = json!({ "path": guest_path });
+        let install_text = self.install_apk_tool(&install_args, call).await?;
+        Ok(ToolOutcome::text(format!(
+            "downloaded to {guest_path}\n{install_text}"
+        )))
+    }
+
     /// UI tree and vision tools.
     async fn call_vision_tool(
         &self,
@@ -875,7 +941,8 @@ fn initialize_result() -> Value {
             "version": env!("CARGO_PKG_VERSION"),
         },
         "instructions": "Mesa's Android control plane. Call ui_snapshot before tap(ref_id) \
-                         and screenshot to inspect layout or visual bugs.",
+                         and screenshot to inspect layout or visual bugs. For builds use \
+                         the closed-loop CI tools instead of local JDK/Android SDK installs.",
     })
 }
 
@@ -1064,7 +1131,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn initialize_and_tools_list_expose_the_fifteen_tools() {
+    async fn initialize_and_tools_list_expose_the_eighteen_tools() {
         let (_dir, _service, server, _runner) = server();
         let init = response(
             &server,
@@ -1083,8 +1150,8 @@ mod tests {
 
         let listed = response(&server, r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#).await;
         let tools = listed["result"]["tools"].as_array().expect("tools");
-        assert_eq!(tools.len(), 15);
-        assert_eq!(builtin_tool_specs().len(), 15);
+        assert_eq!(tools.len(), 18);
+        assert_eq!(builtin_tool_specs().len(), 18);
         let names: Vec<&str> = tools
             .iter()
             .filter_map(|tool| tool["name"].as_str())
@@ -1105,6 +1172,9 @@ mod tests {
             "get_current_activity",
             "wait_for_ui",
             "return_to_mesa",
+            "ci_trigger_or_watch",
+            "ci_create_release",
+            "ci_download_and_install_apk",
         ] {
             assert!(names.contains(&expected), "missing tool {expected}");
         }
@@ -1272,6 +1342,30 @@ mod tests {
 
         // Validation failed before any host command ran.
         assert!(runner.calls().is_empty());
+    }
+
+    #[tokio::test]
+    async fn ci_tools_fail_cleanly_without_a_repository() {
+        let (_dir, _service, server, _runner) = server();
+        let created = response(
+            &server,
+            r#"{"jsonrpc":"2.0","id":40,"method":"tools/call","params":{
+                "name":"ci_create_release","arguments":{"tag":"v1.0.0"}}}"#,
+        )
+        .await;
+        assert_eq!(created["result"]["isError"], true);
+        let text = created["result"]["content"][0]["text"].as_str().expect("text");
+        assert!(text.contains("no GitHub repository"), "{text}");
+
+        let bad_repo = response(
+            &server,
+            r#"{"jsonrpc":"2.0","id":41,"method":"tools/call","params":{
+                "name":"ci_trigger_or_watch","arguments":{"repo":"not a repo"}}}"#,
+        )
+        .await;
+        assert_eq!(bad_repo["result"]["isError"], true);
+        let text = bad_repo["result"]["content"][0]["text"].as_str().expect("text");
+        assert!(text.contains("invalid repo"), "{text}");
     }
 
     #[tokio::test]

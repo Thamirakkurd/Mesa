@@ -72,6 +72,20 @@ pub fn parse_repos(body: &str) -> Result<Vec<GitHubRepo>, String> {
     Ok(repos)
 }
 
+/// Numeric `id` of a release document, used for PATCH upserts.
+pub fn parse_release_id(value: &Value) -> Option<u64> {
+    value.get("id").and_then(Value::as_u64)
+}
+
+/// Browser `html_url` of a release document, when present and non-empty.
+pub fn parse_release_html_url(value: &Value) -> Option<String> {
+    value
+        .get("html_url")
+        .and_then(Value::as_str)
+        .filter(|url| !url.trim().is_empty())
+        .map(str::to_owned)
+}
+
 /// Read the `login` field of a `/user` document.
 pub fn parse_user_login(body: &str) -> Option<String> {
     let value: Value = serde_json::from_str(body).ok()?;
@@ -238,6 +252,21 @@ mod tests {
         assert!(repos[1].private);
         assert_eq!(repos[1].default_branch, "dev");
         assert_eq!(repos[1].clone_url, "https://github.com/octocat/secret.git");
+    }
+
+    #[test]
+    fn parses_release_id_and_html_url() {
+        use serde_json::json;
+        let value: Value =
+            serde_json::from_str(r#"{"id":42,"html_url":"https://github.com/o/r/releases/tag/v1"}"#)
+                .expect("json");
+        assert_eq!(parse_release_id(&value), Some(42));
+        assert_eq!(
+            parse_release_html_url(&value).as_deref(),
+            Some("https://github.com/o/r/releases/tag/v1")
+        );
+        assert_eq!(parse_release_id(&Value::Null), None);
+        assert_eq!(parse_release_html_url(&json!({"html_url": "  "})), None);
     }
 
     #[test]

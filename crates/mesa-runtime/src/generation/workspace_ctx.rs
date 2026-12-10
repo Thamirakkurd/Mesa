@@ -49,8 +49,16 @@ pub struct WorkspaceContext {
 ///
 /// Status lines are capped at [`MAX_STATUS_LINES`] and top-level entries at
 /// [`MAX_TOP_LEVEL`]; either cap is followed by an `… N more` marker so the
-/// model knows the snapshot was truncated instead of complete.
-pub fn render_workspace_block(ctx: &WorkspaceContext) -> String {
+/// model knows the snapshot was truncated instead of complete. When the
+/// `mesa-pilot` server is enabled or a GitHub token is connected, the
+/// deterministic [`PILOT_CONTRACT`](crate::pilot::ci_tools::PILOT_CONTRACT)
+/// is appended after the snapshot so API models follow the same closed-loop
+/// CI workflow as harness agents.
+pub fn render_workspace_block(
+    ctx: &WorkspaceContext,
+    pilot_enabled: bool,
+    github_connected: bool,
+) -> String {
     let mut out = String::from(concat!(
         "You are working inside the Mesa project workspace attached to this chat. ",
         "The working directory below is a real repository on this device: refer ",
@@ -73,6 +81,11 @@ pub fn render_workspace_block(ctx: &WorkspaceContext) -> String {
         out.push_str("(empty directory)\n");
     } else {
         push_bounded(&mut out, &ctx.top_level, MAX_TOP_LEVEL);
+    }
+    if pilot_enabled || github_connected {
+        out.push('\n');
+        out.push_str(crate::pilot::ci_tools::PILOT_CONTRACT);
+        out.push('\n');
     }
     out
 }
@@ -361,7 +374,7 @@ mod tests {
 
     #[test]
     fn renders_project_remote_branch_status_and_listing() {
-        let block = render_workspace_block(&sample());
+        let block = render_workspace_block(&sample(), false, false);
         assert!(block.contains("no repository is attached"), "{block}");
         assert!(block.contains("Project: KML-creator"), "{block}");
         assert!(
@@ -384,7 +397,7 @@ mod tests {
         let mut ctx = sample();
         ctx.status_short = (0..45).map(|index| format!("file{index}")).collect();
         ctx.top_level = (0..65).map(|index| format!("entry{index}")).collect();
-        let block = render_workspace_block(&ctx);
+        let block = render_workspace_block(&ctx, false, false);
         assert!(block.contains("file39"), "{block}");
         assert!(!block.contains("file40"), "{block}");
         assert!(block.contains("… 5 more"), "{block}");
@@ -401,11 +414,27 @@ mod tests {
         ctx.branch.clear();
         ctx.status_short.clear();
         ctx.top_level.clear();
-        let block = render_workspace_block(&ctx);
+        let block = render_workspace_block(&ctx, false, false);
         assert!(block.contains("(clean working tree)"), "{block}");
         assert!(block.contains("(empty directory)"), "{block}");
         assert!(!block.contains("Git remote:"), "{block}");
         assert!(!block.contains("Branch:"), "{block}");
+    }
+
+    #[test]
+    fn contract_appears_only_when_pilot_or_github_is_connected() {
+        let contract = crate::pilot::ci_tools::PILOT_CONTRACT;
+        let plain = render_workspace_block(&sample(), false, false);
+        assert!(!plain.contains(contract), "{plain}");
+        assert!(!plain.contains("ci_trigger_or_watch"), "{plain}");
+        for (pilot_enabled, github_connected) in [(true, false), (false, true), (true, true)] {
+            let block = render_workspace_block(&sample(), pilot_enabled, github_connected);
+            assert!(block.contains(contract), "{block}");
+            // Appended after the deterministic snapshot content.
+            let seeded = block.find("src\n").expect("listing present");
+            let contract_at = block.find(contract).expect("contract present");
+            assert!(contract_at > seeded, "{block}");
+        }
     }
 
     #[tokio::test]

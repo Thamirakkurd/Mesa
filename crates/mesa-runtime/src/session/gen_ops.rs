@@ -308,8 +308,12 @@ impl Session {
         let ctx =
             collect_workspace_context(launcher.as_ref(), &self.shared.workspace_root(), &project)
                 .await?;
+        // Pilot CI tools default to this project's origin remote; the
+        // contract rides along when pilot is enabled or GitHub connected.
+        self.shared.pilot().set_default_repo(&ctx.remote);
+        let github_connected = self.shared.has_provider_key("git_pat");
         Some(WorkspaceTurn {
-            block: render_workspace_block(&ctx),
+            block: render_workspace_block(&ctx, pilot_enabled, github_connected),
             root_path,
             pilot_enabled,
         })

@@ -158,6 +158,11 @@ impl Session {
 
     /// Toggle one skill and re-sync both harnesses so it appears/disappears.
     async fn toggle_skill(&mut self, slug: &str, enabled: bool) {
+        if slug == catalog::BUILTIN_PILOT_SLUG {
+            self.emit_notice("skills", false, "Built-in skill is always active")
+                .await;
+            return;
+        }
         self.conv(ConvCmd::ToggleSkill {
             slug: slug.to_owned(),
             enabled,
@@ -184,6 +189,11 @@ impl Session {
 
     /// Delete a skill's on-disk folder and its metadata row.
     async fn uninstall_skill(&mut self, slug: &str) {
+        if slug == catalog::BUILTIN_PILOT_SLUG {
+            self.emit_notice("skills", false, "Built-in skill cannot be removed")
+                .await;
+            return;
+        }
         let root = self.skill_root();
         let owned_slug = slug.to_owned();
         let removed =
@@ -323,7 +333,8 @@ impl Session {
         self.finish_install(row, written).await;
     }
 
-    /// Mirror every enabled skill into both harness skill directories.
+    /// Mirror every enabled skill (plus the built-in pilot workflow) into
+    /// all harness skill directories.
     pub(super) async fn sync_skill_configs(&self) {
         let data_dir = self.shared.data_dir().to_path_buf();
         if !crate::ubuntu::ubuntu_ready(&data_dir) {
@@ -337,13 +348,12 @@ impl Session {
         let enabled: Vec<SkillRow> = data.skills.into_iter().filter(|row| row.enabled).collect();
         let synced = enabled.len();
         let joined = tokio::task::spawn_blocking(move || {
-            let agy = rootfs.join("root/.gemini/config/skills");
-            let claude = rootfs.join("root/.claude/skills");
-            sync::sync_all(&root, &agy, &claude, &enabled)
+            let [agy, claude, dsh] = sync::harness_skill_dirs(&rootfs);
+            sync::sync_all(&root, &agy, &claude, &dsh, &enabled)
         })
         .await;
         match joined {
-            Ok(Ok(())) => log::info!("synced {synced} skills into both harnesses"),
+            Ok(Ok(())) => log::info!("synced {synced} skills into all harnesses"),
             Ok(Err(err)) => log::error!("skill sync failed: {err}"),
             Err(_) => log::error!("skill sync task failed"),
         }

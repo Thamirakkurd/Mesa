@@ -260,15 +260,22 @@ impl Shared {
     /// Empty or whitespace-only values remove the entry. Key values are never
     /// logged, framed or persisted by this crate.
     pub fn set_provider_key(&self, id: &str, key: &str) {
-        let mut keys = self
-            .provider_keys
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let value = key.trim();
-        if value.is_empty() {
-            keys.remove(id);
-        } else {
-            keys.insert(id.to_owned(), value.to_owned());
+        let value = key.trim().to_owned();
+        {
+            let mut keys = self
+                .provider_keys
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if value.is_empty() {
+                keys.remove(id);
+            } else {
+                keys.insert(id.to_owned(), value.clone());
+            }
+        }
+        if id == "git_pat" {
+            // Single chokepoint for every vault load (startup JNI bridge,
+            // device flow, settings): the pilot CI tools mirror the token.
+            self.pilot.set_github_token(&value);
         }
     }
 

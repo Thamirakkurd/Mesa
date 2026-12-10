@@ -7,6 +7,11 @@
 use mesa_proto::CatalogSkill;
 
 use super::frontmatter::{render_skill_md, ParsedSkill};
+use crate::pilot::ci_tools::PILOT_CONTRACT;
+use crate::pilot::mcp::builtin_tool_specs;
+
+/// Slug of the always-active built-in pilot workflow skill.
+pub const BUILTIN_PILOT_SLUG: &str = "mesa-pilot-workflow";
 
 /// A discoverable skill plus its complete, ready-to-install `SKILL.md`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -111,6 +116,72 @@ pub fn catalog_entries() -> Vec<CatalogEntry> {
     ]
 }
 
+/// The built-in, always-active pilot workflow skill.
+///
+/// Unlike catalog entries this skill has no SQLite row and no uninstall
+/// affordance: `sync` mirrors it into every harness tree on each sync, so it
+/// cannot be deleted or disabled from the UI (`builtin: true`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BuiltinSkill {
+    pub slug: String,
+    pub name: String,
+    pub description: String,
+    pub category: String,
+    pub builtin: bool,
+    /// Complete rendered `SKILL.md` (frontmatter plus contract body).
+    pub markdown: String,
+}
+
+/// Build the built-in `mesa-pilot-workflow` skill: the pilot contract plus
+/// the current `mesa-pilot` tool list, rendered as a real `SKILL.md`.
+pub fn builtin_pilot_workflow() -> BuiltinSkill {
+    let body = format!(
+        "{PILOT_CONTRACT}\n\n## mesa-pilot tools\n\n{}\n",
+        pilot_tool_list()
+    );
+    let parsed = ParsedSkill {
+        name: "Mesa Pilot Workflow".to_string(),
+        description:
+            "Closed-loop CI/release/install workflow and Android inspection contract."
+                .to_owned(),
+        category: "Android".to_string(),
+        version: String::new(),
+        author: String::new(),
+        tags: vec!["mesa-pilot".to_string(), "ci".to_string()],
+        body,
+    };
+    BuiltinSkill {
+        slug: BUILTIN_PILOT_SLUG.to_string(),
+        name: parsed.name.clone(),
+        description: parsed.description.clone(),
+        category: parsed.category.clone(),
+        builtin: true,
+        markdown: render_skill_md(&parsed),
+    }
+}
+
+/// Every built-in skill (currently just the pilot workflow).
+pub fn builtin_skills() -> Vec<BuiltinSkill> {
+    vec![builtin_pilot_workflow()]
+}
+
+/// One `- \`tool\` — description` line per registered pilot tool.
+fn pilot_tool_list() -> String {
+    let mut lines: Vec<String> = builtin_tool_specs()
+        .iter()
+        .map(|spec| {
+            let description: String = spec
+                .description
+                .chars()
+                .map(|ch| if ch == '\n' { ' ' } else { ch })
+                .collect();
+            format!("- `{}` — {}", spec.name, description.trim())
+        })
+        .collect();
+    lines.sort();
+    lines.join("\n")
+}
+
 /// Look up one curated skill by its stable slug.
 pub fn catalog_detail(slug: &str) -> Option<CatalogEntry> {
     catalog_entries()
@@ -143,7 +214,11 @@ fn entry(slug: &str, name: &str, category: &str, description: &str, body: &str) 
 mod tests {
     use std::collections::HashSet;
 
-    use super::{catalog_detail, catalog_entries, CatalogEntry};
+    use super::{
+        builtin_pilot_workflow, builtin_skills, catalog_detail, catalog_entries, CatalogEntry,
+        BUILTIN_PILOT_SLUG,
+    };
+    use crate::pilot::ci_tools::PILOT_CONTRACT;
     use crate::skills::frontmatter::{parse_skill_md, valid_slug};
 
     #[test]
@@ -164,6 +239,30 @@ mod tests {
         }
         assert!(catalog_detail("systematic-debugging").is_some());
         assert_eq!(catalog_detail("not-a-skill"), None);
+    }
+
+    #[test]
+    fn builtin_pilot_workflow_is_always_active_and_carries_the_contract() {
+        let skill = builtin_pilot_workflow();
+        assert_eq!(skill.slug, BUILTIN_PILOT_SLUG);
+        assert!(skill.builtin);
+        assert!(valid_slug(&skill.slug));
+        let parsed = parse_skill_md(&skill.markdown).expect("builtin SKILL.md parses");
+        assert_eq!(parsed.name, skill.name);
+        assert!(parsed.body.contains(PILOT_CONTRACT), "contract in body");
+        for tool in [
+            "ci_trigger_or_watch",
+            "ci_create_release",
+            "ci_download_and_install_apk",
+            "install_apk",
+            "capture_burst",
+            "return_to_mesa",
+        ] {
+            assert!(parsed.body.contains(tool), "tool list mentions {tool}");
+        }
+        let all = builtin_skills();
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0], skill);
     }
 
     #[test]

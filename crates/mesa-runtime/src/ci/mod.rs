@@ -251,6 +251,17 @@ pub async fn fetch_runs(
     parse_runs(body.as_ref())
 }
 
+/// Whether a run has reached a terminal conclusion (GitHub leaves
+/// `conclusion` empty/null while queued or in progress).
+pub fn is_terminal(run: &CiRun) -> bool {
+    !run.conclusion.is_empty()
+}
+
+/// Find one run by id in a fetched list.
+pub fn find_run(runs: &[CiRun], id: &str) -> Option<&CiRun> {
+    runs.iter().find(|run| run.id == id)
+}
+
 /// A short notification for the newest failed run, only while watching.
 /// Deliberately URL-free: notices fit in a single small sheet line.
 pub fn watch_notice(status: &CiStatus) -> Option<String> {
@@ -293,7 +304,8 @@ pub fn merge_status(
 #[cfg(test)]
 mod tests {
     use super::{
-        merge_status, parse_repository, parse_runs, rfc3339_to_ms, watch_notice, CiRun, CiStatus,
+        find_run, is_terminal, merge_status, parse_repository, parse_runs, rfc3339_to_ms,
+        watch_notice, CiRun, CiStatus,
     };
 
     fn run(id: &str, workflow: &str, branch: &str, created_at_ms: u64, failed: bool) -> CiRun {
@@ -419,6 +431,20 @@ mod tests {
         for raw in invalid {
             assert_eq!(rfc3339_to_ms(raw), 0, "{raw}");
         }
+    }
+
+    #[test]
+    fn terminal_and_find_run_helpers() {
+        let mut running = run("1", "build", "main", 100, false);
+        running.conclusion.clear();
+        let mut done = running.clone();
+        done.id = "2".to_owned();
+        done.conclusion = "success".to_owned();
+        assert!(!is_terminal(&running));
+        assert!(is_terminal(&done));
+        let runs = vec![running, done];
+        assert_eq!(find_run(&runs, "2").map(|found| found.id.as_str()), Some("2"));
+        assert_eq!(find_run(&runs, "missing"), None);
     }
 
     #[test]
