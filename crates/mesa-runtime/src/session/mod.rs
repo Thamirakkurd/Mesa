@@ -5,6 +5,7 @@ mod attach_ops;
 mod backup_ops;
 mod checkpoint_ops;
 mod ci_ops;
+mod files_ops;
 mod gen_ops;
 mod git_ops;
 mod handlers;
@@ -94,6 +95,10 @@ pub enum SessionCmd {
     /// Notification/overlay action (`stop` / `back_to_mesa`) from the host.
     PilotAction {
         action: String,
+    },
+    /// Preview WebView console lines relayed by the host shim (plain strings).
+    PreviewConsole {
+        lines: Vec<String>,
     },
     Shutdown,
 }
@@ -194,6 +199,9 @@ pub struct Session {
     /// Quota Saver controls, persisted under the `quota_settings` meta key
     /// (JSON) and replayed in every snapshot; applied to each API turn.
     quota_settings: QuotaSettings,
+    /// Bounded (500) preview-console lines for the current page session;
+    /// cleared whenever a new preview is opened.
+    preview_console: Vec<String>,
     /// Lazily built HTTP client, cheap to clone for each turn.
     http: Option<reqwest::Client>,
     last_run_id: u64,
@@ -445,6 +453,7 @@ impl Session {
             pilot_active,
             pilot_overlay: false,
             quota_settings: QuotaSettings::default(),
+            preview_console: Vec::new(),
             http: None,
             last_run_id: 0,
             pty: PtyState::new(0),
@@ -553,6 +562,9 @@ impl Session {
                     }
                     Some(SessionCmd::PilotAction { action }) => {
                         self.on_pilot_action(action).await;
+                    }
+                    Some(SessionCmd::PreviewConsole { lines }) => {
+                        self.on_preview_console(lines).await;
                     }
                     Some(SessionCmd::Shutdown) | None => {
                         self.finalize_all_generations_cancelled().await;

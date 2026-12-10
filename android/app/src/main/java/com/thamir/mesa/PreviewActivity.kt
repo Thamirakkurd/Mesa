@@ -1,0 +1,195 @@
+package com.thamir.mesa
+
+import android.graphics.Bitmap
+import android.graphics.Color
+import android.os.Bundle
+import android.util.Log
+import android.view.Gravity
+import android.view.ViewGroup
+import android.view.ViewGroup.LayoutParams.MATCH_PARENT
+import android.webkit.ConsoleMessage
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.TextView
+import androidx.activity.ComponentActivity
+import androidx.activity.OnBackPressedCallback
+
+/**
+ * Thin OS shim: a second WebView for local `http://127.0.0.1:<port>` dev
+ * servers running inside PRoot. It only hosts the WebView and relays console
+ * lines back to Rust as plain strings (`nativePreviewConsole`); there is no
+ * HTTP client, JSON parsing or business logic here. The URL was already
+ * validated loopback-only by Rust, and cleartext is permitted solely for
+ * those hosts by `preview_network_security.xml`.
+ */
+class PreviewActivity : ComponentActivity() {
+    private lateinit var webView: WebView
+    private lateinit var backButton: Button
+    private lateinit var forwardButton: Button
+    private lateinit var titleView: TextView
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val url = intent.getStringExtra(EXTRA_URL)
+        if (url.isNullOrEmpty()) {
+            Log.w(TAG, "preview opened without a url")
+            finish()
+            return
+        }
+        val desktop = intent.getBooleanExtra(EXTRA_DESKTOP, false)
+
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.parseColor("#0D0F10"))
+        }
+        val toolbar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setBackgroundColor(Color.parseColor("#111315"))
+        }
+        backButton = barButton("‹") { if (webView.canGoBack()) webView.goBack() }
+        forwardButton = barButton("›") { if (webView.canGoForward()) webView.goForward() }
+        barButton("↻") { webView.reload() }.also { toolbar.addView(it) }
+        toolbar.addView(backButton, 0)
+        toolbar.addView(forwardButton, 1)
+        titleView = TextView(this).apply {
+            setTextColor(Color.parseColor("#ECEDEE"))
+            textSize = 12f
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.MIDDLE
+        }
+        toolbar.addView(
+            titleView,
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
+        )
+        barButton("✕") { finish() }.also { toolbar.addView(it) }
+        root.addView(toolbar)
+
+        webView = WebView(this).apply {
+            settings.apply {
+                javaScriptEnabled = true
+                domStorageEnabled = true
+                allowFileAccess = false
+                allowContentAccess = false
+                loadsImagesAutomatically = true
+                cacheMode = WebSettings.LOAD_DEFAULT
+                if (desktop) {
+                    userAgentString = DESKTOP_UA
+                    useWideViewPort = true
+                    loadWithOverviewMode = true
+                }
+            }
+            webChromeClient = object : WebChromeClient() {
+                override fun onConsoleMessage(message: ConsoleMessage?): Boolean {
+                    if (message != null) {
+                        val line = "[${message.level()}] ${message.sourceId()}:" +
+                            "${message.lineNumber()} ${message.message()}"
+                        relayConsole(line.take(MAX_CONSOLE_CHARS))
+                    }
+                    return true
+                }
+            }
+            webViewClient = object : WebViewClient() {
+                override fun onPageStarted(view: WebView?, pageUrl: String?, favicon: Bitmap?) {
+                    super.onPageStarted(view, pageUrl, favicon)
+                    if (!pageUrl.isNullOrEmpty()) titleView.text = pageUrl
+                    updateNav()
+                }
+
+                override fun onPageFinished(view: WebView?, pageUrl: String?) {
+                    super.onPageFinished(view, pageUrl)
+                    updateNav()
+                }
+
+                override fun onReceivedError(
+                    view: WebView?,
+                    request: WebResourceRequest?,
+                    error: WebResourceError?
+                ) {
+                    super.onReceivedError(view, request, error)
+                    if (request?.isForMainFrame == true) {
+                        relayConsole(
+                            "error ${request.url} ${error?.description}".take(MAX_CONSOLE_CHARS),
+                        )
+                    }
+                }
+            }
+        }
+        root.addView(
+            webView,
+            LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f),
+        )
+        setContentView(root)
+
+        onBackPressedDispatcher.addCallback(
+            this,
+            object : OnBackPressedCallback(true) {
+                override fun handleOnBackPressed() {
+                    if (webView.canGoBack()) {
+                        webView.goBack()
+                    } else {
+                        isEnabled = false
+                        finish()
+                    }
+                }
+            },
+        )
+        titleView.text = url
+        webView.loadUrl(url)
+        updateNav()
+    }
+
+    override fun onDestroy() {
+        if (::webView.isInitialized) {
+            webView.stopLoading()
+            (webView.parent as? ViewGroup)?.removeView(webView)
+            webView.destroy()
+        }
+        super.onDestroy()
+    }
+
+    private fun barButton(label: String, onClick: () -> Unit): Button {
+        return Button(this).apply {
+            text = label
+            textSize = 16f
+            setTextColor(Color.parseColor("#ECEDEE"))
+            setBackgroundColor(Color.TRANSPARENT)
+            minWidth = 0
+            minimumWidth = 0
+            setPadding(28, 16, 28, 16)
+            setOnClickListener { onClick() }
+        }
+    }
+
+    private fun updateNav() {
+        if (!::webView.isInitialized) return
+        backButton.isEnabled = webView.canGoBack()
+        forwardButton.isEnabled = webView.canGoForward()
+    }
+
+    /** Relay one plain console line to Rust; never lets a dead daemon crash us. */
+    private fun relayConsole(line: String) {
+        try {
+            MesaNative.nativePreviewConsole(line)
+        } catch (err: Exception) {
+            Log.w(TAG, "preview console relay failed: ${err.javaClass.simpleName}")
+        }
+    }
+
+    companion object {
+        const val EXTRA_URL = "url"
+        const val EXTRA_DESKTOP = "desktop"
+
+        private const val TAG = "MesaPreview"
+        private const val MAX_CONSOLE_CHARS = 500
+        private const val DESKTOP_UA =
+            "Mozilla/5.0 (Linux; Android 16; Mesa Preview) " +
+                "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36"
+    }
+}

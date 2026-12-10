@@ -8,12 +8,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::conversation::{
     AppSnapshot, AppearanceMode, AttachmentSummary, BackupFile, ChatMessage, CiStatus, DevToolInfo,
-    GitHubDeviceFlow, GitHubRepo, GitOp, GitResult, HarnessId, HarnessLog, HarnessOp,
-    McpServerConfig, McpTestResult, MessagePage, Notice, QuotaSettings, QueuedItemSummary,
-    RestoreReport, RootfsProgress, SectionSummary, SectionedRunSummary, SectionedSettings,
-    ShizukuStatus, SkillDetail, StreamDelta, StreamFinished, TableHandoff, TableRunSummary,
-    TableSeatDelta, TableStart, TableSynthesis, ThinkingLevel, TurnCheckpointSummary, TurnDiff,
-    UpdateStatus,
+    FileContent, FilesListing, GitHubDeviceFlow, GitHubRepo, GitOp, GitResult, HarnessId,
+    HarnessLog, HarnessOp, McpServerConfig, McpTestResult, MessagePage, Notice, QuotaSettings,
+    QueuedItemSummary, RestoreReport, RootfsProgress, SectionSummary, SectionedRunSummary,
+    SectionedSettings, ShizukuStatus, SkillDetail, StreamDelta, StreamFinished, TableHandoff,
+    TableRunSummary, TableSeatDelta, TableStart, TableSynthesis, ThinkingLevel,
+    TurnCheckpointSummary, TurnDiff, UpdateStatus,
 };
 
 /// A frame sent from the WASM/WebView client to the daemon.
@@ -445,6 +445,29 @@ pub enum ClientBody {
     /// Persist Quota Saver controls; the daemon clamps and replays them as
     /// [`AppSnapshot::quota_settings`]. Non-secret by construction.
     SetQuotaSettings { settings: QuotaSettings },
+    /// List one project directory for the Files tab (`rel` is project-relative,
+    /// `""` for the root); answered with [`DaemonBody::FilesListing`].
+    ListDir {
+        project_id: String,
+        rel: String,
+        show_hidden: bool,
+    },
+    /// Read one project file for the code viewer; answered with
+    /// [`DaemonBody::FileContent`] (binary/too-large files flagged, not sent).
+    ReadFile { project_id: String, rel: String },
+    /// Quick Edit save; the daemon rejects the write when the on-disk mtime
+    /// no longer matches `expected_mtime_ns` (read via [`DaemonBody::FileContent`]).
+    WriteFile {
+        project_id: String,
+        rel: String,
+        content: String,
+        expected_mtime_ns: u64,
+    },
+    /// Ask the daemon for the listening loopback ports (`/proc/net/tcp`);
+    /// answered with [`DaemonBody::LocalPorts`].
+    ListLocalPorts,
+    /// Open the local preview WebView for a validated loopback `url`.
+    OpenPreview { url: String, desktop: bool },
 }
 
 /// Host-side actions that require the Kotlin shell rather than the daemon.
@@ -550,6 +573,14 @@ pub enum DaemonBody {
     TableSeatDelta(TableSeatDelta),
     /// Terminal Chair synthesis for a table run.
     TableSynthesis(TableSynthesis),
+    /// One project directory listing for the Files tab.
+    FilesListing(FilesListing),
+    /// One project file's viewer content (empty when binary/too large).
+    FileContent(FileContent),
+    /// Listening loopback ports detected host-side for the preview sheet.
+    LocalPorts(Vec<u16>),
+    /// Preview WebView console lines, streamed from the host shim in order.
+    PreviewConsole { lines: Vec<String> },
 }
 
 /// Live `mesa-pilot`/Shizuku status pushed whenever it changes.

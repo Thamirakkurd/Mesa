@@ -183,6 +183,13 @@ impl Session {
             | ClientBody::TableHandoff(..)) => {
                 self.on_table_command(command).await;
             }
+            command @ (ClientBody::ListDir { .. }
+            | ClientBody::ReadFile { .. }
+            | ClientBody::WriteFile { .. }
+            | ClientBody::ListLocalPorts
+            | ClientBody::OpenPreview { .. }) => {
+                self.on_files_command(command).await;
+            }
             other => self.on_conversation_command(other).await,
         }
     }

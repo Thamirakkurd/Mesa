@@ -298,6 +298,15 @@ fn DrawerFoot(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Element {
             button {
                 class: "drawer-link",
                 r#type: "button",
+                onclick: move |_| {
+                    bridge::send_body(ClientBody::ListLocalPorts);
+                    overlay.set(Overlay::Preview);
+                },
+                "Local Preview"
+            }
+            button {
+                class: "drawer-link",
+                r#type: "button",
                 onclick: move |_| overlay.set(Overlay::Diagnostics),
                 "Diagnostics"
             }

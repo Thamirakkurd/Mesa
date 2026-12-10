@@ -16,6 +16,7 @@ pub mod conv_writer;
 pub mod daemon;
 pub mod devtools;
 pub mod error;
+pub mod files;
 pub mod generation;
 pub mod git;
 pub mod github;

@@ -268,6 +268,31 @@ pub extern "system" fn Java_com_thamir_mesa_MesaNative_nativePilotAction(
     }
 }
 
+/// Forward one preview-console line from the shim WebView; the string crosses
+/// verbatim and the actor decides how to bound and relay it.
+fn preview_console(env: &mut JNIEnv<'_>, lines: &JString<'_>) -> Result<(), jni::errors::Error> {
+    let lines = text(env, lines)?;
+    if let Some(daemon) = global::current() {
+        daemon.preview_console(vec![lines]);
+    }
+    Ok(())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_thamir_mesa_MesaNative_nativePreviewConsole(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    lines: JString<'_>,
+) {
+    let result =
+        std::panic::catch_unwind(AssertUnwindSafe(|| preview_console(&mut env, &lines)));
+    match result {
+        Ok(Ok(())) => {}
+        Ok(Err(err)) => log::error!("nativePreviewConsole failed: {err}"),
+        Err(_) => log::error!("nativePreviewConsole panicked"),
+    }
+}
+
 #[no_mangle]
 pub extern "system" fn Java_com_thamir_mesa_MesaNative_nativeStopSessions(
     _env: JNIEnv<'_>,

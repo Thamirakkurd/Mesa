@@ -19,12 +19,14 @@ use crate::components::devtools_sheet::DevToolsSheet;
 use crate::components::diagnostics::DiagnosticsSheet;
 use crate::components::diff_sheet::DiffSheet;
 use crate::components::drawer::Drawer;
+use crate::components::files_view::FilesView;
 use crate::components::git_sheet::GitSheet;
 use crate::components::header::{Header, ModelPicker, View};
 use crate::components::keybar::KeyBar;
 use crate::components::mcp_sheet::McpServersSheet;
 use crate::components::new_project_sheet::NewProjectSheet;
 use crate::components::overlay::Overlay;
+use crate::components::preview_sheet::PreviewSheet;
 use crate::components::section_sheet::SectionSheet;
 use crate::components::settings::SettingsSheet;
 use crate::components::skills_sheet::SkillsHubSheet;
@@ -104,6 +106,8 @@ pub fn App() -> Element {
     });
 
     let chat_visible = view() == View::Chat;
+    let files_visible = view() == View::Files;
+    let term_visible = view() == View::Terminal;
     rsx! {
         div { class: "app",
             Header { view, overlay, app }
@@ -113,14 +117,18 @@ pub fn App() -> Element {
                     ChatPane { app, overlay }
                 }
                 div {
-                    class: if chat_visible { "term-pane hidden" } else { "term-pane" },
+                    class: if term_visible { "term-pane" } else { "term-pane hidden" },
                     TerminalView { view, health, app }
+                }
+                div {
+                    class: if files_visible { "files-pane" } else { "files-pane hidden" },
+                    FilesView { app, view }
                 }
             }
             footer { class: "skirt",
                 if chat_visible {
                     Composer { app, overlay }
-                } else {
+                } else if term_visible {
                     KeyBar {}
                 }
             }
@@ -141,6 +149,7 @@ pub fn App() -> Element {
                 Overlay::Sections => rsx! { SectionSheet { app, overlay } },
                 Overlay::Table => rsx! { TableSheet { app, overlay } },
                 Overlay::NewProject => rsx! { NewProjectSheet { app, overlay, view } },
+                Overlay::Preview => rsx! { PreviewSheet { app, overlay } },
                 Overlay::None => rsx! {},
             }
         }
@@ -207,6 +216,12 @@ fn apply_frame(frame: DaemonFrame, stores: &mut Stores) {
         DaemonBody::TableSeatDelta(delta) => stores.app.write().apply_table_delta(delta),
         DaemonBody::TableSynthesis(synthesis) => {
             stores.app.write().apply_table_synthesis(synthesis);
+        }
+        DaemonBody::FilesListing(listing) => stores.app.write().apply_files_listing(listing),
+        DaemonBody::FileContent(content) => stores.app.write().apply_file_content(content),
+        DaemonBody::LocalPorts(ports) => stores.app.write().apply_local_ports(ports),
+        DaemonBody::PreviewConsole { lines } => {
+            stores.app.write().apply_preview_console(lines);
         }
     }
 }

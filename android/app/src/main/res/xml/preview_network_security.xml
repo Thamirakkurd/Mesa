@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    Phase 4 Section 8 exception (documented fully in Section 12): this is the
+    ONLY cleartext allowance in the app. The base config stays deny-by-default
+    and cleartext is permitted solely for the two loopback hosts a PRoot dev
+    server can bind, loaded only by PreviewActivity after Rust-side URL
+    validation. No other domain may ever be added here.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false" />
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">localhost</domain>
+        <domain includeSubdomains="false">127.0.0.1</domain>
+    </domain-config>
+</network-security-config>

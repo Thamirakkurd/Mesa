@@ -137,6 +137,9 @@ class MainActivity : ComponentActivity() {
                 // Forwarded by MesaService when the pilot pill is enabled
                 // without the draw-over permission; Rust never sees a URI.
                 "open_overlay_settings" -> runOnUiThread { openOverlaySettings() }
+                // Payload "<url>\t<desktop:0|1>" from Rust's preview sheet;
+                // the loopback validation itself lives in Rust.
+                "open_preview" -> runOnUiThread { openPreview(payload) }
                 else -> Log.i(TAG, "unhandled host request: $kind")
             }
         }
@@ -190,6 +193,37 @@ class MainActivity : ComponentActivity() {
             startActivity(intent)
         } catch (err: Exception) {
             Log.w(TAG, "overlay settings could not be opened: ${err.javaClass.simpleName}")
+        }
+    }
+
+    /**
+     * Open the local-preview WebView for a Rust-validated loopback URL.
+     * Host/scheme/port are re-checked here as a thin guard; all parsing of
+     * user input already happened in Rust.
+     */
+    private fun openPreview(payload: String) {
+        val parts = payload.split("\t")
+        val url = parts.firstOrNull().orEmpty()
+        val desktop = parts.getOrNull(1) == "1"
+        val uri = try {
+            Uri.parse(url)
+        } catch (err: Exception) {
+            Log.w(TAG, "open_preview invalid: ${err.javaClass.simpleName}")
+            return
+        }
+        val host = uri.host ?: ""
+        if (uri.scheme != "http" || (host != "localhost" && host != "127.0.0.1") || uri.port == -1) {
+            Log.w(TAG, "open_preview blocked: $host")
+            return
+        }
+        try {
+            startActivity(
+                Intent(this, PreviewActivity::class.java)
+                    .putExtra(PreviewActivity.EXTRA_URL, url)
+                    .putExtra(PreviewActivity.EXTRA_DESKTOP, desktop),
+            )
+        } catch (err: Exception) {
+            Log.w(TAG, "open_preview could not start: ${err.javaClass.simpleName}")
         }
     }
 

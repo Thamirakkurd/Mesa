@@ -1,0 +1,241 @@
+//! Files explorer, code viewer and local-preview commands (Section 8).
+//!
+//! Directory walks, reads and Quick Edit writes run host-side on
+//! `<data_dir>/workspace/<project>` via [`crate::files`] on `spawn_blocking`;
+//! the git badges are the one guest touchpoint (`git status --porcelain`
+//! through the existing runner, computed once per listing). Preview opens are
+//! re-validated here before the `open_preview` host request reaches Kotlin.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+use mesa_proto::{normalize_preview_url, ClientBody, DaemonBody, GitOp};
+
+use super::Session;
+use crate::files::{self, tree};
+
+/// Bounded preview-console lines kept (and relayed) per page session.
+const MAX_PREVIEW_CONSOLE_LINES: usize = 500;
+
+/// Characters kept per preview console line.
+const MAX_PREVIEW_CONSOLE_CHARS: usize = 500;
+
+impl Session {
+    /// Dispatch Files/preview control bodies; other commands are ignored.
+    pub(super) async fn on_files_command(&mut self, body: ClientBody) {
+        match body {
+            ClientBody::ListDir {
+                project_id,
+                rel,
+                show_hidden,
+            } => self.list_project_dir(project_id, rel, show_hidden).await,
+            ClientBody::ReadFile { project_id, rel } => {
+                self.read_project_file(project_id, rel).await;
+            }
+            ClientBody::WriteFile {
+                project_id,
+                rel,
+                content,
+                expected_mtime_ns,
+            } => {
+                self.write_project_file(project_id, rel, content, expected_mtime_ns)
+                    .await;
+            }
+            ClientBody::ListLocalPorts => {
+                let ports = files::list_local_ports();
+                self.emit(DaemonBody::LocalPorts(ports)).await;
+            }
+            ClientBody::OpenPreview { url, desktop } => self.open_preview(url, desktop).await,
+            _ => {}
+        }
+    }
+
+    /// Append preview-console lines relayed from the host WebView (plain
+    /// strings, no parsing), bounded to the most recent 500 lines.
+    pub(super) async fn on_preview_console(&mut self, lines: Vec<String>) {
+        let mut fresh: Vec<String> = Vec::new();
+        for line in &lines {
+            for part in line.lines() {
+                let cleaned: String = part
+                    .trim_end()
+                    .chars()
+                    .take(MAX_PREVIEW_CONSOLE_CHARS)
+                    .collect();
+                if !cleaned.is_empty() {
+                    fresh.push(cleaned);
+                }
+            }
+        }
+        if fresh.is_empty() {
+            return;
+        }
+        self.preview_console.extend(fresh.iter().cloned());
+        if self.preview_console.len() > MAX_PREVIEW_CONSOLE_LINES {
+            let excess = self.preview_console.len() - MAX_PREVIEW_CONSOLE_LINES;
+            self.preview_console.drain(..excess);
+        }
+        self.emit(DaemonBody::PreviewConsole { lines: fresh }).await;
+    }
+
+    /// Resolve `(project_id, root_path, host_root)` for a files command,
+    /// falling back to the active project for an empty id.
+    async fn project_root(&self, project_id: &str) -> Option<(String, String, PathBuf)> {
+        let data = self.load_app_data().await?;
+        let wanted = if project_id.trim().is_empty() {
+            data.active_project_id.clone()?
+        } else {
+            project_id.to_owned()
+        };
+        let project = data.projects.into_iter().find(|p| p.id == wanted)?;
+        let workspace = self.shared.workspace_root();
+        let root = files::safe_join(&workspace, &project.root_path).ok()?;
+        Some((project.id, project.root_path, root))
+    }
+
+    /// Git badges for one listing from the guest runner (`M`/`??` rows).
+    async fn git_badges(&self, root_path: &str) -> HashMap<String, String> {
+        let Some(launcher) = self.shared.launcher() else {
+            return HashMap::new();
+        };
+        let token = self
+            .shared
+            .provider_key("git_pat")
+            .filter(|value| !value.is_empty());
+        let workspace = self.shared.workspace_root();
+        let root_path = root_path.to_owned();
+        let joined = tokio::task::spawn_blocking(move || {
+            match crate::git::run_git(
+                &launcher,
+                &workspace,
+                Some(&root_path),
+                GitOp::Status,
+                token.as_deref(),
+            ) {
+                // Non-repo projects land here with ok=false; their error text
+                // must never be parsed as porcelain rows.
+                Ok(result) if result.ok => files::parse_porcelain(&result.output),
+                _ => HashMap::new(),
+            }
+        })
+        .await;
+        joined.unwrap_or_default()
+    }
+
+    /// List one project directory (host walk; badges from the guest runner).
+    async fn list_project_dir(&mut self, project_id: String, rel: String, show_hidden: bool) {
+        let Some((pid, root_path, root)) = self.project_root(&project_id).await else {
+            self.emit_notice("files", false, "Select a project first")
+                .await;
+            return;
+        };
+        let badges = self.git_badges(&root_path).await;
+        let result = tokio::task::spawn_blocking(move || {
+            tree::list_dir(&pid, &root, &rel, show_hidden, &badges)
+        })
+        .await;
+        match result {
+            Ok(Ok(listing)) => {
+                self.emit(DaemonBody::FilesListing(listing)).await;
+            }
+            Ok(Err(err)) => self.emit_notice("files", false, err).await,
+            Err(err) => {
+                self.emit_notice("files", false, format!("Listing failed: {err}"))
+                    .await;
+            }
+        }
+    }
+
+    /// Read one project file for the code viewer.
+    async fn read_project_file(&mut self, project_id: String, rel: String) {
+        let Some((pid, _, root)) = self.project_root(&project_id).await else {
+            self.emit_notice("files", false, "Select a project first")
+                .await;
+            return;
+        };
+        let result =
+            tokio::task::spawn_blocking(move || tree::read_file(&pid, &root, &rel)).await;
+        match result {
+            Ok(Ok(content)) => {
+                self.emit(DaemonBody::FileContent(content)).await;
+            }
+            Ok(Err(err)) => self.emit_notice("files", false, err).await,
+            Err(err) => {
+                self.emit_notice("files", false, format!("Read failed: {err}"))
+                    .await;
+            }
+        }
+    }
+
+    /// Quick Edit save. A stale write is refused and the fresh on-disk content
+    /// is re-emitted so the viewer updates underneath the editor.
+    async fn write_project_file(
+        &mut self,
+        project_id: String,
+        rel: String,
+        content: String,
+        expected_mtime_ns: u64,
+    ) {
+        let Some((pid, _, root)) = self.project_root(&project_id).await else {
+            self.emit_notice("files", false, "Select a project first")
+                .await;
+            return;
+        };
+        let shown_rel = tree::clean_rel(&rel);
+        let read_root = root.clone();
+        let read_pid = pid.clone();
+        let read_rel = rel.clone();
+        let result = tokio::task::spawn_blocking(move || {
+            tree::write_file(&pid, &root, &rel, &content, expected_mtime_ns)
+        })
+        .await;
+        match result {
+            Ok(Ok(saved)) => {
+                self.emit(DaemonBody::FileContent(saved)).await;
+                self.emit_notice("files", true, format!("Saved {shown_rel}"))
+                    .await;
+            }
+            Ok(Err(err)) => {
+                let stale = err.contains("changed on disk");
+                self.emit_notice("files", false, err).await;
+                if stale {
+                    let fresh = tokio::task::spawn_blocking(move || {
+                        tree::read_file(&read_pid, &read_root, &read_rel)
+                    })
+                    .await;
+                    if let Ok(Ok(content)) = fresh {
+                        self.emit(DaemonBody::FileContent(content)).await;
+                    }
+                }
+            }
+            Err(err) => {
+                self.emit_notice("files", false, format!("Save failed: {err}"))
+                    .await;
+            }
+        }
+    }
+
+    /// Validate a loopback preview URL and hand it to the host WebView shim
+    /// as `open_preview` with payload `<url>\t<desktop:0|1>`.
+    async fn open_preview(&mut self, url: String, desktop: bool) {
+        let Some(normalized) = normalize_preview_url(&url) else {
+            self.emit_notice(
+                "preview",
+                false,
+                "Enter a loopback URL like http://127.0.0.1:5173/ or just a port",
+            )
+            .await;
+            return;
+        };
+        // A new page session starts with a clean console buffer.
+        self.preview_console.clear();
+        let flag = if desktop { "1" } else { "0" };
+        if let Err(err) = self
+            .shared
+            .transport
+            .host_request("open_preview", &format!("{normalized}\t{flag}"))
+        {
+            self.emit_notice("preview", false, format!("Preview failed: {err}"))
+                .await;
+        }
+    }
+}

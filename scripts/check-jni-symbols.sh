@@ -18,7 +18,8 @@ if ! symbols="$("$LLVM_NM" -D --defined-only "$SO")"; then
     exit 1
 fi
 # Every `external fun` is checked, including `nativePilotAction` (pilot
-# notification/pill actions) added with the Live Update shims.
+# notification/pill actions) added with the Live Update shims and
+# `nativePreviewConsole` (preview WebView console lines, Section 8).
 names="$(grep -oE 'external fun [a-zA-Z]+' "$KT" | awk '{ print $3 }')"
 if [[ -z "$names" ]]; then
     echo "ERROR: no external fun declarations found in $KT" >&2

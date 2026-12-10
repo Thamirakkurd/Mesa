@@ -9,13 +9,13 @@ use std::collections::{HashMap, HashSet};
 use mesa_proto::{
     format_harness_model_label, group_harness_models, AppSnapshot, AppearanceMode,
     AttachmentSummary, BackupFile, CatalogSkill, ChatMessage, CiStatus, ClientBody, DevToolInfo,
-    GitHubDeviceFlow, GitHubRepo, GitResult, GroupedHarnessModel, HarnessId, HarnessInfo,
-    HarnessLog, McpServerConfig, McpTestResult, MessagePage, MessageStatus, Notice, PilotStatus,
-    ProjectSummary, ProviderInfo, QuotaSettings, QueuedItemSummary, RestoreReport,
-    RootfsProgress, SectionedRunSummary, SectionedSettings, SessionSummary, ShizukuStatus,
-    SkillDetail, SkillSummary, StreamDelta, StreamFinished, TableRunStatus, TableRunSummary,
-    TableSeatDelta, TableSeatRef, TableStart, TableSynthesis, ThinkingLevel, ToolCallDelta,
-    TurnCheckpointSummary, TurnDiff, UpdateStatus,
+    FileContent, FilesListing, GitHubDeviceFlow, GitHubRepo, GitResult, GroupedHarnessModel,
+    HarnessId, HarnessInfo, HarnessLog, McpServerConfig, McpTestResult, MessagePage,
+    MessageStatus, Notice, PilotStatus, ProjectSummary, ProviderInfo, QuotaSettings,
+    QueuedItemSummary, RestoreReport, RootfsProgress, SectionedRunSummary, SectionedSettings,
+    SessionSummary, ShizukuStatus, SkillDetail, SkillSummary, StreamDelta, StreamFinished,
+    TableRunStatus, TableRunSummary, TableSeatDelta, TableSeatRef, TableStart, TableSynthesis,
+    ThinkingLevel, ToolCallDelta, TurnCheckpointSummary, TurnDiff, UpdateStatus,
 };
 
 use crate::bridge;
@@ -194,7 +194,27 @@ pub struct AppModel {
     /// Pending device-flow prompt (user code + verification URL).
     pub github_device_flow: Option<GitHubDeviceFlow>,
     pub ready: bool,
+    /// Latest Files-tab listing (`None` until the first `ListDir` answers).
+    pub files_listing: Option<FilesListing>,
+    /// Project-relative directory the Files tab is browsing (`""` = root).
+    pub files_rel: String,
+    /// Whether dotfiles and `.gitignore`d entries are shown.
+    pub files_show_hidden: bool,
+    /// File open in the code viewer, if any.
+    pub files_file: Option<FileContent>,
+    /// Quick Edit draft; kept separate from `files_file.content` so a stale
+    /// re-emit never clobbers an in-progress edit.
+    pub files_draft: String,
+    /// Whether the code viewer is in Quick Edit mode.
+    pub files_editing: bool,
+    /// Listening loopback ports from the latest `LocalPorts` answer.
+    pub local_ports: Vec<u16>,
+    /// Preview console lines received so far (bounded to the last 500).
+    pub preview_console: Vec<String>,
 }
+
+/// Preview console lines kept in the UI model.
+const MAX_PREVIEW_CONSOLE_LINES: usize = 500;
 
 impl AppModel {
     /// Restore the local, non-secret UI preferences before the first snapshot.
@@ -227,6 +247,7 @@ impl AppModel {
     /// Replace all state from an authoritative snapshot (attach or reattach).
     pub fn apply_snapshot(&mut self, snapshot: AppSnapshot) {
         let changed = self.active_session_id != snapshot.active_session_id;
+        let prev_project = self.active_project_id.clone();
         self.sessions = snapshot.sessions;
         self.active_session_id = snapshot.active_session_id;
         self.messages = snapshot.messages.into_iter().map(message_view).collect();
@@ -235,6 +256,15 @@ impl AppModel {
         self.daemon_sha = snapshot.daemon_sha;
         self.projects = snapshot.projects;
         self.active_project_id = snapshot.active_project_id;
+        if prev_project != self.active_project_id {
+            // Files/preview state is keyed to the project; never show the
+            // previous project's tree or open file after a switch.
+            self.files_listing = None;
+            self.files_rel.clear();
+            self.files_file = None;
+            self.files_draft.clear();
+            self.files_editing = false;
+        }
         self.rootfs = snapshot.rootfs;
         self.has_git_pat = snapshot.has_git_pat;
         self.update = snapshot.update;
@@ -386,6 +416,94 @@ impl AppModel {
     }
 
     /// Replace the visible composer queue.
+    /// Store the latest Files listing and remember its directory.
+    pub fn apply_files_listing(&mut self, listing: FilesListing) {
+        self.files_rel = listing.rel.clone();
+        self.files_listing = Some(listing);
+    }
+
+    /// Store viewer content. While editing the same file, a re-emit whose
+    /// text differs from the draft (the stale-write guard re-sends the fresh
+    /// on-disk copy) updates the viewed file/mtime but keeps the draft; a
+    /// re-emit matching the draft is our own save landing, which exits edit
+    /// mode. Any other file replaces the draft and exits edit mode.
+    pub fn apply_file_content(&mut self, content: FileContent) {
+        let same_file = self.files_file.as_ref().is_some_and(|file| {
+            file.rel == content.rel && file.project_id == content.project_id
+        });
+        if self.files_editing && same_file {
+            if content.content == self.files_draft {
+                self.files_editing = false;
+                self.files_draft = content.content.clone();
+            }
+            self.files_file = Some(content);
+            return;
+        }
+        self.files_editing = false;
+        self.files_draft = content.content.clone();
+        self.files_file = Some(content);
+    }
+
+    /// Listening loopback ports for the preview sheet.
+    pub fn apply_local_ports(&mut self, ports: Vec<u16>) {
+        self.local_ports = ports;
+    }
+
+    /// Append preview console lines, keeping only the most recent 500.
+    pub fn apply_preview_console(&mut self, lines: Vec<String>) {
+        self.preview_console.extend(lines);
+        if self.preview_console.len() > MAX_PREVIEW_CONSOLE_LINES {
+            let excess = self.preview_console.len() - MAX_PREVIEW_CONSOLE_LINES;
+            self.preview_console.drain(..excess);
+        }
+    }
+
+    /// Ask the daemon to list `rel` in the active project.
+    pub fn list_dir(&self, rel: &str) {
+        bridge::send_body(ClientBody::ListDir {
+            project_id: self.active_project_id.clone().unwrap_or_default(),
+            rel: rel.to_owned(),
+            show_hidden: self.files_show_hidden,
+        });
+    }
+
+    /// Open a file in the viewer (leaves Quick Edit first).
+    pub fn open_file(&mut self, rel: &str) {
+        self.files_editing = false;
+        bridge::send_body(ClientBody::ReadFile {
+            project_id: self.active_project_id.clone().unwrap_or_default(),
+            rel: rel.to_owned(),
+        });
+    }
+
+    /// Re-read the open file from disk, discarding the Quick Edit draft.
+    pub fn reload_file(&mut self) {
+        let rel = self.files_file.as_ref().map(|file| file.rel.clone());
+        if let Some(rel) = rel {
+            self.open_file(&rel);
+        }
+    }
+
+    /// Close the viewer file and return to the listing.
+    pub fn close_file(&mut self) {
+        self.files_file = None;
+        self.files_draft.clear();
+        self.files_editing = false;
+    }
+
+    /// Send the Quick Edit draft with the mtime it was read at; the daemon
+    /// rejects the write when the file changed underneath us.
+    pub fn save_file(&self) {
+        if let Some(file) = &self.files_file {
+            bridge::send_body(ClientBody::WriteFile {
+                project_id: file.project_id.clone(),
+                rel: file.rel.clone(),
+                content: self.files_draft.clone(),
+                expected_mtime_ns: file.mtime_ns,
+            });
+        }
+    }
+
     pub fn apply_queue(&mut self, session_id: &str, items: Vec<QueuedItemSummary>) {
         if self.active_session_id.as_deref() == Some(session_id) {
             self.queue = items;
@@ -1168,5 +1286,63 @@ mod tests {
         );
         // Unknown slugs survive verbatim so the picker can show them.
         assert_eq!(model.resolve_role_value("retired-model"), "retired-model");
+    }
+
+    fn file_content(rel: &str, content: &str, mtime_ns: u64) -> FileContent {
+        FileContent {
+            project_id: "p1".to_owned(),
+            rel: rel.to_owned(),
+            content: content.to_owned(),
+            size_bytes: content.len() as u64,
+            mtime_ns,
+            binary: false,
+        }
+    }
+
+    #[test]
+    fn file_content_save_and_stale_reemit_edit_semantics() {
+        let mut model = AppModel::default();
+        model.apply_file_content(file_content("a.rs", "one\n", 10));
+        assert_eq!(model.files_draft, "one\n");
+        assert!(!model.files_editing);
+
+        // Editing the draft, then our own saved copy landing exits edit mode.
+        model.files_editing = true;
+        model.files_draft = "two\n".to_owned();
+        model.apply_file_content(file_content("a.rs", "two\n", 20));
+        assert!(!model.files_editing);
+        assert_eq!(model.files_file.as_ref().expect("file").mtime_ns, 20);
+
+        // Editing again: a differing re-emit (stale guard) keeps the draft
+        // and edit mode, but refreshes the viewed file/mtime.
+        model.files_editing = true;
+        model.files_draft = "mine\n".to_owned();
+        model.apply_file_content(file_content("a.rs", "theirs\n", 30));
+        assert!(model.files_editing);
+        assert_eq!(model.files_draft, "mine\n");
+        assert_eq!(
+            model.files_file.as_ref().expect("file").content,
+            "theirs\n"
+        );
+
+        // A different file always replaces the draft.
+        model.apply_file_content(file_content("b.rs", "other\n", 40));
+        assert!(!model.files_editing);
+        assert_eq!(model.files_draft, "other\n");
+    }
+
+    #[test]
+    fn preview_console_is_bounded_to_500_lines() {
+        let mut model = AppModel::default();
+        let lines: Vec<String> = (0..520).map(|n| format!("line {n}")).collect();
+        model.apply_preview_console(lines);
+        assert_eq!(model.preview_console.len(), 500);
+        assert_eq!(model.preview_console.first().map(String::as_str), Some("line 20"));
+        model.apply_preview_console(vec!["line 520".to_owned()]);
+        assert_eq!(model.preview_console.len(), 500);
+        assert_eq!(
+            model.preview_console.last().map(String::as_str),
+            Some("line 520")
+        );
     }
 }

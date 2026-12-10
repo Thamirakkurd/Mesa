@@ -22,4 +22,5 @@ pub enum Overlay {
     Sections,
     Table,
     NewProject,
+    Preview,
 }

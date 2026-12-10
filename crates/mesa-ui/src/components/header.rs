@@ -12,11 +12,13 @@ use crate::app_model::{AppModel, ModelSelection};
 use crate::bridge;
 use crate::components::overlay::Overlay;
 
-/// The two top-level views. Persisted so a renderer restart restores the tab.
+/// The top-level views. Persisted so a renderer restart restores the tab.
+/// `Files` is only offered for a non-General project (see [`Header`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum View {
     Chat,
     Terminal,
+    Files,
 }
 
 impl View {
@@ -25,6 +27,7 @@ impl View {
         match self {
             View::Chat => "chat",
             View::Terminal => "terminal",
+            View::Files => "files",
         }
     }
 
@@ -32,6 +35,7 @@ impl View {
     pub fn from_pref(s: Option<String>) -> View {
         match s.as_deref() {
             Some("terminal") => View::Terminal,
+            Some("files") => View::Files,
             _ => View::Chat,
         }
     }
@@ -69,6 +73,7 @@ pub fn Header(
         UpdateStage::Available | UpdateStage::Ready
     );
     let pilot_active = app.read().pilot_active;
+    let has_project = app.read().active_project_id.is_some();
     rsx! {
         header { class: "topbar",
             button {
@@ -117,6 +122,18 @@ pub fn Header(
                         view.set(View::Terminal);
                     },
                     "Terminal"
+                }
+                if has_project {
+                    button {
+                        class: if view() == View::Files { "mode-btn active" } else { "mode-btn" },
+                        r#type: "button",
+                        onclick: move |_| {
+                            bridge::save_view_pref(View::Files.as_pref());
+                            view.set(View::Files);
+                            app.read().list_dir("");
+                        },
+                        "Files"
+                    }
                 }
             }
         }
@@ -204,6 +221,15 @@ pub fn ModelPicker(mut overlay: Signal<Overlay>, app: Signal<AppModel>) -> Eleme
                 r#type: "button",
                 onclick: move |_| overlay.set(Overlay::Settings),
                 "Providers & Models…"
+            }
+            button {
+                class: "menu-item menu-note",
+                r#type: "button",
+                onclick: move |_| {
+                    bridge::send_body(ClientBody::ListLocalPorts);
+                    overlay.set(Overlay::Preview);
+                },
+                "Local Preview…"
             }
         }
     }

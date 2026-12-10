@@ -207,6 +207,12 @@ impl MesaDaemon {
         });
     }
 
+    /// Forward preview WebView console lines from the host shim to the actor.
+    /// Plain strings only; the actor bounds and relays them to the UI.
+    pub fn preview_console(&self, lines: Vec<String>) {
+        let _ = self.cmd_tx.send(SessionCmd::PreviewConsole { lines });
+    }
+
     /// Forward a SAF-picked file's staged app-private path to the actor.
     pub fn report_file_picked(&self, request_id: String, path: String, name: String, mime: String) {
         let _ = self.cmd_tx.send(SessionCmd::FilePicked {
