@@ -1,9 +1,9 @@
 //! Pinned composer: attachments, visible queue, and a send/stop/steer action.
 
 use dioxus::prelude::*;
-use mesa_proto::{AttachmentSummary, ClientBody, MessageStatus, QueuedItemSummary};
+use mesa_proto::{AttachmentSummary, ClientBody, MessageStatus, Notice, QueuedItemSummary};
 
-use crate::app_model::AppModel;
+use crate::app_model::{AppModel, ComposerMode};
 use crate::bridge;
 use crate::components::overlay::Overlay;
 
@@ -49,9 +49,19 @@ fn slash_matches(app: &Signal<AppModel>, token: Option<&str>) -> Vec<mesa_proto:
 #[component]
 pub fn Composer(mut app: Signal<AppModel>, overlay: Signal<Overlay>) -> Element {
     let mut attach_open = use_signal(|| false);
-    // Same app-model signal the Orchestrator sheet reads and writes, so the
-    // pill highlight and the sheet switch always agree.
-    let orchestrator_enabled = app.read().sectioned_settings.enabled;
+    // One mode pill cycling Single → Orchestrator → Table, driven by the
+    // same app-model state the Orchestrator and Table sheets edit, so the
+    // pill highlight and the sheet switches always agree.
+    let mode = app.read().composer_mode();
+    let pill_class = match mode {
+        ComposerMode::Orchestrator => "btn ghost orchestrator-on",
+        ComposerMode::Table => "btn ghost table-on",
+        ComposerMode::Single => "btn ghost",
+    };
+    let placeholder = match mode {
+        ComposerMode::Table => "Message the table…",
+        _ => "Message Mesa",
+    };
     let generating = app.read().is_generating();
     let activity = streaming_activity(&app);
     // The draft lives on the app model, not in a component-local signal, so
@@ -77,7 +87,7 @@ pub fn Composer(mut app: Signal<AppModel>, overlay: Signal<Overlay>) -> Element 
             textarea {
                 id: "{INPUT_ID}",
                 class: "composer-input",
-                placeholder: "Message Mesa",
+                placeholder: "{placeholder}",
                 rows: "1",
                 value: "{text}",
                 onfocus: move |_| attach_open.set(false),
@@ -114,27 +124,11 @@ pub fn Composer(mut app: Signal<AppModel>, overlay: Signal<Overlay>) -> Element 
                     }
                 } else {
                     button {
-                        class: if orchestrator_enabled {
-                            "btn ghost orchestrator-on"
-                        } else {
-                            "btn ghost"
-                        },
+                        class: pill_class,
                         r#type: "button",
-                        title: "Toggle Orchestrator Mode; with a draft, runs the pipeline",
-                        onclick: move |_| {
-                            let enabled = app.read().sectioned_settings.enabled;
-                            let draft_blank = app.read().draft.trim().is_empty();
-                            if !enabled || draft_blank {
-                                let mut next = app.read().sectioned_settings.clone();
-                                next.enabled = !next.enabled;
-                                bridge::send_body(ClientBody::SetSectionedSettings {
-                                    settings: next.normalized(),
-                                });
-                            } else {
-                                start_orchestrator_run(app);
-                            }
-                        },
-                        "Orchestrator Mode"
+                        title: "Cycle mode: Single → Orchestrator → Table",
+                        onclick: move |_| app.write().cycle_composer_mode(),
+                        "{mode.label()}"
                     }
                 }
                 div { style: "flex: 1 1 auto" }
@@ -343,6 +337,19 @@ fn cancel_generation(app: Signal<AppModel>) {
 }
 
 fn submit_message(mut app: Signal<AppModel>, mut overlay: Signal<Overlay>) {
+    // Send follows the pill mode: Orchestrator and Table runs consume the
+    // draft as their prompt; Single Agent sends a plain chat turn below.
+    match app.read().composer_mode() {
+        ComposerMode::Table => {
+            start_table_run(app, overlay);
+            return;
+        }
+        ComposerMode::Orchestrator => {
+            start_orchestrator_run(app);
+            return;
+        }
+        ComposerMode::Single => {}
+    }
     let draft_text = app.read().draft.clone();
     let Some(fields) = turn_fields(&app, &draft_text, Some(&mut overlay)) else {
         return;
@@ -406,6 +413,37 @@ fn start_orchestrator_run(mut app: Signal<AppModel>) {
         section_count: 6,
     });
     app.write().clear_draft();
+}
+
+/// Send the draft as a Table Mode run with the seats/Chair/toggles configured
+/// in the Table sheet. An incomplete configuration opens that sheet (with the
+/// exact validation message) instead of dropping the draft.
+fn start_table_run(mut app: Signal<AppModel>, mut overlay: Signal<Overlay>) {
+    let draft_text = app.read().draft.clone();
+    let (session_id, start) = {
+        let state = app.read();
+        (
+            state.active_session_id.clone().unwrap_or_default(),
+            state.table_start(draft_text.trim().to_owned()),
+        )
+    };
+    let rejection = if session_id.is_empty() {
+        Some("Select a chat session first".to_owned())
+    } else {
+        start.validate().err().map(str::to_owned)
+    };
+    if let Some(message) = rejection {
+        app.write().notice = Some(Notice {
+            scope: "table".to_owned(),
+            ok: false,
+            text: message,
+        });
+        overlay.set(Overlay::Table);
+        return;
+    }
+    bridge::send_body(ClientBody::StartTableTurn { session_id, start });
+    app.write().clear_draft();
+    overlay.set(Overlay::Table);
 }
 
 fn steer_message(mut app: Signal<AppModel>) {

@@ -28,6 +28,7 @@ use crate::components::overlay::Overlay;
 use crate::components::section_sheet::SectionSheet;
 use crate::components::settings::SettingsSheet;
 use crate::components::skills_sheet::SkillsHubSheet;
+use crate::components::table_view::TableSheet;
 use crate::components::terminal_view::TerminalView;
 use crate::state::Telemetry as TelemetryState;
 
@@ -138,6 +139,7 @@ pub fn App() -> Element {
                 Overlay::Diff => rsx! { DiffSheet { app, overlay } },
                 Overlay::Ci => rsx! { CiSheet { app, overlay } },
                 Overlay::Sections => rsx! { SectionSheet { app, overlay } },
+                Overlay::Table => rsx! { TableSheet { app, overlay } },
                 Overlay::NewProject => rsx! { NewProjectSheet { app, overlay, view } },
                 Overlay::None => rsx! {},
             }
@@ -201,9 +203,10 @@ fn apply_frame(frame: DaemonFrame, stores: &mut Stores) {
         DaemonBody::SectionUpdated { run_id, section } => {
             stores.app.write().apply_section_update(&run_id, section);
         }
-        // Table Mode frames arrive with the Table UI; ignore for now.
-        DaemonBody::TableRunUpdated(_)
-        | DaemonBody::TableSeatDelta(_)
-        | DaemonBody::TableSynthesis(_) => {}
+        DaemonBody::TableRunUpdated(run) => stores.app.write().apply_table_run(run),
+        DaemonBody::TableSeatDelta(delta) => stores.app.write().apply_table_delta(delta),
+        DaemonBody::TableSynthesis(synthesis) => {
+            stores.app.write().apply_table_synthesis(synthesis);
+        }
     }
 }

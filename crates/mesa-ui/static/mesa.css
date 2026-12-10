@@ -2274,3 +2274,72 @@ input {
   white-space: nowrap;
   font-size: 12px;
 }
+
+/* Table Mode (مێزە): seat picker, live seat cards and the Chair synthesis. */
+.table-on {
+  border-color: var(--accent-muted);
+  background: var(--accent-muted);
+  color: var(--accent);
+}
+
+.seat-option {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  padding: 8px 10px;
+  margin-top: 4px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+.seat-option.on {
+  border-color: var(--accent-muted);
+  background: var(--accent-muted);
+  color: var(--accent);
+}
+
+.table-run,
+.table-seat-card,
+.table-synthesis-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.table-run {
+  padding: 8px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.table-seat-card,
+.table-synthesis-card {
+  padding: 7px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.table-synthesis-card {
+  border-color: var(--accent-muted);
+}
+
+.table-content {
+  max-width: 100%;
+  max-height: 240px;
+  overflow: auto;
+  touch-action: pan-x pan-y;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  padding: 6px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 11px;
+}

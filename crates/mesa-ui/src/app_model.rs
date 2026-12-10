@@ -13,7 +13,8 @@ use mesa_proto::{
     HarnessLog, McpServerConfig, McpTestResult, MessagePage, MessageStatus, Notice, PilotStatus,
     ProjectSummary, ProviderInfo, QueuedItemSummary, RestoreReport, RootfsProgress,
     SectionedRunSummary, SectionedSettings, SessionSummary, ShizukuStatus, SkillDetail,
-    SkillSummary, StreamDelta, StreamFinished, ThinkingLevel, TurnCheckpointSummary, TurnDiff,
+    SkillSummary, StreamDelta, StreamFinished, TableRunStatus, TableRunSummary, TableSeatDelta,
+    TableSeatRef, TableStart, TableSynthesis, ThinkingLevel, TurnCheckpointSummary, TurnDiff,
     UpdateStatus,
 };
 
@@ -48,6 +49,38 @@ pub struct ModelGroup {
     pub models: Vec<String>,
     /// Subtle qualifier (for example `unverified`) shown next to the label.
     pub tag: Option<String>,
+}
+
+/// Composer run mode, cycled by the mode pill: Single Agent (plain chat),
+/// Orchestrator Mode (persisted pipeline settings), or Table Mode (مێزە
+/// roundtable). Orchestrator and Table are mutually exclusive: entering one
+/// leaves the other.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ComposerMode {
+    Single,
+    #[default]
+    Orchestrator,
+    Table,
+}
+
+impl ComposerMode {
+    /// Next mode in the pill cycle (Single → Orchestrator → Table → Single).
+    pub fn next(self) -> Self {
+        match self {
+            Self::Single => Self::Orchestrator,
+            Self::Orchestrator => Self::Table,
+            Self::Table => Self::Single,
+        }
+    }
+
+    /// Compact pill label for the composer.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Single => "Single",
+            Self::Orchestrator => "Orchestrator Mode",
+            Self::Table => "Table · مێزە",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -116,6 +149,26 @@ pub struct AppModel {
     pub ci: CiStatus,
     /// Recent orchestrator runs.
     pub sectioned_runs: Vec<SectionedRunSummary>,
+    /// Recent Table Mode runs for the current session.
+    pub table_runs: Vec<TableRunSummary>,
+    /// Live streamed text per table seat/Chair, keyed run⇢seat⇢round.
+    /// `TableRunUpdated` rows carry only settled seat content, so the live
+    /// cards render this until the seat persists its final answer.
+    pub table_live: HashMap<String, String>,
+    /// Whether the composer is in Table Mode (mutually exclusive with the
+    /// persisted Orchestrator Mode switch; see [`AppModel::composer_mode`]).
+    pub table_mode: bool,
+    /// Seats configured in the Table sheet (`2..=5` to start a run).
+    pub table_seats: Vec<TableSeatRef>,
+    /// Chair designated in the Table sheet; `None` falls back to seat one.
+    pub table_chair: Option<TableSeatRef>,
+    /// Give every seat the read-only workspace block and read-only tools.
+    /// Defaults on inside a project until the user flips it explicitly.
+    pub table_read_only_ctx: bool,
+    /// Whether flipping `table_read_only_ctx` was an explicit user choice.
+    pub table_read_only_touched: bool,
+    /// Run the optional anonymized Round 2 cross-critique before synthesis.
+    pub table_cross_critique: bool,
     /// Persisted Orchestrator Mode controls (sheet + composer pill).
     pub sectioned_settings: SectionedSettings,
     /// Connected GitHub login, or empty when disconnected.
@@ -218,6 +271,12 @@ impl AppModel {
         self.auto_commit_global = snapshot.auto_commit_global;
         self.checkpoints = snapshot.checkpoints;
         self.sectioned_runs = snapshot.sectioned_runs;
+        self.table_runs = snapshot.table_runs;
+        // Read-only workspace context follows the project (on inside a
+        // project, off in General) until the user flips it explicitly.
+        if !self.table_read_only_touched {
+            self.table_read_only_ctx = self.active_project_id.is_some();
+        }
         self.sectioned_settings = snapshot.sectioned_settings;
         self.github_username = snapshot.github_username;
         self.github_device_flow_available = snapshot.github_device_flow_available;
@@ -336,6 +395,161 @@ impl AppModel {
             run.sections.retain(|row| row.id != section.id);
             run.sections.push(section);
         }
+    }
+
+    /// Apply one changed table run without a full snapshot.
+    pub fn apply_table_run(&mut self, run: TableRunSummary) {
+        let terminal = matches!(
+            run.status,
+            TableRunStatus::Completed | TableRunStatus::Failed | TableRunStatus::Cancelled
+        );
+        let run_id = run.id.clone();
+        self.table_runs.retain(|row| row.id != run.id);
+        self.table_runs.insert(0, run);
+        if terminal {
+            // Settled rows carry the final seat/synthesis text; drop the
+            // streamed copies so the map stays bounded to live runs.
+            let prefix = format!("{run_id}\u{1f}");
+            self.table_live.retain(|key, _| !key.starts_with(&prefix));
+        }
+    }
+
+    /// Append one streamed chunk to its seat (or Chair) live card.
+    pub fn apply_table_delta(&mut self, delta: TableSeatDelta) {
+        if delta.text_delta.is_empty() {
+            return;
+        }
+        let key = table_live_key(&delta.run_id, &delta.seat_id, delta.round);
+        self.table_live.entry(key).or_default().push_str(&delta.text_delta);
+    }
+
+    /// Apply the terminal Chair synthesis onto its run card.
+    pub fn apply_table_synthesis(&mut self, synthesis: TableSynthesis) {
+        if let Some(run) = self.table_runs.iter_mut().find(|row| row.id == synthesis.run_id) {
+            run.synthesis = synthesis.content;
+        }
+    }
+
+    /// Live streamed text of one seat in one round, empty when not streaming.
+    pub fn table_live_text(&self, run_id: &str, seat_id: &str, round: u32) -> String {
+        self.table_live
+            .get(&table_live_key(run_id, seat_id, round))
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// Live streamed Chair text (round 3) of one run, if any.
+    pub fn table_chair_live(&self, run_id: &str) -> String {
+        let prefix = format!("{run_id}\u{1f}");
+        for (key, text) in &self.table_live {
+            if key.starts_with(&prefix) && key.ends_with("\u{1f}3") {
+                return text.clone();
+            }
+        }
+        String::new()
+    }
+
+    /// Whether a table run is live in the current session.
+    pub fn table_running(&self) -> bool {
+        self.table_runs.iter().any(|run| {
+            matches!(
+                run.status,
+                TableRunStatus::Running
+                    | TableRunStatus::CrossCritique
+                    | TableRunStatus::Synthesizing
+            )
+        })
+    }
+
+    /// Seat/Chair options: the Section 7 role list without the Default row,
+    /// since a seat must name a concrete provider and model.
+    pub fn table_seat_options(&self) -> Vec<(String, String)> {
+        self.role_model_options()
+            .into_iter()
+            .filter(|(value, _)| !value.is_empty())
+            .collect()
+    }
+
+    /// Toggle one seat in the picker, enforcing the 2..=5 seat bounds.
+    pub fn toggle_table_seat(&mut self, seat: TableSeatRef) {
+        if let Some(index) = self.table_seats.iter().position(|row| row == &seat) {
+            self.table_seats.remove(index);
+        } else if self.table_seats.len() < mesa_proto::TABLE_MAX_SEATS {
+            self.table_seats.push(seat);
+        }
+    }
+
+    /// Designated Chair model, falling back to the first seat, then to the
+    /// active chat selection, so a start payload is always complete.
+    pub fn table_chair_ref(&self) -> TableSeatRef {
+        if let Some(chair) = self
+            .table_chair
+            .iter()
+            .find(|chair| !chair.provider_id.trim().is_empty())
+        {
+            return chair.clone();
+        }
+        if let Some(seat) = self.table_seats.first() {
+            return seat.clone();
+        }
+        TableSeatRef {
+            provider_id: self.selection.provider_id.clone(),
+            model_id: self.selection.model_id.clone(),
+        }
+    }
+
+    /// Build the start payload for the configured seats/Chair/toggles.
+    pub fn table_start(&self, prompt: String) -> TableStart {
+        TableStart {
+            seats: self.table_seats.clone(),
+            chair: self.table_chair_ref(),
+            prompt,
+            read_only_ctx: self.table_read_only_ctx,
+            cross_critique: self.table_cross_critique,
+        }
+    }
+
+    /// Current composer mode derived from the persisted Orchestrator switch
+    /// and the local Table flag (they are kept mutually exclusive).
+    pub fn composer_mode(&self) -> ComposerMode {
+        if self.table_mode {
+            ComposerMode::Table
+        } else if self.sectioned_settings.enabled {
+            ComposerMode::Orchestrator
+        } else {
+            ComposerMode::Single
+        }
+    }
+
+    /// Cycle Single → Orchestrator → Table → Single, persisting the
+    /// Orchestrator switch whenever it flips so the sheet and pill agree.
+    pub fn cycle_composer_mode(&mut self) {
+        match self.composer_mode().next() {
+            ComposerMode::Single => {
+                self.table_mode = false;
+                if self.sectioned_settings.enabled {
+                    self.sectioned_settings.enabled = false;
+                    self.send_sectioned_settings();
+                }
+            }
+            ComposerMode::Orchestrator => {
+                self.sectioned_settings.enabled = true;
+                self.table_mode = false;
+                self.send_sectioned_settings();
+            }
+            ComposerMode::Table => {
+                self.sectioned_settings.enabled = false;
+                self.table_mode = true;
+                self.send_sectioned_settings();
+            }
+        }
+    }
+
+    /// Persist the Orchestrator settings exactly as the mode pill sends them.
+    fn send_sectioned_settings(&self) {
+        bridge::send_body(ClientBody::SetSectionedSettings {
+            settings: self.sectioned_settings.clone().normalized(),
+        });
     }
 
     /// Look up the checkpoint of one assistant message.
@@ -667,6 +881,32 @@ impl AppModel {
             provider_id,
             model_id,
         };
+    }
+}
+
+/// Composite key of one seat's live stream (unit separator cannot appear in
+/// the generated ids, so prefix scans stay unambiguous).
+fn table_live_key(run_id: &str, seat_id: &str, round: u32) -> String {
+    format!("{run_id}\u{1f}{seat_id}\u{1f}{round}")
+}
+
+/// Encode a seat as a picker value (`<provider_id>::<model_id>`), matching
+/// [`AppModel::role_model_options`].
+pub fn seat_value(seat: &TableSeatRef) -> String {
+    format!("{}::{}", seat.provider_id, seat.model_id)
+}
+
+/// Parse a picker value back into a seat reference.
+pub fn parse_seat_value(value: &str) -> Option<TableSeatRef> {
+    let (provider_id, model_id) = value.trim().split_once("::")?;
+    let seat = TableSeatRef {
+        provider_id: provider_id.trim().to_owned(),
+        model_id: model_id.trim().to_owned(),
+    };
+    if seat.provider_id.is_empty() || seat.model_id.is_empty() {
+        None
+    } else {
+        Some(seat)
     }
 }
 

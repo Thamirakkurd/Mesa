@@ -22,6 +22,7 @@ pub mod skills_sheet;
 pub mod spike2_actions;
 pub mod spike2_hud;
 pub mod stress_view;
+pub mod table_view;
 pub mod telemetry;
 pub mod terminal_view;
 pub mod updates;

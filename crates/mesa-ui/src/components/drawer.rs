@@ -292,6 +292,12 @@ fn DrawerFoot(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Element {
             button {
                 class: "drawer-link",
                 r#type: "button",
+                onclick: move |_| overlay.set(Overlay::Table),
+                "Table Mode · مێزە"
+            }
+            button {
+                class: "drawer-link",
+                r#type: "button",
                 onclick: move |_| overlay.set(Overlay::Diagnostics),
                 "Diagnostics"
             }
