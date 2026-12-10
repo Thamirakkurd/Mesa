@@ -566,18 +566,41 @@ CREATE TABLE IF NOT EXISTS sectioned_settings(
 INSERT OR IGNORE INTO sectioned_settings(id) VALUES(1);
 "#;
 
+/// Idempotent V13 migration: Orchestrator Mode pipeline controls on the
+/// singleton `sectioned_settings` row.
+///
+/// The columns themselves are added by the migrator only when missing (and
+/// backfilled from the legacy `concurrency`/`*_model` columns on a freshly
+/// migrated row), so replaying a V12 file can never fail on a duplicate
+/// column — the same pattern as V10's `auto_commit` and V12's
+/// `attachment_names`.
+pub const MIGRATION_V13: &str =
+    "-- Orchestrator settings columns are added idempotently by the migrator.\n";
+
 pub const SELECT_SECTIONED_SETTINGS: &str = concat!(
     "SELECT enabled,concurrency,auto_run,role_routing,planner_model,",
-    "executor_model,reviewer_model,fallback_model FROM sectioned_settings WHERE id=1",
+    "executor_model,reviewer_model,fallback_model,pipeline,auto_fix,",
+    "max_fix_cycles,read_only,parallel_concurrency,role_planner,role_executor,",
+    "role_reviewer,role_fixer,role_quota_fallback ",
+    "FROM sectioned_settings WHERE id=1",
 );
 
 pub const UPSERT_SECTIONED_SETTINGS: &str = concat!(
     "INSERT INTO sectioned_settings(id,enabled,concurrency,auto_run,role_routing,",
-    "planner_model,executor_model,reviewer_model,fallback_model,updated_at_ms) ",
-    "VALUES(1,?1,?2,?3,?4,?5,?6,?7,?8,?9) ON CONFLICT(id) DO UPDATE SET ",
+    "planner_model,executor_model,reviewer_model,fallback_model,pipeline,auto_fix,",
+    "max_fix_cycles,read_only,parallel_concurrency,role_planner,role_executor,",
+    "role_reviewer,role_fixer,role_quota_fallback,updated_at_ms) ",
+    "VALUES(1,?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19) ",
+    "ON CONFLICT(id) DO UPDATE SET ",
     "enabled=excluded.enabled, concurrency=excluded.concurrency, ",
     "auto_run=excluded.auto_run, role_routing=excluded.role_routing, ",
     "planner_model=excluded.planner_model, executor_model=excluded.executor_model, ",
     "reviewer_model=excluded.reviewer_model, fallback_model=excluded.fallback_model, ",
+    "pipeline=excluded.pipeline, auto_fix=excluded.auto_fix, ",
+    "max_fix_cycles=excluded.max_fix_cycles, read_only=excluded.read_only, ",
+    "parallel_concurrency=excluded.parallel_concurrency, ",
+    "role_planner=excluded.role_planner, role_executor=excluded.role_executor, ",
+    "role_reviewer=excluded.role_reviewer, role_fixer=excluded.role_fixer, ",
+    "role_quota_fallback=excluded.role_quota_fallback, ",
     "updated_at_ms=excluded.updated_at_ms",
 );

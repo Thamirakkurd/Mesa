@@ -4,21 +4,23 @@
 //! `events` or `proc_events` table is never rewritten. V2 adds the Phase 1
 //! conversation tables, V7 caches CLI model discovery, V8 seeds the unified
 //! MCP server registry, V9 adds the `SKILL.md` skills metadata table, V10
-//! adds per-turn Git checkpoints, V11 adds parallel sectioned runs and V12
-//! adds the `xhigh` thinking tier plus persisted sectioned settings.
+//! adds per-turn Git checkpoints, V11 adds parallel sectioned runs, V12
+//! adds the `xhigh` thinking tier plus persisted sectioned settings and V13
+//! adds the Orchestrator Mode pipeline controls to those settings.
 
 use rusqlite::{Connection, OptionalExtension, Transaction};
 
 use crate::error::StoreError;
 
 use super::schema::{
-    MIGRATION_V1, MIGRATION_V10, MIGRATION_V11, MIGRATION_V12, MIGRATION_V2, MIGRATION_V3,
-    MIGRATION_V4, MIGRATION_V5, MIGRATION_V6, MIGRATION_V7, MIGRATION_V8, MIGRATION_V9,
+    MIGRATION_V1, MIGRATION_V10, MIGRATION_V11, MIGRATION_V12, MIGRATION_V13, MIGRATION_V2,
+    MIGRATION_V3, MIGRATION_V4, MIGRATION_V5, MIGRATION_V6, MIGRATION_V7, MIGRATION_V8,
+    MIGRATION_V9,
 };
 use super::SqliteStore;
 
 /// Current on-disk schema version.
-pub const SCHEMA_VERSION: i64 = 12;
+pub const SCHEMA_VERSION: i64 = 13;
 
 /// Read the persisted `user_version`, treating a missing value as `0`.
 fn user_version(conn: &Connection) -> Result<i64, StoreError> {
@@ -48,6 +50,7 @@ pub(super) fn migrate(conn: &Connection) -> Result<(), StoreError> {
         (10_i64, MIGRATION_V10),
         (11_i64, MIGRATION_V11),
         (12_i64, MIGRATION_V12),
+        (13_i64, MIGRATION_V13),
     ] {
         if user_version(conn)? < version {
             // V12 rebuilds `sessions`, which `messages` references: disabling
@@ -63,6 +66,9 @@ pub(super) fn migrate(conn: &Connection) -> Result<(), StoreError> {
             }
             if version == 12 {
                 add_attachment_names_column(&tx)?;
+            }
+            if version == 13 {
+                add_orchestrator_settings_columns(&tx)?;
             }
             tx.pragma_update(None, "user_version", version)?;
             tx.commit()?;
@@ -118,6 +124,109 @@ fn add_attachment_names_column(tx: &Transaction<'_>) -> Result<(), StoreError> {
     if present.is_none() {
         tx.execute(
             "ALTER TABLE messages ADD COLUMN attachment_names TEXT NOT NULL DEFAULT ''",
+            [],
+        )?;
+    }
+    Ok(())
+}
+
+/// Column names currently present on `sectioned_settings` (literal table
+/// name, like the V10/V12 helpers above).
+fn sectioned_settings_columns(tx: &Transaction<'_>) -> Result<Vec<String>, StoreError> {
+    let mut statement = tx.prepare("SELECT name FROM pragma_table_info('sectioned_settings')")?;
+    let names = statement.query_map([], |row| row.get::<_, String>(0))?;
+    let mut columns = Vec::new();
+    for name in names {
+        columns.push(name?);
+    }
+    Ok(columns)
+}
+
+/// Add V13's Orchestrator Mode columns to `sectioned_settings`, each only
+/// when actually missing, so a replay against a newer file (for example
+/// after a test rewinds `user_version` to 12) cannot fail on a duplicate
+/// column. A minimal database without the table has nothing to add to.
+///
+/// Freshly added columns are backfilled from the legacy V12 columns
+/// (`concurrency` and the `*_model` strings) in the same transaction, so a
+/// migrated row keeps the user's previous wave size and role routing.
+fn add_orchestrator_settings_columns(tx: &Transaction<'_>) -> Result<(), StoreError> {
+    let table_present: Option<i64> = tx
+        .query_row(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='sectioned_settings'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if table_present.is_none() {
+        return Ok(());
+    }
+    let columns: [(&str, &str); 10] = [
+        (
+            "pipeline",
+            "ALTER TABLE sectioned_settings ADD COLUMN pipeline \
+             TEXT NOT NULL DEFAULT 'sectioned'",
+        ),
+        (
+            "auto_fix",
+            "ALTER TABLE sectioned_settings ADD COLUMN auto_fix INTEGER NOT NULL DEFAULT 0",
+        ),
+        (
+            "max_fix_cycles",
+            "ALTER TABLE sectioned_settings ADD COLUMN max_fix_cycles \
+             INTEGER NOT NULL DEFAULT 2",
+        ),
+        (
+            "read_only",
+            "ALTER TABLE sectioned_settings ADD COLUMN read_only INTEGER NOT NULL DEFAULT 0",
+        ),
+        (
+            "parallel_concurrency",
+            "ALTER TABLE sectioned_settings ADD COLUMN parallel_concurrency \
+             INTEGER NOT NULL DEFAULT 3",
+        ),
+        ("role_planner", "ALTER TABLE sectioned_settings ADD COLUMN role_planner TEXT"),
+        ("role_executor", "ALTER TABLE sectioned_settings ADD COLUMN role_executor TEXT"),
+        ("role_reviewer", "ALTER TABLE sectioned_settings ADD COLUMN role_reviewer TEXT"),
+        ("role_fixer", "ALTER TABLE sectioned_settings ADD COLUMN role_fixer TEXT"),
+        (
+            "role_quota_fallback",
+            "ALTER TABLE sectioned_settings ADD COLUMN role_quota_fallback TEXT",
+        ),
+    ];
+    let present = sectioned_settings_columns(tx)?;
+    let mut added_any = false;
+    for (name, ddl) in columns {
+        if !present.iter().any(|column| column == name) {
+            tx.execute(ddl, [])?;
+            added_any = true;
+        }
+    }
+    if added_any {
+        backfill_orchestrator_settings(tx, &present)?;
+    }
+    Ok(())
+}
+
+/// Seed the freshly added V13 columns from their legacy V12 counterparts.
+fn backfill_orchestrator_settings(
+    tx: &Transaction<'_>,
+    present: &[String],
+) -> Result<(), StoreError> {
+    let has = |name: &str| present.iter().any(|column| column == name);
+    if has("concurrency") {
+        tx.execute(
+            "UPDATE sectioned_settings SET parallel_concurrency = concurrency WHERE id = 1",
+            [],
+        )?;
+    }
+    if has("planner_model") {
+        tx.execute(
+            "UPDATE sectioned_settings SET \
+             role_planner = NULLIF(planner_model, ''), \
+             role_executor = NULLIF(executor_model, ''), \
+             role_reviewer = NULLIF(reviewer_model, ''), \
+             role_quota_fallback = NULLIF(fallback_model, '') WHERE id = 1",
             [],
         )?;
     }

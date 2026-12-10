@@ -197,6 +197,8 @@ fn sample_snapshot() -> AppSnapshot {
             executor_model: "executor-x".to_owned(),
             reviewer_model: "reviewer-x".to_owned(),
             fallback_model: "fallback-x".to_owned(),
+            parallel_concurrency: 2,
+            ..Default::default()
         },
         github_username: "octocat".to_owned(),
         github_device_flow_available: true,

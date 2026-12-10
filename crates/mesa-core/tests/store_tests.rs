@@ -150,7 +150,7 @@ fn sample_session() -> SessionSummary {
 fn fresh_store_reaches_current_version() {
     let store = SqliteStore::open_in_memory().unwrap();
     assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
-    assert_eq!(SCHEMA_VERSION, 12);
+    assert_eq!(SCHEMA_VERSION, 13);
 }
 
 #[test]
@@ -269,4 +269,159 @@ fn sectioned_runs_and_sections_round_trip() {
     assert_eq!(rows[0].sections.len(), 1);
     assert_eq!(rows[0].sections[0].status, SectionStatus::Completed);
     assert_eq!(rows[0].sections[0].output, "clean");
+}
+
+#[test]
+fn orchestrator_settings_round_trip_new_fields() {
+    use mesa_proto::{OrchestratorPipeline, SectionedSettings};
+
+    for pipeline in OrchestratorPipeline::ALL {
+        assert_eq!(OrchestratorPipeline::parse(pipeline.as_str()), pipeline);
+    }
+    assert_eq!(OrchestratorPipeline::parse("bogus"), OrchestratorPipeline::Sectioned);
+
+    let mut store = SqliteStore::open_in_memory().unwrap();
+    assert_eq!(store.sectioned_settings().unwrap(), SectionedSettings::default());
+    let settings = SectionedSettings {
+        pipeline: OrchestratorPipeline::PlannerExecutorReviewer,
+        auto_fix: true,
+        max_fix_cycles: 4,
+        read_only: true,
+        parallel_concurrency: 5,
+        planner: Some("planner-x".to_owned()),
+        executor: Some("executor-x".to_owned()),
+        reviewer: Some("reviewer-x".to_owned()),
+        fixer: Some("fixer-x".to_owned()),
+        quota_fallback: Some("fallback-x".to_owned()),
+        ..SectionedSettings::default()
+    };
+    store.set_sectioned_settings(&settings).unwrap();
+    let loaded = store.sectioned_settings().unwrap();
+    assert_eq!(loaded.pipeline, OrchestratorPipeline::PlannerExecutorReviewer);
+    assert!(loaded.auto_fix);
+    assert_eq!(loaded.max_fix_cycles, 4);
+    assert!(loaded.read_only);
+    assert_eq!(loaded.parallel_concurrency, 5);
+    assert_eq!(loaded.concurrency, 5);
+    assert_eq!(loaded.planner.as_deref(), Some("planner-x"));
+    assert_eq!(loaded.executor.as_deref(), Some("executor-x"));
+    assert_eq!(loaded.reviewer.as_deref(), Some("reviewer-x"));
+    assert_eq!(loaded.fixer.as_deref(), Some("fixer-x"));
+    assert_eq!(loaded.quota_fallback.as_deref(), Some("fallback-x"));
+    assert_eq!(loaded.planner_model, "planner-x");
+    assert_eq!(loaded.executor_model, "executor-x");
+    assert_eq!(loaded.reviewer_model, "reviewer-x");
+    assert_eq!(loaded.fallback_model, "fallback-x");
+}
+
+#[test]
+fn orchestrator_settings_clamp_cycles_and_concurrency() {
+    use mesa_proto::SectionedSettings;
+
+    let mut store = SqliteStore::open_in_memory().unwrap();
+    for (given_parallel, given_cycles, want_parallel, want_cycles) in
+        [(99_u32, 99_u32, 6_u32, 5_u32), (0, 0, 1, 1)]
+    {
+        let settings = SectionedSettings {
+            parallel_concurrency: given_parallel,
+            max_fix_cycles: given_cycles,
+            ..SectionedSettings::default()
+        };
+        store.set_sectioned_settings(&settings).unwrap();
+        let loaded = store.sectioned_settings().unwrap();
+        assert_eq!(loaded.parallel_concurrency, want_parallel);
+        assert_eq!(loaded.concurrency, want_parallel);
+        assert_eq!(loaded.max_fix_cycles, want_cycles);
+    }
+}
+
+#[test]
+fn orchestrator_settings_old_payload_defaults_new_fields() {
+    use mesa_proto::{OrchestratorPipeline, SectionedSettings};
+
+    let old = r#"{
+        "enabled": true,
+        "concurrency": 3,
+        "auto_run": true,
+        "role_routing": true,
+        "planner_model": "planner-x",
+        "executor_model": "",
+        "reviewer_model": "",
+        "fallback_model": "fallback-x"
+    }"#;
+    let parsed: SectionedSettings = serde_json::from_str(old).unwrap();
+    assert_eq!(parsed.pipeline, OrchestratorPipeline::Sectioned);
+    assert!(!parsed.auto_fix);
+    assert_eq!(parsed.max_fix_cycles, 2);
+    assert!(!parsed.read_only);
+    assert_eq!(parsed.parallel_concurrency, 3);
+    assert_eq!(parsed.planner, None);
+    let normalized = parsed.normalized();
+    assert_eq!(normalized.planner.as_deref(), Some("planner-x"));
+    assert_eq!(normalized.quota_fallback.as_deref(), Some("fallback-x"));
+    assert_eq!(normalized.fixer, None);
+}
+
+#[test]
+fn v12_database_migrates_to_v13_and_preserves_settings() {
+    use mesa_proto::{OrchestratorPipeline, SectionedSettings};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("v12.sqlite3");
+    {
+        let mut store = SqliteStore::open(&path).unwrap();
+        let settings = SectionedSettings {
+            parallel_concurrency: 5,
+            planner: Some("planner-x".to_owned()),
+            fixer: Some("fixer-x".to_owned()),
+            auto_fix: true,
+            ..SectionedSettings::default()
+        };
+        store.set_sectioned_settings(&settings).unwrap();
+    }
+    {
+        // Rewind the file to the genuine V12 shape: legacy columns only.
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "ALTER TABLE sectioned_settings DROP COLUMN pipeline; \
+             ALTER TABLE sectioned_settings DROP COLUMN auto_fix; \
+             ALTER TABLE sectioned_settings DROP COLUMN max_fix_cycles; \
+             ALTER TABLE sectioned_settings DROP COLUMN read_only; \
+             ALTER TABLE sectioned_settings DROP COLUMN parallel_concurrency; \
+             ALTER TABLE sectioned_settings DROP COLUMN role_planner; \
+             ALTER TABLE sectioned_settings DROP COLUMN role_executor; \
+             ALTER TABLE sectioned_settings DROP COLUMN role_reviewer; \
+             ALTER TABLE sectioned_settings DROP COLUMN role_fixer; \
+             ALTER TABLE sectioned_settings DROP COLUMN role_quota_fallback; \
+             PRAGMA user_version=12;",
+        )
+            .unwrap();
+    }
+    let mut store = SqliteStore::open(&path).unwrap();
+    assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
+    let loaded = store.sectioned_settings().unwrap();
+    assert_eq!(loaded.pipeline, OrchestratorPipeline::Sectioned);
+    assert!(!loaded.auto_fix);
+    assert_eq!(loaded.max_fix_cycles, 2);
+    assert!(!loaded.read_only);
+    assert_eq!(loaded.parallel_concurrency, 5);
+    assert_eq!(loaded.concurrency, 5);
+    assert_eq!(loaded.planner.as_deref(), Some("planner-x"));
+    assert_eq!(loaded.fixer, None);
+    let mut next = loaded.clone();
+    next.pipeline = OrchestratorPipeline::ExecutorReview;
+    next.fixer = Some("fixer-x".to_owned());
+    store.set_sectioned_settings(&next).unwrap();
+    drop(store);
+    {
+        // Replaying V13 against a file that already has the columns is a no-op.
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch("PRAGMA user_version=12;").unwrap();
+    }
+    let store = SqliteStore::open(&path).unwrap();
+    assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
+    let loaded = store.sectioned_settings().unwrap();
+    assert_eq!(loaded.pipeline, OrchestratorPipeline::ExecutorReview);
+    assert_eq!(loaded.fixer.as_deref(), Some("fixer-x"));
+    assert_eq!(loaded.parallel_concurrency, 5);
 }

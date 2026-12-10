@@ -2,7 +2,7 @@
 
 use rusqlite::{params, TransactionBehavior};
 
-use mesa_proto::{SectionSummary, SectionedRunSummary, SectionedSettings};
+use mesa_proto::{OrchestratorPipeline, SectionSummary, SectionedRunSummary, SectionedSettings};
 
 use super::schema::{
     SELECT_RUN_SECTIONS, SELECT_SECTIONED_RUNS, SELECT_SECTIONED_SETTINGS, UPSERT_SECTION,
@@ -99,38 +99,32 @@ impl SqliteStore {
     /// Read the singleton settings row, defaulting when absent (pre-V12 rows).
     pub(crate) fn sectioned_settings_impl(&self) -> Result<SectionedSettings, StoreError> {
         use rusqlite::OptionalExtension;
-        type SettingsRow = (i64, i64, i64, i64, String, String, String, String);
-        let row: Option<SettingsRow> = self
+        let row: Option<SectionedSettings> = self
             .conn
             .query_row(SELECT_SECTIONED_SETTINGS, [], |row| {
-                Ok((
-                    row.get(0)?,
-                    row.get(1)?,
-                    row.get(2)?,
-                    row.get(3)?,
-                    row.get(4)?,
-                    row.get(5)?,
-                    row.get(6)?,
-                    row.get(7)?,
-                ))
+                Ok(SectionedSettings {
+                    enabled: row.get::<_, i64>(0)? != 0,
+                    concurrency: row.get::<_, i64>(1)?.max(0) as u32,
+                    auto_run: row.get::<_, i64>(2)? != 0,
+                    role_routing: row.get::<_, i64>(3)? != 0,
+                    planner_model: row.get(4)?,
+                    executor_model: row.get(5)?,
+                    reviewer_model: row.get(6)?,
+                    fallback_model: row.get(7)?,
+                    pipeline: OrchestratorPipeline::parse(&row.get::<_, String>(8)?),
+                    auto_fix: row.get::<_, i64>(9)? != 0,
+                    max_fix_cycles: row.get::<_, i64>(10)?.max(0) as u32,
+                    read_only: row.get::<_, i64>(11)? != 0,
+                    parallel_concurrency: row.get::<_, i64>(12)?.max(0) as u32,
+                    planner: row.get(13)?,
+                    executor: row.get(14)?,
+                    reviewer: row.get(15)?,
+                    fixer: row.get(16)?,
+                    quota_fallback: row.get(17)?,
+                })
             })
             .optional()?;
-        Ok(match row {
-            Some((enabled, concurrency, auto_run, routing, planner, executor, reviewer, fb)) => {
-                SectionedSettings {
-                    enabled: enabled != 0,
-                    concurrency: concurrency.max(0) as u32,
-                    auto_run: auto_run != 0,
-                    role_routing: routing != 0,
-                    planner_model: planner,
-                    executor_model: executor,
-                    reviewer_model: reviewer,
-                    fallback_model: fb,
-                }
-                .normalized()
-            }
-            None => SectionedSettings::default(),
-        })
+        Ok(row.map_or_else(SectionedSettings::default, SectionedSettings::normalized))
     }
 
     /// Write the singleton settings row in one immediate transaction.
@@ -153,6 +147,16 @@ impl SqliteStore {
                 settings.executor_model.as_str(),
                 settings.reviewer_model.as_str(),
                 settings.fallback_model.as_str(),
+                settings.pipeline.as_str(),
+                i64::from(settings.auto_fix),
+                i64::from(settings.max_fix_cycles),
+                i64::from(settings.read_only),
+                i64::from(settings.parallel_concurrency),
+                settings.planner.as_deref(),
+                settings.executor.as_deref(),
+                settings.reviewer.as_deref(),
+                settings.fixer.as_deref(),
+                settings.quota_fallback.as_deref(),
                 crate::now_ms() as i64,
             ],
         )?;

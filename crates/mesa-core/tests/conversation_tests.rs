@@ -218,7 +218,7 @@ fn deleting_a_project_nulls_its_session_links() {
 #[test]
 fn fresh_store_has_current_version_and_seeded_providers() {
     let store = SqliteStore::open_in_memory().unwrap();
-    assert_eq!(SCHEMA_VERSION, 12);
+    assert_eq!(SCHEMA_VERSION, 13);
     assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
     let configs = store.list_provider_configs().unwrap();
     let ids: Vec<_> = configs.iter().map(|c| c.provider_id.as_str()).collect();
@@ -715,12 +715,14 @@ fn sectioned_settings_persist_and_clamp_concurrency() {
     let settings = SectionedSettings {
         enabled: true,
         concurrency: 99,
+        parallel_concurrency: 99,
         auto_run: false,
         role_routing: true,
         planner_model: "planner-x".to_owned(),
         executor_model: "executor-x".to_owned(),
         reviewer_model: "reviewer-x".to_owned(),
         fallback_model: "fallback-x".to_owned(),
+        ..SectionedSettings::default()
     };
     store.set_sectioned_settings(&settings).unwrap();
     let loaded = store.sectioned_settings().unwrap();

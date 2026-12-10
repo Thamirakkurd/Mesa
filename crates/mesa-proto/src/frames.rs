@@ -385,7 +385,7 @@ pub enum ClientBody {
         clone_url: String,
         default_branch: String,
     },
-    /// Persist sectioned-mode controls (also fired by the composer pill).
+    /// Persist Orchestrator Mode controls (also fired by the composer pill).
     SetSectionedSettings {
         settings: SectionedSettings,
     },
