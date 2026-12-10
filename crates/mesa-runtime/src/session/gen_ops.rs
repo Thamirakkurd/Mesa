@@ -16,7 +16,10 @@ use tokio_util::sync::CancellationToken;
 use super::{LiveGen, Session};
 use crate::config::{GEN_CHECKPOINT, HISTORY_LIMIT, MAX_USER_TEXT_BYTES};
 use crate::conv_writer::{ConvCmd, GenerationContext};
-use crate::generation::{build_client, run_generation, GenEvent, GenEventKind, GenerationJob};
+use crate::generation::{
+    build_client, collect_workspace_context, render_workspace_block, run_generation, GenEvent,
+    GenEventKind, GenerationJob,
+};
 use crate::provider::{normalize_turns, ChatTurn, GenerationRequest};
 
 impl Session {
@@ -57,7 +60,7 @@ impl Session {
             .await;
             return;
         }
-        let (turns, base_url, display_name) =
+        let (mut turns, base_url, display_name) =
             self.context(&session_id, &provider_id, &assistant_id).await;
         if provider_id != "custom" && !self.shared.has_provider_key(&provider_id) {
             let error =
@@ -69,6 +72,12 @@ impl Session {
             return;
         }
         let api_key = self.shared.provider_key(&provider_id).unwrap_or_default();
+        // Direct API models cannot see the guest filesystem, so outside
+        // General a leading system turn carries the workspace snapshot
+        // (Anthropic `system`, OpenAI system message, Gemini instructions).
+        if let Some(block) = self.workspace_system_block().await {
+            turns.insert(0, ChatTurn::new(MessageRole::System, block));
+        }
         // The (provider_id, model_id) from the frame are authoritative:
         // `resolve_session` already queued UpdateSessionModel before dispatch,
         // so the session row and the dispatched request use the same pair.
@@ -243,6 +252,24 @@ impl Session {
             provider.display_name
         };
         (turns, provider.base_url, display)
+    }
+
+    /// Rendered workspace snapshot for one API turn, outside `General`.
+    async fn workspace_system_block(&self) -> Option<String> {
+        let project_id = self.active_project_id().await?;
+        let data = self.load_app_data().await?;
+        let project = data
+            .projects
+            .into_iter()
+            .find(|project| project.id == project_id)?;
+        let launcher = self.shared.launcher();
+        let ctx = collect_workspace_context(
+            launcher.as_ref(),
+            &self.shared.workspace_root(),
+            &project,
+        )
+        .await?;
+        Some(render_workspace_block(&ctx))
     }
 
     /// Insert live state and return the token shared with the spawned task.

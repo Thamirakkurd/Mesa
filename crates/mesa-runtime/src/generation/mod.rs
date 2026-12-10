@@ -5,8 +5,10 @@
 //! and pre-flight build failures, so the actor can always finalize the row.
 
 mod http;
+mod workspace_ctx;
 
 pub use http::build_client;
+pub use workspace_ctx::{collect_workspace_context, render_workspace_block, WorkspaceContext};
 
 use mesa_proto::MessageStatus;
 use tokio::sync::mpsc;
