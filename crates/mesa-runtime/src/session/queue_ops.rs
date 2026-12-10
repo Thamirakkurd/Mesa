@@ -106,6 +106,7 @@ impl Session {
         thinking_level: ThinkingLevel,
     ) {
         let id = self.new_queue_id();
+        let attachments = std::mem::take(&mut self.pending_turn_attachments);
         self.enqueue(QueuedTurn {
             id,
             session_id,
@@ -113,7 +114,7 @@ impl Session {
             provider_id,
             model_id,
             thinking_level,
-            attachments: std::mem::take(&mut self.pending_turn_attachments),
+            attachments,
         })
         .await;
     }

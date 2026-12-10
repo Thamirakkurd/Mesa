@@ -72,7 +72,9 @@ impl Session {
         self.emit(DaemonBody::AppSnapshot(snapshot)).await;
         // A freshly attached WebView starts with empty composer state: replay
         // the authoritative queue and chip strip alongside the snapshot.
-        self.emit_queue(&active_session).await;
+        if let Some(session_id) = active_session.as_deref() {
+            self.emit_queue(session_id).await;
+        }
         self.emit_attachments().await;
     }
 

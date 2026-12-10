@@ -209,7 +209,7 @@ impl Session {
         let mut jobs = Vec::new();
         for (index, spec) in specs.into_iter().enumerate() {
             let id = new_id("sec");
-            let row = SectionSummary {
+            let mut row = SectionSummary {
                 id,
                 run_id: run_id.to_owned(),
                 session_id: session_id.to_owned(),

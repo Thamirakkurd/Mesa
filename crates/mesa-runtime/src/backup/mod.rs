@@ -291,8 +291,12 @@ fn unpack(archive: &Path, dest: &Path) -> Result<usize, String> {
         if !safe_relative(&path) || !(kind.is_file() || kind.is_dir()) {
             return Err("unsafe path or entry type in backup archive".to_owned());
         }
+        let size = entry
+            .header()
+            .size()
+            .map_err(|err| format!("invalid entry size: {err}"))?;
         total = total
-            .checked_add(entry.header().size())
+            .checked_add(size)
             .ok_or_else(|| "backup archive size overflow".to_owned())?;
         if total > MAX_UNPACK_BYTES {
             return Err("backup archive expands beyond the size limit".to_owned());

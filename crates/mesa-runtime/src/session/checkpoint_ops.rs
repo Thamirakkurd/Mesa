@@ -28,8 +28,9 @@ impl Session {
             return None;
         }
         let ref_name = format!("pre-{}", safe_ref_part(message_id));
+        let closure_dir = project_dir.clone();
         let pre_ref = tokio::task::spawn_blocking(move || {
-            checkpoint::capture_tree_snapshot(&ctx, &project_dir, &ref_name)
+            checkpoint::capture_tree_snapshot(&ctx, &closure_dir, &ref_name)
         })
         .await
         .ok()?

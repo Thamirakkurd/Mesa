@@ -259,7 +259,7 @@ fn thumbnail_base64(bytes: &[u8]) -> String {
     let Ok(decoded) = decoded else {
         return String::new();
     };
-    let (width, height) = decoded.dimensions();
+    let (width, height) = (decoded.width(), decoded.height());
     let (target_width, target_height) = thumbnail_size(width, height);
     let scaled = if (target_width, target_height) == (width, height) {
         decoded

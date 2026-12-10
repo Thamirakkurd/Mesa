@@ -82,7 +82,7 @@ pub fn encode_screenshot(
     let image = image::load_from_memory_with_format(png, ImageFormat::Png)
         .map_err(|err| format!("cannot decode screenshot PNG: {err}"))?;
     let limit = clamp_max_width(max_width.unwrap_or(DEFAULT_MAX_WIDTH));
-    let (width, height) = image.dimensions();
+    let (width, height) = (image.width(), image.height());
     let (target_width, target_height) = scaled_size(width, height, limit);
     let scaled = if (target_width, target_height) == (width, height) {
         image

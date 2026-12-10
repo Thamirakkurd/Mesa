@@ -13,10 +13,11 @@ use std::future::Future;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
+use std::process::Stdio;
 use std::time::Duration;
 
 use mesa_proto::{ShizukuState, ShizukuStatus};
-use tokio::process::{Command, Stdio};
+use tokio::process::Command;
 use tokio_util::sync::CancellationToken;
 
 /// Application id used until the Android host reports the concrete one.
