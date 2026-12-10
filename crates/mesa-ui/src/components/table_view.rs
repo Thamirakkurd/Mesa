@@ -63,8 +63,8 @@ pub fn TableSheet(mut app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> El
         seeded.set(true);
     });
     let initial_prompt = app.read().draft.clone();
-    let mut prompt = use_signal(|| initial_prompt);
-    let mut error = use_signal(String::new);
+    let prompt = use_signal(|| initial_prompt);
+    let error = use_signal(String::new);
     rsx! {
         Sheet {
             title: "Table Mode · مێزە".to_owned(),
