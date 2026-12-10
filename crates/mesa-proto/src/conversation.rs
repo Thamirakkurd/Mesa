@@ -145,7 +145,7 @@ impl AppearanceMode {
 
     /// Parse a persisted or wire value, returning `None` for unknown inputs.
     pub fn parse(value: &str) -> Option<Self> {
-        match value.trim() {
+        match value.trim().to_ascii_lowercase().as_str() {
             "dark" => Some(Self::Dark),
             "light" => Some(Self::Light),
             "system" => Some(Self::System),
