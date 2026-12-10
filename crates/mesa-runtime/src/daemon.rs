@@ -8,7 +8,7 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use mesa_core::{ConversationStore, ProcEvent, ProcEventKind, SqliteStore, Store};
-use mesa_proto::{is_vault_id, peek_epoch};
+use mesa_proto::{is_mcp_secret_id, is_vault_id, peek_epoch};
 use tokio::runtime::{Builder, Runtime};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle as TokioJoinHandle;
@@ -159,6 +159,8 @@ impl MesaDaemon {
         // of falling back to Alpine on every cold start.
         self.shared.activate_ubuntu_rootfs();
         let _ = self.cmd_tx.send(SessionCmd::HealthNow);
+        // A persisted Ubuntu tree may only become reachable now.
+        let _ = self.cmd_tx.send(SessionCmd::SyncMcp);
         // On device, top up the Ubuntu rootfs in the background when missing.
         // Host-only tests must never touch the network here.
         #[cfg(target_os = "android")]
@@ -177,6 +179,10 @@ impl MesaDaemon {
         }
         self.shared.set_provider_key(provider_id, api_key);
         let _ = self.cmd_tx.send(SessionCmd::PublishApp);
+        if is_mcp_secret_id(provider_id) {
+            // Vault keys load after the boot-time sync; refresh resolved secrets.
+            let _ = self.cmd_tx.send(SessionCmd::SyncMcp);
+        }
         true
     }
 

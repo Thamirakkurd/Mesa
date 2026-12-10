@@ -1,0 +1,419 @@
+//! Live MCP connection and tool-count probes.
+//!
+//! The built-in `mesa-pilot` server is queried in-process through the same
+//! JSON-RPC handler the guest bridge uses. External stdio servers are spawned
+//! inside PRoot with resolved env; HTTP servers are called through `reqwest`
+//! (rustls). Every probe is bounded by [`PROBE_TIMEOUT`] and a spawned stdio
+//! child's process group is always killed before returning.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use mesa_proto::{McpServerConfig, McpTestResult, McpTransport};
+use reqwest::Client;
+use serde_json::Value;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::process::{ChildStdin, ChildStdout, Command};
+use tokio::time::timeout;
+
+use crate::pilot::mcp::PilotServer;
+use crate::pilot::PilotService;
+use crate::shell::{build_exec_plan, GuestExec, LaunchOptions, ShellLauncher};
+use crate::ubuntu::cstrings_to_args;
+
+/// Total handshake budget shared by every transport.
+pub const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Script used for a stdio server: argv reaches the program without parsing.
+const EXEC_SCRIPT: &str = "exec \"$@\"";
+
+/// Newline-delimited MCP handshake sent to a stdio child.
+const STDIO_REQUESTS: &str = concat!(
+    r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","#,
+    r#""capabilities":{},"clientInfo":{"name":"mesa","version":"1"}}}"#,
+    "\n",
+    r#"{"jsonrpc":"2.0","method":"notifications/initialized","params":{}}"#,
+    "\n",
+    r#"{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}"#,
+    "\n",
+);
+
+const INITIALIZE_BODY: &str = concat!(
+    r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","#,
+    r#""capabilities":{},"clientInfo":{"name":"mesa","version":"1"}}}"#,
+);
+
+const TOOLS_BODY: &str = r#"{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}"#;
+
+/// Everything one probe needs, already stripped of unresolved secrets.
+pub struct ProbeRequest {
+    pub server: McpServerConfig,
+    pub env: Vec<(String, String)>,
+    pub headers: Vec<(String, String)>,
+    pub launcher: Option<ShellLauncher>,
+    pub pilot: Arc<PilotService>,
+    pub workspace: Option<PathBuf>,
+    pub guest_cwd: Option<String>,
+}
+
+/// Probe one server and report only a concise, non-secret result.
+pub async fn probe(request: ProbeRequest) -> McpTestResult {
+    if request.server.builtin {
+        return probe_builtin(&request.server, &request.pilot).await;
+    }
+    match request.server.transport {
+        McpTransport::Stdio => probe_stdio(&request).await,
+        McpTransport::Http => probe_http(&request).await,
+    }
+}
+
+/// The first-party server is probed in-process through the pilot handler.
+async fn probe_builtin(server: &McpServerConfig, pilot: &Arc<PilotService>) -> McpTestResult {
+    let handler = PilotServer::new(Arc::clone(pilot));
+    let line = handler.handle_line(TOOLS_BODY).await;
+    let count = line.as_deref().and_then(parse_tool_count).unwrap_or(0);
+    let status = pilot.status();
+    let connected = status.state.connected();
+    McpTestResult {
+        server_id: server.id.clone(),
+        ok: count > 0 && connected,
+        tool_count: count,
+        detail: format!("{count} tools · Shizuku {}", status.badge()),
+    }
+}
+
+/// Spawn the external server inside PRoot and complete the MCP handshake.
+async fn probe_stdio(request: &ProbeRequest) -> McpTestResult {
+    let server = &request.server;
+    let Some(launcher) = request.launcher.clone() else {
+        return failure(server, "shell launcher unavailable");
+    };
+    let command = server.command.trim();
+    if command.is_empty() {
+        return failure(server, "missing stdio command");
+    }
+    let mut args = Vec::with_capacity(server.args.len() + 1);
+    args.push(command.to_owned());
+    args.extend(server.args.iter().cloned());
+    let plan = match build_exec_plan(
+        &launcher,
+        &LaunchOptions {
+            no_seccomp: false,
+            cols: 80,
+            rows: 24,
+            workspace: request.workspace.clone(),
+            guest_cwd: request.guest_cwd.clone(),
+            exec: Some(GuestExec {
+                script: EXEC_SCRIPT.to_owned(),
+                args,
+            }),
+        },
+    ) {
+        Ok(plan) => plan,
+        Err(err) => return failure(server, format!("launch plan failed: {err}")),
+    };
+    let mut cmd = Command::new(plan.program.to_string_lossy().as_ref());
+    cmd.args(cstrings_to_args(&plan.argv).iter().skip(1));
+    cmd.env_clear();
+    for pair in cstrings_to_args(&plan.envp) {
+        if let Some((key, value)) = pair.split_once('=') {
+            cmd.env(key, value);
+        }
+    }
+    for (key, value) in &request.env {
+        cmd.env(key, value);
+    }
+    cmd.process_group(0);
+    cmd.stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null());
+    let mut child = match cmd.spawn() {
+        Ok(child) => child,
+        Err(err) => return failure(server, format!("spawn failed: {err}")),
+    };
+    let pid = child.id().unwrap_or(0);
+    let (Some(mut stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
+        kill_group(pid);
+        let _ = child.start_kill();
+        let _ = child.wait().await;
+        return failure(server, "stdio pipes unavailable");
+    };
+    let exchange = stdio_handshake(&mut stdin, stdout);
+    let handshake = timeout(PROBE_TIMEOUT, exchange).await;
+    kill_group(pid);
+    let _ = child.start_kill();
+    let _ = child.wait().await;
+    match handshake {
+        Ok(outcome) => handshake_result(server, outcome),
+        Err(_) => failure(server, "handshake timed out after 10s"),
+    }
+}
+
+/// Written requests then read responses until `tools/list` arrives or EOF.
+async fn stdio_handshake(stdin: &mut ChildStdin, stdout: ChildStdout) -> Handshake {
+    let mut outcome = Handshake::default();
+    let written = stdin.write_all(STDIO_REQUESTS.as_bytes()).await;
+    if written.is_err() {
+        outcome.error = Some("cannot write to MCP server".to_owned());
+        return outcome;
+    }
+    if stdin.flush().await.is_err() {
+        outcome.error = Some("cannot flush MCP server input".to_owned());
+        return outcome;
+    }
+    let mut reader = BufReader::new(stdout);
+    let mut line = String::new();
+    loop {
+        line.clear();
+        match reader.read_line(&mut line).await {
+            Ok(0) => break,
+            Ok(_) => {}
+            Err(_) => {
+                outcome.error = Some("cannot read MCP server output".to_owned());
+                break;
+            }
+        }
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Ok(value) = serde_json::from_str::<Value>(trimmed) else {
+            continue;
+        };
+        match value.get("id").and_then(Value::as_i64) {
+            Some(1) => {
+                if value.get("error").is_some() {
+                    outcome.error = Some(rpc_error_detail(&value));
+                    return outcome;
+                }
+                outcome.initialized = true;
+            }
+            Some(2) => {
+                if value.get("error").is_some() {
+                    outcome.error = Some(rpc_error_detail(&value));
+                    return outcome;
+                }
+                outcome.tool_count = rpc_tool_count(&value);
+                return outcome;
+            }
+            _ => {}
+        }
+    }
+    outcome
+}
+
+/// Map a finished stdio handshake onto a wire result.
+fn handshake_result(server: &McpServerConfig, outcome: Handshake) -> McpTestResult {
+    if let Some(error) = outcome.error {
+        return failure(server, error);
+    }
+    match outcome.tool_count {
+        Some(count) => McpTestResult {
+            server_id: server.id.clone(),
+            ok: count > 0,
+            tool_count: count,
+            detail: format!("{count} tools · stdio"),
+        },
+        None => failure(
+            server,
+            if outcome.initialized {
+                "no tools/list response"
+            } else {
+                "no initialize response"
+            },
+        ),
+    }
+}
+
+/// POST initialize then tools/list to a Streamable HTTP MCP endpoint.
+async fn probe_http(request: &ProbeRequest) -> McpTestResult {
+    let server = &request.server;
+    let url = server.url.trim();
+    if url.is_empty() {
+        return failure(server, "missing HTTP URL");
+    }
+    let client = Client::builder()
+        .timeout(PROBE_TIMEOUT)
+        .no_proxy()
+        .build();
+    let client = match client {
+        Ok(client) => client,
+        Err(err) => return failure(server, format!("HTTP client failed: {err}")),
+    };
+    let handshake = http_handshake(&client, url, &request.headers);
+    let result = timeout(PROBE_TIMEOUT, handshake).await;
+    match result {
+        Ok(Ok(count)) => McpTestResult {
+            server_id: server.id.clone(),
+            ok: count > 0,
+            tool_count: count,
+            detail: format!("{count} tools · http"),
+        },
+        Ok(Err(detail)) => failure(server, detail),
+        Err(_) => failure(server, "handshake timed out after 10s"),
+    }
+}
+
+/// Shared HTTP handshake; returns the advertised tool count.
+async fn http_handshake(
+    client: &Client,
+    url: &str,
+    headers: &[(String, String)],
+) -> Result<u32, String> {
+    let (session, body) = post_rpc(client, url, INITIALIZE_BODY, headers, None).await?;
+    let value = parse_rpc_body(&body)
+        .ok_or_else(|| "server returned no JSON-RPC response".to_owned())?;
+    if value.get("error").is_some() {
+        return Err(rpc_error_detail(&value));
+    }
+    let (_, body) = post_rpc(client, url, TOOLS_BODY, headers, session.as_deref()).await?;
+    let value = parse_rpc_body(&body)
+        .ok_or_else(|| "server returned no tools/list response".to_owned())?;
+    if value.get("error").is_some() {
+        return Err(rpc_error_detail(&value));
+    }
+    rpc_tool_count(&value)
+        .ok_or_else(|| "tools/list response has no tool array".to_owned())
+}
+
+/// One JSON-RPC POST; returns any session id plus the raw body.
+async fn post_rpc(
+    client: &Client,
+    url: &str,
+    body: &str,
+    headers: &[(String, String)],
+    session: Option<&str>,
+) -> Result<(Option<String>, String), String> {
+    let mut request = client
+        .post(url)
+        .header("content-type", "application/json")
+        .header("accept", "application/json, text/event-stream")
+        .body(body.to_owned());
+    for (key, value) in headers {
+        request = request.header(key.as_str(), value.as_str());
+    }
+    if let Some(session) = session {
+        request = request.header("mcp-session-id", session);
+    }
+    let response = request
+        .send()
+        .await
+        .map_err(|_| "HTTP request failed".to_owned())?;
+    let status = response.status();
+    let session = response
+        .headers()
+        .get("mcp-session-id")
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned)
+        .filter(|value| !value.is_empty());
+    let text = response
+        .text()
+        .await
+        .map_err(|_| "cannot read HTTP response".to_owned())?;
+    if !status.is_success() {
+        return Err(format!("HTTP {}", status.as_u16()));
+    }
+    Ok((session, text))
+}
+
+/// Tool count from a JSON-RPC `tools/list` result.
+fn rpc_tool_count(value: &Value) -> Option<u32> {
+    let tools = value.get("result")?.get("tools")?.as_array()?;
+    Some(u32::try_from(tools.len()).unwrap_or(u32::MAX))
+}
+
+/// Parse a plain JSON response or a `data:` line from an SSE response.
+fn parse_rpc_body(body: &str) -> Option<Value> {
+    if let Ok(value) = serde_json::from_str::<Value>(body) {
+        return Some(value);
+    }
+    for line in body.lines() {
+        let Some(data) = line.trim_start().strip_prefix("data:") else {
+            continue;
+        };
+        if let Ok(value) = serde_json::from_str::<Value>(data.trim()) {
+            return Some(value);
+        }
+    }
+    None
+}
+
+/// Concise JSON-RPC error text; the server's own message is never echoed.
+fn rpc_error_detail(value: &Value) -> String {
+    let code = value
+        .get("error")
+        .and_then(|error| error.get("code"))
+        .and_then(Value::as_i64)
+        .unwrap_or(0);
+    format!("server returned JSON-RPC error {code}")
+}
+
+/// Tool count from a raw JSON-RPC text response.
+fn parse_tool_count(response: &str) -> Option<u32> {
+    let value: Value = serde_json::from_str(response).ok()?;
+    rpc_tool_count(&value)
+}
+
+/// Kill a stdio child's whole process group after the probe.
+fn kill_group(pid: u32) {
+    if pid == 0 {
+        return;
+    }
+    // The child was spawned with `process_group(0)`, so this only reaches the
+    // MCP server and its descendants.
+    unsafe {
+        libc::kill(-(pid as libc::pid_t), libc::SIGKILL);
+    }
+}
+
+fn failure(server: &McpServerConfig, detail: impl Into<String>) -> McpTestResult {
+    McpTestResult {
+        server_id: server.id.clone(),
+        ok: false,
+        tool_count: 0,
+        detail: detail.into(),
+    }
+}
+
+/// Intermediate result of one stdio handshake.
+#[derive(Debug, Default)]
+struct Handshake {
+    initialized: bool,
+    tool_count: Option<u32>,
+    error: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::{parse_rpc_body, parse_tool_count, rpc_error_detail, rpc_tool_count};
+
+    #[test]
+    fn plain_and_sse_responses_parse() {
+        let plain = r#"{"jsonrpc":"2.0","id":2,"result":{"tools":[{},{}]}}"#;
+        assert_eq!(parse_tool_count(plain), Some(2));
+        let sse = concat!(
+            "event: message\n",
+            "data: {\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"tools\":[{},{},{}]}}\n",
+        );
+        let value = parse_rpc_body(sse).expect("SSE data line");
+        assert_eq!(rpc_tool_count(&value), Some(3));
+        assert!(parse_rpc_body("not json").is_none());
+        assert!(parse_tool_count("not json").is_none());
+    }
+
+    #[test]
+    fn rpc_errors_are_not_echoed() {
+        let value = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "error": {"code": -32001, "message": "invalid token super-secret"},
+        });
+        let detail = rpc_error_detail(&value);
+        assert_eq!(detail, "server returned JSON-RPC error -32001");
+        assert!(!detail.contains("super-secret"));
+        assert!(rpc_tool_count(&json!({"result": {}})).is_none());
+    }
+}

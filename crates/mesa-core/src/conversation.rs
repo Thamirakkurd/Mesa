@@ -6,8 +6,9 @@
 //! persisted or sent to the UI.
 
 pub use mesa_proto::{
-    AppearanceMode, ChatMessage, HarnessModelEntry, MessageRole, MessageStatus, ProjectSummary,
-    ProviderConfig, SessionSummary, ThinkingLevel,
+    AppearanceMode, ChatMessage, HarnessModelEntry, McpEnvEntry, McpServerConfig, McpTestResult,
+    McpTransport, MessageRole, MessageStatus, ProjectSummary, ProviderConfig, SessionSummary,
+    ThinkingLevel,
 };
 
 use crate::error::StoreError;
@@ -45,6 +46,8 @@ pub struct AppData {
     pub providers: Vec<ProviderConfig>,
     pub projects: Vec<ProjectSummary>,
     pub active_project_id: Option<String>,
+    /// MCP registry rows; secret entries carry only their vault slot.
+    pub mcp_servers: Vec<McpServerConfig>,
 }
 
 /// Non-secret per-harness CLI preferences (no token or key is ever stored).
@@ -212,4 +215,22 @@ pub trait ConversationStore {
 
     /// Persist the selected palette.
     fn set_appearance(&mut self, mode: AppearanceMode) -> Result<(), StoreError>;
+
+    /// Every MCP server row, built-in first then name order.
+    fn list_mcp_servers(&self) -> Result<Vec<McpServerConfig>, StoreError>;
+
+    /// Insert or update one MCP server, stripping any value behind a secret
+    /// slot before it reaches `env_json`/`headers_json`.
+    fn save_mcp_server(&mut self, server: &McpServerConfig, at_ms: u64) -> Result<(), StoreError>;
+
+    /// Enable or disable one server; returns false for an unknown id.
+    fn toggle_mcp_server(
+        &mut self,
+        id: &str,
+        enabled: bool,
+        at_ms: u64,
+    ) -> Result<bool, StoreError>;
+
+    /// Delete one server; built-in rows are protected and report `false`.
+    fn delete_mcp_server(&mut self, id: &str) -> Result<bool, StoreError>;
 }

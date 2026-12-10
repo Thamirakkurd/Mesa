@@ -16,6 +16,7 @@ use crate::components::drawer::Drawer;
 use crate::components::git_sheet::GitSheet;
 use crate::components::header::{Header, ModelPicker, View};
 use crate::components::keybar::KeyBar;
+use crate::components::mcp_sheet::McpServersSheet;
 use crate::components::overlay::Overlay;
 use crate::components::settings::SettingsSheet;
 use crate::components::terminal_view::TerminalView;
@@ -101,6 +102,7 @@ pub fn App() -> Element {
                 },
                 Overlay::Settings => rsx! { SettingsSheet { app, overlay } },
                 Overlay::Git => rsx! { GitSheet { app, overlay } },
+                Overlay::McpServers => rsx! { McpServersSheet { app, overlay } },
                 Overlay::None => rsx! {},
             }
         }
@@ -131,5 +133,6 @@ fn apply_frame(frame: DaemonFrame, stores: &mut Stores) {
         DaemonBody::UpdateStatus(status) => stores.app.write().update = status,
         DaemonBody::HarnessLog(log) => stores.app.write().push_harness_log(log),
         DaemonBody::PilotStatus(status) => stores.app.write().apply_pilot_status(status),
+        DaemonBody::McpTestResult(result) => stores.app.write().apply_mcp_test(result),
     }
 }

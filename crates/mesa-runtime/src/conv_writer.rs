@@ -6,8 +6,8 @@
 
 use mesa_core::{
     now_ms, AppData, AppearanceMode, ChatMessage, ConversationStore, HarnessModelEntry,
-    HarnessPrefRow, MessageFinal, MessagePageData, ProjectSummary, ProviderConfig, SessionSummary,
-    StoreError, ThinkingLevel,
+    HarnessPrefRow, McpServerConfig, MessageFinal, MessagePageData, ProjectSummary, ProviderConfig,
+    SessionSummary, StoreError, ThinkingLevel,
 };
 use tokio::sync::oneshot;
 
@@ -106,6 +106,27 @@ pub enum ConvCmd {
     LoadAppearance {
         reply: oneshot::Sender<Result<AppearanceMode, StoreError>>,
     },
+    /// Insert or update one MCP server row.
+    SaveMcpServer(McpServerConfig),
+    /// Enable or disable one MCP server.
+    ToggleMcpServer {
+        id: String,
+        enabled: bool,
+    },
+    /// Delete one non-builtin MCP server.
+    DeleteMcpServer {
+        id: String,
+    },
+    /// Upsert one `app_meta` string setting, deleting it for `None`.
+    SetMeta {
+        key: String,
+        value: Option<String>,
+    },
+    /// Read one `app_meta` string setting.
+    GetMeta {
+        key: String,
+        reply: oneshot::Sender<Result<Option<String>, StoreError>>,
+    },
 }
 
 /// Apply one conversation command. Errors are logged without message content.
@@ -202,6 +223,28 @@ fn handle_conv_settings<S: ConversationStore>(store: &mut S, cmd: ConvCmd) {
         ConvCmd::SetAppearance(mode) => {
             log_err("appearance save", store.set_appearance(mode));
         }
+        other => handle_conv_mcp(store, other),
+    }
+}
+
+/// MCP registry mutations plus the small `app_meta` settings they need.
+fn handle_conv_mcp<S: ConversationStore>(store: &mut S, cmd: ConvCmd) {
+    match cmd {
+        ConvCmd::SaveMcpServer(server) => {
+            log_err("mcp server save", store.save_mcp_server(&server, now_ms()));
+        }
+        ConvCmd::ToggleMcpServer { id, enabled } => {
+            log_err(
+                "mcp server toggle",
+                store.toggle_mcp_server(&id, enabled, now_ms()),
+            );
+        }
+        ConvCmd::DeleteMcpServer { id } => {
+            log_err("mcp server delete", store.delete_mcp_server(&id));
+        }
+        ConvCmd::SetMeta { key, value } => {
+            log_err("meta save", store.set_meta(&key, value.as_deref()));
+        }
         other => handle_conv_load(store, other),
     }
 }
@@ -254,6 +297,12 @@ fn handle_conv_load<S: ConversationStore>(store: &mut S, cmd: ConvCmd) {
             let result = store.appearance();
             if reply.send(result).is_err() {
                 log::debug!("appearance receiver was dropped");
+            }
+        }
+        ConvCmd::GetMeta { key, reply } => {
+            let result = store.get_meta(&key);
+            if reply.send(result).is_err() {
+                log::debug!("meta receiver was dropped");
             }
         }
         _ => log::warn!("read handler received a mutating conversation command"),

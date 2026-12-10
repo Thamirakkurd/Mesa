@@ -8,8 +8,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::conversation::{
     AppSnapshot, AppearanceMode, ChatMessage, GitOp, GitResult, HarnessId, HarnessLog, HarnessOp,
-    MessagePage, Notice, RootfsProgress, ShizukuStatus, StreamDelta, StreamFinished, ThinkingLevel,
-    UpdateStatus,
+    McpServerConfig, McpTestResult, MessagePage, Notice, RootfsProgress, ShizukuStatus, StreamDelta,
+    StreamFinished, ThinkingLevel, UpdateStatus,
 };
 
 /// A frame sent from the WASM/WebView client to the daemon.
@@ -27,6 +27,7 @@ pub const SHELL_STREAM_ID: u32 = 2;
 ///
 /// append-only: postcard encodes variant index, so new variants go last.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[allow(clippy::large_enum_variant)]
 pub enum ClientBody {
     AckCredits(AckCredits),
     StartChatFlood {
@@ -174,6 +175,30 @@ pub enum ClientBody {
     CheckShizuku,
     /// Abort every in-flight `mesa-pilot` host command immediately.
     StopPilot,
+    /// Create or update one MCP server row. Secret entries carry only their
+    /// vault slot; a raw value never travels on a save.
+    SaveMcpServer {
+        server: McpServerConfig,
+    },
+    /// Enable or disable one registered MCP server.
+    ToggleMcpServer {
+        id: String,
+        enabled: bool,
+    },
+    /// Delete one non-builtin MCP server.
+    DeleteMcpServer {
+        id: String,
+    },
+    /// Store or clear one `mcp_secret:` vault slot.
+    /// secret: never log or echo — keep this value out of SQLite and the UI.
+    SetMcpSecret {
+        slot: String,
+        value: String,
+    },
+    /// Open a live connection and report the server's tool count.
+    TestMcpServer {
+        id: String,
+    },
 }
 
 /// Host-side actions that require the Kotlin shell rather than the daemon.
@@ -231,6 +256,8 @@ pub enum DaemonBody {
     HarnessLog(HarnessLog),
     /// Live Shizuku bridge status plus whether pilot automation is running.
     PilotStatus(PilotStatus),
+    /// Result of one live MCP connection/tool-count probe.
+    McpTestResult(McpTestResult),
 }
 
 /// Live `mesa-pilot`/Shizuku status pushed whenever it changes.

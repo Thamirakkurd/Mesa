@@ -19,7 +19,7 @@ impl Session {
     }
 
     /// Probe `rish` off the actor thread and report through [`AuxEvent`].
-    fn check_shizuku(&self) {
+    pub(super) fn check_shizuku(&self) {
         let pilot = self.shared.pilot();
         let tx = self.aux_tx.clone();
         tokio::spawn(async move {
@@ -42,9 +42,16 @@ impl Session {
     }
 
     /// Apply one background probe result and replay the app snapshot.
+    ///
+    /// A first `Connected` result auto-enables `mesa-pilot` (unless the user
+    /// switched it off explicitly) and rewrites both harness MCP configs.
     pub(super) async fn on_shizuku_status(&mut self, status: ShizukuStatus) {
+        let became_connected = !self.shizuku.state.connected() && status.state.connected();
         self.shizuku = status;
         self.emit_pilot_status().await;
+        if self.shizuku.state.connected() {
+            let _ = self.on_connected(became_connected).await;
+        }
         self.send_app_snapshot().await;
     }
 
@@ -67,8 +74,26 @@ impl Session {
         if active == self.pilot_active && status == self.shizuku {
             return;
         }
+        let became_connected = !self.shizuku.state.connected() && status.state.connected();
         self.pilot_active = active;
         self.shizuku = status;
         self.emit_pilot_status().await;
+        if became_connected {
+            let enabled = self.on_connected(true).await;
+            if enabled {
+                self.send_app_snapshot().await;
+            }
+        }
+    }
+
+    /// Shared connect hook: auto-enable the built-in server and rewrite configs.
+    ///
+    /// Returns whether the built-in row was flipped on this pass.
+    async fn on_connected(&mut self, became_connected: bool) -> bool {
+        let enabled = self.auto_enable_pilot().await;
+        if became_connected || enabled {
+            self.sync_mcp_configs().await;
+        }
+        enabled
     }
 }

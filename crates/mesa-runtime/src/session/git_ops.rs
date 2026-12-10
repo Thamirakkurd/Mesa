@@ -55,6 +55,7 @@ impl Session {
             root = Some(summary.root_path.clone());
             self.select_project(summary.id).await;
             self.send_app_snapshot().await;
+            self.sync_mcp_configs().await;
         }
         let Some(launcher) = self.shared.launcher() else {
             self.emit_notice("git", false, "Shell launcher is not configured")

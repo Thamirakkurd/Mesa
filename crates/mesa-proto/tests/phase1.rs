@@ -171,6 +171,24 @@ fn sample_snapshot() -> AppSnapshot {
         },
         pilot_active: true,
         is_dev_flavor: false,
+        mcp_servers: vec![McpServerConfig {
+            id: "builtin-mesa-pilot".to_owned(),
+            name: "mesa-pilot".to_owned(),
+            transport: McpTransport::Stdio,
+            command: "/usr/local/bin/mesa-pilot".to_owned(),
+            args: Vec::new(),
+            url: String::new(),
+            env: vec![McpEnvEntry {
+                key: "MESA_TOKEN".to_owned(),
+                value: String::new(),
+                secret_slot: Some("mcp_secret:mesa_token".to_owned()),
+                has_secret: true,
+            }],
+            headers: Vec::new(),
+            enabled: true,
+            builtin: true,
+            project_id: None,
+        }],
     }
 }
 
@@ -499,6 +517,12 @@ fn provider_helpers_recognise_curated_ids() {
     assert!(!is_known_secret_id("gemini_oauth"));
     assert!(is_vault_id("gemini"));
     assert!(is_vault_id("git_pat"));
+    assert!(is_vault_id("mcp_secret:filesystem_token"));
+    assert!(is_vault_id("mcp_secret:a"));
+    assert!(!is_vault_id("mcp_secret:"));
+    assert!(!is_vault_id("mcp_secret:bad/slot"));
+    assert!(!is_vault_id("mcp_secret:bad slot"));
+    assert!(!is_vault_id(&format!("mcp_secret:{}", "a".repeat(65))));
     assert!(!is_vault_id("openrouter"));
 }
 
@@ -763,4 +787,77 @@ fn pilot_status_and_dev_flavor_survive_the_wire() {
     assert_eq!(default.shizuku.state, ShizukuState::Unknown);
     assert!(!default.pilot_active);
     assert!(!default.is_dev_flavor);
+    assert!(default.mcp_servers.is_empty());
+}
+
+fn sample_mcp_server() -> McpServerConfig {
+    McpServerConfig {
+        id: "mcp-1".to_owned(),
+        name: "filesystem".to_owned(),
+        transport: McpTransport::Stdio,
+        command: "/usr/bin/npx".to_owned(),
+        args: vec!["-y".to_owned(), "server-filesystem".to_owned()],
+        url: String::new(),
+        env: vec![McpEnvEntry {
+            key: "API_TOKEN".to_owned(),
+            value: String::new(),
+            secret_slot: Some("mcp_secret:filesystem_token".to_owned()),
+            has_secret: true,
+        }],
+        headers: Vec::new(),
+        enabled: true,
+        builtin: false,
+        project_id: Some("proj-1".to_owned()),
+    }
+}
+
+#[test]
+fn mcp_transport_and_secret_slots_round_trip() {
+    assert_eq!(McpTransport::default(), McpTransport::Stdio);
+    assert_eq!(McpTransport::Stdio.as_str(), "stdio");
+    assert_eq!(McpTransport::Http.as_str(), "http");
+    assert_eq!(McpTransport::Http.label(), "http");
+    assert_eq!(McpTransport::parse(" http "), Some(McpTransport::Http));
+    assert_eq!(McpTransport::parse("sse"), None);
+
+    let server = sample_mcp_server();
+    assert!(server.env[0].is_secret());
+    assert_eq!(server.secret_count(), 1);
+    assert!(!server.is_pilot());
+    roundtrip_client(ClientBody::SaveMcpServer {
+        server: server.clone(),
+    });
+    roundtrip_client(ClientBody::ToggleMcpServer {
+        id: "mcp-1".to_owned(),
+        enabled: false,
+    });
+    roundtrip_client(ClientBody::DeleteMcpServer {
+        id: "mcp-1".to_owned(),
+    });
+    roundtrip_client(ClientBody::SetMcpSecret {
+        slot: "mcp_secret:filesystem_token".to_owned(),
+        value: "secret-value".to_owned(),
+    });
+    roundtrip_client(ClientBody::TestMcpServer {
+        id: "mcp-1".to_owned(),
+    });
+
+    roundtrip_daemon(DaemonBody::McpTestResult(McpTestResult {
+        server_id: "mcp-1".to_owned(),
+        ok: true,
+        tool_count: 11,
+        detail: "11 tools".to_owned(),
+    }));
+    let mut snapshot = sample_snapshot();
+    snapshot.mcp_servers.push(McpServerConfig {
+        id: "builtin-mesa-pilot".to_owned(),
+        name: "mesa-pilot".to_owned(),
+        transport: McpTransport::Stdio,
+        command: "/usr/local/bin/mesa-pilot".to_owned(),
+        builtin: true,
+        ..McpServerConfig::default()
+    });
+    roundtrip_daemon(DaemonBody::AppSnapshot(snapshot.clone()));
+    assert_eq!(snapshot.mcp_servers.len(), 2);
+    assert!(snapshot.mcp_servers[1].is_pilot());
 }

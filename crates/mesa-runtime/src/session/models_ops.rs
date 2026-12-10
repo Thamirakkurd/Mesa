@@ -94,6 +94,10 @@ impl Session {
                 self.on_shizuku_status(status).await;
                 return;
             }
+            AuxEvent::McpTestResult(result) => {
+                self.emit(DaemonBody::McpTestResult(result)).await;
+                return;
+            }
             event @ (AuxEvent::HarnessLoginUrl { .. }
             | AuxEvent::HarnessLog(_)
             | AuxEvent::HarnessInstallFinished { .. }

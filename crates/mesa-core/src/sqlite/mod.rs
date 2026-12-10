@@ -3,6 +3,7 @@
 mod harness_models;
 mod harness_prefs;
 mod harness_sessions;
+mod mcp_servers;
 mod messages;
 mod migrate;
 mod proc_events;
@@ -20,7 +21,8 @@ use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBe
 use crate::clock::now_ms;
 use crate::conversation::{
     AppData, AppearanceMode, ChatMessage, ConversationStore, HarnessModelEntry, HarnessPrefRow,
-    MessageFinal, MessagePageData, ProjectSummary, ProviderConfig, SessionSummary, ThinkingLevel,
+    McpServerConfig, MessageFinal, MessagePageData, ProjectSummary, ProviderConfig, SessionSummary,
+    ThinkingLevel,
 };
 use crate::error::StoreError;
 use crate::proc_event::{ProcEvent, ProcEventKind};
@@ -417,5 +419,26 @@ impl ConversationStore for SqliteStore {
 
     fn set_appearance(&mut self, mode: AppearanceMode) -> Result<(), StoreError> {
         self.set_appearance_impl(mode)
+    }
+
+    fn list_mcp_servers(&self) -> Result<Vec<McpServerConfig>, StoreError> {
+        self.list_mcp_servers_impl()
+    }
+
+    fn save_mcp_server(&mut self, server: &McpServerConfig, at_ms: u64) -> Result<(), StoreError> {
+        self.save_mcp_server_impl(server, at_ms)
+    }
+
+    fn toggle_mcp_server(
+        &mut self,
+        id: &str,
+        enabled: bool,
+        at_ms: u64,
+    ) -> Result<bool, StoreError> {
+        self.toggle_mcp_server_impl(id, enabled, at_ms)
+    }
+
+    fn delete_mcp_server(&mut self, id: &str) -> Result<bool, StoreError> {
+        self.delete_mcp_server_impl(id)
     }
 }

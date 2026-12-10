@@ -8,6 +8,7 @@ mod harness_gen_ops;
 mod harness_ops;
 mod harness_status;
 mod health;
+mod mcp_ops;
 mod models_ops;
 mod pilot_ops;
 mod project_ops;
@@ -21,7 +22,7 @@ use std::sync::Arc;
 
 use mesa_proto::{
     AppearanceMode, GitResult, HarnessId, HarnessInfo, HarnessLog, HarnessModelEntry,
-    RootfsProgress, ShizukuStatus, UpdateStatus, SHELL_STREAM_ID,
+    McpTestResult, RootfsProgress, ShizukuStatus, UpdateStatus, SHELL_STREAM_ID,
 };
 use tokio::sync::mpsc::{self, Receiver, UnboundedReceiver, UnboundedSender};
 use tokio::time::{interval_at, Instant, MissedTickBehavior};
@@ -56,6 +57,8 @@ pub enum SessionCmd {
     HealthNow,
     /// Republish the Phase 1 app snapshot after a key/state change.
     PublishApp,
+    /// Rewrite harness MCP configs after a vault secret or the rootfs arrives.
+    SyncMcp,
     /// Ensure Ubuntu is installed (best-effort; never blocks the actor).
     EnsureUbuntu {
         force: bool,
@@ -183,6 +186,8 @@ pub(crate) enum AuxEvent {
     },
     /// Result of a background Shizuku probe.
     ShizukuStatus(ShizukuStatus),
+    /// Result of a background MCP connection/tool-count probe.
+    McpTestResult(McpTestResult),
 }
 
 /// Mutable state for one in-flight assistant turn, owned by the actor.
@@ -297,6 +302,12 @@ impl Session {
         // The cached model list keeps the picker populated before the first
         // quiet `agy models` probe returns.
         self.load_harness_models().await;
+        // Reconcile harness configs with the authoritative registry before the
+        // first CLI turn, dropping any stale Mesa-managed entries.
+        self.sync_mcp_configs().await;
+        // Shizuku may already be connected on a cold start; one background
+        // probe lets the built-in server auto-enable without a manual check.
+        self.check_shizuku();
         self.refresh_all_harnesses();
         self.spawn_harness_model_discovery(HarnessId::Agy);
 
@@ -315,6 +326,7 @@ impl Session {
                     }
                     Some(SessionCmd::HealthNow) => self.emit_health().await,
                     Some(SessionCmd::PublishApp) => self.send_app_snapshot().await,
+                    Some(SessionCmd::SyncMcp) => self.sync_mcp_configs().await,
                     Some(SessionCmd::EnsureUbuntu { force }) => self.ensure_ubuntu(force),
                     Some(SessionCmd::HostNotice { scope, ok, text }) => {
                         self.on_host_notice(&scope, ok, text).await;

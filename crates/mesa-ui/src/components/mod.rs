@@ -7,6 +7,7 @@ pub mod git_sheet;
 pub mod harness;
 pub mod header;
 pub mod keybar;
+pub mod mcp_sheet;
 pub mod message;
 pub mod overlay;
 pub mod settings;

@@ -195,6 +195,61 @@ CREATE TABLE IF NOT EXISTS harness_models(
 );
 "#;
 
+/// Idempotent V8 migration: the unified MCP server registry.
+///
+/// The built-in `mesa-pilot` row is seeded disabled; Mesa enables it
+/// automatically when Shizuku connects unless the user disabled it explicitly.
+/// Secret env/header values are never columns: only their vault slot names are
+/// persisted, so `env_json`/`headers_json` are safe to back up.
+pub const MIGRATION_V8: &str = r#"
+CREATE TABLE IF NOT EXISTS mcp_servers(
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL UNIQUE,
+  transport TEXT NOT NULL CHECK(transport IN ('stdio','http')),
+  command TEXT NOT NULL DEFAULT '',
+  args_json TEXT NOT NULL DEFAULT '[]',
+  url TEXT NOT NULL DEFAULT '',
+  env_json TEXT NOT NULL DEFAULT '[]',
+  headers_json TEXT NOT NULL DEFAULT '[]',
+  enabled INTEGER NOT NULL DEFAULT 1,
+  builtin INTEGER NOT NULL DEFAULT 0,
+  project_id TEXT REFERENCES projects(id) ON DELETE CASCADE,
+  updated_at_ms INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS mcp_servers_scope ON mcp_servers(project_id, enabled);
+INSERT OR IGNORE INTO mcp_servers(
+  id,name,transport,command,args_json,url,env_json,headers_json,
+  enabled,builtin,project_id,updated_at_ms
+) VALUES(
+  'builtin-mesa-pilot','mesa-pilot','stdio','/usr/local/bin/mesa-pilot',
+  '[]','','[]','[]',0,1,NULL,0
+);
+"#;
+
+pub const SELECT_MCP_SERVERS: &str = concat!(
+    "SELECT id,name,transport,command,args_json,url,env_json,headers_json,",
+    "enabled,builtin,project_id FROM mcp_servers ORDER BY builtin DESC, name COLLATE NOCASE, id",
+);
+
+pub const SELECT_MCP_SERVER_BUILTIN: &str = "SELECT builtin FROM mcp_servers WHERE id=?1";
+
+pub const UPSERT_MCP_SERVER: &str = concat!(
+    "INSERT INTO mcp_servers(id,name,transport,command,args_json,url,env_json,",
+    "headers_json,enabled,builtin,project_id,updated_at_ms) ",
+    "VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12) ",
+    "ON CONFLICT(id) DO UPDATE SET name=excluded.name, transport=excluded.transport, ",
+    "command=excluded.command, args_json=excluded.args_json, url=excluded.url, ",
+    "env_json=excluded.env_json, headers_json=excluded.headers_json, ",
+    "enabled=excluded.enabled, builtin=excluded.builtin, ",
+    "project_id=excluded.project_id, updated_at_ms=excluded.updated_at_ms",
+);
+
+pub const TOGGLE_MCP_SERVER: &str =
+    "UPDATE mcp_servers SET enabled=?2, updated_at_ms=?3 WHERE id=?1";
+
+/// Built-in rows are protected in SQL as well as in the runtime.
+pub const DELETE_MCP_SERVER: &str = "DELETE FROM mcp_servers WHERE id=?1 AND builtin=0";
+
 pub const SELECT_HARNESS_MODELS: &str = concat!(
     "SELECT slug,display_name FROM harness_models ",
     "WHERE harness=?1 ORDER BY sort_order, slug",

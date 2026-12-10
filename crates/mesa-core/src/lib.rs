@@ -18,8 +18,9 @@ pub use backend::{AgentBackend, AgentEvent, BackendError, EventStream, RunHandle
 pub use clock::now_ms;
 pub use conversation::{
     AppData, AppearanceMode, ChatMessage, ConversationStore, HarnessModelEntry, HarnessPrefRow,
-    MessageFinal, MessagePageData, MessageRole, MessageStatus, ProjectSummary, ProviderConfig,
-    SessionSummary, ThinkingLevel, INTERRUPTED_TEXT,
+    McpEnvEntry, McpServerConfig, McpTestResult, McpTransport, MessageFinal, MessagePageData,
+    MessageRole, MessageStatus, ProjectSummary, ProviderConfig, SessionSummary, ThinkingLevel,
+    INTERRUPTED_TEXT,
 };
 pub use error::StoreError;
 pub use ids::new_id;

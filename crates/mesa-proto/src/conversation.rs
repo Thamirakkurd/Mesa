@@ -35,14 +35,36 @@ pub const AUTH_REQUIRED_PREFIX: &str = "auth-required:";
 /// Non-provider vault ids. These never arrive through `SetProviderApiKey`.
 pub const SECRET_IDS: [&str; 1] = ["git_pat"];
 
+/// Prefix identifying an MCP env/header secret held in the AndroidKeyStore
+/// vault; the suffix is a stable `[A-Za-z0-9_-]` slot name.
+pub const MCP_SECRET_PREFIX: &str = "mcp_secret:";
+
+/// Longest accepted `mcp_secret:` suffix.
+pub const MCP_SECRET_SUFFIX_MAX: usize = 64;
+
 /// Whether `id` is a known secret slot in the AndroidKeyStore vault.
 pub fn is_known_secret_id(id: &str) -> bool {
     SECRET_IDS.contains(&id)
 }
 
+/// Whether `id` is an MCP secret slot (`mcp_secret:<suffix>`).
+///
+/// Raw MCP secrets live only in the AndroidKeyStore-backed vault and daemon
+/// memory. SQLite stores the slot name, never the value.
+pub fn is_mcp_secret_id(id: &str) -> bool {
+    let Some(suffix) = id.strip_prefix(MCP_SECRET_PREFIX) else {
+        return false;
+    };
+    !suffix.is_empty()
+        && suffix.len() <= MCP_SECRET_SUFFIX_MAX
+        && suffix
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-')
+}
+
 /// Whether `id` may be loaded into the daemon's in-memory vault at all.
 pub fn is_vault_id(id: &str) -> bool {
-    is_known_provider(id) || is_known_secret_id(id)
+    is_known_provider(id) || is_known_secret_id(id) || is_mcp_secret_id(id)
 }
 
 /// Thinking budget tier for a generation turn.
@@ -262,6 +284,106 @@ pub struct ProviderInfo {
     pub config: ProviderConfig,
     pub catalog_models: Vec<String>,
     pub has_api_key: bool,
+}
+
+/// How Mesa reaches one MCP server.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum McpTransport {
+    /// Local child process speaking newline-delimited JSON-RPC on stdio.
+    #[default]
+    Stdio,
+    /// Streamable HTTP JSON-RPC endpoint.
+    Http,
+}
+
+impl McpTransport {
+    /// Stable lowercase value persisted in SQLite and used in harness configs.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Stdio => "stdio",
+            Self::Http => "http",
+        }
+    }
+
+    /// Parse a persisted or wire value, returning `None` for unknown inputs.
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim() {
+            "stdio" => Some(Self::Stdio),
+            "http" => Some(Self::Http),
+            _ => None,
+        }
+    }
+
+    /// Compact badge label used by the MCP Servers sheet.
+    pub fn label(self) -> &'static str {
+        self.as_str()
+    }
+}
+
+/// One env var or HTTP header supplied to an MCP server.
+///
+/// A secret entry carries only its AndroidKeyStore slot on the wire and in
+/// SQLite: `value` is always empty when `secret_slot` is `Some`, while
+/// `has_secret` reports presence without exposing the secret.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct McpEnvEntry {
+    pub key: String,
+    pub value: String,
+    pub secret_slot: Option<String>,
+    pub has_secret: bool,
+}
+
+impl McpEnvEntry {
+    /// Whether this entry is backed by the AndroidKeyStore vault.
+    pub fn is_secret(&self) -> bool {
+        self.secret_slot.is_some() || self.has_secret
+    }
+}
+
+/// Non-secret MCP server metadata persisted in SQLite.
+///
+/// Raw env/header values are stored only for explicitly non-secret entries;
+/// a secret entry keeps its `mcp_secret:` slot and an empty value.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct McpServerConfig {
+    pub id: String,
+    pub name: String,
+    pub transport: McpTransport,
+    pub command: String,
+    pub args: Vec<String>,
+    pub url: String,
+    pub env: Vec<McpEnvEntry>,
+    pub headers: Vec<McpEnvEntry>,
+    pub enabled: bool,
+    pub builtin: bool,
+    /// `None` for a global server, otherwise the owning project id.
+    pub project_id: Option<String>,
+}
+
+impl McpServerConfig {
+    /// Whether this row is the first-party `mesa-pilot` server.
+    pub fn is_pilot(&self) -> bool {
+        self.builtin || self.id == "builtin-mesa-pilot"
+    }
+
+    /// Number of entries backed by the AndroidKeyStore vault.
+    pub fn secret_count(&self) -> usize {
+        self.env
+            .iter()
+            .chain(self.headers.iter())
+            .filter(|entry| entry.is_secret())
+            .count()
+    }
+}
+
+/// Result of one live MCP connection/tool-count probe.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct McpTestResult {
+    pub server_id: String,
+    pub ok: bool,
+    pub tool_count: u32,
+    /// Concise, non-secret diagnostic (transport status or failure class).
+    pub detail: String,
 }
 
 /// Guest git operation requested from the Git sheet.
@@ -928,6 +1050,8 @@ pub struct AppSnapshot {
     pub pilot_active: bool,
     /// True for the `com.thamir.mesa.dev` debug flavor; the UI shows a badge.
     pub is_dev_flavor: bool,
+    /// Non-secret MCP registry rows (secret entries carry only their slot).
+    pub mcp_servers: Vec<McpServerConfig>,
 }
 
 /// Coalesced text/thinking delta for an in-flight assistant turn.

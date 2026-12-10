@@ -41,6 +41,10 @@ impl Session {
             .await;
         if progress.stage == RootfsStage::Ready {
             self.shared.activate_ubuntu_rootfs();
+            if stage_changed {
+                // A fresh Ubuntu tree receives the registry immediately.
+                self.sync_mcp_configs().await;
+            }
         }
         if stage_changed {
             self.send_app_snapshot().await;

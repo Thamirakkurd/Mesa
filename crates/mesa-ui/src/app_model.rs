@@ -4,13 +4,14 @@
 //! authoritative snapshots plus deltas over the control lane. Every method here
 //! is synchronous and cheap enough to run inside the 30 Hz coalescing loop.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use mesa_proto::{
     format_harness_model_label, group_harness_models, AppSnapshot, AppearanceMode, ChatMessage,
-    ClientBody, GitResult, GroupedHarnessModel, HarnessId, HarnessInfo, HarnessLog, MessagePage,
-    MessageStatus, Notice, PilotStatus, ProjectSummary, ProviderInfo, RootfsProgress,
-    SessionSummary, ShizukuStatus, StreamDelta, StreamFinished, ThinkingLevel, UpdateStatus,
+    ClientBody, GitResult, GroupedHarnessModel, HarnessId, HarnessInfo, HarnessLog, McpServerConfig,
+    McpTestResult, MessagePage, MessageStatus, Notice, PilotStatus, ProjectSummary, ProviderInfo,
+    RootfsProgress, SessionSummary, ShizukuStatus, StreamDelta, StreamFinished, ThinkingLevel,
+    UpdateStatus,
 };
 
 use crate::bridge;
@@ -77,6 +78,10 @@ pub struct AppModel {
     pub pilot_active: bool,
     /// True for the `com.thamir.mesa.dev` debug flavor.
     pub is_dev_flavor: bool,
+    /// Non-secret MCP registry rows; secret entries keep only their slot.
+    pub mcp_servers: Vec<McpServerConfig>,
+    /// Latest transient probe result per MCP server id.
+    pub mcp_tests: HashMap<String, McpTestResult>,
     pub ready: bool,
 }
 
@@ -149,6 +154,14 @@ impl AppModel {
         self.shizuku = snapshot.shizuku;
         self.pilot_active = snapshot.pilot_active;
         self.is_dev_flavor = snapshot.is_dev_flavor;
+        // Drop stale probe badges for servers that no longer exist.
+        let live: HashSet<String> = snapshot
+            .mcp_servers
+            .iter()
+            .map(|server| server.id.clone())
+            .collect();
+        self.mcp_tests.retain(|id, _| live.contains(id));
+        self.mcp_servers = snapshot.mcp_servers;
         // Keep a still-valid local selection on an unchanged session; on a
         // switch we adopt the session row first, then validate the choice.
         self.ensure_selection();
@@ -159,6 +172,19 @@ impl AppModel {
     pub fn apply_pilot_status(&mut self, status: PilotStatus) {
         self.shizuku = status.shizuku;
         self.pilot_active = status.active;
+    }
+
+    /// Store the newest probe result for one MCP server.
+    pub fn apply_mcp_test(&mut self, result: McpTestResult) {
+        self.mcp_tests.insert(result.server_id.clone(), result);
+    }
+
+    /// Number of enabled MCP servers (the Settings entry row count).
+    pub fn enabled_mcp_count(&self) -> usize {
+        self.mcp_servers
+            .iter()
+            .filter(|server| server.enabled)
+            .count()
     }
 
     /// Append a bounded, sanitised harness console line (last 200 lines).

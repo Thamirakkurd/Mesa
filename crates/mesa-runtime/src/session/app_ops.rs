@@ -59,6 +59,7 @@ impl Session {
             shizuku: pilot.status(),
             pilot_active: pilot.is_active(),
             is_dev_flavor: self.shared.is_dev_flavor(),
+            mcp_servers: self.mark_mcp_secrets(data.mcp_servers),
         };
         self.emit(DaemonBody::AppSnapshot(snapshot)).await;
     }
@@ -104,6 +105,11 @@ impl Session {
                 self.on_pilot_command(command).await;
                 self.emit_pilot_status().await;
             }
+            command @ (ClientBody::SaveMcpServer { .. }
+            | ClientBody::ToggleMcpServer { .. }
+            | ClientBody::DeleteMcpServer { .. }
+            | ClientBody::SetMcpSecret { .. }
+            | ClientBody::TestMcpServer { .. }) => self.on_mcp_command(command).await,
             other => self.on_conversation_command(other).await,
         }
     }
@@ -164,15 +170,21 @@ impl Session {
             }
             ClientBody::CreateProject { name } => {
                 self.create_project(name).await;
+                // A new project becomes active; project-scoped servers follow.
+                self.sync_mcp_configs().await;
             }
             ClientBody::SelectProject { project_id } => {
                 self.select_project(project_id).await;
+                // Project-scoped servers move into the new active `.mcp.json`.
+                self.sync_mcp_configs().await;
             }
             ClientBody::DeleteProject {
                 project_id,
                 delete_files,
             } => {
                 self.delete_project(project_id, delete_files).await;
+                // Cascaded project-scoped servers leave the harness configs.
+                self.sync_mcp_configs().await;
             }
             ClientBody::InstallUbuntuRootfs { force } => self.ensure_ubuntu(force),
             ClientBody::BootstrapToolchain => self.install_toolchain().await,

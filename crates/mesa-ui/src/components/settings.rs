@@ -25,6 +25,7 @@ pub fn SettingsSheet(mut app: Signal<AppModel>, mut overlay: Signal<Overlay>) ->
     let providers = app.read().providers.clone();
     let notice = app.read().notice.clone();
     let appearance = app.read().appearance;
+    let mcp_active = app.read().enabled_mcp_count();
     let modes: Vec<(AppearanceMode, &'static str, bool)> = AppearanceMode::ALL
         .into_iter()
         .map(|mode| (mode, mode.label(), mode == appearance))
@@ -49,8 +50,18 @@ pub fn SettingsSheet(mut app: Signal<AppModel>, mut overlay: Signal<Overlay>) ->
                     }
                 }
                 ShizukuPanel { app }
+                div { class: "menu-group",
+                    button {
+                        class: "mcp-settings-row",
+                        r#type: "button",
+                        onclick: move |_| overlay.set(Overlay::McpServers),
+                        span { class: "mcp-settings-label", "MCP Servers" }
+                        span { class: "status-badge", "{mcp_active} active" }
+                        span { class: "model-chevron", "▸" }
+                    }
+                }
                 p { class: "menu-group-title",
-                    "Keys live in AndroidKeyStore — never in SQLite or the WebView."
+                    "Keys are stored in AndroidKeyStore — never in SQLite or WebView storage."
                 }
                 for info in providers {
                     ProviderEditor {

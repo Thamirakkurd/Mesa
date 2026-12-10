@@ -1,0 +1,490 @@
+//! Actor-side MCP commands: registry mutations, harness sync and probes.
+//!
+//! Commands go through the same writer FIFO as every other conversation
+//! mutation, so the config sync and snapshot that follow always observe the
+//! committed registry. Raw secret values only ever touch the in-memory vault.
+
+use mesa_core::{new_id, AppData, McpEnvEntry, McpServerConfig};
+use mesa_proto::{is_mcp_secret_id, ClientBody, McpTransport};
+use tokio::sync::oneshot;
+
+use super::{AuxEvent, Session};
+use crate::conv_writer::ConvCmd;
+use crate::mcp::{
+    probe::{self, ProbeRequest},
+    sync, PILOT_DISABLED_META_KEY, PILOT_SERVER_ID,
+};
+use crate::shared::Shared;
+
+/// Upper bound on one MCP server's args/env/header lists.
+const MAX_LIST_ENTRIES: usize = 64;
+
+/// Longest accepted MCP server id and display name.
+const MAX_ID_CHARS: usize = 64;
+const MAX_NAME_CHARS: usize = 64;
+
+impl Session {
+    /// Dispatch one MCP control body; other commands are ignored.
+    pub(super) async fn on_mcp_command(&mut self, body: ClientBody) {
+        match body {
+            ClientBody::SaveMcpServer { server } => self.save_mcp_server(server).await,
+            ClientBody::ToggleMcpServer { id, enabled } => {
+                self.toggle_mcp_server(id, enabled).await;
+            }
+            ClientBody::DeleteMcpServer { id } => self.delete_mcp_server(id).await,
+            ClientBody::SetMcpSecret { slot, value } => self.set_mcp_secret(slot, value).await,
+            ClientBody::TestMcpServer { id } => self.test_mcp_server(id).await,
+            _ => {}
+        }
+    }
+
+    /// Validate, persist and immediately fan out one MCP server change.
+    async fn save_mcp_server(&mut self, server: McpServerConfig) {
+        let Some(data) = self.load_app_data().await else {
+            return;
+        };
+        let server = match prepare_server(server, &data) {
+            Ok(server) => server,
+            Err(err) => {
+                self.emit_notice("mcp", false, err).await;
+                return;
+            }
+        };
+        self.conv(ConvCmd::SaveMcpServer(server));
+        self.sync_mcp_configs().await;
+        self.send_app_snapshot().await;
+        self.emit_notice("mcp", true, "MCP server saved").await;
+    }
+
+    /// Flip one server and remember an explicit `mesa-pilot` disable.
+    async fn toggle_mcp_server(&mut self, id: String, enabled: bool) {
+        let Some(data) = self.load_app_data().await else {
+            return;
+        };
+        let Some(server) = find_server(&data, &id) else {
+            return;
+        };
+        let builtin = server.is_pilot();
+        self.conv(ConvCmd::ToggleMcpServer { id, enabled });
+        if builtin {
+            self.conv(ConvCmd::SetMeta {
+                key: PILOT_DISABLED_META_KEY.to_owned(),
+                value: if enabled {
+                    None
+                } else {
+                    Some("1".to_owned())
+                },
+            });
+        }
+        self.sync_mcp_configs().await;
+        self.send_app_snapshot().await;
+    }
+
+    /// Delete one user server; built-in rows stay reachable through their toggle.
+    async fn delete_mcp_server(&mut self, id: String) {
+        let Some(data) = self.load_app_data().await else {
+            return;
+        };
+        let Some(server) = find_server(&data, &id) else {
+            return;
+        };
+        if server.is_pilot() {
+            self.emit_notice(
+                "mcp",
+                false,
+                "The built-in mesa-pilot row cannot be deleted",
+            )
+            .await;
+            return;
+        }
+        self.conv(ConvCmd::DeleteMcpServer { id });
+        self.sync_mcp_configs().await;
+        self.send_app_snapshot().await;
+        self.emit_notice("mcp", true, "MCP server deleted").await;
+    }
+
+    /// Store one `mcp_secret:` value in memory and the AndroidKeyStore vault.
+    async fn set_mcp_secret(&mut self, slot: String, value: String) {
+        let slot = slot.trim().to_owned();
+        if !is_mcp_secret_id(&slot) {
+            self.emit_notice("mcp", false, "Invalid MCP secret slot")
+                .await;
+            return;
+        }
+        let value = value.trim().to_owned();
+        self.shared.set_provider_key(&slot, &value);
+        if let Err(err) = self.shared.transport.persist_provider_key(&slot, &value) {
+            log::error!("MCP secret persistence failed: {err}");
+        }
+        let text = if value.is_empty() {
+            "MCP secret cleared"
+        } else {
+            "MCP secret stored in AndroidKeyStore"
+        };
+        // Harness configs embed resolved secrets, so rewrite them now.
+        self.sync_mcp_configs().await;
+        self.send_app_snapshot().await;
+        self.emit_notice("mcp", true, text).await;
+    }
+
+    /// Probe one server on a worker task and stream back its tool count.
+    async fn test_mcp_server(&mut self, id: String) {
+        let Some(data) = self.load_app_data().await else {
+            return;
+        };
+        let Some(server) = find_server(&data, &id).cloned() else {
+            return;
+        };
+        let env = resolve_entries(&server.env, &self.shared);
+        let headers = resolve_entries(&server.headers, &self.shared);
+        let guest_cwd = probe_cwd(&server, &data);
+        let launcher = self.shared.launcher();
+        let pilot = self.shared.pilot();
+        let workspace = Some(self.shared.workspace_root());
+        let tx = self.aux_tx.clone();
+        tokio::spawn(async move {
+            let result = probe::probe(ProbeRequest {
+                server,
+                env,
+                headers,
+                launcher,
+                pilot,
+                workspace,
+                guest_cwd,
+            })
+            .await;
+            let _ = tx.send(AuxEvent::McpTestResult(result));
+        });
+        self.emit_notice("mcp", true, "Testing MCP server…").await;
+    }
+
+    /// Rewrite both harness configs and the active project's `.mcp.json`.
+    pub(super) async fn sync_mcp_configs(&self) {
+        let data_dir = self.shared.data_dir().to_path_buf();
+        if !crate::ubuntu::ubuntu_ready(&data_dir) {
+            return;
+        }
+        let Some(data) = self.load_app_data().await else {
+            return;
+        };
+        let active_project = data
+            .active_project_id
+            .as_deref()
+            .and_then(|id| data.projects.iter().find(|project| project.id == id))
+            .cloned();
+        let servers = data.mcp_servers.clone();
+        let workspace = self.shared.workspace_root();
+        let rootfs = crate::ubuntu::ubuntu_rootfs_dir(&data_dir);
+        let shared = std::sync::Arc::clone(&self.shared);
+        let joined = tokio::task::spawn_blocking(move || {
+            let secrets = sync::collect_secrets(&servers, |slot| shared.provider_key(slot));
+            let active = active_project.as_ref();
+            sync::sync_all(&rootfs, &workspace, active, &servers, &secrets)
+        })
+        .await;
+        match joined {
+            Ok(Ok(report)) => log::info!(
+                "synced {} MCP servers into {} config files",
+                report.servers_synced,
+                report.files_written
+            ),
+            Ok(Err(err)) => {
+                self.emit_notice("mcp", false, format!("MCP config sync failed: {err}"))
+                    .await;
+            }
+            Err(err) => log::error!("MCP config sync task failed: {err}"),
+        }
+    }
+
+    /// Recompute every secret slot's `has_secret` from the live vault so a
+    /// cleared or missing Keystore value is reported accurately.
+    pub(super) fn mark_mcp_secrets(
+        &self,
+        mut servers: Vec<McpServerConfig>,
+    ) -> Vec<McpServerConfig> {
+        for server in &mut servers {
+            let entries = server.env.iter_mut().chain(server.headers.iter_mut());
+            for entry in entries {
+                if let Some(slot) = entry.secret_slot.as_deref() {
+                    entry.has_secret = self.shared.has_provider_key(slot);
+                    entry.value.clear();
+                } else if entry.has_secret {
+                    entry.value.clear();
+                }
+            }
+        }
+        servers
+    }
+
+    /// Enable `mesa-pilot` on the first Shizuku connection; returns `true`
+    /// only when a row was actually flipped.
+    pub(super) async fn auto_enable_pilot(&mut self) -> bool {
+        if self.pilot_user_disabled().await {
+            return false;
+        }
+        let Some(data) = self.load_app_data().await else {
+            return false;
+        };
+        let Some(server) = find_server(&data, PILOT_SERVER_ID) else {
+            return false;
+        };
+        if server.enabled {
+            return false;
+        }
+        self.conv(ConvCmd::ToggleMcpServer {
+            id: PILOT_SERVER_ID.to_owned(),
+            enabled: true,
+        });
+        self.conv(ConvCmd::SetMeta {
+            key: PILOT_DISABLED_META_KEY.to_owned(),
+            value: None,
+        });
+        true
+    }
+
+    /// Whether the user explicitly turned the built-in pilot row off.
+    async fn pilot_user_disabled(&self) -> bool {
+        let (reply, receiver) = oneshot::channel();
+        self.conv(ConvCmd::GetMeta {
+            key: PILOT_DISABLED_META_KEY.to_owned(),
+            reply,
+        });
+        let value = receiver
+            .await
+            .ok()
+            .and_then(|result| result.ok())
+            .flatten();
+        value.is_some()
+    }
+}
+
+/// One registry row by id.
+fn find_server<'a>(data: &'a AppData, id: &str) -> Option<&'a McpServerConfig> {
+    data.mcp_servers.iter().find(|row| row.id == id)
+}
+
+/// Validate and normalize one save request before it reaches SQLite.
+fn prepare_server(mut server: McpServerConfig, data: &AppData) -> Result<McpServerConfig, String> {
+    let id = server.id.trim().to_owned();
+    if server.builtin || id == PILOT_SERVER_ID {
+        return Err("The built-in mesa-pilot row is managed by its toggle.".to_owned());
+    }
+    let name: String = server.name.trim().chars().take(MAX_NAME_CHARS).collect();
+    if name.is_empty() {
+        return Err("MCP server name is required.".to_owned());
+    }
+    let duplicate = data
+        .mcp_servers
+        .iter()
+        .any(|row| row.id != id && row.name.eq_ignore_ascii_case(&name));
+    if duplicate {
+        return Err(format!("An MCP server named '{name}' already exists."));
+    }
+    if id.is_empty() {
+        server.id = new_id("mcp");
+    } else if !valid_id(&id) {
+        return Err("Invalid MCP server id.".to_owned());
+    } else {
+        server.id = id;
+    }
+    server.project_id = match server
+        .project_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+    {
+        Some(id) if data.projects.iter().any(|project| project.id == id) => Some(id.to_owned()),
+        Some(_) => return Err("Unknown project for this MCP server.".to_owned()),
+        None => None,
+    };
+    server.name = name;
+    server.command = server.command.trim().to_owned();
+    server.url = server.url.trim().to_owned();
+    match server.transport {
+        McpTransport::Stdio => {
+            if server.command.is_empty() {
+                return Err("A stdio MCP server needs a command.".to_owned());
+            }
+        }
+        McpTransport::Http => {
+            if !server.url.starts_with("http://") && !server.url.starts_with("https://") {
+                return Err("An HTTP MCP server needs an http(s) URL.".to_owned());
+            }
+        }
+    }
+    server.args = clean_args(server.args);
+    server.env = clean_entries(server.env)?;
+    server.headers = clean_entries(server.headers)?;
+    Ok(server)
+}
+
+fn valid_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= MAX_ID_CHARS
+        && id
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-')
+}
+
+fn clean_args(args: Vec<String>) -> Vec<String> {
+    let mut clean = Vec::new();
+    for arg in args {
+        let arg = arg.trim();
+        if arg.is_empty() {
+            continue;
+        }
+        if clean.len() == MAX_LIST_ENTRIES {
+            break;
+        }
+        clean.push(arg.to_owned());
+    }
+    clean
+}
+
+/// Drop blank/duplicate keys and enforce the vault-slot rule for secrets.
+fn clean_entries(entries: Vec<McpEnvEntry>) -> Result<Vec<McpEnvEntry>, String> {
+    let mut clean: Vec<McpEnvEntry> = Vec::new();
+    for entry in entries {
+        let key = entry.key.trim();
+        if key.is_empty()
+            || key.contains('=')
+            || key.chars().any(char::is_whitespace)
+            || clean.iter().any(|existing| existing.key == key)
+        {
+            continue;
+        }
+        if clean.len() == MAX_LIST_ENTRIES {
+            break;
+        }
+        let raw_slot = entry.secret_slot.as_deref();
+        let secret_slot = raw_slot.map(str::trim).filter(|slot| !slot.is_empty());
+        if raw_slot.is_some() && secret_slot.is_none() {
+            return Err(format!("Invalid MCP secret slot for '{key}'."));
+        }
+        if let Some(slot) = secret_slot {
+            if !is_mcp_secret_id(slot) {
+                return Err(format!("Invalid MCP secret slot for '{key}'."));
+            }
+        } else if entry.has_secret {
+            return Err(format!("MCP entry '{key}' is missing its secret slot."));
+        }
+        clean.push(McpEnvEntry {
+            key: key.to_owned(),
+            value: if secret_slot.is_some() {
+                String::new()
+            } else {
+                entry.value.clone()
+            },
+            secret_slot: secret_slot.map(str::to_owned),
+            has_secret: entry.has_secret || secret_slot.is_some(),
+        });
+    }
+    Ok(clean)
+}
+
+/// Resolve secret slots from daemon memory only; unresolved entries are skipped.
+fn resolve_entries(entries: &[McpEnvEntry], shared: &Shared) -> Vec<(String, String)> {
+    let mut resolved = Vec::new();
+    for entry in entries {
+        let key = entry.key.trim();
+        if key.is_empty() {
+            continue;
+        }
+        let value = match entry
+            .secret_slot
+            .as_deref()
+            .map(str::trim)
+            .filter(|slot| !slot.is_empty())
+        {
+            Some(slot) => match shared.provider_key(slot) {
+                Some(secret) if !secret.is_empty() => secret,
+                _ => continue,
+            },
+            None => entry.value.clone(),
+        };
+        resolved.push((key.to_owned(), value));
+    }
+    resolved
+}
+
+/// Guest cwd for a stdio probe: the server's project, else the active one.
+fn probe_cwd(server: &McpServerConfig, data: &AppData) -> Option<String> {
+    let project_id = server
+        .project_id
+        .as_deref()
+        .or(data.active_project_id.as_deref())?;
+    let project = data.projects.iter().find(|row| row.id == project_id)?;
+    Some(format!("/workspace/{}", project.root_path))
+}
+
+#[cfg(test)]
+mod tests {
+    use mesa_core::{AppData, McpEnvEntry, McpServerConfig, McpTransport};
+
+    use super::{clean_args, clean_entries, prepare_server, valid_id};
+
+    fn stdio(name: &str) -> McpServerConfig {
+        McpServerConfig {
+            name: name.to_owned(),
+            transport: McpTransport::Stdio,
+            command: "/usr/bin/node".to_owned(),
+            args: vec!["server.js".to_owned()],
+            enabled: true,
+            ..McpServerConfig::default()
+        }
+    }
+
+    #[test]
+    fn save_validation_rejects_builtin_harness_and_bad_transports() {
+        let data = AppData::default();
+        let mut builtin = stdio("pilot");
+        builtin.id = "builtin-mesa-pilot".to_owned();
+        assert!(prepare_server(builtin, &data).is_err());
+
+        let mut http = stdio("remote");
+        http.transport = McpTransport::Http;
+        assert!(prepare_server(http, &data).is_err());
+        let mut empty = stdio("empty");
+        empty.command.clear();
+        assert!(prepare_server(empty, &data).is_err());
+
+        let prepared = prepare_server(stdio("ok"), &data).expect("valid");
+        assert!(prepared.id.starts_with("mcp_"));
+        assert!(valid_id(&prepared.id));
+        assert!(!valid_id("bad id"));
+    }
+
+    #[test]
+    fn secret_entries_are_stripped_and_slots_validated() {
+        let clean = clean_entries(vec![McpEnvEntry {
+            key: "TOKEN".to_owned(),
+            value: "plaintext".to_owned(),
+            secret_slot: Some("mcp_secret:token".to_owned()),
+            has_secret: false,
+        }])
+        .expect("valid slot");
+        assert!(clean[0].value.is_empty());
+        assert!(clean[0].has_secret);
+
+        let bad = clean_entries(vec![McpEnvEntry {
+            key: "TOKEN".to_owned(),
+            value: "plaintext".to_owned(),
+            secret_slot: Some("not-a-slot".to_owned()),
+            has_secret: true,
+        }]);
+        assert!(bad.is_err());
+
+        let missing = clean_entries(vec![McpEnvEntry {
+            key: "TOKEN".to_owned(),
+            value: "plaintext".to_owned(),
+            secret_slot: None,
+            has_secret: true,
+        }]);
+        assert!(missing.is_err());
+
+        assert_eq!(
+            clean_args(vec![" a ".to_owned(), String::new(), "b".to_owned()]),
+            vec!["a".to_owned(), "b".to_owned()]
+        );
+    }
+}

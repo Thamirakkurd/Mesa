@@ -1,7 +1,7 @@
 //! Transient surfaces layered above the app shell.
 //!
-//! Only `ModelPicker` is mounted in this section; the other variants are the
-//! stable contract the drawer, settings and diagnostics sheets mount against.
+//! Variants are the stable contract the drawer, settings and diagnostics
+//! sheets mount against.
 
 /// Mutually exclusive overlay surfaces; `None` shows the plain app shell.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -13,4 +13,5 @@ pub enum Overlay {
     Settings,
     Diagnostics,
     Git,
+    McpServers,
 }

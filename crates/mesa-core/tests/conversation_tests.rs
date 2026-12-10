@@ -3,9 +3,10 @@
 use std::collections::HashSet;
 
 use mesa_core::{
-    new_id, AppearanceMode, ChatMessage, ConversationStore, HarnessModelEntry, MessageFinal,
-    MessageRole, MessageStatus, ProjectSummary, ProviderConfig, SessionSummary, SqliteStore, Store,
-    ThinkingLevel, INTERRUPTED_TEXT, SCHEMA_VERSION,
+    new_id, AppearanceMode, ChatMessage, ConversationStore, HarnessModelEntry, McpEnvEntry,
+    McpServerConfig, McpTransport, MessageFinal, MessageRole, MessageStatus, ProjectSummary,
+    ProviderConfig, SessionSummary, SqliteStore, Store, ThinkingLevel, INTERRUPTED_TEXT,
+    SCHEMA_VERSION,
 };
 use mesa_proto::PROVIDER_IDS;
 
@@ -215,7 +216,7 @@ fn deleting_a_project_nulls_its_session_links() {
 #[test]
 fn fresh_store_has_current_version_and_seeded_providers() {
     let store = SqliteStore::open_in_memory().unwrap();
-    assert_eq!(SCHEMA_VERSION, 7);
+    assert_eq!(SCHEMA_VERSION, 8);
     assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
     let configs = store.list_provider_configs().unwrap();
     let ids: Vec<_> = configs.iter().map(|c| c.provider_id.as_str()).collect();
@@ -522,4 +523,151 @@ fn appearance_persists_and_defaults_to_dark() {
     );
     store.set_meta("appearance", None).unwrap();
     assert_eq!(store.appearance().unwrap(), AppearanceMode::Dark);
+}
+
+fn mcp_server(id: &str, name: &str) -> McpServerConfig {
+    McpServerConfig {
+        id: id.to_owned(),
+        name: name.to_owned(),
+        transport: McpTransport::Stdio,
+        command: "/usr/bin/npx".to_owned(),
+        args: vec![
+            "-y".to_owned(),
+            "@modelcontextprotocol/server-filesystem".to_owned(),
+        ],
+        url: String::new(),
+        env: vec![
+            McpEnvEntry {
+                key: "LOG_LEVEL".to_owned(),
+                value: "debug".to_owned(),
+                secret_slot: None,
+                has_secret: false,
+            },
+            McpEnvEntry {
+                key: "API_TOKEN".to_owned(),
+                // A leaked plaintext value is stripped by the store itself.
+                value: "raw-secret-value".to_owned(),
+                secret_slot: Some("mcp_secret:filesystem_token".to_owned()),
+                has_secret: true,
+            },
+            McpEnvEntry {
+                key: "ODD_SECRET".to_owned(),
+                value: "also-secret".to_owned(),
+                secret_slot: None,
+                has_secret: true,
+            },
+        ],
+        headers: Vec::new(),
+        enabled: true,
+        builtin: false,
+        project_id: None,
+    }
+}
+
+#[test]
+fn builtin_mesa_pilot_is_seeded_and_cannot_be_deleted() {
+    let mut store = SqliteStore::open_in_memory().unwrap();
+    let servers = store.list_mcp_servers().unwrap();
+    assert_eq!(servers.len(), 1);
+    let pilot = &servers[0];
+    assert_eq!(pilot.id, "builtin-mesa-pilot");
+    assert_eq!(pilot.name, "mesa-pilot");
+    assert_eq!(pilot.transport, McpTransport::Stdio);
+    assert_eq!(pilot.command, "/usr/local/bin/mesa-pilot");
+    assert!(pilot.args.is_empty());
+    assert!(pilot.builtin);
+    assert!(!pilot.enabled);
+    assert_eq!(pilot.project_id, None);
+
+    assert!(store.toggle_mcp_server("builtin-mesa-pilot", true, 100).unwrap());
+    assert!(store.list_mcp_servers().unwrap()[0].enabled);
+    assert!(!store.delete_mcp_server("builtin-mesa-pilot").unwrap());
+    assert_eq!(store.list_mcp_servers().unwrap().len(), 1);
+    assert!(!store.delete_mcp_server("missing").unwrap());
+    assert!(!store.toggle_mcp_server("missing", false, 200).unwrap());
+}
+
+#[test]
+fn mcp_server_crud_never_persists_a_secret_value() {
+    let mut store = SqliteStore::open_in_memory().unwrap();
+    let mut server = mcp_server("mcp-a", "filesystem");
+    store.save_mcp_server(&server, 100).unwrap();
+
+    let listed = store.list_mcp_servers().unwrap();
+    assert_eq!(listed.len(), 2);
+    let saved = listed.iter().find(|row| row.id == "mcp-a").unwrap();
+    assert_eq!(saved.args, server.args);
+    assert_eq!(saved.env[0].value, "debug");
+    assert!(saved.env[1].value.is_empty());
+    assert_eq!(
+        saved.env[1].secret_slot.as_deref(),
+        Some("mcp_secret:filesystem_token")
+    );
+    assert!(saved.env[1].has_secret);
+    assert!(saved.env[2].value.is_empty());
+
+    // The raw value never reached SQLite, even though it was supplied.
+    let app = store.load_app_data(10, 10).unwrap();
+    let from_snapshot = app
+        .mcp_servers
+        .iter()
+        .find(|row| row.id == "mcp-a")
+        .unwrap();
+    assert!(from_snapshot.env[1].value.is_empty());
+
+    // Updating by id replaces the row instead of appending a duplicate.
+    server.name = "filesystem-2".to_owned();
+    server.enabled = false;
+    store.save_mcp_server(&server, 200).unwrap();
+    let listed = store.list_mcp_servers().unwrap();
+    assert_eq!(listed.len(), 2);
+    let updated = listed.iter().find(|row| row.id == "mcp-a").unwrap();
+    assert_eq!(updated.name, "filesystem-2");
+    assert!(!updated.enabled);
+
+    assert!(store.toggle_mcp_server("mcp-a", true, 300).unwrap());
+    assert!(store
+        .list_mcp_servers()
+        .unwrap()
+        .iter()
+        .find(|row| row.id == "mcp-a")
+        .unwrap()
+        .enabled);
+    assert!(store.delete_mcp_server("mcp-a").unwrap());
+    assert!(!store.delete_mcp_server("mcp-a").unwrap());
+    assert_eq!(store.list_mcp_servers().unwrap().len(), 1);
+}
+
+#[test]
+fn project_scoped_mcp_rows_cascade_and_reload() {
+    let mut store = SqliteStore::open_in_memory().unwrap();
+    store.create_project(&project("p", 100)).unwrap();
+    let mut server = mcp_server("mcp-p", "repo-tools");
+    server.project_id = Some("p".to_owned());
+    server.transport = McpTransport::Http;
+    server.command.clear();
+    server.args.clear();
+    server.url = "https://mcp.example.test/rpc".to_owned();
+    server.headers = vec![McpEnvEntry {
+        key: "Authorization".to_owned(),
+        value: String::new(),
+        secret_slot: Some("mcp_secret:repo_auth".to_owned()),
+        has_secret: true,
+    }];
+    store.save_mcp_server(&server, 100).unwrap();
+
+    let loaded = store.list_mcp_servers().unwrap();
+    let scoped = loaded.iter().find(|row| row.id == "mcp-p").unwrap();
+    assert_eq!(scoped.project_id.as_deref(), Some("p"));
+    assert_eq!(scoped.transport, McpTransport::Http);
+    assert_eq!(scoped.url, "https://mcp.example.test/rpc");
+    assert!(scoped.headers[0].value.is_empty());
+
+    // Deleting the project cascades its project-scoped server rows.
+    assert!(store.delete_project("p").unwrap());
+    assert!(store
+        .list_mcp_servers()
+        .unwrap()
+        .iter()
+        .all(|row| row.id != "mcp-p"));
 }

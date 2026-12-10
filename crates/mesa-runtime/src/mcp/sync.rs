@@ -1,0 +1,565 @@
+//! Atomic dual-harness MCP config sync.
+//!
+//! Mesa owns only the `mcpServers` entries named in a small sidecar
+//! (`.mesa_managed_mcp.json`), so adding, disabling or deleting a server never
+//! clobbers a manually configured entry or any unrelated top-level key.
+//! Secrets are resolved in daemon memory at sync time and written only to the
+//! harness config that actually consumes them.
+
+use std::collections::{BTreeSet, HashMap};
+use std::fs;
+use std::io::Write;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+
+use mesa_proto::{McpEnvEntry, McpServerConfig, McpTransport, ProjectSummary};
+use serde_json::{json, Map, Value};
+
+/// Antigravity CLI MCP config, relative to the Ubuntu rootfs.
+pub const ANTIGRAVITY_CONFIG_REL: &str = "root/.gemini/config/mcp_config.json";
+
+/// Claude Code CLI MCP config, relative to the Ubuntu rootfs.
+pub const CLAUDE_CONFIG_REL: &str = "root/.claude.json";
+
+/// Sidecar listing the server names Mesa inserted into one target file.
+const MANAGED_FILE: &str = ".mesa_managed_mcp.json";
+
+/// One sync pass' counters; no server name or secret value is included.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SyncReport {
+    pub files_written: usize,
+    pub servers_synced: usize,
+}
+
+impl SyncReport {
+    fn add(&mut self, files: usize, servers: usize) {
+        self.files_written += files;
+        self.servers_synced += servers;
+    }
+}
+
+/// Resolve every referenced vault slot from daemon memory exactly once.
+///
+/// Missing or empty values are simply absent: sync omits that env/header entry
+/// rather than writing a placeholder secret.
+pub fn collect_secrets(
+    servers: &[McpServerConfig],
+    lookup: impl Fn(&str) -> Option<String>,
+) -> HashMap<String, String> {
+    let mut secrets: HashMap<String, String> = HashMap::new();
+    for server in servers {
+        for entry in server.env.iter().chain(server.headers.iter()) {
+            let Some(slot) = entry
+                .secret_slot
+                .as_deref()
+                .map(str::trim)
+                .filter(|slot| !slot.is_empty())
+            else {
+                continue;
+            };
+            if let Some(value) = lookup(slot).filter(|value| !value.is_empty()) {
+                secrets.insert(slot.to_owned(), value);
+            }
+        }
+    }
+    secrets
+}
+
+/// Write enabled servers into both harness configs plus the active project.
+///
+/// * Antigravity: enabled global servers and enabled active-project servers.
+/// * Claude Code: enabled global servers (`oauthAccount`, `projects`, ... kept).
+/// * Active project: enabled project-scoped servers in `<project>/.mcp.json`.
+pub fn sync_all(
+    rootfs: &Path,
+    workspace: &Path,
+    active_project: Option<&ProjectSummary>,
+    servers: &[McpServerConfig],
+    secrets: &HashMap<String, String>,
+) -> Result<SyncReport, String> {
+    let global: Vec<&McpServerConfig> = servers
+        .iter()
+        .filter(|server| server.enabled && server.project_id.is_none())
+        .collect();
+    let project: Vec<&McpServerConfig> = match active_project {
+        Some(active) => servers
+            .iter()
+            .filter(|server| {
+                server.enabled && server.project_id.as_deref() == Some(active.id.as_str())
+            })
+            .collect(),
+        None => Vec::new(),
+    };
+
+    let mut report = SyncReport::default();
+    let mut agy: Vec<&McpServerConfig> = global.clone();
+    agy.extend(project.iter().copied());
+    report.add(
+        sync_target(&rootfs.join(ANTIGRAVITY_CONFIG_REL), &agy, secrets)?,
+        agy.len(),
+    );
+    report.add(
+        sync_target(&rootfs.join(CLAUDE_CONFIG_REL), &global, secrets)?,
+        global.len(),
+    );
+    if let Some(active) = active_project {
+        let target = workspace.join(&active.root_path).join(".mcp.json");
+        report.add(sync_target(&target, &project, secrets)?, project.len());
+    }
+    Ok(report)
+}
+
+/// Merge Mesa's servers into one JSON file, preserving everything else.
+fn sync_target(
+    path: &Path,
+    servers: &[&McpServerConfig],
+    secrets: &HashMap<String, String>,
+) -> Result<usize, String> {
+    let sidecar = sidecar_path(path);
+    let managed = read_managed(&sidecar);
+    if servers.is_empty() && managed.is_empty() {
+        return Ok(0);
+    }
+    let mut document = read_object(path)?;
+    let mut entries = mcp_entries(&document)?;
+    for name in &managed {
+        entries.remove(name);
+    }
+    let mut managed_now: BTreeSet<&str> = BTreeSet::new();
+    for server in servers {
+        entries.insert(server.name.clone(), server_json(*server, secrets)?);
+        managed_now.insert(server.name.as_str());
+    }
+    let object = document
+        .as_object_mut()
+        .ok_or_else(|| "MCP config must be a JSON object".to_owned())?;
+    object.insert("mcpServers".to_owned(), Value::Object(entries));
+    write_json_atomic(path, &document)?;
+    write_managed(&sidecar, &managed_now)?;
+    Ok(1)
+}
+
+/// The existing `mcpServers` object, or an empty one when absent.
+fn mcp_entries(document: &Value) -> Result<Map<String, Value>, String> {
+    match document.get("mcpServers") {
+        None | Some(Value::Null) => Ok(Map::new()),
+        Some(Value::Object(map)) => Ok(map.clone()),
+        Some(_) => Err("mcpServers must be a JSON object".to_owned()),
+    }
+}
+
+/// Build the standard MCP entry for one server.
+fn server_json(
+    server: &McpServerConfig,
+    secrets: &HashMap<String, String>,
+) -> Result<Value, String> {
+    match server.transport {
+        McpTransport::Stdio => stdio_json(server, secrets),
+        McpTransport::Http => http_json(server, secrets),
+    }
+}
+
+fn stdio_json(
+    server: &McpServerConfig,
+    secrets: &HashMap<String, String>,
+) -> Result<Value, String> {
+    let command = server.command.trim();
+    if command.is_empty() {
+        return Err(format!("MCP server '{}' has no command", server.name));
+    }
+    let mut entry = Map::new();
+    entry.insert("type".to_owned(), json!("stdio"));
+    entry.insert("command".to_owned(), json!(command));
+    if !server.args.is_empty() {
+        entry.insert("args".to_owned(), json!(server.args));
+    }
+    let env = entries_json(&server.env, secrets);
+    if !env.is_empty() {
+        entry.insert("env".to_owned(), Value::Object(env));
+    }
+    Ok(Value::Object(entry))
+}
+
+fn http_json(
+    server: &McpServerConfig,
+    secrets: &HashMap<String, String>,
+) -> Result<Value, String> {
+    let url = server.url.trim();
+    if url.is_empty() {
+        return Err(format!("MCP server '{}' has no URL", server.name));
+    }
+    let mut entry = Map::new();
+    entry.insert("type".to_owned(), json!("http"));
+    entry.insert("url".to_owned(), json!(url));
+    let headers = entries_json(&server.headers, secrets);
+    if !headers.is_empty() {
+        entry.insert("headers".to_owned(), Value::Object(headers));
+    }
+    Ok(Value::Object(entry))
+}
+
+/// Env/header map with literal values and resolved vault secrets.
+///
+/// A secret slot never falls back to the stored `value` field: an unresolved
+/// slot is omitted entirely.
+fn entries_json(entries: &[McpEnvEntry], secrets: &HashMap<String, String>) -> Map<String, Value> {
+    let mut out = Map::new();
+    for entry in entries {
+        let key = entry.key.trim();
+        if key.is_empty() {
+            continue;
+        }
+        let value = match entry
+            .secret_slot
+            .as_deref()
+            .map(str::trim)
+            .filter(|slot| !slot.is_empty())
+        {
+            Some(slot) => match secrets.get(slot) {
+                Some(secret) if !secret.is_empty() => secret.clone(),
+                _ => continue,
+            },
+            None => entry.value.clone(),
+        };
+        out.insert(key.to_owned(), Value::String(value));
+    }
+    out
+}
+
+/// Sidecar path next to one target file (`<dir>/.mesa_managed_mcp.json`).
+fn sidecar_path(target: &Path) -> PathBuf {
+    let parent = target.parent().unwrap_or_else(|| Path::new("."));
+    parent.join(MANAGED_FILE)
+}
+
+/// Read the managed names, tolerating a missing or malformed sidecar.
+fn read_managed(path: &Path) -> BTreeSet<String> {
+    let Ok(bytes) = fs::read(path) else {
+        return BTreeSet::new();
+    };
+    let Ok(value) = serde_json::from_slice::<Value>(&bytes) else {
+        return BTreeSet::new();
+    };
+    let items: &[Value] = match &value {
+        Value::Array(items) => items,
+        Value::Object(map) => match map.get("servers").and_then(Value::as_array) {
+            Some(items) => items,
+            None => return BTreeSet::new(),
+        },
+        _ => return BTreeSet::new(),
+    };
+    items
+        .iter()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect()
+}
+
+fn write_managed(path: &Path, servers: &BTreeSet<&str>) -> Result<(), String> {
+    write_json_atomic(path, &json!({"servers": servers}))
+}
+
+/// Load one config object, or an empty object when the file is absent.
+fn read_object(path: &Path) -> Result<Value, String> {
+    match fs::read(path) {
+        Ok(bytes) => {
+            let value: Value = serde_json::from_slice(&bytes)
+                .map_err(|err| format!("{} is not valid JSON: {err}", path.display()))?;
+            if value.is_object() {
+                Ok(value)
+            } else {
+                Err(format!("{} must contain a JSON object", path.display()))
+            }
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Value::Object(Map::new())),
+        Err(err) => Err(format!("cannot read {}: {err}", path.display())),
+    }
+}
+
+/// Write `<path>.tmp`, flush it, then rename over the target.
+fn write_json_atomic(path: &Path, value: &Value) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|err| format!("cannot create {}: {err}", parent.display()))?;
+    }
+    let mut body = serde_json::to_vec_pretty(value)
+        .map_err(|err| err.to_string())?;
+    body.push(b'\n');
+    let tmp = path.with_file_name(tmp_name(path));
+    if let Err(err) = write_tmp(&tmp, &body) {
+        let _ = fs::remove_file(&tmp);
+        return Err(err);
+    }
+    fs::rename(&tmp, path).map_err(|err| {
+        let _ = fs::remove_file(&tmp);
+        format!("cannot replace {}: {err}", path.display())
+    })
+}
+
+/// Write one already-serialized body to a mode-0600 temp file.
+fn write_tmp(path: &Path, body: &[u8]) -> Result<(), String> {
+    let mut file = fs::File::create(path)
+        .map_err(|err| format!("cannot write {}: {err}", path.display()))?;
+    file.set_permissions(fs::Permissions::from_mode(0o600))
+        .map_err(|err| format!("cannot secure {}: {err}", path.display()))?;
+    file.write_all(body)
+        .map_err(|err| format!("cannot write {}: {err}", path.display()))?;
+    file.sync_all()
+        .map_err(|err| format!("cannot flush {}: {err}", path.display()))
+}
+
+fn tmp_name(path: &Path) -> String {
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("mcp.json");
+    format!("{name}.tmp")
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::path::{Path, PathBuf};
+
+    use mesa_proto::{McpEnvEntry, McpServerConfig, McpTransport, ProjectSummary};
+    use serde_json::{json, Value};
+
+    use super::{collect_secrets, sync_all};
+
+    fn secret_entry(key: &str, slot: &str) -> McpEnvEntry {
+        McpEnvEntry {
+            key: key.to_owned(),
+            value: String::new(),
+            secret_slot: Some(slot.to_owned()),
+            has_secret: true,
+        }
+    }
+
+    fn plain_entry(key: &str, value: &str) -> McpEnvEntry {
+        McpEnvEntry {
+            key: key.to_owned(),
+            value: value.to_owned(),
+            secret_slot: None,
+            has_secret: false,
+        }
+    }
+
+    fn stdio_server(name: &str, project_id: Option<&str>) -> McpServerConfig {
+        McpServerConfig {
+            id: format!("mcp-{name}"),
+            name: name.to_owned(),
+            transport: McpTransport::Stdio,
+            command: "/usr/bin/node".to_owned(),
+            args: vec!["server.js".to_owned()],
+            url: String::new(),
+            env: vec![
+                plain_entry("LOG_LEVEL", "info"),
+                secret_entry("API_TOKEN", "mcp_secret:fs_token"),
+            ],
+            headers: Vec::new(),
+            enabled: true,
+            builtin: false,
+            project_id: project_id.map(str::to_owned),
+        }
+    }
+
+    fn project() -> ProjectSummary {
+        ProjectSummary {
+            id: "proj-1".to_owned(),
+            name: "Mesa".to_owned(),
+            root_path: "mesa".to_owned(),
+            git_remote: String::new(),
+            default_branch: "main".to_owned(),
+            created_at_ms: 1,
+            last_opened_at_ms: 1,
+        }
+    }
+
+    fn write(path: &Path, value: Value) {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)
+                .expect("config dir");
+        }
+        fs::write(path, value.to_string()).expect("seed config");
+    }
+
+    fn read(path: &Path) -> Value {
+        serde_json::from_slice(&fs::read(path).expect("config exists"))
+            .expect("config json")
+    }
+
+    fn roots(dir: &Path) -> (PathBuf, PathBuf) {
+        (dir.join("rootfs"), dir.join("workspace"))
+    }
+
+    #[test]
+    fn sync_preserves_unrelated_keys_and_user_mcp_entries() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let (rootfs, workspace) = roots(temp.path());
+        fs::create_dir_all(workspace.join("mesa"))
+            .expect("workspace");
+        let agy_path = rootfs.join("root/.gemini/config/mcp_config.json");
+        let claude_path = rootfs.join("root/.claude.json");
+        write(
+            &agy_path,
+            json!({
+                "theme": "dark",
+                "customKey": {"keep": true},
+                "mcpServers": {"user-defined": {"command": "/usr/bin/user", "args": []}},
+            }),
+        );
+        write(
+            &claude_path,
+            json!({
+                "oauthAccount": {"email": "user@example.test"},
+                "projects": {"/workspace/mesa": {"allowedTools": []}},
+                "theme": "dark",
+                "customKey": 7,
+                "mcpServers": {"manual": {"command": "/usr/bin/manual", "args": ["-x"]}},
+            }),
+        );
+
+        let mut servers = vec![
+            stdio_server("mesa-global", None),
+            stdio_server("mesa-project", Some("proj-1")),
+        ];
+        servers[0].headers.clear();
+        let secrets = collect_secrets(&servers, |slot| {
+            (slot == "mcp_secret:fs_token").then(|| "resolved-token".to_owned())
+        });
+        let report = sync_all(&rootfs, &workspace, Some(&project()), &servers, &secrets)
+            .expect("sync succeeds");
+        assert_eq!(report.files_written, 3);
+
+        let agy = read(&agy_path);
+        assert_eq!(agy["theme"], "dark");
+        assert_eq!(agy["customKey"]["keep"], json!(true));
+        assert_eq!(agy["mcpServers"]["user-defined"]["command"], "/usr/bin/user");
+        assert_eq!(
+            agy["mcpServers"]["mesa-global"]["env"]["API_TOKEN"],
+            "resolved-token"
+        );
+        assert_eq!(
+            agy["mcpServers"]["mesa-project"]["command"],
+            "/usr/bin/node"
+        );
+
+        let claude = read(&claude_path);
+        assert_eq!(claude["oauthAccount"]["email"], "user@example.test");
+        assert_eq!(claude["projects"]["/workspace/mesa"]["allowedTools"], json!([]));
+        assert_eq!(claude["theme"], "dark");
+        assert_eq!(claude["customKey"], 7);
+        assert_eq!(claude["mcpServers"]["manual"]["command"], "/usr/bin/manual");
+        assert_eq!(
+            claude["mcpServers"]["mesa-global"]["env"]["LOG_LEVEL"],
+            "info"
+        );
+        // Claude's global config never carries a project-scoped server.
+        assert!(claude["mcpServers"].get("mesa-project").is_none());
+
+        let project_file = workspace.join("mesa/.mcp.json");
+        let scoped = read(&project_file);
+        assert!(scoped["mcpServers"].get("mesa-project").is_some());
+        assert!(scoped["mcpServers"].get("mesa-global").is_none());
+
+        let raw = fs::read_to_string(&claude_path).expect("claude file");
+        assert!(!raw.contains("raw-secret-value"));
+        assert!(raw.contains("resolved-token"));
+    }
+
+    #[test]
+    fn disabling_and_deleting_removes_only_mesa_managed_entries() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let (rootfs, workspace) = roots(temp.path());
+        fs::create_dir_all(workspace.join("mesa"))
+            .expect("workspace");
+        let claude_path = rootfs.join("root/.claude.json");
+        write(
+            &claude_path,
+            json!({
+                "oauthAccount": {"email": "user@example.test"},
+                "mcpServers": {"manual": {"command": "/usr/bin/manual", "args": []}},
+            }),
+        );
+        let servers = vec![stdio_server("mesa-global", None)];
+        let secrets = collect_secrets(&servers, |_| None);
+        sync_all(&rootfs, &workspace, Some(&project()), &servers, &secrets)
+            .expect("first sync");
+        assert!(read(&claude_path)["mcpServers"]["mesa-global"].is_object());
+
+        // Disabled and deleted servers disappear on the next pass; the manual
+        // entry and unrelated keys survive untouched.
+        let mut disabled = servers;
+        disabled[0].enabled = false;
+        sync_all(&rootfs, &workspace, Some(&project()), &disabled, &secrets)
+            .expect("second sync");
+        let claude = read(&claude_path);
+        assert!(claude["mcpServers"].get("mesa-global").is_none());
+        assert_eq!(claude["mcpServers"]["manual"]["command"], "/usr/bin/manual");
+        assert_eq!(claude["oauthAccount"]["email"], "user@example.test");
+
+        let sidecar = fs::read_to_string(rootfs.join("root/.mesa_managed_mcp.json"))
+            .expect("sidecar exists");
+        assert!(sidecar.contains("\"servers\": []"));
+    }
+
+    #[test]
+    fn project_sync_removes_the_file_entry_but_keeps_other_keys() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let (rootfs, workspace) = roots(temp.path());
+        let project_path = workspace.join("mesa/.mcp.json");
+        write(
+            &project_path,
+            json!({"customKey": "keep", "mcpServers": {"manual": {"url": "http://x"}}}),
+        );
+        let project = project();
+        let servers = vec![stdio_server("mesa-project", Some("proj-1"))];
+        let secrets = collect_secrets(&servers, |_| None);
+        sync_all(&rootfs, &workspace, Some(&project), &servers, &secrets)
+            .expect("project sync");
+        let synced = read(&project_path);
+        assert_eq!(synced["customKey"], "keep");
+        assert_eq!(synced["mcpServers"]["manual"]["url"], "http://x");
+        assert!(synced["mcpServers"]["mesa-project"].is_object());
+
+        sync_all(&rootfs, &workspace, Some(&project), &[], &secrets)
+            .expect("project cleanup");
+        let cleaned = read(&project_path);
+        assert!(cleaned["mcpServers"].get("mesa-project").is_none());
+        assert!(cleaned["mcpServers"].get("manual").is_some());
+        assert_eq!(cleaned["customKey"], "keep");
+    }
+
+    #[test]
+    fn secret_slots_never_fall_back_to_a_stored_value() {
+        let mut server = stdio_server("mesa-global", None);
+        server.env[1].value = "must-not-leak".to_owned();
+        let secrets = collect_secrets(&[server.clone()], |_| None);
+        let temp = tempfile::tempdir().expect("tempdir");
+        let (rootfs, workspace) = roots(temp.path());
+        sync_all(&rootfs, &workspace, None, &[server], &secrets).expect("sync");
+        let raw = fs::read_to_string(rootfs.join("root/.claude.json"))
+            .expect("claude");
+        assert!(!raw.contains("must-not-leak"));
+        let parsed: Value = serde_json::from_str(&raw).expect("json");
+        assert!(parsed["mcpServers"]["mesa-global"]["env"]
+            .get("API_TOKEN")
+            .is_none());
+    }
+
+    #[test]
+    fn malformed_existing_configs_are_never_clobbered() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let (rootfs, workspace) = roots(temp.path());
+        let claude_path = rootfs.join("root/.claude.json");
+        fs::create_dir_all(claude_path.parent().expect("parent"))
+            .expect("root dir");
+        fs::write(&claude_path, "{not json").expect("broken config");
+        let servers = vec![stdio_server("mesa-global", None)];
+        let secrets = std::collections::HashMap::new();
+        let error = sync_all(&rootfs, &workspace, None, &servers, &secrets)
+            .expect_err("broken Json is reported");
+        assert!(error.contains("not valid JSON"));
+        assert_eq!(fs::read_to_string(&claude_path).expect("file"), "{not json");
+    }
+}

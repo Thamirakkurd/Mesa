@@ -189,6 +189,7 @@ impl SqliteStore {
         let providers = self.list_provider_configs_impl()?;
         let projects = self.list_projects_impl()?;
         let active_project_id = self.active_project_id_impl()?;
+        let mcp_servers = self.list_mcp_servers_impl()?;
         let active = match self.active_session_id_impl()? {
             Some(id) if self.get_session_impl(&id)?.is_some() => Some(id),
             _ => None,
@@ -205,6 +206,7 @@ impl SqliteStore {
             providers,
             projects,
             active_project_id,
+            mcp_servers,
         })
     }
 
