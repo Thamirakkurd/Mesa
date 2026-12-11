@@ -150,6 +150,14 @@ fn app_tool_specs() -> Vec<ToolSpec> {
                 "package": {
                     "type": "string",
                     "description": "Optional Android package name used to verify the installed version.",
+                },
+                "replace_on_signature_mismatch": {
+                    "type": "boolean",
+                    "description": "When true and `pm install` returns \
+                                    INSTALL_FAILED_UPDATE_INCOMPATIBLE, uninstall the \
+                                    conflicting package and retry once. Protected \
+                                    packages (Mesa, Shizuku/Shevery, Android system) \
+                                    are refused even when true.",
                 }
             }),
             &["path"],
@@ -170,6 +178,16 @@ fn app_tool_specs() -> Vec<ToolSpec> {
         tool(
             "force_stop",
             "Force-stop an app with `am force-stop`.",
+            json!({
+                "package": {"type": "string", "description": "Android package name."},
+            }),
+            &["package"],
+        ),
+        tool(
+            "uninstall_app",
+            "Uninstall a package over the Shizuku shell. Protected packages \
+             (Mesa itself, Shizuku/Shevery, `com.android.*`, `android`) are \
+             refused in Rust before any shell command runs.",
             json!({
                 "package": {"type": "string", "description": "Android package name."},
             }),
@@ -406,7 +424,7 @@ pub struct PilotServer {
 }
 
 impl PilotServer {
-    /// Server exposing the eighteen built-in tools.
+    /// Server exposing the nineteen built-in tools.
     pub fn new(service: Arc<PilotService>) -> Self {
         Self {
             service,
@@ -543,7 +561,12 @@ impl PilotServer {
     /// Route a tool name to its group implementation.
     async fn dispatch(&self, name: &str, args: &Value, call: &PilotCall) -> ToolOutcome {
         let result = match name {
-            "install_apk" | "launch_app" | "force_stop" | "list_packages" | "watch_logs" => {
+            "install_apk"
+            | "launch_app"
+            | "force_stop"
+            | "uninstall_app"
+            | "list_packages"
+            | "watch_logs" => {
                 self.call_app_tool(name, args, call).await
             }
             "ui_snapshot" | "screenshot" | "capture_burst" => {
@@ -595,6 +618,17 @@ impl PilotServer {
                     .and_then(|package| apps::force_stop_command(&package));
                 self.command_text(call, command).await?
             }
+            "uninstall_app" => {
+                let package = required_str(args, "package")?;
+                let package = package.trim();
+                // Refuse protected packages before any host call; the
+                // command builder repeats the check as defence in depth.
+                if let Some(reason) = mesa_core::pilot_safety::protected_reason(package) {
+                    return Err(format!("refused: {package} is protected ({reason})"));
+                }
+                let command = apps::uninstall_command(package);
+                self.command_text(call, command).await?
+            }
             "list_packages" => {
                 let filter = optional_str(args, "filter");
                 let output = self.service.run(call, "pm list packages").await?;
@@ -627,7 +661,10 @@ impl PilotServer {
     /// The guest path is translated to its host path, the bytes are read here
     /// (bounded), and `pm` only ever sees the shell-owned staging path. The
     /// installed version is then verified with `dumpsys package` when the
-    /// package can be determined.
+    /// package can be determined. On `INSTALL_FAILED_UPDATE_INCOMPATIBLE`
+    /// with `replace_on_signature_mismatch=true`, the conflicting package
+    /// (protected packages refused) is uninstalled and the install retried
+    /// once against the same staging path.
     async fn install_apk_tool(&self, args: &Value, call: &PilotCall) -> Result<String, String> {
         let raw_path = required_str(args, "path")?;
         let guest_path = apps::validate_apk_path(&raw_path)?;
@@ -650,7 +687,11 @@ impl PilotServer {
                 host_path.display()
             ));
         }
-        let output = self
+        let replace = optional_bool(args, "replace_on_signature_mismatch").unwrap_or(false);
+        // A signature-mismatch retry re-streams the same bytes to the same
+        // staging path, so keep a second copy when replace is on.
+        let retry_bytes = replace.then(|| bytes.clone());
+        let mut output = self
             .service
             .run_stdin(
                 call,
@@ -659,11 +700,65 @@ impl PilotServer {
                 rish::INSTALL_TIMEOUT,
             )
             .await?;
+        let mut replaced: Option<String> = None;
+        if !output.ok() && replace && apps::is_update_incompatible(&output.combined()) {
+            let conflicting = optional_str(args, "package")
+                .map(|package| package.trim().to_owned())
+                .filter(|package| !package.is_empty())
+                .or_else(|| apps::parse_incompatible_package(&output.combined()));
+            let Some(pkg) = conflicting else {
+                return Err(format!(
+                    "install_apk failed\n{}\nsignature mismatch, but the conflicting \
+                     package could not be determined; pass package=... to retry",
+                    render_output(&output)
+                ));
+            };
+            if let Some(reason) = mesa_core::pilot_safety::protected_reason(&pkg) {
+                return Err(format!(
+                    "refused: {pkg} is protected ({reason})\ninstall_apk failed\n{}",
+                    render_output(&output)
+                ));
+            }
+            let uninstall = apps::uninstall_command(&pkg)?;
+            let uninstall_output = self.service.run(call, &uninstall).await?;
+            if !uninstall_output.ok() {
+                return Err(format!(
+                    "install_apk failed: could not uninstall conflicting package {pkg}\n{}",
+                    render_output(&uninstall_output)
+                ));
+            }
+            match retry_bytes {
+                Some(retry) => {
+                    output = self
+                        .service
+                        .run_stdin(
+                            call,
+                            apps::install_apk_stdin_command(),
+                            retry,
+                            rish::INSTALL_TIMEOUT,
+                        )
+                        .await?;
+                }
+                None => return Err("install_apk retry lost its APK bytes".to_owned()),
+            }
+            replaced = Some(pkg);
+        }
         let mut text = render_output(&output);
         if !output.ok() {
             // A failed install must not "verify" a pre-existing version:
             // dumpsys would happily report the old build as installed.
-            return Err(format!("install_apk failed\n{text}"));
+            let mut failed = format!("install_apk failed\n{text}");
+            if !replace && apps::is_update_incompatible(&output.combined()) {
+                failed.push_str(
+                    "\nretry with replace_on_signature_mismatch=true or call uninstall_app",
+                );
+            }
+            return Err(failed);
+        }
+        if let Some(pkg) = &replaced {
+            text = format!(
+                "replaced {pkg} (signature mismatch): uninstalled and reinstalled\n{text}"
+            );
         }
         let package = apps::parse_installed_package(
             &output.combined(),
@@ -1269,7 +1364,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn initialize_and_tools_list_expose_the_eighteen_tools() {
+    async fn initialize_and_tools_list_expose_the_nineteen_tools() {
         let (_dir, _service, server, _runner) = server();
         let init = response(
             &server,
@@ -1288,8 +1383,8 @@ mod tests {
 
         let listed = response(&server, r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#).await;
         let tools = listed["result"]["tools"].as_array().expect("tools");
-        assert_eq!(tools.len(), 18);
-        assert_eq!(builtin_tool_specs().len(), 18);
+        assert_eq!(tools.len(), 19);
+        assert_eq!(builtin_tool_specs().len(), 19);
         let names: Vec<&str> = tools
             .iter()
             .filter_map(|tool| tool["name"].as_str())
@@ -1298,6 +1393,7 @@ mod tests {
             "install_apk",
             "launch_app",
             "force_stop",
+            "uninstall_app",
             "list_packages",
             "watch_logs",
             "ui_snapshot",
@@ -1320,6 +1416,14 @@ mod tests {
             assert_eq!(tool["inputSchema"]["type"], "object");
             assert_eq!(tool["inputSchema"]["additionalProperties"], false);
         }
+        let install = tools
+            .iter()
+            .find(|tool| tool["name"] == "install_apk")
+            .expect("install_apk listed");
+        assert_eq!(
+            install["inputSchema"]["properties"]["replace_on_signature_mismatch"]["type"],
+            "boolean"
+        );
     }
 
     #[tokio::test]
@@ -1787,6 +1891,214 @@ mod tests {
             .filter(|call| call.contains("uiautomator dump"))
             .count();
         assert!(dumps >= 2, "polling continued past unavailable dumps: {dumps}");
+    }
+
+    /// Runner whose first stdin install fails with a signature mismatch;
+    /// every later install succeeds. Shell and stdin calls share one
+    /// ordered event log so uninstall-then-reinstall order is checkable.
+    struct SignatureRunner {
+        events: Mutex<Vec<String>>,
+        stdin_attempts: Mutex<usize>,
+    }
+
+    impl SignatureRunner {
+        fn events(&self) -> Vec<String> {
+            self.events.lock().expect("events").clone()
+        }
+    }
+
+    impl RishRunner for SignatureRunner {
+        fn run_shell<'a>(&'a self, cmd: &'a str, _cancel: &'a CancellationToken) -> RishFuture<'a> {
+            Box::pin(async move {
+                self.events.lock().expect("events").push(cmd.to_owned());
+                let stdout: Vec<u8> = if cmd.contains("dumpsys package") {
+                    b"versionName=9.8.7\nversionCode=99 minSdk=24\n".to_vec()
+                } else {
+                    b"Success\n".to_vec()
+                };
+                Ok(RishOutput {
+                    code: 0,
+                    stdout,
+                    stderr: String::new(),
+                })
+            })
+        }
+
+        fn run_shell_stdin<'a>(
+            &'a self,
+            cmd: &'a str,
+            _stdin: Vec<u8>,
+            _timeout: Duration,
+            _cancel: &'a CancellationToken,
+        ) -> RishFuture<'a> {
+            Box::pin(async move {
+                self.events
+                    .lock()
+                    .expect("events")
+                    .push(format!("stdin:{cmd}"));
+                let mut attempts = self.stdin_attempts.lock().expect("attempts");
+                *attempts += 1;
+                if *attempts == 1 {
+                    Ok(RishOutput {
+                        code: 1,
+                        stdout: b"Failure [INSTALL_FAILED_UPDATE_INCOMPATIBLE: Package \
+                                  com.bim.kmlgenerator signatures do not match previously \
+                                  installed version; ignoring!]\n"
+                            .to_vec(),
+                        stderr: String::new(),
+                    })
+                } else {
+                    Ok(RishOutput {
+                        code: 0,
+                        stdout: b"Success\npackage:com.bim.kmlgenerator\n".to_vec(),
+                        stderr: String::new(),
+                    })
+                }
+            })
+        }
+    }
+
+    fn signature_server(dir: &std::path::Path) -> (PilotServer, Arc<SignatureRunner>) {
+        let workspace = dir.join("workspace");
+        std::fs::create_dir_all(&workspace).expect("workspace dir");
+        std::fs::write(workspace.join("app.apk"), b"fake-apk-bytes").expect("apk bytes");
+        let runner = Arc::new(SignatureRunner {
+            events: Mutex::new(Vec::new()),
+            stdin_attempts: Mutex::new(0),
+        });
+        let service = Arc::new(PilotService::with_runner(
+            dir,
+            DEFAULT_APP_ID,
+            runner.clone(),
+        ));
+        (PilotServer::new(service), runner)
+    }
+
+    fn stdin_event_count(events: &[String]) -> usize {
+        events.iter().filter(|event| event.starts_with("stdin:")).count()
+    }
+
+    #[tokio::test]
+    async fn signature_mismatch_without_replace_only_hints() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (server, runner) = signature_server(dir.path());
+        let failed = response(
+            &server,
+            r#"{"jsonrpc":"2.0","id":70,"method":"tools/call","params":{
+                "name":"install_apk","arguments":{"path":"/workspace/app.apk"}}}"#,
+        )
+        .await;
+        assert_eq!(failed["result"]["isError"], true);
+        let text = failed["result"]["content"][0]["text"]
+            .as_str()
+            .expect("text");
+        assert!(text.contains("INSTALL_FAILED_UPDATE_INCOMPATIBLE"), "{text}");
+        assert!(
+            text.contains(
+                "retry with replace_on_signature_mismatch=true or call uninstall_app"
+            ),
+            "{text}"
+        );
+        let events = runner.events();
+        assert!(!events.iter().any(|event| event.contains("uninstall")), "{events:?}");
+        assert_eq!(stdin_event_count(&events), 1, "{events:?}");
+    }
+
+    #[tokio::test]
+    async fn signature_mismatch_with_replace_uninstalls_then_reinstalls() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (server, runner) = signature_server(dir.path());
+        let replaced = response(
+            &server,
+            r#"{"jsonrpc":"2.0","id":71,"method":"tools/call","params":{
+                "name":"install_apk","arguments":{
+                    "path":"/workspace/app.apk",
+                    "replace_on_signature_mismatch":true}}}"#,
+        )
+        .await;
+        assert_eq!(replaced["result"]["isError"], false);
+        let text = replaced["result"]["content"][0]["text"]
+            .as_str()
+            .expect("text");
+        assert!(
+            text.starts_with(
+                "replaced com.bim.kmlgenerator (signature mismatch): \
+                 uninstalled and reinstalled"
+            ),
+            "{text}"
+        );
+        assert!(text.contains("versionName=9.8.7"), "{text}");
+        let events = runner.events();
+        let first_stdin = events
+            .iter()
+            .position(|event| event.starts_with("stdin:"))
+            .expect("first install");
+        let uninstall_command =
+            crate::pilot::apps::uninstall_command("com.bim.kmlgenerator").expect("command");
+        let uninstall = events
+            .iter()
+            .position(|event| event == &uninstall_command)
+            .expect("uninstall ran");
+        let second_stdin = events
+            .iter()
+            .rposition(|event| event.starts_with("stdin:"))
+            .expect("retry install");
+        assert!(first_stdin < uninstall && uninstall < second_stdin, "{events:?}");
+        assert_eq!(stdin_event_count(&events), 2, "{events:?}");
+    }
+
+    #[tokio::test]
+    async fn signature_mismatch_replace_refuses_protected_packages() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (server, runner) = signature_server(dir.path());
+        let refused = response(
+            &server,
+            r#"{"jsonrpc":"2.0","id":72,"method":"tools/call","params":{
+                "name":"install_apk","arguments":{
+                    "path":"/workspace/app.apk",
+                    "package":"com.thamir.mesa.dev",
+                    "replace_on_signature_mismatch":true}}}"#,
+        )
+        .await;
+        assert_eq!(refused["result"]["isError"], true);
+        let text = refused["result"]["content"][0]["text"]
+            .as_str()
+            .expect("text");
+        assert!(text.contains("refused: com.thamir.mesa.dev is protected"), "{text}");
+        let events = runner.events();
+        assert!(!events.iter().any(|event| event.contains("uninstall")), "{events:?}");
+        assert_eq!(stdin_event_count(&events), 1, "{events:?}");
+    }
+
+    #[tokio::test]
+    async fn uninstall_app_refuses_protected_and_runs_pm_uninstall() {
+        let (_dir, _service, server, runner) = server();
+
+        let refused = response(
+            &server,
+            r#"{"jsonrpc":"2.0","id":73,"method":"tools/call","params":{
+                "name":"uninstall_app","arguments":{"package":"com.thamir.mesa.dev"}}}"#,
+        )
+        .await;
+        assert_eq!(refused["result"]["isError"], true);
+        let text = refused["result"]["content"][0]["text"]
+            .as_str()
+            .expect("text");
+        assert!(text.contains("refused: com.thamir.mesa.dev is protected"), "{text}");
+        // Refused before any host call.
+        assert!(runner.calls().is_empty());
+        assert!(runner.stdin_calls().is_empty());
+
+        let uninstalled = response(
+            &server,
+            r#"{"jsonrpc":"2.0","id":74,"method":"tools/call","params":{
+                "name":"uninstall_app","arguments":{"package":"com.bim.kmlgenerator"}}}"#,
+        )
+        .await;
+        assert_eq!(uninstalled["result"]["isError"], false);
+        let uninstall_command =
+            crate::pilot::apps::uninstall_command("com.bim.kmlgenerator").expect("command");
+        assert!(runner.calls().iter().any(|call| call == &uninstall_command));
     }
 
     struct BlockingRunner;

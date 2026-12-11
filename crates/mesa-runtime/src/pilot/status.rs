@@ -125,6 +125,10 @@ pub fn step_label(tool: &str, args: &Value) -> String {
             Some(package) => format!("Pilot: Force-stopping {package}"),
             None => "Pilot: Force-stopping app".to_owned(),
         },
+        "uninstall_app" => match package_arg(args) {
+            Some(package) => format!("Pilot: Uninstalling {package}"),
+            None => "Pilot: Uninstalling app".to_owned(),
+        },
         "list_packages" => "Pilot: Listing packages".to_owned(),
         "watch_logs" => "Pilot: Reading logcat".to_owned(),
         "ui_snapshot" => "Pilot: Reading screen".to_owned(),
@@ -195,6 +199,11 @@ mod tests {
             step_label("force_stop", &json!({"package": "com.example.app"})),
             "Pilot: Force-stopping com.example.app"
         );
+        assert_eq!(
+            step_label("uninstall_app", &json!({"package": "com.example.app"})),
+            "Pilot: Uninstalling com.example.app"
+        );
+        assert_eq!(step_label("uninstall_app", &json!({})), "Pilot: Uninstalling app");
         assert_eq!(
             step_label("list_packages", &json!({})),
             "Pilot: Listing packages"
@@ -320,6 +329,7 @@ mod tests {
             "return_to_mesa",
             "type_text",
             "force_stop",
+            "uninstall_app",
         ] {
             assert!(
                 !leaves_mesa(tool, &json!({"package": "com.example.app"}), app_id),

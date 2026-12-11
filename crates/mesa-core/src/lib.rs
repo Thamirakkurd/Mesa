@@ -10,6 +10,7 @@ mod conversation;
 mod error;
 mod export;
 mod ids;
+pub mod pilot_safety;
 mod pricing;
 mod proc_event;
 mod run;

@@ -1,5 +1,7 @@
 //! App lifecycle and log tools (`pm`, `am`, `monkey`, `logcat`) via `rish`.
 
+use mesa_core::pilot_safety;
+
 use super::input::shell_quote;
 use super::rish::RishOutput;
 
@@ -101,6 +103,47 @@ pub fn install_staged_command() -> &'static str {
         "pm install -r -t /data/local/tmp/mesa-pilot-install.apk; ",
         "rc=$?; rm -f /data/local/tmp/mesa-pilot-install.apk; exit $rc"
     )
+}
+
+/// Whether `pm install` output reports a signing-certificate clash.
+pub fn is_update_incompatible(output: &str) -> bool {
+    output.contains("INSTALL_FAILED_UPDATE_INCOMPATIBLE")
+}
+
+/// Conflicting package named by an incompatible-install failure.
+///
+/// Handles the shapes `pm` prints, e.g. `Package <pkg> signatures do not
+/// match ...` and `Existing package <pkg> ...`; anything else is `None`.
+pub fn parse_incompatible_package(output: &str) -> Option<String> {
+    let tokens: Vec<&str> = output.split_whitespace().collect();
+    for pair in tokens.windows(2) {
+        let marker = pair[0].trim_matches(|ch| matches!(ch, '[' | ']' | '(' | ')' | ',' | ';'));
+        if !marker.eq_ignore_ascii_case("package") {
+            continue;
+        }
+        let candidate = pair[1]
+            .trim_matches(|ch| matches!(ch, '[' | ']' | '(' | ')' | ',' | ';' | ':' | '"' | '\''));
+        if valid_package(candidate) {
+            return Some(candidate.to_owned());
+        }
+    }
+    None
+}
+
+/// Uninstall command for `<package>` after validation and the blocklist.
+///
+/// Protected packages (Mesa itself, Shizuku/Shevery, Android system) are
+/// refused here as well as at the MCP layer, so no caller can build an
+/// uninstall command for them.
+pub fn uninstall_command(package: &str) -> Result<String, String> {
+    let package = package.trim();
+    if let Some(reason) = pilot_safety::protected_reason(package) {
+        return Err(format!("refused: {package} is protected ({reason})"));
+    }
+    if !super::rish::valid_app_id(package) {
+        return Err(format!("invalid package name: {package}"));
+    }
+    Ok(format!("pm uninstall {}", shell_quote(package)))
 }
 
 /// `dumpsys package <pkg> | grep -E "versionName|versionCode"` after validation.
@@ -299,11 +342,13 @@ pub fn log_output(output: &RishOutput) -> String {
 mod tests {
     use super::{
         bounded_log, dumpsys_package_command, force_stop_command, install_apk_stdin_command,
-        install_staged_command, launch_app_command, log_output, parse_dumpsys_version,
-        parse_installed_package, parse_packages, parse_resumed_activity, return_to_mesa_command,
-        return_to_mesa_component, valid_package, validate_apk_path, watch_logs_command,
+        install_staged_command, is_update_incompatible, launch_app_command, log_output,
+        parse_dumpsys_version, parse_incompatible_package, parse_installed_package,
+        parse_packages, parse_resumed_activity, return_to_mesa_command, return_to_mesa_component,
+        uninstall_command, valid_package, validate_apk_path, watch_logs_command,
         CURRENT_ACTIVITY_COMMAND, MAX_LOG_BYTES,
     };
+    use crate::pilot::input::shell_quote;
     use crate::pilot::rish::RishOutput;
 
     #[test]
@@ -438,6 +483,50 @@ mod tests {
         );
         assert!(valid_package("com.thamir.mesa.dev"));
         assert!(!valid_package("com.thamir.mesa;id"));
+    }
+
+    #[test]
+    fn incompatible_detection_and_package_parsing() {
+        let failure = "Failure [INSTALL_FAILED_UPDATE_INCOMPATIBLE: Package \
+                       com.bim.kmlgenerator signatures do not match previously \
+                       installed version; ignoring!]";
+        assert!(is_update_incompatible(failure));
+        assert!(!is_update_incompatible("Success"));
+        assert!(!is_update_incompatible(""));
+        assert_eq!(parse_incompatible_package(failure), Some("com.bim.kmlgenerator".to_owned()));
+        assert_eq!(
+            parse_incompatible_package(
+                "INSTALL_FAILED_UPDATE_INCOMPATIBLE: Existing package \
+                 com.example.app has a different signature"
+            ),
+            Some("com.example.app".to_owned())
+        );
+        assert_eq!(parse_incompatible_package("INSTALL_FAILED_OTHER"), None);
+        assert_eq!(parse_incompatible_package(""), None);
+    }
+
+    #[test]
+    fn uninstall_command_validates_and_refuses_protected_packages() {
+        let expected = format!("pm {} {}", "uninstall", shell_quote("com.bim.kmlgenerator"));
+        assert_eq!(uninstall_command("com.bim.kmlgenerator"), Ok(expected.clone()));
+        assert_eq!(uninstall_command("  com.bim.kmlgenerator  "), Ok(expected));
+        for pkg in [
+            "com.thamir.mesa",
+            "com.thamir.mesa.dev",
+            "moe.shizuku.privileged.api",
+            "xyz.shevery.manager",
+            "com.android.settings",
+            "android",
+        ] {
+            let err = uninstall_command(pkg).expect_err("protected package refused");
+            assert!(
+                err.starts_with(&format!("refused: {pkg} is protected (")),
+                "{pkg}: {err}"
+            );
+        }
+        assert!(uninstall_command("bad package").is_err());
+        assert!(uninstall_command("com.example.app; rm -rf /").is_err());
+        assert!(uninstall_command("").is_err());
     }
 
     #[test]
