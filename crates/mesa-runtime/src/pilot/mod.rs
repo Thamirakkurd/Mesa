@@ -29,6 +29,7 @@ use std::time::Duration;
 use mesa_proto::ShizukuStatus;
 use tokio_util::sync::CancellationToken;
 
+use self::framing::PilotError;
 use self::rish::{HostRishRunner, RishOutput, RishRunner};
 use self::ui_tree::UiElement;
 
@@ -96,6 +97,15 @@ pub struct PilotService {
     status_sink: Mutex<Option<StatusSink>>,
     /// Direct host-request sink used for overlay hide/show around captures.
     host_sink: Mutex<Option<HostRequestSink>>,
+    /// Mirrored host lifecycle flags `(fgs_active, ui_foreground)`, each
+    /// `None` until the first host report. Wrapped in `Arc` so the
+    /// persistent runner's host-state getter closure (installed in
+    /// [`Self::new`]) reads the same cell the session writes — that
+    /// getter is how runner failures gain real values before `render()`,
+    /// because the `RishRunner` trait reports errors as `String`s and
+    /// changing that channel would touch every runner and mock.
+    /// [`Self::annotate`] covers structured errors at this layer.
+    host_state: Arc<Mutex<(Option<bool>, Option<bool>)>>,
     /// Records of dispatched tools that left Mesa for another app,
     /// tagged by the owning generation (assistant message id) when the
     /// caller knows it, plus one untagged slot for the harness/bridge
@@ -120,13 +130,30 @@ impl PilotService {
     /// can warm it while Mesa is still foregrounded and every later command
     /// (including after Mesa backgrounds) reuses the connected shell.
     pub fn new(data_dir: &Path, app_id: &str) -> Self {
-        let runner: Arc<dyn RishRunner> =
+        let host_state = Arc::new(Mutex::new((None, None)));
+        let runner =
             Arc::new(persistent::PersistentRishRunner::new(rish::rish_path(data_dir)));
-        Self::with_runner(data_dir, app_id, runner)
+        {
+            let cell = Arc::clone(&host_state);
+            runner.set_host_state_source(Arc::new(move || {
+                *cell.lock().unwrap_or_else(PoisonError::into_inner)
+            }));
+        }
+        Self::build(data_dir, app_id, runner, host_state)
     }
 
     /// Service with an injected runner (host tests use a mock).
     pub fn with_runner(data_dir: &Path, app_id: &str, runner: Arc<dyn RishRunner>) -> Self {
+        Self::build(data_dir, app_id, runner, Arc::new(Mutex::new((None, None))))
+    }
+
+    /// Shared constructor behind [`Self::new`] and [`Self::with_runner`].
+    fn build(
+        data_dir: &Path,
+        app_id: &str,
+        runner: Arc<dyn RishRunner>,
+        host_state: Arc<Mutex<(Option<bool>, Option<bool>)>>,
+    ) -> Self {
         if let Err(err) = rish::ensure_shizuku_files(data_dir, app_id) {
             log::warn!("could not prepare the Shizuku bridge: {err}");
         }
@@ -147,8 +174,58 @@ impl PilotService {
             default_repo: Mutex::new(String::new()),
             status_sink: Mutex::new(None),
             host_sink: Mutex::new(None),
+            host_state,
             left_mesa: Mutex::new(LeftMesaState::default()),
         }
+    }
+
+    /// Mirror the latest host lifecycle flags for error diagnostics.
+    ///
+    /// Accepts plain booleans (the `HostStatus` fields) or `Option<bool>`
+    /// (`None` marks the value unknown again).
+    pub fn set_host_state(
+        &self,
+        fgs_active: impl Into<Option<bool>>,
+        ui_foreground: impl Into<Option<bool>>,
+    ) {
+        *self.host_state.lock().unwrap_or_else(PoisonError::into_inner) =
+            (fgs_active.into(), ui_foreground.into());
+    }
+
+    /// Current `(fgs_active, ui_foreground)` mirror; `None` = unreported.
+    pub fn host_state(&self) -> (Option<bool>, Option<bool>) {
+        *self.host_state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Fill `err`'s unknown foreground flags from the mirror and render.
+    ///
+    /// Persistent-runner failures are already annotated at the runner
+    /// (see the `host_state` field docs); this covers structured errors
+    /// reaching the service layer directly.
+    pub fn annotate(&self, err: PilotError) -> String {
+        let (fgs, ui_fg) = self.host_state();
+        err.with_host_state(fgs, ui_fg).render()
+    }
+
+    /// Fill still-unknown flags inside an already-rendered error text.
+    fn fill_host_state_text(&self, rendered: String) -> String {
+        let (fgs, ui_fg) = self.host_state();
+        let mut out = rendered;
+        if let Some(active) = fgs {
+            out = out.replacen("fgs=unknown", if active { "fgs=on" } else { "fgs=off" }, 1);
+        }
+        if let Some(foreground) = ui_fg {
+            out = out.replacen(
+                "mesa=unknown",
+                if foreground {
+                    "mesa=foreground"
+                } else {
+                    "mesa=background"
+                },
+                1,
+            );
+        }
+        out
     }
 
     /// App-private root shared with the daemon.
@@ -546,13 +623,17 @@ impl PilotService {
     }
 
     /// Map a runner failure for tool results: a structured
-    /// [`framing::PilotError::render`] text passes through unchanged,
+    /// [`framing::PilotError::render`] text passes through (with any
+    /// still-unknown foreground flags filled from the host mirror),
     /// otherwise the runner's latest rendered failure wins when known.
     fn map_runner_error(&self, err: String) -> String {
         if err.starts_with("mesa-pilot ") {
-            return err;
+            return self.fill_host_state_text(err);
         }
-        self.runner.last_error().unwrap_or(err)
+        match self.runner.last_error() {
+            Some(rendered) => self.fill_host_state_text(rendered),
+            None => err,
+        }
     }
 
     /// Hide the pilot progress overlay for the duration of a capture.
@@ -890,6 +971,52 @@ mod tests {
             .await
             .expect_err("plain runners cannot pipe stdin");
         assert_eq!(err, "stdin unsupported");
+    }
+
+    #[test]
+    fn annotate_and_error_text_fill_host_state_once_set() {
+        use super::framing::{PilotError, PilotPhase};
+        let dir = tempdir().expect("tempdir");
+        let service = PilotService::with_runner(dir.path(), DEFAULT_APP_ID, Arc::new(SlowRunner));
+        assert_eq!(service.host_state(), (None, None));
+        let err = PilotError {
+            phase: PilotPhase::CommandTimeout,
+            elapsed_ms: 42,
+            fgs_active: None,
+            ui_foreground: None,
+            stderr_tail: "slow".to_owned(),
+            detail: "command timed out".to_owned(),
+        };
+        let rendered = service.annotate(err.clone());
+        assert!(rendered.contains("(fgs=unknown, mesa=unknown)"), "{rendered}");
+
+        service.set_host_state(true, false);
+        assert_eq!(service.host_state(), (Some(true), Some(false)));
+        let rendered = service.annotate(err);
+        assert!(rendered.contains("(fgs=on, mesa=background)"), "{rendered}");
+        let mapped = service.map_runner_error(
+            "mesa-pilot command_timeout after 42ms (fgs=unknown, mesa=unknown): \
+             command timed out\nstderr: slow"
+                .to_owned(),
+        );
+        assert!(mapped.contains("(fgs=on, mesa=background)"), "{mapped}");
+
+        // Option values round-trip too, and known structured values win.
+        service.set_host_state(Some(false), Some(true));
+        assert_eq!(service.host_state(), (Some(false), Some(true)));
+        let known = PilotError {
+            fgs_active: Some(true),
+            ui_foreground: Some(false),
+            ..PilotError {
+                phase: PilotPhase::Spawn,
+                elapsed_ms: 1,
+                fgs_active: None,
+                ui_foreground: None,
+                stderr_tail: String::new(),
+                detail: "spawn failed".to_owned(),
+            }
+        };
+        assert!(service.annotate(known).contains("(fgs=on, mesa=background)"));
     }
 
     #[test]

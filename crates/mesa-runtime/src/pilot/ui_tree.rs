@@ -63,9 +63,14 @@ impl UiElement {
 }
 
 /// Host command that dumps the hierarchy and echoes it back over `rish`.
+///
+/// The stale dump is removed first and the device-side `timeout 6`
+/// bounds an `uiautomator` that never reaches idle on animated apps;
+/// the `&&` before `cat` means a failed/timed-out dump can never
+/// return a previous snapshot's XML.
 pub const UI_DUMP_COMMAND: &str = concat!(
-    "uiautomator dump /data/local/tmp/mesa_ui.xml >/dev/null 2>&1; ",
-    "cat /data/local/tmp/mesa_ui.xml",
+    "rm -f /data/local/tmp/mesa_ui.xml; timeout 6 uiautomator dump ",
+    "/data/local/tmp/mesa_ui.xml >/dev/null 2>&1 && cat /data/local/tmp/mesa_ui.xml",
 );
 
 /// Longest label kept in the compact rendered snapshot.
@@ -414,8 +419,11 @@ mod tests {
         assert!(lines[1].contains("focused"));
         assert!(lines[2].contains("\"Zero\""));
         assert!(!rendered.contains("FrameLayout"));
-        assert!(UI_DUMP_COMMAND.contains("uiautomator dump"));
-        assert!(UI_DUMP_COMMAND.contains("/data/local/tmp/mesa_ui.xml"));
+        assert_eq!(
+            UI_DUMP_COMMAND,
+            "rm -f /data/local/tmp/mesa_ui.xml; timeout 6 uiautomator dump \
+             /data/local/tmp/mesa_ui.xml >/dev/null 2>&1 && cat /data/local/tmp/mesa_ui.xml"
+        );
     }
 
     #[test]

@@ -85,6 +85,18 @@ impl Session {
         }
     }
 
+    /// Re-mirror the latest host lifecycle flags into pilot diagnostics.
+    ///
+    /// `Shared::set_host_status` already mirrors at report time; the
+    /// session health tick calls this too so the pilot cell provably
+    /// tracks the snapshot the HUD is publishing.
+    pub(super) fn sync_pilot_host_state(&self) {
+        let host = self.shared.host_status();
+        self.shared
+            .pilot()
+            .set_host_state(host.fgs_active, host.ui_foreground);
+    }
+
     /// Finish-of-turn pilot bookkeeping, exactly once per finalize.
     ///
     /// Always clears the host notification/pill (a screenshot-only turn
@@ -238,6 +250,44 @@ mod tests {
     use crate::session::Session;
     use crate::shared::Shared;
     use crate::transport::RecordingTransport;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn host_status_report_mirrors_into_pilot_diagnostics() {
+        use crate::host::HostStatus;
+        use crate::pilot::framing::{PilotError, PilotPhase};
+
+        let transport = Arc::new(RecordingTransport::new());
+        let dir = tempfile::tempdir().expect("tempdir");
+        let shared = Arc::new(Shared::new(transport.clone(), dir.path().to_path_buf()));
+        let (writer_tx, writer_rx) = std_mpsc::channel();
+        drop(writer_rx);
+        let (outbound_tx, _outbound_rx) = mpsc::channel(64);
+        let session = Session::new(shared.clone(), writer_tx, outbound_tx);
+        assert_eq!(shared.pilot().host_state(), (None, None));
+
+        // The report path (`nativeReportHostStatus` -> daemon -> shared)
+        // mirrors immediately; the session tick re-asserts the same values.
+        shared.set_host_status(HostStatus {
+            ui_foreground: false,
+            battery_exempt: true,
+            fgs_active: true,
+        });
+        assert_eq!(shared.pilot().host_state(), (Some(true), Some(false)));
+        let health = session.build_health();
+        assert!(health.fgs_active);
+        assert!(!health.ui_foreground);
+        assert_eq!(shared.pilot().host_state(), (Some(true), Some(false)));
+
+        let rendered = shared.pilot().annotate(PilotError {
+            phase: PilotPhase::CommandTimeout,
+            elapsed_ms: 7,
+            fgs_active: None,
+            ui_foreground: None,
+            stderr_tail: String::new(),
+            detail: "command timed out".to_owned(),
+        });
+        assert!(rendered.contains("(fgs=on, mesa=background)"), "{rendered}");
+    }
 
     fn pilot_clears(transport: &RecordingTransport) -> usize {
         transport

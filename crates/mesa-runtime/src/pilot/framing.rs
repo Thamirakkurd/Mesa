@@ -182,6 +182,22 @@ pub struct PilotError {
 }
 
 impl PilotError {
+    /// Fill any unknown foreground flags from the host mirror, keeping
+    /// values already known at the failure site.
+    pub fn with_host_state(
+        mut self,
+        fgs_active: Option<bool>,
+        ui_foreground: Option<bool>,
+    ) -> Self {
+        if self.fgs_active.is_none() {
+            self.fgs_active = fgs_active;
+        }
+        if self.ui_foreground.is_none() {
+            self.ui_foreground = ui_foreground;
+        }
+        self
+    }
+
     /// Render one compact diagnostics block naming the exact phase,
     /// elapsed time, foreground state and the capped stderr tail.
     pub fn render(&self) -> String {
@@ -378,7 +394,6 @@ mod tests {
             "mesa-pilot command_timeout after 1234ms \
              (fgs=on, mesa=background): command timed out\nstderr: boom"
         );
-        assert!(!rendered.to_ascii_lowercase().contains("battery"));
 
         let mut unknown = sample_error();
         unknown.phase = PilotPhase::Spawn;
@@ -393,6 +408,19 @@ mod tests {
         foreground.ui_foreground = Some(true);
         let rendered = foreground.render();
         assert!(rendered.contains("(fgs=off, mesa=foreground)"));
+    }
+
+    #[test]
+    fn with_host_state_fills_only_unknown_flags() {
+        let filled = sample_error().with_host_state(Some(false), Some(true));
+        assert_eq!(filled.fgs_active, Some(true), "known values are kept");
+        assert_eq!(filled.ui_foreground, Some(false));
+        let mut unknown = sample_error();
+        unknown.fgs_active = None;
+        unknown.ui_foreground = None;
+        let filled = unknown.with_host_state(Some(true), Some(false));
+        let rendered = filled.render();
+        assert!(rendered.contains("(fgs=on, mesa=background)"), "{rendered}");
     }
 
     #[test]

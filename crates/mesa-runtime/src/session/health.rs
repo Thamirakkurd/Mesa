@@ -57,6 +57,7 @@ impl Session {
 
     /// Build one compact HUD snapshot from the latest scan and host state.
     pub(super) fn build_health(&self) -> ProcHealth {
+        self.sync_pilot_host_state();
         let host = self.shared.host_status();
         let os_reason = self.shared.last_os_exit();
         let shell = self.shell.as_ref();

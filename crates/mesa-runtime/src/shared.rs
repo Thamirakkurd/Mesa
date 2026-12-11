@@ -112,8 +112,15 @@ impl Shared {
     }
 
     /// Replace the host lifecycle snapshot.
+    ///
+    /// This is the single chokepoint for host reports (`nativeReportHostStatus`
+    /// reaches it via `Daemon::report_host_status`), so the pilot mirror is
+    /// updated here immediately — rendered pilot errors then name the real
+    /// fgs/foreground values without waiting for the session health tick.
     pub fn set_host_status(&self, status: HostStatus) {
         *self.host.lock().unwrap_or_else(PoisonError::into_inner) = status;
+        self.pilot
+            .set_host_state(status.fgs_active, status.ui_foreground);
     }
 
     /// Clone of the configured shell launcher, if one has been installed.

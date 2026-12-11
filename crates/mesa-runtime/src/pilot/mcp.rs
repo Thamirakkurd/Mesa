@@ -36,6 +36,8 @@ const MAX_COMMAND_BYTES: usize = 2 * 1024;
 const DEFAULT_WAIT_TIMEOUT_SEC: u32 = 10;
 /// Poll interval for `wait_for_ui` while the deadline has not passed.
 const WAIT_POLL_INTERVAL: Duration = Duration::from_millis(700);
+/// Host-side bound for one `ui_snapshot` dump (device `timeout 6` inside).
+const UI_SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// One MCP tool contract.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -748,12 +750,27 @@ impl PilotServer {
                 loop {
                     // Bound each dump by the remaining wait so `rish`
                     // latency cannot overrun `timeout_sec` by a full dump.
+                    // An unavailable dump (animations starving
+                    // `uiautomator` idle, exit 124 / command timeout)
+                    // counts as "not yet visible" and polling continues
+                    // until the deadline instead of erroring early.
                     let remaining = deadline.saturating_duration_since(Instant::now());
-                    let output = self
+                    let elements = match self
                         .service
                         .run_with_timeout(call, ui_tree::UI_DUMP_COMMAND, remaining)
-                        .await?;
-                    let elements = ui_tree::parse_ui_xml(&output.stdout_text());
+                        .await
+                    {
+                        Ok(output) => {
+                            let xml = output.stdout_text();
+                            if ui_dump_unavailable(output.code, &xml) {
+                                Vec::new()
+                            } else {
+                                ui_tree::parse_ui_xml(&xml)
+                            }
+                        }
+                        Err(err) if is_pilot_command_timeout(&err) => Vec::new(),
+                        Err(err) => return Err(err),
+                    };
                     if let Some(element) = ui_tree::find_element(&elements, &needle) {
                         let line = ui_tree::render_element(element);
                         self.service.cache_snapshot(elements);
@@ -851,8 +868,35 @@ impl PilotServer {
     ) -> Result<ToolOutcome, String> {
         match name {
             "ui_snapshot" => {
-                let output = self.service.run(call, ui_tree::UI_DUMP_COMMAND).await?;
-                let elements = ui_tree::parse_ui_xml(&output.stdout_text());
+                // Bounded host-side at 10s over the device-side
+                // `timeout 6` dump: an app whose animations keep
+                // `uiautomator` from reaching idle yields exit 124 (or a
+                // command-timeout error), which is a non-fatal notice —
+                // the cached snapshot is kept and inspection continues
+                // via screenshot/capture_burst.
+                let started = Instant::now();
+                let output = match self
+                    .service
+                    .run_with_timeout(call, ui_tree::UI_DUMP_COMMAND, UI_SNAPSHOT_TIMEOUT)
+                    .await
+                {
+                    Ok(output) => output,
+                    Err(err) if is_pilot_command_timeout(&err) => {
+                        return Ok(ToolOutcome::text(ui_dump_unavailable_notice(
+                            124,
+                            elapsed_ms(started),
+                        )));
+                    }
+                    Err(err) => return Err(err),
+                };
+                let xml = output.stdout_text();
+                if ui_dump_unavailable(output.code, &xml) {
+                    return Ok(ToolOutcome::text(ui_dump_unavailable_notice(
+                        output.code,
+                        elapsed_ms(started),
+                    )));
+                }
+                let elements = ui_tree::parse_ui_xml(&xml);
                 if elements.is_empty() {
                     let detail = apps::bounded_log(output.combined().trim(), 4000);
                     return Ok(ToolOutcome::text(format!(
@@ -1066,6 +1110,33 @@ fn optional_bool(args: &Value, key: &str) -> Option<bool> {
     args.get(key).and_then(Value::as_bool)
 }
 
+/// Whether a `uiautomator dump` result is the unavailable case: a
+/// non-zero exit (124/137 from a timeout kill, or any failure) that
+/// produced no XML at all — the `&& cat` in [`ui_tree::UI_DUMP_COMMAND`]
+/// guarantees no stale file is hiding behind the empty stdout.
+fn ui_dump_unavailable(code: i32, xml: &str) -> bool {
+    code != 0 && xml.trim().is_empty()
+}
+
+/// Non-error `ToolOutcome` text for the unavailable dump case.
+fn ui_dump_unavailable_notice(code: i32, elapsed_ms: u64) -> String {
+    format!(
+        "ui_snapshot unavailable: animations prevented uiautomator idle; \
+         inspect with screenshot/capture_burst (exit {code}, {elapsed_ms}ms)"
+    )
+}
+
+/// Whether a rendered runner error is a command timeout (phase token or
+/// the persistent runner's device-timeout detail).
+fn is_pilot_command_timeout(err: &str) -> bool {
+    err.contains("command_timeout") || err.contains("device-side timeout")
+}
+
+/// Whole milliseconds elapsed since `started`, saturated.
+fn elapsed_ms(started: Instant) -> u64 {
+    u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
+}
+
 /// Human-readable command result, bounded for the control lane.
 fn render_output(output: &RishOutput) -> String {
     let combined = output.combined();
@@ -1103,7 +1174,9 @@ mod tests {
     use tempfile::TempDir;
     use tokio_util::sync::CancellationToken;
 
-    use super::{builtin_tool_specs, PilotServer};
+    use super::{
+        builtin_tool_specs, ui_dump_unavailable, ui_dump_unavailable_notice, PilotServer,
+    };
     use crate::pilot::rish::{RishFuture, RishOutput, RishRunner, DEFAULT_APP_ID};
     use crate::pilot::PilotService;
 
@@ -1528,6 +1601,192 @@ mod tests {
                 "monkey -p 'com.example.app' -c android.intent.category.LAUNCHER 1".to_owned(),
             ]
         );
+    }
+
+    #[test]
+    fn ui_dump_unavailable_only_for_nonzero_empty_dump() {
+        assert!(ui_dump_unavailable(124, ""));
+        assert!(ui_dump_unavailable(137, ""));
+        assert!(ui_dump_unavailable(1, " \n\t"));
+        assert!(ui_dump_unavailable(-1, ""));
+        assert!(!ui_dump_unavailable(0, ""));
+        assert!(!ui_dump_unavailable(0, "<hierarchy/>"));
+        assert!(!ui_dump_unavailable(124, "<hierarchy/>"));
+        let notice = ui_dump_unavailable_notice(124, 6001);
+        assert_eq!(
+            notice,
+            "ui_snapshot unavailable: animations prevented uiautomator idle; \
+             inspect with screenshot/capture_burst (exit 124, 6001ms)"
+        );
+    }
+
+    /// Runner whose dump always times out (exit 124 + empty stdout, or a
+    /// rendered command-timeout error); every other command succeeds.
+    struct DumpTimeoutRunner {
+        calls: Mutex<Vec<String>>,
+        timeout_error: bool,
+    }
+
+    impl RishRunner for DumpTimeoutRunner {
+        fn run_shell<'a>(&'a self, cmd: &'a str, _cancel: &'a CancellationToken) -> RishFuture<'a> {
+            Box::pin(async move {
+                self.calls.lock().expect("calls").push(cmd.to_owned());
+                if cmd.contains("uiautomator dump") {
+                    if self.timeout_error {
+                        return Err(
+                            "mesa-pilot command_timeout after 10000ms \
+                             (fgs=on, mesa=background): device-side timeout killed \
+                             the command\nstderr: "
+                                .to_owned(),
+                        );
+                    }
+                    return Ok(RishOutput {
+                        code: 124,
+                        stdout: Vec::new(),
+                        stderr: String::new(),
+                    });
+                }
+                Ok(RishOutput {
+                    code: 0,
+                    stdout: b"ok".to_vec(),
+                    stderr: String::new(),
+                })
+            })
+        }
+    }
+
+    fn dump_timeout_server(
+        dir: &std::path::Path,
+        timeout_error: bool,
+    ) -> (Arc<PilotService>, PilotServer, Arc<DumpTimeoutRunner>) {
+        let runner = Arc::new(DumpTimeoutRunner {
+            calls: Mutex::new(Vec::new()),
+            timeout_error,
+        });
+        let service = Arc::new(PilotService::with_runner(
+            dir,
+            DEFAULT_APP_ID,
+            runner.clone(),
+        ));
+        service.cache_snapshot(vec![crate::pilot::ui_tree::UiElement {
+            ref_id: "e7".to_owned(),
+            text: "Keep me".to_owned(),
+            ..Default::default()
+        }]);
+        (service.clone(), PilotServer::new(service), runner)
+    }
+
+    fn assert_cached_snapshot_kept(service: &PilotService) {
+        let cached = service.cached_snapshot().expect("cached snapshot kept");
+        assert_eq!(cached.len(), 1);
+        assert_eq!(cached[0].ref_id, "e7");
+    }
+
+    #[tokio::test]
+    async fn ui_snapshot_exit_124_is_a_notice_and_followups_still_run() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (service, server, runner) = dump_timeout_server(dir.path(), false);
+
+        let snapshot = response(
+            &server,
+            r#"{"jsonrpc":"2.0","id":60,"method":"tools/call","params":{
+                "name":"ui_snapshot","arguments":{}}}"#,
+        )
+        .await;
+        assert_eq!(snapshot["result"]["isError"], false);
+        let text = snapshot["result"]["content"][0]["text"]
+            .as_str()
+            .expect("text");
+        assert!(
+            text.starts_with(
+                "ui_snapshot unavailable: animations prevented uiautomator idle; \
+                 inspect with screenshot/capture_burst"
+            ),
+            "{text}"
+        );
+        assert!(text.contains("(exit 124,"), "{text}");
+        assert_cached_snapshot_kept(&service);
+
+        let logs = response(
+            &server,
+            r#"{"jsonrpc":"2.0","id":61,"method":"tools/call","params":{
+                "name":"watch_logs","arguments":{"package":"com.example.app"}}}"#,
+        )
+        .await;
+        assert_eq!(logs["result"]["isError"], false);
+
+        service.set_status(mesa_proto::ShizukuStatus {
+            state: mesa_proto::ShizukuState::Connected,
+            uid: 2000,
+            message: String::new(),
+            rish_path: String::new(),
+            dex_path: String::new(),
+        });
+        let returned = response(
+            &server,
+            r#"{"jsonrpc":"2.0","id":62,"method":"tools/call","params":{
+                "name":"return_to_mesa","arguments":{}}}"#,
+        )
+        .await;
+        assert_eq!(returned["result"]["isError"], false);
+
+        let calls = runner.calls.lock().expect("calls").clone();
+        let dump_at = calls
+            .iter()
+            .position(|call| call.contains("uiautomator dump"))
+            .expect("dump ran");
+        let logs_at = calls
+            .iter()
+            .position(|call| call.contains("logcat"))
+            .expect("watch_logs ran after the timed-out dump");
+        let return_at = calls
+            .iter()
+            .position(|call| call.contains("am start -n com.thamir.mesa/"))
+            .expect("return_to_mesa ran after the timed-out dump");
+        assert!(dump_at < logs_at && logs_at < return_at, "{calls:?}");
+    }
+
+    #[tokio::test]
+    async fn ui_snapshot_command_timeout_error_is_also_a_notice() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (service, server, _runner) = dump_timeout_server(dir.path(), true);
+        let snapshot = response(
+            &server,
+            r#"{"jsonrpc":"2.0","id":63,"method":"tools/call","params":{
+                "name":"ui_snapshot","arguments":{}}}"#,
+        )
+        .await;
+        assert_eq!(snapshot["result"]["isError"], false);
+        let text = snapshot["result"]["content"][0]["text"]
+            .as_str()
+            .expect("text");
+        assert!(text.contains("(exit 124,"), "{text}");
+        assert_cached_snapshot_kept(&service);
+    }
+
+    #[tokio::test]
+    async fn wait_for_ui_treats_unavailable_dump_as_not_yet_visible() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (_service, server, runner) = dump_timeout_server(dir.path(), false);
+        let waiting = response(
+            &server,
+            r#"{"jsonrpc":"2.0","id":64,"method":"tools/call","params":{
+                "name":"wait_for_ui","arguments":{"text_or_id":"Go","timeout_sec":1}}}"#,
+        )
+        .await;
+        assert_eq!(waiting["result"]["isError"], true);
+        let text = waiting["result"]["content"][0]["text"]
+            .as_str()
+            .expect("text");
+        assert!(text.contains("timed out after 1s waiting"), "{text}");
+        let dumps = runner
+            .calls
+            .lock()
+            .expect("calls")
+            .iter()
+            .filter(|call| call.contains("uiautomator dump"))
+            .count();
+        assert!(dumps >= 2, "polling continued past unavailable dumps: {dumps}");
     }
 
     struct BlockingRunner;

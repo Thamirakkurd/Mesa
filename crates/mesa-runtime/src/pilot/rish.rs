@@ -14,10 +14,12 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::process::Stdio;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use mesa_proto::{ShizukuState, ShizukuStatus};
 use tokio::io::AsyncWriteExt;
+
+use super::framing::{PilotError, PilotPhase};
 use tokio::process::Command;
 use tokio_util::sync::CancellationToken;
 
@@ -445,6 +447,29 @@ fn tail_chars(text: &str, max: usize) -> &str {
     &text[cut..]
 }
 
+/// Probe-failure message for [`ShizukuStatus::message`]: a rendered
+/// [`PilotError`] passes through unchanged, a plain timeout string is
+/// rendered as a structured command-timeout error naming the elapsed
+/// probe time, and any other failure text is kept verbatim — real
+/// diagnostics, never a generic replacement hint.
+fn probe_failure_message(err: String, elapsed_ms: u64) -> String {
+    if err.starts_with("mesa-pilot ") {
+        return err;
+    }
+    if err.to_ascii_lowercase().contains("timed out") {
+        return PilotError {
+            phase: PilotPhase::CommandTimeout,
+            elapsed_ms,
+            fgs_active: None,
+            ui_foreground: None,
+            stderr_tail: String::new(),
+            detail: err,
+        }
+        .render();
+    }
+    err
+}
+
 /// Classify one probe result into a [`ShizukuStatus`].
 fn classify(output: &RishOutput, status: &mut ShizukuStatus) {
     let combined = output.combined();
@@ -511,6 +536,7 @@ pub async fn check_shizuku_status(
     // a successful warm both classifies Connected and leaves the shell
     // live for background commands. Runners without warming fall back to
     // the plain `id` probe through the same trait.
+    let started = Instant::now();
     match runner.warm_up(cancel).await {
         Ok(uid) => {
             status.state = ShizukuState::Connected;
@@ -521,7 +547,8 @@ pub async fn check_shizuku_status(
             Ok(output) => classify(&output, &mut status),
             Err(err) => {
                 status.state = ShizukuState::NotRunning;
-                status.message = err;
+                let elapsed = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+                status.message = probe_failure_message(err, elapsed);
             }
         },
     }
@@ -832,6 +859,77 @@ mod tests {
         assert_eq!(status.state, ShizukuState::PermissionNeeded);
         assert_eq!(status.uid, 0);
         assert!(status.message.contains("Shizuku"));
+    }
+
+    struct TimeoutRunner;
+
+    impl RishRunner for TimeoutRunner {
+        fn run_shell<'a>(
+            &'a self,
+            _cmd: &'a str,
+            _cancel: &'a CancellationToken,
+        ) -> RishFuture<'a> {
+            Box::pin(async move { Err("rish command timed out after 20s".to_owned()) })
+        }
+    }
+
+    #[tokio::test]
+    async fn probe_timeout_is_rendered_as_pilot_error_in_status_message() {
+        let dir = tempdir().expect("tempdir");
+        write_dex(&dex_path(dir.path()));
+        harden_dex_permissions(&dex_path(dir.path())).expect("chmod");
+        let status = check_shizuku_status(
+            &TimeoutRunner,
+            &CancellationToken::new(),
+            DEFAULT_APP_ID,
+            dir.path(),
+        )
+        .await;
+        assert_eq!(status.state, ShizukuState::NotRunning);
+        assert!(
+            status.message.contains("mesa-pilot command_timeout after "),
+            "{}",
+            status.message
+        );
+        assert!(status.message.contains("rish command timed out after 20s"));
+        assert!(status.message.contains("(fgs=unknown, mesa=unknown)"));
+    }
+
+    struct RenderedTimeoutRunner;
+
+    impl RishRunner for RenderedTimeoutRunner {
+        fn run_shell<'a>(
+            &'a self,
+            _cmd: &'a str,
+            _cancel: &'a CancellationToken,
+        ) -> RishFuture<'a> {
+            Box::pin(async move {
+                Err("mesa-pilot binder_handshake after 8000ms \
+                     (fgs=on, mesa=background): rish handshake did not complete `id`\
+                     \nstderr: boom"
+                    .to_owned())
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn rendered_probe_error_passes_through_unchanged() {
+        let dir = tempdir().expect("tempdir");
+        write_dex(&dex_path(dir.path()));
+        harden_dex_permissions(&dex_path(dir.path())).expect("chmod");
+        let status = check_shizuku_status(
+            &RenderedTimeoutRunner,
+            &CancellationToken::new(),
+            DEFAULT_APP_ID,
+            dir.path(),
+        )
+        .await;
+        assert_eq!(status.state, ShizukuState::NotRunning);
+        assert_eq!(
+            status.message,
+            "mesa-pilot binder_handshake after 8000ms (fgs=on, mesa=background): \
+             rish handshake did not complete `id`\nstderr: boom"
+        );
     }
 
     #[test]

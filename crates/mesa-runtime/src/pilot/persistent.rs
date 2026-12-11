@@ -11,17 +11,21 @@
 //! child is never `wait()`ed before they are read.
 //!
 //! Self-healing: a host-side timeout, a caller cancellation, a pipe EOF,
-//! or a device-side `timeout` kill (sentinel exit 124) kills the whole
-//! process group, drops the shell, and clears the slot. The next call
-//! respawns cleanly — the slot is a `tokio::sync::Mutex`, which can never
-//! be poisoned, and its guard drops on every return path, so one stuck
+//! or the wrapper's own device-side `timeout` firing kills the whole
+//! process group, drops the shell, and clears the slot. A sentinel 124
+//! arriving *before* that device deadline can only be the command's own
+//! inner `timeout` (e.g. `timeout 6 uiautomator dump` under a 10s host
+//! bound), so it surfaces as a normal non-zero output and the healthy
+//! shell stays connected. The next call respawns cleanly after a
+//! recycle — the slot is a `tokio::sync::Mutex`, which can never be
+//! poisoned, and its guard drops on every return path, so one stuck
 //! call can never wedge the next one (including `return_to_mesa`).
 
 use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::process::Stdio;
-use std::sync::PoisonError;
+use std::sync::{Arc, PoisonError};
 use std::time::{Duration, Instant};
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
@@ -44,8 +48,17 @@ use super::rish::{
 const WARM_TIMEOUT: Duration = Duration::from_secs(8);
 /// Host-side grace past the caller's timeout before the shell is killed.
 const HOST_GRACE: Duration = Duration::from_secs(2);
-/// Sentinel exit code `timeout` reports when it kills the wrapped command.
+/// Sentinel exit code `timeout` reports when it kills its command.
 const DEVICE_TIMEOUT_EXIT: i32 = 124;
+
+/// Live host-state source installed by `PilotService` (fgs, ui foreground).
+///
+/// The runner trait reports failures as rendered `String`s, so annotating
+/// structured [`PilotError`]s at this layer — before any `render()` — is
+/// the wiring that needs the fewest signature changes: no trait method
+/// changes type, and every render path below inherits real values.
+pub(crate) type HostStateSource =
+    Arc<dyn Fn() -> (Option<bool>, Option<bool>) + Send + Sync>;
 /// Staging path on the Android host for chunk-uploaded APK installs.
 #[cfg(not(test))]
 const STAGING_PATH: &str = super::apps::INSTALL_STAGING_PATH;
@@ -180,8 +193,10 @@ impl ShellProc {
 
     /// Run `cmd` framed by a fresh sentinel; see the module docs.
     ///
-    /// On `Err` the caller must recycle this shell via [`clear_slot`];
-    /// a device-side timeout kill (exit 124) is reported as
+    /// On `Err` the caller must recycle this shell via [`clear_slot`].
+    /// A sentinel 124 before the wrapper's device deadline is the
+    /// command's own inner `timeout` (healthy shell, plain output);
+    /// at the deadline the wrapper fired, reported as
     /// [`PilotPhase::CommandTimeout`] just like the host deadline.
     async fn run_command(
         &mut self,
@@ -191,7 +206,8 @@ impl ShellProc {
     ) -> Result<RishOutput, PilotError> {
         let started = Instant::now();
         let marker = new_marker();
-        let line = format!("{}\n", wrap_command(cmd, &marker, ceil_secs(timeout)));
+        let device_secs = ceil_secs(timeout);
+        let line = format!("{}\n", wrap_command(cmd, &marker, device_secs));
         write_frame(&mut self.stdin, &line, started).await?;
         let mut stdout_buf: Vec<u8> = Vec::new();
         let mut stderr_buf: Vec<u8> = Vec::new();
@@ -200,7 +216,9 @@ impl ShellProc {
         loop {
             if let Some(stderr) = split_stderr(&stderr_buf, &marker) {
                 if let Some((stdout, code)) = split_stdout(&stdout_buf, &marker) {
-                    if code == DEVICE_TIMEOUT_EXIT {
+                    if code == DEVICE_TIMEOUT_EXIT
+                        && started.elapsed() >= Duration::from_secs(device_secs)
+                    {
                         return Err(pilot_error(
                             PilotPhase::CommandTimeout,
                             started,
@@ -285,6 +303,8 @@ pub struct PersistentRishRunner {
     inner: tokio::sync::Mutex<Option<ShellProc>>,
     fallback: HostRishRunner,
     last_error: std::sync::Mutex<Option<PilotError>>,
+    /// Optional live host-state getter (see [`HostStateSource`]).
+    host_state_source: std::sync::Mutex<Option<HostStateSource>>,
 }
 
 impl PersistentRishRunner {
@@ -302,6 +322,32 @@ impl PersistentRishRunner {
             inner: tokio::sync::Mutex::new(None),
             fallback,
             last_error: std::sync::Mutex::new(None),
+            host_state_source: std::sync::Mutex::new(None),
+        }
+    }
+
+    /// Install the live host-state getter used to annotate failures.
+    ///
+    /// `PilotService` shares its host-state cell through this closure so
+    /// rendered errors name the real fgs/foreground values without
+    /// changing the `String`-typed [`RishRunner`] error channel.
+    pub(crate) fn set_host_state_source(&self, source: HostStateSource) {
+        *self
+            .host_state_source
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(source);
+    }
+
+    /// Current `(fgs_active, ui_foreground)` from the installed source.
+    fn host_state(&self) -> (Option<bool>, Option<bool>) {
+        let source = self
+            .host_state_source
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        match source {
+            Some(source) => source(),
+            None => (None, None),
         }
     }
 
@@ -371,10 +417,15 @@ impl PersistentRishRunner {
         // every return path below (including `?` early returns).
         let mut slot = self.inner.lock().await;
         let result = self.warm_locked(&mut slot, cancel).await;
-        if let Err(err) = &result {
-            self.record_error(err);
+        match result {
+            Err(err) => {
+                let (fgs, ui_fg) = self.host_state();
+                let err = err.with_host_state(fgs, ui_fg);
+                self.record_error(&err);
+                Err(err)
+            }
+            ok @ Ok(_) => ok,
         }
-        result
     }
 
     /// [`Self::warm`] with `inner` already locked by the caller.
@@ -451,10 +502,15 @@ impl PersistentRishRunner {
         // every return path below.
         let mut slot = self.inner.lock().await;
         let result = self.exec_locked(&mut slot, cmd, timeout, cancel).await;
-        if let Err(err) = &result {
-            self.record_error(err);
+        match result {
+            Err(err) => {
+                let (fgs, ui_fg) = self.host_state();
+                let err = err.with_host_state(fgs, ui_fg);
+                self.record_error(&err);
+                Err(err)
+            }
+            ok @ Ok(_) => ok,
         }
-        result
     }
 
     /// [`Self::exec`] with `inner` already locked by the caller.
@@ -744,6 +800,47 @@ mod tests {
         assert_eq!(out.stdout_text(), "ok\n");
         let new_pid = shell_pid(&runner).await.expect("respawned shell");
         assert_ne!(new_pid, pid, "respawn must be a new process");
+    }
+
+    /// The command's own inner `timeout` fires well before the wrapper
+    /// deadline (the `timeout 6 uiautomator dump` under a 10s host bound
+    /// shape): exit 124 is a plain output and the same shell serves the
+    /// next command.
+    #[tokio::test]
+    async fn inner_timeout_exit_124_keeps_the_same_shell_alive() {
+        let (runner, _dir) = test_runner();
+        let cancel = CancellationToken::new();
+        runner.warm(&cancel).await.expect("warm before inner timeout");
+        let pid = shell_pid(&runner).await.expect("warm pid");
+        let out = runner
+            .exec("timeout 1 sleep 5", Duration::from_secs(5), &cancel)
+            .await
+            .expect("inner timeout surfaces as exit 124, not a transport error");
+        assert_eq!(out.code, 124);
+        assert_eq!(shell_pid(&runner).await, Some(pid), "shell stays healthy");
+        let next = runner
+            .exec("echo ok", Duration::from_secs(5), &cancel)
+            .await
+            .expect("next command on the same shell");
+        assert_eq!(next.stdout_text(), "ok\n");
+        assert_eq!(shell_pid(&runner).await, Some(pid), "same pid throughout");
+    }
+
+    #[tokio::test]
+    async fn errors_carry_host_state_from_the_installed_source() {
+        let (runner, _dir) = test_runner();
+        runner.set_host_state_source(Arc::new(|| (Some(true), Some(false))));
+        let cancel = CancellationToken::new();
+        let err = runner
+            .exec("sleep 30", Duration::from_secs(1), &cancel)
+            .await
+            .expect_err("sleep 30 must time out at 1s");
+        assert_eq!(err.fgs_active, Some(true));
+        assert_eq!(err.ui_foreground, Some(false));
+        let rendered = err.render();
+        assert!(rendered.contains("(fgs=on, mesa=background)"), "{rendered}");
+        let recorded = runner.last_error().expect("recorded after annotate");
+        assert!(recorded.contains("(fgs=on, mesa=background)"), "{recorded}");
     }
 
     #[tokio::test]
