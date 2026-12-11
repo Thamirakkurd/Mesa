@@ -2549,10 +2549,11 @@ async fn pilot_fast_stage_server_transfers_and_verifies() {
         Arc::new(move |sent, _total| progress_seen.store(sent as usize, Ordering::SeqCst));
     let stage_cancel = CancellationToken::new();
     let stage_progress = progress.clone();
+    let stage_bytes = bytes.clone();
     let served = tokio::spawn(async move {
         server
             .serve_once(
-                bytes.clone(),
+                stage_bytes,
                 Duration::from_secs(5),
                 &stage_cancel,
                 &stage_progress,
