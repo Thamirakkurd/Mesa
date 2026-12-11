@@ -64,6 +64,11 @@ const WARM_FAILURE_BACKOFF: Duration = Duration::from_millis(300);
 const HOST_GRACE: Duration = Duration::from_secs(2);
 /// Sentinel exit code `timeout` reports when it kills its command.
 const DEVICE_TIMEOUT_EXIT: i32 = 124;
+/// Exit code when the wrapper's `timeout -s KILL` actually lands the
+/// kill: coreutils/toybox `timeout` then reports 128+9 instead of
+/// 124. At the device deadline either code means the wrapper fired
+/// (an inner `timeout` reports plain 124 well before it).
+const DEVICE_KILL_EXIT: i32 = 137;
 
 /// Live host-state source installed by `PilotService` (fgs, ui foreground).
 ///
@@ -235,7 +240,8 @@ impl ShellProc {
         loop {
             if let Some(stderr) = split_stderr(&stderr_buf, &marker) {
                 if let Some((stdout, code)) = split_stdout(&stdout_buf, &marker) {
-                    if code == DEVICE_TIMEOUT_EXIT
+                    let wrapper_fired = code == DEVICE_TIMEOUT_EXIT || code == DEVICE_KILL_EXIT;
+                    if wrapper_fired
                         && started.elapsed() >= Duration::from_secs(u64::from(device_secs))
                     {
                         return Err(pilot_error(
