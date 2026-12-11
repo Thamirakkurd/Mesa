@@ -745,6 +745,19 @@ impl Session {
         (cost, billing.as_str().to_owned())
     }
 
+    /// Whether any other live generation still belongs to the grouped
+    /// run `run_key` (a Table run when `table`, a sectioned run else).
+    fn group_run_open(&self, run_key: &str, table: bool) -> bool {
+        self.gens.values().any(|other| {
+            let held = if table {
+                other.table_run_id.as_deref()
+            } else {
+                other.section_run_id.as_deref()
+            };
+            held == Some(run_key)
+        })
+    }
+
     /// Remove one live turn, flush its tail, persist and announce the status.
     pub(super) async fn finalize_gen(
         &mut self,
@@ -774,11 +787,7 @@ impl Session {
             self.finish_table_seat(&run_id, message_id, status, error_text, output)
                 .await;
             // Only the last finishing seat brings the user back.
-            let run_open = self
-                .gens
-                .values()
-                .any(|other| other.table_run_id.as_deref() == Some(run_key.as_str()));
-            if !run_open {
+            if !self.group_run_open(&run_key, true) {
                 self.auto_return_pilot(None, pilot_left).await;
             }
             // Each seat holds its own keep-alive slot, released at its own
@@ -796,11 +805,7 @@ impl Session {
             self.finish_section(&run_id, message_id, status, error_text, output)
                 .await;
             // Only the last finishing section brings the user back.
-            let run_open = self
-                .gens
-                .values()
-                .any(|other| other.section_run_id.as_deref() == Some(run_key.as_str()));
-            if !run_open {
+            if !self.group_run_open(&run_key, false) {
                 self.auto_return_pilot(None, pilot_left).await;
             }
             // Each section holds its own keep-alive slot, released at its
