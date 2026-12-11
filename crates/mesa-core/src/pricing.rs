@@ -281,9 +281,9 @@ fn parse_overrides(overrides_json: &str) -> Vec<(String, RateCard)> {
             let prefix = prefix.trim().to_ascii_lowercase();
             if !prefix.is_empty() {
                 let card = RateCard {
-                    input,
-                    cached_input,
-                    output,
+                    input: *input,
+                    cached_input: *cached_input,
+                    output: *output,
                 };
                 pairs.push((prefix, card));
             }

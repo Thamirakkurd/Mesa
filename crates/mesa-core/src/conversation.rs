@@ -12,8 +12,8 @@ pub use mesa_proto::{
     McpTransport, MessageRole, MessageStatus, MessageUsage, ProjectSummary, ProviderConfig,
     SearchHit, SectionSummary, SectionedRunSummary, SectionedSettings, SessionSummary,
     TableRunStatus, TableRunSummary, TableSeatRef, TableSeatStatus, TableSeatSummary,
-    ThinkingLevel, ToolCallDelta, ToolTraceCall, ToolTraceIteration, ToolTraceResult,
-    TurnCheckpointSummary, UsageBucket, UsageSummary,
+    ThinkingLevel, ToolCallDelta, ToolTraceIteration, TurnCheckpointSummary, UsageBucket,
+    UsageSummary,
 };
 
 use crate::error::StoreError;
@@ -120,7 +120,7 @@ pub struct UsageEvent {
 }
 
 /// Everything the Markdown exporter needs for one session, in replay order.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExportData {
     pub session: SessionSummary,
     pub messages: Vec<ChatMessage>,
