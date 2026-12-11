@@ -206,7 +206,73 @@ section lands. All changes are verified statically on the phone (no local
 
 ## Checkpoint 2 — Providers, Tool Loop, Orchestrator, Skills Hub, Local GGUF, Backup & UI Dead-Ends
 
-Pending.
+### 2A. Providers & tool loop message correctness
+
+- **2A.1 OpenAI/OpenRouter multi-tool image ordering**
+  (`crates/mesa-runtime/src/provider/openai.rs:37`, caller `:74`):
+  `tool_result_messages` now takes the whole `&[ToolResultData]` batch for
+  one iteration. It emits every `role: "tool"` message first, in order,
+  then — only if some result carries images — a single trailing
+  `role: "user"` message with one `"<name> image(s):"` text part per
+  image-bearing tool followed by its `image_url` parts. The old
+  per-result shape wedged a `user` message between two `tool` messages
+  whenever 2+ tools ran in one iteration and an earlier one returned an
+  image, which strict endpoints reject with HTTP 400. The existing
+  single-tool test (`openai.rs:437`) is unchanged in behaviour; new test
+  `multi_tool_iteration_emits_all_tool_messages_before_the_image_user_message`
+  (`openai.rs:503`) covers 2 tools where only the 2nd has an image and
+  asserts message roles `[user, assistant, tool, tool, user]`.
+- **2A.2 Anthropic alternating-role 400 on cancelled tool-only turns**
+  (`crates/mesa-runtime/src/session/gen_ops.rs:1039`, placeholder `:1046`;
+  regression test `gen_ops.rs:1326`): when a traced assistant message has
+  empty final text (cancelled/interrupted before its final reply),
+  `expand_history_message` now pushes
+  `ChatTurn::new(Assistant, "[Turn stopped before final reply]")` instead
+  of the blank string. **Independent root cause:** the blank assistant
+  turn was silently dropped by `normalize_turns`
+  (`provider/mod.rs:319` — blank content with no tool data is
+  skipped), leaving the tool-result `User` turn immediately followed by
+  the next `User` turn, which Anthropic rejects. The new test shows
+  `normalize_turns(expand(...) + [User("next")])` yields
+  `[Assistant(tool_calls), User(tool_results), Assistant(placeholder),
+  User(next)]` with no adjacent `User` pair.
+- **2A.3 Anthropic extended thinking alongside tools**
+  (`crates/mesa-runtime/src/provider/mod.rs:81`, `:99`):
+  `ChatTurn` gained `thinking_blocks: Vec<ThinkingBlock { thinking,
+  signature }>` (initialised in `ChatTurn::new`; `ChatTurn` is never
+  serialised, so no `#[serde(default)]` applies). The Anthropic SSE
+  parser captures them (`anthropic.rs:313` `block_start`,
+  `:353` `thinking_stop`, `:415` `signature_delta` accumulation; the old
+  `tool_start` is now `block_start` handling both block kinds) and
+  surfaces each completed block as `StreamEvent::ThinkingBlocks`
+  (`mod.rs:63`). `generation/mod.rs:369` collects them per iteration and
+  passes them to `append_tool_turns` (`provider/tool_loop.rs:97`, which
+  stores them on the assistant turn; the SQLite-replay caller in
+  `gen_ops.rs:1044` passes `&[]`). The body builder
+  (`anthropic.rs:236`) now enables `thinking` whenever a budget is set —
+  including with `tool_set` — gated by the new pure
+  `anthropic_model_supports_thinking` (`anthropic.rs:71`: true for
+  `claude-3-7` and all `claude-*-4*` and later families, false for
+  `claude-3-5`/`claude-3-haiku`/`claude-3-opus`-era ids; unrecognised
+  ids keep the historical offer-thinking behaviour). When serialising an
+  assistant tool-use turn, signed blocks are emitted first in `content`
+  (`anthropic.rs:164`). If tools are on and a historical tool-use turn
+  lacks a fully signed block set (`tool_turn_lacks_signed_thinking`,
+  `anthropic.rs:96` — e.g. replayed from SQLite, which never persisted
+  signatures), `thinking` is omitted for that request with one
+  `log::info!` (`anthropic.rs:250`); unsupported models likewise omit it
+  with an info log (`anthropic.rs:258`). The stale "thinking cannot
+  round-trip with tools" comment is deleted. Tests:
+  `builds_tool_request_and_renders_tool_results` (`anthropic.rs:669`,
+  now High thinking + unsigned history asserts omission),
+  `thinking_and_tools_round_trip_signed_blocks_first` (`anthropic.rs:731`,
+  thinking enabled with tools, block order
+  `[thinking, text, tool_use]`), `parses_signed_thinking_blocks_before_tool_calls`
+  (`anthropic.rs:775`), and `thinking_model_gate_matches_anthropic_families`
+  (`anthropic.rs:830`).
+
+Sections 2B (Orchestrator) and 2C (Skills Hub / Local GGUF / Backup & UI
+dead-ends) land in the following sections.
 
 ## Checkpoint 3 — Bloat Removal, Deduplication & Performance Refactor
 

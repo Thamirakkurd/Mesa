@@ -30,7 +30,7 @@ use crate::provider::tool_loop::{
 };
 use crate::provider::{
     apply_gateway_headers, compact_history, pump_sse, resolve_adapter, GenerationRequest,
-    ParsedToolCall, PumpOutcome, StreamEvent, ToolWorkspace,
+    ParsedToolCall, PumpOutcome, StreamEvent, ThinkingBlock, ToolWorkspace,
 };
 
 /// One coalescing-friendly event produced by a generation task.
@@ -147,10 +147,12 @@ pub async fn run_generation(job: GenerationJob) {
     });
 }
 
-/// One provider response: its streamed text plus any completed tool calls.
+/// One provider response: its streamed text plus any completed tool calls
+/// and signed Anthropic thinking blocks.
 struct CollectedTurn {
     text: String,
     tool_calls: Vec<ParsedToolCall>,
+    thinking_blocks: Vec<ThinkingBlock>,
     usage: CollectedUsage,
 }
 
@@ -277,7 +279,13 @@ async fn stream(
             kind: GenEventKind::IterationText(collected.text.clone()),
         });
         let results = execute_tool_calls(&calls, &set, tool_workspace, pilot, &mut on_delta).await;
-        append_tool_turns(&mut current.turns, &collected.text, &calls, &results);
+        append_tool_turns(
+            &mut current.turns,
+            &collected.text,
+            &calls,
+            &results,
+            &collected.thinking_blocks,
+        );
         if matches!(verdict, LoopVerdict::Capped) {
             let note = format!("\n\n[Tool loop paused after {cap} iterations — tap Continue]");
             let _ = events.send(GenEvent {
@@ -347,6 +355,7 @@ async fn stream_turn(
     let mut collected = CollectedTurn {
         text: String::new(),
         tool_calls: Vec::new(),
+        thinking_blocks: Vec::new(),
         usage: CollectedUsage::default(),
     };
     let mut prefix_pending = !text_prefix.is_empty();
@@ -357,6 +366,7 @@ async fn stream_turn(
         GEN_IDLE_TIMEOUT,
         |event| match event {
             StreamEvent::ToolCalls(calls) => collected.tool_calls.extend(calls),
+            StreamEvent::ThinkingBlocks(blocks) => collected.thinking_blocks.extend(blocks),
             StreamEvent::Usage {
                 input_tokens,
                 output_tokens,
@@ -400,9 +410,11 @@ fn emit(message_id: &str, events: &mpsc::UnboundedSender<GenEvent>, event: Strea
             text: String::new(),
             thinking,
         },
-        // Tool calls and usage are collected by `stream_turn` (usage is
-        // forwarded once per iteration by `stream`), not forwarded as text.
+        // Tool calls, signed thinking blocks and usage are collected by
+        // `stream_turn` (usage is forwarded once per iteration by
+        // `stream`), not forwarded as text.
         StreamEvent::ToolCalls(_)
+        | StreamEvent::ThinkingBlocks(_)
         | StreamEvent::Usage { .. }
         | StreamEvent::Done
         | StreamEvent::Error(_) => return,

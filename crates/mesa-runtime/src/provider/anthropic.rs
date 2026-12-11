@@ -6,7 +6,7 @@ use serde_json::{json, Value};
 use super::{
     extract_error_message, join_url, multimodal_parts, token_u32, tool_schemas, validate_request,
     ChatTurn, Dialect, GenerationRequest, HttpRequestSpec, ParsedToolCall, ProviderAdapter,
-    ProviderError, SseEvent, StreamEvent, StreamParser,
+    ProviderError, SseEvent, StreamEvent, StreamParser, ThinkingBlock,
 };
 
 const BUDGET_LOW: u32 = 2048;
@@ -21,15 +21,20 @@ pub struct AnthropicAdapter;
 
 /// Interprets Anthropic's typed SSE events.
 ///
-/// Tool-use blocks are the one stateful part: `content_block_start` carries
-/// the id/name, `input_json_delta` fragments accumulate in `tool_json`, and
-/// `content_block_stop` emits the completed call.
+/// Tool-use and thinking blocks are the stateful parts: `content_block_start`
+/// carries the tool id/name (or opens a thinking block), `input_json_delta`
+/// fragments accumulate in `tool_json`, `thinking_delta`/`signature_delta`
+/// accumulate the signed thinking text, and `content_block_stop` emits the
+/// completed call or signed thinking block.
 #[derive(Debug, Clone, Default)]
 pub struct AnthropicParser {
     tool_id: String,
     tool_name: String,
     tool_json: String,
     tool_active: bool,
+    thinking_text: String,
+    thinking_signature: String,
+    thinking_active: bool,
 }
 
 fn thinking_budget(level: ThinkingLevel) -> Option<u32> {
@@ -44,6 +49,60 @@ fn thinking_budget(level: ThinkingLevel) -> Option<u32> {
 
 fn max_tokens(level: ThinkingLevel) -> u32 {
     thinking_budget(level).map_or(HEADROOM, |budget| budget + HEADROOM)
+}
+
+/// Leading integer of one `-`/`.`-separated model-id segment, if any.
+fn leading_number(segment: &str) -> Option<u32> {
+    let digits: String = segment.chars().take_while(|c| c.is_ascii_digit()).collect();
+    if digits.is_empty() {
+        None
+    } else {
+        digits.parse().ok()
+    }
+}
+
+/// Whether `model` belongs to an Anthropic family that accepts extended
+/// thinking: `claude-3-7` and every `claude-*-4*` (sonnet/opus/haiku) family
+/// and later. Positively pre-thinking ids (`claude-3-5`, `claude-3-haiku`,
+/// `claude-3-opus`, instant-era majors) return false. Unrecognised ids —
+/// gateway aliases with no version segment, non-Claude models routed to
+/// this dialect — keep the historical behaviour of offering thinking, so
+/// custom deployments are not silently downgraded.
+pub(crate) fn anthropic_model_supports_thinking(model: &str) -> bool {
+    let lower = model.trim().to_ascii_lowercase();
+    // Strip a gateway prefix (`anthropic/claude-…`, `models/claude-…`).
+    let id = lower.rsplit('/').next().unwrap_or(&lower);
+    let Some(rest) = id.split_once("claude-").map(|(_, rest)| rest) else {
+        return true;
+    };
+    let mut found: Vec<u32> = Vec::with_capacity(2);
+    for segment in rest.split(['-', '.']) {
+        if let Some(number) = leading_number(segment) {
+            found.push(number);
+            if found.len() == 2 {
+                break;
+            }
+        }
+    }
+    match found.as_slice() {
+        [] => true,
+        [major] => *major >= 4,
+        [major, minor, ..] => *major >= 4 || (*major == 3 && *minor == 7),
+    }
+}
+
+/// Whether one assistant tool-use turn replay carries no fully signed
+/// thinking-block set (history replayed from SQLite stores none).
+fn tool_turn_lacks_signed_thinking(turn: &ChatTurn) -> bool {
+    if turn.tool_calls.is_empty() {
+        return false;
+    }
+    if turn.thinking_blocks.is_empty() {
+        return true;
+    }
+    turn.thinking_blocks
+        .iter()
+        .any(|block| block.signature.is_empty())
 }
 
 /// `tool_result` content for one result: plain text, or text plus one
@@ -97,6 +156,21 @@ fn collect_turns(turns: &[ChatTurn], request: &GenerationRequest) -> (String, Ve
         }
         if !turn.tool_calls.is_empty() {
             let mut content: Vec<Value> = Vec::new();
+            // Signed thinking blocks replay first, unmodified, ahead of the
+            // text and tool_use blocks they preceded (extended-thinking
+            // round-trip contract). Unsigned blocks are dropped here; the
+            // request builder omits `thinking` entirely when a tool-use
+            // turn lacks a complete signed set.
+            for block in &turn.thinking_blocks {
+                if block.signature.is_empty() {
+                    continue;
+                }
+                content.push(json!({
+                    "type": "thinking",
+                    "thinking": block.thinking,
+                    "signature": block.signature,
+                }));
+            }
             if !turn.content.is_empty() {
                 content.push(json!({ "type": "text", "text": turn.content }));
             }
@@ -159,15 +233,31 @@ impl ProviderAdapter for AnthropicAdapter {
         if !system.is_empty() {
             body["system"] = json!(system);
         }
-        // Extended thinking cannot round-trip through tool-use turns here
-        // (ChatTurn carries no signed thinking blocks, and Anthropic
-        // requires them back unmodified once tool_use follows), so tools
-        // win for the whole turn: thinking stays off while tool_set is
-        // offered, including the first iteration.
-        if req.tool_set.is_none() {
-            if let Some(budget) = thinking_budget(req.thinking) {
-                body["thinking"] = json!({ "type": "enabled", "budget_tokens": budget });
-            }
+        // Extended thinking rides alongside tool use: the parser captures
+        // each response's signed thinking blocks and the tool loop replays
+        // them unmodified ahead of the tool calls they preceded. The one
+        // exception is history replayed from SQLite, whose tool-use turns
+        // carry no signatures — with tools on, `thinking` is then omitted
+        // for this request (logged once) rather than sending a turn the
+        // API contract would reject. Models that cannot think at all
+        // never receive the parameter either.
+        let budget = thinking_budget(req.thinking)
+            .filter(|_| anthropic_model_supports_thinking(&req.model));
+        let unsigned_history = req.tool_set.is_some()
+            && req.turns.iter().any(tool_turn_lacks_signed_thinking);
+        if unsigned_history && budget.is_some() {
+            log::info!(
+                "Anthropic: omitting extended thinking for model {} — a historical \
+                 tool-use turn has no signed thinking blocks to replay",
+                req.model
+            );
+        } else if let Some(budget) = budget {
+            body["thinking"] = json!({ "type": "enabled", "budget_tokens": budget });
+        } else if thinking_budget(req.thinking).is_some() {
+            log::info!(
+                "Anthropic: omitting extended thinking — model {} does not support it",
+                req.model
+            );
         }
         if let Some(set) = &req.tool_set {
             body["tools"] = tool_schemas(set, Dialect::Anthropic);
@@ -217,29 +307,67 @@ fn total_input(usage_obj: &Value) -> Option<u32> {
 }
 
 impl AnthropicParser {
-    /// Begin accumulating one `tool_use` block, if this start event is one.
-    fn tool_start(&mut self, value: &Value) {
+    /// Begin accumulating one content block, if this start event opens a
+    /// `tool_use` block (id/name captured) or a `thinking` block (text and
+    /// signature accumulated from the deltas that follow).
+    fn block_start(&mut self, value: &Value) {
         let block = &value["content_block"];
-        if block.get("type").and_then(Value::as_str) != Some("tool_use") {
-            return;
-        }
-        self.tool_id = block
-            .get("id")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned();
-        self.tool_name = block
-            .get("name")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned();
-        self.tool_json = match block.get("input") {
-            Some(input) if !input.as_object().is_some_and(|map| map.is_empty()) => {
-                input.to_string()
+        match block.get("type").and_then(Value::as_str) {
+            Some("tool_use") => {
+                self.tool_id = block
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned();
+                self.tool_name = block
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned();
+                self.tool_json = match block.get("input") {
+                    Some(input) if !input.as_object().is_some_and(|map| map.is_empty()) => {
+                        input.to_string()
+                    }
+                    _ => String::new(),
+                };
+                self.tool_active = true;
             }
-            _ => String::new(),
+            Some("thinking") => {
+                self.thinking_active = true;
+                self.thinking_text = block
+                    .get("thinking")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned();
+                self.thinking_signature = block
+                    .get("signature")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned();
+            }
+            _ => {}
+        }
+    }
+
+    /// Finish the active thinking block as one signed block, if any.
+    fn thinking_stop(&mut self) -> Vec<StreamEvent> {
+        if !self.thinking_active {
+            return Vec::new();
+        }
+        self.thinking_active = false;
+        let block = ThinkingBlock {
+            thinking: std::mem::take(&mut self.thinking_text),
+            signature: std::mem::take(&mut self.thinking_signature),
         };
-        self.tool_active = true;
+        vec![StreamEvent::ThinkingBlocks(vec![block])]
+    }
+
+    /// Finish whichever block type is active on `content_block_stop`.
+    fn block_stop(&mut self) -> Vec<StreamEvent> {
+        if self.thinking_active {
+            return self.thinking_stop();
+        }
+        self.tool_stop()
     }
 
     /// Finish the active `tool_use` block as one parsed call, if any.
@@ -275,12 +403,26 @@ impl AnthropicParser {
                 .map(|text| StreamEvent::Text(text.to_owned()))
                 .into_iter()
                 .collect(),
-            "thinking_delta" => delta
-                .get("thinking")
-                .and_then(Value::as_str)
-                .map(|text| StreamEvent::Thinking(text.to_owned()))
-                .into_iter()
-                .collect(),
+            "thinking_delta" => {
+                let text = delta.get("thinking").and_then(Value::as_str);
+                if let (Some(text), true) = (text, self.thinking_active) {
+                    self.thinking_text.push_str(text);
+                }
+                text.map(|text| StreamEvent::Thinking(text.to_owned()))
+                    .into_iter()
+                    .collect()
+            }
+            "signature_delta" => {
+                // Opaque signature, not display text: accumulate it (never
+                // surfaced as a stream event) so the completed block can be
+                // replayed verbatim on the next tool-loop iteration.
+                if self.thinking_active {
+                    if let Some(fragment) = delta.get("signature").and_then(Value::as_str) {
+                        self.thinking_signature.push_str(fragment);
+                    }
+                }
+                Vec::new()
+            }
             "input_json_delta" => {
                 if self.tool_active {
                     if let Some(fragment) = delta.get("partial_json").and_then(Value::as_str) {
@@ -289,7 +431,6 @@ impl AnthropicParser {
                 }
                 Vec::new()
             }
-            // `signature_delta` carries an opaque signature, not display text.
             _ => Vec::new(),
         }
     }
@@ -313,10 +454,10 @@ impl StreamParser for AnthropicParser {
             .into_iter()
             .collect(),
             "content_block_start" => {
-                self.tool_start(&value);
+                self.block_start(&value);
                 Vec::new()
             }
-            "content_block_stop" => self.tool_stop(),
+            "content_block_stop" => self.block_stop(),
             "content_block_delta" => self.delta(&value),
             "message_delta" => usage(
                 None,
@@ -338,9 +479,12 @@ impl StreamParser for AnthropicParser {
 
 #[cfg(test)]
 mod tests {
-    use super::{AnthropicAdapter, AnthropicParser, BUDGET_HIGH, HEADROOM};
+    use super::{
+        anthropic_model_supports_thinking, AnthropicAdapter, AnthropicParser, BUDGET_HIGH, HEADROOM,
+    };
     use crate::provider::{
         ChatTurn, GenerationRequest, ProviderAdapter, SseEvent, StreamEvent, StreamParser,
+        ThinkingBlock,
     };
     use mesa_core::{MessageRole, ThinkingLevel};
 
@@ -524,7 +668,7 @@ mod tests {
     #[test]
     fn builds_tool_request_and_renders_tool_results() {
         use crate::provider::{tools::ToolSet, ParsedToolCall, ToolResultData};
-        let mut req = request(ThinkingLevel::Off);
+        let mut req = request(ThinkingLevel::High);
         req.tool_set = Some(ToolSet::read_only());
         let mut assistant = ChatTurn::new(MessageRole::Assistant, "checking");
         assistant.tool_calls = vec![ParsedToolCall {
@@ -549,6 +693,14 @@ mod tests {
         assert_eq!(tools.len(), 3);
         assert_eq!(tools[0]["name"], "list_dir");
         assert_eq!(spec.body["tool_choice"]["type"], "auto");
+        // The historical tool-use turn carries no signed thinking blocks
+        // (SQLite replay), so extended thinking is omitted for this
+        // request instead of breaking the round-trip contract.
+        assert!(
+            spec.body.get("thinking").is_none(),
+            "unsigned tool history must omit thinking: {}",
+            spec.body
+        );
         assert_eq!(spec.body["messages"][1]["content"][1]["type"], "tool_use");
         assert_eq!(
             spec.body["messages"][1]["content"][1]["input"]["path"],
@@ -573,6 +725,142 @@ mod tests {
             .build_request(&plain)
             .expect("request builds");
         assert!(spec.body.get("tools").is_none());
+    }
+
+    #[test]
+    fn thinking_and_tools_round_trip_signed_blocks_first() {
+        use crate::provider::{tools::ToolSet, ParsedToolCall, ToolResultData};
+        let mut req = request(ThinkingLevel::High);
+        req.model = "claude-sonnet-4-5".to_owned();
+        req.tool_set = Some(ToolSet::read_only());
+        let mut assistant = ChatTurn::new(MessageRole::Assistant, "checking");
+        assistant.thinking_blocks = vec![ThinkingBlock {
+            thinking: "plan the listing".to_owned(),
+            signature: "sig-1".to_owned(),
+        }];
+        assistant.tool_calls = vec![ParsedToolCall {
+            id: "toolu_1".to_owned(),
+            name: "list_dir".to_owned(),
+            arguments: serde_json::json!({ "path": "src" }),
+            thought_signature: None,
+        }];
+        let mut results = ChatTurn::new(MessageRole::User, "");
+        results.tool_results = vec![ToolResultData {
+            id: "toolu_1".to_owned(),
+            name: "list_dir".to_owned(),
+            content: "main.rs".to_owned(),
+            is_error: false,
+            images: Vec::new(),
+        }];
+        req.turns = vec![ChatTurn::new(MessageRole::User, "look"), assistant, results];
+        let spec = AnthropicAdapter
+            .build_request(&req)
+            .expect("request builds");
+        // Thinking stays enabled alongside tools when the signed blocks
+        // the next iteration needs are present.
+        assert_eq!(spec.body["thinking"]["type"], "enabled");
+        assert_eq!(spec.body["thinking"]["budget_tokens"], BUDGET_HIGH);
+        let content = spec.body["messages"][1]["content"].as_array().expect("content");
+        let types: Vec<&str> = content
+            .iter()
+            .map(|block| block["type"].as_str().unwrap_or_default())
+            .collect();
+        assert_eq!(types, ["thinking", "text", "tool_use"]);
+        assert_eq!(content[0]["thinking"], "plan the listing");
+        assert_eq!(content[0]["signature"], "sig-1");
+        assert_eq!(content[2]["id"], "toolu_1");
+    }
+
+    #[test]
+    fn parses_signed_thinking_blocks_before_tool_calls() {
+        let mut parser = AnthropicParser::default();
+        let events = [
+            (
+                "content_block_start",
+                r#"{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}"#,
+            ),
+            (
+                "content_block_delta",
+                r#"{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"Plan"}}"#,
+            ),
+            (
+                "content_block_delta",
+                r#"{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"sig-9"}}"#,
+            ),
+            (
+                "content_block_stop",
+                r#"{"type":"content_block_stop","index":0}"#,
+            ),
+            (
+                "content_block_start",
+                r#"{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"toolu_1","name":"list_dir","input":{}}}"#,
+            ),
+            (
+                "content_block_delta",
+                r#"{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"path\":\"src\"}"}}"#,
+            ),
+            (
+                "content_block_stop",
+                r#"{"type":"content_block_stop","index":1}"#,
+            ),
+        ];
+        let mut out = Vec::new();
+        for (name, data) in events {
+            out.extend(parser.on_event(&ev(name, data)));
+        }
+        assert_eq!(
+            out,
+            vec![
+                StreamEvent::Thinking("Plan".to_owned()),
+                StreamEvent::ThinkingBlocks(vec![ThinkingBlock {
+                    thinking: "Plan".to_owned(),
+                    signature: "sig-9".to_owned(),
+                }]),
+                StreamEvent::ToolCalls(vec![ParsedToolCall {
+                    id: "toolu_1".to_owned(),
+                    name: "list_dir".to_owned(),
+                    arguments: serde_json::json!({ "path": "src" }),
+                    thought_signature: None,
+                }]),
+            ]
+        );
+    }
+
+    #[test]
+    fn thinking_model_gate_matches_anthropic_families() {
+        for model in [
+            "claude-3-7-sonnet-latest",
+            "claude-sonnet-4-5",
+            "claude-opus-4-1-20250805",
+            "claude-haiku-4-5",
+            "claude-opus-5-5",
+            "anthropic/claude-sonnet-4.5",
+        ] {
+            assert!(
+                anthropic_model_supports_thinking(model),
+                "{model} should support thinking"
+            );
+        }
+        for model in [
+            "claude-3-5-sonnet-20241022",
+            "claude-3-5-haiku-20241022",
+            "claude-3-opus-20240229",
+            "claude-3-haiku-20240307",
+            "claude-haiku-3-5",
+        ] {
+            assert!(
+                !anthropic_model_supports_thinking(model),
+                "{model} must not be offered thinking"
+            );
+        }
+        // A known-unsupported model never receives the parameter, even
+        // with no tools in play.
+        let mut req = request(ThinkingLevel::High);
+        req.model = "claude-3-5-sonnet-20241022".to_owned();
+        let spec = AnthropicAdapter
+            .build_request(&req)
+            .expect("request builds");
+        assert!(spec.body.get("thinking").is_none());
     }
 
     #[test]

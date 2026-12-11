@@ -27,26 +27,37 @@ pub struct OpenAiParser {
     pending_args: Vec<String>,
 }
 
-/// Append one tool result: the text-only `tool` message, plus — when the
-/// result carries images — a following user message of `image_url`
-/// data-URI parts.
-fn tool_result_messages(result: &super::ToolResultData, out: &mut Vec<Value>) {
-    out.push(json!({
-        "role": "tool",
-        "tool_call_id": result.id,
-        "content": result.content,
-    }));
-    if result.images.is_empty() {
-        return;
-    }
-    let mut content = vec![json!({ "type": "text", "text": format!("{} image(s):", result.name) })];
-    for (mime, data) in &result.images {
-        content.push(json!({
-            "type": "image_url",
-            "image_url": { "url": format!("data:{mime};base64,{data}") },
+/// Append the results of one iteration: every text-only `tool` message
+/// first, in order, then — when any result carries images — a single
+/// trailing `user` message holding one `"<name> image(s):"` text part per
+/// image-bearing tool followed by its `image_url` parts. Interleaving a
+/// `user` message between two `tool` messages (the old per-result shape)
+/// makes strict endpoints reject the turn with HTTP 400, so the images
+/// always ride after the whole tool batch.
+fn tool_result_messages(results: &[super::ToolResultData], out: &mut Vec<Value>) {
+    for result in results {
+        out.push(json!({
+            "role": "tool",
+            "tool_call_id": result.id,
+            "content": result.content,
         }));
     }
-    out.push(json!({ "role": "user", "content": content }));
+    let mut content: Vec<Value> = Vec::new();
+    for result in results {
+        if result.images.is_empty() {
+            continue;
+        }
+        content.push(json!({ "type": "text", "text": format!("{} image(s):", result.name) }));
+        for (mime, data) in &result.images {
+            content.push(json!({
+                "type": "image_url",
+                "image_url": { "url": format!("data:{mime};base64,{data}") },
+            }));
+        }
+    }
+    if !content.is_empty() {
+        out.push(json!({ "role": "user", "content": content }));
+    }
 }
 
 fn message_values(turns: &[ChatTurn], request: &GenerationRequest) -> Vec<Value> {
@@ -60,9 +71,7 @@ fn message_values(turns: &[ChatTurn], request: &GenerationRequest) -> Vec<Value>
     let mut out: Vec<Value> = Vec::with_capacity(turns.len());
     for (index, turn) in turns.iter().enumerate() {
         if !turn.tool_results.is_empty() {
-            for result in &turn.tool_results {
-                tool_result_messages(result, &mut out);
-            }
+            tool_result_messages(&turn.tool_results, &mut out);
             continue;
         }
         if !turn.tool_calls.is_empty() {
@@ -488,6 +497,70 @@ mod tests {
             .build_request(&plain)
             .expect("request builds");
         assert!(spec.body.get("tools").is_none());
+    }
+
+    #[test]
+    fn multi_tool_iteration_emits_all_tool_messages_before_the_image_user_message() {
+        use crate::provider::{tools::ToolSet, ParsedToolCall, ToolResultData};
+        let mut req = request(ThinkingLevel::Off);
+        req.tool_set = Some(ToolSet::read_only());
+        let mut assistant = ChatTurn::new(MessageRole::Assistant, "");
+        assistant.tool_calls = vec![
+            ParsedToolCall {
+                id: "call_1".to_owned(),
+                name: "list_dir".to_owned(),
+                arguments: serde_json::json!({ "path": "src" }),
+                thought_signature: None,
+            },
+            ParsedToolCall {
+                id: "call_2".to_owned(),
+                name: "screenshot".to_owned(),
+                arguments: serde_json::json!({}),
+                thought_signature: None,
+            },
+        ];
+        let mut results = ChatTurn::new(MessageRole::User, "");
+        results.tool_results = vec![
+            ToolResultData {
+                id: "call_1".to_owned(),
+                name: "list_dir".to_owned(),
+                content: "main.rs".to_owned(),
+                is_error: false,
+                images: Vec::new(),
+            },
+            ToolResultData {
+                id: "call_2".to_owned(),
+                name: "screenshot".to_owned(),
+                content: "captured".to_owned(),
+                is_error: false,
+                images: vec![("image/jpeg".to_owned(), "QUJD".to_owned())],
+            },
+        ];
+        req.turns = vec![
+            ChatTurn::new(MessageRole::User, "look and shoot"),
+            assistant,
+            results,
+        ];
+        let spec = OpenAiCompatibleAdapter
+            .build_request(&req)
+            .expect("request builds");
+        let messages = spec.body["messages"].as_array().expect("messages");
+        let roles: Vec<&str> = messages
+            .iter()
+            .map(|message| message["role"].as_str().unwrap_or_default())
+            .collect();
+        // Both tool messages stay contiguous; the image-bearing result's
+        // pictures ride one trailing user message (a user message wedged
+        // between two tool messages is rejected with HTTP 400 upstream).
+        assert_eq!(roles, ["user", "assistant", "tool", "tool", "user"]);
+        assert_eq!(messages[2]["tool_call_id"], "call_1");
+        assert_eq!(messages[3]["tool_call_id"], "call_2");
+        assert_eq!(messages[4]["content"][0]["text"], "screenshot image(s):");
+        assert_eq!(messages[4]["content"][1]["type"], "image_url");
+        assert_eq!(
+            messages[4]["content"][1]["image_url"]["url"],
+            "data:image/jpeg;base64,QUJD"
+        );
     }
 
     #[test]

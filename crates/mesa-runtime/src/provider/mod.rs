@@ -57,6 +57,10 @@ pub enum StreamEvent {
     },
     /// One completed set of model tool calls from this SSE response.
     ToolCalls(Vec<ParsedToolCall>),
+    /// One completed signed Anthropic extended-thinking block from this
+    /// SSE response, captured so the tool loop can replay it verbatim
+    /// ahead of the assistant tool-use turn that follows it.
+    ThinkingBlocks(Vec<ThinkingBlock>),
     Done,
     Error(String),
 }
@@ -64,6 +68,19 @@ pub enum StreamEvent {
 /// Turns an SSE event into zero or more stream events.
 pub trait StreamParser: Send {
     fn on_event(&mut self, ev: &SseEvent) -> Vec<StreamEvent>;
+}
+
+/// One signed Anthropic extended-thinking block.
+///
+/// Anthropic requires the exact `thinking`/`signature` pair a response
+/// carried to be replayed unmodified ahead of the `tool_use` blocks that
+/// followed it, so the parser captures both and the tool loop stores them
+/// on the assistant turn. Empty for every other dialect (and for history
+/// replayed from SQLite, which never persisted signatures).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ThinkingBlock {
+    pub thinking: String,
+    pub signature: String,
 }
 
 /// One conversation turn sent to a provider.
@@ -75,6 +92,11 @@ pub struct ChatTurn {
     pub tool_calls: Vec<ParsedToolCall>,
     /// Structured results answering earlier calls, if any.
     pub tool_results: Vec<ToolResultData>,
+    /// Signed Anthropic thinking blocks issued by this (assistant) turn,
+    /// replayed verbatim ahead of its tool calls; empty otherwise.
+    /// `ChatTurn` is never (de)serialised, so no `#[serde(default)]` is
+    /// needed — every construction goes through [`ChatTurn::new`].
+    pub thinking_blocks: Vec<ThinkingBlock>,
 }
 
 impl ChatTurn {
@@ -84,6 +106,7 @@ impl ChatTurn {
             content: content.into(),
             tool_calls: Vec::new(),
             tool_results: Vec::new(),
+            thinking_blocks: Vec::new(),
         }
     }
 

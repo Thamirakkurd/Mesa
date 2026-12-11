@@ -1027,14 +1027,27 @@ fn tool_history_lines(gen: &LiveGen) -> String {
 /// assistant(tool_calls) / user(tool_results) pair `append_tool_turns`
 /// produces for a live turn, followed by its final text, so **Continue**
 /// and follow-ups remember earlier tool outputs. Provider reasoning in
-/// `thinking` is never replayed.
+/// `thinking` is never replayed, and signed Anthropic thinking blocks are
+/// not persisted, so the replayed pair carries none.
+///
+/// A cancelled/interrupted tool turn can have empty final text. That empty
+/// assistant turn must NOT be replayed blank: `normalize_turns` drops blank
+/// non-tool turns, which would leave the tool-result `User` turn directly
+/// followed by the next `User` turn — an alternating-role violation strict
+/// dialects (Anthropic) reject with HTTP 400. A placeholder keeps the
+/// alternation intact.
 fn expand_history_message(m: ChatMessage) -> Vec<ChatTurn> {
     if m.role == MessageRole::Assistant && !m.tool_trace.is_empty() {
         let calls: Vec<ParsedToolCall> = m.tool_trace.iter().map(trace_call).collect();
         let results: Vec<ToolResultData> = m.tool_trace.iter().map(trace_result).collect();
         let mut turns = Vec::with_capacity(3);
-        append_tool_turns(&mut turns, "", &calls, &results);
-        turns.push(ChatTurn::new(MessageRole::Assistant, m.content));
+        append_tool_turns(&mut turns, "", &calls, &results, &[]);
+        let final_text = if m.content.trim().is_empty() {
+            "[Turn stopped before final reply]".to_owned()
+        } else {
+            m.content
+        };
+        turns.push(ChatTurn::new(MessageRole::Assistant, final_text));
         return turns;
     }
     // Legacy rows (written before the trace column) still carry the `▸`
@@ -1307,6 +1320,37 @@ mod tests {
         assert!(turns[1].tool_results[1].is_error);
         assert_eq!(turns[2].role, MessageRole::Assistant);
         assert_eq!(turns[2].content, "done");
+    }
+
+    #[test]
+    fn cancelled_tool_only_reply_never_leaves_adjacent_user_turns_after_normalize() {
+        // Root cause: a cancelled tool turn persists empty final text. The
+        // old expansion replayed that as a blank assistant turn, which
+        // `normalize_turns` drops (blank + no tool data), leaving the
+        // tool-result User turn directly before the next User turn — the
+        // alternating-role Anthropic 400. The placeholder must keep an
+        // assistant turn between them.
+        let message = assistant("", "", vec![delta("c1", Some("hi"), false)]);
+        let mut turns = expand_history_message(message);
+        turns.push(crate::provider::ChatTurn::new(MessageRole::User, "next"));
+        let normalized = crate::provider::normalize_turns(turns);
+        assert_eq!(normalized.len(), 4);
+        assert_eq!(normalized[0].role, MessageRole::Assistant);
+        assert!(!normalized[0].tool_calls.is_empty());
+        assert_eq!(normalized[1].role, MessageRole::User);
+        assert!(!normalized[1].tool_results.is_empty());
+        assert_eq!(normalized[2].role, MessageRole::Assistant);
+        assert_eq!(normalized[2].content, "[Turn stopped before final reply]");
+        assert_eq!(normalized[3].role, MessageRole::User);
+        assert_eq!(normalized[3].content, "next");
+        for pair in normalized.windows(2) {
+            assert!(
+                !(pair[0].role == MessageRole::User && pair[1].role == MessageRole::User),
+                "adjacent user turns: {:?} then {:?}",
+                pair[0].content,
+                pair[1].content
+            );
+        }
     }
 
     #[test]

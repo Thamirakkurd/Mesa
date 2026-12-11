@@ -89,17 +89,21 @@ pub fn should_retry_without_tools(status: u16, body: &str, already_retried: bool
 
 /// Append one assistant/tool-result turn pair after executing `calls`.
 ///
-/// The assistant turn carries the streamed text plus the structured calls,
-/// and the following user turn carries one result block per call, which is
-/// exactly the shape each dialect builder expects on the next request.
+/// The assistant turn carries the streamed text plus the structured calls
+/// and any signed Anthropic thinking blocks the response produced (empty
+/// for the other dialects and for SQLite history replay), and the following
+/// user turn carries one result block per call, which is exactly the shape
+/// each dialect builder expects on the next request.
 pub fn append_tool_turns(
     turns: &mut Vec<super::ChatTurn>,
     assistant_text: &str,
     calls: &[ParsedToolCall],
     results: &[ToolResultData],
+    thinking_blocks: &[super::ThinkingBlock],
 ) {
     let mut assistant = super::ChatTurn::new(MessageRole::Assistant, assistant_text);
     assistant.tool_calls = calls.to_vec();
+    assistant.thinking_blocks = thinking_blocks.to_vec();
     turns.push(assistant);
     let mut tool_turn = super::ChatTurn::new(MessageRole::User, "");
     tool_turn.tool_results = results.to_vec();
@@ -475,11 +479,22 @@ mod tests {
             is_error: false,
             images: Vec::new(),
         }];
-        append_tool_turns(&mut turns, "checking", &calls, &results);
+        let thinking_blocks = vec![crate::provider::ThinkingBlock {
+            thinking: "plan first".to_owned(),
+            signature: "sig-1".to_owned(),
+        }];
+        append_tool_turns(
+            &mut turns,
+            "checking",
+            &calls,
+            &results,
+            &thinking_blocks,
+        );
         assert_eq!(turns.len(), 3);
         assert_eq!(turns[1].role, MessageRole::Assistant);
         assert_eq!(turns[1].content, "checking");
         assert_eq!(turns[1].tool_calls, calls);
+        assert_eq!(turns[1].thinking_blocks, thinking_blocks);
         assert_eq!(turns[2].role, MessageRole::User);
         assert_eq!(turns[2].tool_results, results);
     }
