@@ -650,7 +650,14 @@ fn message_role_and_status_as_str_parse_round_trip() {
 
 #[test]
 fn provider_helpers_recognise_curated_ids() {
-    let expected = ["anthropic", "openai", "gemini", "opencode", "custom", "local-gguf"];
+    let expected = [
+        "anthropic",
+        "openai",
+        "gemini",
+        "opencode",
+        "custom",
+        "local-gguf",
+    ];
     assert_eq!(PROVIDER_IDS, expected);
     for id in PROVIDER_IDS {
         assert!(is_known_provider(id), "{id} should be known");
