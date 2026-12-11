@@ -952,7 +952,10 @@ fn backup_round_trip_preserves_all_settings_and_corrupt_rollback() {
         .wait_snapshot_where(|s| s.sessions.iter().any(|row| row.id == "s-backup"))
         .expect("live DB untouched by corrupt restore");
     assert!(live.pilot_overlay, "settings still the restored ones");
-    harness.shutdown();
+    // Shut the daemon down without consuming the harness: `Harness::shutdown`
+    // owns the TempDir, so consuming it would delete the data dir before the
+    // reopen below.
+    harness.daemon.shutdown();
     let store = SqliteStore::open(&db_path).expect("reopen");
     assert_eq!(
         store
