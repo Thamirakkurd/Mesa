@@ -561,14 +561,8 @@ impl PilotServer {
     /// Route a tool name to its group implementation.
     async fn dispatch(&self, name: &str, args: &Value, call: &PilotCall) -> ToolOutcome {
         let result = match name {
-            "install_apk"
-            | "launch_app"
-            | "force_stop"
-            | "uninstall_app"
-            | "list_packages"
-            | "watch_logs" => {
-                self.call_app_tool(name, args, call).await
-            }
+            "install_apk" | "launch_app" | "force_stop" | "uninstall_app" | "list_packages"
+            | "watch_logs" => self.call_app_tool(name, args, call).await,
             "ui_snapshot" | "screenshot" | "capture_burst" => {
                 self.call_vision_tool(name, args, call).await
             }
@@ -756,9 +750,8 @@ impl PilotServer {
             return Err(failed);
         }
         if let Some(pkg) = &replaced {
-            text = format!(
-                "replaced {pkg} (signature mismatch): uninstalled and reinstalled\n{text}"
-            );
+            text =
+                format!("replaced {pkg} (signature mismatch): uninstalled and reinstalled\n{text}");
         }
         let package = apps::parse_installed_package(
             &output.combined(),
@@ -1688,9 +1681,8 @@ mod tests {
         fn warm_up<'a>(
             &'a self,
             _cancel: &'a CancellationToken,
-        ) -> std::pin::Pin<
-            Box<dyn std::future::Future<Output = Result<u32, String>> + Send + 'a>,
-        > {
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<u32, String>> + Send + 'a>>
+        {
             Box::pin(async move {
                 self.events.lock().expect("events").push("warm".to_owned());
                 Ok(2000)
@@ -1751,7 +1743,10 @@ mod tests {
         for code in [124, 137] {
             let notice = ui_dump_notice(code, 6001, "some stderr");
             assert!(notice.contains("animations prevented"), "{code}: {notice}");
-            assert!(notice.contains(&format!("(exit {code}, 6001ms)")), "{notice}");
+            assert!(
+                notice.contains(&format!("(exit {code}, 6001ms)")),
+                "{notice}"
+            );
         }
         let failed = ui_dump_notice(1, 42, "java.lang.SecurityException: permission denied");
         assert!(failed.contains("dump failed (exit 1, 42ms)"), "{failed}");
@@ -1785,12 +1780,10 @@ mod tests {
                         });
                     }
                     if self.timeout_error {
-                        return Err(
-                            "mesa-pilot command_timeout after 10000ms \
+                        return Err("mesa-pilot command_timeout after 10000ms \
                              (fgs=on, mesa=background): device-side timeout killed \
                              the command\nstderr: "
-                                .to_owned(),
-                        );
+                            .to_owned());
                     }
                     return Ok(RishOutput {
                         code: 124,
@@ -1974,7 +1967,10 @@ mod tests {
             .iter()
             .filter(|call| call.contains("uiautomator dump"))
             .count();
-        assert!(dumps >= 2, "polling continued past unavailable dumps: {dumps}");
+        assert!(
+            dumps >= 2,
+            "polling continued past unavailable dumps: {dumps}"
+        );
     }
 
     /// Runner whose first stdin install fails with a signature mismatch;
@@ -2059,7 +2055,10 @@ mod tests {
     }
 
     fn stdin_event_count(events: &[String]) -> usize {
-        events.iter().filter(|event| event.starts_with("stdin:")).count()
+        events
+            .iter()
+            .filter(|event| event.starts_with("stdin:"))
+            .count()
     }
 
     #[tokio::test]
@@ -2076,15 +2075,19 @@ mod tests {
         let text = failed["result"]["content"][0]["text"]
             .as_str()
             .expect("text");
-        assert!(text.contains("INSTALL_FAILED_UPDATE_INCOMPATIBLE"), "{text}");
         assert!(
-            text.contains(
-                "retry with replace_on_signature_mismatch=true or call uninstall_app"
-            ),
+            text.contains("INSTALL_FAILED_UPDATE_INCOMPATIBLE"),
+            "{text}"
+        );
+        assert!(
+            text.contains("retry with replace_on_signature_mismatch=true or call uninstall_app"),
             "{text}"
         );
         let events = runner.events();
-        assert!(!events.iter().any(|event| event.contains("uninstall")), "{events:?}");
+        assert!(
+            !events.iter().any(|event| event.contains("uninstall")),
+            "{events:?}"
+        );
         assert_eq!(stdin_event_count(&events), 1, "{events:?}");
     }
 
@@ -2127,7 +2130,10 @@ mod tests {
             .iter()
             .rposition(|event| event.starts_with("stdin:"))
             .expect("retry install");
-        assert!(first_stdin < uninstall && uninstall < second_stdin, "{events:?}");
+        assert!(
+            first_stdin < uninstall && uninstall < second_stdin,
+            "{events:?}"
+        );
         assert_eq!(stdin_event_count(&events), 2, "{events:?}");
     }
 
@@ -2148,9 +2154,15 @@ mod tests {
         let text = refused["result"]["content"][0]["text"]
             .as_str()
             .expect("text");
-        assert!(text.contains("refused: com.thamir.mesa.dev is protected"), "{text}");
+        assert!(
+            text.contains("refused: com.thamir.mesa.dev is protected"),
+            "{text}"
+        );
         let events = runner.events();
-        assert!(!events.iter().any(|event| event.contains("uninstall")), "{events:?}");
+        assert!(
+            !events.iter().any(|event| event.contains("uninstall")),
+            "{events:?}"
+        );
         assert_eq!(stdin_event_count(&events), 1, "{events:?}");
     }
 
@@ -2168,7 +2180,10 @@ mod tests {
         let text = refused["result"]["content"][0]["text"]
             .as_str()
             .expect("text");
-        assert!(text.contains("refused: com.thamir.mesa.dev is protected"), "{text}");
+        assert!(
+            text.contains("refused: com.thamir.mesa.dev is protected"),
+            "{text}"
+        );
         // Refused before any host call.
         assert!(runner.calls().is_empty());
         assert!(runner.stdin_calls().is_empty());

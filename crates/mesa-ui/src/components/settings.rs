@@ -472,7 +472,9 @@ fn PilotSelfTestView(app: Signal<AppModel>) -> Element {
     } else {
         "status-badge fail"
     };
-    let fgs_label = report.as_ref().map_or("", |row| if row.fgs_active { "on" } else { "off" });
+    let fgs_label = report
+        .as_ref()
+        .map_or("", |row| if row.fgs_active { "on" } else { "off" });
     rsx! {
         if running {
             p { class: "menu-note", "Background pilot test running…" }

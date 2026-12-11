@@ -107,7 +107,9 @@ fn fgs_step(fgs_active: bool) -> PilotSelfTestStep {
 
 /// Step 3: launch Settings so Mesa moves to the background.
 async fn launch_settings_step(service: &PilotService, call: &PilotCall) -> Result<String, String> {
-    let output = service.run_with_timeout(call, LAUNCH_SETTINGS_COMMAND, STEP_TIMEOUT).await?;
+    let output = service
+        .run_with_timeout(call, LAUNCH_SETTINGS_COMMAND, STEP_TIMEOUT)
+        .await?;
     if output.ok() {
         let text = output.combined();
         let text = text.trim();
@@ -117,7 +119,11 @@ async fn launch_settings_step(service: &PilotService, call: &PilotCall) -> Resul
             text.to_owned()
         })
     } else {
-        Err(format!("exit {}: {}", output.code, output.combined().trim()))
+        Err(format!(
+            "exit {}: {}",
+            output.code,
+            output.combined().trim()
+        ))
     }
 }
 
@@ -139,7 +145,10 @@ async fn bg_screenshot_step(service: &PilotService, call: &PilotCall) -> Result<
     if bytes == 0 {
         return Err("screencap produced an empty JPEG".to_owned());
     }
-    Ok(format!("{bytes} JPEG bytes ({}x{})", shot.width, shot.height))
+    Ok(format!(
+        "{bytes} JPEG bytes ({}x{})",
+        shot.width, shot.height
+    ))
 }
 
 /// Step 6: read back which activity is resumed in the background.
@@ -173,10 +182,24 @@ pub async fn run(service: &Arc<PilotService>, fgs_active: bool) -> PilotSelfTest
     let mut steps = Vec::with_capacity(6);
     steps.push(timed("warm_up", started, warm_up_step(service)).await);
     steps.push(fgs_step(fgs_active));
-    steps.push(timed("launch_settings", started, launch_settings_step(service, &call)).await);
+    steps.push(
+        timed(
+            "launch_settings",
+            started,
+            launch_settings_step(service, &call),
+        )
+        .await,
+    );
     tokio::time::sleep(BACKGROUND_DELAY).await;
     steps.push(timed("bg_screenshot", started, bg_screenshot_step(service, &call)).await);
-    steps.push(timed("resumed_activity", started, resumed_activity_step(service, &call)).await);
+    steps.push(
+        timed(
+            "resumed_activity",
+            started,
+            resumed_activity_step(service, &call),
+        )
+        .await,
+    );
     // Not budget-wrapped: the return always gets its own bounded slot,
     // even when an earlier step burned the whole budget.
     let at = Instant::now();
@@ -229,11 +252,9 @@ mod tests {
             Box::pin(async move {
                 self.calls.lock().expect("calls").push(cmd.to_owned());
                 if self.fail_screenshot && cmd.contains("screencap") {
-                    return Err(
-                        "mesa-pilot command_timeout after 42ms \
+                    return Err("mesa-pilot command_timeout after 42ms \
                          (fgs=on, mesa=background): screencap timed out\nstderr: boom"
-                            .to_owned(),
-                    );
+                        .to_owned());
                 }
                 let stdout = if cmd.contains("screencap") {
                     tiny_png_b64()
@@ -296,15 +317,30 @@ mod tests {
                 "return_to_mesa",
             ]
         );
-        assert!(report.steps[1].detail.contains("on"), "{}", report.steps[1].detail);
-        assert!(report.steps[3].detail.contains("JPEG bytes"), "{}", report.steps[3].detail);
         assert!(
-            report.steps[4].detail.contains("com.android.settings/.Settings"),
+            report.steps[1].detail.contains("on"),
+            "{}",
+            report.steps[1].detail
+        );
+        assert!(
+            report.steps[3].detail.contains("JPEG bytes"),
+            "{}",
+            report.steps[3].detail
+        );
+        assert!(
+            report.steps[4]
+                .detail
+                .contains("com.android.settings/.Settings"),
             "{}",
             report.steps[4].detail
         );
         let calls = runner.calls.lock().expect("calls").clone();
-        assert!(calls.iter().any(|cmd| cmd.contains("android.settings.SETTINGS")), "{calls:?}");
+        assert!(
+            calls
+                .iter()
+                .any(|cmd| cmd.contains("android.settings.SETTINGS")),
+            "{calls:?}"
+        );
         assert_eq!(
             calls.last().map(String::as_str),
             Some(return_to_mesa_command(DEFAULT_APP_ID).as_str())

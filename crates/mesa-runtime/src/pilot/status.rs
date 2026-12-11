@@ -203,7 +203,10 @@ mod tests {
             step_label("uninstall_app", &json!({"package": "com.example.app"})),
             "Pilot: Uninstalling com.example.app"
         );
-        assert_eq!(step_label("uninstall_app", &json!({})), "Pilot: Uninstalling app");
+        assert_eq!(
+            step_label("uninstall_app", &json!({})),
+            "Pilot: Uninstalling app"
+        );
         assert_eq!(
             step_label("list_packages", &json!({})),
             "Pilot: Listing packages"

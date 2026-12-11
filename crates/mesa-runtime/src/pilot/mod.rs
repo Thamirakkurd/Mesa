@@ -176,8 +176,9 @@ impl PilotService {
     /// (including after Mesa backgrounds) reuses the connected shell.
     pub fn new(data_dir: &Path, app_id: &str) -> Self {
         let host_state = Arc::new(Mutex::new((None, None)));
-        let runner =
-            Arc::new(persistent::PersistentRishRunner::new(rish::rish_path(data_dir)));
+        let runner = Arc::new(persistent::PersistentRishRunner::new(rish::rish_path(
+            data_dir,
+        )));
         {
             let cell = Arc::clone(&host_state);
             runner.set_host_state_source(Arc::new(move || {
@@ -234,13 +235,18 @@ impl PilotService {
         fgs_active: impl Into<Option<bool>>,
         ui_foreground: impl Into<Option<bool>>,
     ) {
-        *self.host_state.lock().unwrap_or_else(PoisonError::into_inner) =
-            (fgs_active.into(), ui_foreground.into());
+        *self
+            .host_state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = (fgs_active.into(), ui_foreground.into());
     }
 
     /// Current `(fgs_active, ui_foreground)` mirror; `None` = unreported.
     pub fn host_state(&self) -> (Option<bool>, Option<bool>) {
-        *self.host_state.lock().unwrap_or_else(PoisonError::into_inner)
+        *self
+            .host_state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Fill `err`'s unknown foreground flags from the mirror and render.
@@ -587,11 +593,15 @@ impl PilotService {
             let primary_budget = remaining.saturating_sub(budgets.fallback_reserve);
             let primary = if primary_budget.is_zero() {
                 drop(guard);
-                Err("mesa-pilot return_to_mesa: no budget left for the persistent attempt"
-                    .to_owned())
+                Err(
+                    "mesa-pilot return_to_mesa: no budget left for the persistent attempt"
+                        .to_owned(),
+                )
             } else {
                 let _guard = guard;
-                self.runner.run_shell_timeout(command, primary_budget, &call.token).await
+                self.runner
+                    .run_shell_timeout(command, primary_budget, &call.token)
+                    .await
             };
             return match primary {
                 Ok(output) => Ok(render_return_output(&output)),
@@ -626,7 +636,9 @@ impl PilotService {
     ) -> Result<String, String> {
         let remaining = timeout.saturating_sub(started.elapsed());
         if remaining.is_zero() {
-            return Err(format!("{primary_err}; fallback skipped: return budget exhausted"));
+            return Err(format!(
+                "{primary_err}; fallback skipped: return budget exhausted"
+            ));
         }
         self.return_fallback(command, remaining, token, primary_err)
             .await
@@ -1008,11 +1020,7 @@ mod tests {
     }
 
     impl RishRunner for OverlapRunner {
-        fn run_shell<'a>(
-            &'a self,
-            cmd: &'a str,
-            _cancel: &'a CancellationToken,
-        ) -> RishFuture<'a> {
+        fn run_shell<'a>(&'a self, cmd: &'a str, _cancel: &'a CancellationToken) -> RishFuture<'a> {
             Box::pin(async move {
                 if self.in_flight.swap(true, Ordering::SeqCst) {
                     self.overlapped.store(true, Ordering::SeqCst);
@@ -1061,7 +1069,10 @@ mod tests {
         });
         let first_output = first.await.expect("first task").expect("first call");
         let second_output = second.await.expect("second task").expect("second call");
-        let shot = third.await.expect("third task").expect("screenshot capture");
+        let shot = third
+            .await
+            .expect("third task")
+            .expect("screenshot capture");
         assert_eq!(first_output.stdout_text(), "ok");
         assert_eq!(second_output.stdout_text(), "ok");
         assert_eq!((shot.width, shot.height), (8, 8));
@@ -1103,7 +1114,10 @@ mod tests {
             detail: "command timed out".to_owned(),
         };
         let rendered = service.annotate(err.clone());
-        assert!(rendered.contains("(fgs=unknown, mesa=unknown)"), "{rendered}");
+        assert!(
+            rendered.contains("(fgs=unknown, mesa=unknown)"),
+            "{rendered}"
+        );
 
         service.set_host_state(true, false);
         assert_eq!(service.host_state(), (Some(true), Some(false)));
@@ -1131,7 +1145,9 @@ mod tests {
                 detail: "spawn failed".to_owned(),
             }
         };
-        assert!(service.annotate(known).contains("(fgs=on, mesa=background)"));
+        assert!(service
+            .annotate(known)
+            .contains("(fgs=on, mesa=background)"));
     }
 
     #[test]
@@ -1352,11 +1368,7 @@ mod tests {
     }
 
     impl RishRunner for SleepyRunner {
-        fn run_shell<'a>(
-            &'a self,
-            cmd: &'a str,
-            cancel: &'a CancellationToken,
-        ) -> RishFuture<'a> {
+        fn run_shell<'a>(&'a self, cmd: &'a str, cancel: &'a CancellationToken) -> RishFuture<'a> {
             Box::pin(async move {
                 if cmd.contains("sleep") {
                     self.entered.store(true, Ordering::SeqCst);
@@ -1406,7 +1418,10 @@ mod tests {
             started.elapsed()
         );
         assert_eq!(text, "returned");
-        let holder_err = holder.await.expect("holder task").expect_err("stuck holder cancelled");
+        let holder_err = holder
+            .await
+            .expect("holder task")
+            .expect_err("stuck holder cancelled");
         assert_eq!(holder_err, "stopped");
     }
 
@@ -1424,9 +1439,7 @@ mod tests {
         // primary attempt (and the reserved fallback) a real share.
         for secs in [1_u64, 2, 5, 10, 20] {
             let budgets = super::return_budgets(Duration::from_secs(secs));
-            let spent = budgets.lock_wait
-                + budgets.lock_wait_after_stop
-                + budgets.fallback_reserve;
+            let spent = budgets.lock_wait + budgets.lock_wait_after_stop + budgets.fallback_reserve;
             assert!(
                 spent < Duration::from_secs(secs),
                 "{secs}s budget spent {spent:?} before the primary attempt"
@@ -1479,7 +1492,10 @@ mod tests {
         ));
         let call = service.begin_call();
         service.run(&call, "echo a").await.expect("first run");
-        service.run(&call, "echo b").await.expect("second run backs off");
+        service
+            .run(&call, "echo b")
+            .await
+            .expect("second run backs off");
         assert_eq!(runner.warm_calls.load(Ordering::SeqCst), 1);
         assert!(service.warm_up().await.is_err(), "explicit warm retries");
         assert_eq!(runner.warm_calls.load(Ordering::SeqCst), 2);

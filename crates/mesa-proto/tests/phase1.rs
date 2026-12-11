@@ -974,11 +974,14 @@ fn pilot_status_and_dev_flavor_survive_the_wire() {
             },
         ],
     }));
-    assert_eq!(PilotSelfTestReport::default(), PilotSelfTestReport {
-        passed: false,
-        fgs_active: false,
-        steps: Vec::new(),
-    });
+    assert_eq!(
+        PilotSelfTestReport::default(),
+        PilotSelfTestReport {
+            passed: false,
+            fgs_active: false,
+            steps: Vec::new(),
+        }
+    );
     roundtrip_daemon(DaemonBody::AppSnapshot(AppSnapshot {
         shizuku: connected,
         pilot_active: true,

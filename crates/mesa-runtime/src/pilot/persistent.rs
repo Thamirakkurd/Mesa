@@ -71,8 +71,7 @@ const DEVICE_TIMEOUT_EXIT: i32 = 124;
 /// structured [`PilotError`]s at this layer — before any `render()` — is
 /// the wiring that needs the fewest signature changes: no trait method
 /// changes type, and every render path below inherits real values.
-pub(crate) type HostStateSource =
-    Arc<dyn Fn() -> (Option<bool>, Option<bool>) + Send + Sync>;
+pub(crate) type HostStateSource = Arc<dyn Fn() -> (Option<bool>, Option<bool>) + Send + Sync>;
 /// Staging path on the Android host for chunk-uploaded APK installs.
 #[cfg(not(test))]
 const STAGING_PATH: &str = super::apps::INSTALL_STAGING_PATH;
@@ -695,12 +694,11 @@ impl RishRunner for PersistentRishRunner {
         Box::pin(async move {
             match self.exec(cmd, CAPTURE_TIMEOUT, cancel).await {
                 Ok(output) => Ok(output),
-                Err(err) if is_warm_failure(&err) => {
-                    self.fallback
-                        .run_shell(cmd, cancel)
-                        .await
-                        .map_err(|fb| format!("{}; fallback failed: {fb}", err.render()))
-                }
+                Err(err) if is_warm_failure(&err) => self
+                    .fallback
+                    .run_shell(cmd, cancel)
+                    .await
+                    .map_err(|fb| format!("{}; fallback failed: {fb}", err.render())),
                 Err(err) => Err(err.render()),
             }
         })
@@ -715,12 +713,11 @@ impl RishRunner for PersistentRishRunner {
         Box::pin(async move {
             match self.exec(cmd, timeout, cancel).await {
                 Ok(output) => Ok(output),
-                Err(err) if is_warm_failure(&err) => {
-                    self.fallback
-                        .run_shell_timeout(cmd, timeout, cancel)
-                        .await
-                        .map_err(|fb| format!("{}; fallback failed: {fb}", err.render()))
-                }
+                Err(err) if is_warm_failure(&err) => self
+                    .fallback
+                    .run_shell_timeout(cmd, timeout, cancel)
+                    .await
+                    .map_err(|fb| format!("{}; fallback failed: {fb}", err.render())),
                 Err(err) => Err(err.render()),
             }
         })
@@ -735,18 +732,18 @@ impl RishRunner for PersistentRishRunner {
     ) -> RishFuture<'a> {
         Box::pin(async move {
             if cmd != apps::install_apk_stdin_command() {
-                return self.fallback
+                return self
+                    .fallback
                     .run_shell_stdin(cmd, stdin, timeout, cancel)
                     .await;
             }
             match self.staged_install(&stdin, timeout, cancel).await {
                 Ok(output) => Ok(output),
-                Err(err) if is_warm_failure(&err) => {
-                    self.fallback
-                        .run_shell_stdin(cmd, stdin, timeout, cancel)
-                        .await
-                        .map_err(|fb| format!("{}; fallback failed: {fb}", err.render()))
-                }
+                Err(err) if is_warm_failure(&err) => self
+                    .fallback
+                    .run_shell_stdin(cmd, stdin, timeout, cancel)
+                    .await
+                    .map_err(|fb| format!("{}; fallback failed: {fb}", err.render())),
                 Err(err) => Err(err.render()),
             }
         })
@@ -797,9 +794,7 @@ mod tests {
     use tempfile::tempdir;
     use tokio_util::sync::CancellationToken;
 
-    use super::{
-        install_chunk_commands, staged_command, PersistentRishRunner, STAGING_PATH,
-    };
+    use super::{install_chunk_commands, staged_command, PersistentRishRunner, STAGING_PATH};
     use crate::pilot::apps;
     use crate::pilot::framing::PilotPhase;
     use crate::pilot::rish::RishRunner;
@@ -906,10 +901,7 @@ mod tests {
         let (runner, _dir) = test_runner();
         let cancel = CancellationToken::new();
         let pid = {
-            runner
-                .warm(&cancel)
-                .await
-                .expect("warm before timeout");
+            runner.warm(&cancel).await.expect("warm before timeout");
             shell_pid(&runner).await.expect("warm pid")
         };
         let err = runner
@@ -919,7 +911,10 @@ mod tests {
         assert_eq!(err.phase, PilotPhase::CommandTimeout, "{err:?}");
         assert!(shell_pid(&runner).await.is_none(), "stuck shell cleared");
         assert!(
-            runner.last_error().expect("recorded").contains("command_timeout"),
+            runner
+                .last_error()
+                .expect("recorded")
+                .contains("command_timeout"),
             "last_error renders the timeout phase"
         );
         let out = runner
@@ -939,7 +934,10 @@ mod tests {
     async fn inner_timeout_exit_124_keeps_the_same_shell_alive() {
         let (runner, _dir) = test_runner();
         let cancel = CancellationToken::new();
-        runner.warm(&cancel).await.expect("warm before inner timeout");
+        runner
+            .warm(&cancel)
+            .await
+            .expect("warm before inner timeout");
         let pid = shell_pid(&runner).await.expect("warm pid");
         let out = runner
             .exec("timeout 1 sleep 5", Duration::from_secs(5), &cancel)
@@ -988,7 +986,10 @@ mod tests {
         token.cancel();
         let err = task.await.expect("task").expect_err("cancelled exec");
         assert_eq!(err.phase, PilotPhase::Cancelled, "{err:?}");
-        assert!(shell_pid(&runner).await.is_none(), "cancelled shell cleared");
+        assert!(
+            shell_pid(&runner).await.is_none(),
+            "cancelled shell cleared"
+        );
         let out = runner
             .exec("echo ok", Duration::from_secs(5), &CancellationToken::new())
             .await
@@ -1010,8 +1011,14 @@ mod tests {
         let cancel = CancellationToken::new();
         let bytes: Vec<u8> = (0..100_000_u32).map(|i| (i % 251) as u8).collect();
         let commands = install_chunk_commands(&bytes, STAGING_PATH);
-        assert_eq!(commands.first().expect("truncate cmd"), &format!(": > {STAGING_PATH}"));
-        assert_eq!(commands.last().expect("install cmd"), &staged_command(STAGING_PATH));
+        assert_eq!(
+            commands.first().expect("truncate cmd"),
+            &format!(": > {STAGING_PATH}")
+        );
+        assert_eq!(
+            commands.last().expect("install cmd"),
+            &staged_command(STAGING_PATH)
+        );
         assert!(commands.len() > 3, "100k bytes span several default chunks");
         // Execute every upload command (all but the prod `pm install`
         // tail) over the persistent shell; the staged file must then
@@ -1032,7 +1039,10 @@ mod tests {
     async fn warm_up_and_trait_timeout_run_over_the_shell() {
         let (runner, _dir) = test_runner();
         let cancel = CancellationToken::new();
-        let uid = runner.warm_up(&cancel).await.expect("warm_up delegates to warm");
+        let uid = runner
+            .warm_up(&cancel)
+            .await
+            .expect("warm_up delegates to warm");
         assert_eq!(uid, runner.warm(&cancel).await.expect("warm again"));
         let out = runner
             .run_shell_timeout("echo trait", Duration::from_secs(5), &cancel)
@@ -1052,7 +1062,11 @@ mod tests {
         let pid = shell_pid(&runner).await.expect("warm pid");
         let dropped = tokio::time::timeout(
             Duration::from_millis(300),
-            runner.exec("printf 'STALE\\n'; sleep 5", Duration::from_secs(20), &cancel),
+            runner.exec(
+                "printf 'STALE\\n'; sleep 5",
+                Duration::from_secs(20),
+                &cancel,
+            ),
         )
         .await;
         assert!(dropped.is_err(), "outer deadline drops the exec future");
@@ -1075,16 +1089,28 @@ mod tests {
         let started = Instant::now();
         let err = runner.warm(&cancel).await.expect_err("stalled handshake");
         assert_eq!(err.phase, PilotPhase::BinderHandshake, "{err:?}");
-        assert!(started.elapsed() >= Duration::from_secs(1), "{:?}", started.elapsed());
+        assert!(
+            started.elapsed() >= Duration::from_secs(1),
+            "{:?}",
+            started.elapsed()
+        );
         let started = Instant::now();
         let cached = runner.warm(&cancel).await.expect_err("cached failure");
         assert_eq!(cached.phase, PilotPhase::BinderHandshake, "{cached:?}");
-        assert!(started.elapsed() < Duration::from_millis(500), "{:?}", started.elapsed());
+        assert!(
+            started.elapsed() < Duration::from_millis(500),
+            "{:?}",
+            started.elapsed()
+        );
         tokio::time::sleep(Duration::from_millis(350)).await;
         let started = Instant::now();
         let retried = runner.warm(&cancel).await.expect_err("retry after backoff");
         assert_eq!(retried.phase, PilotPhase::BinderHandshake, "{retried:?}");
-        assert!(started.elapsed() >= Duration::from_secs(1), "{:?}", started.elapsed());
+        assert!(
+            started.elapsed() >= Duration::from_secs(1),
+            "{:?}",
+            started.elapsed()
+        );
     }
 
     /// The failure-path cleanup removes a partially uploaded file and
@@ -1096,7 +1122,9 @@ mod tests {
         let staging = dir.path().join("partial.apk");
         std::fs::write(&staging, b"partial").expect("write partial staging");
         let staging_text = staging.to_str().expect("utf8 staging path");
-        runner.cleanup_staging(staging_text, Duration::from_secs(5)).await;
+        runner
+            .cleanup_staging(staging_text, Duration::from_secs(5))
+            .await;
         assert!(!staging.exists(), "partial staging file removed");
         let out = runner
             .exec("echo ok", Duration::from_secs(5), &cancel)

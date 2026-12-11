@@ -444,7 +444,9 @@ mod tests {
             joined.extend_from_slice(&STANDARD.decode(chunk).expect("decode chunk"));
         }
         assert_eq!(joined, bytes);
-        let last = STANDARD.decode(chunks.last().expect("last")).expect("decode");
+        let last = STANDARD
+            .decode(chunks.last().expect("last"))
+            .expect("decode");
         assert_eq!(last.len(), 6);
 
         assert!(chunk_b64(&[], 10).is_empty());
@@ -483,8 +485,14 @@ mod tests {
         }
         wrapped.push_str("\r\n\t");
         assert_eq!(decode_b64_stdout(wrapped.as_bytes()).expect("decode"), raw);
-        assert_eq!(decode_b64_stdout(b" \n\t").expect("empty"), Vec::<u8>::new());
-        assert_eq!(decode_b64_stdout(b"").expect("empty input"), Vec::<u8>::new());
+        assert_eq!(
+            decode_b64_stdout(b" \n\t").expect("empty"),
+            Vec::<u8>::new()
+        );
+        assert_eq!(
+            decode_b64_stdout(b"").expect("empty input"),
+            Vec::<u8>::new()
+        );
         assert!(decode_b64_stdout(b"not!base64!").is_err());
         assert!(decode_b64_stdout(b"a").is_err());
     }

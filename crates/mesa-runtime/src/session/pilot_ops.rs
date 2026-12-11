@@ -206,7 +206,8 @@ impl Session {
     async fn start_background_pilot_test(&mut self) {
         if self.pilot_selftest_running {
             log::debug!("background pilot self-test already running; duplicate start ignored");
-            self.emit_notice("pilot", true, "Background pilot test already running").await;
+            self.emit_notice("pilot", true, "Background pilot test already running")
+                .await;
             return;
         }
         self.pilot_selftest_running = true;
@@ -524,7 +525,10 @@ mod tests {
         session
             .finalize_gen("msg-1", MessageStatus::Complete, None)
             .await;
-        assert_eq!(pilot_active_events(&transport), vec![(active, 1), (active, 0)]);
+        assert_eq!(
+            pilot_active_events(&transport),
+            vec![(active, 1), (active, 0)]
+        );
 
         // A cancelled generation releases its slot exactly the same way.
         let _token = session.insert_live_gen("msg-2", "ses-1", "anthropic", "claude-test");
@@ -590,6 +594,9 @@ mod tests {
             .await;
         assert!(!session.pilot_selftest_running);
         assert_eq!(session.keepalive_count, 0);
-        assert_eq!(pilot_active_events(&transport), vec![(active, 1), (active, 0)]);
+        assert_eq!(
+            pilot_active_events(&transport),
+            vec![(active, 1), (active, 0)]
+        );
     }
 }

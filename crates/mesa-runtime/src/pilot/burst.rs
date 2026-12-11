@@ -403,16 +403,14 @@ pub fn record_command(time_limit_sec: u32, width: u32, height: u32, path: &str) 
 /// SIGKILL) so the MP4 finalizes, and wait for it to exit. Runs as a
 /// single command through the serialized pilot service — no concurrent
 /// host spawns.
-pub fn burst_script(
-    duration_sec: f32,
-    size: (u32, u32),
-    trigger: &[String],
-    tmp: &str,
-) -> String {
+pub fn burst_script(duration_sec: f32, size: (u32, u32), trigger: &[String], tmp: &str) -> String {
     let duration = clamp_duration(duration_sec);
     let limit = duration.ceil().max(1.0) as u32;
     let record = record_command(limit, size.0, size.1, tmp);
-    let mut script = format!("{record} & p=$!; sleep {:.2}; ", TRIGGER_DELAY.as_secs_f32());
+    let mut script = format!(
+        "{record} & p=$!; sleep {:.2}; ",
+        TRIGGER_DELAY.as_secs_f32()
+    );
     for command in trigger {
         script.push_str(command);
         script.push_str("; ");
@@ -496,7 +494,9 @@ async fn record_video(
     tmp: &str,
 ) -> Result<RishOutput, String> {
     let script = burst_script(params.duration_sec, size, trigger, tmp);
-    service.run_with_timeout(call, &script, record_timeout(params.duration_sec)).await
+    service
+        .run_with_timeout(call, &script, record_timeout(params.duration_sec))
+        .await
 }
 
 /// Remove the guest-side burst MP4 and extracted PNGs (best effort).
@@ -630,7 +630,9 @@ async fn screencap_frames(
         let marker = new_marker();
         let tmp = format!("/data/local/tmp/mesa_pilot_{marker}.png");
         let command = vision::screencap_command(None, &tmp);
-        let output = service.run_with_timeout(call, &command, CAPTURE_TIMEOUT).await?;
+        let output = service
+            .run_with_timeout(call, &command, CAPTURE_TIMEOUT)
+            .await?;
         if output.ok() {
             if let Ok(png) = decode_b64_stdout(&output.stdout) {
                 if let Some(frame) = decode_frame(&png, params.max_width, *ts) {
@@ -771,10 +773,9 @@ mod tests {
     use tokio_util::sync::CancellationToken;
 
     use super::{
-        burst_fetch_command, burst_params, burst_script, clamp_duration, clamp_fps,
-        contact_sheets, dedup_frames, ffmpeg_command, format_ts, frame_jpegs, frame_timestamps,
-        parse_display_size, record_command, trigger_commands, BurstFrame, BurstParams,
-        HOST_BURST_PATH, SIGINT_COMMAND,
+        burst_fetch_command, burst_params, burst_script, clamp_duration, clamp_fps, contact_sheets,
+        dedup_frames, ffmpeg_command, format_ts, frame_jpegs, frame_timestamps, parse_display_size,
+        record_command, trigger_commands, BurstFrame, BurstParams, HOST_BURST_PATH, SIGINT_COMMAND,
     };
     use crate::pilot::rish::{RishFuture, RishOutput, RishRunner, DEFAULT_APP_ID};
     use crate::pilot::ui_tree::parse_ui_xml;

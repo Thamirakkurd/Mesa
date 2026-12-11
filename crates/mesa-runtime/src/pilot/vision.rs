@@ -98,7 +98,9 @@ pub async fn capture_screenshot(
     let marker = new_marker();
     let tmp = format!("/data/local/tmp/mesa_pilot_{marker}.png");
     let command = screencap_command(display_id, &tmp);
-    let output = service.run_with_timeout(call, &command, CAPTURE_TIMEOUT).await?;
+    let output = service
+        .run_with_timeout(call, &command, CAPTURE_TIMEOUT)
+        .await?;
     if !output.ok() {
         return Err(format!(
             "screencap failed (exit {}): {}",

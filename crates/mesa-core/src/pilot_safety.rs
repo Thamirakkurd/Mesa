@@ -60,7 +60,10 @@ mod tests {
         assert!(is_protected_package("\tXyz.SheVery.Manager\n"));
         assert!(is_protected_package("Com.Android.Settings"));
         assert!(is_protected_package(" ANDROID "));
-        assert_eq!(protected_reason("com.thamir.mesa.dev"), Some("Mesa package"));
+        assert_eq!(
+            protected_reason("com.thamir.mesa.dev"),
+            Some("Mesa package")
+        );
         assert_eq!(
             protected_reason("com.android.settings"),
             Some("Android system package")

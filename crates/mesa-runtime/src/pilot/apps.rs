@@ -343,8 +343,8 @@ mod tests {
     use super::{
         bounded_log, dumpsys_package_command, force_stop_command, install_apk_stdin_command,
         install_staged_command, is_update_incompatible, launch_app_command, log_output,
-        parse_dumpsys_version, parse_incompatible_package, parse_installed_package,
-        parse_packages, parse_resumed_activity, return_to_mesa_command, return_to_mesa_component,
+        parse_dumpsys_version, parse_incompatible_package, parse_installed_package, parse_packages,
+        parse_resumed_activity, return_to_mesa_command, return_to_mesa_component,
         uninstall_command, valid_package, validate_apk_path, watch_logs_command,
         CURRENT_ACTIVITY_COMMAND, MAX_LOG_BYTES,
     };
@@ -493,7 +493,10 @@ mod tests {
         assert!(is_update_incompatible(failure));
         assert!(!is_update_incompatible("Success"));
         assert!(!is_update_incompatible(""));
-        assert_eq!(parse_incompatible_package(failure), Some("com.bim.kmlgenerator".to_owned()));
+        assert_eq!(
+            parse_incompatible_package(failure),
+            Some("com.bim.kmlgenerator".to_owned())
+        );
         assert_eq!(
             parse_incompatible_package(
                 "INSTALL_FAILED_UPDATE_INCOMPATIBLE: Existing package \
@@ -508,7 +511,10 @@ mod tests {
     #[test]
     fn uninstall_command_validates_and_refuses_protected_packages() {
         let expected = format!("pm {} {}", "uninstall", shell_quote("com.bim.kmlgenerator"));
-        assert_eq!(uninstall_command("com.bim.kmlgenerator"), Ok(expected.clone()));
+        assert_eq!(
+            uninstall_command("com.bim.kmlgenerator"),
+            Ok(expected.clone())
+        );
         assert_eq!(uninstall_command("  com.bim.kmlgenerator  "), Ok(expected));
         for pkg in [
             "com.thamir.mesa",
