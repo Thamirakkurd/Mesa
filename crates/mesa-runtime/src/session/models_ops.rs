@@ -128,6 +128,9 @@ impl Session {
             AuxEvent::DeviceSelfTestComplete => {
                 self.on_device_selftest_complete().await;
             }
+            AuxEvent::LocalPorts(ports) => {
+                self.emit(DaemonBody::LocalPorts(ports)).await;
+            }
             event @ (AuxEvent::HarnessLoginUrl { .. }
             | AuxEvent::HarnessLog(_)
             | AuxEvent::HarnessInstallFinished { .. }

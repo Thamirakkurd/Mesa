@@ -3,9 +3,11 @@ use std::collections::VecDeque;
 use std::rc::Rc;
 
 use dioxus::prelude::*;
-use gloo_timers::future::TimeoutFuture;
-use js_sys::Reflect;
-use mesa_proto::{AppPatch, DaemonBody, DaemonFrame, MessageStatus, ProcHealth, StreamDelta};
+use js_sys::{Date, Reflect};
+use mesa_proto::{
+    AppPatch, ClientBody, DaemonBody, DaemonFrame, FramePacingPhase, MessageStatus, ProcHealth,
+    StreamDelta,
+};
 use wasm_bindgen::{prelude::Closure, JsCast, JsValue};
 
 use crate::app_model::{ActiveStreamState, AppModel};
@@ -80,40 +82,9 @@ pub fn App() -> Element {
         callback.forget();
     });
 
-    // One 30 Hz coalescing loop drains the inbox and repaints the signals.
+    // One commit per animation frame (250 ms fallback when hidden).
     use_future(move || {
-        let inbox = inbox.clone();
-        let loop_chat = chat;
-        let mut loop_stats = stats;
-        let loop_health = health;
-        let loop_app = app;
-        let loop_stream = stream;
-        let loop_overlay = overlay;
-        async move {
-            loop {
-                TimeoutFuture::new(33).await;
-                let batch: Vec<DaemonFrame> = inbox.borrow_mut().drain(..).collect();
-                let mut stores = Stores {
-                    chat: loop_chat,
-                    stats: loop_stats,
-                    health: loop_health,
-                    app: loop_app,
-                    stream: loop_stream,
-                };
-                for frame in batch {
-                    apply_frame(frame, &mut stores);
-                }
-                // The 30 Hz bridge-metrics sample only feeds the
-                // Diagnostics sheet; skip the write (and its renders)
-                // entirely while that sheet is closed. `peek()` keeps
-                // this loop from subscribing to the overlay signal.
-                if *loop_overlay.peek() == Overlay::Diagnostics {
-                    loop_stats
-                        .write()
-                        .refresh_js(bridge::web_metrics(), loop_chat.read().latency_ms());
-                }
-            }
-        }
+        run_coalescing_loop(inbox.clone(), chat, stats, health, app, stream, overlay)
     });
 
     let chat_visible = view() == View::Chat;
@@ -162,6 +133,51 @@ pub fn App() -> Element {
                 Overlay::NewProject => rsx! { NewProjectSheet { app, overlay, view } },
                 Overlay::Preview => rsx! { PreviewSheet { app, overlay } },
                 Overlay::None => rsx! {},
+            }
+        }
+    }
+}
+
+/// Drain loop: one reactive commit per animation frame, however many
+/// daemon frames arrived since the last vsync.
+async fn run_coalescing_loop(
+    inbox: Inbox,
+    chat: Signal<ChatModel>,
+    mut stats: Signal<TelemetryState>,
+    health: Signal<Option<ProcHealth>>,
+    app: Signal<AppModel>,
+    stream: Signal<ActiveStreamState>,
+    overlay: Signal<Overlay>,
+) {
+    let mut last_stats_ms = 0.0f64;
+    loop {
+        bridge::next_frame().await;
+        let batch: Vec<DaemonFrame> = inbox.borrow_mut().drain(..).collect();
+        let mut stores = Stores {
+            chat,
+            stats,
+            health,
+            app,
+            stream,
+        };
+        if !batch.is_empty() {
+            bridge::commit_begin();
+            for frame in batch {
+                apply_frame(frame, &mut stores);
+            }
+            bridge::commit_end();
+        }
+        // The bridge-metrics sample only feeds the Diagnostics sheet;
+        // refresh it at most every 250 ms while that sheet is open, and
+        // not at all while it is closed. `peek()` keeps this loop
+        // unsubscribed from both signals.
+        if *overlay.peek() == Overlay::Diagnostics {
+            let now = Date::now();
+            if now - last_stats_ms >= 250.0 {
+                last_stats_ms = now;
+                stats
+                    .write()
+                    .refresh_js(bridge::web_metrics(), chat.peek().latency_ms());
             }
         }
     }
@@ -270,6 +286,13 @@ fn apply_frame(frame: DaemonFrame, stores: &mut Stores) {
         DaemonBody::TableSynthesis(synthesis) => {
             stores.app.write().apply_table_synthesis(synthesis);
         }
+        other => apply_phase4_frame(other, stores),
+    }
+}
+
+/// Phase 4 / later daemon bodies, split out so each dispatch stays short.
+fn apply_phase4_frame(body: DaemonBody, stores: &mut Stores) {
+    match body {
         DaemonBody::FilesListing(listing) => stores.app.write().apply_files_listing(listing),
         DaemonBody::FileContent(content) => stores.app.write().apply_file_content(content),
         DaemonBody::LocalPorts(ports) => stores.app.write().apply_local_ports(ports),
@@ -302,6 +325,19 @@ fn apply_frame(frame: DaemonFrame, stores: &mut Stores) {
             // mirror the same text onto the clipboard for instant paste.
             bridge::copy_text(&markdown);
             stores.app.write().last_export_markdown = Some(markdown);
+        }
+        DaemonBody::FramePacingProbe(phase) => on_frame_pacing_probe(phase),
+        _ => {}
+    }
+}
+
+/// Self-test frame-pacing markers: arm the JS perf capture on `Begin`,
+/// report the collected samples back to the daemon on `Report`.
+fn on_frame_pacing_probe(phase: FramePacingPhase) {
+    match phase {
+        FramePacingPhase::Begin => bridge::perf_begin(),
+        FramePacingPhase::Report => {
+            bridge::send_body(ClientBody::FramePacingJsSamples(bridge::perf_report()));
         }
     }
 }

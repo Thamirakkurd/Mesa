@@ -157,6 +157,7 @@ impl Session {
             self.shared.stats.note_pty_pause();
         }
         for chunk in outcome.chunks {
+            self.shared.note_pty_output(&chunk);
             self.shared.stats.add_pty_bytes(chunk.len() as u64);
             self.emit(DaemonBody::PtyChunk(PtyChunk {
                 stream_id: self.pty.stream_id,

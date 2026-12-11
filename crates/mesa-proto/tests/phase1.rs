@@ -1015,6 +1015,25 @@ fn pilot_status_and_dev_flavor_survive_the_wire() {
         mesa_proto::DeviceSelfTestStatus::default(),
         mesa_proto::DeviceSelfTestStatus::Running
     );
+    // Frame-pacing telemetry (appended last in both enums): JS sample
+    // report from the client, probe phase markers from the daemon.
+    roundtrip_client(ClientBody::FramePacingJsSamples(
+        mesa_proto::FramePacingJsSamples {
+            handler_us: vec![120, 340],
+            commit_us: vec![900],
+            raf_us: vec![8333, 8333],
+        },
+    ));
+    roundtrip_daemon(DaemonBody::FramePacingProbe(mesa_proto::FramePacingPhase::Begin));
+    roundtrip_daemon(DaemonBody::FramePacingProbe(mesa_proto::FramePacingPhase::Report));
+    assert_eq!(
+        mesa_proto::FramePacingJsSamples::default(),
+        mesa_proto::FramePacingJsSamples {
+            handler_us: Vec::new(),
+            commit_us: Vec::new(),
+            raf_us: Vec::new(),
+        }
+    );
     assert_eq!(mesa_proto::DeviceSelfTestStatus::Pass.label(), "pass");
     roundtrip_daemon(DaemonBody::AppSnapshot(AppSnapshot {
         shizuku: connected,

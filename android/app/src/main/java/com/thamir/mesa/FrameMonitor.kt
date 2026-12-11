@@ -1,21 +1,43 @@
 package com.thamir.mesa
 
 import android.os.Build
+import android.os.Handler
+import android.os.HandlerThread
 import android.os.SystemClock
 import android.util.Log
 import android.view.Choreographer
 import android.view.Display
+import android.view.FrameMetrics
+import android.view.Window
+import java.util.Locale
 
-/** Counts frames and jank during the IME animation stress test. */
+/**
+ * Raw frame telemetry for the IME stress test and the Full Device
+ * Self-Test frame flood. This shim records numbers only — frame
+ * intervals, FrameMetrics durations and the display rate; all percentile
+ * and jank math lives in Rust (`session/frame_stats.rs`).
+ */
 class FrameMonitor : Choreographer.FrameCallback {
     private var frames = 0L
-    private var janky = 0L
-    // Self-test counters: never zeroed by the 2 s log window below.
-    private var testFrames = 0L
-    private var testJanky = 0L
     private var lastFrame = 0L
     private var periodNs = DEFAULT_PERIOD_NS
     private var lastLogMs = SystemClock.elapsedRealtime()
+
+    // Self-test capture window: armed by resetCounters(), disarmed by
+    // snapshotDetail(). Written from the UI thread (Choreographer) and the
+    // frame-metrics handler thread, hence the lock.
+    private val lock = Any()
+    private var armed = false
+    private var testFrames = 0L
+    private val intervalsUs = IntArray(MAX_SAMPLES)
+    private var intervalCount = 0
+    private val fmTotalUs = IntArray(MAX_SAMPLES)
+    private val fmDeadlineUs = IntArray(MAX_SAMPLES)
+    private var fmCount = 0
+
+    private var metricsWindow: Window? = null
+    private var metricsThread: HandlerThread? = null
+    private var metricsListener: Window.OnFrameMetricsAvailableListener? = null
 
     fun start(display: Display?) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && display != null) {
@@ -27,29 +49,96 @@ class FrameMonitor : Choreographer.FrameCallback {
 
     fun stop() {
         Choreographer.getInstance().removeFrameCallback(this)
+        val listener = metricsListener ?: return
+        metricsWindow?.removeOnFrameMetricsAvailableListener(listener)
+        metricsListener = null
+        metricsWindow = null
+        metricsThread?.quitSafely()
+        metricsThread = null
     }
 
     /**
-     * Zero the counters (Full Device Self-Test frame flood). Main-thread
-     * confined like [doFrame]: callers route through the UI thread.
+     * Attach the FrameMetrics listener on its own handler thread so the
+     * callback never runs on the UI thread. Call once after [start].
      */
-    fun resetCounters() {
-        testFrames = 0
-        testJanky = 0
-        lastFrame = 0
+    fun attach(window: Window) {
+        val thread = HandlerThread("mesa-frame-metrics")
+        thread.start()
+        val listener = Window.OnFrameMetricsAvailableListener { _, metrics, _ ->
+            synchronized(lock) {
+                if (armed && fmCount < MAX_SAMPLES &&
+                    metrics.getMetric(FrameMetrics.FIRST_DRAW_FRAME) != 1L
+                ) {
+                    fmTotalUs[fmCount] =
+                        (metrics.getMetric(FrameMetrics.TOTAL_DURATION) / 1000).toInt()
+                    fmDeadlineUs[fmCount] =
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                            (metrics.getMetric(FrameMetrics.DEADLINE) / 1000).toInt()
+                        } else {
+                            0
+                        }
+                    fmCount += 1
+                }
+            }
+        }
+        metricsWindow = window
+        metricsThread = thread
+        metricsListener = listener
+        window.addOnFrameMetricsAvailableListener(listener, Handler(thread.looper))
     }
 
-    /** Current `(frames, janky)` since the last reset. Main-thread confined. */
-    fun snapshot(): Pair<Long, Long> = Pair(testFrames, testJanky)
+    /**
+     * Arm a fresh capture window (Full Device Self-Test frame flood).
+     * Main-thread confined like [doFrame]: callers route through the UI
+     * thread.
+     */
+    fun resetCounters() {
+        synchronized(lock) {
+            testFrames = 0
+            intervalCount = 0
+            fmCount = 0
+            lastFrame = 0
+            armed = true
+        }
+    }
+
+    /**
+     * Disarm and render the raw capture as one detail string:
+     * `frames=<n> hz=<f> iv_us=<csv> fm_total_us=<csv> fm_deadline_us=<csv>`.
+     * Main-thread confined.
+     */
+    fun snapshotDetail(display: Display?): String {
+        synchronized(lock) {
+            armed = false
+            val hz = display?.refreshRate ?: 0f
+            val hzText = "%.1f".format(Locale.US, hz)
+            return "frames=$testFrames hz=$hzText iv_us=${csv(intervalsUs, intervalCount)}" +
+                " fm_total_us=${csv(fmTotalUs, fmCount)}" +
+                " fm_deadline_us=${csv(fmDeadlineUs, fmCount)}"
+        }
+    }
+
+    private fun csv(values: IntArray, count: Int): String {
+        val out = StringBuilder()
+        for (index in 0 until count) {
+            if (index > 0) out.append(',')
+            out.append(values[index])
+        }
+        return out.toString()
+    }
 
     override fun doFrame(frameTimeNanos: Long) {
         if (lastFrame != 0L) {
-            val late = frameTimeNanos - lastFrame > 2 * periodNs
             frames += 1
-            testFrames += 1
-            if (late) {
-                janky += 1
-                testJanky += 1
+            synchronized(lock) {
+                if (armed) {
+                    testFrames += 1
+                    if (intervalCount < MAX_SAMPLES) {
+                        intervalsUs[intervalCount] =
+                            ((frameTimeNanos - lastFrame) / 1000).toInt()
+                        intervalCount += 1
+                    }
+                }
             }
         }
         lastFrame = frameTimeNanos
@@ -60,9 +149,8 @@ class FrameMonitor : Choreographer.FrameCallback {
     private fun maybeLog() {
         val now = SystemClock.elapsedRealtime()
         if (now - lastLogMs < LOG_INTERVAL_MS) return
-        Log.i(TAG, "choreographer frames=$frames janky=$janky periodNs=$periodNs")
+        Log.i(TAG, "choreographer frames=$frames periodNs=$periodNs")
         frames = 0
-        janky = 0
         lastLogMs = now
     }
 
@@ -70,5 +158,6 @@ class FrameMonitor : Choreographer.FrameCallback {
         private const val TAG = "MesaSpike"
         private const val LOG_INTERVAL_MS = 2000L
         private const val DEFAULT_PERIOD_NS = 16_666_667L
+        private const val MAX_SAMPLES = 2048
     }
 }

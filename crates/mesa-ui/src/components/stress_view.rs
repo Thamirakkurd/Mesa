@@ -33,9 +33,9 @@ fn render_run(run: &RunView, streaming: bool) -> Element {
     rsx! {
         div { key: "{key}", class: "run",
             div { class: "run-head", "run {run.run_id} · {status}" }
-            for (index, block) in run.doc.completed.iter().enumerate() {
+            for block in run.doc.completed.iter() {
                 div {
-                    key: "{key}-b{index}",
+                    key: "{key}-b{block.id}",
                     class: "md-block",
                     dangerous_inner_html: "{block.html}",
                 }

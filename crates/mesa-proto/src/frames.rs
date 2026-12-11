@@ -550,6 +550,9 @@ pub enum ClientBody {
     /// run); answered with live [`DaemonBody::DeviceSelfTestStep`] frames
     /// and a final [`DaemonBody::DeviceSelfTestReport`]. Zero LLM tokens.
     RunDeviceSelfTest,
+    /// Raw WebView-side timings answering a `FramePacingProbe::Report`
+    /// during the self-test frame flood (microseconds per sample).
+    FramePacingJsSamples(FramePacingJsSamples),
 }
 
 /// Host-side actions that require the Kotlin shell rather than the daemon.
@@ -708,6 +711,10 @@ pub enum DaemonBody {
     /// pass/fail/skip counts and device info). Sent once per run, after
     /// the last step frame.
     DeviceSelfTestReport(DeviceSelfTestReport),
+    /// Phase marker around the self-test frame flood: `Begin` arms the
+    /// WebView perf capture, `Report` asks the UI to send its samples back
+    /// as [`ClientBody::FramePacingJsSamples`].
+    FramePacingProbe(FramePacingPhase),
 }
 
 /// A targeted delta to the UI's `AppModel`, replacing a full `AppSnapshot`
@@ -857,6 +864,29 @@ pub struct DeviceSelfTestReport {
     /// Markdown report text (`# Mesa Full Device Self-Test …`).
     #[serde(default)]
     pub markdown: String,
+}
+
+/// Phase marker the daemon sends around the self-test frame flood.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FramePacingPhase {
+    /// Arm the WebView perf capture before the flood starts.
+    Begin,
+    /// Collect the capture and report the samples back to the daemon.
+    Report,
+}
+
+/// Raw WebView-side timings (microseconds) captured between
+/// [`FramePacingPhase::Begin`] and [`FramePacingPhase::Report`]:
+/// per-message `onmessage` handler time, per-rAF Rust commit time, and
+/// rAF intervals.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FramePacingJsSamples {
+    /// `onmessage` handler durations, in microseconds.
+    pub handler_us: Vec<u32>,
+    /// rAF-batched Rust commit durations, in microseconds.
+    pub commit_us: Vec<u32>,
+    /// `requestAnimationFrame` intervals, in microseconds.
+    pub raf_us: Vec<u32>,
 }
 
 /// Control event emitted whenever a new PTY shell session starts.

@@ -322,6 +322,12 @@ impl Session {
                 self.on_table_command(command).await;
             }
             ClientBody::RunDeviceSelfTest => self.start_device_self_test().await,
+            ClientBody::FramePacingJsSamples(samples) => {
+                let detail = super::frame_stats::js_samples_detail(&samples);
+                let _ = self
+                    .shared
+                    .complete_selftest_waiter("js_frames", true, &detail);
+            }
             other => self.on_conversation_command(other).await,
         }
     }

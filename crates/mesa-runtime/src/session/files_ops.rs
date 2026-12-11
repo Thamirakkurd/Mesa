@@ -11,7 +11,7 @@ use std::path::PathBuf;
 
 use mesa_proto::{normalize_preview_url, ClientBody, DaemonBody, GitOp};
 
-use super::Session;
+use super::{AuxEvent, Session};
 use crate::files::{self, tree};
 
 /// Bounded preview-console lines kept (and relayed) per page session.
@@ -41,13 +41,22 @@ impl Session {
                 self.write_project_file(project_id, rel, content, expected_mtime_ns)
                     .await;
             }
-            ClientBody::ListLocalPorts => {
-                let ports = files::list_local_ports();
-                self.emit(DaemonBody::LocalPorts(ports)).await;
-            }
+            ClientBody::ListLocalPorts => self.spawn_port_discovery(),
             ClientBody::OpenPreview { url, desktop } => self.open_preview(url, desktop).await,
             _ => {}
         }
+    }
+
+    /// Run three-tier port discovery off the actor (Tier 2 can take a
+    /// `rish` round trip); the result returns as [`AuxEvent::LocalPorts`].
+    fn spawn_port_discovery(&self) {
+        let aux_tx = self.aux_tx.clone();
+        let pilot = self.shared.pilot();
+        let hints = self.shared.recent_pty_ports();
+        tokio::spawn(async move {
+            let found = files::discover_local_ports(Some(&pilot), &hints).await;
+            let _ = aux_tx.send(AuxEvent::LocalPorts(found.ports));
+        });
     }
 
     /// Append preview-console lines relayed from the host WebView (plain

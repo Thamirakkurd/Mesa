@@ -85,6 +85,9 @@ fn render_markdown(src: &str) -> String {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Block {
+    /// Stable per-document id (never reused, survives front trimming) used
+    /// as the Dioxus key so trimming does not rewrite every block's HTML.
+    pub id: u64,
     pub html: String,
 }
 
@@ -99,6 +102,7 @@ pub struct StreamingDoc {
     pub completed: Vec<Block>,
     tail: String,
     cap: Option<usize>,
+    next_id: u64,
 }
 
 impl StreamingDoc {
@@ -121,7 +125,10 @@ impl StreamingDoc {
             if done.trim().is_empty() {
                 continue;
             }
+            let id = self.next_id;
+            self.next_id += 1;
             self.completed.push(Block {
+                id,
                 html: render_markdown(&done),
             });
             self.trim();
@@ -149,7 +156,10 @@ impl StreamingDoc {
             return;
         }
         let tail = std::mem::take(&mut self.tail);
+        let id = self.next_id;
+        self.next_id += 1;
         self.completed.push(Block {
+            id,
             html: render_markdown(&tail),
         });
         self.trim();
@@ -312,5 +322,11 @@ mod tests {
         assert_eq!(capped.completed.len(), 2);
         assert!(capped.completed[0].html.contains('b'));
         assert!(capped.completed[1].html.contains('c'));
+        // Ids stay stable across trimming: the dropped block's id (0) is
+        // gone and the survivors keep theirs, strictly increasing.
+        let ids: Vec<u64> = capped.completed.iter().map(|block| block.id).collect();
+        assert_eq!(ids, vec![1, 2]);
+        let all_ids: Vec<u64> = unbounded.completed.iter().map(|block| block.id).collect();
+        assert_eq!(all_ids, vec![0, 1, 2]);
     }
 }

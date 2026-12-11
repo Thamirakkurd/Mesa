@@ -373,6 +373,7 @@ fn assistant_content(view: &MessageView, mut overlay: Signal<Overlay>, is_last: 
                         ToolPill { key: "{call.id}", call: call.clone() }
                     }
                     div {
+                        key: "{block.id}",
                         dangerous_inner_html: "{block.html}",
                     }
                 }

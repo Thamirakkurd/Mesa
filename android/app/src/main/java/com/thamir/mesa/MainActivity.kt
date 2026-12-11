@@ -159,11 +159,13 @@ class MainActivity : ComponentActivity() {
                 // main-thread confined); counts relay to Rust as strings.
                 "selftest_frames_reset" -> runOnUiThread { monitor.resetCounters() }
                 "selftest_frames" -> runOnUiThread {
-                    val (frames, janky) = monitor.snapshot()
                     MesaNative.nativeDeviceSelfTestResult(
                         "frames",
                         true,
-                        "frames=$frames janky=$janky",
+                        monitor.snapshotDetail(
+                            (getSystemService(Context.WINDOW_SERVICE) as WindowManager)
+                                .defaultDisplay
+                        ),
                     )
                 }
                 // Voice-to-prompt: the SpeechRecognizer shim runs on the
@@ -200,6 +202,7 @@ class MainActivity : ComponentActivity() {
         insets = InsetsBridge(root) { webView }
         monitor = FrameMonitor()
         monitor.start((getSystemService(Context.WINDOW_SERVICE) as WindowManager).defaultDisplay)
+        monitor.attach(window)
         buildWebView()
     }
 

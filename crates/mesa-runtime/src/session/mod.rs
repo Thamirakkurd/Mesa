@@ -6,6 +6,7 @@ mod backup_ops;
 mod checkpoint_ops;
 mod ci_ops;
 mod files_ops;
+mod frame_stats;
 mod gen_ops;
 mod git_ops;
 mod handlers;
@@ -490,6 +491,8 @@ pub(crate) enum AuxEvent {
     /// The Full Device Self-Test task finished (or was lost): format and
     /// publish the Markdown report, then release the single-flight slot.
     DeviceSelfTestComplete,
+    /// Background local-port discovery finished (Preview port picker).
+    LocalPorts(Vec<u16>),
 }
 
 /// Git state captured before one agent turn begins editing files.

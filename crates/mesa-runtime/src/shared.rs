@@ -1,6 +1,6 @@
 //! Process-wide state shared by the session actor and the outbound pump.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU16, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -28,6 +28,10 @@ pub struct Shared {
     /// over the `nativeDeviceSelfTestResult` JNI callback; only the
     /// boolean + a non-secret detail string ever cross this map.
     selftest_waiters: Mutex<HashMap<String, oneshot::Sender<(bool, String)>>>,
+    /// Loopback URL ports recently printed to a PTY (`(port, seen_ms)`),
+    /// newest last, capped at 16; Tier 3 discovery hints. Ports only —
+    /// the PTY text itself is never retained here.
+    recent_pty_ports: Mutex<VecDeque<(u16, u64)>>,
     /// App-private data directory: parent of the SQLite file.
     data_dir: PathBuf,
     /// Serializes guest install/toolchain jobs that contend for the apt lock.
@@ -57,6 +61,7 @@ impl Shared {
             last_os_exit: Mutex::new(None),
             provider_keys: Mutex::new(HashMap::new()),
             selftest_waiters: Mutex::new(HashMap::new()),
+            recent_pty_ports: Mutex::new(VecDeque::new()),
             data_dir,
             guest_jobs: crate::ubuntu::GuestJobs::default(),
             app_id: Mutex::new(app_id),
@@ -328,6 +333,49 @@ impl Shared {
             .unwrap_or_else(PoisonError::into_inner)
             .remove(kind);
         waiter.is_some_and(|tx| tx.send((ok, detail.to_owned())).is_ok())
+    }
+
+    /// Note any loopback URL ports printed in one PTY chunk (dev-server
+    /// banners) as Tier 3 discovery hints. Only ports are retained.
+    pub fn note_pty_output(&self, bytes: &[u8]) {
+        let text = String::from_utf8_lossy(bytes);
+        if !text.contains("127.0.0.1")
+            && !text.contains("0.0.0.0")
+            && !text.contains("localhost")
+            && !text.contains("Localhost")
+            && !text.contains("LOCALHOST")
+        {
+            return;
+        }
+        let ports = crate::files::parse_loopback_url_ports(&text);
+        if ports.is_empty() {
+            return;
+        }
+        let now = mesa_core::now_ms();
+        let mut guard = self
+            .recent_pty_ports
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        for port in ports {
+            if let Some(index) = guard.iter().position(|(seen, _)| *seen == port) {
+                guard.remove(index);
+            }
+            guard.push_back((port, now));
+        }
+        while guard.len() > 16 {
+            guard.pop_front();
+        }
+    }
+
+    /// Loopback ports printed to a PTY in the last 10 minutes, oldest first.
+    pub fn recent_pty_ports(&self) -> Vec<u16> {
+        let now = mesa_core::now_ms();
+        let mut guard = self
+            .recent_pty_ports
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        guard.retain(|(_, seen_ms)| now.saturating_sub(*seen_ms) <= 600_000);
+        guard.iter().map(|(port, _)| *port).collect()
     }
 
     /// Whether a key is loaded, without exposing the value.

@@ -7,10 +7,10 @@ use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::rc::Rc;
 
-use js_sys::Uint8Array;
+use js_sys::{Promise, Uint32Array, Uint8Array};
 use mesa_proto::{
     decode_daemon_frame, encode_client_frame, AppearanceMode, ClientBody, ClientFrame, DaemonBody,
-    DaemonFrame, SHELL_STREAM_ID,
+    DaemonFrame, FramePacingJsSamples, SHELL_STREAM_ID,
 };
 use wasm_bindgen::prelude::*;
 
@@ -68,6 +68,18 @@ extern "C" {
     fn term_cols() -> f64;
     #[wasm_bindgen(js_namespace = mesaBridge, js_name = termRows)]
     fn term_rows() -> f64;
+    #[wasm_bindgen(js_namespace = mesaBridge, js_name = nextFrame)]
+    fn js_next_frame() -> Promise;
+    #[wasm_bindgen(js_namespace = mesaBridge, js_name = commitBegin)]
+    fn js_commit_begin();
+    #[wasm_bindgen(js_namespace = mesaBridge, js_name = commitEnd)]
+    fn js_commit_end();
+    #[wasm_bindgen(js_namespace = mesaBridge, js_name = perfBegin)]
+    fn js_perf_begin();
+    #[wasm_bindgen(js_namespace = mesaBridge, js_name = perfTake)]
+    fn perf_take(kind: &str) -> Uint32Array;
+    #[wasm_bindgen(js_namespace = mesaBridge, js_name = perfEnd)]
+    fn js_perf_end();
 }
 
 /// FIFO of decoded control-plane frames received from the daemon.
@@ -120,7 +132,7 @@ pub fn send_body(body: ClientBody) {
 /// Wire xterm.js keystrokes and grid resizes to the shell's PTY lane.
 ///
 /// Both callbacks send straight through `send_body` instead of waiting for the
-/// 33 ms coalescing loop, keeping keystroke latency low. Like the inbox
+/// animation-frame coalescing loop, keeping keystroke latency low. Like the inbox
 /// callback, the two closures are leaked for the page lifetime.
 pub fn install_terminal_callbacks() {
     let input = Closure::wrap(Box::new(move |bytes: Uint8Array| {
@@ -254,6 +266,37 @@ pub struct WebMetrics {
     pub pty_bytes_per_sec: f64,
     pub dropped_stale: u64,
     pub epoch: u64,
+}
+
+/// Resolve on the next animation frame (250 ms fallback when hidden).
+pub async fn next_frame() {
+    let _ = wasm_bindgen_futures::JsFuture::from(js_next_frame()).await;
+}
+
+/// Mark the start of one rAF-batched Rust commit (perf capture).
+pub fn commit_begin() {
+    js_commit_begin();
+}
+
+/// Mark the end of one rAF-batched Rust commit (perf capture).
+pub fn commit_end() {
+    js_commit_end();
+}
+
+/// Arm the JS perf capture (self-test frame flood window).
+pub fn perf_begin() {
+    js_perf_begin();
+}
+
+/// Drain the JS perf capture and disarm it.
+pub fn perf_report() -> FramePacingJsSamples {
+    let samples = FramePacingJsSamples {
+        handler_us: perf_take("handler").to_vec(),
+        commit_us: perf_take("commit").to_vec(),
+        raf_us: perf_take("raf").to_vec(),
+    };
+    js_perf_end();
+    samples
 }
 
 /// Read one consistent snapshot of the JS-side counters.

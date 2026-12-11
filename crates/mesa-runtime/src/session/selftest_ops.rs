@@ -24,19 +24,20 @@ use flate2::read::GzDecoder;
 use mesa_core::now_ms;
 use mesa_proto::{
     ChatDeltaBatch, DaemonBody, DeviceSelfTestReport, DeviceSelfTestStatus, DeviceSelfTestStep,
+    FramePacingPhase,
 };
 use tar::Archive;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::oneshot;
 
-use super::{AuxEvent, Session};
+use super::{frame_stats, AuxEvent, Session};
 use crate::backup::{self, BackupPrefs};
 use crate::chat::ChatFlood;
 use crate::config::DAEMON_SHA;
 use crate::files::tree;
 use crate::pilot::{apps, burst, ui_tree, vision, PilotService};
-use crate::procmon::{daemon_pid, summarize, ProcScanner};
+use crate::procmon::{daemon_pid, host_page_size, summarize, ProcScanner};
 use crate::shared::Shared;
 use crate::shell::{build_exec_plan, ExecPlan, LaunchOptions, ShellLauncher};
 use crate::writer::WriterCmd;
@@ -331,13 +332,14 @@ pub(super) fn format_report(device_info: &[String], steps: &[DeviceSelfTestStep]
     out
 }
 
-/// First line of `text`, capped at 200 chars on a char boundary.
+/// First line of `text`, capped at 480 chars on a char boundary (the
+/// frame-pacing detail carries host + JS telemetry on one line).
 fn first_line(text: &str) -> String {
     let line = text.lines().next().unwrap_or("").trim();
-    if line.chars().count() <= 200 {
+    if line.chars().count() <= 480 {
         return line.to_owned();
     }
-    let cut: String = line.chars().take(200).collect();
+    let cut: String = line.chars().take(480).collect();
     format!("{cut}…")
 }
 
@@ -485,6 +487,23 @@ fn parse_pagesize(output: &str) -> Option<u32> {
     })
 }
 
+/// Guest page size must equal the host kernel's and be 4 KiB or 16 KiB
+/// (PRoot reports the host value; 16 KB ELF alignment is a CI gate).
+fn page_size_verdict(guest: Option<u32>, host: u32) -> (bool, String) {
+    let supported = matches!(host, 4096 | 16384);
+    match (guest, supported) {
+        (Some(value), true) if value == host => {
+            (true, format!("PAGESIZE={value} (matches host {host})"))
+        }
+        (Some(value), true) => (false, format!("PAGESIZE={value} (host {host} mismatch)")),
+        (Some(value), false) => (
+            false,
+            format!("PAGESIZE={value} (unsupported; expect 4096 or 16384)"),
+        ),
+        (None, _) => (false, format!("PAGESIZE=unknown (host {host})")),
+    }
+}
+
 /// Whether the environment probe resolved `github.com` by any route.
 fn dns_ok(output: &str) -> bool {
     output.contains("DNS_OK")
@@ -496,8 +515,9 @@ fn askpass_ready(output: &str) -> bool {
     output.contains("ASKPass_OK")
 }
 
-/// (b1) Page size must be 16384, DNS must resolve, and GIT_ASKPASS must be
-/// ready; the detail names each measured result.
+/// (b1) Guest page size must match the host kernel's (4 KiB or 16 KiB),
+/// DNS must resolve, and GIT_ASKPASS must be ready; the detail names each
+/// measured result.
 async fn proot_env_probe(launcher: &ShellLauncher, workspace: &Path) -> StepOutcome {
     let outcome = guest_exec(
         launcher,
@@ -510,16 +530,15 @@ async fn proot_env_probe(launcher: &ShellLauncher, workspace: &Path) -> StepOutc
         Ok((_, stdout, _)) => stdout,
         Err(reason) => return StepOutcome::Fail(format!("guest exec failed: {reason}")),
     };
-    let page = parse_pagesize(&output);
+    let (page_ok, page_text) = page_size_verdict(parse_pagesize(&output), host_page_size());
     let dns = dns_ok(&output);
     let askpass = askpass_ready(&output);
-    let page_text = page.map_or_else(|| "unknown".to_owned(), |value| value.to_string());
     let detail = format!(
-        "PAGESIZE={page_text} (expect 16384), DNS {}, GIT_ASKPASS {}",
+        "{page_text}, DNS {}, GIT_ASKPASS {}",
         if dns { "ok" } else { "failed" },
         if askpass { "ready" } else { "missing" }
     );
-    if page == Some(16384) && dns && askpass {
+    if page_ok && dns && askpass {
         StepOutcome::Pass(detail)
     } else {
         StepOutcome::Fail(detail)
@@ -678,39 +697,18 @@ async fn proot_parallel_probe(launcher: &ShellLauncher, workspace: &Path) -> Ste
     }
 }
 
-/// Nearest-rank percentile over pre-sorted non-negative samples.
-fn percentile_f64(sorted: &[f64], pct: f64) -> f64 {
-    if sorted.is_empty() {
-        return 0.0;
+/// Stamp and send one daemon body straight through the transport (the
+/// flood path bypasses the actor outbound queue on purpose).
+fn send_direct(ctx: &SelfTestContext, body: DaemonBody) -> bool {
+    match ctx.shared.stamp(body) {
+        Ok(bytes) => ctx.shared.transport.send(&bytes).is_ok(),
+        Err(_) => false,
     }
-    let rank = (pct / 100.0 * (sorted.len() - 1) as f64).round() as usize;
-    sorted[rank.min(sorted.len() - 1)]
 }
 
-/// Parse the Kotlin frames reply (`frames=<n> janky=<m>`).
-fn parse_frame_counts(detail: &str) -> Option<(u64, u64)> {
-    let frames = detail
-        .split_whitespace()
-        .find_map(|field| field.strip_prefix("frames="))
-        .and_then(|value| value.parse().ok())?;
-    let janky = detail
-        .split_whitespace()
-        .find_map(|field| field.strip_prefix("janky="))
-        .and_then(|value| value.parse().ok())?;
-    Some((frames, janky))
-}
-
-/// (c) Five-second binary frame flood over the Spike 1 path: chat batches
-/// stamped on the current epoch and sent straight through the transport
-/// while send latencies are timed; then the Choreographer counts are
-/// collected. A missing Kotlin reply (host build) skips, never passes.
-async fn frame_pacing_probe(ctx: &SelfTestContext) -> StepOutcome {
-    let (tx, rx) = oneshot::channel();
-    ctx.shared.register_selftest_waiter("frames", tx);
-    let _ = ctx
-        .shared
-        .transport
-        .host_request("selftest_frames_reset", "");
+/// The 5 s binary flood: coalesced chat batches at the Spike 1 rate,
+/// send latencies timed per batch.
+async fn run_flood(ctx: &SelfTestContext) -> frame_stats::FloodMetric {
     let mut flood = ChatFlood::new(now_ms(), FLOOD_TOKENS_PER_SEC, FLOOD_MAX_TOKENS);
     let started = Instant::now();
     let mut last = Instant::now();
@@ -725,47 +723,80 @@ async fn frame_pacing_probe(ctx: &SelfTestContext) -> StepOutcome {
         };
         tokens += u64::from(batch.token_count);
         batches += 1;
+        let sent_at_ms = now_ms();
         let body = DaemonBody::ChatDeltaBatch(ChatDeltaBatch {
             run_id: flood.run_id,
             first_token: batch.first_token,
             token_count: batch.token_count,
             text: batch.text,
-            sent_at_ms: now_ms(),
+            sent_at_ms,
         });
-        match ctx.shared.stamp(body) {
-            Ok(bytes) => {
-                let at = Instant::now();
-                match ctx.shared.transport.send(&bytes) {
-                    Ok(()) => durations.push(at.elapsed().as_secs_f64() * 1000.0),
-                    Err(_) => send_errors += 1,
-                }
-            }
-            Err(_) => send_errors += 1,
+        let at = Instant::now();
+        if send_direct(ctx, body) {
+            durations.push(at.elapsed().as_secs_f64() * 1000.0);
+        } else {
+            send_errors += 1;
         }
     }
     durations.sort_by(f64::total_cmp);
-    let p50 = percentile_f64(&durations, 50.0);
-    let p99 = percentile_f64(&durations, 99.0);
-    let metric = format!(
-        "{tokens} tokens in {batches} batches over 5s; send p50 {p50:.2}ms \
-         p99 {p99:.2}ms; send errors {send_errors}"
-    );
+    frame_stats::FloodMetric {
+        tokens,
+        batches,
+        send_p50_ms: frame_stats::percentile_f64(&durations, 50.0),
+        send_p99_ms: frame_stats::percentile_f64(&durations, 99.0),
+        send_errors,
+    }
+}
+
+/// (c) Five-second binary frame flood over the Spike 1 path, bracketed by
+/// `FramePacingProbe::Begin`/`Report` so the WebView arms its perf capture
+/// for exactly the flood window. Host frame telemetry (Choreographer radii
+/// + FrameMetrics) and the JS commit timings are judged together by
+/// [`frame_stats::evaluate`]. A missing Kotlin reply (host build) skips,
+/// never passes.
+async fn frame_pacing_probe(ctx: &SelfTestContext) -> StepOutcome {
+    let (frames_tx, frames_rx) = oneshot::channel();
+    let (js_tx, js_rx) = oneshot::channel();
+    ctx.shared.register_selftest_waiter("frames", frames_tx);
+    ctx.shared.register_selftest_waiter("js_frames", js_tx);
+    let _ = ctx
+        .shared
+        .transport
+        .host_request("selftest_frames_reset", "");
+    send_direct(ctx, DaemonBody::FramePacingProbe(FramePacingPhase::Begin));
+    let flood = run_flood(ctx).await;
+    send_direct(ctx, DaemonBody::FramePacingProbe(FramePacingPhase::Report));
     let _ = ctx.shared.transport.host_request("selftest_frames", "");
-    match tokio::time::timeout(FRAMES_TIMEOUT, rx).await {
-        Ok(Ok((true, detail))) => match parse_frame_counts(&detail) {
-            Some((frames, janky)) if frames > 0 && janky == 0 && send_errors == 0 => {
-                StepOutcome::Pass(format!("{metric}; choreographer frames={frames} janky=0"))
+    let (host_reply, js_reply) = tokio::join!(
+        tokio::time::timeout(FRAMES_TIMEOUT, frames_rx),
+        tokio::time::timeout(FRAMES_TIMEOUT, js_rx),
+    );
+    let js = match js_reply {
+        Ok(Ok((_, detail))) => Some(frame_stats::parse_js_samples(&detail)),
+        _ => None,
+    };
+    match host_reply {
+        Ok(Ok((true, detail))) => match frame_stats::HostFrames::parse(&detail) {
+            Some(host) => {
+                let (pass, detail) = frame_stats::evaluate(&flood, &host, js.as_ref());
+                if pass {
+                    StepOutcome::Pass(detail)
+                } else {
+                    StepOutcome::Fail(detail)
+                }
             }
-            Some((frames, janky)) => StepOutcome::Fail(format!(
-                "{metric}; choreographer frames={frames} janky={janky}"
+            None => StepOutcome::Fail(format!(
+                "{}; unparsed frame telemetry",
+                flood.summary()
             )),
-            None => StepOutcome::Fail(format!("{metric}; unparsed frame counts: {detail}")),
         },
-        Ok(Ok((false, detail))) => {
-            StepOutcome::Fail(format!("{metric}; frame probe failed: {detail}"))
-        }
+        Ok(Ok((false, detail))) => StepOutcome::Fail(format!(
+            "{}; frame probe failed: {detail}",
+            flood.summary()
+        )),
         _ => StepOutcome::Skip(format!(
-            "{metric}; Choreographer probe unavailable (no Android host reply)"
+            "{}; Choreographer probe unavailable (no Android host reply)",
+            flood.summary()
         )),
     }
 }
@@ -1086,22 +1117,49 @@ fn cleanup_scratch(project_id: &str, root: &Path) {
 
 /// (e2) Start a loopback listener — in the guest via `python3` when
 /// present, otherwise a host `std` listener (PRoot shares the host
-/// network namespace, so `/proc/net/tcp` detection is the same path) —
-/// and confirm [`crate::files::list_local_ports`] finds its port.
+/// network namespace, so discovery is the same path) — and confirm
+/// [`crate::files::discover_local_ports`] finds its port (direct table,
+/// Shizuku own-uid table, or a hinted connect probe).
 async fn preview_port_probe(ctx: &SelfTestContext) -> StepOutcome {
     if let Some(launcher) = ctx.launcher.clone() {
         let workspace = ctx.shared.workspace_root();
-        if let Some(detail) = guest_listener_probe(&launcher, &workspace).await {
+        if let Some(detail) = guest_listener_probe(&launcher, &workspace, &ctx.pilot).await {
             return detail;
         }
     }
-    host_listener_probe()
+    host_listener_probe(&ctx.pilot).await
+}
+
+/// Verdict for one listener probe against a discovery result.
+fn port_outcome(port: u16, found: &crate::files::PortDiscovery, what: &str) -> StepOutcome {
+    let text = format!("{what} on 127.0.0.1:{port}");
+    if found.ports.contains(&port) {
+        let hinted = if found.tier == crate::files::PortTier::ConnectProbe {
+            " (hinted port)"
+        } else {
+            ""
+        };
+        StepOutcome::Pass(format!(
+            "{text}; found via {}{hinted}",
+            found.describe()
+        ))
+    } else {
+        StepOutcome::Fail(format!(
+            "{text}; NOT found (tier {}, ports {:?})",
+            found.describe(),
+            found.ports
+        ))
+    }
 }
 
 /// Guest `python3` listener on an ephemeral loopback port: read the
 /// printed port, verify detection, then kill the group. `None` falls
 /// back to the host listener (python3 absent or unparseable).
-async fn guest_listener_probe(launcher: &ShellLauncher, workspace: &Path) -> Option<StepOutcome> {
+async fn guest_listener_probe(
+    launcher: &ShellLauncher,
+    workspace: &Path,
+    pilot: &Arc<PilotService>,
+) -> Option<StepOutcome> {
     let script = concat!(
         "python3 -c 'import socket,time; s=socket.socket(); ",
         "s.bind((\"127.0.0.1\",0)); s.listen(1); ",
@@ -1114,38 +1172,28 @@ async fn guest_listener_probe(launcher: &ShellLauncher, workspace: &Path) -> Opt
         Ok(Ok(Some(line))) => line.trim().parse::<u16>().ok(),
         _ => None,
     };
-    let detail = port.map(|port| {
-        let found = crate::files::list_local_ports().contains(&port);
-        let text = format!("guest python3 listener on 127.0.0.1:{port}");
-        if found {
-            StepOutcome::Pass(format!("{text}; found in /proc/net/tcp"))
-        } else {
-            StepOutcome::Fail(format!("{text}; NOT found in /proc/net/tcp"))
+    let detail = match port {
+        Some(port) => {
+            let found = crate::files::discover_local_ports(Some(pilot), &[port]).await;
+            Some(port_outcome(port, &found, "guest python3 listener"))
         }
-    });
+        None => None,
+    };
     kill_group(&mut child).await;
     detail
 }
 
-/// Host listener fallback: bind `127.0.0.1:0`, verify `/proc/net/tcp`
-/// detection, drop the listener.
-fn host_listener_probe() -> StepOutcome {
+/// Host listener fallback: bind `127.0.0.1:0`, verify discovery finds it
+/// (the listener stays bound until discovery finishes), then drop it.
+async fn host_listener_probe(pilot: &Arc<PilotService>) -> StepOutcome {
     match std::net::TcpListener::bind(("127.0.0.1", 0)) {
         Ok(listener) => {
             let port = listener
                 .local_addr()
                 .map(|addr| addr.port())
                 .unwrap_or_default();
-            if crate::files::list_local_ports().contains(&port) {
-                StepOutcome::Pass(format!(
-                    "loopback listener on 127.0.0.1:{port} found in /proc/net/tcp \
-                     (host listener; same netns as the guest)"
-                ))
-            } else {
-                StepOutcome::Fail(format!(
-                    "loopback listener on 127.0.0.1:{port} NOT found in /proc/net/tcp"
-                ))
-            }
+            let found = crate::files::discover_local_ports(Some(pilot), &[port]).await;
+            port_outcome(port, &found, "loopback listener (host; same netns as guest)")
         }
         Err(err) => StepOutcome::Fail(format!("cannot bind loopback listener: {err}")),
     }
@@ -1225,8 +1273,8 @@ fn backup_dry_run_in_temp(
 #[cfg(test)]
 mod tests {
     use super::{
-        askpass_ready, dns_ok, elapsed_ms, format_report, parse_frame_counts, parse_pagesize,
-        percentile_f64, protected_uninstall_probe, DeviceSelfTestState, StepOutcome,
+        askpass_ready, dns_ok, elapsed_ms, format_report, page_size_verdict, parse_pagesize,
+        protected_uninstall_probe, DeviceSelfTestState, StepOutcome,
     };
     use mesa_proto::{DeviceSelfTestStatus, DeviceSelfTestStep};
     use std::time::Instant;
@@ -1334,15 +1382,16 @@ mod tests {
     }
 
     #[test]
-    fn percentile_and_frame_count_parsers() {
-        let sorted = vec![1.0, 2.0, 3.0, 4.0];
-        assert_eq!(percentile_f64(&sorted, 50.0), 3.0);
-        assert_eq!(percentile_f64(&sorted, 99.0), 4.0);
-        assert_eq!(percentile_f64(&[], 50.0), 0.0);
-        assert_eq!(percentile_f64(&[7.5], 99.0), 7.5);
-        assert_eq!(parse_frame_counts("frames=300 janky=0"), Some((300, 0)));
-        assert_eq!(parse_frame_counts("frames=abc janky=0"), None);
-        assert_eq!(parse_frame_counts("janky=1"), None);
+    fn page_size_matches_host_kernel() {
+        assert!(page_size_verdict(Some(4096), 4096).0);
+        assert!(page_size_verdict(Some(16384), 16384).0);
+        assert!(!page_size_verdict(Some(4096), 16384).0);
+        assert!(!page_size_verdict(Some(16384), 4096).0);
+        assert!(!page_size_verdict(None, 4096).0);
+        assert!(!page_size_verdict(Some(8192), 8192).0);
+        let (ok, text) = page_size_verdict(Some(4096), 4096);
+        assert!(ok);
+        assert!(text.contains("matches host 4096"), "{text}");
     }
 
     #[test]
