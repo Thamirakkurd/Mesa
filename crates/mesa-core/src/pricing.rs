@@ -367,7 +367,7 @@ mod tests {
         assert_eq!(format_usd(4_200), "$0.0042");
         assert_eq!(format_usd(1_234_567), "$1.2345");
         assert_eq!(format_usd(1_000_000), "$1.0000");
-        assert_eq!(format_usd(999), "$0.0000");
+        assert_eq!(format_usd(999), "$0.0009");
     }
 
     #[test]

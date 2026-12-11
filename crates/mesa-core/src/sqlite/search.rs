@@ -426,7 +426,7 @@ mod tests {
         assert_eq!(fts_query("star*"), "\"star\"*");
         assert_eq!(
             fts_query("-minus NEAR( x )"),
-            "\"-minus\"* \"NEAR(\".* \"x\"* \")\"*"
+            "\"-minus\"* \"NEAR(\"* \"x\"* \")\"*"
         );
     }
 
