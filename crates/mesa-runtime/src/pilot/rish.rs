@@ -230,6 +230,22 @@ pub trait RishRunner: Send + Sync + 'static {
     ) -> RishFuture<'a> {
         Box::pin(async move { Err("stdin unsupported".to_owned()) })
     }
+
+    /// Warm the runner up (spawn the persistent shell, verify `uid=2000`).
+    ///
+    /// The default keeps every per-call runner and host-test mock valid:
+    /// there is no long-lived shell to warm.
+    fn warm_up<'a>(
+        &'a self,
+        _cancel: &'a CancellationToken,
+    ) -> Pin<Box<dyn Future<Output = Result<u32, String>> + Send + 'a>> {
+        Box::pin(async move { Err("warm-up unsupported".to_owned()) })
+    }
+
+    /// Most recent structured failure rendered for diagnostics, if any.
+    fn last_error(&self) -> Option<String> {
+        None
+    }
 }
 
 /// Real runner: `/system/bin/sh <rish> -c <cmd>` on the Android host.
@@ -405,7 +421,7 @@ where
 }
 
 /// Parse the first `uid=<digits>` in `rish id` output.
-fn parse_uid(text: &str) -> Option<u32> {
+pub(crate) fn parse_uid(text: &str) -> Option<u32> {
     let index = text.find("uid=")?;
     let digits: String = text[index + 4..]
         .chars()

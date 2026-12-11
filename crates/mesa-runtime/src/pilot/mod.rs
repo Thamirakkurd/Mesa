@@ -15,6 +15,7 @@ pub mod framing;
 pub mod input;
 pub mod mcp;
 pub mod paths;
+pub mod persistent;
 pub mod rish;
 pub mod status;
 pub mod ui_tree;

@@ -90,6 +90,19 @@ pub fn install_apk_stdin_command() -> &'static str {
     )
 }
 
+/// Exact host command that installs an already-staged APK.
+///
+/// The persistent runner uploads the APK in base64 chunks to
+/// [`INSTALL_STAGING_PATH`] first, so this command only runs `pm install`
+/// on that staging path and always removes it, preserving the install
+/// exit code as the command's exit code.
+pub fn install_staged_command() -> &'static str {
+    concat!(
+        "pm install -r -t /data/local/tmp/mesa-pilot-install.apk; ",
+        "rc=$?; rm -f /data/local/tmp/mesa-pilot-install.apk; exit $rc"
+    )
+}
+
 /// `dumpsys package <pkg> | grep -E "versionName|versionCode"` after validation.
 pub fn dumpsys_package_command(package: &str) -> Result<String, String> {
     let package = require_package(package)?;
@@ -286,10 +299,10 @@ pub fn log_output(output: &RishOutput) -> String {
 mod tests {
     use super::{
         bounded_log, dumpsys_package_command, force_stop_command, install_apk_stdin_command,
-        launch_app_command, log_output, parse_dumpsys_version, parse_installed_package,
-        parse_packages, parse_resumed_activity, return_to_mesa_command, return_to_mesa_component,
-        valid_package, validate_apk_path, watch_logs_command, CURRENT_ACTIVITY_COMMAND,
-        MAX_LOG_BYTES,
+        install_staged_command, launch_app_command, log_output, parse_dumpsys_version,
+        parse_installed_package, parse_packages, parse_resumed_activity, return_to_mesa_command,
+        return_to_mesa_component, valid_package, validate_apk_path, watch_logs_command,
+        CURRENT_ACTIVITY_COMMAND, MAX_LOG_BYTES,
     };
     use crate::pilot::rish::RishOutput;
 
@@ -308,6 +321,13 @@ mod tests {
             install_apk_stdin_command(),
             "cat > /data/local/tmp/mesa-pilot-install.apk && \
              pm install -r -t /data/local/tmp/mesa-pilot-install.apk; \
+             rc=$?; rm -f /data/local/tmp/mesa-pilot-install.apk; exit $rc"
+        );
+        // The persistent runner's staged variant installs the already
+        // uploaded file at the same staging path and always removes it.
+        assert_eq!(
+            install_staged_command(),
+            "pm install -r -t /data/local/tmp/mesa-pilot-install.apk; \
              rc=$?; rm -f /data/local/tmp/mesa-pilot-install.apk; exit $rc"
         );
         assert_eq!(
