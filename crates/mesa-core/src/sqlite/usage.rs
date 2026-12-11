@@ -15,6 +15,9 @@ use super::SqliteStore;
 
 const DAY_MS: u64 = 86_400_000;
 
+/// One message-usage row, in `SELECT_MESSAGE_USAGE` column order.
+type MessageUsageRow = (String, Option<i64>, i64, Option<i64>, i64, i64, i64, String);
+
 /// Fold one row into a bucket.
 fn add(bucket: &mut UsageBucket, row: &UsageEvent) {
     bucket.input_tokens += row.input_tokens;
@@ -154,7 +157,7 @@ impl SqliteStore {
         &self,
         message_id: &str,
     ) -> Result<Option<MessageUsage>, StoreError> {
-        let row: Option<(String, Option<i64>, i64, Option<i64>, i64, i64, i64, String)> = self
+        let row: Option<MessageUsageRow> = self
             .conn
             .query_row(SELECT_MESSAGE_USAGE, params![message_id], |row| {
                 Ok((

@@ -23,6 +23,21 @@ use super::SqliteStore;
 /// `app_meta` key written by the V17 migration (see `migrate.rs`).
 const FTS_AVAILABLE_KEY: &str = "fts_available";
 
+/// One copied checkpoint row, in `SELECT_FORK_CHECKPOINTS` column order.
+type CheckpointRow = (
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    i64,
+    i64,
+    i64,
+    i64,
+    i64,
+);
+
 /// Sanitize free-text `q` into an FTS5 MATCH expression of quoted prefix
 /// terms (`"parser"* "fix"*`): embedded quotes are doubled (FTS5 phrase
 /// escaping), other operators (`*`, `-`, `^`, parentheses) stay inert
@@ -181,10 +196,9 @@ impl SqliteStore {
             return Ok(Vec::new());
         }
         if self.fts_available_impl()? {
-            match self.search_fts(&expression, limit) {
-                Ok(hits) => return Ok(hits),
-                // A MATCH that fails to parse falls back to the LIKE scan.
-                Err(_) => {}
+            // A MATCH that fails to parse falls back to the LIKE scan.
+            if let Ok(hits) = self.search_fts(&expression, limit) {
+                return Ok(hits);
             }
         }
         self.search_like(query, limit)
@@ -332,19 +346,7 @@ impl SqliteStore {
             }
         }
         for (old_id, fresh_id) in &id_map {
-            let checkpoint: Option<(
-                String,
-                String,
-                String,
-                String,
-                String,
-                String,
-                i64,
-                i64,
-                i64,
-                i64,
-                i64,
-            )> = tx
+            let checkpoint: Option<CheckpointRow> = tx
                 .query_row(SELECT_FORK_CHECKPOINTS, params![old_id.as_str()], |row| {
                     Ok((
                         row.get(0)?,

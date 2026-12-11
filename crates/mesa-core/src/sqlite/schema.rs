@@ -703,7 +703,7 @@ pub const SELECT_FTS_HITS: &str = concat!(
 );
 
 pub const SELECT_MESSAGE_FOR_FORK: &str =
-    concat!("SELECT session_id,created_at_ms,rowid FROM messages WHERE id=?1");
+    "SELECT session_id,created_at_ms,rowid FROM messages WHERE id=?1";
 
 pub const SELECT_FORK_MESSAGES: &str = concat!(
     "SELECT id,session_id,role,content,thinking,status,error_text,",
