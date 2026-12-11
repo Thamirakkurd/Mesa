@@ -48,7 +48,7 @@ pub fn status_counts(text: &str) -> (usize, usize) {
         if line.starts_with("## ") || line.len() < 2 {
             continue;
         }
-        let flags = &line[..2];
+        let flags = line.get(..2).unwrap_or("");
         if flags.contains('?') {
             untracked += 1;
         } else {
@@ -86,6 +86,8 @@ mod tests {
         let text = "## main...origin/main\n M a.rs\nA  b.rs\n?? c.rs\n";
         assert_eq!(branch(text).as_deref(), Some("main"));
         assert_eq!(status_counts(text), (2, 1));
+        // A multi-byte first character is never sliced mid-char.
+        assert_eq!(status_counts("ڕx Kurdish.rs\n"), (1, 0));
         assert_eq!(
             recent_commits("abc first\ndef second\n", 1),
             vec!["abc first"]

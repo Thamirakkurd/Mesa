@@ -776,6 +776,12 @@ impl Session {
         // The turn's own left-Mesa record; the service-side tagged /
         // untagged records are consumed inside `auto_return_pilot`.
         let pilot_left = gen.pilot_left_mesa;
+        // The shared untagged slot belongs to a live harness turn; this
+        // (already removed) turn may only take it when no *other* live
+        // generation is a harness run.
+        let other_untagged_live = self.gens.iter().any(|(other_id, other)| {
+            other_id != message_id && HarnessId::parse(&other.provider_id).is_some()
+        });
         // Telemetry for every branch (chat finalize replays the returned
         // `(cost, billing)` on the message row and the wire frames).
         let (usage_cost, usage_billing) = self.record_gen_usage(&gen, message_id);
@@ -788,7 +794,7 @@ impl Session {
                 .await;
             // Only the last finishing seat brings the user back.
             if !self.group_run_open(&run_key, true) {
-                self.auto_return_pilot(None, pilot_left).await;
+                self.auto_return_pilot(None, pilot_left, other_untagged_live).await;
             }
             // Each seat holds its own keep-alive slot, released at its own
             // finalize even while sibling seats keep the host active.
@@ -806,7 +812,7 @@ impl Session {
                 .await;
             // Only the last finishing section brings the user back.
             if !self.group_run_open(&run_key, false) {
-                self.auto_return_pilot(None, pilot_left).await;
+                self.auto_return_pilot(None, pilot_left, other_untagged_live).await;
             }
             // Each section holds its own keep-alive slot, released at its
             // own finalize even while sibling sections keep the host active.
@@ -893,7 +899,7 @@ impl Session {
         // Complete, Error and Cancelled all land here: when the turn left
         // Mesa for another app, bring the user back before the next
         // queued turn starts in the foreground.
-        self.auto_return_pilot(Some(message_id), pilot_left).await;
+        self.auto_return_pilot(Some(message_id), pilot_left, other_untagged_live).await;
         // Release this turn's keep-alive slot after any auto-return, so
         // the host WakeLock covers the return command itself; a queued
         // next turn re-takes a slot in `insert_live_gen` during the drain.

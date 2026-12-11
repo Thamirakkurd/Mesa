@@ -109,12 +109,25 @@ impl Session {
     /// record, its generation-tagged service record (API tool loop), or
     /// the shared untagged slot (harness/bridge path, which carries no
     /// generation identity at dispatch). Tagged records of other
-    /// in-flight turns are left untouched. The command itself is
-    /// best-effort with a 5s bound and a no-op when Shizuku is down.
-    pub(super) async fn auto_return_pilot(&self, gen_tag: Option<&str>, own_left: bool) {
+    /// in-flight turns are left untouched, and the untagged slot is only
+    /// taken when this turn is untagged itself or no other harness turn
+    /// is live (see [`should_take_untagged`]) — the untagged slot belongs
+    /// to the concurrently running harness turn, so a finishing API turn
+    /// must never steal its return. The command itself is best-effort
+    /// with a 5s bound and a no-op when Shizuku is down.
+    pub(super) async fn auto_return_pilot(
+        &self,
+        gen_tag: Option<&str>,
+        own_left: bool,
+        other_untagged_live: bool,
+    ) {
         let pilot = self.shared.pilot();
-        let tagged = pilot.take_left_mesa_for(gen_tag);
-        let untagged = gen_tag.is_some() && pilot.take_left_mesa_for(None);
+        let tagged = match gen_tag {
+            Some(tag) => pilot.take_left_mesa_for(Some(tag)),
+            None => false,
+        };
+        let untagged = should_take_untagged(gen_tag, other_untagged_live)
+            && pilot.take_left_mesa_for(None);
         if own_left || tagged || untagged {
             if let Err(err) = pilot
                 .return_to_mesa(crate::pilot::AUTO_RETURN_TIMEOUT)
@@ -362,6 +375,15 @@ impl Drop for SelfTestReporter {
     }
 }
 
+/// Whether a finishing turn may consume the shared untagged left-Mesa
+/// slot. The slot belongs to CLI-harness MCP bridge calls (untagged at
+/// dispatch), so only an untagged turn itself — or a tagged turn when no
+/// other harness turn is live — may take it; a tagged API turn finishing
+/// while a harness turn runs must leave the slot for that turn.
+pub(super) fn should_take_untagged(gen_tag: Option<&str>, other_untagged_live: bool) -> bool {
+    gen_tag.is_none() || !other_untagged_live
+}
+
 /// Host value for one `keepalive_count` change: `Some(1)` on the
 /// `0 -> positive` edge, `Some(0)` on the `positive -> 0` edge, `None`
 /// for every other change (overlapping runs and no-op releases).
@@ -382,7 +404,7 @@ mod tests {
     use mesa_proto::MessageStatus;
     use tokio::sync::mpsc;
 
-    use super::keepalive_transition;
+    use super::{keepalive_transition, should_take_untagged};
     use crate::config::HOST_EVENT_PILOT_ACTIVE;
     use crate::session::Session;
     use crate::shared::Shared;
@@ -486,6 +508,44 @@ mod tests {
             .await;
         assert_eq!(pilot_clears(&transport), 4);
         assert!(session.shared.pilot().pilot_left_mesa_for(Some("gen-x")));
+    }
+
+    #[test]
+    fn untagged_slot_is_taken_only_by_its_owner_or_when_no_harness_is_live() {
+        assert!(should_take_untagged(None, true));
+        assert!(should_take_untagged(None, false));
+        assert!(!should_take_untagged(Some("msg-api"), true));
+        assert!(should_take_untagged(Some("msg-api"), false));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn api_turn_finishing_leaves_the_untagged_slot_for_a_live_harness_turn() {
+        let transport = Arc::new(RecordingTransport::new());
+        let dir = tempfile::tempdir().expect("tempdir");
+        let shared = Arc::new(Shared::new(transport.clone(), dir.path().to_path_buf()));
+        let (writer_tx, writer_rx) = std_mpsc::channel();
+        drop(writer_rx);
+        let (outbound_tx, _outbound_rx) = mpsc::channel(64);
+        let mut session = Session::new(shared, writer_tx, outbound_tx);
+
+        // A CLI harness turn is live (its bridge calls own the untagged
+        // slot) alongside an API chat turn.
+        let _token = session.insert_live_gen("msg-harness", "ses-1", "cli-agy", "default");
+        let _token = session.insert_live_gen("msg-api", "ses-1", "anthropic", "claude-test");
+        session.shared.pilot().mark_left_mesa();
+
+        // The API turn finishes first: it must not steal the harness
+        // turn's untagged left-Mesa record.
+        session
+            .finalize_gen("msg-api", MessageStatus::Complete, None)
+            .await;
+        assert!(session.shared.pilot().pilot_left_mesa_for(None));
+
+        // The harness turn finishing consumes the slot exactly once.
+        session
+            .finalize_gen("msg-harness", MessageStatus::Complete, None)
+            .await;
+        assert!(!session.shared.pilot().pilot_left_mesa_for(None));
     }
 
     fn pilot_active_events(transport: &RecordingTransport) -> Vec<(u32, u32)> {

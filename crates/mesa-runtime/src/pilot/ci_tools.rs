@@ -183,18 +183,62 @@ pub fn failed_job_id(jobs_json: &Value) -> Option<u64> {
     None
 }
 
-/// First non-expired artifact id in a run artifacts document, if any.
-pub fn pick_artifact_id(artifacts_json: &Value) -> Option<u64> {
-    let artifacts = artifacts_json.get("artifacts")?.as_array()?;
-    for artifact in artifacts {
+/// Artifact name fragments that never hold the installable APK zip
+/// (lockfiles, rootfs/proot images, SBOMs and job logs).
+const ARTIFACT_EXCLUDED: [&str; 6] = ["cargo-lock", "proot", "rootfs", "lock", "sbom", "logs"];
+
+/// Whether an artifact name is a known non-APK artifact type.
+fn artifact_is_excluded(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    ARTIFACT_EXCLUDED.iter().any(|bad| lower.contains(bad))
+}
+
+/// Ranking tier for one artifact name: `3` for a glob match with
+/// `asset_pattern`, else `2` for an `apk` name, else `1` for an `arm64`
+/// name, else `0`.
+fn artifact_score(name: &str, asset_pattern: Option<&str>) -> u8 {
+    if asset_pattern.is_some_and(|pattern| glob_match(pattern, name)) {
+        3
+    } else if name.to_ascii_lowercase().contains("apk") {
+        2
+    } else if name.to_ascii_lowercase().contains("arm64") {
+        1
+    } else {
+        0
+    }
+}
+
+/// Every usable artifact id of a run, best first.
+///
+/// Expired artifacts and known non-APK artifacts (`cargo-lock`, `proot`,
+/// rootfs, lockfiles, SBOMs, logs) are skipped; the rest sort by
+/// [`artifact_score`] descending, then by API order, so the caller can
+/// walk the list until a zip actually contains a matching `.apk`.
+pub fn rank_artifact_ids(artifacts_json: &Value, asset_pattern: Option<&str>) -> Vec<u64> {
+    let Some(artifacts) = artifacts_json.get("artifacts").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut ranked: Vec<(u8, usize, u64)> = Vec::new();
+    for (index, artifact) in artifacts.iter().enumerate() {
         if artifact.get("expired").and_then(Value::as_bool) == Some(true) {
             continue;
         }
-        if let Some(id) = artifact.get("id").and_then(Value::as_u64) {
-            return Some(id);
+        let Some(id) = artifact.get("id").and_then(Value::as_u64) else {
+            continue;
+        };
+        let name = artifact.get("name").and_then(Value::as_str).unwrap_or("");
+        if artifact_is_excluded(name) {
+            continue;
         }
+        ranked.push((artifact_score(name, asset_pattern), index, id));
     }
-    None
+    ranked.sort_by(|left, right| right.0.cmp(&left.0).then_with(|| left.1.cmp(&right.1)));
+    ranked.into_iter().map(|(_, _, id)| id).collect()
+}
+
+/// Best artifact id of a run (see [`rank_artifact_ids`] with no pattern).
+pub fn pick_artifact_id(artifacts_json: &Value) -> Option<u64> {
+    rank_artifact_ids(artifacts_json, None).into_iter().next()
 }
 
 /// Keep the last `max_lines` lines of `text`, head+tail bounded to
@@ -1004,7 +1048,38 @@ fn extract_apk_from_zip(
     Ok(dest)
 }
 
+/// Download one run artifact zip and extract the matching APK from it.
+#[allow(clippy::too_many_arguments)]
+async fn download_one_run_artifact(
+    service: &PilotService,
+    owner: &str,
+    repo: &str,
+    token: &str,
+    artifact_id: u64,
+    pattern: &str,
+    dir: &Path,
+    call: &PilotCall,
+) -> Result<PathBuf, String> {
+    let client = service.http_client();
+    let zip_url = format!("{GITHUB_API}/repos/{owner}/{repo}/actions/artifacts/{artifact_id}/zip");
+    let zip_path = dir.join(format!(".mesa-artifact-{artifact_id}.zip"));
+    download_to_file(client, &zip_url, token, &zip_path, call).await?;
+    let (zip_arg, pattern_arg, dir_arg) = (zip_path.clone(), pattern.to_owned(), dir.to_path_buf());
+    let extracted =
+        tokio::task::spawn_blocking(move || extract_apk_from_zip(&zip_arg, &pattern_arg, &dir_arg))
+            .await;
+    let _ = tokio::fs::remove_file(&zip_path).await;
+    match extracted {
+        Ok(result) => result,
+        Err(_) => Err("artifact extraction task failed".to_owned()),
+    }
+}
+
 /// Download a run artifact zip and extract the matching APK.
+///
+/// Artifacts are walked in [`rank_artifact_ids`] order; a zip with no
+/// matching `.apk` moves the search on to the next artifact instead of
+/// failing the whole download on the first (possibly non-APK) zip.
 #[allow(clippy::too_many_arguments)]
 async fn download_run_artifact(
     service: &PilotService,
@@ -1023,20 +1098,23 @@ async fn download_run_artifact(
     if !(200..300).contains(&status) {
         return Err(http_error(status, &value));
     }
-    let artifact_id =
-        pick_artifact_id(&value).ok_or_else(|| format!("run {run_id} has no usable artifacts"))?;
-    let zip_url = format!("{GITHUB_API}/repos/{owner}/{repo}/actions/artifacts/{artifact_id}/zip");
-    let zip_path = dir.join(format!(".mesa-artifact-{artifact_id}.zip"));
-    download_to_file(client, &zip_url, token, &zip_path, call).await?;
-    let (zip_arg, pattern_arg, dir_arg) = (zip_path.clone(), pattern.to_owned(), dir.to_path_buf());
-    let extracted =
-        tokio::task::spawn_blocking(move || extract_apk_from_zip(&zip_arg, &pattern_arg, &dir_arg))
-            .await;
-    let _ = tokio::fs::remove_file(&zip_path).await;
-    match extracted {
-        Ok(result) => result,
-        Err(_) => Err("artifact extraction task failed".to_owned()),
+    let ranked = rank_artifact_ids(&value, Some(pattern));
+    if ranked.is_empty() {
+        return Err(format!("run {run_id} has no usable artifacts"));
     }
+    let mut last_err = format!("no APK matching '{pattern}' in any artifact of run {run_id}");
+    for artifact_id in ranked {
+        match download_one_run_artifact(
+            service, owner, repo, token, artifact_id, pattern, dir, call,
+        )
+        .await
+        {
+            Ok(path) => return Ok(path),
+            Err(err) if err.contains("no APK matching") => last_err = err,
+            Err(err) => return Err(err),
+        }
+    }
+    Err(last_err)
 }
 
 /// Download one release asset (API `asset.url`, octet-stream) into `dir`.
@@ -1124,9 +1202,9 @@ mod tests {
 
     use super::{
         bounded_log_tail, extract_apk_from_zip, failed_job_id, glob_match, is_run_id,
-        origin_from_git_config, pick_artifact_id, pick_asset, redact_token, release_action,
-        resolve_repo, watch_loop, ReleaseAction, DEFAULT_ASSET_PATTERN, LOG_TAIL_BYTES,
-        PILOT_CONTRACT,
+        origin_from_git_config, pick_artifact_id, pick_asset, rank_artifact_ids, redact_token,
+        release_action, resolve_repo, watch_loop, ReleaseAction, DEFAULT_ASSET_PATTERN,
+        LOG_TAIL_BYTES, PILOT_CONTRACT,
     };
     use crate::pilot::rish::{RishFuture, RishOutput, RishRunner, DEFAULT_APP_ID};
     use crate::pilot::PilotService;
@@ -1251,6 +1329,58 @@ mod tests {
         });
         assert_eq!(pick_artifact_id(&artifacts), Some(6));
         assert_eq!(pick_artifact_id(&json!({"artifacts": []})), None);
+    }
+
+    #[test]
+    fn artifact_ranking_picks_the_apk_zip_over_non_apk_artifacts() {
+        let run = json!({
+            "artifacts": [
+                {"id": 1, "name": "cargo-lock", "expired": false},
+                {"id": 2, "name": "proot-arm64-v8a", "expired": false},
+                {"id": 3, "name": "mesa-apks", "expired": false},
+            ]
+        });
+        assert_eq!(rank_artifact_ids(&run, Some("*arm64*.apk")), vec![3]);
+        assert_eq!(pick_artifact_id(&run), Some(3));
+
+        // Glob tier beats a plain `apk` name, which beats a plain `arm64`
+        // name; unranked names keep API order at the tail.
+        let tiers = json!({
+            "artifacts": [
+                {"id": 10, "name": "notes.txt", "expired": false},
+                {"id": 11, "name": "mesa-arm64", "expired": false},
+                {"id": 12, "name": "mesa-apk-bundle", "expired": false},
+                {"id": 13, "name": "mesa-arm64.apk", "expired": false},
+            ]
+        });
+        assert_eq!(
+            rank_artifact_ids(&tiers, Some("*arm64*.apk")),
+            vec![13, 12, 11, 10]
+        );
+        assert_eq!(rank_artifact_ids(&tiers, None), vec![12, 13, 11, 10]);
+
+        // Rootfs/SBOM/log artifacts are excluded even with `arm64` names.
+        let excluded = json!({
+            "artifacts": [
+                {"id": 20, "name": "ubuntu-rootfs-arm64", "expired": false},
+                {"id": 21, "name": "sbom-arm64", "expired": false},
+                {"id": 22, "name": "mesa-apks", "expired": false},
+            ]
+        });
+        assert_eq!(rank_artifact_ids(&excluded, Some("*arm64*.apk")), vec![22]);
+    }
+
+    #[test]
+    fn artifact_ranking_returns_empty_when_every_artifact_expired() {
+        let run = json!({
+            "artifacts": [
+                {"id": 1, "name": "mesa-apks", "expired": true},
+                {"id": 2, "name": "mesa-arm64.apk", "expired": true},
+            ]
+        });
+        assert!(rank_artifact_ids(&run, Some("*arm64*.apk")).is_empty());
+        assert_eq!(pick_artifact_id(&run), None);
+        assert!(rank_artifact_ids(&json!({}), Some("*arm64*.apk")).is_empty());
     }
 
     #[test]

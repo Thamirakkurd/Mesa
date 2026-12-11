@@ -105,6 +105,17 @@ pub fn clamp_duration(duration_sec: f32) -> f32 {
     duration_sec.clamp(MIN_DURATION_SEC, MAX_DURATION_SEC)
 }
 
+/// Frame index after which the `screencap` fallback fires its trigger:
+/// the first frame (`Some(0)`), or `None` when the burst has no frames.
+/// Mirrors the `screenrecord` path, where the trigger fires ~150ms in.
+pub fn fallback_trigger_index(total_frames: usize) -> Option<usize> {
+    if total_frames == 0 {
+        None
+    } else {
+        Some(0)
+    }
+}
+
 /// Frame offsets for one burst: `round_up(duration × fps)` frames starting
 /// at `0.00s` (`4fps × 1s` gives `0.00, 0.25, 0.50, 0.75`).
 pub fn frame_timestamps(fps: f32, duration_sec: f32) -> Vec<f32> {
@@ -614,10 +625,18 @@ async fn recorded_frames(
 
 /// Fallback capture: a timed per-frame `screencap` loop at `1/fps`, each
 /// frame base64-framed back over the persistent shell like a screenshot.
+///
+/// The already-parsed trigger commands fire once, after the first frame
+/// (see [`fallback_trigger_index`]) and [`TRIGGER_DELAY`] later — the same
+/// gesture the `screenrecord` script fires ~150ms in. The trigger is
+/// built by the caller from `args` plus the cached snapshot, so this
+/// fallback also works over the loopback MCP bridge where there is no
+/// guest workspace.
 async fn screencap_frames(
     service: &PilotService,
     call: &PilotCall,
     params: &BurstParams,
+    trigger: &[String],
 ) -> Result<Vec<BurstFrame>, String> {
     let timestamps = frame_timestamps(params.fps, params.duration_sec);
     let total = timestamps.len() as u32;
@@ -641,6 +660,22 @@ async fn screencap_frames(
             }
         }
         burst_progress(service, params, index as u32 + 1, total);
+        if fallback_trigger_index(timestamps.len()) == Some(index) && !trigger.is_empty() {
+            tokio::select! {
+                biased;
+                _ = call.token.cancelled() => return Err(rish::CANCELLED.to_owned()),
+                _ = tokio::time::sleep(TRIGGER_DELAY) => {}
+            }
+            // Best effort, like the trigger inside the recording script:
+            // a failed gesture must not discard the frames, but a Stop
+            // during it surfaces on the next cancellation check.
+            let _ = service
+                .run_with_timeout(call, &trigger.join("; "), CAPTURE_TIMEOUT)
+                .await;
+            if call.token.is_cancelled() {
+                return Err(rish::CANCELLED.to_owned());
+            }
+        }
         if index + 1 < timestamps.len() {
             tokio::select! {
                 biased;
@@ -733,7 +768,7 @@ async fn capture_burst_run(
             burst_progress(service, params, (frames.len() as u32).min(total), total);
             frames
         }
-        Err(_) => screencap_frames(service, call, params).await?,
+        Err(_) => screencap_frames(service, call, params, trigger).await?,
     };
     let (kept, skipped) = dedup_frames(&frames, DEFAULT_DEDUP_THRESHOLD);
     let (images, paths) = stage_images(&kept, params, &service.screenshot_dir())?;
@@ -763,7 +798,7 @@ async fn capture_burst_run(
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
+    use std::sync::{Arc, Mutex};
 
     use base64::{engine::general_purpose::STANDARD, Engine as _};
     use image::codecs::png::PngEncoder;
@@ -774,8 +809,9 @@ mod tests {
 
     use super::{
         burst_fetch_command, burst_params, burst_script, clamp_duration, clamp_fps, contact_sheets,
-        dedup_frames, ffmpeg_command, format_ts, frame_jpegs, frame_timestamps, parse_display_size,
-        record_command, trigger_commands, BurstFrame, BurstParams, HOST_BURST_PATH, SIGINT_COMMAND,
+        dedup_frames, fallback_trigger_index, ffmpeg_command, format_ts, frame_jpegs,
+        frame_timestamps, parse_display_size, record_command, trigger_commands, BurstFrame,
+        BurstParams, HOST_BURST_PATH, SIGINT_COMMAND,
     };
     use crate::pilot::rish::{RishFuture, RishOutput, RishRunner, DEFAULT_APP_ID};
     use crate::pilot::ui_tree::parse_ui_xml;
@@ -914,6 +950,31 @@ mod tests {
     }
 
     #[test]
+    fn fallback_trigger_fires_once_after_the_first_frame() {
+        assert_eq!(fallback_trigger_index(0), None);
+        assert_eq!(fallback_trigger_index(1), Some(0));
+        assert_eq!(fallback_trigger_index(24), Some(0));
+    }
+
+    #[test]
+    fn trigger_ref_id_resolves_from_the_cached_snapshot_without_a_display() {
+        // Loopback bridge shape: no guest workspace and no display id, so
+        // `trigger_commands` resolves `ref_id` from the cached snapshot
+        // elements alone (the `None` workspace case in `mcp.rs`).
+        let elements = parse_ui_xml(
+            r#"<hierarchy><node text="Go" class="android.widget.Button" clickable="true" \
+               enabled="true" bounds="[20,40][220,140]"/></hierarchy>"#,
+        );
+        let tap = trigger_commands(
+            &json!({"trigger_action": {"tap": {"ref_id": "e1"}}}),
+            &elements,
+            None,
+        )
+        .expect("tap by ref");
+        assert_eq!(tap, vec!["input tap 120 90".to_owned()]);
+    }
+
+    #[test]
     fn params_default_clamp_and_reject_bad_layout() {
         let defaults = burst_params(&json!({})).expect("defaults");
         assert_eq!(defaults.fps, 2.0);
@@ -1048,5 +1109,86 @@ mod tests {
         assert!(result.text.contains("1 frames kept"), "{}", result.text);
         assert!(result.text.contains("0.50s"), "{}", result.text);
         assert!(result.text.contains("staged:"), "{}", result.text);
+    }
+
+    /// Like [`BurstMockRunner`] but records every host command, so a test
+    /// can prove the fallback trigger ran as its own command, once,
+    /// between the first and second screencap frames.
+    struct TriggerRecordingRunner {
+        png: Vec<u8>,
+        calls: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl RishRunner for TriggerRecordingRunner {
+        fn run_shell<'a>(&'a self, cmd: &'a str, _cancel: &'a CancellationToken) -> RishFuture<'a> {
+            let png = self.png.clone();
+            self.calls.lock().expect("calls").push(cmd.to_owned());
+            Box::pin(async move {
+                let stdout: Vec<u8> = if cmd == "wm size" {
+                    b"Physical size: 1080x2400\n".to_vec()
+                } else if cmd.contains("screenrecord") {
+                    Vec::new()
+                } else if cmd.starts_with("base64 ") {
+                    STANDARD.encode(b"fake-mp4-bytes").into_bytes()
+                } else if cmd.contains("screencap -p") {
+                    STANDARD.encode(&png).into_bytes()
+                } else {
+                    b"ok".to_vec()
+                };
+                Ok(RishOutput {
+                    code: 0,
+                    stdout,
+                    stderr: String::new(),
+                })
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn burst_fallback_fires_the_trigger_after_the_first_frame() {
+        let dir = tempdir().expect("tempdir");
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let runner = Arc::new(TriggerRecordingRunner {
+            png: png_bytes(1080, 2400),
+            calls: Arc::clone(&calls),
+        });
+        let service = Arc::new(PilotService::with_runner(
+            dir.path(),
+            DEFAULT_APP_ID,
+            runner,
+        ));
+        let call = service.begin_call();
+        let params = BurstParams {
+            duration_sec: 1.0,
+            fps: 2.0,
+            max_width: 720,
+            grid: true,
+        };
+        // No workspace (loopback bridge): the screenrecord path cannot
+        // extract frames, so the screencap fallback must fire the trigger.
+        let trigger = vec!["input tap 10 20".to_owned()];
+        let result = super::capture_burst(&service, &call, None, &params, &trigger)
+            .await
+            .expect("burst succeeds via the fallback");
+        assert_eq!(result.images.len(), 1);
+        let recorded = calls.lock().expect("calls").clone();
+        let screencaps: Vec<usize> = recorded
+            .iter()
+            .enumerate()
+            .filter(|(_, cmd)| cmd.contains("screencap -p"))
+            .map(|(index, _)| index)
+            .collect();
+        assert_eq!(screencaps.len(), 2, "{recorded:?}");
+        let triggers: Vec<usize> = recorded
+            .iter()
+            .enumerate()
+            .filter(|(_, cmd)| *cmd == "input tap 10 20")
+            .map(|(index, _)| index)
+            .collect();
+        assert_eq!(triggers.len(), 1, "{recorded:?}");
+        assert!(
+            screencaps[0] < triggers[0] && triggers[0] < screencaps[1],
+            "{recorded:?}"
+        );
     }
 }

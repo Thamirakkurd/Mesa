@@ -89,9 +89,75 @@ section lands. All changes are verified statically on the phone (no local
   `warm_up_marks_status_connected` (warm-up flips the cached status to
   `Connected` with uid 2000, and the auto-return path then runs).
 
-Pending in this checkpoint: 1B.1 fast APK staging, 1B.2 `watch_logs`
-multi-PID/0-PID handling, 1B.4 burst `trigger_action`, 1B.5 per-turn
-`auto_return_pilot` scoping, 1B.6 multi-artifact CI APK selection.
+- **`watch_logs` multi-PID / 0-PID handling (1B.2)**
+  (`crates/mesa-runtime/src/pilot/apps.rs:307`, `:332`;
+  caller `pilot/mcp.rs:636`): the brittle
+  `logcat --pid=$(pidof …) … 2>/dev/null` command is gone. `watch_logs`
+  now runs in two phases — `pidof '<pkg>'` (`pidof_command`,
+  `apps.rs:315`) whose output is parsed in Rust by the pure
+  `parse_pids` (`apps.rs:307`), then `watch_logs_command(pkg, pids, lines)`
+  (`apps.rs:332`) builds the read: one PID → `logcat -d -t N --pid=P`;
+  several PIDs (main + WebView renderer) → one `--pid` read per PID,
+  each under an `echo '--- pid P ---'` header; zero PIDs (already
+  crashed/exited) → a `--- <pkg> is not running (no pid found) ---`
+  header, the crash buffer, and `logcat -d -t N | grep -F '<pkg>'`. The
+  crash buffer is always appended and stderr is never suppressed.
+  `crash_only` keeps its exact behaviour via `crash_only_command`
+  (`apps.rs:321`). Test `watch_logs_resolves_pids_in_rust_then_reads_each_pid`
+  (`apps.rs:578`) covers `pidof` quoting, pid parsing, and the exact
+  1/2/0-PID commands.
+- **Burst fallback fires `trigger_action` (1B.4)**
+  (`crates/mesa-runtime/src/pilot/burst.rs:111`, `:635`, `:673`, `:771`):
+  the timed `screencap` fallback in `screencap_frames` now receives the
+  already-parsed trigger commands (the same slice `capture_burst` feeds
+  the `screenrecord` script) and, after the first frame
+  (`fallback_trigger_index`, `burst.rs:111`), waits `TRIGGER_DELAY`
+  (150 ms, cancellation-aware) and runs `trigger.join("; ")` once via
+  `run_with_timeout(..., CAPTURE_TIMEOUT)`. The trigger is built by the
+  caller from `args` + the cached snapshot, so the fallback also fires
+  it over the loopback MCP bridge where `workspace` is `None`. Tests:
+  `fallback_trigger_fires_once_after_the_first_frame` (`burst.rs:953`),
+  `trigger_ref_id_resolves_from_the_cached_snapshot_without_a_display`
+  (`burst.rs:960`, `ref_id` with display `None`), and
+  `burst_fallback_fires_the_trigger_after_the_first_frame`
+  (`burst.rs:1148`, command-recording mock asserting the trigger lands
+  exactly once between the two screencap frames).
+- **Per-turn `auto_return_pilot` scoping (1B.5)**
+  (`crates/mesa-runtime/src/session/pilot_ops.rs:118`, `:383`;
+  `session/gen_ops.rs:782`): `auto_return_pilot` gained an
+  `other_untagged_live: bool` parameter and takes the shared untagged
+  left-Mesa slot only when it is itself untagged or no other harness
+  turn is live (`should_take_untagged`, `pilot_ops.rs:383`). The finalize
+  path computes `other_untagged_live` in `finalize_gen`
+  (`gen_ops.rs:782`) as "some other live generation's provider id parses
+  with `HarnessId::parse`", and all three call sites pass it
+  (`gen_ops.rs:797`, `:815`, `:902`), so a finishing API turn can no
+  longer steal the untagged slot from a concurrently running CLI
+  harness turn. Tests `untagged_slot_is_taken_only_by_its_owner_or_when_no_harness_is_live`
+  (`pilot_ops.rs:514`) and
+  `api_turn_finishing_leaves_the_untagged_slot_for_a_live_harness_turn`
+  (`pilot_ops.rs:522`: API turn finalizes while a `cli-agy` gen is live
+  and `pilot_left_mesa_for(None)` stays set; the harness finalize then
+  consumes it).
+- **Multi-artifact CI APK selection (1B.6)**
+  (`crates/mesa-runtime/src/pilot/ci_tools.rs:217`, `:240`, `:1053`,
+  `:1084`): new `rank_artifact_ids(artifacts_json, asset_pattern)` skips
+  expired artifacts and non-APK names matching
+  `cargo-lock|proot|rootfs|lock|sbom|logs`, scores glob-match = 3,
+  contains `apk` = 2, contains `arm64` = 1, and sorts by score
+  descending then API order. `pick_artifact_id` (`ci_tools.rs:240`) is
+  now a thin wrapper returning the first ranked id, so existing callers
+  are unchanged. The downloader (`download_run_artifact`,
+  `ci_tools.rs:1084`, via `download_one_run_artifact` at `:1053`) walks
+  the ranked ids and moves to the next artifact when a zip contains no
+  matching `.apk`. Tests
+  `artifact_ranking_picks_the_apk_zip_over_non_apk_artifacts`
+  (`ci_tools.rs:1335`, `[cargo-lock, proot-arm64-v8a, mesa-apks]` picks
+  `mesa-apks`) and `artifact_ranking_returns_empty_when_every_artifact_expired`
+  (`ci_tools.rs:1374`).
+
+Pending in this checkpoint: 1B.1 fast APK staging (the 48 KiB
+double-base64 `wrap_command` loop in `pilot/persistent.rs`).
 
 ## Checkpoint 2 — Providers, Tool Loop, Orchestrator, Skills Hub, Local GGUF, Backup & UI Dead-Ends
 
@@ -146,6 +212,12 @@ Pending.
   not recycle the already-running persistent shell, which keeps the old
   `RISH_APPLICATION_ID` for its whole lifetime. Fixed via
   `RishRunner::reset` (Checkpoint 1B).
+- **`git status` flag slicing panicked on non-ASCII lines**
+  (`crates/mesa-runtime/src/git/parse.rs:51`): `status_counts` sliced the
+  two XY status columns with `&line[..2]`, which panics when byte 2 is
+  not a char boundary (e.g. a Kurdish/Arabic first character in status
+  output). Fixed with `line.get(..2).unwrap_or("")`, covered by a
+  multi-byte case in the existing `status_and_log_are_parsed` test.
 
 ## Performance/Dedup diffs
 

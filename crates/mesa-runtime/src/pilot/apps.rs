@@ -300,18 +300,57 @@ pub fn parse_packages(output: &str, filter: Option<&str>) -> Vec<String> {
     packages
 }
 
-/// `logcat` for one package plus the crash buffer, always bounded in Rust.
-pub fn watch_logs_command(package: &str, lines: usize, crash_only: bool) -> Result<String, String> {
+/// Parse `pidof` output (whitespace-separated pids) into pid values.
+///
+/// Non-numeric tokens and pid `0` are ignored; `pidof` prints nothing for a
+/// package that is not running, which parses to an empty list.
+pub fn parse_pids(text: &str) -> Vec<u32> {
+    text.split_whitespace()
+        .filter_map(|token| token.parse::<u32>().ok())
+        .filter(|pid| *pid > 0)
+        .collect()
+}
+
+/// `pidof <package>` after validation; phase one of `watch_logs`.
+pub fn pidof_command(package: &str) -> Result<String, String> {
     let package = require_package(package)?;
+    Ok(format!("pidof {}", shell_quote(package)))
+}
+
+/// Crash-buffer-only `logcat`, bounded to `lines` (clamped).
+pub fn crash_only_command(lines: usize) -> String {
+    format!("logcat -b crash -d -t {}", lines.clamp(1, MAX_LOG_LINES))
+}
+
+/// `logcat` for one package from its already-resolved `pids`, plus the
+/// crash buffer. One pid reads that pid directly; several pids (main
+/// process plus e.g. a WebView renderer) read each pid under its own
+/// `--- pid <pid> ---` header; zero pids (the app already crashed or
+/// exited) falls back to the crash buffer plus the main buffer filtered
+/// by package name, under a not-running header. Errors are never
+/// suppressed with `2>/dev/null`.
+pub fn watch_logs_command(package: &str, pids: &[u32], lines: usize) -> String {
     let lines = lines.clamp(1, MAX_LOG_LINES);
-    if crash_only {
-        return Ok(format!("logcat -b crash -d -t {lines}"));
+    match pids {
+        [] => {
+            let header = shell_quote(&format!("--- {package} is not running (no pid found) ---"));
+            format!(
+                "echo {header}; {}; logcat -d -t {lines} | grep -F {}",
+                crash_only_command(lines),
+                shell_quote(package)
+            )
+        }
+        [pid] => format!("logcat -d -t {lines} --pid={pid}; {}", crash_only_command(lines)),
+        many => {
+            let mut parts: Vec<String> = Vec::with_capacity(many.len() * 2 + 1);
+            for pid in many {
+                parts.push(format!("echo '--- pid {pid} ---'"));
+                parts.push(format!("logcat -d -t {lines} --pid={pid}"));
+            }
+            parts.push(crash_only_command(lines));
+            parts.join("; ")
+        }
     }
-    Ok(format!(
-        "logcat --pid=$(pidof {}) -d -t {lines} 2>/dev/null; \
-         logcat -b crash -d -t {lines} 2>/dev/null",
-        shell_quote(package)
-    ))
 }
 
 /// Keep the newest tail of a log, never splitting a UTF-8 character.
@@ -341,12 +380,12 @@ pub fn log_output(output: &RishOutput) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        bounded_log, dumpsys_package_command, force_stop_command, install_apk_stdin_command,
-        install_staged_command, is_update_incompatible, launch_app_command, log_output,
-        parse_dumpsys_version, parse_incompatible_package, parse_installed_package, parse_packages,
-        parse_resumed_activity, return_to_mesa_command, return_to_mesa_component,
-        uninstall_command, valid_package, validate_apk_path, watch_logs_command,
-        CURRENT_ACTIVITY_COMMAND, MAX_LOG_BYTES,
+        bounded_log, crash_only_command, dumpsys_package_command, force_stop_command,
+        install_apk_stdin_command, install_staged_command, is_update_incompatible,
+        launch_app_command, log_output, parse_dumpsys_version, parse_incompatible_package,
+        parse_installed_package, parse_packages, parse_pids, parse_resumed_activity, pidof_command,
+        return_to_mesa_command, return_to_mesa_component, uninstall_command, valid_package,
+        validate_apk_path, watch_logs_command, CURRENT_ACTIVITY_COMMAND, MAX_LOG_BYTES,
     };
     use crate::pilot::input::shell_quote;
     use crate::pilot::rish::RishOutput;
@@ -536,17 +575,49 @@ mod tests {
     }
 
     #[test]
-    fn watch_logs_uses_pidof_and_the_crash_buffer() {
-        let command = watch_logs_command("com.thamir.mesa.dev", 500, false).expect("command");
-        assert!(command.contains("logcat --pid=$(pidof 'com.thamir.mesa.dev') -d -t 500"));
-        assert!(command.contains("logcat -b crash -d -t 500"));
+    fn watch_logs_resolves_pids_in_rust_then_reads_each_pid() {
         assert_eq!(
-            watch_logs_command("com.thamir.mesa", 99_999, true),
-            Ok("logcat -b crash -d -t 2000".to_owned())
+            pidof_command("com.thamir.mesa.dev"),
+            Ok("pidof 'com.thamir.mesa.dev'".to_owned())
         );
+        assert!(pidof_command("bad package").is_err());
+        assert_eq!(parse_pids("1234\n"), vec![1234]);
+        assert_eq!(parse_pids("1234 5678\n"), vec![1234, 5678]);
+        assert_eq!(parse_pids(""), Vec::<u32>::new());
+        assert_eq!(parse_pids("nope 42 x\n"), vec![42]);
+
+        // One pid: direct `--pid` read plus the crash buffer, no shell
+        // command substitution and no suppressed stderr.
+        let single = watch_logs_command("com.thamir.mesa.dev", &[1234], 500);
+        assert_eq!(single, "logcat -d -t 500 --pid=1234; logcat -b crash -d -t 500");
+        assert!(!single.contains("$("));
+        assert!(!single.contains("2>/dev/null"));
+
+        // Several pids: one read per pid, each under its own header.
+        let multi = watch_logs_command("com.thamir.mesa.dev", &[1234, 5678], 500);
         assert_eq!(
-            watch_logs_command("com.thamir.mesa", 0, true),
-            Ok("logcat -b crash -d -t 1".to_owned())
+            multi,
+            "echo '--- pid 1234 ---'; logcat -d -t 500 --pid=1234; \
+             echo '--- pid 5678 ---'; logcat -d -t 500 --pid=5678; \
+             logcat -b crash -d -t 500"
+        );
+
+        // Zero pids (already crashed/exited): crash buffer plus the main
+        // buffer filtered by package name, under a not-running header.
+        let none = watch_logs_command("com.thamir.mesa.dev", &[], 500);
+        assert_eq!(
+            none,
+            "echo '--- com.thamir.mesa.dev is not running (no pid found) ---'; \
+             logcat -b crash -d -t 500; \
+             logcat -d -t 500 | grep -F 'com.thamir.mesa.dev'"
+        );
+        assert!(!none.contains("2>/dev/null"));
+
+        assert_eq!(crash_only_command(99_999), "logcat -b crash -d -t 2000");
+        assert_eq!(crash_only_command(0), "logcat -b crash -d -t 1");
+        assert_eq!(
+            watch_logs_command("com.thamir.mesa", &[7], 99_999),
+            "logcat -d -t 2000 --pid=7; logcat -b crash -d -t 2000"
         );
     }
 

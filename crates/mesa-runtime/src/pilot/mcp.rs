@@ -637,11 +637,19 @@ impl PilotServer {
                 let package = required_str(args, "package")?;
                 let lines = optional_u32(args, "lines")
                     .map_or(apps::DEFAULT_LOG_LINES, |lines| lines as usize);
-                let command = apps::watch_logs_command(
-                    &package,
-                    lines,
-                    optional_bool(args, "crash_only").unwrap_or(false),
-                )?;
+                // Two phases: resolve the package's pids in Rust first
+                // (one, several, or zero when it already crashed), then
+                // build the bounded logcat read for exactly those pids.
+                // Building the pidof command also validates the package
+                // on the crash-only path, which never puts it in a shell.
+                let pidof = apps::pidof_command(&package)?;
+                let command = if optional_bool(args, "crash_only").unwrap_or(false) {
+                    apps::crash_only_command(lines)
+                } else {
+                    let pid_output = self.service.run(call, &pidof).await?;
+                    let pids = apps::parse_pids(&pid_output.stdout_text());
+                    apps::watch_logs_command(&package, &pids, lines)
+                };
                 let output = self.service.run(call, &command).await?;
                 apps::log_output(&output)
             }
