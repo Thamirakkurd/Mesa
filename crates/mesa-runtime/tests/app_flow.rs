@@ -95,7 +95,15 @@ fn attach_replays_providers_and_daemon_sha() {
 
     let snapshot =
         wait_for_snapshot(&transport, |_| true, WAIT).expect("an app snapshot on attach");
-    assert_eq!(snapshot.providers.len(), 5);
+    // Five seeded providers plus the synthesized keyless `local-gguf` row
+    // (disabled until a GGUF model is installed).
+    assert_eq!(snapshot.providers.len(), 6);
+    let local = snapshot
+        .providers
+        .iter()
+        .find(|p| p.config.provider_id == "local-gguf")
+        .expect("local-gguf synthesized row");
+    assert!(!local.config.enabled);
     assert!(snapshot.providers.iter().all(|p| !p.has_api_key));
     assert!(!snapshot.daemon_sha.is_empty());
     assert!(snapshot.sessions.is_empty());
