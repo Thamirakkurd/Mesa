@@ -23,8 +23,7 @@ use std::time::{Duration, Instant};
 use flate2::read::GzDecoder;
 use mesa_core::now_ms;
 use mesa_proto::{
-    ChatDeltaBatch, ClientBody, DaemonBody, DeviceSelfTestReport, DeviceSelfTestStatus,
-    DeviceSelfTestStep,
+    ChatDeltaBatch, DaemonBody, DeviceSelfTestReport, DeviceSelfTestStatus, DeviceSelfTestStep,
 };
 use tar::Archive;
 use tokio::io::{AsyncBufReadExt, BufReader};
@@ -85,7 +84,8 @@ impl DeviceSelfTestState {
         true
     }
 
-    /// Whether a run currently holds the slot.
+    /// Whether a run currently holds the slot (asserted by state-machine tests).
+    #[cfg(test)]
     fn is_running(&self) -> bool {
         self.running
     }
@@ -205,13 +205,6 @@ struct SelfTestContext {
 }
 
 impl Session {
-    /// Dispatch the Full Device Self-Test control body.
-    pub(super) async fn on_device_selftest_command(&mut self, body: ClientBody) {
-        if matches!(body, ClientBody::RunDeviceSelfTest) {
-            self.start_device_self_test().await;
-        }
-    }
-
     /// Start the one-flight run (a second start while one is live is
     /// rejected with a notice), hold the host keep-alive for its whole
     /// duration, and spawn the probe task off the actor thread.

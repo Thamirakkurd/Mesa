@@ -286,6 +286,7 @@ impl CiState {
 }
 
 /// Orchestrator Mode run state plus its persisted controls.
+#[derive(Default)]
 struct SectionState {
     /// Live sectioned turns keyed by run id.
     runs: HashMap<String, SectionedRunSummary>,
@@ -303,21 +304,6 @@ struct SectionState {
     fallback_used: HashSet<String>,
     /// Persisted sectioned-mode controls mirrored into every snapshot.
     settings: SectionedSettings,
-}
-
-impl Default for SectionState {
-    fn default() -> Self {
-        Self {
-            runs: HashMap::new(),
-            git: HashMap::new(),
-            contexts: HashMap::new(),
-            pending: HashMap::new(),
-            ready: HashMap::new(),
-            jobs: HashMap::new(),
-            fallback_used: HashSet::new(),
-            settings: SectionedSettings::default(),
-        }
-    }
 }
 
 impl SectionState {

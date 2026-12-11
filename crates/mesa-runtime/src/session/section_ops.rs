@@ -43,9 +43,6 @@ pub(super) struct SectionJob {
 /// Immutable spawn inputs shared by every section in one run.
 #[derive(Clone)]
 pub(super) struct SectionContext {
-    /// Executor harness when the run's Executor role resolved to a CLI;
-    /// `None` when it resolved to an API provider (the API tool loop).
-    pub(super) harness: Option<HarnessId>,
     /// Executor provider id (harness slug or API provider id).
     pub(super) provider_id: String,
     pub(super) model: String,
@@ -439,7 +436,6 @@ impl Session {
         git: &GitContext,
     ) -> SectionContext {
         SectionContext {
-            harness,
             provider_id: exec_ref.provider_id.clone(),
             model: exec_ref.model.clone(),
             permission_mode: harness.map_or_else(String::new, |id| {
