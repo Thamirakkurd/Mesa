@@ -277,11 +277,17 @@ fn validate_planned(sections: &[PlannedSection]) -> bool {
             .iter()
             .any(|dep| dep == &section.id || !ids.contains(dep.as_str()))
         {
+            return false;
+        }
+    }
     dependency_waves(sections)
         .iter()
         .map(Vec::len)
         .sum::<usize>()
         == sections.len()
+}
+
+/// Parse the Planner stage reply into planned sections.
 ///
 /// Accepts the first fenced JSON block when present, otherwise the first
 /// bare balanced JSON span: either an array of section objects or an
@@ -309,9 +315,15 @@ pub fn parse_planner_sections(text: &str, max: u32) -> Option<Vec<PlannedSection
     if !validate_planned(&sections) {
         return None;
     }
+    sections.truncate(cap);
+    let retained: HashSet<&str> = sections.iter().map(|section| section.id.as_str()).collect();
+    for section in &mut sections {
         section
             .depends_on
             .retain(|dep| retained.contains(dep.as_str()));
+    }
+    Some(sections)
+}
 
 /// The JSON text to parse: the first fenced block when one exists (its
 /// balanced span when it does not start with a bracket), otherwise the
@@ -581,10 +593,16 @@ mod tests {
         let text = "[{\"id\":\"a\",\"standalone_prompt\":\"One\"},\
             {\"id\":\"b\",\"standalone_prompt\":\"Two\"},\
             {\"id\":\"c\",\"standalone_prompt\":\"Three\",\"depends_on\":[\"b\"]}]";
+        let sections = parse_planner_sections(text, 2).expect("plan parses");
+        assert_eq!(sections.len(), 2);
+        // A zero cap still clamps to one section.
         assert_eq!(
             parse_planner_sections(text, 0).expect("plan parses").len(),
             1
         );
+    }
+
+    #[test]
     fn dependency_waves_group_by_ready_dependencies() {
         let sections = vec![
             planned("s1", &[]),

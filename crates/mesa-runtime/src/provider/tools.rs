@@ -641,8 +641,14 @@ pub(crate) fn run_guest(
     script: &str,
 ) -> Result<(Option<i32>, String), String> {
     let launcher = workspace
+        .launcher
+        .as_ref()
+        .ok_or_else(|| "guest shell launcher unavailable".to_owned())?;
     let plan =
         build_exec_plan(launcher, &exec_options(workspace)).map_err(|err| err.to_string())?;
+    let mut command = plan.into_std_command(&["-c", script]);
+    let output = command.output().map_err(|err| err.to_string())?;
+    let mut combined = String::from_utf8_lossy(&output.stdout).into_owned();
     combined.push_str(&String::from_utf8_lossy(&output.stderr));
     let (clean, code) = strip_exit_marker(&combined);
     Ok((code, clean))
@@ -766,7 +772,13 @@ fn read_host_bytes(
 /// Decode host file bytes as UTF-8 text; binary content is a tool error the
 /// model can read and work around (the old lossy decode silently mangled it).
 fn decode_host_text(call: &ParsedToolCall, bytes: Vec<u8>) -> Result<String, ToolResultData> {
+    if bytes.contains(&0) {
+        return Err(err(call, "file is binary or not valid UTF-8 text"));
+    }
     String::from_utf8(bytes).map_err(|_| err(call, "file is binary or not valid UTF-8 text"))
+}
+
+/// `read_file`: host read bounded as a whole before truncation.
 fn tool_read_file(call: &ParsedToolCall, workspace: &ToolWorkspace) -> ToolResultData {
     let raw = match required_str(&call.arguments, "path") {
         Ok(raw) => raw,
@@ -848,11 +860,17 @@ fn tool_grep_search(call: &ParsedToolCall, workspace: &ToolWorkspace) -> ToolRes
         Err(reason) => return err(call, format!("cannot search '{rel}': {reason}")),
     };
     let mut matches: Vec<String> = Vec::new();
+    if meta.is_file() {
+        grep_file(&start, &rel, &pattern, &mut matches);
+    } else if meta.is_dir() {
         let prefix = if rel == "." {
             String::new()
         } else {
             rel.clone()
         };
+        grep_dir(&start, &prefix, &pattern, &mut matches, 0);
+    } else {
+        return err(call, format!("'{rel}' is not a file or directory"));
     }
     if matches.is_empty() {
         ok(call, "(no matches)".to_owned())
@@ -995,11 +1013,17 @@ fn write_atomic(target: &Path, bytes: &[u8]) -> io::Result<()> {
     for _ in 0..16 {
         let temp = dir.join(format!(
             ".{name}.mesa-tmp-{}-{}",
+            std::process::id(),
+            SEQUENCE.fetch_add(1, Ordering::Relaxed)
+        ));
         let mut file = match fs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(&temp)
         {
+            Ok(file) => file,
+            Err(reason) if reason.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(reason) => return Err(reason),
         };
         let written = file.write_all(bytes).and_then(|_| file.sync_all());
         drop(file);
@@ -1242,8 +1266,14 @@ fn build_run_command(
     command: &str,
 ) -> Result<tokio::process::Command, String> {
     let launcher = workspace
+        .launcher
+        .as_ref()
+        .ok_or_else(|| "guest shell launcher unavailable".to_owned())?;
     let plan =
         build_exec_plan(launcher, &exec_options(workspace)).map_err(|err| err.to_string())?;
+    let body = format!("sh -c {}", shell_quote(command));
+    let script = confined_script(workspace, &body);
+    let mut tokio_command = plan.into_tokio_command(&["-c", &script]);
     tokio_command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -2028,7 +2058,13 @@ mod tests {
             .expect("pgid is numeric");
         token.cancel();
         let result = tokio::time::timeout(std::time::Duration::from_millis(500), &mut fut)
+            .await
+            .expect("cancelled run_command must return within 500 ms");
+        assert!(result.is_error, "{}", result.content);
         assert!(result.content.contains("[cancelled]"), "{}", result.content);
+        // The whole group (leader, inner shell and both sleeps) is gone:
+        // a group existence probe fails. Poll briefly for init to reap
+        // orphans before asserting.
         let mut dead = false;
         for _ in 0..100 {
             // SAFETY: `kill` with scalar args only; -1/ESRCH means the

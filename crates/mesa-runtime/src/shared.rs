@@ -309,7 +309,13 @@ impl Shared {
             .get(id)
             .cloned()
     }
+
+    /// Park a one-shot waiter for the next host-probe reply of `kind`
+    /// (replacing any stale waiter from an earlier, timed-out probe).
     pub fn register_selftest_waiter(&self, kind: &str, tx: oneshot::Sender<(bool, String)>) {
+        self.selftest_waiters
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
             .insert(kind.to_owned(), tx);
     }
 

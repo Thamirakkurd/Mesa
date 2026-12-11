@@ -7,11 +7,17 @@
 use std::collections::{HashMap, HashSet};
 
 use mesa_proto::{
+    format_harness_model_label, group_harness_models, AppPatch, AppSnapshot, AppearanceMode,
+    AttachmentSummary, BackupFile, CatalogSkill, ChatMessage, CiStatus, ClientBody, DevToolInfo,
+    DeviceSelfTestReport, DeviceSelfTestStatus, DeviceSelfTestStep, FileContent, FilesListing,
     GitHubDeviceFlow, GitHubRepo, GitResult, GroupedHarnessModel, HarnessId, HarnessInfo,
     HarnessLog, LocalLlmStatus, McpServerConfig, McpTestResult, MessagePage, MessageStatus,
     MessageUsage, Notice, PilotSelfTestReport, PilotStatus, ProjectSummary, ProviderInfo,
     QueuedItemSummary, QuotaSettings, RestoreReport, RootfsProgress, SearchHit,
     SectionedRunSummary, SectionedSettings, SessionSummary, ShizukuStatus, SkillDetail,
+    SkillSummary, StreamDelta, StreamFinished, TableRunStatus, TableRunSummary, TableSeatDelta,
+    TableSeatRef, TableStart, TableSynthesis, ThinkingLevel, ToolCallDelta, TurnCheckpointSummary,
+    TurnDiff, UpdateStatus, UsageBucket, UsageSummary,
 };
 
 use crate::bridge;
@@ -970,7 +976,13 @@ impl AppModel {
 
     /// Apply the final lifecycle event and flush any partial markdown
     /// tail. The finished turn's live stream entry (already removed from
+    /// `ActiveStreamState` by the caller) is folded into the static view
+    /// first, so deltas that only ever touched the stream signal land
+    /// here exactly once.
     pub fn apply_finished(&mut self, finished: StreamFinished, stream: Option<&StreamingMessage>) {
+        for view in &mut self.messages {
+            if view.msg.id == finished.message_id && view.msg.session_id == finished.session_id {
+                let live = stream.filter(|entry| {
                     entry.session_id == finished.session_id
                         && entry.status == MessageStatus::Streaming
                 });
@@ -1192,7 +1204,13 @@ impl AppModel {
         } else {
             self.sessions.insert(0, row);
         }
+    }
+
+    fn upsert_project_row(&mut self, project: ProjectSummary) {
         if let Some(existing) = self.projects.iter_mut().find(|item| item.id == project.id) {
+            *existing = project;
+        } else {
+            self.projects.push(project);
         }
     }
 
@@ -1708,6 +1726,9 @@ mod tests {
 
         let mut model = AppModel {
             draft: "half-written follow-up".to_owned(),
+            ..AppModel::default()
+        };
+        // A finished stream must never wipe text typed while it ran.
         model.apply_finished(
             StreamFinished {
                 session_id: "s1".to_owned(),
@@ -1725,6 +1746,9 @@ mod tests {
             },
             None,
         );
+        assert_eq!(model.draft, "half-written follow-up");
+        // Snapshot replay (attach/reattach) preserves it too.
+        model.apply_snapshot(AppSnapshot::default());
         assert_eq!(model.draft, "half-written follow-up");
         // Only the explicit clear used by submit/queue/steer empties it.
         model.clear_draft();
@@ -2190,10 +2214,16 @@ mod tests {
             step: "keystore".to_owned(),
             status: DeviceSelfTestStatus::Pass,
             ms: 42,
+            detail: "sentinel ok".to_owned(),
+        });
+        assert_eq!(model.device_selftest_steps.len(), 1);
         assert_eq!(
             model.device_selftest_steps[0].status,
             DeviceSelfTestStatus::Pass
         );
+        model.apply_device_selftest_report(DeviceSelfTestReport {
+            markdown: "# Mesa Full Device Self-Test\n".to_owned(),
+        });
         assert!(!model.device_selftest_running);
         assert_eq!(
             model.device_selftest_markdown.as_deref(),

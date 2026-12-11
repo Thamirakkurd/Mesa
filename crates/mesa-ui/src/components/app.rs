@@ -105,9 +105,15 @@ pub fn App() -> Element {
                 }
                 // The 30 Hz bridge-metrics sample only feeds the
                 // Diagnostics sheet; skip the write (and its renders)
+                // entirely while that sheet is closed. `peek()` keeps
+                // this loop from subscribing to the overlay signal.
+                if *loop_overlay.peek() == Overlay::Diagnostics {
                     loop_stats
                         .write()
                         .refresh_js(bridge::web_metrics(), loop_chat.read().latency_ms());
+                }
+            }
+        }
     });
 
     let chat_visible = view() == View::Chat;

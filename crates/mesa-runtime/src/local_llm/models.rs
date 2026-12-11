@@ -300,9 +300,15 @@ mod tests {
         // accepted; the returned name is the last path segment.
         let nested = "https://huggingface.co/o/r/resolve/main/IQ2_XS/model.gguf";
         assert!(valid_hf_model_url(nested));
+        assert_eq!(hf_model_file(nested).as_deref(), Some("model.gguf"));
+        let deep = "https://huggingface.co/o/r/resolve/main/a/b/c/model.gguf?download=true";
+        assert_eq!(hf_model_file(deep).as_deref(), Some("model.gguf"));
         assert!(valid_hf_model_url(
             "https://huggingface.co/o/r/resolve/main/m.gguf#x"
         ));
+        for bad in [
+            "http://huggingface.co/o/r/resolve/main/m.gguf",
+            "https://huggingface.co/o/r/resolve/main/m.bin",
             "https://huggingface.co/o/resolve/main/m.gguf",
             "https://huggingface.co/o/r/blob/main/m.gguf",
             "https://example.com/o/r/resolve/main/m.gguf",

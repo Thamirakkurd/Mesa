@@ -124,8 +124,14 @@ impl Session {
     ) {
         let pilot = self.shared.pilot();
         let tagged = match gen_tag {
+            Some(tag) => pilot.take_left_mesa_for(Some(tag)),
+            None => false,
+        };
         let untagged =
             should_take_untagged(gen_tag, other_untagged_live) && pilot.take_left_mesa_for(None);
+        if own_left || tagged || untagged {
+            if let Err(err) = pilot
+                .return_to_mesa(crate::pilot::AUTO_RETURN_TIMEOUT)
                 .await
             {
                 log::warn!("auto return_to_mesa at finalize failed: {err}");

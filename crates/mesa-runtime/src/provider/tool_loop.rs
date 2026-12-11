@@ -492,7 +492,13 @@ mod tests {
             images: Vec::new(),
         }];
         let thinking_blocks = vec![crate::provider::ThinkingBlock {
+            thinking: "plan first".to_owned(),
+            signature: "sig-1".to_owned(),
+        }];
         append_tool_turns(&mut turns, "checking", &calls, &results, &thinking_blocks);
+        assert_eq!(turns.len(), 3);
+        assert_eq!(turns[1].role, MessageRole::Assistant);
+        assert_eq!(turns[1].content, "checking");
         assert_eq!(turns[1].tool_calls, calls);
         assert_eq!(turns[1].thinking_blocks, thinking_blocks);
         assert_eq!(turns[2].role, MessageRole::User);

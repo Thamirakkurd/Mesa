@@ -132,8 +132,14 @@ pub fn api_skill_bytes(body: &[u8]) -> Result<ApiSkillBody, String> {
 /// never sent to, and bytes are never fetched from, any other host.
 pub fn pick_listing_entry(entries: &[ListingEntry]) -> Result<ListingEntry, String> {
     let picked = entries
+        .iter()
+        .find(|entry| entry.name.eq_ignore_ascii_case("SKILL.md"))
+        .or_else(|| {
             let dirs: Vec<&ListingEntry> =
                 entries.iter().filter(|entry| entry.kind == "dir").collect();
+            if dirs.len() == 1 {
+                Some(dirs[0])
+            } else {
                 None
             }
         })
@@ -351,9 +357,15 @@ fn bounded_body(body: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
+    use base64::Engine;
+
+    use super::{
         api_skill_bytes, expand_invoked_skills, import_request, is_api_github_url, normalize_url,
         pick_listing_entry, ApiSkillBody, ImportRequest, ImportTarget, InvokableSkill,
         ListingEntry,
+    };
+
+    #[test]
     fn normalizes_github_forms_and_raw_urls() {
         let repo = normalize_url("owner/repo").expect("owner/repo");
         assert_eq!(
@@ -532,9 +544,15 @@ mod tests {
                 kind: "file".to_owned(),
                 url: url.to_owned(),
             }];
+            assert!(pick_listing_entry(&entries).is_err(), "{url}");
+            assert!(!is_api_github_url(url), "{url}");
+        }
         assert!(is_api_github_url(
             "https://api.github.com/repos/o/r/contents/SKILL.md"
         ));
+    }
+
+    #[test]
     fn expands_invocations_and_leaves_other_text_alone() {
         let skill = InvokableSkill {
             slug: "demo".to_string(),

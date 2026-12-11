@@ -254,8 +254,14 @@ impl Session {
             repo_dir,
             specs,
         } = prep;
+        context.fallback_specs.clone_from(&specs);
+        context.section_count = section_count;
+        let planner_ref = pipeline::resolve_role(&settings, pipeline::Role::Planner, &active_ref);
         let has_planner =
             !planner_ref.provider_id.trim().is_empty() && !planner_ref.model.trim().is_empty();
+        if has_planner {
+            self.start_planner_stage(
+                &run_id,
                 session_id,
                 prompt,
                 &settings,
@@ -266,7 +272,13 @@ impl Session {
                 repo_dir,
             )
             .await;
+            return;
+        }
+        self.start_parallel_deterministic(
             run_id, session_id, prompt, &settings, &exec_ref, context, git, repo_dir, specs,
+        )
+        .await;
+    }
 
     /// Spawn the Planner stage: one `Plan` row in the main checkout,
     /// read-only, whose JSON reply becomes the section plan.
@@ -280,6 +292,9 @@ impl Session {
         active_ref: &pipeline::ModelRef,
         section_count: u32,
         context: SectionContext,
+        git: GitContext,
+        repo_dir: PathBuf,
+    ) {
         let row = stage_row(
             run_id,
             session_id,
@@ -287,6 +302,9 @@ impl Session {
             settings,
             active_ref,
         );
+        let run = SectionedRunSummary {
+            id: run_id.to_owned(),
+            session_id: session_id.to_owned(),
             prompt: prompt.to_owned(),
             status: SectionedRunStatus::Running,
             sections: vec![row.clone()],
@@ -296,6 +314,9 @@ impl Session {
         let summary = self.planner_workspace_summary(&context, &repo_dir).await;
         let planner_prompt = sectioned::planner_prompt(prompt, section_count, &summary);
         self.conv(ConvCmd::UpsertSectionedRun { run: run.clone() });
+        self.persist_and_emit_section(row.clone()).await;
+        self.emit_run(&run).await;
+        self.section.runs.insert(run_id.to_owned(), run);
         self.section
             .git
             .insert(run_id.to_owned(), (git, repo_dir.clone()));
@@ -305,15 +326,24 @@ impl Session {
         self.section
             .pending
             .insert(run_id.to_owned(), VecDeque::new());
+        let job = SectionJob {
+            row,
+            prompt: planner_prompt,
             worktree_dir: repo_dir,
             depends_on: Vec::new(),
             verify_cmd: None,
+            inspect_only: true,
+        };
+        self.section.jobs.insert(job.row.id.clone(), job.clone());
         self.emit_notice(
             "sections",
             true,
             "Planner is splitting the turn into sections",
         )
         .await;
+        self.spawn_section(job, &context, None).await;
+    }
+
     /// Bounded workspace snapshot for the Planner prompt, via the same
     /// collector direct API turns use (host listing when guest is down).
     async fn planner_workspace_summary(
@@ -494,8 +524,14 @@ impl Session {
                 .find(|row| row.status == SectionStatus::Pending)
                 .cloned()
         }) else {
+            return false;
+        };
+        let repo_dir = self
             .section
             .git
+            .get(run_id)
+            .map(|(_, dir)| dir.clone())
+            .unwrap_or_default();
         let prompt = self.stage_prompt(run_id, &context, &row, &repo_dir).await;
         let inspect_only = matches!(
             stage_of_title(&row.title),
@@ -520,8 +556,14 @@ impl Session {
         run_id: &str,
         context: &SectionContext,
         row: &SectionSummary,
+        repo_dir: &std::path::Path,
+    ) -> String {
+        let run_prompt = self
             .section
             .runs
+            .get(run_id)
+            .map(|run| run.prompt.clone())
+            .unwrap_or_default();
         match stage_of_title(&row.title) {
             pipeline::Stage::Plan => pipeline::planner_prompt(&run_prompt),
             pipeline::Stage::Execute => {
@@ -540,18 +582,38 @@ impl Session {
                 // Post-merge reviews (Sectioned pipeline) audit the merged
                 // commits against the pre-merge checkpoint and every
                 // section's verification output; sequential reviews audit
+                // the executor's uncommitted diff in the main checkout.
+                let post_merge = context.pipeline == OrchestratorPipeline::Sectioned;
+                let diff = if post_merge {
                     self.post_merge_diff_text(run_id, context, repo_dir).await
+                } else {
+                    let git = context.git.clone();
+                    let repo = repo_dir.to_path_buf();
                     tokio::task::spawn_blocking(move || worktree::bounded_diff_text(&git, &repo))
                         .await
                         .ok()
                         .and_then(Result::ok)
                         .unwrap_or_default()
+                };
+                if let Some(ctx) = self.section.contexts.get_mut(run_id) {
+                    ctx.pending_hunks = diff.lines().map(str::to_owned).collect();
+                }
+                let verification = self
                     .section
                     .runs
+                    .get(run_id)
+                    .map(|run| {
+                        run.sections
                             .iter()
                             .filter(|row| {
                                 if post_merge {
+                                    !(row.title.starts_with("Review")
+                                        || row.title.starts_with("Plan"))
+                                } else {
                                     row.title.starts_with("Execute") || row.title.starts_with("Fix")
+                                }
+                            })
+                            .map(|row| row.output.as_str())
                             .collect::<Vec<_>>()
                             .join("\n\n")
                     })
@@ -610,8 +672,14 @@ impl Session {
         status: MessageStatus,
     ) {
         let Some(context) = self.section.contexts.get(run_id).cloned() else {
+            return;
+        };
+        let title = self
             .section
             .runs
+            .get(run_id)
+            .and_then(|run| run.sections.iter().find(|row| row.id == section_id))
+            .map(|row| row.title.clone())
             .unwrap_or_default();
         let stage = stage_of_title(&title);
         if status == MessageStatus::Cancelled {
@@ -707,6 +775,9 @@ impl Session {
             ctx.pending_issues = issues.to_vec();
         }
         let fix_ref = pipeline::resolve_role(settings, autofix::fix_role(settings), active_ref);
+        let review_ref = pipeline::resolve_role(settings, pipeline::Role::Reviewer, active_ref);
+        let mut fix_row = stage_row(run_id, session_id, pipeline::Stage::Fix, settings, &fix_ref);
+        fix_row.title = format!("Fix {next_cycle}");
         let mut review_row = stage_row(
             run_id,
             session_id,
@@ -714,6 +785,9 @@ impl Session {
             settings,
             &review_ref,
         );
+        review_row.title = format!("Review {}", next_cycle + 1);
+        if let Some(run) = self.section.runs.get_mut(run_id) {
+            run.sections.push(fix_row.clone());
             run.sections.push(review_row.clone());
         }
         self.persist_and_emit_section(fix_row).await;
@@ -765,8 +839,14 @@ impl Session {
         self.spawn_next_stage(run_id).await;
     }
 
+    /// Executor/Fix outputs plus the verdict summary, for `merged_output`.
+    fn sequential_summary(&self, run_id: &str, verdict: &autofix::ReviewVerdict) -> String {
+        let mut text = self
             .section
             .runs
+            .get(run_id)
+            .map(|run| {
+                run.sections
                     .iter()
                     .filter(|row| row.title.starts_with("Execute") || row.title.starts_with("Fix"))
                     .map(|row| format!("## {}\n\n{}", row.title, row.output))
@@ -845,8 +925,14 @@ impl Session {
     }
 
     /// Approve a paused plan: flip to Running and create worktrees + waves.
+    async fn approve_sectioned_run(&mut self, run_id: &str) {
+        let status = self.section.runs.get(run_id).map(|run| run.status);
+        let sequential = self
             .section
             .contexts
+            .get(run_id)
+            .is_some_and(|ctx| ctx.pipeline != OrchestratorPipeline::Sectioned);
+        if sequential {
             if status != Some(SectionedRunStatus::AwaitingApproval) {
                 self.emit_notice("sections", false, "Run is not awaiting approval")
                     .await;
@@ -864,8 +950,14 @@ impl Session {
         if status != Some(SectionedRunStatus::AwaitingApproval) {
             self.emit_notice("sections", false, "Run is not awaiting approval")
                 .await;
+            return;
+        }
+        let pending_left = self
             .section
             .pending
+            .get(run_id)
+            .is_some_and(|queue| !queue.is_empty());
+        if !pending_left {
             let updated = {
                 let Some(run) = self.section.runs.get_mut(run_id) else {
                     return;
@@ -891,8 +983,14 @@ impl Session {
         }
         self.begin_run_worktrees(run_id).await;
     }
+
+    /// Whether a live run follows a sequential (non-Sectioned) pipeline.
+    fn is_sequential(&self, run_id: &str) -> bool {
         self.section
             .contexts
+            .get(run_id)
+            .is_some_and(|ctx| ctx.pipeline != OrchestratorPipeline::Sectioned)
+    }
 
     /// Rename one section of a plan that is still awaiting approval.
     async fn edit_section_plan(&mut self, run_id: &str, section_id: &str, title: &str) {
@@ -965,13 +1063,29 @@ impl Session {
     /// first concurrency wave. Rows keep plan order (`sec-<n>` alignment).
     async fn begin_run_worktrees(&mut self, run_id: &str) {
         let Some((git, repo_dir)) = self.section.git.get(run_id).cloned() else {
+            return;
+        };
+        let pending: Vec<PendingSection> = self
             .section
             .pending
+            .remove(run_id)
+            .map(|queue| queue.into_iter().collect())
+            .unwrap_or_default();
         let mut jobs: VecDeque<SectionJob> = VecDeque::new();
+        // Read-only safety switch: no worktrees; sections run in the
+        // main checkout and are never merged.
+        let read_only = self
             .section
             .contexts
+            .get(run_id)
+            .is_some_and(|ctx| ctx.read_only);
+        for pending in pending {
+            let number = self
                 .section
                 .runs
+                .get(run_id)
+                .and_then(|run| run.sections.iter().position(|row| row.id == pending.row.id))
+                .map(|index| index as u32 + 1)
                 .unwrap_or(0);
             if number == 0 {
                 continue;
@@ -1055,8 +1169,14 @@ impl Session {
             return;
         };
         self.fail_dependency_blocked(run_id).await;
+        let limit = pipeline::parallel_limit(&context.settings) as usize;
+        loop {
+            let running = self
                 .section
                 .runs
+                .get(run_id)
+                .map(|run| {
+                    run.sections
                         .iter()
                         .filter(|row| row.status == SectionStatus::Running)
                         .count()
@@ -1074,15 +1194,27 @@ impl Session {
         }
     }
 
+    /// Pop the first queued job whose dependencies all completed.
+    fn pop_eligible_job(&mut self, run_id: &str) -> Option<SectionJob> {
+        let completed: HashSet<String> = self
             .section
             .runs
+            .get(run_id)
+            .map(|run| {
+                run.sections
                     .iter()
                     .filter(|row| row.status == SectionStatus::Completed)
                     .map(|row| row.id.clone())
                     .collect()
+            })
+            .unwrap_or_default();
+        let queue = self.section.ready.get_mut(run_id)?;
         let position = queue
             .iter()
             .position(|job| job.depends_on.iter().all(|dep| completed.contains(dep)))?;
+        queue.remove(position)
+    }
+
     /// Fail queued jobs whose prerequisite finished without completing,
     /// so dependent sections can never deadlock the run.
     async fn fail_dependency_blocked(&mut self, run_id: &str) {
@@ -1240,8 +1372,14 @@ impl Session {
         // API-provider roles (including local-gguf) run on Mesa's own
         // tool loop scoped to this section's worktree; harness roles keep
         // spawning the CLI process. Terminal events flow through `gen_tx`
+        // either way, so `finish_section` handles both unchanged.
+        let harness_id = match model_ref.dispatch() {
+            pipeline::Dispatch::Api => {
                 self.spawn_section_api(&job, context, model_ref, prompt, token)
                     .await;
+                return;
+            }
+            pipeline::Dispatch::Harness(id) => id,
         };
         let run = HarnessRun {
             id: harness_id,
@@ -1320,10 +1458,16 @@ impl Session {
             launcher: Some(context.launcher.clone()),
             extra_env: crate::git::github_env(self.shared.provider_key("git_pat").as_deref()),
         };
+        let mut request = GenerationRequest {
+            provider_id,
+            base_url: provider.base_url.clone(),
             api_key: self
                 .shared
                 .provider_key(&model_ref.provider_id)
                 .unwrap_or_default(),
+            model: model_ref.model.clone(),
+            thinking: ThinkingLevel::default(),
+            turns: vec![ChatTurn::new(MessageRole::User, prompt)],
             session_id: context.session_id.clone(),
             extra_headers: Vec::new(),
             attachments: Vec::new(),
@@ -1366,8 +1510,14 @@ impl Session {
         error_text: Option<String>,
         output: String,
     ) {
+        // One-shot AI conflict resolver: its output is not section output;
+        // success re-runs the merge, failure restores the conflict state.
+        let is_resolver = self
             .section
             .jobs
+            .get(section_id)
+            .is_some_and(|job| job.prompt.starts_with(autofix::RESOLVER_PREFIX));
+        if is_resolver {
             self.finish_resolver(run_id, section_id, status).await;
             return;
         }
@@ -1399,10 +1549,19 @@ impl Session {
         // the review loop instead of the worktree wave machinery.
         if self.is_sectioned_planner(run_id, section_id) {
             self.finish_planner_stage(run_id, section_id, status).await;
+            return;
+        }
+        if self.is_post_merge_stage(run_id, section_id) {
             self.finish_post_merge_stage(run_id, section_id, status)
                 .await;
+            return;
+        }
+        let sequential = self
             .section
             .contexts
+            .get(run_id)
+            .is_some_and(|ctx| ctx.pipeline != OrchestratorPipeline::Sectioned);
+        if sequential {
             self.finish_sequential_stage(run_id, section_id, status)
                 .await;
             return;
@@ -1411,20 +1570,41 @@ impl Session {
         self.finalize_if_complete(run_id).await;
     }
 
+    /// Whether this row is the Sectioned pipeline's Planner stage.
+    fn is_sectioned_planner(&self, run_id: &str, section_id: &str) -> bool {
+        let sectioned = self
             .section
             .contexts
+            .get(run_id)
+            .is_some_and(|ctx| ctx.pipeline == OrchestratorPipeline::Sectioned);
+        let inspect = self
             .section
             .jobs
+            .get(section_id)
+            .is_some_and(|job| job.inspect_only);
+        let titled = self
             .section
             .runs
+            .get(run_id)
+            .and_then(|run| run.sections.iter().find(|row| row.id == section_id))
+            .is_some_and(|row| row.title == "Plan");
         sectioned && inspect && titled
     }
+
+    /// Whether this row is a post-merge Review/Fix stage of a Sectioned run.
+    fn is_post_merge_stage(&self, run_id: &str, section_id: &str) -> bool {
         let started = self.section.contexts.get(run_id).is_some_and(|ctx| {
             ctx.pipeline == OrchestratorPipeline::Sectioned && ctx.post_merge_review_started
         });
+        let stage_row = self
             .section
             .runs
+            .get(run_id)
+            .and_then(|run| run.sections.iter().find(|row| row.id == section_id))
             .is_some_and(|row| row.title.starts_with("Review") || row.title.starts_with("Fix"));
+        started && stage_row
+    }
+
     /// Turn the Planner stage's terminal event into section rows: the
     /// parsed JSON plan when usable, otherwise the deterministic split.
     /// Cancellation aborts the run instead of falling back.
@@ -1548,9 +1728,20 @@ impl Session {
         if status != MessageStatus::Complete {
             self.finish_parallel_run(run_id, SectionedRunStatus::Failed, None)
                 .await;
+            return;
+        }
+        let title = self
             .section
             .runs
+            .get(run_id)
+            .and_then(|run| run.sections.iter().find(|row| row.id == section_id))
+            .map(|row| row.title.clone())
+            .unwrap_or_default();
+        match stage_of_title(&title) {
             pipeline::Stage::Review => self.finish_post_merge_review(run_id, section_id).await,
+            pipeline::Stage::Fix => {
+                if !self.spawn_next_stage(run_id).await {
+                    self.finish_parallel_run(run_id, SectionedRunStatus::Failed, None)
                         .await;
                 }
             }
@@ -1603,8 +1794,14 @@ impl Session {
         })
     }
 
+    /// Executor/Fix outputs plus the verdict summary, for `merged_output`.
+    fn post_merge_summary(&self, run_id: &str, verdict: &autofix::ReviewVerdict) -> String {
+        let sections: Vec<SectionSummary> = self
             .section
             .runs
+            .get(run_id)
+            .map(|run| {
+                run.sections
                     .iter()
                     .filter(|row| !row.title.starts_with("Review"))
                     .cloned()
@@ -1658,7 +1855,13 @@ impl Session {
     /// After a successful merge: run the post-merge Reviewer (and the
     /// auto-fix loop via `finish_post_merge_stage`) when enabled, else
     /// finish the run terminally. Read-only runs skip the merge but
+    /// still reach this gate and keep their review.
+    async fn complete_after_merge(&mut self, run_id: &str) {
+        let review_enabled = self.section.contexts.get(run_id).is_some_and(|ctx| {
             autofix::post_merge_review_enabled(&ctx.settings) && !ctx.post_merge_review_started
+        });
+        if review_enabled {
+            self.begin_post_merge_review(run_id).await;
             return;
         }
         let all_ok = self.section.runs.get(run_id).is_some_and(|run| {
@@ -1681,8 +1884,14 @@ impl Session {
             return;
         };
         if context.post_merge_review_started {
+            return;
+        }
+        let Some(session_id) = self
             .section
             .runs
+            .get(run_id)
+            .map(|run| run.session_id.clone())
+        else {
             return;
         };
         if let Some(ctx) = self.section.contexts.get_mut(run_id) {
@@ -1715,12 +1924,28 @@ impl Session {
 
     /// Merge one finished section and refresh its row from the actor state.
     async fn finalize_if_complete(&mut self, run_id: &str) {
+        // Once post-merge stages exist they finish through
+        // `finish_post_merge_stage`; never re-merge for them.
+        if self
             .section
             .contexts
+            .get(run_id)
+            .is_some_and(|ctx| ctx.post_merge_review_started)
+        {
+            return;
+        }
+        let done = self
             .section
             .runs
+            .get(run_id)
+            .is_some_and(|run| sectioned::all_terminal(&run.sections));
+        if !done
+            || self
                 .section
                 .runs
+                .get(run_id)
+                .is_some_and(|run| run.status == SectionedRunStatus::Cancelled)
+        {
             return;
         }
         self.merge_completed_sections(run_id).await;
@@ -1816,13 +2041,25 @@ impl Session {
     }
 
     /// Merge completed section branches one at a time with token-free git.
+    async fn merge_completed_sections(&mut self, run_id: &str) {
+        // Read-only runs skip worktrees and merges entirely.
+        if self
             .section
             .contexts
+            .get(run_id)
+            .is_some_and(|ctx| ctx.read_only)
+        {
             return;
         }
         let Some((git, repo_dir)) = self.section.git.get(run_id).cloned() else {
+            return;
+        };
+        let ready: Vec<(u32, String, String)> = self
             .section
             .runs
+            .get(run_id)
+            .map(|run| {
+                run.sections
                     .iter()
                     .enumerate()
                     .filter(|(_, row)| row.status == SectionStatus::Completed)
@@ -1998,8 +2235,14 @@ impl Session {
         self.spawn_section(job, &context, Some(fixer)).await;
     }
 
+    /// Cancel only the sections of this run, leaving sibling waves untouched.
+    async fn cancel_run(&mut self, run_id: &str) {
+        let ids: Vec<String> = self
             .section
             .runs
+            .get(run_id)
+            .map(|run| run.sections.iter().map(|row| row.id.clone()).collect())
+            .unwrap_or_default();
         for id in ids {
             if let Some(gen) = self.gens.get(&id) {
                 gen.token.cancel();

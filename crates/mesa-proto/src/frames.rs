@@ -735,7 +735,13 @@ pub enum AppPatch {
         project: Option<ProjectSummary>,
         active_project_id: Option<String>,
         sessions: Vec<SessionSummary>,
+    },
+    /// Both fields are non-secret; `value_json` is the JSON encoding of the
+    /// new setting value (bool/number/string/object per `key`).
     SettingChanged { key: String, value_json: String },
+    /// One provider's non-secret info changed (config, key status or the
+    /// refreshed model catalog). Never carries an API key value.
+    ProviderUpdated(ProviderInfo),
     /// One session row changed (rename or model/thinking selection).
     SessionUpdated(SessionSummary),
     /// One session row was deleted.
