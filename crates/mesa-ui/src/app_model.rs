@@ -701,8 +701,12 @@ impl AppModel {
         self.files_editing = false;
     }
 
-    /// Send the Quick Edit draft with the mtime it was read at; the daemon
-    /// rejects the write when the file changed underneath us.
+    /// Send the Quick Edit draft with the fingerprint it was read at
+    /// (`content_sha256` + size, plus `mtime_ns` fallback); the daemon
+    /// rejects the write when the file changed underneath us — even when
+    /// the external edit landed in the same coarse timestamp tick. The
+    /// daemon's returned [`FileContent`] carries the fresh fingerprint,
+    /// which [`Self::apply_file_content`] stores for the next save.
     pub fn save_file(&self) {
         if let Some(file) = &self.files_file {
             bridge::send_body(ClientBody::WriteFile {
@@ -710,6 +714,8 @@ impl AppModel {
                 rel: file.rel.clone(),
                 content: self.files_draft.clone(),
                 expected_mtime_ns: file.mtime_ns,
+                expected_content_sha256: file.content_sha256.clone(),
+                expected_size_bytes: file.size_bytes,
             });
         }
     }
@@ -2068,6 +2074,7 @@ mod tests {
             content: content.to_owned(),
             size_bytes: content.len() as u64,
             mtime_ns,
+            content_sha256: "hash".to_owned(),
             binary: false,
         }
     }

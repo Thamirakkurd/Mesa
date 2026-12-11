@@ -2411,7 +2411,11 @@ pub struct FilesListing {
 /// Content of one project file for the code viewer. Files over 1 MiB or not
 /// valid UTF-8 text come back with `binary: true` and empty `content`;
 /// `mtime_ns` is the on-disk modification time the Quick Edit stale-write
-/// guard compares against.
+/// guard compares against. `content_sha256` is the hex SHA-256 of the exact
+/// file bytes read (empty for too-large files, which are never editable):
+/// Android filesystems can stamp two writes inside one coarse timestamp
+/// tick with the same `mtime_ns`, so the Quick Edit guard compares this
+/// fingerprint (plus `size_bytes`) as well, never `mtime_ns` alone.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileContent {
     pub project_id: String,
@@ -2419,6 +2423,8 @@ pub struct FileContent {
     pub content: String,
     pub size_bytes: u64,
     pub mtime_ns: u64,
+    #[serde(default)]
+    pub content_sha256: String,
     pub binary: bool,
 }
 

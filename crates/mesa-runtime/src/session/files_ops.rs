@@ -37,9 +37,18 @@ impl Session {
                 rel,
                 content,
                 expected_mtime_ns,
+                expected_content_sha256,
+                expected_size_bytes,
             } => {
-                self.write_project_file(project_id, rel, content, expected_mtime_ns)
-                    .await;
+                self.write_project_file(
+                    project_id,
+                    rel,
+                    content,
+                    expected_mtime_ns,
+                    expected_content_sha256,
+                    expected_size_bytes,
+                )
+                .await;
             }
             ClientBody::ListLocalPorts => self.spawn_port_discovery(),
             ClientBody::OpenPreview { url, desktop } => self.open_preview(url, desktop).await,
@@ -175,13 +184,19 @@ impl Session {
     }
 
     /// Quick Edit save. A stale write is refused and the fresh on-disk content
-    /// is re-emitted so the viewer updates underneath the editor.
+    /// is re-emitted so the viewer updates underneath the editor. The guard
+    /// compares the open-time `content_sha256`/size against the current
+    /// bytes (plus the legacy mtime fallback), so a same-tick external edit
+    /// is refused too; the emitted [`DaemonBody::FileContent`] carries the
+    /// new fingerprint the UI stores for the next save.
     async fn write_project_file(
         &mut self,
         project_id: String,
         rel: String,
         content: String,
         expected_mtime_ns: u64,
+        expected_content_sha256: String,
+        expected_size_bytes: u64,
     ) {
         let Some((pid, _, root)) = self.project_root(&project_id).await else {
             self.emit_notice("files", false, "Select a project first")
@@ -193,7 +208,15 @@ impl Session {
         let read_pid = pid.clone();
         let read_rel = rel.clone();
         let result = tokio::task::spawn_blocking(move || {
-            tree::write_file(&pid, &root, &rel, &content, expected_mtime_ns)
+            tree::write_file(
+                &pid,
+                &root,
+                &rel,
+                &content,
+                expected_mtime_ns,
+                &expected_content_sha256,
+                expected_size_bytes,
+            )
         })
         .await;
         match result {

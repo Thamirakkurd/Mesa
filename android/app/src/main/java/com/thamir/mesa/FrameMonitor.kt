@@ -26,11 +26,22 @@ class FrameMonitor : Choreographer.FrameCallback {
     // Self-test capture window: armed by resetCounters(), disarmed by
     // snapshotDetail(). Written from the UI thread (Choreographer) and the
     // frame-metrics handler thread, hence the lock.
+    //
+    // FrameMetrics visibility (`fmSeen`): Android delivers one
+    // OnFrameMetricsAvailable callback per *actually rendered* window
+    // frame, while Choreographer ticks for every vsync the app posts.
+    // Many JS commits coalesce into a single draw (and fully offscreen
+    // views produce none), so `fmCount << intervalCount` is expected —
+    // e.g. 20 rendered frames vs 293 vsync intervals in the observed
+    // 5 s flood — and is not listener-attachment loss. The listener is
+    // attached once in onCreate before any flood arms the counters, so
+    // the first post-arm rendered frame is always captured.
     private val lock = Any()
     private var armed = false
     private var testFrames = 0L
     private val intervalsUs = IntArray(MAX_SAMPLES)
     private var intervalCount = 0
+    private var fmSeen = 0L
     private val fmTotalUs = IntArray(MAX_SAMPLES)
     private val fmDeadlineUs = IntArray(MAX_SAMPLES)
     private var fmCount = 0
@@ -66,7 +77,9 @@ class FrameMonitor : Choreographer.FrameCallback {
         thread.start()
         val listener = Window.OnFrameMetricsAvailableListener { _, metrics, _ ->
             synchronized(lock) {
-                if (armed && fmCount < MAX_SAMPLES &&
+                if (armed) {
+                    fmSeen += 1
+                    if (fmCount < MAX_SAMPLES &&
                     metrics.getMetric(FrameMetrics.FIRST_DRAW_FRAME) != 1L
                 ) {
                     fmTotalUs[fmCount] =
@@ -78,6 +91,7 @@ class FrameMonitor : Choreographer.FrameCallback {
                             0
                         }
                     fmCount += 1
+                    }
                 }
             }
         }
@@ -96,6 +110,7 @@ class FrameMonitor : Choreographer.FrameCallback {
         synchronized(lock) {
             testFrames = 0
             intervalCount = 0
+            fmSeen = 0
             fmCount = 0
             lastFrame = 0
             armed = true
@@ -113,7 +128,7 @@ class FrameMonitor : Choreographer.FrameCallback {
             val hz = display?.refreshRate ?: 0f
             val hzText = "%.1f".format(Locale.US, hz)
             return "frames=$testFrames hz=$hzText iv_us=${csv(intervalsUs, intervalCount)}" +
-                " fm_total_us=${csv(fmTotalUs, fmCount)}" +
+                " fm_seen=$fmSeen fm_total_us=${csv(fmTotalUs, fmCount)}" +
                 " fm_deadline_us=${csv(fmDeadlineUs, fmCount)}"
         }
     }

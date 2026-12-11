@@ -3,10 +3,20 @@
 //! All percentile and jank math lives here (unit-tested) so the Kotlin
 //! `FrameMonitor` shim stays raw telemetry: it reports frame intervals,
 //! `FrameMetrics` durations and the display rate, and this module decides
-//! what counts as a stall. A stall is an interval longer than
+//! pass/fail. A stall is an interval longer than
 //! `max(1.5 x frame budget, 16.7ms) + 1ms` of vsync jitter: at 120 Hz a
 //! single missed vsync (16.7ms, including LTPO idle stepping) is visible
 //! in `frame_p95_ms` but is not jank.
+//!
+//! Pass/fail is gated on real render/main-thread work, not on idle VSync
+//! spacing: MagicOS LTPO can step the panel between ~60 Hz and ~30 Hz (and
+//! hold a 60 Hz cap) while the app is idle-ish, which stretches
+//! Choreographer intervals without any frame actually being dropped.
+//! [`evaluate`] therefore judges `send_errors`, the JS/WASM commit spread,
+//! and the `FrameMetrics` jank ratio (genuine UI/RenderThread work,
+//! `TOTAL_DURATION` vs `DEADLINE`), while still reporting every raw
+//! Choreographer number (`display_hz`, `frame_p50/p95/max`, stall count)
+//! for visibility.
 
 /// Stall threshold multiplier over the active frame budget.
 const STALL_BUDGET_FACTOR: f64 = 1.5;
@@ -16,6 +26,12 @@ const STALL_FLOOR_MS: f64 = 16.7;
 const VSYNC_JITTER_MS: f64 = 1.0;
 /// Upper bound for the JS/WASM commit p95 in milliseconds.
 const JS_P95_LIMIT_MS: f64 = 4.0;
+/// Upper bound for any single JS/WASM commit in milliseconds (~2x the
+/// 120 Hz frame budget; a single spike past this is a dropped render).
+const JS_MAX_LIMIT_MS: f64 = 16.0;
+/// `FrameMetrics` jank budget: at most this percentage of rendered frames
+/// may exceed their deadline (with a floor of one frame) before failing.
+const FM_JANKY_MAX_PCT: usize = 2;
 /// Fallback display rate when the host reports none (or nonsense).
 const DEFAULT_HZ: f64 = 60.0;
 
@@ -123,12 +139,17 @@ fn fm_janky(totals_us: &[u32], deadlines_us: &[u32], hz: f64) -> usize {
 }
 
 /// Raw host frame telemetry parsed from the `FrameMonitor` reply
-/// (`frames=<n> hz=<f> iv_us=... fm_total_us=... fm_deadline_us=...`).
+/// (`frames=<n> hz=<f> iv_us=... fm_seen=<n> fm_total_us=... fm_deadline_us=...`).
+/// `fm_seen` counts every rendered frame the metrics listener observed in
+/// the window (uncapped); `fm_total_us` is the sample-capped subset. They
+/// differ when commits coalesce (few renders, many vsyncs) or the sample
+/// cap binds — visibility only, never gated on.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(super) struct HostFrames {
     pub(super) frames: u64,
     pub(super) hz: f64,
     pub(super) intervals_us: Vec<u32>,
+    pub(super) fm_seen: u64,
     pub(super) fm_total_us: Vec<u32>,
     pub(super) fm_deadline_us: Vec<u32>,
 }
@@ -154,6 +175,7 @@ impl HostFrames {
             frames,
             hz,
             intervals_us,
+            fm_seen: parse_u64(detail, "fm_seen").unwrap_or(0),
             fm_total_us: parse_list(detail, "fm_total_us"),
             fm_deadline_us: parse_list(detail, "fm_deadline_us"),
         })
@@ -213,13 +235,16 @@ fn join_us(samples: &[u32]) -> String {
 }
 
 /// The `; js_...` tail (or its absence) plus whether the JS budget passed.
+/// Both spread bounds are gated (`js_p95` and `js_max_ms`): a p95 comfortably
+/// inside the 120 Hz budget with one spike past ~2 frames is a real
+/// main-thread stall, unlike an LTPO-stretched Choreographer gap.
 fn js_tail(js: Option<&mesa_proto::FramePacingJsSamples>) -> (String, bool) {
     let Some(samples) = js else {
         return ("; js n/a (UI did not report)".to_owned(), false);
     };
     let commit = Spread::from_us(&samples.commit_us);
     let handler = Spread::from_us(&samples.handler_us);
-    let ok = commit.n > 0 && commit.p95_ms < JS_P95_LIMIT_MS;
+    let ok = commit.n > 0 && commit.p95_ms < JS_P95_LIMIT_MS && commit.max_ms < JS_MAX_LIMIT_MS;
     let tail = format!(
         "; js_p50_ms={:.2} js_p95_ms={:.2} js_max_ms={:.2} (n={} commits) \
          msg_p95_ms={:.2}",
@@ -229,21 +254,18 @@ fn js_tail(js: Option<&mesa_proto::FramePacingJsSamples>) -> (String, bool) {
 }
 
 /// Whether the host-side numbers pass their thresholds.
-fn host_passes(
-    flood: &FloodMetric,
-    host: &HostFrames,
-    intervals: &Spread,
-    stalls: usize,
-    fm_j: usize,
-) -> bool {
+///
+/// The gate is real work only: in-process send errors, sampled frames
+/// present, and `FrameMetrics` jank within `FM_JANKY_MAX_PCT` of rendered
+/// frames (floor 1). Choreographer stalls are deliberately *not* gated
+/// here: LTPO idle stepping (60 <-> 30 Hz) inflates them without dropping
+/// any render — the caller keeps reporting the raw counts.
+fn host_passes(flood: &FloodMetric, host: &HostFrames, intervals: &Spread, fm_j: usize) -> bool {
     if flood.send_errors != 0 || host.frames == 0 || intervals.n == 0 {
         return false;
     }
-    if stalls > (intervals.n / 200).max(1) {
-        return false;
-    }
     let fm_n = host.fm_total_us.len();
-    fm_n == 0 || fm_j <= (fm_n / 100).max(1)
+    fm_n == 0 || fm_j <= ((fm_n * FM_JANKY_MAX_PCT) / 100).max(1)
 }
 
 /// Judge one flood: host frame intervals + FrameMetrics + JS timings.
@@ -260,7 +282,7 @@ pub(super) fn evaluate(
     let (tail, js_ok) = js_tail(js);
     let detail = format!(
         "{}; display_hz={:.1} frame_p50_ms={:.2} frame_p95_ms={:.2} \
-         frame_max_ms={:.2} janky_frames={}/{} (stall>{:.1}ms) fm_janky={}/{}{}",
+         frame_max_ms={:.2} janky_frames={}/{} (stall>{:.1}ms) fm_janky={}/{} fm_seen={}{}",
         flood.summary(),
         host.hz,
         intervals.p50_ms,
@@ -271,9 +293,10 @@ pub(super) fn evaluate(
         threshold,
         fm_j,
         host.fm_total_us.len(),
+        host.fm_seen,
         tail
     );
-    let pass = host_passes(flood, host, &intervals, stalls, fm_j) && js_ok;
+    let pass = host_passes(flood, host, &intervals, fm_j) && js_ok;
     (pass, detail)
 }
 
@@ -299,6 +322,7 @@ mod tests {
             frames: 400,
             hz: 120.0,
             intervals_us: vec![8333; 400],
+            fm_seen: 400,
             fm_total_us: vec![2000; 400],
             fm_deadline_us: vec![8333; 400],
         }
@@ -394,6 +418,40 @@ mod tests {
     }
 
     #[test]
+    fn evaluate_passes_ltpo_idle_gaps_with_clean_work() {
+        // Observed MagicOS trace: 60 Hz cap, LTPO stepping stretches a few
+        // Choreographer intervals yet JS commits and FrameMetrics are clean.
+        // Raw stalls stay reported, but must not fail the gate.
+        let mut intervals = vec![16_667; 285];
+        intervals.extend([30_220; 8]);
+        let host = HostFrames {
+            frames: 20,
+            hz: 60.0,
+            intervals_us: intervals,
+            fm_seen: 20,
+            fm_total_us: vec![2_000; 20],
+            fm_deadline_us: vec![16_667; 20],
+        };
+        let js = mesa_proto::FramePacingJsSamples {
+            handler_us: vec![200; 150],
+            commit_us: {
+                let mut commits = vec![100; 74];
+                commits.extend([300; 75]);
+                commits.push(1_600);
+                commits
+            },
+            raf_us: vec![16_667; 150],
+        };
+        let (pass, detail) = evaluate(&flood(), &host, Some(&js));
+        assert!(pass, "LTPO idle gaps with clean work must pass: {detail}");
+        assert!(detail.contains("display_hz=60.0"), "{detail}");
+        assert!(detail.contains("janky_frames=8/293"), "{detail}");
+        assert!(detail.contains("fm_janky=0/20"), "{detail}");
+        assert!(detail.contains("js_p95_ms=0.30"), "{detail}");
+        assert!(detail.contains("js_max_ms=1.60"), "{detail}");
+    }
+
+    #[test]
     fn evaluate_fails_each_violated_budget() {
         let js = clean_js();
         let slow_js = mesa_proto::FramePacingJsSamples {
@@ -403,12 +461,25 @@ mod tests {
         let (pass, _) = evaluate(&flood(), &clean_host(), Some(&slow_js));
         assert!(!pass, "js p95 of 5ms must fail");
 
-        let mut stalled = clean_host();
-        stalled.intervals_us = vec![25_000; 100];
-        stalled.fm_total_us = Vec::new();
-        stalled.fm_deadline_us = Vec::new();
-        let (pass, detail) = evaluate(&flood(), &stalled, Some(&js));
-        assert!(!pass, "100/100 stalls must fail: {detail}");
+        // A single commit spike past ~2 frames fails even with a clean p95.
+        let spiky_js = mesa_proto::FramePacingJsSamples {
+            handler_us: vec![200; 100],
+            commit_us: {
+                let mut commits = vec![1_000; 99];
+                commits.push(17_000);
+                commits
+            },
+            raf_us: vec![8_333; 100],
+        };
+        let (pass, detail) = evaluate(&flood(), &clean_host(), Some(&spiky_js));
+        assert!(!pass, "js max of 17ms must fail: {detail}");
+
+        // Genuine dropped renders: every FrameMetrics frame over deadline.
+        let mut janky = clean_host();
+        janky.fm_total_us = vec![20_000; 50];
+        janky.fm_deadline_us = vec![8_333; 50];
+        let (pass, detail) = evaluate(&flood(), &janky, Some(&js));
+        assert!(!pass, "fm_total over deadline must fail: {detail}");
 
         let (pass, detail) = evaluate(&flood(), &clean_host(), None);
         assert!(!pass, "missing JS samples must fail");

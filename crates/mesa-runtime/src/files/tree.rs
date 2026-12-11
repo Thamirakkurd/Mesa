@@ -11,6 +11,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
+use sha2::{Digest, Sha256};
+
 use mesa_proto::{FileContent, FileEntry, FilesListing};
 
 use super::ignore::IgnoreSet;
@@ -89,6 +91,13 @@ pub fn safe_join(root: &Path, rel: &str) -> Result<PathBuf, String> {
         ancestor = dir.parent();
     }
     Err(format!("path '{rel}' is outside the project"))
+}
+
+/// Hex SHA-256 of `bytes` — the Quick Edit content fingerprint. Computed
+/// over the raw bytes actually read (not the decoded text), so binary files
+/// hash identically on both sides of the stale-write guard.
+pub fn content_sha256_hex(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
 }
 
 /// Nanoseconds since the Unix epoch for `path`'s mtime (0 when unavailable).
@@ -248,6 +257,7 @@ pub fn read_file(project_id: &str, root: &Path, rel: &str) -> Result<FileContent
         content: String::new(),
         size_bytes,
         mtime_ns,
+        content_sha256: String::new(),
         binary: false,
     };
     if size_bytes > MAX_FILE_BYTES as u64 {
@@ -255,6 +265,10 @@ pub fn read_file(project_id: &str, root: &Path, rel: &str) -> Result<FileContent
         return Ok(content);
     }
     let bytes = fs::read(&target).map_err(|err| format!("cannot read '{rel}': {err}"))?;
+    // Fingerprint the bytes actually read (binary-flagged files included),
+    // so the save guard can detect an external edit even when it lands in
+    // the same coarse timestamp tick as this read.
+    content.content_sha256 = content_sha256_hex(&bytes);
     if bytes.contains(&0) {
         content.binary = true;
         return Ok(content);
@@ -266,16 +280,25 @@ pub fn read_file(project_id: &str, root: &Path, rel: &str) -> Result<FileContent
     Ok(content)
 }
 
-/// Write `content` to a project file, refusing stale writes: an existing file
-/// whose mtime no longer equals `expected_mtime_ns` (from [`read_file`]) is
-/// left untouched. New files (expected 0) get their parents created inside
-/// the project. Returns the fresh [`FileContent`] after the write.
+/// Write `content` to a project file, refusing stale writes. An existing
+/// file is left untouched when the on-disk fingerprint no longer matches
+/// the open-time expectation: the SHA-256 of the current bytes compared
+/// against `expected_content_sha256` whenever one is provided, and the
+/// `(mtime_ns, size)` pair otherwise — so an external edit landing inside
+/// the same coarse filesystem timestamp tick (identical `mtime_ns`) is
+/// still refused by hash and length. `expected_mtime_ns == 0` with an
+/// empty hash means "create new"; a nonzero mtime or a hash against a
+/// missing file is a stale refusal. Returns the fresh [`FileContent`]
+/// (carrying the new fingerprint) after the write.
+#[allow(clippy::too_many_arguments)]
 pub fn write_file(
     project_id: &str,
     root: &Path,
     rel: &str,
     content: &str,
     expected_mtime_ns: u64,
+    expected_content_sha256: &str,
+    expected_size_bytes: u64,
 ) -> Result<FileContent, String> {
     if content.len() > MAX_FILE_BYTES {
         return Err("content exceeds the 1 MiB limit".to_owned());
@@ -284,22 +307,31 @@ pub fn write_file(
     if rel_clean.is_empty() {
         return Err("path is a directory".to_owned());
     }
+    let stale = |rel_clean: &str| {
+        format!(
+            "'{rel_clean}' changed on disk since it was opened; reload before saving"
+        )
+    };
     let target = safe_join(root, rel)?;
     if fs::symlink_metadata(&target).is_ok() {
         let meta = fs::metadata(&target).map_err(|err| format!("cannot write '{rel}': {err}"))?;
         if meta.is_dir() {
             return Err(format!("'{rel}' is a directory"));
         }
-        if mtime_ns_of(&target) != expected_mtime_ns {
-            return Err(format!(
-                "'{rel_clean}' changed on disk since it was opened; reload before saving"
-            ));
+        if fingerprint_unchanged(
+            &target,
+            &meta,
+            expected_mtime_ns,
+            expected_content_sha256,
+            expected_size_bytes,
+        ) {
+            // Fresh: fall through to the write below.
+        } else {
+            return Err(stale(&rel_clean));
         }
     } else {
-        if expected_mtime_ns != 0 {
-            return Err(format!(
-                "'{rel_clean}' changed on disk since it was opened; reload before saving"
-            ));
+        if expected_mtime_ns != 0 || !expected_content_sha256.is_empty() {
+            return Err(stale(&rel_clean));
         }
         if let Some(parent) = target.parent() {
             fs::create_dir_all(parent)
@@ -315,12 +347,42 @@ pub fn write_file(
     read_file(project_id, root, &rel_clean)
 }
 
+/// Whether the bytes at `target` still match the open-time expectation.
+/// With a hash: length must match first (cheap reject), then the SHA-256
+/// of the current bytes must equal it exactly — this is what catches
+/// same-tick edits whose `mtime_ns` is unchanged. Without a hash (legacy
+/// callers) the `(mtime_ns, size)` pair decides, keeping the old guard.
+fn fingerprint_unchanged(
+    target: &Path,
+    meta: &fs::Metadata,
+    expected_mtime_ns: u64,
+    expected_content_sha256: &str,
+    expected_size_bytes: u64,
+) -> bool {
+    if expected_content_sha256.is_empty() {
+        if expected_size_bytes != 0 && meta.len() != expected_size_bytes {
+            return false;
+        }
+        return mtime_ns_of(target) == expected_mtime_ns;
+    }
+    if meta.len() != expected_size_bytes {
+        return false;
+    }
+    match fs::read(target) {
+        Ok(bytes) => content_sha256_hex(&bytes) == expected_content_sha256,
+        Err(_) => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
     use std::fs;
+    use std::path::Path;
 
-    use super::{list_dir, parse_porcelain, read_file, safe_join, write_file};
+    use super::{
+        content_sha256_hex, list_dir, parse_porcelain, read_file, safe_join, write_file,
+    };
 
     #[test]
     fn safe_join_rejects_escapes_and_absolute_paths() {
@@ -407,17 +469,39 @@ mod tests {
         assert_eq!(opened.content, "first\n");
         assert!(opened.mtime_ns > 0);
         assert!(!opened.binary);
+        // Fingerprint is the hex SHA-256 of the exact bytes read.
+        assert_eq!(opened.content_sha256, content_sha256_hex(b"first\n"));
+        assert_eq!(opened.size_bytes, 6);
 
-        let saved = write_file("p1", root, "note.txt", "second\n", opened.mtime_ns)
-            .expect("fresh write lands");
+        let saved = write_file(
+            "p1",
+            root,
+            "note.txt",
+            "second\n",
+            opened.mtime_ns,
+            &opened.content_sha256,
+            opened.size_bytes,
+        )
+        .expect("fresh write lands");
         assert_eq!(saved.content, "second\n");
         assert_eq!(
             fs::read_to_string(root.join("note.txt")).expect("disk"),
             "second\n"
         );
+        assert_eq!(saved.content_sha256, content_sha256_hex(b"second\n"));
+        assert_ne!(saved.content_sha256, opened.content_sha256);
 
-        // The pre-save mtime is now stale and must be refused.
-        let stale = write_file("p1", root, "note.txt", "third\n", opened.mtime_ns);
+        // The pre-save expectation is now stale and must be refused,
+        // leaving the on-disk bytes untouched.
+        let stale = write_file(
+            "p1",
+            root,
+            "note.txt",
+            "third\n",
+            opened.mtime_ns,
+            &opened.content_sha256,
+            opened.size_bytes,
+        );
         let err = stale.expect_err("stale write rejected");
         assert!(err.contains("changed on disk"), "{err}");
         assert_eq!(
@@ -425,9 +509,95 @@ mod tests {
             "second\n"
         );
 
+        // Same-millisecond / identical-mtime external edit: force the
+        // on-disk mtime back to the opened value, so only the fingerprint
+        // (and length) can tell the writes apart.
+        fs::write(root.join("note.txt"), "external!\n").expect("external edit");
+        touch_mtime_ns(root.join("note.txt").as_path(), opened.mtime_ns);
+        let opened_after = read_file("p1", root, "note.txt").expect("reread");
+        assert_eq!(opened_after.mtime_ns, opened.mtime_ns);
+        let stale = write_file(
+            "p1",
+            root,
+            "note.txt",
+            "third\n",
+            opened.mtime_ns,
+            &opened.content_sha256,
+            opened.size_bytes,
+        );
+        let err = stale.expect_err("same-tick write rejected by fingerprint");
+        assert!(err.contains("changed on disk"), "{err}");
+        assert_eq!(
+            fs::read_to_string(root.join("note.txt")).expect("disk"),
+            "external!\n"
+        );
+
+        // Reloading captures the external fingerprint; saving against it
+        // succeeds even though the mtime never moved.
+        let saved = write_file(
+            "p1",
+            root,
+            "note.txt",
+            "third\n",
+            opened_after.mtime_ns,
+            &opened_after.content_sha256,
+            opened_after.size_bytes,
+        )
+        .expect("save after reload lands");
+        assert_eq!(saved.content, "third\n");
+
+        // Legacy callers without a hash still get the mtime guard.
+        let legacy_saved = write_file(
+            "p1",
+            root,
+            "note.txt",
+            "legacy\n",
+            saved.mtime_ns,
+            "",
+            0,
+        )
+        .expect("legacy mtime-matched write lands");
+        assert_eq!(legacy_saved.content, "legacy\n");
+        let stale = write_file(
+            "p1",
+            root,
+            "note.txt",
+            "stale\n",
+            saved.mtime_ns,
+            "",
+            0,
+        );
+        assert!(
+            stale.expect_err("legacy stale write rejected").contains("changed on disk"),
+            "mtime moved on the legacy write above"
+        );
+
         // Escape attempts never reach the disk.
-        assert!(write_file("p1", root, "../escape.txt", "x", 0).is_err());
+        assert!(write_file("p1", root, "../escape.txt", "x", 0, "", 0).is_err());
         assert!(!dir.path().join("escape.txt").exists());
+    }
+
+    /// Set `path`'s mtime to `mtime_ns` (epoch nanoseconds) via utimensat,
+    /// used to force two writes into the same coarse timestamp tick.
+    #[cfg(unix)]
+    fn touch_mtime_ns(path: &Path, mtime_ns: u64) {
+        use std::os::unix::ffi::OsStrExt as _;
+        // SAFETY: path is a scratch file under a tempdir we just wrote.
+        unsafe {
+            let c_path = std::ffi::CString::new(path.as_os_str().as_bytes()).expect("path");
+            let ts = libc::timespec {
+                tv_sec: (mtime_ns / 1_000_000_000) as libc::time_t,
+                tv_nsec: (mtime_ns % 1_000_000_000) as libc::c_long,
+            };
+            let times = [libc::timespec::default(), ts];
+            let rc = libc::utimensat(
+                libc::AT_FDCWD,
+                c_path.as_ptr(),
+                times.as_ptr(),
+                0,
+            );
+            assert_eq!(rc, 0, "utimensat failed: {}", std::io::Error::last_os_error());
+        }
     }
 
     #[test]

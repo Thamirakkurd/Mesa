@@ -200,6 +200,7 @@ class MainActivity : ComponentActivity() {
             .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(this))
             .build()
         insets = InsetsBridge(root) { webView }
+        applyHighRefreshRate()
         monitor = FrameMonitor()
         monitor.start((getSystemService(Context.WINDOW_SERVICE) as WindowManager).defaultDisplay)
         monitor.attach(window)
@@ -585,7 +586,39 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        // Re-assert after e.g. display sleep / mode switches; cheap no-op
+        // when the hint is already applied (see applyHighRefreshRate).
+        applyHighRefreshRate()
         reportHost(true)
+    }
+
+    /**
+     * Ask the panel for its highest refresh rate at the current physical
+     * resolution (API 30+ thin OS shim). MagicOS LTPO otherwise caps Mesa
+     * — and its WebView — at 60 Hz even though the panel supports
+     * 120 Hz, which the self-test's `display_hz` telemetry reflects.
+     * Only the mode matching `physicalWidth` x `physicalHeight` is
+     * considered, so resolution/DPI is never downgraded. The chosen mode
+     * is logged so on-device reports show whether the hint landed.
+     */
+    private fun applyHighRefreshRate() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+        val display = windowManager.defaultDisplay ?: return
+        val current = display.mode ?: return
+        val best = display.supportedModes
+            .filter { it.physicalWidth == current.physicalWidth && it.physicalHeight == current.physicalHeight }
+            .maxByOrNull { it.refreshRate }
+            ?: return
+        if (best.refreshRate <= current.refreshRate) return
+        val attrs = window.attributes
+        attrs.preferredDisplayModeId = best.modeId
+        attrs.preferredRefreshRate = best.refreshRate
+        window.attributes = attrs
+        Log.i(
+            TAG,
+            "high-refresh hint: mode=${best.modeId} ${best.physicalWidth}x${best.physicalHeight}" +
+                "@${best.refreshRate}Hz (was ${current.refreshRate}Hz)",
+        )
     }
 
     override fun onStop() {

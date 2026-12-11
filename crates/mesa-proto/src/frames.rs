@@ -461,13 +461,21 @@ pub enum ClientBody {
         project_id: String,
         rel: String,
     },
-    /// Quick Edit save; the daemon rejects the write when the on-disk mtime
-    /// no longer matches `expected_mtime_ns` (read via [`DaemonBody::FileContent`]).
+    /// Quick Edit save; the daemon rejects the write when the on-disk file
+    /// changed since it was opened. The guard compares
+    /// `expected_content_sha256` (from [`DaemonBody::FileContent`], when
+    /// non-empty) AND the `(expected_mtime_ns, expected_size_bytes)` fallback,
+    /// so an external edit landing in the same coarse filesystem timestamp
+    /// tick as the open is still refused.
     WriteFile {
         project_id: String,
         rel: String,
         content: String,
         expected_mtime_ns: u64,
+        #[serde(default)]
+        expected_content_sha256: String,
+        #[serde(default)]
+        expected_size_bytes: u64,
     },
     /// Ask the daemon for the listening loopback ports (`/proc/net/tcp`);
     /// answered with [`DaemonBody::LocalPorts`].

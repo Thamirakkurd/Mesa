@@ -3166,37 +3166,49 @@ fn files_safe_join_fuzz_and_stale_mtime_write() {
             canon.join("real/file.txt")
         );
     }
-    // Stale-mtime optimistic-concurrency writes.
-    let created = tree_write_file("p1", &root, "note.txt", "v1", 0).expect("create");
+    // Stale-fingerprint optimistic-concurrency writes.
+    let created = tree_write_file("p1", &root, "note.txt", "v1", 0, "", 0).expect("create");
     let opened_mtime = created.mtime_ns;
+    let opened_hash = created.content_sha256.clone();
+    let opened_size = created.size_bytes;
     assert!(opened_mtime > 0);
-    // External edit moves mtime forward (poll briefly for coarse filesystems).
-    let mut attempts = 0;
-    loop {
-        fs::write(root.join("note.txt"), "v2-external").expect("external edit");
-        let now = tree_read_file("p1", &root, "note.txt")
-            .expect("read")
-            .mtime_ns;
-        if now != opened_mtime || attempts > 50 {
-            break;
-        }
-        attempts += 1;
-        thread::sleep(Duration::from_millis(2));
-    }
-    let stale = tree_write_file("p1", &root, "note.txt", "v3-stale", opened_mtime);
+    assert_eq!(opened_hash.len(), 64, "create returns the content hash");
+    // External edit with distinct content/length. It may land inside the
+    // same coarse timestamp tick as the create, so detection must come
+    // from the fingerprint, not the mtime alone.
+    fs::write(root.join("note.txt"), "v2-external-longer").expect("external edit");
+    let stale = tree_write_file(
+        "p1",
+        &root,
+        "note.txt",
+        "v3-stale",
+        opened_mtime,
+        &opened_hash,
+        opened_size,
+    );
     assert!(stale.is_err(), "stale write refused");
     assert_eq!(
         fs::read_to_string(root.join("note.txt")).expect("content"),
-        "v2-external",
+        "v2-external-longer",
         "stale write left the file untouched"
     );
+    // Reloading captures the external fingerprint; saving against it lands.
     let fresh = tree_read_file("p1", &root, "note.txt").expect("re-read");
-    let saved =
-        tree_write_file("p1", &root, "note.txt", "v3", fresh.mtime_ns).expect("fresh write");
+    let saved = tree_write_file(
+        "p1",
+        &root,
+        "note.txt",
+        "v3",
+        fresh.mtime_ns,
+        &fresh.content_sha256,
+        fresh.size_bytes,
+    )
+    .expect("fresh write");
     assert_eq!(saved.content, "v3");
+    assert_eq!(saved.content_sha256.len(), 64);
     // New file with a nonzero expectation is refused; nested create works.
-    assert!(tree_write_file("p1", &root, "ghost.txt", "x", 123).is_err());
-    assert!(tree_write_file("p1", &root, "deep/nested/new.txt", "made", 0).is_ok());
+    assert!(tree_write_file("p1", &root, "ghost.txt", "x", 123, "", 0).is_err());
+    assert!(tree_write_file("p1", &root, "deep/nested/new.txt", "made", 0, "", 0).is_ok());
 }
 
 #[test]

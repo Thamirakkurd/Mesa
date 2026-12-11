@@ -1074,18 +1074,39 @@ async fn files_scratch_probe(ctx: &SelfTestContext) -> StepOutcome {
 }
 
 /// Synchronous scratch round trip (see [`files_scratch_probe`]).
+///
+/// Deterministic via the Quick-Edit read path: create, open (capturing the
+/// initial `mtime_ns` + `content_sha256` + size), save once through the
+/// guarded path, then overwrite externally with distinct content/length —
+/// all possibly inside one coarse filesystem timestamp tick — and assert
+/// the stale expectation is *always* refused by fingerprint, while a save
+/// after reloading the external content succeeds.
 fn scratch_round_trip(project_id: &str, root: &Path) -> Result<String, String> {
-    let created = tree::write_file(project_id, root, SCRATCH_REL, "mesa self-test\n", 0)?;
+    let _created =
+        tree::write_file(project_id, root, SCRATCH_REL, "mesa self-test\n", 0, "", 0)?;
+    // Open through the real Quick-Edit read path so the fingerprint below is
+    // exactly what the UI would capture (mtime + hash + size).
+    let opened = tree::read_file(project_id, root, SCRATCH_REL)?;
+    if opened.content_sha256.is_empty() {
+        return Err("read path returned no content_sha256 fingerprint".to_owned());
+    }
     let edited = tree::write_file(
         project_id,
         root,
         SCRATCH_REL,
         "mesa self-test (edited)\n",
-        created.mtime_ns,
+        opened.mtime_ns,
+        &opened.content_sha256,
+        opened.size_bytes,
     )?;
-    // An external edit moves the mtime; the pre-edit expectation is stale.
+    if edited.content_sha256.is_empty() || edited.content_sha256 == opened.content_sha256 {
+        return Err("save did not rotate the content fingerprint".to_owned());
+    }
+    // External edit with distinct content and length. This may land in the
+    // same coarse mtime tick as the saves above (the 4 ms on-device
+    // failure), so detection must come from the fingerprint, not `mtime_ns`.
     let target = tree::safe_join(root, SCRATCH_REL)?;
-    std::fs::write(&target, "external edit\n")
+    std::fs::write(&target, "external edit — longer than the stale draft\n")
         .map_err(|err| format!("cannot stage external edit: {err}"))?;
     match tree::write_file(
         project_id,
@@ -1093,12 +1114,28 @@ fn scratch_round_trip(project_id: &str, root: &Path) -> Result<String, String> {
         SCRATCH_REL,
         "stale write\n",
         edited.mtime_ns,
+        &edited.content_sha256,
+        edited.size_bytes,
     ) {
-        Ok(_) => Err("stale mtime write was accepted".to_owned()),
-        Err(err) if err.contains("changed on disk") => Ok(format!(
-            "scratch saved via Quick-Edit path; stale mtime refused ({})",
-            first_line(&err)
-        )),
+        Ok(_) => Err("stale write was accepted".to_owned()),
+        Err(err) if err.contains("changed on disk") => {
+            // Reloading the external bytes captures the new fingerprint;
+            // saving against it must succeed.
+            let reloaded = tree::read_file(project_id, root, SCRATCH_REL)?;
+            tree::write_file(
+                project_id,
+                root,
+                SCRATCH_REL,
+                "reloaded then saved\n",
+                reloaded.mtime_ns,
+                &reloaded.content_sha256,
+                reloaded.size_bytes,
+            )?;
+            Ok(format!(
+                "scratch saved via Quick-Edit path; stale fingerprint refused ({})",
+                first_line(&err)
+            ))
+        }
         Err(err) => Err(format!("stale write refused for the wrong reason: {err}")),
     }
 }
