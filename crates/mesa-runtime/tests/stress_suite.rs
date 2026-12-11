@@ -2793,7 +2793,10 @@ async fn pilot_install_apk_signature_replace_flow() {
     // initial (signature-mismatch) attempt and its post-uninstall retry.
     let stdin_calls = mock.stdin_calls();
     assert_eq!(stdin_calls.len(), 3, "bytes re-staged for the retry");
-    assert_eq!(stdin_calls.last().expect("retry stage").1, b"fake-apk-bytes".to_vec());
+    assert_eq!(
+        stdin_calls.last().expect("retry stage").1,
+        b"fake-apk-bytes".to_vec()
+    );
 }
 
 #[tokio::test]
