@@ -12,7 +12,7 @@ use mesa_proto::{
 
 use crate::app_model::{ActiveStreamState, AppModel, MessageView};
 use crate::bridge;
-use crate::chat::TailView;
+use crate::chat::{Block, TailView};
 use crate::components::overlay::Overlay;
 
 /// Checkpoint pill file count with correct singular/plural (`1 file`).
@@ -335,6 +335,19 @@ fn ToolPill(call: ToolCallDelta) -> Element {
     }
 }
 
+/// One completed Markdown block plus the tool pills anchored to it. A
+/// component so the parent loop can key each iteration by the block's
+/// stable id (`key` is only allowed on the first node of an rsx block).
+#[component]
+fn CompletedBlock(block: Block, calls: Vec<ToolCallDelta>) -> Element {
+    rsx! {
+        for call in &calls {
+            ToolPill { key: "{call.id}", call: call.clone() }
+        }
+        div { dangerous_inner_html: "{block.html}" }
+    }
+}
+
 fn assistant_content(view: &MessageView, mut overlay: Signal<Overlay>, is_last: bool) -> Element {
     let msg = &view.msg;
     let streaming = msg.status == MessageStatus::Streaming;
@@ -369,12 +382,10 @@ fn assistant_content(view: &MessageView, mut overlay: Signal<Overlay>, is_last: 
             }
             div { class: "md",
                 for (index, block) in view.doc.completed.iter().enumerate() {
-                    for call in &buckets[index] {
-                        ToolPill { key: "{call.id}", call: call.clone() }
-                    }
-                    div {
+                    CompletedBlock {
                         key: "{block.id}",
-                        dangerous_inner_html: "{block.html}",
+                        block: block.clone(),
+                        calls: buckets[index].clone(),
                     }
                 }
                 for call in buckets.last().cloned().unwrap_or_default() {

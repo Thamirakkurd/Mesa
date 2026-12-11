@@ -5,7 +5,7 @@ mod blocks;
 use js_sys::Date;
 use mesa_proto::{ChatDeltaBatch, RunSnapshot, RunStatus, StateSnapshot};
 
-pub use self::blocks::{StreamingDoc, TailView};
+pub use self::blocks::{Block, StreamingDoc, TailView};
 
 const LATENCY_WINDOW: u64 = 60;
 const STRESS_BLOCK_CAP: usize = 300;
