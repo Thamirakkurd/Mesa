@@ -1363,15 +1363,16 @@ mod tests {
         let mut turns = expand_history_message(message);
         turns.push(crate::provider::ChatTurn::new(MessageRole::User, "next"));
         let normalized = crate::provider::normalize_turns(turns);
-        assert_eq!(normalized.len(), 4);
-        assert_eq!(normalized[0].role, MessageRole::Assistant);
-        assert!(!normalized[0].tool_calls.is_empty());
-        assert_eq!(normalized[1].role, MessageRole::User);
-        assert!(!normalized[1].tool_results.is_empty());
-        assert_eq!(normalized[2].role, MessageRole::Assistant);
-        assert_eq!(normalized[2].content, "[Turn stopped before final reply]");
-        assert_eq!(normalized[3].role, MessageRole::User);
-        assert_eq!(normalized[3].content, "next");
+        // normalize_turns drops leading assistant turns, so the
+        // assistant(tool_calls) replay turn goes away; the tool-result User,
+        // placeholder Assistant and next User must remain in alternation.
+        assert_eq!(normalized.len(), 3);
+        assert_eq!(normalized[0].role, MessageRole::User);
+        assert!(!normalized[0].tool_results.is_empty());
+        assert_eq!(normalized[1].role, MessageRole::Assistant);
+        assert_eq!(normalized[1].content, "[Turn stopped before final reply]");
+        assert_eq!(normalized[2].role, MessageRole::User);
+        assert_eq!(normalized[2].content, "next");
         for pair in normalized.windows(2) {
             assert!(
                 !(pair[0].role == MessageRole::User && pair[1].role == MessageRole::User),

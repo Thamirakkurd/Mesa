@@ -198,8 +198,14 @@ fn staged_command(staging: &str) -> String {
 /// [`PersistentRishRunner::chunked_stage`] additionally verifies the
 /// staged size with `stat` between the chunks and the install command.
 fn install_chunk_commands(bytes: &[u8], staging: &str) -> Vec<String> {
+    install_chunk_commands_sized(bytes, staging, DEFAULT_CHUNK_BYTES)
+}
+
+/// Same layout with an explicit raw chunk size (tests use a small one so the
+/// hand-written `wrap_command` payload stays shell-friendly).
+fn install_chunk_commands_sized(bytes: &[u8], staging: &str, chunk_bytes: usize) -> Vec<String> {
     let mut commands = vec![format!(": > {staging}")];
-    for chunk in chunk_b64(bytes, DEFAULT_CHUNK_BYTES) {
+    for chunk in chunk_b64(bytes, chunk_bytes) {
         commands.push(format!("printf %s '{chunk}' | base64 -d >> {staging}"));
     }
     commands.push(staged_command(staging));
@@ -1028,7 +1034,7 @@ mod tests {
     use tempfile::tempdir;
     use tokio_util::sync::CancellationToken;
 
-    use super::{install_chunk_commands, staged_command, PersistentRishRunner, STAGING_PATH};
+    use super::{install_chunk_commands_sized, staged_command, PersistentRishRunner, STAGING_PATH};
     use crate::pilot::apps;
     use crate::pilot::framing::PilotPhase;
     use crate::pilot::rish::RishRunner;
@@ -1288,9 +1294,10 @@ mod tests {
     async fn staged_install_chunking_writes_exactly_the_input_bytes() {
         let (runner, _dir) = test_runner();
         let cancel = CancellationToken::new();
-        // 600k bytes span two of the raised 512 KiB default chunks.
-        let bytes: Vec<u8> = (0..600_000_u32).map(|i| (i % 251) as u8).collect();
-        let commands = install_chunk_commands(&bytes, STAGING_PATH);
+        // Small chunks keep each double-wrapped command shell-friendly; the
+        // production 512 KiB size is covered by framing's own unit test.
+        let bytes: Vec<u8> = (0..100_000_u32).map(|i| (i % 251) as u8).collect();
+        let commands = install_chunk_commands_sized(&bytes, STAGING_PATH, 32 * 1024);
         assert_eq!(
             commands.first().expect("truncate cmd"),
             &format!(": > {STAGING_PATH}")
@@ -1299,7 +1306,7 @@ mod tests {
             commands.last().expect("install cmd"),
             &staged_command(STAGING_PATH)
         );
-        assert!(commands.len() > 3, "600k bytes span several default chunks");
+        assert!(commands.len() > 3, "100k bytes span several chunks");
         // Execute every upload command (all but the prod `pm install`
         // tail) over the persistent shell; the staged file must then
         // hold exactly the input bytes.
