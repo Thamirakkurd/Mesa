@@ -237,7 +237,14 @@ fn fresh_store_has_current_version_and_seeded_providers() {
     assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
     let configs = store.list_provider_configs().unwrap();
     let ids: Vec<_> = configs.iter().map(|c| c.provider_id.as_str()).collect();
-    assert_eq!(ids, PROVIDER_IDS);
+    // `local-gguf` is in PROVIDER_IDS but deliberately never seeded: the
+    // runtime synthesizes its provider row in snapshots from installed
+    // models (it is keyless and has no stored config).
+    assert_eq!(
+        ids,
+        ["anthropic", "openai", "gemini", "opencode", "custom"]
+    );
+    assert!(PROVIDER_IDS.contains(&"local-gguf"));
     assert_eq!(configs[0].display_name, "Anthropic");
     assert_eq!(configs[0].default_model, "claude-sonnet-5-5");
     assert_eq!(configs[1].base_url, "https://api.openai.com/v1");
