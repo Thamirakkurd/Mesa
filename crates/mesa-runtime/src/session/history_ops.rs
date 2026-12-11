@@ -133,6 +133,7 @@ impl Session {
         let dir = self.shared.data_dir().join("cache").join("exports");
         let path = dir.join(format!("{}.md", export_slug(&title)));
         let text = markdown.clone();
+        let path_text = path.to_string_lossy().into_owned();
         let written = tokio::task::spawn_blocking(move || {
             std::fs::create_dir_all(&dir)?;
             std::fs::write(&path, text)
@@ -140,7 +141,6 @@ impl Session {
         .await;
         match written {
             Ok(Ok(())) => {
-                let path_text = path.to_string_lossy().into_owned();
                 let _ = self
                     .shared
                     .transport

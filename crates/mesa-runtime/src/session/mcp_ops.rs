@@ -137,6 +137,7 @@ impl Session {
         let launcher = self.shared.launcher();
         let pilot = self.shared.pilot();
         let workspace = Some(self.shared.workspace_root());
+        let github_env = crate::git::github_env(self.shared.provider_key("git_pat").as_deref());
         let tx = self.aux_tx.clone();
         tokio::spawn(async move {
             let result = probe::probe(ProbeRequest {
@@ -147,7 +148,7 @@ impl Session {
                 pilot,
                 workspace,
                 guest_cwd,
-                extra_env: crate::git::github_env(self.shared.provider_key("git_pat").as_deref()),
+                extra_env: github_env,
             })
             .await;
             let _ = tx.send(AuxEvent::McpTestResult(result));

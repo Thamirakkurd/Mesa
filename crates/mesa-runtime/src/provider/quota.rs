@@ -667,15 +667,15 @@ mod tests {
 
     #[test]
     fn digest_format_matches_the_spec_example() {
-        let call = call("read_file", json!({ "path": "index.html" }));
-        let result = result("read_file", "x\n".repeat(312));
-        assert_eq!(count_lines(&result.content), 312);
+        let read_call = call("read_file", json!({ "path": "index.html" }));
+        let read_result = result("read_file", "x\n".repeat(312));
+        assert_eq!(count_lines(&read_result.content), 312);
         assert_eq!(
-            digest(&call, &result),
+            digest(&read_call, &read_result),
             "[read_file index.html -> 312 lines]"
         );
         let single = result("read_file", "only line".to_owned());
-        assert_eq!(digest(&call, &single), "[read_file index.html -> 1 line]");
+        assert_eq!(digest(&read_call, &single), "[read_file index.html -> 1 line]");
         let bare = call("list_dir", json!({}));
         assert_eq!(
             digest(&bare, &result("list_dir", "a\nb".to_owned())),

@@ -791,6 +791,12 @@ impl Session {
             self.drain_session(&session_id).await;
             return;
         }
+        // Tool calls persist as the structured trace (below), never as
+        // thinking text: cold-start replay renders them as pills and the
+        // next turn expands them back into tool turns. Built before the
+        // pending fields move out of `gen`; the deltas only reach the UI.
+        let git_token = self.shared.provider_key("git_pat");
+        let tool_trace = finish_trace_json(&gen, git_token.as_deref());
         if !gen.pending_text.is_empty() || !gen.pending_thinking.is_empty() {
             self.emit(DaemonBody::StreamDelta(StreamDelta {
                 session_id: gen.session_id.clone(),
@@ -801,12 +807,6 @@ impl Session {
             }))
             .await;
         }
-        // Tool calls persist as the structured trace (below), never as
-        // thinking text: cold-start replay renders them as pills and the
-        // next turn expands them back into tool turns. Built before the
-        // pending vec is consumed; the deltas only reach the live UI.
-        let git_token = self.shared.provider_key("git_pat");
-        let tool_trace = finish_trace_json(&gen, git_token.as_deref());
         let thinking = gen.thinking;
         for tool_call in gen.pending_tool_calls {
             self.emit(DaemonBody::StreamDelta(StreamDelta {

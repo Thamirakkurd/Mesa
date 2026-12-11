@@ -258,7 +258,7 @@ pub fn is_terminal(run: &CiRun) -> bool {
 }
 
 /// Find one run by id in a fetched list.
-pub fn find_run(runs: &[CiRun], id: &str) -> Option<&CiRun> {
+pub fn find_run<'a>(runs: &'a [CiRun], id: &str) -> Option<&'a CiRun> {
     runs.iter().find(|run| run.id == id)
 }
 

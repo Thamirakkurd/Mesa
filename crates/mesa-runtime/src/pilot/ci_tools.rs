@@ -546,7 +546,8 @@ async fn watch_loop(
 ) -> Result<CiRun, String> {
     let deadline = Instant::now() + timeout;
     let mut target_id = target_id;
-    let mut last = "queued".to_owned();
+    // Assigned on every loop path below before the deadline check reads it.
+    let mut last: String;
     loop {
         if call.is_cancelled() {
             return Err(CANCELLED.to_owned());
@@ -620,7 +621,7 @@ async fn dispatch_workflow(
         path_segment(workflow)
     );
     let response = api_request(client, Method::POST, &url, token)
-        .json(json!({ "ref": ref_name }))
+        .json(&json!({ "ref": ref_name }))
         .send()
         .await
         .map_err(|err| err.without_url().to_string())?;
@@ -886,7 +887,7 @@ async fn request_json_with_body(
     body: Value,
 ) -> Result<(u16, Value), String> {
     let response = api_request(client, method, url, token)
-        .json(body)
+        .json(&body)
         .send()
         .await
         .map_err(|err| err.without_url().to_string())?;
@@ -1303,9 +1304,8 @@ mod tests {
     #[test]
     fn extract_picks_the_first_matching_apk_entry() {
         let dir = tempdir().expect("tempdir");
-        let mut buffer: Vec<u8> = Vec::new();
-        {
-            let mut writer = zip::ZipWriter::new(&mut buffer);
+        let buffer: Vec<u8> = {
+            let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
             let options = || {
                 zip::write::SimpleFileOptions::default()
                     .compression_method(zip::CompressionMethod::Stored)
@@ -1318,8 +1318,8 @@ mod tests {
                 .start_file("nested/mesa-arm64.apk", options())
                 .expect("apk");
             writer.write_all(b"apk-bytes").expect("write apk");
-            writer.finish().expect("zip");
-        }
+            writer.finish().expect("zip").into_inner()
+        };
         let zip_path = dir.path().join("artifact.zip");
         std::fs::write(&zip_path, &buffer).expect("zip file");
         let dest = extract_apk_from_zip(&zip_path, "*arm64*.apk", dir.path()).expect("extract");
@@ -1394,12 +1394,15 @@ mod tests {
                     } else {
                         "\"success\""
                     };
-                    let body = format!(concat!(
-                        "{{\"workflow_runs\":[{{\"id\":99,\"name\":\"ci\",",
-                        "\"conclusion\":{conclusion},\"head_branch\":\"main\",",
-                        "\"html_url\":\"https://github.com/o/r/actions/runs/99\",",
-                        "\"created_at\":\"2024-01-02T03:04:05Z\"}}]}}"
-                    ));
+                    let body = format!(
+                        concat!(
+                            "{{\"workflow_runs\":[{{\"id\":99,\"name\":\"ci\",",
+                            "\"conclusion\":{},\"head_branch\":\"main\",",
+                            "\"html_url\":\"https://github.com/o/r/actions/runs/99\",",
+                            "\"created_at\":\"2024-01-02T03:04:05Z\"}}]}}"
+                        ),
+                        conclusion
+                    );
                     let header = format!(
                         "HTTP/1.1 200 X\r\nContent-Type: application/json\r\n\
                          Content-Length: {}\r\nConnection: close\r\n\r\n",
