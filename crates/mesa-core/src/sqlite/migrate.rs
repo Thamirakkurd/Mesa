@@ -81,7 +81,7 @@ pub(super) fn migrate(conn: &Connection) -> Result<(), StoreError> {
                     .query_row(
                         "SELECT 1 FROM sqlite_master WHERE type='table' AND name='messages'",
                         [],
-                        |row| row.get(0),
+                        |row| row.get::<_, i64>(0),
                     )
                     .optional()?
                     .is_some();
