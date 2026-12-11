@@ -14,8 +14,12 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 
-/// Default raw chunk size for [`chunk_b64`] (48 KiB before encoding).
-pub const DEFAULT_CHUNK_BYTES: usize = 48 * 1024;
+/// Default raw chunk size for [`chunk_b64`] (512 KiB before encoding).
+///
+/// Only the staged-APK fallback upload chunks at this size; ordinary
+/// framed commands never chunk, so a larger value costs nothing elsewhere
+/// and cuts a 13 MB APK upload from ~280 shell round-trips to ~26.
+pub const DEFAULT_CHUNK_BYTES: usize = 512 * 1024;
 
 /// Maximum `stderr` characters kept in a rendered [`PilotError`].
 const STDERR_TAIL_MAX_CHARS: usize = 600;
@@ -456,8 +460,8 @@ mod tests {
     }
 
     #[test]
-    fn chunk_b64_default_chunk_is_48_kib_of_raw_bytes() {
-        assert_eq!(DEFAULT_CHUNK_BYTES, 48 * 1024);
+    fn chunk_b64_default_chunk_is_512_kib_of_raw_bytes() {
+        assert_eq!(DEFAULT_CHUNK_BYTES, 512 * 1024);
         let bytes = vec![7u8; DEFAULT_CHUNK_BYTES + 5];
         let chunks = chunk_b64(&bytes, DEFAULT_CHUNK_BYTES);
         assert_eq!(chunks.len(), 2);

@@ -538,9 +538,11 @@ text is historical.
   `/root/...` and `/tmp/...` → the Ubuntu rootfs equivalents; `..` escapes,
   unknown prefixes and NUL bytes are rejected. `install_apk` streams APK
   bytes from Mesa's host UID into
-  `/data/local/tmp/mesa-pilot-install.apk` (48 KiB base64 chunks over the
-  persistent shell, or streamed over `rish` stdin on the per-call
-  fallback) and runs `pm install` on that staging path (app-private
+  `/data/local/tmp/mesa-pilot-install.apk` (a single-shot pull from the
+  single-use loopback staging socket described just below, falling back
+  to 512 KiB base64 chunks over the persistent shell, or streamed over
+  `rish` stdin on the per-call fallback) and runs `pm install` on that
+  staging path (app-private
   paths are never handed to `pm install`), then verifies the installed
   version via `dumpsys package`. On `INSTALL_FAILED_UPDATE_INCOMPATIBLE`
   the agent can retry with `replace_on_signature_mismatch=true` (the
@@ -549,6 +551,25 @@ text is historical.
   (`com.thamir.mesa*`, `moe.shizuku.privileged.api`, anything containing
   `shizuku`/`shevery`, `com.android.*`, `android`) by the
   non-overridable `mesa_core::pilot_safety` blocklist.
+- **Fast APK staging socket (`pilot/stage_server.rs`, not a UI
+  transport):** for a persistent-shell install the daemon first binds a
+  `tokio::net::TcpListener` on the loopback address with an ephemeral
+  port (never a wildcard address), generates a one-time 32-hex token
+  from the OS CSPRNG (`/dev/urandom`; the workspace has no `rand`/`uuid`
+  crate), and the device-side `uid=2000` toybox client runs one command —
+  `printf '%s\n' TOKEN | nc 127.0.0.1 PORT >
+  /data/local/tmp/mesa-pilot-install.apk && stat -c %s FILE && sha256sum
+  FILE` — against it. The server accepts exactly one connection within
+  30 s, drops wrong-token peers and keeps waiting, streams the raw APK
+  bytes with no HTTP framing on a token match, then closes the listener;
+  Rust compares the reported size and the `sha2` digest against the
+  host-computed values before the unchanged `pm install -r -t` flow, and
+  publishes 0% / mid-transfer / 100% ticks through the existing
+  `PilotStatusUpdate` progress hook. On any miss (`nc` absent, accept
+  timeout, size/hash mismatch) staging falls back to the 512 KiB chunk
+  upload with its `stat` size check. This socket lives only for the
+  duration of one on-device pilot install: the app UI transport remains
+  `WebMessagePort`-only and no fallback UI transport is introduced.
 - Tool list (19): `install_apk`, `launch_app`, `force_stop`, `uninstall_app`,
   `list_packages`, `watch_logs`, `ui_snapshot`, `screenshot`, `capture_burst`,
   `tap`, `swipe`, `type_text`, `press_key`, `get_current_activity`,

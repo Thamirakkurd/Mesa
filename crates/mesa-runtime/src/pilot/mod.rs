@@ -18,6 +18,7 @@ pub mod paths;
 pub mod persistent;
 pub mod rish;
 pub mod selftest;
+pub mod stage_server;
 pub mod status;
 pub mod ui_tree;
 pub mod vision;
@@ -128,6 +129,9 @@ pub struct PilotService {
     /// Live-progress sink installed by the session; `None` in host tests
     /// and before the actor boots (updates are then simply dropped).
     status_sink: Mutex<Option<StatusSink>>,
+    /// Mirror of the installed sink shared with the persistent runner's
+    /// staged-APK upload progress cell (`set_status_sink` writes both).
+    stage_progress: Arc<Mutex<Option<StatusSink>>>,
     /// Direct host-request sink used for overlay hide/show around captures.
     host_sink: Mutex<Option<HostRequestSink>>,
     /// Mirrored host lifecycle flags `(fgs_active, ui_foreground)`, each
@@ -185,12 +189,19 @@ impl PilotService {
                 *cell.lock().unwrap_or_else(PoisonError::into_inner)
             }));
         }
-        Self::build(data_dir, app_id, runner, host_state)
+        let stage_progress = runner.stage_progress_cell();
+        Self::build(data_dir, app_id, runner, host_state, stage_progress)
     }
 
     /// Service with an injected runner (host tests use a mock).
     pub fn with_runner(data_dir: &Path, app_id: &str, runner: Arc<dyn RishRunner>) -> Self {
-        Self::build(data_dir, app_id, runner, Arc::new(Mutex::new((None, None))))
+        Self::build(
+            data_dir,
+            app_id,
+            runner,
+            Arc::new(Mutex::new((None, None))),
+            Arc::new(Mutex::new(None)),
+        )
     }
 
     /// Shared constructor behind [`Self::new`] and [`Self::with_runner`].
@@ -199,6 +210,7 @@ impl PilotService {
         app_id: &str,
         runner: Arc<dyn RishRunner>,
         host_state: Arc<Mutex<(Option<bool>, Option<bool>)>>,
+        stage_progress: Arc<Mutex<Option<StatusSink>>>,
     ) -> Self {
         if let Err(err) = rish::ensure_shizuku_files(data_dir, app_id) {
             log::warn!("could not prepare the Shizuku bridge: {err}");
@@ -220,6 +232,7 @@ impl PilotService {
             http: crate::update::build_update_client(),
             default_repo: Mutex::new(String::new()),
             status_sink: Mutex::new(None),
+            stage_progress,
             host_sink: Mutex::new(None),
             host_state,
             left_mesa: Mutex::new(LeftMesaState::default()),
@@ -411,7 +424,15 @@ impl PilotService {
 
     /// Install the live-progress sink (the session forwards each update to
     /// the Android host as `pilot_status`). Passing `None` detaches it.
+    ///
+    /// The sink is also mirrored into the persistent runner's staged-APK
+    /// progress cell, so fast/fallback upload ticks (0%, mid, 100%) reach
+    /// the host through this same hook.
     pub fn set_status_sink(&self, sink: Option<StatusSink>) {
+        *self
+            .stage_progress
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = sink.clone();
         *self
             .status_sink
             .lock()

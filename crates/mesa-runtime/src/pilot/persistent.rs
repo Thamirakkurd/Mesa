@@ -28,7 +28,7 @@ use std::path::PathBuf;
 use std::pin::Pin;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
@@ -37,6 +37,7 @@ use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
+use super::PilotStatusUpdate;
 use super::apps;
 use super::framing::{
     chunk_b64, new_marker, split_stderr, split_stdout, wrap_command, PilotError, PilotPhase,
@@ -45,6 +46,9 @@ use super::framing::{
 use super::rish::{
     kill_group_signal, parse_uid, HostRishRunner, RishFuture, RishOutput, RishRunner,
     CAPTURE_TIMEOUT,
+};
+use super::stage_server::{
+    parse_stage_verify, sha256_hex, stage_download_command, StageServer, STAGE_ACCEPT_TIMEOUT,
 };
 
 /// Budget for the warm-up `id` handshake over a freshly spawned shell.
@@ -78,6 +82,11 @@ const DEVICE_KILL_EXIT: i32 = 137;
 /// the wiring that needs the fewest signature changes: no trait method
 /// changes type, and every render path below inherits real values.
 pub(crate) type HostStateSource = Arc<dyn Fn() -> (Option<bool>, Option<bool>) + Send + Sync>;
+/// Live staged-upload progress sink, mirrored from the `PilotService`
+/// status sink by `PilotService::set_status_sink` (see `pilot/mod.rs`).
+pub(crate) type StageProgressSink = Arc<dyn Fn(PilotStatusUpdate) + Send + Sync>;
+/// Shared cell holding the optional [`StageProgressSink`].
+type StageProgressCell = Arc<Mutex<Option<StageProgressSink>>>;
 /// Staging path on the Android host for chunk-uploaded APK installs.
 #[cfg(not(test))]
 const STAGING_PATH: &str = super::apps::INSTALL_STAGING_PATH;
@@ -104,6 +113,30 @@ fn pilot_error(
         ui_foreground: None,
         stderr_tail,
         detail,
+    }
+}
+
+/// Publish one staged-upload progress tick (`0%`, mid-transfer, `100%`)
+/// to the shared sink, mirroring the `burst_progress` pattern: percent
+/// rides both the step label and the `(current, total)` progress pair.
+fn emit_stage_tick(cell: &StageProgressCell, sent: u64, total: u64) {
+    let pct = if total == 0 {
+        100
+    } else {
+        u32::try_from(sent.saturating_mul(100) / total)
+            .unwrap_or(100)
+            .min(100)
+    };
+    let sink = {
+        let guard = cell.lock().unwrap_or_else(PoisonError::into_inner);
+        guard.clone()
+    };
+    if let Some(sink) = sink {
+        sink(PilotStatusUpdate::progress(
+            format!("Pilot: Installing APK ({pct}%)"),
+            pct,
+            100,
+        ));
     }
 }
 
@@ -156,7 +189,14 @@ fn staged_command(staging: &str) -> String {
 ///
 /// The first command truncates the staging file, each following command
 /// appends one base64 chunk decoded by `base64 -d`, and the last command
-/// installs and removes the staged file (see [`staged_command`]).
+/// installs and removes the staged file (see [`staged_command`]). The
+/// chunk payload travels base64 inside the command text (decoded once on
+/// device by `base64 -d`); `wrap_command` additionally base64-wraps the
+/// whole framed line for shell safety, which is framing, not a second
+/// payload encoding the fallback can remove. At the raised 512 KiB raw
+/// chunk size a 13 MB APK needs ~26 chunk round-trips instead of ~278.
+/// [`PersistentRishRunner::chunked_stage`] additionally verifies the
+/// staged size with `stat` between the chunks and the install command.
 fn install_chunk_commands(bytes: &[u8], staging: &str) -> Vec<String> {
     let mut commands = vec![format!(": > {staging}")];
     for chunk in chunk_b64(bytes, DEFAULT_CHUNK_BYTES) {
@@ -164,6 +204,15 @@ fn install_chunk_commands(bytes: &[u8], staging: &str) -> Vec<String> {
     }
     commands.push(staged_command(staging));
     commands
+}
+
+/// Raw bytes uploaded once chunk command `command_index` has landed
+/// (`commands[0]` is the truncate, `commands[1]` the first chunk).
+fn uploaded_bytes(command_index: usize, total: u64) -> u64 {
+    u64::try_from(command_index)
+        .unwrap_or(u64::MAX)
+        .saturating_mul(DEFAULT_CHUNK_BYTES as u64)
+        .min(total)
 }
 
 /// One live persistent shell: child process, its stdin, both reader
@@ -348,6 +397,9 @@ pub struct PersistentRishRunner {
     warm_failure: std::sync::Mutex<Option<(Instant, PilotError)>>,
     /// Optional live host-state getter (see [`HostStateSource`]).
     host_state_source: std::sync::Mutex<Option<HostStateSource>>,
+    /// Shared staged-upload progress cell; `PilotService` mirrors its
+    /// status sink into this cell (see [`Self::stage_progress_cell`]).
+    stage_progress: StageProgressCell,
     /// Set by [`RishRunner::reset`] when the slot was busy: the next
     /// warm/exec recycles the shell via `clear_slot` before any reuse.
     recycle_pending: AtomicBool,
@@ -370,6 +422,7 @@ impl PersistentRishRunner {
             last_error: std::sync::Mutex::new(None),
             warm_failure: std::sync::Mutex::new(None),
             host_state_source: std::sync::Mutex::new(None),
+            stage_progress: Arc::new(Mutex::new(None)),
             recycle_pending: AtomicBool::new(false),
         }
     }
@@ -384,6 +437,17 @@ impl PersistentRishRunner {
             .host_state_source
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = Some(source);
+    }
+
+    /// Shared staged-upload progress cell, handed to `PilotService` at
+    /// construction so its status sink can be mirrored into this runner.
+    pub(crate) fn stage_progress_cell(&self) -> StageProgressCell {
+        Arc::clone(&self.stage_progress)
+    }
+
+    /// Publish one staged-upload tick through the shared progress cell.
+    fn emit_stage_progress(&self, sent: u64, total: u64) {
+        emit_stage_tick(&self.stage_progress, sent, total);
     }
 
     /// Current `(fgs_active, ui_foreground)` from the installed source.
@@ -671,22 +735,121 @@ impl PersistentRishRunner {
         let _ = self.exec(&remove, budget, &fresh).await;
     }
 
-    /// Upload `bytes` to the staging path in chunks, then install it.
+    /// Stage `bytes` at the staging path, then run `pm install` on it.
     ///
-    /// Returns the staged install command's own output (its exit code is
-    /// the `pm install` result); a failing intermediate chunk stops the
-    /// upload, removes the partial staging file, and returns that
-    /// chunk's output instead. A transport error mid-upload likewise
-    /// cleans up before propagating.
+    /// First tries the single-shot loopback pull ([`Self::try_fast_stage`]):
+    /// one device command instead of ~280 chunk round-trips for a 13 MB
+    /// APK. Any fast-path miss (no `nc`, wrong-token timeout, size or
+    /// SHA-256 mismatch) falls back to the chunk upload
+    /// ([`Self::chunked_stage`]). Returns the install command's own
+    /// output (its exit code is the `pm install` result, so the
+    /// `INSTALL_FAILED_UPDATE_INCOMPATIBLE` handling upstream is
+    /// unchanged); transport errors clean up the partial staging file
+    /// before propagating.
     async fn staged_install(
         &self,
         bytes: &[u8],
         timeout: Duration,
         cancel: &CancellationToken,
     ) -> Result<RishOutput, PilotError> {
+        match self.try_fast_stage(bytes, timeout, cancel).await {
+            Ok(Some(output)) => return Ok(output),
+            Ok(None) => {
+                log::debug!("mesa-pilot fast APK staging missed; using the chunk upload");
+            }
+            Err(err) => {
+                self.cleanup_staging(STAGING_PATH, timeout).await;
+                return Err(err);
+            }
+        }
+        self.chunked_stage(bytes, timeout, cancel).await
+    }
+
+    /// Fast path: device `nc` pulls the APK from the single-use loopback
+    /// staging socket in one command, verified by size + SHA-256 parsed
+    /// from that same command's output before `pm install` runs.
+    ///
+    /// `Ok(Some(_))` is the finished install output, `Ok(None)` asks the
+    /// caller to fall back to chunks, and `Err` is a transport failure
+    /// (timeout/cancel/warm failure) the caller must not mask by retrying
+    /// the same upload over a recycled shell.
+    async fn try_fast_stage(
+        &self,
+        bytes: &[u8],
+        timeout: Duration,
+        cancel: &CancellationToken,
+    ) -> Result<Option<RishOutput>, PilotError> {
+        let server = match StageServer::bind().await {
+            Ok(server) => server,
+            Err(err) => {
+                log::debug!("mesa-pilot staging socket unavailable: {err}");
+                return Ok(None);
+            }
+        };
+        let expected_hash = sha256_hex(bytes);
+        let command = stage_download_command(server.token(), server.port(), STAGING_PATH);
+        let cell = Arc::clone(&self.stage_progress);
+        let progress: Arc<dyn Fn(u64, u64) + Send + Sync> =
+            Arc::new(move |sent, total| emit_stage_tick(&cell, sent, total));
+        let owned = bytes.to_vec();
+        let stage_cancel = cancel.clone();
+        let served = tokio::spawn(async move {
+            server
+                .serve_once(owned, STAGE_ACCEPT_TIMEOUT, &stage_cancel, &progress)
+                .await
+        });
+        let output = match self.exec(&command, timeout, cancel).await {
+            Ok(output) => output,
+            Err(err) => {
+                served.abort();
+                return Err(err);
+            }
+        };
+        if output.code != 0 {
+            // `nc` missing (127) or the pull failed: drop the listener
+            // task (its socket closes with it) and fall back to chunks.
+            served.abort();
+            return Ok(None);
+        }
+        let sent = match served.await {
+            Ok(Ok(sent)) => sent,
+            _ => return Ok(None),
+        };
+        if sent != bytes.len() as u64 {
+            return Ok(None);
+        }
+        match parse_stage_verify(&output.stdout_text()) {
+            Some((size, hash)) if size == bytes.len() as u64 && hash == expected_hash => {}
+            _ => return Ok(None),
+        }
+        let install = staged_command(STAGING_PATH);
+        match self.exec(&install, timeout, cancel).await {
+            Ok(output) => Ok(Some(output)),
+            Err(err) => Err(err),
+        }
+    }
+
+    /// Fallback: upload in 512 KiB base64 chunks over the persistent
+    /// shell, verify the staged size with `stat`, then install.
+    ///
+    /// A failing chunk stops the upload, removes the partial staging
+    /// file, and returns that chunk's output; a transport error likewise
+    /// cleans up before propagating.
+    async fn chunked_stage(
+        &self,
+        bytes: &[u8],
+        timeout: Duration,
+        cancel: &CancellationToken,
+    ) -> Result<RishOutput, PilotError> {
+        let total = bytes.len() as u64;
+        self.emit_stage_progress(0, total);
         let commands = install_chunk_commands(bytes, STAGING_PATH);
         let last = commands.len() - 1;
+        let mut mid_emitted = false;
         for (index, command) in commands.iter().enumerate() {
+            if index == last {
+                break;
+            }
             let output = match self.exec(command, timeout, cancel).await {
                 Ok(output) => output,
                 Err(err) => {
@@ -694,20 +857,47 @@ impl PersistentRishRunner {
                     return Err(err);
                 }
             };
-            if index == last {
-                return Ok(output);
-            }
             if output.code != 0 {
                 self.cleanup_staging(STAGING_PATH, timeout).await;
                 return Ok(output);
             }
+            if index >= 1 && !mid_emitted {
+                let sent = uploaded_bytes(index, total);
+                if sent > 0 && sent < total && sent.saturating_mul(2) >= total {
+                    mid_emitted = true;
+                    self.emit_stage_progress(sent, total);
+                }
+            }
         }
-        Err(pilot_error(
-            PilotPhase::ReadEof,
-            Instant::now(),
-            "staged install produced no commands".to_owned(),
-            String::new(),
-        ))
+        let stat_command = format!("stat -c %s {STAGING_PATH}");
+        let verified = match self.exec(&stat_command, timeout, cancel).await {
+            Ok(output) => output,
+            Err(err) => {
+                self.cleanup_staging(STAGING_PATH, timeout).await;
+                return Err(err);
+            }
+        };
+        let staged_size = verified.stdout_text();
+        if verified.code != 0 || staged_size.trim().parse::<u64>().ok() != Some(total) {
+            self.cleanup_staging(STAGING_PATH, timeout).await;
+            return Ok(RishOutput {
+                code: 1,
+                stdout: verified.stdout,
+                stderr: format!(
+                    "staged APK size mismatch: expected {total} bytes, \
+                     stat said `{}`",
+                    staged_size.trim()
+                ),
+            });
+        }
+        self.emit_stage_progress(total, total);
+        match self.exec(&commands[last], timeout, cancel).await {
+            Ok(output) => Ok(output),
+            Err(err) => {
+                self.cleanup_staging(STAGING_PATH, timeout).await;
+                Err(err)
+            }
+        }
     }
 }
 
@@ -1053,7 +1243,8 @@ mod tests {
     async fn staged_install_chunking_writes_exactly_the_input_bytes() {
         let (runner, _dir) = test_runner();
         let cancel = CancellationToken::new();
-        let bytes: Vec<u8> = (0..100_000_u32).map(|i| (i % 251) as u8).collect();
+        // 600k bytes span two of the raised 512 KiB default chunks.
+        let bytes: Vec<u8> = (0..600_000_u32).map(|i| (i % 251) as u8).collect();
         let commands = install_chunk_commands(&bytes, STAGING_PATH);
         assert_eq!(
             commands.first().expect("truncate cmd"),
@@ -1063,7 +1254,7 @@ mod tests {
             commands.last().expect("install cmd"),
             &staged_command(STAGING_PATH)
         );
-        assert!(commands.len() > 3, "100k bytes span several default chunks");
+        assert!(commands.len() > 3, "600k bytes span several default chunks");
         // Execute every upload command (all but the prod `pm install`
         // tail) over the persistent shell; the staged file must then
         // hold exactly the input bytes.

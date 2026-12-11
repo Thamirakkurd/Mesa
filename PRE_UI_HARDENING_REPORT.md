@@ -156,8 +156,53 @@ section lands. All changes are verified statically on the phone (no local
   `mesa-apks`) and `artifact_ranking_returns_empty_when_every_artifact_expired`
   (`ci_tools.rs:1374`).
 
-Pending in this checkpoint: 1B.1 fast APK staging (the 48 KiB
-double-base64 `wrap_command` loop in `pilot/persistent.rs`).
+- **Fast APK staging (1B.1)** (`crates/mesa-runtime/src/pilot/stage_server.rs`
+  (new), `pilot/persistent.rs:122`, `:200`, `:749`, `:776`, `:838`,
+  `pilot/framing.rs:22`, `pilot/mod.rs:21`, `:134`, `:433`):
+  the old fallback uploaded a 13 MB APK as 48 KiB raw chunks — ~265–278
+  chunk commands plus truncate/install (~280 persistent-shell
+  round-trips), each payload base64-encoded by `chunk_b64` inside a
+  command that `wrap_command` then base64-wrapped again as the framed
+  line (two encodes on the host, two decodes on device; the inner
+  `base64 -d` now happens once per chunk and the outer wrap remains
+  pure shell-safety framing, not a removable second payload encoding).
+  `staged_install` (`persistent.rs:749`) now first tries
+  `try_fast_stage` (`persistent.rs:776`): it binds the single-use
+  loopback staging socket (`stage_server.rs:192`, loopback only, port
+  picked by the kernel), spawns `serve_once` (`stage_server.rs:223`,
+  30 s accept deadline, wrong-token peers dropped, listener consumed
+  and dropped on every path) with a 32-hex one-time token from
+  `/dev/urandom` (`stage_server.rs:58`; no `rand`/`uuid` crate exists in
+  this workspace — SHA-256/time/pid/counter fallback only if the OS
+  CSPRNG is unreadable), and runs one device command as `uid=2000`
+  (`stage_server.rs:107`): `printf '%s\n' TOKEN | nc 127.0.0.1 PORT >
+  /data/local/tmp/mesa-pilot-install.apk && stat -c %s FILE &&
+  sha256sum FILE`. Size and hash are parsed by `parse_stage_verify`
+  (`stage_server.rs:79`) and compared against host values
+  (`sha256_hex`, `stage_server.rs:69`, `sha2` is already a
+  `mesa-runtime` dependency) **before** the unchanged
+  `pm install -r -t` + cleanup +
+  `INSTALL_FAILED_UPDATE_INCOMPATIBLE` flow. Progress ticks at 0%,
+  mid-transfer and 100% go through the existing `PilotStatusUpdate`
+  hook (`emit_stage_tick`, `persistent.rs:122`, mirroring
+  `burst_progress`): `PilotService::set_status_sink` mirrors the sink
+  into the runner's shared cell (`pilot/mod.rs:134`, `:433`,
+  `persistent.rs:444`). Any fast-path miss (`nc` absent/exit ≠ 0, accept
+  timeout, size/hash mismatch, bind failure) aborts the staging task and
+  falls back to `chunked_stage` (`persistent.rs:838`) with the chunk
+  size raised to 512 KiB raw (`DEFAULT_CHUNK_BYTES`,
+  `framing.rs:22`; ~26 chunks for 13 MB) plus a `stat -c %s` byte-size
+  verification before install. Net round-trips for a 13 MB APK: **2**
+  (one pull + one install) on the fast path, 29 on the fallback.
+  Tests: `stage_server` token/sha256/parse/download-command units plus
+  `correct_token_receives_the_bytes_with_progress` and
+  `wrong_token_is_dropped_and_the_right_peer_still_connects`
+  (`stage_server.rs:271`); `staged_install_chunking_writes_exactly_the_input_bytes`
+  (`persistent.rs:1243`) now uses 600_000 bytes to span two 512 KiB
+  chunks, and the framing chunk test asserts the 512 KiB default
+  (`framing.rs:464`). Documented in `ARCHITECTURE.md` §mesa-pilot as a
+  single-use staging socket, explicitly **not** a UI transport (the
+  `WebMessagePort`-only rule is unchanged).
 
 ## Checkpoint 2 — Providers, Tool Loop, Orchestrator, Skills Hub, Local GGUF, Backup & UI Dead-Ends
 
