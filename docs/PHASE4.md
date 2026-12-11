@@ -22,7 +22,16 @@ and raising the API tool-loop default cap from 15 to **40**
 2. **Supercharged `mesa-pilot`** — stdin-streamed APK install, ≤4 FPS burst
    capture with contact sheets, closed-loop CI/release/install tools,
    live progress (Android 16 Live Update + opt-in overlay pill) and
-   automatic return to Mesa on turn end.
+   automatic return to Mesa on turn end. A follow-up hardening pass
+   (Sections BG 1–9; [`PILOT_BACKGROUND_ROOT_CAUSE.md`](../PILOT_BACKGROUND_ROOT_CAUSE.md))
+   made background execution reliable: one persistent sentinel-framed
+   `rish` shell warmed up while foregrounded (zero new Binder handshakes
+   while backgrounded), structured phase/elapsed/FGS/stderr diagnostics,
+   a bounded `ui_snapshot` for animated apps, a priority `return_to_mesa`,
+   the FGS/WakeLock keep-alive during runs, `uninstall_app` +
+   signature-mismatch replace behind the `mesa_core::pilot_safety`
+   protected-package blocklist (19 tools total), and a zero-token
+   **Test Background Pilot** self-test in Settings.
 3. **Quota efficiency** — deterministic prompt prefixes with up to 4
    ephemeral `cache_control` breakpoints, 720px/JPEG-72 screenshots,
    image pruning to the last 2 image turns, 6 KiB head+tail tool outputs,
@@ -65,6 +74,7 @@ remains pure synchronous Rust (zero `tokio`/`reqwest`/`jni`).
 | 9 | Voice-to-prompt: composer mic, `SpeechRecognizer` partials as ghost text, final transcript appended via pure `append_transcript`; opt-in local `whisper-cli` path. (`9c8cd48`) |
 | 10 | Local GGUF provider: on-demand `llama-server` install (apt or pinned SHA-verified b5200 archive into `/root/.local/bin`), health check, ctx 4K/8K/16K, idle auto-stop, resumable Hugging Face model downloads, `local-gguf` provider across Chat/Orchestrator/Table. (`1fa0c85`) |
 | 11 | Schema **V16** `usage_events` + **V17** FTS5 (`messages_fts`, triggers, `LIKE` fallback); drawer search with jump-to-message; Fork from here; Markdown export; USD pricing (`pricing.rs`, `$0.0000`, billing classes) with per-turn footers and Settings **Usage & Quota**. (`3048ae6`) |
+| BG 1–9 | Background-Shizuku hardening pass: root-cause report (`PILOT_BACKGROUND_ROOT_CAUSE.md`); pure sentinel framing + structured `PilotError` (`pilot/framing.rs`); persistent `rish` shell with concurrent draining and self-healing recycle (`pilot/persistent.rs`); every pilot call routed through the one lane, warm-up on Check Shizuku/first call/`launch_app`, priority `return_to_mesa`; real diagnostics + bounded `timeout 6` `ui_snapshot` with non-fatal animated-app notice; FGS/WakeLock pilot-active keep-alive (thin Kotlin); `uninstall_app` (19th tool), signature-mismatch replace and the protected-package blocklist (`mesa-core/pilot_safety.rs`); zero-token **Test Background Pilot** (`pilot/selftest.rs` + Settings button); this documentation/contract/audit section. (`f8811dc`, `8dedd4d`, `5ee74d3`, `2954be0`, `4a79f0c`, `762c142`, `ee4b60f`) |
 
 ## Key contracts
 
@@ -78,11 +88,19 @@ remains pure synchronous Rust (zero `tokio`/`reqwest`/`jni`).
   image part) for Anthropic and cacheable OpenRouter/gateway models.
 - **Pilot install.** `pm install` only ever targets
   `/data/local/tmp/mesa-pilot-install.apk`; bytes stream over `rish` stdin
-  from the host UID. All `rish` calls serialize behind one mutex.
+  from the host UID (or upload in 48 KiB base64 chunks on the persistent
+  shell). All `rish` calls serialize behind one mutex over the single
+  persistent shell. On `INSTALL_FAILED_UPDATE_INCOMPATIBLE`, retry with
+  `replace_on_signature_mismatch=true` or call `uninstall_app`; protected
+  packages (Mesa, Shizuku/Shevery, `com.android.*`, `android`) are refused
+  by `mesa_core::pilot_safety` in Rust, non-overridably.
 - **Return to Mesa.** The component is `<app_id>/com.thamir.mesa.MainActivity`
   (fully qualified — the dev flavor `com.thamir.mesa.dev` has no
-  `.MainActivity` of its own). Auto-return fires exactly once per turn that
-  left Mesa, on completion, error or user cancel.
+  `.MainActivity` of its own). The priority path waits briefly for the
+  lock, cancels a stuck holder (shell recycle), then falls back once to a
+  fresh per-call runner; failures carry structured diagnostics, not a
+  bare `bool`. Auto-return fires exactly once per turn that left Mesa, on
+  completion, error or user cancel.
 - **Token hygiene.** The GitHub token travels only as environment and to
   `api.github.com` (redirect-stripped); pilot CI results redact it. Raw API
   keys remain only in the AndroidKeyStore vault and daemon memory.
@@ -100,7 +118,11 @@ remains pure synchronous Rust (zero `tokio`/`reqwest`/`jni`).
 `cargo test --workspace` covers, among 642 `#[test]` functions: pilot path
 translation, stdin install command, `dumpsys`/`mResumedActivity` parsing,
 fps clamping, dedup + contact-sheet stitching, `return_to_mesa` crafting
-and `leaves_mesa` tracking, `github_env`/`ASKPASS` injection, cache
+and `leaves_mesa` tracking, sentinel framing/exit parsing, concurrent
+stdout/stderr draining, timeout respawn without mutex poisoning,
+`ui_snapshot` timeout fallback keeping follow-up calls alive, the
+protected-package blocklist and signature-mismatch uninstall+retry,
+the background self-test timeline, `github_env`/`ASKPASS` injection, cache
 breakpoints (incl. never-on-images), image pruning, head+tail truncation,
 compact snapshots, rolling digests, tool-loop persistence/cap/retry/
 separator and `files_label`, Files containment + `.gitignore` + proc-net

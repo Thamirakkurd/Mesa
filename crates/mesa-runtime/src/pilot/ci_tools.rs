@@ -37,7 +37,10 @@ pub const PILOT_CONTRACT: &str = "Mesa environment contract:\n\
     GitHub is connected).\n\
     2. Use ci_trigger_or_watch to run/watch CI, ci_create_release to publish \
     releases, and ci_download_and_install_apk or install_apk (which accept \
-    /workspace/... paths directly) to install builds.\n\
+    /workspace/... paths directly) to install builds. On \
+    INSTALL_FAILED_UPDATE_INCOMPATIBLE, retry install_apk with \
+    replace_on_signature_mismatch=true or call uninstall_app; protected \
+    packages are refused.\n\
     3. Inspect apps with ui_snapshot, screenshot, capture_burst (fps 1..=4) and \
     watch_logs; call return_to_mesa() when verification is finished.";
 
@@ -1287,6 +1290,19 @@ mod tests {
         assert!(PILOT_CONTRACT.contains("capture_burst"), "{PILOT_CONTRACT}");
         assert!(
             PILOT_CONTRACT.contains("return_to_mesa()"),
+            "{PILOT_CONTRACT}"
+        );
+        assert!(
+            PILOT_CONTRACT.contains("INSTALL_FAILED_UPDATE_INCOMPATIBLE"),
+            "{PILOT_CONTRACT}"
+        );
+        assert!(
+            PILOT_CONTRACT.contains("replace_on_signature_mismatch=true"),
+            "{PILOT_CONTRACT}"
+        );
+        assert!(PILOT_CONTRACT.contains("uninstall_app"), "{PILOT_CONTRACT}");
+        assert!(
+            PILOT_CONTRACT.contains("protected packages are refused"),
             "{PILOT_CONTRACT}"
         );
     }

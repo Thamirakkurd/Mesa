@@ -234,16 +234,32 @@ forwarding OS callbacks — no HTTP client, parser or business logic in Kotlin.
    translation (`/workspace/...`, `/root/...`, `/tmp/...` only), stdin-streamed
    `install_apk` (`pm install` on `/data/local/tmp/...`, never an app-private
    path, version verified via `dumpsys package`), serialized `rish`
-   (`60s`/`20s` timeouts), `capture_burst` (`0.5..=4.0` fps, `screenrecord`
-   SIGINT stop, frame dedup, 2×2 contact sheets, optional `trigger_action`),
-   `wait_for_ui` / `get_current_activity` / `return_to_mesa`, closed-loop
-   `ci_trigger_or_watch` / `ci_create_release` / `ci_download_and_install_apk`,
-   and the always-active `mesa-pilot-workflow` skill + workspace-prompt
-   contract (build via GitHub Actions, never a local JDK/Android SDK).
+   (`60s`/`20s` timeouts) over one persistent sentinel-framed `rish` shell
+   (`__MESA_DONE_<uuid>__:<exit>`, concurrent stdout/stderr draining,
+   self-healing recycle on timeout so `return_to_mesa` is never wedged;
+   warmed up on Check Shizuku, first call and before `launch_app`, so
+   backgrounded calls need zero new Binder handshakes; structured
+   `PilotError` diagnostics — phase/elapsed/FGS/foreground/real stderr
+   tail, never a generic battery hint), `capture_burst` (`0.5..=4.0` fps,
+   `screenrecord` SIGINT stop, frame dedup, 2×2 contact sheets, optional
+   `trigger_action`), bounded `ui_snapshot` (`timeout 6 uiautomator dump`,
+   non-fatal animated-app notice), `wait_for_ui` / `get_current_activity` /
+   priority `return_to_mesa`, `uninstall_app` plus
+   `replace_on_signature_mismatch` recovery on
+   `INSTALL_FAILED_UPDATE_INCOMPATIBLE` (both behind the non-overridable
+   `mesa_core::pilot_safety` blocklist refusing Mesa/Shizuku/Shevery/
+   `com.android.*`/`android`), closed-loop `ci_trigger_or_watch` /
+   `ci_create_release` / `ci_download_and_install_apk`, the always-active
+   `mesa-pilot-workflow` skill + workspace-prompt contract (build via
+   GitHub Actions, never a local JDK/Android SDK), and the zero-token
+   **Test Background Pilot** self-test in Settings → Shizuku / mesa-pilot.
+   Active agent/pilot runs hold the FGS + partial WakeLock
+   (`HOST_EVENT_PILOT_ACTIVE` edge events → thin `SessionKeeper` primitive).
    Android 16 Live Update (`Notification.ProgressStyle`, Stop / Back to Mesa)
    and the opt-in overlay pill show live pilot progress (hidden during
    captures); a turn that leaves Mesa auto-returns to the chat on
-   completion/error/cancel.
+   completion/error/cancel. Root cause/fix history:
+   [`PILOT_BACKGROUND_ROOT_CAUSE.md`](PILOT_BACKGROUND_ROOT_CAUSE.md).
 3. **Quota efficiency** (`mesa-core`/`mesa-runtime`/`mesa-ui`, Settings →
    Quota Saver): deterministic prompt prefixes with ephemeral
    `cache_control` breakpoints (Anthropic/OpenRouter, ≤4, never on images);

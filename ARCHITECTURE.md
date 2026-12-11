@@ -537,15 +537,22 @@ text is historical.
   (`pilot/paths.rs`): `/workspace/...` → `<files>/workspace/...`,
   `/root/...` and `/tmp/...` → the Ubuntu rootfs equivalents; `..` escapes,
   unknown prefixes and NUL bytes are rejected. `install_apk` streams APK
-  bytes from Mesa's host UID over `rish` stdin into
-  `/data/local/tmp/mesa-pilot-install.apk` and runs `pm install` on that
-  staging path (app-private paths are never handed to `pm install`), then
-  verifies the installed version via `dumpsys package`. All `rish` calls
-  serialise behind one mutex (`60s` install / `20s` capture timeouts).
-- Tool list (18): `install_apk`, `launch_app`, `force_stop`, `list_packages`,
-  `watch_logs`, `ui_snapshot`, `screenshot`, `capture_burst`, `tap`, `swipe`,
-  `type_text`, `press_key`, `get_current_activity`, `wait_for_ui`,
-  `return_to_mesa`, `ci_trigger_or_watch`, `ci_create_release`,
+  bytes from Mesa's host UID into
+  `/data/local/tmp/mesa-pilot-install.apk` (48 KiB base64 chunks over the
+  persistent shell, or streamed over `rish` stdin on the per-call
+  fallback) and runs `pm install` on that staging path (app-private
+  paths are never handed to `pm install`), then verifies the installed
+  version via `dumpsys package`. On `INSTALL_FAILED_UPDATE_INCOMPATIBLE`
+  the agent can retry with `replace_on_signature_mismatch=true` (the
+  conflicting package is uninstalled and the install retried once) or
+  call `uninstall_app`; both are refused for protected packages
+  (`com.thamir.mesa*`, `moe.shizuku.privileged.api`, anything containing
+  `shizuku`/`shevery`, `com.android.*`, `android`) by the
+  non-overridable `mesa_core::pilot_safety` blocklist.
+- Tool list (19): `install_apk`, `launch_app`, `force_stop`, `uninstall_app`,
+  `list_packages`, `watch_logs`, `ui_snapshot`, `screenshot`, `capture_burst`,
+  `tap`, `swipe`, `type_text`, `press_key`, `get_current_activity`,
+  `wait_for_ui`, `return_to_mesa`, `ci_trigger_or_watch`, `ci_create_release`,
   `ci_download_and_install_apk`. `capture_burst` records via `screenrecord`
   (SIGINT stop, never SIGKILL; timed-`screencap` fallback) at
   `0.5..=4.0` fps for `0.5..=6.0`s, optionally firing a `trigger_action`
@@ -555,6 +562,40 @@ text is historical.
   prompt and an always-active built-in `mesa-pilot-workflow` skill synced
   to `agy` / `claude` / `dsh`: never install a JDK/Android SDK in PRoot —
   commit, push/tag and build via GitHub Actions; use the CI tools.
+- **Persistent `rish` shell (background-safe execution)** — one long-lived
+  `sh <rish>` child (`kill_on_drop(true)`, `pilot/persistent.rs`) behind a
+  `tokio::sync::Mutex`, warmed up while Mesa is foregrounded (Check
+  Shizuku, first pilot call, and explicitly before `launch_app`), so
+  commands issued while Mesa is backgrounded reuse the connected
+  `uid=2000` shell with zero new `app_process` spawns or Binder
+  handshakes. Each command is sentinel-framed
+  (`__MESA_DONE_<uuid>__:<exit>`, `pilot/framing.rs`: base64-wrapped,
+  device-side `timeout -s KILL`, stdin detached) with stdout/stderr
+  drained concurrently on dedicated reader tasks — never `wait()` before
+  draining. Binary captures stage to `/data/local/tmp/mesa_pilot_<uuid>`
+  and return base64-framed by the sentinel, always cleaned up. Every
+  tool-path host call serialises on the one `rish_lock` (`60s` install /
+  `20s` capture timeouts); there are no direct-runner bypasses for
+  vision, burst, attach or status paths. On timeout/cancel/EOF the shell
+  is killed and respawned cleanly (the `tokio` mutex cannot poison, so
+  the next call — including `return_to_mesa` — is never wedged); warm
+  failures (`spawn` / `binder_handshake`) retry once through the
+  per-call `HostRishRunner` fallback. Failures render structured
+  `PilotError` diagnostics (phase `spawn` / `binder_handshake` /
+  `command_timeout` / `read_eof` / `mcp_transport` / `cancelled`, elapsed
+  ms, FGS + Mesa foreground state, capped real `rish` stderr tail) —
+  never a generic battery-optimization hint. `ui_snapshot` runs
+  `timeout 6 uiautomator dump` against a fresh temp file (`&& cat` only
+  on success, so no stale XML); an animation-blocked dump returns a
+  non-fatal "ui_snapshot unavailable" notice and leaves the shell healthy
+  for `screenshot` / `watch_logs` / `return_to_mesa`. Active
+  agent/pilot runs hold the foreground service + partial WakeLock via
+  the Rust keepalive counter → `HOST_EVENT_PILOT_ACTIVE` edge events →
+  thin `SessionKeeper.setPilotActive` (Kotlin gains no logic), and
+  Settings → Shizuku / mesa-pilot carries a zero-token **Test Background
+  Pilot** self-test (warm `uid=2000` → FGS check → launch Settings →
+  background screenshot → resumed activity → priority return, timed
+  per step). Full root-cause history: [`PILOT_BACKGROUND_ROOT_CAUSE.md`](PILOT_BACKGROUND_ROOT_CAUSE.md).
 - Live progress is two thin Android shims driven by Rust `PilotStatusUpdate`
   strings via the `nativePilotAction` JNI callback: `PilotProgressNotifier`
   (Android 16 `Notification.ProgressStyle` Live Update chip with **Stop** /
@@ -562,7 +603,10 @@ text is historical.
   `PilotOverlay` (`TYPE_APPLICATION_OVERLAY` pill, hidden during
   `screenshot` / `capture_burst` so captures stay clean). `return_to_mesa`
   runs `am start -n <package>/.MainActivity --activity-reorder-to-front`
-  via `rish`; `mesa-runtime` tracks `pilot_left_mesa` per turn and
+  via `rish` on a priority path (brief lock wait, then it cancels a stuck
+  holder so the shell respawns, then one fresh per-call fallback attempt)
+  and returns structured `Result<String, String>` diagnostics instead of a
+  bare `bool`; `mesa-runtime` tracks `pilot_left_mesa` per turn and
   auto-invokes it (clearing the live notification/overlay) whenever a turn
   that controlled another package completes, errors or is cancelled.
 

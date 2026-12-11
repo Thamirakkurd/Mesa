@@ -289,7 +289,174 @@ the in-process `PilotServer` path.
 
 ## After fix
 
-### Section 6 — Foreground-service / WakeLock keep-alive during agent runs (Fixes F3)
+Section numbers below are the as-shipped harness sections (2 = pure
+sentinel framing and structured errors, 3 = persistent shell runner,
+4 = routing every call through the shell plus warm-up and the priority
+return path, 5 = real diagnostics and the bounded `ui_snapshot`,
+6 = FGS/WakeLock keep-alive, 7 = `uninstall_app` and signature-mismatch
+recovery, 8 = the background self-test); they refine the prospective
+numbering in the Fix plan table above. All logic stayed in Rust
+(`pilot/framing.rs` and `pilot/persistent.rs` are new in Sections 2–3);
+Kotlin still contains only the thin FGS/WakeLock primitive (F3 below).
+
+### F1 — Persistent `rish` shell: zero new handshakes while backgrounded (Sections 2–3)
+
+- **One long-lived shell.** `PilotService::new` now builds a
+  `PersistentRishRunner` as the production runner
+  (`crates/mesa-runtime/src/pilot/mod.rs:133-136`). It spawns a single
+  `sh <rish>` child with `kill_on_drop(true)` in its own process group
+  (`persistent.rs:367-376`, `spawn_proc`), keeps it in a
+  `tokio::sync::Mutex<Option<ShellProc>>` slot (`persistent.rs:152-161,300-308`),
+  and verifies it once via a framed `id` warm-up
+  (`persistent.rs:415-488`, `warm` / `warm_locked`; a stalled `id` is
+  reported as the `binder_handshake` phase). Warm-up sites, all while
+  Mesa is still foregrounded or provisioning: `Check Shizuku` /
+  provisioning paths (`mod.rs:746` in `provision`, `mod.rs:791` in
+  `refresh_status`), the first tool call through
+  `ensure_warmed` (`mod.rs:617-624`, invoked under `rish_lock` by `run`
+  / `run_with_timeout` / `run_stdin` at `mod.rs:690-728`), and explicitly
+  before `launch_app` backgrounds Mesa (`pilot/mcp.rs:606-613`, best
+  effort: a warm failure is logged and the launch still runs). After
+  warm-up, background commands reuse the connected `uid=2000` shell —
+  no new `app_process` spawn and no new Binder handshake.
+- **Sentinel framing.** `framing::new_marker` (`framing.rs:31-41`)
+  mints `__MESA_DONE_<32 hex>__` from clock nanos plus an atomic
+  counter (no `rand`/`uuid` crate in the workspace).
+  `framing::wrap_command` (`framing.rs:50-61`) builds one shell line:
+  the command base64-encoded (quotes/newlines cannot break out), run
+  under device-side `timeout -s KILL <n>` with stdin detached
+  (`</dev/null`), followed by `printf '\n<marker>:%d\n' $?` on stdout
+  and a bare marker line on stderr. `framing::split_stdout` /
+  `split_stderr` (`framing.rs:77-123`) recover the binary-safe payload
+  and the parsed exit code (including negative codes and a missing
+  trailing newline) and return `None` while the marker is incomplete,
+  so there is no EOF race. `ShellProc::run_command`
+  (`persistent.rs:201-278`) writes the framed line and selects over two
+  concurrent reader tasks (`spawn_reader`, `persistent.rs:102-123`)
+  that drain stdout and stderr into unbounded channels — pipes are
+  drained continuously and the child is never `wait()`ed before
+  draining (the `wait` happens only when recycling, `persistent.rs:294`).
+- **Binary captures.** `vision::screencap_command`
+  (`crates/mesa-runtime/src/pilot/vision.rs:79-85`) writes the PNG to
+  `/data/local/tmp/mesa_pilot_<marker>.png`, base64-frames it back over
+  the sentinel-framed stdout (`… && base64 {tmp}; rc=$?; rm -f {tmp};
+  exit $rc` — cleanup runs on success and failure alike), and
+  `capture_screenshot` (`vision.rs:91-101`) decodes it with
+  `framing::decode_b64_stdout` (`framing.rs:246-255`, whitespace-tolerant).
+  `capture_burst` fetches its MP4 the same way (`burst_fetch_command`,
+  `burst.rs:426`, consumed at `burst.rs:586`).
+- **`install_apk` staging.** `pm install` still only ever sees
+  `/data/local/tmp/mesa-pilot-install.apk`
+  (`apps.rs:60` `INSTALL_STAGING_PATH`), never an app-private path. On
+  the persistent shell the bytes upload in 48 KiB base64 chunks
+  (`framing::chunk_b64`, `framing.rs:230-238`;
+  `persistent.rs:141-148` `install_chunk_commands`, `:546-566`
+  `staged_install`) and the final chunk runs
+  `install_staged_command` (`apps.rs:101-107`: `pm install -r -t …
+  …; rc=$?; rm -f …; exit $rc`). The per-call fallback keeps the exact
+  stdin-streamed form (`apps::install_apk_stdin_command`,
+  `apps.rs:87-96`).
+
+### F4 + F6 — One serialization lane; self-healing timeout recovery (Sections 3–4)
+
+- **No bypasses remain on tool paths.** Every host command now goes
+  through `PilotService::run` / `run_with_timeout` / `run_stdin`
+  (`mod.rs:690-728`), which take `rish_lock` for the command's whole
+  lifetime: screenshot (`vision.rs:101`, via `service.run_with_timeout`),
+  burst (`burst.rs:480` `wm size` via `service.run`, `:490-499`
+  `record_video` via `service.run_with_timeout` — the burst is now one
+  device-side script with the trigger fired ~150 ms in and a SIGINT
+  stop, instead of three overlapping host spawns — `:586` MP4 fetch
+  via `service.run`, `:617-633` screencap fallback via
+  `service.run_with_timeout`), attach-time capture
+  (`session/attach_ops.rs:98` still calls `vision::capture_screenshot`
+  but that now rides the serialized service), and status probes
+  (`mod.rs:746,791` warm through the same lock). The only direct-runner
+  paths left are `PilotService` internals themselves.
+- **Timeouts recycle the shell, never poison the lane.** On host
+  timeout, cancellation, or pipe EOF, `exec_locked` calls
+  `clear_slot` (`persistent.rs:284-297`): the whole local process group
+  is SIGKILLed, reaped (500 ms bound), the reader tasks are aborted and
+  the slot is left `None` for a clean respawn. The slot mutex is a
+  `tokio::sync::Mutex`, which cannot be poisoned, and its guard drops
+  on every return path (`persistent.rs:501-513`), so the next call —
+  including `return_to_mesa` — starts unblocked. A sentinel exit 124
+  that arrives *before* the wrapper's device deadline is the command's
+  own inner `timeout` (e.g. `timeout 6 uiautomator dump` under the 10 s
+  host bound) and is returned as ordinary non-zero output with the
+  shell left connected (`persistent.rs:219-233`,
+  `DEVICE_TIMEOUT_EXIT`); at the deadline it is reported as
+  `command_timeout`. Remote-side runaways are bounded by that same
+  device-side `timeout -s KILL` wrapper (F1) — a local SIGKILL alone
+  never reached the remote child (F6), which is why the bound lives on
+  the device. Warm failures only (`spawn` / `binder_handshake`,
+  `is_warm_failure`, `persistent.rs:125-129`) retry once through the
+  per-call `HostRishRunner` fallback (`persistent.rs:569-663`); see
+  Known limits.
+
+### F2 — Real diagnostics instead of bare timeout text (Sections 2, 5)
+
+- **Structured errors.** `framing::PilotPhase` (`framing.rs:138-165`)
+  names the stall phase (`spawn`, `binder_handshake`,
+  `command_timeout`, `read_eof`, `mcp_transport`, `cancelled`) and
+  `framing::PilotError` (`framing.rs:169-223`) carries elapsed
+  milliseconds, FGS/foreground state, and the captured `rish` stderr
+  tail (capped at 600 chars at render, `framing.rs:21`).
+  `PilotError::render` emits one line:
+  `mesa-pilot <phase> after <ms>ms (fgs=<on|off|unknown>,
+  mesa=<foreground|background|unknown>): <detail>` plus `stderr: <tail>`.
+  The persistent runner annotates failures from live host state before
+  rendering (`persistent.rs:503-513`, `:420-427`;
+  `PilotService::set_host_state_source` at `mod.rs:138-145`), and
+  `PilotService::map_runner_error` (`mod.rs:630-638`) passes rendered
+  failures through with unknown flags filled from the host mirror
+  (`annotate`, `mod.rs:206`). `rish.rs:455-471`
+  (`probe_failure_message`) renders plain timeout strings as structured
+  `command_timeout` errors and passes everything else through verbatim.
+  There is no battery-optimization advice text anywhere in the new
+  error paths — the agent and the user see the phase, the elapsed time
+  and the real stderr tail instead.
+
+### F5 — Bounded `ui_snapshot` on animated apps (Section 5)
+
+- `ui_tree::UI_DUMP_COMMAND` (`crates/mesa-runtime/src/pilot/ui_tree.rs:71-74`)
+  is now `rm -f /data/local/tmp/mesa_ui.xml; timeout 6 uiautomator dump
+  … >/dev/null 2>&1 && cat …`: the stale file is removed first, the
+  dump is bounded host-side by toybox `timeout 6`, and the `&&` means a
+  failed or timed-out dump can never `cat` a previous snapshot.
+- The `ui_snapshot` tool (`mcp.rs:965-1010`) runs it under a strict 10 s
+  Mesa-side bound (`UI_SNAPSHOT_TIMEOUT`, `mcp.rs:40`). A non-zero exit
+  with empty stdout (`ui_dump_unavailable`, `mcp.rs:1212-1214`) or a
+  rendered `command_timeout` error (`is_pilot_command_timeout`,
+  `mcp.rs:1226-1228`) returns the non-fatal notice
+  `ui_snapshot unavailable: animations prevented uiautomator idle;
+  inspect with screenshot/capture_burst (exit <code>, <ms>ms)`
+  (`ui_dump_unavailable_notice`, `mcp.rs:1217-1222`) — the previously
+  cached snapshot is kept, and because an inner-`timeout` 124 leaves
+  the persistent shell connected (F4/F6), `screenshot`, `watch_logs`
+  and `return_to_mesa` run immediately afterwards. `wait_for_ui` treats
+  the same unavailable dump as "not yet visible" rather than an error.
+
+### F7 — Priority `return_to_mesa` (Section 4)
+
+- `PilotService::return_to_mesa`
+  (`crates/mesa-runtime/src/pilot/mod.rs:492-552`) returns
+  `Result<String, String>` (rendered output, or the structured failure)
+  instead of a collapsing `bool`, bounded end to end by the caller's
+  whole-call timeout — lock wait included. `return_priority`
+  (`mod.rs:508-552`) first tries `rish_lock` for
+  `RETURN_LOCK_WAIT` (250 ms); if it stays busy it cancels the stuck
+  holder via `stop_active` (the persistent runner kills and respawns
+  its shell, releasing the lock), waits again
+  (`RETURN_LOCK_WAIT_AFTER_STOP`, 5 s), and only then falls back to one
+  fresh per-call `HostRishRunner` attempt that needs no slot at all
+  (`return_fallback`, `mod.rs:556-568`). The explicit `return_to_mesa`
+  tool surfaces the same rendered text on failure (`mcp.rs:832`), the
+  consumed-anyway semantics of `auto_return_to_mesa` (`mod.rs:575-583`)
+  are unchanged for the turn-end path, and per-turn records are consumed
+  only by their own turn (`clear_left_mesa_for`, `mod.rs:421`).
+
+### F3 — Foreground-service / WakeLock keep-alive during agent runs (Section 6 as shipped)
 
 - **Rust counter.** `Session` now carries `keepalive_count`
   (`crates/mesa-runtime/src/session/mod.rs:208`, initialised at `:509`).
@@ -302,9 +469,9 @@ the in-process `PilotServer` path.
   `drop_session_generations` releases dropped turns (`:501`) so the
   count cannot leak. The background self-test (Section 8) takes/releases
   its slot through the same `keepalive_begin` / `keepalive_end` pair
-  (`pilot_ops.rs:133,140`).
+  (`pilot_ops.rs:134,141`).
 - **Edge-only host event.** `keepalive_transition`
-  (`pilot_ops.rs:280`) maps only the `0 -> positive` edge to `1` and the
+  (`pilot_ops.rs:305`) maps only the `0 -> positive` edge to `1` and the
   `positive -> 0` edge to `0`; overlapping runs therefore post exactly
   one `(HOST_EVENT_PILOT_ACTIVE, 1)` when the first run starts and one
   `(…, 0)` when the last ends (`config.rs:57`, id `5`; Kotlin mirror at
@@ -326,3 +493,121 @@ the in-process `PilotServer` path.
   run that backgrounds Mesa keeps executing in the daemon exactly as
   before — now with the foreground service and WakeLock held for the
   whole run.
+
+### F8 — `uninstall_app`, protected-package blocklist, signature-mismatch recovery (Section 7)
+
+- **Tool count is now 19.** `uninstall_app` joins the 18 Phase 4 tools
+  (`app_tool_specs`, `mcp.rs:186-195`; tools/list test
+  `initialize_and_tools_list_expose_the_nineteen_tools`, `mcp.rs:1367`).
+  It runs `pm uninstall <package>` over the persistent shell
+  (`apps::uninstall_command`, `crates/mesa-runtime/src/pilot/apps.rs:138-148`;
+  MCP arm at `mcp.rs:621-631`).
+- **Non-overridable Rust blocklist.** `mesa_core::pilot_safety`
+  (`crates/mesa-core/src/pilot_safety.rs:15-28`, pure/synchronous so
+  `mesa-core` stays dependency-free) refuses, after trim +
+  ASCII-lowercase: `com.thamir.mesa` and anything under
+  `com.thamir.mesa.` (covers `com.thamir.mesa.dev`), `moe.shizuku.privileged.api`,
+  any package containing `shizuku` or `shevery`, `android`, and anything
+  under `com.android.`. The check runs at the MCP layer before any host
+  call (`mcp.rs:626-628`) and again inside `uninstall_command`
+  (`apps.rs:141-143`) as defence in depth; no tool argument overrides it.
+- **Signature-conflict recovery.** `install_apk` accepts
+  `replace_on_signature_mismatch: bool = false` (`mcp.rs:154-161`
+  schema, `:690` parse). On failure whose output matches
+  `INSTALL_FAILED_UPDATE_INCOMPATIBLE` (`apps::is_update_incompatible`,
+  `apps.rs:109-111`) with the flag on, `install_apk_tool`
+  (`mcp.rs:668-778`) determines the conflicting package (explicit
+  `package` argument, else `apps::parse_incompatible_package`,
+  `apps.rs:117`), refuses it if protected (`mcp.rs:716-721`),
+  uninstalls it, re-streams the same APK bytes to the same staging
+  path, and reports the replace. With the flag off the hint
+  `retry with replace_on_signature_mismatch=true or call uninstall_app`
+  is appended and nothing is uninstalled (`mcp.rs:751-755`).
+
+### Background self-test — zero-token end-to-end check (Section 8)
+
+- **Test Background Pilot** sits beside Check Shizuku in Settings →
+  Shizuku / mesa-pilot (`crates/mesa-ui/src/components/settings.rs:390-400`)
+  and sends `ClientBody::TestBackgroundPilot`; the report rides
+  `DaemonBody::PilotSelfTest` (`crates/mesa-proto/src/frames.rs:692,708-733`)
+  and renders as a compact pass/fail timeline
+  (`PilotSelfTestView`, `settings.rs:462`).
+- `pilot/selftest.rs::run` (`selftest.rs:165-188`) executes, with no LLM
+  involved: warm the persistent shell and require `uid=2000`
+  (`warm_up_step`, `:86-92`) → FGS-active step (`fgs_step`, `:95-106`;
+  the run also takes the F3 keepalive slot via `pilot_ops.rs:200,213`)
+  → `am start -a android.settings.SETTINGS` so Mesa genuinely
+  backgrounds (`LAUNCH_SETTINGS_COMMAND`, `:25`; `launch_settings_step`,
+  `:109-122`) → 1.5 s settle → background `screenshot` over the
+  already-connected shell, requiring non-zero JPEG bytes
+  (`bg_screenshot_step`, `:126-138`) → `mResumedActivity` read
+  (`resumed_activity_step`, `:141-153`) → priority `return_to_mesa`
+  (`return_step`, `:156-158`), which always runs last, outside the 20 s
+  whole-test budget (`TOTAL_BUDGET`, `:29`), even when an earlier step
+  fails. Each step records its own milliseconds and keeps the real
+  rendered `PilotError` phase/stderr on failure (`timed`, `:65-83`).
+
+### Known limits
+
+- **Device toybox is required.** Sentinel framing decodes commands with
+  device-side `base64 -d` (`framing.rs:57`) and bounds them with
+  `timeout -s KILL` (`framing.rs:53`); captures return through device
+  `base64` (`vision.rs:84`), APK chunk uploads decode with
+  `base64 -d` (`persistent.rs:144`), and `ui_snapshot` relies on
+  `timeout 6` (`ui_tree.rs:72`). Stock Android toybox provides all of
+  these, but a device whose toybox lacks `base64`/`timeout` will fail
+  framed commands with the real exit code/stderr surfaced (F2) rather
+  than a generic hint.
+- **Per-call fallback reintroduces spawns.** `PersistentRishRunner`
+  keeps a `HostRishRunner` fallback (`persistent.rs:304,569-663`) used
+  (a) once for warm failures (`spawn` / `binder_handshake`) and
+  (b) by the priority return path when the shell slot cannot serve
+  `am start` (`mod.rs:556-568`). The first command after a shell
+  recycle likewise pays one fresh spawn + handshake wherever Mesa is
+  at that moment; the warm-up sites (Check Shizuku, first call,
+  `launch_app`, self-test) are what keep that cost out of the
+  background path in the normal flow.
+- **Diagnostics are capped, not complete.** Rendered stderr tails are
+  capped at 600 chars (`framing.rs:21,214`) and tool outputs remain
+  head+tail bounded (6 KiB quota default); the phase/elapsed/FGS fields
+  are always present even when the tail is clipped.
+- **Marker uniqueness** rests on wall-clock nanos plus a process-wide
+  counter (`framing.rs:25-41`); there is no `rand`/`uuid` crate in the
+  workspace, so a collision with command output, while negligible in
+  the 128-bit space, is not cryptographically excluded.
+
+### On-device verification checklist
+
+Still to be exercised on a real device (Android 16 / MagicOS, Shevery
+manager) — the unit tests listed in the Section 9 audit cover the logic,
+not the device:
+
+1. **Test Background Pilot passes** end to end: all six steps green
+   (warm-up `uid=2000`, FGS on, Settings launched, non-zero background
+   JPEG, `mResumedActivity` = Settings, automatic return), each with
+   its own millisecond timing.
+2. **Full background flow:** `launch_app` a target app, then — while
+   Mesa stays in the background — `screenshot` succeeds;
+   `ui_snapshot` on an animated WebView returns the non-fatal
+   "animations prevented uiautomator idle" notice and the following
+   `watch_logs` still runs; `return_to_mesa()` brings Mesa forward.
+3. **Signature-mismatch replace:** installing an APK whose package is
+   already present under a different signing key first fails with
+   `INSTALL_FAILED_UPDATE_INCOMPATIBLE`; retrying with
+   `replace_on_signature_mismatch=true` (or calling `uninstall_app`
+   then installing) replaces it.
+4. **Protected-package refusal:** `uninstall_app` on
+   `com.thamir.mesa.dev` (and the replace path against Mesa/Shizuku/
+   Shevery/`com.android.*`) returns the "refused … is protected" error
+   with no shell command issued.
+
+### Static verification note
+
+Compilation, `cargo test --workspace`, clippy (`-D warnings`), the
+`cargo tree -p mesa-core` purity gate, `cargo deny`, and the signed
+APK + 16 KB page-alignment checks are verified **only by GitHub Actions
+CI** after the harness checkpoint push — this is a phone-first project
+and none of those commands run locally (see `AGENTS.md`). Local
+verification for this section is static only: `git diff --check`,
+grep/symbol audits of imports, JNI names, tool lists and test names,
+and `bash -n` on `scripts/*.sh`.
