@@ -206,7 +206,7 @@ class MainActivity : ComponentActivity() {
     /** Resume a deferred voice start once RECORD_AUDIO is decided. */
     override fun onRequestPermissionsResult(
         requestCode: Int,
-        permissions: Array<out String>,
+        permissions: Array<String>,
         grantResults: IntArray,
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
