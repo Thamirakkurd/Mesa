@@ -1768,7 +1768,6 @@ fn assert_pipeline_stages() {
         steps_for(OrchestratorPipeline::Sectioned, true, true),
         [Stage::Plan, Stage::Execute]
     );
-
 }
 
 fn assert_role_dispatch() {
@@ -1841,7 +1840,6 @@ fn assert_role_dispatch() {
     assert!(is_quota_error("HTTP 429 Too Many Requests"));
     assert!(is_quota_error("resource_exhausted: quota"));
     assert!(!is_quota_error("HTTP 500 internal"));
-
 }
 
 fn assert_autofix_and_planner() {
