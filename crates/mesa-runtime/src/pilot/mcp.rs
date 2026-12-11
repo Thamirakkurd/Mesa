@@ -578,6 +578,14 @@ impl PilotServer {
                     activity.as_deref(),
                     optional_u32(args, "display_id"),
                 )?;
+                // Warm the persistent shell explicitly while Mesa is still
+                // foregrounded: launching backgrounds Mesa, and every later
+                // command must reuse the already-connected shell (zero new
+                // Binder handshakes in the background). Best-effort — the
+                // launch command itself still runs when warming fails.
+                if let Err(err) = self.service.warm_up().await {
+                    log::warn!("mesa-pilot warm-up before launch_app failed: {err}");
+                }
                 self.command_text(call, Ok(command)).await?
             }
             "force_stop" => {
@@ -725,9 +733,11 @@ impl PilotServer {
                 }
             }
             "return_to_mesa" => {
-                let command = apps::return_to_mesa_command(&self.service.app_id());
-                let output = self.service.run(call, &command).await?;
-                Ok(ToolOutcome::text(render_output(&output)))
+                // Priority path: even with a stuck call holding the
+                // serialized slot, this cancels the holder and still gets
+                // Mesa back (see PilotService::return_to_mesa).
+                let text = self.service.return_to_mesa(rish::CAPTURE_TIMEOUT).await?;
+                Ok(ToolOutcome::text(text))
             }
             "wait_for_ui" => {
                 let needle = required_str(args, "text_or_id")?;
@@ -860,15 +870,14 @@ impl PilotServer {
                 Ok(ToolOutcome::text(text))
             }
             "screenshot" => {
-                let runner = self.service.runner();
                 let quality = optional_u32(args, "quality").map(|value| value.clamp(40, 90) as u8);
                 // The overlay pill must never appear in the captured frame:
                 // hide it and let the hide land before `screencap` runs.
+                // The capture itself rides the serialized service lock.
                 self.service.begin_capture().await;
                 let shot = vision::capture_screenshot(
-                    runner.as_ref(),
-                    &call.token,
-                    &self.service.screenshot_dir(),
+                    &self.service,
+                    call,
                     optional_u32(args, "display_id"),
                     Some(vision::screenshot_width(
                         optional_u32(args, "max_width"),
@@ -1304,7 +1313,7 @@ mod tests {
 
     #[tokio::test]
     async fn stdin_install_and_nav_tools_run_through_the_service() {
-        let (dir, _service, server, runner) = server();
+        let (dir, service, server, runner) = server();
         let workspace = dir.path().join("workspace");
         std::fs::create_dir_all(&workspace).expect("workspace dir");
         std::fs::write(workspace.join("app.apk"), b"fake-apk-bytes").expect("apk bytes");
@@ -1343,6 +1352,14 @@ mod tests {
             .expect("text")
             .contains("com.example.app/.MainActivity"));
 
+        // The priority return path requires a Connected bridge status.
+        service.set_status(mesa_proto::ShizukuStatus {
+            state: mesa_proto::ShizukuState::Connected,
+            uid: 2000,
+            message: String::new(),
+            rish_path: String::new(),
+            dex_path: String::new(),
+        });
         let returned = response(
             &server,
             r#"{"jsonrpc":"2.0","id":22,"method":"tools/call","params":{
@@ -1451,6 +1468,66 @@ mod tests {
         )
         .await;
         assert_eq!(unknown_tool["error"]["code"].as_i64(), Some(-32602));
+    }
+
+    struct OrderRunner {
+        events: Mutex<Vec<String>>,
+    }
+
+    impl RishRunner for OrderRunner {
+        fn run_shell<'a>(&'a self, cmd: &'a str, _cancel: &'a CancellationToken) -> RishFuture<'a> {
+            Box::pin(async move {
+                self.events.lock().expect("events").push(cmd.to_owned());
+                Ok(RishOutput {
+                    code: 0,
+                    stdout: b"ok".to_vec(),
+                    stderr: String::new(),
+                })
+            })
+        }
+
+        fn warm_up<'a>(
+            &'a self,
+            _cancel: &'a CancellationToken,
+        ) -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = Result<u32, String>> + Send + 'a>,
+        > {
+            Box::pin(async move {
+                self.events.lock().expect("events").push("warm".to_owned());
+                Ok(2000)
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn launch_app_warms_the_persistent_shell_before_launching() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let runner = Arc::new(OrderRunner {
+            events: Mutex::new(Vec::new()),
+        });
+        let service = Arc::new(PilotService::with_runner(
+            dir.path(),
+            DEFAULT_APP_ID,
+            runner.clone(),
+        ));
+        let server = PilotServer::new(Arc::clone(&service));
+        let launched = response(
+            &server,
+            r#"{"jsonrpc":"2.0","id":50,"method":"tools/call","params":{
+                "name":"launch_app","arguments":{"package":"com.example.app"}}}"#,
+        )
+        .await;
+        assert_eq!(launched["result"]["isError"], false);
+        // Warm-up lands strictly before the launch command, and the
+        // warmed flag keeps `run()` from warming a second time.
+        let events = runner.events.lock().expect("events").clone();
+        assert_eq!(
+            events,
+            vec![
+                "warm".to_owned(),
+                "monkey -p 'com.example.app' -c android.intent.category.LAUNCHER 1".to_owned(),
+            ]
+        );
     }
 
     struct BlockingRunner;

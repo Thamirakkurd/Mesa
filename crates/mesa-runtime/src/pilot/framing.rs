@@ -221,13 +221,30 @@ pub fn chunk_b64(bytes: &[u8], chunk: usize) -> Vec<String> {
     bytes.chunks(chunk).map(|c| STANDARD.encode(c)).collect()
 }
 
+/// Decode base64 capture bytes drained from `rish` stdout.
+///
+/// Device-side `base64` wraps its output with newlines, so all ASCII
+/// whitespace is stripped before decoding. An all-whitespace (or empty)
+/// capture decodes to an empty `Vec`; callers turn that into their own
+/// "no image data" error naming the capture that produced nothing.
+pub fn decode_b64_stdout(stdout: &[u8]) -> Result<Vec<u8>, String> {
+    let compact: Vec<u8> = stdout
+        .iter()
+        .copied()
+        .filter(|byte| !byte.is_ascii_whitespace())
+        .collect();
+    STANDARD
+        .decode(&compact)
+        .map_err(|err| format!("cannot decode base64 capture from rish stdout: {err}"))
+}
+
 #[cfg(test)]
 mod tests {
     use base64::{engine::general_purpose::STANDARD, Engine as _};
 
     use super::{
-        chunk_b64, new_marker, split_stderr, split_stdout, tail_chars, wrap_command, PilotError,
-        PilotPhase, DEFAULT_CHUNK_BYTES,
+        chunk_b64, decode_b64_stdout, new_marker, split_stderr, split_stdout, tail_chars,
+        wrap_command, PilotError, PilotPhase, DEFAULT_CHUNK_BYTES,
     };
 
     fn embedded_payload(wrapped: &str) -> &str {
@@ -418,5 +435,29 @@ mod tests {
         let second = STANDARD.decode(&chunks[1]).expect("decode second");
         assert_eq!(first.len(), DEFAULT_CHUNK_BYTES);
         assert_eq!(second.len(), 5);
+    }
+
+    #[test]
+    fn decode_b64_stdout_strips_whitespace_and_rejects_garbage() {
+        let raw: Vec<u8> = (0..=255_u8).collect();
+        let encoded = STANDARD.encode(&raw);
+        // Device-side `base64` wraps lines; blank lines and mixed
+        // whitespace must not corrupt the payload.
+        let mut wrapped = String::new();
+        for (index, ch) in encoded.chars().enumerate() {
+            if index > 0 && index % 17 == 0 {
+                wrapped.push('\n');
+            }
+            if index % 29 == 0 {
+                wrapped.push(' ');
+            }
+            wrapped.push(ch);
+        }
+        wrapped.push_str("\r\n\t");
+        assert_eq!(decode_b64_stdout(wrapped.as_bytes()).expect("decode"), raw);
+        assert_eq!(decode_b64_stdout(b" \n\t").expect("empty"), Vec::<u8>::new());
+        assert_eq!(decode_b64_stdout(b"").expect("empty input"), Vec::<u8>::new());
+        assert!(decode_b64_stdout(b"not!base64!").is_err());
+        assert!(decode_b64_stdout(b"a").is_err());
     }
 }

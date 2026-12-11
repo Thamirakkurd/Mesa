@@ -393,8 +393,9 @@ fn kill_group(pid: Option<u32>) {
 /// recording such as `screenrecord` can finalize its file instead of being
 /// destroyed by SIGKILL); `work` then gets [`INTERRUPT_GRACE`] to return its
 /// real result. Only a child that ignores SIGINT is SIGKILLed, and the call
-/// then reports [`CANCELLED`]. Section 4's burst capture drives its
-/// screenrecord stop through this helper.
+/// then reports [`CANCELLED`]. Burst capture stops its recorder device-side
+/// (`kill -INT $p` in the burst script); this helper remains the host-side
+/// backstop for per-call runners.
 pub async fn run_until_interrupt<F, T>(
     work: F,
     pid: Option<u32>,
@@ -506,12 +507,23 @@ pub async fn check_shizuku_status(
         status.message = err;
         return status;
     }
-    match runner.run_shell("id", cancel).await {
-        Ok(output) => classify(&output, &mut status),
-        Err(err) => {
-            status.state = ShizukuState::NotRunning;
-            status.message = err;
+    // Warm-up first when the runner supports it (the persistent shell):
+    // a successful warm both classifies Connected and leaves the shell
+    // live for background commands. Runners without warming fall back to
+    // the plain `id` probe through the same trait.
+    match runner.warm_up(cancel).await {
+        Ok(uid) => {
+            status.state = ShizukuState::Connected;
+            status.uid = uid;
+            status.message = format!("uid={uid}");
         }
+        Err(_) => match runner.run_shell("id", cancel).await {
+            Ok(output) => classify(&output, &mut status),
+            Err(err) => {
+                status.state = ShizukuState::NotRunning;
+                status.message = err;
+            }
+        },
     }
     status
 }

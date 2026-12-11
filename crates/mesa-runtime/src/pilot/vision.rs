@@ -1,7 +1,9 @@
 //! Screenshot capture, Rust-side downscaling and JPEG/base64 staging.
 //!
-//! `screencap -p` runs through `rish` on the Android host; the daemon decodes
-//! the PNG with the pure-Rust `image` crate, downscales proportionally and
+//! `screencap -p` runs through the serialized pilot service on the Android
+//! host into a shell-owned tmp PNG, which is base64-framed back over the
+//! persistent shell and always removed device-side; the daemon decodes the
+//! PNG with the pure-Rust `image` crate, downscales proportionally and
 //! stages a compact JPEG under `<data_dir>/pilot/screenshots/` so multimodal
 //! models receive a small, directly readable image.
 
@@ -10,9 +12,9 @@ use std::path::{Path, PathBuf};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use image::{codecs::jpeg::JpegEncoder, imageops::FilterType, ExtendedColorType, ImageFormat};
 use mesa_core::now_ms;
-use tokio_util::sync::CancellationToken;
 
-use super::rish::RishRunner;
+use super::framing::{decode_b64_stdout, new_marker};
+use super::{PilotCall, PilotService, CAPTURE_TIMEOUT};
 
 /// Width used when the caller does not ask for a specific one.
 pub const DEFAULT_MAX_WIDTH: u32 = 720;
@@ -68,27 +70,47 @@ pub fn scaled_size(width: u32, height: u32, max_width: u32) -> (u32, u32) {
     (max_width, (scaled_height as u32).max(1))
 }
 
-/// Capture a screenshot through `rish` on the Android host.
+/// Host command capturing one PNG to `tmp`, base64-framing it back over
+/// the shell stdout and always removing the tmp file; the capture's exit
+/// code is preserved as the command's exit code.
+///
+/// Binary PNG bytes never travel raw over the control channel: the device
+/// `base64` output is decoded in Rust by [`decode_b64_stdout`].
+pub fn screencap_command(display_id: Option<u32>, tmp: &str) -> String {
+    let capture = match display_id {
+        Some(id) => format!("screencap -d {id} -p {tmp}"),
+        None => format!("screencap -p {tmp}"),
+    };
+    format!("{capture} && base64 {tmp}; rc=$?; rm -f {tmp}; exit $rc")
+}
+
+/// Capture a screenshot through the serialized pilot service.
+///
+/// Runs under `rish_lock` via [`PilotService::run_with_timeout`], so a
+/// capture can never overlap (or be overlapped by) another host command.
 pub async fn capture_screenshot(
-    runner: &dyn RishRunner,
-    cancel: &CancellationToken,
-    screenshots_dir: &Path,
+    service: &PilotService,
+    call: &PilotCall,
     display_id: Option<u32>,
     max_width: Option<u32>,
     quality: Option<u8>,
 ) -> Result<Screenshot, String> {
-    let command = match display_id {
-        Some(id) => format!("screencap -d {id} -p"),
-        None => "screencap -p".to_owned(),
-    };
-    let output = runner.run_shell(&command, cancel).await?;
+    let marker = new_marker();
+    let tmp = format!("/data/local/tmp/mesa_pilot_{marker}.png");
+    let command = screencap_command(display_id, &tmp);
+    let output = service.run_with_timeout(call, &command, CAPTURE_TIMEOUT).await?;
     if !output.ok() {
-        return Err(format!("screencap failed: {}", output.combined()));
+        return Err(format!(
+            "screencap failed (exit {}): {}",
+            output.code,
+            output.combined()
+        ));
     }
-    if output.stdout.is_empty() {
+    let png = decode_b64_stdout(&output.stdout)?;
+    if png.is_empty() {
         return Err("screencap returned no image data".to_owned());
     }
-    encode_screenshot(&output.stdout, screenshots_dir, max_width, quality)
+    encode_screenshot(&png, &service.screenshot_dir(), max_width, quality)
 }
 
 /// Decode a PNG, downscale it and stage a compact JPEG.
@@ -144,8 +166,8 @@ mod tests {
     use tempfile::tempdir;
 
     use super::{
-        clamp_max_width, clamp_quality, encode_screenshot, scaled_size, screenshot_width,
-        HIGH_RES_MAX_WIDTH, JPEG_QUALITY,
+        clamp_max_width, clamp_quality, encode_screenshot, scaled_size, screencap_command,
+        screenshot_width, HIGH_RES_MAX_WIDTH, JPEG_QUALITY,
     };
 
     fn png_bytes(width: u32, height: u32) -> Vec<u8> {
@@ -212,6 +234,19 @@ mod tests {
         assert_eq!(screenshot_width(Some(400), true), 1440);
         assert_eq!(screenshot_width(Some(400), false), 400);
         assert_eq!(screenshot_width(None, false), 720);
+    }
+
+    #[test]
+    fn screencap_command_frames_png_as_base64_and_always_cleans_up() {
+        let tmp = "/data/local/tmp/mesa_pilot_deadbeef.png";
+        assert_eq!(
+            screencap_command(None, tmp),
+            format!("screencap -p {tmp} && base64 {tmp}; rc=$?; rm -f {tmp}; exit $rc")
+        );
+        assert_eq!(
+            screencap_command(Some(2), tmp),
+            format!("screencap -d 2 -p {tmp} && base64 {tmp}; rc=$?; rm -f {tmp}; exit $rc")
+        );
     }
 
     #[test]

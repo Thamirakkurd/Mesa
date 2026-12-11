@@ -22,7 +22,7 @@ pub mod ui_tree;
 pub mod vision;
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -47,6 +47,12 @@ pub type HostRequestSink = Arc<dyn Fn(&str, &str) + Send + Sync>;
 pub const CAPTURE_HIDE_DELAY: Duration = Duration::from_millis(120);
 /// Timeout for the best-effort automatic return-to-Mesa command.
 pub const AUTO_RETURN_TIMEOUT: Duration = Duration::from_secs(5);
+/// `return_to_mesa` fast path: how long it waits for a free `rish_lock`
+/// before cancelling the stuck holder to claim priority.
+const RETURN_LOCK_WAIT: Duration = Duration::from_millis(1500);
+/// `return_to_mesa` after cancelling the holder: how long it then waits
+/// for the lock before falling back to a fresh per-call runner.
+const RETURN_LOCK_WAIT_AFTER_STOP: Duration = Duration::from_secs(3);
 
 /// App-private state for the Android host automation plane.
 pub struct PilotService {
@@ -61,6 +67,13 @@ pub struct PilotService {
     cancel: Mutex<CancellationToken>,
     /// Number of MCP tool calls currently executing.
     active_calls: AtomicU32,
+    /// Whether the persistent shell has been warmed (`uid` verified).
+    ///
+    /// Set only by a successful warm-up; the first tool call retries
+    /// warming while this stays false, and `launch_app` warms explicitly.
+    warmed: AtomicBool,
+    /// `uid` proven by the successful warm-up (valid once `warmed`).
+    warmed_uid: AtomicU32,
     /// Latest parsed `ui_snapshot`, used to resolve `tap(ref_id)`.
     snapshot: Mutex<Option<Vec<UiElement>>>,
     status: Mutex<ShizukuStatus>,
@@ -102,8 +115,13 @@ struct LeftMesaState {
 
 impl PilotService {
     /// Service with the real Android host runner under `data_dir`.
+    ///
+    /// The production runner is the persistent `rish` shell, so `launch_app`
+    /// can warm it while Mesa is still foregrounded and every later command
+    /// (including after Mesa backgrounds) reuses the connected shell.
     pub fn new(data_dir: &Path, app_id: &str) -> Self {
-        let runner: Arc<dyn RishRunner> = Arc::new(HostRishRunner::new(rish::rish_path(data_dir)));
+        let runner: Arc<dyn RishRunner> =
+            Arc::new(persistent::PersistentRishRunner::new(rish::rish_path(data_dir)));
         Self::with_runner(data_dir, app_id, runner)
     }
 
@@ -120,6 +138,8 @@ impl PilotService {
             rish_lock: tokio::sync::Mutex::new(()),
             cancel: Mutex::new(CancellationToken::new()),
             active_calls: AtomicU32::new(0),
+            warmed: AtomicBool::new(false),
+            warmed_uid: AtomicU32::new(0),
             snapshot: Mutex::new(None),
             status: Mutex::new(status),
             github_token: Mutex::new(String::new()),
@@ -379,32 +399,160 @@ impl PilotService {
         any
     }
 
-    /// Best-effort `return_to_mesa` through `rish` (5s at the call site).
+    /// Priority `return_to_mesa`: bring Mesa back even when a stuck call
+    /// holds the serialized slot, bounded by `timeout` end to end.
     ///
-    /// Goes through the serialized runner like every other host command and
-    /// reports whether the command ran to completion; failures are the
-    /// caller's to log, never a reason to fail a turn.
-    pub async fn return_to_mesa(self: &Arc<Self>, timeout: Duration) -> bool {
+    /// Waits briefly for `rish_lock`; when it stays busy, cancels the
+    /// stuck holder via [`Self::stop_active`] (the persistent runner
+    /// kills and respawns its shell, releasing the lock) and waits again.
+    /// A still-failing persistent exec — or a lock that never frees —
+    /// falls back once to a fresh per-call [`HostRishRunner`], which needs
+    /// no slot at all. On success returns the command's rendered output;
+    /// failures are the caller's to log, never a reason to fail a turn
+    /// (except the explicit `return_to_mesa` tool call, which surfaces
+    /// the same text as its tool error).
+    pub async fn return_to_mesa(self: &Arc<Self>, timeout: Duration) -> Result<String, String> {
         if !self.status().state.connected() {
-            return false;
+            return Err("mesa-pilot return_to_mesa skipped: Shizuku is not connected".to_owned());
         }
-        let call = self.begin_call();
         let command = apps::return_to_mesa_command(&self.app_id());
-        self.run_with_timeout(&call, &command, timeout)
-            .await
-            .is_ok()
+        let priority = self.return_priority(&command, timeout);
+        tokio::time::timeout(timeout, priority).await.map_err(|_| {
+            format!(
+                "mesa-pilot return_to_mesa timed out after {}ms",
+                timeout.as_millis()
+            )
+        })?
+    }
+
+    /// The priority claim behind [`Self::return_to_mesa`], without the
+    /// outer whole-call deadline (the caller applies it).
+    async fn return_priority(
+        self: &Arc<Self>,
+        command: &str,
+        timeout: Duration,
+    ) -> Result<String, String> {
+        let held = match tokio::time::timeout(RETURN_LOCK_WAIT, self.rish_lock.lock()).await {
+            Ok(guard) => Some(guard),
+            Err(_) => {
+                // Priority: cancel the stuck holder so its runner kills
+                // and respawns the shell and releases `rish_lock`.
+                self.stop_active();
+                tokio::time::timeout(RETURN_LOCK_WAIT_AFTER_STOP, self.rish_lock.lock())
+                    .await
+                    .ok()
+            }
+        };
+        // Begun only after any stop, so this call never inherits the
+        // just-cancelled holder token.
+        let call = self.begin_call();
+        if let Some(guard) = held {
+            // The guard drops at the block end so the fallback attempt
+            // below never queues other calls behind the lock.
+            let primary = {
+                let _guard = guard;
+                self.runner.run_shell_timeout(command, timeout, &call.token).await
+            };
+            return match primary {
+                Ok(output) => Ok(render_return_output(&output)),
+                Err(err) => {
+                    let mapped = self.map_runner_error(err);
+                    self.return_fallback(command, timeout, &call.token, mapped).await
+                }
+            };
+        }
+        // The lock stayed busy even after cancelling the holder: the
+        // fresh per-call runner needs no slot, so Mesa still comes back.
+        self.return_fallback(
+            command,
+            timeout,
+            &call.token,
+            "mesa-pilot return_to_mesa: rish lock stayed busy after cancelling the active call"
+                .to_owned(),
+        )
+        .await
+    }
+
+    /// One fresh per-call attempt at the return command (idempotent
+    /// `am start`), used when the persistent slot cannot serve it.
+    async fn return_fallback(
+        &self,
+        command: &str,
+        timeout: Duration,
+        token: &CancellationToken,
+        primary_err: String,
+    ) -> Result<String, String> {
+        let fallback = HostRishRunner::new(rish::rish_path(&self.data_dir));
+        match fallback.run_shell_timeout(command, timeout, token).await {
+            Ok(output) => Ok(render_return_output(&output)),
+            Err(fallback_err) => Err(format!("{primary_err}; fallback failed: {fallback_err}")),
+        }
     }
 
     /// Consume the left-Mesa record and run the return command exactly
     /// once for it. Returns whether a record was consumed. When Shizuku is
     /// not connected the record is still consumed (the session clears the
-    /// host notification either way) but no command runs.
+    /// host notification either way) but no command runs; the failure is
+    /// logged, never surfaced as a turn error.
     pub async fn auto_return_to_mesa(self: &Arc<Self>, timeout: Duration) -> bool {
         if !self.take_left_mesa() {
             return false;
         }
-        self.return_to_mesa(timeout).await;
+        if let Err(err) = self.return_to_mesa(timeout).await {
+            log::warn!("auto return_to_mesa failed: {err}");
+        }
         true
+    }
+
+    /// Warm the persistent `rish` shell now, while Mesa is foregrounded,
+    /// and return the verified `uid` (`2000` on device).
+    ///
+    /// Takes `rish_lock` so warming never overlaps a tool command. Call
+    /// sites that already hold the lock use [`Self::warm_locked`]. A
+    /// per-call runner that cannot warm reports `warm-up unsupported`;
+    /// callers treat that as best-effort and run their command anyway.
+    pub async fn warm_up(self: &Arc<Self>) -> Result<u32, String> {
+        let call = self.begin_call();
+        let _guard = self.rish_lock.lock().await;
+        self.warm_locked(&call).await
+    }
+
+    /// [`Self::warm_up`] with `rish_lock` already held by the caller.
+    async fn warm_locked(&self, call: &PilotCall) -> Result<u32, String> {
+        if self.warmed.load(Ordering::SeqCst) {
+            return Ok(self.warmed_uid.load(Ordering::SeqCst));
+        }
+        match self.runner.warm_up(&call.token).await {
+            Ok(uid) => {
+                self.warmed_uid.store(uid, Ordering::SeqCst);
+                self.warmed.store(true, Ordering::SeqCst);
+                Ok(uid)
+            }
+            Err(err) => Err(err),
+        }
+    }
+
+    /// Best-effort warming before a tool command: first call warms the
+    /// shell under the already-held lock; later calls are a flag check.
+    /// Warming failure never blocks the command itself (the persistent
+    /// runner warms again inside its own exec), it is only logged.
+    async fn ensure_warmed(&self, call: &PilotCall) {
+        if self.warmed.load(Ordering::SeqCst) {
+            return;
+        }
+        if let Err(err) = self.warm_locked(call).await {
+            log::debug!("mesa-pilot warm-up skipped for now: {err}");
+        }
+    }
+
+    /// Map a runner failure for tool results: a structured
+    /// [`framing::PilotError::render`] text passes through unchanged,
+    /// otherwise the runner's latest rendered failure wins when known.
+    fn map_runner_error(&self, err: String) -> String {
+        if err.starts_with("mesa-pilot ") {
+            return err;
+        }
+        self.runner.last_error().unwrap_or(err)
     }
 
     /// Hide the pilot progress overlay for the duration of a capture.
@@ -452,11 +600,18 @@ impl PilotService {
     ///
     /// Every `rish` call made on behalf of a tool takes `rish_lock` for its
     /// whole lifetime, so two concurrent tool calls never overlap on the
-    /// Android host. Provisioning and status probes call the runner directly
-    /// (single-flight by construction) and bypass the lock.
+    /// Android host; the first such call also warms the persistent shell
+    /// under the same lock. Provisioning and status probes call the runner
+    /// directly (single-flight by construction) and bypass the lock.
+    /// Runner failures map through [`Self::map_runner_error`] so tool
+    /// results carry the structured `PilotError::render()` text unchanged.
     pub async fn run(&self, call: &PilotCall, command: &str) -> Result<RishOutput, String> {
         let _guard = self.rish_lock.lock().await;
-        self.runner.run_shell(command, &call.token).await
+        self.ensure_warmed(call).await;
+        self.runner
+            .run_shell(command, &call.token)
+            .await
+            .map_err(|err| self.map_runner_error(err))
     }
 
     /// Run one command with an explicit per-call timeout, serialized.
@@ -467,9 +622,11 @@ impl PilotService {
         timeout: Duration,
     ) -> Result<RishOutput, String> {
         let _guard = self.rish_lock.lock().await;
+        self.ensure_warmed(call).await;
         self.runner
             .run_shell_timeout(command, timeout, &call.token)
             .await
+            .map_err(|err| self.map_runner_error(err))
     }
 
     /// Run one command with `stdin` bytes piped through, serialized.
@@ -481,9 +638,11 @@ impl PilotService {
         timeout: Duration,
     ) -> Result<RishOutput, String> {
         let _guard = self.rish_lock.lock().await;
+        self.ensure_warmed(call).await;
         self.runner
             .run_shell_stdin(command, stdin, timeout, &call.token)
             .await
+            .map_err(|err| self.map_runner_error(err))
     }
 
     /// Provision the DEX in Rust (download when absent), then probe `uid`.
@@ -499,6 +658,13 @@ impl PilotService {
         )
         .await;
         self.set_status(status.clone());
+        if status.state.connected() {
+            // Warm the persistent shell while foregrounded (best-effort:
+            // the probe already proved the runner answers `id`).
+            if let Err(err) = self.warm_up().await {
+                log::debug!("mesa-pilot warm-up after provision probe skipped: {err}");
+            }
+        }
         status
     }
 
@@ -539,6 +705,11 @@ impl PilotService {
         )
         .await;
         self.set_status(status.clone());
+        if status.state.connected() {
+            if let Err(err) = self.warm_up().await {
+                log::debug!("mesa-pilot warm-up after status probe skipped: {err}");
+            }
+        }
         status
     }
 }
@@ -562,11 +733,23 @@ impl Drop for PilotCall {
     }
 }
 
+/// Rendered `return_to_mesa` output: combined text, or the exit code
+/// when the command printed nothing.
+fn render_return_output(output: &RishOutput) -> String {
+    let text = output.combined();
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        format!("exit {}", output.code)
+    } else {
+        trimmed.to_owned()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use tempfile::tempdir;
     use tokio_util::sync::CancellationToken;
@@ -609,15 +792,29 @@ mod tests {
         assert!(!next.token.is_cancelled());
     }
 
+    /// Base64 of a tiny valid PNG, as device-side `base64` would print it
+    /// on stdout for a `screencap` capture command.
+    fn tiny_png_b64_stdout() -> Vec<u8> {
+        use base64::{engine::general_purpose::STANDARD, Engine as _};
+        use image::{codecs::png::PngEncoder, ExtendedColorType, ImageEncoder, RgbImage};
+        let buffer = RgbImage::from_pixel(8, 8, image::Rgb([10, 20, 30]));
+        let mut png: Vec<u8> = Vec::new();
+        PngEncoder::new(&mut png)
+            .write_image(buffer.as_raw(), 8, 8, ExtendedColorType::Rgb8)
+            .expect("png encodes");
+        STANDARD.encode(&png).into_bytes()
+    }
+
     struct OverlapRunner {
         in_flight: AtomicBool,
         overlapped: AtomicBool,
+        png_b64: Vec<u8>,
     }
 
     impl RishRunner for OverlapRunner {
         fn run_shell<'a>(
             &'a self,
-            _cmd: &'a str,
+            cmd: &'a str,
             _cancel: &'a CancellationToken,
         ) -> RishFuture<'a> {
             Box::pin(async move {
@@ -626,9 +823,14 @@ mod tests {
                 }
                 tokio::time::sleep(Duration::from_millis(60)).await;
                 self.in_flight.store(false, Ordering::SeqCst);
+                let stdout = if cmd.contains("screencap") {
+                    self.png_b64.clone()
+                } else {
+                    b"ok".to_vec()
+                };
                 Ok(RishOutput {
                     code: 0,
-                    stdout: b"ok".to_vec(),
+                    stdout,
                     stderr: String::new(),
                 })
             })
@@ -641,6 +843,7 @@ mod tests {
         let runner = Arc::new(OverlapRunner {
             in_flight: AtomicBool::new(false),
             overlapped: AtomicBool::new(false),
+            png_b64: tiny_png_b64_stdout(),
         });
         let service = Arc::new(PilotService::with_runner(
             dir.path(),
@@ -649,14 +852,23 @@ mod tests {
         ));
         let first_call = service.begin_call();
         let second_call = service.begin_call();
+        let third_call = service.begin_call();
         let first_service = Arc::clone(&service);
         let first = tokio::spawn(async move { first_service.run(&first_call, "first").await });
         let second_service = Arc::clone(&service);
         let second = tokio::spawn(async move { second_service.run(&second_call, "second").await });
+        // A screenshot capture must serialize on the same `rish_lock`:
+        // going through the raw runner would trip the overlap detector.
+        let third_service = Arc::clone(&service);
+        let third = tokio::spawn(async move {
+            super::vision::capture_screenshot(&third_service, &third_call, None, None, None).await
+        });
         let first_output = first.await.expect("first task").expect("first call");
         let second_output = second.await.expect("second task").expect("second call");
+        let shot = third.await.expect("third task").expect("screenshot capture");
         assert_eq!(first_output.stdout_text(), "ok");
         assert_eq!(second_output.stdout_text(), "ok");
+        assert_eq!((shot.width, shot.height), (8, 8));
         assert!(
             !runner.overlapped.load(Ordering::SeqCst),
             "two rish calls ran at the same time"
@@ -891,5 +1103,68 @@ mod tests {
         assert!(service.auto_return_to_mesa(Duration::from_secs(5)).await);
         assert!(!service.pilot_left_mesa());
         assert!(runner.calls.lock().expect("calls").is_empty());
+    }
+
+    struct SleepyRunner {
+        entered: AtomicBool,
+    }
+
+    impl RishRunner for SleepyRunner {
+        fn run_shell<'a>(
+            &'a self,
+            cmd: &'a str,
+            cancel: &'a CancellationToken,
+        ) -> RishFuture<'a> {
+            Box::pin(async move {
+                if cmd.contains("sleep") {
+                    self.entered.store(true, Ordering::SeqCst);
+                    cancel.cancelled().await;
+                    return Err("stopped".to_owned());
+                }
+                Ok(RishOutput {
+                    code: 0,
+                    stdout: b"returned\n".to_vec(),
+                    stderr: String::new(),
+                })
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn return_to_mesa_cancels_a_stuck_holder_and_still_runs() {
+        let dir = tempdir().expect("tempdir");
+        let runner = Arc::new(SleepyRunner {
+            entered: AtomicBool::new(false),
+        });
+        let service = Arc::new(PilotService::with_runner(
+            dir.path(),
+            DEFAULT_APP_ID,
+            runner.clone(),
+        ));
+        service.set_status(connected_status());
+        let holder_call = service.begin_call();
+        let holder_service = Arc::clone(&service);
+        let holder =
+            tokio::spawn(async move { holder_service.run(&holder_call, "sleep 30").await });
+        for _ in 0..200 {
+            if runner.entered.load(Ordering::SeqCst) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(runner.entered.load(Ordering::SeqCst), "holder never ran");
+        let started = Instant::now();
+        let text = service
+            .return_to_mesa(Duration::from_secs(10))
+            .await
+            .expect("priority return succeeds");
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "priority return took {:?}",
+            started.elapsed()
+        );
+        assert_eq!(text, "returned");
+        let holder_err = holder.await.expect("holder task").expect_err("stuck holder cancelled");
+        assert_eq!(holder_err, "stopped");
     }
 }

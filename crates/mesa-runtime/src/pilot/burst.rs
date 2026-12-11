@@ -1,17 +1,19 @@
 //! `capture_burst`: up to 4 FPS screen recording, static-frame dedup and
 //! timestamped 2×2 JPEG contact sheets.
 //!
-//! The primary path records through Shizuku `screenrecord` (stopped with
-//! SIGINT via [`rish::run_until_interrupt`] plus a host-side
-//! `kill -INT $(pidof screenrecord)`; never SIGKILL), pulls the MP4 back over
-//! `rish` stdout and extracts frames with PRoot `ffmpeg` through
+//! The primary path runs one device-side script through the serialized
+//! pilot service: `screenrecord` backgrounds, the optional trigger fires
+//! ~150ms in, and the recorder is stopped with SIGINT (`kill -INT $p`;
+//! never SIGKILL) so it finalizes the MP4. The MP4 is then base64-framed
+//! back over the persistent shell (and always removed device-side) and
+//! frames are extracted with PRoot `ffmpeg` through
 //! `provider::tools::run_guest`. When `screenrecord`, `ffmpeg` or the guest
-//! workspace is unavailable a timed `screencap -p` loop at `1/fps` takes over.
-//! Kept frames are deduplicated on 32×32 grayscale thumbnails and, for the
-//! default `grid` layout, stitched four at a time into one JPEG per sheet.
+//! workspace is unavailable a timed per-frame `screencap` capture at `1/fps`
+//! takes over, each frame fetched the same base64 way. Kept frames are
+//! deduplicated on 32×32 grayscale thumbnails and, for the default `grid`
+//! layout, stitched four at a time into one JPEG per sheet.
 
 use std::path::Path;
-use std::sync::Arc;
 use std::time::Duration;
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
@@ -20,13 +22,13 @@ use image::imageops::{self, FilterType};
 use image::{DynamicImage, ExtendedColorType, ImageFormat, Rgb, RgbImage};
 use mesa_core::now_ms;
 use serde_json::Value;
-use tokio_util::sync::CancellationToken;
 
+use super::framing::{decode_b64_stdout, new_marker};
 use super::input;
-use super::rish::{self, RishOutput, RishRunner};
+use super::rish::{self, RishOutput};
 use super::ui_tree::UiElement;
 use super::vision;
-use super::{PilotCall, PilotService};
+use super::{PilotCall, PilotService, CAPTURE_TIMEOUT};
 use crate::provider::tools::{run_guest, ToolWorkspace};
 
 /// Slowest accepted burst frame rate.
@@ -388,12 +390,41 @@ pub fn contact_sheets(frames: &[BurstFrame]) -> Vec<Vec<u8>> {
     sheets
 }
 
-/// Host `screenrecord` command for one burst.
-pub fn record_command(time_limit_sec: u32, width: u32, height: u32) -> String {
+/// Host `screenrecord` command for one burst, writing to `path`.
+pub fn record_command(time_limit_sec: u32, width: u32, height: u32, path: &str) -> String {
     format!(
         "screenrecord --time-limit {time_limit_sec} --bit-rate {BURST_BITRATE} \
-         --size {width}x{height} {HOST_BURST_PATH}"
+         --size {width}x{height} {path}"
     )
+}
+
+/// The one device-side burst script: record in the background, fire the
+/// trigger ~150ms in, then SIGINT the recorder (`kill -INT $p`, never
+/// SIGKILL) so the MP4 finalizes, and wait for it to exit. Runs as a
+/// single command through the serialized pilot service — no concurrent
+/// host spawns.
+pub fn burst_script(
+    duration_sec: f32,
+    size: (u32, u32),
+    trigger: &[String],
+    tmp: &str,
+) -> String {
+    let duration = clamp_duration(duration_sec);
+    let limit = duration.ceil().max(1.0) as u32;
+    let record = record_command(limit, size.0, size.1, tmp);
+    let mut script = format!("{record} & p=$!; sleep {:.2}; ", TRIGGER_DELAY.as_secs_f32());
+    for command in trigger {
+        script.push_str(command);
+        script.push_str("; ");
+    }
+    script.push_str(&format!("sleep {duration:.2}; kill -INT $p; wait $p"));
+    script
+}
+
+/// Host command fetching one recorded MP4 back as base64 stdout and
+/// always removing the tmp file; the fetch exit code is preserved.
+pub fn burst_fetch_command(tmp: &str) -> String {
+    format!("base64 {tmp}; rc=$?; rm -f {tmp}; exit $rc")
 }
 
 /// Guest `ffmpeg` command extracting frames at `fps` scaled to `width`.
@@ -442,11 +473,11 @@ fn record_timeout(duration_sec: f32) -> Duration {
 
 /// Display size from `wm size`, scaled to the requested max width.
 async fn scaled_display_size(
-    runner: &Arc<dyn RishRunner>,
-    token: &CancellationToken,
+    service: &PilotService,
+    call: &PilotCall,
     max_width: u32,
 ) -> (u32, u32) {
-    let native = match runner.run_shell("wm size", token).await {
+    let native = match service.run(call, "wm size").await {
         Ok(output) => parse_display_size(&output.stdout_text()),
         Err(_) => None,
     };
@@ -454,46 +485,18 @@ async fn scaled_display_size(
     vision::scaled_size(width, height, vision::clamp_max_width(max_width))
 }
 
-/// Record one MP4 through `screenrecord`, firing the trigger ~150ms in and
-/// stopping with SIGINT once the duration elapses.
+/// Record one MP4 to `tmp` through the single device-side burst script
+/// (trigger fired ~150ms in, recorder stopped with SIGINT, never SIGKILL).
 async fn record_video(
-    runner: &Arc<dyn RishRunner>,
-    token: &CancellationToken,
+    service: &PilotService,
+    call: &PilotCall,
     params: &BurstParams,
     size: (u32, u32),
     trigger: &[String],
+    tmp: &str,
 ) -> Result<RishOutput, String> {
-    let limit = params.duration_sec.ceil().max(1.0) as u32;
-    let command = record_command(limit, size.0, size.1);
-    let stop = CancellationToken::new();
-    let timer_stop = stop.clone();
-    let timer_runner = Arc::clone(runner);
-    let timer_token = token.clone();
-    let duration = Duration::from_secs_f32(params.duration_sec);
-    tokio::spawn(async move {
-        tokio::time::sleep(duration).await;
-        // SIGINT the recorder so it finalizes the MP4 (never SIGKILL); the
-        // trait exposes no child pid, so run_until_interrupt's own SIGINT
-        // stays a no-op backstop behind `--time-limit` and this host kill.
-        rish::kill_group_signal(None, libc::SIGINT);
-        let _ = timer_runner.run_shell(SIGINT_COMMAND, &timer_token).await;
-        timer_stop.cancel();
-    });
-    let trigger_runner = Arc::clone(runner);
-    let trigger_token = token.clone();
-    let trigger_owned = trigger.to_vec();
-    let trigger_fut = async move {
-        tokio::time::sleep(TRIGGER_DELAY).await;
-        for command in &trigger_owned {
-            let _ = trigger_runner.run_shell(command, &trigger_token).await;
-        }
-    };
-    let record_fut = runner.run_shell_timeout(&command, record_timeout(params.duration_sec), token);
-    let (_, record) = tokio::join!(
-        trigger_fut,
-        rish::run_until_interrupt(record_fut, None, &stop)
-    );
-    record
+    let script = burst_script(params.duration_sec, size, trigger, tmp);
+    service.run_with_timeout(call, &script, record_timeout(params.duration_sec)).await
 }
 
 /// Remove the guest-side burst MP4 and extracted PNGs (best effort).
@@ -560,17 +563,19 @@ fn frames_from_mp4(
     }
 }
 
-/// Pull the recorded MP4 back over `rish` stdout and extract its frames.
+/// Pull the recorded MP4 back base64-framed over the persistent shell and
+/// extract its frames.
 async fn recorded_frames(
     service: &PilotService,
-    token: &CancellationToken,
+    call: &PilotCall,
     workspace: Option<&ToolWorkspace>,
     params: &BurstParams,
     size: (u32, u32),
     trigger: &[String],
 ) -> Result<Vec<BurstFrame>, String> {
-    let runner = service.runner();
-    let record = record_video(&runner, token, params, size, trigger).await?;
+    let marker = new_marker();
+    let tmp = format!("/data/local/tmp/mesa_pilot_{marker}.mp4");
+    let record = record_video(service, call, params, size, trigger, &tmp).await?;
     if !record.ok() {
         return Err(format!(
             "screenrecord failed (exit {}): {}",
@@ -578,13 +583,16 @@ async fn recorded_frames(
             record.combined().trim()
         ));
     }
-    let cat = runner
-        .run_shell(&format!("cat {HOST_BURST_PATH}"), token)
-        .await?;
-    let _ = runner
-        .run_shell(&format!("rm -f {HOST_BURST_PATH}"), token)
-        .await;
-    if !cat.ok() || cat.stdout.is_empty() {
+    let fetch = service.run(call, &burst_fetch_command(&tmp)).await?;
+    if !fetch.ok() {
+        return Err(format!(
+            "screenrecord fetch failed (exit {}): {}",
+            fetch.code,
+            fetch.combined().trim()
+        ));
+    }
+    let mp4 = decode_b64_stdout(&fetch.stdout)?;
+    if mp4.is_empty() {
         return Err("screenrecord produced no video data".to_owned());
     }
     let Some(workspace) = workspace else {
@@ -592,7 +600,6 @@ async fn recorded_frames(
     };
     let data_dir = service.data_dir().to_path_buf();
     let workspace = workspace.clone();
-    let mp4 = cat.stdout;
     let width = size.0;
     let params = params.clone();
     let joined = tokio::task::spawn_blocking(move || {
@@ -605,32 +612,37 @@ async fn recorded_frames(
     }
 }
 
-/// Fallback capture: a timed `screencap -p` loop at `1/fps`.
+/// Fallback capture: a timed per-frame `screencap` loop at `1/fps`, each
+/// frame base64-framed back over the persistent shell like a screenshot.
 async fn screencap_frames(
     service: &PilotService,
-    token: &CancellationToken,
+    call: &PilotCall,
     params: &BurstParams,
 ) -> Result<Vec<BurstFrame>, String> {
-    let runner = service.runner();
     let timestamps = frame_timestamps(params.fps, params.duration_sec);
     let total = timestamps.len() as u32;
     let interval = Duration::from_secs_f32(1.0 / clamp_fps(params.fps));
     let mut frames: Vec<BurstFrame> = Vec::new();
     for (index, ts) in timestamps.iter().enumerate() {
-        if token.is_cancelled() {
+        if call.token.is_cancelled() {
             return Err(rish::CANCELLED.to_owned());
         }
-        let output = runner.run_shell("screencap -p", token).await?;
+        let marker = new_marker();
+        let tmp = format!("/data/local/tmp/mesa_pilot_{marker}.png");
+        let command = vision::screencap_command(None, &tmp);
+        let output = service.run_with_timeout(call, &command, CAPTURE_TIMEOUT).await?;
         if output.ok() {
-            if let Some(frame) = decode_frame(&output.stdout, params.max_width, *ts) {
-                frames.push(frame);
+            if let Ok(png) = decode_b64_stdout(&output.stdout) {
+                if let Some(frame) = decode_frame(&png, params.max_width, *ts) {
+                    frames.push(frame);
+                }
             }
         }
         burst_progress(service, params, index as u32 + 1, total);
         if index + 1 < timestamps.len() {
             tokio::select! {
                 biased;
-                _ = token.cancelled() => return Err(rish::CANCELLED.to_owned()),
+                _ = call.token.cancelled() => return Err(rish::CANCELLED.to_owned()),
                 _ = tokio::time::sleep(interval) => {}
             }
         }
@@ -712,16 +724,14 @@ async fn capture_burst_run(
     params: &BurstParams,
     trigger: &[String],
 ) -> Result<BurstResult, String> {
-    let runner = service.runner();
-    let size = scaled_display_size(&runner, &call.token, params.max_width).await;
-    let frames = match recorded_frames(service, &call.token, workspace, params, size, trigger).await
-    {
+    let size = scaled_display_size(service, call, params.max_width).await;
+    let frames = match recorded_frames(service, call, workspace, params, size, trigger).await {
         Ok(frames) => {
             let total = frame_timestamps(params.fps, params.duration_sec).len() as u32;
             burst_progress(service, params, (frames.len() as u32).min(total), total);
             frames
         }
-        Err(_) => screencap_frames(service, &call.token, params).await?,
+        Err(_) => screencap_frames(service, call, params).await?,
     };
     let (kept, skipped) = dedup_frames(&frames, DEFAULT_DEDUP_THRESHOLD);
     let (images, paths) = stage_images(&kept, params, &service.screenshot_dir())?;
@@ -753,6 +763,7 @@ async fn capture_burst_run(
 mod tests {
     use std::sync::Arc;
 
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
     use image::codecs::png::PngEncoder;
     use image::{ExtendedColorType, ImageEncoder, ImageFormat, RgbImage};
     use serde_json::json;
@@ -760,9 +771,10 @@ mod tests {
     use tokio_util::sync::CancellationToken;
 
     use super::{
-        burst_params, clamp_duration, clamp_fps, contact_sheets, dedup_frames, ffmpeg_command,
-        format_ts, frame_jpegs, frame_timestamps, parse_display_size, record_command,
-        trigger_commands, BurstFrame, BurstParams, SIGINT_COMMAND,
+        burst_fetch_command, burst_params, burst_script, clamp_duration, clamp_fps,
+        contact_sheets, dedup_frames, ffmpeg_command, format_ts, frame_jpegs, frame_timestamps,
+        parse_display_size, record_command, trigger_commands, BurstFrame, BurstParams,
+        HOST_BURST_PATH, SIGINT_COMMAND,
     };
     use crate::pilot::rish::{RishFuture, RishOutput, RishRunner, DEFAULT_APP_ID};
     use crate::pilot::ui_tree::parse_ui_xml;
@@ -922,7 +934,7 @@ mod tests {
 
     #[test]
     fn record_and_ffmpeg_commands_match_the_spec() {
-        let record = record_command(2, 720, 1600);
+        let record = record_command(2, 720, 1600, HOST_BURST_PATH);
         assert!(record.starts_with("screenrecord --time-limit 2 --bit-rate 4000000"));
         assert!(record.contains("--size 720x1600"));
         assert!(record.contains("/data/local/tmp/mesa_burst.mp4"));
@@ -933,6 +945,39 @@ mod tests {
         assert!(ffmpeg.contains("ffmpeg -v error -i /tmp/mesa_burst.mp4"));
         assert!(ffmpeg.contains("fps=4.00,scale=720:-2"));
         assert!(ffmpeg.contains("/tmp/mesa_burst_%03d.png"));
+    }
+
+    #[test]
+    fn burst_script_is_one_device_script_with_sigint_stop() {
+        let tmp = "/data/local/tmp/mesa_pilot_marker.mp4";
+        let bare = burst_script(1.0, (720, 1600), &[], tmp);
+        assert_eq!(
+            bare,
+            format!(
+                "screenrecord --time-limit 1 --bit-rate 4000000 --size 720x1600 {tmp} \
+                 & p=$!; sleep 0.15; sleep 1.00; kill -INT $p; wait $p"
+            )
+        );
+        let triggered = burst_script(
+            2.5,
+            (1080, 2400),
+            &["input tap 10 20".to_owned(), "input keyevent 4".to_owned()],
+            tmp,
+        );
+        assert_eq!(
+            triggered,
+            format!(
+                "screenrecord --time-limit 3 --bit-rate 4000000 --size 1080x2400 {tmp} \
+                 & p=$!; sleep 0.15; input tap 10 20; input keyevent 4; \
+                 sleep 2.50; kill -INT $p; wait $p"
+            )
+        );
+        assert!(triggered.contains("kill -INT $p"));
+        assert!(!triggered.contains("kill -9"));
+        assert_eq!(
+            burst_fetch_command(tmp),
+            format!("base64 {tmp}; rc=$?; rm -f {tmp}; exit $rc")
+        );
     }
 
     #[test]
@@ -956,10 +1001,13 @@ mod tests {
             Box::pin(async move {
                 let stdout: Vec<u8> = if cmd == "wm size" {
                     b"Physical size: 1080x2400\n".to_vec()
-                } else if cmd == "screencap -p" {
-                    png
-                } else if cmd.contains("screenrecord") || cmd.contains("cat ") {
-                    b"fake-mp4-bytes".to_vec()
+                } else if cmd.contains("screenrecord") {
+                    // The single burst script: recording exits cleanly.
+                    Vec::new()
+                } else if cmd.starts_with("base64 ") {
+                    STANDARD.encode(b"fake-mp4-bytes").into_bytes()
+                } else if cmd.contains("screencap -p") {
+                    STANDARD.encode(&png).into_bytes()
                 } else {
                     b"ok".to_vec()
                 };

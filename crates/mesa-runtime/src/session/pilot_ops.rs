@@ -40,9 +40,12 @@ impl Session {
                 // spawned task so the actor never stalls on `rish`.
                 let pilot = self.shared.pilot();
                 tokio::spawn(async move {
-                    pilot
+                    if let Err(err) = pilot
                         .return_to_mesa(crate::pilot::AUTO_RETURN_TIMEOUT)
-                        .await;
+                        .await
+                    {
+                        log::warn!("return_to_mesa from the host action failed: {err}");
+                    }
                 });
             }
             _ => log::debug!("ignoring unknown pilot action from the host"),
@@ -97,9 +100,12 @@ impl Session {
         let tagged = pilot.take_left_mesa_for(gen_tag);
         let untagged = gen_tag.is_some() && pilot.take_left_mesa_for(None);
         if own_left || tagged || untagged {
-            pilot
+            if let Err(err) = pilot
                 .return_to_mesa(crate::pilot::AUTO_RETURN_TIMEOUT)
-                .await;
+                .await
+            {
+                log::warn!("auto return_to_mesa at finalize failed: {err}");
+            }
         }
         let _ = self.shared.transport.host_request("pilot_clear", "");
     }

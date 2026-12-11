@@ -5,7 +5,6 @@ use std::time::Duration;
 
 use mesa_core::new_id;
 use mesa_proto::ClientBody;
-use tokio_util::sync::CancellationToken;
 
 use super::tools_ops::guest_output;
 use super::Session;
@@ -93,14 +92,13 @@ impl Session {
     /// Capture a live Shizuku screenshot and stage it as a JPEG attachment.
     async fn capture_screen(&mut self) {
         let pilot = self.shared.pilot();
-        let token = CancellationToken::new();
-        let dir = self.shared.pilot().screenshot_dir();
+        let call = pilot.begin_call();
         // Keep the pilot pill out of the staged frame, like a pilot capture.
+        // The capture rides the serialized pilot lock like every tool call.
         pilot.begin_capture().await;
-        let shot =
-            vision::capture_screenshot(pilot.runner().as_ref(), &token, &dir, None, None, None)
-                .await;
+        let shot = vision::capture_screenshot(&pilot, &call, None, None, None).await;
         pilot.end_capture();
+        drop(call);
         let shot = match shot {
             Ok(shot) => shot,
             Err(_) => {
