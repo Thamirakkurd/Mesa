@@ -268,8 +268,8 @@ fn AttachmentStrip(items: Vec<AttachmentSummary>) -> Element {
 /// every row shares one inline editor at a time.
 #[component]
 fn QueueStrip(items: Vec<QueuedItemSummary>) -> Element {
-    let mut editing = use_signal(|| None::<String>);
-    let mut edit_text = use_signal(String::new);
+    let editing = use_signal(|| None::<String>);
+    let edit_text = use_signal(String::new);
     rsx! {
         div { class: "queue-strip",
             for (index, item) in items.into_iter().enumerate() {
