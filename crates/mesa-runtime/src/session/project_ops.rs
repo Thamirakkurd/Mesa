@@ -9,7 +9,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use mesa_core::{new_id, now_ms, ProjectSummary};
-use mesa_proto::{ClientBody, GitHubRepo, GitOp};
+use mesa_proto::{AppPatch, ClientBody, GitHubRepo, GitOp};
 use tokio::sync::oneshot;
 
 use super::{AuxEvent, Session};
@@ -74,6 +74,19 @@ impl Session {
         let (reply, receiver) = oneshot::channel();
         self.conv(ConvCmd::GetActiveProject { reply });
         receiver.await.ok().and_then(|result| result.ok()).flatten()
+    }
+
+    /// Look up one project row without loading the whole app state.
+    pub(super) async fn get_project(&self, id: &str) -> Option<ProjectSummary> {
+        let (reply, receiver) = oneshot::channel();
+        self.conv(ConvCmd::GetProject {
+            id: id.to_owned(),
+            reply,
+        });
+        match receiver.await {
+            Ok(Ok(project)) => project,
+            _ => None,
+        }
     }
 
     /// Root directory name of the active project, if one is selected.
@@ -155,19 +168,55 @@ impl Session {
         if project_id.is_empty() {
             self.conv(ConvCmd::SetActiveProject(None));
         } else {
-            let known = self
-                .load_app_data()
-                .await
-                .is_some_and(|data| data.projects.iter().any(|p| p.id == project_id));
-            if !known {
+            if self.get_project(&project_id).await.is_none() {
                 return;
             }
             self.conv(ConvCmd::SelectProject {
-                id: project_id,
+                id: project_id.clone(),
                 at_ms: now_ms(),
             });
         }
-        self.send_app_snapshot().await;
+        self.emit_project_switched_patch(&project_id).await;
+    }
+
+    /// Publish a project switch as one targeted patch: the project row
+    /// plus that project's session rows. The active session/messages are
+    /// untouched by a switch (same semantics as the old snapshot path);
+    /// falls back to a snapshot when a targeted read fails.
+    async fn emit_project_switched_patch(&self, project_id: &str) {
+        let active_project_id = if project_id.is_empty() {
+            None
+        } else {
+            Some(project_id.to_owned())
+        };
+        let project = match &active_project_id {
+            Some(id) => match self.get_project(id).await {
+                Some(row) => Some(row),
+                None => {
+                    self.send_app_snapshot().await;
+                    return;
+                }
+            },
+            None => None,
+        };
+        let (reply, receiver) = oneshot::channel();
+        self.conv(ConvCmd::LoadProjectSessions {
+            project_id: active_project_id.clone(),
+            reply,
+        });
+        let sessions = match receiver.await {
+            Ok(Ok(rows)) => rows,
+            _ => {
+                self.send_app_snapshot().await;
+                return;
+            }
+        };
+        self.emit_patch(AppPatch::ProjectSwitched {
+            project,
+            active_project_id,
+            sessions,
+        })
+        .await;
     }
 
     /// Delete a project row and, optionally, its guarded workspace folder.
@@ -463,8 +512,10 @@ impl Session {
     ) {
         match result {
             Ok(repos) => {
+                let mut username_json = String::new();
                 if !username.is_empty() {
                     self.github_username.clone_from(&username);
+                    username_json = serde_json::to_string(&username).unwrap_or_default();
                     self.conv(ConvCmd::SetMeta {
                         key: "github_username".to_owned(),
                         value: Some(username.clone()),
@@ -476,7 +527,10 @@ impl Session {
                     error: String::new(),
                 })
                 .await;
-                self.send_app_snapshot().await;
+                if !username_json.is_empty() {
+                    self.emit_setting_patch("github_username", username_json)
+                        .await;
+                }
             }
             Err(err) => {
                 self.emit(mesa_proto::DaemonBody::GitHubRepos {

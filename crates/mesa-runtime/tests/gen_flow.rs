@@ -160,12 +160,19 @@ fn sse(stream: &mut TcpStream, body: &str) {
 fn wait_for_custom_base_url(transport: &RecordingTransport, base_url: &str) -> bool {
     wait_for(
         || {
-            snapshots(transport).iter().any(|snapshot| {
+            // SaveProviderConfig now answers with a targeted provider
+            // patch; an attach snapshot carrying the same row also counts.
+            let in_snapshot = snapshots(transport).iter().any(|snapshot| {
                 snapshot
                     .providers
                     .iter()
                     .any(|p| p.config.provider_id == "custom" && p.config.base_url == base_url)
-            })
+            });
+            let in_patch = bodies(transport).iter().any(|body| {
+                matches!(body, DaemonBody::AppPatch(mesa_proto::AppPatch::ProviderUpdated(info))
+                    if info.config.provider_id == "custom" && info.config.base_url == base_url)
+            });
+            in_snapshot || in_patch
         },
         WAIT,
     )

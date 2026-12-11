@@ -10,10 +10,11 @@ use crate::conversation::{
     AppSnapshot, AppearanceMode, AttachmentSummary, BackupFile, ChatMessage, CiStatus, DevToolInfo,
     FileContent, FilesListing, GitHubDeviceFlow, GitHubRepo, GitOp, GitResult, HarnessId,
     HarnessLog, HarnessOp, LocalLlmStatus, McpServerConfig, McpTestResult, MessagePage,
-    MessageUsage, Notice, QueuedItemSummary, QuotaSettings, RestoreReport, RootfsProgress,
-    SearchHit, SectionSummary, SectionedRunSummary, SectionedSettings, ShizukuStatus, SkillDetail,
-    StreamDelta, StreamFinished, TableHandoff, TableRunSummary, TableSeatDelta, TableStart,
-    TableSynthesis, ThinkingLevel, TurnCheckpointSummary, TurnDiff, UpdateStatus, UsageSummary,
+    MessageUsage, Notice, ProjectSummary, ProviderInfo, QueuedItemSummary, QuotaSettings,
+    RestoreReport, RootfsProgress, SearchHit, SectionSummary, SectionedRunSummary,
+    SectionedSettings, SessionSummary, ShizukuStatus, SkillDetail, SkillSummary, StreamDelta,
+    StreamFinished, TableHandoff, TableRunSummary, TableSeatDelta, TableStart, TableSynthesis,
+    ThinkingLevel, TurnCheckpointSummary, TurnDiff, UpdateStatus, UsageSummary,
 };
 
 /// A frame sent from the WASM/WebView client to the daemon.
@@ -690,6 +691,57 @@ pub enum DaemonBody {
     },
     /// Zero-token background pilot self-test report (per-step timeline).
     PilotSelfTest(PilotSelfTestReport),
+    /// One small authoritative change (session switch, toggle, provider or
+    /// skill edit) without a full `AppSnapshot` replay. Append-only: this
+    /// variant must stay last so postcard indexes of older variants hold.
+    AppPatch(AppPatch),
+}
+
+/// A targeted delta to the UI's `AppModel`, replacing a full `AppSnapshot`
+/// for the hottest small mutations (model picker, session switch/rename,
+/// settings toggles, provider and skill edits). Variants carry exactly the
+/// rows the daemon changed — fetched with single-row SQLite getters — so
+/// the UI never re-renders settled Markdown HTML for a one-field tweak.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AppPatch {
+    /// The active session changed (select/create/fork/delete). Carries the
+    /// adopted session row (when one is active) plus its replay page, which
+    /// is all the UI needs to land in the conversation.
+    ActiveSession {
+        active_session_id: Option<String>,
+        session: Option<SessionSummary>,
+        messages: Vec<ChatMessage>,
+        has_more: bool,
+    },
+    /// The active project switched (General when `None`). `sessions` holds
+    /// only the newly active project's rows; the UI merges them over the
+    /// rows it already holds for other projects. The active session and
+    /// its messages do not change on a project switch (mirrors the old
+    /// snapshot behaviour), so they are deliberately not carried.
+    ProjectSwitched {
+        project: Option<ProjectSummary>,
+        active_project_id: Option<String>,
+        sessions: Vec<SessionSummary>,
+    },
+    /// Both fields are non-secret; `value_json` is the JSON encoding of the
+    /// new setting value (bool/number/string/object per `key`).
+    SettingChanged {
+        key: String,
+        value_json: String,
+    },
+    /// One provider's non-secret info changed (config, key status or the
+    /// refreshed model catalog). Never carries an API key value.
+    ProviderUpdated(ProviderInfo),
+    /// One session row changed (rename or model/thinking selection).
+    SessionUpdated(SessionSummary),
+    /// One session row was deleted.
+    SessionRemoved { session_id: String },
+    /// One project row changed (for example its auto-commit override).
+    ProjectUpdated(ProjectSummary),
+    /// One installed skill's metadata changed (install/update/toggle).
+    SkillUpdated(SkillSummary),
+    /// One installed skill was uninstalled.
+    SkillRemoved { slug: String },
 }
 
 /// Live `mesa-pilot`/Shizuku status pushed whenever it changes.

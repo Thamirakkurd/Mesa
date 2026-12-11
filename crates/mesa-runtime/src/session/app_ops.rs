@@ -6,9 +6,9 @@
 
 use mesa_core::{new_id, now_ms, AppData, MessagePageData, ProviderConfig};
 use mesa_proto::{
-    is_chat_provider, is_known_provider, AppSnapshot, AppearanceMode, ChatMessage, ClientBody,
-    DaemonBody, MessagePage, MessageStatus, Notice, ProviderInfo, QuotaSettings, SessionSummary,
-    ThinkingLevel,
+    is_chat_provider, is_known_provider, AppPatch, AppSnapshot, AppearanceMode, ChatMessage,
+    ClientBody, DaemonBody, MessagePage, MessageStatus, Notice, ProviderInfo, QuotaSettings,
+    SessionSummary, ThinkingLevel,
 };
 use tokio::sync::oneshot;
 
@@ -89,6 +89,132 @@ impl Session {
             self.emit_queue(session_id).await;
         }
         self.emit_attachments().await;
+    }
+
+    /// Emit one targeted `AppPatch` instead of a full snapshot replay.
+    pub(super) async fn emit_patch(&self, patch: AppPatch) {
+        self.emit(DaemonBody::AppPatch(patch)).await;
+    }
+
+    /// Emit one persisted-settings change (`value_json` is JSON-encoded).
+    pub(super) async fn emit_setting_patch(&self, key: &str, value_json: String) {
+        self.emit_patch(AppPatch::SettingChanged {
+            key: key.to_owned(),
+            value_json,
+        })
+        .await;
+    }
+
+    /// The persisted active session id, or `None` if the read failed.
+    async fn load_active_session_id(&self) -> Option<Option<String>> {
+        let (reply, receiver) = oneshot::channel();
+        self.conv(ConvCmd::GetActiveSession { reply });
+        match receiver.await {
+            Ok(Ok(id)) => Some(id),
+            _ => None,
+        }
+    }
+
+    /// Replay page of one session with any live generation overlaid,
+    /// exactly like the snapshot path builds it.
+    async fn load_session_replay(&self, session_id: &str) -> Option<MessagePageData> {
+        let (reply, receiver) = oneshot::channel();
+        self.conv(ConvCmd::LoadSessionReplay {
+            session_id: session_id.to_owned(),
+            reply,
+        });
+        let mut page = match receiver.await {
+            Ok(Ok(page)) => page,
+            _ => return None,
+        };
+        for message in &mut page.messages {
+            if let Some(gen) = self.gens.get(&message.id) {
+                overlay_live_gen(message, gen);
+            }
+        }
+        Some(page)
+    }
+
+    /// Publish the active-session switch (row + replay page + queue/chips)
+    /// without a full snapshot. Falls back to a snapshot when the targeted
+    /// reads fail or the active row vanished mid-switch.
+    pub(super) async fn emit_active_session_patch(&self) {
+        let Some(active) = self.load_active_session_id().await else {
+            self.send_app_snapshot().await;
+            return;
+        };
+        let (session, messages, has_more) = match &active {
+            Some(id) => {
+                let Some(row) = self.get_session(id).await else {
+                    self.send_app_snapshot().await;
+                    return;
+                };
+                let Some(page) = self.load_session_replay(id).await else {
+                    self.send_app_snapshot().await;
+                    return;
+                };
+                (Some(row), page.messages, page.has_more)
+            }
+            None => (None, Vec::new(), false),
+        };
+        self.emit_patch(AppPatch::ActiveSession {
+            active_session_id: active.clone(),
+            session,
+            messages,
+            has_more,
+        })
+        .await;
+        if let Some(id) = active.as_deref() {
+            self.emit_queue(id).await;
+        }
+        self.emit_attachments().await;
+    }
+
+    /// Publish one changed session row (rename / model selection).
+    pub(super) async fn emit_session_updated_patch(&self, session_id: &str) {
+        match self.get_session(session_id).await {
+            Some(row) => self.emit_patch(AppPatch::SessionUpdated(row)).await,
+            None => self.send_app_snapshot().await,
+        }
+    }
+
+    /// Publish one changed project row (for example its auto-commit flag).
+    pub(super) async fn emit_project_updated_patch(&self, project_id: &str) {
+        match self.get_project(project_id).await {
+            Some(row) => self.emit_patch(AppPatch::ProjectUpdated(row)).await,
+            None => self.send_app_snapshot().await,
+        }
+    }
+
+    /// One provider config read off the writer thread.
+    async fn load_provider_config(&self, provider_id: &str) -> Option<ProviderConfig> {
+        let (reply, receiver) = oneshot::channel();
+        self.conv(ConvCmd::GetProviderConfig {
+            id: provider_id.to_owned(),
+            reply,
+        });
+        match receiver.await {
+            Ok(Ok(config)) => config,
+            _ => None,
+        }
+    }
+
+    /// Publish one provider's fresh non-secret info (config save, key
+    /// set/clear, refreshed model catalog). The local GGUF entry is
+    /// synthesized, exactly like the snapshot path builds it.
+    pub(super) async fn emit_provider_patch(&self, provider_id: &str) {
+        if provider_id == mesa_proto::LOCAL_GGUF_PROVIDER_ID {
+            let info = self.local_provider_info(&self.local_llm_status(100, ""));
+            self.emit_patch(AppPatch::ProviderUpdated(info)).await;
+            return;
+        }
+        match self.load_provider_config(provider_id).await {
+            Some(config) => {
+                let info = self.provider_info(config);
+                self.emit_patch(AppPatch::ProviderUpdated(info)).await;
+            }
+            None => self.send_app_snapshot().await,
+        }
     }
 
     /// Dispatch a Phase 1 control body; Spike 1/2 bodies are handled elsewhere.
@@ -249,6 +375,7 @@ impl Session {
                 custom_models,
                 enabled,
             } => {
+                let patch_id = provider_id.clone();
                 self.save_provider_config(
                     provider_id,
                     base_url,
@@ -257,14 +384,15 @@ impl Session {
                     enabled,
                 )
                 .await;
-                self.send_app_snapshot().await;
+                self.emit_provider_patch(&patch_id).await;
             }
             ClientBody::SetProviderApiKey {
                 provider_id,
                 api_key,
             } => {
+                let patch_id = provider_id.clone();
                 self.set_provider_key(provider_id, api_key).await;
-                self.send_app_snapshot().await;
+                self.emit_provider_patch(&patch_id).await;
             }
             ClientBody::RefreshProviderModels { provider_id } => {
                 self.refresh_models(provider_id).await;
@@ -284,21 +412,27 @@ impl Session {
             } => {
                 self.create_session(title, provider_id, model_id, thinking_level)
                     .await;
-                self.send_app_snapshot().await;
+                self.emit_active_session_patch().await;
             }
             ClientBody::SelectSession { session_id } => {
                 self.select_session(session_id);
-                self.send_app_snapshot().await;
+                self.emit_active_session_patch().await;
             }
             ClientBody::DeleteSession { session_id } => {
                 // Cancel the stream first; the writer cascades the rows.
                 self.drop_session_generations(&session_id);
+                let removed = session_id.clone();
                 self.conv(ConvCmd::DeleteSession { id: session_id });
-                self.send_app_snapshot().await;
+                self.emit_patch(AppPatch::SessionRemoved {
+                    session_id: removed,
+                })
+                .await;
+                self.emit_active_session_patch().await;
             }
             ClientBody::RenameSession { session_id, title } => {
+                let patch_id = session_id.clone();
                 self.rename_session(session_id, title);
-                self.send_app_snapshot().await;
+                self.emit_session_updated_patch(&patch_id).await;
             }
             ClientBody::LoadOlderMessages {
                 session_id,
@@ -326,9 +460,10 @@ impl Session {
                 model_id,
                 thinking_level,
             } => {
+                let patch_id = session_id.clone();
                 self.set_session_model(session_id, provider_id, model_id, thinking_level)
                     .await;
-                self.send_app_snapshot().await;
+                self.emit_session_updated_patch(&patch_id).await;
             }
             ClientBody::CreateProject { name } => {
                 self.create_project(name).await;
@@ -366,7 +501,8 @@ impl Session {
         self.appearance = mode;
         self.conv(ConvCmd::SetAppearance(mode));
         self.push_host_theme();
-        self.send_app_snapshot().await;
+        let value_json = format!("\"{}\"", mode.as_str());
+        self.emit_setting_patch("appearance", value_json).await;
     }
 
     /// Load the persisted palette once on cold start. The host request keeps
@@ -435,7 +571,8 @@ impl Session {
             key: "tool_loop_cap".to_owned(),
             value: Some(clamped.to_string()),
         });
-        self.send_app_snapshot().await;
+        self.emit_setting_patch("tool_loop_cap", clamped.to_string())
+            .await;
     }
 
     /// Load the persisted Quota Saver controls once on cold start.
@@ -461,13 +598,15 @@ impl Session {
     async fn set_quota_settings(&mut self, settings: QuotaSettings) {
         let normalized = settings.normalized();
         self.quota_settings = normalized.clone();
-        if let Ok(value) = serde_json::to_string(&normalized) {
+        let value_json = serde_json::to_string(&normalized).unwrap_or_default();
+        if !value_json.is_empty() {
             self.conv(ConvCmd::SetMeta {
                 key: "quota_settings".to_owned(),
-                value: Some(value),
+                value: Some(value_json.clone()),
             });
+            self.emit_setting_patch("quota_settings", value_json)
+                .await;
         }
-        self.send_app_snapshot().await;
     }
 
     /// Resume a capped tool-loop turn through the normal send path, using

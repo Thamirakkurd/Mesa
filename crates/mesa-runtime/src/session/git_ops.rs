@@ -36,7 +36,12 @@ impl Session {
                 value: None,
             });
         }
-        self.send_app_snapshot().await;
+        self.emit_setting_patch("has_git_pat", (!token.is_empty()).to_string())
+            .await;
+        if token.is_empty() {
+            self.emit_setting_patch("github_username", "\"\"".to_owned())
+                .await;
+        }
         if !token.is_empty() {
             // The same vault token feeds PRoot git, the CI watcher and the
             // updater; resolve the login + repo list right away.

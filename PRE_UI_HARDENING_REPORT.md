@@ -592,6 +592,108 @@ section lands. All changes are verified statically on the phone (no local
   idle writer wake-up, helper dedup, CSS/state tidy, docs alignment)
   land in later sections.
 
+### 3.2 Targeted SQLite getters + `AppPatch` delta frames (snapshot storm)
+
+- **Single-row getters** (`mesa-core`, sync, no new deps): `get_project`
+  and `get_provider_config` already existed in `ConversationStore` and
+  are reused; `get_skill(slug)` (`sqlite/skills.rs`, new `SELECT_SKILL`)
+  and `get_setting(key)` (alias of the `app_meta` read, spelled like the
+  other `get_*` getters) are new. Matching writer-thread commands
+  (`ConvCmd::GetProject`, `GetProviderConfig`, `GetSkill`, `GetSetting`,
+  `GetActiveSession`, `LoadSessionReplay`, `LoadProjectSessions` in
+  `conv_writer.rs`) keep every read FIFO-after its mutation.
+- **Wire type** (`mesa-proto/src/frames.rs`): one append-only
+  `DaemonBody::AppPatch(AppPatch)` (last variant, control lane like its
+  siblings) with variants `ActiveSession`, `ProjectSwitched`,
+  `SettingChanged { key, value_json }`, `ProviderUpdated`,
+  `SessionUpdated`, `SessionRemoved`, `ProjectUpdated`, `SkillUpdated`,
+  `SkillRemoved`. Round-trip coverage for every variant (populated and
+  empty forms) in `mesa-proto/tests/roundtrip.rs`
+  (`app_patch_variants_round_trip`). `AppModel::apply_patch`
+  (`mesa-ui/src/app_model.rs`) mirrors the corresponding snapshot
+  semantics (session-change queue/attachment clearing and selection
+  adoption, project-switch Files reset, `ensure_selection` after an
+  active-session/provider change); unknown setting keys are ignored.
+- **25 call sites converted** from `send_app_snapshot()` to targeted
+  patches (full snapshots kept for client attach/reattach, backup
+  restore, project creation/deletion and other multi-field changes);
+  each helper falls back to a full snapshot if its targeted read fails:
+  provider config save + API-key set/clear (`ProviderUpdated`, local
+  GGUF synthesized exactly as snapshots build it), session
+  create/select/delete/fork (`ActiveSession` via get-session + replay
+  page with live-generation overlay, plus queue/attachment replay),
+  session rename/model switch (`SessionUpdated`), project switch
+  (`ProjectSwitched`, known-check now single-row; active session and
+  messages deliberately untouched, matching prior snapshot semantics),
+  appearance/tool-loop-cap/quota/sectioned-settings/auto-commit/
+  voice-engine/whisper-available/pilot-overlay/usage-footer/
+  GitHub-username/Git-PAT toggles (`SettingChanged`, JSON-encoded
+  values), per-project auto-commit (`ProjectUpdated`), skill
+  install/toggle/uninstall (`SkillUpdated`/`SkillRemoved`, failures now
+  emit only the notice), and background model-refresh completion
+  (`ProviderUpdated`; the trailing fall-through snapshot in
+  `models_ops.rs` is gone). Existing host tests that waited for
+  snapshots after these commands (`app_flow.rs`, `gen_flow.rs`) now
+  wait for the patch frames with the same assertions on the changed
+  rows.
+- The common case is now O(changed row): a model-picker tap, settings
+  toggle or session switch no longer re-queries all 11 app tables on
+  the writer thread nor re-renders settled Markdown HTML in the UI.
+
+### 3.3 Stream signal split (`ActiveStreamState`)
+
+- Deltas no longer mutate `AppModel`. A new signal
+  `Signal<ActiveStreamState { by_id: HashMap<String, StreamingMessage> }>`
+  (`mesa-ui/src/app_model.rs`) owns each in-flight turn's
+  `content`/`thinking`/`tool_trace`/`status` plus its incremental
+  `StreamingDoc` and tool marks (the doc is what makes streaming
+  rendering incremental). `DaemonBody::StreamDelta` routes only there
+  (`components/app.rs`); the first delta for a turn seeds the entry
+  from the placeholder/replayed static row (snapshot/reattach
+  mid-stream keeps its flushed prefix and block state).
+  `StreamFinished` takes the entry out of the map and
+  `AppModel::apply_finished` folds it into the static `MessageView`
+  exactly once (status/usage/cap unchanged; the composer draft is
+  still never touched). Wholesale message replacement (snapshot,
+  `ActiveSession` patch) clears the map; entries reseed from the new
+  static rows on their next delta.
+- Rendering: only a row whose static status is `Streaming` reads the
+  stream signal (`components/message.rs`, conditional read), so
+  settled rows, `Header`, `Drawer` and `Composer` never re-render per
+  delta. `ChatPane` passes the signal down unread and reads live tail
+  lengths only inside its scroll-pin `use_effect`, preserving
+  auto-stick during a stream without re-rendering the pane.
+- **Existing signal map** (no further split done in this section):
+  `chat` (`ChatModel`, Spike-1 flood state) + `stats` (`Telemetry`) +
+  `health` (`ProcHealth`) are already the separate
+  DiagnosticsStatsState inputs; `view` + `overlay` are already the
+  separate NavigationAndSheetsState, each own `use_signal`. `AppModel`
+  remains the combined ConversationState + SettingsAndProvidersState;
+  splitting the settings half out is a mechanical follow-up (the new
+  `SettingChanged` patch keys already enumerate those fields) and was
+  left undone here to keep this section's diff reviewable. The
+  streaming half — the only 33 ms-rate writer — is now fully
+  decoupled, which is the part that mattered for 120 FPS.
+
+### 3.4 Writer idle wake-up + diagnostics polling
+
+- `SqliteStore::has_pending_deltas()` (`mesa-core`, inherent + trait
+  default over `pending_len`) backs the writer loop branch
+  (`mesa-runtime/src/writer.rs`): with nothing buffered the dedicated
+  SQLite thread blocks on `rx.recv()` with no timeout — zero wake-ups
+  at idle instead of one per 300 ms `FLUSH_INTERVAL`. The timed
+  `recv_timeout` path (and flush cadence) exists only while deltas are
+  pending; entering the pending state arms a fresh flush window.
+  Covered by `has_pending_deltas_tracks_push_flush_and_commit`
+  (`mesa-core/tests/store_tests.rs`: empty → push → true → flush →
+  false → terminal commit → false).
+- The 30 Hz coalescing loop in `components/app.rs` samples bridge
+  metrics (`refresh_js`) only while `Overlay::Diagnostics` is open,
+  reading the overlay with `peek()` so the loop itself never subscribes
+  to it. With Diagnostics closed the loop writes no `stats` signal at
+  all, so nothing downstream re-renders for telemetry that is not on
+  screen; opening the sheet shows fresh values within one 33 ms tick.
+
 ## Checkpoint 4 — Layer 1 Automated CI Full-Daemon Torture Suite
 
 Pending.

@@ -59,6 +59,18 @@ pub fn spawn_writer(
 fn writer_loop(mut store: SqliteStore, db_path: PathBuf, rx: Receiver<WriterCmd>) {
     let mut next_flush = Instant::now() + FLUSH_INTERVAL;
     loop {
+        // Idle (nothing buffered): block on the channel with no timeout so
+        // the thread never wakes up just to find an empty delta buffer.
+        // The timed wait below exists only while deltas are pending.
+        if !store.has_pending_deltas() {
+            next_flush = Instant::now() + FLUSH_INTERVAL;
+            match rx.recv() {
+                Ok(WriterCmd::Shutdown) => break,
+                Ok(cmd) => handle_command(&mut store, &db_path, cmd),
+                Err(_) => break,
+            }
+            continue;
+        }
         let wait = next_flush.saturating_duration_since(Instant::now());
         match rx.recv_timeout(wait) {
             Ok(WriterCmd::Shutdown) => break,

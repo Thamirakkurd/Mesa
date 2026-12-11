@@ -6,7 +6,7 @@
 use dioxus::prelude::*;
 use mesa_proto::ClientBody;
 
-use crate::app_model::{AppModel, MessageView};
+use crate::app_model::{ActiveStreamState, AppModel, MessageView};
 use crate::bridge;
 use crate::components::message::MessageRow;
 use crate::components::overlay::Overlay;
@@ -14,10 +14,23 @@ use crate::components::overlay::Overlay;
 const SCROLLER_ID: &str = "chat-scroller";
 
 #[component]
-pub fn ChatPane(app: Signal<AppModel>, overlay: Signal<Overlay>) -> Element {
+pub fn ChatPane(
+    app: Signal<AppModel>,
+    stream: Signal<ActiveStreamState>,
+    overlay: Signal<Overlay>,
+) -> Element {
     use_effect(move || {
         // Reading the turn count and the live tail lengths re-pins the scroller
         // after each coalesced delta while the user has not scrolled away.
+        // Live tails now live in the stream signal; reading it here (effect
+        // scope only) re-runs this pin per delta without re-rendering the
+        // pane or any settled row.
+        let _live_tails = stream
+            .read()
+            .by_id
+            .iter()
+            .map(|(id, entry)| (id.clone(), entry.content.len(), entry.thinking.len()))
+            .collect::<Vec<_>>();
         let jump = {
             let state = app.read();
             let _count = state.messages.len();
@@ -111,7 +124,7 @@ pub fn ChatPane(app: Signal<AppModel>, overlay: Signal<Overlay>) -> Element {
                     {empty_state(keyed, overlay)}
                 } else {
                     for (id, view, checkpoint, is_last) in rows {
-                        MessageRow { key: "{id}", app, view, overlay, checkpoint, is_last }
+                        MessageRow { key: "{id}", app, stream, view, overlay, checkpoint, is_last }
                     }
                 }
             }

@@ -8,6 +8,7 @@ publish = false
 [dependencies]
 dioxus = { workspace = true }
 mesa-proto = { workspace = true }
+serde_json = { workspace = true }
 wasm-bindgen = { workspace = true }
 js-sys = { workspace = true }
 gloo-timers = { workspace = true }

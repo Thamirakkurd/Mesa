@@ -277,6 +277,10 @@ pub trait ConversationStore {
     /// Read one `app_meta` string setting.
     fn get_meta(&self, key: &str) -> Result<Option<String>, StoreError>;
 
+    /// Read one `app_meta` string setting (spelled like the other
+    /// single-row `get_*` getters; identical storage to [`Self::get_meta`]).
+    fn get_setting(&self, key: &str) -> Result<Option<String>, StoreError>;
+
     /// Upsert one `app_meta` string setting, or delete it for `None`.
     fn set_meta(&mut self, key: &str, value: Option<&str>) -> Result<(), StoreError>;
 
@@ -306,6 +310,9 @@ pub trait ConversationStore {
 
     /// Every installed skill row, slug order.
     fn list_skills(&self) -> Result<Vec<SkillRow>, StoreError>;
+
+    /// Look up one installed skill row, or `None` when the slug is unknown.
+    fn get_skill(&self, slug: &str) -> Result<Option<SkillRow>, StoreError>;
 
     /// Insert or update one skill row.
     fn save_skill(&mut self, row: &SkillRow, at_ms: u64) -> Result<(), StoreError>;

@@ -74,6 +74,11 @@ impl SqliteStore {
         Ok(value)
     }
 
+    /// Single-row setting read; same `app_meta` storage as `get_meta_impl`.
+    pub(crate) fn get_setting_impl(&self, key: &str) -> Result<Option<String>, StoreError> {
+        self.get_meta_impl(key)
+    }
+
     /// Upsert one `app_meta` value, or delete the key when `value` is `None`.
     pub(crate) fn set_meta_impl(
         &mut self,

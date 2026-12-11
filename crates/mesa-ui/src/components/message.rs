@@ -10,7 +10,7 @@ use mesa_proto::{
     TurnCheckpointSummary, AUTH_REQUIRED_PREFIX,
 };
 
-use crate::app_model::{AppModel, MessageView};
+use crate::app_model::{ActiveStreamState, AppModel, MessageView};
 use crate::bridge;
 use crate::chat::TailView;
 use crate::components::overlay::Overlay;
@@ -49,11 +49,26 @@ struct MenuData {
 #[component]
 pub fn MessageRow(
     mut app: Signal<AppModel>,
+    stream: Signal<ActiveStreamState>,
     view: MessageView,
     mut overlay: Signal<Overlay>,
     checkpoint: Option<TurnCheckpointSummary>,
     is_last: bool,
 ) -> Element {
+    // A streaming row renders its live tail from the stream signal; this
+    // conditional read is the only subscription, so settled rows never
+    // re-render per delta. The entry is seeded from this static view on
+    // its first delta, so the prefix is never doubled or lost.
+    let mut view = view;
+    if view.msg.status == MessageStatus::Streaming {
+        if let Some(entry) = stream.read().by_id.get(&view.msg.id) {
+            view.msg.content.clone_from(&entry.content);
+            view.msg.thinking.clone_from(&entry.thinking);
+            view.msg.tool_trace.clone_from(&entry.tool_trace);
+            view.doc = entry.doc.clone();
+            view.tool_marks.clone_from(&entry.tool_marks);
+        }
+    }
     let key = view.msg.id.clone();
     let is_user = view.msg.role == MessageRole::User;
     let class = if is_user {

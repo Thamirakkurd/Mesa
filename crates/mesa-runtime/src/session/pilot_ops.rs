@@ -70,7 +70,8 @@ impl Session {
         });
         let host = &self.shared.transport;
         let _ = host.host_request("pilot_overlay", if enabled { "1" } else { "0" });
-        self.send_app_snapshot().await;
+        self.emit_setting_patch("pilot_overlay", enabled.to_string())
+            .await;
     }
 
     /// Load the persisted overlay toggle once on cold start, then tell the

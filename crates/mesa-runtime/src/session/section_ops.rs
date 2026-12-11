@@ -121,8 +121,14 @@ impl Session {
             ClientBody::SetSectionedSettings { settings } => {
                 let settings = settings.normalized();
                 self.sectioned_settings = settings.clone();
+                let value_json = serde_json::to_string(&settings).unwrap_or_default();
                 self.conv(ConvCmd::SetSectionedSettings(settings));
-                self.send_app_snapshot().await;
+                if value_json.is_empty() {
+                    self.send_app_snapshot().await;
+                } else {
+                    self.emit_setting_patch("sectioned_settings", value_json)
+                        .await;
+                }
             }
             ClientBody::ApproveSectionedRun { run_id } => {
                 self.approve_sectioned_run(&run_id).await;

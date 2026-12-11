@@ -5,12 +5,12 @@
 //! frontmatter needed to render lists and drive dual-harness sync, so a backup
 //! of this table never carries skill body text or credentials.
 
-use rusqlite::{params, Row, TransactionBehavior};
+use rusqlite::{params, OptionalExtension, Row, TransactionBehavior};
 
 use crate::conversation::SkillRow;
 use crate::error::StoreError;
 
-use super::schema::{DELETE_SKILL, SELECT_SKILLS, TOGGLE_SKILL, UPSERT_SKILL};
+use super::schema::{DELETE_SKILL, SELECT_SKILL, SELECT_SKILLS, TOGGLE_SKILL, UPSERT_SKILL};
 use super::SqliteStore;
 
 /// Decode one `skills` row.
@@ -33,6 +33,15 @@ impl SqliteStore {
             .query_map([], skill_row)?
             .collect::<Result<Vec<_>, _>>()?;
         Ok(rows)
+    }
+
+    /// Look up one skill row by slug, or `None` when unknown.
+    pub(crate) fn get_skill_impl(&self, slug: &str) -> Result<Option<SkillRow>, StoreError> {
+        let row: Option<SkillRow> = self
+            .conn
+            .query_row(SELECT_SKILL, params![slug], skill_row)
+            .optional()?;
+        Ok(row)
     }
 
     /// Insert or update one skill row.

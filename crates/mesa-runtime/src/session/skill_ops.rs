@@ -5,7 +5,8 @@
 //! a skill folder or included in a snapshot.
 
 use mesa_core::SkillRow;
-use mesa_proto::{CatalogSkill, ClientBody, DaemonBody, SkillSummary};
+use mesa_proto::{AppPatch, CatalogSkill, ClientBody, DaemonBody, SkillSummary};
+use tokio::sync::oneshot;
 use tokio::task::JoinError;
 
 use super::Session;
@@ -39,12 +40,36 @@ impl Session {
         }
     }
 
+    /// One installed skill row by slug, or `None` when unknown.
+    async fn get_skill_row(&self, slug: &str) -> Option<SkillRow> {
+        let (reply, receiver) = oneshot::channel();
+        self.conv(ConvCmd::GetSkill {
+            slug: slug.to_owned(),
+            reply,
+        });
+        match receiver.await {
+            Ok(Ok(row)) => row,
+            _ => None,
+        }
+    }
+
     /// True when a skill row already occupies `slug`.
     async fn skill_exists(&self, slug: &str) -> bool {
-        self.load_app_data()
-            .await
-            .and_then(|data| data.skills.into_iter().find(|row| row.slug == slug))
-            .is_some()
+        self.get_skill_row(slug).await.is_some()
+    }
+
+    /// Publish one skill's fresh summary as a targeted patch (install,
+    /// update, toggle); falls back to a snapshot when the row vanished.
+    async fn emit_skill_updated(&self, slug: &str) {
+        let Some(row) = self.get_skill_row(slug).await else {
+            self.send_app_snapshot().await;
+            return;
+        };
+        let (summaries, _) = self.skill_snapshot(std::slice::from_ref(&row));
+        match summaries.into_iter().next() {
+            Some(summary) => self.emit_patch(AppPatch::SkillUpdated(summary)).await,
+            None => self.send_app_snapshot().await,
+        }
     }
 
     /// Path of the canonical on-disk skills folder.
@@ -142,10 +167,12 @@ impl Session {
     ) {
         match written {
             Ok(Ok(())) => {
+                let slug = row.slug.clone();
                 self.conv(ConvCmd::SaveSkill(row));
                 self.sync_skill_configs().await;
                 self.emit_notice("skills", true, "Skill installed and synced")
                     .await;
+                self.emit_skill_updated(&slug).await;
             }
             Ok(Err(err)) => self.emit_notice("skills", false, err).await,
             Err(_) => {
@@ -153,7 +180,6 @@ impl Session {
                     .await
             }
         }
-        self.send_app_snapshot().await;
     }
 
     /// Toggle one skill and re-sync both harnesses so it appears/disappears.
@@ -169,7 +195,7 @@ impl Session {
         });
         self.sync_skill_configs().await;
         self.emit_notice("skills", true, "Skill updated").await;
-        self.send_app_snapshot().await;
+        self.emit_skill_updated(slug).await;
     }
 
     /// Fetch a URL-backed skill again from its recorded source URL.
@@ -205,6 +231,10 @@ impl Session {
                 });
                 self.sync_skill_configs().await;
                 self.emit_notice("skills", true, "Skill uninstalled").await;
+                self.emit_patch(AppPatch::SkillRemoved {
+                    slug: slug.to_owned(),
+                })
+                .await;
             }
             Ok(Err(err)) => self.emit_notice("skills", false, err).await,
             Err(_) => {
@@ -212,7 +242,6 @@ impl Session {
                     .await
             }
         }
-        self.send_app_snapshot().await;
     }
 
     /// Inspect a skill and send its full `SKILL.md` to the UI.

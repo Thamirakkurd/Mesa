@@ -82,7 +82,8 @@ impl Session {
             key: "voice_engine".to_owned(),
             value: Some(self.voice_engine.clone()),
         });
-        self.send_app_snapshot().await;
+        let value_json = serde_json::to_string(&self.voice_engine).unwrap_or_default();
+        self.emit_setting_patch("voice_engine", value_json).await;
         if self.voice_engine == VOICE_ENGINE_WHISPER {
             self.refresh_whisper_detection();
         }
@@ -112,7 +113,8 @@ impl Session {
     /// Apply a detection result and republish the snapshot flag.
     pub(super) async fn on_whisper_probed(&mut self, available: bool) {
         self.voice_whisper_available = available;
-        self.send_app_snapshot().await;
+        self.emit_setting_patch("voice_whisper_available", available.to_string())
+            .await;
     }
 
     /// Whether the Whisper recording path serves this start: selected in

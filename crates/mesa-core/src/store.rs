@@ -23,6 +23,14 @@ pub trait Store {
     /// Number of deltas currently buffered.
     fn pending_len(&self) -> usize;
 
+    /// Whether any delta is buffered and awaiting a flush.
+    ///
+    /// The writer thread branches on this so an idle daemon blocks on its
+    /// channel with no timeout instead of waking every flush interval.
+    fn has_pending_deltas(&self) -> bool {
+        self.pending_len() > 0
+    }
+
     /// Write every buffered delta in one transaction and clear the buffer.
     fn flush_deltas(&mut self) -> Result<usize, StoreError>;
 

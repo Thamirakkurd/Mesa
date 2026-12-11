@@ -5,10 +5,10 @@ use std::rc::Rc;
 use dioxus::prelude::*;
 use gloo_timers::future::TimeoutFuture;
 use js_sys::Reflect;
-use mesa_proto::{DaemonBody, DaemonFrame, ProcHealth};
+use mesa_proto::{AppPatch, DaemonBody, DaemonFrame, MessageStatus, ProcHealth};
 use wasm_bindgen::{prelude::Closure, JsCast, JsValue};
 
-use crate::app_model::AppModel;
+use crate::app_model::{ActiveStreamState, AppModel};
 use crate::bridge::{self, Inbox};
 use crate::chat::ChatModel;
 use crate::components::backup_sheet::BackupSheet;
@@ -41,6 +41,7 @@ struct Stores {
     stats: Signal<TelemetryState>,
     health: Signal<Option<ProcHealth>>,
     app: Signal<AppModel>,
+    stream: Signal<ActiveStreamState>,
 }
 
 #[component]
@@ -55,6 +56,7 @@ pub fn App() -> Element {
     let stats = use_signal(TelemetryState::default);
     let health = use_signal(|| None::<ProcHealth>);
     let app = use_signal(AppModel::from_prefs);
+    let stream = use_signal(ActiveStreamState::default);
     let view = use_signal(|| View::from_pref(bridge::load_view_pref()));
     let overlay = use_signal(|| Overlay::None);
 
@@ -85,6 +87,8 @@ pub fn App() -> Element {
         let mut loop_stats = stats;
         let loop_health = health;
         let loop_app = app;
+        let loop_stream = stream;
+        let loop_overlay = overlay;
         async move {
             loop {
                 TimeoutFuture::new(33).await;
@@ -94,13 +98,21 @@ pub fn App() -> Element {
                     stats: loop_stats,
                     health: loop_health,
                     app: loop_app,
+                    stream: loop_stream,
                 };
                 for frame in batch {
                     apply_frame(frame, &mut stores);
                 }
-                loop_stats
-                    .write()
-                    .refresh_js(bridge::web_metrics(), loop_chat.read().latency_ms());
+                // The 30 Hz bridge-metrics sample only feeds the
+                // Diagnostics sheet; skip the write (and its renders)
+                // entirely while that sheet is closed. `peek()` keeps
+                // this loop from subscribing to the overlay signal.
+                if *loop_overlay.peek() == Overlay::Diagnostics {
+                    loop_stats.write().refresh_js(
+                        bridge::web_metrics(),
+                        loop_chat.read().latency_ms(),
+                    );
+                }
             }
         }
     });
@@ -114,7 +126,7 @@ pub fn App() -> Element {
             main { class: "stage",
                 div {
                     class: if chat_visible { "chat-pane" } else { "chat-pane hidden" },
-                    ChatPane { app, overlay }
+                    ChatPane { app, stream, overlay }
                 }
                 div {
                     class: if term_visible { "term-pane" } else { "term-pane hidden" },
@@ -169,10 +181,43 @@ fn apply_frame(frame: DaemonFrame, stores: &mut Stores) {
         DaemonBody::AppSnapshot(snap) => {
             stores.health.set(Some(snap.health.clone()));
             stores.app.write().apply_snapshot(snap);
+            // Replay reseeds any live tail from the snapshot rows on its
+            // next delta; drop pre-reattach stream entries.
+            stores.stream.write().clear();
+        }
+        DaemonBody::AppPatch(patch) => {
+            let replaces_messages = matches!(patch, AppPatch::ActiveSession { .. });
+            stores.app.write().apply_patch(patch);
+            if replaces_messages {
+                stores.stream.write().clear();
+            }
         }
         DaemonBody::MessageCreated(msg) => stores.app.write().apply_created(msg),
-        DaemonBody::StreamDelta(delta) => stores.app.write().apply_delta(delta),
-        DaemonBody::StreamFinished(finished) => stores.app.write().apply_finished(finished),
+        DaemonBody::StreamDelta(delta) => {
+            // Deltas write only the stream signal. Seed a fresh entry
+            // once from the static streaming row (reattach mid-turn);
+            // `peek()` keeps this loop unsubscribed from both signals.
+            let seed = if !stores.stream.peek().contains(&delta.message_id) {
+                stores
+                    .app
+                    .peek()
+                    .messages
+                    .iter()
+                    .find(|view| {
+                        view.msg.id == delta.message_id
+                            && view.msg.session_id == delta.session_id
+                            && view.msg.status == MessageStatus::Streaming
+                    })
+                    .cloned()
+            } else {
+                None
+            };
+            stores.stream.write().apply_delta(delta, seed.as_ref());
+        }
+        DaemonBody::StreamFinished(finished) => {
+            let entry = stores.stream.write().take(&finished.message_id);
+            stores.app.write().apply_finished(finished, entry.as_ref());
+        }
         DaemonBody::MessagePage(page) => stores.app.write().apply_page(page),
         DaemonBody::Notice(notice) => stores.app.write().notice = Some(notice),
         DaemonBody::RootfsProgress(progress) => stores.app.write().rootfs = progress,

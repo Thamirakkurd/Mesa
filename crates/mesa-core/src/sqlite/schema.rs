@@ -273,6 +273,11 @@ pub const SELECT_SKILLS: &str = concat!(
     "FROM skills ORDER BY slug COLLATE NOCASE",
 );
 
+pub const SELECT_SKILL: &str = concat!(
+    "SELECT slug,name,description,category,source_url,enabled ",
+    "FROM skills WHERE slug=?1",
+);
+
 pub const UPSERT_SKILL: &str = concat!(
     "INSERT INTO skills(slug,name,description,category,source_url,enabled,updated_at_ms) ",
     "VALUES(?1,?2,?3,?4,?5,?6,?7) ",

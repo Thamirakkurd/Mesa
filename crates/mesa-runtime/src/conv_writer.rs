@@ -65,6 +65,41 @@ pub enum ConvCmd {
         id: String,
         reply: oneshot::Sender<Result<Option<SessionSummary>, StoreError>>,
     },
+    /// Single-row project lookup for targeted `AppPatch` replies.
+    GetProject {
+        id: String,
+        reply: oneshot::Sender<Result<Option<ProjectSummary>, StoreError>>,
+    },
+    /// Single-row provider config lookup for targeted `AppPatch` replies.
+    GetProviderConfig {
+        id: String,
+        reply: oneshot::Sender<Result<Option<ProviderConfig>, StoreError>>,
+    },
+    /// Single-row skill lookup for targeted `AppPatch` replies.
+    GetSkill {
+        slug: String,
+        reply: oneshot::Sender<Result<Option<SkillRow>, StoreError>>,
+    },
+    /// Single-row `app_meta` setting lookup (`get_setting` spelling).
+    GetSetting {
+        key: String,
+        reply: oneshot::Sender<Result<Option<String>, StoreError>>,
+    },
+    /// The persisted active session id, if one is set.
+    GetActiveSession {
+        reply: oneshot::Sender<Result<Option<String>, StoreError>>,
+    },
+    /// Newest replay page of one session, for `AppPatch::ActiveSession`.
+    LoadSessionReplay {
+        session_id: String,
+        reply: oneshot::Sender<Result<MessagePageData, StoreError>>,
+    },
+    /// Sessions of one project (`None` = General), newest first, for
+    /// `AppPatch::ProjectSwitched`.
+    LoadProjectSessions {
+        project_id: Option<String>,
+        reply: oneshot::Sender<Result<Vec<SessionSummary>, StoreError>>,
+    },
     GetActiveProject {
         reply: oneshot::Sender<Result<Option<String>, StoreError>>,
     },
@@ -566,6 +601,31 @@ fn handle_conv_load<S: ConversationStore>(store: &mut S, cmd: ConvCmd) {
                 log::debug!("meta receiver was dropped");
             }
         }
+        ConvCmd::GetSetting { key, reply } => {
+            reply_with("setting lookup", store.get_setting(&key), reply);
+        }
+        ConvCmd::GetProject { id, reply } => {
+            reply_with("project lookup", store.get_project(&id), reply);
+        }
+        ConvCmd::GetProviderConfig { id, reply } => {
+            reply_with("provider lookup", store.get_provider_config(&id), reply);
+        }
+        ConvCmd::GetSkill { slug, reply } => {
+            reply_with("skill lookup", store.get_skill(&slug), reply);
+        }
+        ConvCmd::GetActiveSession { reply } => {
+            reply_with("active session lookup", store.active_session_id(), reply);
+        }
+        ConvCmd::LoadSessionReplay { session_id, reply } => {
+            let result = store.latest_messages(&session_id, APP_MESSAGE_LIMIT);
+            reply_with("session replay load", result, reply);
+        }
+        ConvCmd::LoadProjectSessions { project_id, reply } => {
+            let result = store
+                .list_sessions(APP_SESSION_LIMIT)
+                .map(|rows| filter_project_sessions(rows, project_id.as_deref()));
+            reply_with("project sessions load", result, reply);
+        }
         _ => log::warn!("read handler received a mutating conversation command"),
     }
 }
@@ -599,6 +659,27 @@ fn load_page<S: ConversationStore>(
     if reply.send(result).is_err() {
         log::debug!("message page receiver was dropped");
     }
+}
+
+/// Send one targeted-read result, logging a dropped receiver at debug.
+fn reply_with<T>(
+    what: &str,
+    result: Result<T, StoreError>,
+    reply: oneshot::Sender<Result<T, StoreError>>,
+) {
+    if reply.send(result).is_err() {
+        log::debug!("{what} receiver was dropped");
+    }
+}
+
+/// Sessions belonging to one project (`None` matches General rows).
+fn filter_project_sessions(
+    rows: Vec<SessionSummary>,
+    project_id: Option<&str>,
+) -> Vec<SessionSummary> {
+    rows.into_iter()
+        .filter(|row| row.project_id.as_deref() == project_id)
+        .collect()
 }
 
 fn get_session<S: ConversationStore>(

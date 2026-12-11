@@ -90,7 +90,7 @@ impl Session {
         match receiver.await {
             Ok(Ok(Some(new_session_id))) => {
                 self.conv(ConvCmd::SetActiveSession(Some(new_session_id)));
-                self.send_app_snapshot().await;
+                self.emit_active_session_patch().await;
                 self.emit_notice("sessions", true, "Forked session").await;
             }
             Ok(Ok(None)) => {
@@ -180,6 +180,7 @@ impl Session {
             key: USAGE_FOOTER_KEY.to_owned(),
             value: Some(if enabled { "1" } else { "0" }.to_owned()),
         });
-        self.send_app_snapshot().await;
+        self.emit_setting_patch(USAGE_FOOTER_KEY, enabled.to_string())
+            .await;
     }
 }

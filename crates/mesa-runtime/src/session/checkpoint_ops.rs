@@ -120,11 +120,13 @@ impl Session {
             ClientBody::SetAutoCommitGlobal { enabled } => {
                 self.auto_commit_global = enabled;
                 self.conv(ConvCmd::SetAutoCommitGlobal { enabled });
-                self.send_app_snapshot().await;
+                self.emit_setting_patch("auto_commit_global", enabled.to_string())
+                    .await;
             }
             ClientBody::SetProjectAutoCommit { project_id, mode } => {
+                let patch_id = project_id.clone();
                 self.conv(ConvCmd::SetProjectAutoCommit { project_id, mode });
-                self.send_app_snapshot().await;
+                self.emit_project_updated_patch(&patch_id).await;
             }
             ClientBody::LoadTurnDiff { message_id } => self.load_diff(&message_id).await,
             ClientBody::RevertTurnCheckpoint { message_id } => self.revert_turn(&message_id).await,

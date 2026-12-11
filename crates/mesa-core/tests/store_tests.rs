@@ -21,6 +21,28 @@ fn push_delta_buffers_without_writing() {
 }
 
 #[test]
+fn has_pending_deltas_tracks_push_flush_and_commit() {
+    let mut store = SqliteStore::open_in_memory().unwrap();
+    assert!(!store.has_pending_deltas());
+    store
+        .commit_transition(&transition(1, RunStatus::Running))
+        .unwrap();
+    store.push_delta(1, "hello ");
+    assert!(store.has_pending_deltas());
+    store.push_delta(1, "world");
+    assert!(store.has_pending_deltas());
+    assert_eq!(store.flush_deltas().unwrap(), 2);
+    assert!(!store.has_pending_deltas());
+    // A terminal transition flushes its deltas too, clearing the flag.
+    store.push_delta(1, "tail");
+    assert!(store.has_pending_deltas());
+    store
+        .commit_transition(&transition(1, RunStatus::Completed))
+        .unwrap();
+    assert!(!store.has_pending_deltas());
+}
+
+#[test]
 fn flush_deltas_writes_and_clears() {
     let mut store = SqliteStore::open_in_memory().unwrap();
     store

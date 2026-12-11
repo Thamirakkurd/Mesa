@@ -7,7 +7,7 @@
 use std::collections::{HashMap, HashSet};
 
 use mesa_proto::{
-    format_harness_model_label, group_harness_models, AppSnapshot, AppearanceMode,
+    format_harness_model_label, group_harness_models, AppPatch, AppSnapshot, AppearanceMode,
     AttachmentSummary, BackupFile, CatalogSkill, ChatMessage, CiStatus, ClientBody, DevToolInfo,
     FileContent, FilesListing, GitHubDeviceFlow, GitHubRepo, GitResult, GroupedHarnessModel,
     HarnessId, HarnessInfo, HarnessLog, LocalLlmStatus, McpServerConfig, McpTestResult,
@@ -40,6 +40,100 @@ pub struct MessageView {
     /// keyed by call id. Replayed messages carry no marks, so their pills
     /// render after the settled text instead of between blocks.
     pub tool_marks: Vec<(usize, String)>,
+}
+
+/// Live tail of one in-flight assistant turn, kept outside `AppModel` so a
+/// coalesced delta never re-renders settled rows or chrome (`Header`,
+/// `Drawer`, `Composer`). Only the streaming row subscribes to the owning
+/// signal; `StreamFinished` folds these fields back into the static
+/// `MessageView` and drops the entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StreamingMessage {
+    pub session_id: String,
+    pub content: String,
+    pub thinking: String,
+    pub tool_trace: Vec<ToolCallDelta>,
+    pub status: MessageStatus,
+    pub doc: StreamingDoc,
+    pub tool_marks: Vec<(usize, String)>,
+}
+
+impl StreamingMessage {
+    fn new(session_id: String) -> Self {
+        Self {
+            session_id,
+            content: String::new(),
+            thinking: String::new(),
+            tool_trace: Vec::new(),
+            status: MessageStatus::Streaming,
+            doc: StreamingDoc::default(),
+            tool_marks: Vec::new(),
+        }
+    }
+
+    /// Seed from a replayed streaming row (snapshot/reattach mid-turn) so
+    /// later deltas append after the already-flushed prefix with the
+    /// correct Markdown block state.
+    fn seed_from(view: &MessageView) -> Self {
+        Self {
+            session_id: view.msg.session_id.clone(),
+            content: view.msg.content.clone(),
+            thinking: view.msg.thinking.clone(),
+            tool_trace: view.msg.tool_trace.clone(),
+            status: MessageStatus::Streaming,
+            doc: view.doc.clone(),
+            tool_marks: view.tool_marks.clone(),
+        }
+    }
+
+    fn push_delta(&mut self, delta: &StreamDelta) {
+        self.doc.push(&delta.text_delta);
+        self.content.push_str(&delta.text_delta);
+        self.thinking.push_str(&delta.thinking_delta);
+        if let Some(call) = &delta.tool_call {
+            // Live tool activity renders as an inline pill from the trace,
+            // never as thinking text. Flush the markdown tail first so the
+            // pill lands between the completed block before it and the
+            // next text chunk.
+            self.doc.finish();
+            upsert_tool_call(&self.doc, &mut self.tool_trace, &mut self.tool_marks, call);
+        }
+    }
+}
+
+/// Every in-flight assistant turn, keyed by message id. Lives in its own
+/// Dioxus signal (see `components/app.rs`); deltas write only here.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ActiveStreamState {
+    pub by_id: HashMap<String, StreamingMessage>,
+}
+
+impl ActiveStreamState {
+    /// Append one coalesced delta, seeding a fresh entry from the static
+    /// view when the turn was replayed mid-stream.
+    pub fn apply_delta(&mut self, delta: StreamDelta, seed: Option<&MessageView>) {
+        let entry = self
+            .by_id
+            .entry(delta.message_id.clone())
+            .or_insert_with(|| match seed {
+                Some(view) => StreamingMessage::seed_from(view),
+                None => StreamingMessage::new(delta.session_id.clone()),
+            });
+        entry.push_delta(&delta);
+    }
+
+    /// Remove and return one finished turn's live tail for merging.
+    pub fn take(&mut self, message_id: &str) -> Option<StreamingMessage> {
+        self.by_id.remove(message_id)
+    }
+
+    pub fn contains(&self, message_id: &str) -> bool {
+        self.by_id.contains_key(message_id)
+    }
+
+    pub fn clear(&mut self) {
+        self.by_id.clear();
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -849,30 +943,29 @@ impl AppModel {
         self.messages.push(message_view(msg));
     }
 
-    /// Append one coalesced delta to the matching in-flight assistant turn.
-    pub fn apply_delta(&mut self, delta: StreamDelta) {
-        for view in &mut self.messages {
-            if view.msg.id == delta.message_id && view.msg.session_id == delta.session_id {
-                view.doc.push(&delta.text_delta);
-                view.msg.content.push_str(&delta.text_delta);
-                view.msg.thinking.push_str(&delta.thinking_delta);
-                if let Some(call) = &delta.tool_call {
-                    // Live tool activity renders as an inline pill from
-                    // the trace, never as thinking text. Flush the
-                    // markdown tail first so the pill lands between the
-                    // completed block before it and the next text chunk.
-                    view.doc.finish();
-                    upsert_tool_call(view, call);
-                }
-                return;
-            }
-        }
-    }
-
-    /// Apply the final lifecycle event and flush any partial markdown tail.
-    pub fn apply_finished(&mut self, finished: StreamFinished) {
+    /// Apply the final lifecycle event and flush any partial markdown
+    /// tail. The finished turn's live stream entry (already removed from
+    /// `ActiveStreamState` by the caller) is folded into the static view
+    /// first, so deltas that only ever touched the stream signal land
+    /// here exactly once.
+    pub fn apply_finished(
+        &mut self,
+        finished: StreamFinished,
+        stream: Option<&StreamingMessage>,
+    ) {
         for view in &mut self.messages {
             if view.msg.id == finished.message_id && view.msg.session_id == finished.session_id {
+                let live = stream.filter(|entry| {
+                    entry.session_id == finished.session_id
+                        && entry.status == MessageStatus::Streaming
+                });
+                if let Some(entry) = live {
+                    view.msg.content.clone_from(&entry.content);
+                    view.msg.thinking.clone_from(&entry.thinking);
+                    view.msg.tool_trace.clone_from(&entry.tool_trace);
+                    view.tool_marks.clone_from(&entry.tool_marks);
+                    view.doc = entry.doc.clone();
+                }
                 view.msg.status = finished.status;
                 view.msg.error_text = finished.error_text;
                 view.msg.input_tokens = finished.input_tokens;
@@ -893,6 +986,224 @@ impl AppModel {
                 return;
             }
         }
+    }
+
+    /// Apply one targeted daemon patch (no full snapshot replay).
+    pub fn apply_patch(&mut self, patch: AppPatch) {
+        match patch {
+            AppPatch::ActiveSession {
+                active_session_id,
+                session,
+                messages,
+                has_more,
+            } => self.apply_active_session_patch(active_session_id, session, messages, has_more),
+            AppPatch::ProjectSwitched {
+                project,
+                active_project_id,
+                sessions,
+            } => self.apply_project_switched_patch(project, active_project_id, sessions),
+            AppPatch::SettingChanged { key, value_json } => {
+                self.apply_setting_patch(&key, &value_json);
+            }
+            AppPatch::ProviderUpdated(info) => {
+                let provider_id = info.config.provider_id.clone();
+                if let Some(existing) = self
+                    .providers
+                    .iter_mut()
+                    .find(|row| row.config.provider_id == provider_id)
+                {
+                    *existing = info;
+                } else {
+                    self.providers.push(info);
+                }
+                self.ensure_selection();
+            }
+            AppPatch::SessionUpdated(row) => self.upsert_session_row(row),
+            AppPatch::SessionRemoved { session_id } => {
+                self.sessions.retain(|row| row.id != session_id);
+                if self.active_session_id.as_deref() == Some(session_id.as_str()) {
+                    self.active_session_id = None;
+                    self.messages.clear();
+                    self.queue.clear();
+                    self.attachments.clear();
+                }
+            }
+            AppPatch::ProjectUpdated(project) => self.upsert_project_row(project),
+            AppPatch::SkillUpdated(summary) => self.upsert_skill_row(summary),
+            AppPatch::SkillRemoved { slug } => {
+                self.skills.retain(|row| row.slug != slug);
+            }
+        }
+    }
+
+    /// Land in a switched-to session: adopt its row/selection and replay
+    /// page, mirroring the session-change block of `apply_snapshot`.
+    fn apply_active_session_patch(
+        &mut self,
+        active_session_id: Option<String>,
+        session: Option<SessionSummary>,
+        messages: Vec<ChatMessage>,
+        has_more: bool,
+    ) {
+        let changed = self.active_session_id != active_session_id;
+        if let Some(row) = session {
+            self.upsert_session_row(row);
+        }
+        self.active_session_id = active_session_id;
+        self.messages = messages.into_iter().map(message_view).collect();
+        self.has_more = has_more;
+        self.ready = true;
+        if changed {
+            // The queue is keyed to a session; never let a previous
+            // session's pending turns bleed into the newly active one.
+            self.queue.clear();
+            self.attachments.clear();
+            if let Some(session) = self.active_session() {
+                let provider_id = session.provider_id.clone();
+                let model_id = session.model_id.clone();
+                let thinking = session.thinking_level;
+                self.selection = ModelSelection {
+                    provider_id,
+                    model_id,
+                };
+                self.thinking = thinking;
+            }
+        }
+        self.ensure_selection();
+    }
+
+    /// Merge a project switch: swap in the new project's session rows,
+    /// keep other projects' rows, and drop project-keyed Files state.
+    fn apply_project_switched_patch(
+        &mut self,
+        project: Option<ProjectSummary>,
+        active_project_id: Option<String>,
+        sessions: Vec<SessionSummary>,
+    ) {
+        let prev_project = self.active_project_id.clone();
+        if let Some(project) = project {
+            self.upsert_project_row(project);
+        }
+        self.active_project_id = active_project_id.clone();
+        self.sessions
+            .retain(|row| row.project_id != active_project_id);
+        self.sessions.extend(sessions);
+        if prev_project != self.active_project_id {
+            // Files/preview state is keyed to the project; never show the
+            // previous project's tree or open file after a switch.
+            self.files_listing = None;
+            self.files_rel.clear();
+            self.files_file = None;
+            self.files_draft.clear();
+            self.files_editing = false;
+        }
+        if !self.table_read_only_touched {
+            self.table_read_only_ctx = self.active_project_id.is_some();
+        }
+    }
+
+    /// Apply one JSON-encoded persisted setting; unknown keys are ignored
+    /// so an older client tolerates a newer daemon.
+    fn apply_setting_patch(&mut self, key: &str, value_json: &str) {
+        match key {
+            "tool_loop_cap" => {
+                if let Ok(cap) = serde_json::from_str::<u32>(value_json) {
+                    self.tool_loop_cap = cap;
+                }
+            }
+            "quota_settings" => {
+                if let Ok(settings) = serde_json::from_str::<QuotaSettings>(value_json) {
+                    self.quota_settings = settings.normalized();
+                }
+            }
+            "sectioned_settings" => {
+                if let Ok(settings) = serde_json::from_str::<SectionedSettings>(value_json) {
+                    self.sectioned_settings = settings.normalized();
+                }
+            }
+            "appearance" => {
+                if let Ok(value) = serde_json::from_str::<String>(value_json) {
+                    if let Some(mode) = AppearanceMode::parse(&value) {
+                        if self.appearance != mode {
+                            self.appearance = mode;
+                            bridge::set_pref(APPEARANCE_PREF_KEY, mode.as_str());
+                            bridge::apply_appearance(mode);
+                        }
+                    }
+                }
+            }
+            "voice_engine" => {
+                if let Ok(value) = serde_json::from_str::<String>(value_json) {
+                    self.voice_engine = mesa_proto::normalize_voice_engine(&value);
+                }
+            }
+            "github_username" => {
+                if let Ok(value) = serde_json::from_str::<String>(value_json) {
+                    self.github_username = value;
+                }
+            }
+            "auto_commit_global" => {
+                if let Some(value) = patch_bool(value_json) {
+                    self.auto_commit_global = value;
+                }
+            }
+            "voice_whisper_available" => {
+                if let Some(value) = patch_bool(value_json) {
+                    self.voice_whisper_available = value;
+                }
+            }
+            "pilot_overlay" => {
+                if let Some(value) = patch_bool(value_json) {
+                    self.pilot_overlay = value;
+                }
+            }
+            "usage_footer" => {
+                if let Some(value) = patch_bool(value_json) {
+                    self.usage_footer_enabled = value;
+                }
+            }
+            "has_git_pat" => {
+                if let Some(value) = patch_bool(value_json) {
+                    self.has_git_pat = value;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn upsert_session_row(&mut self, row: SessionSummary) {
+        if let Some(existing) = self.sessions.iter_mut().find(|item| item.id == row.id) {
+            *existing = row;
+        } else {
+            self.sessions.insert(0, row);
+        }
+    }
+
+    fn upsert_project_row(&mut self, project: ProjectSummary) {
+        if let Some(existing) = self
+            .projects
+            .iter_mut()
+            .find(|item| item.id == project.id)
+        {
+            *existing = project;
+        } else {
+            self.projects.push(project);
+        }
+    }
+
+    fn upsert_skill_row(&mut self, summary: SkillSummary) {
+        let slug = summary.slug.clone();
+        if let Some(existing) = self.skills.iter_mut().find(|row| row.slug == slug) {
+            *existing = summary;
+            return;
+        }
+        let needle = slug.to_lowercase();
+        let pos = self
+            .skills
+            .iter()
+            .position(|row| row.slug.to_lowercase() >= needle)
+            .unwrap_or(self.skills.len());
+        self.skills.insert(pos, summary);
     }
 
     /// Store one drawer search answer.
@@ -1302,12 +1613,17 @@ pub fn parse_seat_value(value: &str) -> Option<TableSeatRef> {
     }
 }
 
-/// Record one live tool-call delta in the view's trace.
+/// Record one live tool-call delta in a streaming turn's trace.
 ///
 /// The running delta creates the entry (and its block mark); the finished
 /// delta for the same id fills in the bounded result in place.
-fn upsert_tool_call(view: &mut MessageView, call: &ToolCallDelta) {
-    let existing = view.msg.tool_trace.iter_mut().find(|row| row.id == call.id);
+fn upsert_tool_call(
+    doc: &StreamingDoc,
+    trace: &mut Vec<ToolCallDelta>,
+    marks: &mut Vec<(usize, String)>,
+    call: &ToolCallDelta,
+) {
+    let existing = trace.iter_mut().find(|row| row.id == call.id);
     match existing {
         Some(row) => {
             row.name.clone_from(&call.name);
@@ -1321,11 +1637,16 @@ fn upsert_tool_call(view: &mut MessageView, call: &ToolCallDelta) {
             }
         }
         None => {
-            let mark = (view.doc.completed_len(), call.id.clone());
-            view.tool_marks.push(mark);
-            view.msg.tool_trace.push(call.clone());
+            let mark = (doc.completed_len(), call.id.clone());
+            marks.push(mark);
+            trace.push(call.clone());
         }
     }
+}
+
+/// Parse a JSON bool carried by `AppPatch::SettingChanged`.
+fn patch_bool(value_json: &str) -> Option<bool> {
+    serde_json::from_str(value_json.trim()).ok()
 }
 
 /// Completed turns render once; streaming turns keep a live markdown tail.
@@ -1403,7 +1724,7 @@ mod tests {
             vision_images: None,
             usage_cost_micro_usd: 0,
             usage_billing: String::new(),
-        });
+        }, None);
         assert_eq!(model.draft, "half-written follow-up");
         // Snapshot replay (attach/reattach) preserves it too.
         model.apply_snapshot(AppSnapshot::default());
@@ -1411,6 +1732,194 @@ mod tests {
         // Only the explicit clear used by submit/queue/steer empties it.
         model.clear_draft();
         assert!(model.draft.is_empty());
+    }
+
+    #[test]
+    fn stream_deltas_live_outside_app_model_until_finished_merges() {
+        use super::{message_view, ActiveStreamState};
+        use mesa_proto::{
+            ChatMessage, MessageRole, MessageStatus, StreamDelta, StreamFinished, ToolCallDelta,
+        };
+
+        // Static placeholder created by MessageCreated (empty streaming row).
+        let placeholder = ChatMessage {
+            id: "m1".to_owned(),
+            session_id: "s1".to_owned(),
+            role: MessageRole::Assistant,
+            content: String::new(),
+            thinking: String::new(),
+            status: MessageStatus::Streaming,
+            error_text: None,
+            input_tokens: None,
+            output_tokens: None,
+            created_at_ms: 1,
+            attachment_names: Vec::new(),
+            tool_trace: Vec::new(),
+            cached_input_tokens: 0,
+            thinking_tokens: 0,
+            vision_images: 0,
+            usage_cost_micro_usd: 0,
+            usage_billing: String::new(),
+        };
+        let mut model = AppModel {
+            active_session_id: Some("s1".to_owned()),
+            messages: vec![message_view(placeholder.clone())],
+            draft: "typed mid-stream".to_owned(),
+            ..AppModel::default()
+        };
+        let delta = |text: &str, thinking: &str| StreamDelta {
+            session_id: "s1".to_owned(),
+            message_id: "m1".to_owned(),
+            text_delta: text.to_owned(),
+            thinking_delta: thinking.to_owned(),
+            tool_call: None,
+        };
+        let mut stream = ActiveStreamState::default();
+        stream.apply_delta(delta("Hel", "t"), Some(&model.messages[0]));
+        stream.apply_delta(
+            StreamDelta {
+                tool_call: Some(ToolCallDelta {
+                    id: "c1".to_owned(),
+                    name: "list_dir".to_owned(),
+                    arguments: "{}".to_owned(),
+                    result: None,
+                    failed: false,
+                }),
+                ..delta("lo", "h")
+            },
+            None,
+        );
+        // Deltas never touched the static model.
+        assert!(model.messages[0].msg.content.is_empty());
+        assert!(model.messages[0].msg.tool_trace.is_empty());
+        let entry = stream.by_id.get("m1").expect("stream entry");
+        assert_eq!(entry.content, "Hello");
+        assert_eq!(entry.thinking, "th");
+        assert_eq!(entry.tool_trace.len(), 1);
+        assert_eq!(entry.tool_trace[0].name, "list_dir");
+        assert!(!entry.tool_marks.is_empty());
+        // Finished folds the entry into the static view and removes it.
+        let finished = StreamFinished {
+            session_id: "s1".to_owned(),
+            message_id: "m1".to_owned(),
+            status: MessageStatus::Complete,
+            error_text: None,
+            input_tokens: Some(10),
+            output_tokens: Some(5),
+            capped: false,
+            cached_input_tokens: None,
+            thinking_tokens: None,
+            vision_images: None,
+            usage_cost_micro_usd: 42,
+            usage_billing: "metered".to_owned(),
+        };
+        let entry = stream.take("m1");
+        assert!(!stream.contains("m1"));
+        model.apply_finished(finished, entry.as_ref());
+        let view = &model.messages[0];
+        assert_eq!(view.msg.content, "Hello");
+        assert_eq!(view.msg.thinking, "th");
+        assert_eq!(view.msg.tool_trace.len(), 1);
+        assert_eq!(view.msg.status, MessageStatus::Complete);
+        assert_eq!(view.msg.usage_cost_micro_usd, 42);
+        assert_eq!(model.draft, "typed mid-stream");
+        // A reattach-seeded view keeps its flushed prefix on later deltas.
+        let mut replayed = placeholder.clone();
+        replayed.content = "prefix ".to_owned();
+        let seeded_view = message_view(replayed);
+        let mut stream2 = ActiveStreamState::default();
+        stream2.apply_delta(delta("rest", ""), Some(&seeded_view));
+        assert_eq!(stream2.by_id["m1"].content, "prefix rest");
+    }
+
+    #[test]
+    fn app_patch_settings_provider_and_sessions_apply() {
+        use mesa_proto::{
+            AppPatch, ProviderConfig, ProviderInfo, SessionSummary, SkillSummary, ThinkingLevel,
+        };
+
+        let mut model = AppModel::default();
+        model.apply_patch(AppPatch::SettingChanged {
+            key: "tool_loop_cap".to_owned(),
+            value_json: "55".to_owned(),
+        });
+        assert_eq!(model.tool_loop_cap, 55);
+        model.apply_patch(AppPatch::SettingChanged {
+            key: "auto_commit_global".to_owned(),
+            value_json: "true".to_owned(),
+        });
+        assert!(model.auto_commit_global);
+        model.apply_patch(AppPatch::SettingChanged {
+            key: "has_git_pat".to_owned(),
+            value_json: "false".to_owned(),
+        });
+        assert!(!model.has_git_pat);
+        // Unknown keys are tolerated for forward compatibility.
+        model.apply_patch(AppPatch::SettingChanged {
+            key: "from_the_future".to_owned(),
+            value_json: "{}".to_owned(),
+        });
+
+        let session = SessionSummary {
+            id: "s1".to_owned(),
+            title: "One".to_owned(),
+            provider_id: "anthropic".to_owned(),
+            model_id: "claude-test".to_owned(),
+            thinking_level: ThinkingLevel::Low,
+            created_at_ms: 1,
+            updated_at_ms: 2,
+            project_id: None,
+        };
+        model.apply_patch(AppPatch::ActiveSession {
+            active_session_id: Some("s1".to_owned()),
+            session: Some(session.clone()),
+            messages: Vec::new(),
+            has_more: false,
+        });
+        assert_eq!(model.active_session_id.as_deref(), Some("s1"));
+        assert_eq!(model.sessions.len(), 1);
+        let mut renamed = session.clone();
+        renamed.title = "Renamed".to_owned();
+        model.apply_patch(AppPatch::SessionUpdated(renamed));
+        assert_eq!(model.sessions[0].title, "Renamed");
+        model.apply_patch(AppPatch::SessionRemoved {
+            session_id: "s1".to_owned(),
+        });
+        assert!(model.sessions.is_empty());
+        assert!(model.active_session_id.is_none());
+
+        model.apply_patch(AppPatch::ProviderUpdated(ProviderInfo {
+            config: ProviderConfig {
+                provider_id: "anthropic".to_owned(),
+                display_name: "Anthropic".to_owned(),
+                base_url: String::new(),
+                enabled: true,
+                default_model: "claude-test".to_owned(),
+                custom_models: Vec::new(),
+            },
+            catalog_models: Vec::new(),
+            has_api_key: true,
+        }));
+        assert!(model
+            .providers
+            .iter()
+            .any(|row| row.config.provider_id == "anthropic" && row.has_api_key));
+
+        model.apply_patch(AppPatch::SkillUpdated(SkillSummary {
+            slug: "kept".to_owned(),
+            name: "Kept".to_owned(),
+            description: String::new(),
+            category: "General".to_owned(),
+            source_url: String::new(),
+            enabled: true,
+            has_scripts: false,
+            has_references: false,
+        }));
+        assert_eq!(model.skills.len(), 1);
+        model.apply_patch(AppPatch::SkillRemoved {
+            slug: "kept".to_owned(),
+        });
+        assert!(model.skills.is_empty());
     }
 
     #[test]

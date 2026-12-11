@@ -7,22 +7,11 @@ use std::time::{Duration, Instant};
 
 use mesa_daemon::{MesaDaemon, RecordingTransport};
 use mesa_proto::{
-    decode_daemon_frame, encode_client_frame, AppSnapshot, ClientBody, ClientFrame, DaemonBody,
-    ThinkingLevel,
+    decode_daemon_frame, encode_client_frame, AppPatch, AppSnapshot, ClientBody, ClientFrame,
+    DaemonBody, ThinkingLevel,
 };
 
 const WAIT: Duration = Duration::from_secs(3);
-
-fn wait_for(condition: impl Fn() -> bool, timeout: Duration) -> bool {
-    let started = Instant::now();
-    while started.elapsed() < timeout {
-        if condition() {
-            return true;
-        }
-        thread::sleep(Duration::from_millis(10));
-    }
-    condition()
-}
 
 fn send(daemon: &MesaDaemon, epoch: u64, seq: u64, body: ClientBody) {
     let frame = ClientFrame {
@@ -69,15 +58,38 @@ fn wait_for_snapshot(
     }
 }
 
+fn patches(transport: &RecordingTransport) -> Vec<AppPatch> {
+    bodies(transport)
+        .into_iter()
+        .filter_map(|body| match body {
+            DaemonBody::AppPatch(patch) => Some(patch),
+            _ => None,
+        })
+        .collect()
+}
+
+fn wait_for_patch(
+    transport: &RecordingTransport,
+    predicate: impl Fn(&AppPatch) -> bool,
+    timeout: Duration,
+) -> Option<AppPatch> {
+    let started = Instant::now();
+    loop {
+        if let Some(patch) = patches(transport).into_iter().find(|p| predicate(p)) {
+            return Some(patch);
+        }
+        if started.elapsed() >= timeout {
+            return None;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
 fn has_key(snapshot: &AppSnapshot, provider_id: &str) -> bool {
     snapshot
         .providers
         .iter()
         .any(|p| p.config.provider_id == provider_id && p.has_api_key)
-}
-
-fn titled(snapshot: &AppSnapshot, title: &str) -> bool {
-    snapshot.sessions.iter().any(|s| s.title == title)
 }
 
 fn db(name: &str) -> (tempfile::TempDir, PathBuf) {
@@ -128,14 +140,26 @@ fn create_rename_and_delete_session_round_trip() {
             thinking_level: ThinkingLevel::Low,
         },
     );
-    let created = wait_for_snapshot(&transport, |s| s.sessions.len() == 1, WAIT)
-        .expect("a snapshot with the new session");
-    let session = &created.sessions[0];
+    let created = wait_for_patch(
+        &transport,
+        |p| {
+            matches!(p, AppPatch::ActiveSession { session: Some(s), .. } if s.title == "New chat")
+        },
+        WAIT,
+    )
+    .expect("an active-session patch with the new session");
+    let (session, active_id) = match &created {
+        AppPatch::ActiveSession {
+            active_session_id,
+            session,
+            ..
+        } => (session.clone().expect("session row"), active_session_id.clone()),
+        other => panic!("expected ActiveSession patch, got {other:?}"),
+    };
     let id = session.id.clone();
-    assert_eq!(session.title, "New chat");
     assert_eq!(session.provider_id, "anthropic");
     assert_eq!(session.thinking_level, ThinkingLevel::Low);
-    assert_eq!(created.active_session_id.as_deref(), Some(id.as_str()));
+    assert_eq!(active_id.as_deref(), Some(id.as_str()));
 
     send(
         &daemon,
@@ -146,17 +170,31 @@ fn create_rename_and_delete_session_round_trip() {
             title: "  Renamed chat  ".to_owned(),
         },
     );
-    assert!(wait_for_snapshot(&transport, |s| titled(s, "Renamed chat"), WAIT).is_some());
+    assert!(wait_for_patch(
+        &transport,
+        |p| matches!(p, AppPatch::SessionUpdated(s) if s.title == "Renamed chat"),
+        WAIT,
+    )
+    .is_some());
 
     send(
         &daemon,
         epoch,
         3,
-        ClientBody::DeleteSession { session_id: id },
+        ClientBody::DeleteSession { session_id: id.clone() },
     );
-    let deleted =
-        wait_for_snapshot(&transport, |s| s.sessions.is_empty(), WAIT).expect("post-delete state");
-    assert!(deleted.active_session_id.is_none());
+    assert!(wait_for_patch(
+        &transport,
+        |p| matches!(p, AppPatch::SessionRemoved { session_id } if session_id == &id),
+        WAIT,
+    )
+    .is_some());
+    assert!(wait_for_patch(
+        &transport,
+        |p| matches!(p, AppPatch::ActiveSession { active_session_id: None, .. }),
+        WAIT,
+    )
+    .is_some());
     daemon.shutdown();
 }
 
@@ -196,12 +234,16 @@ fn project_create_select_and_delete_round_trip() {
             thinking_level: ThinkingLevel::Off,
         },
     );
-    let with_session = wait_for_snapshot(&transport, |s| s.sessions.len() == 1, WAIT)
-        .expect("session in the active project");
-    assert_eq!(
-        with_session.sessions[0].project_id.as_deref(),
-        Some(project.id.as_str())
-    );
+    let with_session = wait_for_patch(
+        &transport,
+        |p| {
+            matches!(p, AppPatch::ActiveSession { session: Some(s), .. }
+                if s.project_id.as_deref() == Some(project.id.as_str()))
+        },
+        WAIT,
+    )
+    .expect("active-session patch for the session in the active project");
+    let _ = with_session;
 
     send(
         &daemon,
@@ -211,9 +253,11 @@ fn project_create_select_and_delete_round_trip() {
             project_id: String::new(),
         },
     );
-    wait_for_snapshot(
+    wait_for_patch(
         &transport,
-        |s| s.projects.len() == 1 && s.active_project_id.is_none(),
+        |p| {
+            matches!(p, AppPatch::ProjectSwitched { active_project_id: None, .. })
+        },
         WAIT,
     )
     .expect("cleared active project");
@@ -258,10 +302,21 @@ fn header_model_switch_updates_the_session_row() {
             thinking_level: ThinkingLevel::Off,
         },
     );
-    let created = wait_for_snapshot(&transport, |s| s.sessions.len() == 1, WAIT)
-        .expect("a snapshot with the new session");
-    let id = created.sessions[0].id.clone();
-    assert_eq!(created.sessions[0].provider_id, "anthropic");
+    let created = wait_for_patch(
+        &transport,
+        |p| matches!(p, AppPatch::ActiveSession { session: Some(s), .. } if s.title == "Switch me"),
+        WAIT,
+    )
+    .expect("an active-session patch with the new session");
+    let (row, id) = match &created {
+        AppPatch::ActiveSession { session, .. } => {
+            let row = session.clone().expect("session row");
+            let id = row.id.clone();
+            (row, id)
+        }
+        other => panic!("expected ActiveSession patch, got {other:?}"),
+    };
+    assert_eq!(row.provider_id, "anthropic");
 
     send(
         &daemon,
@@ -274,20 +329,21 @@ fn header_model_switch_updates_the_session_row() {
             thinking_level: ThinkingLevel::High,
         },
     );
-    let switched = wait_for_snapshot(
+    let switched = wait_for_patch(
         &transport,
-        |snapshot| {
-            snapshot.sessions.iter().any(|session| {
-                session.id == id
-                    && session.provider_id == "openai"
-                    && session.model_id == "gpt-5"
-                    && session.thinking_level == ThinkingLevel::High
-            })
+        |p| {
+            matches!(p, AppPatch::SessionUpdated(s)
+                if s.id == id
+                    && s.provider_id == "openai"
+                    && s.model_id == "gpt-5"
+                    && s.thinking_level == ThinkingLevel::High)
         },
         WAIT,
     )
     .expect("session row switched by SetSessionModel");
-    let row = switched.sessions.iter().find(|s| s.id == id).unwrap();
+    let AppPatch::SessionUpdated(row) = switched else {
+        unreachable!("wait_for_patch matched SessionUpdated");
+    };
     assert_eq!(row.provider_id, "openai");
     assert_eq!(row.model_id, "gpt-5");
     daemon.shutdown();
@@ -309,10 +365,15 @@ fn provider_key_is_vaulted_without_leaking_into_frames() {
             api_key: "sk-test-SECRET".to_owned(),
         },
     );
-    assert!(wait_for(
-        || snapshots(&transport).iter().any(|s| has_key(s, "openai")),
+    assert!(wait_for_patch(
+        &transport,
+        |p| {
+            matches!(p, AppPatch::ProviderUpdated(info)
+                if info.config.provider_id == "openai" && info.has_api_key)
+        },
         WAIT,
-    ));
+    )
+    .is_some());
     assert!(transport
         .key_events()
         .contains(&("openai".to_owned(), true)));
@@ -340,7 +401,13 @@ fn git_pat_is_persisted_as_a_secret_slot_and_never_echoed() {
             pat: "ghp_SECRET_VALUE".to_owned(),
         },
     );
-    assert!(wait_for_snapshot(&transport, |snapshot| snapshot.has_git_pat, WAIT).is_some());
+    assert!(wait_for_patch(
+        &transport,
+        |p| matches!(p, AppPatch::SettingChanged { key, value_json }
+            if key == "has_git_pat" && value_json == "true"),
+        WAIT,
+    )
+    .is_some());
     assert!(transport
         .key_events()
         .contains(&("git_pat".to_owned(), true)));
@@ -355,10 +422,13 @@ fn git_pat_is_persisted_as_a_secret_slot_and_never_echoed() {
         2,
         ClientBody::SetGitPat { pat: String::new() },
     );
-    assert!(wait_for(
-        || snapshots(&transport).last().is_some_and(|s| !s.has_git_pat),
+    assert!(wait_for_patch(
+        &transport,
+        |p| matches!(p, AppPatch::SettingChanged { key, value_json }
+            if key == "has_git_pat" && value_json == "false"),
         WAIT,
-    ));
+    )
+    .is_some());
     assert!(transport
         .key_events()
         .contains(&("git_pat".to_owned(), false)));

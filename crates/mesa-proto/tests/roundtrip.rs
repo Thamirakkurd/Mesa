@@ -195,6 +195,107 @@ fn truncated_lane_payloads_are_rejected() {
 }
 
 #[test]
+fn app_patch_variants_round_trip() {
+    let session = SessionSummary {
+        id: "ses-1".to_owned(),
+        title: "Kept".to_owned(),
+        provider_id: "anthropic".to_owned(),
+        model_id: "claude-test".to_owned(),
+        thinking_level: ThinkingLevel::High,
+        created_at_ms: 10,
+        updated_at_ms: 20,
+        project_id: Some("proj-1".to_owned()),
+    };
+    let message = ChatMessage {
+        id: "msg-1".to_owned(),
+        session_id: "ses-1".to_owned(),
+        role: MessageRole::Assistant,
+        content: "hello".to_owned(),
+        thinking: "hmm".to_owned(),
+        status: MessageStatus::Complete,
+        error_text: None,
+        input_tokens: Some(12),
+        output_tokens: Some(3),
+        created_at_ms: 15,
+        attachment_names: Vec::new(),
+        tool_trace: Vec::new(),
+        cached_input_tokens: 0,
+        thinking_tokens: 0,
+        vision_images: 0,
+        usage_cost_micro_usd: 0,
+        usage_billing: String::new(),
+    };
+    let project = ProjectSummary {
+        id: "proj-1".to_owned(),
+        name: "Kept project".to_owned(),
+        root_path: "kept-project".to_owned(),
+        git_remote: String::new(),
+        default_branch: "main".to_owned(),
+        created_at_ms: 1,
+        last_opened_at_ms: 2,
+        auto_commit: Some(false),
+    };
+    roundtrip_daemon(DaemonBody::AppPatch(AppPatch::ActiveSession {
+        active_session_id: Some("ses-1".to_owned()),
+        session: Some(session.clone()),
+        messages: vec![message],
+        has_more: true,
+    }));
+    roundtrip_daemon(DaemonBody::AppPatch(AppPatch::ActiveSession {
+        active_session_id: None,
+        session: None,
+        messages: Vec::new(),
+        has_more: false,
+    }));
+    roundtrip_daemon(DaemonBody::AppPatch(AppPatch::ProjectSwitched {
+        project: Some(project.clone()),
+        active_project_id: Some("proj-1".to_owned()),
+        sessions: vec![session.clone()],
+    }));
+    roundtrip_daemon(DaemonBody::AppPatch(AppPatch::ProjectSwitched {
+        project: None,
+        active_project_id: None,
+        sessions: Vec::new(),
+    }));
+    roundtrip_daemon(DaemonBody::AppPatch(AppPatch::SettingChanged {
+        key: "tool_loop_cap".to_owned(),
+        value_json: "55".to_owned(),
+    }));
+    roundtrip_daemon(DaemonBody::AppPatch(AppPatch::ProviderUpdated(
+        ProviderInfo {
+            config: ProviderConfig {
+                provider_id: "anthropic".to_owned(),
+                display_name: "Anthropic".to_owned(),
+                base_url: "https://api.anthropic.com".to_owned(),
+                enabled: true,
+                default_model: "claude-test".to_owned(),
+                custom_models: vec!["extra".to_owned()],
+            },
+            catalog_models: vec!["catalog".to_owned()],
+            has_api_key: true,
+        },
+    )));
+    roundtrip_daemon(DaemonBody::AppPatch(AppPatch::SessionUpdated(session)));
+    roundtrip_daemon(DaemonBody::AppPatch(AppPatch::SessionRemoved {
+        session_id: "ses-1".to_owned(),
+    }));
+    roundtrip_daemon(DaemonBody::AppPatch(AppPatch::ProjectUpdated(project)));
+    roundtrip_daemon(DaemonBody::AppPatch(AppPatch::SkillUpdated(SkillSummary {
+        slug: "kept-skill".to_owned(),
+        name: "Kept skill".to_owned(),
+        description: "desc".to_owned(),
+        category: "General".to_owned(),
+        source_url: String::new(),
+        enabled: true,
+        has_scripts: true,
+        has_references: false,
+    })));
+    roundtrip_daemon(DaemonBody::AppPatch(AppPatch::SkillRemoved {
+        slug: "kept-skill".to_owned(),
+    }));
+}
+
+#[test]
 fn peek_epoch_reads_only_the_header() {
     let frame = client(ClientBody::RequestSnapshot);
     let bytes = encode_client_frame(&frame).expect("encodes");

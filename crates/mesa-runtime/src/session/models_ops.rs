@@ -54,17 +54,21 @@ impl Session {
             AuxEvent::ModelsRefreshed {
                 provider_id,
                 result,
-            } => match result {
-                Ok(models) => {
-                    let text = format!("{} models available", models.len());
-                    self.remote_models.insert(provider_id, models);
-                    self.emit_notice("models", true, text).await;
+            } => {
+                match result {
+                    Ok(models) => {
+                        let text = format!("{} models available", models.len());
+                        self.remote_models.insert(provider_id.clone(), models);
+                        self.emit_notice("models", true, text).await;
+                        self.emit_provider_patch(&provider_id).await;
+                    }
+                    Err(err) => {
+                        let text = format!("Model refresh failed: {err}");
+                        self.emit_notice("models", false, text).await;
+                    }
                 }
-                Err(err) => {
-                    let text = format!("Model refresh failed: {err}");
-                    self.emit_notice("models", false, text).await;
-                }
-            },
+                return;
+            }
             AuxEvent::RootfsProgress(progress) => {
                 self.on_rootfs_progress(progress).await;
                 return;

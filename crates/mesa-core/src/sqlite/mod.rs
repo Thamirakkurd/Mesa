@@ -67,6 +67,15 @@ impl SqliteStore {
         })
     }
 
+    /// Whether any Spike 1 delta is buffered in memory awaiting a flush.
+    ///
+    /// The writer thread checks this each iteration: with nothing pending
+    /// it blocks on the channel with no timeout (zero idle wake-ups),
+    /// and only arms the flush-interval timeout while deltas are pending.
+    pub fn has_pending_deltas(&self) -> bool {
+        !self.pending.is_empty()
+    }
+
     /// Diagnostic helper: event kinds for `run_id`, ordered by event id.
     ///
     /// Deliberately not gated behind `cfg(test)` so downstream harnesses can
@@ -419,6 +428,10 @@ impl ConversationStore for SqliteStore {
         self.get_meta_impl(key)
     }
 
+    fn get_setting(&self, key: &str) -> Result<Option<String>, StoreError> {
+        self.get_setting_impl(key)
+    }
+
     fn set_meta(&mut self, key: &str, value: Option<&str>) -> Result<(), StoreError> {
         self.set_meta_impl(key, value)
     }
@@ -454,6 +467,10 @@ impl ConversationStore for SqliteStore {
 
     fn list_skills(&self) -> Result<Vec<SkillRow>, StoreError> {
         self.list_skills_impl()
+    }
+
+    fn get_skill(&self, slug: &str) -> Result<Option<SkillRow>, StoreError> {
+        self.get_skill_impl(slug)
     }
 
     fn save_skill(&mut self, skill: &SkillRow, at_ms: u64) -> Result<(), StoreError> {
