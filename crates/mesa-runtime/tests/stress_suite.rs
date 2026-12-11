@@ -67,9 +67,8 @@ use mesa_daemon::{MesaDaemon, RecordingTransport};
 use mesa_proto::{
     decode_daemon_frame, encode_client_frame, AppPatch, AppSnapshot, ChatMessage, ClientBody,
     ClientFrame, DaemonBody, OrchestratorPipeline, QueuedItemSummary, SectionedRunStatus,
-    SectionedSettings,
-    StreamFinished, TableHandoff, TableHandoffTarget, TableRunStatus, TableSeatRef,
-    TableSeatStatus, TableSeatSummary, TableStart, ThinkingLevel,
+    SectionedSettings, StreamFinished, TableHandoff, TableHandoffTarget, TableRunStatus,
+    TableSeatRef, TableSeatStatus, TableSeatSummary, TableStart, ThinkingLevel,
 };
 use serde_json::{json, Value};
 use support::{Gate, MockHttp, MockOutcome, MockResponse, MockRish};
