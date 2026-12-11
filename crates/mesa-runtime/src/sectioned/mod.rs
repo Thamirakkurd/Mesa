@@ -316,11 +316,9 @@ pub fn parse_planner_sections(text: &str, max: u32) -> Option<Vec<PlannedSection
         return None;
     }
     sections.truncate(cap);
-    let retained: HashSet<&str> = sections.iter().map(|section| section.id.as_str()).collect();
+    let retained: HashSet<String> = sections.iter().map(|section| section.id.clone()).collect();
     for section in &mut sections {
-        section
-            .depends_on
-            .retain(|dep| retained.contains(dep.as_str()));
+        section.depends_on.retain(|dep| retained.contains(dep));
     }
     Some(sections)
 }

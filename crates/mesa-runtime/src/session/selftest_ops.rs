@@ -733,7 +733,7 @@ async fn frame_pacing_probe(ctx: &SelfTestContext) -> StepOutcome {
         tokens += u64::from(batch.token_count);
         batches += 1;
         let body = DaemonBody::ChatDeltaBatch(ChatDeltaBatch {
-            run_id: batch.run_id,
+            run_id: flood.run_id,
             first_token: batch.first_token,
             token_count: batch.token_count,
             text: batch.text,

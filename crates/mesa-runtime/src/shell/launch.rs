@@ -676,13 +676,15 @@ mod tests {
     async fn into_tokio_command_applies_program_argv_envp_and_extra_args() {
         let plan = direct_plan_with_env();
         let mut command = plan.into_tokio_command(&["-c", "printf %s \"$MESA_TEST\""]);
-        assert_eq!(command.get_program(), "/bin/sh");
+        assert_eq!(command.as_std().get_program(), "/bin/sh");
         let args: Vec<String> = command
+            .as_std()
             .get_args()
             .map(|arg| arg.to_string_lossy().into_owned())
             .collect();
         assert_eq!(args, ["-c", "printf %s \"$MESA_TEST\""]);
         let env: std::collections::BTreeMap<String, String> = command
+            .as_std()
             .get_envs()
             .map(|(key, value)| {
                 (

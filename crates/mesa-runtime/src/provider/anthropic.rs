@@ -483,8 +483,8 @@ mod tests {
         anthropic_model_supports_thinking, AnthropicAdapter, AnthropicParser, BUDGET_HIGH, HEADROOM,
     };
     use crate::provider::{
-        ChatTurn, GenerationRequest, ProviderAdapter, SseEvent, StreamEvent, StreamParser,
-        ThinkingBlock,
+        ChatTurn, GenerationRequest, ParsedToolCall, ProviderAdapter, SseEvent, StreamEvent,
+        StreamParser, ThinkingBlock,
     };
     use mesa_core::{MessageRole, ThinkingLevel};
 

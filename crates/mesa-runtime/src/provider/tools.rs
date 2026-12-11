@@ -2033,7 +2033,8 @@ mod tests {
                             printf %s \"$pgrp\" > pgid.txt; sleep 30 & sleep 30",
             }),
         );
-        let fut = run_command_async(&call, &ToolSet::writable(), Some(&workspace), &token);
+        let tools = ToolSet::writable();
+        let fut = run_command_async(&call, &tools, Some(&workspace), &token);
         tokio::pin!(fut);
         let pgid_path = project.join("pgid.txt");
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);

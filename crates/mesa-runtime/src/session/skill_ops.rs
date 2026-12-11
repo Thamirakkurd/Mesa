@@ -333,7 +333,11 @@ impl Session {
     }
 
     /// Fetch one import URL, attaching the PAT only to a strict API host.
-    async fn fetch_import_bytes(&self, url: &str, pat: Option<&str>) -> Result<Vec<u8>, String> {
+    async fn fetch_import_bytes(
+        &mut self,
+        url: &str,
+        pat: Option<&str>,
+    ) -> Result<Vec<u8>, String> {
         let target = import::ImportTarget {
             api_url: url.to_owned(),
             download_url: url.to_owned(),
