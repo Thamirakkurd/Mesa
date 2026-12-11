@@ -675,7 +675,10 @@ mod tests {
             "[read_file index.html -> 312 lines]"
         );
         let single = result("read_file", "only line".to_owned());
-        assert_eq!(digest(&read_call, &single), "[read_file index.html -> 1 line]");
+        assert_eq!(
+            digest(&read_call, &single),
+            "[read_file index.html -> 1 line]"
+        );
         let bare = call("list_dir", json!({}));
         assert_eq!(
             digest(&bare, &result("list_dir", "a\nb".to_owned())),
