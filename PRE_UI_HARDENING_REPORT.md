@@ -821,7 +821,100 @@ the `mod.rs` +126 is the five sub-struct definitions) and the
 
 ## Checkpoint 4 — Layer 1 Automated CI Full-Daemon Torture Suite
 
-Pending.
+New files (this section only; no production code changed):
+
+- `crates/mesa-runtime/tests/support/mod.rs` (730 lines) — shared harness:
+  `MockHttp` loopback HTTP/1.1 server (scripted queue, exact-path routes,
+  handler closure, recorded requests/headers/bodies, gated + segmented SSE),
+  `Gate` latch, and `MockRish` implementing `RishRunner` (scripted,
+  responder-closure, and delayed outcomes; stdin + call recording).
+- `crates/mesa-runtime/tests/stress_suite.rs` (2,909 lines, 47 tests) —
+  six torture groups against a real `MesaDaemon` over a tempdir SQLite DB
+  with `RecordingTransport` frame capture plus pure-function contracts.
+  Harness helpers attach/send frames with epoch tracking, wait on
+  snapshots/bodies with bounded polls (no long sleeps; synchronization via
+  `Gate`/`wait_for`), and never `#[ignore]`.
+- `crates/mesa-core/tests/store_tests.rs` (+103 lines, 1 test) — genuine
+  V1 → `SCHEMA_VERSION` migration replay.
+
+Every test function is ≤120 lines (workspace `clippy::too_many_lines`);
+all servers bind `127.0.0.1` only. All `https://…` strings in the tests
+are parser inputs (HF URL validator, GitHub listing guard, `normalize_url`)
+and are never dialed. Shell-dependent tests are `#[cfg(unix)]`.
+
+| Test | Requirement covered |
+|---|---|
+| `chat_flood_10k_tokens_zero_dropped` | Group 1: 10,000-token flood streams with contiguous `[first_token, first_token+count)` coverage — zero dropped/duplicated tokens |
+| `client_frames_10k_stale_epoch_fencing` | Group 1: 10k mixed stale/current-epoch client frames; stale frames never mutate state, current frames still accepted, daemon stays live |
+| `reattach_mid_stream_preserves_deltas_and_bumps_epoch` | Group 1: WebView crash + reattach mid-stream; new snapshot carries prior deltas, epoch bumps, remaining stream completes |
+| `reattach_mid_tool_loop_preserves_tool_trace` | Group 1/3: reattach mid tool-loop; tool trace survives in snapshot and loop finishes |
+| `sqlite_50_sessions_40_messages_fts_like_fork_export` | Group 2: 50 sessions × 40 messages seeded; FTS5 search with LIKE fallback forced off via `fts_available=0`; fork-from-here lineage; Markdown export |
+| `backup_round_trip_preserves_all_settings_and_corrupt_rollback` | Group 2: backup export → mutate all six setting groups (overlay, usage footer, voice, pricing overrides, local-LLM settings, table runs) → restore returns every value; corrupt `.tar.gz` rejected with error notice, live DB intact, no `BackupRestored` |
+| `migration_v1_replays_to_latest_and_preserves_history` (mesa-core) | Group 2: hand-built V1-only DB (`user_version=1`, one run + transition/delta events + one proc event) replays V2…V17 to `SCHEMA_VERSION`; V1 history preserved verbatim; store usable and reopen idempotent |
+| `tool_loop_40_iteration_cap_then_continue_turn` | Group 3: loop stops at the 40-iteration cap with a `Continue` note (`Capped`); a follow-up user turn resumes and completes |
+| `openai_multi_tool_image_ordering` | Group 3: OpenAI request shape — all `role:"tool"` messages contiguous (in call order) before the trailing image-bearing user turn |
+| `anthropic_thinking_with_tools_and_unsigned_omission` | Group 3: signed thinking replays before `tool_use`; unsigned historical thinking omitted only for tool turns lacking signed blocks |
+| `anthropic_cancelled_tool_history_placeholder_via_daemon` | Group 3: cancelled empty assistant tool turn expands to `[Turn stopped before final reply]` placeholder (seeded history through a real daemon Anthropic request) |
+| `provider_retry_and_cap_decisions` | Group 3: pure `loop_verdict` (Continue/End/Capped at cap) and `should_retry_without_tools` (400 tools-rejection only) |
+| `daemon_retries_503_once_then_streams` | Group 3: production 503 retry (1s backoff) then streams; exactly 2 provider requests |
+| `run_command_cancel_latency_no_survivors` (`#[cfg(unix)]`) | Group 3: cancel during `sleep 60 &` + foreground sleep returns <500ms with `[cancelled]`; leader and background PIDs dead (`/proc` check) |
+| `gh_token_never_reaches_tool_output` (`#[cfg(unix)]`) | Group 3: vault GitHub token injected as `GH_TOKEN`/`GITHUB_TOKEN` env offenders echoed by the guest command are redacted from tool output |
+| `cache_breakpoints_budget_and_image_exclusion` | Group 3: `apply_cache_breakpoints` ≤4 marks, never on image parts (Anthropic, OpenAI-passthrough, and non-cache model gates) |
+| `quota_prune_truncate_digest_and_commit_message` | Group 3: `prune_history_images` keeps last 2 image turns with path placeholder; `head_tail_truncate` ANSI-strip + 6KiB head/tail; `apply_tool_digest` one-line digests beyond last 6, idempotent; deterministic stat-only commit messages |
+| `queue_edit_reorder_cancel_then_drain` | Group 4: queue 4 messages behind a gated generation; edit text, reorder, cancel one; gate opens → exactly the intended turns run in order |
+| `steer_interrupts_active_generation` | Group 4: `SteerGeneration` cancels the gated generation (Cancelled event) and runs the steer text to completion |
+| `orchestrator_pure_pipelines_roles_and_autofix` | Group 4: all four pipelines' stage lists (incl. read-only variants), approval pauses, role slug resolution + harness dispatch, planner section parsing + dependency waves, verdict parsing/next-cycle, auto-fix cycle clamp 1..=5 |
+| `read_only_toolset_refuses_mutation_with_zero_diff` | Group 4: read-only toolset refuses `write_file`/`run_command` with `is_error`; workspace byte-identical afterwards; `read_file` still works |
+| `orchestrator_executor_review_daemon_api_roles` | Group 4: real daemon `ExecutorReview` run with distinct executor/reviewer models; reviewer sees independent-review prompt; run completes |
+| `orchestrator_autofix_cycle_daemon` | Group 4: reviewer `fail` verdict triggers fixer stage with `Fix exactly the blocking…` prompt; second review passes → completes |
+| `orchestrator_429_quota_fallback_daemon` | Group 4: primary model HTTP 429 → quota fallback model answers; run completes on the fallback |
+| `orchestrator_sectioned_pipeline_daemon_blind_worktrees` | Group 4: Sectioned pipeline (deterministic 2-section split) runs in blind worktrees, merges (`section-work-done` in merged output) and completes |
+| `orchestrator_cancel_daemon` | Group 4: cancel mid-run (gated mock) → `Cancelled` run status |
+| `worktree_merge_conflict_and_ai_resolver_prompt` | Group 4: conflicting section branches → `MergeOutcome::Conflict{files,hunks}`; resolver prompt carries `[mesa-resolver]` prefix and conflict hunks |
+| `table_five_seat_rounds_chair_and_handoff` | Group 4: 5 seats, blind Round 1, Round 2 cross-critique (`roundtable debating` prompt), chair synthesis (`Chair of a roundtable`), `completed`; `TableHandoff::Chat` lands synthesis as an assistant message |
+| `table_mid_run_cancel` | Group 4: cancel mid-run → `Cancelled`, no synthesis |
+| `startup_recovers_interrupted_sectioned_and_table_runs` | Group 4: seeded `running` sectioned + table runs are recovered as `Failed` on cold start; seeded completed run stays `Completed` |
+| `pilot_100_sentinel_commands_in_order` | Group 5: 100 sequential commands through `PilotService::with_runner` return in order; 100 fresh `__MESA_DONE_…__` markers unique and split stdout/stderr framing both ways |
+| `pilot_1mib_binary_stdout_and_stderr` | Group 5: 1 MiB patterned stdout + 64 KiB stderr round-trip byte-exact through the runner and the framing splitter (binary-safe) |
+| `pilot_fast_stage_server_transfers_and_verifies` | Group 5: `StageServer` fast APK staging over loopback — wrong-token peer dropped, real peer receives byte-exact payload, progress reaches total, `parse_stage_verify` SHA-256 matches |
+| `pilot_install_apk_signature_replace_flow` | Group 5: `install_apk` signature-mismatch failure surfaces the `replace_on_signature_mismatch=true` hint with no uninstall; with the flag it uninstalls the conflicting package, re-stages bytes via stdin (2nd stdin call = exact APK bytes) and reports the new `versionName` |
+| `pilot_warm_status_timeout_recycle_and_priority_return` | Group 5/Section 1: warm-up publishes `Connected` status (`uid=2000`); `set_app_id` recycles the shell; timed-out call errors; priority `return_to_mesa` command still issued afterwards |
+| `pilot_ui_snapshot_timeout_then_recovers` | Group 5: hung `uiautomator dump` times out; after the bridge recovers the same command succeeds (self-healing recycle) |
+| `pilot_watch_logs_single_multi_and_zero_pid` | Group 5/Section 2: `watch_logs_command` builders for 1 PID (plain + crash buffer), many PIDs (`--- pid N ---` headers), 0 PIDs (`not running` + crash buffer, no `2>/dev/null` anywhere); end-to-end `watch_logs` tool for multi-PID and zero-PID (crashed app) shapes |
+| `pilot_burst_fallback_fires_trigger` | Group 5: with no guest workspace, `capture_burst` falls back to `screencap` frames and fires `input tap 10 20` exactly once between frame 1 and 2; `fallback_trigger_index` contract |
+| `pilot_ci_multi_artifact_ranking` | Group 5: `rank_artifact_ids` skips expired + `cargo-lock`/`proot` artifacts, APK names rank first in API order; `pick_artifact_id`, `pick_asset` glob selection |
+| `pilot_protected_package_blocklist` | Group 5: Mesa (incl. sub-packages), Shizuku, Shevery, `com.android.*`, `android` all refused by `pilot_safety` and `uninstall_command`; the `uninstall_app` MCP tool refuses with zero host calls |
+| `files_safe_join_fuzz_and_stale_mtime_write` (`symlink` part `#[cfg(unix)]`) | Group 6: `safe_join` accepts nested uncreated paths, refuses `..`, absolute, backslash, NUL, symlink-escape (unix) while allowing in-tree symlinks; `write_file` optimistic-concurrency: stale mtime refused leaving external edit intact, fresh mtime writes, new-file-with-expectation refused, nested create works |
+| `hf_url_subdir_query_resume_and_416_helpers` | Group 6: `hf_model_file` accepts subdir/query/fragment HF `.gguf` URLs, rejects http/other-host/`..`/non-gguf/credentials/whitespace; `resume_offset` partial-resume vs complete/oversized-restart (416) arithmetic; `range_header` |
+| `local_llm_stderr_tail_utf8_boundaries` | Group 6: `tail_on_char_boundary` never splits multibyte chars (emoji/mixed scripts), respects cap and suffix property; `sanitize_model_name` rules |
+| `skills_github_listing_import_via_mock` | Group 6: GitHub import end-to-end against the mock — `normalize_url` (repo, tree+subdir), PAT only on `api.github.com` targets (never raw hosts/URLs), listing → `SKILL.md` pick (dir skipped) → base64 file body → `parse_skill_md` → `SkillStore::install`/`detail` round-trip |
+| `mcp_http_probe_against_mock` | Group 6: HTTP MCP `probe()` initialize + `tools/list` by JSON-RPC id; `ok`, `tool_count=2` |
+| `mcp_stdio_probe_against_fake_server` (`#[cfg(unix)]`) | Group 6: stdio MCP `probe()` against a scripted fake server process (Direct launcher); `tool_count=3` |
+| `updater_latest_404_list_fallback_download_and_tamper` | Group 6: `/releases/latest` 404 falls back to `/releases?per_page=10` list (version 999 + flavor APK parsed); `SHA256SUMS.txt` parse; `download_apk` byte-exact; `verify` keeps good file and deletes tampered file; empty list → `NoReleases` |
+| `updater_cross_origin_redirect_strips_authorization` | Group 6: reqwest redirect from API host to a different-origin (port) signer strips `Authorization: Bearer` (first hop still carries it); same-origin redirect keeps it |
+
+Not reachable from integration tests (covered by existing crate unit
+tests; listed so the gap is explicit, nothing is `#[ignore]`d):
+
+- `local_llm::server::trim_tail` and `generation::http::{HttpFailure,
+  is_transient, RETRY_BACKOFF}` are `pub(crate)`/private — the same
+  contracts are exercised here through `tail_on_char_boundary` and the
+  daemon-level 503-retry test above.
+- `download_model` requires an `https://huggingface.co` URL, so the full
+  Range/416 download cannot run against a plain-HTTP mock; the pure
+  helpers it delegates to (`hf_model_file`, `resume_offset`,
+  `range_header`) are covered above.
+- The on-device `PersistentRishRunner` shell itself (`/system/bin/sh`
+  sentinel loop, real `nc` staging exec) needs Android; Group 5 covers
+  the framing layer, `StageServer` wire protocol, and every `PilotServer`
+  tool flow through `MockRish` instead.
+
+Static verification performed (no local builds per AGENTS.md): every
+`mesa_daemon::`/`mesa_core::`/`mesa_proto::` path referenced by the tests
+grepped back to a `pub` definition; unused-import audit; delimiter-balance
+scan; >100-char line audit (remaining long lines are string-literal
+contents only, which rustfmt does not rewrap); function-length audit vs
+the 120-line clippy limit; `git diff --check` clean.
 
 ## Checkpoint 5 — Layer 2 Built-In Zero-Token Full Device Self-Test
 

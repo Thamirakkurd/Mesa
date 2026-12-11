@@ -1110,3 +1110,106 @@ fn export_data_feeds_markdown_export() {
     assert_eq!(mesa_core::export_slug("Export Me!"), "export-me");
     assert!(store.export_data("missing").unwrap().is_none());
 }
+
+/// Checkpoint 4: a genuine V1 database (Spike schema only, `user_version=1`)
+/// replays every migration step to `SCHEMA_VERSION` on open, preserving the
+/// V1 run/event/proc-event history (V1 tables are never rewritten) and
+/// leaving the store fully usable at the latest version.
+#[test]
+fn migration_v1_replays_to_latest_and_preserves_history() {
+    use mesa_core::{MessageRole, ProcEventKind};
+
+    // Byte-for-byte the V1 DDL from `sqlite/schema.rs::MIGRATION_V1`.
+    const MIGRATION_V1: &str = r#"
+CREATE TABLE IF NOT EXISTS runs(
+  id INTEGER PRIMARY KEY,
+  status TEXT NOT NULL,
+  created_ms INTEGER NOT NULL,
+  updated_ms INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS events(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  run_id INTEGER NOT NULL REFERENCES runs(id),
+  kind TEXT NOT NULL CHECK(kind IN ('delta','transition')),
+  payload TEXT NOT NULL,
+  at_ms INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS events_run ON events(run_id, id);
+CREATE TABLE IF NOT EXISTS proc_events(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  kind TEXT NOT NULL CHECK(kind IN (
+    'shell_spawned','shell_exited','teardown','unexpected_sigkill','os_exit_reason'
+  )),
+  pid INTEGER NOT NULL,
+  code INTEGER NOT NULL,
+  detail TEXT NOT NULL,
+  at_ms INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS proc_events_kind ON proc_events(kind, id);
+"#;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("v1.sqlite3");
+    {
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch(MIGRATION_V1).unwrap();
+        conn.pragma_update(None, "user_version", 1).unwrap();
+        conn.execute(
+            "INSERT INTO runs(id, status, created_ms, updated_ms) \
+             VALUES (7, 'running', 100, 100)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO events(run_id, kind, payload, at_ms) \
+             VALUES (7, 'transition', 'Running', 100)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO events(run_id, kind, payload, at_ms) \
+             VALUES (7, 'delta', 'hello from v1', 101)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO proc_events(kind, pid, code, detail, at_ms) \
+             VALUES ('shell_spawned', 42, 0, 'spawned-in-v1', 99)",
+            [],
+        )
+        .unwrap();
+    }
+    let mut store = SqliteStore::open(&path).unwrap();
+    assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
+    assert_eq!(SCHEMA_VERSION, 17);
+    // V1 history survives untouched (the tables are never rewritten).
+    assert_eq!(
+        store.debug_event_kinds(7).unwrap(),
+        vec!["transition", "delta"]
+    );
+    let proc_event = store
+        .latest_proc_event(ProcEventKind::ShellSpawned)
+        .unwrap()
+        .expect("v1 proc event preserved");
+    assert_eq!(proc_event.detail, "spawned-in-v1");
+    assert_eq!(proc_event.pid, 42);
+    // The migrated store is fully usable at the latest version.
+    store
+        .create_session(&hist_session("s-after-v1", "After V1", 200))
+        .unwrap();
+    store
+        .insert_message(&hist_message(
+            "m-after-v1",
+            "s-after-v1",
+            MessageRole::User,
+            "post-migration token",
+            201,
+        ))
+        .unwrap();
+    let hits = store.search_messages("post-migration", 10).unwrap();
+    assert!(hits.iter().any(|h| h.session_id == "s-after-v1"));
+    drop(store);
+    // Reopen is idempotent: still latest, data intact.
+    let reopened = SqliteStore::open(&path).unwrap();
+    assert_eq!(reopened.schema_version().unwrap(), SCHEMA_VERSION);
+    assert_eq!(reopened.list_sessions(10).unwrap().len(), 1);
+}
