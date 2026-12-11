@@ -248,6 +248,12 @@ pub trait RishRunner: Send + Sync + 'static {
     fn last_error(&self) -> Option<String> {
         None
     }
+
+    /// Drop any long-lived runner state (for example a persistent shell
+    /// spawned under a previous application id) so the next call starts
+    /// from a clean runner. Synchronous and best-effort: runners without
+    /// long-lived state keep the default no-op.
+    fn reset(&self) {}
 }
 
 /// Real runner: `/system/bin/sh <rish> -c <cmd>` on the Android host.

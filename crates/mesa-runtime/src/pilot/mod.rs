@@ -27,7 +27,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use mesa_proto::ShizukuStatus;
+use mesa_proto::{ShizukuState, ShizukuStatus};
 use tokio_util::sync::CancellationToken;
 
 use self::framing::PilotError;
@@ -370,16 +370,30 @@ impl PilotService {
     }
 
     /// Rewrite the generated `rish` script for a new application id.
+    ///
+    /// A changed id also clears any warm-up proved under the old script
+    /// and recycles the persistent shell, which was spawned with the old
+    /// id baked into its environment.
     pub fn set_app_id(&self, app_id: &str) {
         if !rish::valid_app_id(app_id) {
             log::warn!("ignoring invalid application id from the host");
             return;
         }
-        *self.app_id.lock().unwrap_or_else(PoisonError::into_inner) = app_id.to_owned();
+        let changed = {
+            let mut guard = self.app_id.lock().unwrap_or_else(PoisonError::into_inner);
+            let changed = guard.as_str() != app_id;
+            *guard = app_id.to_owned();
+            changed
+        };
         if let Err(err) = rish::ensure_rish_script(&rish::shizuku_dir(&self.data_dir), app_id) {
             log::warn!("could not rewrite the rish script: {err}");
         }
         self.set_status(rish::initial_status(&self.data_dir));
+        if changed {
+            self.warmed.store(false, Ordering::SeqCst);
+            self.warmed_uid.store(0, Ordering::SeqCst);
+            self.runner.reset();
+        }
     }
 
     /// Cache the newest parsed UI snapshot for `tap(ref_id)` resolution.
@@ -700,6 +714,16 @@ impl PilotService {
             Ok(uid) => {
                 self.warmed_uid.store(uid, Ordering::SeqCst);
                 self.warmed.store(true, Ordering::SeqCst);
+                // A verified warm-up proves the bridge is connected; keep
+                // the cached status in step so `return_to_mesa` never
+                // skips itself on a stale pre-probe `Unknown`.
+                if !self.status().state.connected() {
+                    let mut status = self.status();
+                    status.state = ShizukuState::Connected;
+                    status.uid = uid;
+                    status.message = format!("uid={uid}");
+                    self.set_status(status);
+                }
                 Ok(uid)
             }
             Err(err) => {
@@ -1531,5 +1555,99 @@ mod tests {
                 ("pilot_overlay_show".to_owned(), String::new()),
             ]
         );
+    }
+
+    struct WarmOkRunner {
+        warm_calls: AtomicU32,
+        resets: AtomicU32,
+    }
+
+    impl RishRunner for WarmOkRunner {
+        fn run_shell<'a>(
+            &'a self,
+            _cmd: &'a str,
+            _cancel: &'a CancellationToken,
+        ) -> RishFuture<'a> {
+            Box::pin(async move {
+                Ok(RishOutput {
+                    code: 0,
+                    stdout: b"returned\n".to_vec(),
+                    stderr: String::new(),
+                })
+            })
+        }
+
+        fn warm_up<'a>(
+            &'a self,
+            _cancel: &'a CancellationToken,
+        ) -> Pin<Box<dyn Future<Output = Result<u32, String>> + Send + 'a>> {
+            Box::pin(async move {
+                self.warm_calls.fetch_add(1, Ordering::SeqCst);
+                Ok(2000)
+            })
+        }
+
+        fn reset(&self) {
+            self.resets.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    #[tokio::test]
+    async fn set_app_id_change_clears_warm_state() {
+        let dir = tempdir().expect("tempdir");
+        let runner = Arc::new(WarmOkRunner {
+            warm_calls: AtomicU32::new(0),
+            resets: AtomicU32::new(0),
+        });
+        let service = Arc::new(PilotService::with_runner(
+            dir.path(),
+            DEFAULT_APP_ID,
+            runner.clone(),
+        ));
+        assert_eq!(service.warm_up().await.expect("warm-up"), 2000);
+        assert!(service.warmed.load(Ordering::SeqCst));
+        assert_eq!(service.warmed_uid.load(Ordering::SeqCst), 2000);
+
+        // Re-reporting the same id keeps the proved warm-up untouched.
+        service.set_app_id(DEFAULT_APP_ID);
+        assert!(service.warmed.load(Ordering::SeqCst));
+        assert_eq!(runner.resets.load(Ordering::SeqCst), 0);
+
+        // A changed id clears the warm-up and recycles the runner shell
+        // that was spawned under the old `rish` script.
+        service.set_app_id("com.thamir.mesa.dev");
+        assert!(!service.warmed.load(Ordering::SeqCst));
+        assert_eq!(service.warmed_uid.load(Ordering::SeqCst), 0);
+        assert_eq!(runner.resets.load(Ordering::SeqCst), 1);
+
+        // The next warm-up proves the new id from scratch.
+        assert_eq!(service.warm_up().await.expect("re-warm"), 2000);
+        assert!(service.warmed.load(Ordering::SeqCst));
+        assert_eq!(runner.warm_calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn warm_up_marks_status_connected() {
+        let dir = tempdir().expect("tempdir");
+        let runner = Arc::new(WarmOkRunner {
+            warm_calls: AtomicU32::new(0),
+            resets: AtomicU32::new(0),
+        });
+        let service = Arc::new(PilotService::with_runner(
+            dir.path(),
+            DEFAULT_APP_ID,
+            runner.clone(),
+        ));
+        assert!(!service.status().state.connected());
+        assert_eq!(service.warm_up().await.expect("warm-up"), 2000);
+        let status = service.status();
+        assert_eq!(status.state, mesa_proto::ShizukuState::Connected);
+        assert!(status.state.connected());
+        assert_eq!(status.uid, 2000);
+        // With the cached status connected, the auto-return path runs its
+        // command instead of skipping itself on a stale `Unknown`.
+        service.mark_left_mesa();
+        assert!(service.auto_return_to_mesa(Duration::from_secs(5)).await);
+        assert!(!service.pilot_left_mesa());
     }
 }

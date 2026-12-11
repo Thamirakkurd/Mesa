@@ -51,6 +51,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var pickMedia: ActivityResultLauncher<Array<String>>
     private lateinit var pickFile: ActivityResultLauncher<Array<String>>
     private lateinit var saveBackup: ActivityResultLauncher<String>
+    private lateinit var saveMarkdown: ActivityResultLauncher<String>
     private var pendingExportPath: String? = null
     private var pendingPickId: String? = null
 
@@ -75,7 +76,20 @@ class MainActivity : ComponentActivity() {
                 val source = pendingExportPath
                 pendingExportPath = null
                 if (uri != null && source != null) {
-                    IO_EXECUTOR.execute { copyOutBackup(source, uri) }
+                    IO_EXECUTOR.execute {
+                        copyOutBackup(source, uri, "Backup copy saved", "Could not save backup copy")
+                    }
+                }
+            }
+        saveMarkdown =
+            registerForActivityResult(ActivityResultContracts.CreateDocument("text/markdown")) {
+                uri ->
+                val source = pendingExportPath
+                pendingExportPath = null
+                if (uri != null && source != null) {
+                    IO_EXECUTOR.execute {
+                        copyOutBackup(source, uri, "Export saved", "Could not save export")
+                    }
                 }
             }
         onBackPressedDispatcher.addCallback(
@@ -347,7 +361,13 @@ class MainActivity : ComponentActivity() {
             }
             runOnUiThread {
                 pendingExportPath = source
-                saveBackup.launch(safeName(File(source).name))
+                // Route by extension: session Markdown exports get the
+                // text/markdown document type; `.tar.gz` backups keep gzip.
+                if (source.endsWith(".md", ignoreCase = true)) {
+                    saveMarkdown.launch(safeName(File(source).name))
+                } else {
+                    saveBackup.launch(safeName(File(source).name))
+                }
             }
         }
     }
@@ -425,8 +445,17 @@ class MainActivity : ComponentActivity() {
         return total
     }
 
-    /** Copy an allow-listed local backup to the SAF destination URI. */
-    private fun copyOutBackup(sourcePath: String, uri: Uri) {
+    /**
+     * Copy an allow-listed local export to the SAF destination URI. The
+     * caller picks the success/failure wording: backup archives and
+     * Markdown session exports report different messages.
+     */
+    private fun copyOutBackup(
+        sourcePath: String,
+        uri: Uri,
+        successMessage: String,
+        failureMessage: String,
+    ) {
         val source = canonicalBackupPath(sourcePath) ?: return
         try {
             FileInputStream(File(source)).use { input ->
@@ -434,10 +463,10 @@ class MainActivity : ComponentActivity() {
                     ?: throw IOException("no output stream")
                 output.use { input.copyTo(it, 64 * 1024) }
             }
-            MesaNative.nativeReportHostNotice("backup", true, "Backup copy saved")
+            MesaNative.nativeReportHostNotice("backup", true, successMessage)
         } catch (err: IOException) {
             Log.w(TAG, "export copy failed: ${err.javaClass.simpleName}")
-            MesaNative.nativeReportHostNotice("backup", false, "Could not save backup copy")
+            MesaNative.nativeReportHostNotice("backup", false, failureMessage)
         }
     }
 
@@ -562,7 +591,10 @@ class MainActivity : ComponentActivity() {
         monitor.stop()
         webView?.destroy()
         webView = null
-        if (isFinishing && MesaService.activeSessions == 0) {
+        // Never tear the service (and its in-flight generations) down from
+        // a back/up exit while a run is live: onTaskRemoved's pending-stop
+        // logic stops the service later, once the last run ends.
+        if (isFinishing && MesaService.activeSessions == 0 && !MesaService.liveRunActive) {
             stopService(Intent(this, MesaService::class.java))
         }
         super.onDestroy()

@@ -19,6 +19,9 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
+import androidx.activity.enableEdgeToEdge
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 
 /**
  * Thin OS shim: a second WebView for local `http://127.0.0.1:<port>` dev
@@ -36,6 +39,7 @@ class PreviewActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
         val url = intent.getStringExtra(EXTRA_URL)
         if (url.isNullOrEmpty()) {
             Log.w(TAG, "preview opened without a url")
@@ -47,6 +51,17 @@ class PreviewActivity : ComponentActivity() {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(Color.parseColor("#0D0F10"))
+        }
+        // Edge-to-edge on Android 16: keep the toolbar clear of the status
+        // bar and camera cutout by padding the root with the system-bar and
+        // display-cutout insets instead of drawing underneath them.
+        ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
+            val bars = insets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or
+                    WindowInsetsCompat.Type.displayCutout(),
+            )
+            view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            WindowInsetsCompat.CONSUMED
         }
         val toolbar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL

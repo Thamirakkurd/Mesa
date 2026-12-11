@@ -64,8 +64,10 @@ pub extern "system" fn Java_com_thamir_mesa_MesaNative_nativeReportShellSetup(
 fn set_app_id(env: &mut JNIEnv<'_>, app_id: &JString<'_>) -> Result<bool, jni::errors::Error> {
     let app_id = text(env, app_id)?;
     let Some(daemon) = global::current() else {
-        log::warn!("nativeSetAppId ignored: daemon not started");
-        return Ok(false);
+        // `MesaService` reports the flavor id before `nativeStart`; buffer
+        // it so daemon creation applies it instead of dropping the call.
+        global::set_pending_app_id(&app_id);
+        return Ok(true);
     };
     daemon.set_app_id(&app_id);
     Ok(true)

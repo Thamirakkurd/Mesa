@@ -62,6 +62,11 @@ class MesaService : Service() {
         }
         ServiceCompat.startForeground(this, NOTIFICATION_ID, keeper.buildNotification(0), type)
 
+        // Report the concrete flavor id before the daemon exists so the
+        // `.dev` `rish` script is generated correctly from the first boot;
+        // the JNI layer buffers it until daemon creation. The call after
+        // nativeStart re-applies it once the daemon is live.
+        MesaNative.nativeSetAppId(BuildConfig.APPLICATION_ID)
         MesaNative.nativeStart(this, File(filesDir, "mesa.db").absolutePath)
         MesaNative.nativeSetAppId(BuildConfig.APPLICATION_ID)
         running = true
@@ -134,6 +139,7 @@ class MesaService : Service() {
 
     override fun onDestroy() {
         keeper.release()
+        liveRunActive = false
         running = false
         MesaNative.nativeStop()
         super.onDestroy()
@@ -194,6 +200,9 @@ class MesaService : Service() {
      */
     private fun onPilotActive(value: Int) {
         keeper.setPilotActive(value == 1)
+        // Mirror the keeper edge for MainActivity: it must not stop this
+        // service on destroy while an agent/pilot run is live.
+        liveRunActive = keeper.pilotActive
         // A swipe-away during this run stops the service now that the
         // run has ended (the notification re-post below is moot then).
         if (stopIfTaskRemovedAndIdle()) return
@@ -296,6 +305,15 @@ class MesaService : Service() {
 
         @Volatile
         var activeSessions = 0
+
+        /**
+         * Whether any agent, Orchestrator, Table or pilot run is live.
+         * Mirrors [SessionKeeper.pilotActive] on every
+         * [HOST_EVENT_PILOT_ACTIVE] edge so [MainActivity] can refuse to
+         * stop this service while a run would be killed with it.
+         */
+        @Volatile
+        var liveRunActive = false
 
         @Volatile
         var running = false

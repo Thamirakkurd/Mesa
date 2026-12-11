@@ -27,6 +27,7 @@ use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -347,6 +348,9 @@ pub struct PersistentRishRunner {
     warm_failure: std::sync::Mutex<Option<(Instant, PilotError)>>,
     /// Optional live host-state getter (see [`HostStateSource`]).
     host_state_source: std::sync::Mutex<Option<HostStateSource>>,
+    /// Set by [`RishRunner::reset`] when the slot was busy: the next
+    /// warm/exec recycles the shell via `clear_slot` before any reuse.
+    recycle_pending: AtomicBool,
 }
 
 impl PersistentRishRunner {
@@ -366,6 +370,7 @@ impl PersistentRishRunner {
             last_error: std::sync::Mutex::new(None),
             warm_failure: std::sync::Mutex::new(None),
             host_state_source: std::sync::Mutex::new(None),
+            recycle_pending: AtomicBool::new(false),
         }
     }
 
@@ -428,6 +433,17 @@ impl PersistentRishRunner {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         *slot = Some((Instant::now(), err.clone()));
+    }
+
+    /// Recycle the slot when [`RishRunner::reset`] queued a recycle while
+    /// the shell was busy, otherwise a shell left dirty by a dropped
+    /// earlier future (see [`recycle_if_dirty`]).
+    async fn recycle_if_stale(&self, slot: &mut Option<ShellProc>) {
+        if self.recycle_pending.swap(false, Ordering::SeqCst) {
+            clear_slot(slot).await;
+        } else {
+            recycle_if_dirty(slot).await;
+        }
     }
 
     /// Spawn a fresh persistent shell and hand out its stdio plumbing.
@@ -508,7 +524,7 @@ impl PersistentRishRunner {
         slot: &mut Option<ShellProc>,
         cancel: &CancellationToken,
     ) -> Result<u32, PilotError> {
-        recycle_if_dirty(slot).await;
+        self.recycle_if_stale(slot).await;
         if slot.is_none() {
             if let Some(err) = self.cached_warm_failure() {
                 return Err(err);
@@ -621,7 +637,7 @@ impl PersistentRishRunner {
         timeout: Duration,
         cancel: &CancellationToken,
     ) -> Result<RishOutput, PilotError> {
-        recycle_if_dirty(slot).await;
+        self.recycle_if_stale(slot).await;
         if slot.is_none() {
             self.warm_locked(slot, cancel).await?;
         }
@@ -787,6 +803,28 @@ impl RishRunner for PersistentRishRunner {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         slot.clone().map(|err| err.render())
+    }
+
+    fn reset(&self) {
+        // The application id changed: any live shell was spawned under the
+        // old `rish` script and must not serve another command. When the
+        // slot is idle, recycle it right here (kill the process group and
+        // drop the shell via the same teardown `clear_slot` performs);
+        // when a command holds the slot, queue the recycle so the next
+        // warm/exec clears it through `clear_slot` before reuse.
+        *self
+            .warm_failure
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = None;
+        self.recycle_pending.store(true, Ordering::SeqCst);
+        if let Ok(mut slot) = self.inner.try_lock() {
+            if let Some(proc) = slot.take() {
+                self.recycle_pending.store(false, Ordering::SeqCst);
+                kill_group_signal(proc.pid(), libc::SIGKILL);
+                proc.stdout_task.abort();
+                proc.stderr_task.abort();
+            }
+        }
     }
 }
 
