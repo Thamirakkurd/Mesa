@@ -272,13 +272,14 @@ pub fn tokenize(source: &str, lang: &str) -> Vec<Tok> {
             let start = i;
             while i < chars.len() {
                 let c = chars[i];
-                if c.is_ascii_alphanumeric() || c == '_' {
-                    i += 1;
-                } else if c == '.' && chars.get(i + 1).is_some_and(|n| n.is_ascii_digit()) {
-                    i += 1;
-                } else {
+                let continues = c.is_ascii_alphanumeric()
+                    || c == '_'
+                    || (c == '.'
+                        && chars.get(i + 1).is_some_and(|n| n.is_ascii_digit()));
+                if !continues {
                     break;
                 }
+                i += 1;
             }
             push_tok(&mut toks, TokKind::Number, &slice(&chars, start, i));
             continue;
