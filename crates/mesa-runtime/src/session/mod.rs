@@ -559,41 +559,7 @@ impl Session {
             .take()
             .expect("aux receiver is taken exactly once");
 
-        // One lightweight, non-blocking check on cold start for CI-stamped builds.
-        // A renderer reattach never re-runs it: this task owns the session.
-        if crate::config::app_version_code() > 0 {
-            self.check_for_update().await;
-        }
-        // SQLite is authoritative; only a fresh database imports legacy JSON.
-        self.load_harness_prefs().await;
-        self.load_appearance().await;
-        self.load_auto_commit().await;
-        self.load_sectioned_settings().await;
-        self.load_table_runs().await;
-        self.load_github_username().await;
-        self.load_tool_loop_cap().await;
-        self.load_pilot_overlay().await;
-        self.load_usage_footer().await;
-        self.load_pricing_overrides().await;
-        self.load_quota_settings().await;
-        self.load_voice_engine().await;
-        self.load_local_llm_settings().await;
-        // The cached model list keeps the picker populated before the first
-        // quiet `agy models` probe returns.
-        self.load_harness_models().await;
-        // Reconcile harness configs with the authoritative registry before the
-        // first CLI turn, dropping any stale Mesa-managed entries.
-        self.sync_mcp_configs().await;
-        self.sync_skill_configs().await;
-        // Populate the developer-tools panel from the guest on cold start.
-        self.refresh_dev_tools().await;
-        // The Whisper toggle exists only when the guest has `whisper-cli`.
-        self.refresh_whisper_detection();
-        // Shizuku may already be connected on a cold start; one background
-        // probe lets the built-in server auto-enable without a manual check.
-        self.check_shizuku();
-        self.refresh_all_harnesses();
-        self.spawn_agy_models_if_needed();
+        self.cold_start_init().await;
 
         loop {
             tokio::select! {
@@ -663,6 +629,46 @@ impl Session {
                     },
             }
         }
+    }
+
+    /// Cold-start initialization: one lightweight update check, then every
+    /// persisted preference load and first-run probe, in dependency order.
+    /// A renderer reattach never re-runs it: this task owns the session.
+    async fn cold_start_init(&mut self) {
+        // One lightweight, non-blocking check on cold start for CI-stamped builds.
+        if crate::config::app_version_code() > 0 {
+            self.check_for_update().await;
+        }
+        // SQLite is authoritative; only a fresh database imports legacy JSON.
+        self.load_harness_prefs().await;
+        self.load_appearance().await;
+        self.load_auto_commit().await;
+        self.load_sectioned_settings().await;
+        self.load_table_runs().await;
+        self.load_github_username().await;
+        self.load_tool_loop_cap().await;
+        self.load_pilot_overlay().await;
+        self.load_usage_footer().await;
+        self.load_pricing_overrides().await;
+        self.load_quota_settings().await;
+        self.load_voice_engine().await;
+        self.load_local_llm_settings().await;
+        // The cached model list keeps the picker populated before the first
+        // quiet `agy models` probe returns.
+        self.load_harness_models().await;
+        // Reconcile harness configs with the authoritative registry before the
+        // first CLI turn, dropping any stale Mesa-managed entries.
+        self.sync_mcp_configs().await;
+        self.sync_skill_configs().await;
+        // Populate the developer-tools panel from the guest on cold start.
+        self.refresh_dev_tools().await;
+        // The Whisper toggle exists only when the guest has `whisper-cli`.
+        self.refresh_whisper_detection();
+        // Shizuku may already be connected on a cold start; one background
+        // probe lets the built-in server auto-enable without a manual check.
+        self.check_shizuku();
+        self.refresh_all_harnesses();
+        self.spawn_agy_models_if_needed();
     }
 }
 

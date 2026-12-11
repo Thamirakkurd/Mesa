@@ -149,14 +149,15 @@ impl Session {
         let _ = self.shared.transport.host_request("start_voice", &lang);
     }
 
-    /// Stop listening. Whisper mode stops the recorder and transcribes the
-    /// staged WAV in PRoot off the actor; shim mode stops the recognizer
-    /// (its trailing final still arrives and is relayed).
+    /// Stop listening. Whisper mode stops the recorder; transcription
+    /// starts only when the shim reports `recorded` (its record thread
+    /// patches the WAV header off the main thread, so reading the file
+    /// here could race a half-written recording). Shim mode stops the
+    /// recognizer (its trailing final still arrives and is relayed).
     async fn stop_voice(&mut self) {
-        if let Some(path) = self.voice_recording.take() {
+        if self.voice_recording.is_some() {
             self.voice_listening = false;
             let _ = self.shared.transport.host_request("stop_record_audio", "");
-            self.spawn_whisper_transcription(path);
             return;
         }
         if self.voice_listening {
@@ -169,6 +170,14 @@ impl Session {
     /// Partials only flow while listening; finals/errors always land and
     /// end the listening state.
     pub(super) async fn on_speech_event(&mut self, kind: String, text: String) {
+        // `recorded` is the Whisper shim's "WAV finished" signal, not a
+        // transcript: consume the staging slot and transcribe off-actor.
+        if kind == "recorded" {
+            if let Some(path) = self.voice_recording.take() {
+                self.spawn_whisper_transcription(path);
+            }
+            return;
+        }
         let Some((partial, text, error)) = voice_event(&kind, &text) else {
             return;
         };
@@ -324,6 +333,8 @@ mod tests {
             Some((false, String::new(), "Voice recognition failed".to_owned()))
         );
         assert_eq!(voice_event("ready", "ignored"), None);
+        // `recorded` is handled before this mapping (WAV-finished signal).
+        assert_eq!(voice_event("recorded", "/data/user/0/x/voice.wav"), None);
     }
 
     #[test]

@@ -149,6 +149,46 @@ pub async fn run_generation(job: GenerationJob) {
 struct CollectedTurn {
     text: String,
     tool_calls: Vec<ParsedToolCall>,
+    usage: CollectedUsage,
+}
+
+/// Token accounting for one streamed iteration. Parsers report a running
+/// picture (Anthropic sends input at `message_start` and the final output
+/// count at `message_delta`; Gemini repeats cumulative metadata), so within
+/// an iteration the last reported value per field wins. [`stream`] forwards
+/// one summed event per iteration and the actor accumulates across
+/// iterations, so a 40-iteration tool loop is billed for every request
+/// instead of only the last one.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct CollectedUsage {
+    input_tokens: Option<u32>,
+    output_tokens: Option<u32>,
+    cached_input_tokens: u32,
+    thinking_tokens: u32,
+}
+
+impl CollectedUsage {
+    fn merge(&mut self, input: Option<u32>, output: Option<u32>, cached: u32, thinking: u32) {
+        if input.is_some() {
+            self.input_tokens = input;
+        }
+        if output.is_some() {
+            self.output_tokens = output;
+        }
+        if cached > 0 {
+            self.cached_input_tokens = cached;
+        }
+        if thinking > 0 {
+            self.thinking_tokens = thinking;
+        }
+    }
+
+    fn has_any(&self) -> bool {
+        self.input_tokens.is_some()
+            || self.output_tokens.is_some()
+            || self.cached_input_tokens > 0
+            || self.thinking_tokens > 0
+    }
 }
 
 /// Drive the (optionally tool-using) turn to completion.
@@ -195,26 +235,24 @@ async fn stream(
         if !collected.text.is_empty() {
             prior_text_emitted = true;
         }
+        // Usage is forwarded once per iteration with this request's totals;
+        // the actor sums across iterations (see `CollectedUsage`).
+        let usage = collected.usage;
+        if usage.has_any() {
+            let _ = events.send(GenEvent {
+                message_id: message_id.to_owned(),
+                kind: GenEventKind::Usage {
+                    input_tokens: usage.input_tokens,
+                    output_tokens: usage.output_tokens,
+                    cached_input_tokens: usage.cached_input_tokens,
+                    thinking_tokens: usage.thinking_tokens,
+                },
+            });
+        }
         let calls = collected.tool_calls;
-        match loop_verdict(iteration, !calls.is_empty(), cap) {
-            LoopVerdict::Done => return Ok(()),
-            LoopVerdict::Capped => {
-                let note =
-                    format!("\n\n[Tool loop paused after {cap} iterations — tap Continue]");
-                let _ = events.send(GenEvent {
-                    message_id: message_id.to_owned(),
-                    kind: GenEventKind::Delta {
-                        text: note,
-                        thinking: String::new(),
-                    },
-                });
-                let _ = events.send(GenEvent {
-                    message_id: message_id.to_owned(),
-                    kind: GenEventKind::Capped,
-                });
-                return Ok(());
-            }
-            LoopVerdict::Continue => {}
+        let verdict = loop_verdict(iteration, !calls.is_empty(), cap);
+        if matches!(verdict, LoopVerdict::Done) {
+            return Ok(());
         }
         let Some(set) = current.tool_set.clone() else {
             return Ok(());
@@ -229,12 +267,30 @@ async fn stream(
         };
         // Group boundary for the persisted trace: this iteration's text
         // precedes its tool-call deltas (see `GenEventKind::IterationText`).
+        // The capped iteration executes too: its calls and results join
+        // the trace and the in-memory turns, so Continue resumes from
+        // their outputs instead of re-issuing (possibly mutating) calls.
         let _ = events.send(GenEvent {
             message_id: message_id.to_owned(),
             kind: GenEventKind::IterationText(collected.text.clone()),
         });
         let results = execute_tool_calls(&calls, &set, tool_workspace, pilot, &mut on_delta).await;
         append_tool_turns(&mut current.turns, &collected.text, &calls, &results);
+        if matches!(verdict, LoopVerdict::Capped) {
+            let note = format!("\n\n[Tool loop paused after {cap} iterations — tap Continue]");
+            let _ = events.send(GenEvent {
+                message_id: message_id.to_owned(),
+                kind: GenEventKind::Delta {
+                    text: note,
+                    thinking: String::new(),
+                },
+            });
+            let _ = events.send(GenEvent {
+                message_id: message_id.to_owned(),
+                kind: GenEventKind::Capped,
+            });
+            return Ok(());
+        }
         if token.is_cancelled() {
             return Err(Failure::Cancelled);
         }
@@ -289,6 +345,7 @@ async fn stream_turn(
     let mut collected = CollectedTurn {
         text: String::new(),
         tool_calls: Vec::new(),
+        usage: CollectedUsage::default(),
     };
     let mut prefix_pending = !text_prefix.is_empty();
     let outcome = pump_sse(
@@ -298,6 +355,14 @@ async fn stream_turn(
         GEN_IDLE_TIMEOUT,
         |event| match event {
             StreamEvent::ToolCalls(calls) => collected.tool_calls.extend(calls),
+            StreamEvent::Usage {
+                input_tokens,
+                output_tokens,
+                cached_input_tokens,
+                thinking_tokens,
+            } => collected
+                .usage
+                .merge(input_tokens, output_tokens, cached_input_tokens, thinking_tokens),
             StreamEvent::Text(text) => {
                 let text = if prefix_pending {
                     prefix_pending = false;
@@ -330,22 +395,42 @@ fn emit(message_id: &str, events: &mpsc::UnboundedSender<GenEvent>, event: Strea
             text: String::new(),
             thinking,
         },
-        StreamEvent::Usage {
-            input_tokens,
-            output_tokens,
-            cached_input_tokens,
-            thinking_tokens,
-        } => GenEventKind::Usage {
-            input_tokens,
-            output_tokens,
-            cached_input_tokens,
-            thinking_tokens,
-        },
-        // Tool calls are collected by `stream_turn`, not forwarded as text.
-        StreamEvent::ToolCalls(_) | StreamEvent::Done | StreamEvent::Error(_) => return,
+        // Tool calls and usage are collected by `stream_turn` (usage is
+        // forwarded once per iteration by `stream`), not forwarded as text.
+        StreamEvent::ToolCalls(_)
+        | StreamEvent::Usage { .. }
+        | StreamEvent::Done
+        | StreamEvent::Error(_) => return,
     };
     let _ = events.send(GenEvent {
         message_id: message_id.to_owned(),
         kind,
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::CollectedUsage;
+
+    #[test]
+    fn usage_merge_keeps_the_last_value_per_field_within_an_iteration() {
+        // Anthropic shape: input + cache reads at message_start, final
+        // output count at message_delta (which carries no cache fields).
+        let mut usage = CollectedUsage::default();
+        assert!(!usage.has_any());
+        usage.merge(Some(120), Some(1), 30, 0);
+        usage.merge(None, Some(45), 0, 0);
+        assert_eq!(usage.input_tokens, Some(120));
+        assert_eq!(usage.output_tokens, Some(45));
+        assert_eq!(usage.cached_input_tokens, 30);
+        assert_eq!(usage.thinking_tokens, 0);
+        assert!(usage.has_any());
+        // A later cumulative report replaces, never adds, within the
+        // iteration; the actor is responsible for summing iterations.
+        usage.merge(Some(200), Some(50), 40, 12);
+        assert_eq!(usage.input_tokens, Some(200));
+        assert_eq!(usage.output_tokens, Some(50));
+        assert_eq!(usage.cached_input_tokens, 40);
+        assert_eq!(usage.thinking_tokens, 12);
+    }
 }

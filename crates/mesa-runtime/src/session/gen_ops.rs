@@ -95,7 +95,7 @@ impl Session {
             // Without a guest launcher every tool call would fail; offer
             // no tools at all (the workspace system block still applies).
             if launcher.is_some() {
-                tool_set = Some(self.api_tool_set(turn_context.pilot_enabled));
+                tool_set = Some(self.api_tool_set(turn_context.pilot_enabled, &assistant_id));
             }
             tool_workspace = Some(ToolWorkspace {
                 workspace: self.shared.workspace_root(),
@@ -349,7 +349,7 @@ impl Session {
     /// The Orchestrator Read-only safety switch gates mutating tools
     /// exactly like the harness path; `mesa-pilot` MCP tools join only
     /// when the registry enables the row AND Shizuku is connected now.
-    fn api_tool_set(&self, pilot_enabled: bool) -> ToolSet {
+    fn api_tool_set(&self, pilot_enabled: bool, gen_tag: &str) -> ToolSet {
         let read_only = self.sectioned_settings.enabled && self.sectioned_settings.read_only;
         let mut set = if read_only {
             ToolSet::read_only()
@@ -357,6 +357,7 @@ impl Session {
             ToolSet::writable()
         };
         set.tool_output_cap_bytes = self.quota_settings.tool_output_cap_bytes as usize;
+        set.gen_tag = Some(gen_tag.to_owned());
         if pilot_enabled && self.shared.pilot().status().state.connected() {
             set.mcp = pilot_mcp_defs();
         }
@@ -537,18 +538,13 @@ impl Session {
                     cached_input_tokens,
                     thinking_tokens,
                 } => {
-                    if input_tokens.is_some() {
-                        gen.input_tokens = input_tokens;
-                    }
-                    if output_tokens.is_some() {
-                        gen.output_tokens = output_tokens;
-                    }
-                    if cached_input_tokens > 0 {
-                        gen.cached_input_tokens = cached_input_tokens;
-                    }
-                    if thinking_tokens > 0 {
-                        gen.thinking_tokens = thinking_tokens;
-                    }
+                    accumulate_usage(
+                        gen,
+                        input_tokens,
+                        output_tokens,
+                        cached_input_tokens,
+                        thinking_tokens,
+                    );
                     None
                 }
                 GenEventKind::CliSession(cli_id) => {
@@ -757,10 +753,9 @@ impl Session {
         let checkpoint = gen.checkpoint.clone();
         let section_run = gen.section_run_id.clone();
         let table_run = gen.table_run_id.clone();
-        // The turn left Mesa when its own record says so or when a pilot
-        // dispatch marked the service-wide atomic (API loop, harness and
-        // bridge paths all share it); finalize consumes it exactly once.
-        let pilot_left = gen.pilot_left_mesa || self.shared.pilot().pilot_left_mesa();
+        // The turn's own left-Mesa record; the service-side tagged /
+        // untagged records are consumed inside `auto_return_pilot`.
+        let pilot_left = gen.pilot_left_mesa;
         // Telemetry for every branch (chat finalize replays the returned
         // `(cost, billing)` on the message row and the wire frames).
         let (usage_cost, usage_billing) = self.record_gen_usage(&gen, message_id);
@@ -777,7 +772,7 @@ impl Session {
                 .values()
                 .any(|other| other.table_run_id.as_deref() == Some(run_key.as_str()));
             if !run_open {
-                self.auto_return_pilot(pilot_left).await;
+                self.auto_return_pilot(None, pilot_left).await;
             }
             // Release a chat turn queued while the table was running.
             self.drain_session(&session_id).await;
@@ -796,7 +791,7 @@ impl Session {
                 .values()
                 .any(|other| other.section_run_id.as_deref() == Some(run_key.as_str()));
             if !run_open {
-                self.auto_return_pilot(pilot_left).await;
+                self.auto_return_pilot(None, pilot_left).await;
             }
             // Release a chat turn queued while sections were running.
             self.drain_session(&session_id).await;
@@ -816,7 +811,8 @@ impl Session {
         // thinking text: cold-start replay renders them as pills and the
         // next turn expands them back into tool turns. Built before the
         // pending vec is consumed; the deltas only reach the live UI.
-        let tool_trace = finish_trace_json(&gen);
+        let git_token = self.shared.provider_key("git_pat");
+        let tool_trace = finish_trace_json(&gen, git_token.as_deref());
         let thinking = gen.thinking;
         for tool_call in gen.pending_tool_calls {
             self.emit(DaemonBody::StreamDelta(StreamDelta {
@@ -879,7 +875,7 @@ impl Session {
         // Complete, Error and Cancelled all land here: when the turn left
         // Mesa for another app, bring the user back before the next
         // queued turn starts in the foreground.
-        self.auto_return_pilot(pilot_left).await;
+        self.auto_return_pilot(Some(message_id), pilot_left).await;
         self.drain_session(&session_id).await;
     }
 
@@ -1052,6 +1048,28 @@ fn trace_result(delta: &ToolCallDelta) -> ToolResultData {
     }
 }
 
+/// Fold one iteration's provider usage into the turn totals. API tool-loop
+/// turns emit one event per iteration, so summing (not overwriting) keeps
+/// the ledger honest across a capped loop; single-shot turns emit once.
+fn accumulate_usage(
+    gen: &mut LiveGen,
+    input_tokens: Option<u32>,
+    output_tokens: Option<u32>,
+    cached_input_tokens: u32,
+    thinking_tokens: u32,
+) {
+    if let Some(value) = input_tokens {
+        let total = gen.input_tokens.unwrap_or(0).saturating_add(value);
+        gen.input_tokens = Some(total);
+    }
+    if let Some(value) = output_tokens {
+        let total = gen.output_tokens.unwrap_or(0).saturating_add(value);
+        gen.output_tokens = Some(total);
+    }
+    gen.cached_input_tokens = gen.cached_input_tokens.saturating_add(cached_input_tokens);
+    gen.thinking_tokens = gen.thinking_tokens.saturating_add(thinking_tokens);
+}
+
 /// Start a new trace iteration with the text that preceded its tool calls,
 /// closing (and keeping) the iteration collected so far.
 fn begin_trace_iteration(gen: &mut LiveGen, text: String) {
@@ -1097,7 +1115,7 @@ fn record_trace_tool_call(gen: &mut LiveGen, delta: &ToolCallDelta) {
 ///
 /// A call still running at finalization (cancelled mid-tool) gains a
 /// synthesized error result so replayed tool turns stay complete.
-fn finish_trace_json(gen: &LiveGen) -> String {
+fn finish_trace_json(gen: &LiveGen, token: Option<&str>) -> String {
     let mut iterations = gen.trace_iterations.clone();
     if let Some(mut open) = gen.trace_current.clone() {
         for call in &open.calls {
@@ -1117,7 +1135,16 @@ fn finish_trace_json(gen: &LiveGen) -> String {
     if iterations.is_empty() {
         return String::new();
     }
-    serde_json::to_string(&iterations).unwrap_or_default()
+    let json = serde_json::to_string(&iterations).unwrap_or_default();
+    // Defense in depth: tool results are already redacted at execution
+    // time (`tool_loop::redact_env_token`); scrub the vault token here
+    // too so a result echoed through any other path (MCP, bridge) can
+    // never persist into SQLite. GitHub tokens are `[A-Za-z0-9_]`-safe,
+    // so a plain replace on the serialized JSON is exact.
+    match token {
+        Some(token) if !token.is_empty() => json.replace(token, "***"),
+        _ => json,
+    }
 }
 
 /// Persisted result ceiling: 6 KiB per tool result in the trace column.
@@ -1158,8 +1185,8 @@ mod tests {
     use serde_json::json;
 
     use super::{
-        begin_trace_iteration, cap_trace_result, expand_history_message, finish_trace_json,
-        record_trace_tool_call, LiveGen,
+        accumulate_usage, begin_trace_iteration, cap_trace_result, expand_history_message,
+        finish_trace_json, record_trace_tool_call, LiveGen,
     };
     use mesa_proto::{ChatMessage, MessageRole, MessageStatus, ToolCallDelta, ToolTraceIteration};
 
@@ -1266,7 +1293,7 @@ mod tests {
         // Cancelled mid-tool: a running call with no result.
         record_trace_tool_call(&mut gen, &delta("c2", None, false));
         let parsed: Vec<ToolTraceIteration> =
-            serde_json::from_str(&finish_trace_json(&gen)).unwrap();
+            serde_json::from_str(&finish_trace_json(&gen, None)).unwrap();
         assert_eq!(parsed.len(), 2);
         assert_eq!(parsed[0].text, "checking");
         assert_eq!(parsed[0].results[0].content, "hi");
@@ -1274,6 +1301,33 @@ mod tests {
         assert_eq!(parsed[1].text, "again");
         assert!(parsed[1].results[0].is_error);
         assert!(parsed[1].results[0].content.contains("interrupted"));
+    }
+
+    #[test]
+    fn finish_trace_json_scrubs_the_vault_token_from_results() {
+        // Defense in depth: even if a result echoed the injected token
+        // past execution-time redaction, the persisted trace must not
+        // contain it (it would replay to the provider verbatim).
+        let mut gen = live_gen();
+        begin_trace_iteration(&mut gen, "run".to_owned());
+        record_trace_tool_call(&mut gen, &delta("c1", Some("env GH_TOKEN=ghp_x"), false));
+        let json = finish_trace_json(&gen, Some("ghp_x"));
+        assert!(!json.contains("ghp_x"), "{json}");
+        assert!(json.contains("***"), "{json}");
+    }
+
+    #[test]
+    fn usage_accumulates_across_tool_loop_iterations() {
+        // Each iteration reports its own request totals; the turn ledger
+        // must sum them instead of keeping only the final iteration.
+        let mut gen = live_gen();
+        accumulate_usage(&mut gen, Some(120), Some(45), 30, 4);
+        accumulate_usage(&mut gen, Some(300), Some(60), 200, 9);
+        accumulate_usage(&mut gen, None, Some(10), 0, 0);
+        assert_eq!(gen.input_tokens, Some(420));
+        assert_eq!(gen.output_tokens, Some(115));
+        assert_eq!(gen.cached_input_tokens, 230);
+        assert_eq!(gen.thinking_tokens, 13);
     }
 
     #[test]

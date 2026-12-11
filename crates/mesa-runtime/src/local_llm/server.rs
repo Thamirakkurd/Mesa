@@ -341,10 +341,7 @@ impl LocalLlmService {
 }
 
 /// Drain server stderr into the bounded tail kept in the shared state.
-fn spawn_stderr_drain(
-    mut stderr: tokio::process::ChildStderr,
-    state: Arc<Mutex<ServerState>>,
-) {
+fn spawn_stderr_drain(mut stderr: tokio::process::ChildStderr, state: Arc<Mutex<ServerState>>) {
     tokio::spawn(async move {
         let mut buffer = [0_u8; 4096];
         loop {

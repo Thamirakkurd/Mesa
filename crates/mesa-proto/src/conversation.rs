@@ -1363,7 +1363,7 @@ pub fn append_transcript(draft: &str, text: &str) -> String {
 }
 
 /// Authoritative Phase 1 state for cold-start attach and renderer reattach.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppSnapshot {
     pub sessions: Vec<SessionSummary>,
     pub active_session_id: Option<String>,
@@ -1439,6 +1439,50 @@ pub struct AppSnapshot {
     /// (Settings → Usage & Quota toggle; default on).
     #[serde(default = "default_true")]
     pub usage_footer: bool,
+}
+
+impl Default for AppSnapshot {
+    /// Mirror the serde defaults so `AppSnapshot::default()` matches what
+    /// a legacy frame decodes to: tool-loop cap 40, usage footer on.
+    fn default() -> Self {
+        Self {
+            sessions: Vec::new(),
+            active_session_id: None,
+            messages: Vec::new(),
+            has_more_messages: false,
+            providers: Vec::new(),
+            health: ProcHealth::default(),
+            daemon_sha: String::new(),
+            projects: Vec::new(),
+            active_project_id: None,
+            rootfs: RootfsProgress::default(),
+            has_git_pat: false,
+            update: UpdateStatus::default(),
+            harnesses: Vec::new(),
+            appearance: AppearanceMode::default(),
+            shizuku: ShizukuStatus::default(),
+            pilot_active: false,
+            is_dev_flavor: false,
+            mcp_servers: Vec::new(),
+            skills: Vec::new(),
+            skill_catalog: Vec::new(),
+            dev_tools: Vec::new(),
+            auto_commit_global: false,
+            checkpoints: Vec::new(),
+            sectioned_runs: Vec::new(),
+            table_runs: Vec::new(),
+            sectioned_settings: SectionedSettings::default(),
+            github_username: String::new(),
+            github_device_flow_available: false,
+            tool_loop_cap: 40,
+            pilot_overlay: false,
+            quota_settings: QuotaSettings::default(),
+            voice_engine: String::new(),
+            voice_whisper_available: false,
+            local_llm: LocalLlmStatus::default(),
+            usage_footer: true,
+        }
+    }
 }
 
 /// Human-readable billing label for a persisted billing class value.

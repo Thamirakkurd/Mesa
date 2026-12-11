@@ -358,48 +358,12 @@ pub fn CodeView(app: Signal<AppModel>) -> Element {
 
     rsx! {
         div { class: "code-view-wrap",
-            div { class: "code-toolbar",
-                button {
-                    class: "btn ghost",
-                    r#type: "button",
-                    onclick: move |_| app.write().close_file(),
-                    "‹ Files"
-                }
-                span { class: "code-title", "{file.rel}" }
-                span { class: "code-size", "{size_label}" }
-                if !file.binary && editing {
-                    button {
-                        class: "btn ghost",
-                        r#type: "button",
-                        onclick: move |_| {
-                            let mut model = app.write();
-                            model.files_editing = false;
-                            if let Some(open) = &model.files_file {
-                                model.files_draft = open.content.clone();
-                            }
-                        },
-                        "Cancel"
-                    }
-                    button {
-                        class: "btn primary",
-                        r#type: "button",
-                        onclick: move |_| app.read().save_file(),
-                        "Save"
-                    }
-                } else if !file.binary {
-                    button {
-                        class: "btn ghost",
-                        r#type: "button",
-                        onclick: move |_| app.write().reload_file(),
-                        "Reload"
-                    }
-                    button {
-                        class: "btn primary",
-                        r#type: "button",
-                        onclick: move |_| app.write().files_editing = true,
-                        "Quick Edit"
-                    }
-                }
+            CodeToolbar {
+                app,
+                rel: file.rel.clone(),
+                size_label,
+                binary: file.binary,
+                editing,
             }
             if let Some(note) = notice {
                 p {
@@ -421,63 +385,149 @@ pub fn CodeView(app: Signal<AppModel>) -> Element {
                     },
                 }
             } else {
-                div { class: "code-search",
-                    input {
-                        class: "text-input code-search-input",
-                        r#type: "text",
-                        placeholder: "Search in file",
-                        value: "{search}",
-                        oninput: move |event| {
-                            search.set(event.value());
-                            match_idx.set(0);
-                        },
-                    }
-                    span { class: "code-match-count", "{search_label}" }
-                    button {
-                        class: "btn ghost",
-                        r#type: "button",
-                        disabled: match_count == 0,
-                        onclick: move |_| {
-                            if !prev_matches.is_empty() {
-                                let len = prev_matches.len();
-                                let cur = match_idx() % len;
-                                match_idx.set((cur + len - 1) % len);
-                            }
-                        },
-                        "Prev"
-                    }
-                    button {
-                        class: "btn ghost",
-                        r#type: "button",
-                        disabled: match_count == 0,
-                        onclick: move |_| {
-                            if !next_matches.is_empty() {
-                                match_idx.set((match_idx() + 1) % next_matches.len());
-                            }
-                        },
-                        "Next"
-                    }
+                CodeBody {
+                    search,
+                    match_idx,
+                    search_label,
+                    match_count,
+                    next_matches,
+                    prev_matches,
+                    match_lines,
+                    current_line,
+                    lines,
                 }
-                div { class: "code-view",
-                    for (index, line) in lines.iter().enumerate() {
-                        div {
-                            key: "{index}",
-                            class: if Some(index) == current_line {
-                                "code-line match current"
-                            } else if match_lines.contains(&index) {
-                                "code-line match"
-                            } else {
-                                "code-line"
-                            },
-                            span { class: "code-lno", "{index + 1}" }
-                            span { class: "code-text",
-                                if line.is_empty() {
-                                    " "
-                                }
-                                for tok in line {
-                                    span { class: tok_class(tok.kind), "{tok.text}" }
-                                }
-                            }
+            }
+        }
+    }
+}
+
+/// Toolbar row: back to Files, the open path/size, and the
+/// Reload/Quick Edit (or Cancel/Save while editing) actions.
+#[component]
+fn CodeToolbar(
+    app: Signal<AppModel>,
+    rel: String,
+    size_label: String,
+    binary: bool,
+    editing: bool,
+) -> Element {
+    rsx! {
+        div { class: "code-toolbar",
+            button {
+                class: "btn ghost",
+                r#type: "button",
+                onclick: move |_| app.write().close_file(),
+                "‹ Files"
+            }
+            span { class: "code-title", "{rel}" }
+            span { class: "code-size", "{size_label}" }
+            if !binary && editing {
+                button {
+                    class: "btn ghost",
+                    r#type: "button",
+                    onclick: move |_| {
+                        let mut model = app.write();
+                        model.files_editing = false;
+                        if let Some(open) = &model.files_file {
+                            model.files_draft = open.content.clone();
+                        }
+                    },
+                    "Cancel"
+                }
+                button {
+                    class: "btn primary",
+                    r#type: "button",
+                    onclick: move |_| app.read().save_file(),
+                    "Save"
+                }
+            } else if !binary {
+                button {
+                    class: "btn ghost",
+                    r#type: "button",
+                    onclick: move |_| app.write().reload_file(),
+                    "Reload"
+                }
+                button {
+                    class: "btn primary",
+                    r#type: "button",
+                    onclick: move |_| app.write().files_editing = true,
+                    "Quick Edit"
+                }
+            }
+        }
+    }
+}
+
+/// Read mode: search-in-file bar (Prev/Next over `match_lines`) above the
+/// highlighted, line-numbered source. The current match line is marked.
+#[component]
+fn CodeBody(
+    mut search: Signal<String>,
+    mut match_idx: Signal<usize>,
+    search_label: String,
+    match_count: usize,
+    next_matches: Vec<usize>,
+    prev_matches: Vec<usize>,
+    match_lines: Vec<usize>,
+    current_line: Option<usize>,
+    lines: Vec<Vec<Tok>>,
+) -> Element {
+    rsx! {
+        div { class: "code-search",
+            input {
+                class: "text-input code-search-input",
+                r#type: "text",
+                placeholder: "Search in file",
+                value: "{search}",
+                oninput: move |event| {
+                    search.set(event.value());
+                    match_idx.set(0);
+                },
+            }
+            span { class: "code-match-count", "{search_label}" }
+            button {
+                class: "btn ghost",
+                r#type: "button",
+                disabled: match_count == 0,
+                onclick: move |_| {
+                    if !prev_matches.is_empty() {
+                        let len = prev_matches.len();
+                        let cur = match_idx() % len;
+                        match_idx.set((cur + len - 1) % len);
+                    }
+                },
+                "Prev"
+            }
+            button {
+                class: "btn ghost",
+                r#type: "button",
+                disabled: match_count == 0,
+                onclick: move |_| {
+                    if !next_matches.is_empty() {
+                        match_idx.set((match_idx() + 1) % next_matches.len());
+                    }
+                },
+                "Next"
+            }
+        }
+        div { class: "code-view",
+            for (index, line) in lines.iter().enumerate() {
+                div {
+                    key: "{index}",
+                    class: if Some(index) == current_line {
+                        "code-line match current"
+                    } else if match_lines.contains(&index) {
+                        "code-line match"
+                    } else {
+                        "code-line"
+                    },
+                    span { class: "code-lno", "{index + 1}" }
+                    span { class: "code-text",
+                        if line.is_empty() {
+                            " "
+                        }
+                        for tok in line {
+                            span { class: tok_class(tok.kind), "{tok.text}" }
                         }
                     }
                 }

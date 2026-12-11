@@ -26,6 +26,7 @@ pub fn files_label(n: u32) -> String {
 
 /// Bounded data for the inline checkpoint pill; ids are pre-cloned so each
 /// event closure owns its own value.
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct PillData {
     files: u32,
     insertions: u32,
@@ -53,7 +54,6 @@ pub fn MessageRow(
     checkpoint: Option<TurnCheckpointSummary>,
     is_last: bool,
 ) -> Element {
-    let mut confirming = use_signal(|| false);
     let key = view.msg.id.clone();
     let is_user = view.msg.role == MessageRole::User;
     let class = if is_user {
@@ -151,50 +151,64 @@ pub fn MessageRow(
                 }
             }
             if let Some(pill) = pill {
-                div { class: "checkpoint-pill",
-                    span { "{files_label(pill.files)} · +{pill.insertions} / -{pill.deletions}" }
-                    button {
-                        class: "btn ghost",
-                        r#type: "button",
-                        onclick: move |_| {
-                            // Drop the previous turn's diff before requesting the
-                            // new one so the sheet can never show stale hunks.
-                            app.write().turn_diff = None;
-                            bridge::send_body(ClientBody::LoadTurnDiff {
-                                message_id: pill.diff_id.clone(),
-                            });
-                            overlay.set(Overlay::Diff);
-                        },
-                        "Diff"
-                    }
-                    if pill.reverted {
-                        span { class: "status-badge", "Reverted" }
-                    } else if confirming() {
-                        button {
-                            class: "btn danger",
-                            r#type: "button",
-                            onclick: move |_| {
-                                confirming.set(false);
-                                bridge::send_body(ClientBody::RevertTurnCheckpoint {
-                                    message_id: pill.revert_id.clone(),
-                                });
-                            },
-                            "Confirm revert"
-                        }
-                        button {
-                            class: "btn ghost",
-                            r#type: "button",
-                            onclick: move |_| confirming.set(false),
-                            "Cancel"
-                        }
-                    } else {
-                        button {
-                            class: "btn ghost",
-                            r#type: "button",
-                            onclick: move |_| confirming.set(true),
-                            "Revert"
-                        }
-                    }
+                CheckpointPill { app, overlay, pill }
+            }
+        }
+    }
+}
+
+/// Turn-checkpoint bar below the assistant message: `1 file · +74 / -21`,
+/// a Diff button, and a two-tap Revert (hidden once reverted).
+#[component]
+fn CheckpointPill(
+    mut app: Signal<AppModel>,
+    mut overlay: Signal<Overlay>,
+    pill: PillData,
+) -> Element {
+    let mut confirming = use_signal(|| false);
+    rsx! {
+        div { class: "checkpoint-pill",
+            span { "{files_label(pill.files)} · +{pill.insertions} / -{pill.deletions}" }
+            button {
+                class: "btn ghost",
+                r#type: "button",
+                onclick: move |_| {
+                    // Drop the previous turn's diff before requesting the
+                    // new one so the sheet can never show stale hunks.
+                    app.write().turn_diff = None;
+                    bridge::send_body(ClientBody::LoadTurnDiff {
+                        message_id: pill.diff_id.clone(),
+                    });
+                    overlay.set(Overlay::Diff);
+                },
+                "Diff"
+            }
+            if pill.reverted {
+                span { class: "status-badge", "Reverted" }
+            } else if confirming() {
+                button {
+                    class: "btn danger",
+                    r#type: "button",
+                    onclick: move |_| {
+                        confirming.set(false);
+                        bridge::send_body(ClientBody::RevertTurnCheckpoint {
+                            message_id: pill.revert_id.clone(),
+                        });
+                    },
+                    "Confirm revert"
+                }
+                button {
+                    class: "btn ghost",
+                    r#type: "button",
+                    onclick: move |_| confirming.set(false),
+                    "Cancel"
+                }
+            } else {
+                button {
+                    class: "btn ghost",
+                    r#type: "button",
+                    onclick: move |_| confirming.set(true),
+                    "Revert"
                 }
             }
         }

@@ -11,7 +11,6 @@ import android.provider.Settings
 import android.util.Log
 import android.view.Gravity
 import android.view.MotionEvent
-import android.view.View
 import android.view.WindowManager
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -204,7 +203,7 @@ object PilotOverlay {
                     startRawX = event.rawX
                     startRawY = event.rawY
                     dragging = false
-                    false
+                    true
                 }
                 MotionEvent.ACTION_MOVE -> {
                     val dx = event.rawX - startRawX
@@ -225,7 +224,10 @@ object PilotOverlay {
                         false
                     }
                 }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> dragging = false
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    dragging = false
+                    false
+                }
                 else -> false
             }
         }

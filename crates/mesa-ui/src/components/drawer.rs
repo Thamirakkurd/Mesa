@@ -26,26 +26,6 @@ pub fn Drawer(
         })
         .collect();
     let confirm = use_signal(|| None::<String>);
-    let mut query = use_signal(String::new);
-    let hits: Vec<(String, String, String, String)> = app
-        .read()
-        .search_hits
-        .iter()
-        .map(|hit| {
-            (
-                hit.session_id.clone(),
-                hit.message_id.clone(),
-                hit.title.clone(),
-                hit.snippet.clone(),
-            )
-        })
-        .collect();
-    let searched = !app.read().search_query.is_empty();
-    let fts_note = if app.read().search_fts_available {
-        "FTS"
-    } else {
-        "simple search"
-    };
     let is_dev = app.read().is_dev_flavor;
     rsx! {
         div {
@@ -73,51 +53,7 @@ pub fn Drawer(
                 },
                 "New chat"
             }
-            div { class: "drawer-search",
-                input {
-                    class: "search-input",
-                    r#type: "text",
-                    placeholder: "Search messages…",
-                    value: "{query}",
-                    oninput: move |event| query.set(event.value()),
-                }
-                button {
-                    class: "btn drawer-new",
-                    r#type: "button",
-                    onclick: move |_| {
-                        let q = query().trim().to_owned();
-                        if !q.is_empty() {
-                            bridge::send_body(ClientBody::SearchSessions { q });
-                        }
-                    },
-                    "Search"
-                }
-                if searched {
-                    span { class: "search-note", "{fts_note}" }
-                    if hits.is_empty() {
-                        div { class: "search-empty", "No matches" }
-                    }
-                    for (session_id, message_id, title, snippet) in hits {
-                        button {
-                            key: "{message_id}",
-                            class: "search-hit",
-                            r#type: "button",
-                            onclick: move |_| {
-                                app.write()
-                                    .jump_to_message(&session_id, &message_id);
-                                bridge::send_body(ClientBody::SelectSession {
-                                    session_id: session_id.clone(),
-                                });
-                                bridge::save_view_pref(View::Chat.as_pref());
-                                view.set(View::Chat);
-                                overlay.set(Overlay::None);
-                            },
-                            span { class: "search-hit-title", "{title}" }
-                            span { class: "search-snippet", "{snippet}" }
-                        }
-                    }
-                }
-            }
+            DrawerSearch { app, overlay, view }
             div { class: "session-list",
                 for (session, is_active) in rows {
                     SessionRow {
@@ -131,6 +67,83 @@ pub fn Drawer(
                 }
             }
             DrawerFoot { app, overlay }
+        }
+    }
+}
+
+/// Message search box plus its hit list; picking a hit jumps the chat to
+/// the matching message and closes the drawer.
+#[component]
+fn DrawerSearch(
+    app: Signal<AppModel>,
+    mut overlay: Signal<Overlay>,
+    mut view: Signal<View>,
+) -> Element {
+    let mut query = use_signal(String::new);
+    let hits: Vec<(String, String, String, String)> = app
+        .read()
+        .search_hits
+        .iter()
+        .map(|hit| {
+            (
+                hit.session_id.clone(),
+                hit.message_id.clone(),
+                hit.title.clone(),
+                hit.snippet.clone(),
+            )
+        })
+        .collect();
+    let searched = !app.read().search_query.is_empty();
+    let fts_note = if app.read().search_fts_available {
+        "FTS"
+    } else {
+        "simple search"
+    };
+    rsx! {
+        div { class: "drawer-search",
+            input {
+                class: "search-input",
+                r#type: "text",
+                placeholder: "Search messages…",
+                value: "{query}",
+                oninput: move |event| query.set(event.value()),
+            }
+            button {
+                class: "btn drawer-new",
+                r#type: "button",
+                onclick: move |_| {
+                    let q = query().trim().to_owned();
+                    if !q.is_empty() {
+                        bridge::send_body(ClientBody::SearchSessions { q });
+                    }
+                },
+                "Search"
+            }
+            if searched {
+                span { class: "search-note", "{fts_note}" }
+                if hits.is_empty() {
+                    div { class: "search-empty", "No matches" }
+                }
+                for (session_id, message_id, title, snippet) in hits {
+                    button {
+                        key: "{message_id}",
+                        class: "search-hit",
+                        r#type: "button",
+                        onclick: move |_| {
+                            app.write()
+                                .jump_to_message(&session_id, &message_id);
+                            bridge::send_body(ClientBody::SelectSession {
+                                session_id: session_id.clone(),
+                            });
+                            bridge::save_view_pref(View::Chat.as_pref());
+                            view.set(View::Chat);
+                            overlay.set(Overlay::None);
+                        },
+                        span { class: "search-hit-title", "{title}" }
+                        span { class: "search-snippet", "{snippet}" }
+                    }
+                }
+            }
         }
     }
 }

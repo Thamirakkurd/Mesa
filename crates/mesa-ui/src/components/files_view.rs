@@ -100,54 +100,80 @@ pub fn FilesView(app: Signal<AppModel>, view: Signal<View>) -> Element {
                     "Select a project in the drawer to browse its files."
                 }
             } else {
-                div { class: "files-crumbs",
-                    for (label, target) in crumbs {
-                        button {
-                            key: "crumb-{target}",
-                            class: "crumb-btn",
-                            r#type: "button",
-                            onclick: {
-                                let target = target.clone();
-                                move |_| app.read().list_dir(&target)
-                            },
-                            "{label}"
-                        }
-                    }
-                }
-                div { class: "files-filter-row",
-                    input {
-                        class: "text-input files-filter",
-                        r#type: "text",
-                        placeholder: "Filter by filename",
-                        value: "{filter}",
-                        oninput: move |event| filter.set(event.value()),
-                    }
-                }
-                if let Some(parent) = parent {
-                    button {
-                        class: "file-row up-row",
-                        r#type: "button",
-                        onclick: move |_| app.read().list_dir(&parent),
-                        span { class: "file-name", ".." }
-                    }
-                }
-                div { class: "file-list",
-                    if listing.is_none() {
-                        p { class: "files-empty", "Loading…" }
-                    } else if entries.is_empty() {
-                        p {
-                            class: "files-empty",
-                            if needle.is_empty() { "(empty)" } else { "No matches." }
-                        }
-                    }
-                    for entry in entries {
-                        FileRow { entry, app }
-                    }
-                }
-                if truncated {
-                    p { class: "files-empty", "Listing capped at 2000 entries." }
+                FilesBody {
+                    app,
+                    filter,
+                    crumbs,
+                    parent,
+                    needle,
+                    entries,
+                    loading: listing.is_none(),
+                    truncated,
                 }
             }
+        }
+    }
+}
+
+/// Breadcrumb/filter/list region shown once a project is selected.
+#[component]
+fn FilesBody(
+    app: Signal<AppModel>,
+    mut filter: Signal<String>,
+    crumbs: Vec<(String, String)>,
+    parent: Option<String>,
+    needle: String,
+    entries: Vec<FileEntry>,
+    loading: bool,
+    truncated: bool,
+) -> Element {
+    rsx! {
+        div { class: "files-crumbs",
+            for (label, target) in crumbs {
+                button {
+                    key: "crumb-{target}",
+                    class: "crumb-btn",
+                    r#type: "button",
+                    onclick: {
+                        let target = target.clone();
+                        move |_| app.read().list_dir(&target)
+                    },
+                    "{label}"
+                }
+            }
+        }
+        div { class: "files-filter-row",
+            input {
+                class: "text-input files-filter",
+                r#type: "text",
+                placeholder: "Filter by filename",
+                value: "{filter}",
+                oninput: move |event| filter.set(event.value()),
+            }
+        }
+        if let Some(parent) = parent {
+            button {
+                class: "file-row up-row",
+                r#type: "button",
+                onclick: move |_| app.read().list_dir(&parent),
+                span { class: "file-name", ".." }
+            }
+        }
+        div { class: "file-list",
+            if loading {
+                p { class: "files-empty", "Loading…" }
+            } else if entries.is_empty() {
+                p {
+                    class: "files-empty",
+                    if needle.is_empty() { "(empty)" } else { "No matches." }
+                }
+            }
+            for entry in entries {
+                FileRow { entry, app }
+            }
+        }
+        if truncated {
+            p { class: "files-empty", "Listing capped at 2000 entries." }
         }
     }
 }

@@ -88,7 +88,7 @@ class PreviewActivity : ComponentActivity() {
             webChromeClient = object : WebChromeClient() {
                 override fun onConsoleMessage(message: ConsoleMessage?): Boolean {
                     if (message != null) {
-                        val line = "[${message.level()}] ${message.sourceId()}:" +
+                        val line = "[${message.messageLevel()}] ${message.sourceId()}:" +
                             "${message.lineNumber()} ${message.message()}"
                         relayConsole(line.take(MAX_CONSOLE_CHARS))
                     }
@@ -96,6 +96,23 @@ class PreviewActivity : ComponentActivity() {
                 }
             }
             webViewClient = object : WebViewClient() {
+                // Main-frame navigations stay pinned to the loopback dev
+                // server Rust validated; anything else is relayed to the
+                // console and blocked instead of leaving the preview.
+                override fun shouldOverrideUrlLoading(
+                    view: WebView?,
+                    request: WebResourceRequest?,
+                ): Boolean {
+                    val url = request?.url ?: return true
+                    val allowed = url.scheme == "http" &&
+                        (url.host == "localhost" || url.host == "127.0.0.1")
+                    if (!allowed && request.isForMainFrame) {
+                        relayConsole("blocked navigation to $url".take(MAX_CONSOLE_CHARS))
+                        return true
+                    }
+                    return false
+                }
+
                 override fun onPageStarted(view: WebView?, pageUrl: String?, favicon: Bitmap?) {
                     super.onPageStarted(view, pageUrl, favicon)
                     if (!pageUrl.isNullOrEmpty()) titleView.text = pageUrl

@@ -129,7 +129,12 @@ pub async fn execute_tool_calls(
             result: None,
             failed: false,
         });
-        let result = execute_one(call, set, workspace, pilot).await;
+        let mut result = execute_one(call, set, workspace, pilot).await;
+        // A guest command that echoes its environment (`env`, `set -x`
+        // traces) would otherwise persist the injected GitHub token into
+        // the SQLite tool trace and replay it to the provider. Redact the
+        // token values before the delta (UI pill) or the trace ever see it.
+        result.content = redact_env_token(&result.content, workspace);
         on_delta(ToolCallDelta {
             id: result.id.clone(),
             name: result.name.clone(),
@@ -142,6 +147,22 @@ pub async fn execute_tool_calls(
     results
 }
 
+/// Replace any injected GitHub token value echoed into a tool result
+/// (`GH_TOKEN`/`GITHUB_TOKEN` from the workspace env) with `***`, so the
+/// secret never reaches the UI pill, the persisted tool trace or a replay.
+fn redact_env_token(content: &str, workspace: Option<&ToolWorkspace>) -> String {
+    let Some(workspace) = workspace else {
+        return content.to_owned();
+    };
+    let mut redacted = content.to_owned();
+    for (key, value) in &workspace.extra_env {
+        if (key == "GH_TOKEN" || key == "GITHUB_TOKEN") && !value.is_empty() {
+            redacted = redacted.replace(value.as_str(), "***");
+        }
+    }
+    redacted
+}
+
 /// Execute one call, preferring an MCP definition over a builtin of any name.
 async fn execute_one(
     call: &ParsedToolCall,
@@ -150,7 +171,14 @@ async fn execute_one(
     pilot: Option<&Arc<PilotService>>,
 ) -> ToolResultData {
     if set.mcp.iter().any(|tool| tool.name == call.name) {
-        return execute_mcp(call, pilot, workspace, set.tool_output_cap_bytes).await;
+        return execute_mcp(
+            call,
+            pilot,
+            workspace,
+            set.tool_output_cap_bytes,
+            set.gen_tag.as_deref(),
+        )
+        .await;
     }
     if is_builtin_tool(&call.name) {
         return execute_builtin_blocking(call, set, workspace).await;
@@ -199,6 +227,7 @@ async fn execute_mcp(
     pilot: Option<&Arc<PilotService>>,
     workspace: Option<&ToolWorkspace>,
     cap: usize,
+    gen_tag: Option<&str>,
 ) -> ToolResultData {
     let Some(pilot) = pilot else {
         return ToolResultData {
@@ -218,8 +247,9 @@ async fn execute_mcp(
         "method": "tools/call",
         "params": { "name": call.name, "arguments": call.arguments },
     });
-    let server =
-        PilotServer::new(Arc::clone(pilot)).with_guest_workspace(workspace.cloned());
+    let server = PilotServer::new(Arc::clone(pilot))
+        .with_guest_workspace(workspace.cloned())
+        .with_gen_tag(gen_tag);
     let Some(line) = server.handle_line(&request.to_string()).await else {
         return ToolResultData {
             id: call.id.clone(),
@@ -320,11 +350,34 @@ mod tests {
 
     use super::{
         append_tool_turns, clamp_cap, execute_tool_calls, loop_verdict, mcp_result_images,
-        separator_for, should_retry_without_tools, LoopVerdict, DEFAULT_TOOL_ITERATIONS,
-        MAX_TOOL_ITERATIONS_LIMIT, MIN_TOOL_ITERATIONS,
+        redact_env_token, separator_for, should_retry_without_tools, LoopVerdict,
+        DEFAULT_TOOL_ITERATIONS, MAX_TOOL_ITERATIONS_LIMIT, MIN_TOOL_ITERATIONS,
     };
     use crate::provider::tools::{ParsedToolCall, ToolResultData, ToolSet, ToolWorkspace};
     use crate::shell::ShellLauncher;
+
+    #[test]
+    fn echoed_github_token_is_redacted_from_tool_results() {
+        // A guest command printing its environment must not leak the
+        // injected token into the UI pill, trace or replayed history.
+        let workspace = ToolWorkspace {
+            workspace: PathBuf::from("/tmp/mesa-ws"),
+            root_path: "proj".to_owned(),
+            launcher: None,
+            extra_env: vec![
+                ("GH_TOKEN".to_owned(), "ghp_secretvalue".to_owned()),
+                ("GITHUB_TOKEN".to_owned(), "ghp_secretvalue".to_owned()),
+                ("GIT_TERMINAL_PROMPT".to_owned(), "0".to_owned()),
+            ],
+        };
+        let echoed = redact_env_token(
+            "GH_TOKEN=ghp_secretvalue\nagain ghp_secretvalue",
+            Some(&workspace),
+        );
+        assert_eq!(echoed, "GH_TOKEN=***\nagain ***");
+        assert_eq!(redact_env_token("clean", Some(&workspace)), "clean");
+        assert_eq!(redact_env_token("ghp_secretvalue", None), "ghp_secretvalue");
+    }
 
     #[test]
     fn verdict_caps_at_the_configured_cap() {

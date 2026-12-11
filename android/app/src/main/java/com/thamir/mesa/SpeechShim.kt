@@ -96,18 +96,15 @@ object SpeechShim {
         beginRecording(path, onEvent)
     }
 
-    /** Stop recording and finish the WAV (header patched with its size). */
+    /**
+     * Signal the record thread to stop. It patches the WAV header and
+     * closes the file itself, then reports `recorded` through the event
+     * callback — never join here: this runs on the main thread, and Rust
+     * must wait for `recorded` before transcribing the file.
+     */
     fun stopRecording() {
         recording = false
-        val thread = recordThread
         recordThread = null
-        if (thread != null && thread !== Thread.currentThread()) {
-            try {
-                thread.join(2000)
-            } catch (err: InterruptedException) {
-                Log.w(TAG, "record stop interrupted: ${err.javaClass.simpleName}")
-            }
-        }
     }
 
     /** Resume a permission-deferred start, or report the denial to Rust. */
@@ -144,9 +141,11 @@ object SpeechShim {
             return
         }
         val current = recognizer ?: SpeechRecognizer.createSpeechRecognizer(context).also { created ->
-            created.setRecognitionListener(speechListener(onEvent))
             recognizer = created
         }
+        // Always rebind the listener: a reused recognizer would otherwise
+        // keep the first start's callback (and its captured Activity).
+        current.setRecognitionListener(speechListener(onEvent))
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(
                 RecognizerIntent.EXTRA_LANGUAGE_MODEL,
@@ -235,6 +234,7 @@ object SpeechShim {
         recording = true
         recordThread = Thread {
             var raf: RandomAccessFile? = null
+            var completed = false
             try {
                 raf = RandomAccessFile(file, "rw")
                 raf.setLength(0)
@@ -252,6 +252,7 @@ object SpeechShim {
                 record.stop()
                 raf.seek(0)
                 raf.write(wavHeader(dataBytes))
+                completed = true
             } catch (err: Exception) {
                 Log.w(TAG, "recording failed: ${err.javaClass.simpleName}")
                 onEvent("error", "Recording failed")
@@ -262,6 +263,9 @@ object SpeechShim {
                     Log.w(TAG, "recording close failed: ${err.javaClass.simpleName}")
                 }
                 record.release()
+                if (completed) {
+                    onEvent("recorded", path)
+                }
             }
         }.apply {
             name = "mesa-voice-record"

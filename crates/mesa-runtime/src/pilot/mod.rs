@@ -20,7 +20,7 @@ pub mod ui_tree;
 pub mod vision;
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -81,11 +81,21 @@ pub struct PilotService {
     status_sink: Mutex<Option<StatusSink>>,
     /// Direct host-request sink used for overlay hide/show around captures.
     host_sink: Mutex<Option<HostRequestSink>>,
-    /// Set when a dispatched tool left Mesa for another app; the session
-    /// reads (and consumes) it when the owning turn finishes so it can
-    /// bring the user back. Process-wide by design: one pilot plane, one
-    /// foreground, and the first finalize wins.
-    left_mesa: AtomicBool,
+    /// Records of dispatched tools that left Mesa for another app,
+    /// tagged by the owning generation (assistant message id) when the
+    /// caller knows it, plus one untagged slot for the harness/bridge
+    /// path. The session consumes only its own turn's record at
+    /// finalize, so concurrent turns cannot steal each other's return.
+    left_mesa: Mutex<LeftMesaState>,
+}
+
+/// Left-Mesa records awaiting consumption by their owning turn.
+#[derive(Default)]
+struct LeftMesaState {
+    /// Generation tags that left Mesa (API tool loop, tagged per turn).
+    tagged: Vec<String>,
+    /// Harness/bridge calls have no generation identity at dispatch.
+    untagged: bool,
 }
 
 impl PilotService {
@@ -115,7 +125,7 @@ impl PilotService {
             default_repo: Mutex::new(String::new()),
             status_sink: Mutex::new(None),
             host_sink: Mutex::new(None),
-            left_mesa: AtomicBool::new(false),
+            left_mesa: Mutex::new(LeftMesaState::default()),
         }
     }
 
@@ -260,22 +270,93 @@ impl PilotService {
 
     /// Record that a dispatched tool left Mesa for another app.
     pub fn mark_left_mesa(&self) {
-        self.left_mesa.store(true, Ordering::SeqCst);
+        self.mark_left_mesa_for(None);
     }
 
-    /// Forget the left-Mesa record without running the return command.
+    /// Record a left-Mesa dispatch for `tag` (the owning generation);
+    /// `None` takes the shared untagged slot used by the bridge path.
+    pub fn mark_left_mesa_for(&self, tag: Option<&str>) {
+        let mut state = self
+            .left_mesa
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        match tag {
+            Some(tag) => {
+                if !state.tagged.iter().any(|held| held == tag) {
+                    state.tagged.push(tag.to_owned());
+                }
+            }
+            None => state.untagged = true,
+        }
+    }
+
+    /// Forget the left-Mesa records without running the return command.
     pub fn clear_left_mesa(&self) {
-        self.left_mesa.store(false, Ordering::SeqCst);
+        *self
+            .left_mesa
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = LeftMesaState::default();
     }
 
-    /// Whether a dispatched tool left Mesa and it has not been consumed.
+    /// Forget only `tag`'s record (a successful `return_to_mesa` tool
+    /// call makes the pending auto-return unnecessary for that turn).
+    pub fn clear_left_mesa_for(&self, tag: Option<&str>) {
+        let mut state = self
+            .left_mesa
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        match tag {
+            Some(tag) => state.tagged.retain(|held| held != tag),
+            None => state.untagged = false,
+        }
+    }
+
+    /// Whether any dispatched tool left Mesa and is not yet consumed.
     pub fn pilot_left_mesa(&self) -> bool {
-        self.left_mesa.load(Ordering::SeqCst)
+        let state = self
+            .left_mesa
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        state.untagged || !state.tagged.is_empty()
     }
 
-    /// Read and clear the left-Mesa record in one step.
+    /// Whether `tag`'s turn left Mesa (peek, no consumption).
+    pub fn pilot_left_mesa_for(&self, tag: Option<&str>) -> bool {
+        let state = self
+            .left_mesa
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        match tag {
+            Some(tag) => state.tagged.iter().any(|held| held == tag),
+            None => state.untagged,
+        }
+    }
+
+    /// Consume `tag`'s record (or the untagged slot for `None`).
+    pub fn take_left_mesa_for(&self, tag: Option<&str>) -> bool {
+        let mut state = self
+            .left_mesa
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        match tag {
+            Some(tag) => {
+                let before = state.tagged.len();
+                state.tagged.retain(|held| held != tag);
+                state.tagged.len() != before
+            }
+            None => std::mem::take(&mut state.untagged),
+        }
+    }
+
+    /// Read and clear every left-Mesa record in one step.
     pub fn take_left_mesa(&self) -> bool {
-        self.left_mesa.swap(false, Ordering::SeqCst)
+        let mut state = self
+            .left_mesa
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let any = state.untagged || !state.tagged.is_empty();
+        *state = LeftMesaState::default();
+        any
     }
 
     /// Best-effort `return_to_mesa` through `rish` (5s at the call site).
@@ -747,6 +828,28 @@ mod tests {
         service.clear_left_mesa();
         assert!(!service.auto_return_to_mesa(Duration::from_secs(5)).await);
         assert_eq!(runner.calls.lock().expect("calls").len(), 1);
+    }
+
+    #[tokio::test]
+    async fn tagged_left_records_are_consumed_only_by_their_own_turn() {
+        let dir = tempdir().expect("tempdir");
+        let service = Arc::new(PilotService::with_runner(
+            dir.path(),
+            DEFAULT_APP_ID,
+            Arc::new(RecordingRunner::default()),
+        ));
+        service.mark_left_mesa_for(Some("gen-a"));
+        service.mark_left_mesa_for(Some("gen-a"));
+        service.mark_left_mesa_for(Some("gen-b"));
+        assert!(service.pilot_left_mesa_for(Some("gen-a")));
+        assert!(service.pilot_left_mesa_for(Some("gen-b")));
+        assert!(!service.pilot_left_mesa_for(None));
+        // gen-b finishing first must not consume gen-a's return.
+        assert!(service.take_left_mesa_for(Some("gen-b")));
+        assert!(service.pilot_left_mesa_for(Some("gen-a")));
+        assert!(!service.take_left_mesa_for(Some("gen-b")));
+        service.clear_left_mesa_for(Some("gen-a"));
+        assert!(!service.pilot_left_mesa());
     }
 
     #[tokio::test]

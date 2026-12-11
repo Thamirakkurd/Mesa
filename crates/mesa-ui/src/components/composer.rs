@@ -134,48 +134,64 @@ pub fn Composer(mut app: Signal<AppModel>, overlay: Signal<Overlay>) -> Element 
                         span { class: "thinking-activity", "{activity}" }
                     }
                 }
-                if generating {
-                    button {
-                        class: "btn ghost",
-                        r#type: "button",
-                        title: "Queue for after this turn",
-                        disabled: blank,
-                        onclick: move |_| queue_message(app),
-                        "Queue"
-                    }
-                    button {
-                        class: "btn ghost",
-                        r#type: "button",
-                        title: "Send as steering instruction",
-                        disabled: blank,
-                        onclick: move |_| steer_message(app),
-                        "Steer"
-                    }
-                } else {
-                    button {
-                        class: pill_class,
-                        r#type: "button",
-                        title: "Cycle mode: Single → Orchestrator → Table",
-                        onclick: move |_| app.write().cycle_composer_mode(),
-                        "{mode.label()}"
-                    }
-                }
-                div { style: "flex: 1 1 auto" }
-                button {
-                    class: if generating { "send-btn stop" } else { "send-btn" },
-                    r#type: "button",
-                    title: if generating { "Stop" } else { "Send" },
-                    disabled: !generating && blank,
-                    onclick: move |_| {
-                        if app.read().is_generating() {
-                            cancel_generation(app);
-                        } else {
-                            submit_message(app, overlay);
-                        }
-                    },
-                    if generating { "■" } else { "↑" },
-                }
+                ComposerActions { app, overlay, generating, blank, pill_class, mode }
             }
+        }
+    }
+}
+
+/// Right side of the composer row: Queue/Steer while generating, the mode
+/// pill while idle, then the flex spacer and the send/stop button.
+#[component]
+fn ComposerActions(
+    app: Signal<AppModel>,
+    overlay: Signal<Overlay>,
+    generating: bool,
+    blank: bool,
+    pill_class: &'static str,
+    mode: ComposerMode,
+) -> Element {
+    rsx! {
+        if generating {
+            button {
+                class: "btn ghost",
+                r#type: "button",
+                title: "Queue for after this turn",
+                disabled: blank,
+                onclick: move |_| queue_message(app),
+                "Queue"
+            }
+            button {
+                class: "btn ghost",
+                r#type: "button",
+                title: "Send as steering instruction",
+                disabled: blank,
+                onclick: move |_| steer_message(app),
+                "Steer"
+            }
+        } else {
+            button {
+                class: pill_class,
+                r#type: "button",
+                title: "Cycle mode: Single → Orchestrator → Table",
+                onclick: move |_| app.write().cycle_composer_mode(),
+                "{mode.label()}"
+            }
+        }
+        div { style: "flex: 1 1 auto" }
+        button {
+            class: if generating { "send-btn stop" } else { "send-btn" },
+            r#type: "button",
+            title: if generating { "Stop" } else { "Send" },
+            disabled: !generating && blank,
+            onclick: move |_| {
+                if app.read().is_generating() {
+                    cancel_generation(app);
+                } else {
+                    submit_message(app, overlay);
+                }
+            },
+            if generating { "■" } else { "↑" },
         }
     }
 }

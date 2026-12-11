@@ -537,6 +537,29 @@ mod tests {
     }
 
     #[test]
+    fn image_parts_never_carry_a_cache_breakpoint() {
+        // Gateways reject or ignore a breakpoint on an image part, so when
+        // the newest user turn ends with an image only the system and tool
+        // breakpoints land (2 of the budget) and the image stays unmarked.
+        let mut body = json!({
+            "model": "claude-test",
+            "system": "Be terse.",
+            "tools": [{ "name": "list_dir" }],
+            "messages": [{
+                "role": "user",
+                "content": [
+                    { "type": "text", "text": "look" },
+                    { "type": "image", "source": { "type": "base64" } },
+                ],
+            }],
+        });
+        apply_cache_breakpoints(&mut body, Dialect::Anthropic);
+        assert_eq!(cache_count(&body), 2, "{body}");
+        let image = &body["messages"][0]["content"][1];
+        assert!(image.get("cache_control").is_none(), "{image}");
+    }
+
+    #[test]
     fn head_tail_keeps_head_and_tail_strips_ansi_and_bounds_bytes() {
         let mut text = String::from("\x1b[31mfirst\x1b[0m\n");
         for index in 1..200 {
@@ -590,6 +613,13 @@ mod tests {
         let mut turns: Vec<ChatTurn> = (0..2).map(image_turn).collect();
         prune_history_images(&mut turns, 2);
         assert_eq!(turns[0].tool_results[0].images.len(), 1);
+        // Keeping none prunes every image turn, placeholders included.
+        let mut turns: Vec<ChatTurn> = (0..2).map(image_turn).collect();
+        prune_history_images(&mut turns, 0);
+        assert!(turns.iter().all(|turn| turn.tool_results[0].images.is_empty()));
+        assert!(turns[1].tool_results[0]
+            .content
+            .contains("path: /workspace/proj/shot1.jpg]"));
     }
 
     fn call(name: &str, arguments: serde_json::Value) -> ParsedToolCall {

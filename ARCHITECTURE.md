@@ -484,3 +484,163 @@ dropdown, Orchestrator Mode and Table Mode (`HarnessId::Deepseek`,
   Mode rounds/handoff, updater fallback/redirect/SHA-256, and CLI-update /
   `dsh` argv builders — plus fmt/clippy `-D warnings`, the core-purity gate,
   `cargo deny`, 16 KB alignment and signed flavor APK publication.
+
+---
+
+## 6. Phase 4 additions (user-authorized scope change)
+
+Phase 4 (Sections 1–12; see [`docs/PHASE4.md`](docs/PHASE4.md) and
+[`PHASE4_UNIFIED_REPORT.md`](PHASE4_UNIFIED_REPORT.md)) is a second
+user-authorized scope change on top of §5. All logic stays in Rust
+(`mesa-core` / `mesa-proto` / `mesa-runtime` / `mesa-ui`); Kotlin gains only
+the four thin OS shims listed below, and the crate boundaries are unchanged:
+`mesa-core` is still synchronous-only (zero `tokio` / `reqwest` / `jni`, CI
+purity gate in `scripts/check-core-purity.sh` unchanged), `reqwest` and all
+raw `libc` FFI still appear only in `mesa-runtime`, and `mesa-ui` still never
+depends on `mesa-core`. Where §5 numbers are superseded (tool-loop cap,
+schema version, Files screen, cleartext), this section is current and §5
+text is historical.
+
+### Tool-loop hardening (supersedes the §5 cap of 15)
+
+- Default API tool-loop cap is now **40** iterations
+  (`DEFAULT_TOOL_ITERATIONS`, configurable `10..=100` in Settings); a capped
+  turn shows a 1-tap **Continue**. Transient connect/timeout provider
+  failures retry up to 2 times with `1s` / `2.5s` backoff. New tool-loop
+  iterations that emit text are joined with `\n\n`; each tool invocation
+  renders as a compact collapsible pill between text chunks; the
+  turn-checkpoint bar (`1 file · +74 / -21 · Diff · Revert`, singular/plural
+  aware) stacks vertically below the assistant message at full width.
+- **Schema V15** persists compact tool-call/result traces on messages
+  (`messages.tool_trace`, mirrors in SQLite and replay), so Continue and
+  follow-up turns remember prior tool outputs. **Schema V16** adds per-turn
+  usage telemetry (message columns plus an append-only `usage_events`
+  ledger). **Schema V17** adds the FTS5 `messages_fts` index. Current
+  `SCHEMA_VERSION = 17` (`crates/mesa-core/src/sqlite/migrate.rs`).
+
+### GitHub credential injection into PRoot (env-only contract)
+
+- Whenever a GitHub token exists in the AndroidKeyStore vault, every PRoot
+  `run_command`, interactive Terminal session and CLI harness (`agy`,
+  `claude`, `dsh`) receives `GH_TOKEN` / `GITHUB_TOKEN`,
+  `GIT_TERMINAL_PROMPT=0`, and `GIT_ASKPASS` pointing at
+  `/usr/local/bin/mesa-git-askpass` (mode `0755`, materialised by Rust,
+  rewritten only when stale). **The token travels only as an environment
+  variable**: the askpass script reads `$GITHUB_TOKEN` at prompt time and
+  contains no credential material, and the token is never written to
+  `.git/config`, a guest file, SQLite or a log line. Without a token only
+  `GIT_TERMINAL_PROMPT=0` is set, so git fails fast instead of hanging.
+
+### `mesa-pilot` (Shizuku) expansion — all in `mesa-runtime`
+
+- Guest paths translate to host paths before any `rish` call
+  (`pilot/paths.rs`): `/workspace/...` → `<files>/workspace/...`,
+  `/root/...` and `/tmp/...` → the Ubuntu rootfs equivalents; `..` escapes,
+  unknown prefixes and NUL bytes are rejected. `install_apk` streams APK
+  bytes from Mesa's host UID over `rish` stdin into
+  `/data/local/tmp/mesa-pilot-install.apk` and runs `pm install` on that
+  staging path (app-private paths are never handed to `pm install`), then
+  verifies the installed version via `dumpsys package`. All `rish` calls
+  serialise behind one mutex (`60s` install / `20s` capture timeouts).
+- Tool list (18): `install_apk`, `launch_app`, `force_stop`, `list_packages`,
+  `watch_logs`, `ui_snapshot`, `screenshot`, `capture_burst`, `tap`, `swipe`,
+  `type_text`, `press_key`, `get_current_activity`, `wait_for_ui`,
+  `return_to_mesa`, `ci_trigger_or_watch`, `ci_create_release`,
+  `ci_download_and_install_apk`. `capture_burst` records via `screenrecord`
+  (SIGINT stop, never SIGKILL; timed-`screencap` fallback) at
+  `0.5..=4.0` fps for `0.5..=6.0`s, optionally firing a `trigger_action`
+  ~150 ms in, deduplicates near-identical frames in Rust, and stitches
+  2×2 timestamped JPEG contact sheets (or individual frames). A compact
+  auto-knowledge contract is injected into both the API workspace system
+  prompt and an always-active built-in `mesa-pilot-workflow` skill synced
+  to `agy` / `claude` / `dsh`: never install a JDK/Android SDK in PRoot —
+  commit, push/tag and build via GitHub Actions; use the CI tools.
+- Live progress is two thin Android shims driven by Rust `PilotStatusUpdate`
+  strings via the `nativePilotAction` JNI callback: `PilotProgressNotifier`
+  (Android 16 `Notification.ProgressStyle` Live Update chip with **Stop** /
+  **Back to Mesa** actions; `POST_PROMOTED_NOTIFICATIONS`) and the opt-in
+  `PilotOverlay` (`TYPE_APPLICATION_OVERLAY` pill, hidden during
+  `screenshot` / `capture_burst` so captures stay clean). `return_to_mesa`
+  runs `am start -n <package>/.MainActivity --activity-reorder-to-front`
+  via `rish`; `mesa-runtime` tracks `pilot_left_mesa` per turn and
+  auto-invokes it (clearing the live notification/overlay) whenever a turn
+  that controlled another package completes, errors or is cancelled.
+
+### Quota efficiency defaults (`QuotaSettings`, `mesa-proto` defaults)
+
+- Ephemeral `cache_control` breakpoints (Anthropic + OpenRouter
+  Anthropic/Gemini routes, ≤4 per request, never on image parts); history
+  image pruning keeps raw payloads only for the most recent **2**
+  image-bearing turns (older ones replay as a one-line placeholder);
+  tool outputs are ANSI-stripped and head+tail truncated at **6 KiB**
+  (`2048..=32768`); tool results older than the last **6** tool turns replay
+  as one-line digests (`[read_file index.html -> 312 lines]`); `uiautomator`
+  snapshots compact to terse numbered lines (`[e1] Button "Export"
+  (540,1820)`); screenshots default to `max_width 720` / JPEG quality `72`.
+  Commit messages are deterministic from `git diff --stat` by default
+  (zero tokens; optional LLM toggle in Settings).
+
+### Files screen & local Web Preview (new product screens)
+
+- **Files**: a Rust directory tree over `/workspace/<project>`
+  (`.gitignore`-aware with a hidden/ignored toggle, filename search, sizes,
+  Git badges) plus a code viewer and Quick Edit that writes straight back
+  to the project; every path is containment-checked (no `..` or symlink
+  escape) and stale writes are rejected.
+- **Preview**: an embedded `PreviewActivity` WebView for `http://localhost`
+  / `http://127.0.0.1` dev servers inside PRoot (port auto-detection from
+  `/proc/net/tcp`, manual URL entry, Reload/Back/Forward, Mobile/Desktop
+  viewport, console-log capture forwarded to Rust via `nativePreviewConsole`).
+- **Cleartext exception (the only one):** `res/xml/preview_network_security.xml`
+  keeps a deny-by-default `<base-config>` and permits cleartext solely for
+  the domains `localhost` and `127.0.0.1` (`includeSubdomains="false"`).
+  The config is referenced by the application manifest but is only ever
+  exercised by `PreviewActivity` after Rust-side loopback-URL validation;
+  no other domain may be added. The app's own transport is unchanged:
+  `WebMessagePort` `TYPE_ARRAY_BUFFER` only — no WebSocket and no
+  `127.0.0.1` fallback transport.
+
+### Voice-to-prompt & local GGUF provider
+
+- **Voice**: a composer mic button backed by the thin `SpeechShim` Kotlin
+  shim (`SpeechRecognizer`/`AudioRecord`, `RECORD_AUDIO`); partial results
+  stream to Rust (`nativeSpeechEvent`) as a ghost and the final transcript
+  appends to the draft without wiping existing text. Default engine is the
+  Android recogniser (`speech`); local Whisper (`whisper-cli` in PRoot) is
+  an opt-in Settings toggle, detected at runtime.
+- **Local GGUF**: `llama-server` is an on-demand, keyless OpenAI-compatible
+  provider at `http://127.0.0.1:9931/v1` (ctx ladder 4K/8K/16K, idle
+  auto-stop). **On-demand rule:** the ARM64 `llama-server` binary and any
+  `.gguf` models are downloaded into app-private/PRoot storage at runtime
+  (resumable, HF-URL-validated) — large native binaries are **never**
+  bundled into the base APK `jniLibs`, so 16 KB alignment and APK size are
+  unaffected. The provider works across Single Agent, Orchestrator Mode
+  quota-fallback/helper roles and Table Mode.
+
+### Session search, forking, export & USD telemetry (Schema V16/V17)
+
+- Full-text search (FTS5 `messages_fts` with a `LIKE` fallback) from the
+  Drawer, jumping to the matching message. **Fork from here** clones the
+  session up to the chosen message (messages, tool trace and checkpoint
+  reference) into a new branch session. Any chat / Orchestrator run /
+  Table transcript exports as Markdown (clipboard or save/share).
+- Every turn persists token counts (input / cached-input / output /
+  thinking / vision images), provider, model, billing class and estimated
+  cost in micro-USD (`pricing.rs` rate table, `$0.0000` formatting;
+  `$0.00 (Free / Local / Subscription)` for non-metered billing). The UI
+  shows a per-turn footer and a Settings **Usage & Quota** summary
+  (Today / 7-Day / Total, cache-hit %, USD by provider and harness).
+
+### New Kotlin shims (complete Phase 4 Android delta)
+
+`PilotProgressNotifier.kt` (Live Update notification), `PilotOverlay.kt`
+(floating status pill), `SpeechShim.kt` (speech-recognition bridge) and
+`PreviewActivity.kt` (loopback preview WebView). Each only renders state
+strings / forwards OS callbacks supplied by Rust over the existing JNI
+surface (`nativePilotAction`, `nativePreviewConsole`, `nativeSpeechEvent`,
+`nativeOnFilePicked`); none performs HTTP, parsing of model/tool output, or
+business logic. Manifest additions are the matching permissions
+(`POST_PROMOTED_NOTIFICATIONS`, `SYSTEM_ALERT_WINDOW`, `RECORD_AUDIO`), the
+non-exported `PreviewActivity`, and the loopback-only
+`networkSecurityConfig` above. Google sign-in for Gemini stays removed
+(API-key provider only); there is still no skills registry.

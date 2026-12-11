@@ -209,15 +209,99 @@ CLI-update/`dsh` builders; fmt/clippy `-D warnings`; the `mesa-core` purity
 gate; `cargo deny`; 16 KB alignment; signed `mesa-arm64.apk` /
 `mesa-dev-arm64.apk` + `SHA256SUMS.txt` publication).
 
+### Phase 4 — user-authorized scope change (tool-loop hardening, `mesa-pilot`, quota engine, Files/Preview, voice, local GGUF, search/fork/telemetry)
+
+Phase 4 (see [`docs/PHASE4.md`](docs/PHASE4.md),
+[`PHASE4_UNIFIED_REPORT.md`](PHASE4_UNIFIED_REPORT.md) and
+`ARCHITECTURE.md` §6; current `SCHEMA_VERSION = 17`) supersedes the Phase 3B
+15-iteration cap and the "no Files screen / no cleartext" exclusions below.
+All logic stays in Rust; Kotlin gains only thin OS shims (`PilotProgressNotifier`,
+`PilotOverlay`, `SpeechShim`, `PreviewActivity`) rendering Rust state strings /
+forwarding OS callbacks — no HTTP client, parser or business logic in Kotlin.
+
+1. **GitHub auth injection + tool-loop fixes** (`mesa-runtime`): with a vault
+   GitHub token, every PRoot `run_command`, Terminal session and harness gets
+   `GH_TOKEN`/`GITHUB_TOKEN`, `GIT_TERMINAL_PROMPT=0` and the `0755`
+   `GIT_ASKPASS` helper (`/usr/local/bin/mesa-git-askpass`) that reads
+   `$GITHUB_TOKEN` from the environment — the token is never written to
+   `.git/config`, a guest file, SQLite or logs. Default tool-loop cap is
+   **40** (`10..=100` in Settings) with a 1-tap **Continue** at the cap;
+   transient connect/timeout failures retry twice (`1s`, `2.5s`); later
+   iterations join text with `\n\n`; tool calls render as collapsible pills;
+   the checkpoint bar (`1 file · +74 / -21 · Diff · Revert`) stacks below the
+   message. Schema **V15** persists tool traces so Continue remembers them.
+2. **Supercharged `mesa-pilot`** (`mesa-runtime` + shims): guest→host path
+   translation (`/workspace/...`, `/root/...`, `/tmp/...` only), stdin-streamed
+   `install_apk` (`pm install` on `/data/local/tmp/...`, never an app-private
+   path, version verified via `dumpsys package`), serialized `rish`
+   (`60s`/`20s` timeouts), `capture_burst` (`0.5..=4.0` fps, `screenrecord`
+   SIGINT stop, frame dedup, 2×2 contact sheets, optional `trigger_action`),
+   `wait_for_ui` / `get_current_activity` / `return_to_mesa`, closed-loop
+   `ci_trigger_or_watch` / `ci_create_release` / `ci_download_and_install_apk`,
+   and the always-active `mesa-pilot-workflow` skill + workspace-prompt
+   contract (build via GitHub Actions, never a local JDK/Android SDK).
+   Android 16 Live Update (`Notification.ProgressStyle`, Stop / Back to Mesa)
+   and the opt-in overlay pill show live pilot progress (hidden during
+   captures); a turn that leaves Mesa auto-returns to the chat on
+   completion/error/cancel.
+3. **Quota efficiency** (`mesa-core`/`mesa-runtime`/`mesa-ui`, Settings →
+   Quota Saver): deterministic prompt prefixes with ephemeral
+   `cache_control` breakpoints (Anthropic/OpenRouter, ≤4, never on images);
+   screenshots default `max_width 720` / JPEG `72`, bursts default to 2×2
+   grids; history images keep only the last **2** image-bearing turns;
+   tool outputs ANSI-stripped + head+tail capped at **6 KiB**; results older
+   than **6** tool turns replay as one-line digests; compact `uiautomator`
+   lines; deterministic stat-only commit messages by default.
+4. **Files + Preview**: a `.gitignore`-aware Files explorer / code viewer /
+   Quick Edit over `/workspace/<project>` (containment-checked paths), and a
+   Preview sheet hosting `PreviewActivity` for PRoot `localhost` dev servers
+   (port detection, Reload/Back/Forward, Mobile/Desktop, console capture).
+   The **only** cleartext allowance is the domain-scoped
+   `preview_network_security.xml` (`localhost` / `127.0.0.1` only,
+   deny-by-default base), exercised solely by `PreviewActivity` after
+   Rust-side loopback validation; the app transport stays
+   `WebMessagePort`-only (no WebSocket / loopback fallback transport).
+5. **Voice-to-prompt**: composer mic via the thin `SpeechShim`
+   (`SpeechRecognizer` partials → Rust ghost text, final transcript appended
+   to the draft); Android recogniser by default, opt-in local `whisper-cli`
+   in PRoot when installed.
+6. **Local GGUF provider** (`llama-server` on `127.0.0.1:9931`): keyless
+   OpenAI-compatible provider across Chat / Orchestrator / Table, managed
+   on-demand from Rust (ctx 4K/8K/16K, idle auto-stop, resumable HF model
+   downloads). **Never bundle** `llama-server` or `.gguf` models in the base
+   APK `jniLibs` — they are fetched into app-private/PRoot storage at runtime.
+7. **Search / Fork / Export / Telemetry**: FTS5 session search (Schema **V17**,
+   `LIKE` fallback) in the Drawer; **Fork from here** branch sessions;
+   Markdown export of chats/runs; per-turn token + USD (`$0.0000`) telemetry
+   (Schema **V16** `usage_events`, billing classes incl.
+   `$0.00 (Free / Local / Subscription)`) with per-turn footers and a
+   Settings Usage & Quota summary (windows, cache-hit %, USD by
+   provider/harness).
+
+CI must pass the Section 8 matrix in [`docs/PHASE4.md`](docs/PHASE4.md):
+workspace `cargo test` (pilot path/install/burst/return builders, quota
+cache/prune/truncate/digest, tool-loop persistence/cap/retry/formatting,
+Files containment, `llama-server` args/idle, FTS5/fork/export/USD maths);
+fmt/clippy `-D warnings`; the unchanged `mesa-core` purity gate (`cargo tree`
+zero `tokio`/`reqwest`/`jni`); the Kotlin audit (thin shims only); both
+flavor APKs signed with `apksigner verify`, `zipalign -c -P 16 -v 4` +
+`llvm-readelf -l` (via `scripts/check-16kb.sh`), the JNI symbol check
+(including `nativePilotAction` / `nativePreviewConsole` / `nativeSpeechEvent`),
+publishing `mesa-arm64.apk`, `mesa-dev-arm64.apk` and `SHA256SUMS.txt`.
+
 ### Still excluded
 
-- No skills registry, and no full Files or Skills product screens. No
+- No skills registry and no Skills product screen (the built-in always-active
+  `mesa-pilot-workflow` skill is shipped content, not a registry). No
   *additional* autonomous loop beyond the bounded, user-initiated Phase 3B
-  API tool loop (15-iteration cap) and Orchestrator Mode pipelines
-  (settings-gated, persisted, capped): any new autonomous capability needs a
-  fresh user-authorized scope change recorded here and in `ARCHITECTURE.md`.
-- No WebSocket or `127.0.0.1` fallback and no cleartext
-  `network_security_config`. Keep the `Transport` trait abstract enough that a
-  fallback could plug in later, but `WebMessagePort` still ships first.
+  API tool loop (Phase 4 default cap **40**, `10..=100`) and Orchestrator Mode
+  pipelines (settings-gated, persisted, capped): any new autonomous
+  capability needs a fresh user-authorized scope change recorded here and in
+  `ARCHITECTURE.md`.
+- No WebSocket or `127.0.0.1` fallback transport, and no cleartext beyond the
+  Phase 4 loopback-only exception (`localhost` / `127.0.0.1` domains in
+  `preview_network_security.xml`, used only by `PreviewActivity`). Keep the
+  `Transport` trait abstract enough that a fallback could plug in later, but
+  `WebMessagePort` still ships first and alone.
 - Google sign-in for Gemini stays removed: Gemini is an AndroidKeyStore
   API-key provider only.

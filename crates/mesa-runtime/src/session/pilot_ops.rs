@@ -76,20 +76,25 @@ impl Session {
         }
     }
 
-    /// Bring the user back to Mesa after a turn that left it, exactly once.
+    /// Finish-of-turn pilot bookkeeping, exactly once per finalize.
     ///
-    /// `left` combines the finishing turn's own record with the
-    /// service-wide atomic set at MCP dispatch time (the API tool loop and
-    /// the harness/bridge paths both funnel through the same atomic). The
-    /// return command is best-effort with a 5s bound; the host notification
-    /// and pill are cleared whether or not Shizuku is connected.
-    pub(super) async fn auto_return_pilot(&self, left: bool) {
-        if !left {
-            return;
-        }
+    /// Always clears the host notification/pill (a screenshot-only turn
+    /// would otherwise leave the Live Update up forever). The return
+    /// command runs only when this turn left Mesa: its own `LiveGen`
+    /// record, its generation-tagged service record (API tool loop), or
+    /// the shared untagged slot (harness/bridge path, which carries no
+    /// generation identity at dispatch). Tagged records of other
+    /// in-flight turns are left untouched. The command itself is
+    /// best-effort with a 5s bound and a no-op when Shizuku is down.
+    pub(super) async fn auto_return_pilot(&self, gen_tag: Option<&str>, own_left: bool) {
         let pilot = self.shared.pilot();
-        pilot.mark_left_mesa();
-        pilot.auto_return_to_mesa(crate::pilot::AUTO_RETURN_TIMEOUT).await;
+        let tagged = pilot.take_left_mesa_for(gen_tag);
+        let untagged = gen_tag.is_some() && pilot.take_left_mesa_for(None);
+        if own_left || tagged || untagged {
+            pilot
+                .return_to_mesa(crate::pilot::AUTO_RETURN_TIMEOUT)
+                .await;
+        }
         let _ = self.shared.transport.host_request("pilot_clear", "");
     }
 
@@ -255,20 +260,32 @@ mod tests {
             .await;
         assert_eq!(pilot_clears(&transport), 1);
 
-        // A later turn that never left Mesa stays quiet.
+        // A later turn that never left Mesa still clears the host state
+        // (a screenshot-only turn must not strand the Live Update), but
+        // runs no return: the clear count rises, no record existed.
         let _token = session.insert_live_gen("msg-2", "ses-1", "anthropic", "claude-test");
         session
             .finalize_gen("msg-2", MessageStatus::Cancelled, None)
             .await;
-        assert_eq!(pilot_clears(&transport), 1);
+        assert_eq!(pilot_clears(&transport), 2);
 
-        // The harness/bridge path: only the service atomic is marked.
+        // The harness/bridge path: only the untagged service slot marked.
         session.shared.pilot().mark_left_mesa();
         let _token = session.insert_live_gen("msg-3", "ses-1", "cli-agy", "default");
         session
             .finalize_gen("msg-3", MessageStatus::Error, None)
             .await;
-        assert_eq!(pilot_clears(&transport), 2);
+        assert_eq!(pilot_clears(&transport), 3);
         assert!(!session.shared.pilot().pilot_left_mesa());
+
+        // Another in-flight turn's tagged record is never stolen: this
+        // finalize clears the host state but leaves `gen-x` pending.
+        session.shared.pilot().mark_left_mesa_for(Some("gen-x"));
+        let _token = session.insert_live_gen("msg-4", "ses-1", "anthropic", "claude-test");
+        session
+            .finalize_gen("msg-4", MessageStatus::Complete, None)
+            .await;
+        assert_eq!(pilot_clears(&transport), 4);
+        assert!(session.shared.pilot().pilot_left_mesa_for(Some("gen-x")));
     }
 }

@@ -398,6 +398,9 @@ pub struct PilotServer {
     /// back to timed `screencap` there; the API tool loop supplies its
     /// active workspace (see `provider::tool_loop::execute_mcp`).
     guest_workspace: Option<ToolWorkspace>,
+    /// Owning generation tag for left-Mesa attribution (`None` on the
+    /// loopback bridge, whose harness turn consumes the untagged slot).
+    gen_tag: Option<String>,
 }
 
 impl PilotServer {
@@ -407,6 +410,7 @@ impl PilotServer {
             service,
             tools: builtin_tool_specs(),
             guest_workspace: None,
+            gen_tag: None,
         }
     }
 
@@ -416,12 +420,20 @@ impl PilotServer {
             service,
             tools,
             guest_workspace: None,
+            gen_tag: None,
         }
     }
 
     /// Attach the active guest workspace used for burst `ffmpeg` extraction.
     pub fn with_guest_workspace(mut self, workspace: Option<ToolWorkspace>) -> Self {
         self.guest_workspace = workspace;
+        self
+    }
+
+    /// Tag left-Mesa records with the owning generation so only that
+    /// turn's finalize auto-returns (see `provider::tool_loop`).
+    pub fn with_gen_tag(mut self, tag: Option<&str>) -> Self {
+        self.gen_tag = tag.map(str::to_owned);
         self
     }
 
@@ -511,7 +523,7 @@ impl PilotServer {
         // bring the user back automatically.
         let app_id = self.service.app_id();
         if super::leaves_mesa(name, &arguments, &app_id) {
-            self.service.mark_left_mesa();
+            self.service.mark_left_mesa_for(self.gen_tag.as_deref());
         }
         self.service.emit_status(super::PilotStatusUpdate::active(
             super::step_label(name, &arguments),
@@ -520,7 +532,7 @@ impl PilotServer {
         if name == "return_to_mesa" && !outcome.is_error {
             // The agent already came back; the turn finalize must not
             // run the return command a second time.
-            self.service.clear_left_mesa();
+            self.service.clear_left_mesa_for(self.gen_tag.as_deref());
         }
         success_response(id, outcome.to_json())
     }
@@ -637,6 +649,11 @@ impl PilotServer {
             )
             .await?;
         let mut text = render_output(&output);
+        if !output.ok() {
+            // A failed install must not "verify" a pre-existing version:
+            // dumpsys would happily report the old build as installed.
+            return Err(format!("install_apk failed\n{text}"));
+        }
         let package = apps::parse_installed_package(
             &output.combined(),
             optional_str(args, "package").as_deref(),
@@ -712,7 +729,13 @@ impl PilotServer {
                     .clamp(1, 30);
                 let deadline = Instant::now() + Duration::from_secs(u64::from(timeout_sec));
                 loop {
-                    let output = self.service.run(call, ui_tree::UI_DUMP_COMMAND).await?;
+                    // Bound each dump by the remaining wait so `rish`
+                    // latency cannot overrun `timeout_sec` by a full dump.
+                    let remaining = deadline.saturating_duration_since(Instant::now());
+                    let output = self
+                        .service
+                        .run_with_timeout(call, ui_tree::UI_DUMP_COMMAND, remaining)
+                        .await?;
                     let elements = ui_tree::parse_ui_xml(&output.stdout_text());
                     if let Some(element) = ui_tree::find_element(&elements, &needle) {
                         let line = ui_tree::render_element(element);
@@ -795,7 +818,7 @@ impl PilotServer {
             super::step_label("install_apk", &json!({})),
         ));
         // The install leg installs a foreign APK just like a direct call.
-        self.service.mark_left_mesa();
+        self.service.mark_left_mesa_for(self.gen_tag.as_deref());
         let install_args = json!({ "path": guest_path });
         let install_text = self.install_apk_tool(&install_args, call).await?;
         Ok(ToolOutcome::text(format!(

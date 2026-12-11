@@ -3,8 +3,10 @@
     Phase 4 Section 8 exception (documented fully in Section 12): this is the
     ONLY cleartext allowance in the app. The base config stays deny-by-default
     and cleartext is permitted solely for the two loopback hosts a PRoot dev
-    server can bind, loaded only by PreviewActivity after Rust-side URL
-    validation. No other domain may ever be added here.
+    server can bind. Network security config is application-level (it is not
+    scoped per-activity by the platform); the loopback-only domains plus the
+    Rust-side URL validation and PreviewActivity's navigation pin are what
+    confine its use to the preview. No other domain may ever be added here.
 -->
 <network-security-config>
     <base-config cleartextTrafficPermitted="false" />

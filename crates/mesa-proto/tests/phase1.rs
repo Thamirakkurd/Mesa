@@ -105,6 +105,63 @@ fn sample_sectioned_settings() -> mesa_proto::SectionedSettings {
     }
 }
 
+fn sample_projects() -> Vec<ProjectSummary> {
+    vec![ProjectSummary {
+        id: "proj-1".to_owned(),
+        name: "Mesa".to_owned(),
+        root_path: "mesa".to_owned(),
+        git_remote: "https://github.com/example/mesa.git".to_owned(),
+        default_branch: "main".to_owned(),
+        created_at_ms: 1_700_000_000_000,
+        last_opened_at_ms: 1_700_000_060_000,
+        auto_commit: None,
+    }]
+}
+
+fn sample_rootfs() -> RootfsProgress {
+    RootfsProgress {
+        stage: RootfsStage::Ready,
+        bytes_done: 290_000_000,
+        bytes_total: 290_000_000,
+        percent: 100,
+        message: "Ubuntu ready".to_owned(),
+        version: "24.04".to_owned(),
+    }
+}
+
+fn sample_update() -> UpdateStatus {
+    UpdateStatus {
+        stage: UpdateStage::Available,
+        current_version_name: "0.4.0-phase2".to_owned(),
+        current_version_code: 4,
+        current_sha: "abc123def456".to_owned(),
+        latest_tag: "v4.0.0".to_owned(),
+        latest_version_code: 1009,
+        changelog: "new things".to_owned(),
+        bytes_done: 0,
+        bytes_total: 0,
+        percent: 0,
+        message: "update available".to_owned(),
+    }
+}
+
+fn sample_harnesses() -> Vec<HarnessInfo> {
+    vec![HarnessInfo {
+        id: HarnessId::Agy,
+        state: HarnessState::Ready,
+        version: "1.2.3".to_owned(),
+        login_url_ready: false,
+        awaiting_code: false,
+        message: "ready".to_owned(),
+        permission_mode: "auto".to_owned(),
+        model_override: String::new(),
+        installed: true,
+        login_url: String::new(),
+        discovered_models: Vec::new(),
+        update_available: true,
+    }]
+}
+
 fn sample_snapshot() -> AppSnapshot {
     AppSnapshot {
         sessions: vec![sample_session("session-1"), sample_session("session-2")],
@@ -115,53 +172,12 @@ fn sample_snapshot() -> AppSnapshot {
         ],
         has_more_messages: true,
         providers: vec![sample_provider("anthropic"), sample_provider("custom")],
-        projects: vec![ProjectSummary {
-            id: "proj-1".to_owned(),
-            name: "Mesa".to_owned(),
-            root_path: "mesa".to_owned(),
-            git_remote: "https://github.com/example/mesa.git".to_owned(),
-            default_branch: "main".to_owned(),
-            created_at_ms: 1_700_000_000_000,
-            last_opened_at_ms: 1_700_000_060_000,
-            auto_commit: None,
-        }],
+        projects: sample_projects(),
         active_project_id: Some("proj-1".to_owned()),
-        rootfs: RootfsProgress {
-            stage: RootfsStage::Ready,
-            bytes_done: 290_000_000,
-            bytes_total: 290_000_000,
-            percent: 100,
-            message: "Ubuntu ready".to_owned(),
-            version: "24.04".to_owned(),
-        },
+        rootfs: sample_rootfs(),
         has_git_pat: true,
-        update: UpdateStatus {
-            stage: UpdateStage::Available,
-            current_version_name: "0.4.0-phase2".to_owned(),
-            current_version_code: 4,
-            current_sha: "abc123def456".to_owned(),
-            latest_tag: "v4.0.0".to_owned(),
-            latest_version_code: 1009,
-            changelog: "new things".to_owned(),
-            bytes_done: 0,
-            bytes_total: 0,
-            percent: 0,
-            message: "update available".to_owned(),
-        },
-        harnesses: vec![HarnessInfo {
-            id: HarnessId::Agy,
-            state: HarnessState::Ready,
-            version: "1.2.3".to_owned(),
-            login_url_ready: false,
-            awaiting_code: false,
-            message: "ready".to_owned(),
-            permission_mode: "auto".to_owned(),
-            model_override: String::new(),
-            installed: true,
-            login_url: String::new(),
-            discovered_models: Vec::new(),
-            update_available: true,
-        }],
+        update: sample_update(),
+        harnesses: sample_harnesses(),
         health: sample_health(),
         daemon_sha: "abc123def456".to_owned(),
         appearance: AppearanceMode::Dark,
@@ -225,6 +241,8 @@ fn sample_snapshot() -> AppSnapshot {
         },
         voice_engine: "whisper".to_owned(),
         voice_whisper_available: true,
+        local_llm: LocalLlmStatus::default(),
+        usage_footer: true,
     }
 }
 
@@ -934,6 +952,9 @@ fn pilot_status_and_dev_flavor_survive_the_wire() {
     assert!(!default.pilot_active);
     assert!(!default.is_dev_flavor);
     assert!(default.mcp_servers.is_empty());
+    // Manual Default mirrors the serde defaults (Phase 4 fields).
+    assert_eq!(default.tool_loop_cap, 40);
+    assert!(default.usage_footer);
 }
 
 fn sample_mcp_server() -> McpServerConfig {

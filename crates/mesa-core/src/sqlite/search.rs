@@ -391,7 +391,7 @@ impl SqliteStore {
 
 #[cfg(test)]
 mod tests {
-    use super::fts_query;
+    use super::{fts_query, like_snippet};
 
     #[test]
     fn fts_query_quotes_prefix_terms() {
@@ -409,5 +409,31 @@ mod tests {
         assert_eq!(fts_query("say \"hi\""), "\"say\"* \"\"\"hi\"\"\"*");
         assert_eq!(fts_query("star*"), "\"star\"*");
         assert_eq!(fts_query("-minus NEAR( x )"), "\"-minus\"* \"NEAR(\".* \"x\"* \")\"*");
+    }
+
+    #[test]
+    fn like_snippet_marks_every_occurrence_of_the_earliest_term() {
+        // Short content fits the window whole: no ellipses, case preserved.
+        let marked = like_snippet(
+            "the quick Parser handles tokens and parser again",
+            &["parser".to_owned()],
+        );
+        assert_eq!(marked, "the quick [Parser] handles tokens and [parser] again");
+        // The earliest match in the text wins, whatever the term order.
+        let earliest = like_snippet(
+            "alpha first, beta second",
+            &["beta".to_owned(), "alpha".to_owned()],
+        );
+        assert_eq!(earliest, "[alpha] first, beta second");
+    }
+
+    #[test]
+    fn like_snippet_without_a_match_falls_back_to_the_bounded_head() {
+        let long = "a".repeat(200);
+        let head = like_snippet(&long, &["zzz".to_owned()]);
+        assert_eq!(head.chars().count(), 161);
+        assert!(head.starts_with('a') && head.ends_with('…'), "{head}");
+        // Short no-match content is returned whole, with no ellipsis.
+        assert_eq!(like_snippet("short text", &["zzz".to_owned()]), "short text");
     }
 }

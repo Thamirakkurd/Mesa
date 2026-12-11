@@ -3,6 +3,7 @@ package com.thamir.mesa
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Notification
+import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
@@ -62,20 +63,30 @@ class PilotProgressNotifier(private val context: Context) {
         val segTotal = if (total > 0) total else 1
         val segDone = if (total > 0) current.coerceIn(0, total) else 0
         val segment = Notification.ProgressStyle.Segment(segTotal)
-        segment.setLabel(step)
         val style = Notification.ProgressStyle()
-        style.addSegment(segment)
-        style.setProgress(segDone)
-        style.setShortTitle(shortTitle(step))
-        val notice = Notification.Builder(context, CHANNEL_ID)
+        style.addProgressSegment(segment)
+        if (total > 0) {
+            style.setProgress(segDone)
+        } else {
+            style.setProgressIndeterminate(true)
+        }
+        val builder = Notification.Builder(context, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_notify_sync)
             .setContentTitle(step)
             .setContentText(shortTitle(step))
+            .setShortCriticalText(shortTitle(step))
             .setContentIntent(openMesa())
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setStyle(style)
-            .setRequestPromotedOngoing(true)
+        // Promoted Live Update chip: only when the system allows posting
+        // promoted notifications; otherwise the style still renders as a
+        // normal ongoing notification.
+        val manager = context.getSystemService(NotificationManager::class.java)
+        if (manager.canPostPromotedNotifications()) {
+            builder.setFlag(Notification.FLAG_PROMOTED_ONGOING, true)
+        }
+        val notice = builder
             .addAction(pilotAction(Icon.createWithResource(context, STOP_ICON), "Stop", true))
             .addAction(
                 pilotAction(Icon.createWithResource(context, BACK_ICON), "Back to Mesa", false),

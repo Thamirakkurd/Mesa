@@ -50,6 +50,9 @@ pub struct ToolSet {
     /// Per-result byte cap for head+tail compaction (Quota Saver, default
     /// 6144); applied to every builtin/MCP result of the turn.
     pub tool_output_cap_bytes: usize,
+    /// Owning generation (assistant message id) for `mesa-pilot`
+    /// left-Mesa attribution; `None` outside the API chat path.
+    pub gen_tag: Option<String>,
 }
 
 impl ToolSet {
@@ -59,6 +62,7 @@ impl ToolSet {
             read_only: false,
             mcp: Vec::new(),
             tool_output_cap_bytes: default_tool_output_cap(),
+            gen_tag: None,
         }
     }
 
@@ -68,6 +72,7 @@ impl ToolSet {
             read_only: true,
             mcp: Vec::new(),
             tool_output_cap_bytes: default_tool_output_cap(),
+            gen_tag: None,
         }
     }
 }
