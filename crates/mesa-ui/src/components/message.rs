@@ -37,6 +37,7 @@ struct PillData {
 }
 
 /// Owned ids/text for the per-message `⋯` action menu closures.
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct MenuData {
     content: String,
     message_id: String,
@@ -55,20 +56,7 @@ pub fn MessageRow(
     checkpoint: Option<TurnCheckpointSummary>,
     is_last: bool,
 ) -> Element {
-    // A streaming row renders its live tail from the stream signal; this
-    // conditional read is the only subscription, so settled rows never
-    // re-render per delta. The entry is seeded from this static view on
-    // its first delta, so the prefix is never doubled or lost.
-    let mut view = view;
-    if view.msg.status == MessageStatus::Streaming {
-        if let Some(entry) = stream.read().by_id.get(&view.msg.id) {
-            view.msg.content.clone_from(&entry.content);
-            view.msg.thinking.clone_from(&entry.thinking);
-            view.msg.tool_trace.clone_from(&entry.tool_trace);
-            view.doc = entry.doc.clone();
-            view.tool_marks.clone_from(&entry.tool_marks);
-        }
-    }
+    let view = live_view(view, stream);
     let key = view.msg.id.clone();
     let is_user = view.msg.role == MessageRole::User;
     let class = if is_user {
@@ -103,7 +91,6 @@ pub fn MessageRow(
             diff_id: row.message_id.clone(),
             revert_id: row.message_id,
         });
-    let mut menu_open = use_signal(|| false);
     let menu = MenuData {
         content: view.msg.content.clone(),
         message_id: view.msg.id.clone(),
@@ -121,56 +108,91 @@ pub fn MessageRow(
             if let Some(text) = footer {
                 div { class: "msg-usage", "{text}" }
             }
-            div { class: "msg-actions",
-                button {
-                    class: "msg-menu-btn",
-                    r#type: "button",
-                    "aria-label": "Message actions",
-                    onclick: move |_| menu_open.set(!menu_open()),
-                    "⋯"
-                }
-                if menu_open() {
-                    div {
-                        class: "menu-scrim",
-                        onclick: move |_| menu_open.set(false),
-                    }
-                    div { class: "msg-menu",
-                        button {
-                            class: "msg-menu-item",
-                            r#type: "button",
-                            onclick: move |_| {
-                                bridge::copy_text(&menu.content);
-                                menu_open.set(false);
-                            },
-                            "Copy"
-                        }
-                        button {
-                            class: "msg-menu-item",
-                            r#type: "button",
-                            onclick: move |_| {
-                                bridge::send_body(ClientBody::ForkSession {
-                                    message_id: menu.message_id.clone(),
-                                });
-                                menu_open.set(false);
-                            },
-                            "Fork from here"
-                        }
-                        button {
-                            class: "msg-menu-item",
-                            r#type: "button",
-                            onclick: move |_| {
-                                bridge::send_body(ClientBody::ExportSession {
-                                    session_id: menu.session_id.clone(),
-                                });
-                                menu_open.set(false);
-                            },
-                            "Export .md"
-                        }
-                    }
-                }
-            }
+            MessageMenu { menu }
             if let Some(pill) = pill {
                 CheckpointPill { app, overlay, pill }
+            }
+        }
+    }
+}
+
+/// A streaming row renders its live tail from the stream signal; this
+/// conditional read is the only subscription, so settled rows never
+/// re-render per delta. The entry is seeded from the static view on its
+/// first delta, so the prefix is never doubled or lost.
+fn live_view(mut view: MessageView, stream: Signal<ActiveStreamState>) -> MessageView {
+    if view.msg.status == MessageStatus::Streaming {
+        if let Some(entry) = stream.read().by_id.get(&view.msg.id) {
+            view.msg.content.clone_from(&entry.content);
+            view.msg.thinking.clone_from(&entry.thinking);
+            view.msg.tool_trace.clone_from(&entry.tool_trace);
+            view.doc = entry.doc.clone();
+            view.tool_marks.clone_from(&entry.tool_marks);
+        }
+    }
+    view
+}
+
+/// The `⋯` overflow menu with an outside-tap scrim.
+#[component]
+fn MessageMenu(menu: MenuData) -> Element {
+    let mut menu_open = use_signal(|| false);
+    rsx! {
+        div { class: "msg-actions",
+            button {
+                class: "msg-menu-btn",
+                r#type: "button",
+                "aria-label": "Message actions",
+                onclick: move |_| menu_open.set(!menu_open()),
+                "⋯"
+            }
+            if menu_open() {
+                div {
+                    class: "menu-scrim",
+                    onclick: move |_| menu_open.set(false),
+                }
+                div { class: "msg-menu",
+                    button {
+                        class: "msg-menu-item",
+                        r#type: "button",
+                        onclick: {
+                            let content = menu.content.clone();
+                            move |_| {
+                                bridge::copy_text(&content);
+                                menu_open.set(false);
+                            }
+                        },
+                        "Copy"
+                    }
+                    button {
+                        class: "msg-menu-item",
+                        r#type: "button",
+                        onclick: {
+                            let message_id = menu.message_id.clone();
+                            move |_| {
+                                bridge::send_body(ClientBody::ForkSession {
+                                    message_id: message_id.clone(),
+                                });
+                                menu_open.set(false);
+                            }
+                        },
+                        "Fork from here"
+                    }
+                    button {
+                        class: "msg-menu-item",
+                        r#type: "button",
+                        onclick: {
+                            let session_id = menu.session_id.clone();
+                            move |_| {
+                                bridge::send_body(ClientBody::ExportSession {
+                                    session_id: session_id.clone(),
+                                });
+                                menu_open.set(false);
+                            }
+                        },
+                        "Export .md"
+                    }
+                }
             }
         }
     }

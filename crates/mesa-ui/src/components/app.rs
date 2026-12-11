@@ -5,7 +5,7 @@ use std::rc::Rc;
 use dioxus::prelude::*;
 use gloo_timers::future::TimeoutFuture;
 use js_sys::Reflect;
-use mesa_proto::{AppPatch, DaemonBody, DaemonFrame, MessageStatus, ProcHealth};
+use mesa_proto::{AppPatch, DaemonBody, DaemonFrame, MessageStatus, ProcHealth, StreamDelta};
 use wasm_bindgen::{prelude::Closure, JsCast, JsValue};
 
 use crate::app_model::{ActiveStreamState, AppModel};
@@ -168,6 +168,28 @@ pub fn App() -> Element {
     }
 }
 
+/// Deltas write only the stream signal. Seed a fresh entry once from the
+/// static streaming row (reattach mid-turn); `peek()` keeps this loop
+/// unsubscribed from both signals.
+fn apply_stream_delta(delta: StreamDelta, stores: &mut Stores) {
+    let seed = if stores.stream.peek().contains(&delta.message_id) {
+        None
+    } else {
+        stores
+            .app
+            .peek()
+            .messages
+            .iter()
+            .find(|view| {
+                view.msg.id == delta.message_id
+                    && view.msg.session_id == delta.session_id
+                    && view.msg.status == MessageStatus::Streaming
+            })
+            .cloned()
+    };
+    stores.stream.write().apply_delta(delta, seed.as_ref());
+}
+
 fn apply_frame(frame: DaemonFrame, stores: &mut Stores) {
     match frame.body {
         DaemonBody::StateSnapshot(snapshot) => stores.chat.write().apply_snapshot(snapshot),
@@ -193,27 +215,7 @@ fn apply_frame(frame: DaemonFrame, stores: &mut Stores) {
             }
         }
         DaemonBody::MessageCreated(msg) => stores.app.write().apply_created(msg),
-        DaemonBody::StreamDelta(delta) => {
-            // Deltas write only the stream signal. Seed a fresh entry
-            // once from the static streaming row (reattach mid-turn);
-            // `peek()` keeps this loop unsubscribed from both signals.
-            let seed = if !stores.stream.peek().contains(&delta.message_id) {
-                stores
-                    .app
-                    .peek()
-                    .messages
-                    .iter()
-                    .find(|view| {
-                        view.msg.id == delta.message_id
-                            && view.msg.session_id == delta.session_id
-                            && view.msg.status == MessageStatus::Streaming
-                    })
-                    .cloned()
-            } else {
-                None
-            };
-            stores.stream.write().apply_delta(delta, seed.as_ref());
-        }
+        DaemonBody::StreamDelta(delta) => apply_stream_delta(delta, stores),
         DaemonBody::StreamFinished(finished) => {
             let entry = stores.stream.write().take(&finished.message_id);
             stores.app.write().apply_finished(finished, entry.as_ref());

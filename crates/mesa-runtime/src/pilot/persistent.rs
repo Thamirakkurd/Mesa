@@ -1089,6 +1089,40 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn reset_recycles_an_idle_shell_before_reuse() {
+        let (runner, _dir) = test_runner();
+        let cancel = CancellationToken::new();
+        runner.warm(&cancel).await.expect("initial warm");
+        let pid = shell_pid(&runner).await.expect("live shell before reset");
+
+        // Idle shell: `reset` takes the slot directly, so no recycle is
+        // left queued for the next warm/exec.
+        runner.reset();
+        assert!(shell_pid(&runner).await.is_none(), "idle shell was dropped");
+
+        runner.warm(&cancel).await.expect("warm after reset");
+        assert_ne!(shell_pid(&runner).await, Some(pid), "a fresh shell was spawned");
+    }
+
+    #[tokio::test]
+    async fn reset_while_busy_queues_recycle_for_the_next_warm() {
+        let (runner, _dir) = test_runner();
+        let cancel = CancellationToken::new();
+        runner.warm(&cancel).await.expect("initial warm");
+        let pid = shell_pid(&runner).await.expect("live shell before reset");
+
+        // Holding the async mutex emulates an in-flight command: `try_lock`
+        // fails, so `reset` must defer the recycle instead of dropping it.
+        let guard = runner.inner.lock().await;
+        runner.reset();
+        drop(guard);
+
+        // The next warm honors the queued recycle before reusing the slot.
+        runner.warm(&cancel).await.expect("warm after queued recycle");
+        assert_ne!(shell_pid(&runner).await, Some(pid), "stale shell was recycled");
+    }
+
+    #[tokio::test]
     async fn exit_code_passes_through() {
         let (runner, _dir) = test_runner();
         let cancel = CancellationToken::new();

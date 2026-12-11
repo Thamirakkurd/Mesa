@@ -10,6 +10,9 @@ import android.view.Display
 class FrameMonitor : Choreographer.FrameCallback {
     private var frames = 0L
     private var janky = 0L
+    // Self-test counters: never zeroed by the 2 s log window below.
+    private var testFrames = 0L
+    private var testJanky = 0L
     private var lastFrame = 0L
     private var periodNs = DEFAULT_PERIOD_NS
     private var lastLogMs = SystemClock.elapsedRealtime()
@@ -31,18 +34,23 @@ class FrameMonitor : Choreographer.FrameCallback {
      * confined like [doFrame]: callers route through the UI thread.
      */
     fun resetCounters() {
-        frames = 0
-        janky = 0
+        testFrames = 0
+        testJanky = 0
         lastFrame = 0
     }
 
     /** Current `(frames, janky)` since the last reset. Main-thread confined. */
-    fun snapshot(): Pair<Long, Long> = Pair(frames, janky)
+    fun snapshot(): Pair<Long, Long> = Pair(testFrames, testJanky)
 
     override fun doFrame(frameTimeNanos: Long) {
         if (lastFrame != 0L) {
+            val late = frameTimeNanos - lastFrame > 2 * periodNs
             frames += 1
-            if (frameTimeNanos - lastFrame > 2 * periodNs) janky += 1
+            testFrames += 1
+            if (late) {
+                janky += 1
+                testJanky += 1
+            }
         }
         lastFrame = frameTimeNanos
         maybeLog()

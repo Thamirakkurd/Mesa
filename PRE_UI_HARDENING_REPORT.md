@@ -1135,6 +1135,83 @@ reachable below it.
   temp-artifact cleanup on every path, zero secret values in any
   detail string).
 
+### Post-implementation review pass (found after Section 12, fixed in place)
+
+A final cross-checkpoint review (static only, no compiler available)
+found four defect groups introduced during Checkpoints 3 and 5. All are fixed:
+
+- **Self-test frame-pacing false PASS** — `FrameMonitor.kt`:
+  `maybeLog()` zeroed `frames`/`janky` every 2 s, so the 5 s flood's
+  snapshot only covered the last 0–2 s and jank in earlier windows was
+  discarded. The self-test now reads dedicated cumulative
+  `testFrames`/`testJanky` counters that only `resetCounters()` clears;
+  the existing 2 s log window is unchanged.
+- **`unreachable_code` under `-D warnings`** —
+  `session/models_ops.rs` `on_aux_event`: Section 3.2 added `return;` to
+  the `ModelsRefreshed` arm, making every arm diverge and leaving the
+  trailing `send_app_snapshot()` unreachable (a clippy/rustc warning,
+  i.e. a CI failure). All `return;` statements and the dead snapshot
+  were removed; the arm moved to `on_models_refreshed`.
+- **`clippy::too_many_lines` (120) regressions** — measured as
+  non-blank, non-comment lines against the baseline: `finalize_gen`
+  118→121, `apply_frame` 93→127, `MessageRow` 109→124,
+  `on_aux_event` 113→125. Now 108 / 110 / 67 / 88 via
+  `flush_pending_stream`, `apply_stream_delta`, `live_view` +
+  `MessageMenu`, and `on_models_refreshed`.
+- **Misplaced doc comment** — `daemon.rs`: the `pilot_action` doc was
+  split by the newly inserted `device_selftest_result`; each function
+  now carries its own doc.
+
+### Follow-up review: three remaining areas (static only)
+
+The three areas left open by that pass were re-audited against the
+current code; the first two were clean but yielded one defensive fix and
+direct regression coverage:
+
+- **`set_app_id` stale-status regression (fixed)** — `pilot/mod.rs:390`:
+  the host re-reports the same application id after `nativeStart` and on
+  reattach, and the unconditional `set_status(initial_status(...))`
+  reverted a verified `Connected` bridge to `Unknown` — exactly the stale
+  status the warm-up fix was meant to eliminate (it makes
+  `return_to_mesa` skip itself). Status re-initialisation now happens
+  only when the id actually changes, alongside the existing warm-state
+  clear and shell recycle. `set_app_id_change_clears_warm_state`
+  (`pilot/mod.rs:1621`) now asserts the status survives a same-id report
+  and is reset on a real change.
+- **`Session` sub-struct initialisation** — every `Session` construction
+  (`daemon.rs:107`, `shell_ops.rs`, `pilot_ops.rs` tests) goes through
+  `Session::new` (`session/mod.rs:585`), which seeds `voice`, `ci`,
+  `section`, `table`, `pilot` and the other groups from their `Default`
+  impls (with only the initial Shizuku status/activity overridden).
+  A field-by-field comparison against the pre-refactor flat struct
+  confirms all 18 regrouped fields map to a live sub-struct field, with
+  none dropped or duplicated.
+- **`PersistentRishRunner::reset` recycle-pending** — `reset()`
+  (`pilot/persistent.rs:998`) uses non-blocking `try_lock`: it cannot
+  deadlock against an in-flight `exec`/`warm` holding the async mutex,
+  and cannot steal a busy shell (the guard is held across the whole
+  command). The deferred flag is consumed by `recycle_if_stale` on
+  **both** `warm_locked` (`:591`) and `exec_locked` (`:704`), so no shell
+  can be reused before the recycle, and the flag is cleared on a no-op
+  `clear_slot`. Added `reset_recycles_an_idle_shell_before_reuse` and
+  `reset_while_busy_queues_recycle_for_the_next_warm` to pin both paths.
+- **Anthropic thinking-block replay** — `collect_turns`
+  (`provider/anthropic.rs:164`) replays only fully signed blocks, first
+  in the assistant content, ahead of text/`tool_use`; `build_request`
+  (`:244`) enables `thinking` whenever a budget exists and the model
+  supports it, and omits it (with one info log) when a tool-use turn in
+  history carries no signatures, which is the API-compliant behaviour
+  for SQLite-replayed history. Signed and unsigned tool turns cannot
+  mix in one request: a fresh turn's SQLite tool turns are all unsigned
+  (thinking stays off for that turn), while live tool-loop turns are
+  all signed from the SSE `signature_delta` accumulator (`:415`);
+  `ContinueTurn` re-enters from SQLite, so it stays in the unsigned
+  regime. `max_tokens = budget + 8 KiB` always leaves headroom above
+  the budget, and `ChatTurn` is only ever built by `ChatTurn::new`
+  (grep: no struct literals), so the added field cannot break decode.
+  No change needed.
+
+
 ## Performance/Dedup diffs
 
 Checkpoint 3 landed in Sections 9–10 (see §3.2–§3.6 above for per-item

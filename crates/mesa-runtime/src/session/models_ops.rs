@@ -48,75 +48,50 @@ impl Session {
         });
     }
 
-    /// Apply one background refresh result and republish the app snapshot.
+    /// Route one background result to its handler; each handler publishes
+    /// its own targeted frame, so no trailing full snapshot is sent.
     pub(super) async fn on_aux_event(&mut self, event: AuxEvent) {
         match event {
             AuxEvent::ModelsRefreshed {
                 provider_id,
                 result,
-            } => {
-                match result {
-                    Ok(models) => {
-                        let text = format!("{} models available", models.len());
-                        self.remote_models.insert(provider_id.clone(), models);
-                        self.emit_notice("models", true, text).await;
-                        self.emit_provider_patch(&provider_id).await;
-                    }
-                    Err(err) => {
-                        let text = format!("Model refresh failed: {err}");
-                        self.emit_notice("models", false, text).await;
-                    }
-                }
-                return;
-            }
+            } => self.on_models_refreshed(provider_id, result).await,
             AuxEvent::RootfsProgress(progress) => {
                 self.on_rootfs_progress(progress).await;
-                return;
             }
             AuxEvent::ToolchainDone { ok, text } => {
                 self.emit_notice("toolchain", ok, text).await;
-                return;
             }
             AuxEvent::GitResult(result) => {
                 self.emit(DaemonBody::GitResult(result)).await;
-                return;
             }
             AuxEvent::GitHubDeviceFlow(flow) => {
                 self.emit(DaemonBody::GitHubDeviceFlow(flow)).await;
-                return;
             }
             AuxEvent::GitHubReposFetched { username, result } => {
                 self.on_github_repos_fetched(username, result).await;
-                return;
             }
             AuxEvent::Notice { scope, ok, text } => {
                 self.emit_notice(&scope, ok, text).await;
-                return;
             }
             AuxEvent::Update(status) => {
                 self.update = status.clone();
                 self.emit(DaemonBody::UpdateStatus(status)).await;
-                return;
             }
             AuxEvent::UpdateRelease(release) => {
                 self.latest_release = release;
-                return;
             }
             AuxEvent::ShizukuStatus(status) => {
                 self.on_shizuku_status(status).await;
-                return;
             }
             AuxEvent::McpTestResult(result) => {
                 self.emit(DaemonBody::McpTestResult(result)).await;
-                return;
             }
             AuxEvent::DevToolsProbed(tools) => {
                 self.on_devtool_result(tools).await;
-                return;
             }
             AuxEvent::DevToolInstalled { id, ok } => {
                 self.on_devtool_installed(&id, ok).await;
-                return;
             }
             AuxEvent::VideoPrepared { id, name, frames } => {
                 let index = self.attachments.iter().position(|row| row.id == id);
@@ -125,42 +100,33 @@ impl Session {
                     self.attachments.extend(frames);
                     self.emit_attachments().await;
                 }
-                return;
             }
             AuxEvent::CiFetched {
                 result,
                 previous_failures,
             } => {
                 self.on_ci_fetched(result, previous_failures).await;
-                return;
             }
             AuxEvent::VoiceWhisperProbed(available) => {
                 self.on_whisper_probed(available).await;
-                return;
             }
             AuxEvent::VoiceTranscribed(result) => {
                 self.on_voice_transcribed(result).await;
-                return;
             }
             AuxEvent::LocalLlmUpdated(status) => {
                 self.on_local_llm_updated(status).await;
-                return;
             }
             AuxEvent::LocalLlmProgress { done, total } => {
                 self.on_local_llm_progress(done, total).await;
-                return;
             }
             AuxEvent::PilotSelfTest(report) => {
                 self.on_pilot_selftest(report).await;
-                return;
             }
             AuxEvent::DeviceSelfTestStep(step) => {
                 self.on_device_selftest_step(step).await;
-                return;
             }
             AuxEvent::DeviceSelfTestComplete => {
                 self.on_device_selftest_complete().await;
-                return;
             }
             event @ (AuxEvent::HarnessLoginUrl { .. }
             | AuxEvent::HarnessLog(_)
@@ -169,10 +135,28 @@ impl Session {
             | AuxEvent::HarnessModelsDiscovered { .. }
             | AuxEvent::HarnessUpdateAvailable { .. }) => {
                 self.on_harness_aux(event).await;
-                return;
             }
         }
-        self.send_app_snapshot().await;
+    }
+
+    /// Apply one live model-discovery result (notice plus provider patch).
+    async fn on_models_refreshed(
+        &mut self,
+        provider_id: String,
+        result: Result<Vec<String>, String>,
+    ) {
+        match result {
+            Ok(models) => {
+                let text = format!("{} models available", models.len());
+                self.remote_models.insert(provider_id.clone(), models);
+                self.emit_notice("models", true, text).await;
+                self.emit_provider_patch(&provider_id).await;
+            }
+            Err(err) => {
+                let text = format!("Model refresh failed: {err}");
+                self.emit_notice("models", false, text).await;
+            }
+        }
     }
 }
 

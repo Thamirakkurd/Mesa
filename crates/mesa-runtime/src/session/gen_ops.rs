@@ -834,27 +834,14 @@ impl Session {
         // pending fields move out of `gen`; the deltas only reach the UI.
         let git_token = self.shared.provider_key("git_pat");
         let tool_trace = finish_trace_json(&gen, git_token.as_deref());
-        if !gen.pending_text.is_empty() || !gen.pending_thinking.is_empty() {
-            self.emit(DaemonBody::StreamDelta(StreamDelta {
-                session_id: gen.session_id.clone(),
-                message_id: message_id.to_owned(),
-                text_delta: gen.pending_text,
-                thinking_delta: gen.pending_thinking,
-                tool_call: None,
-            }))
-            .await;
-        }
         let thinking = gen.thinking;
-        for tool_call in gen.pending_tool_calls {
-            self.emit(DaemonBody::StreamDelta(StreamDelta {
-                session_id: session_id.clone(),
-                message_id: message_id.to_owned(),
-                text_delta: String::new(),
-                thinking_delta: String::new(),
-                tool_call: Some(tool_call),
-            }))
-            .await;
-        }
+        self.flush_pending_stream(
+            &session_id,
+            message_id,
+            (gen.pending_text, gen.pending_thinking),
+            gen.pending_tool_calls,
+        )
+        .await;
         self.conv(ConvCmd::FinalizeMessage(MessageFinal {
             id: message_id.to_owned(),
             content: gen.content,
@@ -912,6 +899,37 @@ impl Session {
         // next turn re-takes a slot in `insert_live_gen` during the drain.
         self.keepalive_end();
         self.drain_session(&session_id).await;
+    }
+
+    /// Emit the coalescer's unflushed text/thinking tail plus any pending
+    /// tool-call deltas so the UI sees them before `StreamFinished`.
+    async fn flush_pending_stream(
+        &mut self,
+        session_id: &str,
+        message_id: &str,
+        (text, thinking): (String, String),
+        tool_calls: Vec<ToolCallDelta>,
+    ) {
+        if !text.is_empty() || !thinking.is_empty() {
+            self.emit(DaemonBody::StreamDelta(StreamDelta {
+                session_id: session_id.to_owned(),
+                message_id: message_id.to_owned(),
+                text_delta: text,
+                thinking_delta: thinking,
+                tool_call: None,
+            }))
+            .await;
+        }
+        for tool_call in tool_calls {
+            self.emit(DaemonBody::StreamDelta(StreamDelta {
+                session_id: session_id.to_owned(),
+                message_id: message_id.to_owned(),
+                text_delta: String::new(),
+                thinking_delta: String::new(),
+                tool_call: Some(tool_call),
+            }))
+            .await;
+        }
     }
 
     /// Look up one session without blocking any writer mutation.

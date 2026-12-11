@@ -401,8 +401,12 @@ impl PilotService {
         if let Err(err) = rish::ensure_rish_script(&rish::shizuku_dir(&self.data_dir), app_id) {
             log::warn!("could not rewrite the rish script: {err}");
         }
-        self.set_status(rish::initial_status(&self.data_dir));
         if changed {
+            // Only an actual id change invalidates a probed status. The host
+            // re-sends the same id after `nativeStart` (and on reattach), so
+            // resetting unconditionally would replace a verified `Connected`
+            // with `Unknown` and make `return_to_mesa` skip itself again.
+            self.set_status(rish::initial_status(&self.data_dir));
             self.warmed.store(false, Ordering::SeqCst);
             self.warmed_uid.store(0, Ordering::SeqCst);
             self.runner.reset();
@@ -1629,15 +1633,18 @@ mod tests {
         assert!(service.warmed.load(Ordering::SeqCst));
         assert_eq!(service.warmed_uid.load(Ordering::SeqCst), 2000);
 
-        // Re-reporting the same id keeps the proved warm-up untouched.
+        // Re-reporting the same id keeps the proved warm-up and the live
+        // bridge status untouched (the host re-sends it after `nativeStart`).
         service.set_app_id(DEFAULT_APP_ID);
         assert!(service.warmed.load(Ordering::SeqCst));
+        assert!(service.status().state.connected());
         assert_eq!(runner.resets.load(Ordering::SeqCst), 0);
 
-        // A changed id clears the warm-up and recycles the runner shell
-        // that was spawned under the old `rish` script.
+        // A changed id clears the warm-up and the probed status, and
+        // recycles the runner shell that was spawned under the old script.
         service.set_app_id("com.thamir.mesa.dev");
         assert!(!service.warmed.load(Ordering::SeqCst));
+        assert!(!service.status().state.connected());
         assert_eq!(service.warmed_uid.load(Ordering::SeqCst), 0);
         assert_eq!(runner.resets.load(Ordering::SeqCst), 1);
 
