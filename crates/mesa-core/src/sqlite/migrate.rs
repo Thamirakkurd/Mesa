@@ -73,8 +73,21 @@ pub(super) fn migrate(conn: &Connection) -> Result<(), StoreError> {
             // without the module records the fallback instead of failing
             // every open on the CREATE VIRTUAL TABLE.
             let fts_ready = version != 17 || fts5_available(conn);
+            // V17's triggers and backfill read `messages`; a minimal
+            // database without the table has nothing to index.
+            let mut messages_present = true;
+            if version == 17 {
+                messages_present = conn
+                    .query_row(
+                        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='messages'",
+                        [],
+                        |row| row.get(0),
+                    )
+                    .optional()?
+                    .is_some();
+            }
             let tx = conn.unchecked_transaction()?;
-            if fts_ready {
+            if fts_ready && messages_present {
                 tx.execute_batch(sql)?;
             }
             if version == 10 {
@@ -93,7 +106,7 @@ pub(super) fn migrate(conn: &Connection) -> Result<(), StoreError> {
                 add_usage_columns(&tx)?;
             }
             if version == 17 {
-                record_fts_availability(&tx, fts_ready)?;
+                record_fts_availability(&tx, fts_ready && messages_present)?;
             }
             tx.pragma_update(None, "user_version", version)?;
             tx.commit()?;

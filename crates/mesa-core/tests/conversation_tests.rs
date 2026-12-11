@@ -182,6 +182,14 @@ fn v3_database_gains_projects_and_nullable_session_links() {
              thinking_level TEXT NOT NULL, created_at_ms INTEGER NOT NULL, \
              updated_at_ms INTEGER NOT NULL); \
              INSERT INTO sessions VALUES('s','t','anthropic','m','off',1,2); \
+             CREATE TABLE messages(id TEXT PRIMARY KEY, \
+             session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, \
+             role TEXT NOT NULL CHECK(role IN ('user','assistant','system')), \
+             content TEXT NOT NULL DEFAULT '', thinking TEXT NOT NULL DEFAULT '', \
+             status TEXT NOT NULL CHECK(status IN ('streaming','complete','cancelled','error')), \
+             error_text TEXT, input_tokens INTEGER, output_tokens INTEGER, \
+             created_at_ms INTEGER NOT NULL); \
+             CREATE INDEX messages_session ON messages(session_id, created_at_ms); \
              PRAGMA user_version = 3;",
         )
         .unwrap();
@@ -225,7 +233,7 @@ fn deleting_a_project_nulls_its_session_links() {
 #[test]
 fn fresh_store_has_current_version_and_seeded_providers() {
     let store = SqliteStore::open_in_memory().unwrap();
-    assert_eq!(SCHEMA_VERSION, 15);
+    assert_eq!(SCHEMA_VERSION, 17);
     assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
     let configs = store.list_provider_configs().unwrap();
     let ids: Vec<_> = configs.iter().map(|c| c.provider_id.as_str()).collect();
