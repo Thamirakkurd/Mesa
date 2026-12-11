@@ -20,15 +20,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::thread;
-use std::time::{Duration, Instant};
-
-use mesa_core::{
-    ConversationStore, MessageRole, MessageStatus, SessionSummary, SqliteStore,
-};
-use mesa_daemon::files::{read_file as tree_read_file, safe_join, write_file as tree_write_file};
-use mesa_daemon::git::checkpoint::GitContext;
-use mesa_daemon::local_llm::models::{hf_model_file, range_header, resume_offset};
+use mesa_core::{ConversationStore, MessageRole, MessageStatus, SessionSummary, SqliteStore};
 use mesa_daemon::local_llm::{encode_settings, LocalLlmSettings};
 use mesa_daemon::pilot::apps;
 use mesa_daemon::pilot::burst::fallback_trigger_index;
@@ -48,15 +40,9 @@ use mesa_daemon::provider::tool_loop::{loop_verdict, should_retry_without_tools,
 use mesa_daemon::provider::{
     execute_tool_calls, normalize_turns, AnthropicAdapter, ChatTurn, Dialect, GenerationRequest,
     OpenAiCompatibleAdapter, ParsedToolCall, ProviderAdapter, ThinkingBlock, ToolResultData,
-    ToolSet, ToolWorkspace,
-};
-use mesa_daemon::sectioned::{
-    effective_max_cycles, is_quota_error, merge_section_branch, next_after_review, parse_verdict,
-    parse_planner_sections, pauses_for_approval, resolve_quota_fallback, resolve_role,
-    resolver_prompt, steps, steps_for, Dispatch, MergeOutcome, ModelRef, Role, Stage,
-};
-use mesa_daemon::shell::ShellLauncher;
-use mesa_daemon::skills::import::{
+    effective_max_cycles, is_quota_error, merge_section_branch, next_after_review,
+    parse_planner_sections, parse_verdict, pauses_for_approval, resolve_quota_fallback,
+    resolve_role, resolver_prompt, steps, steps_for, Dispatch, MergeOutcome, ModelRef, Role, Stage,
     api_skill_bytes, import_request, normalize_url, pick_listing_entry, ApiSkillBody,
 };
 use mesa_daemon::skills::{parse_skill_md, SkillStore};
@@ -156,16 +142,13 @@ impl Harness {
             .iter()
             .filter_map(|bytes| decode_daemon_frame(bytes).ok().map(|frame| frame.body))
             .collect()
-    }
-
-    fn snapshots(&self) -> Vec<AppSnapshot> {
-        self.bodies().into_iter().filter_map(|body| match body {
-            DaemonBody::AppSnapshot(snapshot) => Some(snapshot),
-            _ => None,
-        }).collect()
-    }
-
-    fn latest_snapshot(&self) -> Option<AppSnapshot> {
+        self.bodies()
+            .into_iter()
+            .filter_map(|body| match body {
+                DaemonBody::AppSnapshot(snapshot) => Some(snapshot),
+                _ => None,
+            })
+            .collect()
         self.snapshots().into_iter().last()
     }
 
@@ -179,16 +162,13 @@ impl Harness {
             WAIT,
         );
         found
-    }
-
-    fn finished(&self) -> Vec<StreamFinished> {
-        self.bodies().into_iter().filter_map(|body| match body {
-            DaemonBody::StreamFinished(event) => Some(event),
-            _ => None,
-        }).collect()
-    }
-
-    fn delta_text(&self, message_id: &str) -> String {
+        self.bodies()
+            .into_iter()
+            .filter_map(|body| match body {
+                DaemonBody::StreamFinished(event) => Some(event),
+                _ => None,
+            })
+            .collect()
         let mut text = String::new();
         for body in self.bodies() {
             if let DaemonBody::StreamDelta(delta) = body {
@@ -198,23 +178,20 @@ impl Harness {
             }
         }
         text
-    }
-
-    fn any_delta_text(&self) -> String {
-        self.bodies().into_iter().filter_map(|body| match body {
-            DaemonBody::StreamDelta(delta) => Some(delta.text_delta),
-            _ => None,
-        }).collect()
-    }
-
-    fn notices(&self) -> Vec<mesa_proto::Notice> {
-        self.bodies().into_iter().filter_map(|body| match body {
-            DaemonBody::Notice(notice) => Some(notice),
-            _ => None,
-        }).collect()
-    }
-
-    fn shutdown(self) {
+        self.bodies()
+            .into_iter()
+            .filter_map(|body| match body {
+                DaemonBody::StreamDelta(delta) => Some(delta.text_delta),
+                _ => None,
+            })
+            .collect()
+        self.bodies()
+            .into_iter()
+            .filter_map(|body| match body {
+                DaemonBody::Notice(notice) => Some(notice),
+                _ => None,
+            })
+            .collect()
         self.daemon.shutdown();
     }
 }
@@ -227,17 +204,14 @@ fn configure_custom(harness: &mut Harness, mock: &MockHttp) {
         default_model: "m".to_owned(),
         custom_models: Vec::new(),
         enabled: true,
-    });
-    assert!(harness.daemon.set_provider_key("custom", "stress-key"));
-    assert!(
-        harness.wait_snapshot_where(|s| {
-            s.providers.iter().any(|p| {
-                p.config.provider_id == "custom" && p.config.base_url == base_url && p.has_api_key
-            })
-        }).is_some(),
-        "custom provider published"
-    );
-}
+        harness
+            .wait_snapshot_where(|s| {
+                s.providers.iter().any(|p| {
+                    p.config.provider_id == "custom"
+                        && p.config.base_url == base_url
+                        && p.has_api_key
+                })
+            .is_some(),
 
 fn send_chat(
     harness: &mut Harness,
@@ -279,15 +253,12 @@ fn create_session(harness: &mut Harness, provider_id: &str, model_id: &str) -> S
 fn create_project(harness: &mut Harness, name: &str) -> PathBuf {
     let workspace = harness.data_dir().join("workspace");
     let before: Vec<PathBuf> = workspace
-        .read_dir()
-        .map(|entries| entries.filter_map(|e| e.ok().map(|e| e.path())).collect())
-        .unwrap_or_default();
-    harness.send(ClientBody::CreateProject { name: name.to_owned() });
-    assert!(
-        harness.wait_snapshot_where(|s| !s.projects.is_empty()).is_some(),
-        "project created"
-    );
-    let dirs: Vec<PathBuf> = workspace
+    harness.send(ClientBody::CreateProject {
+        name: name.to_owned(),
+    });
+        harness
+            .wait_snapshot_where(|s| !s.projects.is_empty())
+            .is_some(),
         .read_dir()
         .expect("workspace dir")
         .filter_map(|e| e.ok().map(|e| e.path()))
@@ -351,13 +322,10 @@ fn run_git(dir: &Path, args: &[&str]) -> bool {
 }
 
 /// Initialize a one-commit git repo at `dir` (test fixture for sections).
-fn init_git_repo(dir: &Path) {
-    fs::create_dir_all(dir).expect("repo dir");
-    assert!(run_git(dir, &["init", "-q", "-b", "main"]), "git init");
-    assert!(run_git(dir, &["config", "user.email", "t@example.com"]), "git email");
-    assert!(run_git(dir, &["config", "user.name", "Stress"]), "git name");
-    fs::write(dir.join("code.rs"), "line-one\nline-two\n").expect("seed file");
-    assert!(run_git(dir, &["add", "-A"]), "git add");
+    assert!(
+        run_git(dir, &["config", "user.email", "t@example.com"]),
+        "git email"
+    );
     assert!(run_git(dir, &["commit", "-qm", "init"]), "git commit");
 }
 
@@ -374,39 +342,32 @@ fn chat_flood_10k_tokens_zero_dropped() {
         max_tokens: 10_000,
     });
     let _ = epoch;
-    assert!(
-        wait_for(
-            || {
-                harness.bodies().iter().map(|body| match body {
-                    DaemonBody::ChatDeltaBatch(batch) => u64::from(batch.token_count),
-                    _ => 0,
-                }).sum::<u64>() >= 10_000
-            },
-            WAIT,
-        ),
+                harness
+                    .bodies()
+                    .iter()
+                    .map(|body| match body {
+                        DaemonBody::ChatDeltaBatch(batch) => u64::from(batch.token_count),
+                        _ => 0,
+                    })
+                    .sum::<u64>()
+                    >= 10_000
         "10k flood tokens arrive"
     );
     let mut intervals: Vec<(u64, u64)> = harness
-        .bodies()
-        .iter()
-        .filter_map(|body| match body {
-            DaemonBody::ChatDeltaBatch(batch) => {
-                Some((batch.first_token, batch.first_token + u64::from(batch.token_count)))
-            }
-            _ => None,
-        })
-        .collect();
+            DaemonBody::ChatDeltaBatch(batch) => Some((
+                batch.first_token,
+                batch.first_token + u64::from(batch.token_count),
+            )),
     intervals.sort_unstable();
-    let start = intervals.first().expect("batches").0;
-    let mut covered_end = start;
-    for (begin, end) in &intervals {
-        assert!(*begin <= covered_end, "gap before token {begin}, covered to {covered_end}");
-        covered_end = covered_end.max(*end);
-    }
-    assert_eq!(covered_end, start + 10_000, "exactly 10,000 tokens, none dropped");
-    harness.shutdown();
-}
-
+        assert!(
+            *begin <= covered_end,
+            "gap before token {begin}, covered to {covered_end}"
+        );
+    assert_eq!(
+        covered_end,
+        start + 10_000,
+        "exactly 10,000 tokens, none dropped"
+    );
 #[test]
 fn client_frames_10k_stale_epoch_fencing() {
     let mut harness = Harness::start("epoch10k.sqlite3");
@@ -417,16 +378,13 @@ fn client_frames_10k_stale_epoch_fencing() {
         seq: 9001,
         body: ClientBody::StartChatFlood {
             tokens_per_sec: 1000,
-            max_tokens: 1000,
-        },
-    };
-    let _ = harness.daemon.on_message(encode_client_frame(&stale).expect("encode"));
-    thread::sleep(Duration::from_millis(250));
-    assert!(
-        !harness.bodies().iter().any(|b| matches!(b, DaemonBody::ChatDeltaBatch(_))),
-        "stale epoch frame dropped"
-    );
-    // 10,000 frames alternating stale/current epochs all enter the pump.
+    let _ = harness
+        .daemon
+        .on_message(encode_client_frame(&stale).expect("encode"));
+        !harness
+            .bodies()
+            .iter()
+            .any(|b| matches!(b, DaemonBody::ChatDeltaBatch(_))),
     let mut accepted = 0_usize;
     for i in 0..10_000_u64 {
         let frame_epoch = if i % 2 == 0 { 0 } else { epoch };
@@ -451,13 +409,11 @@ fn client_frames_10k_stale_epoch_fencing() {
         accepted += 1;
         if i % 500 == 499 {
             thread::sleep(Duration::from_millis(2));
-        }
-    }
-    assert_eq!(accepted, 10_000);
-    assert_eq!(harness.daemon.epoch(), epoch, "epoch untouched by stale frames");
-    let snapshots_before = harness.snapshots().len();
-    harness.send(ClientBody::RequestSnapshot);
-    assert!(
+    assert_eq!(
+        harness.daemon.epoch(),
+        epoch,
+        "epoch untouched by stale frames"
+    );
         wait_for(|| harness.snapshots().len() > snapshots_before, WAIT),
         "current-epoch snapshot still flows after 10k frames"
     );
@@ -481,22 +437,20 @@ fn reattach_mid_stream_preserves_deltas_and_bumps_epoch() {
     send_chat(&mut harness, "", "hi", "custom", "m");
     assert!(
         wait_for(|| harness.any_delta_text().contains("Hel"), WAIT),
-        "first chunk streamed"
+    assert_eq!(
+        epoch2,
+        epoch + 1,
+        "reattach increments client_epoch exactly"
     );
-    let epoch2 = harness.attach();
-    assert_eq!(epoch2, epoch + 1, "reattach increments client_epoch exactly");
-    assert!(
-        wait_for(
-            || harness.finished().iter().any(|e| e.status == MessageStatus::Complete),
-            WAIT,
-        ),
-        "stream completes across reattach"
+            || harness
+                .finished()
+                .iter()
+                .any(|e| e.status == MessageStatus::Complete),
+    assert_eq!(
+        harness.delta_text(&event.message_id),
+        "Hello",
+        "zero dropped deltas"
     );
-    let event = harness.finished().into_iter().last().expect("finished");
-    assert_eq!(harness.delta_text(&event.message_id), "Hello", "zero dropped deltas");
-    harness.shutdown();
-}
-
 #[test]
 fn reattach_mid_tool_loop_preserves_tool_trace() {
     let gate = Gate::new();
@@ -520,25 +474,16 @@ fn reattach_mid_tool_loop_preserves_tool_trace() {
         "second tool-loop request is in flight"
     );
     let epoch2 = harness.attach();
-    assert_eq!(epoch2, 2, "attach bumps epoch by exactly one");
-    let snapshot = harness
-        .wait_snapshot_where(|s| {
-            s.messages.iter().any(|m| {
-                m.tool_trace.iter().any(|entry| entry.name == "read_file")
-            })
-        })
-        .expect("snapshot carries in-flight tool_trace after reattach");
-    assert!(snapshot
+            s.messages
+                .iter()
+                .any(|m| m.tool_trace.iter().any(|entry| entry.name == "read_file"))
         .messages
         .iter()
         .any(|m| m.content.contains("file-body") || !m.tool_trace.is_empty()));
-    gate.open();
-    assert!(
-        wait_for(
-            || harness.finished().iter().any(|e| e.status == MessageStatus::Complete),
-            WAIT,
-        ),
-        "tool loop completes after gate opens"
+            || harness
+                .finished()
+                .iter()
+                .any(|e| e.status == MessageStatus::Complete),
     );
     let event = harness.finished().into_iter().last().expect("finished");
     assert_eq!(harness.delta_text(&event.message_id), "tool-done");
@@ -556,13 +501,11 @@ fn sqlite_50_sessions_40_messages_fts_like_fork_export() {
     let mut store = SqliteStore::open(&path).expect("store");
     for s in 0..50_u64 {
         let session_id = format!("s-{s}");
-        let session = seed_session(&session_id, &format!("Session {s}"), 1_000_000 + s * 10_000);
-        store.create_session(&session).expect("session");
-        for i in 0..40_u64 {
-            let role = if i % 2 == 0 { MessageRole::User } else { MessageRole::Assistant };
-            let content = if s == 49 && i == 39 {
-                "final answer about the quixotic zephyr".to_owned()
+            let role = if i % 2 == 0 {
+                MessageRole::User
             } else {
+                MessageRole::Assistant
+            };
                 format!("session {s} message {i} parser token")
             };
             let message = seed_message(
@@ -574,30 +517,31 @@ fn sqlite_50_sessions_40_messages_fts_like_fork_export() {
                 1_000_000 + s * 10_000 + i,
             );
             store.insert_message(&message).expect("message");
-        }
-    }
-    assert_eq!(store.list_sessions(100).expect("list").len(), 50);
-    let hits = store.search_messages("quixotic zephyr", 50).expect("fts search");
-    assert!(hits.iter().any(|h| h.session_id == "s-49"), "FTS hit: {hits:?}");
-    // Force the LIKE fallback (FTS recorded unavailable) and re-check.
-    store.set_meta("fts_available", Some("0")).expect("meta");
-    let like_hits = store.search_messages("quixotic zephyr", 50).expect("like search");
-    assert!(like_hits.iter().any(|h| h.session_id == "s-49"), "LIKE hit: {like_hits:?}");
-    store.set_meta("fts_available", None).expect("meta reset");
-    // Fork mid-thread at message 20 of session 7: 21 messages (0..=20).
-    let fork_id = store.fork_session("m-7-20").expect("fork").expect("fork id");
-    let page = store.latest_messages(&fork_id, 100).expect("fork page");
-    assert_eq!(page.messages.len(), 21);
-    assert_eq!(page.messages.first().expect("first").id, "m-7-0");
-    assert_eq!(page.messages.last().expect("last").id, "m-7-20");
-    let sessions = store.list_sessions(100).expect("list after fork");
-    assert_eq!(sessions.len(), 51);
-    assert!(sessions.iter().any(|s| s.id == fork_id && s.title.ends_with("(fork)")));
-    // Markdown export of the original session.
-    let data = store.export_data("s-7").expect("export data").expect("some");
-    let markdown = mesa_core::export_markdown(
-        &data.session,
-        &data.messages,
+    let hits = store
+        .search_messages("quixotic zephyr", 50)
+        .expect("fts search");
+    assert!(
+        hits.iter().any(|h| h.session_id == "s-49"),
+        "FTS hit: {hits:?}"
+    );
+    let like_hits = store
+        .search_messages("quixotic zephyr", 50)
+        .expect("like search");
+    assert!(
+        like_hits.iter().any(|h| h.session_id == "s-49"),
+        "LIKE hit: {like_hits:?}"
+    );
+    let fork_id = store
+        .fork_session("m-7-20")
+        .expect("fork")
+        .expect("fork id");
+    assert!(sessions
+        .iter()
+        .any(|s| s.id == fork_id && s.title.ends_with("(fork)")));
+    let data = store
+        .export_data("s-7")
+        .expect("export data")
+        .expect("some");
         &data.sectioned_runs,
         &data.table_runs,
     );
@@ -658,26 +602,23 @@ fn seed_backup_db(db_path: &Path) {
         MessageRole::Assistant,
         "reply",
         MessageStatus::Complete,
-        12,
-    );
-    store.insert_message(&m2).expect("m2");
-    store.set_meta("pilot_overlay", Some("1")).expect("pilot overlay");
-    store.set_meta("usage_footer", Some("0")).expect("usage footer");
-    store.set_meta("voice_engine", Some("whisper")).expect("voice");
-    let pricing = r#"{"claude":[100,50,300]}"#;
-    store.set_meta("pricing_overrides", Some(pricing)).expect("pricing");
-    let mut settings = LocalLlmSettings::default();
-    settings.model = "tiny.gguf".to_owned();
-    settings.ctx = 8192;
+    store
+        .set_meta("pilot_overlay", Some("1"))
+        .expect("pilot overlay");
+    store
+        .set_meta("usage_footer", Some("0"))
+        .expect("usage footer");
+    store
+        .set_meta("voice_engine", Some("whisper"))
+        .expect("voice");
+    store
+        .set_meta("pricing_overrides", Some(pricing))
+        .expect("pricing");
     settings.threads = 4;
     let llm_key = mesa_daemon::local_llm::SETTINGS_META_KEY;
     store
-        .set_meta(llm_key, Some(&encode_settings(&settings)))
-        .expect("local llm");
-    store.upsert_table_run(&seeded_table_run(), 42).expect("table run");
-}
-
-fn backup_round_trip_preserves_all_settings_and_corrupt_rollback() {
+        .upsert_table_run(&seeded_table_run(), 42)
+        .expect("table run");
     let dir = tempfile::tempdir().expect("tempdir");
     let db_path = dir.path().join("mesa.sqlite3");
     seed_backup_db(&db_path);
@@ -702,23 +643,20 @@ fn backup_round_trip_preserves_all_settings_and_corrupt_rollback() {
                     .any(|b| matches!(b, DaemonBody::BackupExported(_)))
             },
             WAIT,
-        ),
-        "backup exported"
-    );
-    let archive_path = harness.bodies().iter().find_map(|body| match body {
-        DaemonBody::BackupExported(file) => Some(file.path.clone()),
-        _ => None,
-    }).expect("archive path");
-
-    // Mutate live settings, then restore: every seeded value must return.
-    harness.send(ClientBody::SetPilotOverlay { enabled: false });
-    harness.send(ClientBody::SetUsageFooter { enabled: true });
-    harness.send(ClientBody::SetVoiceEngine { engine: "speech".to_owned() });
-    assert!(
-        harness.wait_snapshot_where(|s| !s.pilot_overlay && s.usage_footer).is_some(),
-        "mutations published"
-    );
-    harness.send(ClientBody::RestoreBackup { path: archive_path });
+    let archive_path = harness
+        .bodies()
+        .iter()
+        .find_map(|body| match body {
+            DaemonBody::BackupExported(file) => Some(file.path.clone()),
+            _ => None,
+        })
+        .expect("archive path");
+    harness.send(ClientBody::SetVoiceEngine {
+        engine: "speech".to_owned(),
+    });
+        harness
+            .wait_snapshot_where(|s| !s.pilot_overlay && s.usage_footer)
+            .is_some(),
     assert!(
         wait_for(
             || {
@@ -744,33 +682,28 @@ fn backup_round_trip_preserves_all_settings_and_corrupt_rollback() {
     fs::write(&corrupt, b"not a gzip archive at all").expect("corrupt file");
     let restored_before = harness
         .bodies()
-        .iter()
-        .filter(|b| matches!(b, DaemonBody::BackupRestored(_)))
-        .count();
-    harness.send(ClientBody::RestoreBackup { path: corrupt.to_string_lossy().into_owned() });
-    assert!(
-        wait_for(|| harness.notices().iter().any(|n| !n.ok && n.scope == "backup"), WAIT),
-        "corrupt restore refused with a notice"
-    );
-    thread::sleep(Duration::from_millis(150));
+    harness.send(ClientBody::RestoreBackup {
+        path: corrupt.to_string_lossy().into_owned(),
+    });
+        wait_for(
+            || harness
+                .notices()
+                .iter()
+                .any(|n| !n.ok && n.scope == "backup"),
+            WAIT
+        ),
     let restored_after = harness
         .bodies()
-        .iter()
-        .filter(|b| matches!(b, DaemonBody::BackupRestored(_)))
-        .count();
-    assert_eq!(restored_after, restored_before, "corrupt archive never restores");
-    harness.send(ClientBody::RequestSnapshot);
-    let live = harness
-        .wait_snapshot_where(|s| s.sessions.iter().any(|row| row.id == "s-backup"))
+    assert_eq!(
+        restored_after, restored_before,
+        "corrupt archive never restores"
+    );
         .expect("live DB untouched by corrupt restore");
     assert!(live.pilot_overlay, "settings still the restored ones");
-    harness.shutdown();
-    let store = SqliteStore::open(&db_path).expect("reopen");
-    assert_eq!(
-        store.get_setting("pricing_overrides").expect("pricing").as_deref(),
-        Some(r#"{"claude":[100,50,300]}"#),
-        "pricing overrides survive the round trip"
-    );
+        store
+            .get_setting("pricing_overrides")
+            .expect("pricing")
+            .as_deref(),
 }
 
 // ---------------------------------------------------------------------------
@@ -831,13 +764,9 @@ fn tool_loop_40_iteration_cap_then_continue_turn() {
                 &format!("call_{i}"),
                 "list_dir",
                 json!({ "path": "." }),
-            ))
-        })
-        .collect();
-    script.push(MockResponse::sse(&support::openai_text_sse("done-after-cap")));
-    let mock = MockHttp::scripted(script);
-    let mut harness = Harness::start("cap40.sqlite3");
-    harness.attach();
+    script.push(MockResponse::sse(&support::openai_text_sse(
+        "done-after-cap",
+    )));
     harness.daemon.configure_shell(direct_shell());
     configure_custom(&mut harness, &mock);
     let _project_dir = create_project(&mut harness, "Cap Project");
@@ -849,13 +778,10 @@ fn tool_loop_40_iteration_cap_then_continue_turn() {
     );
     assert_eq!(mock.request_count(), 40, "exactly 40 provider requests");
     let session_id = created_session_id(&harness);
-    harness.send(ClientBody::ContinueTurn { session_id });
-    assert!(
-        wait_for(
-            || harness.finished().iter().any(|e| e.status == MessageStatus::Complete),
-            WAIT,
-        ),
-        "Continue finishes the turn"
+            || harness
+                .finished()
+                .iter()
+                .any(|e| e.status == MessageStatus::Complete),
     );
     let done = harness.finished().into_iter().last().expect("finished");
     assert_eq!(harness.delta_text(&done.message_id), "done-after-cap");
@@ -870,34 +796,46 @@ fn openai_multi_tool_image_ordering() {
         tool_call("c1", "read_file", json!({ "path": "a.txt" })),
         tool_call("c2", "screenshot", json!({})),
     ];
-    let mut results = ChatTurn::new(MessageRole::User, "");
-    results.tool_results = vec![
-        tool_result("c1", "read_file", "plain text", Vec::new()),
-        tool_result("c2", "screenshot", "shot", vec![("image/jpeg".to_owned(), "QUJD".to_owned())]),
-        tool_result("c3", "read_file", "tail", Vec::new()),
-    ];
-    let request = generation_request(
+        tool_result(
+            "c2",
+            "screenshot",
+            "shot",
+            vec![("image/jpeg".to_owned(), "QUJD".to_owned())],
+        ),
         "custom",
         "gpt-4o",
-        ThinkingLevel::Off,
-        vec![ChatTurn::new(MessageRole::User, "hi"), assistant, results],
+    let spec = OpenAiCompatibleAdapter
+        .build_request(&request)
+        .expect("builds");
+    assert_eq!(
+        roles,
+        ["user", "assistant", "tool", "tool", "tool", "user"],
+        "{roles:?}"
     );
-    let spec = OpenAiCompatibleAdapter.build_request(&request).expect("builds");
-    let messages = spec.body["messages"].as_array().expect("messages");
-    let roles: Vec<&str> = messages.iter().filter_map(|m| m["role"].as_str()).collect();
-    assert_eq!(roles, ["user", "assistant", "tool", "tool", "tool", "user"], "{roles:?}");
-    let ids: Vec<&str> = messages[2..5].iter().filter_map(|m| m["tool_call_id"].as_str()).collect();
-    assert_eq!(ids, ["c1", "c2", "c3"], "tool messages contiguous and ordered");
-    let image_parts = messages.iter().filter(|m| {
-        m["content"].as_array().is_some_and(|parts| {
-            parts.iter().any(|p| p["type"] == "image_url")
-        })
-    }).count();
-    assert_eq!(image_parts, 1, "images only in the single trailing user message");
-    assert_eq!(messages[3]["content"], "shot", "image tool result stays text in its tool slot");
-}
-
-#[test]
+    let ids: Vec<&str> = messages[2..5]
+        .iter()
+        .filter_map(|m| m["tool_call_id"].as_str())
+        .collect();
+    assert_eq!(
+        ids,
+        ["c1", "c2", "c3"],
+        "tool messages contiguous and ordered"
+    );
+    let image_parts = messages
+        .iter()
+        .filter(|m| {
+            m["content"]
+                .as_array()
+                .is_some_and(|parts| parts.iter().any(|p| p["type"] == "image_url"))
+        .count();
+    assert_eq!(
+        image_parts, 1,
+        "images only in the single trailing user message"
+    );
+    assert_eq!(
+        messages[3]["content"], "shot",
+        "image tool result stays text in its tool slot"
+    );
 fn anthropic_thinking_with_tools_and_unsigned_omission() {
     let mut assistant = ChatTurn::new(MessageRole::Assistant, "");
     assistant.tool_calls = vec![tool_call("toolu_1", "list_dir", json!({ "path": "." }))];
@@ -914,17 +852,15 @@ fn anthropic_thinking_with_tools_and_unsigned_omission() {
         a
     };
     let mut request = generation_request(
-        "anthropic",
-        "claude-sonnet-4-5",
-        ThinkingLevel::High,
-        vec![ChatTurn::new(MessageRole::User, "hi"), signed(), results.clone()],
+        vec![
+            ChatTurn::new(MessageRole::User, "hi"),
+            signed(),
+            results.clone(),
+        ],
+    assert_eq!(
+        spec.body["thinking"]["type"], "enabled",
+        "thinking survives tool use"
     );
-    request.tool_set = Some(ToolSet::writable());
-    let spec = AnthropicAdapter.build_request(&request).expect("builds");
-    assert_eq!(spec.body["thinking"]["type"], "enabled", "thinking survives tool use");
-    let assistant_msg = spec.body["messages"].as_array().expect("messages")[1].clone();
-    assert_eq!(assistant_msg["content"][0]["type"], "thinking");
-    assert_eq!(assistant_msg["content"][0]["signature"], "sig-1");
     assert_eq!(assistant_msg["content"][1]["type"], "tool_use");
 
     // Fresh tool-using turn (no unsigned history): thinking stays on.
@@ -942,26 +878,21 @@ fn anthropic_thinking_with_tools_and_unsigned_omission() {
     let mut unsigned_assistant = ChatTurn::new(MessageRole::Assistant, "");
     unsigned_assistant.tool_calls = vec![tool_call("toolu_1", "list_dir", json!({ "path": "." }))];
     let mut unsigned = generation_request(
-        "anthropic",
-        "claude-sonnet-4-5",
-        ThinkingLevel::High,
-        vec![ChatTurn::new(MessageRole::User, "hi"), unsigned_assistant, results],
+        vec![
+            ChatTurn::new(MessageRole::User, "hi"),
+            unsigned_assistant,
+            results,
+        ],
+    assert!(
+        spec.body.get("thinking").is_none(),
+        "unsigned history omits thinking: {}",
+        spec.body
     );
-    unsigned.tool_set = Some(ToolSet::writable());
-    let spec = AnthropicAdapter.build_request(&unsigned).expect("builds");
-    assert!(spec.body.get("thinking").is_none(), "unsigned history omits thinking: {}", spec.body);
-}
-
-#[test]
 fn anthropic_cancelled_tool_history_placeholder_via_daemon() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let db_path = dir.path().join("placeholder.sqlite3");
-    {
-        let mut store = SqliteStore::open(&db_path).expect("seed store");
-        store.create_session(&seed_session("s-ph", "Placeholder", 10)).expect("session");
-        let mp1 = seed_message(
-            "mp-1",
-            "s-ph",
+        store
+            .create_session(&seed_session("s-ph", "Placeholder", 10))
+            .expect("session");
             MessageRole::User,
             "q1",
             MessageStatus::Complete,
@@ -992,13 +923,10 @@ fn anthropic_cancelled_tool_history_placeholder_via_daemon() {
             MessageStatus::Complete,
             13,
         );
-        store.insert_message(&mp3).expect("m3");
-    }
-    let mock = MockHttp::new();
-    mock.route("/v1/messages", MockResponse::sse(&support::anthropic_text_sse("ok")));
-    let mut harness = Harness::start_at(dir, db_path);
-    let epoch = harness.attach();
-    let _ = epoch;
+    mock.route(
+        "/v1/messages",
+        MockResponse::sse(&support::anthropic_text_sse("ok")),
+    );
     let base_url = mock.url("/v1");
     harness.send(ClientBody::SaveProviderConfig {
         provider_id: "anthropic".to_owned(),
@@ -1008,13 +936,10 @@ fn anthropic_cancelled_tool_history_placeholder_via_daemon() {
         enabled: true,
     });
     assert!(harness.daemon.set_provider_key("anthropic", "stress-key"));
-    send_chat(&mut harness, "s-ph", "q3", "anthropic", "claude-sonnet-4-5");
-    assert!(
-        wait_for(
-            || harness.finished().iter().any(|e| e.status == MessageStatus::Complete),
-            WAIT,
-        ),
-        "turn completes: {:?}",
+            || harness
+                .finished()
+                .iter()
+                .any(|e| e.status == MessageStatus::Complete),
         harness.notices()
     );
     let bodies = mock.bodies_json_to("/v1/messages");
@@ -1032,15 +957,20 @@ fn anthropic_cancelled_tool_history_placeholder_via_daemon() {
     harness.shutdown();
 }
 
-#[test]
-fn provider_retry_and_cap_decisions() {
-    // One-shot 400-without-tools fallback decision.
-    assert!(should_retry_without_tools(400, r#"{"error":"tools are not supported"}"#, false));
-    assert!(should_retry_without_tools(400, "functions parameter invalid", false));
-    assert!(!should_retry_without_tools(400, "tools unsupported", true), "only once");
-    assert!(!should_retry_without_tools(401, "tools unsupported", false));
-    assert!(!should_retry_without_tools(400, "bad request body", false));
-    assert!(!should_retry_without_tools(503, "tools unsupported", false));
+    assert!(should_retry_without_tools(
+        400,
+        r#"{"error":"tools are not supported"}"#,
+        false
+    ));
+    assert!(should_retry_without_tools(
+        400,
+        "functions parameter invalid",
+        false
+    ));
+    assert!(
+        !should_retry_without_tools(400, "tools unsupported", true),
+        "only once"
+    );
     // Tool-loop cap arithmetic: capped exactly at the cap, done without calls.
     assert_eq!(loop_verdict(1, true, 40), LoopVerdict::Continue);
     assert_eq!(loop_verdict(39, true, 40), LoopVerdict::Continue);
@@ -1066,13 +996,10 @@ fn daemon_retries_503_once_then_streams() {
     let mut harness = Harness::start("retry503.sqlite3");
     harness.attach();
     configure_custom(&mut harness, &mock);
-    send_chat(&mut harness, "", "hi", "custom", "m");
-    assert!(
-        wait_for(
-            || harness.finished().iter().any(|e| e.status == MessageStatus::Complete),
-            WAIT,
-        ),
-        "503 retried (1s backoff) then streamed: {:?}",
+            || harness
+                .finished()
+                .iter()
+                .any(|e| e.status == MessageStatus::Complete),
         harness.notices()
     );
     assert_eq!(mock.request_count(), 2);
@@ -1106,16 +1033,12 @@ async fn run_command_cancel_latency_no_survivors() {
             &ToolSet::writable(),
             Some(&workspace),
             None,
-            &cancel,
-            &mut |_| {},
-        )
-            .await
-    });
-    let read_pid = |name: &str| -> Option<u32> {
-        fs::read_to_string(project.join(name)).ok()?.trim().parse().ok()
-    };
-    let mut leader = None;
-    let mut background = None;
+        .await
+        fs::read_to_string(project.join(name))
+            .ok()?
+            .trim()
+            .parse()
+            .ok()
     let started = Instant::now();
     while started.elapsed() < Duration::from_secs(2) {
         leader = read_pid("leader.pid");
@@ -1131,23 +1054,20 @@ async fn run_command_cancel_latency_no_survivors() {
     token.cancel();
     let results = tokio::time::timeout(Duration::from_secs(2), handle)
         .await
-        .expect("tool call settles")
-        .expect("join");
-    let latency = cancelled_at.elapsed();
-    assert!(latency < Duration::from_millis(500), "cancel latency {latency:?} must be <500ms");
-    assert!(results[0].is_error, "{}", results[0].content);
-    assert!(results[0].content.contains("[cancelled]"), "{}", results[0].content);
-    // Zero survivors: neither the leader nor its backgrounded child lives.
-    let alive = |pid: u32| Path::new(&format!("/proc/{pid}")).exists();
-    let deadline = Instant::now() + Duration::from_millis(500);
+    assert!(
+        latency < Duration::from_millis(500),
+        "cancel latency {latency:?} must be <500ms"
+    );
+    assert!(
+        results[0].content.contains("[cancelled]"),
+        "{}",
+        results[0].content
+    );
     while Instant::now() < deadline && (alive(leader) || alive(background)) {
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    assert!(!alive(leader), "leader {leader} survived cancellation");
-    assert!(!alive(background), "background child {background} survived cancellation");
-}
-
-#[cfg(unix)]
+    assert!(
+        !alive(background),
+        "background child {background} survived cancellation"
+    );
 #[tokio::test]
 async fn gh_token_never_reaches_tool_output() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -1179,13 +1099,11 @@ async fn gh_token_never_reaches_tool_output() {
     .await;
     assert!(
         !results[0].content.contains("ghp_SECRETVALUE123"),
-        "secret leaked: {}",
+    assert!(
+        results[0].content.contains("token="),
+        "command ran: {}",
         results[0].content
     );
-    assert!(results[0].content.contains("token="), "command ran: {}", results[0].content);
-}
-
-fn count_cache_controls(value: &Value) -> usize {
     match value {
         Value::Object(map) => {
             map.values().map(count_cache_controls).sum::<usize>()
@@ -1231,35 +1149,31 @@ fn cache_breakpoints_budget_and_image_exclusion() {
         ],
     );
     request.tool_set = Some(ToolSet::writable());
-    let mut spec = AnthropicAdapter.build_request(&request).expect("builds");
-    apply_cache_breakpoints(&mut spec.body, Dialect::Anthropic);
-    let count = count_cache_controls(&spec.body);
-    assert!((1..=4).contains(&count), "within the 4-breakpoint budget: {count}");
-    assert!(image_blocks_carry_no_breakpoint(&spec.body), "images never carry breakpoints");
-
-    // OpenAI plain model: no markers. Cache-capable gateway model: markers.
-    let plain = generation_request(
+    assert!(
+        (1..=4).contains(&count),
+        "within the 4-breakpoint budget: {count}"
+    );
+    assert!(
+        image_blocks_carry_no_breakpoint(&spec.body),
+        "images never carry breakpoints"
+    );
         "custom",
         "gpt-4o",
-        ThinkingLevel::Off,
-        vec![ChatTurn::new(MessageRole::User, "hi")],
-    );
-    let mut body = OpenAiCompatibleAdapter.build_request(&plain).expect("builds").body;
-    apply_cache_breakpoints(&mut body, Dialect::OpenAi);
-    assert_eq!(count_cache_controls(&body), 0, "gpt-4o gets no breakpoints");
-
+    let mut body = OpenAiCompatibleAdapter
+        .build_request(&plain)
+        .expect("builds")
+        .body;
     let gateway = generation_request(
         "custom",
         "anthropic/claude-sonnet-4-5",
-        ThinkingLevel::Off,
-        vec![ChatTurn::new(MessageRole::User, "hi")],
+    let mut body = OpenAiCompatibleAdapter
+        .build_request(&gateway)
+        .expect("builds")
+        .body;
+    assert!(
+        count_cache_controls(&body) >= 1,
+        "gateway anthropic model gets breakpoints"
     );
-    let mut body = OpenAiCompatibleAdapter.build_request(&gateway).expect("builds").body;
-    apply_cache_breakpoints(&mut body, Dialect::OpenAi);
-    assert!(count_cache_controls(&body) >= 1, "gateway anthropic model gets breakpoints");
-}
-
-#[test]
 fn quota_prune_truncate_digest_and_commit_message() {
     // 6 KiB head+tail truncation keeps head, tail and the omission marker.
     let text = (0..500)
@@ -1288,15 +1202,14 @@ fn quota_prune_truncate_digest_and_commit_message() {
         image_turn("/shots/b.jpg"),
         image_turn("/shots/c.jpg"),
         image_turn("/shots/d.jpg"),
-    ];
-    prune_history_images(&mut turns, 2);
-    assert!(turns[0].tool_results[0].images.is_empty());
-    assert!(turns[0].tool_results[0].content.contains("[Earlier screenshot omitted to save quota"));
-    assert!(turns[1].tool_results[0].images.is_empty());
-    assert_eq!(turns[3].tool_results[0].images.len(), 1, "newest images kept");
-
-    // Rolling digests: older than 6 tool turns collapse to one line.
-    let mut turns: Vec<ChatTurn> = (0..8)
+    assert!(turns[0].tool_results[0]
+        .content
+        .contains("[Earlier screenshot omitted to save quota"));
+    assert_eq!(
+        turns[3].tool_results[0].images.len(),
+        1,
+        "newest images kept"
+    );
         .map(|i| {
             let mut turn = ChatTurn::new(MessageRole::User, "");
             turn.tool_results = vec![tool_result(
@@ -1307,38 +1220,41 @@ fn quota_prune_truncate_digest_and_commit_message() {
             )];
             turn
         })
-        .collect();
-    apply_tool_digest(&mut turns, 6);
-    let digested = turns[0].tool_results[0].content.clone();
-    assert!(!digested.contains('\n') && digested.starts_with("[read_file"), "{digested}");
-    assert_eq!(turns[7].tool_results[0].content.lines().count(), 30, "recent kept verbatim");
-    apply_tool_digest(&mut turns, 6);
-    assert_eq!(turns[0].tool_results[0].content, digested, "digest is idempotent");
-
-    // Deterministic stat-only commit message.
-    let stat = "src/a.rs | 5 ++++-\n1 file changed, 4 insertions(+), 1 deletion(-)\n";
-    assert_eq!(commit_message_from_stat(stat), "mesa: update 1 file (+4/-1): src/a.rs");
-}
-
-// ---------------------------------------------------------------------------
+    assert!(
+        !digested.contains('\n') && digested.starts_with("[read_file"),
+        "{digested}"
+    );
+    assert_eq!(
+        turns[7].tool_results[0].content.lines().count(),
+        30,
+        "recent kept verbatim"
+    );
+    assert_eq!(
+        turns[0].tool_results[0].content, digested,
+        "digest is idempotent"
+    );
+    assert_eq!(
+        commit_message_from_stat(stat),
+        "mesa: update 1 file (+4/-1): src/a.rs"
+    );
 // Group 4: queue, steer, Orchestrator & Table Mode
-// ---------------------------------------------------------------------------
-
-fn latest_queue_items(harness: &Harness) -> Vec<QueuedItemSummary> {
-    harness.bodies().into_iter().rev().find_map(|body| match body {
-        DaemonBody::QueueUpdated { items, .. } => Some(items),
-        _ => None,
-    }).unwrap_or_default()
-}
-
-fn created_session_id(harness: &Harness) -> String {
-    harness.bodies().into_iter().find_map(|body| match body {
-        DaemonBody::MessageCreated(message) => Some(message.session_id),
-        _ => None,
-    }).expect("a created message carries the session id")
-}
-
-#[test]
+    harness
+        .bodies()
+        .into_iter()
+        .rev()
+        .find_map(|body| match body {
+            DaemonBody::QueueUpdated { items, .. } => Some(items),
+            _ => None,
+        })
+        .unwrap_or_default()
+    harness
+        .bodies()
+        .into_iter()
+        .find_map(|body| match body {
+            DaemonBody::MessageCreated(message) => Some(message.session_id),
+            _ => None,
+        })
+        .expect("a created message carries the session id")
 fn queue_edit_reorder_cancel_then_drain() {
     let gate = Gate::new();
     let mock = MockHttp::scripted(vec![
@@ -1349,13 +1265,10 @@ fn queue_edit_reorder_cancel_then_drain() {
         MockResponse::sse(&support::openai_text_sse("answer-d")),
     ]);
     let mut harness = Harness::start("queue.sqlite3");
-    harness.attach();
-    configure_custom(&mut harness, &mock);
-    send_chat(&mut harness, "", "hi", "custom", "m");
-    assert!(mock.wait_for_requests(1, WAIT), "first generation in flight (gated)");
-    let session_id = created_session_id(&harness);
-    for i in 1..=5 {
-        harness.send(ClientBody::QueueUserMessage {
+    assert!(
+        mock.wait_for_requests(1, WAIT),
+        "first generation in flight (gated)"
+    );
             session_id: session_id.clone(),
             text: format!("q{i}"),
             provider_id: "custom".to_owned(),
@@ -1367,13 +1280,11 @@ fn queue_edit_reorder_cancel_then_drain() {
     assert!(
         wait_for(|| latest_queue_items(&harness).len() == 5, WAIT),
         "5 queued: {:?}",
-        latest_queue_items(&harness)
+    let (q2, q3, q5) = (
+        items[1].id.clone(),
+        items[2].id.clone(),
+        items[4].id.clone(),
     );
-    let items = latest_queue_items(&harness);
-    let (q2, q3, q5) = (items[1].id.clone(), items[2].id.clone(), items[4].id.clone());
-    harness.send(ClientBody::EditQueuedMessage {
-        session_id: session_id.clone(),
-        queue_id: q2,
         text: "q2-edited".to_owned(),
     });
     harness.send(ClientBody::ReorderQueuedMessage {
@@ -1384,13 +1295,10 @@ fn queue_edit_reorder_cancel_then_drain() {
     harness.send(ClientBody::CancelQueuedMessage {
         session_id: session_id.clone(),
         queue_id: q3,
-    });
-    assert!(
-        wait_for(
-            || latest_queue_items(&harness).iter().map(|i| i.text.as_str()).collect::<Vec<_>>()
-                == ["q1", "q2-edited", "q5", "q4"],
-            WAIT,
-        ),
+            || latest_queue_items(&harness)
+                .iter()
+                .map(|i| i.text.as_str())
+                .collect::<Vec<_>>()
         "edited/reordered/cancelled queue: {:?}",
         latest_queue_items(&harness)
     );
@@ -1406,13 +1314,10 @@ fn queue_edit_reorder_cancel_then_drain() {
                     >= 5
             },
             WAIT,
-        ),
-        "queue drains to completion"
+    assert!(
+        wait_for(|| latest_queue_items(&harness).is_empty(), WAIT),
+        "queue empty at end"
     );
-    assert!(wait_for(|| latest_queue_items(&harness).is_empty(), WAIT), "queue empty at end");
-    harness.send(ClientBody::RequestSnapshot);
-    let snapshot = harness
-        .wait_snapshot_where(|s| s.messages.iter().any(|m| m.content == "q2-edited"))
         .expect("edited turn persisted");
     assert!(snapshot.messages.iter().any(|m| m.content == "q2-edited"));
     assert!(
@@ -1430,26 +1335,20 @@ fn steer_interrupts_active_generation() {
         MockResponse::sse(&support::openai_text_sse("steered-answer")),
     ]);
     let mut harness = Harness::start("steer.sqlite3");
-    harness.attach();
-    configure_custom(&mut harness, &mock);
-    send_chat(&mut harness, "", "hi", "custom", "m");
-    assert!(mock.wait_for_requests(1, WAIT), "first generation held at the gate");
-    let session_id = created_session_id(&harness);
-    harness.send(ClientBody::SteerGeneration {
-        session_id: session_id.clone(),
+    assert!(
+        mock.wait_for_requests(1, WAIT),
+        "first generation held at the gate"
+    );
         text: "steer-now".to_owned(),
         queue_id: None,
         provider_id: "custom".to_owned(),
         model_id: "m".to_owned(),
         thinking_level: ThinkingLevel::Off,
         attachment_ids: Vec::new(),
-    });
-    assert!(
-        wait_for(
-            || harness.finished().iter().any(|e| e.status == MessageStatus::Complete),
-            WAIT,
-        ),
-        "steering turn completes: {:?}",
+            || harness
+                .finished()
+                .iter()
+                .any(|e| e.status == MessageStatus::Complete),
         harness.finished()
     );
     let steered = harness
@@ -1457,13 +1356,10 @@ fn steer_interrupts_active_generation() {
         .into_iter()
         .find(|e| e.status == MessageStatus::Complete)
         .expect("steered finish");
-    assert_eq!(harness.delta_text(&steered.message_id), "steered-answer");
-    assert!(
-        wait_for(
-            || harness.finished().iter().any(|e| e.status == MessageStatus::Cancelled),
-            Duration::from_secs(2),
-        ),
-        "original generation cancelled by steer"
+            || harness
+                .finished()
+                .iter()
+                .any(|e| e.status == MessageStatus::Cancelled),
     );
     gate.open();
     harness.shutdown();
@@ -1471,78 +1367,86 @@ fn steer_interrupts_active_generation() {
 
 #[test]
 fn orchestrator_pure_pipelines_roles_and_autofix() {
-    use mesa_daemon::sectioned::dependency_waves;
-
-    // All four pipeline stage sequences.
-    assert_eq!(steps(OrchestratorPipeline::ExecutorReview, true), [Stage::Execute, Stage::Review]);
-    assert_eq!(steps(OrchestratorPipeline::PlannerExecutor, true), [Stage::Plan, Stage::Execute]);
-    assert_eq!(
-        steps(OrchestratorPipeline::PlannerExecutorReviewer, true),
-        [Stage::Plan, Stage::Execute, Stage::Review]
+        steps(OrchestratorPipeline::ExecutorReview, true),
+        [Stage::Execute, Stage::Review]
     );
+    assert_eq!(
+        steps(OrchestratorPipeline::PlannerExecutor, true),
+        [Stage::Plan, Stage::Execute]
+    );
+    assert_eq!(
     assert_eq!(
         steps(OrchestratorPipeline::Sectioned, true),
-        [Stage::Plan, Stage::Execute, Stage::Merge]
-    );
-    // Plan Approval inserted only with auto_run off and a Plan stage.
-    assert!(pauses_for_approval(OrchestratorPipeline::PlannerExecutor, false));
-    assert!(!pauses_for_approval(OrchestratorPipeline::ExecutorReview, false));
-    // Read-only drops Merge (nothing to merge).
-    assert_eq!(
-        steps_for(OrchestratorPipeline::Sectioned, true, true),
+    assert!(pauses_for_approval(
+        OrchestratorPipeline::PlannerExecutor,
+        false
+    ));
+    assert!(!pauses_for_approval(
+        OrchestratorPipeline::ExecutorReview,
+        false
+    ));
         [Stage::Plan, Stage::Execute]
     );
 
-    // Every picker candidate dispatches: harness slugs to harnesses, every
-    // API provider (incl. keyless local-gguf) to the API tool loop.
-    assert_eq!(ModelRef::new("custom", "m").dispatch(), Dispatch::Api);
-    assert_eq!(ModelRef::new("local-gguf", "tiny.gguf").dispatch(), Dispatch::Api);
-    assert!(matches!(ModelRef::new("agy", "x").dispatch(), Dispatch::Harness(_)));
-    assert!(matches!(ModelRef::new("claude", "x").dispatch(), Dispatch::Harness(_)));
-    assert!(matches!(ModelRef::new("cli-deepseek", "x").dispatch(), Dispatch::Harness(_)));
-
-    // Role routing honors explicit slugs per role; routing off = active model.
-    let active = ModelRef::new("custom", "active-m");
+    assert_eq!(
+        ModelRef::new("local-gguf", "tiny.gguf").dispatch(),
+        Dispatch::Api
+    );
+    assert!(matches!(
+        ModelRef::new("agy", "x").dispatch(),
+        Dispatch::Harness(_)
+    ));
+    assert!(matches!(
+        ModelRef::new("claude", "x").dispatch(),
+        Dispatch::Harness(_)
+    ));
+    assert!(matches!(
+        ModelRef::new("cli-deepseek", "x").dispatch(),
+        Dispatch::Harness(_)
+    ));
     let mut settings = SectionedSettings::default();
     settings.role_routing = true;
     settings.planner = Some("custom::plan-m".to_owned());
-    settings.executor = Some("bare-exec".to_owned());
-    settings.reviewer = Some("anthropic::rev-m".to_owned());
-    settings.fixer = Some("openai::fix-m".to_owned());
-    assert_eq!(resolve_role(&settings, Role::Planner, &active).model, "plan-m");
-    assert_eq!(resolve_role(&settings, Role::Executor, &active).model, "bare-exec");
-    assert_eq!(resolve_role(&settings, Role::Executor, &active).provider_id, "custom");
-    assert_eq!(resolve_role(&settings, Role::Reviewer, &active).provider_id, "anthropic");
-    assert_eq!(resolve_role(&settings, Role::Fixer, &active).model, "fix-m");
-    settings.role_routing = false;
-    assert_eq!(resolve_role(&settings, Role::Planner, &active), active);
+    assert_eq!(
+        resolve_role(&settings, Role::Planner, &active).model,
+        "plan-m"
+    );
+    assert_eq!(
+        resolve_role(&settings, Role::Executor, &active).model,
+        "bare-exec"
+    );
+    assert_eq!(
+        resolve_role(&settings, Role::Executor, &active).provider_id,
+        "custom"
+    );
+    assert_eq!(
+        resolve_role(&settings, Role::Reviewer, &active).provider_id,
+        "anthropic"
+    );
 
     // Quota fallback resolution.
     settings.quota_fallback = Some("custom::fallback-m".to_owned());
     let current = ModelRef::new("custom", "primary");
     assert_eq!(
-        resolve_quota_fallback(&settings, &current, false),
-        Some(ModelRef::new("custom", "fallback-m"))
+    assert!(
+        resolve_quota_fallback(&settings, &current, true).is_none(),
+        "one-shot only"
     );
-    assert!(resolve_quota_fallback(&settings, &current, true).is_none(), "one-shot only");
-    let same = ModelRef::new("custom", "fallback-m");
-    assert!(resolve_quota_fallback(&settings, &same, false).is_none(), "never to itself");
-    assert!(is_quota_error("HTTP 429 Too Many Requests"));
-    assert!(is_quota_error("resource_exhausted: quota"));
-    assert!(!is_quota_error("HTTP 500 internal"));
+    assert!(
+        resolve_quota_fallback(&settings, &same, false).is_none(),
+        "never to itself"
+    );
 
     // Auto-fix cycle arithmetic stops at the cap.
     let pass = parse_verdict(r#"{"pass":true,"issues":[]}"#);
     assert!(pass.pass);
     let fail = parse_verdict("Verdict: FAIL — broken auth");
     assert!(!fail.pass && !fail.issues.is_empty());
-    assert_eq!(next_after_review(&pass, 0, 2), Stage::Done);
-    assert_eq!(next_after_review(&fail, 0, 2), Stage::Fix);
-    assert_eq!(next_after_review(&fail, 1, 2), Stage::Fix);
-    assert_eq!(next_after_review(&fail, 2, 2), Stage::Done, "max cycles stop");
-    assert_eq!(next_after_review(&fail, 0, 0), Stage::Done, "auto-fix off");
-    let mut autofix = SectionedSettings::default();
-    assert_eq!(effective_max_cycles(&autofix), 0);
+    assert_eq!(
+        next_after_review(&fail, 2, 2),
+        Stage::Done,
+        "max cycles stop"
+    );
     autofix.auto_fix = true;
     autofix.max_fix_cycles = 99;
     assert_eq!(effective_max_cycles(&autofix), 5, "clamped to 1..=5");
@@ -1556,13 +1460,10 @@ fn orchestrator_pure_pipelines_roles_and_autofix() {
     assert_eq!(sections.len(), 2);
     assert_eq!(sections[1].depends_on, ["s1"]);
     let waves = dependency_waves(&sections);
-    assert_eq!(waves.len(), 2);
-    assert_eq!(waves[0], ["s1"]);
-    assert_eq!(waves[1], ["s2"]);
-    assert!(parse_planner_sections("not json", 6).is_none(), "bullet fallback handles junk");
-}
-
-#[cfg(unix)]
+    assert!(
+        parse_planner_sections("not json", 6).is_none(),
+        "bullet fallback handles junk"
+    );
 #[test]
 fn read_only_toolset_refuses_mutation_with_zero_diff() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -1571,21 +1472,16 @@ fn read_only_toolset_refuses_mutation_with_zero_diff() {
     let workspace = ToolWorkspace {
         workspace: dir.path().to_path_buf(),
         root_path: "proj".to_owned(),
-        launcher: Some(direct_shell()),
-        extra_env: Vec::new(),
-    };
-    let call = tool_call("c1", "write_file", json!({ "path": "evil.txt", "content": "x" }));
-    let result = mesa_daemon::provider::execute_builtin(
-        &call,
-        &ToolSet::read_only(),
-        Some(&workspace),
+    let call = tool_call(
+        "c1",
+        "write_file",
+        json!({ "path": "evil.txt", "content": "x" }),
+    let result =
+        mesa_daemon::provider::execute_builtin(&call, &ToolSet::read_only(), Some(&workspace));
+    assert!(
+        !project.join("evil.txt").exists(),
+        "0-byte diff: nothing written"
     );
-    assert!(result.is_error, "{}", result.content);
-    assert!(result.content.contains("read-only"), "{}", result.content);
-    assert!(!project.join("evil.txt").exists(), "0-byte diff: nothing written");
-}
-
-fn section_settings(
     pipeline: OrchestratorPipeline,
     executor: Option<&str>,
     reviewer: Option<&str>,
@@ -1598,29 +1494,25 @@ fn section_settings(
     settings.executor = executor.map(str::to_owned);
     settings.reviewer = reviewer.map(str::to_owned);
     settings
-}
-
-fn latest_section_run(harness: &Harness) -> Option<mesa_proto::SectionedRunSummary> {
-    harness.bodies().into_iter().rev().find_map(|body| match body {
-        DaemonBody::SectionedRunUpdated(run) => Some(run),
-        _ => None,
-    })
-}
-
-fn wait_section_run(
+    harness
+        .bodies()
+        .into_iter()
+        .rev()
+        .find_map(|body| match body {
+            DaemonBody::SectionedRunUpdated(run) => Some(run),
+            _ => None,
+        })
     harness: &Harness,
     status: SectionedRunStatus,
 ) -> Option<mesa_proto::SectionedRunSummary> {
-    let mut found = None;
-    let _ = wait_for(
-        || {
-            found = harness.bodies().into_iter().rev().find_map(|body| match body {
-                DaemonBody::SectionedRunUpdated(run) if run.status == status => Some(run),
-                _ => None,
-            });
-            found.is_some()
-        },
-        WAIT,
+            found = harness
+                .bodies()
+                .into_iter()
+                .rev()
+                .find_map(|body| match body {
+                    DaemonBody::SectionedRunUpdated(run) if run.status == status => Some(run),
+                    _ => None,
+                });
     );
     found
 }
@@ -1660,23 +1552,21 @@ fn orchestrator_executor_review_daemon_api_roles() {
         model_id: "m".to_owned(),
         section_count: 1,
     });
-    let run = wait_section_run(&harness, SectionedRunStatus::Completed)
-        .expect("Executor+Review run completes on API roles");
+        run.sections
+            .iter()
+            .any(|s| s.output.contains("executor-output")),
+        run.sections
+            .iter()
+            .map(|s| s.title.clone())
+            .collect::<Vec<_>>()
     assert!(
-        run.sections.iter().any(|s| s.output.contains("executor-output")),
-        "executor output recorded: {:?}",
-        run.sections.iter().map(|s| s.title.clone()).collect::<Vec<_>>()
+        models.iter().any(|m| m == "exec-model"),
+        "executor role honored: {models:?}"
     );
-    let models: Vec<String> = mock
-        .bodies_json_to("/v1/chat/completions")
-        .iter()
-        .filter_map(|b| b["model"].as_str().map(str::to_owned))
-        .collect();
-    assert!(models.iter().any(|m| m == "exec-model"), "executor role honored: {models:?}");
-    assert!(models.iter().any(|m| m == "rev-model"), "reviewer role honored: {models:?}");
-    harness.shutdown();
-}
-
+    assert!(
+        models.iter().any(|m| m == "rev-model"),
+        "reviewer role honored: {models:?}"
+    );
 #[test]
 fn orchestrator_autofix_cycle_daemon() {
     let reviewer_calls = Arc::new(AtomicUsize::new(0));
@@ -1716,16 +1606,14 @@ fn orchestrator_autofix_cycle_daemon() {
     });
     let run = wait_section_run(&harness, SectionedRunStatus::Completed)
         .expect("auto-fix run completes after a passing re-review");
-    let _ = run;
-    let requests = mock.requests_to("/v1/chat/completions");
-    assert!(
-        requests.iter().any(|r| r.body_text().contains("Fix exactly the blocking")),
-        "fixer stage ran with fixer prompt"
+        requests
+            .iter()
+            .any(|r| r.body_text().contains("Fix exactly the blocking")),
+    assert_eq!(
+        reviewer_calls.load(Ordering::SeqCst),
+        2,
+        "review -> fix -> re-review"
     );
-    assert_eq!(reviewer_calls.load(Ordering::SeqCst), 2, "review -> fix -> re-review");
-    harness.shutdown();
-}
-
 #[test]
 fn orchestrator_429_quota_fallback_daemon() {
     let mock = MockHttp::with_handler(|request| {
@@ -1753,18 +1641,18 @@ fn orchestrator_429_quota_fallback_daemon() {
         model_id: "m".to_owned(),
         section_count: 1,
     });
-    let run = wait_section_run(&harness, SectionedRunStatus::Completed)
-        .expect("quota fallback run completes");
+        run.sections
+            .iter()
+            .any(|s| s.output.contains("fallback-output")),
+    let models: Vec<String> = mock
+        .bodies_json_to("/v1/chat/completions")
+        .iter()
+        .filter_map(|b| b["model"].as_str().map(str::to_owned))
+        .collect();
     assert!(
-        run.sections.iter().any(|s| s.output.contains("fallback-output")),
-        "fallback model produced the section output"
+        models.iter().any(|m| m == "fallback-model"),
+        "fallback dispatched: {models:?}"
     );
-    let models: Vec<String> = mock.bodies_json_to("/v1/chat/completions")
-        .iter().filter_map(|b| b["model"].as_str().map(str::to_owned)).collect();
-    assert!(models.iter().any(|m| m == "fallback-model"), "fallback dispatched: {models:?}");
-    harness.shutdown();
-}
-
 #[test]
 fn orchestrator_sectioned_pipeline_daemon_blind_worktrees() {
     let mock = MockHttp::with_handler(|_request| {
@@ -1816,13 +1704,10 @@ fn orchestrator_cancel_daemon() {
         session_id: session_id.clone(),
         prompt: "do the task".to_owned(),
         provider_id: "custom".to_owned(),
-        model_id: "m".to_owned(),
-        section_count: 1,
-    });
-    assert!(mock.wait_for_requests(1, WAIT), "executor stage in flight (gated)");
-    let run_id = latest_section_run(&harness).expect("run row").id;
-    harness.send(ClientBody::CancelSectionedRun { run_id });
     assert!(
+        mock.wait_for_requests(1, WAIT),
+        "executor stage in flight (gated)"
+    );
         wait_section_run(&harness, SectionedRunStatus::Cancelled).is_some(),
         "run cancelled"
     );
@@ -1836,27 +1721,24 @@ fn worktree_merge_conflict_and_ai_resolver_prompt() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = dir.path().join("repo");
     init_git_repo(&repo);
-    // Divergent edits to the same line on a section branch vs main.
-    assert!(run_git(&repo, &["checkout", "-qb", "mesa-sec-x"]), "branch");
-    fs::write(repo.join("code.rs"), "section edit\nline-two\n").expect("edit");
-    assert!(run_git(&repo, &["commit", "-qam", "section edit"]), "section commit");
-    assert!(run_git(&repo, &["checkout", "-q", "main"]), "main");
-    fs::write(repo.join("code.rs"), "main edit\nline-two\n").expect("edit");
-    assert!(run_git(&repo, &["commit", "-qam", "main edit"]), "main commit");
-    let ctx = GitContext::new(direct_shell(), dir.path().to_path_buf());
-    let dummy = dir.path().join("wt-unused");
-    let outcome = merge_section_branch(&ctx, &repo, &dummy, "mesa-sec-x", "Task X")
-        .expect("merge attempted");
-    let MergeOutcome::Conflict { files, hunks } = outcome else {
-        panic!("expected conflict, got {outcome:?}");
-    };
-    assert!(files.iter().any(|f| f == "code.rs"), "conflicted files: {files:?}");
-    let prompt = resolver_prompt("mesa-sec-x", &files, &hunks);
-    assert!(prompt.contains("[mesa-resolver]"), "{prompt}");
-    assert!(prompt.contains("mesa-sec-x") && prompt.contains("code.rs"), "{prompt}");
-    // The daemon accepts the ai-strategy frame shape without panicking.
-    let mut harness = Harness::start("conflict_frame.sqlite3");
-    harness.attach();
+    assert!(
+        run_git(&repo, &["commit", "-qam", "section edit"]),
+        "section commit"
+    );
+    assert!(
+        run_git(&repo, &["commit", "-qam", "main edit"]),
+        "main commit"
+    );
+    let outcome =
+        merge_section_branch(&ctx, &repo, &dummy, "mesa-sec-x", "Task X").expect("merge attempted");
+    assert!(
+        files.iter().any(|f| f == "code.rs"),
+        "conflicted files: {files:?}"
+    );
+    assert!(
+        prompt.contains("mesa-sec-x") && prompt.contains("code.rs"),
+        "{prompt}"
+    );
     harness.send(ClientBody::ResolveSectionConflict {
         run_id: "missing-run".to_owned(),
         section_id: "missing-section".to_owned(),
@@ -1868,16 +1750,14 @@ fn worktree_merge_conflict_and_ai_resolver_prompt() {
         "daemon alive after ai-resolve frame"
     );
     harness.shutdown();
-}
-
-fn latest_table_run(harness: &Harness) -> Option<mesa_proto::TableRunSummary> {
-    harness.bodies().into_iter().rev().find_map(|body| match body {
-        DaemonBody::TableRunUpdated(run) => Some(run),
-        _ => None,
-    })
-}
-
-#[test]
+    harness
+        .bodies()
+        .into_iter()
+        .rev()
+        .find_map(|body| match body {
+            DaemonBody::TableRunUpdated(run) => Some(run),
+            _ => None,
+        })
 fn table_five_seat_rounds_chair_and_handoff() {
     let mock = MockHttp::with_handler(|request| {
         let body = request.body_text();
@@ -1917,16 +1797,23 @@ fn table_five_seat_rounds_chair_and_handoff() {
         ),
         "table completes: {:?}",
         latest_table_run(&harness).map(|r| r.status)
+    assert!(run
+        .seats
+        .iter()
+        .all(|s| s.status == TableSeatStatus::Completed));
+    assert!(
+        run.seats.iter().all(|s| s.content.contains("seat-answer")),
+        "round1 answers kept"
     );
-    let run = latest_table_run(&harness).expect("run");
-    assert_eq!(run.seats.len(), 5);
-    assert!(run.seats.iter().all(|s| s.status == TableSeatStatus::Completed));
-    assert!(run.seats.iter().all(|s| s.content.contains("seat-answer")), "round1 answers kept");
-    assert!(run.synthesis.contains("chair-synthesis"), "chair synthesis: {}", run.synthesis);
-    assert!(mock.count_to("/v1/chat/completions") >= 10, "5 seats x2 rounds + chair");
-    harness.send(ClientBody::TableHandoff(TableHandoff {
-        run_id: run.id.clone(),
-        target: TableHandoffTarget::Chat,
+    assert!(
+        run.synthesis.contains("chair-synthesis"),
+        "chair synthesis: {}",
+        run.synthesis
+    );
+    assert!(
+        mock.count_to("/v1/chat/completions") >= 10,
+        "5 seats x2 rounds + chair"
+    );
     }));
     assert!(
         wait_for(
@@ -1966,13 +1853,10 @@ fn table_mid_run_cancel() {
             },
             prompt: "table question".to_owned(),
             read_only_ctx: false,
-            cross_critique: false,
-        },
-    });
-    assert!(mock.wait_for_requests(2, WAIT), "both seats in flight (gated)");
-    let run_id = latest_table_run(&harness).expect("run row").id;
-    harness.send(ClientBody::CancelTableRun { run_id });
     assert!(
+        mock.wait_for_requests(2, WAIT),
+        "both seats in flight (gated)"
+    );
         wait_for(
             || latest_table_run(&harness).is_some_and(|r| r.status == TableRunStatus::Cancelled),
             WAIT,
@@ -1986,51 +1870,57 @@ fn table_mid_run_cancel() {
 #[test]
 fn startup_recovers_interrupted_sectioned_and_table_runs() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let db_path = dir.path().join("recover.sqlite3");
-    {
-        let mut store = SqliteStore::open(&db_path).expect("seed store");
-        store.create_session(&seed_session("s-rec", "Recover", 10)).expect("session");
-        store.upsert_sectioned_run(&mesa_proto::SectionedRunSummary {
-            id: "run-live".to_owned(),
-            session_id: "s-rec".to_owned(),
-            prompt: "p".to_owned(),
-            status: SectionedRunStatus::Running,
-            sections: Vec::new(),
-            merged_output: String::new(),
-            created_at_ms: 1,
-        }, 1).expect("sectioned run");
-        let mut live_table = seeded_table_run();
-        live_table.id = "tbl-live".to_owned();
-        live_table.session_id = "s-rec".to_owned();
-        live_table.status = TableRunStatus::Running;
-        store.upsert_table_run(&live_table, 42).expect("live table run");
-        let mut done_table = seeded_table_run();
-        done_table.id = "tbl-done".to_owned();
-        done_table.session_id = "s-rec".to_owned();
-        store.upsert_table_run(&done_table, 42).expect("done table run");
-    }
-    let mut harness = Harness::start_at(dir, db_path);
-    harness.attach();
-    harness.send(ClientBody::SelectSession { session_id: "s-rec".to_owned() });
-    let snapshot = harness
-        .wait_snapshot_where(|s| {
-            s.sectioned_runs.iter().any(|r| r.id == "run-live")
-                && s.table_runs.iter().any(|r| r.id == "tbl-live")
-        })
-        .expect("runs replayed after recovery");
-    let sectioned = snapshot.sectioned_runs.iter().find(|r| r.id == "run-live").expect("run");
+        store
+            .create_session(&seed_session("s-rec", "Recover", 10))
+            .expect("session");
+        store
+            .upsert_sectioned_run(
+                &mesa_proto::SectionedRunSummary {
+                    id: "run-live".to_owned(),
+                    session_id: "s-rec".to_owned(),
+                    prompt: "p".to_owned(),
+                    status: SectionedRunStatus::Running,
+                    sections: Vec::new(),
+                    merged_output: String::new(),
+                    created_at_ms: 1,
+                },
+                1,
+            )
+            .expect("sectioned run");
+        store
+            .upsert_table_run(&live_table, 42)
+            .expect("live table run");
+        store
+            .upsert_table_run(&done_table, 42)
+            .expect("done table run");
+    harness.send(ClientBody::SelectSession {
+        session_id: "s-rec".to_owned(),
+    });
+    let sectioned = snapshot
+        .sectioned_runs
+        .iter()
+        .find(|r| r.id == "run-live")
+        .expect("run");
+    let live = snapshot
+        .table_runs
+        .iter()
+        .find(|r| r.id == "tbl-live")
+        .expect("live table");
     assert_eq!(
-        sectioned.status,
-        SectionedRunStatus::Failed,
-        "running sectioned run recovered as Failed"
+        live.status,
+        TableRunStatus::Failed,
+        "running table run recovered as Failed"
     );
-    let live = snapshot.table_runs.iter().find(|r| r.id == "tbl-live").expect("live table");
-    assert_eq!(live.status, TableRunStatus::Failed, "running table run recovered as Failed");
-    let done = snapshot.table_runs.iter().find(|r| r.id == "tbl-done").expect("done table");
-    assert_eq!(done.status, TableRunStatus::Completed, "finished runs untouched");
-    harness.shutdown();
-}
-
+    let done = snapshot
+        .table_runs
+        .iter()
+        .find(|r| r.id == "tbl-done")
+        .expect("done table");
+    assert_eq!(
+        done.status,
+        TableRunStatus::Completed,
+        "finished runs untouched"
+    );
 // ---------------------------------------------------------------------------
 // Group 5: mesa-pilot & persistent shell (MockRish via with_runner)
 // ---------------------------------------------------------------------------
@@ -2038,13 +1928,10 @@ fn startup_recovers_interrupted_sectioned_and_table_runs() {
 fn pilot_service_at(dir: &Path, mock: Arc<MockRish>) -> Arc<PilotService> {
     let runner: Arc<dyn mesa_daemon::pilot::rish::RishRunner> = mock;
     Arc::new(PilotService::with_runner(dir, DEFAULT_APP_ID, runner))
-}
-
-async fn pilot_line(server: &PilotServer, request: &str) -> Value {
-    let text = server.handle_line(request).await.expect("request gets a response");
-    serde_json::from_str(&text).expect("response is JSON")
-}
-
+    let text = server
+        .handle_line(request)
+        .await
+        .expect("request gets a response");
 #[tokio::test]
 async fn pilot_100_sentinel_commands_in_order() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -2112,15 +1999,13 @@ async fn pilot_1mib_binary_stdout_and_stderr() {
 }
 
 #[tokio::test]
-async fn pilot_fast_stage_server_transfers_and_verifies() {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let bytes: Vec<u8> = (0..256 * 1024).map(|i| ((i * 7) % 256) as u8).collect();
-    let server = StageServer::bind().await.expect("stage server binds loopback");
-    assert!(stage_download_command("tok", 9999, "/data/local/tmp/mesa-pilot-install.apk")
-        .contains("nc 127.0.0.1 9999"));
-    let port = server.port();
-    let token = server.token().to_owned();
-    let seen = Arc::new(AtomicUsize::new(0));
+    let server = StageServer::bind()
+        .await
+        .expect("stage server binds loopback");
+    assert!(
+        stage_download_command("tok", 9999, "/data/local/tmp/mesa-pilot-install.apk")
+            .contains("nc 127.0.0.1 9999")
+    );
     let progress_seen = seen.clone();
     let progress: Arc<dyn Fn(u64, u64) + Send + Sync> =
         Arc::new(move |sent, _total| progress_seen.store(sent as usize, Ordering::SeqCst));
@@ -2136,19 +2021,15 @@ async fn pilot_fast_stage_server_transfers_and_verifies() {
         .expect("connect");
     wrong.write_all(b"wrong-token\n").await.expect("write");
     drop(wrong);
-    let mut client = tokio::net::TcpStream::connect(format!("127.0.0.1:{port}"))
+    client
+        .write_all(format!("{token}\n").as_bytes())
         .await
-        .expect("connect");
-    client.write_all(format!("{token}\n").as_bytes()).await.expect("token");
-    let mut received = Vec::new();
-    client.read_to_end(&mut received).await.expect("read");
-    let sent = served.await.expect("serve task").expect("serve completes");
-    assert_eq!(received, bytes);
-    assert_eq!(sent as usize, bytes.len());
-    assert_eq!(seen.load(Ordering::SeqCst), bytes.len(), "progress ticks reached total");
-    assert_eq!(sha256_hex(&received), sha256_hex(&bytes));
-    let verify_line = format!(
-        "{}\n{}  /data/local/tmp/mesa-pilot-install.apk\n",
+        .expect("token");
+    assert_eq!(
+        seen.load(Ordering::SeqCst),
+        bytes.len(),
+        "progress ticks reached total"
+    );
         bytes.len(),
         sha256_hex(&bytes)
     );
@@ -2190,26 +2071,24 @@ async fn pilot_install_apk_signature_replace_flow() {
         &server,
         r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{
             "name":"install_apk","arguments":{"path":"/workspace/app.apk"}}}"#,
-    )
-    .await;
-    assert_eq!(failed["result"]["isError"], true);
-    let text = failed["result"]["content"][0]["text"].as_str().expect("text");
-    assert!(text.contains("INSTALL_FAILED_UPDATE_INCOMPATIBLE"), "{text}");
-    assert!(text.contains("replace_on_signature_mismatch=true"), "{text}");
-    assert!(!mock.calls().iter().any(|c| c.contains("pm uninstall")));
-
-    let replaced = pilot_line(
+    let text = failed["result"]["content"][0]["text"]
+        .as_str()
+        .expect("text");
+    assert!(
+        text.contains("INSTALL_FAILED_UPDATE_INCOMPATIBLE"),
+        "{text}"
+    );
+    assert!(
+        text.contains("replace_on_signature_mismatch=true"),
+        "{text}"
+    );
         &server,
         r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{
             "name":"install_apk","arguments":{
                 "path":"/workspace/app.apk","replace_on_signature_mismatch":true}}}"#,
-    )
-    .await;
-    assert_eq!(replaced["result"]["isError"], false, "{replaced}");
-    let text = replaced["result"]["content"][0]["text"].as_str().expect("text");
-    assert!(text.contains("replaced com.example.app"), "{text}");
-    assert!(text.contains("versionName=9.8.7"), "{text}");
-    assert!(
+    let text = replaced["result"]["content"][0]["text"]
+        .as_str()
+        .expect("text");
         mock.calls().iter().any(|c| c.contains("pm uninstall")),
         "conflicting package uninstalled"
     );
@@ -2234,13 +2113,11 @@ async fn pilot_warm_status_timeout_recycle_and_priority_return() {
     assert_eq!(uid, 2000);
     assert!(
         service.status().state.connected(),
-        "warm-up publishes Connected status (Section 1 fix)"
+    assert_eq!(
+        mock.reset_count(),
+        1,
+        "app-id change recycles the persistent shell"
     );
-    service.set_app_id("com.thamir.mesa.dev");
-    assert_eq!(mock.reset_count(), 1, "app-id change recycles the persistent shell");
-
-    let call = service.begin_call();
-    let result = service
         .run_with_timeout(&call, "sleep 99", Duration::from_millis(60))
         .await;
     assert!(result.is_err(), "per-call timeout fires: {result:?}");
@@ -2248,13 +2125,9 @@ async fn pilot_warm_status_timeout_recycle_and_priority_return() {
     let returned = service
         .return_to_mesa(Duration::from_secs(2))
         .await
-        .expect("priority return runs");
-    let _ = returned;
-    assert!(
-        mock.calls().iter().any(|c| c == &apps::return_to_mesa_command("com.thamir.mesa.dev")),
-        "return command issued after timeout: {:?}",
         mock.calls()
-    );
+            .iter()
+            .any(|c| c == &apps::return_to_mesa_command("com.thamir.mesa.dev")),
 }
 
 #[tokio::test]
@@ -2270,13 +2143,10 @@ async fn pilot_ui_snapshot_timeout_then_recovers() {
         }
     }));
     let service = pilot_service_at(dir.path(), mock);
-    let call = service.begin_call();
-    let dump = "timeout 6 uiautomator dump /data/local/tmp/window_dump.xml";
-    assert!(
-        service.run_with_timeout(&call, dump, Duration::from_millis(60)).await.is_err(),
-        "hung dump times out"
-    );
-    fast.store(true, Ordering::SeqCst);
+        service
+            .run_with_timeout(&call, dump, Duration::from_millis(60))
+            .await
+            .is_err(),
     let recovered = service
         .run_with_timeout(&call, dump, Duration::from_secs(2))
         .await
@@ -2286,19 +2156,22 @@ async fn pilot_ui_snapshot_timeout_then_recovers() {
 
 #[tokio::test]
 async fn pilot_watch_logs_single_multi_and_zero_pid() {
-    use mesa_daemon::pilot::apps::watch_logs_command;
-    // Builder shapes for all three pid cases (Section 2 fix).
-    let single = watch_logs_command("com.example.app", &[111], 50);
-    assert!(single.contains("--pid=111") && single.contains("-b crash"), "{single}");
-    let multi = watch_logs_command("com.example.app", &[111, 222], 50);
-    assert!(multi.contains("--- pid 111 ---") && multi.contains("--pid=222"), "{multi}");
-    let zero = watch_logs_command("com.example.app", &[], 50);
-    assert!(zero.contains("not running") && zero.contains("-b crash"), "{zero}");
-    for cmd in [&single, &multi, &zero] {
-        assert!(!cmd.contains("2>/dev/null"), "errors never suppressed: {cmd}");
-    }
-
-    let dir = tempfile::tempdir().expect("tempdir");
+    assert!(
+        single.contains("--pid=111") && single.contains("-b crash"),
+        "{single}"
+    );
+    assert!(
+        multi.contains("--- pid 111 ---") && multi.contains("--pid=222"),
+        "{multi}"
+    );
+    assert!(
+        zero.contains("not running") && zero.contains("-b crash"),
+        "{zero}"
+    );
+        assert!(
+            !cmd.contains("2>/dev/null"),
+            "errors never suppressed: {cmd}"
+        );
     let mock = Arc::new(MockRish::new(|cmd| {
         if cmd.contains("pidof") {
             MockOutcome::ok("111 222\n")
@@ -2314,17 +2187,13 @@ async fn pilot_watch_logs_single_multi_and_zero_pid() {
         &server,
         r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{
             "name":"watch_logs","arguments":{"package":"com.example.app","lines":50}}}"#,
-    )
-    .await;
-    assert_eq!(response["result"]["isError"], false, "{response}");
-    let text = response["result"]["content"][0]["text"].as_str().expect("text");
-    assert!(text.contains("main-log-line"), "{text}");
-    let calls = mock.calls();
-    assert!(calls[0].contains("pidof"), "{calls:?}");
-    assert!(calls[1].contains("--pid=111") && calls[1].contains("--pid=222"), "{calls:?}");
-
-    // Zero pids (app already crashed): crash buffer + package filter path.
-    let dir2 = tempfile::tempdir().expect("tempdir");
+    let text = response["result"]["content"][0]["text"]
+        .as_str()
+        .expect("text");
+    assert!(
+        calls[1].contains("--pid=111") && calls[1].contains("--pid=222"),
+        "{calls:?}"
+    );
     let mock2 = Arc::new(MockRish::new(|cmd| {
         if cmd.contains("pidof") {
             MockOutcome::ok("")
@@ -2339,14 +2208,13 @@ async fn pilot_watch_logs_single_multi_and_zero_pid() {
         r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{
             "name":"watch_logs","arguments":{"package":"com.example.app","lines":50}}}"#,
     )
-    .await;
-    assert_eq!(response2["result"]["isError"], false, "{response2}");
-    let calls2 = mock2.calls();
-    assert!(calls2[1].contains("not running") && calls2[1].contains("-b crash"), "{calls2:?}");
-    let text2 = response2["result"]["content"][0]["text"].as_str().expect("text");
-    assert!(text2.contains("crash-buffer-line"), "{text2}");
-}
-
+    assert!(
+        calls2[1].contains("not running") && calls2[1].contains("-b crash"),
+        "{calls2:?}"
+    );
+    let text2 = response2["result"]["content"][0]["text"]
+        .as_str()
+        .expect("text");
 #[tokio::test]
 async fn pilot_burst_fallback_fires_trigger() {
     use base64::Engine as _;
@@ -2380,13 +2248,9 @@ async fn pilot_burst_fallback_fires_trigger() {
             "name":"capture_burst","arguments":{
                 "fps":2.0,"duration_sec":1.0,
                 "trigger_action":{"tap":{"x":10,"y":20}}}}}"#,
-    )
-    .await;
-    assert_eq!(response["result"]["isError"], false, "{response}");
-    let text = response["result"]["content"][0]["text"].as_str().expect("text");
-    assert!(text.contains("frames kept"), "{text}");
-    let calls = mock.calls();
-    let screencaps: Vec<usize> = calls
+    let text = response["result"]["content"][0]["text"]
+        .as_str()
+        .expect("text");
         .iter()
         .enumerate()
         .filter(|(_, c)| c.contains("screencap -p"))
@@ -2415,13 +2279,11 @@ fn pilot_ci_multi_artifact_ranking() {
             { "id": 13, "name": "mesa-arm64.apk", "expired": true },
             { "id": 14, "name": "mesa-dev-arm64.apk", "expired": false },
             { "id": 15, "name": "android-arm64.apk", "expired": false }
-        ]
-    });
-    let ranked = rank_artifact_ids(&artifacts, Some("*arm64*.apk"));
-    assert_eq!(ranked, [14, 15], "expired + non-APK artifacts skipped, APKs first");
-    assert_eq!(pick_artifact_id(&artifacts), Some(14), "best artifact id");
-    let release = json!({
-        "assets": [
+    assert_eq!(
+        ranked,
+        [14, 15],
+        "expired + non-APK artifacts skipped, APKs first"
+    );
             { "name": "cargo-lock", "url": "u1" },
             { "name": "mesa-arm64.apk", "url": "u2" },
             { "name": "mesa-dev-arm64.apk", "browser_download_url": "u3" }
@@ -2442,17 +2304,21 @@ async fn pilot_protected_package_blocklist() {
         "com.thamir.mesa.debug.alpha",
         "moe.shizuku.privileged.api",
         "xyz.shevery.manager",
-        "com.android.settings",
-        "android",
-    ] {
-        assert!(mesa_core::pilot_safety::is_protected_package(pkg), "{pkg} protected");
-        assert!(mesa_core::pilot_safety::protected_reason(pkg).is_some(), "{pkg} reason");
-        assert!(apps::uninstall_command(pkg).is_err(), "{pkg} uninstall refused");
-    }
-    assert!(apps::uninstall_command("com.example.app").expect("allowed").contains("pm uninstall"));
-    assert!(
-        apps::uninstall_command("com.thamir.mesafoo").is_ok(),
-        "prefix string is not the package"
+        assert!(
+            mesa_core::pilot_safety::is_protected_package(pkg),
+            "{pkg} protected"
+        );
+        assert!(
+            mesa_core::pilot_safety::protected_reason(pkg).is_some(),
+            "{pkg} reason"
+        );
+        assert!(
+            apps::uninstall_command(pkg).is_err(),
+            "{pkg} uninstall refused"
+        );
+    assert!(apps::uninstall_command("com.example.app")
+        .expect("allowed")
+        .contains("pm uninstall"));
     );
 
     let dir = tempfile::tempdir().expect("tempdir");
@@ -2463,15 +2329,18 @@ async fn pilot_protected_package_blocklist() {
         &server,
         r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{
             "name":"uninstall_app","arguments":{"package":"com.thamir.mesa.dev"}}}"#,
-    )
-    .await;
-    assert_eq!(response["result"]["isError"], true);
-    let text = response["result"]["content"][0]["text"].as_str().expect("text");
-    assert!(text.contains("refused: com.thamir.mesa.dev is protected"), "{text}");
-    assert!(mock.calls().is_empty(), "refused before any host call: {:?}", mock.calls());
-}
-
-// ---------------------------------------------------------------------------
+    let text = response["result"]["content"][0]["text"]
+        .as_str()
+        .expect("text");
+    assert!(
+        text.contains("refused: com.thamir.mesa.dev is protected"),
+        "{text}"
+    );
+    assert!(
+        mock.calls().is_empty(),
+        "refused before any host call: {:?}",
+        mock.calls()
+    );
 // Group 6: files, local GGUF, Skills Hub, MCP & updater
 // ---------------------------------------------------------------------------
 
@@ -2479,13 +2348,10 @@ async fn pilot_protected_package_blocklist() {
 fn files_safe_join_fuzz_and_stale_mtime_write() {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path().join("proj");
-    fs::create_dir_all(root.join("src")).expect("seed tree");
-    fs::write(root.join("src/main.rs"), "fn main() {}\n").expect("seed file");
-    let canon = root.canonicalize().expect("canon");
-    assert_eq!(safe_join(&root, "src/main.rs").expect("inside"), canon.join("src/main.rs"));
-    assert_eq!(safe_join(&root, "").expect("root"), canon);
     assert_eq!(
-        safe_join(&root, "new/deep/file.txt").expect("uncreated nested"),
+        safe_join(&root, "src/main.rs").expect("inside"),
+        canon.join("src/main.rs")
+    );
         canon.join("new/deep/file.txt")
     );
     for bad in [
@@ -2502,14 +2368,14 @@ fn files_safe_join_fuzz_and_stale_mtime_write() {
     #[cfg(unix)]
     {
         let outside = dir.path().join("outside");
-        fs::create_dir_all(&outside).expect("outside dir");
-        fs::write(outside.join("secret.txt"), "secret").expect("secret");
-        std::os::unix::fs::symlink(&outside, root.join("link")).expect("escape symlink");
-        assert!(safe_join(&root, "link/secret.txt").is_err(), "symlink escape refused");
-        assert!(safe_join(&root, "link").is_err(), "symlink dir itself refused");
-        fs::create_dir_all(root.join("real")).expect("real dir");
-        fs::write(root.join("real/file.txt"), "real").expect("real file");
-        std::os::unix::fs::symlink(root.join("real"), root.join("alias")).expect("inside symlink");
+        assert!(
+            safe_join(&root, "link/secret.txt").is_err(),
+            "symlink escape refused"
+        );
+        assert!(
+            safe_join(&root, "link").is_err(),
+            "symlink dir itself refused"
+        );
         assert_eq!(
             safe_join(&root, "alias/file.txt").expect("inside symlink ok"),
             canon.join("real/file.txt")
@@ -2520,13 +2386,9 @@ fn files_safe_join_fuzz_and_stale_mtime_write() {
     let opened_mtime = created.mtime_ns;
     assert!(opened_mtime > 0);
     // External edit moves mtime forward (poll briefly for coarse filesystems).
-    let mut attempts = 0;
-    loop {
-        fs::write(root.join("note.txt"), "v2-external").expect("external edit");
-        let now = tree_read_file("p1", &root, "note.txt").expect("read").mtime_ns;
-        if now != opened_mtime || attempts > 50 {
-            break;
-        }
+        let now = tree_read_file("p1", &root, "note.txt")
+            .expect("read")
+            .mtime_ns;
         attempts += 1;
         thread::sleep(Duration::from_millis(2));
     }
@@ -2535,14 +2397,8 @@ fn files_safe_join_fuzz_and_stale_mtime_write() {
     assert_eq!(
         fs::read_to_string(root.join("note.txt")).expect("content"),
         "v2-external",
-        "stale write left the file untouched"
-    );
-    let fresh = tree_read_file("p1", &root, "note.txt").expect("re-read");
-    let saved = tree_write_file("p1", &root, "note.txt", "v3", fresh.mtime_ns)
-        .expect("fresh write");
-    assert_eq!(saved.content, "v3");
-    // New file with a nonzero expectation is refused; nested create works.
-    assert!(tree_write_file("p1", &root, "ghost.txt", "x", 123).is_err());
+    let saved =
+        tree_write_file("p1", &root, "note.txt", "v3", fresh.mtime_ns).expect("fresh write");
     assert!(tree_write_file("p1", &root, "deep/nested/new.txt", "made", 0).is_ok());
 }
 
@@ -2569,40 +2425,35 @@ fn hf_url_subdir_query_resume_and_416_helpers() {
         assert_eq!(hf_model_file(bad), None, "{bad}");
     }
     // Resume/restart arithmetic behind download_model (Range + HTTP 416).
-    assert_eq!(resume_offset(0, 100), 0);
-    assert_eq!(resume_offset(40, 100), 40, "partial resumes");
-    assert_eq!(resume_offset(40, 0), 40, "unknown total still resumes");
-    assert_eq!(resume_offset(100, 100), 0, "complete part restarts (416 path)");
-    assert_eq!(resume_offset(150, 100), 0, "oversized part restarts (416 path)");
-    assert_eq!(range_header(0), None);
-    assert_eq!(range_header(40).as_deref(), Some("bytes=40-"));
-}
+    assert_eq!(
+        resume_offset(100, 100),
+        0,
+        "complete part restarts (416 path)"
+    );
+    assert_eq!(
+        resume_offset(150, 100),
+        0,
+        "oversized part restarts (416 path)"
+    );
 
 #[test]
 fn local_llm_stderr_tail_utf8_boundaries() {
     // The trimmer contract behind spawn_stderr_drain's multibyte fix:
-    // tails never split a char, even mid-emoji.
-    let crabs = "🦀".repeat(100);
-    let tail = mesa_core::tail_on_char_boundary(&crabs, 10);
-    assert!(tail.len() <= 10 && !tail.is_empty(), "tail {tail:?} len {}", tail.len());
-    assert!(crabs.ends_with(tail));
-    let mixed = "prefix wörld ünïcode tail-end";
-    let tail = mesa_core::tail_on_char_boundary(mixed, 8);
+    assert!(
+        tail.len() <= 10 && !tail.is_empty(),
+        "tail {tail:?} len {}",
+        tail.len()
+    );
     assert!(mixed.ends_with(tail) && tail.len() <= 8, "{tail:?}");
     let short = mesa_core::tail_on_char_boundary("short", 100);
     assert_eq!(short, "short");
     // models.rs import/sanitize helpers exercise the same guarded names.
     assert_eq!(
-        mesa_daemon::local_llm::models::sanitize_model_name("tiny.gguf").as_deref(),
-        Some("tiny.gguf")
+    let stripped = mesa_daemon::local_llm::models::sanitize_model_name("../evil.gguf");
+    assert_eq!(
+        mesa_daemon::local_llm::models::sanitize_model_name("notes.txt"),
+        None
     );
-    let stripped =
-        mesa_daemon::local_llm::models::sanitize_model_name("../evil.gguf");
-    assert_eq!(stripped.as_deref(), Some("evil.gguf"));
-    assert_eq!(mesa_daemon::local_llm::models::sanitize_model_name("notes.txt"), None);
-}
-
-#[tokio::test]
 async fn skills_github_listing_import_via_mock() {
     const SKILL_MD: &str = concat!(
         "---\n",
@@ -2636,26 +2487,24 @@ async fn skills_github_listing_import_via_mock() {
         } else {
             MockResponse::text(404, "nope")
         }
-    });
-    // URL normalization: repo root, tree subdir, raw direct.
-    let root_target = normalize_url("o/r").expect("owner/repo");
-    assert!(root_target.api_url.contains("/repos/o/r/contents"), "{}", root_target.api_url);
-    let tree_target =
-        normalize_url("https://github.com/o/r/tree/main/skills/demo").expect("tree url");
-    assert!(tree_target.api_url.contains("/contents/skills/demo"), "{}", tree_target.api_url);
-    assert_eq!(tree_target.subdir, "skills/demo");
-    // PAT goes only to api.github.com targets, never to raw hosts.
-    let api_request = import_request(&root_target, Some("pat-secret"));
-    assert_eq!(api_request.authorization.as_deref(), Some("Bearer pat-secret"));
-    assert!(api_request.uses_api);
-    let raw_target =
-        normalize_url("https://raw.githubusercontent.com/o/r/main/SKILL.md").expect("raw");
-    let raw_request = import_request(&raw_target, Some("pat-secret"));
-    assert_eq!(raw_request.authorization, None, "no PAT to raw hosts");
-    assert!(!raw_request.url.contains("pat-secret"), "token never in a URL");
-
-    // Caller traversal against the mock: listing array -> SKILL.md entry ->
-    // base64 file body -> parsed + installed skill.
+    assert!(
+        root_target.api_url.contains("/repos/o/r/contents"),
+        "{}",
+        root_target.api_url
+    );
+    assert!(
+        tree_target.api_url.contains("/contents/skills/demo"),
+        "{}",
+        tree_target.api_url
+    );
+    assert_eq!(
+        api_request.authorization.as_deref(),
+        Some("Bearer pat-secret")
+    );
+    assert!(
+        !raw_request.url.contains("pat-secret"),
+        "token never in a URL"
+    );
     let client = reqwest::Client::new();
     let listing_text = client
         .get(mock.url("/repos/o/r/contents"))
@@ -2669,13 +2518,10 @@ async fn skills_github_listing_import_via_mock() {
         ApiSkillBody::Listing(entries) => entries,
         other => panic!("expected listing, got {other:?}"),
     };
-    assert_eq!(entries.len(), 3);
-    let picked = pick_listing_entry(&entries).expect("SKILL.md picked over dir");
-    assert_eq!(picked.name, "SKILL.md");
-    let file_path = picked.url.strip_prefix("https://api.github.com").expect("api url path");
-    let file_text = client
-        .get(mock.url(file_path))
-        .send()
+    let file_path = picked
+        .url
+        .strip_prefix("https://api.github.com")
+        .expect("api url path");
         .await
         .expect("file fetch")
         .text()
@@ -2687,13 +2533,9 @@ async fn skills_github_listing_import_via_mock() {
     };
     assert_eq!(String::from_utf8_lossy(&bytes), SKILL_MD);
     let parsed = parse_skill_md(&String::from_utf8_lossy(&bytes)).expect("skill parses");
-    assert_eq!(parsed.name, "Demo Skill");
-    let dir = tempfile::tempdir().expect("tempdir");
-    let store = SkillStore::new(dir.path().join("skills"));
-    store.install("demo-skill", &parsed, &picked.url).expect("install");
-    let detail = store.detail("demo-skill").expect("detail");
-    assert!(detail.raw_markdown.contains("Demo Skill"));
-    assert!(detail.raw_markdown.contains("body text"));
+    store
+        .install("demo-skill", &parsed, &picked.url)
+        .expect("install");
 }
 
 #[tokio::test]
@@ -2818,53 +2660,35 @@ async fn updater_latest_404_list_fallback_download_and_tamper() {
                 "url": mock.url("/asset-dev"),
                 "browser_download_url": mock.url("/asset-dev")
             }
-        ]
-    }])
-    .to_string();
-    mock.route("/releases/latest", MockResponse::json(404, r#"{"message":"Not Found"}"#));
-    mock.route("/releases", MockResponse::json(200, &list_body));
-    mock.route("/sums", MockResponse::text(200, &sums));
-    mock.route("/asset/1", MockResponse::new(200, apk_bytes.clone()));
-
-    let client = build_update_client();
-    let found = fetch_release(&client, &mock.base_url(), Some("pat"), false).await.expect("lookup");
-    let ReleaseLookup::Found(info) = &found else {
-        panic!("expected Found after latest-404 fallback, got {found:?}");
-    };
+    mock.route(
+        "/releases/latest",
+        MockResponse::json(404, r#"{"message":"Not Found"}"#),
+    );
+    let found = fetch_release(&client, &mock.base_url(), Some("pat"), false)
+        .await
+        .expect("lookup");
     assert_eq!(info.tag, "v9.9.9");
     assert_eq!(info.version_code, Some(999));
-    assert!(info.has_apk(false));
-    assert_eq!(info.apk_name(false), "mesa-arm64.apk");
-
-    let sums_text = fetch_sums(&client, &mock.url("/sums"), None).await.expect("sums");
-    assert_eq!(
-        mesa_daemon::update::parse_sha256sums(&sums_text, "mesa-arm64.apk").as_deref(),
-        Some(sha256_hex(&apk_bytes).as_str())
+    let sums_text = fetch_sums(&client, &mock.url("/sums"), None)
+        .await
+        .expect("sums");
     );
 
     let dir = tempfile::tempdir().expect("tempdir");
     let dest = dir.path().join("mesa-arm64.apk");
     download_apk(&client, &mock.url("/asset/1"), None, &dest, |_, _| {})
+    verify(&dest, &sha256_hex(&apk_bytes))
         .await
-        .expect("download");
-    assert_eq!(fs::read(&dest).expect("downloaded"), apk_bytes);
-    verify(&dest, &sha256_hex(&apk_bytes)).await.expect("checksum verifies");
-
-    let tampered = dir.path().join("tampered.apk");
-    fs::write(&tampered, b"evil-bytes").expect("tampered seed");
+        .expect("checksum verifies");
     assert!(verify(&tampered, &sha256_hex(&apk_bytes)).await.is_err());
     assert!(!tampered.exists(), "tampered download deleted");
 
     // Empty repo shape: both endpoints 404 -> NoReleases (via list 404 -> error
     // is surfaced by fetch_release_list status mapping; accept either the
     // typed empty result or a clean error, never a panic or wrong release).
-    let empty = MockHttp::new();
-    empty.route("/releases/latest", MockResponse::json(404, "{}"));
-    empty.route("/releases", MockResponse::json(200, "[]"));
-    let lookup = fetch_release(&client, &empty.base_url(), None, false).await.expect("lookup");
-    assert_eq!(lookup, ReleaseLookup::NoReleases);
-}
-
+    let lookup = fetch_release(&client, &empty.base_url(), None, false)
+        .await
+        .expect("lookup");
 #[tokio::test]
 async fn updater_cross_origin_redirect_strips_authorization() {
     let signed = MockHttp::new();
@@ -2881,13 +2705,10 @@ async fn updater_cross_origin_redirect_strips_authorization() {
         .send()
         .await
         .expect("cross-origin download");
-    assert!(response.status().is_success());
-    assert_eq!(response.text().await.expect("body"), "apk-bytes");
-    let api_requests = api.requests_to("/asset");
-    assert_eq!(api_requests[0].header("authorization"), Some("Bearer secret-token"));
-    let signed_requests = signed.requests_to("/signed");
-    assert_eq!(signed_requests.len(), 1);
     assert_eq!(
+        api_requests[0].header("authorization"),
+        Some("Bearer secret-token")
+    );
         signed_requests[0].header("authorization"),
         None,
         "Authorization stripped on cross-origin redirect"

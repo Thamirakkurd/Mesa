@@ -275,21 +275,8 @@ async fn stream(
         // the trace and the in-memory turns, so Continue resumes from
         // their outputs instead of re-issuing (possibly mutating) calls.
         let _ = events.send(GenEvent {
-            message_id: message_id.to_owned(),
-            kind: GenEventKind::IterationText(collected.text.clone()),
-        });
-        let results = execute_tool_calls(
-            &calls,
-            &set,
-            tool_workspace,
-            pilot,
-            token,
-            &mut on_delta,
-        )
-        .await;
-        append_tool_turns(
-            &mut current.turns,
-            &collected.text,
+        let results =
+            execute_tool_calls(&calls, &set, tool_workspace, pilot, token, &mut on_delta).await;
             &calls,
             &results,
             &collected.thinking_blocks,

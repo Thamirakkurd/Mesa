@@ -602,14 +602,7 @@ impl Session {
         let value_json = serde_json::to_string(&normalized).unwrap_or_default();
         if !value_json.is_empty() {
             self.conv(ConvCmd::SetMeta {
-                key: "quota_settings".to_owned(),
-                value: Some(value_json.clone()),
-            });
-            self.emit_setting_patch("quota_settings", value_json)
-                .await;
-        }
-    }
-
+            self.emit_setting_patch("quota_settings", value_json).await;
     /// Resume a capped tool-loop turn through the normal send path, using
     /// the session's saved provider/model/thinking selection.
     async fn continue_turn(&mut self, session_id: String) {
@@ -912,14 +905,8 @@ fn clean_models(models: Vec<String>) -> Vec<String> {
     cleaned
 }
 
-#[cfg(test)]
-mod tests {
-    use mesa_proto::{
-        ChatMessage, MessageRole, MessageStatus, ToolCallDelta, ToolTraceCall,
-        ToolTraceIteration, ToolTraceResult,
-    };
-
-    use super::{overlay_live_gen, LiveGen};
+        ChatMessage, MessageRole, MessageStatus, ToolCallDelta, ToolTraceCall, ToolTraceIteration,
+        ToolTraceResult,
 
     fn live_gen() -> LiveGen {
         LiveGen {

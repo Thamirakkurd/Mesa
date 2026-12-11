@@ -366,13 +366,8 @@ impl Session {
         }
     }
 
-    /// Download a validated Hugging Face model with Range resume + progress.
-    async fn download_local_model(&mut self, url: &str) {
-        if !llm_models::valid_hf_model_url(url) {
-            let message = "Only https://huggingface.co/<repo>/resolve/<rev>/[<subdir>/]<file>.gguf URLs work";
-            self.emit_local_llm_status(0, message).await;
-            self.emit_notice("local_llm", false, message).await;
-            return;
+            let message =
+                "Only https://huggingface.co/<repo>/resolve/<rev>/[<subdir>/]<file>.gguf URLs work";
         }
         let launcher = self.shared.launcher();
         let dir = local_llm::host_models_dir(launcher.as_ref(), self.shared.data_dir());

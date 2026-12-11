@@ -238,16 +238,10 @@ impl ProviderAdapter for AnthropicAdapter {
         // them unmodified ahead of the tool calls they preceded. The one
         // exception is history replayed from SQLite, whose tool-use turns
         // carry no signatures — with tools on, `thinking` is then omitted
-        // for this request (logged once) rather than sending a turn the
-        // API contract would reject. Models that cannot think at all
-        // never receive the parameter either.
-        let budget = thinking_budget(req.thinking)
-            .filter(|_| anthropic_model_supports_thinking(&req.model));
-        let unsigned_history = req.tool_set.is_some()
-            && req.turns.iter().any(tool_turn_lacks_signed_thinking);
-        if unsigned_history && budget.is_some() {
-            log::info!(
-                "Anthropic: omitting extended thinking for model {} — a historical \
+        let budget =
+            thinking_budget(req.thinking).filter(|_| anthropic_model_supports_thinking(&req.model));
+        let unsigned_history =
+            req.tool_set.is_some() && req.turns.iter().any(tool_turn_lacks_signed_thinking);
                  tool-use turn has no signed thinking blocks to replay",
                 req.model
             );
@@ -757,13 +751,9 @@ mod tests {
             .build_request(&req)
             .expect("request builds");
         // Thinking stays enabled alongside tools when the signed blocks
-        // the next iteration needs are present.
-        assert_eq!(spec.body["thinking"]["type"], "enabled");
-        assert_eq!(spec.body["thinking"]["budget_tokens"], BUDGET_HIGH);
-        let content = spec.body["messages"][1]["content"].as_array().expect("content");
-        let types: Vec<&str> = content
-            .iter()
-            .map(|block| block["type"].as_str().unwrap_or_default())
+        let content = spec.body["messages"][1]["content"]
+            .as_array()
+            .expect("content");
             .collect();
         assert_eq!(types, ["thinking", "text", "tool_use"]);
         assert_eq!(content[0]["thinking"], "plan the listing");

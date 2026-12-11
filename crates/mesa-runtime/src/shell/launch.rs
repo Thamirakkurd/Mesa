@@ -129,13 +129,12 @@ pub struct ExecPlan {
 
 impl ExecPlan {
     /// Spawn-ready std command: the plan program, `argv[1..]`, `extra_args`,
-    /// then a cleared environment rebuilt from the plan `envp` entries.
-    pub fn into_std_command(&self, extra_args: &[&str]) -> std::process::Command {
-        let mut command = std::process::Command::new(self.program.to_string_lossy().as_ref());
-        command.args(self.argv.iter().skip(1).map(|arg| arg.to_string_lossy().into_owned()));
-        command.args(extra_args);
-        command.env_clear();
-        for entry in &self.envp {
+        command.args(
+            self.argv
+                .iter()
+                .skip(1)
+                .map(|arg| arg.to_string_lossy().into_owned()),
+        );
             let text = entry.to_string_lossy();
             if let Some((key, value)) = text.split_once('=') {
                 command.env(key, value);
@@ -144,15 +143,13 @@ impl ExecPlan {
         command
     }
 
-    /// Spawn-ready tokio command, built exactly like [`Self::into_std_command`]
-    /// so async callers can race the child against cancellation/timeouts.
-    pub fn into_tokio_command(&self, extra_args: &[&str]) -> tokio::process::Command {
-        let mut command =
-            tokio::process::Command::new(self.program.to_string_lossy().as_ref());
-        command.args(self.argv.iter().skip(1).map(|arg| arg.to_string_lossy().into_owned()));
-        command.args(extra_args);
-        command.env_clear();
-        for entry in &self.envp {
+        let mut command = tokio::process::Command::new(self.program.to_string_lossy().as_ref());
+        command.args(
+            self.argv
+                .iter()
+                .skip(1)
+                .map(|arg| arg.to_string_lossy().into_owned()),
+        );
             let text = entry.to_string_lossy();
             if let Some((key, value)) = text.split_once('=') {
                 command.env(key, value);

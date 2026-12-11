@@ -34,25 +34,13 @@ use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
-use tokio::task::JoinHandle;
-use tokio_util::sync::CancellationToken;
-
-use super::PilotStatusUpdate;
-use super::apps;
-use super::framing::{
-    chunk_b64, new_marker, split_stderr, split_stdout, wrap_command, PilotError, PilotPhase,
     DEFAULT_CHUNK_BYTES,
 };
 use super::rish::{
     kill_group_signal, parse_uid, HostRishRunner, RishFuture, RishOutput, RishRunner,
     CAPTURE_TIMEOUT,
 };
-use super::stage_server::{
-    parse_stage_verify, sha256_hex, stage_download_command, StageServer, STAGE_ACCEPT_TIMEOUT,
-};
-
-/// Budget for the warm-up `id` handshake over a freshly spawned shell.
-#[cfg(not(test))]
+use super::PilotStatusUpdate;
 const WARM_TIMEOUT: Duration = Duration::from_secs(8);
 /// Test warm budget: short enough to exercise the stall path quickly.
 #[cfg(test)]
@@ -1098,13 +1086,11 @@ mod tests {
         // Idle shell: `reset` takes the slot directly, so no recycle is
         // left queued for the next warm/exec.
         runner.reset();
-        assert!(shell_pid(&runner).await.is_none(), "idle shell was dropped");
-
-        runner.warm(&cancel).await.expect("warm after reset");
-        assert_ne!(shell_pid(&runner).await, Some(pid), "a fresh shell was spawned");
-    }
-
-    #[tokio::test]
+        assert_ne!(
+            shell_pid(&runner).await,
+            Some(pid),
+            "a fresh shell was spawned"
+        );
     async fn reset_while_busy_queues_recycle_for_the_next_warm() {
         let (runner, _dir) = test_runner();
         let cancel = CancellationToken::new();
@@ -1115,14 +1101,15 @@ mod tests {
         // fails, so `reset` must defer the recycle instead of dropping it.
         let guard = runner.inner.lock().await;
         runner.reset();
-        drop(guard);
-
-        // The next warm honors the queued recycle before reusing the slot.
-        runner.warm(&cancel).await.expect("warm after queued recycle");
-        assert_ne!(shell_pid(&runner).await, Some(pid), "stale shell was recycled");
-    }
-
-    #[tokio::test]
+        runner
+            .warm(&cancel)
+            .await
+            .expect("warm after queued recycle");
+        assert_ne!(
+            shell_pid(&runner).await,
+            Some(pid),
+            "stale shell was recycled"
+        );
     async fn exit_code_passes_through() {
         let (runner, _dir) = test_runner();
         let cancel = CancellationToken::new();

@@ -158,18 +158,14 @@ impl StepReporter {
             tx,
             completed: false,
         }
-    }
-
-    fn step(&self, name: &str, status: DeviceSelfTestStatus, ms: u64, detail: String) {
-        let _ = self.tx.send(AuxEvent::DeviceSelfTestStep(DeviceSelfTestStep {
-            step: name.to_owned(),
-            status,
-            ms,
-            detail,
-        }));
-    }
-
-    fn complete(&mut self) {
+        let _ = self
+            .tx
+            .send(AuxEvent::DeviceSelfTestStep(DeviceSelfTestStep {
+                step: name.to_owned(),
+                status,
+                ms,
+                detail,
+            }));
         self.completed = true;
         let _ = self.tx.send(AuxEvent::DeviceSelfTestComplete);
     }
@@ -213,14 +209,12 @@ impl Session {
     /// Start the one-flight run (a second start while one is live is
     /// rejected with a notice), hold the host keep-alive for its whole
     /// duration, and spawn the probe task off the actor thread.
-    pub(super) async fn start_device_self_test(&mut self) {
-        let info = self.device_info_lines();
-        if !self.device_selftest.begin(info) {
-            self.emit_notice("selftest", false, "Full Device Self-Test is already running")
-                .await;
-            return;
-        }
-        self.keepalive_begin();
+            self.emit_notice(
+                "selftest",
+                false,
+                "Full Device Self-Test is already running",
+            )
+            .await;
         let resolved = self.project_root("").await;
         let (project_id, _root_path, host_root) = resolved.unwrap_or_else(|| {
             (
@@ -342,26 +336,9 @@ fn first_line(text: &str) -> String {
     format!("{cut}…")
 }
 
-/// Run one probe under its timeout: emit `Running`, then the verdict with
-/// the measured duration. A timeout discards the future (children ride
-/// `kill_on_drop`) and records the honest bound that was exceeded.
-async fn run_step<F>(
-    reporter: &StepReporter,
-    name: &'static str,
-    timeout: Duration,
-    fut: F,
-) where
-    F: Future<Output = StepOutcome>,
-{
-    reporter.step(
-        name,
-        DeviceSelfTestStatus::Running,
-        0,
-        String::new(),
-    );
-    let started = Instant::now();
-    let outcome = match tokio::time::timeout(timeout, fut).await {
-        Ok(outcome) => outcome,
+async fn run_step<F>(reporter: &StepReporter, name: &'static str, timeout: Duration, fut: F)
+where
+    reporter.step(name, DeviceSelfTestStatus::Running, 0, String::new());
         Err(_) => StepOutcome::Fail(format!("timed out after {}s", timeout.as_secs())),
     };
     let (status, detail) = outcome.parts();
@@ -506,13 +483,13 @@ fn askpass_ready(output: &str) -> bool {
     output.contains("ASKPass_OK")
 }
 
-/// (b1) Page size must be 16384, DNS must resolve, and GIT_ASKPASS must be
-/// ready; the detail names each measured result.
-async fn proot_env_probe(launcher: &ShellLauncher, workspace: &Path) -> StepOutcome {
-    let outcome = guest_exec(launcher, workspace, PROOT_ENV_SCRIPT, Duration::from_secs(15)).await;
-    let output = match outcome {
-        Ok((_, stdout, _)) => stdout,
-        Err(reason) => return StepOutcome::Fail(format!("guest exec failed: {reason}")),
+    let outcome = guest_exec(
+        launcher,
+        workspace,
+        PROOT_ENV_SCRIPT,
+        Duration::from_secs(15),
+    )
+    .await;
     };
     let page = parse_pagesize(&output);
     let dns = dns_ok(&output);
@@ -708,13 +685,10 @@ fn parse_frame_counts(detail: &str) -> Option<(u64, u64)> {
 /// stamped on the current epoch and sent straight through the transport
 /// while send latencies are timed; then the Choreographer counts are
 /// collected. A missing Kotlin reply (host build) skips, never passes.
-async fn frame_pacing_probe(ctx: &SelfTestContext) -> StepOutcome {
-    let (tx, rx) = oneshot::channel();
-    ctx.shared.register_selftest_waiter("frames", tx);
-    let _ = ctx.shared.transport.host_request("selftest_frames_reset", "");
-    let mut flood = ChatFlood::new(now_ms(), FLOOD_TOKENS_PER_SEC, FLOOD_MAX_TOKENS);
-    let started = Instant::now();
-    let mut last = Instant::now();
+    let _ = ctx
+        .shared
+        .transport
+        .host_request("selftest_frames_reset", "");
     let (mut batches, mut tokens, mut send_errors) = (0u64, 0u64, 0u64);
     let mut durations: Vec<f64> = Vec::new();
     while started.elapsed() < FLOOD_DURATION {
@@ -797,30 +771,18 @@ async fn pilot_steps(ctx: &SelfTestContext) {
             StepOutcome::Pass("foreground service on".to_owned())
         } else {
             StepOutcome::Fail("foreground service off".to_owned())
-        }),
-    )
-    .await;
-    run_step(
-        reporter,
-        "pilot_warmup",
-        Duration::from_secs(15),
-        async {
-            match ctx.pilot.warm_up().await {
-                Ok(2000) => StepOutcome::Pass("uid=2000".to_owned()),
-                Ok(uid) => StepOutcome::Fail(format!("expected uid=2000, got uid={uid}")),
-                Err(err) => StepOutcome::Fail(err),
-            }
-        },
-    )
-    .await;
-    run_step(
-        reporter,
-        "pilot_launch_settings",
-        Duration::from_secs(8),
-        pilot_command_text(&ctx.pilot, &call, crate::pilot::selftest::LAUNCH_SETTINGS_COMMAND),
-    )
-    .await;
-    tokio::time::sleep(Duration::from_millis(1500)).await;
+    run_step(reporter, "pilot_warmup", Duration::from_secs(15), async {
+        match ctx.pilot.warm_up().await {
+            Ok(2000) => StepOutcome::Pass("uid=2000".to_owned()),
+            Ok(uid) => StepOutcome::Fail(format!("expected uid=2000, got uid={uid}")),
+            Err(err) => StepOutcome::Fail(err),
+        }
+    })
+        pilot_command_text(
+            &ctx.pilot,
+            &call,
+            crate::pilot::selftest::LAUNCH_SETTINGS_COMMAND,
+        ),
     run_step(
         reporter,
         "pilot_screenshot",
@@ -853,34 +815,24 @@ async fn pilot_steps(ctx: &SelfTestContext) {
         reporter,
         "pilot_protected_uninstall",
         Duration::from_secs(1),
-        std::future::ready(protected_uninstall_probe()),
-    )
-    .await;
-    run_step(
-        reporter,
-        "pilot_return",
-        Duration::from_secs(10),
-        async {
-            match ctx.pilot.return_to_mesa(crate::pilot::AUTO_RETURN_TIMEOUT).await {
-                Ok(detail) => StepOutcome::Pass(first_line(&detail)),
-                Err(err) => StepOutcome::Fail(err),
-            }
-        },
-    )
-    .await;
-}
-
+    run_step(reporter, "pilot_return", Duration::from_secs(10), async {
+        match ctx
+            .pilot
+            .return_to_mesa(crate::pilot::AUTO_RETURN_TIMEOUT)
+            .await
+        {
+            Ok(detail) => StepOutcome::Pass(first_line(&detail)),
+            Err(err) => StepOutcome::Fail(err),
+        }
+    })
 /// Run one host command through the pilot lane and map its exit to a
 /// step verdict (real stderr tail kept on failure).
 async fn pilot_command_text(
     service: &PilotService,
-    call: &crate::pilot::PilotCall,
-    command: &str,
-) -> StepOutcome {
-    match service.run_with_timeout(call, command, Duration::from_secs(5)).await {
-        Ok(output) if output.ok() => {
-            let text = output.combined();
-            let text = text.trim();
+    match service
+        .run_with_timeout(call, command, Duration::from_secs(5))
+        .await
+    {
             StepOutcome::Pass(if text.is_empty() {
                 "exit 0".to_owned()
             } else {
@@ -1035,16 +987,7 @@ async fn files_steps(ctx: &SelfTestContext) {
 
 /// (e1) Create → read → Quick-Edit save → external edit → stale save must
 /// be refused, all through `files::tree` on a blocking thread.
-async fn files_scratch_probe(ctx: &SelfTestContext) -> StepOutcome {
-    let project_id = ctx.project_id.clone();
-    let root = ctx.project_root.clone();
-    let joined = tokio::task::spawn_blocking(move || {
-        scratch_round_trip(&project_id, &root)
-    })
-    .await;
-    match joined {
-        Ok(Ok(detail)) => StepOutcome::Pass(detail),
-        Ok(Err(err)) => StepOutcome::Fail(err),
+    let joined = tokio::task::spawn_blocking(move || scratch_round_trip(&project_id, &root)).await;
         Err(_) => StepOutcome::Fail("scratch probe task failed".to_owned()),
     }
 }
@@ -1101,16 +1044,7 @@ async fn preview_port_probe(ctx: &SelfTestContext) -> StepOutcome {
     host_listener_probe()
 }
 
-/// Guest `python3` listener on an ephemeral loopback port: read the
-/// printed port, verify detection, then kill the group. `None` falls
-/// back to the host listener (python3 absent or unparseable).
-async fn guest_listener_probe(
-    launcher: &ShellLauncher,
-    workspace: &Path,
-) -> Option<StepOutcome> {
-    let script = concat!(
-        "python3 -c 'import socket,time; s=socket.socket(); ",
-        "s.bind((\"127.0.0.1\",0)); s.listen(1); ",
+async fn guest_listener_probe(launcher: &ShellLauncher, workspace: &Path) -> Option<StepOutcome> {
         "print(s.getsockname()[1], flush=True); time.sleep(30)'"
     );
     let mut child = spawn_guest(launcher, workspace, script).await.ok()?;
@@ -1212,13 +1146,9 @@ fn backup_dry_run_in_temp(
             entry
                 .read_to_end(&mut db_bytes)
                 .map_err(|err| format!("cannot read mesa.db entry: {err}"))?;
-        }
-    }
-    if !saw_manifest || db_bytes.is_empty() {
-        return Err(format!("archive missing manifest/mesa.db ({entries} entries)"));
-    }
-    let db_path = temp.join("verify.db");
-    std::fs::write(&db_path, &db_bytes).map_err(|err| format!("cannot stage db: {err}"))?;
+        return Err(format!(
+            "archive missing manifest/mesa.db ({entries} entries)"
+        ));
     let schema = mesa_core::verify_sqlite_file(&db_path)
         .map_err(|err| format!("integrity check failed: {err}"))?;
     Ok(format!(
@@ -1287,15 +1217,14 @@ mod tests {
                 DeviceSelfTestStatus::Skip,
                 0,
                 "Shizuku not connected",
-            ),
-        ];
-        let markdown = format_report(&["app: com.thamir.mesa".to_owned()], &steps);
-        assert!(markdown.contains("# Mesa Full Device Self-Test"), "{markdown}");
-        assert!(markdown.contains("- app: com.thamir.mesa"), "{markdown}");
-        assert!(markdown.contains("- pass `keystore` (42 ms) — sentinel ok"), "{markdown}");
-        assert!(markdown.contains("- fail `proot_env` (7 ms)"), "{markdown}");
-        assert!(markdown.contains("- skip `pilot` (0 ms)"), "{markdown}");
         assert!(
+            markdown.contains("# Mesa Full Device Self-Test"),
+            "{markdown}"
+        );
+        assert!(
+            markdown.contains("- pass `keystore` (42 ms) — sentinel ok"),
+            "{markdown}"
+        );
             markdown.contains("pass 1 · fail 1 · skip 1 · total 49 ms"),
             "{markdown}"
         );

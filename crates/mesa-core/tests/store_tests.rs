@@ -362,14 +362,14 @@ fn interrupted_sectioned_runs_fail_on_recovery() {
     assert_eq!(running.error, "Interrupted by restart");
     let completed = live_sections
         .iter()
-        .find(|row| row.id == "sec-completed")
-        .unwrap();
-    assert_eq!(completed.status, SectionStatus::Completed);
-    assert_eq!(status_of("run-waiting").unwrap().0, SectionedRunStatus::Failed);
-    assert_eq!(status_of("run-merging").unwrap().0, SectionedRunStatus::Failed);
-    let (done_status, done_sections) = status_of("run-done").unwrap();
-    assert_eq!(done_status, SectionedRunStatus::Completed);
-    assert_eq!(done_sections[0].status, SectionStatus::Pending);
+    assert_eq!(
+        status_of("run-waiting").unwrap().0,
+        SectionedRunStatus::Failed
+    );
+    assert_eq!(
+        status_of("run-merging").unwrap().0,
+        SectionedRunStatus::Failed
+    );
     // Idempotent: a second recovery sweep finds nothing left mid-flight.
     assert_eq!(store.fail_interrupted_sectioned_runs().unwrap(), 0);
 }

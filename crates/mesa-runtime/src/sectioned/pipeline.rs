@@ -404,13 +404,10 @@ mod tests {
         assert_eq!(resolved.dispatch(), Dispatch::Api);
         // Keyless local GGUF routes the same way.
         let local = ModelRef::new(mesa_proto::LOCAL_GGUF_PROVIDER_ID, "model.gguf");
-        assert_eq!(local.dispatch(), Dispatch::Api);
-        // A harness slug still dispatches to the CLI process.
-        let cli = resolve_role(&routed(Some("cli-claude::sonnet")), Role::Planner, &active);
-        assert_eq!(cli.dispatch(), Dispatch::Harness(mesa_proto::HarnessId::Claude));
-    }
-
-    #[test]
+        assert_eq!(
+            cli.dispatch(),
+            Dispatch::Harness(mesa_proto::HarnessId::Claude)
+        );
     fn quota_fallback_is_one_shot_and_routing_gated() {
         let current = ModelRef::new("cli-agy", "gemini-4-carbon");
         let mut settings = routed(None);

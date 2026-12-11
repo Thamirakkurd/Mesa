@@ -139,24 +139,13 @@ fn create_rename_and_delete_session_round_trip() {
             model_id: "model-1".to_owned(),
             thinking_level: ThinkingLevel::Low,
         },
-    );
-    let created = wait_for_patch(
-        &transport,
-        |p| {
-            matches!(p, AppPatch::ActiveSession { session: Some(s), .. } if s.title == "New chat")
-        },
-        WAIT,
-    )
-    .expect("an active-session patch with the new session");
+        |p| matches!(p, AppPatch::ActiveSession { session: Some(s), .. } if s.title == "New chat"),
     let (session, active_id) = match &created {
         AppPatch::ActiveSession {
-            active_session_id,
-            session,
-            ..
-        } => (session.clone().expect("session row"), active_session_id.clone()),
-        other => panic!("expected ActiveSession patch, got {other:?}"),
-    };
-    let id = session.id.clone();
+        } => (
+            session.clone().expect("session row"),
+            active_session_id.clone(),
+        ),
     assert_eq!(session.provider_id, "anthropic");
     assert_eq!(session.thinking_level, ThinkingLevel::Low);
     assert_eq!(active_id.as_deref(), Some(id.as_str()));
@@ -178,23 +167,19 @@ fn create_rename_and_delete_session_round_trip() {
     .is_some());
 
     send(
-        &daemon,
-        epoch,
-        3,
-        ClientBody::DeleteSession { session_id: id.clone() },
-    );
-    assert!(wait_for_patch(
-        &transport,
+        ClientBody::DeleteSession {
+            session_id: id.clone(),
+        },
         |p| matches!(p, AppPatch::SessionRemoved { session_id } if session_id == &id),
         WAIT,
     )
-    .is_some());
-    assert!(wait_for_patch(
-        &transport,
-        |p| matches!(p, AppPatch::ActiveSession { active_session_id: None, .. }),
-        WAIT,
-    )
-    .is_some());
+        |p| matches!(
+            p,
+            AppPatch::ActiveSession {
+                active_session_id: None,
+                ..
+            }
+        ),
     daemon.shutdown();
 }
 
@@ -253,13 +238,13 @@ fn project_create_select_and_delete_round_trip() {
             project_id: String::new(),
         },
     );
-    wait_for_patch(
-        &transport,
-        |p| {
-            matches!(p, AppPatch::ProjectSwitched { active_project_id: None, .. })
-        },
-        WAIT,
-    )
+            matches!(
+                p,
+                AppPatch::ProjectSwitched {
+                    active_project_id: None,
+                    ..
+                }
+            )
     .expect("cleared active project");
 
     send(

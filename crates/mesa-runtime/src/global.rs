@@ -24,19 +24,12 @@ fn lock() -> std::sync::MutexGuard<'static, Option<Arc<MesaDaemon>>> {
 pub fn set_pending_app_id(app_id: &str) {
     let app_id = app_id.trim();
     if !crate::pilot::rish::valid_app_id(app_id) {
-        log::warn!("ignoring invalid application id from the host");
-        return;
-    }
-    let mut guard = PENDING_APP_ID.lock().unwrap_or_else(PoisonError::into_inner);
-    *guard = Some(app_id.to_owned());
-}
-
-/// Take the buffered application id, if the host reported one early.
-fn take_pending_app_id() -> Option<String> {
-    let mut guard = PENDING_APP_ID.lock().unwrap_or_else(PoisonError::into_inner);
-    guard.take()
-}
-
+    let mut guard = PENDING_APP_ID
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    let mut guard = PENDING_APP_ID
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
 /// Start once; a second call is a no-op reported as `Ok(false)`.
 pub fn start(db_path: &Path, transport: Arc<dyn Transport>) -> Result<bool, DaemonError> {
     let (daemon, already_running) = {

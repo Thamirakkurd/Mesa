@@ -240,13 +240,8 @@ impl Session {
             return Err(format!("{} is not ready", harness_label(harness)));
         }
         let Some(launcher) = self.shared.launcher() else {
-            return Err("Shell launcher unavailable".to_owned());
-        };
-        let read_only_ctx = self
-            .table.contexts
-            .get(run_id)
-            .is_some_and(|ctx| ctx.read_only_ctx);
-        let permission_mode = self.harness_prefs.get(harness).permission_mode.clone();
+            .table
+            .contexts
         // Without read-only context the seat gets no project cwd at all;
         // with it, the seat debates the repo in plan mode (below).
         let guest_cwd = if read_only_ctx {
@@ -288,13 +283,8 @@ impl Session {
         provider_id: &str,
         model_id: &str,
         prompt: &str,
-        run_id: &str,
-    ) -> Result<(), String> {
-        let read_only_ctx = self
-            .table.contexts
-            .get(run_id)
-            .is_some_and(|ctx| ctx.read_only_ctx);
-        let ctx = self.load_generation_context(session_id, provider_id).await;
+            .table
+            .contexts
         let provider = ctx.provider.clone().unwrap_or_default();
         if mesa_proto::provider_needs_api_key(provider_id)
             && !self.shared.has_provider_key(provider_id)
@@ -411,21 +401,11 @@ impl Session {
         seat_id: &str,
         status: MessageStatus,
         error_text: Option<String>,
-        output: String,
-    ) {
-        let is_chair = self
-            .table.contexts
-            .get(run_id)
-            .is_some_and(|ctx| ctx.chair_gen_id.as_deref() == Some(seat_id));
-        if is_chair {
+            .table
+            .contexts
             self.finish_chair(run_id, status, error_text, output).await;
-            return;
-        }
-        let run_cancelled = self
-            .table.runs
-            .get(run_id)
-            .is_some_and(|run| run.status == TableRunStatus::Cancelled);
-        let seat_status = if run_cancelled || status == MessageStatus::Cancelled {
+            .table
+            .runs
             TableSeatStatus::Cancelled
         } else if status == MessageStatus::Complete {
             TableSeatStatus::Completed
@@ -596,13 +576,8 @@ impl Session {
         }
         if let Some(run) = self.table.runs.get(run_id).cloned() {
             self.conv(ConvCmd::UpsertTableRun { run: run.clone() });
-            self.emit_table_run(&run).await;
-        }
-        let round2: Vec<SeatAnswer> = self
-            .table.runs
-            .get(run_id)
-            .map(|run| {
-                run.seats
+            .table
+            .runs
                     .iter()
                     .filter(|seat| seat.round == 2 && seat.status == TableSeatStatus::Completed)
                     .map(|seat| SeatAnswer {
@@ -644,13 +619,8 @@ impl Session {
         let ctx = self.table.contexts.get(run_id).cloned();
         let r1 = ctx
             .as_ref()
-            .map(|ctx| ctx.r1_answers.clone())
-            .filter(|answers| !answers.is_empty())
-            .unwrap_or_else(|| {
-                self.table.runs
-                    .get(run_id)
-                    .map(|run| seat_answers(&run.seats))
-                    .unwrap_or_default()
+                self.table
+                    .runs
             });
         let ok = status == MessageStatus::Complete && !output.trim().is_empty();
         let synthesis = if ok {
@@ -885,13 +855,8 @@ impl Session {
         data.table_runs.into_iter().find(|run| run.id == run_id)
     }
 
-    /// Bound the in-memory map: drop the oldest finished runs past 20.
-    fn prune_table_runs(&mut self) {
-        let mut finished: Vec<(u64, String)> = self
-            .table.runs
-            .values()
-            .filter(|run| {
-                matches!(
+            .table
+            .runs
                     run.status,
                     TableRunStatus::Completed | TableRunStatus::Failed | TableRunStatus::Cancelled
                 )

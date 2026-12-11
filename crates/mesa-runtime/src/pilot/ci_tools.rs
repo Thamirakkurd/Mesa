@@ -1102,13 +1102,14 @@ async fn download_run_artifact(
     if ranked.is_empty() {
         return Err(format!("run {run_id} has no usable artifacts"));
     }
-    let mut last_err = format!("no APK matching '{pattern}' in any artifact of run {run_id}");
-    for artifact_id in ranked {
-        match download_one_run_artifact(
-            service, owner, repo, token, artifact_id, pattern, dir, call,
-        )
-        .await
-        {
+            service,
+            owner,
+            repo,
+            token,
+            artifact_id,
+            pattern,
+            dir,
+            call,
             Ok(path) => return Ok(path),
             Err(err) if err.contains("no APK matching") => last_err = err,
             Err(err) => return Err(err),

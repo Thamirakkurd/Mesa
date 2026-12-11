@@ -623,13 +623,8 @@ impl Session {
                 );
             }
         }
-        for (run_id, ctx) in &self.table.contexts {
-            if let Some(chair_id) = &ctx.chair_gen_id {
-                let index = self
-                    .table.runs
-                    .get(run_id)
-                    .map_or(0, |run| run.seats.len() as u32);
-                seat_meta.insert(
+                    .table
+                    .runs
                     chair_id.clone(),
                     (run_id.clone(), index, "Chair".to_owned(), 3),
                 );
@@ -798,13 +793,8 @@ impl Session {
             let mut output = gen.content;
             output.push_str(&history);
             self.finish_table_seat(&run_id, message_id, status, error_text, output)
-                .await;
-            // Only the last finishing seat brings the user back.
-            if !self.group_run_open(&run_key, true) {
-                self.auto_return_pilot(None, pilot_left, other_untagged_live).await;
-            }
-            // Each seat holds its own keep-alive slot, released at its own
-            // finalize even while sibling seats keep the host active.
+                self.auto_return_pilot(None, pilot_left, other_untagged_live)
+                    .await;
             self.keepalive_end();
             // Release a chat turn queued while the table was running.
             self.drain_session(&session_id).await;
@@ -816,13 +806,8 @@ impl Session {
             let mut output = gen.content;
             output.push_str(&history);
             self.finish_section(&run_id, message_id, status, error_text, output)
-                .await;
-            // Only the last finishing section brings the user back.
-            if !self.group_run_open(&run_key, false) {
-                self.auto_return_pilot(None, pilot_left, other_untagged_live).await;
-            }
-            // Each section holds its own keep-alive slot, released at its
-            // own finalize even while sibling sections keep the host active.
+                self.auto_return_pilot(None, pilot_left, other_untagged_live)
+                    .await;
             self.keepalive_end();
             // Release a chat turn queued while sections were running.
             self.drain_session(&session_id).await;
@@ -890,13 +875,8 @@ impl Session {
             self.finish_checkpoint(pending, message_id, &session_id, &hint)
                 .await;
         }
-        // Complete, Error and Cancelled all land here: when the turn left
-        // Mesa for another app, bring the user back before the next
-        // queued turn starts in the foreground.
-        self.auto_return_pilot(Some(message_id), pilot_left, other_untagged_live).await;
-        // Release this turn's keep-alive slot after any auto-return, so
-        // the host WakeLock covers the return command itself; a queued
-        // next turn re-takes a slot in `insert_live_gen` during the drain.
+        self.auto_return_pilot(Some(message_id), pilot_left, other_untagged_live)
+            .await;
         self.keepalive_end();
         self.drain_session(&session_id).await;
     }

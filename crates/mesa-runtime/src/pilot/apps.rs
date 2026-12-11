@@ -1,12 +1,5 @@
 //! App lifecycle and log tools (`pm`, `am`, `monkey`, `logcat`) via `rish`.
-
-use mesa_core::pilot_safety;
-
 use crate::util::shell::shell_quote;
-use super::rish::RishOutput;
-
-/// Largest `lines` value accepted by `watch_logs`.
-pub const MAX_LOG_LINES: usize = 2000;
 /// Default `lines` value for `watch_logs`.
 pub const DEFAULT_LOG_LINES: usize = 200;
 /// Hard bound on the log text returned to an agent.
@@ -337,13 +330,10 @@ pub fn watch_logs_command(package: &str, pids: &[u32], lines: usize) -> String {
             format!(
                 "echo {header}; {}; logcat -d -t {lines} | grep -F {}",
                 crash_only_command(lines),
-                shell_quote(package)
-            )
-        }
-        [pid] => format!("logcat -d -t {lines} --pid={pid}; {}", crash_only_command(lines)),
-        many => {
-            let mut parts: Vec<String> = Vec::with_capacity(many.len() * 2 + 1);
-            for pid in many {
+        [pid] => format!(
+            "logcat -d -t {lines} --pid={pid}; {}",
+            crash_only_command(lines)
+        ),
                 parts.push(format!("echo '--- pid {pid} ---'"));
                 parts.push(format!("logcat -d -t {lines} --pid={pid}"));
             }
@@ -384,14 +374,7 @@ mod tests {
         install_apk_stdin_command, install_staged_command, is_update_incompatible,
         launch_app_command, log_output, parse_dumpsys_version, parse_incompatible_package,
         parse_installed_package, parse_packages, parse_pids, parse_resumed_activity, pidof_command,
-        return_to_mesa_command, return_to_mesa_component, uninstall_command, valid_package,
-        validate_apk_path, watch_logs_command, CURRENT_ACTIVITY_COMMAND, MAX_LOG_BYTES,
-    };
     use crate::util::shell::shell_quote;
-    use crate::pilot::rish::RishOutput;
-
-    #[test]
-    fn install_requires_an_apk_file_and_streams_over_stdin() {
         assert_eq!(
             validate_apk_path("/workspace/app-release.apk"),
             Ok("/workspace/app-release.apk")
@@ -586,13 +569,10 @@ mod tests {
         assert_eq!(parse_pids(""), Vec::<u32>::new());
         assert_eq!(parse_pids("nope 42 x\n"), vec![42]);
 
-        // One pid: direct `--pid` read plus the crash buffer, no shell
-        // command substitution and no suppressed stderr.
-        let single = watch_logs_command("com.thamir.mesa.dev", &[1234], 500);
-        assert_eq!(single, "logcat -d -t 500 --pid=1234; logcat -b crash -d -t 500");
-        assert!(!single.contains("$("));
-        assert!(!single.contains("2>/dev/null"));
-
+        assert_eq!(
+            single,
+            "logcat -d -t 500 --pid=1234; logcat -b crash -d -t 500"
+        );
         // Several pids: one read per pid, each under its own header.
         let multi = watch_logs_command("com.thamir.mesa.dev", &[1234, 5678], 500);
         assert_eq!(

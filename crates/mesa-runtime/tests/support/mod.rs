@@ -141,16 +141,7 @@ impl MockResponse {
         response
     }
 
-    /// `200` SSE response with the given raw event stream.
-    pub fn sse(body: &str) -> Self {
-        let mut response = Self::new(200, body.as_bytes().to_vec());
-        response.headers = vec![(
-            "content-type".to_owned(),
-            "text/event-stream".to_owned(),
-        )];
-        response
-    }
-
+        response.headers = vec![("content-type".to_owned(), "text/event-stream".to_owned())];
     /// SSE response streamed one chunk at a time with `delay` between
     /// chunks, so a test can act mid-stream.
     pub fn sse_chunks(chunks: Vec<String>, delay: Duration) -> Self {
@@ -160,14 +151,9 @@ impl MockResponse {
         response
     }
 
-    /// Redirect (`302`) to `location`.
-    pub fn redirect(location: &str) -> Self {
-        let mut response = Self::new(302, Vec::new());
-        response.headers.push(("location".to_owned(), location.to_owned()));
+            .headers
+            .push(("location".to_owned(), location.to_owned()));
         response
-    }
-
-    /// Hold this response until `gate` opens.
     pub fn gated(mut self, gate: Arc<Gate>) -> Self {
         self.gate = Some(gate);
         self
@@ -204,17 +190,7 @@ impl MockResponse {
         if let Some(gate) = &self.gate {
             gate.wait();
         }
-        if !self.delay.is_zero() {
-            std::thread::sleep(self.delay);
-        }
-        let mut head = format!(
-            "HTTP/1.1 {} {}\r\n",
-            self.status,
-            Self::reason(self.status)
-        );
-        let total: usize = self.segments.iter().map(Vec::len).sum();
-        head.push_str(&format!("content-length: {total}\r\n"));
-        for (name, value) in &self.headers {
+        let mut head = format!("HTTP/1.1 {} {}\r\n", self.status, Self::reason(self.status));
             head.push_str(&format!("{name}: {value}\r\n"));
         }
         head.push_str("connection: close\r\n\r\n");
@@ -266,13 +242,10 @@ impl MockHttp {
 
     /// Server delegating every unrouted request to `handler`.
     pub fn with_handler<F>(handler: F) -> Self
-    where
-        F: Fn(&RecordedRequest) -> MockResponse + Send + Sync + 'static,
-    {
-        Self::build(Some(Arc::new(move |request| Some(handler(request)))), Vec::new())
-    }
-
-    fn build(handler: Option<MockHandler>, script: Vec<MockResponse>) -> Self {
+        Self::build(
+            Some(Arc::new(move |request| Some(handler(request)))),
+            Vec::new(),
+        )
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock server");
         let addr = listener.local_addr().expect("mock server addr");
         let state = Arc::new(Mutex::new(MockState {
@@ -592,34 +565,14 @@ impl MockRish {
     }
 }
 
-impl RishRunner for MockRish {
-    fn run_shell<'a>(&'a self, cmd: &'a str, cancel: &'a CancellationToken) -> RishFuture<'a> {
-        Box::pin(async move {
-            self.inner
-                .calls
-                .lock()
-                .expect("calls")
-                .push(cmd.to_owned());
-            let outcome = self.respond(cmd);
-            Self::settle(outcome, cancel).await
-        })
+            self.inner.calls.lock().expect("calls").push(cmd.to_owned());
     }
 
     fn run_shell_timeout<'a>(
         &'a self,
         cmd: &'a str,
         timeout: Duration,
-        cancel: &'a CancellationToken,
-    ) -> RishFuture<'a> {
-        Box::pin(async move {
-            self.inner
-                .calls
-                .lock()
-                .expect("calls")
-                .push(cmd.to_owned());
-            let outcome = self.respond(cmd);
-            if outcome.delay > timeout {
-                tokio::select! {
+            self.inner.calls.lock().expect("calls").push(cmd.to_owned());
                     biased;
                     _ = cancel.cancelled() => Err("cancelled".to_owned()),
                     () = tokio::time::sleep(timeout) => {
@@ -637,39 +590,15 @@ impl RishRunner for MockRish {
         cmd: &'a str,
         stdin: Vec<u8>,
         _timeout: Duration,
-        cancel: &'a CancellationToken,
-    ) -> RishFuture<'a> {
-        Box::pin(async move {
-            self.inner
-                .calls
-                .lock()
-                .expect("calls")
-                .push(cmd.to_owned());
-            self.inner
-                .stdin_calls
-                .lock()
-                .expect("stdin calls")
+            self.inner.calls.lock().expect("calls").push(cmd.to_owned());
                 .push((cmd.to_owned(), stdin));
             let outcome = self.respond(cmd);
             Self::settle(outcome, cancel).await
         })
     }
 
-    fn warm_up<'a>(
-        &'a self,
-        _cancel: &'a CancellationToken,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<u32, String>> + Send + 'a>>
-    {
-        Box::pin(async move {
-            self.inner
-                .warm
-                .lock()
-                .expect("warm")
-                .clone()
-        })
-    }
-
-    fn reset(&self) {
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<u32, String>> + Send + 'a>> {
+        Box::pin(async move { self.inner.warm.lock().expect("warm").clone() })
         *self.inner.resets.lock().expect("resets") += 1;
     }
 }
