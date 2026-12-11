@@ -12,10 +12,12 @@ use std::sync::Arc;
 use mesa_core::MessageRole;
 use mesa_proto::ToolCallDelta;
 use serde_json::{json, Value};
+use tokio_util::sync::CancellationToken;
 
 use super::quota::head_tail_truncate;
 use super::tools::{
-    execute_builtin, is_builtin_tool, ParsedToolCall, ToolResultData, ToolSet, ToolWorkspace,
+    execute_builtin, is_builtin_tool, run_command_async, ParsedToolCall, ToolResultData, ToolSet,
+    ToolWorkspace,
 };
 use crate::pilot::mcp::PilotServer;
 use crate::pilot::PilotService;
@@ -112,16 +114,19 @@ pub fn append_tool_turns(
 
 /// Execute every call in order, streaming a running/result delta per call.
 ///
-/// Builtins run through the guest executor on a blocking thread; `mesa-pilot`
-/// MCP tools run in-process when a pilot service was supplied (the caller
-/// only offers those schemas while Shizuku is connected). Any other MCP name
-/// has no API-loop transport yet and returns an error result the model can
-/// read. `on_delta` must stay cheap: it forwards one control-lane frame.
+/// File builtins run on the host filesystem (via a blocking thread); the
+/// guest-backed `run_command` runs on the async path raced against `token`
+/// so Stop aborts it immediately; `mesa-pilot` MCP tools run in-process
+/// when a pilot service was supplied (the caller only offers those schemas
+/// while Shizuku is connected). Any other MCP name has no API-loop
+/// transport yet and returns an error result the model can read. `on_delta`
+/// must stay cheap: it forwards one control-lane frame.
 pub async fn execute_tool_calls(
     calls: &[ParsedToolCall],
     set: &ToolSet,
     workspace: Option<&ToolWorkspace>,
     pilot: Option<&Arc<PilotService>>,
+    token: &CancellationToken,
     on_delta: &mut (dyn FnMut(ToolCallDelta) + Send),
 ) -> Vec<ToolResultData> {
     let mut results = Vec::with_capacity(calls.len());
@@ -133,7 +138,7 @@ pub async fn execute_tool_calls(
             result: None,
             failed: false,
         });
-        let mut result = execute_one(call, set, workspace, pilot).await;
+        let mut result = execute_one(call, set, workspace, pilot, token).await;
         // A guest command that echoes its environment (`env`, `set -x`
         // traces) would otherwise persist the injected GitHub token into
         // the SQLite tool trace and replay it to the provider. Redact the
@@ -173,6 +178,7 @@ async fn execute_one(
     set: &ToolSet,
     workspace: Option<&ToolWorkspace>,
     pilot: Option<&Arc<PilotService>>,
+    token: &CancellationToken,
 ) -> ToolResultData {
     if set.mcp.iter().any(|tool| tool.name == call.name) {
         return execute_mcp(
@@ -185,6 +191,12 @@ async fn execute_one(
         .await;
     }
     if is_builtin_tool(&call.name) {
+        // `run_command` is the only guest-backed builtin left; run it on
+        // the async path so the turn token can kill its process group
+        // immediately instead of waiting out a blocking guest call.
+        if call.name == "run_command" {
+            return run_command_async(call, set, workspace, token).await;
+        }
         return execute_builtin_blocking(call, set, workspace).await;
     }
     ToolResultData {
@@ -196,7 +208,7 @@ async fn execute_one(
     }
 }
 
-/// Run one builtin on a blocking thread so guest I/O never stalls the driver.
+/// Run one host file builtin on a blocking thread so I/O never stalls the driver.
 async fn execute_builtin_blocking(
     call: &ParsedToolCall,
     set: &ToolSet,
@@ -354,8 +366,8 @@ mod tests {
 
     use super::{
         append_tool_turns, clamp_cap, execute_tool_calls, loop_verdict, mcp_result_images,
-        redact_env_token, separator_for, should_retry_without_tools, LoopVerdict,
-        DEFAULT_TOOL_ITERATIONS, MAX_TOOL_ITERATIONS_LIMIT, MIN_TOOL_ITERATIONS,
+        redact_env_token, separator_for, should_retry_without_tools, CancellationToken,
+        LoopVerdict, DEFAULT_TOOL_ITERATIONS, MAX_TOOL_ITERATIONS_LIMIT, MIN_TOOL_ITERATIONS,
     };
     use crate::provider::tools::{ParsedToolCall, ToolResultData, ToolSet, ToolWorkspace};
     use crate::shell::ShellLauncher;
@@ -526,6 +538,7 @@ mod tests {
             &ToolSet::read_only(),
             Some(&workspace),
             None,
+            &CancellationToken::new(),
             &mut |delta| deltas.push(delta),
         )
         .await;
@@ -561,7 +574,15 @@ mod tests {
             description: "Tap.".to_owned(),
             input_schema: json!({ "type": "object" }),
         });
-        let results = execute_tool_calls(&calls, &set, None, None, &mut |_| {}).await;
+        let results = execute_tool_calls(
+            &calls,
+            &set,
+            None,
+            None,
+            &CancellationToken::new(),
+            &mut |_| {},
+        )
+        .await;
         assert!(results[0].is_error);
         assert!(results[0].content.contains("unknown tool"));
         assert!(results[1].is_error);
@@ -592,5 +613,51 @@ mod tests {
             ]
         );
         assert!(mcp_result_images(&json!({})).is_empty());
+    }
+
+    #[tokio::test]
+    async fn cancelled_token_aborts_run_command_promptly() {
+        // The async `run_command` route: an already-cancelled turn token
+        // must stop a `sleep` child right away instead of waiting it out.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let project = dir.path().join("proj");
+        fs::create_dir_all(&project).expect("project");
+        let workspace = ToolWorkspace {
+            workspace: dir.path().to_path_buf(),
+            root_path: "proj".to_owned(),
+            launcher: Some(ShellLauncher::Direct {
+                program: PathBuf::from("/bin/sh"),
+                args: Vec::new(),
+            }),
+            extra_env: Vec::new(),
+        };
+        let token = CancellationToken::new();
+        token.cancel();
+        let calls = vec![ParsedToolCall {
+            id: "c1".to_owned(),
+            name: "run_command".to_owned(),
+            arguments: json!({ "command": "sleep 30" }),
+            thought_signature: None,
+        }];
+        let results = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            execute_tool_calls(
+                &calls,
+                &ToolSet::writable(),
+                Some(&workspace),
+                None,
+                &token,
+                &mut |_| {},
+            ),
+        )
+        .await
+        .expect("run_command must abort promptly on a cancelled token");
+        assert_eq!(results.len(), 1);
+        assert!(results[0].is_error, "{}", results[0].content);
+        assert!(
+            results[0].content.contains("[cancelled]"),
+            "{}",
+            results[0].content
+        );
     }
 }

@@ -127,6 +127,41 @@ pub struct ExecPlan {
     pub envp: Vec<CString>,
 }
 
+impl ExecPlan {
+    /// Spawn-ready std command: the plan program, `argv[1..]`, `extra_args`,
+    /// then a cleared environment rebuilt from the plan `envp` entries.
+    pub fn into_std_command(&self, extra_args: &[&str]) -> std::process::Command {
+        let mut command = std::process::Command::new(self.program.to_string_lossy().as_ref());
+        command.args(self.argv.iter().skip(1).map(|arg| arg.to_string_lossy().into_owned()));
+        command.args(extra_args);
+        command.env_clear();
+        for entry in &self.envp {
+            let text = entry.to_string_lossy();
+            if let Some((key, value)) = text.split_once('=') {
+                command.env(key, value);
+            }
+        }
+        command
+    }
+
+    /// Spawn-ready tokio command, built exactly like [`Self::into_std_command`]
+    /// so async callers can race the child against cancellation/timeouts.
+    pub fn into_tokio_command(&self, extra_args: &[&str]) -> tokio::process::Command {
+        let mut command =
+            tokio::process::Command::new(self.program.to_string_lossy().as_ref());
+        command.args(self.argv.iter().skip(1).map(|arg| arg.to_string_lossy().into_owned()));
+        command.args(extra_args);
+        command.env_clear();
+        for entry in &self.envp {
+            let text = entry.to_string_lossy();
+            if let Some((key, value)) = text.split_once('=') {
+                command.env(key, value);
+            }
+        }
+        command
+    }
+}
+
 /// Build the complete pre-fork exec plan, rejecting any interior NUL bytes.
 pub fn build_exec_plan(l: &ShellLauncher, o: &LaunchOptions) -> io::Result<ExecPlan> {
     match l {
@@ -589,5 +624,68 @@ mod tests {
         };
         prepare_launch(&launcher).expect("complete fake tree");
         assert!(tmp_dir.is_dir());
+    }
+
+    fn direct_plan_with_env() -> super::ExecPlan {
+        let launcher = ShellLauncher::Direct {
+            program: PathBuf::from("/bin/sh"),
+            args: Vec::new(),
+        };
+        let mut opts = options(false);
+        opts.extra_env = vec![("MESA_TEST".to_owned(), "from-plan".to_owned())];
+        build_exec_plan(&launcher, &opts).expect("direct plan")
+    }
+
+    #[test]
+    fn into_std_command_applies_program_argv_envp_and_extra_args() {
+        let plan = direct_plan_with_env();
+        let mut command = plan.into_std_command(&["-c", "printf %s \"$MESA_TEST\""]);
+        assert_eq!(command.get_program(), "/bin/sh");
+        let args: Vec<String> = command
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(args, ["-c", "printf %s \"$MESA_TEST\""]);
+        let env: std::collections::BTreeMap<String, String> = command
+            .get_envs()
+            .map(|(key, value)| {
+                (
+                    key.to_string_lossy().into_owned(),
+                    value
+                        .map(|value| value.to_string_lossy().into_owned())
+                        .unwrap_or_default(),
+                )
+            })
+            .collect();
+        assert_eq!(env.get("MESA_TEST").map(String::as_str), Some("from-plan"));
+        assert_eq!(env.get("PATH").map(String::as_str), Some("/usr/bin:/bin"));
+        let output = command.output().expect("run");
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "from-plan");
+    }
+
+    #[tokio::test]
+    async fn into_tokio_command_applies_program_argv_envp_and_extra_args() {
+        let plan = direct_plan_with_env();
+        let mut command = plan.into_tokio_command(&["-c", "printf %s \"$MESA_TEST\""]);
+        assert_eq!(command.get_program(), "/bin/sh");
+        let args: Vec<String> = command
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(args, ["-c", "printf %s \"$MESA_TEST\""]);
+        let env: std::collections::BTreeMap<String, String> = command
+            .get_envs()
+            .map(|(key, value)| {
+                (
+                    key.to_string_lossy().into_owned(),
+                    value
+                        .map(|value| value.to_string_lossy().into_owned())
+                        .unwrap_or_default(),
+                )
+            })
+            .collect();
+        assert_eq!(env.get("MESA_TEST").map(String::as_str), Some("from-plan"));
+        let output = command.output().await.expect("run");
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "from-plan");
     }
 }

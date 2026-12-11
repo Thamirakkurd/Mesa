@@ -271,12 +271,88 @@ section lands. All changes are verified statically on the phone (no local
   (`anthropic.rs:775`), and `thinking_model_gate_matches_anthropic_families`
   (`anthropic.rs:830`).
 
+- **2A.4 Async, immediately cancellable `run_command`**
+  (`crates/mesa-runtime/src/shell/launch.rs:133`, `:149`;
+  `provider/tools.rs:1164`, `:1179`, `:1261`, `:1360`;
+  `provider/tool_loop.rs:124`, `:176`, `:198`; caller
+  `generation/mod.rs:281`): `ExecPlan` gained
+  `into_std_command(&self, extra_args)` / `into_tokio_command(&self,
+  extra_args)`, each applying the plan program, `argv[1..]`, `extra_args`,
+  `env_clear()` and the `envp` split — `tools.rs::run_guest` (`:643`, kept
+  for the pilot-burst `ffmpeg` caller) now builds its command through
+  `into_std_command` (other copies are deduplicated in Section 10). The
+  new `run_command_async(call, set, workspace, token)` builds the confined
+  guest script via `into_tokio_command(&["-c", script])` with stdin null,
+  stdout/stderr piped, `kill_on_drop(true)` and a `pre_exec`
+  `libc::setpgid(0, 0)` (`// SAFETY:`-commented; `mesa-runtime` owns libc
+  FFI) so the child leads its own process group. Stdout/stderr drain
+  concurrently into bounded buffers (256 KiB per stream, beyond which
+  bytes are discarded while still draining), and a biased
+  `tokio::select!` races child exit against `token.cancelled()` and a
+  60 s deadline. On cancel/timeout — and, to sweep backgrounded
+  grandchildren, after a normal exit — the group gets
+  `killpg(SIGKILL)` (plus `start_kill` + `wait` when the leader has not
+  exited), and pipe readers are awaited for at most 200 ms before being
+  aborted with their partial captures kept: the code never waits for
+  pipe EOF, which a detached grandchild can hold open forever. Results
+  carry `[cancelled]` / `[timed out after 60s]` markers over any partial
+  output, normal exits keep the `@@MESA_EXIT` marker semantics, and the
+  set's output cap is applied exactly like `execute_builtin` does.
+  `execute_tool_calls` gained the turn's `&CancellationToken` (the
+  generation driver already held it for HTTP cancellation) and
+  `execute_one` routes builtin `run_command` to the async path after the
+  MCP-precedence check; other builtins stay on `spawn_blocking`, now
+  cheap host I/O. Tests: `into_std_command_applies_program_argv_envp_and_extra_args`
+  (`launch.rs:640`) and the tokio twin (`launch.rs:667`),
+  `async_run_command_returns_output_and_exit_codes` (`tools.rs:1989`),
+  `run_command_cancel_kills_the_whole_process_group` (`tools.rs:2020`:
+  `sleep 30 & sleep 30` records its pgid from `/proc/self/stat`, token
+  cancels, the call returns within 500 ms with `[cancelled]`, and a
+  `kill(-pgid, 0)` group probe fails afterwards), and
+  `cancelled_token_aborts_run_command_promptly` (`tool_loop.rs:619`).
+
 Sections 2B (Orchestrator) and 2C (Skills Hub / Local GGUF / Backup & UI
 dead-ends) land in the following sections.
 
 ## Checkpoint 3 — Bloat Removal, Deduplication & Performance Refactor
 
-Pending.
+- **3.1 Direct host file tools** (`crates/mesa-runtime/src/provider/tools.rs:162`,
+  `:705`, `:710`, `:787`, `:849`, `:972`, `:1004`, `:1051`, `:1078`):
+  `list_dir`, `read_file`, `write_file`, `edit_file` and `grep_search` no
+  longer spawn PRoot + base64 subprocesses per operation. `ToolWorkspace`
+  gained `host_project_dir()` (derived from `guest_cwd()` for the Direct
+  launcher, mirroring the `/workspace` bind mount otherwise), and every
+  host path goes through `confine_path` (argument validation, unchanged)
+  then `files::tree::safe_join`, which canonicalises the final path (or
+  the nearest existing ancestor for write targets) and rejects anything
+  resolving outside the canonical project root — covering `../`,
+  absolute paths and symlink escapes for reads and writes alike.
+  `list_dir` reads one host directory (sorted, `/` suffix for dirs,
+  capped at `tree::MAX_LISTING_ENTRIES`); `read_file` keeps the 1 MiB cap
+  and the existing `slice_line_range` windowing, with binary/non-UTF-8
+  content now a readable tool error instead of a lossy decode;
+  `write_file` creates parents inside the root, re-confines, then writes
+  atomically (exclusive temp file in the target directory + fsync +
+  previous-permission copy + rename); `edit_file` keeps its exact-match
+  semantics (first occurrence, or all with `replace_all`); `grep_search`
+  is a pure-Rust walk (no `regex` crate exists in the workspace, so the
+  fixed-substring contract is unchanged) skipping `.git`, `node_modules`,
+  `target`, symlinks and binary/oversized files, emitting `path:line:
+  text` up to a 500-match cap. Deleted as dead code: `read_guest_bytes`,
+  `write_guest_file` (+ `WRITE_CHUNK_BYTES`, `parent_of`) and
+  `check_resolved_inside` — zero callers remain. `run_command` alone
+  keeps PRoot (see 2A.4); its synchronous fallback in `execute_builtin`
+  is retained only for non-async callers. Tests:
+  `host_tools_reject_traversal_and_absolute_paths` (`tools.rs:1777`),
+  `host_tools_reject_symlinks_escaping_the_root_for_read_and_write`
+  (`tools.rs:1818`), `grep_search_finds_matches_and_skips_vcs_and_vendor_dirs`
+  (`tools.rs:1874`) and
+  `edit_file_replaces_first_occurrence_only_unless_replace_all`
+  (`tools.rs:1935`), alongside the pre-existing direct-launcher executor
+  tests, which now exercise the host paths. Remaining Checkpoint 3
+  items (targeted SQLite getters/delta frames, `AppModel` signal split,
+  idle writer wake-up, helper dedup, CSS/state tidy, docs alignment)
+  land in later sections.
 
 ## Checkpoint 4 — Layer 1 Automated CI Full-Daemon Torture Suite
 
@@ -329,6 +405,18 @@ Pending.
   not a char boundary (e.g. a Kurdish/Arabic first character in status
   output). Fixed with `line.get(..2).unwrap_or("")`, covered by a
   multi-byte case in the existing `status_and_log_are_parsed` test.
+- **Blocking `Command::output()` hung on backgrounded children**
+  (`crates/mesa-runtime/src/provider/tools.rs:606`, pre-fix): the old
+  `run_guest` used `std::process::Command::output()`, which waits not
+  only for the leader to exit but for pipe EOF. A guest command that
+  backgrounds a grandchild holding stdout/stderr (e.g. `sleep 30 & echo
+  done`, or any daemonising helper) therefore blocked the tool call
+  forever — the `timeout 60` wrapper covered only the `run_command`
+  tool's own script, not other `run_guest` callers, and tapping Stop
+  could not help because execution sat in a blocking `spawn_blocking`
+  call with no cancellation token. Fixed by the async `run_command`
+  path (2A.4): process-group kill plus a bounded 200 ms drain instead
+  of an EOF wait.
 
 ## Performance/Dedup diffs
 

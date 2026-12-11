@@ -1,23 +1,49 @@
-//! Workspace tool contracts, schema emission and the PRoot tool executor.
+//! Workspace tool contracts, schema emission and the tool executor.
 //!
 //! Direct API models run outside the guest, so Mesa lends them a small set
 //! of scoped tools. Read tools are always offered; write tools appear only
-//! when the set is not read-only. Every builtin runs through the configured
-//! shell launcher inside `/workspace/<project>` after pure path confinement,
-//! and every output is compacted to the set's Quota Saver byte cap.
+//! when the set is not read-only. The file tools (`list_dir`, `read_file`,
+//! `write_file`, `edit_file`, `grep_search`) run directly on the host
+//! filesystem, every path confined under the project root; only
+//! `run_command` still executes inside the PRoot guest, on an async path
+//! that races the child against the turn's cancellation token. Every output
+//! is compacted to the set's Quota Saver byte cap.
 
+use std::fs;
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::Stdio;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
-use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde_json::{json, Value};
+use tokio::io::AsyncReadExt;
+use tokio_util::sync::CancellationToken;
 
+use crate::files::tree::{safe_join, MAX_LISTING_ENTRIES};
 use crate::git::strip_exit_marker;
 use crate::shell::{build_exec_plan, LaunchOptions, ShellLauncher};
-use crate::ubuntu::cstrings_to_args;
 
-/// Cap on a file read back for an in-guest edit or one write payload (1 MiB).
+/// Cap on a file read back for an in-host edit or one write payload (1 MiB).
 const MAX_FILE_BYTES: usize = 1024 * 1024;
+
+/// Match lines collected by one `grep_search` before the walk stops.
+const MAX_GREP_MATCHES: usize = 500;
+
+/// Directory names the pure-Rust grep walk never descends into.
+const GREP_SKIP_DIRS: [&str; 3] = [".git", "node_modules", "target"];
+
+/// Deadline for one async `run_command` child (matches the old guest
+/// `timeout 60` wrapper).
+const RUN_COMMAND_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Per-stream bound on captured `run_command` output (2 × 256 KiB max).
+const RUN_OUTPUT_CAP_BYTES: usize = 256 * 1024;
+
+/// Grace for pipe readers to drain after the main child exits before their
+/// handles are aborted (background grandchildren can hold pipes open).
+const RUN_DRAIN_GRACE: Duration = Duration::from_millis(200);
 
 /// Provider wire dialect a tool schema must be shaped for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -127,6 +153,26 @@ pub struct ToolWorkspace {
 }
 
 impl ToolWorkspace {
+    /// Host project directory (`<workspace>/<project>`) backing `guest_cwd`.
+    ///
+    /// Derived from [`Self::guest_cwd`] for the Direct launcher (where the
+    /// guest cwd already is the host path); for PRoot it mirrors the bind
+    /// mount at guest `/workspace`. The host file tools confine every path
+    /// under this directory.
+    pub fn host_project_dir(&self) -> PathBuf {
+        match &self.launcher {
+            Some(ShellLauncher::Direct { .. }) => PathBuf::from(self.guest_cwd()),
+            _ => {
+                let root = self.root_path.trim().trim_matches('/');
+                if root.is_empty() {
+                    self.workspace.clone()
+                } else {
+                    self.workspace.join(root)
+                }
+            }
+        }
+    }
+
     /// Guest working directory, mirroring `workspace_ctx::guest_cwd_for`.
     pub fn guest_cwd(&self) -> String {
         let root = self.root_path.trim().trim_matches('/');
@@ -513,10 +559,13 @@ fn err(call: &ParsedToolCall, text: impl Into<String>) -> ToolResultData {
     }
 }
 
-/// Execute one builtin tool inside the guest; MCP dispatch lives in the loop.
+/// Execute one builtin tool synchronously; MCP dispatch lives in the loop.
 ///
-/// Read-only sets refuse mutating names here even if a gateway echoed a schema
-/// the model should never have seen. All file paths pass [`confine_path`].
+/// File tools run on the host filesystem; the tool loop routes `run_command`
+/// to [`run_command_async`] instead, so the synchronous `run_command` arm
+/// here is only a fallback for non-async callers. Read-only sets refuse
+/// mutating names here even if a gateway echoed a schema the model should
+/// never have seen. All file paths pass [`confine_path`] and `safe_join`.
 pub fn execute_builtin(
     call: &ParsedToolCall,
     set: &ToolSet,
@@ -569,11 +618,28 @@ fn confined_arg(
     confine_path(&workspace.guest_cwd(), raw).map_err(|reason| err(call, reason))
 }
 
-/// Run one guest script, returning its in-band exit code and combined output.
+/// Launch options shared by the synchronous guest helper and the async
+/// `run_command` path: same fixed environment, workspace bind and cwd.
+fn exec_options(workspace: &ToolWorkspace) -> LaunchOptions {
+    LaunchOptions {
+        no_seccomp: false,
+        cols: 80,
+        rows: 24,
+        workspace: Some(workspace.workspace.clone()),
+        guest_cwd: Some(workspace.guest_cwd()),
+        exec: None,
+        extra_env: workspace.extra_env.clone(),
+    }
+}
+
+/// Run one guest script synchronously, returning its in-band exit code and
+/// combined output.
 ///
-/// Mirrors `git::run_git` / `workspace_ctx`: the exec plan supplies argv and
-/// environment and the script rides the trailing `-c`, so the Direct (host
-/// test) launcher takes the same path as PRoot.
+/// Kept for the remaining blocking callers (notably the pilot burst
+/// `ffmpeg` extraction); the file tools no longer use it. The exec plan
+/// supplies argv and environment via [`crate::shell::ExecPlan::into_std_command`]
+/// and the script rides the trailing `-c`, so the Direct (host test)
+/// launcher takes the same path as PRoot.
 pub(crate) fn run_guest(
     workspace: &ToolWorkspace,
     script: &str,
@@ -582,27 +648,9 @@ pub(crate) fn run_guest(
         .launcher
         .as_ref()
         .ok_or_else(|| "guest shell launcher unavailable".to_owned())?;
-    let guest_cwd = workspace.guest_cwd();
-    let options = LaunchOptions {
-        no_seccomp: false,
-        cols: 80,
-        rows: 24,
-        workspace: Some(workspace.workspace.clone()),
-        guest_cwd: Some(guest_cwd),
-        exec: None,
-        extra_env: workspace.extra_env.clone(),
-    };
-    let plan = build_exec_plan(launcher, &options).map_err(|err| err.to_string())?;
-    let mut command = Command::new(plan.program.to_string_lossy().as_ref());
-    command.args(cstrings_to_args(&plan.argv).iter().skip(1));
-    command.arg("-c").arg(script);
-    command.env_clear();
-    for entry in &plan.envp {
-        let text = entry.to_string_lossy();
-        if let Some((key, value)) = text.split_once('=') {
-            command.env(key, value);
-        }
-    }
+    let plan = build_exec_plan(launcher, &exec_options(workspace))
+        .map_err(|err| err.to_string())?;
+    let mut command = plan.into_std_command(&["-c", script]);
     let output = command.output().map_err(|err| err.to_string())?;
     let mut combined = String::from_utf8_lossy(&output.stdout).into_owned();
     combined.push_str(&String::from_utf8_lossy(&output.stderr));
@@ -619,7 +667,20 @@ fn confined_script(workspace: &ToolWorkspace, body: &str) -> String {
     )
 }
 
+/// Tool-error text for a non-zero guest exit (detail trimmed, never empty).
+fn exit_error_text(code: Option<i32>, clean: &str) -> String {
+    let detail = clean.trim();
+    if detail.is_empty() {
+        format!("exit {}", code.unwrap_or(-1))
+    } else {
+        format!("exit {}: {}", code.unwrap_or(-1), detail)
+    }
+}
+
 /// Run a confined body and map a non-zero guest exit to a tool error.
+///
+/// Only the synchronous `run_command` fallback below still uses this; the
+/// production path is [`run_command_async`].
 fn run_checked(
     call: &ParsedToolCall,
     workspace: &ToolWorkspace,
@@ -631,59 +692,98 @@ fn run_checked(
     if code == Some(0) {
         Ok(clean)
     } else {
-        let detail = clean.trim();
-        let shown = if detail.is_empty() {
-            format!("exit {}", code.unwrap_or(-1))
-        } else {
-            format!("exit {}: {}", code.unwrap_or(-1), detail)
-        };
-        Err(err(call, shown))
+        Err(err(call, exit_error_text(code, &clean)))
     }
 }
 
-/// `list_dir`: one confined `ls -1A`.
+/// Resolve a confined relative path on the host project filesystem.
+///
+/// [`confine_path`] has already normalised the argument textually; `safe_join`
+/// then canonicalises the result (or its nearest existing ancestor for a
+/// write target) and refuses anything resolving outside the project root,
+/// which defeats symlink escapes for both reads and writes.
+fn host_path(workspace: &ToolWorkspace, rel: &str) -> Result<PathBuf, String> {
+    safe_join(&workspace.host_project_dir(), rel)
+}
+
+/// `list_dir`: immediate host entries, sorted, directories suffixed `/`.
 fn tool_list_dir(call: &ParsedToolCall, workspace: &ToolWorkspace) -> ToolResultData {
     let raw = optional_str(&call.arguments, "path").unwrap_or_default();
     let rel = match confined_arg(call, workspace, &raw) {
         Ok(rel) => rel,
         Err(result) => return result,
     };
-    if let Err(result) = check_resolved_inside(call, workspace, &rel) {
-        return result;
+    let dir = match host_path(workspace, &rel) {
+        Ok(path) => path,
+        Err(reason) => return err(call, reason),
+    };
+    let read = match fs::read_dir(&dir) {
+        Ok(read) => read,
+        Err(reason) => return err(call, format!("cannot list '{rel}': {reason}")),
+    };
+    let mut lines: Vec<String> = Vec::new();
+    for entry in read {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(reason) => return err(call, format!("cannot list '{rel}': {reason}")),
+        };
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if entry.path().is_dir() {
+            lines.push(format!("{name}/"));
+        } else {
+            lines.push(name);
+        }
     }
-    let body = format!("timeout -k 2 10 ls -1A -- {}", shell_quote(&rel));
-    match run_checked(call, workspace, &body) {
-        Ok(text) if text.trim().is_empty() => ok(call, "(empty)".to_owned()),
-        Ok(text) => ok(call, text),
-        Err(result) => result,
+    if lines.is_empty() {
+        return ok(call, "(empty)".to_owned());
     }
+    lines.sort();
+    let truncated = lines.len() > MAX_LISTING_ENTRIES;
+    lines.truncate(MAX_LISTING_ENTRIES);
+    if truncated {
+        lines.push(format!("[truncated at {MAX_LISTING_ENTRIES} entries]"));
+    }
+    ok(call, lines.join("\n"))
 }
 
-/// Refuse a confined path whose symlink resolution leaves the project.
-///
-/// Textual confinement ([`confine_path`]) cannot see a symlink inside a
-/// cloned repo pointing at e.g. `/root/.dsh/.credentials.yaml`; resolving
-/// with `readlink -f` in the guest closes that hole for read tools. When
-/// `readlink` is unavailable the check fails closed.
-fn check_resolved_inside(
+/// Read one confined host file's bytes, bounded at [`MAX_FILE_BYTES`].
+fn read_host_bytes(
     call: &ParsedToolCall,
     workspace: &ToolWorkspace,
     rel: &str,
-) -> Result<(), ToolResultData> {
-    let root = workspace.guest_cwd();
-    let body = format!(
-        "resolved=$(readlink -f -- {} 2>/dev/null) || exit 3\n\
-         case \"$resolved\" in {}|{}/*) ;; \
-         *) echo \"path resolves outside the project workspace\"; exit 3;; esac",
-        shell_quote(rel),
-        shell_quote(&root),
-        shell_quote(&root)
-    );
-    run_checked(call, workspace, &body)?;
-    Ok(())
+) -> Result<Vec<u8>, ToolResultData> {
+    let target = host_path(workspace, rel).map_err(|reason| err(call, reason))?;
+    let meta = fs::metadata(&target)
+        .map_err(|reason| err(call, format!("cannot read '{rel}': {reason}")))?;
+    if !meta.is_file() {
+        return Err(err(call, format!("'{rel}' is not a file")));
+    }
+    if meta.len() > MAX_FILE_BYTES as u64 {
+        return Err(err(call, "file exceeds the 1 MiB tool limit"));
+    }
+    let file = fs::File::open(&target)
+        .map_err(|reason| err(call, format!("cannot read '{rel}': {reason}")))?;
+    let mut bytes = Vec::new();
+    file.take((MAX_FILE_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|reason| err(call, format!("cannot read '{rel}': {reason}")))?;
+    if bytes.len() > MAX_FILE_BYTES {
+        return Err(err(call, "file exceeds the 1 MiB tool limit"));
+    }
+    Ok(bytes)
 }
 
-/// `read_file`: one confined `cat`, bounded as a whole before truncation.
+/// Decode host file bytes as UTF-8 text; binary content is a tool error the
+/// model can read and work around (the old lossy decode silently mangled it).
+fn decode_host_text(call: &ParsedToolCall, bytes: Vec<u8>) -> Result<String, ToolResultData> {
+    if bytes.contains(&0) {
+        return Err(err(call, "file is binary or not valid UTF-8 text"));
+    }
+    String::from_utf8(bytes)
+        .map_err(|_| err(call, "file is binary or not valid UTF-8 text"))
+}
+
+/// `read_file`: host read bounded as a whole before truncation.
 fn tool_read_file(call: &ParsedToolCall, workspace: &ToolWorkspace) -> ToolResultData {
     let raw = match required_str(&call.arguments, "path") {
         Ok(raw) => raw,
@@ -693,11 +793,14 @@ fn tool_read_file(call: &ParsedToolCall, workspace: &ToolWorkspace) -> ToolResul
         Ok(rel) => rel,
         Err(result) => return result,
     };
-    let bytes = match read_guest_bytes(call, workspace, &rel) {
+    let bytes = match read_host_bytes(call, workspace, &rel) {
         Ok(bytes) => bytes,
         Err(result) => return result,
     };
-    let text = String::from_utf8_lossy(&bytes).into_owned();
+    let text = match decode_host_text(call, bytes) {
+        Ok(text) => text,
+        Err(result) => return result,
+    };
     match slice_line_range(call, &text) {
         Ok(view) => ok(call, view),
         Err(result) => result,
@@ -737,35 +840,12 @@ fn slice_line_range(call: &ParsedToolCall, text: &str) -> Result<String, ToolRes
     Ok(view)
 }
 
-/// Read one confined file's exact bytes via a base64 round-trip.
+/// `grep_search`: pure-Rust recursive fixed-string search over host text.
 ///
-/// Plain `cat` through the exit-marker stripper joins lines and trims, which
-/// corrupts edits (lost trailing newline, leading blank lines, CRLF). The
-/// guest caps the stream at [`MAX_FILE_BYTES`] + 1 so callers can enforce
-/// the limit, and `base64` output survives the stripper untouched.
-fn read_guest_bytes(
-    call: &ParsedToolCall,
-    workspace: &ToolWorkspace,
-    rel: &str,
-) -> Result<Vec<u8>, ToolResultData> {
-    check_resolved_inside(call, workspace, rel)?;
-    // The whole pipeline runs under `timeout` so a FIFO or special file
-    // cannot hang the turn, and its exit code (124 on timeout) surfaces
-    // through `run_checked` instead of the last pipeline stage's status.
-    let pipeline = format!(
-        "cat -- {} | head -c {} | base64",
-        shell_quote(rel),
-        MAX_FILE_BYTES + 1
-    );
-    let body = format!("timeout -k 2 10 sh -c {}", shell_quote(&pipeline));
-    let encoded = run_checked(call, workspace, &body)?;
-    let compact: String = encoded.chars().filter(|ch| !ch.is_whitespace()).collect();
-    STANDARD
-        .decode(compact.as_bytes())
-        .map_err(|_| err(call, "guest returned undecodable file content"))
-}
-
-/// `grep_search`: fixed-string recursive grep; exit 1 means no matches.
+/// Walks the confined start path, skipping `.git`, `node_modules` and
+/// `target` directories, symlinks, binary files and files over the read
+/// cap. Matches render as `path:line: text` (project-relative), capped at
+/// [`MAX_GREP_MATCHES`]; the set's output cap compacts the result as usual.
 fn tool_grep_search(call: &ParsedToolCall, workspace: &ToolWorkspace) -> ToolResultData {
     let pattern = match required_str(&call.arguments, "pattern") {
         Ok(pattern) => pattern,
@@ -776,47 +856,120 @@ fn tool_grep_search(call: &ParsedToolCall, workspace: &ToolWorkspace) -> ToolRes
         Ok(rel) => rel,
         Err(result) => return result,
     };
-    if let Err(result) = check_resolved_inside(call, workspace, &rel) {
-        return result;
-    }
-    let body = format!(
-        "timeout -k 2 30 grep -rnF -e {} -- {}",
-        shell_quote(&pattern),
-        shell_quote(&rel)
-    );
-    let script = confined_script(workspace, &body);
-    let (code, clean) = match run_guest(workspace, &script) {
-        Ok(pair) => pair,
-        Err(reason) => return err(call, format!("guest execution failed: {reason}")),
+    let start = match host_path(workspace, &rel) {
+        Ok(path) => path,
+        Err(reason) => return err(call, reason),
     };
-    match code {
-        Some(0) => ok(call, clean),
-        Some(1) => ok(call, "(no matches)".to_owned()),
-        other => err(
-            call,
-            format!("exit {}: {}", other.unwrap_or(-1), clean.trim()),
-        ),
+    let meta = match fs::metadata(&start) {
+        Ok(meta) => meta,
+        Err(reason) => return err(call, format!("cannot search '{rel}': {reason}")),
+    };
+    let mut matches: Vec<String> = Vec::new();
+    if meta.is_file() {
+        grep_file(&start, &rel, &pattern, &mut matches);
+    } else if meta.is_dir() {
+        let prefix = if rel == "." { String::new() } else { rel.clone() };
+        grep_dir(&start, &prefix, &pattern, &mut matches, 0);
+    } else {
+        return err(call, format!("'{rel}' is not a file or directory"));
+    }
+    if matches.is_empty() {
+        ok(call, "(no matches)".to_owned())
+    } else {
+        ok(call, matches.join("\n"))
     }
 }
 
-/// Parent directory of a confined relative path (`"."` at the root).
-fn parent_of(rel: &str) -> &str {
-    match Path::new(rel).parent() {
-        Some(parent) if !parent.as_os_str().is_empty() => parent.to_str().unwrap_or("."),
-        _ => ".",
+/// Recursive grep walk; returns true once the match cap stops the walk.
+/// Entries are visited in name order so results are deterministic, and
+/// symlinks are never followed (the confined start may itself resolve
+/// through one, which `safe_join` already verified stays inside).
+fn grep_dir(
+    dir: &Path,
+    prefix: &str,
+    pattern: &str,
+    matches: &mut Vec<String>,
+    depth: usize,
+) -> bool {
+    if depth > 64 {
+        return false;
+    }
+    let mut entries: Vec<fs::DirEntry> = match fs::read_dir(dir) {
+        Ok(read) => read.filter_map(Result::ok).collect(),
+        Err(_) => return false,
+    };
+    entries.sort_by_key(|entry| entry.file_name());
+    for entry in entries {
+        if matches.len() >= MAX_GREP_MATCHES {
+            return true;
+        }
+        let file_type = match entry.file_type() {
+            Ok(file_type) => file_type,
+            Err(_) => continue,
+        };
+        if file_type.is_symlink() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let rel_path = if prefix.is_empty() {
+            name.clone()
+        } else {
+            format!("{prefix}/{name}")
+        };
+        if file_type.is_dir() {
+            if GREP_SKIP_DIRS.contains(&name.as_str()) {
+                continue;
+            }
+            if grep_dir(&entry.path(), &rel_path, pattern, matches, depth + 1) {
+                return true;
+            }
+        } else if file_type.is_file() {
+            grep_file(&entry.path(), &rel_path, pattern, matches);
+        }
+    }
+    false
+}
+
+/// Search one host file line by line, appending `path:line: text` matches
+/// until the cap. Binary (NUL-bearing or non-UTF-8) and oversized files are
+/// skipped silently, mirroring `grep` refusing to treat them as text.
+fn grep_file(path: &Path, rel_path: &str, pattern: &str, matches: &mut Vec<String>) {
+    let meta = match fs::metadata(path) {
+        Ok(meta) => meta,
+        Err(_) => return,
+    };
+    if !meta.is_file() || meta.len() > MAX_FILE_BYTES as u64 {
+        return;
+    }
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(_) => return,
+    };
+    if bytes.contains(&0) {
+        return;
+    }
+    let text = match String::from_utf8(bytes) {
+        Ok(text) => text,
+        Err(_) => return,
+    };
+    for (index, line) in text.lines().enumerate() {
+        if line.contains(pattern) {
+            matches.push(format!("{rel_path}:{}: {line}", index + 1));
+            if matches.len() >= MAX_GREP_MATCHES {
+                return;
+            }
+        }
     }
 }
 
-/// Per-command raw chunk for [`write_guest_file`] (24 KiB of file bytes).
-const WRITE_CHUNK_BYTES: usize = 24 * 1024;
-
-/// Write bytes to one confined guest file via chunked base64 payloads.
+/// Write bytes to one confined host file atomically (temp file + rename).
 ///
-/// One `-c` argument is capped near 128 KiB (`MAX_ARG_STRLEN`), so a whole
-/// 1 MiB payload in a single script would fail with "Argument list too
-/// long". Writing in 24 KiB chunks (the first truncates, the rest append)
-/// keeps every script far below the cap; parents are created in the guest.
-fn write_guest_file(
+/// Parents are created inside the project root, then the target is
+/// re-confined through `safe_join` so a pre-planted symlink component can
+/// never redirect the write. The temp file lives in the target directory,
+/// is created exclusively, fsynced, given the previous file's permissions
+/// when it had any, and renamed over the target.
+fn write_host_file(
     call: &ParsedToolCall,
     workspace: &ToolWorkspace,
     rel: &str,
@@ -825,31 +978,76 @@ fn write_guest_file(
     if bytes.len() > MAX_FILE_BYTES {
         return Err(err(call, "content exceeds the 1 MiB tool limit"));
     }
-    let parent = parent_of(rel);
-    let mkdir = format!("mkdir -p {}", shell_quote(parent));
-    run_checked(call, workspace, &mkdir)?;
-    // Parents now exist, so symlink resolution is meaningful: refuse to
-    // write through a symlink (file or parent dir) leaving the project.
-    check_resolved_inside(call, workspace, rel)?;
-    if bytes.is_empty() {
-        let truncate = format!(": > {}", shell_quote(rel));
-        run_checked(call, workspace, &truncate)?;
-        return Ok(());
+    let root = workspace.host_project_dir();
+    fs::create_dir_all(&root)
+        .map_err(|reason| err(call, format!("cannot create project folder: {reason}")))?;
+    let target = host_path(workspace, rel).map_err(|reason| err(call, reason))?;
+    if target.is_dir() {
+        return Err(err(call, "path is a directory"));
     }
-    for (index, chunk) in bytes.chunks(WRITE_CHUNK_BYTES).enumerate() {
-        let op = if index == 0 { ">" } else { ">>" };
-        let body = format!(
-            "printf %s {} | base64 -d {} {}",
-            shell_quote(&STANDARD.encode(chunk)),
-            op,
-            shell_quote(rel)
-        );
-        run_checked(call, workspace, &body)?;
+    if let Some(parent) = target.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|reason| err(call, format!("cannot create folder for '{rel}': {reason}")))?;
     }
+    let target = host_path(workspace, rel).map_err(|reason| err(call, reason))?;
+    if target.is_dir() {
+        return Err(err(call, "path is a directory"));
+    }
+    write_atomic(&target, bytes)
+        .map_err(|reason| err(call, format!("cannot write '{rel}': {reason}")))?;
     Ok(())
 }
 
-/// `write_file`: confined base64 write.
+/// Temp-file-plus-rename write; see [`write_host_file`] for the confinement
+/// contract. Retries exclusively-created temp names a few times so a stale
+/// temp from a crashed write can never block a later one.
+fn write_atomic(target: &Path, bytes: &[u8]) -> io::Result<()> {
+    static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+    let missing = || io::Error::new(io::ErrorKind::InvalidInput, "target has no parent");
+    let dir = target.parent().ok_or_else(missing)?;
+    let name = target
+        .file_name()
+        .ok_or_else(missing)?
+        .to_string_lossy()
+        .into_owned();
+    let mut last_err: Option<io::Error> = None;
+    for _ in 0..16 {
+        let temp = dir.join(format!(
+            ".{name}.mesa-tmp-{}-{}",
+            std::process::id(),
+            SEQUENCE.fetch_add(1, Ordering::Relaxed)
+        ));
+        let mut file = match fs::OpenOptions::new().write(true).create_new(true).open(&temp) {
+            Ok(file) => file,
+            Err(reason) if reason.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(reason) => return Err(reason),
+        };
+        let written = file.write_all(bytes).and_then(|_| file.sync_all());
+        drop(file);
+        if let Err(reason) = written {
+            let _ = fs::remove_file(&temp);
+            return Err(reason);
+        }
+        if let Ok(meta) = fs::metadata(target) {
+            let _ = fs::set_permissions(&temp, meta.permissions());
+        }
+        match fs::rename(&temp, target) {
+            Ok(()) => return Ok(()),
+            Err(reason) => {
+                last_err = Some(reason);
+                let _ = fs::remove_file(&temp);
+            }
+        }
+    }
+    Err(last_err.unwrap_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "could not create a temporary file",
+        )
+    }))
+}
+
+/// `write_file`: confined atomic host write.
 fn tool_write_file(call: &ParsedToolCall, workspace: &ToolWorkspace) -> ToolResultData {
     let path = match required_str(&call.arguments, "path") {
         Ok(path) => path,
@@ -866,13 +1064,17 @@ fn tool_write_file(call: &ParsedToolCall, workspace: &ToolWorkspace) -> ToolResu
     if rel == "." {
         return err(call, "path is a directory");
     }
-    match write_guest_file(call, workspace, &rel, content.as_bytes()) {
+    match write_host_file(call, workspace, &rel, content.as_bytes()) {
         Ok(()) => ok(call, format!("wrote {rel} ({} bytes)", content.len())),
         Err(result) => result,
     }
 }
 
-/// `edit_file`: guest read, exact Rust replacement, guest rewrite.
+/// `edit_file`: host read, exact Rust replacement, host rewrite.
+///
+/// Replacement semantics are unchanged from the guest implementation: an
+/// exact `old_string` match is required, `replace_all` rewrites every
+/// occurrence, otherwise only the first occurrence is replaced.
 fn tool_edit_file(call: &ParsedToolCall, workspace: &ToolWorkspace) -> ToolResultData {
     let path = match required_str(&call.arguments, "path") {
         Ok(path) => path,
@@ -893,16 +1095,13 @@ fn tool_edit_file(call: &ParsedToolCall, workspace: &ToolWorkspace) -> ToolResul
         Ok(rel) => rel,
         Err(result) => return result,
     };
-    let original_bytes = match read_guest_bytes(call, workspace, &rel) {
+    let original_bytes = match read_host_bytes(call, workspace, &rel) {
         Ok(bytes) => bytes,
         Err(result) => return result,
     };
-    if original_bytes.len() > MAX_FILE_BYTES {
-        return err(call, "file exceeds the 1 MiB tool limit");
-    }
-    let original = match String::from_utf8(original_bytes) {
+    let original = match decode_host_text(call, original_bytes) {
         Ok(text) => text,
-        Err(_) => return err(call, "file is not valid UTF-8 text"),
+        Err(result) => return result,
     };
     let replace_all = call
         .arguments
@@ -920,17 +1119,17 @@ fn tool_edit_file(call: &ParsedToolCall, workspace: &ToolWorkspace) -> ToolResul
             None => return err(call, format!("old_string not found in {rel}")),
         }
     };
-    match write_guest_file(call, workspace, &rel, edited.as_bytes()) {
+    match write_host_file(call, workspace, &rel, edited.as_bytes()) {
         Ok(()) => ok(call, format!("edited {rel}")),
         Err(result) => result,
     }
 }
 
-/// `run_command`: bounded guest shell at the project root.
-///
-/// The script `cd`s into the confined root first; a `timeout` wrapper keeps a
-/// wedged command from consuming the whole turn. This tool is never offered
-/// in read-only mode and the executor refuses it there as well.
+/// `run_command` (synchronous fallback): bounded guest shell at the project
+/// root, kept for non-async callers of [`execute_builtin`]. The tool loop
+/// never reaches this arm — it routes `run_command` to
+/// [`run_command_async`], which is immediately cancellable. This tool is
+/// never offered in read-only mode and both executors refuse it there.
 fn tool_run_command(call: &ParsedToolCall, workspace: &ToolWorkspace) -> ToolResultData {
     let command = match required_str(&call.arguments, "command") {
         Ok(command) => command,
@@ -946,16 +1145,239 @@ fn tool_run_command(call: &ParsedToolCall, workspace: &ToolWorkspace) -> ToolRes
     }
 }
 
+/// How one async `run_command` child finished.
+enum RunOutcome {
+    /// Main child exited; the exit-marker code in the output decides the
+    /// tool result, and any background grandchildren are swept afterwards.
+    Completed,
+    /// Spawning or waiting failed before a status was available.
+    Failed(String),
+    /// The turn's cancellation token fired (user tapped Stop).
+    Cancelled,
+    /// The 60 s deadline fired.
+    TimedOut,
+}
+
+/// `run_command` on the async path: PRoot child raced against the turn
+/// token and a 60 s deadline, so Stop aborts within ~500 ms with no
+/// orphaned grandchildren (the whole process group is SIGKILLed).
+pub async fn run_command_async(
+    call: &ParsedToolCall,
+    set: &ToolSet,
+    workspace: Option<&ToolWorkspace>,
+    token: &CancellationToken,
+) -> ToolResultData {
+    let result = run_command_guarded(call, set, workspace, token).await;
+    ToolResultData {
+        content: cap_output(&result.content, set.tool_output_cap_bytes),
+        ..result
+    }
+}
+
+/// Validate arguments/workspace, spawn the confined guest command in its
+/// own process group, and collect its bounded output.
+async fn run_command_guarded(
+    call: &ParsedToolCall,
+    set: &ToolSet,
+    workspace: Option<&ToolWorkspace>,
+    token: &CancellationToken,
+) -> ToolResultData {
+    if set.read_only && is_mutating_tool(&call.name) {
+        return err(
+            call,
+            format!("tool '{}' is unavailable in read-only mode", call.name),
+        );
+    }
+    let Some(workspace) = workspace else {
+        return err(
+            call,
+            "no project workspace is attached in this chat (guest PRoot unavailable)",
+        );
+    };
+    let command_text = match required_str(&call.arguments, "command") {
+        Ok(command) => command,
+        Err(reason) => return err(call, reason),
+    };
+    if command_text.trim().is_empty() {
+        return err(call, "command must not be empty");
+    }
+    let mut tokio_command = match build_run_command(workspace, &command_text) {
+        Ok(command) => command,
+        Err(reason) => return err(call, format!("guest execution failed: {reason}")),
+    };
+    let mut child = match tokio_command.spawn() {
+        Ok(child) => child,
+        Err(reason) => return err(call, format!("guest execution failed: {reason}")),
+    };
+    let pgid = child
+        .id()
+        .and_then(|id| i32::try_from(id).ok())
+        .unwrap_or(-1);
+    let out_buf = Arc::new(Mutex::new(Vec::new()));
+    let err_buf = Arc::new(Mutex::new(Vec::new()));
+    let out_task = spawn_drain(child.stdout.take(), out_buf.clone());
+    let err_task = spawn_drain(child.stderr.take(), err_buf.clone());
+    let outcome = tokio::select! {
+        biased;
+        _ = token.cancelled() => RunOutcome::Cancelled,
+        _ = tokio::time::sleep(RUN_COMMAND_TIMEOUT) => RunOutcome::TimedOut,
+        waited = child.wait() => match waited {
+            Ok(_) => RunOutcome::Completed,
+            Err(reason) => RunOutcome::Failed(reason.to_string()),
+        },
+    };
+    kill_process_group(pgid);
+    if !matches!(outcome, RunOutcome::Completed) {
+        let _ = child.start_kill();
+        let _ = child.wait().await;
+    }
+    let (stdout, stderr) = collect_drain(out_buf, out_task, err_buf, err_task).await;
+    let mut combined = String::from_utf8_lossy(&stdout).into_owned();
+    combined.push_str(&String::from_utf8_lossy(&stderr));
+    let (clean, code) = strip_exit_marker(&combined);
+    match outcome {
+        RunOutcome::Completed if code == Some(0) => ok(call, clean),
+        RunOutcome::Completed => err(call, exit_error_text(code, &clean)),
+        RunOutcome::Failed(reason) => err(call, format!("guest execution failed: {reason}")),
+        RunOutcome::Cancelled => err(call, marked_text("[cancelled]", &clean)),
+        RunOutcome::TimedOut => err(call, marked_text("[timed out after 60s]", &clean)),
+    }
+}
+
+/// `[marker]` prefix line plus any partial output captured before the kill.
+fn marked_text(marker: &str, clean: &str) -> String {
+    if clean.is_empty() {
+        marker.to_owned()
+    } else {
+        format!("{marker}\n{clean}")
+    }
+}
+
+/// Build the confined guest command for `run_command`: the exec-plan argv
+/// plus `-c <script>` (cd + exit marker around an inner `sh -c`), stdin
+/// closed, stdout/stderr piped, killed on drop, and — via `pre_exec` —
+/// placed in its own process group so cancellation can `killpg` the whole
+/// tree instead of only the shell leader.
+fn build_run_command(
+    workspace: &ToolWorkspace,
+    command: &str,
+) -> Result<tokio::process::Command, String> {
+    let launcher = workspace
+        .launcher
+        .as_ref()
+        .ok_or_else(|| "guest shell launcher unavailable".to_owned())?;
+    let plan = build_exec_plan(launcher, &exec_options(workspace))
+        .map_err(|err| err.to_string())?;
+    let body = format!("sh -c {}", shell_quote(command));
+    let script = confined_script(workspace, &body);
+    let mut tokio_command = plan.into_tokio_command(&["-c", &script]);
+    tokio_command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    // SAFETY: `pre_exec` runs this closure in the forked child before exec.
+    // `setpgid(0, 0)` is async-signal-safe, takes only scalar arguments and
+    // allocates nothing, so it is safe to call there; its result is ignored
+    // because `kill_on_drop` plus `start_kill` still cover a failure.
+    unsafe {
+        tokio_command.pre_exec(|| {
+            libc::setpgid(0, 0);
+            Ok(())
+        });
+    }
+    Ok(tokio_command)
+}
+
+/// Spawn one bounded pipe-drain task over a taken child pipe (a missing
+/// pipe — impossible with `Stdio::piped` — drains an empty stream instead).
+fn spawn_drain(
+    pipe: Option<impl tokio::io::AsyncRead + Unpin + Send + 'static>,
+    buf: Arc<Mutex<Vec<u8>>>,
+) -> tokio::task::JoinHandle<()> {
+    match pipe {
+        Some(pipe) => tokio::spawn(drain_bounded(pipe, buf, RUN_OUTPUT_CAP_BYTES)),
+        None => tokio::spawn(drain_bounded(tokio::io::empty(), buf, RUN_OUTPUT_CAP_BYTES)),
+    }
+}
+
+/// Drain one pipe to EOF into a shared bounded buffer, discarding past the
+/// cap so a chatty child can never block on a full pipe or exhaust memory.
+async fn drain_bounded<R>(mut reader: R, buf: Arc<Mutex<Vec<u8>>>, cap: usize)
+where
+    R: tokio::io::AsyncRead + Unpin + Send + 'static,
+{
+    let mut chunk = [0u8; 8192];
+    loop {
+        match reader.read(&mut chunk).await {
+            Ok(0) => break,
+            Ok(count) => {
+                if let Ok(mut held) = buf.lock() {
+                    if held.len() < cap {
+                        let take = (cap - held.len()).min(count);
+                        held.extend_from_slice(&chunk[..take]);
+                    }
+                }
+            }
+            Err(_) => break,
+        }
+    }
+}
+
+/// Wait at most [`RUN_DRAIN_GRACE`] for both pipe readers, then abort them
+/// and take whatever was captured. The main child has already exited (and
+/// its group been killed) by the time this runs, so a reader still alive
+/// past the grace is being held open by a detached grandchild — waiting
+/// for its EOF would hang the turn forever.
+async fn collect_drain(
+    out_buf: Arc<Mutex<Vec<u8>>>,
+    out_task: tokio::task::JoinHandle<()>,
+    err_buf: Arc<Mutex<Vec<u8>>>,
+    err_task: tokio::task::JoinHandle<()>,
+) -> (Vec<u8>, Vec<u8>) {
+    let out_abort = out_task.abort_handle();
+    let err_abort = err_task.abort_handle();
+    let both = async move {
+        let _ = out_task.await;
+        let _ = err_task.await;
+    };
+    if tokio::time::timeout(RUN_DRAIN_GRACE, both).await.is_err() {
+        out_abort.abort();
+        err_abort.abort();
+    }
+    (take_buffer(&out_buf), take_buffer(&err_buf))
+}
+
+/// Move the captured bytes out of one drain buffer (empty if poisoned).
+fn take_buffer(buf: &Arc<Mutex<Vec<u8>>>) -> Vec<u8> {
+    buf.lock()
+        .map(|mut held| std::mem::take(&mut *held))
+        .unwrap_or_default()
+}
+
+/// SIGKILL a spawned child's whole process group (best effort; an already
+/// empty group simply errors and is ignored).
+fn kill_process_group(pgid: i32) {
+    if pgid > 0 {
+        // SAFETY: `pgid` is the spawned child's pid, which `pre_exec`
+        // made its own process-group id; `killpg` takes scalars only.
+        unsafe {
+            libc::killpg(pgid, libc::SIGKILL);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;
     use std::path::PathBuf;
 
     use serde_json::{json, Value};
+    use tokio_util::sync::CancellationToken;
 
     use super::{
-        confine_path, execute_builtin, is_mutating_tool, tool_schemas, Dialect, McpToolDef,
-        ParsedToolCall, ToolSet, ToolWorkspace,
+        confine_path, execute_builtin, is_mutating_tool, run_command_async, tool_schemas, Dialect,
+        McpToolDef, ParsedToolCall, ToolSet, ToolWorkspace,
     };
     use crate::shell::ShellLauncher;
 
@@ -1349,5 +1771,312 @@ mod tests {
             assert!(escaped.is_error, "{}", escaped.content);
             assert!(escaped.content.contains("outside"), "{}", escaped.content);
         }
+    }
+
+    #[test]
+    fn host_tools_reject_traversal_and_absolute_paths() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let project = dir.path().join("proj");
+        fs::create_dir_all(&project).expect("project");
+        let workspace = direct_workspace(dir.path());
+        let set = ToolSet::writable();
+
+        for arguments in [
+            json!({ "path": "../evil.txt", "content": "x" }),
+            json!({ "path": "/etc/mesa-evil.txt", "content": "x" }),
+            json!({ "path": "notes/../../evil.txt", "content": "x" }),
+        ] {
+            let written = execute_builtin(
+                &call("write_file", arguments.clone()),
+                &set,
+                Some(&workspace),
+            );
+            assert!(written.is_error, "{arguments}: {}", written.content);
+        }
+        assert!(!dir.path().join("evil.txt").exists());
+
+        let listed = execute_builtin(
+            &call("list_dir", json!({ "path": "../" })),
+            &set,
+            Some(&workspace),
+        );
+        assert!(listed.is_error, "{}", listed.content);
+
+        let edited = execute_builtin(
+            &call(
+                "edit_file",
+                json!({ "path": "../evil.txt", "old_string": "a", "new_string": "b" }),
+            ),
+            &set,
+            Some(&workspace),
+        );
+        assert!(edited.is_error, "{}", edited.content);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn host_tools_reject_symlinks_escaping_the_root_for_read_and_write() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let project = dir.path().join("proj");
+        let outside_dir = dir.path().join("outside-dir");
+        fs::create_dir_all(&project).expect("project");
+        fs::create_dir_all(&outside_dir).expect("outside dir");
+        let outside_file = dir.path().join("outside.txt");
+        fs::write(&outside_file, "secret").expect("outside file");
+        fs::write(outside_dir.join("secret.txt"), "secret").expect("outside seed");
+        std::os::unix::fs::symlink(&outside_file, project.join("link.txt")).expect("file link");
+        std::os::unix::fs::symlink(&outside_dir, project.join("linkdir")).expect("dir link");
+        let workspace = direct_workspace(dir.path());
+        let set = ToolSet::writable();
+
+        let read = execute_builtin(
+            &call("read_file", json!({ "path": "link.txt" })),
+            &set,
+            Some(&workspace),
+        );
+        assert!(read.is_error, "{}", read.content);
+        assert!(read.content.contains("outside"), "{}", read.content);
+
+        let written = execute_builtin(
+            &call(
+                "write_file",
+                json!({ "path": "link.txt", "content": "pwned" }),
+            ),
+            &set,
+            Some(&workspace),
+        );
+        assert!(written.is_error, "{}", written.content);
+        assert_eq!(
+            fs::read_to_string(&outside_file).expect("outside untouched"),
+            "secret"
+        );
+
+        let nested = execute_builtin(
+            &call(
+                "write_file",
+                json!({ "path": "linkdir/new.txt", "content": "pwned" }),
+            ),
+            &set,
+            Some(&workspace),
+        );
+        assert!(nested.is_error, "{}", nested.content);
+        assert!(!outside_dir.join("new.txt").exists());
+
+        let nested_read = execute_builtin(
+            &call("read_file", json!({ "path": "linkdir/secret.txt" })),
+            &set,
+            Some(&workspace),
+        );
+        assert!(nested_read.is_error, "{}", nested_read.content);
+    }
+
+    #[test]
+    fn grep_search_finds_matches_and_skips_vcs_and_vendor_dirs() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let project = dir.path().join("proj");
+        fs::create_dir_all(project.join("src")).expect("src");
+        fs::create_dir_all(project.join(".git")).expect("git");
+        fs::create_dir_all(project.join("node_modules/pkg")).expect("vendor");
+        fs::create_dir_all(project.join("target")).expect("target");
+        fs::write(project.join("src/main.rs"), "fn needle() {}\n").expect("seed src");
+        fs::write(project.join("notes.txt"), "a needle here\nsecond line\n").expect("seed");
+        fs::write(project.join(".git/config"), "needle in git\n").expect("seed git");
+        fs::write(project.join("node_modules/pkg/index.js"), "needle vendor\n").expect("v");
+        fs::write(project.join("target/build.rs"), "needle build\n").expect("seed target");
+        let mut blob = vec![0u8];
+        blob.extend_from_slice(b"needle in binary\n");
+        fs::write(project.join("blob.bin"), blob).expect("seed blob");
+        let workspace = direct_workspace(dir.path());
+        let set = ToolSet::read_only();
+
+        let grep = execute_builtin(
+            &call("grep_search", json!({ "pattern": "needle" })),
+            &set,
+            Some(&workspace),
+        );
+        assert!(!grep.is_error, "{}", grep.content);
+        assert!(
+            grep.content.contains("src/main.rs:1: fn needle() {}"),
+            "{}",
+            grep.content
+        );
+        assert!(
+            grep.content.contains("notes.txt:1: a needle here"),
+            "{}",
+            grep.content
+        );
+        assert!(!grep.content.contains(".git"), "{}", grep.content);
+        assert!(!grep.content.contains("node_modules"), "{}", grep.content);
+        assert!(!grep.content.contains("target/"), "{}", grep.content);
+        assert!(!grep.content.contains("blob.bin"), "{}", grep.content);
+
+        let scoped = execute_builtin(
+            &call(
+                "grep_search",
+                json!({ "pattern": "needle", "path": "notes.txt" }),
+            ),
+            &set,
+            Some(&workspace),
+        );
+        assert!(!scoped.is_error, "{}", scoped.content);
+        assert!(scoped.content.contains("notes.txt"), "{}", scoped.content);
+        assert!(!scoped.content.contains("main.rs"), "{}", scoped.content);
+
+        let none = execute_builtin(
+            &call("grep_search", json!({ "pattern": "absent-token-xyz" })),
+            &set,
+            Some(&workspace),
+        );
+        assert!(!none.is_error, "{}", none.content);
+        assert_eq!(none.content, "(no matches)");
+    }
+
+    #[test]
+    fn edit_file_replaces_first_occurrence_only_unless_replace_all() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let project = dir.path().join("proj");
+        fs::create_dir_all(&project).expect("project");
+        fs::write(project.join("tok.txt"), "tok tok tok\n").expect("seed");
+        let workspace = direct_workspace(dir.path());
+        let set = ToolSet::writable();
+
+        let first = execute_builtin(
+            &call(
+                "edit_file",
+                json!({ "path": "tok.txt", "old_string": "tok", "new_string": "rep" }),
+            ),
+            &set,
+            Some(&workspace),
+        );
+        assert!(!first.is_error, "{}", first.content);
+        assert_eq!(
+            fs::read_to_string(project.join("tok.txt")).expect("after first"),
+            "rep tok tok\n"
+        );
+
+        let all = execute_builtin(
+            &call(
+                "edit_file",
+                json!({
+                    "path": "tok.txt",
+                    "old_string": "tok",
+                    "new_string": "rep",
+                    "replace_all": true,
+                }),
+            ),
+            &set,
+            Some(&workspace),
+        );
+        assert!(!all.is_error, "{}", all.content);
+        assert_eq!(
+            fs::read_to_string(project.join("tok.txt")).expect("after all"),
+            "rep rep rep\n"
+        );
+
+        let missing = execute_builtin(
+            &call(
+                "edit_file",
+                json!({ "path": "tok.txt", "old_string": "absent", "new_string": "x" }),
+            ),
+            &set,
+            Some(&workspace),
+        );
+        assert!(missing.is_error, "{}", missing.content);
+        assert!(missing.content.contains("not found"), "{}", missing.content);
+    }
+
+    #[tokio::test]
+    async fn async_run_command_returns_output_and_exit_codes() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let project = dir.path().join("proj");
+        fs::create_dir_all(&project).expect("project");
+        let workspace = direct_workspace(dir.path());
+        let set = ToolSet::writable();
+
+        let ran = run_command_async(
+            &call("run_command", json!({ "command": "echo hello-async" })),
+            &set,
+            Some(&workspace),
+            &CancellationToken::new(),
+        )
+        .await;
+        assert!(!ran.is_error, "{}", ran.content);
+        assert!(ran.content.contains("hello-async"), "{}", ran.content);
+
+        let failed = run_command_async(
+            &call("run_command", json!({ "command": "echo oops; exit 3" })),
+            &set,
+            Some(&workspace),
+            &CancellationToken::new(),
+        )
+        .await;
+        assert!(failed.is_error, "{}", failed.content);
+        assert!(failed.content.contains("exit 3"), "{}", failed.content);
+        assert!(failed.content.contains("oops"), "{}", failed.content);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn run_command_cancel_kills_the_whole_process_group() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let project = dir.path().join("proj");
+        fs::create_dir_all(&project).expect("project");
+        let workspace = direct_workspace(dir.path());
+        let token = CancellationToken::new();
+        let call = call(
+            "run_command",
+            json!({
+                "command": "read -r _a _b _c _d pgrp _f < /proc/self/stat; \
+                            printf %s \"$pgrp\" > pgid.txt; sleep 30 & sleep 30",
+            }),
+        );
+        let fut = run_command_async(&call, &ToolSet::writable(), Some(&workspace), &token);
+        tokio::pin!(fut);
+        let pgid_path = project.join("pgid.txt");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            if pgid_path.exists() {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "run_command child never started"
+            );
+            tokio::select! {
+                biased;
+                done = &mut fut => panic!("run_command finished before cancel: {done:?}"),
+                _ = tokio::time::sleep(std::time::Duration::from_millis(10)) => {}
+            }
+        }
+        let pgid: i32 = fs::read_to_string(&pgid_path)
+            .expect("pgid file")
+            .trim()
+            .parse()
+            .expect("pgid is numeric");
+        token.cancel();
+        let result = tokio::time::timeout(std::time::Duration::from_millis(500), &mut fut)
+            .await
+            .expect("cancelled run_command must return within 500 ms");
+        assert!(result.is_error, "{}", result.content);
+        assert!(
+            result.content.contains("[cancelled]"),
+            "{}",
+            result.content
+        );
+        // The whole group (leader, inner shell and both sleeps) is gone:
+        // a group existence probe fails. Poll briefly for init to reap
+        // orphans before asserting.
+        let mut dead = false;
+        for _ in 0..100 {
+            // SAFETY: `kill` with scalar args only; -1/ESRCH means the
+            // process group no longer exists.
+            let probe = unsafe { libc::kill(-pgid, 0) };
+            if probe == -1 {
+                dead = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert!(dead, "process group {pgid} still alive after cancel");
     }
 }

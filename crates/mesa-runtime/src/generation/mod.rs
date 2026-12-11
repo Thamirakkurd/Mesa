@@ -278,7 +278,15 @@ async fn stream(
             message_id: message_id.to_owned(),
             kind: GenEventKind::IterationText(collected.text.clone()),
         });
-        let results = execute_tool_calls(&calls, &set, tool_workspace, pilot, &mut on_delta).await;
+        let results = execute_tool_calls(
+            &calls,
+            &set,
+            tool_workspace,
+            pilot,
+            token,
+            &mut on_delta,
+        )
+        .await;
         append_tool_turns(
             &mut current.turns,
             &collected.text,
