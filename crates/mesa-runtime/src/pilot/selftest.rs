@@ -123,10 +123,15 @@ async fn launch_settings_step(service: &PilotService, call: &PilotCall) -> Resul
 
 /// Step 5: capture a screenshot while Mesa is backgrounded, through the
 /// same serialized capture path as the `screenshot` tool.
+///
+/// The [`CaptureGuard`](super::CaptureGuard) shows the pill again when
+/// dropped, so a budget timeout discarding this future mid-capture
+/// cannot strand the overlay hidden.
 async fn bg_screenshot_step(service: &PilotService, call: &PilotCall) -> Result<String, String> {
     service.begin_capture().await;
+    let guard = service.capture_guard();
     let shot = vision::capture_screenshot(service, call, None, None, None).await;
-    service.end_capture();
+    drop(guard);
     let shot = shot?;
     let bytes = std::fs::metadata(&shot.staged_path)
         .map(|meta| meta.len())

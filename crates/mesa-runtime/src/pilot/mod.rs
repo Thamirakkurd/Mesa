@@ -25,7 +25,7 @@ pub mod vision;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use mesa_proto::ShizukuStatus;
 use tokio_util::sync::CancellationToken;
@@ -55,6 +55,34 @@ const RETURN_LOCK_WAIT: Duration = Duration::from_millis(1500);
 /// `return_to_mesa` after cancelling the holder: how long it then waits
 /// for the lock before falling back to a fresh per-call runner.
 const RETURN_LOCK_WAIT_AFTER_STOP: Duration = Duration::from_secs(3);
+/// Cap on the share of the `return_to_mesa` budget reserved for the
+/// fresh per-call fallback attempt (see [`return_budgets`]).
+const RETURN_FALLBACK_RESERVE_CAP: Duration = Duration::from_secs(4);
+/// How long a failed warm-up suppresses further warm attempts from
+/// tool calls: with Shizuku down, each attempt costs full handshake
+/// timeouts, so retries wait out this window. Explicit `warm_up`
+/// calls (Check Shizuku, the self-test) always retry immediately.
+const WARM_FAILURE_BACKOFF: Duration = Duration::from_secs(30);
+
+/// Phase budgets for one priority `return_to_mesa` call, scaled to the
+/// caller's whole timeout so the phases always fit inside it: the two
+/// lock waits are the old fixed caps scaled down to eighths/quarters
+/// of small budgets, and the fallback keeps a reserved share instead
+/// of whatever scraps the lock waits left behind.
+struct ReturnBudgets {
+    lock_wait: Duration,
+    lock_wait_after_stop: Duration,
+    fallback_reserve: Duration,
+}
+
+/// Split `timeout` into the [`ReturnBudgets`] phases.
+fn return_budgets(timeout: Duration) -> ReturnBudgets {
+    ReturnBudgets {
+        lock_wait: (timeout / 8).min(RETURN_LOCK_WAIT),
+        lock_wait_after_stop: (timeout / 4).min(RETURN_LOCK_WAIT_AFTER_STOP),
+        fallback_reserve: (timeout / 4).min(RETURN_FALLBACK_RESERVE_CAP),
+    }
+}
 
 /// App-private state for the Android host automation plane.
 pub struct PilotService {
@@ -76,6 +104,10 @@ pub struct PilotService {
     warmed: AtomicBool,
     /// `uid` proven by the successful warm-up (valid once `warmed`).
     warmed_uid: AtomicU32,
+    /// When the last warm-up attempt failed; tool-call warming backs
+    /// off for [`WARM_FAILURE_BACKOFF`] after it (see
+    /// [`Self::ensure_warmed`]).
+    warm_failed_at: Mutex<Option<Instant>>,
     /// Latest parsed `ui_snapshot`, used to resolve `tap(ref_id)`.
     snapshot: Mutex<Option<Vec<UiElement>>>,
     status: Mutex<ShizukuStatus>,
@@ -113,6 +145,18 @@ pub struct PilotService {
     /// path. The session consumes only its own turn's record at
     /// finalize, so concurrent turns cannot steal each other's return.
     left_mesa: Mutex<LeftMesaState>,
+}
+
+/// [`PilotService::capture_guard`] handle: dropping it shows the
+/// overlay pill again, even on future-drop paths.
+pub struct CaptureGuard<'a> {
+    service: &'a PilotService,
+}
+
+impl Drop for CaptureGuard<'_> {
+    fn drop(&mut self) {
+        self.service.end_capture();
+    }
 }
 
 /// Left-Mesa records awaiting consumption by their owning turn.
@@ -168,6 +212,7 @@ impl PilotService {
             active_calls: AtomicU32::new(0),
             warmed: AtomicBool::new(false),
             warmed_uid: AtomicU32::new(0),
+            warm_failed_at: Mutex::new(None),
             snapshot: Mutex::new(None),
             status: Mutex::new(status),
             github_token: Mutex::new(String::new()),
@@ -494,7 +539,7 @@ impl PilotService {
             return Err("mesa-pilot return_to_mesa skipped: Shizuku is not connected".to_owned());
         }
         let command = apps::return_to_mesa_command(&self.app_id());
-        let priority = self.return_priority(&command, timeout);
+        let priority = self.return_priority(&command, timeout, Instant::now());
         tokio::time::timeout(timeout, priority).await.map_err(|_| {
             format!(
                 "mesa-pilot return_to_mesa timed out after {}ms",
@@ -505,18 +550,28 @@ impl PilotService {
 
     /// The priority claim behind [`Self::return_to_mesa`], without the
     /// outer whole-call deadline (the caller applies it).
+    ///
+    /// Every phase draws from the one caller budget, scaled by
+    /// [`return_budgets`]: the lock waits shrink for small budgets,
+    /// the primary attempt gets what remains after reserving the
+    /// fallback's share, and the fallback runs on the reserve (or
+    /// whatever is left when the lock path ate less) — so the
+    /// cold-start fallback is never squeezed to nothing by the very
+    /// stuck-holder case this path exists for.
     async fn return_priority(
         self: &Arc<Self>,
         command: &str,
         timeout: Duration,
+        started: Instant,
     ) -> Result<String, String> {
-        let held = match tokio::time::timeout(RETURN_LOCK_WAIT, self.rish_lock.lock()).await {
+        let budgets = return_budgets(timeout);
+        let held = match tokio::time::timeout(budgets.lock_wait, self.rish_lock.lock()).await {
             Ok(guard) => Some(guard),
             Err(_) => {
                 // Priority: cancel the stuck holder so its runner kills
                 // and respawns the shell and releases `rish_lock`.
                 self.stop_active();
-                tokio::time::timeout(RETURN_LOCK_WAIT_AFTER_STOP, self.rish_lock.lock())
+                tokio::time::timeout(budgets.lock_wait_after_stop, self.rish_lock.lock())
                     .await
                     .ok()
             }
@@ -525,30 +580,56 @@ impl PilotService {
         // just-cancelled holder token.
         let call = self.begin_call();
         if let Some(guard) = held {
-            // The guard drops at the block end so the fallback attempt
-            // below never queues other calls behind the lock.
-            let primary = {
+            // The primary attempt runs on the remaining budget minus
+            // the fallback reserve; the guard drops at the block end
+            // so the fallback never queues other calls behind the lock.
+            let remaining = timeout.saturating_sub(started.elapsed());
+            let primary_budget = remaining.saturating_sub(budgets.fallback_reserve);
+            let primary = if primary_budget.is_zero() {
+                drop(guard);
+                Err("mesa-pilot return_to_mesa: no budget left for the persistent attempt"
+                    .to_owned())
+            } else {
                 let _guard = guard;
-                self.runner.run_shell_timeout(command, timeout, &call.token).await
+                self.runner.run_shell_timeout(command, primary_budget, &call.token).await
             };
             return match primary {
                 Ok(output) => Ok(render_return_output(&output)),
                 Err(err) => {
                     let mapped = self.map_runner_error(err);
-                    self.return_fallback(command, timeout, &call.token, mapped).await
+                    self.return_within(command, timeout, started, &call.token, mapped)
+                        .await
                 }
             };
         }
         // The lock stayed busy even after cancelling the holder: the
         // fresh per-call runner needs no slot, so Mesa still comes back.
-        self.return_fallback(
+        self.return_within(
             command,
             timeout,
+            started,
             &call.token,
             "mesa-pilot return_to_mesa: rish lock stayed busy after cancelling the active call"
                 .to_owned(),
         )
         .await
+    }
+
+    /// The fresh per-call fallback on whatever budget remains.
+    async fn return_within(
+        &self,
+        command: &str,
+        timeout: Duration,
+        started: Instant,
+        token: &CancellationToken,
+        primary_err: String,
+    ) -> Result<String, String> {
+        let remaining = timeout.saturating_sub(started.elapsed());
+        if remaining.is_zero() {
+            return Err(format!("{primary_err}; fallback skipped: return budget exhausted"));
+        }
+        self.return_fallback(command, remaining, token, primary_err)
+            .await
     }
 
     /// One fresh per-call attempt at the return command (idempotent
@@ -596,6 +677,9 @@ impl PilotService {
     }
 
     /// [`Self::warm_up`] with `rish_lock` already held by the caller.
+    ///
+    /// Records the failure time so [`Self::ensure_warmed`] can back
+    /// off; an explicit [`Self::warm_up`] always attempts immediately.
     async fn warm_locked(&self, call: &PilotCall) -> Result<u32, String> {
         if self.warmed.load(Ordering::SeqCst) {
             return Ok(self.warmed_uid.load(Ordering::SeqCst));
@@ -606,17 +690,36 @@ impl PilotService {
                 self.warmed.store(true, Ordering::SeqCst);
                 Ok(uid)
             }
-            Err(err) => Err(err),
+            Err(err) => {
+                *self
+                    .warm_failed_at
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner) = Some(Instant::now());
+                Err(err)
+            }
         }
     }
 
     /// Best-effort warming before a tool command: first call warms the
     /// shell under the already-held lock; later calls are a flag check.
-    /// Warming failure never blocks the command itself (the persistent
-    /// runner warms again inside its own exec), it is only logged.
+    /// After a failure, attempts wait out [`WARM_FAILURE_BACKOFF`] so a
+    /// down Shizuku costs one handshake per window, not one per tool
+    /// call (the runner caches likewise, and the per-call fallback
+    /// still runs the command). Warming failure never blocks the
+    /// command itself, it is only logged.
     async fn ensure_warmed(&self, call: &PilotCall) {
         if self.warmed.load(Ordering::SeqCst) {
             return;
+        }
+        let failed_at = *self
+            .warm_failed_at
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(at) = failed_at {
+            if at.elapsed() < WARM_FAILURE_BACKOFF {
+                log::debug!("mesa-pilot warm-up backing off after a recent failure");
+                return;
+            }
         }
         if let Err(err) = self.warm_locked(call).await {
             log::debug!("mesa-pilot warm-up skipped for now: {err}");
@@ -650,6 +753,15 @@ impl PilotService {
     /// Show the pilot progress overlay again after a capture.
     pub fn end_capture(&self) {
         self.emit_host_request("pilot_overlay_show", "");
+    }
+
+    /// RAII pair for [`Self::begin_capture`]: pair the awaited begin
+    /// with `let _guard = service.capture_guard();` so the overlay is
+    /// shown again on drop — including when an outer deadline drops
+    /// the capture future mid-flight, where an explicit
+    /// [`Self::end_capture`] call would never run.
+    pub fn capture_guard(&self) -> CaptureGuard<'_> {
+        CaptureGuard { service: self }
     }
 
     /// Begin one cancellable tool call.
@@ -829,7 +941,9 @@ fn render_return_output(output: &RishOutput) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::future::Future;
+    use std::pin::Pin;
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
 
@@ -1294,5 +1408,112 @@ mod tests {
         assert_eq!(text, "returned");
         let holder_err = holder.await.expect("holder task").expect_err("stuck holder cancelled");
         assert_eq!(holder_err, "stopped");
+    }
+
+    #[test]
+    fn return_budgets_scale_to_the_caller_timeout() {
+        let five = super::return_budgets(Duration::from_secs(5));
+        assert_eq!(five.lock_wait, Duration::from_millis(625));
+        assert_eq!(five.lock_wait_after_stop, Duration::from_millis(1250));
+        assert_eq!(five.fallback_reserve, Duration::from_millis(1250));
+        let twenty = super::return_budgets(Duration::from_secs(20));
+        assert_eq!(twenty.lock_wait, Duration::from_millis(1500));
+        assert_eq!(twenty.lock_wait_after_stop, Duration::from_secs(3));
+        assert_eq!(twenty.fallback_reserve, Duration::from_secs(4));
+        // Even with both lock waits exhausted, every budget leaves the
+        // primary attempt (and the reserved fallback) a real share.
+        for secs in [1_u64, 2, 5, 10, 20] {
+            let budgets = super::return_budgets(Duration::from_secs(secs));
+            let spent = budgets.lock_wait
+                + budgets.lock_wait_after_stop
+                + budgets.fallback_reserve;
+            assert!(
+                spent < Duration::from_secs(secs),
+                "{secs}s budget spent {spent:?} before the primary attempt"
+            );
+        }
+    }
+
+    struct WarmFailRunner {
+        warm_calls: AtomicU32,
+    }
+
+    impl RishRunner for WarmFailRunner {
+        fn run_shell<'a>(
+            &'a self,
+            _cmd: &'a str,
+            _cancel: &'a CancellationToken,
+        ) -> RishFuture<'a> {
+            Box::pin(async move {
+                Ok(RishOutput {
+                    code: 0,
+                    stdout: b"ok\n".to_vec(),
+                    stderr: String::new(),
+                })
+            })
+        }
+
+        fn warm_up<'a>(
+            &'a self,
+            _cancel: &'a CancellationToken,
+        ) -> Pin<Box<dyn Future<Output = Result<u32, String>> + Send + 'a>> {
+            Box::pin(async move {
+                self.warm_calls.fetch_add(1, Ordering::SeqCst);
+                Err("mesa-pilot binder_handshake after 8000ms \
+                     (fgs=unknown, mesa=unknown): handshake stalled"
+                    .to_owned())
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn failed_warm_up_backs_off_for_tool_calls_but_explicit_warm_retries() {
+        let dir = tempdir().expect("tempdir");
+        let runner = Arc::new(WarmFailRunner {
+            warm_calls: AtomicU32::new(0),
+        });
+        let service = Arc::new(PilotService::with_runner(
+            dir.path(),
+            DEFAULT_APP_ID,
+            runner.clone(),
+        ));
+        let call = service.begin_call();
+        service.run(&call, "echo a").await.expect("first run");
+        service.run(&call, "echo b").await.expect("second run backs off");
+        assert_eq!(runner.warm_calls.load(Ordering::SeqCst), 1);
+        assert!(service.warm_up().await.is_err(), "explicit warm retries");
+        assert_eq!(runner.warm_calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn capture_guard_shows_the_overlay_again_when_dropped() {
+        let dir = tempdir().expect("tempdir");
+        let service = Arc::new(PilotService::with_runner(
+            dir.path(),
+            DEFAULT_APP_ID,
+            Arc::new(RecordingRunner::default()),
+        ));
+        let requests: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
+        let captured = Arc::clone(&requests);
+        service.set_host_request_sink(Some(Arc::new(move |kind, payload| {
+            captured
+                .lock()
+                .expect("requests")
+                .push((kind.to_owned(), payload.to_owned()));
+        })));
+        let dropped = tokio::time::timeout(Duration::from_millis(500), async move {
+            service.begin_capture().await;
+            let _guard = service.capture_guard();
+            tokio::time::sleep(Duration::from_secs(30)).await;
+        })
+        .await;
+        assert!(dropped.is_err(), "outer deadline drops the capture future");
+        assert_eq!(
+            requests.lock().expect("requests").clone(),
+            vec![
+                ("pilot_overlay_hide".to_owned(), String::new()),
+                ("pilot_overlay_show".to_owned(), String::new()),
+            ]
+        );
     }
 }

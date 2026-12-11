@@ -5,7 +5,9 @@
 //! in sync.
 
 use mesa_core::new_id;
-use mesa_proto::{ClientBody, DaemonBody, PilotSelfTestReport, PilotStatus, ShizukuStatus};
+use mesa_proto::{
+    ClientBody, DaemonBody, PilotSelfTestReport, PilotSelfTestStep, PilotStatus, ShizukuStatus,
+};
 use tokio::sync::oneshot;
 
 use super::{AuxEvent, Session};
@@ -21,7 +23,7 @@ impl Session {
             ClientBody::ProvisionShizuku => self.provision_shizuku().await,
             ClientBody::ImportShizukuDex => self.request_shizuku_dex_import().await,
             ClientBody::SetPilotOverlay { enabled } => self.set_pilot_overlay(enabled).await,
-            ClientBody::TestBackgroundPilot => self.start_background_pilot_test(),
+            ClientBody::TestBackgroundPilot => self.start_background_pilot_test().await,
             _ => {}
         }
     }
@@ -192,24 +194,37 @@ impl Session {
 
     /// Run the zero-token background self-test off the actor thread.
     ///
-    /// Takes a foreground keep-alive slot for the whole run (released
-    /// when the report lands via [`AuxEvent::PilotSelfTest`]), reads the
-    /// live foreground-service flag from the host status, and lets the
-    /// spawned task send the report back for the actor to frame.
-    fn start_background_pilot_test(&mut self) {
+    /// Single-flight: a second start frame while a test already runs
+    /// is rejected (no second keep-alive slot, no second run). The
+    /// accepted start takes one keep-alive slot for the whole run —
+    /// released when the report lands via [`AuxEvent::PilotSelfTest`]
+    /// — reads the live foreground-service flag from the host status,
+    /// and lets the spawned task send the report back through a
+    /// [`SelfTestReporter`], which guarantees a report lands even if
+    /// the task panics or is aborted, so the slot and the running
+    /// flag can never leak.
+    async fn start_background_pilot_test(&mut self) {
+        if self.pilot_selftest_running {
+            log::debug!("background pilot self-test already running; duplicate start ignored");
+            self.emit_notice("pilot", true, "Background pilot test already running").await;
+            return;
+        }
+        self.pilot_selftest_running = true;
         self.keepalive_begin();
         let pilot = self.shared.pilot();
         let fgs_active = self.shared.host_status().fgs_active;
-        let tx = self.aux_tx.clone();
+        let mut reporter = SelfTestReporter::new(self.aux_tx.clone(), fgs_active);
         tokio::spawn(async move {
             let report = crate::pilot::selftest::run(&pilot, fgs_active).await;
-            let _ = tx.send(AuxEvent::PilotSelfTest(report));
+            reporter.send(report);
         });
     }
 
-    /// Apply one finished background self-test: release the keep-alive
-    /// slot, then publish the report timeline to the UI.
+    /// Apply one finished background self-test: clear the running
+    /// flag, release the keep-alive slot, then publish the report
+    /// timeline to the UI.
     pub(super) async fn on_pilot_selftest(&mut self, report: PilotSelfTestReport) {
+        self.pilot_selftest_running = false;
         self.keepalive_end();
         self.emit(DaemonBody::PilotSelfTest(report)).await;
     }
@@ -296,6 +311,53 @@ impl Session {
             self.sync_mcp_configs().await;
         }
         enabled
+    }
+}
+
+/// Sends the self-test report back to the actor exactly once.
+///
+/// The spawned task owns one for the whole run; if that task panics
+/// or is aborted before [`Self::send`], `Drop` sends a failed report
+/// instead — the actor then still clears the running flag and
+/// releases the keep-alive slot. `UnboundedSender::send` is
+/// synchronous, so `Drop` can use it.
+struct SelfTestReporter {
+    tx: tokio::sync::mpsc::UnboundedSender<AuxEvent>,
+    fgs_active: bool,
+    sent: bool,
+}
+
+impl SelfTestReporter {
+    fn new(tx: tokio::sync::mpsc::UnboundedSender<AuxEvent>, fgs_active: bool) -> Self {
+        Self {
+            tx,
+            fgs_active,
+            sent: false,
+        }
+    }
+
+    fn send(&mut self, report: PilotSelfTestReport) {
+        self.sent = true;
+        let _ = self.tx.send(AuxEvent::PilotSelfTest(report));
+    }
+}
+
+impl Drop for SelfTestReporter {
+    fn drop(&mut self) {
+        if self.sent {
+            return;
+        }
+        let report = PilotSelfTestReport {
+            passed: false,
+            fgs_active: self.fgs_active,
+            steps: vec![PilotSelfTestStep {
+                name: "selftest".to_owned(),
+                ok: false,
+                ms: 0,
+                detail: "self-test task ended before reporting".to_owned(),
+            }],
+        };
+        let _ = self.tx.send(AuxEvent::PilotSelfTest(report));
     }
 }
 
@@ -497,5 +559,37 @@ mod tests {
             .await;
         assert_eq!(pilot_active_events(&transport).len(), 6);
         assert_eq!(session.keepalive_count, 0);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn background_selftest_start_is_single_flight_and_releases_its_slot() {
+        let transport = Arc::new(RecordingTransport::new());
+        let dir = tempfile::tempdir().expect("tempdir");
+        let shared = Arc::new(Shared::new(transport.clone(), dir.path().to_path_buf()));
+        let (writer_tx, writer_rx) = std_mpsc::channel();
+        drop(writer_rx);
+        let (outbound_tx, _outbound_rx) = mpsc::channel(64);
+        let mut session = Session::new(shared, writer_tx, outbound_tx);
+        let active = HOST_EVENT_PILOT_ACTIVE;
+
+        session.start_background_pilot_test().await;
+        assert!(session.pilot_selftest_running);
+        assert_eq!(session.keepalive_count, 1);
+        assert_eq!(pilot_active_events(&transport), vec![(active, 1)]);
+
+        // A duplicate start frame is rejected: same single slot, no
+        // second edge, still running.
+        session.start_background_pilot_test().await;
+        assert!(session.pilot_selftest_running);
+        assert_eq!(session.keepalive_count, 1);
+        assert_eq!(pilot_active_events(&transport), vec![(active, 1)]);
+
+        // The report landing clears the flag and releases the slot.
+        session
+            .on_pilot_selftest(PilotSelfTestReport::default())
+            .await;
+        assert!(!session.pilot_selftest_running);
+        assert_eq!(session.keepalive_count, 0);
+        assert_eq!(pilot_active_events(&transport), vec![(active, 1), (active, 0)]);
     }
 }

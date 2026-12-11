@@ -986,9 +986,10 @@ impl PilotServer {
                 };
                 let xml = output.stdout_text();
                 if ui_dump_unavailable(output.code, &xml) {
-                    return Ok(ToolOutcome::text(ui_dump_unavailable_notice(
+                    return Ok(ToolOutcome::text(ui_dump_notice(
                         output.code,
                         elapsed_ms(started),
+                        &output.combined(),
                     )));
                 }
                 let elements = ui_tree::parse_ui_xml(&xml);
@@ -1221,6 +1222,26 @@ fn ui_dump_unavailable_notice(code: i32, elapsed_ms: u64) -> String {
     )
 }
 
+/// Notice for an unavailable dump, honest about the cause: only the
+/// timeout-kill codes (124/137) blame animations starving
+/// `uiautomator` idle; any other failure (crash, permission) surfaces
+/// the command's real output tail instead of guessing.
+fn ui_dump_notice(code: i32, elapsed_ms: u64, detail: &str) -> String {
+    if code == 124 || code == 137 {
+        return ui_dump_unavailable_notice(code, elapsed_ms);
+    }
+    let detail = detail.trim();
+    if detail.is_empty() {
+        return format!(
+            "ui_snapshot unavailable: uiautomator dump failed (exit {code}, {elapsed_ms}ms)"
+        );
+    }
+    format!(
+        "ui_snapshot unavailable: uiautomator dump failed (exit {code}, {elapsed_ms}ms): {}",
+        apps::bounded_log(detail, 400)
+    )
+}
+
 /// Whether a rendered runner error is a command timeout (phase token or
 /// the persistent runner's device-timeout detail).
 fn is_pilot_command_timeout(err: &str) -> bool {
@@ -1270,7 +1291,8 @@ mod tests {
     use tokio_util::sync::CancellationToken;
 
     use super::{
-        builtin_tool_specs, ui_dump_unavailable, ui_dump_unavailable_notice, PilotServer,
+        builtin_tool_specs, ui_dump_notice, ui_dump_unavailable, ui_dump_unavailable_notice,
+        PilotServer,
     };
     use crate::pilot::rish::{RishFuture, RishOutput, RishRunner, DEFAULT_APP_ID};
     use crate::pilot::PilotService;
@@ -1724,11 +1746,30 @@ mod tests {
         );
     }
 
+    #[test]
+    fn ui_dump_notice_blames_animations_only_for_timeout_codes() {
+        for code in [124, 137] {
+            let notice = ui_dump_notice(code, 6001, "some stderr");
+            assert!(notice.contains("animations prevented"), "{code}: {notice}");
+            assert!(notice.contains(&format!("(exit {code}, 6001ms)")), "{notice}");
+        }
+        let failed = ui_dump_notice(1, 42, "java.lang.SecurityException: permission denied");
+        assert!(failed.contains("dump failed (exit 1, 42ms)"), "{failed}");
+        assert!(failed.contains("SecurityException"), "{failed}");
+        assert!(!failed.contains("animations"), "{failed}");
+        let empty = ui_dump_notice(2, 7, "  \n");
+        assert!(empty.contains("dump failed (exit 2, 7ms)"), "{empty}");
+        assert!(!empty.contains("animations"), "{empty}");
+    }
+
     /// Runner whose dump always times out (exit 124 + empty stdout, or a
-    /// rendered command-timeout error); every other command succeeds.
+    /// rendered command-timeout error) or fails outright (`fail_output`:
+    /// exit 1 with a permission error on stderr); every other command
+    /// succeeds.
     struct DumpTimeoutRunner {
         calls: Mutex<Vec<String>>,
         timeout_error: bool,
+        fail_output: bool,
     }
 
     impl RishRunner for DumpTimeoutRunner {
@@ -1736,6 +1777,13 @@ mod tests {
             Box::pin(async move {
                 self.calls.lock().expect("calls").push(cmd.to_owned());
                 if cmd.contains("uiautomator dump") {
+                    if self.fail_output {
+                        return Ok(RishOutput {
+                            code: 1,
+                            stdout: Vec::new(),
+                            stderr: "java.lang.SecurityException: permission denied".to_owned(),
+                        });
+                    }
                     if self.timeout_error {
                         return Err(
                             "mesa-pilot command_timeout after 10000ms \
@@ -1766,6 +1814,7 @@ mod tests {
         let runner = Arc::new(DumpTimeoutRunner {
             calls: Mutex::new(Vec::new()),
             timeout_error,
+            fail_output: false,
         });
         let service = Arc::new(PilotService::with_runner(
             dir,
@@ -1866,6 +1915,41 @@ mod tests {
             .expect("text");
         assert!(text.contains("(exit 124,"), "{text}");
         assert_cached_snapshot_kept(&service);
+    }
+
+    #[tokio::test]
+    async fn ui_snapshot_non_timeout_failure_surfaces_the_real_error() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let failing = Arc::new(DumpTimeoutRunner {
+            calls: Mutex::new(Vec::new()),
+            timeout_error: false,
+            fail_output: true,
+        });
+        let failing_service = Arc::new(PilotService::with_runner(
+            dir.path(),
+            DEFAULT_APP_ID,
+            failing,
+        ));
+        failing_service.cache_snapshot(vec![crate::pilot::ui_tree::UiElement {
+            ref_id: "e7".to_owned(),
+            text: "Keep me".to_owned(),
+            ..Default::default()
+        }]);
+        let server = PilotServer::new(failing_service.clone());
+        let snapshot = response(
+            &server,
+            r#"{"jsonrpc":"2.0","id":65,"method":"tools/call","params":{
+                "name":"ui_snapshot","arguments":{}}}"#,
+        )
+        .await;
+        assert_eq!(snapshot["result"]["isError"], false);
+        let text = snapshot["result"]["content"][0]["text"]
+            .as_str()
+            .expect("text");
+        assert!(text.contains("dump failed (exit 1,"), "{text}");
+        assert!(text.contains("SecurityException"), "{text}");
+        assert!(!text.contains("animations prevented"), "{text}");
+        assert_cached_snapshot_kept(&failing_service);
     }
 
     #[tokio::test]

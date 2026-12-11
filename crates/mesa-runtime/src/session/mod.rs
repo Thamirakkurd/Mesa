@@ -206,6 +206,10 @@ pub struct Session {
     /// alike), plus the background self-test while it runs. The host is
     /// told only on the `0 -> 1` / `1 -> 0` edges (see `pilot_ops`).
     keepalive_count: u32,
+    /// Whether the zero-token background self-test is currently
+    /// running; a second start frame while it runs is rejected so
+    /// its keep-alive slot can never be taken (or leaked) twice.
+    pilot_selftest_running: bool,
     /// Optional floating-pill overlay toggle (Settings → Shizuku/Pilot),
     /// persisted under the `pilot_overlay` meta key and replayed in every
     /// snapshot. The pill itself is rendered by the thin Kotlin shim.
@@ -509,6 +513,7 @@ impl Session {
             shizuku,
             pilot_active,
             keepalive_count: 0,
+            pilot_selftest_running: false,
             pilot_overlay: false,
             usage_footer: true,
             pricing_overrides: String::new(),

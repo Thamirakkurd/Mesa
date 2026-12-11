@@ -11,6 +11,8 @@
 //! child is never `wait()`ed before they are read.
 //!
 //! Self-healing: a host-side timeout, a caller cancellation, a pipe EOF,
+//! a dropped `exec`/`warm` future (an outer deadline discarding the
+//! future mid-command leaves the framed output unread in the channels),
 //! or the wrapper's own device-side `timeout` firing kills the whole
 //! process group, drops the shell, and clears the slot. A sentinel 124
 //! arriving *before* that device deadline can only be the command's own
@@ -45,7 +47,19 @@ use super::rish::{
 };
 
 /// Budget for the warm-up `id` handshake over a freshly spawned shell.
+#[cfg(not(test))]
 const WARM_TIMEOUT: Duration = Duration::from_secs(8);
+/// Test warm budget: short enough to exercise the stall path quickly.
+#[cfg(test)]
+const WARM_TIMEOUT: Duration = Duration::from_millis(1200);
+/// How long a warm-up failure is replayed from cache instead of paying
+/// another full handshake (with Shizuku down, every tool call would
+/// otherwise burn two handshake timeouts before the per-call fallback).
+#[cfg(not(test))]
+const WARM_FAILURE_BACKOFF: Duration = Duration::from_secs(30);
+/// Test backoff: short enough to observe the retry after expiry.
+#[cfg(test)]
+const WARM_FAILURE_BACKOFF: Duration = Duration::from_millis(300);
 /// Host-side grace past the caller's timeout before the shell is killed.
 const HOST_GRACE: Duration = Duration::from_secs(2);
 /// Sentinel exit code `timeout` reports when it kills its command.
@@ -158,6 +172,12 @@ struct ShellProc {
     stderr_task: JoinHandle<()>,
     spawned_at: Instant,
     uid: Option<u32>,
+    /// Set for the duration of one framed command and cleared only when
+    /// that command's future completes normally. Still set when the
+    /// next call acquires the slot means the previous future was
+    /// dropped mid-command: its unread output is still queued in the
+    /// channels, so the shell must be recycled before reuse.
+    in_flight: bool,
 }
 
 /// Write one framed line to the shell stdin and flush it.
@@ -296,6 +316,19 @@ async fn clear_slot(slot: &mut Option<ShellProc>) {
     proc.stderr_task.abort();
 }
 
+/// Recycle a shell whose previous framed command never completed.
+///
+/// Normal completions clear `in_flight` before releasing the slot lock,
+/// so a still-set flag can only mean the earlier `exec`/`warm` future
+/// was dropped mid-command (an outer deadline won): the rest of that
+/// command's output is still queued in the pipes and would otherwise
+/// be prepended to the next command's result.
+async fn recycle_if_dirty(slot: &mut Option<ShellProc>) {
+    if slot.as_ref().is_some_and(|proc| proc.in_flight) {
+        clear_slot(slot).await;
+    }
+}
+
 /// Long-lived `rish` shell behind a mutex, with a per-call fallback.
 pub struct PersistentRishRunner {
     rish_path: PathBuf,
@@ -303,6 +336,10 @@ pub struct PersistentRishRunner {
     inner: tokio::sync::Mutex<Option<ShellProc>>,
     fallback: HostRishRunner,
     last_error: std::sync::Mutex<Option<PilotError>>,
+    /// Latest warm-up failure and when it happened, replayed for
+    /// [`WARM_FAILURE_BACKOFF`] so a down Shizuku costs one handshake
+    /// per backoff window, not one per tool call.
+    warm_failure: std::sync::Mutex<Option<(Instant, PilotError)>>,
     /// Optional live host-state getter (see [`HostStateSource`]).
     host_state_source: std::sync::Mutex<Option<HostStateSource>>,
 }
@@ -322,6 +359,7 @@ impl PersistentRishRunner {
             inner: tokio::sync::Mutex::new(None),
             fallback,
             last_error: std::sync::Mutex::new(None),
+            warm_failure: std::sync::Mutex::new(None),
             host_state_source: std::sync::Mutex::new(None),
         }
     }
@@ -361,6 +399,30 @@ impl PersistentRishRunner {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         *slot = Some(err.clone());
+    }
+
+    /// The cached warm-up failure while it is still inside the backoff
+    /// window (`std` mutex only held inside this sync call).
+    fn cached_warm_failure(&self) -> Option<PilotError> {
+        let slot = self
+            .warm_failure
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let (at, err) = slot.as_ref()?;
+        if at.elapsed() < WARM_FAILURE_BACKOFF {
+            Some(err.clone())
+        } else {
+            None
+        }
+    }
+
+    /// Stamp a warm-up failure for [`Self::cached_warm_failure`].
+    fn record_warm_failure(&self, err: &PilotError) {
+        let mut slot = self
+            .warm_failure
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        *slot = Some((Instant::now(), err.clone()));
     }
 
     /// Spawn a fresh persistent shell and hand out its stdio plumbing.
@@ -404,6 +466,7 @@ impl PersistentRishRunner {
             stderr_rx,
             spawned_at: Instant::now(),
             uid: None,
+            in_flight: false,
         })
     }
 
@@ -429,7 +492,34 @@ impl PersistentRishRunner {
     }
 
     /// [`Self::warm`] with `inner` already locked by the caller.
+    ///
+    /// A shell left dirty by a dropped earlier future is recycled
+    /// first; with no shell live, a warm-up failure still inside its
+    /// backoff window is replayed from cache instead of paying another
+    /// handshake. Fresh failures are stamped for the cache here, so
+    /// both [`Self::warm`] and the `exec` path share the behaviour.
     async fn warm_locked(
+        &self,
+        slot: &mut Option<ShellProc>,
+        cancel: &CancellationToken,
+    ) -> Result<u32, PilotError> {
+        recycle_if_dirty(slot).await;
+        if slot.is_none() {
+            if let Some(err) = self.cached_warm_failure() {
+                return Err(err);
+            }
+        }
+        let result = self.warm_inner(slot, cancel).await;
+        if let Err(err) = &result {
+            if is_warm_failure(err) {
+                self.record_warm_failure(err);
+            }
+        }
+        result
+    }
+
+    /// The handshake itself: spawn when needed, then prove `uid`.
+    async fn warm_inner(
         &self,
         slot: &mut Option<ShellProc>,
         cancel: &CancellationToken,
@@ -443,11 +533,12 @@ impl PersistentRishRunner {
             *slot = Some(self.spawn_proc()?);
         }
         let started = Instant::now();
-        let result = slot
-            .as_mut()
-            .expect("shell just spawned")
-            .run_command("id", WARM_TIMEOUT, cancel)
-            .await;
+        let proc = slot.as_mut().expect("shell just spawned");
+        proc.in_flight = true;
+        let result = proc.run_command("id", WARM_TIMEOUT, cancel).await;
+        if let Some(proc) = slot.as_mut() {
+            proc.in_flight = false;
+        }
         match result {
             Ok(output) => {
                 let text = format!("{}{}", output.stdout_text(), output.stderr);
@@ -514,6 +605,10 @@ impl PersistentRishRunner {
     }
 
     /// [`Self::exec`] with `inner` already locked by the caller.
+    ///
+    /// A shell left dirty by a dropped earlier future is recycled
+    /// before anything else runs on it, and this command marks the
+    /// shell in-flight until its future completes normally.
     async fn exec_locked(
         &self,
         slot: &mut Option<ShellProc>,
@@ -521,16 +616,20 @@ impl PersistentRishRunner {
         timeout: Duration,
         cancel: &CancellationToken,
     ) -> Result<RishOutput, PilotError> {
+        recycle_if_dirty(slot).await;
         if slot.is_none() {
             self.warm_locked(slot, cancel).await?;
         }
-        let result = slot
-            .as_mut()
-            .expect("warm shell present")
-            .run_command(cmd, timeout, cancel)
-            .await;
+        let proc = slot.as_mut().expect("warm shell present");
+        proc.in_flight = true;
+        let result = proc.run_command(cmd, timeout, cancel).await;
         match result {
-            Ok(output) => Ok(output),
+            Ok(output) => {
+                if let Some(proc) = slot.as_mut() {
+                    proc.in_flight = false;
+                }
+                Ok(output)
+            }
             Err(err) => {
                 clear_slot(slot).await;
                 Err(err)
@@ -538,11 +637,26 @@ impl PersistentRishRunner {
         }
     }
 
+    /// Remove a partially uploaded staging file, best effort.
+    ///
+    /// Runs on a fresh token so a caller cancellation cannot strand
+    /// the partial APK in `/data/local/tmp`; the budget is capped so
+    /// cleanup never doubles the failing call's wait. Its own result
+    /// is ignored — the original failure is what gets returned.
+    async fn cleanup_staging(&self, staging: &str, timeout: Duration) {
+        let budget = timeout.min(Duration::from_secs(10));
+        let fresh = CancellationToken::new();
+        let remove = format!("rm -f {staging}");
+        let _ = self.exec(&remove, budget, &fresh).await;
+    }
+
     /// Upload `bytes` to the staging path in chunks, then install it.
     ///
     /// Returns the staged install command's own output (its exit code is
     /// the `pm install` result); a failing intermediate chunk stops the
-    /// upload and returns that chunk's output instead.
+    /// upload, removes the partial staging file, and returns that
+    /// chunk's output instead. A transport error mid-upload likewise
+    /// cleans up before propagating.
     async fn staged_install(
         &self,
         bytes: &[u8],
@@ -552,8 +666,18 @@ impl PersistentRishRunner {
         let commands = install_chunk_commands(bytes, STAGING_PATH);
         let last = commands.len() - 1;
         for (index, command) in commands.iter().enumerate() {
-            let output = self.exec(command, timeout, cancel).await?;
-            if index == last || output.code != 0 {
+            let output = match self.exec(command, timeout, cancel).await {
+                Ok(output) => output,
+                Err(err) => {
+                    self.cleanup_staging(STAGING_PATH, timeout).await;
+                    return Err(err);
+                }
+            };
+            if index == last {
+                return Ok(output);
+            }
+            if output.code != 0 {
+                self.cleanup_staging(STAGING_PATH, timeout).await;
                 return Ok(output);
             }
         }
@@ -668,7 +792,7 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
     use std::path::PathBuf;
     use std::sync::Arc;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use tempfile::tempdir;
     use tokio_util::sync::CancellationToken;
@@ -682,9 +806,14 @@ mod tests {
 
     /// Runner over a fake `rish` script that just execs `/bin/sh`.
     fn test_runner() -> (PersistentRishRunner, tempfile::TempDir) {
+        script_runner("#!/bin/sh\nexec /bin/sh \"$@\"\n")
+    }
+
+    /// Runner whose fake `rish` script is `body` (e.g. a stalling one).
+    fn script_runner(body: &str) -> (PersistentRishRunner, tempfile::TempDir) {
         let dir = tempdir().expect("tempdir");
         let script = dir.path().join("rish");
-        std::fs::write(&script, "#!/bin/sh\nexec /bin/sh \"$@\"\n").expect("fake rish");
+        std::fs::write(&script, body).expect("fake rish");
         let mut perms = std::fs::metadata(&script).expect("metadata").permissions();
         perms.set_mode(0o700);
         std::fs::set_permissions(&script, perms).expect("chmod script");
@@ -910,5 +1039,69 @@ mod tests {
             .await
             .expect("run_shell_timeout over the persistent shell");
         assert_eq!(out.stdout_text(), "trait\n");
+    }
+
+    /// An outer deadline dropping the `exec` future mid-command must
+    /// not leak that command's output into the next call: the dirty
+    /// shell is recycled and the next result is exactly its own.
+    #[tokio::test]
+    async fn dropped_exec_future_recycles_the_dirty_shell() {
+        let (runner, _dir) = test_runner();
+        let cancel = CancellationToken::new();
+        runner.warm(&cancel).await.expect("warm before drop");
+        let pid = shell_pid(&runner).await.expect("warm pid");
+        let dropped = tokio::time::timeout(
+            Duration::from_millis(300),
+            runner.exec("printf 'STALE\\n'; sleep 5", Duration::from_secs(20), &cancel),
+        )
+        .await;
+        assert!(dropped.is_err(), "outer deadline drops the exec future");
+        let out = runner
+            .exec("echo ok", Duration::from_secs(5), &cancel)
+            .await
+            .expect("next call succeeds on a recycled shell");
+        assert_eq!(out.stdout_text(), "ok\n", "no stale output may leak");
+        let new_pid = shell_pid(&runner).await.expect("respawned shell");
+        assert_ne!(new_pid, pid, "dirty shell must be a new process");
+    }
+
+    /// With the handshake stalling, the first failure is paid in full
+    /// but immediate retries replay the cached error at once; after
+    /// the backoff window a fresh handshake is attempted again.
+    #[tokio::test]
+    async fn warm_failure_is_cached_for_the_backoff_window() {
+        let (runner, _dir) = script_runner("#!/bin/sh\nsleep 30\n");
+        let cancel = CancellationToken::new();
+        let started = Instant::now();
+        let err = runner.warm(&cancel).await.expect_err("stalled handshake");
+        assert_eq!(err.phase, PilotPhase::BinderHandshake, "{err:?}");
+        assert!(started.elapsed() >= Duration::from_secs(1), "{:?}", started.elapsed());
+        let started = Instant::now();
+        let cached = runner.warm(&cancel).await.expect_err("cached failure");
+        assert_eq!(cached.phase, PilotPhase::BinderHandshake, "{cached:?}");
+        assert!(started.elapsed() < Duration::from_millis(500), "{:?}", started.elapsed());
+        tokio::time::sleep(Duration::from_millis(350)).await;
+        let started = Instant::now();
+        let retried = runner.warm(&cancel).await.expect_err("retry after backoff");
+        assert_eq!(retried.phase, PilotPhase::BinderHandshake, "{retried:?}");
+        assert!(started.elapsed() >= Duration::from_secs(1), "{:?}", started.elapsed());
+    }
+
+    /// The failure-path cleanup removes a partially uploaded file and
+    /// leaves the shell healthy for the next command.
+    #[tokio::test]
+    async fn cleanup_staging_removes_a_partial_upload() {
+        let (runner, dir) = test_runner();
+        let cancel = CancellationToken::new();
+        let staging = dir.path().join("partial.apk");
+        std::fs::write(&staging, b"partial").expect("write partial staging");
+        let staging_text = staging.to_str().expect("utf8 staging path");
+        runner.cleanup_staging(staging_text, Duration::from_secs(5)).await;
+        assert!(!staging.exists(), "partial staging file removed");
+        let out = runner
+            .exec("echo ok", Duration::from_secs(5), &cancel)
+            .await
+            .expect("shell healthy after cleanup");
+        assert_eq!(out.stdout_text(), "ok\n");
     }
 }

@@ -27,6 +27,15 @@ class MesaService : Service() {
     private lateinit var keeper: SessionKeeper
     private lateinit var pilotNotifier: PilotProgressNotifier
 
+    /**
+     * Set when the task was removed while a run was live: the service
+     * stays up for the run, then stops itself once the last run ends
+     * (see [stopIfTaskRemovedAndIdle]). Cleared on the next explicit
+     * start command (the user relaunched the app).
+     */
+    @Volatile
+    private var taskRemovedPendingStop = false
+
     override fun onCreate() {
         super.onCreate()
         val channel = NotificationChannelCompat
@@ -79,6 +88,9 @@ class MesaService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // An explicit start (relaunch / notification action) cancels
+        // any pending swipe-away stop.
+        taskRemovedPendingStop = false
         when (intent?.action) {
             ACTION_STOP -> {
                 // Teardown blocks until the process group is reaped; never on main.
@@ -94,11 +106,28 @@ class MesaService : Service() {
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         // A live agent/pilot run keeps the service (and its WakeLock) up
-        // even when the task is swiped away; Rust reports the run ending
-        // through HOST_EVENT_PILOT_ACTIVE, after which the next removal
-        // (or an explicit stop) shuts the service down normally.
-        if (activeSessions == 0 && !keeper.pilotActive) stopSelf()
+        // even when the task is swiped away; the pending stop then
+        // fires from the host-event edges when the last run ends
+        // (stopIfTaskRemovedAndIdle), instead of stranding the service.
+        if (activeSessions == 0 && !keeper.pilotActive) {
+            stopSelf()
+        } else {
+            taskRemovedPendingStop = true
+        }
         super.onTaskRemoved(rootIntent)
+    }
+
+    /**
+     * After a swipe-away during a live run, stop once nothing is live
+     * any more. Called on the `pilotActive` / session-count edges;
+     * returns true when it stopped the service.
+     */
+    private fun stopIfTaskRemovedAndIdle(): Boolean {
+        if (!taskRemovedPendingStop) return false
+        if (activeSessions > 0 || keeper.pilotActive) return false
+        taskRemovedPendingStop = false
+        stopSelf()
+        return true
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -165,6 +194,9 @@ class MesaService : Service() {
      */
     private fun onPilotActive(value: Int) {
         keeper.setPilotActive(value == 1)
+        // A swipe-away during this run stops the service now that the
+        // run has ended (the notification re-post below is moot then).
+        if (stopIfTaskRemovedAndIdle()) return
         try {
             NotificationManagerCompat.from(this)
                 .notify(NOTIFICATION_ID, keeper.buildNotification(activeSessions))
@@ -248,6 +280,7 @@ class MesaService : Service() {
     private fun onSessions(count: Int) {
         activeSessions = count
         keeper.update(count)
+        if (stopIfTaskRemovedAndIdle()) return
         try {
             NotificationManagerCompat.from(this)
                 .notify(NOTIFICATION_ID, keeper.buildNotification(count))
