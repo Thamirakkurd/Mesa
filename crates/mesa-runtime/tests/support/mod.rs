@@ -365,6 +365,7 @@ impl Default for MockHttp {
     }
 }
 
+#[allow(clippy::type_complexity)]
 fn handle_connection(
     mut stream: TcpStream,
     state: &Arc<Mutex<MockState>>,
@@ -500,6 +501,7 @@ impl MockOutcome {
     }
 }
 
+#[allow(clippy::type_complexity)]
 struct MockRishInner {
     responder: Mutex<Box<dyn FnMut(&str) -> MockOutcome + Send>>,
     calls: Mutex<Vec<String>>,

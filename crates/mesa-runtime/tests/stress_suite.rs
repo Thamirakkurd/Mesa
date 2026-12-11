@@ -166,10 +166,6 @@ impl Harness {
             .collect()
     }
 
-    fn latest_snapshot(&self) -> Option<AppSnapshot> {
-        self.snapshots().into_iter().last()
-    }
-
     fn wait_snapshot_where(&self, predicate: impl Fn(&AppSnapshot) -> bool) -> Option<AppSnapshot> {
         let mut found = None;
         let _ = wait_for(
@@ -752,10 +748,11 @@ fn seed_backup_db(db_path: &Path) {
     store
         .set_meta("pricing_overrides", Some(pricing))
         .expect("pricing");
-    let mut settings = LocalLlmSettings::default();
-    settings.model = "tiny.gguf".to_owned();
-    settings.ctx = 8192;
-    settings.threads = 4;
+    let settings = LocalLlmSettings {
+        model: "tiny.gguf".to_owned(),
+        ctx: 8192,
+        threads: 4,
+    };
     let llm_key = mesa_daemon::local_llm::SETTINGS_META_KEY;
     store
         .set_meta(llm_key, Some(&encode_settings(&settings)))
@@ -765,6 +762,7 @@ fn seed_backup_db(db_path: &Path) {
         .expect("table run");
 }
 
+#[test]
 fn backup_round_trip_preserves_all_settings_and_corrupt_rollback() {
     let dir = tempfile::tempdir().expect("tempdir");
     let db_path = dir.path().join("mesa.sqlite3");
@@ -1733,8 +1731,12 @@ fn steer_interrupts_active_generation() {
 
 #[test]
 fn orchestrator_pure_pipelines_roles_and_autofix() {
-    use mesa_daemon::sectioned::dependency_waves;
+    assert_pipeline_stages();
+    assert_role_dispatch();
+    assert_autofix_and_planner();
+}
 
+fn assert_pipeline_stages() {
     // All four pipeline stage sequences.
     assert_eq!(
         steps(OrchestratorPipeline::ExecutorReview, true),
@@ -1767,6 +1769,9 @@ fn orchestrator_pure_pipelines_roles_and_autofix() {
         [Stage::Plan, Stage::Execute]
     );
 
+}
+
+fn assert_role_dispatch() {
     // Every picker candidate dispatches: harness slugs to harnesses, every
     // API provider (incl. keyless local-gguf) to the API tool loop.
     assert_eq!(ModelRef::new("custom", "m").dispatch(), Dispatch::Api);
@@ -1789,12 +1794,14 @@ fn orchestrator_pure_pipelines_roles_and_autofix() {
 
     // Role routing honors explicit slugs per role; routing off = active model.
     let active = ModelRef::new("custom", "active-m");
-    let mut settings = SectionedSettings::default();
-    settings.role_routing = true;
-    settings.planner = Some("custom::plan-m".to_owned());
-    settings.executor = Some("bare-exec".to_owned());
-    settings.reviewer = Some("anthropic::rev-m".to_owned());
-    settings.fixer = Some("openai::fix-m".to_owned());
+    let mut settings = SectionedSettings {
+        role_routing: true,
+        planner: Some("custom::plan-m".to_owned()),
+        executor: Some("bare-exec".to_owned()),
+        reviewer: Some("anthropic::rev-m".to_owned()),
+        fixer: Some("openai::fix-m".to_owned()),
+        ..Default::default()
+    };
     assert_eq!(
         resolve_role(&settings, Role::Planner, &active).model,
         "plan-m"
@@ -1834,6 +1841,11 @@ fn orchestrator_pure_pipelines_roles_and_autofix() {
     assert!(is_quota_error("HTTP 429 Too Many Requests"));
     assert!(is_quota_error("resource_exhausted: quota"));
     assert!(!is_quota_error("HTTP 500 internal"));
+
+}
+
+fn assert_autofix_and_planner() {
+    use mesa_daemon::sectioned::dependency_waves;
 
     // Auto-fix cycle arithmetic stops at the cap.
     let pass = parse_verdict(r#"{"pass":true,"issues":[]}"#);
@@ -1905,14 +1917,15 @@ fn section_settings(
     executor: Option<&str>,
     reviewer: Option<&str>,
 ) -> SectionedSettings {
-    let mut settings = SectionedSettings::default();
-    settings.enabled = true;
-    settings.auto_run = true;
-    settings.role_routing = true;
-    settings.pipeline = pipeline;
-    settings.executor = executor.map(str::to_owned);
-    settings.reviewer = reviewer.map(str::to_owned);
-    settings
+    SectionedSettings {
+        enabled: true,
+        auto_run: true,
+        role_routing: true,
+        pipeline,
+        executor: executor.map(str::to_owned),
+        reviewer: reviewer.map(str::to_owned),
+        ..Default::default()
+    }
 }
 
 fn latest_section_run(harness: &Harness) -> Option<mesa_proto::SectionedRunSummary> {
@@ -3378,7 +3391,7 @@ async fn updater_latest_404_list_fallback_download_and_tamper() {
     mock.route("/asset/1", MockResponse::new(200, apk_bytes.clone()));
 
     let client = build_update_client();
-    let found = fetch_release(&client, &mock.base_url(), Some("pat"), false)
+    let found = fetch_release(&client, mock.base_url(), Some("pat"), false)
         .await
         .expect("lookup");
     let ReleaseLookup::Found(info) = &found else {
@@ -3418,7 +3431,7 @@ async fn updater_latest_404_list_fallback_download_and_tamper() {
     let empty = MockHttp::new();
     empty.route("/releases/latest", MockResponse::json(404, "{}"));
     empty.route("/releases", MockResponse::json(200, "[]"));
-    let lookup = fetch_release(&client, &empty.base_url(), None, false)
+    let lookup = fetch_release(&client, empty.base_url(), None, false)
         .await
         .expect("lookup");
     assert_eq!(lookup, ReleaseLookup::NoReleases);
