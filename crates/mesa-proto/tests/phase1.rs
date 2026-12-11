@@ -1024,8 +1024,12 @@ fn pilot_status_and_dev_flavor_survive_the_wire() {
             raf_us: vec![8333, 8333],
         },
     ));
-    roundtrip_daemon(DaemonBody::FramePacingProbe(mesa_proto::FramePacingPhase::Begin));
-    roundtrip_daemon(DaemonBody::FramePacingProbe(mesa_proto::FramePacingPhase::Report));
+    roundtrip_daemon(DaemonBody::FramePacingProbe(
+        mesa_proto::FramePacingPhase::Begin,
+    ));
+    roundtrip_daemon(DaemonBody::FramePacingProbe(
+        mesa_proto::FramePacingPhase::Report,
+    ));
     assert_eq!(
         mesa_proto::FramePacingJsSamples::default(),
         mesa_proto::FramePacingJsSamples {

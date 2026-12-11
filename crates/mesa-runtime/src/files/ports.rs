@@ -246,17 +246,29 @@ pub async fn discover_local_ports(
 ) -> PortDiscovery {
     let uid = own_uid();
     if let Some(ports) = direct_tier(|path| std::fs::read_to_string(path), uid) {
-        return PortDiscovery { ports, tier: PortTier::ProcNetDirect, uid };
+        return PortDiscovery {
+            ports,
+            tier: PortTier::ProcNetDirect,
+            uid,
+        };
     }
     let shizuku_ports = match pilot {
         Some(pilot) if pilot.status().state.connected() => shizuku_tier(pilot, uid).await.ok(),
         _ => None,
     };
     if let Some(ports) = shizuku_ports {
-        return PortDiscovery { ports, tier: PortTier::ShizukuProcNet, uid };
+        return PortDiscovery {
+            ports,
+            tier: PortTier::ShizukuProcNet,
+            uid,
+        };
     }
     let ports = connect_probe_tier(hints).await;
-    PortDiscovery { ports, tier: PortTier::ConnectProbe, uid }
+    PortDiscovery {
+        ports,
+        tier: PortTier::ConnectProbe,
+        uid,
+    }
 }
 
 #[cfg(test)]
@@ -358,9 +370,13 @@ rx_queue tr tm->when retrnsmt   uid  timeout inode\n\
         let canned = direct_tier(|_| Ok(TCP_TWO_UIDS.to_owned()), Some(10234));
         assert_eq!(canned, Some(vec![8080]));
         let header_only = direct_tier(
-            |_| Ok("  sl  local_address rem_address st tx_queue rx_queue tr tm retrnsmt \
+            |_| {
+                Ok(
+                    "  sl  local_address rem_address st tx_queue rx_queue tr tm retrnsmt \
 uid timeout inode\n"
-                .to_owned()),
+                        .to_owned(),
+                )
+            },
             None,
         );
         assert!(header_only.is_none());
@@ -382,7 +398,10 @@ http://127.0.0.1:8000 and 0.0.0.0:99999";
             .expect("bind loopback");
         let port = listener.local_addr().expect("addr").port();
         let found = connect_probe_tier(&[port]).await;
-        assert!(found.contains(&port), "live port {port} missing from {found:?}");
+        assert!(
+            found.contains(&port),
+            "live port {port} missing from {found:?}"
+        );
         drop(listener);
         let missed = connect_probe_tier(&[port]).await;
         assert!(!missed.contains(&port), "closed port {port} reported open");

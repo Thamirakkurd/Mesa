@@ -785,15 +785,11 @@ async fn frame_pacing_probe(ctx: &SelfTestContext) -> StepOutcome {
                     StepOutcome::Fail(detail)
                 }
             }
-            None => StepOutcome::Fail(format!(
-                "{}; unparsed frame telemetry",
-                flood.summary()
-            )),
+            None => StepOutcome::Fail(format!("{}; unparsed frame telemetry", flood.summary())),
         },
-        Ok(Ok((false, detail))) => StepOutcome::Fail(format!(
-            "{}; frame probe failed: {detail}",
-            flood.summary()
-        )),
+        Ok(Ok((false, detail))) => {
+            StepOutcome::Fail(format!("{}; frame probe failed: {detail}", flood.summary()))
+        }
         _ => StepOutcome::Skip(format!(
             "{}; Choreographer probe unavailable (no Android host reply)",
             flood.summary()
@@ -1139,10 +1135,7 @@ fn port_outcome(port: u16, found: &crate::files::PortDiscovery, what: &str) -> S
         } else {
             ""
         };
-        StepOutcome::Pass(format!(
-            "{text}; found via {}{hinted}",
-            found.describe()
-        ))
+        StepOutcome::Pass(format!("{text}; found via {}{hinted}", found.describe()))
     } else {
         StepOutcome::Fail(format!(
             "{text}; NOT found (tier {}, ports {:?})",
@@ -1193,7 +1186,11 @@ async fn host_listener_probe(pilot: &Arc<PilotService>) -> StepOutcome {
                 .map(|addr| addr.port())
                 .unwrap_or_default();
             let found = crate::files::discover_local_ports(Some(pilot), &[port]).await;
-            port_outcome(port, &found, "loopback listener (host; same netns as guest)")
+            port_outcome(
+                port,
+                &found,
+                "loopback listener (host; same netns as guest)",
+            )
         }
         Err(err) => StepOutcome::Fail(format!("cannot bind loopback listener: {err}")),
     }

@@ -396,7 +396,10 @@ mod tests {
     #[test]
     fn evaluate_fails_each_violated_budget() {
         let js = clean_js();
-        let slow_js = mesa_proto::FramePacingJsSamples { commit_us: vec![5000; 10], ..clean_js() };
+        let slow_js = mesa_proto::FramePacingJsSamples {
+            commit_us: vec![5000; 10],
+            ..clean_js()
+        };
         let (pass, _) = evaluate(&flood(), &clean_host(), Some(&slow_js));
         assert!(!pass, "js p95 of 5ms must fail");
 
