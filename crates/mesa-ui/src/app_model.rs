@@ -11,9 +11,9 @@ use mesa_proto::{
     AttachmentSummary, BackupFile, CatalogSkill, ChatMessage, CiStatus, ClientBody, DevToolInfo,
     FileContent, FilesListing, GitHubDeviceFlow, GitHubRepo, GitResult, GroupedHarnessModel,
     HarnessId, HarnessInfo, HarnessLog, LocalLlmStatus, McpServerConfig, McpTestResult,
-    MessagePage, MessageStatus, MessageUsage, Notice, PilotStatus, ProjectSummary, ProviderInfo,
-    QueuedItemSummary, QuotaSettings, RestoreReport, RootfsProgress, SearchHit,
-    SectionedRunSummary, SectionedSettings, SessionSummary, ShizukuStatus, SkillDetail,
+    MessagePage, MessageStatus, MessageUsage, Notice, PilotSelfTestReport, PilotStatus,
+    ProjectSummary, ProviderInfo, QueuedItemSummary, QuotaSettings, RestoreReport, RootfsProgress,
+    SearchHit, SectionedRunSummary, SectionedSettings, SessionSummary, ShizukuStatus, SkillDetail,
     SkillSummary, StreamDelta, StreamFinished, TableRunStatus, TableRunSummary, TableSeatDelta,
     TableSeatRef, TableStart, TableSynthesis, ThinkingLevel, ToolCallDelta, TurnCheckpointSummary,
     TurnDiff, UpdateStatus, UsageBucket, UsageSummary,
@@ -121,6 +121,10 @@ pub struct AppModel {
     pub pilot_active: bool,
     /// Optional floating pilot-progress pill overlay toggle.
     pub pilot_overlay: bool,
+    /// Latest zero-token background pilot self-test report, if one ran.
+    pub pilot_selftest: Option<PilotSelfTestReport>,
+    /// Whether a background pilot self-test is currently running.
+    pub pilot_selftest_running: bool,
     /// True for the `com.thamir.mesa.dev` debug flavor.
     pub is_dev_flavor: bool,
     /// Non-secret MCP registry rows; secret entries keep only their slot.
@@ -375,6 +379,13 @@ impl AppModel {
     pub fn apply_pilot_status(&mut self, status: PilotStatus) {
         self.shizuku = status.shizuku;
         self.pilot_active = status.active;
+    }
+
+    /// Store one background pilot self-test report and clear the running
+    /// flag the Test button set when the run started.
+    pub fn apply_pilot_selftest(&mut self, report: PilotSelfTestReport) {
+        self.pilot_selftest = Some(report);
+        self.pilot_selftest_running = false;
     }
 
     /// Replace the GitHub repository list after a fetch.
@@ -1630,5 +1641,28 @@ mod tests {
             super::usage_footer_text(&free).as_deref(),
             Some("$0.00 (Free)")
         );
+    }
+
+    #[test]
+    fn pilot_selftest_applier_stores_report_and_clears_running() {
+        use mesa_proto::{PilotSelfTestReport, PilotSelfTestStep};
+
+        let mut model = AppModel {
+            pilot_selftest_running: true,
+            ..AppModel::default()
+        };
+        let report = PilotSelfTestReport {
+            passed: false,
+            fgs_active: true,
+            steps: vec![PilotSelfTestStep {
+                name: "bg_screenshot".to_owned(),
+                ok: false,
+                ms: 42,
+                detail: "mesa-pilot command_timeout after 42ms: boom".to_owned(),
+            }],
+        };
+        model.apply_pilot_selftest(report.clone());
+        assert!(!model.pilot_selftest_running);
+        assert_eq!(model.pilot_selftest, Some(report));
     }
 }

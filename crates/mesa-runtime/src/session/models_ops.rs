@@ -146,6 +146,10 @@ impl Session {
                 self.on_local_llm_progress(done, total).await;
                 return;
             }
+            AuxEvent::PilotSelfTest(report) => {
+                self.on_pilot_selftest(report).await;
+                return;
+            }
             event @ (AuxEvent::HarnessLoginUrl { .. }
             | AuxEvent::HarnessLog(_)
             | AuxEvent::HarnessInstallFinished { .. }

@@ -371,6 +371,7 @@ fn ShizukuPanel(app: Signal<AppModel>) -> Element {
     let status = app.read().shizuku.clone();
     let active = app.read().pilot_active;
     let overlay_on = app.read().pilot_overlay;
+    let selftest_running = app.read().pilot_selftest_running;
     let connected = status.state.connected();
     let badge = status.badge();
     rsx! {
@@ -386,6 +387,16 @@ fn ShizukuPanel(app: Signal<AppModel>) -> Element {
                     r#type: "button",
                     onclick: move |_| bridge::send_body(ClientBody::CheckShizuku),
                     "Check Shizuku"
+                }
+                button {
+                    class: "btn ghost",
+                    r#type: "button",
+                    disabled: selftest_running,
+                    onclick: move |_| {
+                        app.write().pilot_selftest_running = true;
+                        bridge::send_body(ClientBody::TestBackgroundPilot);
+                    },
+                    "Test Background Pilot"
                 }
                 if active {
                     button {
@@ -410,6 +421,7 @@ fn ShizukuPanel(app: Signal<AppModel>) -> Element {
                     }
                 }
             }
+            PilotSelfTestView { app }
             if !status.message.is_empty() {
                 p { class: "menu-note", "{status.message}" }
             }
@@ -438,6 +450,55 @@ fn ShizukuPanel(app: Signal<AppModel>) -> Element {
                 "Floating pill shows the live pilot step over other apps. \
                  Android may ask for the draw-over permission; the pill hides \
                  itself during screenshots and burst captures."
+            }
+        }
+    }
+}
+
+/// Zero-token background pilot self-test timeline: the overall PASS/FAIL
+/// verdict with FGS state, then one row per step (mark, name, ms) with
+/// its detail in a clipped monospace scroll area.
+#[component]
+fn PilotSelfTestView(app: Signal<AppModel>) -> Element {
+    let running = app.read().pilot_selftest_running;
+    let report = app.read().pilot_selftest.clone();
+    let verdict = if report.as_ref().is_some_and(|row| row.passed) {
+        "PASS"
+    } else {
+        "FAIL"
+    };
+    let verdict_class = if verdict == "PASS" {
+        "status-badge ok"
+    } else {
+        "status-badge fail"
+    };
+    let fgs_label = report.as_ref().map_or("", |row| if row.fgs_active { "on" } else { "off" });
+    rsx! {
+        if running {
+            p { class: "menu-note", "Background pilot test running…" }
+        }
+        if let Some(report) = report.as_ref() {
+            div { class: "pilot-selftest",
+                div { class: "row",
+                    span { class: "{verdict_class}", "{verdict}" }
+                    span { class: "status-badge", "FGS {fgs_label}" }
+                }
+                for step in report.steps.iter() {
+                    div { key: "{step.name}", class: "pilot-selftest-step",
+                        div { class: "row",
+                            span {
+                                if step.ok {
+                                    "✓"
+                                } else {
+                                    "✗"
+                                }
+                            }
+                            span { "{step.name}" }
+                            span { class: "status-badge", "{step.ms} ms" }
+                        }
+                        pre { class: "pilot-selftest-detail", "{step.detail}" }
+                    }
+                }
             }
         }
     }

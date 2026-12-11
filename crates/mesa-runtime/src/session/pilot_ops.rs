@@ -5,7 +5,7 @@
 //! in sync.
 
 use mesa_core::new_id;
-use mesa_proto::{ClientBody, DaemonBody, PilotStatus, ShizukuStatus};
+use mesa_proto::{ClientBody, DaemonBody, PilotSelfTestReport, PilotStatus, ShizukuStatus};
 use tokio::sync::oneshot;
 
 use super::{AuxEvent, Session};
@@ -21,6 +21,7 @@ impl Session {
             ClientBody::ProvisionShizuku => self.provision_shizuku().await,
             ClientBody::ImportShizukuDex => self.request_shizuku_dex_import().await,
             ClientBody::SetPilotOverlay { enabled } => self.set_pilot_overlay(enabled).await,
+            ClientBody::TestBackgroundPilot => self.start_background_pilot_test(),
             _ => {}
         }
     }
@@ -187,6 +188,30 @@ impl Session {
             let status = pilot.import_dex(&source).await;
             let _ = tx.send(AuxEvent::ShizukuStatus(status));
         });
+    }
+
+    /// Run the zero-token background self-test off the actor thread.
+    ///
+    /// Takes a foreground keep-alive slot for the whole run (released
+    /// when the report lands via [`AuxEvent::PilotSelfTest`]), reads the
+    /// live foreground-service flag from the host status, and lets the
+    /// spawned task send the report back for the actor to frame.
+    fn start_background_pilot_test(&mut self) {
+        self.keepalive_begin();
+        let pilot = self.shared.pilot();
+        let fgs_active = self.shared.host_status().fgs_active;
+        let tx = self.aux_tx.clone();
+        tokio::spawn(async move {
+            let report = crate::pilot::selftest::run(&pilot, fgs_active).await;
+            let _ = tx.send(AuxEvent::PilotSelfTest(report));
+        });
+    }
+
+    /// Apply one finished background self-test: release the keep-alive
+    /// slot, then publish the report timeline to the UI.
+    pub(super) async fn on_pilot_selftest(&mut self, report: PilotSelfTestReport) {
+        self.keepalive_end();
+        self.emit(DaemonBody::PilotSelfTest(report)).await;
     }
 
     /// Probe `rish` off the actor thread and report through [`AuxEvent`].

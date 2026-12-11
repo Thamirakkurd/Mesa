@@ -17,6 +17,7 @@ pub mod mcp;
 pub mod paths;
 pub mod persistent;
 pub mod rish;
+pub mod selftest;
 pub mod status;
 pub mod ui_tree;
 pub mod vision;

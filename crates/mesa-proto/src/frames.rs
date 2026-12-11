@@ -539,6 +539,11 @@ pub enum ClientBody {
     SetUsageFooter {
         enabled: bool,
     },
+    /// Run the zero-token background pilot self-test (warm the persistent
+    /// shell, launch Settings so Mesa backgrounds, capture a background
+    /// screenshot, then return); answered with
+    /// [`DaemonBody::PilotSelfTest`]. No LLM is involved.
+    TestBackgroundPilot,
 }
 
 /// Host-side actions that require the Kotlin shell rather than the daemon.
@@ -683,6 +688,8 @@ pub enum DaemonBody {
         path: String,
         markdown: String,
     },
+    /// Zero-token background pilot self-test report (per-step timeline).
+    PilotSelfTest(PilotSelfTestReport),
 }
 
 /// Live `mesa-pilot`/Shizuku status pushed whenever it changes.
@@ -691,6 +698,42 @@ pub struct PilotStatus {
     pub shizuku: ShizukuStatus,
     /// True while at least one MCP tool call is executing on the host.
     pub active: bool,
+}
+
+/// Report of the zero-token background `mesa-pilot` self-test: an overall
+/// pass/fail, whether the foreground service was active when the test ran,
+/// and the per-step timeline (each step's wall-clock milliseconds and a
+/// detail line — the rendered pilot error text on failure).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PilotSelfTestReport {
+    /// True only when every step passed.
+    #[serde(default)]
+    pub passed: bool,
+    /// Whether the host foreground service was active at test start.
+    #[serde(default)]
+    pub fgs_active: bool,
+    /// Ordered steps: `warm_up`, `fgs`, `launch_settings`,
+    /// `bg_screenshot`, `resumed_activity`, `return_to_mesa`.
+    #[serde(default)]
+    pub steps: Vec<PilotSelfTestStep>,
+}
+
+/// One timed step of a [`PilotSelfTestReport`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PilotSelfTestStep {
+    /// Stable step name (see [`PilotSelfTestReport::steps`]).
+    #[serde(default)]
+    pub name: String,
+    /// Whether the step succeeded.
+    #[serde(default)]
+    pub ok: bool,
+    /// Wall-clock milliseconds the step took.
+    #[serde(default)]
+    pub ms: u64,
+    /// Detail text: the verified value on success, or the real failure
+    /// (rendered pilot phase + stderr tail) on error.
+    #[serde(default)]
+    pub detail: String,
 }
 
 /// Control event emitted whenever a new PTY shell session starts.

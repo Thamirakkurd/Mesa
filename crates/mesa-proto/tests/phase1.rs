@@ -947,6 +947,38 @@ fn pilot_status_and_dev_flavor_survive_the_wire() {
         shizuku: connected.clone(),
         active: true,
     }));
+    roundtrip_client(ClientBody::TestBackgroundPilot);
+    roundtrip_daemon(DaemonBody::PilotSelfTest(PilotSelfTestReport {
+        passed: false,
+        fgs_active: true,
+        steps: vec![
+            PilotSelfTestStep {
+                name: "warm_up".to_owned(),
+                ok: true,
+                ms: 12,
+                detail: "uid=2000".to_owned(),
+            },
+            PilotSelfTestStep {
+                name: "bg_screenshot".to_owned(),
+                ok: false,
+                ms: 34,
+                detail: "mesa-pilot command_timeout after 34ms (fgs=on, \
+                         mesa=background): screencap timed out\nstderr: boom"
+                    .to_owned(),
+            },
+            PilotSelfTestStep {
+                name: "return_to_mesa".to_owned(),
+                ok: true,
+                ms: 5,
+                detail: "exit 0".to_owned(),
+            },
+        ],
+    }));
+    assert_eq!(PilotSelfTestReport::default(), PilotSelfTestReport {
+        passed: false,
+        fgs_active: false,
+        steps: Vec::new(),
+    });
     roundtrip_daemon(DaemonBody::AppSnapshot(AppSnapshot {
         shizuku: connected,
         pilot_active: true,

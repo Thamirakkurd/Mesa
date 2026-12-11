@@ -117,6 +117,7 @@ impl Session {
             ClientBody::SetAppearance { mode } => self.set_appearance(mode).await,
             command @ (ClientBody::CheckShizuku
             | ClientBody::StopPilot
+            | ClientBody::TestBackgroundPilot
             | ClientBody::SetPilotOverlay { .. }) => {
                 self.on_pilot_command(command).await;
                 self.emit_pilot_status().await;

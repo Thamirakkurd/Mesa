@@ -353,6 +353,8 @@ pub(crate) enum AuxEvent {
         done: u64,
         total: u64,
     },
+    /// Finished zero-token background pilot self-test report.
+    PilotSelfTest(mesa_proto::PilotSelfTestReport),
 }
 
 /// Git state captured before one agent turn begins editing files.
