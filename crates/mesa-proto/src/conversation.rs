@@ -2074,7 +2074,9 @@ impl Default for SectionedSettings {
             // Fresh installs start in Single Agent: defaulting to enabled
             // turned a plain API chat Send into a rejected orchestrator run.
             enabled: false,
-            concurrency: DEFAULT_PARALLEL_CONCURRENCY,
+            // Legacy mirror: serde-skipped, so keep its wire default here to
+            // stay round-trip stable; `parallel_concurrency` is the real value.
+            concurrency: 0,
             auto_run: true,
             role_routing: false,
             planner_model: String::new(),
