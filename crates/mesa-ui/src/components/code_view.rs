@@ -274,8 +274,7 @@ pub fn tokenize(source: &str, lang: &str) -> Vec<Tok> {
                 let c = chars[i];
                 let continues = c.is_ascii_alphanumeric()
                     || c == '_'
-                    || (c == '.'
-                        && chars.get(i + 1).is_some_and(|n| n.is_ascii_digit()));
+                    || (c == '.' && chars.get(i + 1).is_some_and(|n| n.is_ascii_digit()));
                 if !continues {
                     break;
                 }
