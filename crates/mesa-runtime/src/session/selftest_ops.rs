@@ -752,8 +752,8 @@ async fn run_flood(ctx: &SelfTestContext) -> frame_stats::FloodMetric {
 /// `FramePacingProbe::Begin`/`Report` so the WebView arms its perf capture
 /// for exactly the flood window. Host frame telemetry (Choreographer radii
 /// + FrameMetrics) and the JS commit timings are judged together by
-/// [`frame_stats::evaluate`]. A missing Kotlin reply (host build) skips,
-/// never passes.
+///   [`frame_stats::evaluate`]. A missing Kotlin reply (host build) skips,
+///   never passes.
 async fn frame_pacing_probe(ctx: &SelfTestContext) -> StepOutcome {
     let (frames_tx, frames_rx) = oneshot::channel();
     let (js_tx, js_rx) = oneshot::channel();
