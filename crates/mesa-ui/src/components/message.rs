@@ -115,6 +115,10 @@ pub fn MessageRow(
                     "⋯"
                 }
                 if menu_open() {
+                    div {
+                        class: "menu-scrim",
+                        onclick: move |_| menu_open.set(false),
+                    }
                     div { class: "msg-menu",
                         button {
                             class: "msg-menu-item",

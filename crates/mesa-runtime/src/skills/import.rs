@@ -63,14 +63,53 @@ pub fn import_request(target: &ImportTarget, pat: Option<&str>) -> ImportRequest
     }
 }
 
-/// Decode raw `SKILL.md` bytes from a GitHub contents API JSON response.
+/// One entry of a GitHub contents API directory listing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListingEntry {
+    pub name: String,
+    pub kind: String,
+    pub url: String,
+}
+
+/// Body of a GitHub contents API response: either the decoded `SKILL.md`
+/// file bytes, or a directory listing to follow one level deeper.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ApiSkillBody {
+    File(Vec<u8>),
+    Listing(Vec<ListingEntry>),
+}
+
+/// Decode a GitHub contents API JSON response.
 ///
-/// GitHub serves the file as base64 `content`, so a private-repo import can use
+/// GitHub serves a file as base64 `content`, so a private-repo import can use
 /// the authenticated API response directly without a second raw-host request.
-pub fn api_skill_bytes(body: &[u8]) -> Result<Vec<u8>, String> {
+/// A repo root or directory instead returns a JSON array; that becomes
+/// [`ApiSkillBody::Listing`] so the caller can pick the `SKILL.md` entry (or a
+/// single subdirectory to descend into) instead of failing on `.get("content")`.
+pub fn api_skill_bytes(body: &[u8]) -> Result<ApiSkillBody, String> {
     const MAX_API_CONTENT_BYTES: usize = 1024 * 1024;
     let value: serde_json::Value = serde_json::from_slice(body)
         .map_err(|err| format!("invalid GitHub API response: {err}"))?;
+    if let Some(items) = value.as_array() {
+        let mut entries = Vec::new();
+        for item in items {
+            let name = item.get("name").and_then(serde_json::Value::as_str);
+            let url = item.get("url").and_then(serde_json::Value::as_str);
+            let (Some(name), Some(url)) = (name, url) else {
+                continue;
+            };
+            entries.push(ListingEntry {
+                name: name.to_owned(),
+                kind: item
+                    .get("type")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
+                url: url.to_owned(),
+            });
+        }
+        return Ok(ApiSkillBody::Listing(entries));
+    }
     let content = value
         .get("content")
         .and_then(serde_json::Value::as_str)
@@ -79,9 +118,43 @@ pub fn api_skill_bytes(body: &[u8]) -> Result<Vec<u8>, String> {
     if encoded.len() > MAX_API_CONTENT_BYTES * 4 / 3 + 4 {
         return Err("GitHub API skill content is too large".to_owned());
     }
-    base64::engine::general_purpose::STANDARD
+    let decoded = base64::engine::general_purpose::STANDARD
         .decode(encoded)
-        .map_err(|err| format!("invalid GitHub API skill content: {err}"))
+        .map_err(|err| format!("invalid GitHub API skill content: {err}"))?;
+    Ok(ApiSkillBody::File(decoded))
+}
+
+/// Pick the entry to follow from one directory listing.
+///
+/// A `SKILL.md` entry (any case) wins; otherwise a single `dir` entry is the
+/// descent target (the caller bounds how many descents it follows). The
+/// chosen URL must be a strict `https://api.github.com/...` URL, so a PAT is
+/// never sent to, and bytes are never fetched from, any other host.
+pub fn pick_listing_entry(entries: &[ListingEntry]) -> Result<ListingEntry, String> {
+    let picked = entries
+        .iter()
+        .find(|entry| entry.name.eq_ignore_ascii_case("SKILL.md"))
+        .or_else(|| {
+            let dirs: Vec<&ListingEntry> = entries
+                .iter()
+                .filter(|entry| entry.kind == "dir")
+                .collect();
+            if dirs.len() == 1 {
+                Some(dirs[0])
+            } else {
+                None
+            }
+        })
+        .ok_or_else(|| "GitHub directory has no SKILL.md to import".to_owned())?;
+    if !is_api_github_url(&picked.url) {
+        return Err("GitHub listing URL is not an api.github.com URL".to_owned());
+    }
+    Ok(picked.clone())
+}
+
+/// Strict check for a followable listing URL (`https://api.github.com/...`).
+pub fn is_api_github_url(url: &str) -> bool {
+    url.starts_with("https://api.github.com/") && is_api_github(url)
 }
 
 /// A skill that can be invoked with `/slug` inside a prompt.
@@ -289,8 +362,9 @@ mod tests {
     use base64::Engine;
 
     use super::{
-        api_skill_bytes, expand_invoked_skills, import_request, normalize_url, ImportRequest,
-        ImportTarget, InvokableSkill,
+        api_skill_bytes, expand_invoked_skills, import_request, is_api_github_url,
+        normalize_url, pick_listing_entry, ApiSkillBody, ImportRequest, ImportTarget,
+        InvokableSkill, ListingEntry,
     };
 
     #[test]
@@ -394,10 +468,88 @@ mod tests {
         let json = format!("{{\"content\":\"{encoded}\"}}");
         assert_eq!(
             api_skill_bytes(json.as_bytes()).expect("decode"),
-            raw.as_bytes().to_vec(),
+            ApiSkillBody::File(raw.as_bytes().to_vec()),
         );
         assert!(api_skill_bytes(br#"{"download_url":null}"#).is_err());
         assert!(api_skill_bytes(b"not json").is_err());
+    }
+
+    #[test]
+    fn api_skill_bytes_parses_a_directory_listing_array() {
+        let json = r#"[
+            {"name":"README.md","type":"file","url":"https://api.github.com/repos/o/r/contents/README.md"},
+            {"name":"skill.md","type":"file","url":"https://api.github.com/repos/o/r/contents/skill.md"},
+            {"name":"demo","type":"dir","url":"https://api.github.com/repos/o/r/contents/demo"}
+        ]"#;
+        let body = api_skill_bytes(json.as_bytes()).expect("listing");
+        assert_eq!(
+            body,
+            ApiSkillBody::Listing(vec![
+                ListingEntry {
+                    name: "README.md".to_owned(),
+                    kind: "file".to_owned(),
+                    url: "https://api.github.com/repos/o/r/contents/README.md".to_owned(),
+                },
+                ListingEntry {
+                    name: "skill.md".to_owned(),
+                    kind: "file".to_owned(),
+                    url: "https://api.github.com/repos/o/r/contents/skill.md".to_owned(),
+                },
+                ListingEntry {
+                    name: "demo".to_owned(),
+                    kind: "dir".to_owned(),
+                    url: "https://api.github.com/repos/o/r/contents/demo".to_owned(),
+                },
+            ]),
+        );
+    }
+
+    #[test]
+    fn listing_pick_prefers_skill_md_then_a_single_dir() {
+        let api = "https://api.github.com/repos/o/r/contents";
+        let entries = vec![
+            ListingEntry {
+                name: "demo".to_owned(),
+                kind: "dir".to_owned(),
+                url: format!("{api}/demo"),
+            },
+            ListingEntry {
+                name: "SKILL.md".to_owned(),
+                kind: "file".to_owned(),
+                url: format!("{api}/SKILL.md"),
+            },
+        ];
+        assert_eq!(pick_listing_entry(&entries).unwrap().name, "SKILL.md");
+        // No SKILL.md: the single subdirectory is the descent target.
+        let only_dir = entries[..1].to_vec();
+        assert_eq!(pick_listing_entry(&only_dir).unwrap().name, "demo");
+        // Two subdirectories and no SKILL.md cannot be guessed.
+        let mut two_dirs = only_dir.clone();
+        two_dirs.push(ListingEntry {
+            name: "other".to_owned(),
+            kind: "dir".to_owned(),
+            url: format!("{api}/other"),
+        });
+        assert!(pick_listing_entry(&two_dirs).is_err());
+    }
+
+    #[test]
+    fn listing_pick_rejects_non_api_urls() {
+        for url in [
+            "https://raw.githubusercontent.com/o/r/main/SKILL.md",
+            "https://api.github.com.evil.example/repos/o/r/contents/SKILL.md",
+            "https://evil.example/SKILL.md",
+            "http://api.github.com/repos/o/r/contents/SKILL.md",
+        ] {
+            let entries = vec![ListingEntry {
+                name: "SKILL.md".to_owned(),
+                kind: "file".to_owned(),
+                url: url.to_owned(),
+            }];
+            assert!(pick_listing_entry(&entries).is_err(), "{url}");
+            assert!(!is_api_github_url(url), "{url}");
+        }
+        assert!(is_api_github_url("https://api.github.com/repos/o/r/contents/SKILL.md"));
     }
 
     #[test]

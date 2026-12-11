@@ -148,9 +148,9 @@ pub fn install_script() -> String {
          echo '{LLAMA_ARCHIVE_SHA256}  /tmp/mesa-llama.zip' | sha256sum -c -\n\
          rm -rf /tmp/mesa-llama && mkdir -p /tmp/mesa-llama\n\
          unzip -oq /tmp/mesa-llama.zip -d /tmp/mesa-llama\n\
-         mkdir -p /root/.local/bin\n\
+         mkdir -p /root/.local/bin /root/.local/lib\n\
          cp /tmp/mesa-llama/build/bin/llama-server /root/.local/bin/llama-server\n\
-         cp /tmp/mesa-llama/build/bin/*.so /root/.local/bin/\n\
+         cp -P /tmp/mesa-llama/build/bin/*.so* /root/.local/lib/\n\
          chmod 0755 /root/.local/bin/llama-server\n\
          rm -rf /tmp/mesa-llama /tmp/mesa-llama.zip\n\
          hash -r\n\
@@ -346,21 +346,69 @@ impl LocalLlmService {
     }
 }
 
+/// Trim `s` down to its last `max` bytes, starting on a char boundary.
+///
+/// Draining at an arbitrary byte offset panics inside `String` when the
+/// offset lands mid-character, which multi-byte (Kurdish/Arabic/emoji)
+/// stderr output hits readily; advance to the next boundary instead.
+pub(crate) fn trim_tail(s: &mut String, max: usize) {
+    if s.len() <= max {
+        return;
+    }
+    let mut start = s.len() - max;
+    while start < s.len() && !s.is_char_boundary(start) {
+        start += 1;
+    }
+    s.drain(..start);
+}
+
+/// Decode the longest valid UTF-8 prefix of `carry`, keeping any incomplete
+/// trailing sequence in `carry` for the next read.
+///
+/// A raw `from_utf8_lossy` per read turns a character split across two
+/// reads into replacement characters; `valid_up_to` from the UTF-8 error
+/// identifies the safe prefix, and a genuinely invalid sequence
+/// (`error_len` present) falls back to lossy decoding of the whole buffer.
+fn take_utf8_text(carry: &mut Vec<u8>) -> String {
+    match std::str::from_utf8(carry) {
+        Ok(text) => {
+            let text = text.to_owned();
+            carry.clear();
+            text
+        }
+        Err(err) if err.error_len().is_some() => {
+            let text = String::from_utf8_lossy(carry).into_owned();
+            carry.clear();
+            text
+        }
+        Err(err) => {
+            let valid = err.valid_up_to();
+            let text = std::str::from_utf8(&carry[..valid])
+                .unwrap_or_default()
+                .to_owned();
+            carry.drain(..valid);
+            text
+        }
+    }
+}
+
 /// Drain server stderr into the bounded tail kept in the shared state.
 fn spawn_stderr_drain(mut stderr: tokio::process::ChildStderr, state: Arc<Mutex<ServerState>>) {
     tokio::spawn(async move {
         let mut buffer = [0_u8; 4096];
+        let mut carry: Vec<u8> = Vec::new();
         loop {
             match stderr.read(&mut buffer).await {
                 Ok(0) | Err(_) => break,
                 Ok(read) => {
-                    let text = String::from_utf8_lossy(&buffer[..read]).into_owned();
+                    carry.extend_from_slice(&buffer[..read]);
+                    let text = take_utf8_text(&mut carry);
+                    if text.is_empty() {
+                        continue;
+                    }
                     let mut state = state.lock().unwrap_or_else(PoisonError::into_inner);
                     state.stderr_tail.push_str(&text);
-                    let excess = state.stderr_tail.len().saturating_sub(2048);
-                    if excess > 0 {
-                        state.stderr_tail.drain(..excess);
-                    }
+                    trim_tail(&mut state.stderr_tail, 2048);
                 }
             }
         }
@@ -389,7 +437,10 @@ fn spawn_server(
                 script: "unset ANTHROPIC_API_KEY; exec \"$@\"".to_owned(),
                 args,
             }),
-            extra_env: Vec::new(),
+            extra_env: vec![(
+                "LD_LIBRARY_PATH".to_owned(),
+                "/root/.local/lib:/root/.local/bin".to_owned(),
+            )],
         },
     )
     .map_err(|err| err.to_string())?;
@@ -466,8 +517,8 @@ impl LocalLlmEnsure {
 #[cfg(test)]
 mod tests {
     use super::{
-        normalize_ctx, normalize_threads, parse_rss_mb, server_args, should_idle_stop, HEALTH_URL,
-        INSTALL_SENTINEL,
+        normalize_ctx, normalize_threads, parse_rss_mb, server_args, should_idle_stop,
+        take_utf8_text, trim_tail, HEALTH_URL, INSTALL_SENTINEL,
     };
 
     #[test]
@@ -522,6 +573,9 @@ mod tests {
         assert!(script.contains(super::LLAMA_ARCHIVE_SHA256));
         assert!(script.contains("sha256sum -c"));
         assert!(script.contains("/root/.local/bin"));
+        // Versioned shared libraries land beside the binary's lib dir.
+        assert!(script.contains("cp -P /tmp/mesa-llama/build/bin/*.so* /root/.local/lib/"));
+        assert!(script.contains("mkdir -p /root/.local/bin /root/.local/lib"));
         assert!(script.contains(INSTALL_SENTINEL));
         assert_eq!(super::LLAMA_ARCHIVE_SHA256.len(), 64);
         assert!(super::LLAMA_ARCHIVE_SHA256
@@ -535,6 +589,45 @@ mod tests {
         assert!(super::BINARY_GUEST_PATHS
             .iter()
             .all(|path| path.ends_with("/llama-server")));
+    }
+
+    #[test]
+    fn trim_tail_never_panics_on_multibyte_text() {
+        // 2000 × 'é' = 4000 bytes; an arbitrary byte-offset drain lands
+        // mid-character for odd caps and used to panic in String::drain.
+        let mut tail = "é".repeat(2000);
+        trim_tail(&mut tail, 2048);
+        assert!(tail.len() <= 2048, "len {}", tail.len());
+        assert!(tail.ends_with('é'));
+        let mut tail = "é".repeat(2000);
+        trim_tail(&mut tail, 2047);
+        assert!(tail.len() <= 2047, "len {}", tail.len());
+        assert!(tail.ends_with('é'));
+        assert!(std::str::from_utf8(tail.as_bytes()).is_ok());
+        // Short strings and a zero cap are both safe.
+        let mut short = "héllo".to_owned();
+        trim_tail(&mut short, 2048);
+        assert_eq!(short, "héllo");
+        let mut one = "é".to_owned();
+        trim_tail(&mut one, 0);
+        assert!(one.is_empty());
+    }
+
+    #[test]
+    fn utf8_carry_keeps_an_incomplete_tail_across_reads() {
+        // 'é' is two bytes; feeding them one at a time must not lose or
+        // mangle the character the way per-read lossy decoding did.
+        let mut carry = Vec::new();
+        carry.extend_from_slice(&"é".as_bytes()[..1]);
+        assert_eq!(take_utf8_text(&mut carry), "");
+        assert_eq!(carry.len(), 1);
+        carry.extend_from_slice(&"é".as_bytes()[1..]);
+        assert_eq!(take_utf8_text(&mut carry), "é");
+        assert!(carry.is_empty());
+        // A genuinely invalid sequence still decodes lossily, not stuck.
+        carry.extend_from_slice(&[0xff, b'a']);
+        assert_eq!(take_utf8_text(&mut carry), "\u{fffd}a");
+        assert!(carry.is_empty());
     }
 
     #[test]

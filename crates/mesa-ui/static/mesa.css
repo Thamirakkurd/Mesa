@@ -1071,6 +1071,18 @@ button {
   color: var(--danger);
 }
 
+.session-rename-input,
+.queue-edit-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 13px;
+}
+
 .drawer-foot {
   padding: 12px 16px;
   border-top: 1px solid var(--line);
@@ -2117,6 +2129,7 @@ pre > code {
 
 .queue-text {
   flex: 1 1 auto;
+  cursor: pointer;
 }
 
 .attach-menu {
@@ -2837,6 +2850,14 @@ input {
   line-height: 1;
   padding: 2px 6px;
   cursor: pointer;
+}
+
+/* Outside-tap dismiss layer behind the open message menu. */
+.menu-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 29;
+  background: transparent;
 }
 
 .msg-menu {

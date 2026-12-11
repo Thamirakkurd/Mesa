@@ -232,6 +232,14 @@ impl Session {
     }
 
     /// Import a skill from a GitHub repo/tree URL or a raw `SKILL.md` URL.
+    ///
+    /// A GitHub repo root/tree URL returns a contents API directory listing
+    /// (a JSON array), so follow the picked entry's API URL — the `SKILL.md`
+    /// file, or a single subdirectory at most twice — instead of expecting
+    /// file content from the listing itself. Only strict
+    /// `https://api.github.com/...` URLs are followed (see
+    /// [`import::pick_listing_entry`]); the recorded source URL stays the
+    /// user's original URL so update/re-import repeats the same descent.
     async fn import_url(&mut self, url: &str) {
         let target = match import::normalize_url(url) {
             Ok(target) => target,
@@ -242,52 +250,88 @@ impl Session {
         };
         let pat = self.shared.provider_key("git_pat");
         let fetch = import::import_request(&target, pat.as_deref());
-        let mut request = self.http_client().get(&fetch.url);
-        if let Some(value) = &fetch.authorization {
-            // Only a strictly validated api.github.com URL carries a token.
-            request = request.header("authorization", value.as_str());
-        }
-        let response = match request.send().await {
-            Ok(response) => response,
-            Err(_) => {
-                self.emit_notice("skills", false, "Skill download failed")
-                    .await;
-                return;
-            }
-        };
-        if !response.status().is_success() {
-            self.emit_notice("skills", false, "Skill download was rejected")
-                .await;
-            return;
-        }
-        if response
-            .content_length()
-            .is_some_and(|len| len > MAX_IMPORT_BYTES as u64)
-        {
-            self.emit_notice("skills", false, "Skill download is too large")
-                .await;
-            return;
-        }
-        let bytes = match bounded_bytes(response).await {
-            Some(bytes) => bytes,
-            None => {
-                self.emit_notice("skills", false, "Skill download is too large")
-                    .await;
-                return;
-            }
-        };
-        let bytes = if fetch.uses_api {
-            match import::api_skill_bytes(&bytes) {
+        let mut current_url = fetch.url;
+        let mut uses_api = fetch.uses_api;
+        let mut descents = 0_usize;
+        for _ in 0..4 {
+            let bytes = match self.fetch_import_bytes(&current_url, pat.as_deref()).await {
                 Ok(bytes) => bytes,
                 Err(err) => {
                     self.emit_notice("skills", false, err).await;
                     return;
                 }
+            };
+            if !uses_api {
+                self.install_imported(&bytes, url).await;
+                return;
             }
-        } else {
-            bytes
+            match import::api_skill_bytes(&bytes) {
+                Ok(import::ApiSkillBody::File(bytes)) => {
+                    self.install_imported(&bytes, url).await;
+                    return;
+                }
+                Ok(import::ApiSkillBody::Listing(entries)) => {
+                    let picked = match import::pick_listing_entry(&entries) {
+                        Ok(picked) => picked,
+                        Err(err) => {
+                            self.emit_notice("skills", false, err).await;
+                            return;
+                        }
+                    };
+                    if picked.kind == "dir" {
+                        descents += 1;
+                        if descents > 2 {
+                            self.emit_notice(
+                                "skills",
+                                false,
+                                "SKILL.md not found within two directories of the import URL",
+                            )
+                            .await;
+                            return;
+                        }
+                    }
+                    current_url = picked.url;
+                    uses_api = import::is_api_github_url(&current_url);
+                }
+                Err(err) => {
+                    self.emit_notice("skills", false, err).await;
+                    return;
+                }
+            }
+        }
+        self.emit_notice("skills", false, "Skill import followed too many listings")
+            .await;
+    }
+
+    /// Fetch one import URL, attaching the PAT only to a strict API host.
+    async fn fetch_import_bytes(&self, url: &str, pat: Option<&str>) -> Result<Vec<u8>, String> {
+        let target = import::ImportTarget {
+            api_url: url.to_owned(),
+            download_url: url.to_owned(),
+            subdir: String::new(),
         };
-        self.install_imported(&bytes, url).await;
+        let fetch = import::import_request(&target, pat);
+        let mut request = self.http_client().get(&fetch.url);
+        if let Some(value) = &fetch.authorization {
+            // Only a strictly validated api.github.com URL carries a token.
+            request = request.header("authorization", value.as_str());
+        }
+        let response = request
+            .send()
+            .await
+            .map_err(|_| "Skill download failed".to_owned())?;
+        if !response.status().is_success() {
+            return Err("Skill download was rejected".to_owned());
+        }
+        if response
+            .content_length()
+            .is_some_and(|len| len > MAX_IMPORT_BYTES as u64)
+        {
+            return Err("Skill download is too large".to_owned());
+        }
+        bounded_bytes(response)
+            .await
+            .ok_or_else(|| "Skill download is too large".to_owned())
     }
 
     /// Parse and install a downloaded `SKILL.md` document.

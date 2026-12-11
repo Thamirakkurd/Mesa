@@ -263,61 +263,175 @@ fn AttachmentStrip(items: Vec<AttachmentSummary>) -> Element {
     }
 }
 
-/// One pending turn with edit, reorder and cancel controls.
+/// Visible queue strip: one row per pending turn, with edit, reorder and
+/// cancel controls. The editing target lives in two signals owned here so
+/// every row shares one inline editor at a time.
 #[component]
 fn QueueStrip(items: Vec<QueuedItemSummary>) -> Element {
+    let mut editing = use_signal(|| None::<String>);
+    let mut edit_text = use_signal(String::new);
     rsx! {
         div { class: "queue-strip",
             for (index, item) in items.into_iter().enumerate() {
-                div { key: "{item.id}", class: "queue-item",
-                    span { class: "queue-index", "{index + 1}" }
-                    span { class: "queue-text", "{item.text}" }
-                    button {
-                        class: "btn ghost",
-                        r#type: "button",
-                        title: "Move earlier",
-                        onclick: {
-                            let session_id = item.session_id.clone();
-                            let queue_id = item.id.clone();
-                            move |_| bridge::send_body(ClientBody::ReorderQueuedMessage {
-                                session_id: session_id.clone(),
-                                queue_id: queue_id.clone(),
-                                up: true,
-                            })
-                        },
-                        "↑"
-                    }
-                    button {
-                        class: "btn ghost",
-                        r#type: "button",
-                        title: "Move later",
-                        onclick: {
-                            let session_id = item.session_id.clone();
-                            let queue_id = item.id.clone();
-                            move |_| bridge::send_body(ClientBody::ReorderQueuedMessage {
-                                session_id: session_id.clone(),
-                                queue_id: queue_id.clone(),
-                                up: false,
-                            })
-                        },
-                        "↓"
-                    }
-                    button {
-                        class: "btn ghost",
-                        r#type: "button",
-                        title: "Cancel",
-                        onclick: {
-                            let session_id = item.session_id.clone();
-                            let queue_id = item.id.clone();
-                            move |_| bridge::send_body(ClientBody::CancelQueuedMessage {
-                                session_id: session_id.clone(),
-                                queue_id: queue_id.clone(),
-                            })
-                        },
-                        "×"
-                    }
+                QueueItem { key: "{item.id}", index, item, editing, edit_text }
+            }
+        }
+    }
+}
+
+/// One pending turn. Tapping its text (or the ✎ button) swaps the text for
+/// the inline [`QueueEditor`]; reorder/cancel stay reachable either way.
+#[component]
+fn QueueItem(
+    index: usize,
+    item: QueuedItemSummary,
+    mut editing: Signal<Option<String>>,
+    mut edit_text: Signal<String>,
+) -> Element {
+    let is_editing = editing() == Some(item.id.clone());
+    rsx! {
+        div { class: "queue-item",
+            span { class: "queue-index", "{index + 1}" }
+            if is_editing {
+                QueueEditor {
+                    session_id: item.session_id.clone(),
+                    queue_id: item.id.clone(),
+                    edit_text,
+                    editing,
+                }
+            } else {
+                span {
+                    class: "queue-text",
+                    title: "Tap to edit",
+                    onclick: {
+                        let queue_id = item.id.clone();
+                        let text = item.text.clone();
+                        move |_| {
+                            edit_text.set(text.clone());
+                            editing.set(Some(queue_id.clone()));
+                        }
+                    },
+                    "{item.text}"
+                }
+                button {
+                    class: "btn ghost",
+                    r#type: "button",
+                    title: "Edit queued message",
+                    onclick: {
+                        let queue_id = item.id.clone();
+                        let text = item.text.clone();
+                        move |_| {
+                            edit_text.set(text.clone());
+                            editing.set(Some(queue_id.clone()));
+                        }
+                    },
+                    "✎"
                 }
             }
+            button {
+                class: "btn ghost",
+                r#type: "button",
+                title: "Move earlier",
+                onclick: {
+                    let session_id = item.session_id.clone();
+                    let queue_id = item.id.clone();
+                    move |_| bridge::send_body(ClientBody::ReorderQueuedMessage {
+                        session_id: session_id.clone(),
+                        queue_id: queue_id.clone(),
+                        up: true,
+                    })
+                },
+                "↑"
+            }
+            button {
+                class: "btn ghost",
+                r#type: "button",
+                title: "Move later",
+                onclick: {
+                    let session_id = item.session_id.clone();
+                    let queue_id = item.id.clone();
+                    move |_| bridge::send_body(ClientBody::ReorderQueuedMessage {
+                        session_id: session_id.clone(),
+                        queue_id: queue_id.clone(),
+                        up: false,
+                    })
+                },
+                "↓"
+            }
+            button {
+                class: "btn ghost",
+                r#type: "button",
+                title: "Cancel",
+                onclick: {
+                    let session_id = item.session_id.clone();
+                    let queue_id = item.id.clone();
+                    move |_| bridge::send_body(ClientBody::CancelQueuedMessage {
+                        session_id: session_id.clone(),
+                        queue_id: queue_id.clone(),
+                    })
+                },
+                "×"
+            }
+        }
+    }
+}
+
+/// Inline editor for one queued turn: Save (or Enter) sends
+/// `EditQueuedMessage`, Cancel just closes the editor.
+#[component]
+fn QueueEditor(
+    session_id: String,
+    queue_id: String,
+    mut edit_text: Signal<String>,
+    mut editing: Signal<Option<String>>,
+) -> Element {
+    let enter_session = session_id.clone();
+    let enter_queue = queue_id.clone();
+    let save_session = session_id.clone();
+    let save_queue = queue_id.clone();
+    rsx! {
+        input {
+            class: "queue-edit-input",
+            r#type: "text",
+            value: "{edit_text}",
+            oninput: move |event| edit_text.set(event.value()),
+            onkeydown: move |event| {
+                if event.key() == Key::Enter {
+                    let text = edit_text().trim().to_owned();
+                    if !text.is_empty() {
+                        bridge::send_body(ClientBody::EditQueuedMessage {
+                            session_id: enter_session.clone(),
+                            queue_id: enter_queue.clone(),
+                            text,
+                        });
+                    }
+                    editing.set(None);
+                }
+            },
+        }
+        button {
+            class: "btn ghost",
+            r#type: "button",
+            title: "Save edited message",
+            onclick: move |_| {
+                let text = edit_text().trim().to_owned();
+                if !text.is_empty() {
+                    bridge::send_body(ClientBody::EditQueuedMessage {
+                        session_id: save_session.clone(),
+                        queue_id: save_queue.clone(),
+                        text,
+                    });
+                }
+                editing.set(None);
+            },
+            "Save"
+        }
+        button {
+            class: "btn ghost",
+            r#type: "button",
+            title: "Cancel edit",
+            onclick: move |_| editing.set(None),
+            "Cancel"
         }
     }
 }

@@ -6,12 +6,13 @@
 
 use mesa_core::{new_id, now_ms, AppData, MessagePageData, ProviderConfig};
 use mesa_proto::{
-    is_chat_provider, is_known_provider, AppSnapshot, AppearanceMode, ClientBody, DaemonBody,
-    MessagePage, MessageStatus, Notice, ProviderInfo, QuotaSettings, SessionSummary, ThinkingLevel,
+    is_chat_provider, is_known_provider, AppSnapshot, AppearanceMode, ChatMessage, ClientBody,
+    DaemonBody, MessagePage, MessageStatus, Notice, ProviderInfo, QuotaSettings, SessionSummary,
+    ThinkingLevel,
 };
 use tokio::sync::oneshot;
 
-use super::Session;
+use super::{LiveGen, Session};
 use crate::config::{DAEMON_SHA, MAX_TITLE_CHARS};
 use crate::conv_writer::ConvCmd;
 use crate::provider::catalog_models;
@@ -27,12 +28,7 @@ impl Session {
         let mut messages = data.messages;
         for message in &mut messages {
             if let Some(gen) = self.gens.get(&message.id) {
-                // Only the already-flushed prefix has been sent as a delta; the
-                // pending tail is replayed on the next tick. Including it here
-                // would duplicate those bytes after a renderer reattach.
-                message.content = flushed_prefix(&gen.content, &gen.pending_text).to_owned();
-                message.thinking = flushed_prefix(&gen.thinking, &gen.pending_thinking).to_owned();
-                message.status = MessageStatus::Streaming;
+                overlay_live_gen(message, gen);
             }
         }
         let mut providers: Vec<ProviderInfo> = data
@@ -718,6 +714,31 @@ impl Session {
     }
 }
 
+/// Overlay one in-flight generation onto its snapshot message.
+///
+/// Only the already-flushed prefix has been sent as a delta; the pending
+/// tail is replayed on the next tick. Including it here would duplicate
+/// those bytes after a renderer reattach. The live tool trace (closed
+/// iterations plus the open one, flattened exactly like the persisted
+/// projection) rides along so a WebView crash mid-tool-loop reattaches
+/// with its tool pills intact; a generation with no trace yet leaves any
+/// persisted trace untouched.
+fn overlay_live_gen(message: &mut ChatMessage, gen: &LiveGen) {
+    message.content = flushed_prefix(&gen.content, &gen.pending_text).to_owned();
+    message.thinking = flushed_prefix(&gen.thinking, &gen.pending_thinking).to_owned();
+    message.status = MessageStatus::Streaming;
+    let mut iterations = gen.trace_iterations.clone();
+    if let Some(open) = &gen.trace_current {
+        if !open.calls.is_empty() || !open.results.is_empty() {
+            iterations.push(open.clone());
+        }
+    }
+    let flattened = mesa_proto::flatten_tool_trace(&iterations);
+    if !flattened.is_empty() {
+        message.tool_trace = flattened;
+    }
+}
+
 /// Portion of a live turn already delivered as coalesced deltas.
 fn flushed_prefix<'a>(full: &'a str, pending: &str) -> &'a str {
     let end = full.len().saturating_sub(pending.len());
@@ -749,4 +770,136 @@ fn clean_models(models: Vec<String>) -> Vec<String> {
         cleaned.push(model.to_owned());
     }
     cleaned
+}
+
+#[cfg(test)]
+mod tests {
+    use mesa_proto::{
+        ChatMessage, MessageRole, MessageStatus, ToolCallDelta, ToolTraceCall,
+        ToolTraceIteration, ToolTraceResult,
+    };
+
+    use super::{overlay_live_gen, LiveGen};
+
+    fn live_gen() -> LiveGen {
+        LiveGen {
+            session_id: "s1".to_owned(),
+            provider_id: "anthropic".to_owned(),
+            model_id: "claude-test".to_owned(),
+            prompt_hint: String::new(),
+            checkpoint: None,
+            section_run_id: None,
+            table_run_id: None,
+            content: "flushed texttail".to_owned(),
+            thinking: "flushed thought".to_owned(),
+            pending_text: "tail".to_owned(),
+            pending_thinking: String::new(),
+            pending_tool_calls: Vec::new(),
+            completed_tool_calls: Vec::new(),
+            trace_iterations: vec![ToolTraceIteration {
+                text: "checking".to_owned(),
+                calls: vec![ToolTraceCall {
+                    id: "c1".to_owned(),
+                    name: "read_file".to_owned(),
+                    arguments: "{}".to_owned(),
+                }],
+                results: vec![ToolTraceResult {
+                    id: "c1".to_owned(),
+                    name: "read_file".to_owned(),
+                    content: "hello".to_owned(),
+                    is_error: false,
+                }],
+            }],
+            trace_current: Some(ToolTraceIteration {
+                text: String::new(),
+                calls: vec![ToolTraceCall {
+                    id: "c2".to_owned(),
+                    name: "grep_search".to_owned(),
+                    arguments: "{}".to_owned(),
+                }],
+                results: Vec::new(),
+            }),
+            tool_capped: false,
+            pilot_left_mesa: false,
+            token: tokio_util::sync::CancellationToken::new(),
+            input_tokens: None,
+            output_tokens: None,
+            cached_input_tokens: 0,
+            thinking_tokens: 0,
+            vision_images: 0,
+            last_checkpoint: tokio::time::Instant::now(),
+            dirty: true,
+        }
+    }
+
+    fn message() -> ChatMessage {
+        ChatMessage {
+            id: "m1".to_owned(),
+            session_id: "s1".to_owned(),
+            role: MessageRole::Assistant,
+            content: String::new(),
+            thinking: String::new(),
+            status: MessageStatus::Complete,
+            error_text: None,
+            input_tokens: None,
+            output_tokens: None,
+            created_at_ms: 1,
+            attachment_names: Vec::new(),
+            tool_trace: Vec::new(),
+            cached_input_tokens: 0,
+            thinking_tokens: 0,
+            vision_images: 0,
+            usage_cost_micro_usd: 0,
+            usage_billing: String::new(),
+        }
+    }
+
+    #[test]
+    fn overlay_replays_flushed_prefix_and_the_live_tool_trace() {
+        // A WebView reattach mid-tool-loop must restore the visible pills
+        // (closed iteration + the still-running open call) without
+        // duplicating the unflushed pending text tail.
+        let mut message = message();
+        overlay_live_gen(&mut message, &live_gen());
+        assert_eq!(message.content, "flushed text");
+        assert_eq!(message.thinking, "flushed thought");
+        assert_eq!(message.status, MessageStatus::Streaming);
+        assert_eq!(
+            message.tool_trace,
+            vec![
+                ToolCallDelta {
+                    id: "c1".to_owned(),
+                    name: "read_file".to_owned(),
+                    arguments: "{}".to_owned(),
+                    result: Some("hello".to_owned()),
+                    failed: false,
+                },
+                ToolCallDelta {
+                    id: "c2".to_owned(),
+                    name: "grep_search".to_owned(),
+                    arguments: "{}".to_owned(),
+                    result: None,
+                    failed: false,
+                },
+            ],
+        );
+    }
+
+    #[test]
+    fn overlay_without_a_trace_keeps_the_persisted_one() {
+        let mut gen = live_gen();
+        gen.trace_iterations.clear();
+        gen.trace_current = None;
+        let existing = vec![ToolCallDelta {
+            id: "c0".to_owned(),
+            name: "list_dir".to_owned(),
+            arguments: "{}".to_owned(),
+            result: Some("done".to_owned()),
+            failed: false,
+        }];
+        let mut message = message();
+        message.tool_trace = existing.clone();
+        overlay_live_gen(&mut message, &gen);
+        assert_eq!(message.tool_trace, existing);
+    }
 }

@@ -107,6 +107,14 @@ fn DrawerSearch(
                 placeholder: "Search messages…",
                 value: "{query}",
                 oninput: move |event| query.set(event.value()),
+                onkeydown: move |event| {
+                    if event.key() == Key::Enter {
+                        let q = query().trim().to_owned();
+                        if !q.is_empty() {
+                            bridge::send_body(ClientBody::SearchSessions { q });
+                        }
+                    }
+                },
             }
             button {
                 class: "btn drawer-new",
@@ -290,6 +298,7 @@ fn SessionRow(
 ) -> Element {
     let row_id = session.id.clone();
     let del_id = session.id.clone();
+    let current_title = session.title.clone();
     let deleting = confirm.read().as_deref() == Some(del_id.as_str());
     let row_class = if is_active {
         "session-item active"
@@ -301,6 +310,8 @@ fn SessionRow(
     } else {
         "session-del"
     };
+    let mut editing = use_signal(|| false);
+    let mut rename_text = use_signal(String::new);
     rsx! {
         div {
             class: row_class,
@@ -312,24 +323,104 @@ fn SessionRow(
                 view.set(View::Chat);
                 overlay.set(Overlay::None);
             },
-            span { class: "session-title", "{session.title}" }
-            span { class: "session-sub", "{session.model_id}" }
-            button {
-                class: del_class,
-                r#type: "button",
-                onclick: move |event| {
-                    event.stop_propagation();
-                    if confirm.read().as_deref() == Some(del_id.as_str()) {
-                        bridge::send_body(ClientBody::DeleteSession {
-                            session_id: del_id.clone(),
-                        });
-                        confirm.set(None);
-                    } else {
-                        confirm.set(Some(del_id.clone()));
-                    }
-                },
-                if deleting { "Delete?" } else { "✕" }
+            if editing() {
+                SessionRenameEditor {
+                    session_id: session.id.clone(),
+                    rename_text,
+                    editing,
+                }
+            } else {
+                span { class: "session-title", "{session.title}" }
+                span { class: "session-sub", "{session.model_id}" }
+                button {
+                    class: "session-del",
+                    r#type: "button",
+                    title: "Rename chat",
+                    onclick: move |event| {
+                        event.stop_propagation();
+                        rename_text.set(current_title.clone());
+                        editing.set(true);
+                    },
+                    "✎"
+                }
+                button {
+                    class: del_class,
+                    r#type: "button",
+                    onclick: move |event| {
+                        event.stop_propagation();
+                        if confirm.read().as_deref() == Some(del_id.as_str()) {
+                            bridge::send_body(ClientBody::DeleteSession {
+                                session_id: del_id.clone(),
+                            });
+                            confirm.set(None);
+                        } else {
+                            confirm.set(Some(del_id.clone()));
+                        }
+                    },
+                    if deleting { "Delete?" } else { "✕" }
+                }
             }
+        }
+    }
+}
+
+/// Inline rename editor for one drawer session row: Save (or Enter) sends
+/// `RenameSession`; clicks stop propagation so editing never selects the
+/// row (which would close the drawer).
+#[component]
+fn SessionRenameEditor(
+    session_id: String,
+    mut rename_text: Signal<String>,
+    mut editing: Signal<bool>,
+) -> Element {
+    let enter_id = session_id.clone();
+    let save_id = session_id.clone();
+    rsx! {
+        input {
+            class: "session-rename-input",
+            r#type: "text",
+            value: "{rename_text}",
+            onclick: move |event| event.stop_propagation(),
+            oninput: move |event| rename_text.set(event.value()),
+            onkeydown: move |event| {
+                if event.key() == Key::Enter {
+                    let title = rename_text().trim().to_owned();
+                    if !title.is_empty() {
+                        bridge::send_body(ClientBody::RenameSession {
+                            session_id: enter_id.clone(),
+                            title,
+                        });
+                    }
+                    editing.set(false);
+                }
+            },
+        }
+        button {
+            class: "btn ghost",
+            r#type: "button",
+            title: "Save name",
+            onclick: move |event| {
+                event.stop_propagation();
+                let title = rename_text().trim().to_owned();
+                if !title.is_empty() {
+                    bridge::send_body(ClientBody::RenameSession {
+                        session_id: save_id.clone(),
+                        title,
+                    });
+                }
+                editing.set(false);
+            },
+            "Save"
+        }
+        button {
+            class: "btn ghost",
+            r#type: "button",
+            title: "Cancel rename",
+            onclick: move |event| {
+                event.stop_propagation();
+                editing.set(false);
+            },
+            "Cancel"
         }
     }
 }

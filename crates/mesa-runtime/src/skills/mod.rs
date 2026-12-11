@@ -19,8 +19,8 @@ use mesa_proto::{SkillDetail, SkillSummary};
 pub use catalog::{catalog_detail, catalog_entries, CatalogEntry};
 pub use frontmatter::{parse_skill_md, render_skill_md, valid_slug, ParsedSkill};
 pub use import::{
-    api_skill_bytes, expand_invoked_skills, import_request, normalize_url, ImportRequest,
-    ImportTarget, InvokableSkill,
+    api_skill_bytes, expand_invoked_skills, import_request, is_api_github_url, normalize_url,
+    pick_listing_entry, ApiSkillBody, ImportRequest, ImportTarget, InvokableSkill, ListingEntry,
 };
 pub use sync::{sync_all, MANAGED_MARKER};
 

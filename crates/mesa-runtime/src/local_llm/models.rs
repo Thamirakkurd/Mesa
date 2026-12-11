@@ -4,8 +4,7 @@
 //! resumable HTTPS download from a validated Hugging Face `resolve` URL.
 //! Nothing model-sized is ever bundled into the APK.
 
-use std::fs::OpenOptions;
-use std::io::{Seek, SeekFrom, Write};
+use std::io::SeekFrom;
 use std::path::{Path, PathBuf};
 
 use mesa_proto::{LocalModelInfo, LocalModelPreset, LOCAL_MODEL_PRESETS};
@@ -85,25 +84,30 @@ pub fn is_hf_model_url(url: &str) -> bool {
 
 /// Extract the `.gguf` file name from a valid HF resolve URL, else `None`.
 ///
-/// Only `https://huggingface.co/<owner>/<name>/resolve/<rev>/<file>.gguf`
-/// passes: https scheme, that exact host, a two-segment repo, a non-empty
-/// single-segment revision and a single `.gguf` file segment. Query strings,
-/// fragments, credentials, ports and extra path segments are rejected.
+/// Accepted shape:
+/// `https://huggingface.co/<owner>/<name>/resolve/<rev>[/<subdir>…]/<file>.gguf`
+/// — https scheme, that exact host, a two-segment repo, a `resolve` segment
+/// and at least five path segments in total, every segment valid (no empty,
+/// `.` or `..` segment) and the last one a `.gguf` file. A `?query` or
+/// `#fragment` suffix (e.g. `?download=true`) is stripped before validating;
+/// credentials, ports and other hosts are rejected.
 pub fn hf_model_file(url: &str) -> Option<String> {
     let raw = url.trim();
     if raw.is_empty() || raw.chars().any(|ch| ch.is_whitespace() || ch.is_control()) {
         return None;
     }
+    let end = raw.find(['?', '#']).unwrap_or(raw.len());
+    let raw = &raw[..end];
     let rest = raw.strip_prefix("https://")?;
     let (host, path) = rest.split_once('/')?;
     if !host.eq_ignore_ascii_case("huggingface.co") {
         return None;
     }
-    if path.contains(['?', '#', '@', '\\']) {
+    if path.contains(['@', '\\']) {
         return None;
     }
     let segments: Vec<&str> = path.split('/').collect();
-    if segments.len() != 5 {
+    if segments.len() < 5 || segments[2] != "resolve" {
         return None;
     }
     let valid_segment = |segment: &str| {
@@ -114,13 +118,10 @@ pub fn hf_model_file(url: &str) -> Option<String> {
                 .chars()
                 .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-'))
     };
-    if !valid_segment(segments[0]) || !valid_segment(segments[1]) {
+    if !segments.iter().all(|segment| valid_segment(segment)) {
         return None;
     }
-    if segments[2] != "resolve" || !valid_segment(segments[3]) || !valid_segment(segments[4]) {
-        return None;
-    }
-    sanitize_model_name(segments[4])
+    sanitize_model_name(segments[segments.len() - 1])
 }
 
 /// Byte offset a resumable download should continue from.
@@ -190,10 +191,15 @@ where
     F: FnMut(u64, u64),
 {
     let file_name = hf_model_file(url).ok_or_else(|| "Not a Hugging Face .gguf URL".to_owned())?;
-    std::fs::create_dir_all(models_dir).map_err(|err| err.to_string())?;
+    tokio::fs::create_dir_all(models_dir)
+        .await
+        .map_err(|err| err.to_string())?;
     let dest = models_dir.join(&file_name);
     let part = dest.with_extension("gguf.part");
-    let part_len = std::fs::metadata(&part).map(|meta| meta.len()).unwrap_or(0);
+    let part_len = tokio::fs::metadata(&part)
+        .await
+        .map(|meta| meta.len())
+        .unwrap_or(0);
     let mut offset = resume_offset(part_len, 0);
     let mut request = client.get(url);
     if let Some(range) = range_header(offset) {
@@ -205,7 +211,7 @@ where
         offset = 0;
     }
     if offset > 0 && response.status() == StatusCode::RANGE_NOT_SATISFIABLE {
-        let _ = std::fs::remove_file(&part);
+        let _ = tokio::fs::remove_file(&part).await;
         offset = 0;
         response = client
             .get(url)
@@ -220,23 +226,36 @@ where
         .content_length()
         .unwrap_or(0)
         .saturating_add(offset);
-    let mut file = OpenOptions::new()
+    // Async file I/O: a multi-GB download written with blocking std::fs
+    // calls would starve the two Tokio worker threads (chat/PTY) for its
+    // whole duration.
+    let mut file = tokio::fs::OpenOptions::new()
         .create(true)
         .write(true)
         .truncate(offset == 0)
         .open(&part)
+        .await
         .map_err(|err| err.to_string())?;
-    file.seek(SeekFrom::Start(offset))
-        .map_err(|err| err.to_string())?;
+    if offset > 0 {
+        tokio::io::AsyncSeekExt::seek(&mut file, SeekFrom::Start(offset))
+            .await
+            .map_err(|err| err.to_string())?;
+    }
     let mut done = offset;
     while let Some(chunk) = response.chunk().await.map_err(|err| err.to_string())? {
-        file.write_all(&chunk).map_err(|err| err.to_string())?;
+        tokio::io::AsyncWriteExt::write_all(&mut file, &chunk)
+            .await
+            .map_err(|err| err.to_string())?;
         done = done.saturating_add(chunk.len() as u64);
         progress(done, total);
     }
-    file.flush().map_err(|err| err.to_string())?;
+    tokio::io::AsyncWriteExt::flush(&mut file)
+        .await
+        .map_err(|err| err.to_string())?;
     drop(file);
-    std::fs::rename(&part, &dest).map_err(|err| err.to_string())?;
+    tokio::fs::rename(&part, &dest)
+        .await
+        .map_err(|err| err.to_string())?;
     Ok(file_name)
 }
 
@@ -277,19 +296,28 @@ mod tests {
             hf_model_file(good).as_deref(),
             Some("qwen2.5-coder-3b-instruct-q4_k_m.gguf")
         );
+        // Nested subdirectories, download query strings and fragments are
+        // accepted; the returned name is the last path segment.
+        let nested = "https://huggingface.co/o/r/resolve/main/IQ2_XS/model.gguf";
+        assert!(valid_hf_model_url(nested));
+        assert_eq!(hf_model_file(nested).as_deref(), Some("model.gguf"));
+        let deep = "https://huggingface.co/o/r/resolve/main/a/b/c/model.gguf?download=true";
+        assert_eq!(hf_model_file(deep).as_deref(), Some("model.gguf"));
+        assert!(valid_hf_model_url("https://huggingface.co/o/r/resolve/main/m.gguf#x"));
         for bad in [
             "http://huggingface.co/o/r/resolve/main/m.gguf",
             "https://huggingface.co/o/r/resolve/main/m.bin",
-            "https://huggingface.co/o/r/resolve/main/m.gguf?download=true",
-            "https://huggingface.co/o/r/resolve/main/sub/m.gguf",
             "https://huggingface.co/o/resolve/main/m.gguf",
             "https://huggingface.co/o/r/blob/main/m.gguf",
-            "https://huggingface.co/o/r/resolve/main/m.gguf#x",
             "https://example.com/o/r/resolve/main/m.gguf",
+            "https://huggingface.co.evil.example/o/r/resolve/main/m.gguf",
             "https://huggingface.co:443/o/r/resolve/main/m.gguf",
             "https://user@huggingface.co/o/r/resolve/main/m.gguf",
             "https://huggingface.co/o/r/resolve//m.gguf",
             "https://huggingface.co/o/r/resolve/main/",
+            "https://huggingface.co/o/r/resolve/main/../m.gguf",
+            "https://huggingface.co/o/../resolve/main/m.gguf",
+            "https://huggingface.co/o/r/resolve/../m.gguf",
             "",
             "not a url",
         ] {

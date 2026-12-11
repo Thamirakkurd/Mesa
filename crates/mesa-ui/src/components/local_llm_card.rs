@@ -37,6 +37,13 @@ pub fn LocalLlmCard(app: Signal<AppModel>) -> Element {
     use_effect(move || {
         bridge::send_body(ClientBody::LocalLlmRefresh);
     });
+    // Keep the ctx selector in sync with the daemon-reported status
+    // whenever a LocalLlmStatus frame lands (LocalLlmRefresh included),
+    // instead of the value captured when the card first mounted.
+    use_effect(move || {
+        let latest = app.read().local_llm.ctx;
+        ctx.set(latest.max(4096));
+    });
     let running = status.running;
     let busy = !status.message.is_empty() && status.progress < 100;
     let badge = if running {

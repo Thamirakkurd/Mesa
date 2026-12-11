@@ -122,17 +122,35 @@ impl Session {
         }
     }
 
+    /// Reload every persisted setting from SQLite, in cold-start order.
+    ///
+    /// Shared by `cold_start_init` and backup restore so the two paths can
+    /// never drift apart again: a restored archive previously kept the
+    /// pre-restore `pilot_overlay`, `usage_footer`, `pricing_overrides`,
+    /// `voice_engine`, `local_llm_settings` and in-memory `table_runs`
+    /// until the next daemon restart.
+    pub(super) async fn reload_persisted_settings(&mut self) {
+        self.load_harness_prefs().await;
+        self.load_appearance().await;
+        self.load_auto_commit().await;
+        self.fail_interrupted_runs().await;
+        self.load_sectioned_settings().await;
+        self.load_table_runs().await;
+        self.load_github_username().await;
+        self.load_tool_loop_cap().await;
+        self.load_pilot_overlay().await;
+        self.load_usage_footer().await;
+        self.load_pricing_overrides().await;
+        self.load_quota_settings().await;
+        self.load_voice_engine().await;
+        self.load_local_llm_settings().await;
+        self.load_harness_models().await;
+    }
+
     /// Reload every in-memory preference the archive can replace.
     async fn finish_restore(&mut self, report: mesa_proto::RestoreReport) {
         self.emit(DaemonBody::BackupRestored(report)).await;
-        self.load_appearance().await;
-        self.load_harness_prefs().await;
-        self.load_auto_commit().await;
-        self.load_sectioned_settings().await;
-        self.load_github_username().await;
-        self.load_tool_loop_cap().await;
-        self.load_quota_settings().await;
-        self.load_harness_models().await;
+        self.reload_persisted_settings().await;
         self.mark_streaming_interrupted().await;
         self.sync_mcp_configs().await;
         self.sync_skill_configs().await;

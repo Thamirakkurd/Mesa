@@ -20,7 +20,7 @@ use mesa_proto::{
 };
 use tokio::sync::oneshot;
 
-use super::tools_ops::guest_output;
+use super::tools_ops::guest_output_full;
 use super::{AuxEvent, Session};
 use crate::conv_writer::ConvCmd;
 use crate::local_llm::{
@@ -236,14 +236,18 @@ impl Session {
         let script = llm_server::install_script();
         tokio::spawn(async move {
             let _guard = jobs.lock().await;
-            let output = guest_output(&launcher, &script, INSTALL_TIMEOUT, None).await;
-            let ok = output.as_deref().is_some_and(|bytes| {
-                String::from_utf8_lossy(bytes).contains(llm_server::INSTALL_SENTINEL)
-            });
+            let (stdout, stderr) = guest_output_full(&launcher, &script, INSTALL_TIMEOUT, None)
+                .await
+                .unwrap_or_default();
+            let ok = String::from_utf8_lossy(&stdout).contains(llm_server::INSTALL_SENTINEL);
             let message = if ok {
-                "llama-server installed"
+                "llama-server installed".to_owned()
             } else {
-                "llama-server install failed (see Terminal for apt output)"
+                // apt/curl diagnostics land on stderr; surface a bounded
+                // tail of whichever stream said something instead of
+                // sending the user to hunt through a Terminal.
+                let tail = install_tail(&stdout, &stderr);
+                format!("llama-server install failed: {tail}")
             };
             let status = local_llm::build_status(
                 Some(&launcher),
@@ -251,7 +255,7 @@ impl Session {
                 &service,
                 &settings,
                 if ok { 100 } else { 0 },
-                message,
+                &message,
             );
             let _ = tx.send(AuxEvent::LocalLlmUpdated(status));
         });
@@ -365,7 +369,7 @@ impl Session {
     /// Download a validated Hugging Face model with Range resume + progress.
     async fn download_local_model(&mut self, url: &str) {
         if !llm_models::valid_hf_model_url(url) {
-            let message = "Only https://huggingface.co/<repo>/resolve/<rev>/<file>.gguf URLs work";
+            let message = "Only https://huggingface.co/<repo>/resolve/<rev>/[<subdir>/]<file>.gguf URLs work";
             self.emit_local_llm_status(0, message).await;
             self.emit_notice("local_llm", false, message).await;
             return;
@@ -445,5 +449,25 @@ impl Session {
             );
             let _ = tx.send(AuxEvent::LocalLlmUpdated(status));
         });
+    }
+}
+
+/// Bounded tail of an install's output for the failure message: stderr when
+/// it said anything, else stdout, trimmed on a char boundary. Falls back to
+/// a fixed phrase so the message never ends in a bare colon.
+fn install_tail(stdout: &[u8], stderr: &[u8]) -> String {
+    let stderr_text = String::from_utf8_lossy(stderr);
+    let source = if stderr_text.trim().is_empty() {
+        String::from_utf8_lossy(stdout).into_owned()
+    } else {
+        stderr_text.into_owned()
+    };
+    let mut tail = source.trim().to_owned();
+    llm_server::trim_tail(&mut tail, 512);
+    let tail = tail.trim().to_owned();
+    if tail.is_empty() {
+        "no output captured".to_owned()
+    } else {
+        tail
     }
 }

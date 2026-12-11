@@ -111,6 +111,19 @@ pub(super) async fn guest_output(
     timeout: Duration,
     workspace: Option<std::path::PathBuf>,
 ) -> Option<Vec<u8>> {
+    guest_output_full(launcher, script, timeout, workspace)
+        .await
+        .map(|(stdout, _stderr)| stdout)
+}
+
+/// Like [`guest_output`] but keeps stderr too, for installers whose failure
+/// diagnostics (apt, curl) land there. Returns `(stdout, stderr)`.
+pub(super) async fn guest_output_full(
+    launcher: &ShellLauncher,
+    script: &str,
+    timeout: Duration,
+    workspace: Option<std::path::PathBuf>,
+) -> Option<(Vec<u8>, Vec<u8>)> {
     let plan = build_exec_plan(
         launcher,
         &LaunchOptions {
@@ -132,7 +145,7 @@ pub(super) async fn guest_output(
         .await
         .ok()?
         .ok()?;
-    Some(output.stdout)
+    Some((output.stdout, output.stderr))
 }
 
 /// Build a host process from a guest exec plan with a clean environment.

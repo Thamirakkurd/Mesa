@@ -452,8 +452,105 @@ section lands. All changes are verified statically on the phone (no local
   Sectioned planner prompt is `sectioned::planner_prompt` (the old
   re-export of the pipeline prompt was dropped to avoid the clash).
 
-Section 2C (Skills Hub / Local GGUF / Backup & UI dead-ends) lands in
-the following section.
+### 2C. Skills Hub import, Local GGUF, backup restore + snapshot trace, UI dead-ends
+
+- **2C.1 GitHub repo/tree skill imports follow directory listings**
+  (`crates/mesa-runtime/src/skills/import.rs:70`, `:89`, `:127`, `:133`;
+  `crates/mesa-runtime/src/session/skill_ops.rs:243`, `:307`;
+  `crates/mesa-runtime/src/skills/mod.rs:21`): `api_skill_bytes` now returns
+  `enum ApiSkillBody { File(Vec<u8>), Listing(Vec<ListingEntry { name, kind,
+  url }>) }`. A contents-API JSON array (repo root or any `contents/…`
+  directory) parses into `Listing` entries instead of failing on
+  `.get("content")` (the old code made `owner/repo` and tree imports fail
+  outright). The pure `pick_listing_entry` prefers a case-insensitive
+  `SKILL.md` entry, else a single `dir` entry, and rejects any picked URL
+  that is not a strict `https://api.github.com/…` URL (`is_api_github_url`,
+  reusing the existing authority check) so the PAT rule is unchanged.
+  `import_url` follows the picked URL through the shared
+  `fetch_import_bytes` helper (PAT attached only via `import_request`'s
+  strict-host rule), descending into at most two single-subdirectory
+  listings (four fetches total) before giving up with a notice; the
+  recorded `source_url` stays the user's original URL so Update re-runs
+  the same descent. Sibling files were never imported by this path (only
+  the parsed `SKILL.md` is installed), so no sibling fetching was added.
+  Tests: `api_skill_bytes_parses_a_directory_listing_array`,
+  `listing_pick_prefers_skill_md_then_a_single_dir` and
+  `listing_pick_rejects_non_api_urls` (`import.rs:478`, `:508`, `:537`).
+- **2C.2 Local GGUF fixes**
+  (`crates/mesa-runtime/src/local_llm/server.rs:354`, `:372`, `:396`,
+  `:153`, `:441`; `crates/mesa-runtime/src/local_llm/models.rs:94`, `:184`;
+  `crates/mesa-runtime/src/session/tools_ops.rs:121`;
+  `crates/mesa-runtime/src/session/local_llm_ops.rs:240`, `:458`):
+  (a) the stderr drain keeps a `Vec<u8>` carry of an incomplete UTF-8 tail
+  across reads (`take_utf8_text` decodes the `valid_up_to` prefix and keeps
+  the remainder; genuinely invalid bytes fall back to lossy) and trims via
+  the pure `trim_tail(&mut String, max)`, which advances to
+  `is_char_boundary` — the old `drain(..excess)` panicked whenever the cut
+  landed mid-character. Tests `trim_tail_never_panics_on_multibyte_text`
+  (`"é".repeat(2000)`, even/odd caps, zero cap) and
+  `utf8_carry_keeps_an_incomplete_tail_across_reads` (`server.rs:595`,
+  `:617`). (b) `download_model` writes through `tokio::fs::OpenOptions` +
+  `AsyncWriteExt::write_all` (plus async create_dir/metadata/remove/rename
+  and `AsyncSeekExt` resume positioning) so multi-GB downloads no longer
+  run blocking `std::fs` writes on the two Tokio workers; Range resume and
+  the 416 restart are unchanged. (c) `hf_model_file` strips `?query`/`#frag`
+  before validating and accepts
+  `owner/repo/resolve/<rev>[/<subdir>…]/<file>.gguf` with ≥5 segments,
+  every segment valid, returning the last segment as the file name;
+  `..` segments, other hosts, ports and userinfo stay rejected. Tests
+  cover nested subdirs, `?download=true`, fragments and traversal in
+  `hf_url_validation_accepts_only_resolve_gguf_urls` (`models.rs:289`).
+  (d) the pinned install script now copies versioned libraries with
+  `cp -P /tmp/mesa-llama/build/bin/*.so* /root/.local/lib/` (directory
+  created) instead of `*.so` into `bin/`, and `spawn_server` passes
+  `LD_LIBRARY_PATH=/root/.local/lib:/root/.local/bin` through the exec
+  plan's `extra_env`. (e) install capture uses the new
+  `guest_output_full` (stdout+stderr; `guest_output` delegates to it) and
+  failures report `llama-server install failed: {tail}` from the bounded
+  (512-byte, char-boundary trimmed) stderr-or-stdout tail
+  (`install_tail`) — the old
+  send-them-to-a-Terminal dead-end is gone (zero grep hits repo-wide).
+- **2C.3 Backup restore reloads every persisted setting**
+  (`crates/mesa-runtime/src/session/backup_ops.rs:125`, `:132`, `:151`;
+  `crates/mesa-runtime/src/session/mod.rs:688`): a shared
+  `reload_persisted_settings` now owns the exact cold-start loader
+  sequence (harness prefs, appearance, auto-commit, interrupted-run
+  sweep, sectioned settings, table runs, GitHub username, tool-loop cap,
+  pilot overlay, usage footer, pricing overrides, quota settings, voice
+  engine, local-LLM settings, harness models). `cold_start_init` and
+  `finish_restore` both call it, so restore can no longer leave the
+  pre-restore `pilot_overlay` / `usage_footer` / `pricing_overrides` /
+  `voice_engine` / `local_llm_settings` / `table_runs` in memory until
+  restart.
+- **2C.4 Snapshot replay carries the live tool trace**
+  (`crates/mesa-runtime/src/session/app_ops.rs:31`, `:726`): the
+  in-snapshot overlay moved into the pure
+  `overlay_live_gen(&mut ChatMessage, &LiveGen)`, which also sets
+  `message.tool_trace` from the live generation's trace iterations
+  (closed `trace_iterations` plus the open `trace_current`, accumulated by
+  `record_trace_tool_call`) flattened with
+  `mesa_proto::flatten_tool_trace` — the same projection as persisted
+  traces. A WebView crash mid-tool-loop therefore reattaches with its
+  tool pills intact; a generation with no trace yet leaves the persisted
+  trace untouched. Tests
+  `overlay_replays_flushed_prefix_and_the_live_tool_trace` and
+  `overlay_without_a_trace_keeps_the_persisted_one` (`app_ops.rs:858`,
+  `:889`).
+- **2C.5 UI dead-ends closed** (`crates/mesa-ui/src/components/`):
+  drawer session rows gained a ✎ rename action with an inline input
+  (Save button or Enter) sending `ClientBody::RenameSession { session_id,
+  title }` (`drawer.rs:389`, `:406`; input clicks stop propagation so
+  editing never selects/closes the row); composer queue pills are now
+  tap-to-edit (text tap or ✎ opens an inline editor; Save/Enter sends
+  `ClientBody::EditQueuedMessage { session_id, queue_id, text }`,
+  `composer.rs:402`, `:419`); `DrawerSearch` submits on Enter
+  (`drawer.rs:110`); the message `⋯` menu renders a full-screen
+  transparent `.menu-scrim` behind it that dismisses on outside tap
+  (`message.rs:119`, `mesa.css:2856`); and `LocalLlmCard` syncs its `ctx`
+  selector from the latest `LocalLlmStatus` via a `use_effect` reading
+  the app signal (`local_llm_card.rs:43`). All handlers capture only
+  `Copy` signals or per-closure cloned ids/text, matching the frame
+  field names in `mesa-proto/src/frames.rs` exactly.
 
 ## Checkpoint 3 — Bloat Removal, Deduplication & Performance Refactor
 

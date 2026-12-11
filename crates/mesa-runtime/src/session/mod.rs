@@ -682,23 +682,10 @@ impl Session {
             self.check_for_update().await;
         }
         // SQLite is authoritative; only a fresh database imports legacy JSON.
-        self.load_harness_prefs().await;
-        self.load_appearance().await;
-        self.load_auto_commit().await;
-        self.fail_interrupted_runs().await;
-        self.load_sectioned_settings().await;
-        self.load_table_runs().await;
-        self.load_github_username().await;
-        self.load_tool_loop_cap().await;
-        self.load_pilot_overlay().await;
-        self.load_usage_footer().await;
-        self.load_pricing_overrides().await;
-        self.load_quota_settings().await;
-        self.load_voice_engine().await;
-        self.load_local_llm_settings().await;
-        // The cached model list keeps the picker populated before the first
-        // quiet `agy models` probe returns.
-        self.load_harness_models().await;
+        // The shared reload also covers the cached model list (which keeps
+        // the picker populated before the first quiet `agy models` probe
+        // returns) and is reused verbatim by backup restore.
+        self.reload_persisted_settings().await;
         // Reconcile harness configs with the authoritative registry before the
         // first CLI turn, dropping any stale Mesa-managed entries.
         self.sync_mcp_configs().await;
