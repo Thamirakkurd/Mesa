@@ -505,7 +505,8 @@ mod tests {
         assert!(!should_idle_stop(start, start + ten_minutes - 1, 10));
         assert!(should_idle_stop(start, start + ten_minutes, 10));
         assert!(should_idle_stop(start, start + ten_minutes * 3, 10));
-        assert!(!should_idle_stop(start, start + ten_minutes * 3, 30));
+        assert!(!should_idle_stop(start, start + ten_minutes * 3 - 1, 30));
+        assert!(should_idle_stop(start, start + ten_minutes * 3, 30));
         assert!(!should_idle_stop(0, u64::MAX, 10));
         assert!(should_idle_stop(start, u64::MAX, 10));
         // Clock skew (now before last use) never stops the server.

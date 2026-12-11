@@ -103,7 +103,7 @@ pub fn hf_model_file(url: &str) -> Option<String> {
         return None;
     }
     let segments: Vec<&str> = path.split('/').collect();
-    if segments.len() != 4 {
+    if segments.len() != 5 {
         return None;
     }
     let valid_segment = |segment: &str| {
@@ -117,10 +117,10 @@ pub fn hf_model_file(url: &str) -> Option<String> {
     if !valid_segment(segments[0]) || !valid_segment(segments[1]) {
         return None;
     }
-    if segments[2] != "resolve" || !valid_segment(segments[3]) {
+    if segments[2] != "resolve" || !valid_segment(segments[3]) || !valid_segment(segments[4]) {
         return None;
     }
-    sanitize_model_name(segments[3])
+    sanitize_model_name(segments[4])
 }
 
 /// Byte offset a resumable download should continue from.

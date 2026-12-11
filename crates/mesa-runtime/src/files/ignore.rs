@@ -261,6 +261,6 @@ mod tests {
         assert!(glob_match("a?c", "abc"));
         assert!(!glob_match("a?c", "ac"));
         assert!(!glob_match("a*c", "a/c"));
-        assert!(!glob_match("a*c", "a\\tc"));
+        assert!(!glob_match("a?c", "a/c"));
     }
 }

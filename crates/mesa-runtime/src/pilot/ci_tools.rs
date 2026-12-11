@@ -1202,7 +1202,7 @@ mod tests {
     #[test]
     fn log_tail_keeps_last_lines_and_caps_bytes_head_plus_tail() {
         let text = (0..500)
-            .map(|index| format!("line-{index}"))
+            .map(|index| format!("line-{index}-{}", "x".repeat(50)))
             .collect::<Vec<_>>()
             .join("\n");
         let tail = bounded_log_tail(&text, 120, LOG_TAIL_BYTES);
