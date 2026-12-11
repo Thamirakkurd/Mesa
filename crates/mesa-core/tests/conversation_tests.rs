@@ -240,10 +240,7 @@ fn fresh_store_has_current_version_and_seeded_providers() {
     // `local-gguf` is in PROVIDER_IDS but deliberately never seeded: the
     // runtime synthesizes its provider row in snapshots from installed
     // models (it is keyless and has no stored config).
-    assert_eq!(
-        ids,
-        ["anthropic", "openai", "gemini", "opencode", "custom"]
-    );
+    assert_eq!(ids, ["anthropic", "openai", "gemini", "opencode", "custom"]);
     assert!(PROVIDER_IDS.contains(&"local-gguf"));
     assert_eq!(configs[0].display_name, "Anthropic");
     assert_eq!(configs[0].default_model, "claude-sonnet-5-5");
