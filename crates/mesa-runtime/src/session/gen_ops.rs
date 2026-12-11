@@ -363,6 +363,12 @@ impl Session {
     }
 
     /// Insert live state and return the token shared with the spawned task.
+    ///
+    /// This is the one insertion point for API generations, harness runs,
+    /// section jobs and table seats, so a fresh id also takes the host
+    /// foreground keep-alive here; `finalize_gen` (or
+    /// `drop_session_generations`) releases it exactly once. Re-inserting
+    /// an already-live id replaces the state without taking a second slot.
     pub(super) fn insert_live_gen(
         &mut self,
         message_id: &str,
@@ -398,7 +404,11 @@ impl Session {
             last_checkpoint: Instant::now(),
             dirty: false,
         };
+        let already_live = self.gens.contains_key(message_id);
         self.gens.insert(message_id.to_owned(), gen);
+        if !already_live {
+            self.keepalive_begin();
+        }
         token
     }
 
@@ -486,6 +496,9 @@ impl Session {
         for id in ids {
             if let Some(gen) = self.gens.remove(&id) {
                 gen.token.cancel();
+                // Dropped turns never reach `finalize_gen`; release their
+                // keep-alive slot here so the count cannot leak.
+                self.keepalive_end();
             }
         }
     }
@@ -768,6 +781,9 @@ impl Session {
             if !run_open {
                 self.auto_return_pilot(None, pilot_left).await;
             }
+            // Each seat holds its own keep-alive slot, released at its own
+            // finalize even while sibling seats keep the host active.
+            self.keepalive_end();
             // Release a chat turn queued while the table was running.
             self.drain_session(&session_id).await;
             return;
@@ -787,6 +803,9 @@ impl Session {
             if !run_open {
                 self.auto_return_pilot(None, pilot_left).await;
             }
+            // Each section holds its own keep-alive slot, released at its
+            // own finalize even while sibling sections keep the host active.
+            self.keepalive_end();
             // Release a chat turn queued while sections were running.
             self.drain_session(&session_id).await;
             return;
@@ -870,6 +889,10 @@ impl Session {
         // Mesa for another app, bring the user back before the next
         // queued turn starts in the foreground.
         self.auto_return_pilot(Some(message_id), pilot_left).await;
+        // Release this turn's keep-alive slot after any auto-return, so
+        // the host WakeLock covers the return command itself; a queued
+        // next turn re-takes a slot in `insert_live_gen` during the drain.
+        self.keepalive_end();
         self.drain_session(&session_id).await;
     }
 

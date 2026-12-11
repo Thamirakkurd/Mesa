@@ -93,7 +93,11 @@ class MesaService : Service() {
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
-        if (activeSessions == 0) stopSelf()
+        // A live agent/pilot run keeps the service (and its WakeLock) up
+        // even when the task is swiped away; Rust reports the run ending
+        // through HOST_EVENT_PILOT_ACTIVE, after which the next removal
+        // (or an explicit stop) shuts the service down normally.
+        if (activeSessions == 0 && !keeper.pilotActive) stopSelf()
         super.onTaskRemoved(rootIntent)
     }
 
@@ -146,7 +150,27 @@ class MesaService : Service() {
         when (kind) {
             HOST_EVENT_SESSIONS -> onSessions(value)
             HOST_EVENT_REQUEST_BATTERY_EXEMPTION -> sink?.onHostEvent(kind, value)
+            HOST_EVENT_PILOT_ACTIVE -> onPilotActive(value)
             else -> Log.i(TAG, "unhandled host event $kind=$value")
+        }
+    }
+
+    /**
+     * Apply Rust's agent-run keep-alive edge (`1` = a generation, harness
+     * or self-test run started, `0` = the last one ended). Thin boolean
+     * handling only: the keeper re-evaluates the WakeLock, and the ongoing
+     * foreground notification is re-posted so it shows "Agent running"
+     * before `launch_app` can background Mesa — and the idle text again
+     * once the run ends, instead of stranding a stale label.
+     */
+    private fun onPilotActive(value: Int) {
+        keeper.setPilotActive(value == 1)
+        try {
+            NotificationManagerCompat.from(this)
+                .notify(NOTIFICATION_ID, keeper.buildNotification(activeSessions))
+        } catch (err: SecurityException) {
+            // Notifications may be denied; the FGS itself stays alive.
+            Log.w(TAG, "cannot update notification: ${err.message}")
         }
     }
 
@@ -248,7 +272,8 @@ class MesaService : Service() {
         const val ACTION_PILOT_BACK = "com.thamir.mesa.PILOT_BACK"
         const val HOST_EVENT_SESSIONS = 1
         const val HOST_EVENT_REQUEST_BATTERY_EXEMPTION = 2
-        // 3 reserved (removed Google OAuth)
+        // 3 reserved (removed Google OAuth); 4 reserved (unused).
+        const val HOST_EVENT_PILOT_ACTIVE = 5
 
         private const val TAG = "MesaSpike"
         private const val CHANNEL_ID = "mesa-runtime"

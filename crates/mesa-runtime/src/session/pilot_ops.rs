@@ -9,6 +9,7 @@ use mesa_proto::{ClientBody, DaemonBody, PilotStatus, ShizukuStatus};
 use tokio::sync::oneshot;
 
 use super::{AuxEvent, Session};
+use crate::config::HOST_EVENT_PILOT_ACTIVE;
 use crate::conv_writer::ConvCmd;
 
 impl Session {
@@ -120,6 +121,39 @@ impl Session {
             }
         }
         let _ = self.shared.transport.host_request("pilot_clear", "");
+    }
+
+    /// Take one host foreground keep-alive slot for a starting run.
+    ///
+    /// Every fresh live generation takes a slot in `insert_live_gen` (API,
+    /// harness, section and table seats share that one insertion point);
+    /// the background self-test takes its own slot the same way. The host
+    /// is notified only on the `0 -> 1` edge, so overlapping runs share a
+    /// single WakeLock hold and notification update.
+    pub(super) fn keepalive_begin(&mut self) {
+        self.set_keepalive_count(self.keepalive_count.saturating_add(1));
+    }
+
+    /// Release one keep-alive slot at a run's finalize (Complete, Error or
+    /// Cancelled — the chat, section and table paths all funnel through
+    /// `finalize_gen`). The host is notified only on the `1 -> 0` edge.
+    pub(super) fn keepalive_end(&mut self) {
+        self.set_keepalive_count(self.keepalive_count.saturating_sub(1));
+    }
+
+    /// Store the next keep-alive count and report any zero-crossing edge.
+    fn set_keepalive_count(&mut self, next: u32) {
+        let prev = self.keepalive_count;
+        self.keepalive_count = next;
+        if let Some(value) = keepalive_transition(prev, next) {
+            let result = self
+                .shared
+                .transport
+                .host_event(HOST_EVENT_PILOT_ACTIVE, value as u32);
+            if let Err(err) = result {
+                log::error!("pilot active host event failed: {err}");
+            }
+        }
     }
 
     /// Provision `files/shizuku/` in Rust and publish every failure inline.
@@ -240,6 +274,19 @@ impl Session {
     }
 }
 
+/// Host value for one `keepalive_count` change: `Some(1)` on the
+/// `0 -> positive` edge, `Some(0)` on the `positive -> 0` edge, `None`
+/// for every other change (overlapping runs and no-op releases).
+pub(super) fn keepalive_transition(prev: u32, next: u32) -> Option<i32> {
+    if prev == 0 && next > 0 {
+        Some(1)
+    } else if prev > 0 && next == 0 {
+        Some(0)
+    } else {
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::{mpsc as std_mpsc, Arc};
@@ -247,6 +294,8 @@ mod tests {
     use mesa_proto::MessageStatus;
     use tokio::sync::mpsc;
 
+    use super::keepalive_transition;
+    use crate::config::HOST_EVENT_PILOT_ACTIVE;
     use crate::session::Session;
     use crate::shared::Shared;
     use crate::transport::RecordingTransport;
@@ -349,5 +398,79 @@ mod tests {
             .await;
         assert_eq!(pilot_clears(&transport), 4);
         assert!(session.shared.pilot().pilot_left_mesa_for(Some("gen-x")));
+    }
+
+    fn pilot_active_events(transport: &RecordingTransport) -> Vec<(u32, u32)> {
+        transport
+            .host_events()
+            .into_iter()
+            .filter(|(kind, _)| *kind == HOST_EVENT_PILOT_ACTIVE)
+            .collect()
+    }
+
+    #[test]
+    fn keepalive_transition_reports_only_zero_crossing_edges() {
+        assert_eq!(keepalive_transition(0, 1), Some(1));
+        assert_eq!(keepalive_transition(0, 3), Some(1));
+        assert_eq!(keepalive_transition(1, 0), Some(0));
+        assert_eq!(keepalive_transition(4, 0), Some(0));
+        assert_eq!(keepalive_transition(1, 2), None);
+        assert_eq!(keepalive_transition(2, 1), None);
+        assert_eq!(keepalive_transition(0, 0), None);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn generation_lifecycle_reports_pilot_active_edges() {
+        let transport = Arc::new(RecordingTransport::new());
+        let dir = tempfile::tempdir().expect("tempdir");
+        let shared = Arc::new(Shared::new(transport.clone(), dir.path().to_path_buf()));
+        let (writer_tx, writer_rx) = std_mpsc::channel();
+        drop(writer_rx);
+        let (outbound_tx, _outbound_rx) = mpsc::channel(64);
+        let mut session = Session::new(shared, writer_tx, outbound_tx);
+        let active = HOST_EVENT_PILOT_ACTIVE;
+
+        // A completed generation posts `(id, 1)` at start and `(id, 0)` at
+        // finalize, in that order.
+        let _token = session.insert_live_gen("msg-1", "ses-1", "anthropic", "claude-test");
+        assert_eq!(pilot_active_events(&transport), vec![(active, 1)]);
+        session
+            .finalize_gen("msg-1", MessageStatus::Complete, None)
+            .await;
+        assert_eq!(pilot_active_events(&transport), vec![(active, 1), (active, 0)]);
+
+        // A cancelled generation releases its slot exactly the same way.
+        let _token = session.insert_live_gen("msg-2", "ses-1", "anthropic", "claude-test");
+        session
+            .finalize_gen("msg-2", MessageStatus::Cancelled, None)
+            .await;
+        assert_eq!(
+            pilot_active_events(&transport),
+            vec![(active, 1), (active, 0), (active, 1), (active, 0)]
+        );
+
+        // Overlapping runs share one edge pair: the second start and the
+        // first finalize are silent, the last finalize posts `(id, 0)`.
+        let _token = session.insert_live_gen("msg-3", "ses-1", "cli-agy", "default");
+        let _token = session.insert_live_gen("msg-4", "ses-1", "anthropic", "claude-test");
+        assert_eq!(pilot_active_events(&transport).len(), 5);
+        session
+            .finalize_gen("msg-3", MessageStatus::Error, None)
+            .await;
+        assert_eq!(pilot_active_events(&transport).len(), 5);
+        session
+            .finalize_gen("msg-4", MessageStatus::Complete, None)
+            .await;
+        let events = pilot_active_events(&transport);
+        assert_eq!(events.len(), 6);
+        assert_eq!(events.last(), Some(&(active, 0)));
+
+        // A repeated finalize of a gone generation neither underflows the
+        // count nor posts a spurious edge.
+        session
+            .finalize_gen("msg-4", MessageStatus::Complete, None)
+            .await;
+        assert_eq!(pilot_active_events(&transport).len(), 6);
+        assert_eq!(session.keepalive_count, 0);
     }
 }

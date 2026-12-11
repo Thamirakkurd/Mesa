@@ -11,6 +11,9 @@ import androidx.core.app.NotificationCompat
  * Owns the partial WakeLock and the ongoing notification for [MesaService].
  * The lock is non-reference-counted so it follows the active-session count
  * exactly: one acquire for a non-zero count, one release when it hits zero.
+ * A live agent/pilot run ([pilotActive], reported by Rust) holds the lock
+ * the same way, so background turns keep the daemon scheduled between
+ * iterations even with no PTY session alive.
  */
 class SessionKeeper(private val ctx: Context, private val channelId: String) {
     private val wakeLock = (ctx.getSystemService(PowerManager::class.java) as PowerManager)
@@ -18,14 +21,37 @@ class SessionKeeper(private val ctx: Context, private val channelId: String) {
         .apply { setReferenceCounted(false) }
 
     private var held = false
+    private var activeCount = 0
+
+    /**
+     * Whether an agent/pilot run is live. Written on the daemon's
+     * host-event thread, read from the service thread (`onTaskRemoved`).
+     */
+    @Volatile
+    var pilotActive: Boolean = false
+        private set
 
     /** Called from the daemon's host-event thread as sessions start and stop. */
     @Synchronized
     fun update(count: Int) {
-        if (count > 0 && !held) {
+        activeCount = count
+        refreshLock()
+    }
+
+    /** Called from the daemon's host-event thread as agent runs start/stop. */
+    @Synchronized
+    fun setPilotActive(on: Boolean) {
+        pilotActive = on
+        refreshLock()
+    }
+
+    /** Hold the lock iff a PTY session or an agent/pilot run is live. */
+    private fun refreshLock() {
+        val shouldHold = activeCount > 0 || pilotActive
+        if (shouldHold && !held) {
             wakeLock.acquire()
             held = true
-        } else if (count == 0 && held) {
+        } else if (!shouldHold && held) {
             wakeLock.release()
             held = false
         }
@@ -53,7 +79,11 @@ class SessionKeeper(private val ctx: Context, private val channelId: String) {
             Intent(ctx, MainActivity::class.java),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
-        val text = if (count > 0) "$count active PTY session(s)" else "Idle"
+        val text = when {
+            count > 0 -> "$count active PTY session(s)"
+            pilotActive -> "Agent running"
+            else -> "Idle"
+        }
         return NotificationCompat.Builder(ctx, channelId)
             .setSmallIcon(android.R.drawable.stat_notify_sync)
             .setContentTitle("Mesa")

@@ -201,6 +201,11 @@ pub struct Session {
     shizuku: ShizukuStatus,
     /// Whether a `mesa-pilot` tool call was running at the last poll.
     pilot_active: bool,
+    /// Live agent runs holding the host foreground keep-alive: one per
+    /// inserted live generation (API, harness, section and table seats
+    /// alike), plus the background self-test while it runs. The host is
+    /// told only on the `0 -> 1` / `1 -> 0` edges (see `pilot_ops`).
+    keepalive_count: u32,
     /// Optional floating-pill overlay toggle (Settings → Shizuku/Pilot),
     /// persisted under the `pilot_overlay` meta key and replayed in every
     /// snapshot. The pill itself is rendered by the thin Kotlin shim.
@@ -501,6 +506,7 @@ impl Session {
             tool_loop_cap: crate::provider::tool_loop::DEFAULT_TOOL_ITERATIONS,
             shizuku,
             pilot_active,
+            keepalive_count: 0,
             pilot_overlay: false,
             usage_footer: true,
             pricing_overrides: String::new(),

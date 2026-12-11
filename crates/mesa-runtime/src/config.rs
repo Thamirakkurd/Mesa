@@ -49,7 +49,12 @@ pub const SHELL_READ_CHUNK: usize = PTY_MAX_CHUNK;
 pub const HOST_EVENT_SESSIONS: u32 = 1;
 /// Host event asking Kotlin to request a battery-optimization exemption.
 pub const HOST_EVENT_REQUEST_BATTERY_EXEMPTION: u32 = 2;
-// 3 is reserved (removed Google OAuth).
+// 3 is reserved (removed Google OAuth); 4 is reserved (unused).
+/// Host event reporting whether an agent/pilot run is active (`1` while any
+/// generation, harness or self-test run is live, `0` once none is). Kotlin
+/// holds the partial WakeLock and foreground notification on it exactly like
+/// the PTY session count; see `HOST_EVENT_PILOT_ACTIVE` in `MesaService.kt`.
+pub const HOST_EVENT_PILOT_ACTIVE: u32 = 5;
 
 /// Newest messages replayed into a freshly attached renderer.
 pub const APP_MESSAGE_LIMIT: usize = 200;

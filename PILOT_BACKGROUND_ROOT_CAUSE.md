@@ -288,3 +288,41 @@ the in-process `PilotServer` path.
 | F8 — no `uninstall_app`; no signature-conflict recovery | Section 8 — `uninstall_app`, signature retry, background self-test | Add `uninstall_app(package)` (`pm uninstall` over the persistent shell) and `replace_on_signature_mismatch: bool = false` on `install_apk` (on `INSTALL_FAILED_UPDATE_INCOMPATIBLE`: uninstall the conflicting package, then retry `pm install`), both behind the non-overridable Rust blocklist (`com.thamir.mesa`, `com.thamir.mesa.dev`, `moe.shizuku.privileged.api`, any package containing `shizuku`/`shevery`, `com.android.*`, `android`). Add the zero-token **Test Background Pilot** button beside Check Shizuku: warm shell + verify `uid=2000` + FGS active → launch Settings (Mesa truly backgrounded) → 1.5 s → background `screenshot` (non-zero JPEG) + `mResumedActivity` → `return_to_mesa()` → compact pass/fail timeline with per-step ms and raw phase/`stderr` on failure. |
 
 ## After fix
+
+### Section 6 — Foreground-service / WakeLock keep-alive during agent runs (Fixes F3)
+
+- **Rust counter.** `Session` now carries `keepalive_count`
+  (`crates/mesa-runtime/src/session/mod.rs:208`, initialised at `:509`).
+  `insert_live_gen` — the single insertion point shared by API
+  generations, harness runs, section jobs and table seats — takes one
+  slot per fresh generation (`gen_ops.rs:410`); `finalize_gen` releases
+  it on the chat path (`gen_ops.rs:895`), the section path (`:808`) and
+  the table path (`:786`), i.e. next to each `auto_return_pilot` call and
+  on Complete, Error and Cancelled alike, and
+  `drop_session_generations` releases dropped turns (`:501`) so the
+  count cannot leak. The background self-test (Section 8) takes/releases
+  its slot through the same `keepalive_begin` / `keepalive_end` pair
+  (`pilot_ops.rs:133,140`).
+- **Edge-only host event.** `keepalive_transition`
+  (`pilot_ops.rs:280`) maps only the `0 -> positive` edge to `1` and the
+  `positive -> 0` edge to `0`; overlapping runs therefore post exactly
+  one `(HOST_EVENT_PILOT_ACTIVE, 1)` when the first run starts and one
+  `(…, 0)` when the last ends (`config.rs:57`, id `5`; Kotlin mirror at
+  `MesaService.kt:276`).
+- **Thin Kotlin.** `SessionKeeper` gained `pilotActive` plus
+  `@Synchronized setPilotActive` (`SessionKeeper.kt:31,43`); the partial
+  WakeLock is now held when `activeCount > 0 || pilotActive` (`:50`) and
+  the notification text reads `Agent running` while a run is live with
+  no PTY session (`:84`). `MesaService.onHostEvent` routes the new id to
+  `onPilotActive` (`MesaService.kt:153,166`), which only forwards the
+  boolean and re-posts the ongoing foreground notification.
+  `onTaskRemoved` no longer calls `stopSelf()` while a run is live
+  (`:100`). No HTTP, JSON or parsing was added to Kotlin.
+- **`MainActivity` lifecycle untouched.** This section changes no
+  `MainActivity` lifecycle code: `onStop`
+  (`MainActivity.kt:547-550`) still only reports host status
+  (`reportHost(false)` → `nativeReportHostStatus`, `:552-556`). It does
+  not pause the WebView, the port bridge or any Rust task, so a pilot
+  run that backgrounds Mesa keeps executing in the daemon exactly as
+  before — now with the foreground service and WakeLock held for the
+  whole run.
