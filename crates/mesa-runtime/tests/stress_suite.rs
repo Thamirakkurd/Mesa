@@ -180,6 +180,28 @@ impl Harness {
         found
     }
 
+    /// Latest `AppPatch::SettingChanged` JSON value for `key`, if any.
+    fn latest_setting(&self, key: &str) -> Option<String> {
+        self.bodies().into_iter().rev().find_map(|body| match body {
+            DaemonBody::AppPatch(AppPatch::SettingChanged { key: k, value_json }) if k == key => {
+                Some(value_json)
+            }
+            _ => None,
+        })
+    }
+
+    /// Latest `AppPatch::ProviderUpdated` info for `provider_id`, if any.
+    fn latest_provider(&self, provider_id: &str) -> Option<mesa_proto::ProviderInfo> {
+        self.bodies().into_iter().rev().find_map(|body| match body {
+            DaemonBody::AppPatch(AppPatch::ProviderUpdated(info))
+                if info.config.provider_id == provider_id =>
+            {
+                Some(info)
+            }
+            _ => None,
+        })
+    }
+
     fn finished(&self) -> Vec<StreamFinished> {
         self.bodies()
             .into_iter()
@@ -236,6 +258,21 @@ fn configure_custom(harness: &mut Harness, mock: &MockHttp) {
         custom_models: Vec::new(),
         enabled: true,
     });
+    // The `biased` session loop drains the priority command channel (where
+    // `set_provider_key`'s snapshot publish lands) ahead of the inbound
+    // `SaveProviderConfig`. Wait for the config's `ProviderUpdated` patch first
+    // so the subsequent key-triggered snapshot sees the persisted base_url.
+    assert!(
+        wait_for(
+            || {
+                harness
+                    .latest_provider("custom")
+                    .is_some_and(|info| info.config.base_url == base_url)
+            },
+            WAIT,
+        ),
+        "custom provider config applied"
+    );
     assert!(harness.daemon.set_provider_key("custom", "stress-key"));
     assert!(
         harness
@@ -687,11 +724,11 @@ fn sqlite_50_sessions_40_messages_fts_like_fork_export() {
     // Fork creates fresh message ids; content and order are what survive.
     assert_eq!(
         page.messages.first().expect("first").content,
-        "session 7 message 0"
+        "session 7 message 0 parser token"
     );
     assert_eq!(
         page.messages.last().expect("last").content,
-        "session 7 message 20"
+        "session 7 message 20 parser token"
     );
     let sessions = store.list_sessions(100).expect("list after fork");
     assert_eq!(sessions.len(), 51);
@@ -844,13 +881,16 @@ fn backup_round_trip_preserves_all_settings_and_corrupt_rollback() {
     harness.send(ClientBody::SetVoiceEngine {
         engine: "speech".to_owned(),
     });
-    // Settings changes now emit targeted patches; reattach to get a fresh
-    // authoritative snapshot reflecting all three mutations.
-    harness.attach();
+    // Settings changes now emit targeted `SettingChanged` patches rather than a
+    // full snapshot; confirm the mutations by observing those patches directly.
     assert!(
-        harness
-            .wait_snapshot_where(|s| !s.pilot_overlay && s.usage_footer)
-            .is_some(),
+        wait_for(
+            || {
+                harness.latest_setting("pilot_overlay").as_deref() == Some("false")
+                    && harness.latest_setting("usage_footer").as_deref() == Some("true")
+            },
+            WAIT,
+        ),
         "mutations published"
     );
     harness.send(ClientBody::RestoreBackup { path: archive_path });
@@ -2683,11 +2723,18 @@ async fn pilot_install_apk_signature_replace_flow() {
     let workspace = dir.path().join("workspace");
     fs::create_dir_all(&workspace).expect("workspace");
     fs::write(workspace.join("app.apk"), b"fake-apk-bytes").expect("apk fixture");
-    let fail_install = Arc::new(AtomicBool::new(true));
-    let should_fail = fail_install.clone();
+    // A conflicting package is installed: `pm install` fails with a signature
+    // mismatch until the replace path runs `pm uninstall`, after which it
+    // succeeds. This drives the real retry (detect → uninstall → re-stage →
+    // reinstall) rather than flipping a flag between the two RPCs.
+    let conflicting = Arc::new(AtomicBool::new(true));
+    let still_conflicting = conflicting.clone();
     let mock = Arc::new(MockRish::new(move |cmd| {
-        if cmd.contains("pm install") {
-            if should_fail.load(Ordering::SeqCst) {
+        if cmd.contains("pm uninstall") {
+            still_conflicting.store(false, Ordering::SeqCst);
+            MockOutcome::ok("Success\n")
+        } else if cmd.contains("pm install") {
+            if still_conflicting.load(Ordering::SeqCst) {
                 MockOutcome::output(
                     1,
                     "Failure [INSTALL_FAILED_UPDATE_INCOMPATIBLE: Package com.example.app \
@@ -2725,7 +2772,6 @@ async fn pilot_install_apk_signature_replace_flow() {
     );
     assert!(!mock.calls().iter().any(|c| c.contains("pm uninstall")));
 
-    fail_install.store(false, Ordering::SeqCst);
     let replaced = pilot_line(
         &server,
         r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{
@@ -2743,8 +2789,11 @@ async fn pilot_install_apk_signature_replace_flow() {
         mock.calls().iter().any(|c| c.contains("pm uninstall")),
         "conflicting package uninstalled"
     );
-    assert_eq!(mock.stdin_calls().len(), 2, "bytes re-staged for the retry");
-    assert_eq!(mock.stdin_calls()[1].1, b"fake-apk-bytes".to_vec());
+    // Three stdin stages total: the first RPC's attempt, then the second RPC's
+    // initial (signature-mismatch) attempt and its post-uninstall retry.
+    let stdin_calls = mock.stdin_calls();
+    assert_eq!(stdin_calls.len(), 3, "bytes re-staged for the retry");
+    assert_eq!(stdin_calls.last().expect("retry stage").1, b"fake-apk-bytes".to_vec());
 }
 
 #[tokio::test]
