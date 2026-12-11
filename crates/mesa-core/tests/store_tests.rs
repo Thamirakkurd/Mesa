@@ -150,7 +150,7 @@ fn sample_session() -> SessionSummary {
 fn fresh_store_reaches_current_version() {
     let store = SqliteStore::open_in_memory().unwrap();
     assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
-    assert_eq!(SCHEMA_VERSION, 15);
+    assert_eq!(SCHEMA_VERSION, 17);
 }
 
 #[test]
@@ -682,15 +682,16 @@ fn schema_is_v17_and_search_tracks_updates_and_deletes() {
     store
         .create_session(&hist_session("s-search", "Parser work", 10))
         .unwrap();
-    store
-        .insert_message(&hist_message(
-            "m-search-1",
-            "s-search",
-            MessageRole::Assistant,
-            "the quick parser handles tokens",
-            11,
-        ))
-        .unwrap();
+    // Streaming status: update_message_progress only rewrites live turns.
+    let mut streaming = hist_message(
+        "m-search-1",
+        "s-search",
+        MessageRole::Assistant,
+        "the quick parser handles tokens",
+        11,
+    );
+    streaming.status = mesa_core::MessageStatus::Streaming;
+    store.insert_message(&streaming).unwrap();
     store
         .insert_message(&hist_message(
             "m-search-2",

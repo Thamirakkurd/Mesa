@@ -680,15 +680,22 @@ CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
   message_id UNINDEXED,
   tokenize='unicode61'
 );
-CREATE TRIGGER IF NOT EXISTS messages_fts_ai AFTER INSERT ON messages BEGIN
+DROP TRIGGER IF EXISTS messages_fts_ai;
+DROP TRIGGER IF EXISTS messages_fts_au;
+DROP TRIGGER IF EXISTS messages_fts_ad;
+CREATE TRIGGER messages_fts_ai AFTER INSERT ON messages BEGIN
   INSERT INTO messages_fts(rowid,content,session_id,message_id)
   VALUES(NEW.rowid,NEW.content,NEW.session_id,NEW.id);
 END;
-CREATE TRIGGER IF NOT EXISTS messages_fts_au AFTER UPDATE OF content ON messages BEGIN
-  UPDATE messages_fts SET content=NEW.content WHERE rowid=OLD.rowid;
+CREATE TRIGGER messages_fts_au AFTER UPDATE OF content ON messages BEGIN
+  INSERT INTO messages_fts(messages_fts,rowid,content)
+  VALUES('delete',OLD.rowid,OLD.content);
+  INSERT INTO messages_fts(rowid,content,session_id,message_id)
+  VALUES(NEW.rowid,NEW.content,NEW.session_id,NEW.id);
 END;
-CREATE TRIGGER IF NOT EXISTS messages_fts_ad AFTER DELETE ON messages BEGIN
-  DELETE FROM messages_fts WHERE rowid=OLD.rowid;
+CREATE TRIGGER messages_fts_ad AFTER DELETE ON messages BEGIN
+  INSERT INTO messages_fts(messages_fts,rowid,content)
+  VALUES('delete',OLD.rowid,OLD.content);
 END;
 DELETE FROM messages_fts;
 INSERT INTO messages_fts(rowid,content,session_id,message_id)
