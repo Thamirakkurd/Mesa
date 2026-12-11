@@ -532,7 +532,7 @@ impl MockRish {
     }
 
     /// Responder always returns `output` with exit code 0.
-    pub fn responding<F>(responder: F) -> Self
+    pub fn responding<F>(mut responder: F) -> Self
     where
         F: FnMut(&str) -> RishOutput + Send + 'static,
     {
@@ -568,11 +568,8 @@ impl MockRish {
     }
 
     fn respond(&self, cmd: &str) -> MockOutcome {
-        self.inner
-            .responder
-            .lock()
-            .expect("responder")
-            .call_mut(cmd)
+        let mut responder = self.inner.responder.lock().expect("responder");
+        responder(cmd)
     }
 
     async fn settle(

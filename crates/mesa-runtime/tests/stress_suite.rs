@@ -715,7 +715,6 @@ fn seeded_table_run() -> mesa_proto::TableRunSummary {
     }
 }
 
-#[test]
 /// Seed a DB file with the six settings groups a restore must preserve.
 fn seed_backup_db(db_path: &Path) {
     let mut store = SqliteStore::open(db_path).expect("seed store");
@@ -2548,12 +2547,18 @@ async fn pilot_fast_stage_server_transfers_and_verifies() {
     let progress_seen = seen.clone();
     let progress: Arc<dyn Fn(u64, u64) + Send + Sync> =
         Arc::new(move |sent, _total| progress_seen.store(sent as usize, Ordering::SeqCst));
-    let served = tokio::spawn(server.serve_once(
-        bytes.clone(),
-        Duration::from_secs(5),
-        &CancellationToken::new(),
-        &progress,
-    ));
+    let stage_cancel = CancellationToken::new();
+    let stage_progress = progress.clone();
+    let served = tokio::spawn(async move {
+        server
+            .serve_once(
+                bytes.clone(),
+                Duration::from_secs(5),
+                &stage_cancel,
+                &stage_progress,
+            )
+            .await
+    });
     // Wrong token first: dropped, server keeps waiting for the real peer.
     let mut wrong = tokio::net::TcpStream::connect(format!("127.0.0.1:{port}"))
         .await
