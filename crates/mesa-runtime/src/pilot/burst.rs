@@ -643,12 +643,15 @@ async fn screencap_frames(
     Ok(frames)
 }
 
+/// Staged burst payloads: `(mime, base64)` image pairs and their disk paths.
+type StagedImages = (Vec<(String, String)>, Vec<String>);
+
 /// Encode kept frames (grid sheets or individual JPEGs) and stage them.
 fn stage_images(
     kept: &[BurstFrame],
     params: &BurstParams,
     dir: &Path,
-) -> Result<(Vec<(String, String)>, Vec<String>), String> {
+) -> Result<StagedImages, String> {
     let payloads = if params.grid {
         contact_sheets(kept)
     } else {

@@ -97,6 +97,11 @@ impl Session {
 
     /// Dispatch a Phase 1 control body; Spike 1/2 bodies are handled elsewhere.
     pub(super) async fn on_app_command(&mut self, body: ClientBody) {
+        // Phase 4 groups first; `Err(body)` hands the command back untouched.
+        let body = match self.try_phase4_command(body).await {
+            Ok(()) => return,
+            Err(body) => body,
+        };
         match body {
             ClientBody::ListSessions | ClientBody::ListProjects => {
                 self.send_app_snapshot().await;
@@ -193,17 +198,27 @@ impl Session {
             | ClientBody::TableHandoff(..)) => {
                 self.on_table_command(command).await;
             }
+            other => self.on_conversation_command(other).await,
+        }
+    }
+
+    /// Phase 4 command groups: Files/Preview, voice, local GGUF, history.
+    /// `Err(body)` returns an unhandled command for the main dispatch.
+    async fn try_phase4_command(&mut self, body: ClientBody) -> Result<(), ClientBody> {
+        match body {
             command @ (ClientBody::ListDir { .. }
             | ClientBody::ReadFile { .. }
             | ClientBody::WriteFile { .. }
             | ClientBody::ListLocalPorts
             | ClientBody::OpenPreview { .. }) => {
                 self.on_files_command(command).await;
+                Ok(())
             }
             command @ (ClientBody::StartVoice { .. }
             | ClientBody::StopVoice
             | ClientBody::SetVoiceEngine { .. }) => {
                 self.on_voice_command(command).await;
+                Ok(())
             }
             command @ (ClientBody::LocalLlmInstall
             | ClientBody::LocalLlmStart { .. }
@@ -213,6 +228,7 @@ impl Session {
             | ClientBody::LocalLlmDelete { .. }
             | ClientBody::LocalLlmRefresh) => {
                 self.on_local_llm_command(command).await;
+                Ok(())
             }
             command @ (ClientBody::SearchSessions { .. }
             | ClientBody::ForkSession { .. }
@@ -220,8 +236,9 @@ impl Session {
             | ClientBody::RequestUsageSummary
             | ClientBody::SetUsageFooter { .. }) => {
                 self.on_history_command(command).await;
+                Ok(())
             }
-            other => self.on_conversation_command(other).await,
+            other => Err(other),
         }
     }
 

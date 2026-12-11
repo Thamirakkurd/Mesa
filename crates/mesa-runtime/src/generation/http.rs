@@ -35,7 +35,7 @@ pub const RETRY_BACKOFF: [Duration; 2] = [Duration::from_secs(1), Duration::from
 /// Whether `failure` is worth retrying: a transport failure with a connect
 /// or timeout message (status 0), or a gateway status (502/503/504).
 pub fn is_transient(f: &HttpFailure) -> bool {
-    if matches!(f.status, 502 | 503 | 504) {
+    if matches!(f.status, 502..=504) {
         return true;
     }
     if f.status != 0 {
@@ -148,6 +148,15 @@ impl ChunkSource for ResponseSource {
     }
 }
 
+/// Build the shared client once; `Client` is cheap to clone across generations.
+pub fn build_client() -> Client {
+    Client::builder()
+        .connect_timeout(GEN_CONNECT_TIMEOUT)
+        .no_proxy()
+        .build()
+        .unwrap_or_else(|_| Client::new())
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
@@ -200,13 +209,4 @@ mod tests {
             [Duration::from_secs(1), Duration::from_millis(2500)]
         );
     }
-}
-
-/// Build the shared client once; `Client` is cheap to clone across generations.
-pub fn build_client() -> Client {
-    Client::builder()
-        .connect_timeout(GEN_CONNECT_TIMEOUT)
-        .no_proxy()
-        .build()
-        .unwrap_or_else(|_| Client::new())
 }

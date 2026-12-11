@@ -68,13 +68,7 @@ fn strip_prefix<'a>(guest: &'a str, prefix: &str) -> Option<&'a str> {
     if guest == prefix {
         return Some("");
     }
-    guest.strip_prefix(prefix).and_then(|rest| {
-        if rest.starts_with('/') {
-            Some(&rest[1..])
-        } else {
-            None
-        }
-    })
+    guest.strip_prefix(prefix).and_then(|rest| rest.strip_prefix('/'))
 }
 
 /// Join a checked relative remainder onto `base`, one normal component at a

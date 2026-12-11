@@ -204,6 +204,12 @@ pub struct LocalLlmService {
     start_lock: AsyncMutex<()>,
 }
 
+impl Default for LocalLlmService {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl LocalLlmService {
     pub fn new() -> Self {
         Self {
