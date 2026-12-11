@@ -11,6 +11,7 @@ pub mod apps;
 pub mod bridge;
 pub mod burst;
 pub mod ci_tools;
+pub mod framing;
 pub mod input;
 pub mod mcp;
 pub mod paths;
