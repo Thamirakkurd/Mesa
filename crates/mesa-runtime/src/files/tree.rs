@@ -308,9 +308,7 @@ pub fn write_file(
         return Err("path is a directory".to_owned());
     }
     let stale = |rel_clean: &str| {
-        format!(
-            "'{rel_clean}' changed on disk since it was opened; reload before saving"
-        )
+        format!("'{rel_clean}' changed on disk since it was opened; reload before saving")
     };
     let target = safe_join(root, rel)?;
     if fs::symlink_metadata(&target).is_ok() {
@@ -380,9 +378,7 @@ mod tests {
     use std::fs;
     use std::path::Path;
 
-    use super::{
-        content_sha256_hex, list_dir, parse_porcelain, read_file, safe_join, write_file,
-    };
+    use super::{content_sha256_hex, list_dir, parse_porcelain, read_file, safe_join, write_file};
 
     #[test]
     fn safe_join_rejects_escapes_and_absolute_paths() {
@@ -547,28 +543,14 @@ mod tests {
         assert_eq!(saved.content, "third\n");
 
         // Legacy callers without a hash still get the mtime guard.
-        let legacy_saved = write_file(
-            "p1",
-            root,
-            "note.txt",
-            "legacy\n",
-            saved.mtime_ns,
-            "",
-            0,
-        )
-        .expect("legacy mtime-matched write lands");
+        let legacy_saved = write_file("p1", root, "note.txt", "legacy\n", saved.mtime_ns, "", 0)
+            .expect("legacy mtime-matched write lands");
         assert_eq!(legacy_saved.content, "legacy\n");
-        let stale = write_file(
-            "p1",
-            root,
-            "note.txt",
-            "stale\n",
-            saved.mtime_ns,
-            "",
-            0,
-        );
+        let stale = write_file("p1", root, "note.txt", "stale\n", saved.mtime_ns, "", 0);
         assert!(
-            stale.expect_err("legacy stale write rejected").contains("changed on disk"),
+            stale
+                .expect_err("legacy stale write rejected")
+                .contains("changed on disk"),
             "mtime moved on the legacy write above"
         );
 
@@ -590,13 +572,13 @@ mod tests {
                 tv_nsec: (mtime_ns % 1_000_000_000) as libc::c_long,
             };
             let times = [libc::timespec::default(), ts];
-            let rc = libc::utimensat(
-                libc::AT_FDCWD,
-                c_path.as_ptr(),
-                times.as_ptr(),
+            let rc = libc::utimensat(libc::AT_FDCWD, c_path.as_ptr(), times.as_ptr(), 0);
+            assert_eq!(
+                rc,
                 0,
+                "utimensat failed: {}",
+                std::io::Error::last_os_error()
             );
-            assert_eq!(rc, 0, "utimensat failed: {}", std::io::Error::last_os_error());
         }
     }
 

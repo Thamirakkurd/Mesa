@@ -1082,8 +1082,7 @@ async fn files_scratch_probe(ctx: &SelfTestContext) -> StepOutcome {
 /// the stale expectation is *always* refused by fingerprint, while a save
 /// after reloading the external content succeeds.
 fn scratch_round_trip(project_id: &str, root: &Path) -> Result<String, String> {
-    let _created =
-        tree::write_file(project_id, root, SCRATCH_REL, "mesa self-test\n", 0, "", 0)?;
+    let _created = tree::write_file(project_id, root, SCRATCH_REL, "mesa self-test\n", 0, "", 0)?;
     // Open through the real Quick-Edit read path so the fingerprint below is
     // exactly what the UI would capture (mtime + hash + size).
     let opened = tree::read_file(project_id, root, SCRATCH_REL)?;
