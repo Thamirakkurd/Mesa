@@ -272,6 +272,138 @@ fn sectioned_runs_and_sections_round_trip() {
 }
 
 #[test]
+fn interrupted_sectioned_runs_fail_on_recovery() {
+    use mesa_proto::{SectionStatus, SectionSummary, SectionedRunStatus, SectionedRunSummary};
+
+    let mut store = SqliteStore::open_in_memory().unwrap();
+    for (id, status) in [
+        ("run-live", SectionedRunStatus::Running),
+        ("run-waiting", SectionedRunStatus::AwaitingApproval),
+        ("run-merging", SectionedRunStatus::Merging),
+        ("run-done", SectionedRunStatus::Completed),
+    ] {
+        store
+            .upsert_sectioned_run(
+                &SectionedRunSummary {
+                    id: id.to_owned(),
+                    session_id: "session-1".to_owned(),
+                    prompt: "Work".to_owned(),
+                    status,
+                    sections: Vec::new(),
+                    merged_output: String::new(),
+                    created_at_ms: now_ms(),
+                },
+                now_ms(),
+            )
+            .unwrap();
+    }
+    let section = |id: &str, run_id: &str, status: SectionStatus| SectionSummary {
+        id: id.to_owned(),
+        run_id: run_id.to_owned(),
+        session_id: "session-1".to_owned(),
+        title: "Step".to_owned(),
+        status,
+        output: String::new(),
+        error: String::new(),
+        provider_id: "anthropic".to_owned(),
+        model_id: "claude-sonnet-4-5".to_owned(),
+    };
+    store
+        .upsert_section(&section("sec-running", "run-live", SectionStatus::Running))
+        .unwrap();
+    store
+        .upsert_section(&section(
+            "sec-completed",
+            "run-live",
+            SectionStatus::Completed,
+        ))
+        .unwrap();
+    store
+        .upsert_section(&section("sec-done-run", "run-done", SectionStatus::Pending))
+        .unwrap();
+
+    assert_eq!(store.fail_interrupted_sectioned_runs().unwrap(), 3);
+
+    let rows = store.list_sectioned_runs("session-1").unwrap();
+    let status_of = |id: &str| {
+        rows.iter()
+            .find(|run| run.id == id)
+            .map(|run| (run.status, &run.sections))
+    };
+    let (live_status, live_sections) = status_of("run-live").unwrap();
+    assert_eq!(live_status, SectionedRunStatus::Failed);
+    let running = live_sections
+        .iter()
+        .find(|row| row.id == "sec-running")
+        .unwrap();
+    assert_eq!(running.status, SectionStatus::Failed);
+    assert_eq!(running.error, "Interrupted by restart");
+    let completed = live_sections
+        .iter()
+        .find(|row| row.id == "sec-completed")
+        .unwrap();
+    assert_eq!(completed.status, SectionStatus::Completed);
+    assert_eq!(status_of("run-waiting").unwrap().0, SectionedRunStatus::Failed);
+    assert_eq!(status_of("run-merging").unwrap().0, SectionedRunStatus::Failed);
+    let (done_status, done_sections) = status_of("run-done").unwrap();
+    assert_eq!(done_status, SectionedRunStatus::Completed);
+    assert_eq!(done_sections[0].status, SectionStatus::Pending);
+    // Idempotent: a second recovery sweep finds nothing left mid-flight.
+    assert_eq!(store.fail_interrupted_sectioned_runs().unwrap(), 0);
+}
+
+#[test]
+fn interrupted_table_runs_fail_on_recovery() {
+    use mesa_proto::{
+        TableRunStatus, TableRunSummary, TableSeatRef, TableSeatStatus, TableSeatSummary,
+    };
+
+    let mut store = SqliteStore::open_in_memory().unwrap();
+    store
+        .upsert_table_run(
+            &TableRunSummary {
+                id: "table-live".to_owned(),
+                session_id: "session-1".to_owned(),
+                prompt: "Discuss".to_owned(),
+                chair: TableSeatRef {
+                    provider_id: "anthropic".to_owned(),
+                    model_id: "claude-sonnet-4-5".to_owned(),
+                },
+                read_only_ctx: true,
+                cross_critique: false,
+                status: TableRunStatus::CrossCritique,
+                seats: Vec::new(),
+                synthesis: String::new(),
+                created_at_ms: now_ms(),
+            },
+            now_ms(),
+        )
+        .unwrap();
+    store
+        .upsert_table_seat(&TableSeatSummary {
+            id: "seat-1".to_owned(),
+            run_id: "table-live".to_owned(),
+            session_id: "session-1".to_owned(),
+            seat_index: 0,
+            label: "Seat 1".to_owned(),
+            provider_id: "anthropic".to_owned(),
+            model_id: "claude-sonnet-4-5".to_owned(),
+            round: 1,
+            content: String::new(),
+            error: String::new(),
+            status: TableSeatStatus::Running,
+        })
+        .unwrap();
+
+    assert_eq!(store.fail_interrupted_table_runs().unwrap(), 1);
+
+    let rows = store.list_table_runs("session-1").unwrap();
+    assert_eq!(rows[0].status, TableRunStatus::Failed);
+    assert_eq!(rows[0].seats[0].status, TableSeatStatus::Failed);
+    assert_eq!(rows[0].seats[0].error, "Interrupted by restart");
+}
+
+#[test]
 fn orchestrator_settings_round_trip_new_fields() {
     use mesa_proto::{OrchestratorPipeline, SectionedSettings};
 

@@ -5,8 +5,9 @@ use rusqlite::{params, TransactionBehavior};
 use mesa_proto::{OrchestratorPipeline, SectionSummary, SectionedRunSummary, SectionedSettings};
 
 use super::schema::{
-    SELECT_RUN_SECTIONS, SELECT_SECTIONED_RUNS, SELECT_SECTIONED_SETTINGS, UPSERT_SECTION,
-    UPSERT_SECTIONED_RUN, UPSERT_SECTIONED_SETTINGS,
+    FAIL_INTERRUPTED_RUN_SECTIONS, FAIL_INTERRUPTED_SECTIONED_RUNS, SELECT_RUN_SECTIONS,
+    SELECT_SECTIONED_RUNS, SELECT_SECTIONED_SETTINGS, UPSERT_SECTION, UPSERT_SECTIONED_RUN,
+    UPSERT_SECTIONED_SETTINGS,
 };
 use super::SqliteStore;
 use crate::error::StoreError;
@@ -94,6 +95,28 @@ impl SqliteStore {
             });
         }
         Ok(runs)
+    }
+
+    /// Fail every run a crashed daemon left mid-flight, plus its
+    /// pending/running sections, in one transaction. Returns how many
+    /// run rows were failed.
+    pub(crate) fn fail_interrupted_sectioned_runs_impl(&mut self) -> Result<usize, StoreError> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute(
+            FAIL_INTERRUPTED_RUN_SECTIONS,
+            params![
+                mesa_proto::SectionStatus::Failed.as_str(),
+                "Interrupted by restart",
+            ],
+        )?;
+        let failed = tx.execute(
+            FAIL_INTERRUPTED_SECTIONED_RUNS,
+            [mesa_proto::SectionedRunStatus::Failed.as_str()],
+        )?;
+        tx.commit()?;
+        Ok(failed)
     }
 
     /// Read the singleton settings row, defaulting when absent (pre-V12 rows).

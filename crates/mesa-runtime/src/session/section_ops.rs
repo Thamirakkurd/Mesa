@@ -5,16 +5,18 @@ use std::path::PathBuf;
 
 use mesa_core::{new_id, now_ms};
 use mesa_proto::{
-    ClientBody, DaemonBody, HarnessId, MessageStatus, OrchestratorPipeline, SectionStatus,
-    SectionSummary, SectionedRunStatus, SectionedRunSummary,
+    ClientBody, DaemonBody, HarnessId, MessageRole, MessageStatus, OrchestratorPipeline,
+    SectionStatus, SectionSummary, SectionedRunStatus, SectionedRunSummary, ThinkingLevel,
 };
+use tokio_util::sync::CancellationToken;
 
 use super::harness_gen_ops::selected_harness_model;
 use super::Session;
 use crate::conv_writer::ConvCmd;
-use crate::generation::{GenEvent, GenEventKind};
+use crate::generation::{run_generation, GenEvent, GenEventKind, GenerationJob};
 use crate::git::checkpoint::GitContext;
 use crate::harness::{run as run_harness, HarnessRun};
+use crate::provider::{ChatTurn, GenerationRequest, ToolSet, ToolWorkspace};
 use crate::sectioned::{self, autofix, pipeline, worktree, worktree::MergeOutcome};
 
 /// One section plus the isolated worktree it runs in.
@@ -28,7 +30,11 @@ pub(super) struct SectionJob {
 /// Immutable spawn inputs shared by every section in one run.
 #[derive(Clone)]
 pub(super) struct SectionContext {
-    pub(super) harness: HarnessId,
+    /// Executor harness when the run's Executor role resolved to a CLI;
+    /// `None` when it resolved to an API provider (the API tool loop).
+    pub(super) harness: Option<HarnessId>,
+    /// Executor provider id (harness slug or API provider id).
+    pub(super) provider_id: String,
     pub(super) model: String,
     pub(super) permission_mode: String,
     pub(super) read_only: bool,
@@ -123,11 +129,6 @@ impl Session {
         model_id: &str,
         section_count: u32,
     ) {
-        let Some(harness) = HarnessId::parse(provider_id) else {
-            self.emit_notice("sections", false, "Sectioned mode needs a CLI harness")
-                .await;
-            return;
-        };
         if session_id.trim().is_empty() {
             self.emit_notice("sections", false, "Select a chat session first")
                 .await;
@@ -175,23 +176,12 @@ impl Session {
         }
         let active = pipeline::ModelRef::new(provider_id, &selected_harness_model(model_id, ""));
         let exec_ref = pipeline::resolve_role(&settings, pipeline::Role::Executor, &active);
-        // Stages run on hosted CLIs; an API-provider role slug must fail
-        // loudly here instead of silently running on the run's harness.
-        if exec_ref.harness().is_none() {
-            self.emit_notice(
-                "sections",
-                false,
-                format!(
-                    "Orchestrator needs a CLI harness; role '{}::{}' is an API provider",
-                    exec_ref.provider_id, exec_ref.model
-                ),
-            )
-            .await;
-            return;
-        }
-        let harness_id = exec_ref.harness().unwrap_or(harness);
+        // Every role may execute on a CLI harness or on any configured
+        // API provider (including local-gguf): `spawn_section` dispatches
+        // on each row's resolved ref, so no harness is required here.
+        let harness = exec_ref.harness();
         let context =
-            self.section_context(&settings, &exec_ref, harness_id, launcher, session_id, &git);
+            self.section_context(&settings, &exec_ref, harness, launcher, session_id, &git);
         if settings.pipeline != OrchestratorPipeline::Sectioned {
             self.start_sequential_run(
                 &run_id, session_id, prompt, &active, &settings, context, git, repo_dir,
@@ -264,15 +254,18 @@ impl Session {
         &self,
         settings: &mesa_proto::SectionedSettings,
         exec_ref: &pipeline::ModelRef,
-        harness: HarnessId,
+        harness: Option<HarnessId>,
         launcher: crate::shell::ShellLauncher,
         session_id: &str,
         git: &GitContext,
     ) -> SectionContext {
         SectionContext {
             harness,
+            provider_id: exec_ref.provider_id.clone(),
             model: exec_ref.model.clone(),
-            permission_mode: self.harness_prefs.get(harness).permission_mode.clone(),
+            permission_mode: harness.map_or_else(String::new, |id| {
+                self.harness_prefs.get(id).permission_mode.clone()
+            }),
             read_only: settings.read_only,
             launcher,
             session_id: session_id.to_owned(),
@@ -506,10 +499,10 @@ impl Session {
                 row.output.clone(),
                 context.fix_cycle,
                 context.max_fix_cycles,
-                // Roles without a slug fall back to the active chat model
-                // (the run's harness + executor model), never to whichever
+                // Roles without a slug fall back to the run's Executor ref
+                // (provider + model captured at start), never to whichever
                 // model the Reviewer itself happened to run on.
-                pipeline::ModelRef::new(context.harness.provider_id(), &context.model),
+                pipeline::ModelRef::new(&context.provider_id, &context.model),
                 context.settings.clone(),
                 run.session_id.clone(),
             )
@@ -925,9 +918,6 @@ impl Session {
         else {
             return false;
         };
-        if fallback.harness().is_none() {
-            return false;
-        }
         self.section_fallback_used.insert(section_id.to_owned());
         if let Some(run) = self.section_runs.get_mut(run_id) {
             if let Some(row) = run.sections.iter_mut().find(|row| row.id == section_id) {
@@ -999,21 +989,16 @@ impl Session {
                 },
             )
         });
-        let Some(harness_id) = model_ref.harness() else {
-            // An API-provider role slug can never run on a CLI harness:
-            // fail the section through the ordinary terminal-event path
-            // (with a non-quota error) instead of spawning the wrong CLI.
-            let _ = self.gen_tx.send(GenEvent {
-                message_id: section_id.clone(),
-                kind: GenEventKind::Finished {
-                    status: MessageStatus::Error,
-                    error_text: Some(format!(
-                        "Role '{}::{}' is an API provider; Orchestrator needs a CLI harness",
-                        model_ref.provider_id, model_ref.model
-                    )),
-                },
-            });
-            return;
+        // API-provider roles (including local-gguf) run on Mesa's own
+        // tool loop scoped to this section's worktree; harness roles keep
+        // spawning the CLI process. Terminal events flow through `gen_tx`
+        // either way, so `finish_section` handles both unchanged.
+        let harness_id = match model_ref.dispatch() {
+            pipeline::Dispatch::Api => {
+                self.spawn_section_api(&job, context, model_ref, prompt, token).await;
+                return;
+            }
+            pipeline::Dispatch::Harness(id) => id,
         };
         let run = HarnessRun {
             id: harness_id,
@@ -1041,6 +1026,91 @@ impl Session {
             extra_env: crate::git::github_env(self.shared.provider_key("git_pat").as_deref()),
         };
         tokio::spawn(run_harness(run));
+    }
+
+    /// Run one section on an API provider through Mesa's tool loop,
+    /// scoped to the section's worktree (the API twin of the harness
+    /// spawn above). Shares the live-gen token `spawn_section` already
+    /// inserted, so `finish_section` treats both routes identically.
+    async fn spawn_section_api(
+        &mut self,
+        job: &SectionJob,
+        context: &SectionContext,
+        model_ref: pipeline::ModelRef,
+        prompt: String,
+        token: CancellationToken,
+    ) {
+        let provider_id = model_ref.provider_id.clone();
+        let ctx = self
+            .load_generation_context(&context.session_id, &provider_id)
+            .await;
+        let provider = ctx.provider.clone().unwrap_or_default();
+        if mesa_proto::provider_needs_api_key(&provider_id)
+            && !self.shared.has_provider_key(&provider_id)
+        {
+            let display = if provider.display_name.trim().is_empty() {
+                provider_id.as_str()
+            } else {
+                provider.display_name.as_str()
+            };
+            self.fail_section_event(
+                &job.row.id,
+                format!("No API key set for {display}. Open Providers & Models to add a key."),
+            );
+            return;
+        }
+        let inspect_only = context.read_only || is_inspect_stage(context, &job.row.title);
+        let mut tool_set = if inspect_only {
+            ToolSet::read_only()
+        } else {
+            ToolSet::writable()
+        };
+        tool_set.tool_output_cap_bytes = self.quota_settings.tool_output_cap_bytes as usize;
+        tool_set.gen_tag = Some(job.row.id.clone());
+        let tool_workspace = ToolWorkspace {
+            workspace: self.shared.workspace_root(),
+            root_path: section_root_path(context, &job.worktree_dir),
+            launcher: Some(context.launcher.clone()),
+            extra_env: crate::git::github_env(self.shared.provider_key("git_pat").as_deref()),
+        };
+        let mut request = GenerationRequest {
+            provider_id,
+            base_url: provider.base_url.clone(),
+            api_key: self.shared.provider_key(&model_ref.provider_id).unwrap_or_default(),
+            model: model_ref.model.clone(),
+            thinking: ThinkingLevel::default(),
+            turns: vec![ChatTurn::new(MessageRole::User, prompt)],
+            session_id: context.session_id.clone(),
+            extra_headers: Vec::new(),
+            attachments: Vec::new(),
+            tool_set: Some(tool_set),
+            max_iterations: self.tool_loop_cap,
+            quota: self.quota_settings.clone(),
+        };
+        let local_llm = self.prepare_local_llm(&mut request);
+        let generation = GenerationJob {
+            message_id: job.row.id.clone(),
+            request,
+            client: self.http_client(),
+            token,
+            events: self.gen_tx.clone(),
+            tool_workspace: Some(tool_workspace),
+            pilot: None,
+            local_llm,
+        };
+        tokio::spawn(run_generation(generation));
+    }
+
+    /// Fail one section through the ordinary terminal-event path before
+    /// any task was spawned (missing provider key).
+    fn fail_section_event(&self, section_id: &str, error: String) {
+        let _ = self.gen_tx.send(GenEvent {
+            message_id: section_id.to_owned(),
+            kind: GenEventKind::Finished {
+                status: MessageStatus::Error,
+                error_text: Some(error),
+            },
+        });
     }
 
     /// Apply one section's terminal event and merge it into the target branch.
@@ -1587,6 +1657,32 @@ fn stage_row(
         provider_id: resolved.provider_id,
         model_id: resolved.model,
     }
+}
+
+/// Whether a sequential stage only inspects the repo (Plan/Review): it
+/// must never receive mutating tools, mirroring the harness `plan`
+/// permission mapping. Parallel section titles are executor work even
+/// when they happen to start with "Plan".
+fn is_inspect_stage(context: &SectionContext, title: &str) -> bool {
+    context.pipeline != OrchestratorPipeline::Sectioned
+        && (title.starts_with("Plan") || title.starts_with("Review"))
+}
+
+/// Workspace-relative root of one section worktree, so the tool
+/// executor's derived guest cwd is exactly
+/// `context.git.guest_path(worktree_dir)` (PRoot `/workspace/...` mount
+/// or the Direct host path), and host file tools stay confined to the
+/// worktree itself.
+fn section_root_path(context: &SectionContext, worktree_dir: &std::path::Path) -> String {
+    if let Ok(relative) = worktree_dir.strip_prefix(context.git.workspace()) {
+        return relative.to_string_lossy().trim_matches('/').to_owned();
+    }
+    let guest = context.git.guest_path(worktree_dir);
+    guest
+        .strip_prefix("/workspace/")
+        .unwrap_or_else(|| guest.trim_start_matches('/'))
+        .trim_matches('/')
+        .to_owned()
 }
 
 /// Stage of a sequential row, recovered from its title prefix.

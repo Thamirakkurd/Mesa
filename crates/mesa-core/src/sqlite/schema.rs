@@ -535,6 +535,20 @@ pub const SELECT_RUN_SECTIONS: &str = concat!(
     "FROM sections WHERE run_id=?1 ORDER BY created_at_ms ASC, rowid ASC",
 );
 
+/// Sections of a mid-flight run can never finish after a daemon restart:
+/// fail its pending/running sections before failing the run row itself.
+pub const FAIL_INTERRUPTED_RUN_SECTIONS: &str = concat!(
+    "UPDATE sections SET status=?1, error=?2 ",
+    "WHERE status IN ('pending', 'running') AND run_id IN (",
+    "SELECT id FROM sectioned_runs WHERE status IN ",
+    "('running', 'awaiting_approval', 'merging'))",
+);
+
+pub const FAIL_INTERRUPTED_SECTIONED_RUNS: &str = concat!(
+    "UPDATE sectioned_runs SET status=?1 ",
+    "WHERE status IN ('running', 'awaiting_approval', 'merging')"
+);
+
 /// Idempotent V12 migration: the `xhigh` thinking tier, user-turn attachment
 /// names and the singleton sectioned-settings row.
 ///
@@ -755,6 +769,20 @@ pub const SELECT_RUN_SEATS: &str = concat!(
     "SELECT id,run_id,session_id,seat_index,label,provider_id,model_id,round,",
     "content,error,status FROM table_seats WHERE run_id=?1 ",
     "ORDER BY seat_index ASC",
+);
+
+/// Seats of a mid-flight table run can never finish after a daemon
+/// restart: fail its pending/running seats before the run row itself.
+pub const FAIL_INTERRUPTED_RUN_SEATS: &str = concat!(
+    "UPDATE table_seats SET status=?1, error=?2 ",
+    "WHERE status IN ('pending', 'running') AND run_id IN (",
+    "SELECT id FROM table_runs WHERE status IN ",
+    "('running', 'cross_critique', 'synthesizing'))",
+);
+
+pub const FAIL_INTERRUPTED_TABLE_RUNS: &str = concat!(
+    "UPDATE table_runs SET status=?1 ",
+    "WHERE status IN ('running', 'cross_critique', 'synthesizing')"
 );
 
 pub const SELECT_SECTIONED_SETTINGS: &str = concat!(

@@ -50,6 +50,7 @@ use crate::config::{
     CHAT_TICK, CI_POLL_INTERVAL, PROC_SCAN_INTERVAL, PTY_TICK, REAP_INTERVAL, SHELL_READ_CHUNK,
     STATS_TICK,
 };
+use crate::conv_writer::ConvCmd;
 use crate::generation::GenEvent;
 use crate::procmon::{clk_tck, online_cpus, CpuMeter, ProcScanner, TreeSummary};
 use crate::pty::PtyState;
@@ -650,6 +651,28 @@ impl Session {
         }
     }
 
+    /// Cold-start recovery: fail sectioned/table runs a previous daemon
+    /// left mid-flight before any state load observes them, so zombie
+    /// `running` rows never strand in the UI.
+    async fn fail_interrupted_runs(&mut self) {
+        let (reply, receiver) = tokio::sync::oneshot::channel();
+        self.conv(ConvCmd::FailInterruptedSectionedRuns { reply });
+        match receiver.await {
+            Ok(Ok(0)) => {}
+            Ok(Ok(count)) => log::info!("failed {count} interrupted sectioned run(s)"),
+            Ok(Err(err)) => log::error!("sectioned recovery failed: {err}"),
+            Err(_) => log::error!("sectioned recovery receiver was dropped"),
+        }
+        let (reply, receiver) = tokio::sync::oneshot::channel();
+        self.conv(ConvCmd::FailInterruptedTableRuns { reply });
+        match receiver.await {
+            Ok(Ok(0)) => {}
+            Ok(Ok(count)) => log::info!("failed {count} interrupted table run(s)"),
+            Ok(Err(err)) => log::error!("table recovery failed: {err}"),
+            Err(_) => log::error!("table recovery receiver was dropped"),
+        }
+    }
+
     /// Cold-start initialization: one lightweight update check, then every
     /// persisted preference load and first-run probe, in dependency order.
     /// A renderer reattach never re-runs it: this task owns the session.
@@ -662,6 +685,7 @@ impl Session {
         self.load_harness_prefs().await;
         self.load_appearance().await;
         self.load_auto_commit().await;
+        self.fail_interrupted_runs().await;
         self.load_sectioned_settings().await;
         self.load_table_runs().await;
         self.load_github_username().await;

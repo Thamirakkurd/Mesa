@@ -543,6 +543,10 @@ impl ConversationStore for SqliteStore {
         self.list_sectioned_runs_impl(session_id)
     }
 
+    fn fail_interrupted_sectioned_runs(&mut self) -> Result<usize, StoreError> {
+        self.fail_interrupted_sectioned_runs_impl()
+    }
+
     fn sectioned_settings(&self) -> Result<SectionedSettings, StoreError> {
         self.sectioned_settings_impl()
     }
@@ -565,6 +569,10 @@ impl ConversationStore for SqliteStore {
 
     fn list_table_runs(&self, session_id: &str) -> Result<Vec<TableRunSummary>, StoreError> {
         self.list_table_runs_impl(session_id)
+    }
+
+    fn fail_interrupted_table_runs(&mut self) -> Result<usize, StoreError> {
+        self.fail_interrupted_table_runs_impl()
     }
 
     fn search_messages(&self, query: &str, limit: usize) -> Result<Vec<SearchHit>, StoreError> {

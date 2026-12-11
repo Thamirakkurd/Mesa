@@ -371,6 +371,10 @@ pub trait ConversationStore {
     fn list_sectioned_runs(&self, session_id: &str)
         -> Result<Vec<SectionedRunSummary>, StoreError>;
 
+    /// Fail runs (and their pending/running sections) a crashed daemon
+    /// left mid-flight; returns how many runs were failed.
+    fn fail_interrupted_sectioned_runs(&mut self) -> Result<usize, StoreError>;
+
     /// Persisted sectioned-mode controls (defaults when never written).
     fn sectioned_settings(&self) -> Result<SectionedSettings, StoreError>;
 
@@ -389,6 +393,10 @@ pub trait ConversationStore {
 
     /// Recent table runs for one session, newest first.
     fn list_table_runs(&self, session_id: &str) -> Result<Vec<TableRunSummary>, StoreError>;
+
+    /// Fail runs (and their pending/running seats) a crashed daemon
+    /// left mid-flight; returns how many runs were failed.
+    fn fail_interrupted_table_runs(&mut self) -> Result<usize, StoreError>;
 
     /// Full-text search over every message (FTS5 when available, `LIKE`
     /// fallback otherwise), newest matches first, at most `limit` hits.

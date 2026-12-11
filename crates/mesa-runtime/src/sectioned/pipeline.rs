@@ -155,6 +155,24 @@ impl ModelRef {
     pub fn harness(&self) -> Option<HarnessId> {
         HarnessId::parse(&self.provider_id)
     }
+
+    /// How this ref executes: a ready CLI harness, or Mesa's own API tool
+    /// loop on the named provider (including keyless `local-gguf`).
+    pub fn dispatch(&self) -> Dispatch {
+        match self.harness() {
+            Some(id) => Dispatch::Harness(id),
+            None => Dispatch::Api,
+        }
+    }
+}
+
+/// Execution route for one resolved role ref.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Dispatch {
+    /// Spawn the hosted CLI harness process.
+    Harness(HarnessId),
+    /// Run Mesa's API tool loop against the provider in the ref.
+    Api,
 }
 
 /// Slug configured for `role`, when role routing picked something explicit.
@@ -258,7 +276,7 @@ mod tests {
 
     use super::{
         is_quota_error, parallel_limit, pauses_for_approval, resolve_quota_fallback, resolve_role,
-        steps, steps_for, ModelRef, Role, Stage,
+        steps, steps_for, Dispatch, ModelRef, Role, Stage,
     };
 
     fn routed(slug: Option<&str>) -> SectionedSettings {
@@ -372,6 +390,24 @@ mod tests {
         assert_eq!(parsed.harness(), Some(mesa_proto::HarnessId::Claude));
         let bare = ModelRef::parse_slug("gemini-4-neon", "cli-agy");
         assert_eq!(bare.harness(), Some(mesa_proto::HarnessId::Agy));
+    }
+
+    #[test]
+    fn api_role_ref_dispatches_to_api_tool_loop_not_a_block() {
+        // An API-provider role slug is a valid Orchestrator route: it
+        // dispatches to Mesa's API tool loop instead of failing the run.
+        let mut settings = routed(None);
+        settings.executor = Some("anthropic::claude-sonnet-4-5".to_owned());
+        let active = ModelRef::new("cli-agy", "gemini-4-carbon");
+        let resolved = resolve_role(&settings, Role::Executor, &active);
+        assert_eq!(resolved.harness(), None);
+        assert_eq!(resolved.dispatch(), Dispatch::Api);
+        // Keyless local GGUF routes the same way.
+        let local = ModelRef::new(mesa_proto::LOCAL_GGUF_PROVIDER_ID, "model.gguf");
+        assert_eq!(local.dispatch(), Dispatch::Api);
+        // A harness slug still dispatches to the CLI process.
+        let cli = resolve_role(&routed(Some("cli-claude::sonnet")), Role::Planner, &active);
+        assert_eq!(cli.dispatch(), Dispatch::Harness(mesa_proto::HarnessId::Claude));
     }
 
     #[test]

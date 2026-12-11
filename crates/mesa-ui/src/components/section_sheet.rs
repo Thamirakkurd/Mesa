@@ -419,7 +419,12 @@ fn RunCard(run: mesa_proto::SectionedRunSummary) -> Element {
         .filter(|row| row.status == SectionStatus::Running)
         .count();
     let awaiting = run.status == SectionedRunStatus::AwaitingApproval;
+    let cancellable = matches!(
+        run.status,
+        SectionedRunStatus::Running | SectionedRunStatus::AwaitingApproval
+    );
     let run_id = run.id.clone();
+    let cancel_id = run.id.clone();
     rsx! {
         div { class: "section-run",
             div { class: "row",
@@ -445,6 +450,16 @@ fn RunCard(run: mesa_proto::SectionedRunSummary) -> Element {
                     "Approve & Run"
                 }
             }
+            if cancellable {
+                button {
+                    class: "btn danger",
+                    r#type: "button",
+                    onclick: move |_| bridge::send_body(ClientBody::CancelSectionedRun {
+                        run_id: cancel_id.clone(),
+                    }),
+                    "Cancel run"
+                }
+            }
         }
     }
 }
@@ -459,10 +474,12 @@ fn SectionRow(run_id: String, section: mesa_proto::SectionSummary, awaiting: boo
     let edit_id = section.id.clone();
     let drop_id = section.id.clone();
     let retry_id = section.id.clone();
+    let ai_id = section.id.clone();
     let discard_id = section.id.clone();
     let run_for_edit = run_id.clone();
     let run_for_drop = run_id.clone();
     let run_for_retry = run_id.clone();
+    let run_for_ai = run_id.clone();
     let run_for_discard = run_id.clone();
     rsx! {
         div { class: "section-row",
@@ -518,6 +535,16 @@ fn SectionRow(run_id: String, section: mesa_proto::SectionSummary, awaiting: boo
                         strategy: "retry".to_owned(),
                     }),
                     "Retry merge"
+                }
+                button {
+                    class: "btn primary",
+                    r#type: "button",
+                    onclick: move |_| bridge::send_body(ClientBody::ResolveSectionConflict {
+                        run_id: run_for_ai.clone(),
+                        section_id: ai_id.clone(),
+                        strategy: "ai".to_owned(),
+                    }),
+                    "Resolve with AI"
                 }
                 button {
                     class: "btn danger",

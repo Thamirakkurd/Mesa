@@ -4,7 +4,10 @@ use rusqlite::{params, TransactionBehavior};
 
 use mesa_proto::{TableRunStatus, TableRunSummary, TableSeatRef, TableSeatSummary};
 
-use super::schema::{SELECT_RUN_SEATS, SELECT_TABLE_RUNS, UPSERT_TABLE_RUN, UPSERT_TABLE_SEAT};
+use super::schema::{
+    FAIL_INTERRUPTED_RUN_SEATS, FAIL_INTERRUPTED_TABLE_RUNS, SELECT_RUN_SEATS, SELECT_TABLE_RUNS,
+    UPSERT_TABLE_RUN, UPSERT_TABLE_SEAT,
+};
 use super::SqliteStore;
 use crate::error::StoreError;
 
@@ -107,6 +110,28 @@ impl SqliteStore {
             });
         }
         Ok(runs)
+    }
+
+    /// Fail every run a crashed daemon left mid-flight, plus its
+    /// pending/running seats, in one transaction. Returns how many
+    /// run rows were failed.
+    pub(crate) fn fail_interrupted_table_runs_impl(&mut self) -> Result<usize, StoreError> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute(
+            FAIL_INTERRUPTED_RUN_SEATS,
+            params![
+                mesa_proto::TableSeatStatus::Failed.as_str(),
+                "Interrupted by restart",
+            ],
+        )?;
+        let failed = tx.execute(
+            FAIL_INTERRUPTED_TABLE_RUNS,
+            [mesa_proto::TableRunStatus::Failed.as_str()],
+        )?;
+        tx.commit()?;
+        Ok(failed)
     }
 
     /// Seats of one run in seat order.

@@ -311,8 +311,80 @@ section lands. All changes are verified statically on the phone (no local
   `kill(-pgid, 0)` group probe fails afterwards), and
   `cancelled_token_aborts_run_command_promptly` (`tool_loop.rs:619`).
 
-Sections 2B (Orchestrator) and 2C (Skills Hub / Local GGUF / Backup & UI
-dead-ends) land in the following sections.
+### 2B. Orchestrator: API-provider roles, startup recovery, Cancel / Resolve-with-AI UI
+
+- **2B.1 Every Role Routing picker model executes**
+  (`crates/mesa-runtime/src/session/section_ops.rs:996`, `:1035`;
+  `crates/mesa-runtime/src/sectioned/pipeline.rs:161`, `:171`): the pure
+  `ModelRef::dispatch()` now classifies a resolved ref as
+  `Dispatch::Harness(id)` or `Dispatch::Api`. `spawn_section` dispatches
+  on it: harness refs keep spawning the CLI process, API refs (any
+  configured provider, including keyless `local-gguf`) go to the new
+  `spawn_section_api`, which builds a `GenerationRequest` exactly like
+  Table Mode's `spawn_table_api` (provider config + vault key lookup via
+  `load_generation_context`; a missing key finishes the section through
+  the ordinary `GenEvent::Finished(Error)` path via
+  `fail_section_event`, so quota-fallback and sequential advancement see
+  a normal terminal event). The tool workspace is scoped to the section
+  worktree (`section_root_path` derives the workspace-relative root so
+  the executor's guest cwd equals `git.guest_path(worktree_dir)` and
+  host file tools stay confined to the worktree); the tool set is
+  read-only when the run is read-only or the sequential stage is
+  Plan/Review (`is_inspect_stage`, mirroring the harness `plan`
+  permission), writable otherwise, and `max_iterations` respects the
+  persisted tool-loop cap. Local-GGUF pinning (loopback base, resolved
+  model file, idle touch, auto-start handle) was factored out of
+  `spawn_generation` into `prepare_local_llm`
+  (`gen_ops.rs:419`), now shared by chat, Table seats and section API
+  runs. `start_run` no longer rejects non-harness frames or API Executor
+  refs, `SectionContext.harness` is now `Option<HarnessId>` (plus the
+  captured Executor `provider_id`, which `finish_review_stage`'s
+  active-ref fallback now uses instead of `harness.provider_id()`), and
+  `try_section_fallback` no longer refuses API quota fallbacks. Every
+  stage path — `stage_prompt`/`spawn_next_stage`, the auto-fix loop,
+  `try_section_fallback`, and `spawn_conflict_resolver` — flows through
+  `spawn_section`, so Planner/Reviewer/Fixer/Quota-Fallback API roles
+  all dispatch the same way (verified by grep: `run_harness` appears
+  only in `spawn_section`, `run_generation` only in `spawn_section_api`).
+  Regression test `api_role_ref_dispatches_to_api_tool_loop_not_a_block`
+  (`pipeline.rs:396`) pins API/local-GGUF refs to `Dispatch::Api`.
+  Note: the core recovery fns follow the existing trait convention
+  (`&mut self -> Result<_, StoreError>`) rather than a bare
+  `rusqlite::Result`, matching every other mutating store method.
+- **2B.3 Cancel + Resolve-with-AI buttons**
+  (`crates/mesa-ui/src/components/section_sheet.rs:422`, `:453`, `:539`):
+  a `Cancel run` danger button now renders on run cards in `Running` or
+  `AwaitingApproval` state, sending `ClientBody::CancelSectionedRun`;
+  merge-conflict rows gained a `Resolve with AI` primary button beside
+  Retry merge / Drop step, sending `ResolveSectionConflict` with
+  `strategy: "ai"` (the runtime's one-shot Fixer resolver already
+  handled it — only the button was missing).
+- **2B.4 Interrupted runs fail on startup**
+  (`crates/mesa-core/src/sqlite/sectioned.rs:103`,
+  `crates/mesa-core/src/sqlite/table.rs:118`,
+  `crates/mesa-core/src/sqlite/schema.rs:541`;
+  `crates/mesa-runtime/src/conv_writer.rs:192`, `:420`;
+  `crates/mesa-runtime/src/session/mod.rs:657`, `:688`): new
+  `fail_interrupted_sectioned_runs` / `fail_interrupted_table_runs`
+  store methods fail runs left in `running` / `awaiting_approval` /
+  `merging` (table: `running` / `cross_critique` / `synthesizing`) and
+  their pending/running sections/seats with `"Interrupted by restart"`
+  in one transaction each, returning the failed-run count.
+  `cold_start_init` runs them through the FIFO writer
+  (`ConvCmd::FailInterrupted*Runs` with oneshot replies) before
+  `load_sectioned_settings`, so no later snapshot can resurrect a
+  zombie run. Table runs previously got equivalent treatment only for
+  the active session inside `load_table_runs`; the core sweep now
+  covers every session (the runtime-level marking remains as a harmless
+  no-op fallback). Tests
+  `interrupted_sectioned_runs_fail_on_recovery` and
+  `interrupted_table_runs_fail_on_recovery`
+  (`crates/mesa-core/tests/store_tests.rs:275`, `:356`) assert the
+  transition, section/seat error text, untouched completed rows, and
+  idempotence.
+
+Section 2C (Skills Hub / Local GGUF / Backup & UI dead-ends) lands in
+the following section.
 
 ## Checkpoint 3 — Bloat Removal, Deduplication & Performance Refactor
 

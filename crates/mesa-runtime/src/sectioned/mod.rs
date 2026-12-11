@@ -15,7 +15,7 @@ pub use autofix::{
 };
 pub use pipeline::{
     executor_prompt, is_quota_error, parallel_limit, pauses_for_approval, planner_prompt,
-    resolve_quota_fallback, resolve_role, steps, steps_for, ModelRef, Role, Stage,
+    resolve_quota_fallback, resolve_role, steps, steps_for, Dispatch, ModelRef, Role, Stage,
 };
 pub use worktree::{
     bounded_diff_text, commit_section_changes, create_worktree, merge_section_branch,

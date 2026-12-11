@@ -188,6 +188,14 @@ pub enum ConvCmd {
     LoadSectionedSettings {
         reply: oneshot::Sender<Result<SectionedSettings, StoreError>>,
     },
+    /// Cold-start recovery: fail sectioned runs left mid-flight.
+    FailInterruptedSectionedRuns {
+        reply: oneshot::Sender<Result<usize, StoreError>>,
+    },
+    /// Cold-start recovery: fail table runs left mid-flight.
+    FailInterruptedTableRuns {
+        reply: oneshot::Sender<Result<usize, StoreError>>,
+    },
     /// Persist one table run row.
     UpsertTableRun {
         run: TableRunSummary,
@@ -407,6 +415,18 @@ fn handle_conv_checkpoints<S: ConversationStore>(store: &mut S, cmd: ConvCmd) {
             let result = store.sectioned_settings();
             if reply.send(result).is_err() {
                 log::debug!("sectioned settings receiver was dropped");
+            }
+        }
+        ConvCmd::FailInterruptedSectionedRuns { reply } => {
+            let result = store.fail_interrupted_sectioned_runs();
+            if reply.send(result).is_err() {
+                log::debug!("sectioned recovery receiver was dropped");
+            }
+        }
+        ConvCmd::FailInterruptedTableRuns { reply } => {
+            let result = store.fail_interrupted_table_runs();
+            if reply.send(result).is_err() {
+                log::debug!("table recovery receiver was dropped");
             }
         }
         ConvCmd::UpsertTableRun { run } => {
