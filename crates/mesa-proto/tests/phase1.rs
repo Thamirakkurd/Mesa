@@ -93,8 +93,8 @@ fn sample_provider(id: &str) -> ProviderInfo {
 fn sample_sectioned_settings() -> mesa_proto::SectionedSettings {
     mesa_proto::SectionedSettings {
         enabled: true,
-        // Legacy mirrors are serde-skipped, so the wire sample carries their
-        // deserialization defaults (`0` / `""`) to roundtrip unchanged.
+        // Legacy mirrors round-trip like any other field; keeping them at
+        // their defaults here also proves `normalized()` migration is stable.
         concurrency: 0,
         auto_run: false,
         role_routing: true,

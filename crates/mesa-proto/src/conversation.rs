@@ -2005,36 +2005,35 @@ fn reconcile_role(slug: Option<String>, legacy: &str) -> Option<String> {
 /// Orchestrator Mode sheet. Model slots hold non-secret model ids only.
 ///
 /// The `planner`/`executor`/`reviewer`/`fixer`/`quota_fallback` slugs and
-/// `parallel_concurrency` are canonical and are the only fields on the wire:
-/// `None` means "use the active chat model". The legacy `*_model` strings
-/// and `concurrency` are serde-skipped in both directions (the control lane
-/// is length-free postcard, so an asymmetric skip would corrupt frames);
-/// they exist only so the `mesa-core` SQLite loader can hand pre-V13 column
-/// values to [`SectionedSettings::normalized`], which migrates them into the
-/// canonical fields and re-derives the mirrors for column write-back. No
-/// other code may read or mutate the legacy fields.
+/// `parallel_concurrency` are canonical: `None` means "use the active chat
+/// model". The legacy `*_model` strings and `concurrency` are retained for
+/// backward compatibility (including wire round-trips) so the `mesa-core`
+/// SQLite loader can hand pre-V13 column values to
+/// [`SectionedSettings::normalized`], which migrates them into the canonical
+/// fields and re-derives the mirrors for column write-back. No other code may
+/// read or mutate the legacy fields.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SectionedSettings {
     /// Master toggle synced with the composer pill highlight.
     pub enabled: bool,
-    /// Legacy mirror of `parallel_concurrency`; serde-skipped, see above.
-    #[serde(default, skip_serializing, skip_deserializing)]
+    /// Legacy mirror of `parallel_concurrency`; only `normalized()` reads it.
+    #[serde(default)]
     pub concurrency: u32,
     /// `true` runs hands-off; `false` pauses at Plan Approval.
     pub auto_run: bool,
     /// Reveals the role-routing model pickers when enabled.
     pub role_routing: bool,
-    /// Legacy mirror of `planner`; serde-skipped, see above.
-    #[serde(default, skip_serializing, skip_deserializing)]
+    /// Legacy mirror of `planner`; only `normalized()` reads it.
+    #[serde(default)]
     pub planner_model: String,
-    /// Legacy mirror of `executor`; serde-skipped, see above.
-    #[serde(default, skip_serializing, skip_deserializing)]
+    /// Legacy mirror of `executor`; only `normalized()` reads it.
+    #[serde(default)]
     pub executor_model: String,
-    /// Legacy mirror of `reviewer`; serde-skipped, see above.
-    #[serde(default, skip_serializing, skip_deserializing)]
+    /// Legacy mirror of `reviewer`; only `normalized()` reads it.
+    #[serde(default)]
     pub reviewer_model: String,
-    /// Legacy mirror of `quota_fallback`; serde-skipped, see above.
-    #[serde(default, skip_serializing, skip_deserializing)]
+    /// Legacy mirror of `quota_fallback`; only `normalized()` reads it.
+    #[serde(default)]
     pub fallback_model: String,
     /// Pipeline selected inside Orchestrator Mode.
     #[serde(default)]
@@ -2074,9 +2073,7 @@ impl Default for SectionedSettings {
             // Fresh installs start in Single Agent: defaulting to enabled
             // turned a plain API chat Send into a rejected orchestrator run.
             enabled: false,
-            // Legacy mirror: serde-skipped, so keep its wire default here to
-            // stay round-trip stable; `parallel_concurrency` is the real value.
-            concurrency: 0,
+            concurrency: DEFAULT_PARALLEL_CONCURRENCY,
             auto_run: true,
             role_routing: false,
             planner_model: String::new(),
