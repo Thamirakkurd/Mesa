@@ -521,23 +521,30 @@ fn submit_message(mut app: Signal<AppModel>, mut overlay: Signal<Overlay>) {
     // The mode is copied out first: matching on the read guard would keep
     // it borrowed while the arms take a write lock and panic.
     let mode = app.read().composer_mode();
-    // Orchestrator runs need a CLI harness; with an API provider selected
-    // the send falls through to a plain chat turn instead of being
-    // rejected by the daemon after the draft was already cleared.
-    let selected_harness = {
-        let state = app.read();
-        mesa_proto::HarnessId::parse(&state.selection.provider_id).is_some()
-    };
+    // Orchestrator Mode always starts an Orchestrator run — never a plain
+    // chat turn on the top picker. The daemon resolves every role
+    // (Planner/Executor/Reviewer/Fixer) from the persisted role routing
+    // and dispatches each on its own provider (`resolve_role` +
+    // `spawn_section`), so no CLI harness needs to be selected: an API
+    // selection (e.g. Muse Ember) runs the API tool loop, a harness
+    // selection spawns the harness. Role-routed models therefore win
+    // over the top picker here.
     match mode {
         ComposerMode::Table => {
             start_table_run(app, overlay);
             return;
         }
-        ComposerMode::Orchestrator if selected_harness => {
+        ComposerMode::Orchestrator => {
+            // An unset model still needs a picker to resolve roles
+            // against; reopen it instead of silently dropping the send.
+            if app.read().selection.model_id.is_empty() {
+                overlay.set(Overlay::ModelPicker);
+                return;
+            }
             start_orchestrator_run(app);
             return;
         }
-        ComposerMode::Orchestrator | ComposerMode::Single => {}
+        ComposerMode::Single => {}
     }
     let draft_text = app.read().draft.clone();
     let Some(fields) = turn_fields(&app, &draft_text, Some(&mut overlay)) else {
@@ -584,9 +591,10 @@ fn queue_message(mut app: Signal<AppModel>) {
     bridge::autosize_textarea(INPUT_ID);
 }
 
-/// Send the draft as an Orchestrator Mode run on the selected CLI harness.
-/// This is an explicit send of the current draft, so it clears it like the
-/// other submit paths.
+/// Send the draft as an Orchestrator Mode run. Provider/model ride along
+/// as the run defaults; the daemon resolves each role from the role
+/// routing and dispatches API or harness per ref. This is an explicit
+/// send of the current draft, so it clears it like the other submit paths.
 fn start_orchestrator_run(mut app: Signal<AppModel>) {
     let draft_text = app.read().draft.clone();
     let Some(fields) = turn_fields(&app, &draft_text, None) else {
