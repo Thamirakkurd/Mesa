@@ -151,6 +151,10 @@ impl SqliteStore {
     }
 
     /// Write the singleton settings row in one immediate transaction.
+    ///
+    /// Legacy columns are derived from the canonical fields (after
+    /// `normalized`) rather than read from the serde-skipped mirror fields,
+    /// so downgrade-era columns stay consistent without any mirror reads.
     pub(crate) fn set_sectioned_settings_impl(
         &mut self,
         settings: &SectionedSettings,
@@ -163,13 +167,13 @@ impl SqliteStore {
             UPSERT_SECTIONED_SETTINGS,
             params![
                 i64::from(settings.enabled),
-                i64::from(settings.concurrency),
+                i64::from(settings.parallel_concurrency),
                 i64::from(settings.auto_run),
                 i64::from(settings.role_routing),
-                settings.planner_model.as_str(),
-                settings.executor_model.as_str(),
-                settings.reviewer_model.as_str(),
-                settings.fallback_model.as_str(),
+                settings.planner.as_deref().unwrap_or_default(),
+                settings.executor.as_deref().unwrap_or_default(),
+                settings.reviewer.as_deref().unwrap_or_default(),
+                settings.quota_fallback.as_deref().unwrap_or_default(),
                 settings.pipeline.as_str(),
                 i64::from(settings.auto_fix),
                 i64::from(settings.max_fix_cycles),

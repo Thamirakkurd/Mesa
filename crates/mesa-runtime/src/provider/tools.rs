@@ -24,6 +24,7 @@ use tokio_util::sync::CancellationToken;
 use crate::files::tree::{safe_join, MAX_LISTING_ENTRIES};
 use crate::git::strip_exit_marker;
 use crate::shell::{build_exec_plan, LaunchOptions, ShellLauncher};
+use crate::util::shell::shell_quote;
 
 /// Cap on a file read back for an in-host edit or one write payload (1 MiB).
 const MAX_FILE_BYTES: usize = 1024 * 1024;
@@ -514,11 +515,6 @@ pub fn confine_path(guest_cwd: &str, raw: &str) -> Result<String, String> {
     } else {
         Ok(segments.join("/"))
     }
-}
-
-/// Quote a value for a POSIX shell script.
-fn shell_quote(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "'\\''"))
 }
 
 /// Required string argument of a tool call.

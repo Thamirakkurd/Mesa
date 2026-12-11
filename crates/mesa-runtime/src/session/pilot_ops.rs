@@ -59,7 +59,7 @@ impl Session {
     /// Persist and publish the overlay-pill toggle. The host shim owns the
     /// `SYSTEM_ALERT_WINDOW` permission dance (`open_overlay_settings`).
     async fn set_pilot_overlay(&mut self, enabled: bool) {
-        self.pilot_overlay = enabled;
+        self.pilot.overlay = enabled;
         self.conv(ConvCmd::SetMeta {
             key: "pilot_overlay".to_owned(),
             value: Some(if enabled {
@@ -83,9 +83,9 @@ impl Session {
             reply,
         });
         if let Ok(Ok(Some(value))) = receiver.await {
-            self.pilot_overlay = matches!(value.trim(), "1" | "true");
+            self.pilot.overlay = matches!(value.trim(), "1" | "true");
         }
-        if self.pilot_overlay {
+        if self.pilot.overlay {
             let _ = self.shared.transport.host_request("pilot_overlay", "1");
         }
     }
@@ -148,20 +148,20 @@ impl Session {
     /// is notified only on the `0 -> 1` edge, so overlapping runs share a
     /// single WakeLock hold and notification update.
     pub(super) fn keepalive_begin(&mut self) {
-        self.set_keepalive_count(self.keepalive_count.saturating_add(1));
+        self.set_keepalive_count(self.pilot.keepalive_count.saturating_add(1));
     }
 
     /// Release one keep-alive slot at a run's finalize (Complete, Error or
     /// Cancelled — the chat, section and table paths all funnel through
     /// `finalize_gen`). The host is notified only on the `1 -> 0` edge.
     pub(super) fn keepalive_end(&mut self) {
-        self.set_keepalive_count(self.keepalive_count.saturating_sub(1));
+        self.set_keepalive_count(self.pilot.keepalive_count.saturating_sub(1));
     }
 
     /// Store the next keep-alive count and report any zero-crossing edge.
     fn set_keepalive_count(&mut self, next: u32) {
-        let prev = self.keepalive_count;
-        self.keepalive_count = next;
+        let prev = self.pilot.keepalive_count;
+        self.pilot.keepalive_count = next;
         if let Some(value) = keepalive_transition(prev, next) {
             let result = self
                 .shared
@@ -218,13 +218,13 @@ impl Session {
     /// the task panics or is aborted, so the slot and the running
     /// flag can never leak.
     async fn start_background_pilot_test(&mut self) {
-        if self.pilot_selftest_running {
+        if self.pilot.selftest_running {
             log::debug!("background pilot self-test already running; duplicate start ignored");
             self.emit_notice("pilot", true, "Background pilot test already running")
                 .await;
             return;
         }
-        self.pilot_selftest_running = true;
+        self.pilot.selftest_running = true;
         self.keepalive_begin();
         let pilot = self.shared.pilot();
         let fgs_active = self.shared.host_status().fgs_active;
@@ -239,7 +239,7 @@ impl Session {
     /// flag, release the keep-alive slot, then publish the report
     /// timeline to the UI.
     pub(super) async fn on_pilot_selftest(&mut self, report: PilotSelfTestReport) {
-        self.pilot_selftest_running = false;
+        self.pilot.selftest_running = false;
         self.keepalive_end();
         self.emit(DaemonBody::PilotSelfTest(report)).await;
     }
@@ -277,10 +277,10 @@ impl Session {
     /// A first `Connected` result auto-enables `mesa-pilot` (unless the user
     /// switched it off explicitly) and rewrites both harness MCP configs.
     pub(super) async fn on_shizuku_status(&mut self, status: ShizukuStatus) {
-        let became_connected = !self.shizuku.state.connected() && status.state.connected();
-        self.shizuku = status;
+        let became_connected = !self.pilot.shizuku.state.connected() && status.state.connected();
+        self.pilot.shizuku = status;
         self.emit_pilot_status().await;
-        if self.shizuku.state.connected() {
+        if self.pilot.shizuku.state.connected() {
             let _ = self.on_connected(became_connected).await;
         }
         self.send_app_snapshot().await;
@@ -289,9 +289,9 @@ impl Session {
     /// Publish the cached bridge status plus the live in-flight flag.
     pub(super) async fn emit_pilot_status(&mut self) {
         let active = self.shared.pilot().is_active();
-        self.pilot_active = active;
+        self.pilot.active = active;
         let status = PilotStatus {
-            shizuku: self.shizuku.clone(),
+            shizuku: self.pilot.shizuku.clone(),
             active,
         };
         self.emit(DaemonBody::PilotStatus(status)).await;
@@ -302,12 +302,12 @@ impl Session {
         let pilot = self.shared.pilot();
         let active = pilot.is_active();
         let status = pilot.status();
-        if active == self.pilot_active && status == self.shizuku {
+        if active == self.pilot.active && status == self.pilot.shizuku {
             return;
         }
-        let became_connected = !self.shizuku.state.connected() && status.state.connected();
-        self.pilot_active = active;
-        self.shizuku = status;
+        let became_connected = !self.pilot.shizuku.state.connected() && status.state.connected();
+        self.pilot.active = active;
+        self.pilot.shizuku = status;
         self.emit_pilot_status().await;
         if became_connected {
             let enabled = self.on_connected(true).await;
@@ -623,7 +623,7 @@ mod tests {
             .finalize_gen("msg-4", MessageStatus::Complete, None)
             .await;
         assert_eq!(pilot_active_events(&transport).len(), 6);
-        assert_eq!(session.keepalive_count, 0);
+        assert_eq!(session.pilot.keepalive_count, 0);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -638,23 +638,23 @@ mod tests {
         let active = HOST_EVENT_PILOT_ACTIVE;
 
         session.start_background_pilot_test().await;
-        assert!(session.pilot_selftest_running);
-        assert_eq!(session.keepalive_count, 1);
+        assert!(session.pilot.selftest_running);
+        assert_eq!(session.pilot.keepalive_count, 1);
         assert_eq!(pilot_active_events(&transport), vec![(active, 1)]);
 
         // A duplicate start frame is rejected: same single slot, no
         // second edge, still running.
         session.start_background_pilot_test().await;
-        assert!(session.pilot_selftest_running);
-        assert_eq!(session.keepalive_count, 1);
+        assert!(session.pilot.selftest_running);
+        assert_eq!(session.pilot.keepalive_count, 1);
         assert_eq!(pilot_active_events(&transport), vec![(active, 1)]);
 
         // The report landing clears the flag and releases the slot.
         session
             .on_pilot_selftest(mesa_proto::PilotSelfTestReport::default())
             .await;
-        assert!(!session.pilot_selftest_running);
-        assert_eq!(session.keepalive_count, 0);
+        assert!(!session.pilot.selftest_running);
+        assert_eq!(session.pilot.keepalive_count, 0);
         assert_eq!(
             pilot_active_events(&transport),
             vec![(active, 1), (active, 0)]

@@ -27,17 +27,17 @@ impl Session {
                         .await;
                     return;
                 }
-                self.ci_repository = parsed
+                self.ci.repository = parsed
                     .map(|(owner, repo)| format!("{owner}/{repo}"))
                     .unwrap_or_default();
-                self.ci.watching = enabled && !self.ci_repository.is_empty();
+                self.ci.status.watching = enabled && !self.ci.repository.is_empty();
                 self.emit_ci_status().await;
-                if self.ci.watching {
+                if self.ci.status.watching {
                     self.poll_ci();
                 }
             }
             ClientBody::CheckCi => {
-                if self.ci_repository.is_empty() {
+                if self.ci.repository.is_empty() {
                     self.emit_notice("ci", false, "No repository is being watched")
                         .await;
                     return;
@@ -50,24 +50,24 @@ impl Session {
 
     /// Poll on the shared tick only while a repository is watched.
     pub(super) fn on_ci_tick(&mut self) {
-        if self.ci.watching && !self.ci_repository.is_empty() {
+        if self.ci.status.watching && !self.ci.repository.is_empty() {
             self.poll_ci();
         }
     }
 
     /// Start one detached poll, ignoring ticks while a poll is in flight.
     fn poll_ci(&mut self) {
-        if self.ci_inflight {
+        if self.ci.inflight {
             return;
         }
-        let Some((owner, repo)) = ci::parse_repository(&self.ci_repository) else {
+        let Some((owner, repo)) = ci::parse_repository(&self.ci.repository) else {
             return;
         };
         let client = self.http_client();
         let token = self.shared.provider_key("git_pat");
-        let previous_failures = self.ci.runs.iter().filter(|run| run.failed).count();
+        let previous_failures = self.ci.status.runs.iter().filter(|run| run.failed).count();
         let tx = self.aux_tx.clone();
-        self.ci_inflight = true;
+        self.ci.inflight = true;
         tokio::spawn(async move {
             let result = ci::fetch_runs(&client, &owner, &repo, token.as_deref()).await;
             let _ = tx.send(super::AuxEvent::CiFetched {
@@ -83,7 +83,7 @@ impl Session {
         result: Result<Vec<CiRun>, String>,
         previous_failures: usize,
     ) {
-        self.ci_inflight = false;
+        self.ci.inflight = false;
         let (runs, error) = match result {
             Ok(runs) => (runs, None),
             Err(err) => {
@@ -91,10 +91,10 @@ impl Session {
                 (Vec::new(), Some(err))
             }
         };
-        let status: CiStatus = ci::merge_status(&self.ci, runs, now_ms(), error);
+        let status: CiStatus = ci::merge_status(&self.ci.status, runs, now_ms(), error);
         let notice = ci::watch_notice(&status);
         let new_failures = status.runs.iter().filter(|run| run.failed).count();
-        self.ci = status.clone();
+        self.ci.status = status.clone();
         self.emit_ci_status().await;
         if let Some(text) = notice {
             if new_failures > previous_failures {
@@ -106,10 +106,10 @@ impl Session {
     /// Publish the non-secret CI snapshot to the UI.
     pub(super) async fn emit_ci_status(&self) {
         self.emit(DaemonBody::CiStatus(CiStatus {
-            runs: self.ci.runs.clone(),
-            last_checked_ms: self.ci.last_checked_ms,
-            watching: self.ci.watching,
-            error: self.ci.error.clone(),
+            runs: self.ci.status.runs.clone(),
+            last_checked_ms: self.ci.status.last_checked_ms,
+            watching: self.ci.status.watching,
+            error: self.ci.status.error.clone(),
         }))
         .await;
     }

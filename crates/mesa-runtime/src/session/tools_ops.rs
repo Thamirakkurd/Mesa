@@ -13,7 +13,6 @@ use tokio::sync::OwnedMutexGuard;
 use super::Session;
 use crate::devtools;
 use crate::shell::{build_exec_plan, ExecPlan, GuestExec, LaunchOptions, ShellLauncher};
-use crate::ubuntu::cstrings_to_args;
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(30);
 const INSTALL_TIMEOUT: Duration = Duration::from_secs(180);
@@ -150,14 +149,7 @@ pub(super) async fn guest_output_full(
 
 /// Build a host process from a guest exec plan with a clean environment.
 fn guest_command(plan: &ExecPlan) -> tokio::process::Command {
-    let mut cmd = tokio::process::Command::new(plan.program.to_string_lossy().as_ref());
-    cmd.args(cstrings_to_args(&plan.argv).iter().skip(1));
-    cmd.env_clear();
-    for pair in cstrings_to_args(&plan.envp) {
-        if let Some((key, value)) = pair.split_once('=') {
-            cmd.env(key, value);
-        }
-    }
+    let mut cmd = plan.into_tokio_command(&[]);
     cmd.stdin(Stdio::null());
     cmd.kill_on_drop(true);
     cmd

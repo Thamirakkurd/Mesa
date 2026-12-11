@@ -8,8 +8,9 @@ use dioxus::prelude::*;
 use mesa_proto::FileEntry;
 
 use crate::app_model::AppModel;
-use crate::components::code_view::{format_size, CodeView};
+use crate::components::code_view::CodeView;
 use crate::components::header::View;
+use crate::format::format_size;
 
 #[component]
 pub fn FilesView(app: Signal<AppModel>, view: Signal<View>) -> Element {

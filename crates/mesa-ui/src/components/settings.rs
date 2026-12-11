@@ -14,13 +14,6 @@ use crate::components::local_llm_card::LocalLlmCard;
 use crate::components::overlay::Overlay;
 use crate::components::sheet::Sheet;
 
-// The `.field input` rule in mesa.css has no textarea counterpart; mirror it.
-const TEXTAREA_STYLE: &str = concat!(
-    "width:100%;min-height:72px;padding:10px 12px;border:1px solid var(--line);",
-    "border-radius:10px;background:var(--surface-2);color:var(--text);",
-    "font-size:14px;resize:vertical;",
-);
-
 #[component]
 pub fn SettingsSheet(mut app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Element {
     let providers = app.read().providers.clone();
@@ -602,7 +595,7 @@ pub fn ProviderEditor(info: ProviderInfo) -> Element {
             div { class: "field",
                 label { "Custom model IDs (one per line)" }
                 textarea {
-                    style: TEXTAREA_STYLE,
+                    class: "settings-textarea",
                     rows: "3",
                     placeholder: "One model id per line",
                     value: "{custom_models()}",

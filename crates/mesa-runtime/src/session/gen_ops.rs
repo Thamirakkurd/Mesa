@@ -348,7 +348,7 @@ impl Session {
     /// exactly like the harness path; `mesa-pilot` MCP tools join only
     /// when the registry enables the row AND Shizuku is connected now.
     fn api_tool_set(&self, pilot_enabled: bool, gen_tag: &str) -> ToolSet {
-        let read_only = self.sectioned_settings.enabled && self.sectioned_settings.read_only;
+        let read_only = self.section.settings.enabled && self.section.settings.read_only;
         let mut set = if read_only {
             ToolSet::read_only()
         } else {
@@ -610,7 +610,7 @@ impl Session {
         // `StreamDelta`: look their labels up before the mutable gen sweep.
         let mut seat_meta: std::collections::HashMap<String, (String, u32, String, u32)> =
             std::collections::HashMap::new();
-        for (run_id, run) in &self.table_runs {
+        for (run_id, run) in &self.table.runs {
             for seat in &run.seats {
                 seat_meta.insert(
                     seat.id.clone(),
@@ -623,10 +623,10 @@ impl Session {
                 );
             }
         }
-        for (run_id, ctx) in &self.table_contexts {
+        for (run_id, ctx) in &self.table.contexts {
             if let Some(chair_id) = &ctx.chair_gen_id {
                 let index = self
-                    .table_runs
+                    .table.runs
                     .get(run_id)
                     .map_or(0, |run| run.seats.len() as u32);
                 seat_meta.insert(

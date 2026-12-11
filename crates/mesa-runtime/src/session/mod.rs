@@ -167,54 +167,19 @@ pub struct Session {
     /// Pending host file pick: `(request_id, "media" | "file")`.
     pending_pick: Option<(String, String)>,
     next_queue_id: u64,
-    /// Non-secret GitHub Actions watcher state.
-    ci: mesa_proto::CiStatus,
-    /// `owner/repo` currently watched, empty when disabled.
-    ci_repository: String,
-    /// Guards against overlapping CI polls from control bodies and the tick.
-    ci_inflight: bool,
-    /// Live sectioned turns keyed by run id.
-    section_runs: HashMap<String, SectionedRunSummary>,
-    /// Guest git context and project repo retained for section merges.
-    section_git: HashMap<String, (crate::git::checkpoint::GitContext, std::path::PathBuf)>,
-    /// Spawn inputs retained per live run (waves, approval, conflict retry).
-    section_contexts: HashMap<String, section_ops::SectionContext>,
-    /// Planned sections awaiting approval/worktrees (the pre-wave plan queue).
-    section_pending: HashMap<String, std::collections::VecDeque<section_ops::PendingSection>>,
-    /// Worktree-ready jobs not yet spawned because the concurrency wave is full.
-    section_ready: HashMap<String, std::collections::VecDeque<section_ops::SectionJob>>,
-    /// Spawned jobs by section id (quota-fallback retries, conflict retry).
-    section_jobs: HashMap<String, section_ops::SectionJob>,
-    /// Section ids whose quota-fallback attempt was already spent.
-    section_fallback_used: HashSet<String>,
-    /// Persisted sectioned-mode controls mirrored into every snapshot.
-    sectioned_settings: SectionedSettings,
-    /// Table Mode runs (live and just-finished) keyed by run id.
-    table_runs: HashMap<String, mesa_proto::TableRunSummary>,
-    /// Spawn inputs retained per live table run.
-    table_contexts: HashMap<String, table_ops::TableContext>,
+    /// GitHub Actions watcher state (see [`CiState`]).
+    ci: CiState,
+    /// Orchestrator Mode run state and persisted controls (see [`SectionState`]).
+    section: SectionState,
+    /// Table Mode run state (see [`TableState`]).
+    table: TableState,
     /// Connected GitHub login mirrored from `app_meta` (never a token).
     github_username: String,
     /// API tool-loop iteration cap (`10..=100`, default 40), persisted
     /// under the `tool_loop_cap` meta key.
     tool_loop_cap: usize,
-    /// Latest Shizuku/`mesa-pilot` bridge status.
-    shizuku: ShizukuStatus,
-    /// Whether a `mesa-pilot` tool call was running at the last poll.
-    pilot_active: bool,
-    /// Live agent runs holding the host foreground keep-alive: one per
-    /// inserted live generation (API, harness, section and table seats
-    /// alike), plus the background self-test while it runs. The host is
-    /// told only on the `0 -> 1` / `1 -> 0` edges (see `pilot_ops`).
-    keepalive_count: u32,
-    /// Whether the zero-token background self-test is currently
-    /// running; a second start frame while it runs is rejected so
-    /// its keep-alive slot can never be taken (or leaked) twice.
-    pilot_selftest_running: bool,
-    /// Optional floating-pill overlay toggle (Settings → Shizuku/Pilot),
-    /// persisted under the `pilot_overlay` meta key and replayed in every
-    /// snapshot. The pill itself is rendered by the thin Kotlin shim.
-    pilot_overlay: bool,
+    /// Shizuku/`mesa-pilot` bridge session state (see [`PilotSessionState`]).
+    pilot: PilotSessionState,
     /// Show the per-turn token/cost footer (Settings → Usage & Quota),
     /// persisted under the `usage_footer` meta key, default on.
     usage_footer: bool,
@@ -227,15 +192,8 @@ pub struct Session {
     /// Bounded (500) preview-console lines for the current page session;
     /// cleared whenever a new preview is opened.
     preview_console: Vec<String>,
-    /// Voice-to-prompt engine selection (`speech` default, `whisper`
-    /// opt-in), persisted under the `voice_engine` meta key.
-    voice_engine: String,
-    /// Whether the latest guest probe found `whisper-cli`.
-    voice_whisper_available: bool,
-    /// Whether a voice capture is currently running.
-    voice_listening: bool,
-    /// Host WAV being recorded for the Whisper path, if any.
-    voice_recording: Option<std::path::PathBuf>,
+    /// Voice-to-prompt capture state (see [`VoiceState`]).
+    voice: VoiceState,
     /// Local GGUF selections (model file, ctx, threads), persisted under
     /// the `local_llm_settings` meta key; the provider row itself is
     /// synthesized in snapshots from the scanned guest models.
@@ -266,6 +224,182 @@ pub struct Session {
     last_summary: TreeSummary,
     bg_cpu_permille: u32,
     last_proc_at: Instant,
+}
+
+/// Voice-to-prompt capture state owned by the session actor.
+struct VoiceState {
+    /// Engine selection (`speech` default, `whisper` opt-in), persisted
+    /// under the `voice_engine` meta key.
+    engine: String,
+    /// Whether the latest guest probe found `whisper-cli`.
+    whisper_available: bool,
+    /// Whether a voice capture is currently running.
+    listening: bool,
+    /// Host WAV being recorded for the Whisper path, if any.
+    recording: Option<std::path::PathBuf>,
+}
+
+impl Default for VoiceState {
+    fn default() -> Self {
+        Self {
+            engine: mesa_proto::VOICE_ENGINE_SPEECH.to_owned(),
+            whisper_available: false,
+            listening: false,
+            recording: None,
+        }
+    }
+}
+
+impl VoiceState {
+    /// End any live capture and drop the staging slot, returning whether a
+    /// Whisper recording was abandoned (the caller then stops the recorder).
+    /// The persisted engine choice and probe result are retained.
+    fn reset(&mut self) -> bool {
+        self.listening = false;
+        self.recording.take().is_some()
+    }
+}
+
+/// GitHub Actions watcher state owned by the session actor.
+#[derive(Default)]
+struct CiState {
+    /// Latest non-secret status merged from poll results.
+    status: mesa_proto::CiStatus,
+    /// `owner/repo` currently watched, empty when disabled.
+    repository: String,
+    /// Guards against overlapping CI polls from control bodies and the tick.
+    inflight: bool,
+}
+
+impl CiState {
+    /// Clear transient poll state at shutdown; the watched repository and
+    /// last merged status stay inspectable until the actor drops.
+    fn reset(&mut self) {
+        self.inflight = false;
+        self.status.watching = false;
+    }
+}
+
+/// Orchestrator Mode run state plus its persisted controls.
+struct SectionState {
+    /// Live sectioned turns keyed by run id.
+    runs: HashMap<String, SectionedRunSummary>,
+    /// Guest git context and project repo retained for section merges.
+    git: HashMap<String, (crate::git::checkpoint::GitContext, std::path::PathBuf)>,
+    /// Spawn inputs retained per live run (waves, approval, conflict retry).
+    contexts: HashMap<String, section_ops::SectionContext>,
+    /// Planned sections awaiting approval/worktrees (the pre-wave plan queue).
+    pending: HashMap<String, std::collections::VecDeque<section_ops::PendingSection>>,
+    /// Worktree-ready jobs not yet spawned because the concurrency wave is full.
+    ready: HashMap<String, std::collections::VecDeque<section_ops::SectionJob>>,
+    /// Spawned jobs by section id (quota-fallback retries, conflict retry).
+    jobs: HashMap<String, section_ops::SectionJob>,
+    /// Section ids whose quota-fallback attempt was already spent.
+    fallback_used: HashSet<String>,
+    /// Persisted sectioned-mode controls mirrored into every snapshot.
+    settings: SectionedSettings,
+}
+
+impl Default for SectionState {
+    fn default() -> Self {
+        Self {
+            runs: HashMap::new(),
+            git: HashMap::new(),
+            contexts: HashMap::new(),
+            pending: HashMap::new(),
+            ready: HashMap::new(),
+            jobs: HashMap::new(),
+            fallback_used: HashSet::new(),
+            settings: SectionedSettings::default(),
+        }
+    }
+}
+
+impl SectionState {
+    /// Drop every in-memory trace of one finished run (transient maps only;
+    /// persisted settings are untouched).
+    fn forget_run(&mut self, run_id: &str) {
+        self.git.remove(run_id);
+        self.contexts.remove(run_id);
+        self.pending.remove(run_id);
+        self.ready.remove(run_id);
+        let spent: Vec<String> = self
+            .jobs
+            .iter()
+            .filter(|(_, job)| job.row.run_id == run_id)
+            .map(|(id, _)| id.clone())
+            .collect();
+        for section_id in spent {
+            self.fallback_used.remove(&section_id);
+        }
+        self.jobs.retain(|_, job| job.row.run_id != run_id);
+    }
+
+    /// Clear all live run state at shutdown; persisted settings are retained.
+    fn reset(&mut self) {
+        self.runs.clear();
+        self.git.clear();
+        self.contexts.clear();
+        self.pending.clear();
+        self.ready.clear();
+        self.jobs.clear();
+        self.fallback_used.clear();
+    }
+}
+
+/// Table Mode run state owned by the session actor.
+#[derive(Default)]
+struct TableState {
+    /// Table runs (live and just-finished) keyed by run id.
+    runs: HashMap<String, mesa_proto::TableRunSummary>,
+    /// Spawn inputs retained per live table run.
+    contexts: HashMap<String, table_ops::TableContext>,
+}
+
+impl TableState {
+    /// Drop one run's spawn inputs once its outcome is recorded; the run
+    /// summary itself stays for replay/pruning.
+    fn forget_context(&mut self, run_id: &str) {
+        self.contexts.remove(run_id);
+    }
+
+    /// Clear all table state at shutdown.
+    fn reset(&mut self) {
+        self.runs.clear();
+        self.contexts.clear();
+    }
+}
+
+/// Shizuku/`mesa-pilot` bridge session state owned by the actor.
+#[derive(Default)]
+struct PilotSessionState {
+    /// Latest Shizuku/`mesa-pilot` bridge status.
+    shizuku: ShizukuStatus,
+    /// Whether a `mesa-pilot` tool call was running at the last poll.
+    active: bool,
+    /// Live agent runs holding the host foreground keep-alive: one per
+    /// inserted live generation (API, harness, section and table seats
+    /// alike), plus the background self-test while it runs. The host is
+    /// told only on the `0 -> 1` / `1 -> 0` edges (see `pilot_ops`).
+    keepalive_count: u32,
+    /// Whether the zero-token background self-test is currently running;
+    /// a second start frame while it runs is rejected so its keep-alive
+    /// slot can never be taken (or leaked) twice.
+    selftest_running: bool,
+    /// Optional floating-pill overlay toggle (Settings → Shizuku/Pilot),
+    /// persisted under the `pilot_overlay` meta key and replayed in every
+    /// snapshot. The pill itself is rendered by the thin Kotlin shim.
+    overlay: bool,
+}
+
+impl PilotSessionState {
+    /// Clear transient pilot activity at shutdown; the bridge status and
+    /// the persisted overlay toggle are retained.
+    fn reset(&mut self) {
+        self.active = false;
+        self.keepalive_count = 0;
+        self.selftest_running = false;
+    }
 }
 
 /// Results from background tasks that must be applied on the actor thread.
@@ -496,34 +630,21 @@ impl Session {
             pending_turn_attachments: Vec::new(),
             pending_pick: None,
             next_queue_id: 0,
-            ci: mesa_proto::CiStatus::default(),
-            ci_repository: String::new(),
-            ci_inflight: false,
-            section_runs: HashMap::new(),
-            section_git: HashMap::new(),
-            section_contexts: HashMap::new(),
-            section_pending: HashMap::new(),
-            section_ready: HashMap::new(),
-            section_jobs: HashMap::new(),
-            section_fallback_used: HashSet::new(),
-            sectioned_settings: SectionedSettings::default(),
-            table_runs: HashMap::new(),
-            table_contexts: HashMap::new(),
+            ci: CiState::default(),
+            section: SectionState::default(),
+            table: TableState::default(),
             github_username: String::new(),
             tool_loop_cap: crate::provider::tool_loop::DEFAULT_TOOL_ITERATIONS,
-            shizuku,
-            pilot_active,
-            keepalive_count: 0,
-            pilot_selftest_running: false,
-            pilot_overlay: false,
+            pilot: PilotSessionState {
+                shizuku,
+                active: pilot_active,
+                ..PilotSessionState::default()
+            },
             usage_footer: true,
             pricing_overrides: String::new(),
             quota_settings: QuotaSettings::default(),
             preview_console: Vec::new(),
-            voice_engine: mesa_proto::VOICE_ENGINE_SPEECH.to_owned(),
-            voice_whisper_available: false,
-            voice_listening: false,
-            voice_recording: None,
+            voice: VoiceState::default(),
             local_llm_settings: crate::local_llm::LocalLlmSettings::default(),
             local_llm_stopping: false,
             http: None,
@@ -615,6 +736,11 @@ impl Session {
                     }
                     Some(SessionCmd::Shutdown) | None => {
                         self.finalize_all_generations_cancelled().await;
+                        self.voice.reset();
+                        self.ci.reset();
+                        self.section.reset();
+                        self.table.reset();
+                        self.pilot.reset();
                         self.stop_shell("daemon shutdown").await;
                         break;
                     }

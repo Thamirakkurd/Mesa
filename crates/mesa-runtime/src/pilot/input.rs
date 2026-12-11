@@ -5,6 +5,7 @@
 //! and `KEYCODE_PASTE` (279) so the text arrives exactly as written.
 
 use super::ui_tree::UiElement;
+use crate::util::shell::shell_quote;
 
 /// Key names accepted by `press_key` and their Android keycodes.
 const KEY_CODES: [(&str, u32); 15] = [
@@ -40,21 +41,6 @@ pub fn display_arg(display_id: Option<u32>) -> String {
         Some(id) => format!(" -d {id}"),
         None => String::new(),
     }
-}
-
-/// Quote one value for a POSIX shell (`sh -c`), including embedded quotes.
-pub fn shell_quote(value: &str) -> String {
-    let mut quoted = String::with_capacity(value.len() + 2);
-    quoted.push('\'');
-    for ch in value.chars() {
-        if ch == '\'' {
-            quoted.push_str("'\\''");
-        } else {
-            quoted.push(ch);
-        }
-    }
-    quoted.push('\'');
-    quoted
 }
 
 /// Could `input text` deliver this exactly, without shell or space trouble?
@@ -198,9 +184,10 @@ pub fn press_key_command(key: &str, display_id: Option<u32>) -> Result<String, S
 mod tests {
     use super::{
         is_plain_ascii, needs_clipboard, press_key_code, press_key_command, resolve_tap,
-        shell_quote, swipe_command, tap_command, type_text_commands, type_text_plan, TypePlan,
+        swipe_command, tap_command, type_text_commands, type_text_plan, TypePlan,
     };
     use crate::pilot::ui_tree::parse_ui_xml;
+    use crate::util::shell::shell_quote;
 
     fn elements() -> Vec<crate::pilot::ui_tree::UiElement> {
         parse_ui_xml(

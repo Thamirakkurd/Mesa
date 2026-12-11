@@ -5,14 +5,13 @@
 //! frame, a log line or shell history.
 
 use std::path::Path;
-use std::process::Command;
 
 use mesa_proto::{GitOp, GitResult};
 
 use super::auth_env::github_env;
 use super::parse::{error_detail, strip_exit_marker};
 use crate::shell::{build_exec_plan, LaunchOptions, ShellLauncher};
-use crate::ubuntu::cstrings_to_args;
+use crate::util::shell::shell_quote;
 
 /// Derive a project name from a clone URL.
 ///
@@ -34,11 +33,6 @@ pub fn repo_name_from_url(url: &str) -> String {
     } else {
         name
     }
-}
-
-/// Quote a value for a POSIX shell script.
-fn shell_quote(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "'\\''"))
 }
 
 /// Render one git invocation, keeping user-supplied strings quoted.
@@ -153,16 +147,8 @@ pub fn run_git(
         extra_env: github_env(pat),
     };
     let plan = build_exec_plan(launcher, &options).map_err(|err| err.to_string())?;
-    let mut command = Command::new(plan.program.to_string_lossy().as_ref());
-    command.args(cstrings_to_args(&plan.argv).iter().skip(1));
-    command.arg("-c").arg(script_for(&op));
-    command.env_clear();
-    for entry in &plan.envp {
-        let text = entry.to_string_lossy();
-        if let Some((key, value)) = text.split_once('=') {
-            command.env(key, value);
-        }
-    }
+    let script = script_for(&op);
+    let mut command = plan.into_std_command(&["-c", &script]);
     command.env("GIT_TERMINAL_PROMPT", "0");
     command.env("GIT_AUTHOR_NAME", "Mesa");
     command.env("GIT_AUTHOR_EMAIL", "mesa@localhost");
@@ -201,9 +187,8 @@ mod tests {
 
     use mesa_proto::GitOp;
 
-    use super::{
-        basic_header, git_argv, git_auth_env_value, repo_name_from_url, script_for, shell_quote,
-    };
+    use super::{basic_header, git_argv, git_auth_env_value, repo_name_from_url, script_for};
+    use crate::util::shell::shell_quote;
 
     #[test]
     fn user_strings_are_shell_quoted() {

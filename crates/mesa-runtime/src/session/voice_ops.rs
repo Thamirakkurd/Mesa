@@ -67,7 +67,7 @@ impl Session {
             reply,
         });
         match receiver.await {
-            Ok(Ok(Some(value))) => self.voice_engine = normalize_voice_engine(&value),
+            Ok(Ok(Some(value))) => self.voice.engine = normalize_voice_engine(&value),
             Ok(Ok(None)) => {}
             Ok(Err(err)) => log::error!("voice engine load failed: {err}"),
             Err(_) => log::error!("voice engine receiver was dropped"),
@@ -77,14 +77,14 @@ impl Session {
     /// Normalize, persist and republish the voice engine selection. Picking
     /// Whisper re-runs guest detection so the snapshot flag is fresh.
     async fn set_voice_engine(&mut self, engine: String) {
-        self.voice_engine = normalize_voice_engine(&engine);
+        self.voice.engine = normalize_voice_engine(&engine);
         self.conv(ConvCmd::SetMeta {
             key: "voice_engine".to_owned(),
-            value: Some(self.voice_engine.clone()),
+            value: Some(self.voice.engine.clone()),
         });
-        let value_json = serde_json::to_string(&self.voice_engine).unwrap_or_default();
+        let value_json = serde_json::to_string(&self.voice.engine).unwrap_or_default();
         self.emit_setting_patch("voice_engine", value_json).await;
-        if self.voice_engine == VOICE_ENGINE_WHISPER {
+        if self.voice.engine == VOICE_ENGINE_WHISPER {
             self.refresh_whisper_detection();
         }
     }
@@ -112,7 +112,7 @@ impl Session {
 
     /// Apply a detection result and republish the snapshot flag.
     pub(super) async fn on_whisper_probed(&mut self, available: bool) {
-        self.voice_whisper_available = available;
+        self.voice.whisper_available = available;
         self.emit_setting_patch("voice_whisper_available", available.to_string())
             .await;
     }
@@ -120,14 +120,14 @@ impl Session {
     /// Whether the Whisper recording path serves this start: selected in
     /// Settings and detected in the guest. Anything else is the shim.
     fn whisper_active(&self) -> bool {
-        self.voice_engine == VOICE_ENGINE_WHISPER && self.voice_whisper_available
+        self.voice.engine == VOICE_ENGINE_WHISPER && self.voice.whisper_available
     }
 
     /// Start listening. Whisper mode asks the host shim to record WAV;
     /// otherwise the `SpeechRecognizer` shim starts (device-default
     /// language unless `lang` is given).
     async fn start_voice(&mut self, lang: Option<String>) {
-        if self.voice_listening {
+        if self.voice.listening {
             return;
         }
         if self.whisper_active() {
@@ -139,15 +139,15 @@ impl Session {
                     return;
                 }
             }
-            self.voice_recording = Some(path.clone());
-            self.voice_listening = true;
+            self.voice.recording = Some(path.clone());
+            self.voice.listening = true;
             let _ = self
                 .shared
                 .transport
                 .host_request("record_audio", &path.to_string_lossy());
             return;
         }
-        self.voice_listening = true;
+        self.voice.listening = true;
         let lang = lang.unwrap_or_default().trim().to_owned();
         let _ = self.shared.transport.host_request("start_voice", &lang);
     }
@@ -158,13 +158,13 @@ impl Session {
     /// here could race a half-written recording). Shim mode stops the
     /// recognizer (its trailing final still arrives and is relayed).
     async fn stop_voice(&mut self) {
-        if self.voice_recording.is_some() {
-            self.voice_listening = false;
+        if self.voice.recording.is_some() {
+            self.voice.listening = false;
             let _ = self.shared.transport.host_request("stop_record_audio", "");
             return;
         }
-        if self.voice_listening {
-            self.voice_listening = false;
+        if self.voice.listening {
+            self.voice.listening = false;
             let _ = self.shared.transport.host_request("stop_voice", "");
         }
     }
@@ -176,7 +176,7 @@ impl Session {
         // `recorded` is the Whisper shim's "WAV finished" signal, not a
         // transcript: consume the staging slot and transcribe off-actor.
         if kind == "recorded" {
-            if let Some(path) = self.voice_recording.take() {
+            if let Some(path) = self.voice.recording.take() {
                 self.spawn_whisper_transcription(path);
             }
             return;
@@ -184,14 +184,13 @@ impl Session {
         let Some((partial, text, error)) = voice_event(&kind, &text) else {
             return;
         };
-        if partial && !self.voice_listening {
+        if partial && !self.voice.listening {
             return;
         }
         if !partial {
-            self.voice_listening = false;
             // A shim error mid-recording abandons the Whisper capture:
-            // drop the staging slot so StopVoice cannot transcribe it.
-            if self.voice_recording.take().is_some() {
+            // reset drops the staging slot so StopVoice cannot transcribe it.
+            if self.voice.reset() {
                 let _ = self.shared.transport.host_request("stop_record_audio", "");
             }
         }

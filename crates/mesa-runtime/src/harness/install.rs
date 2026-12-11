@@ -16,7 +16,6 @@ use super::spec::{
 };
 use crate::session::AuxEvent;
 use crate::shell::{build_exec_plan, GuestExec, LaunchOptions, ShellLauncher};
-use crate::ubuntu::cstrings_to_args;
 
 /// Install or upgrade one harness. Returns true only on the in-band sentinel.
 pub(crate) async fn install(
@@ -247,15 +246,7 @@ fn probe_version_line(stdout: &[u8]) -> Option<String> {
 }
 
 fn command(plan: &crate::shell::ExecPlan) -> Command {
-    let mut cmd = Command::new(plan.program.to_string_lossy().as_ref());
-    cmd.args(cstrings_to_args(&plan.argv).iter().skip(1));
-    cmd.env_clear();
-    for pair in cstrings_to_args(&plan.envp) {
-        if let Some((key, value)) = pair.split_once('=') {
-            cmd.env(key, value);
-        }
-    }
-    cmd
+    plan.into_std_command(&[])
 }
 
 fn blocking_run(

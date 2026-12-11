@@ -14,13 +14,12 @@ use mesa_proto::{McpServerConfig, McpTestResult, McpTransport};
 use reqwest::Client;
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{ChildStdin, ChildStdout, Command};
+use tokio::process::{ChildStdin, ChildStdout};
 use tokio::time::timeout;
 
 use crate::pilot::mcp::PilotServer;
 use crate::pilot::PilotService;
 use crate::shell::{build_exec_plan, GuestExec, LaunchOptions, ShellLauncher};
-use crate::ubuntu::cstrings_to_args;
 
 /// Total handshake budget shared by every transport.
 pub const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -119,14 +118,7 @@ async fn probe_stdio(request: &ProbeRequest) -> McpTestResult {
         Ok(plan) => plan,
         Err(err) => return failure(server, format!("launch plan failed: {err}")),
     };
-    let mut cmd = Command::new(plan.program.to_string_lossy().as_ref());
-    cmd.args(cstrings_to_args(&plan.argv).iter().skip(1));
-    cmd.env_clear();
-    for pair in cstrings_to_args(&plan.envp) {
-        if let Some((key, value)) = pair.split_once('=') {
-            cmd.env(key, value);
-        }
-    }
+    let mut cmd = plan.into_tokio_command(&[]);
     for (key, value) in &request.env {
         cmd.env(key, value);
     }

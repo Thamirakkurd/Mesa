@@ -14,7 +14,6 @@ use mesa_proto::HarnessModelEntry;
 use super::ansi::strip_ansi;
 use super::spec::{AGY_BIN, GUEST_BIN_DIR, SENTINEL};
 use crate::shell::{build_exec_plan, ExecPlan, GuestExec, LaunchOptions, ShellLauncher};
-use crate::ubuntu::cstrings_to_args;
 
 /// `dsh` settings file, relative to the Ubuntu rootfs.
 pub const DSH_SETTINGS_REL: &str = "root/.dsh/settings.yaml";
@@ -229,14 +228,7 @@ fn has_slug(models: &[HarnessModelEntry], slug: &str) -> bool {
 
 /// Command builder mirroring the install/version probes.
 fn command(plan: &ExecPlan) -> Command {
-    let mut cmd = Command::new(plan.program.to_string_lossy().as_ref());
-    cmd.args(cstrings_to_args(&plan.argv).iter().skip(1));
-    cmd.env_clear();
-    for pair in cstrings_to_args(&plan.envp) {
-        if let Some((key, value)) = pair.split_once('=') {
-            cmd.env(key, value);
-        }
-    }
+    let mut cmd = plan.into_std_command(&[]);
     cmd.stdin(Stdio::null());
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
     cmd

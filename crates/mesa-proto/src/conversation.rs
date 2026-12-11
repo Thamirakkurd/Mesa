@@ -2005,28 +2005,36 @@ fn reconcile_role(slug: Option<String>, legacy: &str) -> Option<String> {
 /// Orchestrator Mode sheet. Model slots hold non-secret model ids only.
 ///
 /// The `planner`/`executor`/`reviewer`/`fixer`/`quota_fallback` slugs and
-/// `parallel_concurrency` are canonical: `None` means "use the active chat
-/// model". The legacy `*_model` strings and `concurrency` mirror them (see
-/// [`SectionedSettings::normalized`]) so existing runtime/UI consumers keep
-/// working until they migrate to the canonical fields; new code must mutate
-/// only the canonical fields.
+/// `parallel_concurrency` are canonical and are the only fields on the wire:
+/// `None` means "use the active chat model". The legacy `*_model` strings
+/// and `concurrency` are serde-skipped in both directions (the control lane
+/// is length-free postcard, so an asymmetric skip would corrupt frames);
+/// they exist only so the `mesa-core` SQLite loader can hand pre-V13 column
+/// values to [`SectionedSettings::normalized`], which migrates them into the
+/// canonical fields and re-derives the mirrors for column write-back. No
+/// other code may read or mutate the legacy fields.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SectionedSettings {
     /// Master toggle synced with the composer pill highlight.
     pub enabled: bool,
-    /// Legacy mirror of `parallel_concurrency`; do not mutate in new code.
+    /// Legacy mirror of `parallel_concurrency`; serde-skipped, see above.
+    #[serde(default, skip_serializing, skip_deserializing)]
     pub concurrency: u32,
     /// `true` runs hands-off; `false` pauses at Plan Approval.
     pub auto_run: bool,
     /// Reveals the role-routing model pickers when enabled.
     pub role_routing: bool,
-    /// Legacy mirror of `planner`; do not mutate in new code.
+    /// Legacy mirror of `planner`; serde-skipped, see above.
+    #[serde(default, skip_serializing, skip_deserializing)]
     pub planner_model: String,
-    /// Legacy mirror of `executor`; do not mutate in new code.
+    /// Legacy mirror of `executor`; serde-skipped, see above.
+    #[serde(default, skip_serializing, skip_deserializing)]
     pub executor_model: String,
-    /// Legacy mirror of `reviewer`; do not mutate in new code.
+    /// Legacy mirror of `reviewer`; serde-skipped, see above.
+    #[serde(default, skip_serializing, skip_deserializing)]
     pub reviewer_model: String,
-    /// Legacy mirror of `quota_fallback`; do not mutate in new code.
+    /// Legacy mirror of `quota_fallback`; serde-skipped, see above.
+    #[serde(default, skip_serializing, skip_deserializing)]
     pub fallback_model: String,
     /// Pipeline selected inside Orchestrator Mode.
     #[serde(default)]
@@ -2041,8 +2049,8 @@ pub struct SectionedSettings {
     #[serde(default)]
     pub read_only: bool,
     /// Parallel sections in flight at once, clamped to `1..=6`. A missing
-    /// (legacy-payload) value deserializes to `0`; `normalized` then falls
-    /// back to the legacy `concurrency` field instead of the default.
+    /// value deserializes to `0`; `normalized` then falls back to the
+    /// SQLite-loaded legacy `concurrency` mirror instead of the default.
     #[serde(default)]
     pub parallel_concurrency: u32,
     /// Role model slugs; `None` = the active chat model (Default picker row).
@@ -2117,6 +2125,15 @@ impl SectionedSettings {
         self.fallback_model = self.quota_fallback.clone().unwrap_or_default();
         self
     }
+}
+
+/// Format micro-USD as `$0.0000` (four decimals, truncating sub-$0.0001,
+/// always `$`-prefixed). Single source shared by `mesa-core` pricing and
+/// the `mesa-ui` usage views, which both already depend on `mesa-proto`.
+pub fn format_usd(micro_usd: u64) -> String {
+    let whole = micro_usd / 1_000_000;
+    let frac = (micro_usd % 1_000_000) / 100;
+    format!("${whole}.{frac:04}")
 }
 
 /// Fewest seats a Table Mode run may seat.
@@ -2452,7 +2469,16 @@ pub fn normalize_preview_url(input: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{append_transcript, normalize_voice_engine};
+    use super::{append_transcript, format_usd, normalize_voice_engine};
+
+    #[test]
+    fn usd_format_uses_four_decimals() {
+        assert_eq!(format_usd(0), "$0.0000");
+        assert_eq!(format_usd(4_200), "$0.0042");
+        assert_eq!(format_usd(1_234_567), "$1.2345");
+        assert_eq!(format_usd(1_000_000), "$1.0000");
+        assert_eq!(format_usd(999), "$0.0009");
+    }
 
     #[test]
     fn append_transcript_handles_empty_and_blank_text() {

@@ -71,16 +71,16 @@ impl Session {
             checkpoints: data.checkpoints,
             sectioned_runs: data.sectioned_runs,
             table_runs: data.table_runs,
-            sectioned_settings: self.sectioned_settings.clone(),
+            sectioned_settings: self.section.settings.clone(),
             github_username: self.github_username.clone(),
             github_device_flow_available: !crate::github::GITHUB_CLIENT_ID.trim().is_empty(),
             tool_loop_cap: self.tool_loop_cap as u32,
-            pilot_overlay: self.pilot_overlay,
+            pilot_overlay: self.pilot.overlay,
             usage_footer: self.usage_footer,
             quota_settings: self.quota_settings.clone(),
-            voice_engine: self.voice_engine.clone(),
+            voice_engine: self.voice.engine.clone(),
             local_llm,
-            voice_whisper_available: self.voice_whisper_available,
+            voice_whisper_available: self.voice.whisper_available,
         };
         self.emit(DaemonBody::AppSnapshot(snapshot)).await;
         // A freshly attached WebView starts with empty composer state: replay
@@ -523,7 +523,7 @@ impl Session {
         let (reply, receiver) = oneshot::channel();
         self.conv(ConvCmd::LoadSectionedSettings { reply });
         match receiver.await {
-            Ok(Ok(settings)) => self.sectioned_settings = settings.normalized(),
+            Ok(Ok(settings)) => self.section.settings = settings.normalized(),
             Ok(Err(err)) => log::error!("sectioned settings load failed: {err}"),
             Err(_) => log::error!("sectioned settings receiver was dropped"),
         }

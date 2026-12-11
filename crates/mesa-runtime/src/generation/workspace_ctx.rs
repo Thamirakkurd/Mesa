@@ -10,13 +10,12 @@
 //! Outside a project (`General`) no block is ever produced.
 
 use std::path::Path;
-use std::process::Command;
 
 use mesa_proto::ProjectSummary;
 
 use crate::git::strip_exit_marker;
 use crate::shell::{build_exec_plan, LaunchOptions, ShellLauncher};
-use crate::ubuntu::cstrings_to_args;
+use crate::util::shell::shell_quote;
 
 /// `git status --short` lines kept in the rendered block.
 const MAX_STATUS_LINES: usize = 40;
@@ -241,16 +240,7 @@ fn run_guest_script(
         extra_env: Vec::new(),
     };
     let plan = build_exec_plan(launcher, &options).ok()?;
-    let mut command = Command::new(plan.program.to_string_lossy().as_ref());
-    command.args(cstrings_to_args(&plan.argv).iter().skip(1));
-    command.arg("-c").arg(script);
-    command.env_clear();
-    for entry in &plan.envp {
-        let text = entry.to_string_lossy();
-        if let Some((key, value)) = text.split_once('=') {
-            command.env(key, value);
-        }
-    }
+    let mut command = plan.into_std_command(&["-c", script]);
     command.env("GIT_TERMINAL_PROMPT", "0");
     let output = command.output().ok()?;
     Some(String::from_utf8_lossy(&output.stdout).into_owned())
@@ -331,11 +321,6 @@ fn push_section_line(sections: &mut GuestSections, current: Option<&str>, line: 
     } else if current == Some(TOP_MARKER) {
         sections.top_level.push(line.to_owned());
     }
-}
-
-/// Quote a value for a POSIX shell script.
-fn shell_quote(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "'\\''"))
 }
 
 #[cfg(test)]

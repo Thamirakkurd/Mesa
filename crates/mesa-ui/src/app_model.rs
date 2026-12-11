@@ -1513,15 +1513,10 @@ fn table_live_key(run_id: &str, seat_id: &str, round: u32) -> String {
     format!("{run_id}\u{1f}{seat_id}\u{1f}{round}")
 }
 
-/// Encode a seat as a picker value (`<provider_id>::<model_id>`), matching
-/// [`AppModel::role_model_options`].
-/// Format micro-USD as `$0.0000`. Mirrors `mesa_core::format_usd` (this
-/// crate never depends on `mesa-core`, whose SQLite cannot build for WASM).
-pub fn format_usd(micro_usd: u64) -> String {
-    let whole = micro_usd / 1_000_000;
-    let frac = (micro_usd % 1_000_000) / 100;
-    format!("${whole}.{frac:04}")
-}
+/// Micro-USD formatting lives in `mesa-proto` (shared with `mesa-core`,
+/// which this crate must never depend on: its SQLite cannot build for WASM);
+/// re-exported here for the usage views in this crate.
+pub use mesa_proto::format_usd;
 
 /// Compact token count: `999`, `1.2k`, `3.4M`.
 pub fn compact_tokens(count: u64) -> String {

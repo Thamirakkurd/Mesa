@@ -93,14 +93,20 @@ fn sample_provider(id: &str) -> ProviderInfo {
 fn sample_sectioned_settings() -> mesa_proto::SectionedSettings {
     mesa_proto::SectionedSettings {
         enabled: true,
-        concurrency: 2,
+        // Legacy mirrors are serde-skipped, so the wire sample carries their
+        // deserialization defaults (`0` / `""`) to roundtrip unchanged.
+        concurrency: 0,
         auto_run: false,
         role_routing: true,
-        planner_model: "planner-x".to_owned(),
-        executor_model: "executor-x".to_owned(),
-        reviewer_model: "reviewer-x".to_owned(),
-        fallback_model: "fallback-x".to_owned(),
+        planner_model: String::new(),
+        executor_model: String::new(),
+        reviewer_model: String::new(),
+        fallback_model: String::new(),
         parallel_concurrency: 2,
+        planner: Some("planner-x".to_owned()),
+        executor: Some("executor-x".to_owned()),
+        reviewer: Some("reviewer-x".to_owned()),
+        quota_fallback: Some("fallback-x".to_owned()),
         ..Default::default()
     }
 }

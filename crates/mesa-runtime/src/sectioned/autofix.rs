@@ -263,8 +263,8 @@ pub fn effective_max_cycles(settings: &SectionedSettings) -> u32 {
 ///
 /// There is no dedicated review toggle in [`SectionedSettings`]: the
 /// Auto-fix switch enables the whole review/fix loop, and explicitly
-/// routing a Reviewer model (role routing on with a reviewer slug, the
-/// canonical or legacy field) enables a review-only pass with no fixes.
+/// routing a Reviewer model (role routing on with a canonical reviewer
+/// slug) enables a review-only pass with no fixes.
 /// Default settings therefore keep the historical no-review behaviour.
 pub fn post_merge_review_enabled(settings: &SectionedSettings) -> bool {
     if settings.auto_fix {
@@ -275,8 +275,7 @@ pub fn post_merge_review_enabled(settings: &SectionedSettings) -> bool {
         .as_deref()
         .map(str::trim)
         .filter(|value| !value.is_empty());
-    settings.role_routing
-        && (routed.is_some() || !settings.reviewer_model.trim().is_empty())
+    settings.role_routing && routed.is_some()
 }
 
 /// Fresh-context reviewer prompt: diff + verification output only.
@@ -492,11 +491,15 @@ mod tests {
             ..plain.clone()
         };
         assert!(post_merge_review_enabled(&routed));
+        // A legacy-only reviewer slug enables review after `normalized`
+        // migrates it into the canonical `reviewer` field (the only field
+        // this gate — and the wire — still reads).
         let legacy = SectionedSettings {
             role_routing: true,
             reviewer_model: "claude".to_owned(),
             ..plain.clone()
-        };
+        }
+        .normalized();
         assert!(post_merge_review_enabled(&legacy));
         // Without role routing a stray slug enables nothing.
         let unrouted = SectionedSettings {

@@ -8,6 +8,7 @@ mod app_model;
 mod bridge;
 mod chat;
 mod components;
+mod format;
 mod state;
 
 use crate::components::app::App;

@@ -7,6 +7,7 @@ use crate::app_model::AppModel;
 use crate::bridge;
 use crate::components::overlay::Overlay;
 use crate::components::sheet::Sheet;
+use crate::format::format_size;
 
 #[component]
 pub fn BackupSheet(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Element {
@@ -120,16 +121,5 @@ fn BackupRow(file: mesa_proto::BackupFile, mut pending: Signal<String>) -> Eleme
                 "Restore"
             }
         }
-    }
-}
-
-/// Human-readable archive size for the compact row label.
-fn format_size(bytes: u64) -> String {
-    if bytes >= 1024 * 1024 {
-        format!("{} MB", bytes / (1024 * 1024))
-    } else if bytes >= 1024 {
-        format!("{} KB", bytes / 1024)
-    } else {
-        format!("{bytes} B")
     }
 }

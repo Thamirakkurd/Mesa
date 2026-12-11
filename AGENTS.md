@@ -293,6 +293,19 @@ forwarding OS callbacks — no HTTP client, parser or business logic in Kotlin.
    `$0.00 (Free / Local / Subscription)`) with per-turn footers and a
    Settings Usage & Quota summary (windows, cache-hit %, USD by
    provider/harness).
+8. **Skills Hub (permanent first-class feature)**: a Skills product screen
+   backed by a canonical on-disk skill registry (`<data_dir>/skills/<slug>/`
+   folders plus SQLite skill metadata, no secrets ever stored in a skill
+   folder). Skills install from the curated Discover catalog, from custom
+   creation, or by GitHub import (`owner/repo`, repo/tree URLs, raw
+   `SKILL.md`); the vault GitHub PAT is sent as an `Authorization: Bearer`
+   header **only** to `https://api.github.com/...` — never in a URL and
+   never to raw file hosts. Enabled skills are invoked in direct-API prompts
+   as `/<slug>` (expanded by Rust before the turn) and synced into the
+   `agy` / `claude` / `dsh` harness skill directories for CLI turns; the
+   built-in always-active `mesa-pilot-workflow` skill ships with the app and
+   syncs the same way. Skills Hub is permanent product surface, not an
+   experiment (see "Still excluded" below).
 
 CI must pass the Section 8 matrix in [`docs/PHASE4.md`](docs/PHASE4.md):
 workspace `cargo test` (pilot path/install/burst/return builders, quota
@@ -307,8 +320,9 @@ publishing `mesa-arm64.apk`, `mesa-dev-arm64.apk` and `SHA256SUMS.txt`.
 
 ### Still excluded
 
-- No skills registry and no Skills product screen (the built-in always-active
-  `mesa-pilot-workflow` skill is shipped content, not a registry). No
+- Skills Hub (Phase 4 item 8 above) is a permanent first-class feature with
+  a real registry and product screen; the Phase 3B "no skills registry"
+  exclusion is superseded and must not be reintroduced. No
   *additional* autonomous loop beyond the bounded, user-initiated Phase 3B
   API tool loop (Phase 4 default cap **40**, `10..=100`) and Orchestrator Mode
   pipelines (settings-gated, persisted, capped): any new autonomous

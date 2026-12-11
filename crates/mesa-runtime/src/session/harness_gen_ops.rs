@@ -106,7 +106,7 @@ impl Session {
             model,
             permission_mode: prefs.permission_mode,
             // Global Orchestrator safety switch: forces plan-equivalent flags.
-            read_only: self.sectioned_settings.enabled && self.sectioned_settings.read_only,
+            read_only: self.section.settings.enabled && self.section.settings.read_only,
             resume,
             extra_env: crate::git::github_env(self.shared.provider_key("git_pat").as_deref()),
         };

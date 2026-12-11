@@ -41,6 +41,7 @@ pub mod table;
 pub mod transport;
 pub mod ubuntu;
 pub mod update;
+pub mod util;
 pub mod writer;
 
 #[cfg(target_os = "android")]

@@ -694,6 +694,131 @@ section lands. All changes are verified statically on the phone (no local
   all, so nothing downstream re-renders for telemetry that is not on
   screen; opening the sheet shows fresh values within one 33 ms tick.
 
+### 3.5 Shared-helper deduplication (`shell_quote`, `strip_ansi`, `ExecPlan`, formats)
+
+- **`shell_quote` ×7 → 1** (`mesa-runtime/src/util/shell.rs`, new `util`
+  module wired in `lib.rs`): all seven bodies were diffed first — six were
+  the identical `format!("'{}'", value.replace('\'', "'\\''"))` one-liner
+  (`attachments/video.rs`, `devtools/mod.rs`,
+  `generation/workspace_ctx.rs`, `git/checkpoint.rs`, `git/command.rs`,
+  `provider/tools.rs`) and the seventh (`pilot/input.rs`, the only `pub`
+  copy) was the equivalent char-loop form. Kept the loop form (single-quote
+  wrap, `'\''` per embedded quote — byte-identical output, covered by a new
+  unit test). Deleted copies: ~33 lines; `pilot/apps.rs` importers and the
+  `git/command.rs` / `pilot/input.rs` tests now reference
+  `crate::util::shell::shell_quote`.
+- **`strip_ansi` → `harness::ansi::strip_ansi`** (`devtools/mod.rs` −25
+  lines): the devtools copy handled only CSI; the harness original also
+  handles OSC sequences, CR-overwrite normalization and NUL dropping. Safe
+  superset for its callers (`clean_version`, per-line probe/whisper parsing
+  — lines carry no CR/LF except already-filtered cases). Imported via the
+  existing `pub(crate) use` in `harness/mod.rs` (`mod ansi` is private, so
+  the path is `crate::harness::strip_ansi`).
+- **`env_clear()` hand-rolls → `ExecPlan::into_*_command`** (helpers added
+  in Section 5, adopted here at all 9 remaining guest-launch sites):
+  `generation/workspace_ctx.rs`, `git/checkpoint.rs`, `git/command.rs`
+  (std, `&["-c", script]`), `harness/install.rs::command`,
+  `harness/models.rs::command` (std), `harness/run.rs`,
+  `local_llm/server.rs`, `mcp/probe.rs`, `session/tools_ops.rs::
+  guest_command` (tokio). ~80 lines of copy-pasted `env_clear` + `envp`
+  loops removed; per-caller `env()` additions, stdio and `process_group`
+  setup unchanged. Now-unused `cstrings_to_args` / `Command` imports were
+  dropped per file (`cstrings_to_args` itself stays for
+  `ubuntu_ops`/`run_guest_script` argv building). **Justified exception:**
+  `ubuntu/fixups.rs::run_guest_script` keeps its `env_clear()` — it takes
+  raw `program`/`args`/`envp` slices, not an `ExecPlan`, and synthesizing
+  CStrings there would add error paths for zero gain.
+- **`format_size` ×3 → `mesa-ui/src/format.rs`** (new `mod format`): the
+  three bodies differed (code-view B→TiB ladder at 1 decimal; backup-sheet
+  floor-divided MB/KB; GGUF card GB/MB). Kept the code-view ladder as the
+  single canonical form (only one with sub-MiB precision); backup rows now
+  read e.g. `5.0 MiB` instead of `5 MB` and GGUF sizes `1.9 GiB` / `512.0
+  MiB` instead of `GB`/`MB` labels (−39 lines deleted, +35-line shared
+  module incl. test; `files_view` import updated).
+- **`format_usd` ×2 → `mesa_proto::format_usd`** (`mesa-proto/src/
+  conversation.rs`, always `$`-prefixed, 4 decimals): `mesa-core` already
+  depends on `mesa-proto`, so `mesa-core/src/pricing.rs` and
+  `mesa-ui/src/app_model.rs` now re-export it (`pub use
+  mesa_proto::format_usd;`), keeping `mesa_core::format_usd` /
+  `crate::app_model::format_usd` paths and the existing 4-decimal tests
+  green; a matching test now also lives in `mesa-proto`.
+
+### 3.6 `Session` sub-structs, CSS, `SectionedSettings` mirrors, docs
+
+- **`Session` grouped into sub-structs** (`session/mod.rs`): clear-owner
+  fields only — `VoiceState` (`voice_engine`/`voice_whisper_available`/
+  `voice_listening`/`voice_recording`), `CiState` (`ci`→`status`,
+  `ci_repository`, `ci_inflight`), `SectionState` (`section_runs`/`_git`/
+  `_contexts`/`_pending`/`_ready`/`_jobs`/`_fallback_used` +
+  `sectioned_settings`→`settings`), `TableState`
+  (`table_runs`/`table_contexts`), `PilotSessionState` (`shizuku`,
+  `pilot_active`→`active`, `keepalive_count`, `pilot_selftest_running`,
+  `pilot_overlay`→`overlay`). Each has a `Default` impl and a `reset()`
+  (voice: end capture, returns whether a recording was abandoned; ci:
+  clear inflight/watching; section/table: clear transient run maps,
+  settings retained; pilot: clear active/keep-alive/self-test) wired into
+  the `SessionCmd::Shutdown` arm after generation finalization, plus
+  genuine cleanup sites: `SectionState::forget_run` (was the 15-line
+  `Session::forget_run` body), `TableState::forget_context` (3 finish
+  sites), `VoiceState::reset` (speech-event abandon path). Ambiguous
+  fields (queue, attachments, harness login maps, shell/PTY, health)
+  deliberately stayed flat. Renames were mechanical (`self.voice_x` →
+  `self.voice.x`, 214 same-line accesses across 9 `session/` files plus
+  36 split-line chains (`self\n.section_runs…`) an initial same-line pass
+  missed — both caught by grep audit, which also caught a
+  double-transform (`self.ci.repository` → `self.ci.status.repository`)
+  and a hit inside `PilotSessionState::reset` itself) and the
+  `pilot_ops` tests were updated to `session.pilot.*`.
+- **CSS duplicates merged** (`mesa-ui/static/mesa.css`, later/effective
+  declarations kept): `.drawer-foot` ×3 → 1 (base padding/border +
+  safe-area longhands + scroll bounds); `.section-run` ×3 → 1 (dropped
+  from the flex-column group rule; merged gap 6 / padding `8px 0` /
+  border+radius win over the earlier `7px`); `.section-row` ×3 → 1
+  (explicit `flex-direction: row` formerly implied by override);
+  `.section-title` ×2 → 1 (gained the group rule's `color: var(--text)`;
+  `.section-prompt` keeps the group rule alone). **Deviation note:**
+  for `.section-run` the later rule's `border-bottom` collapses into the
+  earlier `border` shorthand — same 1px `--line` on every side, so the
+  effective rendering is unchanged. `TEXTAREA_STYLE` (settings.rs) →
+  `.settings-textarea` class with identical declarations; inline `style:`
+  attribute removed.
+- **`SectionedSettings` legacy mirrors** (`concurrency`, `*_model`):
+  fields kept but serde-skipped in **both** directions
+  (`#[serde(default, skip_serializing, skip_deserializing)]`).
+  *Deviation from the literal spec (`skip_serializing` only), required
+  for correctness:* the control lane is length-free postcard, and an
+  asymmetric skip on a struct inside `AppSnapshot` misaligns every
+  following field — symmetric skip is the only wire-safe form. Migration
+  is preserved where it matters: the `mesa-core` SQLite loader still
+  populates the mirrors from pre-V13 columns and `normalized()` still
+  promotes them into the canonical fields (and re-derives mirrors for
+  column write-back; the persister now derives legacy columns from the
+  canonical fields instead of reading mirrors). Reads outside
+  `normalized()`/the loader were removed: `section_sheet.rs` mirror
+  writes (×4, `save()` already normalizes) and the
+  `sectioned/autofix.rs` legacy-reviewer gate (now canonical-only; its
+  legacy test case normalizes first). Tests updated for the new wire
+  semantics: `mesa-proto/tests/phase1.rs` sample carries canonical roles
+  + wire-default mirrors; `mesa-core` old-JSON-payload test now asserts
+  legacy JSON keys are ignored on the wire (SQLite-column migration is
+  covered unchanged by the V12→V13 store tests).
+- **Docs**: `AGENTS.md` — new Phase 4 item 8 documents Skills Hub as a
+  permanent first-class feature and the "Still excluded" bullet no
+  longer claims "no skills registry"; `ARCHITECTURE.md` — §5 invariant
+  and §6 closing line corrected, new §6 Skills Hub subsection (registry
+  layout, GitHub import with API-only PAT, `/<slug>` invocation,
+  harness sync, built-in `mesa-pilot-workflow`), and new §7 "Pre-UI
+  hardening pass" listing the Section 3 loopback APK staging socket,
+  Section 5 host-side file tools and Section 6 API-provider
+  Orchestrator roles.
+
+Section 10 diff totals (`git diff --stat`, tracked files incl. this
+report): 42 files, 796 insertions / 637 deletions, plus 3 new files
+(`util/mod.rs`, `util/shell.rs`, `mesa-ui/src/format.rs`, 66 lines incl.
+tests). Bulk is the `Session` rename/sub-struct lift (near line-neutral;
+the `mod.rs` +126 is the five sub-struct definitions) and the
+`ExecPlan`/helper deletions above (~150 lines of copies removed).
+
 ## Checkpoint 4 — Layer 1 Automated CI Full-Daemon Torture Suite
 
 Pending.
@@ -760,10 +885,16 @@ Pending.
 
 ## Performance/Dedup diffs
 
-Pending Checkpoint 3. Section 1 adds no new polling loops, snapshots or
-allocations on hot paths: the pre-start app-id is a single buffered
-string applied once at daemon creation, and the SpeechShim change trades
-a racy flag for one bounded join on an existing background thread.
+Checkpoint 3 landed in Sections 9–10 (see §3.2–§3.6 above for per-item
+diffs): targeted getters/`AppPatch` deltas instead of full snapshots,
+the `ActiveStreamState` signal split, event-driven writer idle, gated
+Diagnostics polling, and the Section 10 helper/`Session`/CSS
+deduplication (42 tracked files, 796 insertions / 637 deletions, plus
+3 new shared-helper files). Section 1 adds no new polling loops,
+snapshots or allocations on hot paths: the pre-start app-id is a single
+buffered string applied once at daemon creation, and the SpeechShim
+change trades a racy flag for one bounded join on an existing
+background thread.
 
 ## On-device checklist
 

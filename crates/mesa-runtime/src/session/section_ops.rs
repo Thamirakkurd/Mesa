@@ -120,7 +120,7 @@ impl Session {
             ClientBody::CancelSectionedRun { run_id } => self.cancel_run(&run_id).await,
             ClientBody::SetSectionedSettings { settings } => {
                 let settings = settings.normalized();
-                self.sectioned_settings = settings.clone();
+                self.section.settings = settings.clone();
                 let value_json = serde_json::to_string(&settings).unwrap_or_default();
                 self.conv(ConvCmd::SetSectionedSettings(settings));
                 if value_json.is_empty() {
@@ -172,7 +172,7 @@ impl Session {
                 .await;
             return;
         }
-        if !self.sectioned_settings.enabled {
+        if !self.section.settings.enabled {
             self.emit_notice(
                 "sections",
                 false,
@@ -194,7 +194,7 @@ impl Session {
                 .await;
             return;
         }
-        let settings = self.sectioned_settings.clone();
+        let settings = self.section.settings.clone();
         let git = GitContext::new(launcher.clone(), self.shared.workspace_root());
         let repo_dir = git.workspace().join(&project);
         if !repo_dir.join(".git").is_dir() {
@@ -318,10 +318,10 @@ impl Session {
         self.conv(ConvCmd::UpsertSectionedRun { run: run.clone() });
         self.persist_and_emit_section(row.clone()).await;
         self.emit_run(&run).await;
-        self.section_runs.insert(run_id.to_owned(), run);
-        self.section_git.insert(run_id.to_owned(), (git, repo_dir.clone()));
-        self.section_contexts.insert(run_id.to_owned(), context.clone());
-        self.section_pending.insert(run_id.to_owned(), VecDeque::new());
+        self.section.runs.insert(run_id.to_owned(), run);
+        self.section.git.insert(run_id.to_owned(), (git, repo_dir.clone()));
+        self.section.contexts.insert(run_id.to_owned(), context.clone());
+        self.section.pending.insert(run_id.to_owned(), VecDeque::new());
         let job = SectionJob {
             row,
             prompt: planner_prompt,
@@ -330,7 +330,7 @@ impl Session {
             verify_cmd: None,
             inspect_only: true,
         };
-        self.section_jobs.insert(job.row.id.clone(), job.clone());
+        self.section.jobs.insert(job.row.id.clone(), job.clone());
         self.emit_notice("sections", true, "Planner is splitting the turn into sections")
             .await;
         self.spawn_section(job, &context, None).await;
@@ -404,10 +404,10 @@ impl Session {
             });
         }
         self.emit_run(&run).await;
-        self.section_runs.insert(run_id.clone(), run);
-        self.section_git.insert(run_id.clone(), (git, repo_dir));
-        self.section_contexts.insert(run_id.clone(), context);
-        self.section_pending.insert(run_id.clone(), pending);
+        self.section.runs.insert(run_id.clone(), run);
+        self.section.git.insert(run_id.clone(), (git, repo_dir));
+        self.section.contexts.insert(run_id.clone(), context);
+        self.section.pending.insert(run_id.clone(), pending);
         if settings.auto_run {
             self.begin_run_worktrees(&run_id).await;
         } else {
@@ -493,9 +493,9 @@ impl Session {
             });
         }
         self.emit_run(&run).await;
-        self.section_runs.insert(run_id.to_owned(), run);
-        self.section_git.insert(run_id.to_owned(), (git, repo_dir));
-        self.section_contexts.insert(run_id.to_owned(), context);
+        self.section.runs.insert(run_id.to_owned(), run);
+        self.section.git.insert(run_id.to_owned(), (git, repo_dir));
+        self.section.contexts.insert(run_id.to_owned(), context);
         self.emit_notice(
             "sections",
             true,
@@ -507,10 +507,10 @@ impl Session {
 
     /// Spawn the first pending stage row of a sequential run, if any.
     async fn spawn_next_stage(&mut self, run_id: &str) -> bool {
-        let Some(context) = self.section_contexts.get(run_id).cloned() else {
+        let Some(context) = self.section.contexts.get(run_id).cloned() else {
             return false;
         };
-        let Some(row) = self.section_runs.get(run_id).and_then(|run| {
+        let Some(row) = self.section.runs.get(run_id).and_then(|run| {
             run.sections
                 .iter()
                 .find(|row| row.status == SectionStatus::Pending)
@@ -519,7 +519,7 @@ impl Session {
             return false;
         };
         let repo_dir = self
-            .section_git
+            .section.git
             .get(run_id)
             .map(|(_, dir)| dir.clone())
             .unwrap_or_default();
@@ -536,7 +536,7 @@ impl Session {
             verify_cmd: None,
             inspect_only,
         };
-        self.section_jobs.insert(row.id.clone(), job.clone());
+        self.section.jobs.insert(row.id.clone(), job.clone());
         self.spawn_section(job, &context, None).await;
         true
     }
@@ -550,14 +550,14 @@ impl Session {
         repo_dir: &std::path::Path,
     ) -> String {
         let run_prompt = self
-            .section_runs
+            .section.runs
             .get(run_id)
             .map(|run| run.prompt.clone())
             .unwrap_or_default();
         match stage_of_title(&row.title) {
             pipeline::Stage::Plan => pipeline::planner_prompt(&run_prompt),
             pipeline::Stage::Execute => {
-                let plan = self.section_runs.get(run_id).and_then(|run| {
+                let plan = self.section.runs.get(run_id).and_then(|run| {
                     run.sections
                         .iter()
                         .find(|row| row.title.starts_with("Plan"))
@@ -588,11 +588,11 @@ impl Session {
                     .and_then(Result::ok)
                     .unwrap_or_default()
                 };
-                if let Some(ctx) = self.section_contexts.get_mut(run_id) {
+                if let Some(ctx) = self.section.contexts.get_mut(run_id) {
                     ctx.pending_hunks = diff.lines().map(str::to_owned).collect();
                 }
                 let verification = self
-                    .section_runs
+                    .section.runs
                     .get(run_id)
                     .map(|run| {
                         run.sections
@@ -664,11 +664,11 @@ impl Session {
         section_id: &str,
         status: MessageStatus,
     ) {
-        let Some(context) = self.section_contexts.get(run_id).cloned() else {
+        let Some(context) = self.section.contexts.get(run_id).cloned() else {
             return;
         };
         let title = self
-            .section_runs
+            .section.runs
             .get(run_id)
             .and_then(|run| run.sections.iter().find(|row| row.id == section_id))
             .map(|row| row.title.clone())
@@ -689,7 +689,7 @@ impl Session {
                 if pipeline::pauses_for_approval(context.pipeline, context.auto_run) =>
             {
                 let updated = {
-                    let Some(run) = self.section_runs.get_mut(run_id) else {
+                    let Some(run) = self.section.runs.get_mut(run_id) else {
                         return;
                     };
                     run.status = SectionedRunStatus::AwaitingApproval;
@@ -735,8 +735,8 @@ impl Session {
         String,
         bool,
     )> {
-        let context = self.section_contexts.get(run_id)?;
-        let run = self.section_runs.get(run_id)?;
+        let context = self.section.contexts.get(run_id)?;
+        let run = self.section.runs.get(run_id)?;
         let row = run.sections.iter().find(|row| row.id == section_id)?;
         Some((
             row.output.clone(),
@@ -762,7 +762,7 @@ impl Session {
         next_cycle: u32,
         issues: &[autofix::ReviewIssue],
     ) {
-        if let Some(ctx) = self.section_contexts.get_mut(run_id) {
+        if let Some(ctx) = self.section.contexts.get_mut(run_id) {
             ctx.fix_cycle = next_cycle;
             ctx.pending_issues = issues.to_vec();
         }
@@ -773,13 +773,13 @@ impl Session {
         let mut review_row =
             stage_row(run_id, session_id, pipeline::Stage::Review, settings, &review_ref);
         review_row.title = format!("Review {}", next_cycle + 1);
-        if let Some(run) = self.section_runs.get_mut(run_id) {
+        if let Some(run) = self.section.runs.get_mut(run_id) {
             run.sections.push(fix_row.clone());
             run.sections.push(review_row.clone());
         }
         self.persist_and_emit_section(fix_row).await;
         self.persist_and_emit_section(review_row).await;
-        if let Some(run) = self.section_runs.get(run_id).cloned() {
+        if let Some(run) = self.section.runs.get(run_id).cloned() {
             self.emit_run(&run).await;
         }
         self.emit_notice(
@@ -829,7 +829,7 @@ impl Session {
     /// Executor/Fix outputs plus the verdict summary, for `merged_output`.
     fn sequential_summary(&self, run_id: &str, verdict: &autofix::ReviewVerdict) -> String {
         let mut text = self
-            .section_runs
+            .section.runs
             .get(run_id)
             .map(|run| {
                 run.sections
@@ -855,7 +855,7 @@ impl Session {
         merged_output: Option<String>,
     ) {
         let final_run = {
-            let Some(run) = self.section_runs.get_mut(run_id) else {
+            let Some(run) = self.section.runs.get_mut(run_id) else {
                 return;
             };
             run.status = status;
@@ -873,7 +873,7 @@ impl Session {
             run: final_run.clone(),
         });
         self.emit_run(&final_run).await;
-        self.section_runs.remove(run_id);
+        self.section.runs.remove(run_id);
         self.forget_run(run_id);
         let ok = status == SectionedRunStatus::Completed;
         let text = match status {
@@ -912,9 +912,9 @@ impl Session {
 
     /// Approve a paused plan: flip to Running and create worktrees + waves.
     async fn approve_sectioned_run(&mut self, run_id: &str) {
-        let status = self.section_runs.get(run_id).map(|run| run.status);
+        let status = self.section.runs.get(run_id).map(|run| run.status);
         let sequential = self
-            .section_contexts
+            .section.contexts
             .get(run_id)
             .is_some_and(|ctx| ctx.pipeline != OrchestratorPipeline::Sectioned);
         if sequential {
@@ -923,7 +923,7 @@ impl Session {
                     .await;
                 return;
             }
-            if let Some(run) = self.section_runs.get_mut(run_id) {
+            if let Some(run) = self.section.runs.get_mut(run_id) {
                 run.status = SectionedRunStatus::Running;
                 let run = run.clone();
                 self.conv(ConvCmd::UpsertSectionedRun { run: run.clone() });
@@ -938,12 +938,12 @@ impl Session {
             return;
         }
         let pending_left = self
-            .section_pending
+            .section.pending
             .get(run_id)
             .is_some_and(|queue| !queue.is_empty());
         if !pending_left {
             let updated = {
-                let Some(run) = self.section_runs.get_mut(run_id) else {
+                let Some(run) = self.section.runs.get_mut(run_id) else {
                     return;
                 };
                 run.status = SectionedRunStatus::Cancelled;
@@ -959,7 +959,7 @@ impl Session {
             self.send_app_snapshot().await;
             return;
         }
-        if let Some(run) = self.section_runs.get_mut(run_id) {
+        if let Some(run) = self.section.runs.get_mut(run_id) {
             run.status = SectionedRunStatus::Running;
             let run = run.clone();
             self.conv(ConvCmd::UpsertSectionedRun { run: run.clone() });
@@ -970,7 +970,7 @@ impl Session {
 
     /// Whether a live run follows a sequential (non-Sectioned) pipeline.
     fn is_sequential(&self, run_id: &str) -> bool {
-        self.section_contexts
+        self.section.contexts
             .get(run_id)
             .is_some_and(|ctx| ctx.pipeline != OrchestratorPipeline::Sectioned)
     }
@@ -986,7 +986,7 @@ impl Session {
             return;
         }
         let (changed, run_prompt) = {
-            let Some(run) = self.section_runs.get_mut(run_id) else {
+            let Some(run) = self.section.runs.get_mut(run_id) else {
                 return;
             };
             if run.status != SectionedRunStatus::AwaitingApproval {
@@ -998,7 +998,7 @@ impl Session {
             row.title = title.clone();
             (row.clone(), run.prompt.clone())
         };
-        if let Some(queue) = self.section_pending.get_mut(run_id) {
+        if let Some(queue) = self.section.pending.get_mut(run_id) {
             for pending in queue.iter_mut() {
                 if pending.row.id == section_id {
                     pending.row.title.clone_from(&title);
@@ -1008,7 +1008,7 @@ impl Session {
             }
         }
         self.persist_and_emit_section(changed).await;
-        if let Some(run) = self.section_runs.get(run_id).cloned() {
+        if let Some(run) = self.section.runs.get(run_id).cloned() {
             self.emit_run(&run).await;
         }
     }
@@ -1019,11 +1019,11 @@ impl Session {
         if self.is_sequential(run_id) {
             return;
         }
-        if let Some(queue) = self.section_pending.get_mut(run_id) {
+        if let Some(queue) = self.section.pending.get_mut(run_id) {
             queue.retain(|pending| pending.row.id != section_id);
         }
         let changed = {
-            let Some(run) = self.section_runs.get_mut(run_id) else {
+            let Some(run) = self.section.runs.get_mut(run_id) else {
                 return;
             };
             if run.status != SectionedRunStatus::AwaitingApproval {
@@ -1037,7 +1037,7 @@ impl Session {
             row.clone()
         };
         self.persist_and_emit_section(changed).await;
-        if let Some(run) = self.section_runs.get(run_id).cloned() {
+        if let Some(run) = self.section.runs.get(run_id).cloned() {
             self.emit_run(&run).await;
         }
     }
@@ -1045,11 +1045,11 @@ impl Session {
     /// Create isolated worktrees for every planned section, then start the
     /// first concurrency wave. Rows keep plan order (`sec-<n>` alignment).
     async fn begin_run_worktrees(&mut self, run_id: &str) {
-        let Some((git, repo_dir)) = self.section_git.get(run_id).cloned() else {
+        let Some((git, repo_dir)) = self.section.git.get(run_id).cloned() else {
             return;
         };
         let pending: Vec<PendingSection> = self
-            .section_pending
+            .section.pending
             .remove(run_id)
             .map(|queue| queue.into_iter().collect())
             .unwrap_or_default();
@@ -1057,12 +1057,12 @@ impl Session {
         // Read-only safety switch: no worktrees; sections run in the
         // main checkout and are never merged.
         let read_only = self
-            .section_contexts
+            .section.contexts
             .get(run_id)
             .is_some_and(|ctx| ctx.read_only);
         for pending in pending {
             let number = self
-                .section_runs
+                .section.runs
                 .get(run_id)
                 .and_then(|run| run.sections.iter().position(|row| row.id == pending.row.id))
                 .map(|index| index as u32 + 1)
@@ -1100,14 +1100,14 @@ impl Session {
                     verify_cmd: pending.verify_cmd,
                     inspect_only: false,
                 });
-            } else if let Some(run) = self.section_runs.get_mut(run_id) {
+            } else if let Some(run) = self.section.runs.get_mut(run_id) {
                 if let Some(row) = run.sections.iter_mut().find(|row| row.id == pending.row.id) {
                     row.status = SectionStatus::Failed;
                     row.error = "could not create worktree".to_owned();
                 }
             }
         }
-        if let Some(run) = self.section_runs.get(run_id).cloned() {
+        if let Some(run) = self.section.runs.get(run_id).cloned() {
             for section in &run.sections {
                 self.conv(ConvCmd::UpsertSection {
                     section: section.clone(),
@@ -1119,13 +1119,13 @@ impl Session {
             self.fail_run_without_jobs(run_id).await;
             return;
         }
-        self.section_ready.insert(run_id.to_owned(), jobs);
+        self.section.ready.insert(run_id.to_owned(), jobs);
         self.spawn_wave(run_id).await;
     }
 
     /// Fail a run whose worktrees could not be created (never leave it live).
     async fn fail_run_without_jobs(&mut self, run_id: &str) {
-        if let Some(mut run) = self.section_runs.remove(run_id) {
+        if let Some(mut run) = self.section.runs.remove(run_id) {
             run.status = SectionedRunStatus::Failed;
             self.conv(ConvCmd::UpsertSectionedRun { run: run.clone() });
             self.emit_run(&run).await;
@@ -1145,14 +1145,14 @@ impl Session {
     /// reached a non-completed terminal state is failed without spawning
     /// (cascading through `finalize_if_complete`).
     async fn spawn_wave(&mut self, run_id: &str) {
-        let Some(context) = self.section_contexts.get(run_id).cloned() else {
+        let Some(context) = self.section.contexts.get(run_id).cloned() else {
             return;
         };
         self.fail_dependency_blocked(run_id).await;
         let limit = pipeline::parallel_limit(&context.settings) as usize;
         loop {
             let running = self
-                .section_runs
+                .section.runs
                 .get(run_id)
                 .map(|run| {
                     run.sections
@@ -1168,7 +1168,7 @@ impl Session {
                 return;
             };
             let job = self.with_dependency_context(run_id, job);
-            self.section_jobs.insert(job.row.id.clone(), job.clone());
+            self.section.jobs.insert(job.row.id.clone(), job.clone());
             self.spawn_section(job, &context, None).await;
         }
     }
@@ -1176,7 +1176,7 @@ impl Session {
     /// Pop the first queued job whose dependencies all completed.
     fn pop_eligible_job(&mut self, run_id: &str) -> Option<SectionJob> {
         let completed: HashSet<String> = self
-            .section_runs
+            .section.runs
             .get(run_id)
             .map(|run| {
                 run.sections
@@ -1186,7 +1186,7 @@ impl Session {
                     .collect()
             })
             .unwrap_or_default();
-        let queue = self.section_ready.get_mut(run_id)?;
+        let queue = self.section.ready.get_mut(run_id)?;
         let position = queue.iter().position(|job| {
             job.depends_on
                 .iter()
@@ -1199,10 +1199,10 @@ impl Session {
     /// so dependent sections can never deadlock the run.
     async fn fail_dependency_blocked(&mut self, run_id: &str) {
         let blocked: Vec<String> = {
-            let Some(run) = self.section_runs.get(run_id) else {
+            let Some(run) = self.section.runs.get(run_id) else {
                 return;
             };
-            let Some(queue) = self.section_ready.get(run_id) else {
+            let Some(queue) = self.section.ready.get(run_id) else {
                 return;
             };
             queue
@@ -1222,11 +1222,11 @@ impl Session {
                 .collect()
         };
         for section_id in blocked {
-            if let Some(queue) = self.section_ready.get_mut(run_id) {
+            if let Some(queue) = self.section.ready.get_mut(run_id) {
                 queue.retain(|job| job.row.id != section_id);
             }
             let changed = {
-                let Some(run) = self.section_runs.get_mut(run_id) else {
+                let Some(run) = self.section.runs.get_mut(run_id) else {
                     continue;
                 };
                 let Some(row) = run.sections.iter_mut().find(|row| row.id == section_id) else {
@@ -1247,7 +1247,7 @@ impl Session {
         if job.depends_on.is_empty() {
             return job;
         }
-        let Some(run) = self.section_runs.get(run_id) else {
+        let Some(run) = self.section.runs.get(run_id) else {
             return job;
         };
         let mut notes = String::from("\n\nPrerequisite sections have completed:\n");
@@ -1266,12 +1266,12 @@ impl Session {
         if !pipeline::is_quota_error(error) {
             return false;
         }
-        if self.section_fallback_used.contains(section_id) {
+        if self.section.fallback_used.contains(section_id) {
             return false;
         }
         let (Some(job), Some(context)) = (
-            self.section_jobs.get(section_id).cloned(),
-            self.section_contexts.get(run_id).cloned(),
+            self.section.jobs.get(section_id).cloned(),
+            self.section.contexts.get(run_id).cloned(),
         ) else {
             return false;
         };
@@ -1280,8 +1280,8 @@ impl Session {
         else {
             return false;
         };
-        self.section_fallback_used.insert(section_id.to_owned());
-        if let Some(run) = self.section_runs.get_mut(run_id) {
+        self.section.fallback_used.insert(section_id.to_owned());
+        if let Some(run) = self.section.runs.get_mut(run_id) {
             if let Some(row) = run.sections.iter_mut().find(|row| row.id == section_id) {
                 row.provider_id.clone_from(&fallback.provider_id);
                 row.model_id.clone_from(&fallback.model);
@@ -1293,20 +1293,7 @@ impl Session {
 
     /// Drop every in-memory trace of a finished run.
     fn forget_run(&mut self, run_id: &str) {
-        self.section_git.remove(run_id);
-        self.section_contexts.remove(run_id);
-        self.section_pending.remove(run_id);
-        self.section_ready.remove(run_id);
-        let spent: Vec<String> = self
-            .section_jobs
-            .iter()
-            .filter(|(_, job)| job.row.run_id == run_id)
-            .map(|(id, _)| id.clone())
-            .collect();
-        for section_id in spent {
-            self.section_fallback_used.remove(&section_id);
-        }
-        self.section_jobs.retain(|_, job| job.row.run_id != run_id);
+        self.section.forget_run(run_id);
     }
 
     /// Start one CLI harness in the section's worktree with no resumed history.
@@ -1502,7 +1489,7 @@ impl Session {
         // One-shot AI conflict resolver: its output is not section output;
         // success re-runs the merge, failure restores the conflict state.
         let is_resolver = self
-            .section_jobs
+            .section.jobs
             .get(section_id)
             .is_some_and(|job| job.prompt.starts_with(autofix::RESOLVER_PREFIX));
         if is_resolver {
@@ -1516,7 +1503,7 @@ impl Session {
         };
         let error = error_text.unwrap_or_default();
         let mut row = None;
-        if let Some(run) = self.section_runs.get_mut(run_id) {
+        if let Some(run) = self.section.runs.get_mut(run_id) {
             if let Some(section) = run.sections.iter_mut().find(|row| row.id == section_id) {
                 section.status = section_status;
                 section.output = output;
@@ -1544,7 +1531,7 @@ impl Session {
             return;
         }
         let sequential = self
-            .section_contexts
+            .section.contexts
             .get(run_id)
             .is_some_and(|ctx| ctx.pipeline != OrchestratorPipeline::Sectioned);
         if sequential {
@@ -1559,15 +1546,15 @@ impl Session {
     /// Whether this row is the Sectioned pipeline's Planner stage.
     fn is_sectioned_planner(&self, run_id: &str, section_id: &str) -> bool {
         let sectioned = self
-            .section_contexts
+            .section.contexts
             .get(run_id)
             .is_some_and(|ctx| ctx.pipeline == OrchestratorPipeline::Sectioned);
         let inspect = self
-            .section_jobs
+            .section.jobs
             .get(section_id)
             .is_some_and(|job| job.inspect_only);
         let titled = self
-            .section_runs
+            .section.runs
             .get(run_id)
             .and_then(|run| run.sections.iter().find(|row| row.id == section_id))
             .is_some_and(|row| row.title == "Plan");
@@ -1577,13 +1564,13 @@ impl Session {
     /// Whether this row is a post-merge Review/Fix stage of a Sectioned run.
     fn is_post_merge_stage(&self, run_id: &str, section_id: &str) -> bool {
         let started = self
-            .section_contexts
+            .section.contexts
             .get(run_id)
             .is_some_and(|ctx| {
                 ctx.pipeline == OrchestratorPipeline::Sectioned && ctx.post_merge_review_started
             });
         let stage_row = self
-            .section_runs
+            .section.runs
             .get(run_id)
             .and_then(|run| run.sections.iter().find(|row| row.id == section_id))
             .is_some_and(|row| {
@@ -1605,10 +1592,10 @@ impl Session {
             self.cancel_run(run_id).await;
             return;
         }
-        let Some(context) = self.section_contexts.get(run_id).cloned() else {
+        let Some(context) = self.section.contexts.get(run_id).cloned() else {
             return;
         };
-        let Some(run) = self.section_runs.get(run_id).cloned() else {
+        let Some(run) = self.section.runs.get(run_id).cloned() else {
             return;
         };
         let output = run
@@ -1666,10 +1653,10 @@ impl Session {
         pending: VecDeque<PendingSection>,
     ) {
         let updated = {
-            let Some(context) = self.section_contexts.get(run_id).cloned() else {
+            let Some(context) = self.section.contexts.get(run_id).cloned() else {
                 return;
             };
-            let Some(run) = self.section_runs.get_mut(run_id) else {
+            let Some(run) = self.section.runs.get_mut(run_id) else {
                 return;
             };
             run.sections = sections;
@@ -1688,7 +1675,7 @@ impl Session {
             self.persist_and_emit_section(section.clone()).await;
         }
         self.emit_run(&updated).await;
-        self.section_pending.insert(run_id.to_owned(), pending);
+        self.section.pending.insert(run_id.to_owned(), pending);
         if awaiting {
             self.emit_notice(
                 "sections",
@@ -1718,7 +1705,7 @@ impl Session {
             return;
         }
         let title = self
-            .section_runs
+            .section.runs
             .get(run_id)
             .and_then(|run| run.sections.iter().find(|row| row.id == section_id))
             .map(|row| row.title.clone())
@@ -1774,7 +1761,7 @@ impl Session {
 
     /// Whether every non-Review section (executors and fixes) completed.
     fn all_non_review_completed(&self, run_id: &str) -> bool {
-        self.section_runs.get(run_id).is_some_and(|run| {
+        self.section.runs.get(run_id).is_some_and(|run| {
             run.sections
                 .iter()
                 .filter(|row| !row.title.starts_with("Review"))
@@ -1785,7 +1772,7 @@ impl Session {
     /// Executor/Fix outputs plus the verdict summary, for `merged_output`.
     fn post_merge_summary(&self, run_id: &str, verdict: &autofix::ReviewVerdict) -> String {
         let sections: Vec<SectionSummary> = self
-            .section_runs
+            .section.runs
             .get(run_id)
             .map(|run| {
                 run.sections
@@ -1813,7 +1800,7 @@ impl Session {
         merged_output: Option<String>,
     ) {
         let final_run = {
-            let Some(run) = self.section_runs.get_mut(run_id) else {
+            let Some(run) = self.section.runs.get_mut(run_id) else {
                 return;
             };
             run.status = status;
@@ -1827,7 +1814,7 @@ impl Session {
             run: final_run.clone(),
         });
         self.emit_run(&final_run).await;
-        self.section_runs.remove(run_id);
+        self.section.runs.remove(run_id);
         self.forget_run(run_id);
         self.emit_notice(
             "sections",
@@ -1844,7 +1831,7 @@ impl Session {
     /// finish the run terminally. Read-only runs skip the merge but
     /// still reach this gate and keep their review.
     async fn complete_after_merge(&mut self, run_id: &str) {
-        let review_enabled = self.section_contexts.get(run_id).is_some_and(|ctx| {
+        let review_enabled = self.section.contexts.get(run_id).is_some_and(|ctx| {
             autofix::post_merge_review_enabled(&ctx.settings)
                 && !ctx.post_merge_review_started
         });
@@ -1852,7 +1839,7 @@ impl Session {
             self.begin_post_merge_review(run_id).await;
             return;
         }
-        let all_ok = self.section_runs.get(run_id).is_some_and(|run| {
+        let all_ok = self.section.runs.get(run_id).is_some_and(|run| {
             run.sections
                 .iter()
                 .all(|row| row.status == SectionStatus::Completed)
@@ -1868,20 +1855,20 @@ impl Session {
     /// Append the first post-merge Review row and spawn it on the merged
     /// target branch (main checkout) through the sequential driver.
     async fn begin_post_merge_review(&mut self, run_id: &str) {
-        let Some(context) = self.section_contexts.get(run_id).cloned() else {
+        let Some(context) = self.section.contexts.get(run_id).cloned() else {
             return;
         };
         if context.post_merge_review_started {
             return;
         }
         let Some(session_id) = self
-            .section_runs
+            .section.runs
             .get(run_id)
             .map(|run| run.session_id.clone())
         else {
             return;
         };
-        if let Some(ctx) = self.section_contexts.get_mut(run_id) {
+        if let Some(ctx) = self.section.contexts.get_mut(run_id) {
             ctx.post_merge_review_started = true;
         }
         let active_ref = pipeline::ModelRef::new(&context.provider_id, &context.model);
@@ -1893,11 +1880,11 @@ impl Session {
             &active_ref,
         );
         review_row.title = "Review 1".to_owned();
-        if let Some(run) = self.section_runs.get_mut(run_id) {
+        if let Some(run) = self.section.runs.get_mut(run_id) {
             run.sections.push(review_row.clone());
         }
         self.persist_and_emit_section(review_row).await;
-        if let Some(run) = self.section_runs.get(run_id).cloned() {
+        if let Some(run) = self.section.runs.get(run_id).cloned() {
             self.emit_run(&run).await;
         }
         let notice = if context.read_only {
@@ -1914,19 +1901,19 @@ impl Session {
         // Once post-merge stages exist they finish through
         // `finish_post_merge_stage`; never re-merge for them.
         if self
-            .section_contexts
+            .section.contexts
             .get(run_id)
             .is_some_and(|ctx| ctx.post_merge_review_started)
         {
             return;
         }
         let done = self
-            .section_runs
+            .section.runs
             .get(run_id)
             .is_some_and(|run| sectioned::all_terminal(&run.sections));
         if !done
             || self
-                .section_runs
+                .section.runs
                 .get(run_id)
                 .is_some_and(|run| run.status == SectionedRunStatus::Cancelled)
         {
@@ -1946,11 +1933,11 @@ impl Session {
     /// can never loop: success retries the merge once, failure restores
     /// the conflict-failed row for manual retry/drop in the sheet.
     async fn finish_resolver(&mut self, run_id: &str, section_id: &str, status: MessageStatus) {
-        if let Some(job) = self.section_jobs.get_mut(section_id) {
+        if let Some(job) = self.section.jobs.get_mut(section_id) {
             job.prompt.clear();
         }
         if status != MessageStatus::Complete {
-            if let Some(changed) = self.section_runs.get_mut(run_id).and_then(|run| {
+            if let Some(changed) = self.section.runs.get_mut(run_id).and_then(|run| {
                 run.sections
                     .iter_mut()
                     .find(|row| row.id == section_id)
@@ -1975,7 +1962,7 @@ impl Session {
             self.persist_and_emit_section(changed).await;
         }
         if self.has_merge_conflicts(run_id) {
-            if let Some(run) = self.section_runs.get(run_id).cloned() {
+            if let Some(run) = self.section.runs.get(run_id).cloned() {
                 self.emit_run(&run).await;
             }
             return;
@@ -1989,8 +1976,8 @@ impl Session {
         run_id: &str,
         section_id: &str,
     ) -> Option<SectionSummary> {
-        let (git, repo_dir) = self.section_git.get(run_id).cloned()?;
-        let (index, title) = self.section_runs.get(run_id).and_then(|run| {
+        let (git, repo_dir) = self.section.git.get(run_id).cloned()?;
+        let (index, title) = self.section.runs.get(run_id).and_then(|run| {
             run.sections
                 .iter()
                 .position(|row| row.id == section_id)
@@ -2009,7 +1996,7 @@ impl Session {
             Some(row) => Some(row),
             None => {
                 // Merged cleanly: the section now counts as completed.
-                let run = self.section_runs.get_mut(run_id)?;
+                let run = self.section.runs.get_mut(run_id)?;
                 let row = run.sections.iter_mut().find(|row| row.id == section_id)?;
                 row.status = SectionStatus::Completed;
                 row.error.clear();
@@ -2028,17 +2015,17 @@ impl Session {
     async fn merge_completed_sections(&mut self, run_id: &str) {
         // Read-only runs skip worktrees and merges entirely.
         if self
-            .section_contexts
+            .section.contexts
             .get(run_id)
             .is_some_and(|ctx| ctx.read_only)
         {
             return;
         }
-        let Some((git, repo_dir)) = self.section_git.get(run_id).cloned() else {
+        let Some((git, repo_dir)) = self.section.git.get(run_id).cloned() else {
             return;
         };
         let ready: Vec<(u32, String, String)> = self
-            .section_runs
+            .section.runs
             .get(run_id)
             .map(|run| {
                 run.sections
@@ -2075,13 +2062,13 @@ impl Session {
         files: &[String],
         hunks: &[String],
     ) {
-        let index = self.section_runs.get(run_id).and_then(|run| {
+        let index = self.section.runs.get(run_id).and_then(|run| {
             run.sections
                 .iter()
                 .position(|row| row.id == section_id)
                 .map(|index| index as u32 + 1)
         });
-        if let (Some(index), Some(job)) = (index, self.section_jobs.get_mut(section_id)) {
+        if let (Some(index), Some(job)) = (index, self.section.jobs.get_mut(section_id)) {
             job.prompt =
                 autofix::resolver_prompt(&worktree::section_branch(run_id, index), files, hunks);
         }
@@ -2103,7 +2090,7 @@ impl Session {
             Ok(Err(err)) => err.chars().take(240).collect(),
             Err(_) => "merge task failed".to_owned(),
         };
-        if let Some(run) = self.section_runs.get_mut(run_id) {
+        if let Some(run) = self.section.runs.get_mut(run_id) {
             if let Some(row) = run.sections.iter_mut().find(|row| row.id == section_id) {
                 row.status = SectionStatus::Failed;
                 row.error = detail;
@@ -2115,7 +2102,7 @@ impl Session {
 
     /// Whether any section is failed on a merge conflict awaiting resolution.
     fn has_merge_conflicts(&self, run_id: &str) -> bool {
-        self.section_runs.get(run_id).is_some_and(|run| {
+        self.section.runs.get(run_id).is_some_and(|run| {
             run.sections.iter().any(|row| {
                 row.status == SectionStatus::Failed && row.error.starts_with("merge conflict")
             })
@@ -2125,7 +2112,7 @@ impl Session {
     /// Park a conflicted run as Failed (kept in memory) for the sheet controls.
     async fn hold_for_conflict_resolution(&mut self, run_id: &str) {
         let held = {
-            let Some(run) = self.section_runs.get_mut(run_id) else {
+            let Some(run) = self.section.runs.get_mut(run_id) else {
                 return;
             };
             run.status = SectionedRunStatus::Failed;
@@ -2147,7 +2134,7 @@ impl Session {
     /// Resolve one conflicted section: `retry` re-merges, `drop` discards
     /// it, `ai` spends the one-shot hunk-only resolver on the Fixer role.
     async fn resolve_section_conflict(&mut self, run_id: &str, section_id: &str, strategy: &str) {
-        if !self.section_git.contains_key(run_id) {
+        if !self.section.git.contains_key(run_id) {
             self.emit_notice("sections", false, "Run is no longer live")
                 .await;
             return;
@@ -2158,7 +2145,7 @@ impl Session {
         }
         let changed = match strategy {
             "drop" => {
-                let Some(run) = self.section_runs.get_mut(run_id) else {
+                let Some(run) = self.section.runs.get_mut(run_id) else {
                     return;
                 };
                 let Some(row) = run.sections.iter_mut().find(|row| row.id == section_id) else {
@@ -2180,7 +2167,7 @@ impl Session {
         };
         self.persist_and_emit_section(changed).await;
         if self.has_merge_conflicts(run_id) {
-            if let Some(run) = self.section_runs.get(run_id).cloned() {
+            if let Some(run) = self.section.runs.get(run_id).cloned() {
                 self.emit_run(&run).await;
             }
             return;
@@ -2190,7 +2177,7 @@ impl Session {
 
     /// Spawn the stored one-shot resolver prompt on the Fixer/Executor role.
     async fn spawn_conflict_resolver(&mut self, run_id: &str, section_id: &str) {
-        let Some(job) = self.section_jobs.get(section_id).cloned() else {
+        let Some(job) = self.section.jobs.get(section_id).cloned() else {
             self.emit_notice(
                 "sections",
                 false,
@@ -2208,10 +2195,10 @@ impl Session {
             .await;
             return;
         }
-        let Some(context) = self.section_contexts.get(run_id).cloned() else {
+        let Some(context) = self.section.contexts.get(run_id).cloned() else {
             return;
         };
-        let settings = self.sectioned_settings.clone();
+        let settings = self.section.settings.clone();
         let active = pipeline::ModelRef::new(&job.row.provider_id, &job.row.model_id);
         let fixer = pipeline::resolve_role(&settings, autofix::fix_role(&settings), &active);
         self.spawn_section(job, &context, Some(fixer)).await;
@@ -2220,7 +2207,7 @@ impl Session {
     /// Cancel only the sections of this run, leaving sibling waves untouched.
     async fn cancel_run(&mut self, run_id: &str) {
         let ids: Vec<String> = self
-            .section_runs
+            .section.runs
             .get(run_id)
             .map(|run| run.sections.iter().map(|row| row.id.clone()).collect())
             .unwrap_or_default();
@@ -2230,7 +2217,7 @@ impl Session {
             }
         }
         let updated = {
-            let Some(run) = self.section_runs.get_mut(run_id) else {
+            let Some(run) = self.section.runs.get_mut(run_id) else {
                 return;
             };
             run.status = SectionedRunStatus::Cancelled;
@@ -2252,14 +2239,14 @@ impl Session {
         self.emit_run(&updated).await;
         self.cleanup_run_worktrees(run_id, updated.sections.len())
             .await;
-        self.section_runs.remove(run_id);
+        self.section.runs.remove(run_id);
         self.forget_run(run_id);
         self.send_app_snapshot().await;
     }
 
     /// Best-effort removal of a cancelled run's worktrees and branches.
     async fn cleanup_run_worktrees(&mut self, run_id: &str, section_count: usize) {
-        let Some((git, repo_dir)) = self.section_git.get(run_id).cloned() else {
+        let Some((git, repo_dir)) = self.section.git.get(run_id).cloned() else {
             return;
         };
         let run_id = run_id.to_owned();
@@ -2276,7 +2263,7 @@ impl Session {
 
     /// Flip one section to running and return its updated wire row.
     fn mark_section_running(&mut self, run_id: &str, section_id: &str) -> Option<SectionSummary> {
-        let run = self.section_runs.get_mut(run_id)?;
+        let run = self.section.runs.get_mut(run_id)?;
         let row = run.sections.iter_mut().find(|row| row.id == section_id)?;
         row.status = SectionStatus::Running;
         Some(row.clone())

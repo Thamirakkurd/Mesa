@@ -7,13 +7,13 @@
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::Output;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::{error_detail, strip_exit_marker};
 use crate::shell::{build_exec_plan, LaunchOptions, ShellLauncher};
-use crate::ubuntu::cstrings_to_args;
+use crate::util::shell::shell_quote;
 
 /// Guest execution context shared by checkpoint and section-worktree helpers.
 #[derive(Clone, Debug)]
@@ -97,16 +97,8 @@ impl GitContext {
             extra_env: Vec::new(),
         };
         let plan = build_exec_plan(&self.launcher, &options).map_err(|err| err.to_string())?;
-        let mut command = Command::new(plan.program.to_string_lossy().as_ref());
-        command.args(cstrings_to_args(&plan.argv).iter().skip(1));
-        command.arg("-c").arg(git_script(&guest, args, pipe));
-        command.env_clear();
-        for entry in &plan.envp {
-            let text = entry.to_string_lossy();
-            if let Some((key, value)) = text.split_once('=') {
-                command.env(key, value);
-            }
-        }
+        let script = git_script(&guest, args, pipe);
+        let mut command = plan.into_std_command(&["-c", &script]);
         command.env("GIT_TERMINAL_PROMPT", "0");
         command.env("GIT_AUTHOR_NAME", "Mesa");
         command.env("GIT_AUTHOR_EMAIL", "mesa@localhost");
@@ -131,11 +123,6 @@ fn git_script(repo: &str, args: &[&str], pipe: Option<&str>) -> String {
         repo = shell_quote(repo),
         command = command,
     )
-}
-
-/// Quote a value for a POSIX shell script.
-fn shell_quote(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "'\\''"))
 }
 
 /// Decode stdout as data and stderr as a bounded, non-secret failure detail.

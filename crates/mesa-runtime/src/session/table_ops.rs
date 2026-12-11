@@ -76,7 +76,7 @@ impl Session {
                 .await;
             return;
         }
-        let live = self.table_runs.values().any(|run| {
+        let live = self.table.runs.values().any(|run| {
             run.session_id == session_id
                 && matches!(
                     run.status,
@@ -124,9 +124,9 @@ impl Session {
             self.conv(ConvCmd::UpsertTableSeat { seat: seat.clone() });
         }
         self.emit_table_run(&run).await;
-        self.table_runs.insert(run_id.clone(), run);
+        self.table.runs.insert(run_id.clone(), run);
         self.prune_table_runs();
-        self.table_contexts.insert(
+        self.table.contexts.insert(
             run_id.clone(),
             TableContext {
                 session_id: session_id.to_owned(),
@@ -173,7 +173,7 @@ impl Session {
         only_completed: bool,
     ) -> Vec<TableSeatSummary> {
         let mut spawned = Vec::new();
-        if let Some(run) = self.table_runs.get_mut(run_id) {
+        if let Some(run) = self.table.runs.get_mut(run_id) {
             for seat in &mut run.seats {
                 let eligible = !only_completed || seat.status == TableSeatStatus::Completed;
                 if eligible {
@@ -190,7 +190,7 @@ impl Session {
         for seat in &spawned {
             self.conv(ConvCmd::UpsertTableSeat { seat: seat.clone() });
         }
-        if let Some(run) = self.table_runs.get(run_id).cloned() {
+        if let Some(run) = self.table.runs.get(run_id).cloned() {
             self.emit_table_run(&run).await;
         }
         spawned
@@ -243,7 +243,7 @@ impl Session {
             return Err("Shell launcher unavailable".to_owned());
         };
         let read_only_ctx = self
-            .table_contexts
+            .table.contexts
             .get(run_id)
             .is_some_and(|ctx| ctx.read_only_ctx);
         let permission_mode = self.harness_prefs.get(harness).permission_mode.clone();
@@ -291,7 +291,7 @@ impl Session {
         run_id: &str,
     ) -> Result<(), String> {
         let read_only_ctx = self
-            .table_contexts
+            .table.contexts
             .get(run_id)
             .is_some_and(|ctx| ctx.read_only_ctx);
         let ctx = self.load_generation_context(session_id, provider_id).await;
@@ -391,7 +391,7 @@ impl Session {
     /// keeps the async call graph acyclic.
     async fn fail_table_seat(&mut self, run_id: &str, seat_id: &str, reason: String) {
         let changed = {
-            let Some(run) = self.table_runs.get_mut(run_id) else {
+            let Some(run) = self.table.runs.get_mut(run_id) else {
                 return;
             };
             let Some(seat) = run.seats.iter_mut().find(|seat| seat.id == seat_id) else {
@@ -414,7 +414,7 @@ impl Session {
         output: String,
     ) {
         let is_chair = self
-            .table_contexts
+            .table.contexts
             .get(run_id)
             .is_some_and(|ctx| ctx.chair_gen_id.as_deref() == Some(seat_id));
         if is_chair {
@@ -422,7 +422,7 @@ impl Session {
             return;
         }
         let run_cancelled = self
-            .table_runs
+            .table.runs
             .get(run_id)
             .is_some_and(|run| run.status == TableRunStatus::Cancelled);
         let seat_status = if run_cancelled || status == MessageStatus::Cancelled {
@@ -433,7 +433,7 @@ impl Session {
             TableSeatStatus::Failed
         };
         let changed = {
-            let Some(run) = self.table_runs.get_mut(run_id) else {
+            let Some(run) = self.table.runs.get_mut(run_id) else {
                 return;
             };
             let Some(seat) = run.seats.iter_mut().find(|seat| seat.id == seat_id) else {
@@ -463,7 +463,7 @@ impl Session {
     async fn persist_seat(&mut self, seat: TableSeatSummary) {
         let run_id = seat.run_id.clone();
         self.conv(ConvCmd::UpsertTableSeat { seat });
-        if let Some(run) = self.table_runs.get(&run_id).cloned() {
+        if let Some(run) = self.table.runs.get(&run_id).cloned() {
             self.emit_table_run(&run).await;
         }
     }
@@ -496,13 +496,13 @@ impl Session {
 
     /// Synchronous phase decision for one run.
     fn table_decision(&self, run_id: &str) -> TableAction {
-        let Some(run) = self.table_runs.get(run_id) else {
+        let Some(run) = self.table.runs.get(run_id) else {
             return TableAction::None;
         };
         if run.status == TableRunStatus::Cancelled {
             return TableAction::CleanupCancelled;
         }
-        let Some(ctx) = self.table_contexts.get(run_id) else {
+        let Some(ctx) = self.table.contexts.get(run_id) else {
             return TableAction::None;
         };
         if !table::all_seats_terminal(&run.seats) {
@@ -535,24 +535,24 @@ impl Session {
     /// Snapshot Round 1 answers and spawn the anonymized cross-critique.
     async fn start_round2(&mut self, run_id: &str) {
         let (answers, run_prompt) = {
-            let Some(run) = self.table_runs.get(run_id) else {
+            let Some(run) = self.table.runs.get(run_id) else {
                 return;
             };
             let answers = seat_answers(&run.seats);
-            let Some(ctx) = self.table_contexts.get(run_id) else {
+            let Some(ctx) = self.table.contexts.get(run_id) else {
                 return;
             };
             (answers, ctx.prompt.clone())
         };
-        let Some(ctx) = self.table_contexts.get_mut(run_id) else {
+        let Some(ctx) = self.table.contexts.get_mut(run_id) else {
             return;
         };
         ctx.phase = TablePhase::Round2;
         ctx.r1_answers = answers.clone();
-        if let Some(run) = self.table_runs.get_mut(run_id) {
+        if let Some(run) = self.table.runs.get_mut(run_id) {
             run.status = TableRunStatus::CrossCritique;
         }
-        if let Some(run) = self.table_runs.get(run_id).cloned() {
+        if let Some(run) = self.table.runs.get(run_id).cloned() {
             self.conv(ConvCmd::UpsertTableRun { run: run.clone() });
             self.emit_table_run(&run).await;
         }
@@ -578,7 +578,7 @@ impl Session {
     /// Spawn the Chair synthesis over the collected answers.
     async fn start_chair(&mut self, run_id: &str, round1: &[SeatAnswer]) {
         let (chair, session_id, run_prompt) = {
-            let Some(ctx) = self.table_contexts.get_mut(run_id) else {
+            let Some(ctx) = self.table.contexts.get_mut(run_id) else {
                 return;
             };
             ctx.phase = TablePhase::Chair;
@@ -591,15 +591,15 @@ impl Session {
                 ctx.prompt.clone(),
             )
         };
-        if let Some(run) = self.table_runs.get_mut(run_id) {
+        if let Some(run) = self.table.runs.get_mut(run_id) {
             run.status = TableRunStatus::Synthesizing;
         }
-        if let Some(run) = self.table_runs.get(run_id).cloned() {
+        if let Some(run) = self.table.runs.get(run_id).cloned() {
             self.conv(ConvCmd::UpsertTableRun { run: run.clone() });
             self.emit_table_run(&run).await;
         }
         let round2: Vec<SeatAnswer> = self
-            .table_runs
+            .table.runs
             .get(run_id)
             .map(|run| {
                 run.seats
@@ -614,7 +614,7 @@ impl Session {
             .unwrap_or_default();
         let prompt = table::chair_prompt(&run_prompt, round1, &round2);
         let chair_id = new_id("chair");
-        if let Some(ctx) = self.table_contexts.get_mut(run_id) {
+        if let Some(ctx) = self.table.contexts.get_mut(run_id) {
             ctx.chair_gen_id = Some(chair_id.clone());
         }
         if let Err(reason) = self
@@ -641,13 +641,13 @@ impl Session {
         _error_text: Option<String>,
         output: String,
     ) {
-        let ctx = self.table_contexts.get(run_id).cloned();
+        let ctx = self.table.contexts.get(run_id).cloned();
         let r1 = ctx
             .as_ref()
             .map(|ctx| ctx.r1_answers.clone())
             .filter(|answers| !answers.is_empty())
             .unwrap_or_else(|| {
-                self.table_runs
+                self.table.runs
                     .get(run_id)
                     .map(|run| seat_answers(&run.seats))
                     .unwrap_or_default()
@@ -659,7 +659,7 @@ impl Session {
             table::fallback_synthesis(&r1)
         };
         let final_run = {
-            let Some(run) = self.table_runs.get_mut(run_id) else {
+            let Some(run) = self.table.runs.get_mut(run_id) else {
                 return;
             };
             run.synthesis = synthesis.clone();
@@ -682,7 +682,7 @@ impl Session {
             chair_model_id: final_run.chair.model_id.clone(),
         }))
         .await;
-        self.table_contexts.remove(run_id);
+        self.table.forget_context(run_id);
         let text = if ok {
             "Table synthesis finished"
         } else {
@@ -694,13 +694,13 @@ impl Session {
 
     /// Cancel every live seat/Chair of one run; finalization drains it.
     async fn cancel_table_run(&mut self, run_id: &str) {
-        if !self.table_runs.contains_key(run_id) {
+        if !self.table.runs.contains_key(run_id) {
             self.emit_notice("table", false, "Table run not found")
                 .await;
             return;
         }
         let changed = {
-            let Some(run) = self.table_runs.get_mut(run_id) else {
+            let Some(run) = self.table.runs.get_mut(run_id) else {
                 return;
             };
             if matches!(
@@ -729,13 +729,13 @@ impl Session {
     /// Fail a run where every seat failed before anyone answered.
     async fn finish_failed_run(&mut self, run_id: &str) {
         let changed = {
-            let Some(run) = self.table_runs.get_mut(run_id) else {
+            let Some(run) = self.table.runs.get_mut(run_id) else {
                 return;
             };
             run.status = TableRunStatus::Failed;
             run.clone()
         };
-        self.table_contexts.remove(run_id);
+        self.table.forget_context(run_id);
         self.conv(ConvCmd::UpsertTableRun {
             run: changed.clone(),
         });
@@ -754,7 +754,7 @@ impl Session {
         if still_live {
             return;
         }
-        self.table_contexts.remove(run_id);
+        self.table.forget_context(run_id);
         self.emit_notice("table", false, "Table cancelled").await;
         self.send_app_snapshot().await;
     }
@@ -794,13 +794,13 @@ impl Session {
                     .await;
                     return;
                 };
-                if !self.sectioned_settings.enabled {
-                    let mut settings = self.sectioned_settings.clone();
+                if !self.section.settings.enabled {
+                    let mut settings = self.section.settings.clone();
                     settings.enabled = true;
-                    self.sectioned_settings = settings.clone();
+                    self.section.settings = settings.clone();
                     self.conv(ConvCmd::SetSectionedSettings(settings.normalized()));
                 }
-                let sections = self.sectioned_settings.parallel_concurrency.clamp(1, 6);
+                let sections = self.section.settings.parallel_concurrency.clamp(1, 6);
                 self.start_run(&run.session_id, &prompt, &provider_id, &model_id, sections)
                     .await;
             }
@@ -871,14 +871,14 @@ impl Session {
                     self.conv(ConvCmd::UpsertTableSeat { seat: seat.clone() });
                 }
             }
-            self.table_runs.insert(run.id.clone(), run);
+            self.table.runs.insert(run.id.clone(), run);
         }
     }
 
     /// Find one run in memory, falling back to the persisted snapshot (the
     /// in-memory map is pruned and only the active session is reloaded).
     async fn find_table_run(&self, run_id: &str) -> Option<TableRunSummary> {
-        if let Some(run) = self.table_runs.get(run_id) {
+        if let Some(run) = self.table.runs.get(run_id) {
             return Some(run.clone());
         }
         let data = self.load_app_data().await?;
@@ -888,7 +888,7 @@ impl Session {
     /// Bound the in-memory map: drop the oldest finished runs past 20.
     fn prune_table_runs(&mut self) {
         let mut finished: Vec<(u64, String)> = self
-            .table_runs
+            .table.runs
             .values()
             .filter(|run| {
                 matches!(
@@ -901,7 +901,7 @@ impl Session {
         finished.sort_unstable();
         let excess = finished.len().saturating_sub(20);
         for (_, id) in finished.into_iter().take(excess) {
-            self.table_runs.remove(&id);
+            self.table.runs.remove(&id);
         }
     }
 }

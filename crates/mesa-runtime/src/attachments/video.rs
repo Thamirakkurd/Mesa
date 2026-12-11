@@ -6,6 +6,8 @@
 
 use serde_json::Value;
 
+use crate::util::shell::shell_quote;
+
 /// Success marker printed after an ffprobe or ffmpeg script.
 pub const SENTINEL: &str = "MESA_VIDEO_OK";
 
@@ -69,10 +71,6 @@ pub fn choose_video_strategy(
         8
     };
     VideoStrategy::ExtractKeyframes { frame_count }
-}
-
-fn shell_quote(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "'\\''"))
 }
 
 /// Probe a video for duration, dimensions and codec, keeping the path quoted.

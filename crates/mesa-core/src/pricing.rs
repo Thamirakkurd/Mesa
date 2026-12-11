@@ -336,12 +336,9 @@ pub fn cost_micro(
     u64::try_from(micro).unwrap_or(u64::MAX)
 }
 
-/// Format micro-USD as `$0.0000` (four decimals, truncating sub-$0.0001).
-pub fn format_usd(micro_usd: u64) -> String {
-    let whole = micro_usd / 1_000_000;
-    let frac = (micro_usd % 1_000_000) / 100;
-    format!("${whole}.{frac:04}")
-}
+/// Micro-USD formatting lives in `mesa-proto` (shared with `mesa-ui`);
+/// re-exported here so `mesa_core::format_usd` keeps its historic path.
+pub use mesa_proto::format_usd;
 
 #[cfg(test)]
 mod tests {
@@ -362,7 +359,7 @@ mod tests {
     }
 
     #[test]
-    fn format_usd_uses_four_decimals() {
+    fn usd_format_uses_four_decimals() {
         assert_eq!(format_usd(0), "$0.0000");
         assert_eq!(format_usd(4_200), "$0.0042");
         assert_eq!(format_usd(1_234_567), "$1.2345");

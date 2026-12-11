@@ -11,22 +11,10 @@ use mesa_proto::{ClientBody, LocalLlmStatus, LOCAL_MODEL_PRESETS};
 
 use crate::app_model::AppModel;
 use crate::bridge;
+use crate::format::format_size;
 
 /// Context sizes offered by the runtime (`-c` ladder).
 const CTX_CHOICES: [u32; 3] = [4096, 8192, 16384];
-
-/// Human-readable byte size (`1.9 GB`, `512 MB`, …).
-fn format_size(bytes: u64) -> String {
-    const MB: u64 = 1024 * 1024;
-    const GB: u64 = 1024 * MB;
-    if bytes >= GB {
-        format!("{:.1} GB", bytes as f64 / GB as f64)
-    } else if bytes >= MB {
-        format!("{:.0} MB", bytes as f64 / MB as f64)
-    } else {
-        format!("{bytes} B")
-    }
-}
 
 #[component]
 pub fn LocalLlmCard(app: Signal<AppModel>) -> Element {

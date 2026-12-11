@@ -24,7 +24,6 @@ use super::stream::{
 };
 use crate::generation::{GenEvent, GenEventKind};
 use crate::shell::{build_exec_plan, GuestExec, LaunchOptions, ShellLauncher};
-use crate::ubuntu::cstrings_to_args;
 
 const TAIL_LIMIT: usize = 2048;
 const ERROR_LIMIT: usize = 600;
@@ -223,14 +222,7 @@ fn command(run: &HarnessRun) -> Result<Command, String> {
         },
     )
     .map_err(|err| err.to_string())?;
-    let mut cmd = Command::new(plan.program.to_string_lossy().as_ref());
-    cmd.args(cstrings_to_args(&plan.argv).iter().skip(1));
-    cmd.env_clear();
-    for pair in cstrings_to_args(&plan.envp) {
-        if let Some((key, value)) = pair.split_once('=') {
-            cmd.env(key, value);
-        }
-    }
+    let mut cmd = plan.into_tokio_command(&[]);
     cmd.process_group(0);
     cmd.stdout(Stdio::piped())
         .stderr(Stdio::piped())

@@ -2,7 +2,7 @@
 
 use mesa_core::pilot_safety;
 
-use super::input::shell_quote;
+use crate::util::shell::shell_quote;
 use super::rish::RishOutput;
 
 /// Largest `lines` value accepted by `watch_logs`.
@@ -387,7 +387,7 @@ mod tests {
         return_to_mesa_command, return_to_mesa_component, uninstall_command, valid_package,
         validate_apk_path, watch_logs_command, CURRENT_ACTIVITY_COMMAND, MAX_LOG_BYTES,
     };
-    use crate::pilot::input::shell_quote;
+    use crate::util::shell::shell_quote;
     use crate::pilot::rish::RishOutput;
 
     #[test]

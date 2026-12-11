@@ -520,14 +520,19 @@ fn orchestrator_settings_old_payload_defaults_new_fields() {
     assert!(!parsed.auto_fix);
     assert_eq!(parsed.max_fix_cycles, 2);
     assert!(!parsed.read_only);
-    // Missing canonical field stays 0 until normalization promotes legacy.
+    // Legacy mirrors are serde-skipped in both directions, so a pre-V13
+    // JSON payload no longer promotes them here; only SQLite column loads
+    // (which bypass serde) feed `normalized` legacy values. On the wire the
+    // canonical fields alone carry the settings, so both stay at defaults.
+    assert_eq!(parsed.concurrency, 0);
+    assert_eq!(parsed.planner_model, "");
     assert_eq!(parsed.parallel_concurrency, 0);
     assert_eq!(parsed.planner, None);
     let normalized = parsed.normalized();
-    assert_eq!(normalized.parallel_concurrency, 4);
-    assert_eq!(normalized.concurrency, 4);
-    assert_eq!(normalized.planner.as_deref(), Some("planner-x"));
-    assert_eq!(normalized.quota_fallback.as_deref(), Some("fallback-x"));
+    assert_eq!(normalized.parallel_concurrency, 3);
+    assert_eq!(normalized.concurrency, 3);
+    assert_eq!(normalized.planner, None);
+    assert_eq!(normalized.quota_fallback, None);
     assert_eq!(normalized.fixer, None);
 }
 

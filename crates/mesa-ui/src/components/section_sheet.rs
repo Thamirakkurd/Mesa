@@ -355,7 +355,6 @@ fn RoutingPickers(app: Signal<AppModel>, settings: SectionedSettings) -> Element
             onchange: move |slug| {
                 let mut next = for_planner.clone();
                 next.planner = role_slot(slug);
-                next.planner_model = next.planner.clone().unwrap_or_default();
                 save(next);
             },
         }
@@ -366,7 +365,6 @@ fn RoutingPickers(app: Signal<AppModel>, settings: SectionedSettings) -> Element
             onchange: move |slug| {
                 let mut next = for_executor.clone();
                 next.executor = role_slot(slug);
-                next.executor_model = next.executor.clone().unwrap_or_default();
                 save(next);
             },
         }
@@ -377,7 +375,6 @@ fn RoutingPickers(app: Signal<AppModel>, settings: SectionedSettings) -> Element
             onchange: move |slug| {
                 let mut next = for_reviewer.clone();
                 next.reviewer = role_slot(slug);
-                next.reviewer_model = next.reviewer.clone().unwrap_or_default();
                 save(next);
             },
         }
@@ -398,7 +395,6 @@ fn RoutingPickers(app: Signal<AppModel>, settings: SectionedSettings) -> Element
             onchange: move |slug| {
                 let mut next = for_fallback.clone();
                 next.quota_fallback = role_slot(slug);
-                next.fallback_model = next.quota_fallback.clone().unwrap_or_default();
                 save(next);
             },
         }

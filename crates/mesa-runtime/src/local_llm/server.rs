@@ -12,13 +12,12 @@ use std::time::Duration;
 use mesa_core::now_ms;
 use mesa_proto::LOCAL_LLM_PORT;
 use tokio::io::AsyncReadExt;
-use tokio::process::{Child, Command};
+use tokio::process::Child;
 use tokio::sync::Mutex as AsyncMutex;
 
 use super::models::guest_model_path;
 use crate::procmon::online_cpus;
 use crate::shell::{build_exec_plan, GuestExec, LaunchOptions, ShellLauncher};
-use crate::ubuntu::cstrings_to_args;
 
 /// Health endpoint of the managed server.
 pub const HEALTH_URL: &str = "http://127.0.0.1:9931/health";
@@ -444,14 +443,7 @@ fn spawn_server(
         },
     )
     .map_err(|err| err.to_string())?;
-    let mut cmd = Command::new(plan.program.to_string_lossy().as_ref());
-    cmd.args(cstrings_to_args(&plan.argv).iter().skip(1));
-    cmd.env_clear();
-    for pair in cstrings_to_args(&plan.envp) {
-        if let Some((key, value)) = pair.split_once('=') {
-            cmd.env(key, value);
-        }
-    }
+    let mut cmd = plan.into_tokio_command(&[]);
     cmd.stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())

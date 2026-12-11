@@ -7,6 +7,9 @@
 
 use mesa_proto::DevToolInfo;
 
+use crate::harness::strip_ansi;
+use crate::util::shell::shell_quote;
+
 const SENTINEL: &str = "MESA_DEVTOOLS_OK";
 
 /// One non-secret developer tool, addressed by its stable protocol id.
@@ -107,33 +110,6 @@ pub fn probe_all_script() -> String {
     script.push_str(SENTINEL);
     script.push('\n');
     script
-}
-
-/// Strip CSI escape sequences (notably `ESC[…m`) from guest output.
-fn strip_ansi(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len());
-    let mut chars = raw.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if ch != '\x1b' {
-            out.push(ch);
-            continue;
-        }
-        match chars.peek().copied() {
-            Some('[') => {
-                chars.next();
-                for next in chars.by_ref() {
-                    if ('@'..='~').contains(&next) {
-                        break;
-                    }
-                }
-            }
-            Some(_) => {
-                chars.next();
-            }
-            None => break,
-        }
-    }
-    out
 }
 
 /// Keep printable characters only, bounded to 120 characters.
@@ -249,11 +225,6 @@ pub fn parse_whisper_detection(raw: &str) -> bool {
                 && line.ends_with(WHISPER_BINARY)
                 && line.as_bytes()[line.len() - WHISPER_BINARY.len() - 1] == b'/')
     })
-}
-
-/// Quote a value for a POSIX shell script (single-quote style).
-fn shell_quote(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "'\\''"))
 }
 
 /// Build the transcription script: `whisper-cli -m <model> -f <wav> -nt`.

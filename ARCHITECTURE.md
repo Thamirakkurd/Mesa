@@ -475,7 +475,9 @@ dropdown, Orchestrator Mode and Table Mode (`HarnessId::Deepseek`,
   non-secret ids, labels and content — never keys, tokens or codes.
 - No WebSocket / `127.0.0.1` fallback and no cleartext
   `network_security_config` were added; `Transport` stays `WebMessagePort`.
-  No skills registry and no full Files/Skills screens were added. Google
+  (Phase 4, §6 below, superseded the Phase 3B "no skills registry / no
+  Files-Skills screens" exclusion: both the Files screen and Skills Hub are
+  permanent product surface.) Google
   sign-in for Gemini remains removed (API-key provider only).
 - CI must pass the Phase 3B verification matrix in
   [`docs/PHASE3B.md`](docs/PHASE3B.md): workspace tests for the workspace
@@ -696,6 +698,24 @@ text is historical.
   shows a per-turn footer and a Settings **Usage & Quota** summary
   (Today / 7-Day / Total, cache-hit %, USD by provider and harness).
 
+### Skills Hub (permanent first-class feature)
+
+The Skills product screen is backed by a canonical on-disk registry:
+skill folders under `<data_dir>/skills/<slug>/` plus non-secret SQLite
+skill metadata; no credential is ever written to a skill folder or included
+in a snapshot. Skills install from the curated Discover catalog, from
+custom creation, or by GitHub import (`owner/repo`, repo/tree URLs, or a
+raw `SKILL.md` URL; directory listings are traversed to locate `SKILL.md`
+and siblings). The vault GitHub PAT is attached as an
+`Authorization: Bearer` header **only** to a strictly validated
+`https://api.github.com/...` request — never in a URL and never to a raw
+file host. Enabled skills expand inside direct-API prompts when invoked as
+`/<slug>` (Rust-side expansion before the turn) and are mirrored into the
+`agy` / `claude` / `dsh` harness skill directories for CLI turns
+(`sync_skill_configs`). The built-in always-active `mesa-pilot-workflow`
+skill ships with the app and syncs the same way. Skills Hub is permanent
+product surface; the Phase 3B exclusion in §5 no longer applies.
+
 ### New Kotlin shims (complete Phase 4 Android delta)
 
 `PilotProgressNotifier.kt` (Live Update notification), `PilotOverlay.kt`
@@ -708,4 +728,34 @@ business logic. Manifest additions are the matching permissions
 (`POST_PROMOTED_NOTIFICATIONS`, `SYSTEM_ALERT_WINDOW`, `RECORD_AUDIO`), the
 non-exported `PreviewActivity`, and the loopback-only
 `networkSecurityConfig` above. Google sign-in for Gemini stays removed
-(API-key provider only); there is still no skills registry.
+(API-key provider only); Skills Hub (above) is a permanent first-class
+feature.
+
+---
+
+## 7. Pre-UI hardening pass (Sections 1–12)
+
+A bug-fix / deduplication / performance pass over the Phase 4 surface
+(full record in `PRE_UI_HARDENING_REPORT.md`). Notable structural changes:
+
+- **Fast APK staging for `mesa-pilot` installs** (Section 3): APK bytes
+  stream over a short-lived loopback TCP socket served in Rust on
+  `127.0.0.1:<ephemeral_port>` and pulled by `uid=2000` into
+  `/data/local/tmp/mesa-pilot-install.apk` (byte-size / SHA-256 verified
+  before `pm install -r -t`), replacing the double-base64 chunk loop.
+- **Host-side file tools** (Section 5): `list_dir` / `read_file` /
+  `write_file` / `edit_file` / `grep_search` run directly on host
+  `std::fs` confined by `files::safe_join` under `/workspace/<project>`
+  instead of spawning PRoot + base64 subprocesses per operation; PRoot
+  remains only for `run_command` (now async and immediately cancellable).
+- **API-provider Orchestrator roles** (Section 6): every Role Routing
+  picker entry — Planner, Executor, Reviewer, Fixer, Quota Fallback — can
+  execute via a ready CLI harness **or** any configured API provider /
+  `local-gguf` through Mesa's agentic tool loop (respecting Read-only);
+  no listed role fails with "Orchestrator needs a CLI harness" anymore.
+- **Deduplication** (Section 10): single `util::shell::shell_quote`,
+  `ExecPlan::into_std_command` / `into_tokio_command` at every guest
+  launch site, one `mesa-proto::format_usd`, one `mesa-ui` `format_size`,
+  `Session` state grouped into `VoiceState` / `CiState` / `SectionState` /
+  `TableState` / `PilotSessionState` sub-structs, and merged duplicate CSS
+  rules. Crate boundaries and purity invariants are unchanged.
