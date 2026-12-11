@@ -14,7 +14,7 @@ use crate::components::overlay::Overlay;
 use crate::components::sheet::Sheet;
 
 /// Send one validated `OpenPreview`; returns false when the URL is rejected.
-fn request_open(app: Signal<AppModel>, raw_url: &str, desktop: bool) -> bool {
+fn request_open(mut app: Signal<AppModel>, raw_url: &str, desktop: bool) -> bool {
     let Some(url) = normalize_preview_url(&expand_input(raw_url)) else {
         return false;
     };

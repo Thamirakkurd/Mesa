@@ -313,7 +313,6 @@ fn assistant_content(view: &MessageView, mut overlay: Signal<Overlay>, is_last: 
             .trim()
             .to_owned()
     });
-    let id = msg.id.clone();
     let continue_session = msg.session_id.clone();
     let show_continue = view.tool_capped && is_last && !streaming;
     let buckets = tool_pill_buckets(view);
@@ -333,7 +332,6 @@ fn assistant_content(view: &MessageView, mut overlay: Signal<Overlay>, is_last: 
                         ToolPill { key: "{call.id}", call: call.clone() }
                     }
                     div {
-                        key: "{id}-b{index}",
                         dangerous_inner_html: "{block.html}",
                     }
                 }

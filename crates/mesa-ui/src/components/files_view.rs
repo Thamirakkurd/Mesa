@@ -13,7 +13,7 @@ use crate::components::header::View;
 
 #[component]
 pub fn FilesView(app: Signal<AppModel>, view: Signal<View>) -> Element {
-    let mut filter = use_signal(String::new);
+    let filter = use_signal(String::new);
     // Fetch the project root the first time this tab is shown (and again on a
     // project switch while staying here); later navigation is click-driven.
     let mut fetched_for = use_signal(String::new);

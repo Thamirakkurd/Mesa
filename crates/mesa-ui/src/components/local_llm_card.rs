@@ -32,7 +32,7 @@ fn format_size(bytes: u64) -> String {
 pub fn LocalLlmCard(app: Signal<AppModel>) -> Element {
     let status: LocalLlmStatus = app.read().local_llm.clone();
     let mut ctx = use_signal(|| status.ctx.max(4096));
-    let mut pending_delete = use_signal(String::new);
+    let pending_delete = use_signal(String::new);
     // Refresh the scan when the card mounts so sizes/install state are live.
     use_effect(move || {
         bridge::send_body(ClientBody::LocalLlmRefresh);
@@ -178,7 +178,7 @@ fn LocalLlmModels(
                                     name: name.clone(),
                                 });
                             } else {
-                                pending_delete.set(name);
+                                pending_delete.set(name.clone());
                             }
                         }
                     },

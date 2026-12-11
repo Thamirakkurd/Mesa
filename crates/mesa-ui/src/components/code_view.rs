@@ -382,8 +382,8 @@ fn tok_class(kind: TokKind) -> &'static str {
 
 #[component]
 pub fn CodeView(app: Signal<AppModel>) -> Element {
-    let mut search = use_signal(String::new);
-    let mut match_idx = use_signal(|| 0usize);
+    let search = use_signal(String::new);
+    let match_idx = use_signal(|| 0usize);
     let snapshot = app.read();
     let Some(file) = snapshot.files_file.clone() else {
         return rsx! {
