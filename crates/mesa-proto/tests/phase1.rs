@@ -988,6 +988,34 @@ fn pilot_status_and_dev_flavor_survive_the_wire() {
             steps: Vec::new(),
         }
     );
+    // Full Device Self-Test frames (Checkpoint 5): one command, live step
+    // frames in every status, and the final Markdown report.
+    roundtrip_client(ClientBody::RunDeviceSelfTest);
+    for status in [
+        mesa_proto::DeviceSelfTestStatus::Running,
+        mesa_proto::DeviceSelfTestStatus::Pass,
+        mesa_proto::DeviceSelfTestStatus::Fail,
+        mesa_proto::DeviceSelfTestStatus::Skip,
+    ] {
+        roundtrip_daemon(DaemonBody::DeviceSelfTestStep(
+            mesa_proto::DeviceSelfTestStep {
+                step: "keystore".to_owned(),
+                status,
+                ms: 42,
+                detail: "sentinel encrypt/read/delete ok".to_owned(),
+            },
+        ));
+    }
+    roundtrip_daemon(DaemonBody::DeviceSelfTestReport(
+        mesa_proto::DeviceSelfTestReport {
+            markdown: "# Mesa Full Device Self-Test\n\n- pass: `keystore` (42 ms)\n".to_owned(),
+        },
+    ));
+    assert_eq!(
+        mesa_proto::DeviceSelfTestStatus::default(),
+        mesa_proto::DeviceSelfTestStatus::Running
+    );
+    assert_eq!(mesa_proto::DeviceSelfTestStatus::Pass.label(), "pass");
     roundtrip_daemon(DaemonBody::AppSnapshot(AppSnapshot {
         shizuku: connected,
         pilot_active: true,

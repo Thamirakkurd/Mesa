@@ -154,6 +154,14 @@ impl Session {
                 self.on_pilot_selftest(report).await;
                 return;
             }
+            AuxEvent::DeviceSelfTestStep(step) => {
+                self.on_device_selftest_step(step).await;
+                return;
+            }
+            AuxEvent::DeviceSelfTestComplete => {
+                self.on_device_selftest_complete().await;
+                return;
+            }
             event @ (AuxEvent::HarnessLoginUrl { .. }
             | AuxEvent::HarnessLog(_)
             | AuxEvent::HarnessInstallFinished { .. }

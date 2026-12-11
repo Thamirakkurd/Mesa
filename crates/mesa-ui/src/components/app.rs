@@ -235,6 +235,12 @@ fn apply_frame(frame: DaemonFrame, stores: &mut Stores) {
         DaemonBody::HarnessLog(log) => stores.app.write().push_harness_log(log),
         DaemonBody::PilotStatus(status) => stores.app.write().apply_pilot_status(status),
         DaemonBody::PilotSelfTest(report) => stores.app.write().apply_pilot_selftest(report),
+        DaemonBody::DeviceSelfTestStep(step) => {
+            stores.app.write().apply_device_selftest_step(step);
+        }
+        DaemonBody::DeviceSelfTestReport(report) => {
+            stores.app.write().apply_device_selftest_report(report);
+        }
         DaemonBody::McpTestResult(result) => stores.app.write().apply_mcp_test(result),
         DaemonBody::SkillDetail(detail) => stores.app.write().apply_skill_detail(detail),
         DaemonBody::DevToolsUpdated(tools) => stores.app.write().apply_dev_tools(tools),

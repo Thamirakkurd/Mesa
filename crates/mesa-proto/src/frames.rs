@@ -545,6 +545,11 @@ pub enum ClientBody {
     /// screenshot, then return); answered with
     /// [`DaemonBody::PilotSelfTest`]. No LLM is involved.
     TestBackgroundPilot,
+    /// Run the one-tap Full Device Self-Test in Diagnostics (Keystore,
+    /// PRoot, frame pacing, background pilot, files/preview, backup dry
+    /// run); answered with live [`DaemonBody::DeviceSelfTestStep`] frames
+    /// and a final [`DaemonBody::DeviceSelfTestReport`]. Zero LLM tokens.
+    RunDeviceSelfTest,
 }
 
 /// Host-side actions that require the Kotlin shell rather than the daemon.
@@ -692,9 +697,17 @@ pub enum DaemonBody {
     /// Zero-token background pilot self-test report (per-step timeline).
     PilotSelfTest(PilotSelfTestReport),
     /// One small authoritative change (session switch, toggle, provider or
-    /// skill edit) without a full `AppSnapshot` replay. Append-only: this
-    /// variant must stay last so postcard indexes of older variants hold.
+    /// skill edit) without a full `AppSnapshot` replay.
     AppPatch(AppPatch),
+    /// One live step of the Full Device Self-Test (reported when the step
+    /// starts with [`DeviceSelfTestStatus::Running`], then again with its
+    /// final verdict). Append-only: new variants go last so postcard
+    /// indexes of older variants hold.
+    DeviceSelfTestStep(DeviceSelfTestStep),
+    /// Final Full Device Self-Test report as copyable Markdown (timings,
+    /// pass/fail/skip counts and device info). Sent once per run, after
+    /// the last step frame.
+    DeviceSelfTestReport(DeviceSelfTestReport),
 }
 
 /// A targeted delta to the UI's `AppModel`, replacing a full `AppSnapshot`
@@ -786,6 +799,67 @@ pub struct PilotSelfTestStep {
     /// (rendered pilot phase + stderr tail) on error.
     #[serde(default)]
     pub detail: String,
+}
+
+/// Lifecycle status of one Full Device Self-Test step.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DeviceSelfTestStatus {
+    /// The step is currently executing (live progress frame).
+    #[default]
+    Running,
+    /// The step ran and met its expectation.
+    Pass,
+    /// The step ran and missed its expectation (see the step detail).
+    Fail,
+    /// The step could not run here (prerequisite missing, e.g. Shizuku
+    /// not connected); this is not a failure of the device.
+    Skip,
+}
+
+impl DeviceSelfTestStatus {
+    /// Short label for reports (`running`/`pass`/`fail`/`skip`).
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Running => "running",
+            Self::Pass => "pass",
+            Self::Fail => "fail",
+            Self::Skip => "skip",
+        }
+    }
+}
+
+/// One live step of the Full Device Self-Test.
+///
+/// Sent twice per step: once as [`DeviceSelfTestStatus::Running`] when the
+/// step starts and once with the final verdict. `detail` is non-secret by
+/// construction — verdicts, counts, timings and failure classes only, never
+/// key/token values.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeviceSelfTestStep {
+    /// Stable step name (for example `keystore`, `proot_killpg`,
+    /// `frame_pacing`, `pilot_screenshot`, `backup_dry_run`).
+    #[serde(default)]
+    pub step: String,
+    /// Current lifecycle status of the step.
+    #[serde(default)]
+    pub status: DeviceSelfTestStatus,
+    /// Wall-clock milliseconds the step took (0 while running).
+    #[serde(default)]
+    pub ms: u64,
+    /// Detail line: measured values on pass, the real reason on
+    /// fail/skip. Never carries a secret value.
+    #[serde(default)]
+    pub detail: String,
+}
+
+/// Final Full Device Self-Test report: the copyable Markdown summary
+/// (device info, per-step timings/verdicts and pass/fail/skip counts)
+/// produced once the run finishes.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeviceSelfTestReport {
+    /// Markdown report text (`# Mesa Full Device Self-Test …`).
+    #[serde(default)]
+    pub markdown: String,
 }
 
 /// Control event emitted whenever a new PTY shell session starts.

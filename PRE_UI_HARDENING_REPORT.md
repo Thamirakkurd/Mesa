@@ -918,7 +918,143 @@ the 120-line clippy limit; `git diff --check` clean.
 
 ## Checkpoint 5 — Layer 2 Built-In Zero-Token Full Device Self-Test
 
-Pending.
+One tap in Diagnostics → **Run Full Device Self-Test** ($0 / 0 LLM
+tokens) exercising the real Android 16 / MagicOS / PRoot / Keystore /
+WebView stack CI cannot emulate, with live step rows and a copyable
+timed Markdown report. Every Spike 1/2 Diagnostic control stays
+reachable below it.
+
+- **Wire protocol** (`crates/mesa-proto/src/frames.rs`): append-only
+  `ClientBody::RunDeviceSelfTest` (:552) and
+  `DaemonBody::DeviceSelfTestStep(DeviceSelfTestStep)` /
+  `DaemonBody::DeviceSelfTestReport(DeviceSelfTestReport)` (:706, :710),
+  with `DeviceSelfTestStatus::{Running,Pass,Fail,Skip}` (:806),
+  `DeviceSelfTestStep { step, status, ms, detail }` (:838) and
+  `DeviceSelfTestReport { markdown }` (:859). Round-trip coverage in
+  `crates/mesa-proto/tests/phase1.rs` (command, all four statuses,
+  report). Steps are emitted twice — `Running`, then the verdict —
+  upserted by name in both the actor and the UI.
+- **Runner** (`crates/mesa-runtime/src/session/selftest_ops.rs`, new):
+  `DeviceSelfTestState` (:62) is the single-flight state machine
+  (`begin` rejects a second start with a `selftest` notice;
+  `finish` releases the slot, turns a still-`Running` row left by a
+  lost task into a failure, and is a no-op when duplicated).
+  `start_device_self_test` (:216) holds the host keep-alive
+  (`keepalive_begin/end`, same slot discipline as the pilot self-test)
+  and spawns one detached probe task; `StepReporter` speaks over
+  `AuxEvent::DeviceSelfTestStep/Complete` (dispatch in
+  `session/app_ops.rs:324`, aux handling in `session/models_ops.rs`),
+  and its `Drop` guard still reports a failure step + completion if
+  the task is lost, so the slot and keep-alive can never leak.
+  `format_report` (:299) renders device info (app id, flavor, daemon
+  SHA, host page size, FGS/foreground/battery state, Shizuku badge,
+  launcher kind) plus per-step verdicts/timings and pass/fail/skip
+  counts. Every probe runs under a per-step timeout
+  (`run_step`); all functions stay well under the 120-line clippy cap.
+- **(a) Keystore** (`keystore_probe`, :426): host request
+  `selftest_keystore` → the Kotlin shim builds a temporary AES-GCM
+  `AndroidKeyStore` key aliased `__mesa_selftest__`, encrypts a
+  sentinel, decrypts and compares, then deletes the alias
+  (`ProviderKeyStore.selfTest()`, `ProviderKeyStore.kt:94`; run on a
+  background thread in `MesaService.kt` so it survives a destroyed
+  Activity). Only pass/fail + the failure class name relay back —
+  the sentinel/value is never logged or returned, and the provider
+  vault file is never touched. No Android host answering (host
+  builds) → `Skip`, never a fabricated pass.
+- **(b) PRoot** (`proot_steps`, :439): one guest script parses
+  `getconf PAGESIZE` (expect `16384`), DNS resolution
+  (`getent` → `nslookup` → `/etc/hosts`), and `GIT_ASKPASS` readiness
+  (helper executable or env pointer; booleans only). `proot_killpg`
+  spawns a guest `sleep 60` in its own process group, `killpg(SIGKILL)`s
+  it via the `run_command` `pre_exec` pattern, and verifies the host
+  `/proc` shows 0 survivors/0 zombies. `proot_parallel` runs 20
+  parallel guest `true` processes sampled by the PPK `ProcScanner`
+  (peak descendants reported; verdict rides the 20/20 exit codes).
+  No launcher → a single `Skip` row ("Ubuntu guest not ready").
+- **(c) Frame pacing** (`frame_pacing_probe`, :711): resets the
+  Choreographer counters, floods 5 s × 1000 tok/s of chat batches
+  (the Spike 1 `ChatFlood` path) straight through the transport while
+  timing every send (p50/p99 over the sorted samples), then collects
+  `frames`/`janky` and passes only on `frames > 0`, `janky == 0` and
+  zero send errors. The round trip to Kotlin is the shared waiter map
+  in `Shared` (`register/complete_selftest_waiter`, `shared.rs`),
+  completed from `MesaDaemon::device_selftest_result` (`daemon.rs`)
+  so no actor hop is needed; a missing reply skips with the daemon
+  timings still recorded in the detail.
+- **(d) Background pilot** (`pilot_steps`, :779): one `Skip` row
+  ("Shizuku not connected") when disconnected. When connected:
+  FGS state, `warm_up` → `uid=2000`, launch Settings, 1.5 s settle,
+  background `screenshot` (non-zero staged JPEG bytes + dimensions),
+  bounded `ui_snapshot`, 2 s `capture_burst` @ 2 fps, two-phase
+  `watch_logs` for Mesa's own package, the protected-package refusal
+  (`uninstall_command("com.thamir.mesa")` must refuse locally via
+  `mesa_core::pilot_safety` before any host call), and
+  `return_to_mesa` always last.
+- **(e) Files/Preview** (`files_steps`, :1018): scratch file through
+  the Quick-Edit `files::tree` path (create → save with fresh mtime →
+  external edit → stale-mtime save refused), then a guest `python3`
+  ephemeral loopback listener (falling back to a host `std` listener
+  in the same network namespace) verified via
+  `files::list_local_ports()` against `/proc/net/tcp`. The scratch
+  file and listener are always cleaned up.
+- **(f) Backup dry run** (`backup_probe`, :1163): exports into a temp
+  dir on `spawn_blocking` (the export's data-dir slot is the temp
+  root, so the live `backups/` folder is untouched), verifies the
+  gzip/tar entries (`manifest.json` + `mesa.db`) and
+  `PRAGMA integrity_check` on the extracted DB
+  (`mesa_core::verify_sqlite_file`), then deletes the temp dir on
+  every path.
+- **Thin Android shims only** (no parsing/business logic in Kotlin):
+  `MesaNative.nativeDeviceSelfTestResult`
+  (`MesaNative.kt:104` ↔ `jni_host.rs:346`, registered in
+  `scripts/check-jni-symbols.sh`), `ProviderKeyStore.selfTest()`,
+  `FrameMonitor.resetCounters()/snapshot()` main-thread-confined
+  (`FrameMonitor.kt:33,40`), `selftest_keystore` handled in
+  `MesaService` (survives Activity death), `selftest_frames*` in
+  `MainActivity` via `runOnUiThread`. The `run_command` async
+  process-group pattern is reused for guest spawns; host file work
+  reuses `files::tree` unchanged (`project_root` gained `pub(super)`
+  visibility for the scratch probe).
+- **UI** (`crates/mesa-ui/src/components/diagnostics.rs:93`):
+  `DeviceSelfTestCard` at the top of Diagnostics — Run button
+  (disabled while running, daemon also single-flight-rejects), live
+  step timeline reusing the pilot-selftest CSS classes, and
+  **Copy report** (`bridge::copy_text`) once the Markdown lands.
+  `AppModel` carries `device_selftest_steps/_running/_markdown` with
+  upsert/store appliers (`app_model.rs`, handled in
+  `components/app.rs`); Spike 1 flood/crash, Spike 2 HUD/actions and
+  the Terminal shortcut are untouched.
+- **Tests** (`selftest_ops.rs` unit tests): state machine
+  (begin/double-begin rejection, Running→verdict upsert, finish
+  converting a stranded Running row to Fail, duplicate-finish no-op,
+  slot reuse), report formatter (device lines, per-status rows,
+  summary counts, "No LLM calls were made"), outcome→status mapping,
+  env-marker parsers (page size/DNS/ASKPass), percentile + frame-count
+  parsers, protected-uninstall refusal, elapsed clock; plus the
+  `mesa-ui` applier test and the `mesa-proto` round-trips above.
+  No `provider_key(` call exists in `selftest_ops.rs` (grep-audited):
+  no step detail can carry a key/token value.
+- **Verification (static only, phone-first rule):** no local
+  `cargo test` was run (no toolchain on this device, and AGENTS.md
+  forbids local cargo/Gradle builds) — CI is the gate. Locally
+  verified: `git diff --check`, `bash -n scripts/*.sh`, JNI/host-request
+  name equality across Rust ↔ Kotlin, `check-jni-symbols.sh` coverage
+  of the new export, >100-char line audit, function-length audit vs
+  the 120-line cap. CI matrix to watch on this commit: shell-syntax,
+  `cargo fmt --all -- --check`, clippy (native workspace and WASM
+  `mesa-ui`, both `-D warnings`), `cargo test --workspace --exclude
+  mesa-ui`, `cargo deny check bans`, `scripts/check-core-purity.sh`
+  (zero `tokio`/`reqwest`/`jni` in `mesa-core`), `cargo ndk check` +
+  `cargo ndk clippy -D warnings` (arm64-v8a, platform 29), ELF/JNI
+  gates (`check-elf-align.sh`, `check-jni-symbols.sh`), both flavor
+  APKs assembled + `apksigner verify` + `SHA256SUMS.txt` publication.
+- **Commits per checkpoint** (baseline `e5f1643`): Checkpoint 1 —
+  §1 `16871f2`, §2 `a281357`, §3 `a0735dc`; Checkpoint 2 — §4
+  `9e33ae2`, §5 `7bd130b`, §6 `919218d`, §7 `9147bbc`, §8 `7abe061`;
+  Checkpoint 3 — §9 `0c69104`, §10 `cb570c7`; Checkpoint 4 — §11
+  `3414dad`; Checkpoint 5 — §12 (this commit). Every bug fixed is
+  itemised in Checkpoint 1–3 above with file references; the
+  consolidated independent-findings list follows below.
 
 ## Additional Bugs & Bloat Found Independently
 
@@ -975,6 +1111,29 @@ Pending.
   call with no cancellation token. Fixed by the async `run_command`
   path (2A.4): process-group kill plus a bounded 200 ms drain instead
   of an EOF wait.
+- **Cancelled tool-only assistant turns vanished from history**
+  (`session/gen_ops.rs` `normalize_turns`, pre-fix): a cancelled turn
+  that had run tools but produced no final text was silently dropped,
+  so the next replay fed Anthropic `User(tool_results)` immediately
+  followed by another `User` — an alternating-role HTTP 400. Found and
+  fixed in Checkpoint 2A.2 (minimal placeholder turn,
+  `gen_ops.rs:1053`), documented in place above.
+- **`llama-server` stderr tail truncation panicked on multibyte text**
+  (`local_llm/server.rs` `trim_tail`, pre-fix): the byte-index drain
+  could land mid-character and panic whenever the drain buffer held
+  UTF-8 (model banners with box-drawing/emoji). Fixed by advancing to
+  a char boundary (Checkpoint 2C.2; `trim_tail` now at
+  `server.rs:353`, regression test `trim_tail_never_panics_on_multibyte_text`).
+- Sections 2–4 documented their remaining independent root causes in
+  place (alternating-role history drop, 3B startup-recovery zombie
+  rows, snapshot/DB drift on restore, chatty-background-child waits);
+  the grep/line audits used to find them are recorded in the
+  Checkpoint 4 static-verification note above. No further independent
+  bugs were found during the Checkpoint 5 pass: the new self-test code
+  was audited for the same classes (bounded waits on every probe,
+  single-flight slot + keep-alive pairing, char-boundary truncation,
+  temp-artifact cleanup on every path, zero secret values in any
+  detail string).
 
 ## Performance/Dedup diffs
 
@@ -989,10 +1148,26 @@ buffered string applied once at daemon creation, and the SpeechShim
 change trades a racy flag for one bounded join on an existing
 background thread.
 
+Whole pass vs baseline `e5f1643` (`git diff --stat e5f1643`, Sections
+1–11 committed plus Section 12 in the working tree): 110 files,
+≈14,832 insertions / 1,536 deletions — the bulk is additive
+(`stress_suite.rs` + its harness ≈3,600 lines, the new
+`selftest_ops.rs` ≈1,360 lines) while Checkpoint 3's deduplication
+removed the duplicated helpers, snapshot-storm call sites and CSS
+selectors itemised in §3.2–§3.6 (Section 10 alone: 42 tracked files,
+796+/637−, with ~150 copied helper lines consolidated into single
+shared implementations). Section 12 itself: 21 files, ≈+2,056/−14
+(20 tracked files +695/−14 plus the new 1,361-line `selftest_ops.rs`);
+the self-test spends its runtime in bounded guest/host probes with
+no new polling loops, snapshots or hot-path allocations (one waiter
+map entry per live probe, released on answer or timeout).
+
 ## On-device checklist
 
-Pending Checkpoint 5 (Full Device Self-Test) and the final Layer 3
-`Mesa -> Mesa Dev` smoke pass. Section 1 items to spot-check on device:
+Run after the CI matrix above is green on the final commit. First
+install the dev build, run the Full Device Self-Test, copy its report;
+then do the Layer 3 `Mesa -> Mesa Dev` smoke pass; Section 1 items to
+spot-check on device:
 
 - [ ] Android 16: pilot Live Update chip promotes (Stop / Back to Mesa
       actions visible) while a pilot run is active.
@@ -1007,3 +1182,53 @@ Pending Checkpoint 5 (Full Device Self-Test) and the final Layer 3
       gzip and reports "Backup copy saved".
 - [ ] Whisper record → stop → record again quickly: no "Microphone is
       unavailable" errors and both WAVs transcribe.
+
+Full Device Self-Test (Checkpoint 5), on `mesa-dev-arm64.apk`:
+
+- [ ] Install `mesa-dev-arm64.apk` (dev flavor), open Diagnostics →
+      **Run Full Device Self-Test**. Watch every step flip
+      Running → pass/fail/skip live; the Run button stays disabled
+      for the whole run (and a second start is rejected by the daemon).
+- [ ] `keystore` pass (sentinel encrypt/read/delete). With no Android
+      shim it must say Skip — never a silent pass.
+- [ ] `proot_env`: `PAGESIZE=16384`, DNS ok, `GIT_ASKPASS` ready.
+      `proot_killpg`: 0 survivors/0 zombies. `proot_parallel`: 20/20
+      with a PPK peak-descendants reading ≥ 1.
+- [ ] `frame_pacing` pass: janky = 0 in the Choreographer counts and
+      send p50/p99 in the detail; then press **Copy report** and paste
+      the Markdown somewhere durable before continuing.
+- [ ] Pilot group: with Shizuku disconnected the whole group is one
+      `pilot` Skip ("Shizuku not connected"). Connected: warm-up →
+      Settings launch → background screenshot (non-zero JPEG) →
+      ui_snapshot → 2 s burst → watch_logs →
+      `pilot_protected_uninstall` refused → `pilot_return` brings Mesa
+      back to the front on every run, pass or fail.
+- [ ] `files_scratch` pass (Quick-Edit save + stale-mtime refusal) and
+      `files_preview_port` pass (`/proc/net/tcp` finds the listener);
+      `backup_dry_run` pass with SQLite integrity ok. Confirm no
+      `.mesa-selftest-scratch.txt` or temp backup dir remains
+      afterwards.
+- [ ] Re-run the self-test a second time back-to-back: it must start
+      cleanly again (single-flight slot released).
+
+Layer 3 smoke pass (`Mesa -> Mesa Dev`, both flavors):
+
+- [ ] Pilot install: install a test APK through mesa-pilot on Mesa,
+      `return_to_mesa`, and confirm the installed version; repeat on
+      Mesa Dev (flavor id `com.thamir.mesa.dev` throughout).
+- [ ] Orchestrator API role run: configure an API provider in a
+      Planner/Executor role picker and complete a run end-to-end
+      (no "Orchestrator needs a CLI harness" failure); Cancel and
+      Resolve-with-AI on a conflicted run also work.
+- [ ] Table Mode: 5-seat Round 1 + Round 2 + Chair synthesis, mid-run
+      cancel clean.
+- [ ] Skills import: import a skill from a GitHub repo/tree URL and a
+      raw `SKILL.md`; invoke it as `/<slug>` in a direct-API turn.
+- [ ] Local GGUF: download/start a small model, one chat turn, idle
+      auto-stop.
+- [ ] Backup/restore: export `.tar.gz`, change settings (overlay,
+      usage footer, voice engine, pricing overrides), restore, and
+      confirm every value survives without an app restart.
+- [ ] Preview: start a loopback dev server in the guest, open Preview,
+      confirm rendering + console lines; toolbar clear of the status
+      bar/cutout on Android 16.

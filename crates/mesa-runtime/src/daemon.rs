@@ -201,6 +201,15 @@ impl MesaDaemon {
 
     /// Forward a pilot notification/overlay action (`stop` /
     /// `back_to_mesa`) from the host shims to the actor. Non-secret.
+    /// Deliver one Full Device Self-Test host-probe reply (`keystore` /
+    /// `frames`) to the waiting probe task. The detail is a non-secret
+    /// verdict string from the Kotlin shim; key bytes never cross here.
+    pub fn device_selftest_result(&self, kind: &str, ok: bool, detail: &str) {
+        if !self.shared.complete_selftest_waiter(kind, ok, detail) {
+            log::debug!("device self-test probe reply for `{kind}` had no waiter");
+        }
+    }
+
     pub fn pilot_action(&self, action: &str) {
         let _ = self.cmd_tx.send(SessionCmd::PilotAction {
             action: action.to_owned(),

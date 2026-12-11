@@ -1,7 +1,7 @@
 //! Diagnostics sheet: every Spike 1/2 gate stays reachable from the phone.
 
 use dioxus::prelude::*;
-use mesa_proto::{ClientBody, ProcHealth};
+use mesa_proto::{ClientBody, DeviceSelfTestStatus, ProcHealth};
 
 use crate::app_model::AppModel;
 use crate::bridge;
@@ -30,6 +30,7 @@ pub fn DiagnosticsSheet(
         Sheet {
             title: "Diagnostics".to_string(),
             on_close: move |_| overlay.set(Overlay::None),
+            DeviceSelfTestCard { app }
             div { class: "diag-section",
                 h3 { class: "menu-group-title", "Build & transport" }
                 Telemetry { stats }
@@ -82,6 +83,85 @@ pub fn DiagnosticsSheet(
                 }
             }
         }
+    }
+}
+
+/// One-tap zero-token Full Device Self-Test: live per-step timeline
+/// (Running → pass/fail/skip with timings) plus Copy for the final
+/// Markdown report. The daemon rejects a second concurrent start.
+#[component]
+fn DeviceSelfTestCard(app: Signal<AppModel>) -> Element {
+    let running = app.read().device_selftest_running;
+    let steps = app.read().device_selftest_steps.clone();
+    let markdown = app.read().device_selftest_markdown.clone();
+    let run_label = if running {
+        "Self-Test Running…"
+    } else {
+        "Run Full Device Self-Test"
+    };
+    rsx! {
+        div { class: "diag-section",
+            h3 { class: "menu-group-title", "Full Device Self-Test" }
+            p { class: "diag-note",
+                "Zero-token on-device probe (Keystore, PRoot, frame pacing, \
+                 background pilot, files/preview, backup dry run). $0 / 0 LLM tokens."
+            }
+            div { class: "diag-actions",
+                button {
+                    class: "btn primary",
+                    r#type: "button",
+                    disabled: running,
+                    onclick: move |_| {
+                        let mut model = app.write();
+                        model.device_selftest_running = true;
+                        model.device_selftest_steps.clear();
+                        model.device_selftest_markdown = None;
+                        drop(model);
+                        bridge::send_body(ClientBody::RunDeviceSelfTest);
+                    },
+                    "{run_label}"
+                }
+                if markdown.is_some() {
+                    button {
+                        class: "btn ghost",
+                        r#type: "button",
+                        onclick: move |_| {
+                            if let Some(markdown) = markdown.as_ref() {
+                                bridge::copy_text(markdown);
+                            }
+                        },
+                        "Copy report"
+                    }
+                }
+            }
+            if !steps.is_empty() {
+                div { class: "device-selftest",
+                    for step in steps.iter() {
+                        div { key: "{step.step}", class: "device-selftest-step",
+                            div { class: "row",
+                                span { "{step_mark(step.status)}" }
+                                span { "{step.step}" }
+                                span { class: "status-badge", "{step.ms} ms" }
+                                span { class: "status-badge", "{step.status.label()}" }
+                            }
+                            if !step.detail.is_empty() {
+                                pre { class: "device-selftest-detail", "{step.detail}" }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Timeline glyph per step status.
+fn step_mark(status: DeviceSelfTestStatus) -> &'static str {
+    match status {
+        DeviceSelfTestStatus::Running => "…",
+        DeviceSelfTestStatus::Pass => "✓",
+        DeviceSelfTestStatus::Fail => "✗",
+        DeviceSelfTestStatus::Skip => "–",
     }
 }
 

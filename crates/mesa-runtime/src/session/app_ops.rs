@@ -321,6 +321,7 @@ impl Session {
             | ClientBody::TableHandoff(..)) => {
                 self.on_table_command(command).await;
             }
+            ClientBody::RunDeviceSelfTest => self.start_device_self_test().await,
             other => self.on_conversation_command(other).await,
         }
     }

@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicU16, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use mesa_proto::{encode_daemon_frame, DaemonBody, ProtoError};
+use tokio::sync::oneshot;
 
 use crate::host::{HostStatus, OsExitReason};
 use crate::shell::ShellLauncher;
@@ -22,6 +23,11 @@ pub struct Shared {
     last_os_exit: Mutex<Option<OsExitReason>>,
     /// Decrypted provider keys, resident only in daemon memory.
     provider_keys: Mutex<HashMap<String, String>>,
+    /// One-shot waiters for host-probe replies (Full Device Self-Test),
+    /// keyed by probe kind (`keystore`, `frames`). The Kotlin shim answers
+    /// over the `nativeDeviceSelfTestResult` JNI callback; only the
+    /// boolean + a non-secret detail string ever cross this map.
+    selftest_waiters: Mutex<HashMap<String, oneshot::Sender<(bool, String)>>>,
     /// App-private data directory: parent of the SQLite file.
     data_dir: PathBuf,
     /// Serializes guest install/toolchain jobs that contend for the apt lock.
@@ -50,6 +56,7 @@ impl Shared {
             shell_setup: Mutex::new(String::new()),
             last_os_exit: Mutex::new(None),
             provider_keys: Mutex::new(HashMap::new()),
+            selftest_waiters: Mutex::new(HashMap::new()),
             data_dir,
             guest_jobs: crate::ubuntu::GuestJobs::default(),
             app_id: Mutex::new(app_id),
@@ -301,6 +308,30 @@ impl Shared {
             .unwrap_or_else(PoisonError::into_inner)
             .get(id)
             .cloned()
+    }
+
+    /// Park a one-shot waiter for the next host-probe reply of `kind`
+    /// (replacing any stale waiter from an earlier, timed-out probe).
+    pub fn register_selftest_waiter(
+        &self,
+        kind: &str,
+        tx: oneshot::Sender<(bool, String)>,
+    ) {
+        self.selftest_waiters
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(kind.to_owned(), tx);
+    }
+
+    /// Deliver one host-probe reply to its waiter; `false` when nobody is
+    /// waiting (late reply after the probe already timed out).
+    pub fn complete_selftest_waiter(&self, kind: &str, ok: bool, detail: &str) -> bool {
+        let waiter = self
+            .selftest_waiters
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(kind);
+        waiter.is_some_and(|tx| tx.send((ok, detail.to_owned())).is_ok())
     }
 
     /// Whether a key is loaded, without exposing the value.

@@ -176,8 +176,28 @@ class MesaService : Service() {
             "pilot_overlay_hide" -> PilotOverlay.hide(this)
             "pilot_overlay_show" -> PilotOverlay.showIfEnabled(this)
             "pilot_overlay" -> onPilotOverlayToggle(payload)
+            // Full Device Self-Test Keystore probe: handled here (like
+            // notify) so it survives a destroyed Activity; the crypto runs
+            // on a background thread (see runKeystoreSelfTest).
+            "selftest_keystore" -> runKeystoreSelfTest()
             else -> sink?.onHostRequest(kind, payload)
         }
+    }
+
+    /** Run the Keystore sentinel probe off the native callback thread. */
+    private fun runKeystoreSelfTest() {
+        Thread {
+            val failure = ProviderKeyStore.selfTest()
+            if (failure == null) {
+                MesaNative.nativeDeviceSelfTestResult(
+                    "keystore",
+                    true,
+                    "sentinel encrypt/read/delete ok",
+                )
+            } else {
+                MesaNative.nativeDeviceSelfTestResult("keystore", false, failure)
+            }
+        }.start()
     }
 
     /** Called from a permanently attached native JVM daemon thread. */

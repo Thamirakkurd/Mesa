@@ -22,6 +22,7 @@ mod pilot_ops;
 mod project_ops;
 mod queue_ops;
 mod section_ops;
+mod selftest_ops;
 mod shell_ops;
 mod skill_ops;
 mod table_ops;
@@ -180,6 +181,10 @@ pub struct Session {
     tool_loop_cap: usize,
     /// Shizuku/`mesa-pilot` bridge session state (see [`PilotSessionState`]).
     pilot: PilotSessionState,
+    /// Full Device Self-Test run state (see `selftest_ops`): the
+    /// single-flight flag, live step rows behind the Diagnostics timeline
+    /// and the device-info lines folded into the final Markdown report.
+    device_selftest: selftest_ops::DeviceSelfTestState,
     /// Show the per-turn token/cost footer (Settings → Usage & Quota),
     /// persisted under the `usage_footer` meta key, default on.
     usage_footer: bool,
@@ -494,6 +499,11 @@ pub(crate) enum AuxEvent {
     },
     /// Finished zero-token background pilot self-test report.
     PilotSelfTest(mesa_proto::PilotSelfTestReport),
+    /// One live Full Device Self-Test step (running, then its verdict).
+    DeviceSelfTestStep(mesa_proto::DeviceSelfTestStep),
+    /// The Full Device Self-Test task finished (or was lost): format and
+    /// publish the Markdown report, then release the single-flight slot.
+    DeviceSelfTestComplete,
 }
 
 /// Git state captured before one agent turn begins editing files.
@@ -640,6 +650,7 @@ impl Session {
                 active: pilot_active,
                 ..PilotSessionState::default()
             },
+            device_selftest: selftest_ops::DeviceSelfTestState::default(),
             usage_footer: true,
             pricing_overrides: String::new(),
             quota_settings: QuotaSettings::default(),
@@ -741,6 +752,7 @@ impl Session {
                         self.section.reset();
                         self.table.reset();
                         self.pilot.reset();
+                        self.device_selftest.reset();
                         self.stop_shell("daemon shutdown").await;
                         break;
                     }

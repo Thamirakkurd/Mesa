@@ -26,6 +26,19 @@ class FrameMonitor : Choreographer.FrameCallback {
         Choreographer.getInstance().removeFrameCallback(this)
     }
 
+    /**
+     * Zero the counters (Full Device Self-Test frame flood). Main-thread
+     * confined like [doFrame]: callers route through the UI thread.
+     */
+    fun resetCounters() {
+        frames = 0
+        janky = 0
+        lastFrame = 0
+    }
+
+    /** Current `(frames, janky)` since the last reset. Main-thread confined. */
+    fun snapshot(): Pair<Long, Long> = Pair(frames, janky)
+
     override fun doFrame(frameTimeNanos: Long) {
         if (lastFrame != 0L) {
             frames += 1

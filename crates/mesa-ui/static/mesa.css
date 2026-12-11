@@ -2904,8 +2904,10 @@ input {
   overflow-wrap: anywhere;
 }
 
-/* Zero-token background pilot self-test timeline (Settings → Shizuku). */
-.pilot-selftest {
+/* Zero-token background pilot self-test timeline (Settings → Shizuku)
+   and the Full Device Self-Test timeline (Diagnostics). */
+.pilot-selftest,
+.device-selftest {
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -2914,7 +2916,8 @@ input {
   padding: 2px 10px 6px;
 }
 
-.pilot-selftest-step {
+.pilot-selftest-step,
+.device-selftest-step {
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -2922,7 +2925,8 @@ input {
   max-width: 100%;
 }
 
-.pilot-selftest-detail {
+.pilot-selftest-detail,
+.device-selftest-detail {
   margin: 0;
   padding: 6px 8px;
   border: 1px solid var(--line);

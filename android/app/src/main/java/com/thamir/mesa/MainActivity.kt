@@ -154,6 +154,18 @@ class MainActivity : ComponentActivity() {
                 // Payload "<url>\t<desktop:0|1>" from Rust's preview sheet;
                 // the loopback validation itself lives in Rust.
                 "open_preview" -> runOnUiThread { openPreview(payload) }
+                // Full Device Self-Test frame pacing: reset/snapshot the
+                // Choreographer counters on the UI thread (they are
+                // main-thread confined); counts relay to Rust as strings.
+                "selftest_frames_reset" -> runOnUiThread { monitor.resetCounters() }
+                "selftest_frames" -> runOnUiThread {
+                    val (frames, janky) = monitor.snapshot()
+                    MesaNative.nativeDeviceSelfTestResult(
+                        "frames",
+                        true,
+                        "frames=$frames janky=$janky",
+                    )
+                }
                 // Voice-to-prompt: the SpeechRecognizer shim runs on the
                 // main thread; Rust supplies only the language or the
                 // app-private WAV path, and callbacks relay as strings.

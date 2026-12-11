@@ -9,7 +9,8 @@ use std::collections::{HashMap, HashSet};
 use mesa_proto::{
     format_harness_model_label, group_harness_models, AppPatch, AppSnapshot, AppearanceMode,
     AttachmentSummary, BackupFile, CatalogSkill, ChatMessage, CiStatus, ClientBody, DevToolInfo,
-    FileContent, FilesListing, GitHubDeviceFlow, GitHubRepo, GitResult, GroupedHarnessModel,
+    DeviceSelfTestReport, DeviceSelfTestStatus, DeviceSelfTestStep, FileContent, FilesListing,
+    GitHubDeviceFlow, GitHubRepo, GitResult, GroupedHarnessModel,
     HarnessId, HarnessInfo, HarnessLog, LocalLlmStatus, McpServerConfig, McpTestResult,
     MessagePage, MessageStatus, MessageUsage, Notice, PilotSelfTestReport, PilotStatus,
     ProjectSummary, ProviderInfo, QueuedItemSummary, QuotaSettings, RestoreReport, RootfsProgress,
@@ -219,6 +220,13 @@ pub struct AppModel {
     pub pilot_selftest: Option<PilotSelfTestReport>,
     /// Whether a background pilot self-test is currently running.
     pub pilot_selftest_running: bool,
+    /// Live Full Device Self-Test step rows (Diagnostics timeline), in
+    /// first-report order; upserted by step name as verdicts land.
+    pub device_selftest_steps: Vec<DeviceSelfTestStep>,
+    /// Whether a Full Device Self-Test is currently running.
+    pub device_selftest_running: bool,
+    /// Markdown of the last completed Full Device Self-Test (Copy report).
+    pub device_selftest_markdown: Option<String>,
     /// True for the `com.thamir.mesa.dev` debug flavor.
     pub is_dev_flavor: bool,
     /// Non-secret MCP registry rows; secret entries keep only their slot.
@@ -480,6 +488,29 @@ impl AppModel {
     pub fn apply_pilot_selftest(&mut self, report: PilotSelfTestReport) {
         self.pilot_selftest = Some(report);
         self.pilot_selftest_running = false;
+    }
+
+    /// Upsert one live Full Device Self-Test step (Running, then its
+    /// verdict) and mark the run active while steps stream in.
+    pub fn apply_device_selftest_step(&mut self, step: DeviceSelfTestStep) {
+        if step.status == DeviceSelfTestStatus::Running {
+            self.device_selftest_running = true;
+        }
+        match self
+            .device_selftest_steps
+            .iter_mut()
+            .find(|row| row.step == step.step)
+        {
+            Some(existing) => *existing = step,
+            None => self.device_selftest_steps.push(step),
+        }
+    }
+
+    /// Store the final Full Device Self-Test Markdown and clear the
+    /// running flag the Run button set when the run started.
+    pub fn apply_device_selftest_report(&mut self, report: DeviceSelfTestReport) {
+        self.device_selftest_markdown = Some(report.markdown);
+        self.device_selftest_running = false;
     }
 
     /// Replace the GitHub repository list after a fetch.
@@ -2168,5 +2199,37 @@ mod tests {
         model.apply_pilot_selftest(report.clone());
         assert!(!model.pilot_selftest_running);
         assert_eq!(model.pilot_selftest, Some(report));
+    }
+
+    #[test]
+    fn device_selftest_appliers_upsert_steps_and_store_report() {
+        use mesa_proto::{DeviceSelfTestReport, DeviceSelfTestStatus, DeviceSelfTestStep};
+
+        let mut model = AppModel::default();
+        let running = DeviceSelfTestStep {
+            step: "keystore".to_owned(),
+            status: DeviceSelfTestStatus::Running,
+            ms: 0,
+            detail: String::new(),
+        };
+        model.apply_device_selftest_step(running);
+        assert!(model.device_selftest_running);
+        assert_eq!(model.device_selftest_steps.len(), 1);
+        model.apply_device_selftest_step(DeviceSelfTestStep {
+            step: "keystore".to_owned(),
+            status: DeviceSelfTestStatus::Pass,
+            ms: 42,
+            detail: "sentinel ok".to_owned(),
+        });
+        assert_eq!(model.device_selftest_steps.len(), 1);
+        assert_eq!(model.device_selftest_steps[0].status, DeviceSelfTestStatus::Pass);
+        model.apply_device_selftest_report(DeviceSelfTestReport {
+            markdown: "# Mesa Full Device Self-Test\n".to_owned(),
+        });
+        assert!(!model.device_selftest_running);
+        assert_eq!(
+            model.device_selftest_markdown.as_deref(),
+            Some("# Mesa Full Device Self-Test\n")
+        );
     }
 }

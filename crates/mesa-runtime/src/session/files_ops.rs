@@ -79,7 +79,10 @@ impl Session {
 
     /// Resolve `(project_id, root_path, host_root)` for a files command,
     /// falling back to the active project for an empty id.
-    async fn project_root(&self, project_id: &str) -> Option<(String, String, PathBuf)> {
+    pub(super) async fn project_root(
+        &self,
+        project_id: &str,
+    ) -> Option<(String, String, PathBuf)> {
         let data = self.load_app_data().await?;
         let wanted = if project_id.trim().is_empty() {
             data.active_project_id.clone()?

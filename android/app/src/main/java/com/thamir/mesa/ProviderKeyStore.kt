@@ -27,6 +27,8 @@ object ProviderKeyStore {
     private const val VERSION: Byte = 1
     private const val IV_BYTES = 12
     private const val TAG_BITS = 128
+    private const val SELFTEST_ALIAS = "__mesa_selftest__"
+    private const val SELFTEST_SENTINEL = "mesa-selftest-sentinel"
 
     /** Generate the AES-256/GCM key once, then reuse the stored handle. */
     private fun aesKey(): Key {
@@ -79,6 +81,51 @@ object ProviderKeyStore {
             Log.w(TAG, "loadAll failed: ${err.javaClass.simpleName}")
             delete(file)
             emptyMap()
+        }
+    }
+
+    /**
+     * Full Device Self-Test probe: encrypt -> read -> delete a temporary
+     * sentinel Keystore key ([SELFTEST_ALIAS]). Returns `null` on pass,
+     * otherwise the failure class simple name (or `sentinel_mismatch`).
+     * The sentinel value is never logged or returned, and the provider
+     * vault file is never touched.
+     */
+    fun selfTest(): String? {
+        val store = KeyStore.getInstance(KEYSTORE).apply { load(null) }
+        try {
+            if (store.containsAlias(SELFTEST_ALIAS)) store.deleteEntry(SELFTEST_ALIAS)
+            val spec = KeyGenParameterSpec.Builder(
+                SELFTEST_ALIAS,
+                KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
+            )
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(256)
+                .build()
+            val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE)
+            generator.init(spec)
+            val key = generator.generateKey()
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.ENCRYPT_MODE, key)
+            val iv = cipher.iv
+            val body = cipher.doFinal(SELFTEST_SENTINEL.toByteArray(Charsets.UTF_8))
+            val reader = Cipher.getInstance("AES/GCM/NoPadding")
+            reader.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(TAG_BITS, iv))
+            val plain = reader.doFinal(body)
+            if (!plain.contentEquals(SELFTEST_SENTINEL.toByteArray(Charsets.UTF_8))) {
+                return "sentinel_mismatch"
+            }
+            return null
+        } catch (err: Exception) {
+            Log.w(TAG, "selfTest failed: ${err.javaClass.simpleName}")
+            return err.javaClass.simpleName
+        } finally {
+            try {
+                if (store.containsAlias(SELFTEST_ALIAS)) store.deleteEntry(SELFTEST_ALIAS)
+            } catch (err: Exception) {
+                Log.w(TAG, "selfTest cleanup failed: ${err.javaClass.simpleName}")
+            }
         }
     }
 

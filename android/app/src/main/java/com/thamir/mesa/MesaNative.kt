@@ -95,6 +95,14 @@ object MesaNative {
     @JvmStatic
     external fun nativeSpeechEvent(kind: String, text: String)
 
+    /**
+     * Relay one Full Device Self-Test host-probe verdict (`keystore` /
+     * `frames`) to the daemon as plain strings. The detail is a
+     * non-secret verdict/counts string; key material never crosses here.
+     */
+    @JvmStatic
+    external fun nativeDeviceSelfTestResult(kind: String, ok: Boolean, detail: String)
+
     /** Blocks until teardown finishes (up to ~3 s); never call on the main thread. */
     @JvmStatic
     external fun nativeStopSessions(): Int
