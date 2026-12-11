@@ -284,8 +284,7 @@ impl Session {
                 .await;
             return;
         }
-        self.emit_local_llm_status(0, "Starting local model…")
-            .await;
+        self.emit_local_llm_status(0, "Starting local model…").await;
         let tx = self.aux_tx.clone();
         let launcher = self.shared.launcher();
         let data_dir = self.shared.data_dir().to_path_buf();
@@ -338,10 +337,9 @@ impl Session {
         let dir = local_llm::host_models_dir(launcher.as_ref(), self.shared.data_dir());
         let source = PathBuf::from(path);
         let picked = name.to_owned();
-        let result = tokio::task::spawn_blocking(move || {
-            llm_models::import_model(&source, &picked, &dir)
-        })
-        .await;
+        let result =
+            tokio::task::spawn_blocking(move || llm_models::import_model(&source, &picked, &dir))
+                .await;
         match result {
             Ok(Ok(imported)) => {
                 if self.local_llm_settings.model.is_empty() {

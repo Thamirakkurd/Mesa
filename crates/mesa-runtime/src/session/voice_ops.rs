@@ -132,7 +132,8 @@ impl Session {
             let path = self.voice_wav_path();
             if let Some(parent) = path.parent() {
                 if std::fs::create_dir_all(parent).is_err() {
-                    self.emit_voice(false, "", "Could not start recording").await;
+                    self.emit_voice(false, "", "Could not start recording")
+                        .await;
                     return;
                 }
             }
@@ -326,7 +327,11 @@ mod tests {
         );
         assert_eq!(
             voice_event("error", "Microphone permission denied"),
-            Some((false, String::new(), "Microphone permission denied".to_owned()))
+            Some((
+                false,
+                String::new(),
+                "Microphone permission denied".to_owned()
+            ))
         );
         assert_eq!(
             voice_event("error", "  "),

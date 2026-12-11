@@ -101,9 +101,7 @@ impl Session {
                 workspace: self.shared.workspace_root(),
                 root_path: turn_context.root_path.clone(),
                 launcher,
-                extra_env: crate::git::github_env(
-                    self.shared.provider_key("git_pat").as_deref(),
-                ),
+                extra_env: crate::git::github_env(self.shared.provider_key("git_pat").as_deref()),
             });
         }
         // The (provider_id, model_id) from the frame are authoritative:
@@ -443,12 +441,8 @@ impl Session {
                     || item.kind == crate::attachments::AttachmentKind::Screenshot
             })
             .count() as u32;
-        let token = self.insert_live_gen(
-            message_id,
-            session_id,
-            &request.provider_id,
-            &request.model,
-        );
+        let token =
+            self.insert_live_gen(message_id, session_id, &request.provider_id, &request.model);
         if let Some(gen) = self.gens.get_mut(message_id) {
             gen.prompt_hint = hint;
             gen.checkpoint = checkpoint;
@@ -1087,7 +1081,9 @@ fn begin_trace_iteration(gen: &mut LiveGen, text: String) {
 
 /// Upsert one live tool-call delta into the open trace iteration.
 fn record_trace_tool_call(gen: &mut LiveGen, delta: &ToolCallDelta) {
-    let iteration = gen.trace_current.get_or_insert_with(ToolTraceIteration::default);
+    let iteration = gen
+        .trace_current
+        .get_or_insert_with(ToolTraceIteration::default);
     let call = ToolTraceCall {
         id: delta.id.clone(),
         name: delta.name.clone(),
@@ -1257,13 +1253,19 @@ mod tests {
         let message = assistant(
             "done",
             "reasoning stays out",
-            vec![delta("c1", Some("hi"), false), delta("c2", Some("boom"), true)],
+            vec![
+                delta("c1", Some("hi"), false),
+                delta("c2", Some("boom"), true),
+            ],
         );
         let turns = expand_history_message(message);
         assert_eq!(turns.len(), 3);
         assert_eq!(turns[0].role, MessageRole::Assistant);
         assert_eq!(turns[0].tool_calls.len(), 2);
-        assert_eq!(turns[0].tool_calls[0].arguments, json!({ "path": "hello.txt" }));
+        assert_eq!(
+            turns[0].tool_calls[0].arguments,
+            json!({ "path": "hello.txt" })
+        );
         assert_eq!(turns[1].role, MessageRole::User);
         assert_eq!(turns[1].tool_results.len(), 2);
         assert_eq!(turns[1].tool_results[0].content, "hi");

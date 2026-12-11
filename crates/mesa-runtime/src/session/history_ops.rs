@@ -115,8 +115,7 @@ impl Session {
         let data = match receiver.await {
             Ok(Ok(Some(data))) => data,
             Ok(Ok(None)) => {
-                self.emit_notice("export", false, "Session not found")
-                    .await;
+                self.emit_notice("export", false, "Session not found").await;
                 return;
             }
             _ => {
@@ -131,11 +130,7 @@ impl Session {
             &data.table_runs,
         );
         let title = data.session.title.clone();
-        let dir = self
-            .shared
-            .data_dir()
-            .join("cache")
-            .join("exports");
+        let dir = self.shared.data_dir().join("cache").join("exports");
         let path = dir.join(format!("{}.md", export_slug(&title)));
         let text = markdown.clone();
         let written = tokio::task::spawn_blocking(move || {
@@ -146,7 +141,10 @@ impl Session {
         match written {
             Ok(Ok(())) => {
                 let path_text = path.to_string_lossy().into_owned();
-                let _ = self.shared.transport.host_request("export_file", &path_text);
+                let _ = self
+                    .shared
+                    .transport
+                    .host_request("export_file", &path_text);
                 self.emit(DaemonBody::SessionExported {
                     session_id: session_id.to_owned(),
                     path: path_text,

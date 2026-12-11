@@ -33,7 +33,13 @@ pub fn fts_query(q: &str) -> String {
         let escaped: String = raw
             .chars()
             .filter(|ch| !ch.is_control() && *ch != '\\')
-            .flat_map(|ch| if ch == '"' { "\"\"".chars().collect::<Vec<_>>() } else { vec![ch] })
+            .flat_map(|ch| {
+                if ch == '"' {
+                    "\"\"".chars().collect::<Vec<_>>()
+                } else {
+                    vec![ch]
+                }
+            })
             .collect::<String>()
             .trim_matches('*')
             .to_owned();
@@ -130,9 +136,7 @@ fn mark_term(haystack: &str, term_lower: &str) -> String {
         };
         let at = search_from + rel;
         let end = at + term_lower.len();
-        if !haystack.is_char_boundary(at)
-            || !haystack.is_char_boundary(end)
-            || end > haystack.len()
+        if !haystack.is_char_boundary(at) || !haystack.is_char_boundary(end) || end > haystack.len()
         {
             break;
         }
@@ -329,7 +333,17 @@ impl SqliteStore {
         }
         for (old_id, fresh_id) in &id_map {
             let checkpoint: Option<(
-                String, String, String, String, String, String, i64, i64, i64, i64, i64,
+                String,
+                String,
+                String,
+                String,
+                String,
+                String,
+                i64,
+                i64,
+                i64,
+                i64,
+                i64,
             )> = tx
                 .query_row(SELECT_FORK_CHECKPOINTS, params![old_id.as_str()], |row| {
                     Ok((
@@ -408,7 +422,10 @@ mod tests {
         assert_eq!(fts_query("a OR b"), "\"a\"* \"OR\"* \"b\"*");
         assert_eq!(fts_query("say \"hi\""), "\"say\"* \"\"\"hi\"\"\"*");
         assert_eq!(fts_query("star*"), "\"star\"*");
-        assert_eq!(fts_query("-minus NEAR( x )"), "\"-minus\"* \"NEAR(\".* \"x\"* \")\"*");
+        assert_eq!(
+            fts_query("-minus NEAR( x )"),
+            "\"-minus\"* \"NEAR(\".* \"x\"* \")\"*"
+        );
     }
 
     #[test]
@@ -418,7 +435,10 @@ mod tests {
             "the quick Parser handles tokens and parser again",
             &["parser".to_owned()],
         );
-        assert_eq!(marked, "the quick [Parser] handles tokens and [parser] again");
+        assert_eq!(
+            marked,
+            "the quick [Parser] handles tokens and [parser] again"
+        );
         // The earliest match in the text wins, whatever the term order.
         let earliest = like_snippet(
             "alpha first, beta second",
@@ -434,6 +454,9 @@ mod tests {
         assert_eq!(head.chars().count(), 161);
         assert!(head.starts_with('a') && head.ends_with('…'), "{head}");
         // Short no-match content is returned whole, with no ellipsis.
-        assert_eq!(like_snippet("short text", &["zzz".to_owned()]), "short text");
+        assert_eq!(
+            like_snippet("short text", &["zzz".to_owned()]),
+            "short text"
+        );
     }
 }

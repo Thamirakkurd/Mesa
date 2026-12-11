@@ -273,7 +273,10 @@ fn tool_status(call: &ToolCallDelta) -> &'static str {
 #[component]
 fn ToolPill(call: ToolCallDelta) -> Element {
     let status = tool_status(&call);
-    let result = call.result.as_deref().map(|text| first_lines(text, TOOL_RESULT_LINES));
+    let result = call
+        .result
+        .as_deref()
+        .map(|text| first_lines(text, TOOL_RESULT_LINES));
     rsx! {
         details { class: "tool-pill",
             summary { "▸ {call.name} · {status}" }
@@ -416,7 +419,12 @@ mod tests {
         };
         assert_eq!(tool_status(&running), "running");
         let mut done = running.clone();
-        done.result = Some((0..45).map(|n| n.to_string()).collect::<Vec<_>>().join("\n"));
+        done.result = Some(
+            (0..45)
+                .map(|n| n.to_string())
+                .collect::<Vec<_>>()
+                .join("\n"),
+        );
         assert_eq!(tool_status(&done), "ok");
         done.failed = true;
         assert_eq!(tool_status(&done), "failed");

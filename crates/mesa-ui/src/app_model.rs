@@ -12,7 +12,7 @@ use mesa_proto::{
     FileContent, FilesListing, GitHubDeviceFlow, GitHubRepo, GitResult, GroupedHarnessModel,
     HarnessId, HarnessInfo, HarnessLog, LocalLlmStatus, McpServerConfig, McpTestResult,
     MessagePage, MessageStatus, MessageUsage, Notice, PilotStatus, ProjectSummary, ProviderInfo,
-    QuotaSettings, QueuedItemSummary, RestoreReport, RootfsProgress, SearchHit,
+    QueuedItemSummary, QuotaSettings, RestoreReport, RootfsProgress, SearchHit,
     SectionedRunSummary, SectionedSettings, SessionSummary, ShizukuStatus, SkillDetail,
     SkillSummary, StreamDelta, StreamFinished, TableRunStatus, TableRunSummary, TableSeatDelta,
     TableSeatRef, TableStart, TableSynthesis, ThinkingLevel, ToolCallDelta, TurnCheckpointSummary,
@@ -464,9 +464,10 @@ impl AppModel {
     /// re-emit matching the draft is our own save landing, which exits edit
     /// mode. Any other file replaces the draft and exits edit mode.
     pub fn apply_file_content(&mut self, content: FileContent) {
-        let same_file = self.files_file.as_ref().is_some_and(|file| {
-            file.rel == content.rel && file.project_id == content.project_id
-        });
+        let same_file = self
+            .files_file
+            .as_ref()
+            .is_some_and(|file| file.rel == content.rel && file.project_id == content.project_id);
         if self.files_editing && same_file {
             if content.content == self.files_draft {
                 self.files_editing = false;
@@ -1551,10 +1552,7 @@ mod tests {
         model.apply_file_content(file_content("a.rs", "theirs\n", 30));
         assert!(model.files_editing);
         assert_eq!(model.files_draft, "mine\n");
-        assert_eq!(
-            model.files_file.as_ref().expect("file").content,
-            "theirs\n"
-        );
+        assert_eq!(model.files_file.as_ref().expect("file").content, "theirs\n");
 
         // A different file always replaces the draft.
         model.apply_file_content(file_content("b.rs", "other\n", 40));
@@ -1568,7 +1566,10 @@ mod tests {
         let lines: Vec<String> = (0..520).map(|n| format!("line {n}")).collect();
         model.apply_preview_console(lines);
         assert_eq!(model.preview_console.len(), 500);
-        assert_eq!(model.preview_console.first().map(String::as_str), Some("line 20"));
+        assert_eq!(
+            model.preview_console.first().map(String::as_str),
+            Some("line 20")
+        );
         model.apply_preview_console(vec!["line 520".to_owned()]);
         assert_eq!(model.preview_console.len(), 500);
         assert_eq!(
@@ -1630,5 +1631,4 @@ mod tests {
             Some("$0.00 (Free)")
         );
     }
-
 }

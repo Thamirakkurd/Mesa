@@ -286,8 +286,7 @@ pub fn write_file(
     }
     let target = safe_join(root, rel)?;
     if fs::symlink_metadata(&target).is_ok() {
-        let meta =
-            fs::metadata(&target).map_err(|err| format!("cannot write '{rel}': {err}"))?;
+        let meta = fs::metadata(&target).map_err(|err| format!("cannot write '{rel}': {err}"))?;
         if meta.is_dir() {
             return Err(format!("'{rel}' is a directory"));
         }
@@ -373,7 +372,11 @@ mod tests {
 
         let listing = list_dir("p1", root, "", false, &HashMap::new()).expect("list");
         let names: Vec<&str> = listing.entries.iter().map(|e| e.name.as_str()).collect();
-        assert_eq!(names, vec!["Zeta", "alpha.rs", "Beta.rs"], "dirs first, then a-z");
+        assert_eq!(
+            names,
+            vec!["Zeta", "alpha.rs", "Beta.rs"],
+            "dirs first, then a-z"
+        );
 
         let shown = list_dir("p1", root, "", true, &HashMap::new()).expect("list shown");
         let shown_names: Vec<&str> = shown.entries.iter().map(|e| e.name.as_str()).collect();

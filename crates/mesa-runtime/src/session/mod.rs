@@ -36,7 +36,7 @@ use std::sync::Arc;
 
 use mesa_proto::{
     AppearanceMode, CiRun, DevToolInfo, GitHubDeviceFlow, GitHubRepo, GitResult, HarnessId,
-    HarnessInfo, HarnessLog, HarnessModelEntry, McpTestResult, QuotaSettings, QueuedItemSummary,
+    HarnessInfo, HarnessLog, HarnessModelEntry, McpTestResult, QueuedItemSummary, QuotaSettings,
     RootfsProgress, SectionedRunSummary, SectionedSettings, ShizukuStatus, ThinkingLevel,
     TurnCheckpointSummary, UpdateStatus, SHELL_STREAM_ID,
 };
@@ -105,7 +105,10 @@ pub enum SessionCmd {
     },
     /// One `SpeechRecognizer` callback (`partial` | `final` | `error`) from
     /// the host shim via JNI `nativeSpeechEvent`.
-    SpeechEvent { kind: String, text: String },
+    SpeechEvent {
+        kind: String,
+        text: String,
+    },
     Shutdown,
 }
 
@@ -341,7 +344,10 @@ pub(crate) enum AuxEvent {
     /// republish (frame + snapshot so picker gating stays current).
     LocalLlmUpdated(mesa_proto::LocalLlmStatus),
     /// Download progress from the resumable GGUF downloader.
-    LocalLlmProgress { done: u64, total: u64 },
+    LocalLlmProgress {
+        done: u64,
+        total: u64,
+    },
 }
 
 /// Git state captured before one agent turn begins editing files.

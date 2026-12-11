@@ -147,9 +147,7 @@ impl Session {
                 pilot,
                 workspace,
                 guest_cwd,
-                extra_env: crate::git::github_env(
-                    self.shared.provider_key("git_pat").as_deref(),
-                ),
+                extra_env: crate::git::github_env(self.shared.provider_key("git_pat").as_deref()),
             })
             .await;
             let _ = tx.send(AuxEvent::McpTestResult(result));

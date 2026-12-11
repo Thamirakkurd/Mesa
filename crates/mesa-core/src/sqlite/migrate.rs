@@ -437,7 +437,8 @@ mod tests {
              ALTER TABLE messages DROP COLUMN usage_billing;",
         )
         .expect("downgrade to v14 shape");
-        conn.pragma_update(None, "user_version", 14).expect("rewind");
+        conn.pragma_update(None, "user_version", 14)
+            .expect("rewind");
         migrate(&conn).expect("replay v15-v17");
         assert_eq!(user_version(&conn).expect("version"), 17);
         let hits: i64 = conn
@@ -449,13 +450,16 @@ mod tests {
             .expect("fts survives replay");
         assert_eq!(hits, 1);
         let cached: i64 = conn
-            .query_row("SELECT cached_input_tokens FROM messages WHERE id='m1'", [], |row| {
-                row.get(0)
-            })
+            .query_row(
+                "SELECT cached_input_tokens FROM messages WHERE id='m1'",
+                [],
+                |row| row.get(0),
+            )
             .expect("v16 column backfilled");
         assert_eq!(cached, 0);
         // A second replay over the finished file stays a no-op.
-        conn.pragma_update(None, "user_version", 14).expect("rewind again");
+        conn.pragma_update(None, "user_version", 14)
+            .expect("rewind again");
         migrate(&conn).expect("idempotent replay");
         assert_eq!(user_version(&conn).expect("version"), 17);
     }

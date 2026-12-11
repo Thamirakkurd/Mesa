@@ -68,23 +68,86 @@ fn keywords(lang: &str) -> &'static [&'static str] {
             "type", "unsafe", "use", "where", "while",
         ],
         "javascript" | "typescript" => &[
-            "async", "await", "break", "case", "catch", "class", "const", "continue", "default",
-            "delete", "do", "else", "export", "extends", "false", "finally", "for", "from",
-            "function", "if", "import", "in", "instanceof", "let", "new", "null", "of", "return",
-            "switch", "throw", "true", "try", "typeof", "undefined", "var", "void", "while",
+            "async",
+            "await",
+            "break",
+            "case",
+            "catch",
+            "class",
+            "const",
+            "continue",
+            "default",
+            "delete",
+            "do",
+            "else",
+            "export",
+            "extends",
+            "false",
+            "finally",
+            "for",
+            "from",
+            "function",
+            "if",
+            "import",
+            "in",
+            "instanceof",
+            "let",
+            "new",
+            "null",
+            "of",
+            "return",
+            "switch",
+            "throw",
+            "true",
+            "try",
+            "typeof",
+            "undefined",
+            "var",
+            "void",
+            "while",
             "yield",
         ],
         "python" => &[
             "and", "as", "assert", "async", "await", "break", "class", "continue", "def", "del",
-            "elif", "else", "except", "False", "finally", "for", "from", "global", "if",
-            "import", "in", "is", "lambda", "nonlocal", "None", "not", "or", "pass", "raise",
-            "return", "True", "try", "while", "with", "yield",
+            "elif", "else", "except", "False", "finally", "for", "from", "global", "if", "import",
+            "in", "is", "lambda", "nonlocal", "None", "not", "or", "pass", "raise", "return",
+            "True", "try", "while", "with", "yield",
         ],
         "kotlin" => &[
-            "as", "break", "catch", "class", "companion", "constructor", "continue", "data", "do",
-            "else", "false", "finally", "for", "fun", "if", "import", "in", "init", "is", "null",
-            "object", "package", "return", "sealed", "super", "this", "throw", "true", "try",
-            "typealias", "val", "var", "when", "while",
+            "as",
+            "break",
+            "catch",
+            "class",
+            "companion",
+            "constructor",
+            "continue",
+            "data",
+            "do",
+            "else",
+            "false",
+            "finally",
+            "for",
+            "fun",
+            "if",
+            "import",
+            "in",
+            "init",
+            "is",
+            "null",
+            "object",
+            "package",
+            "return",
+            "sealed",
+            "super",
+            "this",
+            "throw",
+            "true",
+            "try",
+            "typealias",
+            "val",
+            "var",
+            "when",
+            "while",
         ],
         "shell" => &[
             "case", "do", "done", "elif", "else", "esac", "fi", "for", "function", "if", "in",
@@ -112,14 +175,51 @@ fn push_tok(toks: &mut Vec<Tok>, kind: TokKind, text: &str) {
     });
 }
 
+/// End index (exclusive) of the comment starting at `i`, if any: `//` line
+/// comments, `/* */` blocks and HTML comments for their languages, and `#`
+/// line comments for hash-comment languages.
+fn comment_end(chars: &[char], i: usize, lang: &str) -> Option<usize> {
+    let line_end = |from: usize| {
+        let mut end = from;
+        while end < chars.len() && chars[end] != '\n' {
+            end += 1;
+        }
+        end
+    };
+    let slash_comments = matches!(lang, "rust" | "javascript" | "typescript" | "kotlin");
+    if slash_comments && starts_with(chars, i, "//") {
+        return Some(line_end(i));
+    }
+    let block_comments = matches!(
+        lang,
+        "rust" | "javascript" | "typescript" | "kotlin" | "css"
+    );
+    if block_comments && starts_with(chars, i, "/*") {
+        let mut end = i + 2;
+        while end < chars.len() && !starts_with(chars, end, "*/") {
+            end += 1;
+        }
+        return Some((end + 2).min(chars.len()));
+    }
+    if lang == "html" && starts_with(chars, i, "<!--") {
+        let mut end = i + 4;
+        while end < chars.len() && !starts_with(chars, end, "-->") {
+            end += 1;
+        }
+        return Some((end + 3).min(chars.len()));
+    }
+    let hash_comments = matches!(lang, "python" | "shell" | "toml");
+    if hash_comments && chars[i] == '#' {
+        return Some(line_end(i));
+    }
+    None
+}
+
 /// Tokenize `source` for `lang` (see [`lang_for_path`]). The token texts
 /// always concatenate back to `source` exactly.
 pub fn tokenize(source: &str, lang: &str) -> Vec<Tok> {
     let chars: Vec<char> = source.chars().collect();
     let words = keywords(lang);
-    let slash_comments = matches!(lang, "rust" | "javascript" | "typescript" | "kotlin");
-    let hash_comments = matches!(lang, "python" | "shell" | "toml");
-    let block_comments = matches!(lang, "rust" | "javascript" | "typescript" | "kotlin" | "css");
     let mut toks: Vec<Tok> = Vec::new();
     let mut i = 0;
     while i < chars.len() {
@@ -135,40 +235,9 @@ pub fn tokenize(source: &str, lang: &str) -> Vec<Tok> {
             continue;
         }
         // Comments.
-        if slash_comments && starts_with(&chars, i, "//") {
-            let start = i;
-            while i < chars.len() && chars[i] != '\n' {
-                i += 1;
-            }
-            push_tok(&mut toks, TokKind::Comment, &slice(&chars, start, i));
-            continue;
-        }
-        if block_comments && starts_with(&chars, i, "/*") {
-            let start = i;
-            i += 2;
-            while i < chars.len() && !starts_with(&chars, i, "*/") {
-                i += 1;
-            }
-            i = (i + 2).min(chars.len());
-            push_tok(&mut toks, TokKind::Comment, &slice(&chars, start, i));
-            continue;
-        }
-        if lang == "html" && starts_with(&chars, i, "<!--") {
-            let start = i;
-            i += 4;
-            while i < chars.len() && !starts_with(&chars, i, "-->") {
-                i += 1;
-            }
-            i = (i + 3).min(chars.len());
-            push_tok(&mut toks, TokKind::Comment, &slice(&chars, start, i));
-            continue;
-        }
-        if hash_comments && ch == '#' {
-            let start = i;
-            while i < chars.len() && chars[i] != '\n' {
-                i += 1;
-            }
-            push_tok(&mut toks, TokKind::Comment, &slice(&chars, start, i));
+        if let Some(end) = comment_end(&chars, i, lang) {
+            push_tok(&mut toks, TokKind::Comment, &slice(&chars, i, end));
+            i = end;
             continue;
         }
         // Strings (single quotes are plain in json/markdown prose).
@@ -191,7 +260,11 @@ pub fn tokenize(source: &str, lang: &str) -> Vec<Tok> {
                 }
                 i += 1;
             }
-            push_tok(&mut toks, TokKind::Str, &slice(&chars, start, i.min(chars.len())));
+            push_tok(
+                &mut toks,
+                TokKind::Str,
+                &slice(&chars, start, i.min(chars.len())),
+            );
             continue;
         }
         // Numbers.
@@ -256,8 +329,7 @@ fn string_quote(lang: &str, chars: &[char], i: usize) -> Option<char> {
                 return None;
             }
             if lang == "rust" {
-                let is_char = (chars.get(i + 2) == Some(& '\'')
-                    && chars.get(i + 1) != Some(&'\''))
+                let is_char = (chars.get(i + 2) == Some(&'\'') && chars.get(i + 1) != Some(&'\''))
                     || (chars.get(i + 1) == Some(&'\\') && chars.get(i + 3) == Some(&'\''));
                 if !is_char {
                     return None;
@@ -265,7 +337,11 @@ fn string_quote(lang: &str, chars: &[char], i: usize) -> Option<char> {
             }
             Some('\'')
         }
-        '`' if matches!(lang, "javascript" | "typescript" | "kotlin" | "markdown" | "shell") => {
+        '`' if matches!(
+            lang,
+            "javascript" | "typescript" | "kotlin" | "markdown" | "shell"
+        ) =>
+        {
             Some('`')
         }
         _ => None,
@@ -316,10 +392,7 @@ pub fn CodeView(app: Signal<AppModel>) -> Element {
     };
     let editing = snapshot.files_editing;
     let draft = snapshot.files_draft.clone();
-    let notice = snapshot
-        .notice
-        .clone()
-        .filter(|note| note.scope == "files");
+    let notice = snapshot.notice.clone().filter(|note| note.scope == "files");
     drop(snapshot);
 
     let query = search.read().trim().to_lowercase();
@@ -547,7 +620,8 @@ mod tests {
         let joined: String = toks.iter().map(|tok| tok.text.as_str()).collect();
         assert_eq!(joined, source);
         let has = |kind: TokKind, text: &str| {
-            toks.iter().any(|tok| tok.kind == kind && tok.text.contains(text))
+            toks.iter()
+                .any(|tok| tok.kind == kind && tok.text.contains(text))
         };
         assert!(has(TokKind::Keyword, "fn"), "{toks:?}");
         assert!(has(TokKind::Keyword, "let"), "{toks:?}");
@@ -559,21 +633,34 @@ mod tests {
     #[test]
     fn tokenizer_covers_python_html_and_markdown() {
         let py = tokenize("def f(): # note\n    return 'x'\n", "python");
-        assert!(py.iter().any(|t| t.kind == TokKind::Keyword && t.text == "def"));
-        assert!(py.iter().any(|t| t.kind == TokKind::Comment && t.text.contains("# note")));
+        assert!(py
+            .iter()
+            .any(|t| t.kind == TokKind::Keyword && t.text == "def"));
+        assert!(py
+            .iter()
+            .any(|t| t.kind == TokKind::Comment && t.text.contains("# note")));
         assert!(py.iter().any(|t| t.kind == TokKind::Str && t.text == "'x'"));
 
         let html = tokenize("<!-- c --><p title=\"t\">1</p>", "html");
         assert!(html.iter().any(|t| t.kind == TokKind::Comment));
-        assert!(html.iter().any(|t| t.kind == TokKind::Str && t.text == "\"t\""));
+        assert!(html
+            .iter()
+            .any(|t| t.kind == TokKind::Str && t.text == "\"t\""));
 
         let md = tokenize("# Title\nbody `code`\n", "markdown");
-        assert!(md.iter().any(|t| t.kind == TokKind::Keyword && t.text == "# Title"));
-        assert!(md.iter().any(|t| t.kind == TokKind::Str && t.text == "`code`"));
+        assert!(md
+            .iter()
+            .any(|t| t.kind == TokKind::Keyword && t.text == "# Title"));
+        assert!(md
+            .iter()
+            .any(|t| t.kind == TokKind::Str && t.text == "`code`"));
 
         // Rust lifetimes are not strings.
         let lifetimes = tokenize("fn f(x: &'static str) {}", "rust");
-        assert!(!lifetimes.iter().any(|t| t.kind == TokKind::Str), "{lifetimes:?}");
+        assert!(
+            !lifetimes.iter().any(|t| t.kind == TokKind::Str),
+            "{lifetimes:?}"
+        );
         let joined: String = lifetimes.iter().map(|t| t.text.as_str()).collect();
         assert_eq!(joined, "fn f(x: &'static str) {}");
     }

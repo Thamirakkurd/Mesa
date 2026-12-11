@@ -300,9 +300,8 @@ pub extern "system" fn Java_com_thamir_mesa_MesaNative_nativeSpeechEvent(
     kind: JString<'_>,
     text: JString<'_>,
 ) {
-    let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
-        speech_event(&mut env, &kind, &text)
-    }));
+    let result =
+        std::panic::catch_unwind(AssertUnwindSafe(|| speech_event(&mut env, &kind, &text)));
     match result {
         Ok(Ok(())) => {}
         Ok(Err(err)) => log::error!("nativeSpeechEvent failed: {err}"),
@@ -316,8 +315,7 @@ pub extern "system" fn Java_com_thamir_mesa_MesaNative_nativePreviewConsole(
     _class: JClass<'_>,
     lines: JString<'_>,
 ) {
-    let result =
-        std::panic::catch_unwind(AssertUnwindSafe(|| preview_console(&mut env, &lines)));
+    let result = std::panic::catch_unwind(AssertUnwindSafe(|| preview_console(&mut env, &lines)));
     match result {
         Ok(Ok(())) => {}
         Ok(Err(err)) => log::error!("nativePreviewConsole failed: {err}"),

@@ -871,7 +871,12 @@ mod tests {
     async fn default_stdin_is_unsupported_and_timeout_delegates_to_run_shell() {
         let cancel = CancellationToken::new();
         let err = IdRunner
-            .run_shell_stdin("cat", b"bytes".to_vec(), std::time::Duration::from_secs(5), &cancel)
+            .run_shell_stdin(
+                "cat",
+                b"bytes".to_vec(),
+                std::time::Duration::from_secs(5),
+                &cancel,
+            )
             .await
             .expect_err("stdin unsupported by default");
         assert_eq!(err, "stdin unsupported");

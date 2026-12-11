@@ -627,8 +627,7 @@ impl Session {
             // metadata, stored under the `local_llm_settings` meta key.
             // The snapshot synthesizes the provider row from the models.
             self.local_llm_settings.model =
-                crate::local_llm::models::sanitize_model_name(&default_model)
-                    .unwrap_or_default();
+                crate::local_llm::models::sanitize_model_name(&default_model).unwrap_or_default();
             self.persist_local_llm_settings();
             return;
         }

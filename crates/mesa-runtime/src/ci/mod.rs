@@ -443,7 +443,10 @@ mod tests {
         assert!(!is_terminal(&running));
         assert!(is_terminal(&done));
         let runs = vec![running, done];
-        assert_eq!(find_run(&runs, "2").map(|found| found.id.as_str()), Some("2"));
+        assert_eq!(
+            find_run(&runs, "2").map(|found| found.id.as_str()),
+            Some("2")
+        );
         assert_eq!(find_run(&runs, "missing"), None);
     }
 

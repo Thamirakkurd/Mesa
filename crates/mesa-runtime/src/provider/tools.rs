@@ -1098,7 +1098,14 @@ mod tests {
         let read_names = names(&tool_schemas(&set, Dialect::Anthropic), Dialect::Anthropic);
         assert_eq!(
             read_names,
-            vec!["list_dir", "read_file", "grep_search", "alpha", "mid", "zeta"]
+            vec![
+                "list_dir",
+                "read_file",
+                "grep_search",
+                "alpha",
+                "mid",
+                "zeta"
+            ]
         );
     }
 

@@ -47,10 +47,8 @@ pub const LLAMA_ARCHIVE_SHA256: &str =
     "f22e51f23f1882ca67791d719f06ced7ab0b8aae4eaf0834fd37b04d742d738b";
 
 /// Guest paths of the `llama-server` binary (apt, then pinned download).
-pub const BINARY_GUEST_PATHS: [&str; 2] = [
-    "/usr/bin/llama-server",
-    "/root/.local/bin/llama-server",
-];
+pub const BINARY_GUEST_PATHS: [&str; 2] =
+    ["/usr/bin/llama-server", "/root/.local/bin/llama-server"];
 
 /// Normalize a requested context size to one of [`ALLOWED_CTX`].
 pub fn normalize_ctx(ctx: u32) -> u32 {
@@ -278,7 +276,9 @@ impl LocalLlmService {
         self.stop_child().await;
         let model_guest_path = guest_model_path(&request.model_file);
         let mut child = spawn_server(&request.launcher, &model_guest_path, ctx, threads)?;
-        let pid = child.id().ok_or_else(|| "llama-server has no pid".to_owned())? as i32;
+        let pid = child
+            .id()
+            .ok_or_else(|| "llama-server has no pid".to_owned())? as i32;
         if let Some(stderr) = child.stderr.take() {
             spawn_stderr_drain(stderr, Arc::clone(&self.state));
         }
@@ -460,8 +460,8 @@ impl LocalLlmEnsure {
 #[cfg(test)]
 mod tests {
     use super::{
-        normalize_ctx, normalize_threads, parse_rss_mb, server_args, should_idle_stop,
-        HEALTH_URL, INSTALL_SENTINEL,
+        normalize_ctx, normalize_threads, parse_rss_mb, server_args, should_idle_stop, HEALTH_URL,
+        INSTALL_SENTINEL,
     };
 
     #[test]

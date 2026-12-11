@@ -538,9 +538,11 @@ fn trace_round_trips_through_finalize_and_load() {
     // The column itself holds the compact iteration JSON verbatim.
     let conn = rusqlite::Connection::open(&path).unwrap();
     let raw: String = conn
-        .query_row("SELECT tool_trace FROM messages WHERE id='m-trace'", [], |row| {
-            row.get(0)
-        })
+        .query_row(
+            "SELECT tool_trace FROM messages WHERE id='m-trace'",
+            [],
+            |row| row.get(0),
+        )
         .unwrap();
     assert_eq!(raw, trace_json);
     let parsed: Vec<mesa_proto::ToolTraceIteration> = serde_json::from_str(&raw).unwrap();
@@ -561,10 +563,8 @@ fn v14_database_migrates_to_v15_and_keeps_rows() {
     {
         // Rewind the file to the genuine V14 shape: no trace column.
         let conn = rusqlite::Connection::open(&path).unwrap();
-        conn.execute_batch(
-            "ALTER TABLE messages DROP COLUMN tool_trace; PRAGMA user_version=14;",
-        )
-        .unwrap();
+        conn.execute_batch("ALTER TABLE messages DROP COLUMN tool_trace; PRAGMA user_version=14;")
+            .unwrap();
     }
     let mut store = SqliteStore::open(&path).unwrap();
     assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
@@ -679,7 +679,9 @@ fn schema_is_v17_and_search_tracks_updates_and_deletes() {
     let mut store = SqliteStore::open_in_memory().unwrap();
     assert_eq!(SCHEMA_VERSION, 17);
     assert_eq!(store.schema_version().unwrap(), 17);
-    store.create_session(&hist_session("s-search", "Parser work", 10)).unwrap();
+    store
+        .create_session(&hist_session("s-search", "Parser work", 10))
+        .unwrap();
     store
         .insert_message(&hist_message(
             "m-search-1",
@@ -723,12 +725,36 @@ fn fork_copies_turns_up_to_target_with_checkpoint() {
     use mesa_core::{MessageRole, TurnCheckpointSummary};
 
     let mut store = SqliteStore::open_in_memory().unwrap();
-    store.create_session(&hist_session("s-fork", "Branch me", 10)).unwrap();
-    store.insert_message(&hist_message("m-f1", "s-fork", MessageRole::User, "first", 11)).unwrap();
     store
-        .insert_message(&hist_message("m-f2", "s-fork", MessageRole::Assistant, "second", 12))
+        .create_session(&hist_session("s-fork", "Branch me", 10))
         .unwrap();
-    store.insert_message(&hist_message("m-f3", "s-fork", MessageRole::User, "third", 13)).unwrap();
+    store
+        .insert_message(&hist_message(
+            "m-f1",
+            "s-fork",
+            MessageRole::User,
+            "first",
+            11,
+        ))
+        .unwrap();
+    store
+        .insert_message(&hist_message(
+            "m-f2",
+            "s-fork",
+            MessageRole::Assistant,
+            "second",
+            12,
+        ))
+        .unwrap();
+    store
+        .insert_message(&hist_message(
+            "m-f3",
+            "s-fork",
+            MessageRole::User,
+            "third",
+            13,
+        ))
+        .unwrap();
     store
         .upsert_checkpoint(
             &TurnCheckpointSummary {
@@ -766,7 +792,10 @@ fn fork_copies_turns_up_to_target_with_checkpoint() {
         .expect("checkpoint copied");
     assert_eq!(copied.auto_commit_sha, "abc123");
     assert_eq!(copied.files_changed, 2);
-    let original = store.get_checkpoint("m-f2").unwrap().expect("original kept");
+    let original = store
+        .get_checkpoint("m-f2")
+        .unwrap()
+        .expect("original kept");
     assert_eq!(original.session_id, "s-fork");
     // The original session still holds all three turns.
     assert_eq!(store.all_messages("s-fork").unwrap().len(), 3);
@@ -784,9 +813,17 @@ fn usage_events_rollup_and_message_usage_round_trip() {
     };
 
     let mut store = SqliteStore::open_in_memory().unwrap();
-    store.create_session(&hist_session("s-usage", "Metered", 10)).unwrap();
     store
-        .insert_message(&hist_message("m-u1", "s-usage", MessageRole::Assistant, "hi", 11))
+        .create_session(&hist_session("s-usage", "Metered", 10))
+        .unwrap();
+    store
+        .insert_message(&hist_message(
+            "m-u1",
+            "s-usage",
+            MessageRole::Assistant,
+            "hi",
+            11,
+        ))
         .unwrap();
     // Finalize persists the denormalized footer columns.
     store
@@ -821,9 +858,23 @@ fn usage_events_rollup_and_message_usage_round_trip() {
     let day = 86_400_000_u64;
     let now = 100 * day + 3_600_000;
     for (message_id, at_ms, cost, provider, harness, billing) in [
-        ("m-u1", now - 1_000, 6150, "anthropic", "api", Billing::Metered),
+        (
+            "m-u1",
+            now - 1_000,
+            6150,
+            "anthropic",
+            "api",
+            Billing::Metered,
+        ),
         ("m-u2", now - day, 100, "openai", "api", Billing::Metered),
-        ("m-u3", now - 9 * day, 0, "cli-agy", "agy", Billing::Subscription),
+        (
+            "m-u3",
+            now - 9 * day,
+            0,
+            "cli-agy",
+            "agy",
+            Billing::Subscription,
+        ),
     ] {
         store
             .record_usage(&UsageEvent {
@@ -865,12 +916,26 @@ fn export_data_feeds_markdown_export() {
     use mesa_core::MessageRole;
 
     let mut store = SqliteStore::open_in_memory().unwrap();
-    store.create_session(&hist_session("s-exp", "Export Me!", 10)).unwrap();
     store
-        .insert_message(&hist_message("m-e1", "s-exp", MessageRole::User, "question", 11))
+        .create_session(&hist_session("s-exp", "Export Me!", 10))
         .unwrap();
     store
-        .insert_message(&hist_message("m-e2", "s-exp", MessageRole::Assistant, "answer", 12))
+        .insert_message(&hist_message(
+            "m-e1",
+            "s-exp",
+            MessageRole::User,
+            "question",
+            11,
+        ))
+        .unwrap();
+    store
+        .insert_message(&hist_message(
+            "m-e2",
+            "s-exp",
+            MessageRole::Assistant,
+            "answer",
+            12,
+        ))
         .unwrap();
     let data = store.export_data("s-exp").unwrap().expect("export data");
     let markdown = mesa_core::export_markdown(

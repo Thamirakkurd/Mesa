@@ -25,8 +25,8 @@ use crate::config::GEN_IDLE_TIMEOUT;
 use crate::local_llm::LocalLlmEnsure;
 use crate::pilot::PilotService;
 use crate::provider::tool_loop::{
-    append_tool_turns, execute_tool_calls, loop_verdict, separator_for,
-    should_retry_without_tools, LoopVerdict,
+    append_tool_turns, execute_tool_calls, loop_verdict, separator_for, should_retry_without_tools,
+    LoopVerdict,
 };
 use crate::provider::{
     apply_gateway_headers, compact_history, pump_sse, resolve_adapter, GenerationRequest,
@@ -131,7 +131,9 @@ pub async fn run_generation(job: GenerationJob) {
             )
             .await
         }
-        Err(err) => Err(Failure::Error(format!("Local model failed to start: {err}"))),
+        Err(err) => Err(Failure::Error(format!(
+            "Local model failed to start: {err}"
+        ))),
     };
     let (status, error_text) = match result {
         Ok(()) => (MessageStatus::Complete, None),
@@ -360,9 +362,12 @@ async fn stream_turn(
                 output_tokens,
                 cached_input_tokens,
                 thinking_tokens,
-            } => collected
-                .usage
-                .merge(input_tokens, output_tokens, cached_input_tokens, thinking_tokens),
+            } => collected.usage.merge(
+                input_tokens,
+                output_tokens,
+                cached_input_tokens,
+                thinking_tokens,
+            ),
             StreamEvent::Text(text) => {
                 let text = if prefix_pending {
                     prefix_pending = false;

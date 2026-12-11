@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use mesa_proto::{UsageBucket, UsageBreakdown, UsageSummary};
+use mesa_proto::{UsageBreakdown, UsageBucket, UsageSummary};
 use rusqlite::{params, OptionalExtension, TransactionBehavior};
 
 use crate::conversation::{MessageUsage, UsageEvent};
@@ -154,16 +154,7 @@ impl SqliteStore {
         &self,
         message_id: &str,
     ) -> Result<Option<MessageUsage>, StoreError> {
-        let row: Option<(
-            String,
-            Option<i64>,
-            i64,
-            Option<i64>,
-            i64,
-            i64,
-            i64,
-            String,
-        )> = self
+        let row: Option<(String, Option<i64>, i64, Option<i64>, i64, i64, i64, String)> = self
             .conn
             .query_row(SELECT_MESSAGE_USAGE, params![message_id], |row| {
                 Ok((

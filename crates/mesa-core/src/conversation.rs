@@ -11,9 +11,9 @@ pub use mesa_proto::{
     AppearanceMode, ChatMessage, HarnessModelEntry, McpEnvEntry, McpServerConfig, McpTestResult,
     McpTransport, MessageRole, MessageStatus, MessageUsage, ProjectSummary, ProviderConfig,
     SearchHit, SectionSummary, SectionedRunSummary, SectionedSettings, SessionSummary,
-    TableRunStatus, TableRunSummary, TableSeatRef, TableSeatStatus, TableSeatSummary, ThinkingLevel,
-    ToolCallDelta, ToolTraceCall, ToolTraceIteration, ToolTraceResult, TurnCheckpointSummary,
-    UsageBucket, UsageSummary,
+    TableRunStatus, TableRunSummary, TableSeatRef, TableSeatStatus, TableSeatSummary,
+    ThinkingLevel, ToolCallDelta, ToolTraceCall, ToolTraceIteration, ToolTraceResult,
+    TurnCheckpointSummary, UsageBucket, UsageSummary,
 };
 
 use crate::error::StoreError;

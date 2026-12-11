@@ -108,9 +108,7 @@ impl Session {
             // Global Orchestrator safety switch: forces plan-equivalent flags.
             read_only: self.sectioned_settings.enabled && self.sectioned_settings.read_only,
             resume,
-            extra_env: crate::git::github_env(
-                self.shared.provider_key("git_pat").as_deref(),
-            ),
+            extra_env: crate::git::github_env(self.shared.provider_key("git_pat").as_deref()),
         };
         tokio::spawn(harness::run(run));
     }

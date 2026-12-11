@@ -10,7 +10,7 @@ use crate::conversation::{
     AppSnapshot, AppearanceMode, AttachmentSummary, BackupFile, ChatMessage, CiStatus, DevToolInfo,
     FileContent, FilesListing, GitHubDeviceFlow, GitHubRepo, GitOp, GitResult, HarnessId,
     HarnessLog, HarnessOp, LocalLlmStatus, McpServerConfig, McpTestResult, MessagePage,
-    MessageUsage, Notice, QuotaSettings, QueuedItemSummary, RestoreReport, RootfsProgress,
+    MessageUsage, Notice, QueuedItemSummary, QuotaSettings, RestoreReport, RootfsProgress,
     SearchHit, SectionSummary, SectionedRunSummary, SectionedSettings, ShizukuStatus, SkillDetail,
     StreamDelta, StreamFinished, TableHandoff, TableRunSummary, TableSeatDelta, TableStart,
     TableSynthesis, ThinkingLevel, TurnCheckpointSummary, TurnDiff, UpdateStatus, UsageSummary,
@@ -444,7 +444,9 @@ pub enum ClientBody {
     },
     /// Persist Quota Saver controls; the daemon clamps and replays them as
     /// [`AppSnapshot::quota_settings`]. Non-secret by construction.
-    SetQuotaSettings { settings: QuotaSettings },
+    SetQuotaSettings {
+        settings: QuotaSettings,
+    },
     /// List one project directory for the Files tab (`rel` is project-relative,
     /// `""` for the root); answered with [`DaemonBody::FilesListing`].
     ListDir {
@@ -454,7 +456,10 @@ pub enum ClientBody {
     },
     /// Read one project file for the code viewer; answered with
     /// [`DaemonBody::FileContent`] (binary/too-large files flagged, not sent).
-    ReadFile { project_id: String, rel: String },
+    ReadFile {
+        project_id: String,
+        rel: String,
+    },
     /// Quick Edit save; the daemon rejects the write when the on-disk mtime
     /// no longer matches `expected_mtime_ns` (read via [`DaemonBody::FileContent`]).
     WriteFile {
@@ -467,17 +472,24 @@ pub enum ClientBody {
     /// answered with [`DaemonBody::LocalPorts`].
     ListLocalPorts,
     /// Open the local preview WebView for a validated loopback `url`.
-    OpenPreview { url: String, desktop: bool },
+    OpenPreview {
+        url: String,
+        desktop: bool,
+    },
     /// Start voice-to-prompt listening; `lang` is a BCP-47 tag or `None`
     /// for the device default. Answered by streamed
     /// [`DaemonBody::VoiceTranscript`] frames.
-    StartVoice { lang: Option<String> },
+    StartVoice {
+        lang: Option<String>,
+    },
     /// Stop voice-to-prompt listening/recording.
     StopVoice,
     /// Persist the voice engine selection (`speech` or `whisper`); the
     /// daemon normalizes it and replays it as
     /// [`AppSnapshot::voice_engine`].
-    SetVoiceEngine { engine: String },
+    SetVoiceEngine {
+        engine: String,
+    },
     /// Install the `llama-server` binary in the Ubuntu guest (apt first,
     /// pinned download fallback). Nothing is bundled into the APK.
     LocalLlmInstall,
@@ -496,25 +508,37 @@ pub enum ClientBody {
     LocalLlmImport,
     /// Download a GGUF model from a validated Hugging Face `resolve` URL
     /// with resumable progress frames.
-    LocalLlmDownload { url: String },
+    LocalLlmDownload {
+        url: String,
+    },
     /// Delete one installed model file by name.
-    LocalLlmDelete { name: String },
+    LocalLlmDelete {
+        name: String,
+    },
     /// Re-scan the guest install/models and republish the status.
     LocalLlmRefresh,
     /// Full-text search across every session's messages; answered with
     /// [`DaemonBody::SearchResults`] (FTS5 when available, `LIKE` otherwise).
-    SearchSessions { q: String },
+    SearchSessions {
+        q: String,
+    },
     /// Clone the conversation up to `message_id` into a new branch session
     /// (`"<title> (fork)"`); the daemon selects the fork and snapshots.
-    ForkSession { message_id: String },
+    ForkSession {
+        message_id: String,
+    },
     /// Export one session as Markdown: the daemon writes
     /// `<cache>/exports/<slug>.md`, hands it to the `export_file` host
     /// action and answers with [`DaemonBody::SessionExported`].
-    ExportSession { session_id: String },
+    ExportSession {
+        session_id: String,
+    },
     /// Ask for a fresh Usage & Quota summary (today / 7-day / total, USD).
     RequestUsageSummary,
     /// Toggle the per-turn token/cost footer (persisted in `app_meta`).
-    SetUsageFooter { enabled: bool },
+    SetUsageFooter {
+        enabled: bool,
+    },
 }
 
 /// Host-side actions that require the Kotlin shell rather than the daemon.
@@ -627,7 +651,9 @@ pub enum DaemonBody {
     /// Listening loopback ports detected host-side for the preview sheet.
     LocalPorts(Vec<u16>),
     /// Preview WebView console lines, streamed from the host shim in order.
-    PreviewConsole { lines: Vec<String> },
+    PreviewConsole {
+        lines: Vec<String>,
+    },
     /// Voice-to-prompt relay: interim (`partial`) or final transcript text,
     /// or a non-empty `error` while listening stopped. The UI appends a
     /// final `text` to the composer draft without clearing existing text.

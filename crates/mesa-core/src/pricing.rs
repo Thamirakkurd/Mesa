@@ -81,31 +81,185 @@ pub fn billing_for(provider_id: &str, harness: &str, model_id: &str) -> Billing 
 /// price at zero in the fallback card.
 pub const DEFAULT_RATES: &[(&str, RateCard)] = &[
     // Anthropic
-    ("claude-haiku", RateCard { input: 1_000_000, cached_input: 100_000, output: 5_000_000 }),
-    ("claude-opus", RateCard { input: 15_000_000, cached_input: 1_500_000, output: 75_000_000 }),
-    ("claude-sonnet", RateCard { input: 3_000_000, cached_input: 300_000, output: 15_000_000 }),
-    ("claude-3-5-sonnet", RateCard { input: 3_000_000, cached_input: 300_000, output: 15_000_000 }),
-    ("claude-3-5-haiku", RateCard { input: 1_000_000, cached_input: 100_000, output: 5_000_000 }),
-    ("claude-3-opus", RateCard { input: 15_000_000, cached_input: 1_500_000, output: 75_000_000 }),
-    ("claude", RateCard { input: 3_000_000, cached_input: 300_000, output: 15_000_000 }),
+    (
+        "claude-haiku",
+        RateCard {
+            input: 1_000_000,
+            cached_input: 100_000,
+            output: 5_000_000,
+        },
+    ),
+    (
+        "claude-opus",
+        RateCard {
+            input: 15_000_000,
+            cached_input: 1_500_000,
+            output: 75_000_000,
+        },
+    ),
+    (
+        "claude-sonnet",
+        RateCard {
+            input: 3_000_000,
+            cached_input: 300_000,
+            output: 15_000_000,
+        },
+    ),
+    (
+        "claude-3-5-sonnet",
+        RateCard {
+            input: 3_000_000,
+            cached_input: 300_000,
+            output: 15_000_000,
+        },
+    ),
+    (
+        "claude-3-5-haiku",
+        RateCard {
+            input: 1_000_000,
+            cached_input: 100_000,
+            output: 5_000_000,
+        },
+    ),
+    (
+        "claude-3-opus",
+        RateCard {
+            input: 15_000_000,
+            cached_input: 1_500_000,
+            output: 75_000_000,
+        },
+    ),
+    (
+        "claude",
+        RateCard {
+            input: 3_000_000,
+            cached_input: 300_000,
+            output: 15_000_000,
+        },
+    ),
     // OpenAI
-    ("gpt-4o-mini", RateCard { input: 150_000, cached_input: 75_000, output: 600_000 }),
-    ("gpt-4o", RateCard { input: 2_500_000, cached_input: 1_250_000, output: 10_000_000 }),
-    ("gpt-5", RateCard { input: 1_250_000, cached_input: 125_000, output: 10_000_000 }),
-    ("gpt-4.1-mini", RateCard { input: 400_000, cached_input: 100_000, output: 1_600_000 }),
-    ("gpt-4.1", RateCard { input: 2_000_000, cached_input: 500_000, output: 8_000_000 }),
-    ("o4-", RateCard { input: 1_100_000, cached_input: 275_000, output: 4_400_000 }),
-    ("o3-", RateCard { input: 2_000_000, cached_input: 500_000, output: 8_000_000 }),
-    ("o1-", RateCard { input: 15_000_000, cached_input: 7_500_000, output: 60_000_000 }),
+    (
+        "gpt-4o-mini",
+        RateCard {
+            input: 150_000,
+            cached_input: 75_000,
+            output: 600_000,
+        },
+    ),
+    (
+        "gpt-4o",
+        RateCard {
+            input: 2_500_000,
+            cached_input: 1_250_000,
+            output: 10_000_000,
+        },
+    ),
+    (
+        "gpt-5",
+        RateCard {
+            input: 1_250_000,
+            cached_input: 125_000,
+            output: 10_000_000,
+        },
+    ),
+    (
+        "gpt-4.1-mini",
+        RateCard {
+            input: 400_000,
+            cached_input: 100_000,
+            output: 1_600_000,
+        },
+    ),
+    (
+        "gpt-4.1",
+        RateCard {
+            input: 2_000_000,
+            cached_input: 500_000,
+            output: 8_000_000,
+        },
+    ),
+    (
+        "o4-",
+        RateCard {
+            input: 1_100_000,
+            cached_input: 275_000,
+            output: 4_400_000,
+        },
+    ),
+    (
+        "o3-",
+        RateCard {
+            input: 2_000_000,
+            cached_input: 500_000,
+            output: 8_000_000,
+        },
+    ),
+    (
+        "o1-",
+        RateCard {
+            input: 15_000_000,
+            cached_input: 7_500_000,
+            output: 60_000_000,
+        },
+    ),
     // Google Gemini
-    ("gemini-2.5-pro", RateCard { input: 1_250_000, cached_input: 315_000, output: 10_000_000 }),
-    ("gemini-2.5-flash", RateCard { input: 300_000, cached_input: 30_000, output: 2_500_000 }),
-    ("gemini-2.0-flash", RateCard { input: 100_000, cached_input: 25_000, output: 400_000 }),
-    ("gemini-1.5-pro", RateCard { input: 1_250_000, cached_input: 315_000, output: 5_000_000 }),
-    ("gemini-1.5-flash", RateCard { input: 75_000, cached_input: 19_000, output: 300_000 }),
-    ("gemini", RateCard { input: 300_000, cached_input: 30_000, output: 2_500_000 }),
+    (
+        "gemini-2.5-pro",
+        RateCard {
+            input: 1_250_000,
+            cached_input: 315_000,
+            output: 10_000_000,
+        },
+    ),
+    (
+        "gemini-2.5-flash",
+        RateCard {
+            input: 300_000,
+            cached_input: 30_000,
+            output: 2_500_000,
+        },
+    ),
+    (
+        "gemini-2.0-flash",
+        RateCard {
+            input: 100_000,
+            cached_input: 25_000,
+            output: 400_000,
+        },
+    ),
+    (
+        "gemini-1.5-pro",
+        RateCard {
+            input: 1_250_000,
+            cached_input: 315_000,
+            output: 5_000_000,
+        },
+    ),
+    (
+        "gemini-1.5-flash",
+        RateCard {
+            input: 75_000,
+            cached_input: 19_000,
+            output: 300_000,
+        },
+    ),
+    (
+        "gemini",
+        RateCard {
+            input: 300_000,
+            cached_input: 30_000,
+            output: 2_500_000,
+        },
+    ),
     // DeepSeek / other OpenAI-compatible gateways
-    ("deepseek", RateCard { input: 270_000, cached_input: 70_000, output: 1_100_000 }),
+    (
+        "deepseek",
+        RateCard {
+            input: 270_000,
+            cached_input: 70_000,
+            output: 1_100_000,
+        },
+    ),
 ];
 
 /// Parse one `pricing_overrides` JSON object into prefix/rate pairs.
@@ -126,7 +280,11 @@ fn parse_overrides(overrides_json: &str) -> Vec<(String, RateCard)> {
         if let Some([input, cached_input, output]) = numbers.as_deref() {
             let prefix = prefix.trim().to_ascii_lowercase();
             if !prefix.is_empty() {
-                let card = RateCard { input, cached_input, output };
+                let card = RateCard {
+                    input,
+                    cached_input,
+                    output,
+                };
                 pairs.push((prefix, card));
             }
         }
@@ -191,7 +349,11 @@ mod tests {
 
     #[test]
     fn cost_micro_prices_cached_subset_at_cached_rate() {
-        let card = RateCard { input: 3_000_000, cached_input: 300_000, output: 15_000_000 };
+        let card = RateCard {
+            input: 3_000_000,
+            cached_input: 300_000,
+            output: 15_000_000,
+        };
         // 1000 uncached in ($3/1M) + 500 cached ($0.30/1M) + 200 out ($15/1M).
         assert_eq!(cost_micro(&card, 1500, 500, 200), 3_000 + 150 + 3_000);
         // Cached can never exceed the priced input total.
@@ -224,7 +386,11 @@ mod tests {
         let json = r#"{"gpt-":[9,9,9],"gpt-5":[1,2,3],"bad":"x"}"#;
         assert_eq!(
             rates_for("gpt-5-mini", Some(json)),
-            RateCard { input: 1, cached_input: 2, output: 3 }
+            RateCard {
+                input: 1,
+                cached_input: 2,
+                output: 3
+            }
         );
         assert_eq!(rates_for("gpt-9", Some(json)).input, 9);
         // Malformed documents fall back to the built-in table.
@@ -236,10 +402,19 @@ mod tests {
     fn billing_classification_covers_all_four_kinds() {
         assert_eq!(billing_for("local-gguf", "", "qwen.gguf"), Billing::Local);
         assert_eq!(billing_for("cli-agy", "", "default"), Billing::Subscription);
-        assert_eq!(billing_for("anthropic", "claude", "default"), Billing::Subscription);
+        assert_eq!(
+            billing_for("anthropic", "claude", "default"),
+            Billing::Subscription
+        );
         assert_eq!(billing_for("agy", "", "default"), Billing::Subscription);
-        assert_eq!(billing_for("custom", "", "vendor/model:free"), Billing::Free);
-        assert_eq!(billing_for("anthropic", "", "claude-sonnet-5-5"), Billing::Metered);
+        assert_eq!(
+            billing_for("custom", "", "vendor/model:free"),
+            Billing::Free
+        );
+        assert_eq!(
+            billing_for("anthropic", "", "claude-sonnet-5-5"),
+            Billing::Metered
+        );
         assert_eq!(billing_for("openai", "api", "gpt-5"), Billing::Metered);
         assert_eq!(Billing::parse("subscription"), Billing::Subscription);
         assert_eq!(Billing::parse("bogus"), Billing::Metered);

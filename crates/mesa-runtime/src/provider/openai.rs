@@ -39,8 +39,7 @@ fn tool_result_messages(result: &super::ToolResultData, out: &mut Vec<Value>) {
     if result.images.is_empty() {
         return;
     }
-    let mut content =
-        vec![json!({ "type": "text", "text": format!("{} image(s):", result.name) })];
+    let mut content = vec![json!({ "type": "text", "text": format!("{} image(s):", result.name) })];
     for (mime, data) in &result.images {
         content.push(json!({
             "type": "image_url",
@@ -187,8 +186,7 @@ fn usage_event(value: &Value) -> Option<StreamEvent> {
     let input = token_u32(usage, "prompt_tokens");
     let output = token_u32(usage, "completion_tokens");
     let cached = token_u32(&usage["prompt_tokens_details"], "cached_tokens").unwrap_or(0);
-    let thinking =
-        token_u32(&usage["completion_tokens_details"], "reasoning_tokens").unwrap_or(0);
+    let thinking = token_u32(&usage["completion_tokens_details"], "reasoning_tokens").unwrap_or(0);
     if input.is_none() && output.is_none() && cached == 0 && thinking == 0 {
         return None;
     }
@@ -550,5 +548,4 @@ mod tests {
             }]
         );
     }
-
 }

@@ -525,9 +525,10 @@ impl PilotServer {
         if super::leaves_mesa(name, &arguments, &app_id) {
             self.service.mark_left_mesa_for(self.gen_tag.as_deref());
         }
-        self.service.emit_status(super::PilotStatusUpdate::active(
-            super::step_label(name, &arguments),
-        ));
+        self.service
+            .emit_status(super::PilotStatusUpdate::active(super::step_label(
+                name, &arguments,
+            )));
         let outcome = self.dispatch(name, &arguments, &call).await;
         if name == "return_to_mesa" && !outcome.is_error {
             // The agent already came back; the turn finalize must not
@@ -659,7 +660,10 @@ impl PilotServer {
             optional_str(args, "package").as_deref(),
         );
         match package {
-            Some(package) => self.append_installed_version(call, &package, &mut text).await,
+            Some(package) => {
+                self.append_installed_version(call, &package, &mut text)
+                    .await
+            }
             None => text.push_str(
                 "\ninstalled package unknown; pass package=... to verify \
                      versionName/versionCode",
@@ -707,7 +711,10 @@ impl PilotServer {
     ) -> Result<ToolOutcome, String> {
         match name {
             "get_current_activity" => {
-                let output = self.service.run(call, apps::CURRENT_ACTIVITY_COMMAND).await?;
+                let output = self
+                    .service
+                    .run(call, apps::CURRENT_ACTIVITY_COMMAND)
+                    .await?;
                 match apps::parse_resumed_activity(&output.stdout_text()) {
                     Some(activity) => Ok(ToolOutcome::text(activity)),
                     None => Err(format!(
@@ -782,12 +789,9 @@ impl PilotServer {
                 Ok(ToolOutcome::text(text))
             }
             "ci_create_release" => {
-                let text = ci_tools::create_release(
-                    &self.service,
-                    self.guest_workspace.as_ref(),
-                    args,
-                )
-                .await?;
+                let text =
+                    ci_tools::create_release(&self.service, self.guest_workspace.as_ref(), args)
+                        .await?;
                 Ok(ToolOutcome::text(text))
             }
             "ci_download_and_install_apk" => self.download_and_install_tool(args, call).await,
@@ -814,9 +818,11 @@ impl PilotServer {
             .and_then(|name| name.to_str())
             .ok_or_else(|| "downloaded APK has no file name".to_owned())?;
         let guest_path = format!("/workspace/.mesa/apks/{file_name}");
-        self.service.emit_status(super::PilotStatusUpdate::active(
-            super::step_label("install_apk", &json!({})),
-        ));
+        self.service
+            .emit_status(super::PilotStatusUpdate::active(super::step_label(
+                "install_apk",
+                &json!({}),
+            )));
         // The install leg installs a foreign APK just like a direct call.
         self.service.mark_left_mesa_for(self.gen_tag.as_deref());
         let install_args = json!({ "path": guest_path });
@@ -1146,10 +1152,11 @@ mod tests {
             _cancel: &'a CancellationToken,
         ) -> RishFuture<'a> {
             Box::pin(async move {
-                self.stdin_calls
-                    .lock()
-                    .expect("stdin calls")
-                    .push((cmd.to_owned(), stdin, timeout));
+                self.stdin_calls.lock().expect("stdin calls").push((
+                    cmd.to_owned(),
+                    stdin,
+                    timeout,
+                ));
                 Ok(RishOutput {
                     code: 0,
                     stdout: b"Success\npackage:com.thamir.mesa.dev\n".to_vec(),
@@ -1309,13 +1316,18 @@ mod tests {
         )
         .await;
         assert_eq!(installed["result"]["isError"], false);
-        let text = installed["result"]["content"][0]["text"].as_str().expect("text");
+        let text = installed["result"]["content"][0]["text"]
+            .as_str()
+            .expect("text");
         assert!(text.contains("Success"), "{text}");
         assert!(text.contains("versionName=1.2.3"), "{text}");
         assert!(text.contains("versionCode=42"), "{text}");
         let stdin_calls = runner.stdin_calls();
         assert_eq!(stdin_calls.len(), 1);
-        assert_eq!(stdin_calls[0].0, crate::pilot::apps::install_apk_stdin_command());
+        assert_eq!(
+            stdin_calls[0].0,
+            crate::pilot::apps::install_apk_stdin_command()
+        );
         assert_eq!(stdin_calls[0].1, b"fake-apk-bytes");
         assert_eq!(stdin_calls[0].2, Duration::from_secs(60));
 
@@ -1349,7 +1361,9 @@ mod tests {
         )
         .await;
         assert_eq!(found["result"]["isError"], false);
-        let text = found["result"]["content"][0]["text"].as_str().expect("text");
+        let text = found["result"]["content"][0]["text"]
+            .as_str()
+            .expect("text");
         assert!(text.contains("[e1]"), "{text}");
         assert!(text.contains("Go"), "{text}");
 
@@ -1403,7 +1417,9 @@ mod tests {
         )
         .await;
         assert_eq!(created["result"]["isError"], true);
-        let text = created["result"]["content"][0]["text"].as_str().expect("text");
+        let text = created["result"]["content"][0]["text"]
+            .as_str()
+            .expect("text");
         assert!(text.contains("no GitHub repository"), "{text}");
 
         let bad_repo = response(
@@ -1413,7 +1429,9 @@ mod tests {
         )
         .await;
         assert_eq!(bad_repo["result"]["isError"], true);
-        let text = bad_repo["result"]["content"][0]["text"].as_str().expect("text");
+        let text = bad_repo["result"]["content"][0]["text"]
+            .as_str()
+            .expect("text");
         assert!(text.contains("invalid repo"), "{text}");
     }
 

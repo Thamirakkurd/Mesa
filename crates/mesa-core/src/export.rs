@@ -306,10 +306,7 @@ mod tests {
         };
         let markdown = export_markdown(
             &session(),
-            &[
-                message(MessageRole::User, "Please fix it"),
-                assistant,
-            ],
+            &[message(MessageRole::User, "Please fix it"), assistant],
             &[],
             &[table],
         );

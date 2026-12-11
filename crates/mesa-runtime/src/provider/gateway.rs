@@ -379,12 +379,10 @@ mod tests {
         assert!(routed.extra_headers.is_empty());
         let spec = adapter.build_request(&routed).expect("local spec");
         assert_eq!(spec.url, "http://127.0.0.1:9931/v1/chat/completions");
-        assert!(
-            !spec
-                .headers
-                .iter()
-                .any(|(name, _)| name.eq_ignore_ascii_case("authorization"))
-        );
+        assert!(!spec
+            .headers
+            .iter()
+            .any(|(name, _)| name.eq_ignore_ascii_case("authorization")));
         assert_eq!(dialect_for(&req), Dialect::OpenAi);
     }
 

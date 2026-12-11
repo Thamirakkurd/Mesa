@@ -65,11 +65,8 @@ impl Session {
         let should_commit =
             stats.files_changed > 0 && self.auto_commit_enabled(&pending.project_id).await;
         let commit_sha = if should_commit {
-            let message = commit_message_for(
-                &stats,
-                prompt_hint,
-                self.quota_settings.llm_commit_messages,
-            );
+            let message =
+                commit_message_for(&stats, prompt_hint, self.quota_settings.llm_commit_messages);
             commit_changes(&ctx, &pending.project_dir, &message, &stats.file_paths)
                 .await
                 .unwrap_or_default()

@@ -36,7 +36,8 @@ impl Rule {
         if self.anchored {
             matches_path_or_parent(&self.pattern, sub)
         } else {
-            sub.split('/').any(|segment| glob_match(&self.pattern, segment))
+            sub.split('/')
+                .any(|segment| glob_match(&self.pattern, segment))
         }
     }
 }
@@ -70,7 +71,10 @@ impl IgnoreSet {
         let mut set = Self::empty();
         let mut dirs: Vec<String> = vec![String::new()];
         let mut prefix = String::new();
-        for segment in rel.split('/').filter(|part| !part.is_empty() && *part != ".") {
+        for segment in rel
+            .split('/')
+            .filter(|part| !part.is_empty() && *part != ".")
+        {
             if !prefix.is_empty() {
                 prefix.push('/');
             }

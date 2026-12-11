@@ -273,9 +273,7 @@ impl Session {
             // seats always run in plan mode regardless of the toggle.
             read_only: true,
             resume: None,
-            extra_env: crate::git::github_env(
-                self.shared.provider_key("git_pat").as_deref(),
-            ),
+            extra_env: crate::git::github_env(self.shared.provider_key("git_pat").as_deref()),
         };
         tokio::spawn(harness::run(run));
         Ok(())
@@ -322,8 +320,7 @@ impl Session {
                 let launcher = self.shared.launcher();
                 if launcher.is_some() {
                     let mut set = ToolSet::read_only();
-                    set.tool_output_cap_bytes =
-                        self.quota_settings.tool_output_cap_bytes as usize;
+                    set.tool_output_cap_bytes = self.quota_settings.tool_output_cap_bytes as usize;
                     tool_set = Some(set);
                 }
                 tool_workspace = Some(ToolWorkspace {

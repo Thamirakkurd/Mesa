@@ -628,7 +628,9 @@ async fn dispatch_workflow(
     if (200..300).contains(&status) {
         return Ok(());
     }
-    let bytes = read_bounded(response, MAX_JSON_BYTES).await.unwrap_or_default();
+    let bytes = read_bounded(response, MAX_JSON_BYTES)
+        .await
+        .unwrap_or_default();
     let text = String::from_utf8_lossy(&bytes);
     let value = serde_json::from_str(text.as_ref()).unwrap_or(Value::Null);
     Err(http_error(status, &value))
@@ -672,9 +674,7 @@ async fn failed_job_log_tail(
     call: &PilotCall,
     run_id: &str,
 ) -> Result<String, String> {
-    let jobs_url = format!(
-        "{base}/repos/{owner}/{repo}/actions/runs/{run_id}/jobs?per_page=100"
-    );
+    let jobs_url = format!("{base}/repos/{owner}/{repo}/actions/runs/{run_id}/jobs?per_page=100");
     let (status, value) = request_json(client, Method::GET, &jobs_url, token).await?;
     if !(200..300).contains(&status) {
         return Err(http_error(status, &value));
@@ -741,13 +741,7 @@ async fn trigger_or_watch_inner(
             };
             let dispatched_at = now_ms();
             dispatch_workflow(
-                client,
-                GITHUB_API,
-                &owner,
-                &repo,
-                token,
-                &workflow,
-                &ref_name,
+                client, GITHUB_API, &owner, &repo, token, &workflow, &ref_name,
             )
             .await?;
             (Some(dispatched_at), Some(ref_name))
@@ -841,8 +835,8 @@ async fn create_release_inner(
     let title = opt_str(args, "title");
     let notes = opt_str(args, "notes");
     let prerelease = opt_bool(args, "prerelease");
-    let (action, value) =
-        match release_action(existing.as_ref().and_then(github::parse_release_id)) {
+    let (action, value) = match release_action(existing.as_ref().and_then(github::parse_release_id))
+    {
         ReleaseAction::Update(id) => {
             let mut body = json!({ "tag_name": tag.clone() });
             if let Some(title) = &title {
@@ -999,13 +993,10 @@ fn extract_apk_from_zip(
     let file_name =
         safe_file_name(base).ok_or_else(|| format!("unsafe APK entry name: {raw_name}"))?;
     let dest = dest_dir.join(&file_name);
-    let mut out = fs::File::create(&dest)
-        .map_err(|err| format!("cannot write {}: {err}", dest.display()))?;
-    std::io::copy(
-        &mut entry.by_ref().take(apps::MAX_APK_BYTES),
-        &mut out,
-    )
-    .map_err(|err| format!("cannot extract {file_name}: {err}"))?;
+    let mut out =
+        fs::File::create(&dest).map_err(|err| format!("cannot write {}: {err}", dest.display()))?;
+    std::io::copy(&mut entry.by_ref().take(apps::MAX_APK_BYTES), &mut out)
+        .map_err(|err| format!("cannot extract {file_name}: {err}"))?;
     Ok(dest)
 }
 
@@ -1022,25 +1013,21 @@ async fn download_run_artifact(
     call: &PilotCall,
 ) -> Result<PathBuf, String> {
     let client = service.http_client();
-    let artifacts_url = format!(
-        "{GITHUB_API}/repos/{owner}/{repo}/actions/runs/{run_id}/artifacts?per_page=100"
-    );
+    let artifacts_url =
+        format!("{GITHUB_API}/repos/{owner}/{repo}/actions/runs/{run_id}/artifacts?per_page=100");
     let (status, value) = request_json(client, Method::GET, &artifacts_url, token).await?;
     if !(200..300).contains(&status) {
         return Err(http_error(status, &value));
     }
-    let artifact_id = pick_artifact_id(&value)
-        .ok_or_else(|| format!("run {run_id} has no usable artifacts"))?;
-    let zip_url = format!(
-        "{GITHUB_API}/repos/{owner}/{repo}/actions/artifacts/{artifact_id}/zip"
-    );
+    let artifact_id =
+        pick_artifact_id(&value).ok_or_else(|| format!("run {run_id} has no usable artifacts"))?;
+    let zip_url = format!("{GITHUB_API}/repos/{owner}/{repo}/actions/artifacts/{artifact_id}/zip");
     let zip_path = dir.join(format!(".mesa-artifact-{artifact_id}.zip"));
     download_to_file(client, &zip_url, token, &zip_path, call).await?;
     let (zip_arg, pattern_arg, dir_arg) = (zip_path.clone(), pattern.to_owned(), dir.to_path_buf());
-    let extracted = tokio::task::spawn_blocking(move || {
-        extract_apk_from_zip(&zip_arg, &pattern_arg, &dir_arg)
-    })
-    .await;
+    let extracted =
+        tokio::task::spawn_blocking(move || extract_apk_from_zip(&zip_arg, &pattern_arg, &dir_arg))
+            .await;
     let _ = tokio::fs::remove_file(&zip_path).await;
     match extracted {
         Ok(result) => result,
@@ -1062,16 +1049,14 @@ async fn download_release_asset(
 ) -> Result<PathBuf, String> {
     let client = service.http_client();
     let release = get_release_by_tag(client, GITHUB_API, owner, repo, token, tag).await?;
-    let release =
-        release.ok_or_else(|| format!("no release for tag '{tag}' on {owner}/{repo}"))?;
+    let release = release.ok_or_else(|| format!("no release for tag '{tag}' on {owner}/{repo}"))?;
     let (name, url) = pick_asset(&release, pattern).ok_or_else(|| {
         format!(
             "no asset matching '{pattern}' in release {tag}; assets: {}",
             asset_names(&release)
         )
     })?;
-    let file_name =
-        safe_file_name(&name).ok_or_else(|| format!("unsafe asset name: {name}"))?;
+    let file_name = safe_file_name(&name).ok_or_else(|| format!("unsafe asset name: {name}"))?;
     let dest = dir.join(file_name);
     download_to_file(client, &url, token, &dest, call).await?;
     Ok(dest)
@@ -1222,8 +1207,14 @@ mod tests {
         let tail = bounded_log_tail(&text, 120, LOG_TAIL_BYTES);
         assert!(tail.len() <= LOG_TAIL_BYTES, "len {}", tail.len());
         assert!(tail.contains("line-499"), "{tail}");
-        assert!(tail.contains("line-380"), "head of the last 120 lines: {tail}");
-        assert!(!tail.contains("line-379"), "outside the last 120 lines: {tail}");
+        assert!(
+            tail.contains("line-380"),
+            "head of the last 120 lines: {tail}"
+        );
+        assert!(
+            !tail.contains("line-379"),
+            "outside the last 120 lines: {tail}"
+        );
         assert!(tail.contains("truncated"), "{tail}");
         let small = bounded_log_tail("a\nb\nc", 120, LOG_TAIL_BYTES);
         assert_eq!(small, "a\nb\nc");
@@ -1280,11 +1271,23 @@ mod tests {
     fn contract_is_short_and_states_the_three_rules() {
         assert!(PILOT_CONTRACT.len() <= 900, "len {}", PILOT_CONTRACT.len());
         assert!(PILOT_CONTRACT.contains("JDK"), "{PILOT_CONTRACT}");
-        assert!(PILOT_CONTRACT.contains("GitHub Actions"), "{PILOT_CONTRACT}");
-        assert!(PILOT_CONTRACT.contains("ci_trigger_or_watch"), "{PILOT_CONTRACT}");
-        assert!(PILOT_CONTRACT.contains("ci_download_and_install_apk"), "{PILOT_CONTRACT}");
+        assert!(
+            PILOT_CONTRACT.contains("GitHub Actions"),
+            "{PILOT_CONTRACT}"
+        );
+        assert!(
+            PILOT_CONTRACT.contains("ci_trigger_or_watch"),
+            "{PILOT_CONTRACT}"
+        );
+        assert!(
+            PILOT_CONTRACT.contains("ci_download_and_install_apk"),
+            "{PILOT_CONTRACT}"
+        );
         assert!(PILOT_CONTRACT.contains("capture_burst"), "{PILOT_CONTRACT}");
-        assert!(PILOT_CONTRACT.contains("return_to_mesa()"), "{PILOT_CONTRACT}");
+        assert!(
+            PILOT_CONTRACT.contains("return_to_mesa()"),
+            "{PILOT_CONTRACT}"
+        );
     }
 
     #[test]
@@ -1307,9 +1310,13 @@ mod tests {
                 zip::write::SimpleFileOptions::default()
                     .compression_method(zip::CompressionMethod::Stored)
             };
-            writer.start_file("nested/readme.txt", options()).expect("txt");
+            writer
+                .start_file("nested/readme.txt", options())
+                .expect("txt");
             writer.write_all(b"hello").expect("write txt");
-            writer.start_file("nested/mesa-arm64.apk", options()).expect("apk");
+            writer
+                .start_file("nested/mesa-arm64.apk", options())
+                .expect("apk");
             writer.write_all(b"apk-bytes").expect("write apk");
             writer.finish().expect("zip");
         }
@@ -1387,14 +1394,12 @@ mod tests {
                     } else {
                         "\"success\""
                     };
-                    let body = format!(
-                        concat!(
-                            "{{\"workflow_runs\":[{{\"id\":99,\"name\":\"ci\",",
-                            "\"conclusion\":{conclusion},\"head_branch\":\"main\",",
-                            "\"html_url\":\"https://github.com/o/r/actions/runs/99\",",
-                            "\"created_at\":\"2024-01-02T03:04:05Z\"}}]}}"
-                        )
-                    );
+                    let body = format!(concat!(
+                        "{{\"workflow_runs\":[{{\"id\":99,\"name\":\"ci\",",
+                        "\"conclusion\":{conclusion},\"head_branch\":\"main\",",
+                        "\"html_url\":\"https://github.com/o/r/actions/runs/99\",",
+                        "\"created_at\":\"2024-01-02T03:04:05Z\"}}]}}"
+                    ));
                     let header = format!(
                         "HTTP/1.1 200 X\r\nContent-Type: application/json\r\n\
                          Content-Length: {}\r\nConnection: close\r\n\r\n",

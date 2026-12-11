@@ -192,11 +192,7 @@ impl ProviderAdapter for AnthropicAdapter {
     }
 }
 
-fn usage(
-    input: Option<u32>,
-    output: Option<u32>,
-    cached_input_tokens: u32,
-) -> Option<StreamEvent> {
+fn usage(input: Option<u32>, output: Option<u32>, cached_input_tokens: u32) -> Option<StreamEvent> {
     if input.is_none() && output.is_none() && cached_input_tokens == 0 {
         return None;
     }
@@ -312,11 +308,7 @@ impl StreamParser for AnthropicParser {
             "message_start" => usage(
                 total_input(&value["message"]["usage"]),
                 token_u32(&value["message"]["usage"], "output_tokens"),
-                token_u32(
-                    &value["message"]["usage"],
-                    "cache_read_input_tokens",
-                )
-                .unwrap_or(0),
+                token_u32(&value["message"]["usage"], "cache_read_input_tokens").unwrap_or(0),
             )
             .into_iter()
             .collect(),
@@ -635,5 +627,4 @@ mod tests {
             }]
         );
     }
-
 }

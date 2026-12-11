@@ -171,8 +171,10 @@ impl PilotService {
     /// log it or frame it to the UI. CI tool results pass through token
     /// redaction before leaving `pilot::ci_tools`.
     pub fn set_github_token(&self, token: &str) {
-        *self.github_token.lock().unwrap_or_else(PoisonError::into_inner) =
-            token.trim().to_owned();
+        *self
+            .github_token
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = token.trim().to_owned();
     }
 
     /// Clone of the mirrored GitHub token for API-host requests only.
@@ -197,8 +199,10 @@ impl PilotService {
     ///
     /// Empty clears the default (for example when General is selected).
     pub fn set_default_repo(&self, repo: &str) {
-        *self.default_repo.lock().unwrap_or_else(PoisonError::into_inner) =
-            repo.trim().to_owned();
+        *self
+            .default_repo
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = repo.trim().to_owned();
     }
 
     /// The CI default repository (`owner/repo` or URL), possibly empty.
@@ -243,12 +247,19 @@ impl PilotService {
     /// Install the live-progress sink (the session forwards each update to
     /// the Android host as `pilot_status`). Passing `None` detaches it.
     pub fn set_status_sink(&self, sink: Option<StatusSink>) {
-        *self.status_sink.lock().unwrap_or_else(PoisonError::into_inner) = sink;
+        *self
+            .status_sink
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = sink;
     }
 
     /// Publish one live-progress update to the installed sink, if any.
     pub fn emit_status(&self, update: PilotStatusUpdate) {
-        let sink = self.status_sink.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        let sink = self
+            .status_sink
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
         if let Some(sink) = sink {
             sink(update);
         }
@@ -257,12 +268,19 @@ impl PilotService {
     /// Install the direct host-request sink (overlay hide/show). Passing
     /// `None` detaches it.
     pub fn set_host_request_sink(&self, sink: Option<HostRequestSink>) {
-        *self.host_sink.lock().unwrap_or_else(PoisonError::into_inner) = sink;
+        *self
+            .host_sink
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = sink;
     }
 
     /// Forward one host request (`kind`, `payload`) to the installed sink.
     pub fn emit_host_request(&self, kind: &str, payload: &str) {
-        let sink = self.host_sink.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        let sink = self
+            .host_sink
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
         if let Some(sink) = sink {
             sink(kind, payload);
         }
@@ -370,7 +388,9 @@ impl PilotService {
         }
         let call = self.begin_call();
         let command = apps::return_to_mesa_command(&self.app_id());
-        self.run_with_timeout(&call, &command, timeout).await.is_ok()
+        self.run_with_timeout(&call, &command, timeout)
+            .await
+            .is_ok()
     }
 
     /// Consume the left-Mesa record and run the return command exactly
@@ -630,8 +650,7 @@ mod tests {
         let first_service = Arc::clone(&service);
         let first = tokio::spawn(async move { first_service.run(&first_call, "first").await });
         let second_service = Arc::clone(&service);
-        let second =
-            tokio::spawn(async move { second_service.run(&second_call, "second").await });
+        let second = tokio::spawn(async move { second_service.run(&second_call, "second").await });
         let first_output = first.await.expect("first task").expect("first call");
         let second_output = second.await.expect("second task").expect("second call");
         assert_eq!(first_output.stdout_text(), "ok");
@@ -774,7 +793,10 @@ mod tests {
         let updates: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
         let captured_updates = Arc::clone(&updates);
         service.set_status_sink(Some(Arc::new(move |update| {
-            captured_updates.lock().expect("updates").push(update.encode());
+            captured_updates
+                .lock()
+                .expect("updates")
+                .push(update.encode());
         })));
         service.emit_status(super::PilotStatusUpdate::active("Pilot: Tapping"));
         service.begin_capture().await;

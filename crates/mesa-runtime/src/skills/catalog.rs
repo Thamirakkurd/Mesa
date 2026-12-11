@@ -141,9 +141,8 @@ pub fn builtin_pilot_workflow() -> BuiltinSkill {
     );
     let parsed = ParsedSkill {
         name: "Mesa Pilot Workflow".to_string(),
-        description:
-            "Closed-loop CI/release/install workflow and Android inspection contract."
-                .to_owned(),
+        description: "Closed-loop CI/release/install workflow and Android inspection contract."
+            .to_owned(),
         category: "Android".to_string(),
         version: String::new(),
         author: String::new(),

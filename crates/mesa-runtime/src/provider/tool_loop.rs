@@ -383,7 +383,10 @@ mod tests {
     fn verdict_caps_at_the_configured_cap() {
         // The default cap is 40 iterations.
         assert_eq!(DEFAULT_TOOL_ITERATIONS, 40);
-        assert_eq!(loop_verdict(1, false, DEFAULT_TOOL_ITERATIONS), LoopVerdict::Done);
+        assert_eq!(
+            loop_verdict(1, false, DEFAULT_TOOL_ITERATIONS),
+            LoopVerdict::Done
+        );
         assert_eq!(
             loop_verdict(DEFAULT_TOOL_ITERATIONS, false, DEFAULT_TOOL_ITERATIONS),
             LoopVerdict::Done

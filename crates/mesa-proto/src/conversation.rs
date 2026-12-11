@@ -1316,10 +1316,9 @@ impl QuotaSettings {
     /// Clamp the tool-output cap into its supported range; other fields pass
     /// through verbatim (zero prune/digest keeps are meaningful).
     pub fn normalized(mut self) -> Self {
-        self.tool_output_cap_bytes = self.tool_output_cap_bytes.clamp(
-            QUOTA_MIN_TOOL_OUTPUT_BYTES,
-            QUOTA_MAX_TOOL_OUTPUT_BYTES,
-        );
+        self.tool_output_cap_bytes = self
+            .tool_output_cap_bytes
+            .clamp(QUOTA_MIN_TOOL_OUTPUT_BYTES, QUOTA_MAX_TOOL_OUTPUT_BYTES);
         self
     }
 }
@@ -2487,7 +2486,9 @@ mod tests {
     fn local_gguf_is_a_known_keyless_provider() {
         assert!(super::is_known_provider(super::LOCAL_GGUF_PROVIDER_ID));
         assert!(super::is_chat_provider(super::LOCAL_GGUF_PROVIDER_ID));
-        assert!(!super::provider_needs_api_key(super::LOCAL_GGUF_PROVIDER_ID));
+        assert!(!super::provider_needs_api_key(
+            super::LOCAL_GGUF_PROVIDER_ID
+        ));
         assert!(!super::provider_needs_api_key("custom"));
         assert!(super::provider_needs_api_key("anthropic"));
         assert_eq!(super::LOCAL_LLM_PORT, 9931);

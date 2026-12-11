@@ -165,7 +165,10 @@ mod tests {
     #[test]
     fn gateway_statuses_are_transient() {
         for status in [502, 503, 504] {
-            assert!(is_transient(&failure(status, "HTTP bad gateway")), "{status}");
+            assert!(
+                is_transient(&failure(status, "HTTP bad gateway")),
+                "{status}"
+            );
         }
         for status in [400, 401, 403, 404, 429, 500] {
             assert!(!is_transient(&failure(status, "HTTP error")), "{status}");
@@ -184,7 +187,10 @@ mod tests {
         assert!(!is_transient(&failure(0, "error sending request")));
         assert!(!is_transient(&failure(0, "")));
         // Connect/timeout wording on a real HTTP status does not retry.
-        assert!(!is_transient(&failure(400, "connect timeout param invalid")));
+        assert!(!is_transient(&failure(
+            400,
+            "connect timeout param invalid"
+        )));
     }
 
     #[test]

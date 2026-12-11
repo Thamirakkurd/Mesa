@@ -395,8 +395,12 @@ mod tests {
     #[test]
     fn whisper_detection_parser_accepts_only_ok_sentinel_or_path() {
         assert!(parse_whisper_detection("MESA_WHISPER_OK\n"));
-        assert!(parse_whisper_detection("junk\r\n/usr/local/bin/whisper-cli\r\n"));
-        assert!(parse_whisper_detection("\u{1b}[32mMESA_WHISPER_OK\u{1b}[0m\n"));
+        assert!(parse_whisper_detection(
+            "junk\r\n/usr/local/bin/whisper-cli\r\n"
+        ));
+        assert!(parse_whisper_detection(
+            "\u{1b}[32mMESA_WHISPER_OK\u{1b}[0m\n"
+        ));
         assert!(!parse_whisper_detection("MESA_WHISPER_MISSING\n"));
         assert!(!parse_whisper_detection("whisper-cli not found\n"));
         assert!(!parse_whisper_detection(""));

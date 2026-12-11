@@ -508,8 +508,14 @@ mod tests {
             spec.body["contents"][2]["parts"][1]["inlineData"]["mimeType"],
             "image/jpeg"
         );
-        assert_eq!(spec.body["contents"][2]["parts"][1]["inlineData"]["data"], "QUJD");
-        assert_eq!(spec.body["contents"][2]["parts"].as_array().map(Vec::len), Some(2));
+        assert_eq!(
+            spec.body["contents"][2]["parts"][1]["inlineData"]["data"],
+            "QUJD"
+        );
+        assert_eq!(
+            spec.body["contents"][2]["parts"].as_array().map(Vec::len),
+            Some(2)
+        );
         let plain = request(ThinkingLevel::Off);
         let spec = GeminiAdapter.build_request(&plain).expect("request builds");
         assert!(spec.body.get("tools").is_none());
@@ -544,5 +550,4 @@ mod tests {
             }]
         );
     }
-
 }

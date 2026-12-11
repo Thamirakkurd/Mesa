@@ -152,8 +152,7 @@ impl Session {
                 .await;
             return;
         };
-        let result =
-            tokio::task::spawn_blocking(move || tree::read_file(&pid, &root, &rel)).await;
+        let result = tokio::task::spawn_blocking(move || tree::read_file(&pid, &root, &rel)).await;
         match result {
             Ok(Ok(content)) => {
                 self.emit(DaemonBody::FileContent(content)).await;

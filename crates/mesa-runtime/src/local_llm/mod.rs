@@ -91,7 +91,10 @@ pub fn decode_settings(raw: &str) -> LocalLlmSettings {
             .and_then(|entry| entry.as_str())
             .unwrap_or_default()
             .to_owned(),
-        ctx: value.get("ctx").and_then(|entry| entry.as_u64()).unwrap_or(4096) as u32,
+        ctx: value
+            .get("ctx")
+            .and_then(|entry| entry.as_u64())
+            .unwrap_or(4096) as u32,
         threads: value
             .get("threads")
             .and_then(|entry| entry.as_u64())
@@ -151,7 +154,10 @@ pub fn build_status(
     } else if models.iter().any(|entry| entry.name == settings.model) {
         settings.model.clone()
     } else {
-        models.first().map(|entry| entry.name.clone()).unwrap_or_default()
+        models
+            .first()
+            .map(|entry| entry.name.clone())
+            .unwrap_or_default()
     };
     LocalLlmStatus {
         installed: binary_installed(launcher, data_dir),

@@ -257,9 +257,10 @@ mod tests {
     #[test]
     fn parses_release_id_and_html_url() {
         use serde_json::json;
-        let value: Value =
-            serde_json::from_str(r#"{"id":42,"html_url":"https://github.com/o/r/releases/tag/v1"}"#)
-                .expect("json");
+        let value: Value = serde_json::from_str(
+            r#"{"id":42,"html_url":"https://github.com/o/r/releases/tag/v1"}"#,
+        )
+        .expect("json");
         assert_eq!(parse_release_id(&value), Some(42));
         assert_eq!(
             parse_release_html_url(&value).as_deref(),

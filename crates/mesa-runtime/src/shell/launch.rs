@@ -146,9 +146,7 @@ pub fn build_exec_plan(l: &ShellLauncher, o: &LaunchOptions) -> io::Result<ExecP
             o.exec.as_ref(),
             &o.extra_env,
         ),
-        ShellLauncher::Direct { program, args } => {
-            build_direct_plan(program, args, &o.extra_env)
-        }
+        ShellLauncher::Direct { program, args } => build_direct_plan(program, args, &o.extra_env),
     }
 }
 

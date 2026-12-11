@@ -156,8 +156,7 @@ fn value_i32(args: &Value, key: &str) -> Option<i32> {
 
 /// Required i32 argument of one trigger object.
 fn required_i32(args: &Value, key: &str) -> Result<i32, String> {
-    value_i32(args, key)
-        .ok_or_else(|| format!("trigger_action requires integer argument: {key}"))
+    value_i32(args, key).ok_or_else(|| format!("trigger_action requires integer argument: {key}"))
 }
 
 /// Host commands for an optional in-burst gesture, fired ~150ms after start.
@@ -204,9 +203,11 @@ pub fn trigger_commands(
     if let Some(key) = object.get("press_key").and_then(Value::as_str) {
         return Ok(vec![input::press_key_command(key, display_id)?]);
     }
-    Err("unsupported trigger_action; use {\"tap\":{...}}, {\"swipe\":{...}} \
+    Err(
+        "unsupported trigger_action; use {\"tap\":{...}}, {\"swipe\":{...}} \
          or {\"press_key\":\"BACK\"}"
-        .to_owned())
+            .to_owned(),
+    )
 }
 
 /// 32×32 grayscale thumbnail used for dedup comparisons.
@@ -284,16 +285,36 @@ pub fn frame_jpegs(frames: &[BurstFrame]) -> Result<Vec<Vec<u8>>, String> {
 /// 5×7 bitmap rows (bit 4 = leftmost column) for digits, `.` and `s`.
 fn glyph_rows(ch: char) -> [u8; 7] {
     match ch {
-        '0' => [0b01110, 0b10001, 0b10011, 0b10101, 0b11001, 0b10001, 0b01110],
-        '1' => [0b00100, 0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110],
-        '2' => [0b01110, 0b10001, 0b00001, 0b00010, 0b00100, 0b01000, 0b11111],
-        '3' => [0b01110, 0b10001, 0b00001, 0b00110, 0b00001, 0b10001, 0b01110],
-        '4' => [0b00010, 0b00110, 0b01010, 0b10010, 0b11111, 0b00010, 0b00010],
-        '5' => [0b11111, 0b10000, 0b11110, 0b00001, 0b00001, 0b10001, 0b01110],
-        '6' => [0b00110, 0b01000, 0b10000, 0b11110, 0b10001, 0b10001, 0b01110],
-        '7' => [0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b01000, 0b01000],
-        '8' => [0b01110, 0b10001, 0b10001, 0b01110, 0b10001, 0b10001, 0b01110],
-        '9' => [0b01110, 0b10001, 0b10001, 0b01111, 0b00001, 0b00010, 0b01100],
+        '0' => [
+            0b01110, 0b10001, 0b10011, 0b10101, 0b11001, 0b10001, 0b01110,
+        ],
+        '1' => [
+            0b00100, 0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110,
+        ],
+        '2' => [
+            0b01110, 0b10001, 0b00001, 0b00010, 0b00100, 0b01000, 0b11111,
+        ],
+        '3' => [
+            0b01110, 0b10001, 0b00001, 0b00110, 0b00001, 0b10001, 0b01110,
+        ],
+        '4' => [
+            0b00010, 0b00110, 0b01010, 0b10010, 0b11111, 0b00010, 0b00010,
+        ],
+        '5' => [
+            0b11111, 0b10000, 0b11110, 0b00001, 0b00001, 0b10001, 0b01110,
+        ],
+        '6' => [
+            0b00110, 0b01000, 0b10000, 0b11110, 0b10001, 0b10001, 0b01110,
+        ],
+        '7' => [
+            0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b01000, 0b01000,
+        ],
+        '8' => [
+            0b01110, 0b10001, 0b10001, 0b01110, 0b10001, 0b10001, 0b01110,
+        ],
+        '9' => [
+            0b01110, 0b10001, 0b10001, 0b01111, 0b00001, 0b00010, 0b01100,
+        ],
         '.' => [0, 0, 0, 0, 0, 0b01100, 0b01100],
         's' | 'S' => [0, 0, 0b01110, 0b10000, 0b01110, 0b00001, 0b01110],
         _ => [0; 7],
@@ -345,7 +366,12 @@ pub fn contact_sheets(frames: &[BurstFrame]) -> Vec<Vec<u8>> {
                 .image
                 .resize_exact(cell_w, cell_h, FilterType::Triangle)
                 .to_rgb8();
-            imageops::overlay(&mut canvas, &cell, i64::from(x), i64::from(y + LABEL_HEIGHT));
+            imageops::overlay(
+                &mut canvas,
+                &cell,
+                i64::from(x),
+                i64::from(y + LABEL_HEIGHT),
+            );
             draw_text(
                 &mut canvas,
                 x + 6,
@@ -631,7 +657,8 @@ fn stage_images(
     if payloads.is_empty() {
         return Err("capture_burst produced no images after dedup".to_owned());
     }
-    std::fs::create_dir_all(dir).map_err(|err| format!("cannot create {}: {err}", dir.display()))?;
+    std::fs::create_dir_all(dir)
+        .map_err(|err| format!("cannot create {}: {err}", dir.display()))?;
     let stamp = now_ms();
     let mut images: Vec<(String, String)> = Vec::with_capacity(payloads.len());
     let mut paths: Vec<String> = Vec::with_capacity(payloads.len());
@@ -698,7 +725,11 @@ async fn capture_burst_run(
     let skipped_text = if skipped.is_empty() {
         "none".to_owned()
     } else {
-        skipped.iter().map(|ts| format_ts(*ts)).collect::<Vec<_>>().join(", ")
+        skipped
+            .iter()
+            .map(|ts| format_ts(*ts))
+            .collect::<Vec<_>>()
+            .join(", ")
     };
     let layout = if params.grid { "grid" } else { "individual" };
     let text = format!(
@@ -857,12 +888,8 @@ mod tests {
         .expect("swipe");
         assert_eq!(swipe, vec!["input swipe 0 1 2 3 250".to_owned()]);
 
-        let key = trigger_commands(
-            &json!({"trigger_action": {"press_key": "BACK"}}),
-            &[],
-            None,
-        )
-        .expect("press_key");
+        let key = trigger_commands(&json!({"trigger_action": {"press_key": "BACK"}}), &[], None)
+            .expect("press_key");
         assert_eq!(key, vec!["input keyevent 4".to_owned()]);
 
         assert!(trigger_commands(&json!({"trigger_action": {}}), &[], None).is_err());

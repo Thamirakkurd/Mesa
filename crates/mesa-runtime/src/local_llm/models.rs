@@ -58,7 +58,10 @@ pub fn sanitize_model_name(name: &str) -> Option<String> {
         })
         .collect();
     // A name of only dots/dashes stem is useless and pathological.
-    if cleaned[..cleaned.len() - 5].trim_matches(['.', '-', '_']).is_empty() {
+    if cleaned[..cleaned.len() - 5]
+        .trim_matches(['.', '-', '_'])
+        .is_empty()
+    {
         return None;
     }
     Some(cleaned)
@@ -163,8 +166,7 @@ pub fn scan_models(dir: &Path) -> Vec<LocalModelInfo> {
 /// Runs on a blocking thread (multi-gigabyte copy). The staged source is
 /// removed afterwards so picked bytes never linger in app storage.
 pub fn import_model(source: &Path, picked_name: &str, models_dir: &Path) -> Result<String, String> {
-    let name =
-        sanitize_model_name(picked_name).ok_or_else(|| "Not a .gguf file".to_owned())?;
+    let name = sanitize_model_name(picked_name).ok_or_else(|| "Not a .gguf file".to_owned())?;
     std::fs::create_dir_all(models_dir).map_err(|err| err.to_string())?;
     let dest = models_dir.join(&name);
     std::fs::copy(source, &dest).map_err(|err| err.to_string())?;
@@ -205,12 +207,19 @@ where
     if offset > 0 && response.status() == StatusCode::RANGE_NOT_SATISFIABLE {
         let _ = std::fs::remove_file(&part);
         offset = 0;
-        response = client.get(url).send().await.map_err(|err| err.to_string())?;
+        response = client
+            .get(url)
+            .send()
+            .await
+            .map_err(|err| err.to_string())?;
     }
     if !response.status().is_success() {
         return Err(format!("download HTTP {}", response.status().as_u16()));
     }
-    let total = response.content_length().unwrap_or(0).saturating_add(offset);
+    let total = response
+        .content_length()
+        .unwrap_or(0)
+        .saturating_add(offset);
     let mut file = OpenOptions::new()
         .create(true)
         .write(true)
@@ -349,7 +358,10 @@ mod tests {
         let models = dir.path().join("models");
         let name = super::import_model(&source, "picked.gguf", &models).expect("import");
         assert_eq!(name, "picked.gguf");
-        assert_eq!(std::fs::read(models.join("picked.gguf")).unwrap(), b"weights");
+        assert_eq!(
+            std::fs::read(models.join("picked.gguf")).unwrap(),
+            b"weights"
+        );
         assert!(!source.exists());
         assert!(super::import_model(&source, "x.bin", &models).is_err());
     }

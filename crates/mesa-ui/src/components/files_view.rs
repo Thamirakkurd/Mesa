@@ -35,10 +35,7 @@ pub fn FilesView(app: Signal<AppModel>, view: Signal<View>) -> Element {
     let project_name = snapshot.active_project_name();
     let rel = snapshot.files_rel.clone();
     let show_hidden = snapshot.files_show_hidden;
-    let notice = snapshot
-        .notice
-        .clone()
-        .filter(|note| note.scope == "files");
+    let notice = snapshot.notice.clone().filter(|note| note.scope == "files");
     let open_file = snapshot.files_file.clone();
     let listing = snapshot.files_listing.clone();
     drop(snapshot);

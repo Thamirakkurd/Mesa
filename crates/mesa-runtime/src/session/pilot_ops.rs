@@ -40,7 +40,9 @@ impl Session {
                 // spawned task so the actor never stalls on `rish`.
                 let pilot = self.shared.pilot();
                 tokio::spawn(async move {
-                    pilot.return_to_mesa(crate::pilot::AUTO_RETURN_TIMEOUT).await;
+                    pilot
+                        .return_to_mesa(crate::pilot::AUTO_RETURN_TIMEOUT)
+                        .await;
                 });
             }
             _ => log::debug!("ignoring unknown pilot action from the host"),
@@ -53,7 +55,11 @@ impl Session {
         self.pilot_overlay = enabled;
         self.conv(ConvCmd::SetMeta {
             key: "pilot_overlay".to_owned(),
-            value: Some(if enabled { "1".to_owned() } else { "0".to_owned() }),
+            value: Some(if enabled {
+                "1".to_owned()
+            } else {
+                "0".to_owned()
+            }),
         });
         let host = &self.shared.transport;
         let _ = host.host_request("pilot_overlay", if enabled { "1" } else { "0" });

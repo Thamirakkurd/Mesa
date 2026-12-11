@@ -135,7 +135,10 @@ fn mark_last_tool(tools: &mut Value, budget: &mut usize) {
 /// Insert one ephemeral marker unless the block already carries one.
 fn add_breakpoint(block: &mut Value, budget: &mut usize) {
     // Image parts never carry a breakpoint (gateways reject or ignore one).
-    let part_type = block.get("type").and_then(Value::as_str).unwrap_or_default();
+    let part_type = block
+        .get("type")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
     if part_type == "image" || part_type == "image_url" {
         return;
     }
@@ -173,9 +176,8 @@ pub fn head_tail_truncate(text: &str, cap: usize) -> String {
     let tail_budget = budget - head_budget;
     let head_end = floor_boundary(&clean, head_budget);
     let tail_start = ceil_boundary(&clean, clean.len().saturating_sub(tail_budget));
-    let omitted = total.saturating_sub(
-        count_lines(&clean[..head_end]) + count_lines(&clean[tail_start..]),
-    );
+    let omitted =
+        total.saturating_sub(count_lines(&clean[..head_end]) + count_lines(&clean[tail_start..]));
     format!(
         "{}\n{}\n{}",
         clean[..head_end].trim_end_matches('\n'),
@@ -223,7 +225,11 @@ pub fn prune_history_images(turns: &mut [ChatTurn], keep: usize) {
     let image_turns: Vec<usize> = turns
         .iter()
         .enumerate()
-        .filter(|(_, turn)| turn.tool_results.iter().any(|result| !result.images.is_empty()))
+        .filter(|(_, turn)| {
+            turn.tool_results
+                .iter()
+                .any(|result| !result.images.is_empty())
+        })
         .map(|(index, _)| index)
         .collect();
     if image_turns.len() <= keep {
@@ -240,8 +246,7 @@ pub fn prune_history_images(turns: &mut [ChatTurn], keep: usize) {
                 continue;
             }
             result.images.clear();
-            let path = embedded_path(&result.content)
-                .unwrap_or_else(|| result.name.clone());
+            let path = embedded_path(&result.content).unwrap_or_else(|| result.name.clone());
             let placeholder = format!("{PRUNED_IMAGE_PREFIX}{path}]");
             if result.content.trim().is_empty() {
                 result.content = placeholder;
@@ -257,9 +262,8 @@ pub fn prune_history_images(turns: &mut [ChatTurn], keep: usize) {
 /// the readable text), trimmed of surrounding punctuation.
 fn embedded_path(content: &str) -> Option<String> {
     content.split_whitespace().find_map(|token| {
-        let token = token.trim_matches(|ch| {
-            matches!(ch, '"' | '\'' | '(' | ')' | '[' | ']' | ',' | ';' | ':')
-        });
+        let token = token
+            .trim_matches(|ch| matches!(ch, '"' | '\'' | '(' | ')' | '[' | ']' | ',' | ';' | ':'));
         let looks_like_path = token.contains('/')
             && (token.starts_with('/')
                 || token.contains(".jpg")
@@ -346,12 +350,15 @@ pub fn apply_tool_digest(turns: &mut [ChatTurn], keep: usize) {
             if is_digest_line(&result.content, &result.name) {
                 continue;
             }
-            let call = calls.get(&result.id).cloned().unwrap_or_else(|| ParsedToolCall {
-                id: result.id.clone(),
-                name: result.name.clone(),
-                arguments: Value::Null,
-                thought_signature: None,
-            });
+            let call = calls
+                .get(&result.id)
+                .cloned()
+                .unwrap_or_else(|| ParsedToolCall {
+                    id: result.id.clone(),
+                    name: result.name.clone(),
+                    arguments: Value::Null,
+                    thought_signature: None,
+                });
             result.content = digest(&call, result);
         }
     }
@@ -453,9 +460,9 @@ mod tests {
     use serde_json::json;
 
     use super::{
-        apply_cache_breakpoints, apply_tool_digest, commit_message_from_stat, count_lines,
-        digest, head_tail_truncate, model_supports_cache, prune_history_images, Dialect,
-        ParsedToolCall, QuotaSettings, ToolResultData, MAX_CACHE_BREAKPOINTS,
+        apply_cache_breakpoints, apply_tool_digest, commit_message_from_stat, count_lines, digest,
+        head_tail_truncate, model_supports_cache, prune_history_images, Dialect, ParsedToolCall,
+        QuotaSettings, ToolResultData, MAX_CACHE_BREAKPOINTS,
     };
     use crate::provider::ChatTurn;
     use mesa_core::MessageRole;
@@ -516,9 +523,18 @@ mod tests {
             });
             apply_cache_breakpoints(&mut body, Dialect::OpenAi);
             assert_eq!(cache_count(&body), 3, "{model}: {body}");
-            assert_eq!(body["messages"][0]["content"][0]["cache_control"]["type"], "ephemeral");
-            assert_eq!(body["tools"][1]["function"]["cache_control"]["type"], "ephemeral");
-            assert_eq!(body["messages"][1]["content"][0]["cache_control"]["type"], "ephemeral");
+            assert_eq!(
+                body["messages"][0]["content"][0]["cache_control"]["type"],
+                "ephemeral"
+            );
+            assert_eq!(
+                body["tools"][1]["function"]["cache_control"]["type"],
+                "ephemeral"
+            );
+            assert_eq!(
+                body["messages"][1]["content"][0]["cache_control"]["type"],
+                "ephemeral"
+            );
         }
         assert!(!model_supports_cache("gpt-5"));
         let mut plain = json!({
@@ -604,8 +620,14 @@ mod tests {
         assert!(turns[0].tool_results[0].images.is_empty());
         assert!(turns[1].tool_results[0].images.is_empty());
         let pruned = &turns[0].tool_results[0].content;
-        assert!(pruned.contains("[Earlier screenshot omitted to save quota"), "{pruned}");
-        assert!(pruned.contains("path: /workspace/proj/shot0.jpg]"), "{pruned}");
+        assert!(
+            pruned.contains("[Earlier screenshot omitted to save quota"),
+            "{pruned}"
+        );
+        assert!(
+            pruned.contains("path: /workspace/proj/shot0.jpg]"),
+            "{pruned}"
+        );
         assert_eq!(turns[2].tool_results[0].images.len(), 1);
         assert_eq!(turns[3].tool_results[0].images.len(), 1);
         assert!(!turns[3].tool_results[0].content.contains("omitted"));
@@ -616,7 +638,9 @@ mod tests {
         // Keeping none prunes every image turn, placeholders included.
         let mut turns: Vec<ChatTurn> = (0..2).map(image_turn).collect();
         prune_history_images(&mut turns, 0);
-        assert!(turns.iter().all(|turn| turn.tool_results[0].images.is_empty()));
+        assert!(turns
+            .iter()
+            .all(|turn| turn.tool_results[0].images.is_empty()));
         assert!(turns[1].tool_results[0]
             .content
             .contains("path: /workspace/proj/shot1.jpg]"));
@@ -646,7 +670,10 @@ mod tests {
         let call = call("read_file", json!({ "path": "index.html" }));
         let result = result("read_file", "x\n".repeat(312));
         assert_eq!(count_lines(&result.content), 312);
-        assert_eq!(digest(&call, &result), "[read_file index.html -> 312 lines]");
+        assert_eq!(
+            digest(&call, &result),
+            "[read_file index.html -> 312 lines]"
+        );
         let single = result("read_file", "only line".to_owned());
         assert_eq!(digest(&call, &single), "[read_file index.html -> 1 line]");
         let bare = call("list_dir", json!({}));

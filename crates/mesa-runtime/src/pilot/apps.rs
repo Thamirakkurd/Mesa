@@ -474,7 +474,11 @@ mod tests {
         let text = log_output(&output);
         assert!(text.len() <= MAX_LOG_BYTES, "len {}", text.len());
         assert!(text.starts_with("log line 0\n"), "{:.40}", text);
-        assert!(text.ends_with("log line 4999"), "{:.60}", &text[text.len().saturating_sub(60)..]);
+        assert!(
+            text.ends_with("log line 4999"),
+            "{:.60}",
+            &text[text.len().saturating_sub(60)..]
+        );
         assert!(text.contains("5000 lines total"), "{:.200}", text);
     }
 }

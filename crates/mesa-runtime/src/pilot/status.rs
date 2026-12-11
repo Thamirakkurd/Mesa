@@ -60,7 +60,13 @@ impl PilotStatusUpdate {
         let step = self
             .step
             .chars()
-            .map(|ch| if matches!(ch, '\t' | '\n' | '\r') { ' ' } else { ch })
+            .map(|ch| {
+                if matches!(ch, '\t' | '\n' | '\r') {
+                    ' '
+                } else {
+                    ch
+                }
+            })
             .collect::<String>();
         format!(
             "{}\t{current}\t{total}\t{step}",
@@ -189,13 +195,22 @@ mod tests {
             step_label("force_stop", &json!({"package": "com.example.app"})),
             "Pilot: Force-stopping com.example.app"
         );
-        assert_eq!(step_label("list_packages", &json!({})), "Pilot: Listing packages");
+        assert_eq!(
+            step_label("list_packages", &json!({})),
+            "Pilot: Listing packages"
+        );
         assert_eq!(
             step_label("watch_logs", &json!({"package": "com.example.app"})),
             "Pilot: Reading logcat"
         );
-        assert_eq!(step_label("ui_snapshot", &json!({})), "Pilot: Reading screen");
-        assert_eq!(step_label("screenshot", &json!({})), "Pilot: Taking screenshot");
+        assert_eq!(
+            step_label("ui_snapshot", &json!({})),
+            "Pilot: Reading screen"
+        );
+        assert_eq!(
+            step_label("screenshot", &json!({})),
+            "Pilot: Taking screenshot"
+        );
         assert_eq!(
             step_label("capture_burst", &json!({"fps": 4.0})),
             "Pilot: 4fps burst"
@@ -208,7 +223,10 @@ mod tests {
             step_label("capture_burst", &json!({})),
             "Pilot: Capturing burst"
         );
-        assert_eq!(step_label("tap", &json!({"ref_id": "e1"})), "Pilot: Tapping");
+        assert_eq!(
+            step_label("tap", &json!({"ref_id": "e1"})),
+            "Pilot: Tapping"
+        );
         assert_eq!(step_label("swipe", &json!({})), "Pilot: Swiping");
         assert_eq!(step_label("type_text", &json!({})), "Pilot: Typing text");
         assert_eq!(
@@ -219,7 +237,10 @@ mod tests {
             step_label("get_current_activity", &json!({})),
             "Pilot: Checking current app"
         );
-        assert_eq!(step_label("wait_for_ui", &json!({})), "Pilot: Waiting for UI");
+        assert_eq!(
+            step_label("wait_for_ui", &json!({})),
+            "Pilot: Waiting for UI"
+        );
         assert_eq!(
             step_label("return_to_mesa", &json!({})),
             "Pilot: Returning to Mesa"
