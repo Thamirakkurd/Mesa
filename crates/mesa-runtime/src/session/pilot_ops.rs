@@ -590,7 +590,7 @@ mod tests {
 
         // The report landing clears the flag and releases the slot.
         session
-            .on_pilot_selftest(PilotSelfTestReport::default())
+            .on_pilot_selftest(mesa_proto::PilotSelfTestReport::default())
             .await;
         assert!(!session.pilot_selftest_running);
         assert_eq!(session.keepalive_count, 0);

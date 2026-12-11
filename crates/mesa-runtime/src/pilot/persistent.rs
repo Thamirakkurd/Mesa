@@ -236,7 +236,7 @@ impl ShellProc {
             if let Some(stderr) = split_stderr(&stderr_buf, &marker) {
                 if let Some((stdout, code)) = split_stdout(&stdout_buf, &marker) {
                     if code == DEVICE_TIMEOUT_EXIT
-                        && started.elapsed() >= Duration::from_secs(device_secs)
+                        && started.elapsed() >= Duration::from_secs(u64::from(device_secs))
                     {
                         return Err(pilot_error(
                             PilotPhase::CommandTimeout,
