@@ -259,6 +259,26 @@ pub fn effective_max_cycles(settings: &SectionedSettings) -> u32 {
     }
 }
 
+/// Whether the `Sectioned` pipeline runs its post-merge Reviewer stage.
+///
+/// There is no dedicated review toggle in [`SectionedSettings`]: the
+/// Auto-fix switch enables the whole review/fix loop, and explicitly
+/// routing a Reviewer model (role routing on with a reviewer slug, the
+/// canonical or legacy field) enables a review-only pass with no fixes.
+/// Default settings therefore keep the historical no-review behaviour.
+pub fn post_merge_review_enabled(settings: &SectionedSettings) -> bool {
+    if settings.auto_fix {
+        return true;
+    }
+    let routed = settings
+        .reviewer
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    settings.role_routing
+        && (routed.is_some() || !settings.reviewer_model.trim().is_empty())
+}
+
 /// Fresh-context reviewer prompt: diff + verification output only.
 pub fn review_prompt(diff: &str, verification: &str) -> String {
     let diff = bounded_lines(diff, MAX_REVIEW_LINES);
@@ -354,8 +374,8 @@ mod tests {
 
     use super::{
         effective_max_cycles, fix_prompt, fix_role, next_after_review, parse_verdict,
-        relevant_hunks, resolver_prompt, review_prompt, ReviewIssue, ReviewVerdict,
-        RESOLVER_PREFIX,
+        post_merge_review_enabled, relevant_hunks, resolver_prompt, review_prompt, ReviewIssue,
+        ReviewVerdict, RESOLVER_PREFIX,
     };
     use crate::sectioned::pipeline::{Role, Stage};
 
@@ -454,6 +474,36 @@ mod tests {
             ..settings
         };
         assert_eq!(effective_max_cycles(&settings), 0);
+    }
+
+    #[test]
+    fn post_merge_review_gate_follows_auto_fix_or_routed_reviewer() {
+        let plain = SectionedSettings::default();
+        assert!(!post_merge_review_enabled(&plain));
+        let auto_fix = SectionedSettings {
+            auto_fix: true,
+            ..plain.clone()
+        };
+        assert!(post_merge_review_enabled(&auto_fix));
+        // A routed reviewer alone enables a review-only pass.
+        let routed = SectionedSettings {
+            role_routing: true,
+            reviewer: Some("anthropic::claude".to_owned()),
+            ..plain.clone()
+        };
+        assert!(post_merge_review_enabled(&routed));
+        let legacy = SectionedSettings {
+            role_routing: true,
+            reviewer_model: "claude".to_owned(),
+            ..plain.clone()
+        };
+        assert!(post_merge_review_enabled(&legacy));
+        // Without role routing a stray slug enables nothing.
+        let unrouted = SectionedSettings {
+            reviewer: Some("anthropic::claude".to_owned()),
+            ..plain
+        };
+        assert!(!post_merge_review_enabled(&unrouted));
     }
 
     #[test]

@@ -383,6 +383,75 @@ section lands. All changes are verified statically on the phone (no local
   transition, section/seat error text, untouched completed rows, and
   idempotence.
 
+- **2B.2 Planner-driven Sectioned pipeline + post-merge Review/Auto-fix**
+  (`crates/mesa-runtime/src/sectioned/mod.rs:145`,
+  `:159`, `:295`, `:411`;
+  `crates/mesa-runtime/src/sectioned/autofix.rs:269`;
+  `crates/mesa-runtime/src/session/section_ops.rs:239`, `:288`, `:1592`,
+  `:1656`, `:1141`, `:1840`, `:1864`, `:1737`, `:719`, `:750`): new pure
+  `PlannedSection { id, title, scope_files, depends_on,
+  standalone_prompt, verify_cmd }`, `planner_prompt(user_prompt,
+  max_sections, workspace_summary)` asking for exactly that JSON schema,
+  `parse_planner_sections` (first fenced block or first bare balanced
+  JSON array/`{"sections":[...]}`; validates non-empty prompts, unique
+  ids, known non-self `depends_on`, acyclicity; caps at `max` clamped
+  `1..=6` and prunes dependencies on capped-out sections), and
+  `dependency_waves` (ready-set layers in input order, cyclic sections
+  omitted). Key aliases (`prompt`, `files`, `verify`, …) are tolerated.
+  `start_parallel_run` now first spawns a Planner stage through
+  `spawn_section` (CLI harness or API tool loop per Section 6) as one
+  read-only `Plan` row in the main checkout — an explicit
+  `SectionJob.inspect_only` flag forces harness `plan` permission /
+  read-only API tools even in the Sectioned pipeline, where the old
+  title-prefix stage check did not apply. The planner prompt carries a
+  bounded workspace snapshot from the same collector direct API turns
+  use (`collect_workspace_context` + `render_workspace_block`). On
+  completion the parsed plan replaces the planner row (rows ordered by
+  dependency wave, planner ids translated to row ids, scope files
+  appended to each standalone prompt); `max`-cap/approval semantics are
+  unchanged (`auto_run` off still pauses at `AwaitingApproval` with
+  edit/drop working on the pending queue). Parse failure, a planner
+  error, or an empty resolved planner ref falls back to the existing
+  deterministic `sectioned::split_sections` (still referenced from
+  `start_run` and kept in `SectionContext.fallback_specs`) with an
+  explicit notice; quota fallback still respawns the planner first.
+  Execution runs in `depends_on` waves through the existing
+  `spawn_wave` concurrency limit: a job spawns only when every
+  prerequisite completed (its bounded output is appended to the
+  dependent prompt, since worktrees branch from pre-run HEAD), and a
+  job whose prerequisite failed/cancelled is failed without spawning
+  instead of deadlocking. `verify_cmd` replaces the generic
+  `verify_hint` in `spawn_section` when present. After a successful
+  merge (including conflict-resolved merges, now routed through the
+  same `complete_after_merge` gate), the post-merge Reviewer runs on
+  the merged target branch when enabled — there is no `review` toggle
+  in `SectionedSettings`, so the actual fields gate it:
+  `post_merge_review_enabled` is `auto_fix` on, or a routed Reviewer
+  slug (review-only). The reviewer audits the working tree against
+  `refs/mesa/pre-merge/<run_id>` (falling back to the plain diff) plus
+  all section outputs, and the shared `review_inputs` /
+  `append_fix_review_rows` helpers (factored out of
+  `finish_review_stage`, sequential behaviour unchanged) drive the
+  Fix → Review loop up to the snapshotted `max_fix_cycles` (`1..=5`
+  via `effective_max_cycles`). Read-only runs skip merge and auto-fix
+  (cap forced to zero) but keep the review. No `mesa-proto` change was
+  needed: `depends_on`/`verify_cmd` live only in in-memory
+  `PendingSection`/`SectionJob` state (an interrupted run is failed on
+  restart per 2B.4, so they never need wire/SQLite persistence), and
+  existing `SectionSummary` literals/tests are untouched. Tests:
+  `planner_prompt_asks_for_the_exact_json_schema` (`mod.rs:516`),
+  `parses_fenced_planner_json_object` (`mod.rs:527`),
+  `parses_bare_planner_json_array_in_prose`, `bad_planner_json_yields_none`
+  (`mod.rs:552`), `planner_validation_rejects_bad_plans`,
+  `planner_dependency_cycle_yields_none` (`mod.rs:575`),
+  `planner_plan_is_capped_at_max` (`mod.rs:586`),
+  `dependency_waves_group_by_ready_dependencies` (`mod.rs:597`) and
+  `post_merge_review_gate_follows_auto_fix_or_routed_reviewer`
+  (`autofix.rs:480`). Note: the sequential pipelines' one-argument
+  `pipeline::planner_prompt(task)` is unchanged; the three-argument
+  Sectioned planner prompt is `sectioned::planner_prompt` (the old
+  re-export of the pipeline prompt was dropped to avoid the clash).
+
 Section 2C (Skills Hub / Local GGUF / Backup & UI dead-ends) lands in
 the following section.
 

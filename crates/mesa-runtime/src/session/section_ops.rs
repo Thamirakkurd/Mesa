@@ -1,19 +1,23 @@
 //! Actor wiring for parallel sectioned turns with isolated Git worktrees.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 
 use mesa_core::{new_id, now_ms};
 use mesa_proto::{
     ClientBody, DaemonBody, HarnessId, MessageRole, MessageStatus, OrchestratorPipeline,
-    SectionStatus, SectionSummary, SectionedRunStatus, SectionedRunSummary, ThinkingLevel,
+    ProjectSummary, SectionStatus, SectionSummary, SectionedRunStatus, SectionedRunSummary,
+    ThinkingLevel,
 };
 use tokio_util::sync::CancellationToken;
 
 use super::harness_gen_ops::selected_harness_model;
 use super::Session;
 use crate::conv_writer::ConvCmd;
-use crate::generation::{run_generation, GenEvent, GenEventKind, GenerationJob};
+use crate::generation::{
+    collect_workspace_context, render_workspace_block, run_generation, GenEvent, GenEventKind,
+    GenerationJob,
+};
 use crate::git::checkpoint::GitContext;
 use crate::harness::{run as run_harness, HarnessRun};
 use crate::provider::{ChatTurn, GenerationRequest, ToolSet, ToolWorkspace};
@@ -25,6 +29,15 @@ pub(super) struct SectionJob {
     pub(super) row: SectionSummary,
     pub(super) prompt: String,
     pub(super) worktree_dir: PathBuf,
+    /// Row ids that must complete before this job may spawn (Planner
+    /// `depends_on`, translated to section row ids).
+    pub(super) depends_on: Vec<String>,
+    /// Planner-supplied verification command replacing the generic hint.
+    pub(super) verify_cmd: Option<String>,
+    /// Plan/Review-style stages only inspect: they run with plan
+    /// permission / read-only tools even inside the Sectioned pipeline
+    /// (the Planner stage and post-merge Review rows).
+    pub(super) inspect_only: bool,
 }
 
 /// Immutable spawn inputs shared by every section in one run.
@@ -55,6 +68,13 @@ pub(super) struct SectionContext {
     /// Settings snapshot from run start; waves and later stages must not
     /// observe edits the user makes to the live settings mid-run.
     pub(super) settings: mesa_proto::SectionedSettings,
+    /// Deterministic bullet split kept for the Planner-stage fallback.
+    pub(super) fallback_specs: Vec<sectioned::SectionSpec>,
+    /// Client-requested section cap, handed to the Planner stage.
+    pub(super) section_count: u32,
+    /// The merged sections are being reviewed (or auto-fixed) post-merge;
+    /// set once when the first post-merge Review row is appended.
+    pub(super) post_merge_review_started: bool,
 }
 
 /// One planned section awaiting its worktree (approval gate / wave queue).
@@ -62,6 +82,10 @@ pub(super) struct SectionContext {
 pub(super) struct PendingSection {
     pub(super) row: SectionSummary,
     pub(super) spec: sectioned::SectionSpec,
+    /// Row ids that must complete before this section may spawn.
+    pub(super) depends_on: Vec<String>,
+    /// Planner-supplied verification command replacing the generic hint.
+    pub(super) verify_cmd: Option<String>,
 }
 
 /// Validated inputs for one orchestrator run, built before dispatch so
@@ -70,6 +94,9 @@ struct RunPrep {
     run_id: String,
     settings: mesa_proto::SectionedSettings,
     exec_ref: pipeline::ModelRef,
+    /// Active chat ref: the fallback basis for role resolution.
+    active_ref: pipeline::ModelRef,
+    section_count: u32,
     context: SectionContext,
     git: GitContext,
     repo_dir: PathBuf,
@@ -193,6 +220,8 @@ impl Session {
             run_id,
             settings,
             exec_ref,
+            active_ref: active,
+            section_count,
             context,
             git,
             repo_dir,
@@ -202,16 +231,152 @@ impl Session {
     }
 
     /// Persist and spawn the parallel-blind-worktree (Sectioned) pipeline.
+    ///
+    /// The configured Planner role first splits the task into structured
+    /// JSON sections (see [`crate::sectioned::planner_prompt`]); a missing
+    /// planner or an unusable reply falls back to the deterministic
+    /// bullet split computed in `start_run`.
     async fn start_parallel_run(&mut self, prep: RunPrep, session_id: &str, prompt: &str) {
         let RunPrep {
             run_id,
             settings,
             exec_ref,
-            context,
+            active_ref,
+            section_count,
+            mut context,
             git,
             repo_dir,
             specs,
         } = prep;
+        context.fallback_specs.clone_from(&specs);
+        context.section_count = section_count;
+        let planner_ref = pipeline::resolve_role(&settings, pipeline::Role::Planner, &active_ref);
+        let has_planner = !planner_ref.provider_id.trim().is_empty()
+            && !planner_ref.model.trim().is_empty();
+        if has_planner {
+            self.start_planner_stage(
+                &run_id,
+                session_id,
+                prompt,
+                &settings,
+                &active_ref,
+                section_count,
+                context,
+                git,
+                repo_dir,
+            )
+            .await;
+            return;
+        }
+        self.start_parallel_deterministic(
+            run_id,
+            session_id,
+            prompt,
+            &settings,
+            &exec_ref,
+            context,
+            git,
+            repo_dir,
+            specs,
+        )
+        .await;
+    }
+
+    /// Spawn the Planner stage: one `Plan` row in the main checkout,
+    /// read-only, whose JSON reply becomes the section plan.
+    #[allow(clippy::too_many_arguments)]
+    async fn start_planner_stage(
+        &mut self,
+        run_id: &str,
+        session_id: &str,
+        prompt: &str,
+        settings: &mesa_proto::SectionedSettings,
+        active_ref: &pipeline::ModelRef,
+        section_count: u32,
+        context: SectionContext,
+        git: GitContext,
+        repo_dir: PathBuf,
+    ) {
+        let row = stage_row(run_id, session_id, pipeline::Stage::Plan, settings, active_ref);
+        let run = SectionedRunSummary {
+            id: run_id.to_owned(),
+            session_id: session_id.to_owned(),
+            prompt: prompt.to_owned(),
+            status: SectionedRunStatus::Running,
+            sections: vec![row.clone()],
+            merged_output: String::new(),
+            created_at_ms: now_ms(),
+        };
+        let summary = self.planner_workspace_summary(&context, &repo_dir).await;
+        let planner_prompt = sectioned::planner_prompt(prompt, section_count, &summary);
+        self.conv(ConvCmd::UpsertSectionedRun { run: run.clone() });
+        self.persist_and_emit_section(row.clone()).await;
+        self.emit_run(&run).await;
+        self.section_runs.insert(run_id.to_owned(), run);
+        self.section_git.insert(run_id.to_owned(), (git, repo_dir.clone()));
+        self.section_contexts.insert(run_id.to_owned(), context.clone());
+        self.section_pending.insert(run_id.to_owned(), VecDeque::new());
+        let job = SectionJob {
+            row,
+            prompt: planner_prompt,
+            worktree_dir: repo_dir,
+            depends_on: Vec::new(),
+            verify_cmd: None,
+            inspect_only: true,
+        };
+        self.section_jobs.insert(job.row.id.clone(), job.clone());
+        self.emit_notice("sections", true, "Planner is splitting the turn into sections")
+            .await;
+        self.spawn_section(job, &context, None).await;
+    }
+
+    /// Bounded workspace snapshot for the Planner prompt, via the same
+    /// collector direct API turns use (host listing when guest is down).
+    async fn planner_workspace_summary(
+        &self,
+        context: &SectionContext,
+        repo_dir: &std::path::Path,
+    ) -> String {
+        let root_path = repo_dir
+            .strip_prefix(context.git.workspace())
+            .unwrap_or(repo_dir)
+            .to_string_lossy()
+            .trim_matches('/')
+            .to_owned();
+        let name = repo_dir
+            .file_name()
+            .map(|value| value.to_string_lossy().into_owned())
+            .unwrap_or_else(|| root_path.clone());
+        if root_path.is_empty() || root_path.eq_ignore_ascii_case("general") {
+            return format!("Project: {name}");
+        }
+        let project = ProjectSummary {
+            name,
+            root_path,
+            ..ProjectSummary::default()
+        };
+        let workspace = context.git.workspace().to_path_buf();
+        match collect_workspace_context(Some(&context.launcher), &workspace, &project).await {
+            Some(ctx) => render_workspace_block(&ctx, false, false),
+            None => format!("Working directory: {}", context.git.guest_path(repo_dir)),
+        }
+    }
+
+    /// The original deterministic Sectioned start, kept for runs with no
+    /// Planner configured: bullet sections straight to approval/worktrees.
+    #[allow(clippy::too_many_arguments)]
+    async fn start_parallel_deterministic(
+        &mut self,
+        run_id: String,
+        session_id: &str,
+        prompt: &str,
+        settings: &mesa_proto::SectionedSettings,
+        exec_ref: &pipeline::ModelRef,
+        context: SectionContext,
+        git: GitContext,
+        repo_dir: PathBuf,
+        specs: Vec<sectioned::SectionSpec>,
+    ) {
         let status = if pipeline::pauses_for_approval(settings.pipeline, settings.auto_run) {
             SectionedRunStatus::AwaitingApproval
         } else {
@@ -277,6 +442,9 @@ impl Session {
             pending_issues: Vec::new(),
             pending_hunks: Vec::new(),
             settings: settings.clone(),
+            fallback_specs: Vec::new(),
+            section_count: 0,
+            post_merge_review_started: false,
         }
     }
 
@@ -350,10 +518,17 @@ impl Session {
             .map(|(_, dir)| dir.clone())
             .unwrap_or_default();
         let prompt = self.stage_prompt(run_id, &context, &row, &repo_dir).await;
+        let inspect_only = matches!(
+            stage_of_title(&row.title),
+            pipeline::Stage::Plan | pipeline::Stage::Review
+        );
         let job = SectionJob {
             row: row.clone(),
             prompt,
             worktree_dir: repo_dir,
+            depends_on: Vec::new(),
+            verify_cmd: None,
+            inspect_only,
         };
         self.section_jobs.insert(row.id.clone(), job.clone());
         self.spawn_section(job, &context, None).await;
@@ -388,14 +563,25 @@ impl Session {
                 autofix::fix_prompt(&context.pending_issues, &context.pending_hunks)
             }
             pipeline::Stage::Review => {
-                let git = context.git.clone();
-                let repo = repo_dir.to_path_buf();
-                let diff =
-                    tokio::task::spawn_blocking(move || worktree::bounded_diff_text(&git, &repo))
+                // Post-merge reviews (Sectioned pipeline) audit the merged
+                // commits against the pre-merge checkpoint and every
+                // section's verification output; sequential reviews audit
+                // the executor's uncommitted diff in the main checkout.
+                let post_merge = context.pipeline == OrchestratorPipeline::Sectioned;
+                let diff = if post_merge {
+                    self.post_merge_diff_text(run_id, context, repo_dir)
                         .await
-                        .ok()
-                        .and_then(Result::ok)
-                        .unwrap_or_default();
+                } else {
+                    let git = context.git.clone();
+                    let repo = repo_dir.to_path_buf();
+                    tokio::task::spawn_blocking(move || {
+                        worktree::bounded_diff_text(&git, &repo)
+                    })
+                    .await
+                    .ok()
+                    .and_then(Result::ok)
+                    .unwrap_or_default()
+                };
                 if let Some(ctx) = self.section_contexts.get_mut(run_id) {
                     ctx.pending_hunks = diff.lines().map(str::to_owned).collect();
                 }
@@ -406,7 +592,13 @@ impl Session {
                         run.sections
                             .iter()
                             .filter(|row| {
-                                row.title.starts_with("Execute") || row.title.starts_with("Fix")
+                                if post_merge {
+                                    !(row.title.starts_with("Review")
+                                        || row.title.starts_with("Plan"))
+                                } else {
+                                    row.title.starts_with("Execute")
+                                        || row.title.starts_with("Fix")
+                                }
                             })
                             .map(|row| row.output.as_str())
                             .collect::<Vec<_>>()
@@ -422,6 +614,41 @@ impl Session {
             }
             _ => run_prompt,
         }
+    }
+
+    /// Diff the reviewer audits post-merge: the working tree (merged
+    /// section commits plus any uncommitted Fix edits) against the
+    /// pre-merge checkpoint saved at run start. Falls back to the plain
+    /// working-tree diff when no checkpoint exists (read-only runs).
+    async fn post_merge_diff_text(
+        &self,
+        run_id: &str,
+        context: &SectionContext,
+        repo_dir: &std::path::Path,
+    ) -> String {
+        let reference = format!("refs/mesa/pre-merge/{run_id}");
+        let git = context.git.clone();
+        let repo = repo_dir.to_path_buf();
+        let merged = tokio::task::spawn_blocking(move || {
+            git.run_capped(
+                &repo,
+                &["diff", "--no-color", "--unified=3", reference.as_str()],
+                256 * 1024,
+            )
+        })
+        .await;
+        if let Ok(Ok(diff)) = merged {
+            if !diff.trim().is_empty() {
+                return diff;
+            }
+        }
+        let git = context.git.clone();
+        let repo = repo_dir.to_path_buf();
+        tokio::task::spawn_blocking(move || worktree::bounded_diff_text(&git, &repo))
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .unwrap_or_default()
     }
 
     /// Advance a sequential run after one stage row reached a terminal state.
@@ -483,64 +710,62 @@ impl Session {
         }
     }
 
-    /// Apply the auto-fix loop decision after a Review stage finishes.
-    async fn finish_review_stage(&mut self, run_id: &str, section_id: &str) {
-        let (output, cycle, max_cycles, active_ref, settings, session_id) = {
-            let Some(context) = self.section_contexts.get(run_id) else {
-                return;
-            };
-            let Some(run) = self.section_runs.get(run_id) else {
-                return;
-            };
-            let Some(row) = run.sections.iter().find(|row| row.id == section_id) else {
-                return;
-            };
-            (
-                row.output.clone(),
-                context.fix_cycle,
-                context.max_fix_cycles,
-                // Roles without a slug fall back to the run's Executor ref
-                // (provider + model captured at start), never to whichever
-                // model the Reviewer itself happened to run on.
-                pipeline::ModelRef::new(&context.provider_id, &context.model),
-                context.settings.clone(),
-                run.session_id.clone(),
-            )
-        };
-        let verdict = autofix::parse_verdict(&output);
-        if autofix::next_after_review(&verdict, cycle, max_cycles) != pipeline::Stage::Fix {
-            let status = if verdict.pass {
-                SectionedRunStatus::Completed
-            } else {
-                SectionedRunStatus::Failed
-            };
-            let merged = self.sequential_summary(run_id, &verdict);
-            self.finish_sequential_run(run_id, status, Some(merged))
-                .await;
-            return;
-        }
-        let next_cycle = cycle + 1;
+    /// Shared inputs for a finished Review row: its output, the fix-cycle
+    /// bookkeeping, the Executor ref roles fall back to, the settings
+    /// snapshot and the read-only flag. Roles without a slug fall back to
+    /// the run's Executor ref (provider + model captured at start), never
+    /// to whichever model the Reviewer itself happened to run on.
+    #[allow(clippy::type_complexity)]
+    fn review_inputs(
+        &self,
+        run_id: &str,
+        section_id: &str,
+    ) -> Option<(
+        String,
+        u32,
+        u32,
+        pipeline::ModelRef,
+        mesa_proto::SectionedSettings,
+        String,
+        bool,
+    )> {
+        let context = self.section_contexts.get(run_id)?;
+        let run = self.section_runs.get(run_id)?;
+        let row = run.sections.iter().find(|row| row.id == section_id)?;
+        Some((
+            row.output.clone(),
+            context.fix_cycle,
+            context.max_fix_cycles,
+            pipeline::ModelRef::new(&context.provider_id, &context.model),
+            context.settings.clone(),
+            run.session_id.clone(),
+            context.read_only,
+        ))
+    }
+
+    /// Append the next `Fix n` + `Review n+1` rows, hand the issues to
+    /// the Fix stage and announce the cycle. Shared by the sequential
+    /// auto-fix loop and the Sectioned post-merge loop; the caller spawns
+    /// the Fix row next via `spawn_next_stage`.
+    async fn append_fix_review_rows(
+        &mut self,
+        run_id: &str,
+        session_id: &str,
+        settings: &mesa_proto::SectionedSettings,
+        active_ref: &pipeline::ModelRef,
+        next_cycle: u32,
+        issues: &[autofix::ReviewIssue],
+    ) {
         if let Some(ctx) = self.section_contexts.get_mut(run_id) {
             ctx.fix_cycle = next_cycle;
-            ctx.pending_issues.clone_from(&verdict.issues);
+            ctx.pending_issues = issues.to_vec();
         }
-        let fix_ref = pipeline::resolve_role(&settings, autofix::fix_role(&settings), &active_ref);
-        let review_ref2 = pipeline::resolve_role(&settings, pipeline::Role::Reviewer, &active_ref);
-        let mut fix_row = stage_row(
-            run_id,
-            &session_id,
-            pipeline::Stage::Fix,
-            &settings,
-            &fix_ref,
-        );
+        let fix_ref = pipeline::resolve_role(settings, autofix::fix_role(settings), active_ref);
+        let review_ref = pipeline::resolve_role(settings, pipeline::Role::Reviewer, active_ref);
+        let mut fix_row = stage_row(run_id, session_id, pipeline::Stage::Fix, settings, &fix_ref);
         fix_row.title = format!("Fix {next_cycle}");
-        let mut review_row = stage_row(
-            run_id,
-            &session_id,
-            pipeline::Stage::Review,
-            &settings,
-            &review_ref2,
-        );
+        let mut review_row =
+            stage_row(run_id, session_id, pipeline::Stage::Review, settings, &review_ref);
         review_row.title = format!("Review {}", next_cycle + 1);
         if let Some(run) = self.section_runs.get_mut(run_id) {
             run.sections.push(fix_row.clone());
@@ -556,8 +781,40 @@ impl Session {
             false,
             format!(
                 "Reviewer flagged {} issue(s) — auto-fix {next_cycle}",
-                verdict.issues.len()
+                issues.len()
             ),
+        )
+        .await;
+    }
+
+    /// Apply the auto-fix loop decision after a Review stage finishes.
+    async fn finish_review_stage(&mut self, run_id: &str, section_id: &str) {
+        let Some((output, cycle, max_cycles, active_ref, settings, session_id, _)) =
+            self.review_inputs(run_id, section_id)
+        else {
+            return;
+        };
+        let verdict = autofix::parse_verdict(&output);
+        if autofix::next_after_review(&verdict, cycle, max_cycles) != pipeline::Stage::Fix {
+            let status = if verdict.pass {
+                SectionedRunStatus::Completed
+            } else {
+                SectionedRunStatus::Failed
+            };
+            let merged = self.sequential_summary(run_id, &verdict);
+            self.finish_sequential_run(run_id, status, Some(merged))
+                .await;
+            return;
+        }
+        let next_cycle = cycle + 1;
+        let issues = verdict.issues.clone();
+        self.append_fix_review_rows(
+            run_id,
+            &session_id,
+            &settings,
+            &active_ref,
+            next_cycle,
+            &issues,
         )
         .await;
         self.spawn_next_stage(run_id).await;
@@ -812,6 +1069,9 @@ impl Session {
                     row: pending.row,
                     prompt: pending.spec.prompt,
                     worktree_dir: repo_dir.clone(),
+                    depends_on: pending.depends_on,
+                    verify_cmd: pending.verify_cmd,
+                    inspect_only: false,
                 });
                 continue;
             }
@@ -830,6 +1090,9 @@ impl Session {
                     row: pending.row,
                     prompt: pending.spec.prompt,
                     worktree_dir: dir,
+                    depends_on: pending.depends_on,
+                    verify_cmd: pending.verify_cmd,
+                    inspect_only: false,
                 });
             } else if let Some(run) = self.section_runs.get_mut(run_id) {
                 if let Some(row) = run.sections.iter_mut().find(|row| row.id == pending.row.id) {
@@ -870,10 +1133,16 @@ impl Session {
     }
 
     /// Spawn sections until the configured concurrency wave is full.
+    ///
+    /// Planner `depends_on` gates eligibility: a job spawns only once
+    /// every prerequisite section completed, and a job whose prerequisite
+    /// reached a non-completed terminal state is failed without spawning
+    /// (cascading through `finalize_if_complete`).
     async fn spawn_wave(&mut self, run_id: &str) {
         let Some(context) = self.section_contexts.get(run_id).cloned() else {
             return;
         };
+        self.fail_dependency_blocked(run_id).await;
         let limit = pipeline::parallel_limit(&context.settings) as usize;
         loop {
             let running = self
@@ -889,14 +1158,101 @@ impl Session {
             if running >= limit {
                 return;
             }
-            let job = self
-                .section_ready
-                .get_mut(run_id)
-                .and_then(VecDeque::pop_front);
-            let Some(job) = job else { return };
+            let Some(job) = self.pop_eligible_job(run_id) else {
+                return;
+            };
+            let job = self.with_dependency_context(run_id, job);
             self.section_jobs.insert(job.row.id.clone(), job.clone());
             self.spawn_section(job, &context, None).await;
         }
+    }
+
+    /// Pop the first queued job whose dependencies all completed.
+    fn pop_eligible_job(&mut self, run_id: &str) -> Option<SectionJob> {
+        let completed: HashSet<String> = self
+            .section_runs
+            .get(run_id)
+            .map(|run| {
+                run.sections
+                    .iter()
+                    .filter(|row| row.status == SectionStatus::Completed)
+                    .map(|row| row.id.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let queue = self.section_ready.get_mut(run_id)?;
+        let position = queue.iter().position(|job| {
+            job.depends_on
+                .iter()
+                .all(|dep| completed.contains(dep))
+        })?;
+        queue.remove(position)
+    }
+
+    /// Fail queued jobs whose prerequisite finished without completing,
+    /// so dependent sections can never deadlock the run.
+    async fn fail_dependency_blocked(&mut self, run_id: &str) {
+        let blocked: Vec<String> = {
+            let Some(run) = self.section_runs.get(run_id) else {
+                return;
+            };
+            let Some(queue) = self.section_ready.get(run_id) else {
+                return;
+            };
+            queue
+                .iter()
+                .filter(|job| {
+                    job.depends_on.iter().any(|dep| {
+                        run.sections.iter().any(|row| {
+                            &row.id == dep
+                                && matches!(
+                                    row.status,
+                                    SectionStatus::Failed | SectionStatus::Cancelled
+                                )
+                        })
+                    })
+                })
+                .map(|job| job.row.id.clone())
+                .collect()
+        };
+        for section_id in blocked {
+            if let Some(queue) = self.section_ready.get_mut(run_id) {
+                queue.retain(|job| job.row.id != section_id);
+            }
+            let changed = {
+                let Some(run) = self.section_runs.get_mut(run_id) else {
+                    continue;
+                };
+                let Some(row) = run.sections.iter_mut().find(|row| row.id == section_id) else {
+                    continue;
+                };
+                row.status = SectionStatus::Failed;
+                row.error = "A section it depends on did not complete".to_owned();
+                row.clone()
+            };
+            self.persist_and_emit_section(changed).await;
+        }
+    }
+
+    /// Append completed prerequisite outputs to a dependent section's
+    /// prompt: its worktree branched from pre-run HEAD, so the summaries
+    /// are how it learns what its prerequisites produced.
+    fn with_dependency_context(&self, run_id: &str, mut job: SectionJob) -> SectionJob {
+        if job.depends_on.is_empty() {
+            return job;
+        }
+        let Some(run) = self.section_runs.get(run_id) else {
+            return job;
+        };
+        let mut notes = String::from("\n\nPrerequisite sections have completed:\n");
+        for dep in &job.depends_on {
+            if let Some(row) = run.sections.iter().find(|row| &row.id == dep) {
+                let output: String = row.output.chars().take(2_000).collect();
+                notes.push_str(&format!("\n## {}\n{output}\n", row.title));
+            }
+        }
+        job.prompt.push_str(&notes);
+        job
     }
 
     /// Respawn a quota-failed section once on the quota-fallback model.
@@ -969,9 +1325,20 @@ impl Session {
             self.persist_and_emit_section(changed).await;
         }
         // Plan/Review stage prompts are self-contained (fresh contexts);
-        // executor sections get the deterministic verification hint.
-        let prompt = if job.row.title.starts_with("Plan") || job.row.title.starts_with("Review") {
+        // executor sections get the Planner's verify_cmd when present,
+        // else the deterministic verification hint.
+        let prompt = if job.inspect_only
+            || job.row.title.starts_with("Plan")
+            || job.row.title.starts_with("Review")
+        {
             job.prompt.clone()
+        } else if let Some(cmd) = job
+            .verify_cmd
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            format!("{}\n\nVerify with: {cmd}", job.prompt)
         } else {
             format!(
                 "{}\n\nVerify with: {}",
@@ -1010,12 +1377,15 @@ impl Session {
             guest_cwd: Some(context.git.guest_path(&job.worktree_dir)),
             prompt,
             model: model_ref.model,
-            // Sequential Planner/Reviewer stages only inspect: they always
-            // run in plan mode, never with the Executor's write permission.
-            // (Parallel sections are executor work even when a section
-            // title happens to start with "Plan".)
-            permission_mode: if context.pipeline != OrchestratorPipeline::Sectioned
-                && (job.row.title.starts_with("Plan") || job.row.title.starts_with("Review"))
+            // Planner/Reviewer stages only inspect: they always run in
+            // plan mode, never with the Executor's write permission. The
+            // explicit `inspect_only` flag covers the Sectioned pipeline's
+            // Planner stage and post-merge Review rows; sequential stages
+            // keep the title-prefix rule. (Parallel executor sections are
+            // work even when a title happens to start with "Plan".)
+            permission_mode: if job.inspect_only
+                || (context.pipeline != OrchestratorPipeline::Sectioned
+                    && (job.row.title.starts_with("Plan") || job.row.title.starts_with("Review")))
             {
                 "plan".to_owned()
             } else {
@@ -1059,7 +1429,8 @@ impl Session {
             );
             return;
         }
-        let inspect_only = context.read_only || is_inspect_stage(context, &job.row.title);
+        let inspect_only =
+            context.read_only || job.inspect_only || is_inspect_stage(context, &job.row.title);
         let mut tool_set = if inspect_only {
             ToolSet::read_only()
         } else {
@@ -1155,6 +1526,17 @@ impl Session {
         {
             return;
         }
+        // The Sectioned Planner stage turns into the section plan (or
+        // its deterministic fallback); post-merge Review/Fix rows drive
+        // the review loop instead of the worktree wave machinery.
+        if self.is_sectioned_planner(run_id, section_id) {
+            self.finish_planner_stage(run_id, section_id, status).await;
+            return;
+        }
+        if self.is_post_merge_stage(run_id, section_id) {
+            self.finish_post_merge_stage(run_id, section_id, status).await;
+            return;
+        }
         let sequential = self
             .section_contexts
             .get(run_id)
@@ -1168,8 +1550,370 @@ impl Session {
         self.finalize_if_complete(run_id).await;
     }
 
+    /// Whether this row is the Sectioned pipeline's Planner stage.
+    fn is_sectioned_planner(&self, run_id: &str, section_id: &str) -> bool {
+        let sectioned = self
+            .section_contexts
+            .get(run_id)
+            .is_some_and(|ctx| ctx.pipeline == OrchestratorPipeline::Sectioned);
+        let inspect = self
+            .section_jobs
+            .get(section_id)
+            .is_some_and(|job| job.inspect_only);
+        let titled = self
+            .section_runs
+            .get(run_id)
+            .and_then(|run| run.sections.iter().find(|row| row.id == section_id))
+            .is_some_and(|row| row.title == "Plan");
+        sectioned && inspect && titled
+    }
+
+    /// Whether this row is a post-merge Review/Fix stage of a Sectioned run.
+    fn is_post_merge_stage(&self, run_id: &str, section_id: &str) -> bool {
+        let started = self
+            .section_contexts
+            .get(run_id)
+            .is_some_and(|ctx| {
+                ctx.pipeline == OrchestratorPipeline::Sectioned && ctx.post_merge_review_started
+            });
+        let stage_row = self
+            .section_runs
+            .get(run_id)
+            .and_then(|run| run.sections.iter().find(|row| row.id == section_id))
+            .is_some_and(|row| {
+                row.title.starts_with("Review") || row.title.starts_with("Fix")
+            });
+        started && stage_row
+    }
+
+    /// Turn the Planner stage's terminal event into section rows: the
+    /// parsed JSON plan when usable, otherwise the deterministic split.
+    /// Cancellation aborts the run instead of falling back.
+    async fn finish_planner_stage(
+        &mut self,
+        run_id: &str,
+        section_id: &str,
+        status: MessageStatus,
+    ) {
+        if status == MessageStatus::Cancelled {
+            self.cancel_run(run_id).await;
+            return;
+        }
+        let Some(context) = self.section_contexts.get(run_id).cloned() else {
+            return;
+        };
+        let Some(run) = self.section_runs.get(run_id).cloned() else {
+            return;
+        };
+        let output = run
+            .sections
+            .iter()
+            .find(|row| row.id == section_id)
+            .map(|row| row.output.clone())
+            .unwrap_or_default();
+        let planned = if status == MessageStatus::Complete {
+            sectioned::parse_planner_sections(&output, context.section_count)
+        } else {
+            None
+        };
+        let (sections, pending) = match planned {
+            Some(planned) => {
+                self.emit_notice(
+                    "sections",
+                    true,
+                    format!("Planner split the turn into {} section(s)", planned.len()),
+                )
+                .await;
+                planned_sections_and_pending(
+                    run_id,
+                    &run.session_id,
+                    &context.provider_id,
+                    &context.model,
+                    &planned,
+                )
+            }
+            None => {
+                self.emit_notice(
+                    "sections",
+                    false,
+                    "Planner output could not be used — fell back to the deterministic split",
+                )
+                .await;
+                sections_and_pending(
+                    run_id,
+                    &run.session_id,
+                    &context.provider_id,
+                    &context.model,
+                    context.fallback_specs.clone(),
+                )
+            }
+        };
+        self.install_section_plan(run_id, sections, pending).await;
+    }
+
+    /// Replace the Planner row with the planned section rows, persist,
+    /// then either pause for approval or create the worktrees.
+    async fn install_section_plan(
+        &mut self,
+        run_id: &str,
+        sections: Vec<SectionSummary>,
+        pending: VecDeque<PendingSection>,
+    ) {
+        let updated = {
+            let Some(context) = self.section_contexts.get(run_id).cloned() else {
+                return;
+            };
+            let Some(run) = self.section_runs.get_mut(run_id) else {
+                return;
+            };
+            run.sections = sections;
+            run.status = if pipeline::pauses_for_approval(context.pipeline, context.auto_run) {
+                SectionedRunStatus::AwaitingApproval
+            } else {
+                SectionedRunStatus::Running
+            };
+            run.clone()
+        };
+        let awaiting = updated.status == SectionedRunStatus::AwaitingApproval;
+        self.conv(ConvCmd::UpsertSectionedRun {
+            run: updated.clone(),
+        });
+        for section in &updated.sections {
+            self.persist_and_emit_section(section.clone()).await;
+        }
+        self.emit_run(&updated).await;
+        self.section_pending.insert(run_id.to_owned(), pending);
+        if awaiting {
+            self.emit_notice(
+                "sections",
+                true,
+                "Plan ready — review sections, then Approve & Run",
+            )
+            .await;
+        } else {
+            self.begin_run_worktrees(run_id).await;
+        }
+    }
+
+    /// Advance a post-merge Review/Fix row of a Sectioned run.
+    async fn finish_post_merge_stage(
+        &mut self,
+        run_id: &str,
+        section_id: &str,
+        status: MessageStatus,
+    ) {
+        if status == MessageStatus::Cancelled {
+            self.cancel_run(run_id).await;
+            return;
+        }
+        if status != MessageStatus::Complete {
+            self.finish_parallel_run(run_id, SectionedRunStatus::Failed, None)
+                .await;
+            return;
+        }
+        let title = self
+            .section_runs
+            .get(run_id)
+            .and_then(|run| run.sections.iter().find(|row| row.id == section_id))
+            .map(|row| row.title.clone())
+            .unwrap_or_default();
+        match stage_of_title(&title) {
+            pipeline::Stage::Review => {
+                self.finish_post_merge_review(run_id, section_id).await
+            }
+            pipeline::Stage::Fix => {
+                if !self.spawn_next_stage(run_id).await {
+                    self.finish_parallel_run(run_id, SectionedRunStatus::Failed, None)
+                        .await;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Post-merge auto-fix decision, sharing `finish_review_stage`'s
+    /// inputs and row appending. Read-only runs keep the review but
+    /// never fix (the cycle cap is forced to zero).
+    async fn finish_post_merge_review(&mut self, run_id: &str, section_id: &str) {
+        let Some((output, cycle, max_cycles, active_ref, settings, session_id, read_only)) =
+            self.review_inputs(run_id, section_id)
+        else {
+            return;
+        };
+        let verdict = autofix::parse_verdict(&output);
+        let cap = if read_only { 0 } else { max_cycles };
+        if autofix::next_after_review(&verdict, cycle, cap) != pipeline::Stage::Fix {
+            let status = if verdict.pass && self.all_non_review_completed(run_id) {
+                SectionedRunStatus::Completed
+            } else {
+                SectionedRunStatus::Failed
+            };
+            let merged = self.post_merge_summary(run_id, &verdict);
+            self.finish_parallel_run(run_id, status, Some(merged)).await;
+            return;
+        }
+        let next_cycle = cycle + 1;
+        let issues = verdict.issues.clone();
+        self.append_fix_review_rows(
+            run_id,
+            &session_id,
+            &settings,
+            &active_ref,
+            next_cycle,
+            &issues,
+        )
+        .await;
+        self.spawn_next_stage(run_id).await;
+    }
+
+    /// Whether every non-Review section (executors and fixes) completed.
+    fn all_non_review_completed(&self, run_id: &str) -> bool {
+        self.section_runs.get(run_id).is_some_and(|run| {
+            run.sections
+                .iter()
+                .filter(|row| !row.title.starts_with("Review"))
+                .all(|row| row.status == SectionStatus::Completed)
+        })
+    }
+
+    /// Executor/Fix outputs plus the verdict summary, for `merged_output`.
+    fn post_merge_summary(&self, run_id: &str, verdict: &autofix::ReviewVerdict) -> String {
+        let sections: Vec<SectionSummary> = self
+            .section_runs
+            .get(run_id)
+            .map(|run| {
+                run.sections
+                    .iter()
+                    .filter(|row| !row.title.starts_with("Review"))
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut text = sectioned::merge_sections(&sections);
+        if !text.is_empty() {
+            text.push_str("\n\n");
+        }
+        text.push_str(&verdict.summary());
+        text
+    }
+
+    /// Terminal transition for a parallel (Sectioned) run: persist, emit,
+    /// clean up. Shared by the plain, conflict-resolved and post-merge
+    /// review finish paths.
+    async fn finish_parallel_run(
+        &mut self,
+        run_id: &str,
+        status: SectionedRunStatus,
+        merged_output: Option<String>,
+    ) {
+        let final_run = {
+            let Some(run) = self.section_runs.get_mut(run_id) else {
+                return;
+            };
+            run.status = status;
+            run.merged_output = match merged_output {
+                Some(text) => text,
+                None => sectioned::merge_sections(&run.sections),
+            };
+            run.clone()
+        };
+        self.conv(ConvCmd::UpsertSectionedRun {
+            run: final_run.clone(),
+        });
+        self.emit_run(&final_run).await;
+        self.section_runs.remove(run_id);
+        self.forget_run(run_id);
+        self.emit_notice(
+            "sections",
+            status == SectionedRunStatus::Completed,
+            "Sectioned turn finished",
+        )
+        .await;
+        self.send_app_snapshot().await;
+        self.drain_session(&final_run.session_id).await;
+    }
+
+    /// After a successful merge: run the post-merge Reviewer (and the
+    /// auto-fix loop via `finish_post_merge_stage`) when enabled, else
+    /// finish the run terminally. Read-only runs skip the merge but
+    /// still reach this gate and keep their review.
+    async fn complete_after_merge(&mut self, run_id: &str) {
+        let review_enabled = self.section_contexts.get(run_id).is_some_and(|ctx| {
+            autofix::post_merge_review_enabled(&ctx.settings)
+                && !ctx.post_merge_review_started
+        });
+        if review_enabled {
+            self.begin_post_merge_review(run_id).await;
+            return;
+        }
+        let all_ok = self.section_runs.get(run_id).is_some_and(|run| {
+            run.sections
+                .iter()
+                .all(|row| row.status == SectionStatus::Completed)
+        });
+        let status = if all_ok {
+            SectionedRunStatus::Completed
+        } else {
+            SectionedRunStatus::Failed
+        };
+        self.finish_parallel_run(run_id, status, None).await;
+    }
+
+    /// Append the first post-merge Review row and spawn it on the merged
+    /// target branch (main checkout) through the sequential driver.
+    async fn begin_post_merge_review(&mut self, run_id: &str) {
+        let Some(context) = self.section_contexts.get(run_id).cloned() else {
+            return;
+        };
+        if context.post_merge_review_started {
+            return;
+        }
+        let Some(session_id) = self
+            .section_runs
+            .get(run_id)
+            .map(|run| run.session_id.clone())
+        else {
+            return;
+        };
+        if let Some(ctx) = self.section_contexts.get_mut(run_id) {
+            ctx.post_merge_review_started = true;
+        }
+        let active_ref = pipeline::ModelRef::new(&context.provider_id, &context.model);
+        let mut review_row = stage_row(
+            run_id,
+            &session_id,
+            pipeline::Stage::Review,
+            &context.settings,
+            &active_ref,
+        );
+        review_row.title = "Review 1".to_owned();
+        if let Some(run) = self.section_runs.get_mut(run_id) {
+            run.sections.push(review_row.clone());
+        }
+        self.persist_and_emit_section(review_row).await;
+        if let Some(run) = self.section_runs.get(run_id).cloned() {
+            self.emit_run(&run).await;
+        }
+        let notice = if context.read_only {
+            "Reviewer is auditing the finished sections"
+        } else {
+            "Merged — reviewer is auditing the result"
+        };
+        self.emit_notice("sections", true, notice).await;
+        self.spawn_next_stage(run_id).await;
+    }
+
     /// Merge one finished section and refresh its row from the actor state.
     async fn finalize_if_complete(&mut self, run_id: &str) {
+        // Once post-merge stages exist they finish through
+        // `finish_post_merge_stage`; never re-merge for them.
+        if self
+            .section_contexts
+            .get(run_id)
+            .is_some_and(|ctx| ctx.post_merge_review_started)
+        {
+            return;
+        }
         let done = self
             .section_runs
             .get(run_id)
@@ -1187,33 +1931,7 @@ impl Session {
             self.hold_for_conflict_resolution(run_id).await;
             return;
         }
-        let all_ok = self.section_runs.get(run_id).is_some_and(|run| {
-            run.sections
-                .iter()
-                .all(|row| row.status == SectionStatus::Completed)
-        });
-        let final_run = {
-            let Some(run) = self.section_runs.get_mut(run_id) else {
-                return;
-            };
-            run.status = if all_ok {
-                SectionedRunStatus::Completed
-            } else {
-                SectionedRunStatus::Failed
-            };
-            run.merged_output = sectioned::merge_sections(&run.sections);
-            run.clone()
-        };
-        self.conv(ConvCmd::UpsertSectionedRun {
-            run: final_run.clone(),
-        });
-        self.emit_run(&final_run).await;
-        self.section_runs.remove(run_id);
-        self.forget_run(run_id);
-        self.emit_notice("sections", all_ok, "Sectioned turn finished")
-            .await;
-        self.send_app_snapshot().await;
-        self.drain_session(&final_run.session_id).await;
+        self.complete_after_merge(run_id).await;
     }
 
     /// Finish the one-shot AI resolver for one conflicted section.
@@ -1294,32 +2012,10 @@ impl Session {
         }
     }
 
-    /// Finalize a run whose conflicts were resolved (completed or failed).
+    /// Finalize a run whose conflicts were resolved (completed or
+    /// failed), through the same post-merge review gate as a clean merge.
     async fn finalize_resolved_run(&mut self, run_id: &str) {
-        let final_run = {
-            let Some(run) = self.section_runs.get_mut(run_id) else {
-                return;
-            };
-            let all_ok = run
-                .sections
-                .iter()
-                .all(|row| row.status == SectionStatus::Completed);
-            run.status = if all_ok {
-                SectionedRunStatus::Completed
-            } else {
-                SectionedRunStatus::Failed
-            };
-            run.merged_output = sectioned::merge_sections(&run.sections);
-            run.clone()
-        };
-        self.conv(ConvCmd::UpsertSectionedRun {
-            run: final_run.clone(),
-        });
-        self.emit_run(&final_run).await;
-        self.section_runs.remove(run_id);
-        self.forget_run(run_id);
-        self.send_app_snapshot().await;
-        self.drain_session(&final_run.session_id).await;
+        self.complete_after_merge(run_id).await;
     }
 
     /// Merge completed section branches one at a time with token-free git.
@@ -1608,32 +2304,131 @@ fn plan_sections(
     specs: Vec<sectioned::SectionSpec>,
     status: SectionedRunStatus,
 ) -> (SectionedRunSummary, VecDeque<PendingSection>) {
-    let mut run = SectionedRunSummary {
+    let (sections, pending) = sections_and_pending(run_id, session_id, provider_id, model, specs);
+    let run = SectionedRunSummary {
         id: run_id.to_owned(),
         session_id: session_id.to_owned(),
         prompt: prompt.to_owned(),
         status,
-        sections: Vec::new(),
+        sections,
         merged_output: String::new(),
         created_at_ms: now_ms(),
     };
+    (run, pending)
+}
+
+/// Section rows plus pending queue for deterministic specs (no
+/// dependencies, generic verification hint).
+fn sections_and_pending(
+    run_id: &str,
+    session_id: &str,
+    provider_id: &str,
+    model: &str,
+    specs: Vec<sectioned::SectionSpec>,
+) -> (Vec<SectionSummary>, VecDeque<PendingSection>) {
+    let mut sections = Vec::new();
     let mut pending: VecDeque<PendingSection> = VecDeque::new();
     for spec in specs {
-        let row = SectionSummary {
-            id: new_id("sec"),
-            run_id: run_id.to_owned(),
-            session_id: session_id.to_owned(),
-            title: spec.title.clone(),
-            status: SectionStatus::Pending,
-            output: String::new(),
-            error: String::new(),
-            provider_id: provider_id.to_owned(),
-            model_id: model.to_owned(),
-        };
-        run.sections.push(row.clone());
-        pending.push_back(PendingSection { row, spec });
+        let row = section_row(run_id, session_id, &spec.title, provider_id, model);
+        sections.push(row.clone());
+        pending.push_back(PendingSection {
+            row,
+            spec,
+            depends_on: Vec::new(),
+            verify_cmd: None,
+        });
     }
-    (run, pending)
+    (sections, pending)
+}
+
+/// Section rows plus pending queue for a parsed Planner plan: planner
+/// ids are translated to row ids in `depends_on`, scope files join the
+/// section prompt, and `verify_cmd` rides along to spawn time.
+fn planned_sections_and_pending(
+    run_id: &str,
+    session_id: &str,
+    provider_id: &str,
+    model: &str,
+    planned: &[sectioned::PlannedSection],
+) -> (Vec<SectionSummary>, VecDeque<PendingSection>) {
+    // Order rows by dependency wave so merges also apply prerequisites
+    // first; within a wave the planner's listing order is preserved.
+    let wave_order: Vec<String> = sectioned::dependency_waves(planned)
+        .into_iter()
+        .flatten()
+        .collect();
+    let ordered: Vec<&sectioned::PlannedSection> = wave_order
+        .iter()
+        .filter_map(|id| planned.iter().find(|section| &section.id == id))
+        .collect();
+    let ordered = if ordered.len() == planned.len() {
+        ordered
+    } else {
+        planned.iter().collect()
+    };
+    let mut sections = Vec::new();
+    let mut rows_by_planner: HashMap<String, SectionSummary> = HashMap::new();
+    for planned_section in &ordered {
+        let row = section_row(
+            run_id,
+            session_id,
+            &planned_section.title,
+            provider_id,
+            model,
+        );
+        rows_by_planner.insert(planned_section.id.clone(), row.clone());
+        sections.push(row);
+    }
+    let mut pending: VecDeque<PendingSection> = VecDeque::new();
+    for planned_section in &ordered {
+        let Some(row) = rows_by_planner.get(&planned_section.id).cloned() else {
+            continue;
+        };
+        let depends_on = planned_section
+            .depends_on
+            .iter()
+            .filter_map(|dep| rows_by_planner.get(dep))
+            .map(|dep_row| dep_row.id.clone())
+            .collect();
+        let mut prompt = planned_section.standalone_prompt.clone();
+        if !planned_section.scope_files.is_empty() {
+            prompt.push_str(&format!(
+                "\n\nScope files (stay within these unless essential): {}",
+                planned_section.scope_files.join(", ")
+            ));
+        }
+        pending.push_back(PendingSection {
+            row,
+            spec: sectioned::SectionSpec {
+                title: planned_section.title.clone(),
+                prompt,
+            },
+            depends_on,
+            verify_cmd: planned_section.verify_cmd.clone(),
+        });
+    }
+    (sections, pending)
+}
+
+/// One fresh pending section row for `provider_id`/`model`.
+fn section_row(
+    run_id: &str,
+    session_id: &str,
+    title: &str,
+    provider_id: &str,
+    model: &str,
+) -> SectionSummary {
+    SectionSummary {
+        id: new_id("sec"),
+        run_id: run_id.to_owned(),
+        session_id: session_id.to_owned(),
+        title: title.to_owned(),
+        status: SectionStatus::Pending,
+        output: String::new(),
+        error: String::new(),
+        provider_id: provider_id.to_owned(),
+        model_id: model.to_owned(),
+    }
 }
 
 /// One sequential stage row with its role-resolved model.
