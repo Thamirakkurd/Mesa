@@ -688,14 +688,10 @@ CREATE TRIGGER messages_fts_ai AFTER INSERT ON messages BEGIN
   VALUES(NEW.rowid,NEW.content,NEW.session_id,NEW.id);
 END;
 CREATE TRIGGER messages_fts_au AFTER UPDATE OF content ON messages BEGIN
-  INSERT INTO messages_fts(messages_fts,rowid,content)
-  VALUES('delete',OLD.rowid,OLD.content);
-  INSERT INTO messages_fts(rowid,content,session_id,message_id)
-  VALUES(NEW.rowid,NEW.content,NEW.session_id,NEW.id);
+  UPDATE messages_fts SET content=NEW.content WHERE rowid=OLD.rowid;
 END;
 CREATE TRIGGER messages_fts_ad AFTER DELETE ON messages BEGIN
-  INSERT INTO messages_fts(messages_fts,rowid,content)
-  VALUES('delete',OLD.rowid,OLD.content);
+  DELETE FROM messages_fts WHERE rowid=OLD.rowid;
 END;
 DELETE FROM messages_fts;
 INSERT INTO messages_fts(rowid,content,session_id,message_id)
