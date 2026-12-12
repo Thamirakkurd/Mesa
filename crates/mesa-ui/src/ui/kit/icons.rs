@@ -105,7 +105,7 @@ const CHAT: &str = r#"<path d="M5 5h14a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-6l-4.5 3.5
 const SETTINGS: &str = r#"<path d="M4 7h8M18 7h2M4 17h2M12 17h8"/><circle cx="15" cy="7" r="2.3"/><circle cx="9" cy="17" r="2.3"/>"#;
 const TRASH: &str = r#"<path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4.5h6V7"/>"#;
 const PAPERCLIP: &str = r#"<path d="M20 11.5l-8 8a5 5 0 0 1-7-7l8.5-8.5a3.3 3.3 0 0 1 4.7 4.7L10 17.2a1.7 1.7 0 0 1-2.4-2.4l7.6-7.6"/>"#;
-const MARK: &str = r#"<path class="mk-a" d="M3 20V6l9 8z"/><path class="mk-b" d="M21 20V6l-9 8z"/><path class="mk-c" d="M3 6l9 8 9-8z"/>"#;
+const MARK: &str = r#"<path class="mk-a" d="M3 21V3h4.5l4.5 8.2v8.2L7.5 11.2V21z"/><path class="mk-c" d="M12 11.2L16.5 3H21v18h-4.5V11.2L12 19.4z"/>"#;
 const PHONE: &str = r#"<rect x="7" y="3" width="10" height="18" rx="2.5"/><path d="M11 18h2"/>"#;
 const LAYERS: &str =
     r#"<path d="M12 4l8 4.5-8 4.5-8-4.5z"/><path d="M4 12.5l8 4.5 8-4.5M4 16.5l8 4.5 8-4.5"/>"#;

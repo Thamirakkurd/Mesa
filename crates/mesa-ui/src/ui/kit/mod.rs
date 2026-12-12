@@ -6,6 +6,7 @@
 
 pub mod icons;
 pub mod parts;
+pub mod pattern;
 pub mod sheet;
 
 use dioxus::prelude::*;
@@ -13,6 +14,7 @@ use gloo_timers::future::TimeoutFuture;
 
 use crate::model::AppModel;
 use crate::ui::kit::icons::{Icon, IconName};
+use crate::ui::shell::nav::{Nav, View};
 use crate::ui::shell::overlay::Overlay;
 
 /// Long-press threshold for rows and the Chat tab.
@@ -247,6 +249,16 @@ fn toast_scope(scope: &str) -> bool {
     matches!(scope, "composer" | "sections" | "table" | "files")
 }
 
+/// Whether a notice of this scope belongs on the tab the person is on:
+/// Files notices stay on Files, chat-run notices on Chat.
+fn belongs_to_tab(scope: &str, view: View) -> bool {
+    match scope {
+        "files" => view == View::Files,
+        "composer" | "sections" | "table" => view == View::Chat,
+        _ => true,
+    }
+}
+
 /// Whether the sheet for this scope is open and already prints the notice.
 fn shown_inline(scope: &str, overlay: Overlay) -> bool {
     matches!(
@@ -277,7 +289,11 @@ pub fn NoticeToast(mut app: Signal<AppModel>, overlay: Signal<Overlay>) -> Eleme
     let Some(notice) = current else {
         return rsx! {};
     };
-    if !toast_scope(&notice.scope) || shown_inline(&notice.scope, overlay()) {
+    let view = use_context::<Nav>().view;
+    if !toast_scope(&notice.scope)
+        || shown_inline(&notice.scope, overlay())
+        || !belongs_to_tab(&notice.scope, view())
+    {
         return rsx! {};
     }
     let icon = if notice.ok {
@@ -298,8 +314,17 @@ pub fn NoticeToast(mut app: Signal<AppModel>, overlay: Signal<Overlay>) -> Eleme
 
 #[cfg(test)]
 mod tests {
-    use super::{shown_inline, toast_scope};
+    use super::{belongs_to_tab, shown_inline, toast_scope};
+    use crate::ui::shell::nav::View;
     use crate::ui::shell::overlay::Overlay;
+
+    #[test]
+    fn notices_stay_on_their_own_tab() {
+        assert!(belongs_to_tab("files", View::Files));
+        assert!(!belongs_to_tab("files", View::Chat));
+        assert!(belongs_to_tab("composer", View::Chat));
+        assert!(!belongs_to_tab("composer", View::Menu));
+    }
 
     #[test]
     fn only_shell_scopes_become_toasts() {

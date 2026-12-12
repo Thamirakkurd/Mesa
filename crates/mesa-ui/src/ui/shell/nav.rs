@@ -159,7 +159,10 @@ impl Nav {
         view.set(next);
         popup.set(Popup::None);
         if next == View::Files {
-            let needs_listing = app.read().files_listing.is_none();
+            let needs_listing = {
+                let state = app.read();
+                state.files_listing.is_none() && state.active_project_id.is_some()
+            };
             if needs_listing {
                 app.read().list_dir("");
             }

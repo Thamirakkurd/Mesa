@@ -13,6 +13,7 @@ use crate::ui::chat::message::MessageRow;
 use crate::ui::chat::orchestrator_run::OrchestratorRunRow;
 use crate::ui::chat::table_run::TableRunRow;
 use crate::ui::kit::icons::{Icon, IconName};
+use crate::ui::kit::pattern::Pattern;
 use crate::ui::shell::nav::{Nav, SettingsPage};
 use crate::ui::shell::overlay::Overlay;
 
@@ -262,8 +263,11 @@ fn EmptyState(keyed: bool, app: Signal<AppModel>) -> Element {
     let hello = greeting(Date::new_0().get_hours());
     rsx! {
         div { class: "empty-state",
-            span { class: "empty-mark", Icon { name: IconName::Mark, size: 28 } }
+            span { class: "empty-mark", Icon { name: IconName::Mark, size: 40 } }
             div { class: "empty-greeting", "{hello}" }
+            div { class: "empty-art",
+                Pattern { seed: "mesa-empty-chat".to_owned() }
+            }
             if !keyed {
                 button {
                     class: "pill-btn",

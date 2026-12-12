@@ -18,10 +18,20 @@ use crate::chat::StreamingDoc;
 use crate::model::ActiveStreamState;
 use crate::ui::chat::message::render_tail;
 use crate::ui::kit::icons::{Icon, IconName};
+use crate::ui::kit::pattern::Pattern;
 
 /// Human label for a run status (`awaiting_approval` → `awaiting approval`).
 fn run_status_label(status: SectionedRunStatus) -> String {
     status.as_str().replace('_', " ")
+}
+
+/// Share of finished steps as a whole percentage (0 with no steps).
+fn percent_done(done: usize, total: usize) -> usize {
+    if total == 0 {
+        0
+    } else {
+        (done * 100 / total).min(100)
+    }
 }
 
 /// One Orchestrator run as a prompt bubble plus a step-by-step card.
@@ -35,6 +45,7 @@ pub fn OrchestratorRunRow(run: SectionedRunSummary, stream: Signal<ActiveStreamS
     let total = run.sections.len();
     let last = total.saturating_sub(1);
     let status = run_status_label(run.status);
+    let percent = percent_done(done, total);
     let dom_id = format!("run-{}", run.id);
     let merged = run.merged_output.clone();
     let waiting = total == 0 && run.status == SectionedRunStatus::Running;
@@ -53,9 +64,24 @@ pub fn OrchestratorRunRow(run: SectionedRunSummary, stream: Signal<ActiveStreamS
         }
         div { class: "msg-row assistant",
             div { class: "msg-assistant orch-run",
-                div { class: "step-line orch-head static",
-                    span { class: "step-glyph", Icon { name: IconName::Layers, size: 16 } }
-                    span { class: "step-text", "Orchestrator · {done}/{total} steps · {status}" }
+                div { class: "run-head-card",
+                    div { class: "card-band",
+                        Pattern { seed: run.id.clone() }
+                    }
+                    div { class: "run-head-row",
+                        span { class: "run-head-title",
+                            Icon { name: IconName::Layers, size: 18 }
+                            "Orchestrator"
+                        }
+                        span { class: "tag", "{status}" }
+                    }
+                    div { class: "run-count",
+                        span { class: "run-count-big", "{done}" }
+                        span { class: "run-count-of", "/{total} steps" }
+                    }
+                    div { class: "run-rule",
+                        div { class: "run-rule-fill", style: "width: {percent}%" }
+                    }
                 }
                 if waiting {
                     span { class: "caret" }
@@ -298,7 +324,14 @@ fn markdown_view(doc: StreamingDoc, streaming: bool) -> Element {
 mod tests {
     use mesa_proto::SectionedRunStatus;
 
-    use super::run_status_label;
+    use super::{percent_done, run_status_label};
+
+    #[test]
+    fn progress_is_a_whole_percentage() {
+        assert_eq!(percent_done(0, 0), 0);
+        assert_eq!(percent_done(2, 5), 40);
+        assert_eq!(percent_done(5, 5), 100);
+    }
 
     #[test]
     fn run_status_label_is_human_readable() {

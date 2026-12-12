@@ -13,10 +13,16 @@ use mesa_proto::{
 use crate::bridge;
 use crate::model::AppModel;
 use crate::ui::kit::icons::{Icon, IconName};
+use crate::ui::kit::pattern::Pattern;
 
 /// Human label for a run status (`cross_critique` → `cross critique`).
 fn status_label(status: TableRunStatus) -> String {
     status.as_str().replace('_', " ")
+}
+
+/// Card colour for a seat: sage, clay, sand, then repeating.
+fn seat_tone(index: usize) -> &'static str {
+    ["seat-sage", "seat-clay", "seat-sand"][index % 3]
 }
 
 /// Whether the run is still producing text.
@@ -49,12 +55,20 @@ pub fn TableRunRow(app: Signal<AppModel>, run: TableRunSummary) -> Element {
         }
         div { class: "msg-row assistant",
             div { class: "msg-assistant orch-run",
-                div { class: "step-line orch-head static",
-                    span { class: "step-glyph", Icon { name: IconName::Table, size: 16 } }
-                    span { class: "step-text", "Table · {status}" }
+                div { class: "run-head-card",
+                    div { class: "card-band",
+                        Pattern { seed: run.id.clone() }
+                    }
+                    div { class: "run-head-row",
+                        span { class: "run-head-title",
+                            Icon { name: IconName::Table, size: 18 }
+                            "Table"
+                        }
+                        span { class: "tag", "{status}" }
+                    }
                 }
-                for (id, seat) in seats {
-                    SeatCard { key: "{id}", app, run_id: run.id.clone(), seat }
+                for (index, (id, seat)) in seats.into_iter().enumerate() {
+                    SeatCard { key: "{id}", app, run_id: run.id.clone(), seat, index }
                 }
                 if show_synthesis {
                     SynthesisCard { app, run: run.clone(), chair_live }
@@ -78,7 +92,13 @@ pub fn TableRunRow(app: Signal<AppModel>, run: TableRunSummary) -> Element {
 
 /// One seat's card for its latest round, streaming live while it answers.
 #[component]
-fn SeatCard(app: Signal<AppModel>, run_id: String, seat: TableSeatSummary) -> Element {
+fn SeatCard(
+    app: Signal<AppModel>,
+    run_id: String,
+    seat: TableSeatSummary,
+    index: usize,
+) -> Element {
+    let tone = seat_tone(index);
     let live = app.read().table_live_text(&run_id, &seat.id, seat.round);
     let content = if live.is_empty() {
         seat.content.clone()
@@ -87,11 +107,14 @@ fn SeatCard(app: Signal<AppModel>, run_id: String, seat: TableSeatSummary) -> El
     };
     let open = !seat.error.is_empty() || seat.status.as_str() == "running";
     rsx! {
-        details { class: "orch-step", open,
+        details {
+            class: "seat-card {tone}",
+            style: "--i: {index}",
+            open,
             summary {
-                span { class: "orch-state {seat.status.as_str()}" }
-                span { class: "section-title", "{seat.label}" }
-                span { class: "menu-note", "{seat.model_id}, round {seat.round}" }
+                span { class: "tag", "{seat.label}" }
+                span { class: "tag quiet", "round {seat.round}" }
+                span { class: "seat-model", "{seat.model_id}" }
             }
             if !seat.error.is_empty() {
                 div { class: "notice err", "{seat.error}" }
@@ -167,7 +190,15 @@ fn send_handoff(run_id: &str, target: TableHandoffTarget, mut app: Signal<AppMod
 mod tests {
     use mesa_proto::TableRunStatus;
 
-    use super::{is_live, status_label};
+    use super::{is_live, seat_tone, status_label};
+
+    #[test]
+    fn seat_colours_repeat_after_three() {
+        assert_eq!(seat_tone(0), "seat-sage");
+        assert_eq!(seat_tone(1), "seat-clay");
+        assert_eq!(seat_tone(2), "seat-sand");
+        assert_eq!(seat_tone(3), "seat-sage");
+    }
 
     #[test]
     fn status_label_is_human_readable() {

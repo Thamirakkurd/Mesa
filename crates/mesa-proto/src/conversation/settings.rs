@@ -96,8 +96,8 @@ impl AppearanceMode {
     /// Compact label used by the three-segment Settings control.
     pub fn label(self) -> &'static str {
         match self {
-            Self::Dark => "Dark",
-            Self::Light => "Light",
+            Self::Dark => "Ink",
+            Self::Light => "Paper",
             Self::System => "System",
         }
     }

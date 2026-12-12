@@ -35,6 +35,14 @@
 }
 
 @font-face {
+  font-family: "Mesa Slab";
+  font-weight: 600 800;
+  font-style: normal;
+  font-display: swap;
+  src: url("mesa-slab.woff") format("woff");
+}
+
+@font-face {
   font-family: "Mesa Serif";
   font-weight: 400 700;
   font-style: normal;
@@ -56,28 +64,38 @@
   --ime: 0px;
   --ime-committed: 0px;
 
-  /* Colour: Dark (default). Accent sage is sampled from the Mesa icon. */
-  --bg: #000000;
-  --surface: #141416;
-  --surface-2: #1E1F22;
-  --surface-3: #2A2B2F;
-  --text: #F3F3F1;
-  --muted: #8E8F94;
-  --faint: #6A6B70;
-  --line: rgba(255, 255, 255, 0.07);
-  --accent: #8FA88C;
-  --accent-soft: rgba(143, 168, 140, 0.16);
+  /* Colour: Ink (dark, the default). Sage is sampled from the Mesa icon and
+     leads; red is only for live work, stop and destructive actions. */
+  --bg: #1E1F1D;
+  --surface: #2A2B29;
+  --surface-2: #34352F;
+  --surface-3: #3F403A;
+  --text: #ECE6DA;
+  --muted: #A39C8E;
+  --faint: #7A7468;
+  --line: rgba(236, 230, 218, 0.10);
+  --accent: #8AA27F;
+  --accent-soft: rgba(138, 162, 127, 0.18);
   --accent-muted: var(--accent-soft);
-  --on-accent: #0B120C;
-  --primary-btn: #F3F3F1;
-  --primary-btn-text: #000000;
-  --info: #6EA8FE;
-  --success: #7FBF7F;
-  --danger: #F28B82;
-  --danger-soft: rgba(242, 139, 130, 0.14);
+  --on-accent: #12180F;
+  --primary-btn: #8AA27F;
+  --primary-btn-text: #12180F;
+  --clay: #C4846C;
+  --on-card: #F2EEE6;
+  --ink-card: #121311;
+  --info: #7FA5C8;
+  --success: #8AA27F;
+  --danger: #E5574C;
+  --danger-soft: rgba(229, 87, 76, 0.16);
   --scrim: rgba(0, 0, 0, 0.55);
-  --shadow-float: 0 8px 28px rgba(0, 0, 0, 0.6), inset 0 0 0 1px rgba(255, 255, 255, 0.06);
-  --shadow-sheet: 0 -8px 40px rgba(0, 0, 0, 0.6);
+  --shadow-float: 0 6px 22px rgba(0, 0, 0, 0.45), inset 0 0 0 1px rgba(236, 230, 218, 0.07);
+  --shadow-sheet: 0 -8px 40px rgba(0, 0, 0, 0.5);
+
+  /* Motion: one curve, three speeds. Only transform and opacity animate. */
+  --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --t-fast: 120ms;
+  --t-base: 200ms;
+  --t-slow: 300ms;
 
   /* Shape and spacing. */
   --r-pill: 999px;
@@ -92,8 +110,9 @@
   --font-sans: "Mesa Sans", "Inter", system-ui, -apple-system, "Segoe UI", "Noto Sans Arabic",
     "Noto Naskh Arabic", sans-serif;
   --font-serif: "Mesa Serif", "Noto Serif", Georgia, "Noto Naskh Arabic", serif;
+  --font-slab: "Mesa Slab", "Bitter", "Zilla Slab", Georgia, "Noto Naskh Arabic", serif;
   --font-mono: ui-monospace, Menlo, "Noto Sans Mono", monospace;
-  --t-greeting: 400 26px/32px var(--font-serif);
+  --t-greeting: 700 28px/34px var(--font-slab);
   --t-prose: 400 16.5px/26px var(--font-serif);
   --t-title: 600 17px/22px var(--font-sans);
   --t-body: 400 15.5px/22px var(--font-sans);
@@ -104,30 +123,33 @@
   color-scheme: dark;
 }
 
-/* Light palette: same layout, same shape and type tokens; colours only.
+/* Paper palette (light): same layout, shape and type tokens; colours only.
    `data-theme` is written synchronously by mesa-bridge.js at <head> load, so
-   frame 0 is dark by default and never flashes a light card. */
+   frame 0 is Ink by default and never flashes a light card. */
 :root[data-theme="light"] {
-  --bg: #FAFAF8;
-  --surface: #FFFFFF;
-  --surface-2: #F1F1EE;
-  --surface-3: #E7E7E3;
-  --text: #1A1A1A;
-  --muted: #6B6C70;
-  --faint: #A9AAAD;
-  --line: rgba(0, 0, 0, 0.07);
-  --accent: #4E6551;
-  --accent-soft: rgba(78, 101, 81, 0.12);
-  --on-accent: #FFFFFF;
-  --primary-btn: #1A1A1A;
-  --primary-btn-text: #FFFFFF;
-  --info: #2F6FEB;
-  --success: #2E7D32;
-  --danger: #C62828;
-  --danger-soft: rgba(198, 40, 40, 0.10);
-  --scrim: rgba(0, 0, 0, 0.25);
-  --shadow-float: 0 8px 28px rgba(0, 0, 0, 0.10), 0 1px 3px rgba(0, 0, 0, 0.06);
-  --shadow-sheet: 0 -8px 40px rgba(0, 0, 0, 0.18);
+  --bg: #EEE9DF;
+  --surface: #F7F4EE;
+  --surface-2: #E2D7C2;
+  --surface-3: #D3C6AE;
+  --text: #2A2B29;
+  --muted: #6B665C;
+  --faint: #9A9486;
+  --line: rgba(42, 43, 41, 0.12);
+  --accent: #5C7554;
+  --accent-soft: rgba(92, 117, 84, 0.14);
+  --on-accent: #F7F4EE;
+  --primary-btn: #5C7554;
+  --primary-btn-text: #F7F4EE;
+  --clay: #B2705A;
+  --on-card: #F2EEE6;
+  --ink-card: #2A2B29;
+  --info: #3F6A8F;
+  --success: #5C7554;
+  --danger: #D63A2F;
+  --danger-soft: rgba(214, 58, 47, 0.10);
+  --scrim: rgba(42, 43, 41, 0.28);
+  --shadow-float: 0 6px 18px rgba(42, 43, 41, 0.12), 0 1px 0 rgba(42, 43, 41, 0.10);
+  --shadow-sheet: 0 -8px 40px rgba(42, 43, 41, 0.20);
 
   color-scheme: light;
 }
@@ -4287,4 +4309,330 @@ button.kit-row:active {
 .run-head {
   letter-spacing: 0;
   text-transform: none;
+}
+
+/* ---- Paper and Ink: headlines, press, bubbles ----------------------------- */
+.empty-greeting {
+  font-family: var(--font-slab);
+  font-weight: 700;
+}
+
+.head-title-main,
+.sheet-title,
+.term-card-title,
+.section-title,
+.orch-step .section-title {
+  font-family: var(--font-slab);
+  font-weight: 700;
+}
+
+.msg-user-bubble {
+  width: fit-content;
+  min-width: 2.6em;
+  max-width: min(85vw, 100%);
+}
+
+.model-chip {
+  flex: 0 1 auto;
+  min-width: 96px;
+}
+
+.composer-chips {
+  min-width: 96px;
+}
+
+.kit-row:active,
+.menu-foot-btn:active,
+.pill-btn:active,
+.list-row:active {
+  transform: scale(0.98);
+}
+
+.kit-row,
+.menu-foot-btn,
+.pill-btn,
+.list-row {
+  transition: transform var(--t-fast) var(--ease), background-color var(--t-fast) var(--ease);
+}
+
+@keyframes live-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+.empty-greeting {
+  font: var(--t-greeting);
+}
+
+.head-title-main {
+  font-size: 19px;
+}
+
+.sheet-title {
+  font-size: 18px;
+}
+
+/* ---- pattern drawings ------------------------------------------------------ */
+.pattern {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+}
+
+.pattern svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.empty-art {
+  width: min(70vw, 280px);
+  height: 112px;
+  margin-top: 6px;
+  border-radius: var(--r-card);
+  background: var(--ink-card);
+  color: var(--on-card);
+  overflow: hidden;
+}
+
+.mk-a {
+  fill: var(--accent);
+}
+
+.mk-c {
+  fill: var(--text);
+}
+
+/* ---- cards: seats, run heads, Chair -------------------------------------- */
+:root {
+  --card-sage: #4E6447;
+  --card-sage-fg: #F2EEE6;
+  --card-clay: #9A5E4A;
+  --card-clay-fg: #F7EEE8;
+  --card-sand: #4A4A40;
+  --card-sand-fg: #ECE6DA;
+}
+
+:root[data-theme="light"] {
+  --card-sage: #5C7554;
+  --card-sage-fg: #F2EEE6;
+  --card-clay: #B2705A;
+  --card-clay-fg: #F7EEE8;
+  --card-sand: #DCCFB8;
+  --card-sand-fg: #2A2B29;
+}
+
+.tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 9px;
+  border: 1px solid currentColor;
+  border-radius: var(--r-pill);
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 18px;
+  white-space: nowrap;
+}
+
+.tag.quiet {
+  opacity: 0.7;
+}
+
+.run-head-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 0 14px 14px;
+  border-radius: var(--r-card);
+  background: var(--ink-card);
+  color: var(--on-card);
+  overflow: hidden;
+}
+
+.card-band {
+  height: 44px;
+  margin: 0 -14px 2px;
+  background: var(--card-sage);
+}
+
+.run-head-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.run-head-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-family: var(--font-slab);
+  font-size: 19px;
+  font-weight: 700;
+}
+
+.run-count {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+}
+
+.run-count-big {
+  font-family: var(--font-slab);
+  font-size: 44px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.run-count-of {
+  opacity: 0.7;
+  font-size: 13px;
+}
+
+.run-rule {
+  height: 3px;
+  border-radius: 2px;
+  background: rgba(242, 238, 230, 0.2);
+  overflow: hidden;
+}
+
+.run-rule-fill {
+  height: 100%;
+  background: var(--accent);
+  transition: width var(--t-slow) var(--ease);
+}
+
+.seat-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: -6px;
+  padding: 14px;
+  border-radius: var(--r-card);
+  background: var(--card-sage);
+  color: var(--card-sage-fg);
+  animation: deal-in 240ms var(--ease) both;
+  animation-delay: calc(var(--i, 0) * 60ms);
+}
+
+.seat-card.seat-clay {
+  background: var(--card-clay);
+  color: var(--card-clay-fg);
+}
+
+.seat-card.seat-sand {
+  background: var(--card-sand);
+  color: var(--card-sand-fg);
+}
+
+.seat-card > summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  list-style: none;
+}
+
+.seat-card > summary::-webkit-details-marker {
+  display: none;
+}
+
+.seat-model {
+  flex: 1 0 100%;
+  font-family: var(--font-slab);
+  font-size: 19px;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
+.seat-card .table-content {
+  max-height: 260px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-family: var(--font-serif);
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.seat-card .menu-note,
+.seat-card .notice {
+  color: inherit;
+}
+
+.table-synthesis-card {
+  gap: 8px;
+  margin-top: -6px;
+  padding: 14px;
+  border: 0;
+  border-radius: var(--r-card);
+  background: var(--ink-card);
+  color: var(--on-card);
+  animation: lift-in 260ms var(--ease) both;
+}
+
+.table-synthesis-card .section-title {
+  color: inherit;
+  font-size: 19px;
+}
+
+.table-synthesis-card .table-content {
+  max-height: none;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-family: var(--font-serif);
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.table-synthesis-card .menu-note {
+  color: inherit;
+  opacity: 0.8;
+}
+
+@keyframes deal-in {
+  from {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes lift-in {
+  from {
+    opacity: 0;
+    transform: translateY(-8px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.orch-state.running,
+.live-dot {
+  animation: live-pulse 1.2s ease-in-out infinite;
 }
