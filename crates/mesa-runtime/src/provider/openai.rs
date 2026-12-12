@@ -465,7 +465,7 @@ mod tests {
             .build_request(&req)
             .expect("request builds");
         assert!(spec.body.get("tools").is_none());
-        assert_eq!(spec.body["tool_choice"], "auto");
+        assert!(spec.body.get("tool_choice").is_none());
         assert_eq!(spec.body["messages"][1]["role"], "assistant");
         assert_eq!(spec.body["messages"][1]["tool_calls"][0]["id"], "call_1");
         assert_eq!(

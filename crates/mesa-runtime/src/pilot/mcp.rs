@@ -1727,6 +1727,9 @@ mod tests {
             events,
             vec![
                 "warm".to_owned(),
+                // Rotation snapshot lands after warm-up, before the launch.
+                "settings get system accelerometer_rotation; settings get system user_rotation"
+                    .to_owned(),
                 "monkey -p 'com.example.app' -c android.intent.category.LAUNCHER 1".to_owned(),
             ]
         );

@@ -32,21 +32,14 @@ use crate::provider::tools::ToolWorkspace;
 /// prompts and synced as the built-in `mesa-pilot-workflow` skill. Kept
 /// short (<= 900 chars) so it stays cheap on cacheable prompt prefixes.
 pub const PILOT_CONTRACT: &str = "Mesa environment contract:\n\
-    1. Never install a JDK or Android SDK in PRoot. Commit and push/tag your work; \
-    build APKs only via GitHub Actions (git and gh are pre-authenticated when \
-    GitHub is connected).\n\
-    2. Use ci_trigger_or_watch to run/watch CI, ci_create_release to publish \
-    releases, and ci_download_and_install_apk or install_apk (which accept \
-    /workspace/... paths directly) to install builds. On \
-    INSTALL_FAILED_UPDATE_INCOMPATIBLE, retry install_apk with \
-    replace_on_signature_mismatch=true or call uninstall_app; protected \
-    packages are refused.\n\
-    3. Inspect apps with ui_snapshot, screenshot, capture_burst (fps 1..=4) and \
-    watch_logs; call return_to_mesa() when verification is finished.\n\
-    4. UI/animation checks: capture_burst fps=4/layout=individual for motion; \
-    high_res screenshot for a still; ui_snapshot only for static structure. \
-    Never launch player/gallery apps for video — Mesa extracts keyframes \
-    itself.";
+    1. Never install a JDK/Android SDK in PRoot. Commit/push/tag; APKs via \
+    GitHub Actions only (git/gh pre-auth if connected).\n\
+    2. ci_trigger_or_watch, ci_create_release, ci_download_and_install_apk/install_apk \
+    (/workspace/... ok). On INSTALL_FAILED_UPDATE_INCOMPATIBLE retry \
+    replace_on_signature_mismatch=true or uninstall_app; protected packages are refused.\n\
+    3. ui_snapshot (static), high_res screenshot (still), capture_burst \
+    fps=4/layout=individual (motion), watch_logs; return_to_mesa() when done. \
+    Never launch players for video — Mesa extracts keyframes.";
 
 /// How often `ci_trigger_or_watch` polls the runs list.
 pub const WATCH_POLL_INTERVAL: Duration = Duration::from_secs(10);
@@ -1413,7 +1406,7 @@ mod tests {
     }
 
     #[test]
-    fn contract_is_short_and_states_the_three_rules() {
+    fn contract_is_short_and_states_the_rules() {
         assert!(PILOT_CONTRACT.len() <= 900, "len {}", PILOT_CONTRACT.len());
         assert!(PILOT_CONTRACT.contains("JDK"), "{PILOT_CONTRACT}");
         assert!(

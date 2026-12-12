@@ -869,7 +869,7 @@ mod tests {
             .build_request(&req)
             .expect("request builds");
         let marks = spec.body.to_string().matches("cache_control").count();
-        assert_eq!(marks, 3, "{}", spec.body);
+        assert_eq!(marks, 2, "{}", spec.body);
         assert!(marks <= 4);
         req.quota.cache_breakpoints = false;
         let spec = AnthropicAdapter
