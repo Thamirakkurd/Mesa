@@ -845,6 +845,8 @@ fn generation_request(
         session_id: "s-stress".to_owned(),
         extra_headers: Vec::new(),
         attachments: Vec::new(),
+        tool_set: None,
+        auto_continue_limit: mesa_daemon::provider::tool_loop::DEFAULT_AUTO_CONTINUE_LIMIT,
         quota: mesa_proto::QuotaSettings::default(),
     }
 }
@@ -983,7 +985,7 @@ fn anthropic_thinking_with_tools_and_unsigned_omission() {
     // Unsigned historical tool turn: thinking omitted, never replayed broken.
     let mut unsigned_assistant = ChatTurn::new(MessageRole::Assistant, "");
     unsigned_assistant.tool_calls = vec![tool_call("toolu_1", "list_dir", json!({ "path": "." }))];
-    let unsigned = generation_request(
+    let mut unsigned = generation_request(
         "anthropic",
         "claude-sonnet-4-5",
         ThinkingLevel::High,
@@ -993,6 +995,7 @@ fn anthropic_thinking_with_tools_and_unsigned_omission() {
             results,
         ],
     );
+    unsigned.tool_set = Some(ToolSet::read_only());
     let spec = AnthropicAdapter.build_request(&unsigned).expect("builds");
     assert!(
         spec.body.get("thinking").is_none(),
@@ -1112,6 +1115,279 @@ fn anthropic_cancelled_tool_history_placeholder_via_daemon() {
     assert!(
         flattened.contains("[Turn stopped before final reply]"),
         "placeholder keeps alternation: {flattened}"
+    );
+    harness.shutdown();
+}
+
+/// Daemon with a guest shell, one attached project holding `hello.txt`,
+/// the custom provider pointed at `mock`, and a fresh chat session in it.
+fn tool_loop_harness(name: &str, mock: &MockHttp) -> (Harness, String) {
+    let mut harness = Harness::start(name);
+    harness.attach();
+    harness.daemon.configure_shell(direct_shell());
+    let project_dir = create_project(&mut harness, "Tool Repo");
+    fs::write(project_dir.join("hello.txt"), "hi from tools").expect("seed file");
+    configure_custom(&mut harness, mock);
+    let session_id = create_session(&mut harness, "custom", "m");
+    (harness, session_id)
+}
+
+/// OpenAI-compatible SSE chunk carrying `text` with an explicit finish.
+fn openai_finish_sse(text: &str, finish_reason: &str) -> String {
+    let chunk = json!({
+        "choices": [{ "delta": { "content": text }, "finish_reason": finish_reason }]
+    });
+    format!("data: {chunk}\n\ndata: [DONE]\n\n")
+}
+
+/// The builtin tool names offered in one recorded OpenAI-shaped body.
+fn offered_tool_names(body: &Value) -> Vec<String> {
+    body["tools"]
+        .as_array()
+        .map(|tools| {
+            tools
+                .iter()
+                .filter_map(|tool| tool["function"]["name"].as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+#[test]
+fn attached_workspace_tool_loop_runs_past_the_old_cap() {
+    // 45 tool iterations — past the pre-restore cap of 40 — then a final
+    // text answer. Every request must offer the workspace tools.
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counter = calls.clone();
+    let mock = MockHttp::with_handler(move |_request| {
+        let n = counter.fetch_add(1, Ordering::SeqCst);
+        if n < 45 {
+            MockResponse::sse(&support::openai_tool_sse(
+                &format!("c{n}"),
+                "read_file",
+                json!({ "path": "hello.txt" }),
+            ))
+        } else {
+            MockResponse::sse(&support::openai_text_sse("all reads done"))
+        }
+    });
+    let (mut harness, session_id) = tool_loop_harness("tool45.sqlite3", &mock);
+    send_chat(&mut harness, &session_id, "read it again and again", "custom", "m");
+    assert!(
+        wait_for(
+            || harness
+                .finished()
+                .iter()
+                .any(|e| e.status == MessageStatus::Complete && !e.capped),
+            WAIT,
+        ),
+        "45-iteration turn completes uncapped"
+    );
+    assert_eq!(mock.request_count(), 46, "45 tool reads + final answer");
+    for body in mock.bodies_json_to("/v1/chat/completions") {
+        let names = offered_tool_names(&body);
+        for expected in ["read_file", "write_file", "edit_file", "run_command"] {
+            assert!(
+                names.iter().any(|name| name == expected),
+                "attached workspace must offer {expected}: {names:?}"
+            );
+        }
+    }
+    let event = harness.finished().into_iter().last().expect("finished");
+    let text = harness.delta_text(&event.message_id);
+    assert!(text.contains("all reads done"), "final answer streamed: {text}");
+    harness.shutdown();
+}
+
+#[test]
+fn length_truncation_auto_continues_seamlessly() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counter = calls.clone();
+    let mock = MockHttp::with_handler(move |_request| {
+        if counter.fetch_add(1, Ordering::SeqCst) == 0 {
+            MockResponse::sse(&openai_finish_sse("partial-", "length"))
+        } else {
+            MockResponse::sse(&openai_finish_sse("rest", "stop"))
+        }
+    });
+    let (mut harness, session_id) = tool_loop_harness("trunc_auto.sqlite3", &mock);
+    send_chat(&mut harness, &session_id, "long answer please", "custom", "m");
+    assert!(
+        wait_for(
+            || harness
+                .finished()
+                .iter()
+                .any(|e| e.status == MessageStatus::Complete && !e.capped),
+            WAIT,
+        ),
+        "truncated turn stitches itself and finishes"
+    );
+    assert_eq!(mock.request_count(), 2, "one stitch request");
+    let event = harness.finished().into_iter().last().expect("finished");
+    let text = harness.delta_text(&event.message_id);
+    assert!(
+        text.contains("partial-") && text.contains("rest"),
+        "both halves streamed into one reply: {text}"
+    );
+    harness.shutdown();
+}
+
+#[test]
+fn spent_auto_continue_pauses_then_continue_turn_resumes() {
+    let paused = Arc::new(AtomicBool::new(true));
+    let flag = paused.clone();
+    let mock = MockHttp::with_handler(move |_request| {
+        if flag.load(Ordering::SeqCst) {
+            MockResponse::sse(&openai_finish_sse("chunk-", "length"))
+        } else {
+            MockResponse::sse(&openai_finish_sse("continued and done", "stop"))
+        }
+    });
+    let (mut harness, session_id) = tool_loop_harness("trunc_pause.sqlite3", &mock);
+    send_chat(&mut harness, &session_id, "keep going", "custom", "m");
+    assert!(
+        wait_for(
+            || harness
+                .finished()
+                .iter()
+                .any(|e| e.status == MessageStatus::Complete && e.capped),
+            WAIT,
+        ),
+        "turn pauses for the Continue chip once the budget is spent"
+    );
+    let first = harness.finished().into_iter().last().expect("paused turn");
+    let paused_text = harness.delta_text(&first.message_id);
+    assert!(
+        paused_text.contains("[Output truncated at max tokens — tap Continue to resume]"),
+        "pause is visible in the turn: {paused_text}"
+    );
+    assert_eq!(
+        mock.request_count(),
+        1 + mesa_daemon::provider::tool_loop::DEFAULT_AUTO_CONTINUE_LIMIT,
+        "initial request plus the auto-continue budget"
+    );
+    paused.store(false, Ordering::SeqCst);
+    harness.send(ClientBody::ContinueTurn {
+        session_id: session_id.clone(),
+    });
+    assert!(
+        wait_for(
+            || harness.finished().iter().any(|e| {
+                e.message_id != first.message_id
+                    && e.status == MessageStatus::Complete
+                    && !e.capped
+            }),
+            WAIT,
+        ),
+        "ContinueTurn resumes the paused turn end to end"
+    );
+    let resumed = harness
+        .finished()
+        .into_iter()
+        .last()
+        .expect("resumed turn");
+    let text = harness.delta_text(&resumed.message_id);
+    assert!(text.contains("continued and done"), "resumed reply: {text}");
+    harness.shutdown();
+}
+
+#[test]
+fn thinking_tools_400_retries_with_tools_intact() {
+    let tool_calls = Arc::new(AtomicUsize::new(0));
+    let counter = tool_calls.clone();
+    let mock = MockHttp::with_handler(move |request| {
+        let body = request.body_text();
+        if body.contains("reasoning_effort") {
+            MockResponse::json(
+                400,
+                r#"{"error":{"message":"thinking may not be combined with tools"}}"#,
+            )
+        } else if counter.fetch_add(1, Ordering::SeqCst) == 0 {
+            MockResponse::sse(&support::openai_tool_sse(
+                "c1",
+                "read_file",
+                json!({ "path": "hello.txt" }),
+            ))
+        } else {
+            MockResponse::sse(&support::openai_text_sse("done with tools"))
+        }
+    });
+    let (mut harness, session_id) = tool_loop_harness("think400.sqlite3", &mock);
+    harness.send(ClientBody::SendUserMessage {
+        session_id: session_id.clone(),
+        text: "read the file".to_owned(),
+        provider_id: "custom".to_owned(),
+        model_id: "m".to_owned(),
+        thinking_level: ThinkingLevel::High,
+    });
+    assert!(
+        wait_for(
+            || harness
+                .finished()
+                .iter()
+                .any(|e| e.status == MessageStatus::Complete && !e.capped),
+            WAIT,
+        ),
+        "thinking+tools 400 recovers and completes"
+    );
+    let bodies = mock.bodies_json_to("/v1/chat/completions");
+    assert_eq!(bodies.len(), 3, "400 + tools retry + final answer");
+    assert!(bodies[0].get("reasoning_effort").is_some(), "thinking was on");
+    assert!(
+        bodies[1].get("reasoning_effort").is_none(),
+        "only thinking was dropped"
+    );
+    assert!(
+        !offered_tool_names(&bodies[1]).is_empty(),
+        "tools survived the retry"
+    );
+    let event = harness.finished().into_iter().last().expect("finished");
+    let text = harness.delta_text(&event.message_id);
+    assert!(
+        text.contains("Extended thinking disabled for this turn"),
+        "the drop is noted in the turn: {text}"
+    );
+    assert!(text.contains("done with tools"), "answer streamed: {text}");
+    harness.shutdown();
+}
+
+#[test]
+fn genuine_tools_400_surfaces_banner_never_silent_strip() {
+    const BODY400: &str = r#"{"error":{"message":"tools are not supported by this model"}}"#;
+    let mock = MockHttp::with_handler(|request| {
+        if request.body_text().contains("\"tools\"") {
+            MockResponse::json(400, BODY400)
+        } else {
+            MockResponse::sse(&support::openai_text_sse("answering without tools"))
+        }
+    });
+    let (mut harness, session_id) = tool_loop_harness("tools400.sqlite3", &mock);
+    send_chat(&mut harness, &session_id, "edit the file", "custom", "m");
+    assert!(
+        wait_for(
+            || harness
+                .finished()
+                .iter()
+                .any(|e| e.status == MessageStatus::Complete),
+            WAIT,
+        ),
+        "bannered retry completes instead of failing silently"
+    );
+    let bodies = mock.bodies_json_to("/v1/chat/completions");
+    assert_eq!(bodies.len(), 2, "rejected offer + bannered retry");
+    assert!(
+        bodies[1].get("tools").is_none(),
+        "tools stripped only after the rejection"
+    );
+    let event = harness.finished().into_iter().last().expect("finished");
+    let text = harness.delta_text(&event.message_id);
+    assert!(
+        text.contains("Tools disabled: provider rejected tool schema (HTTP 400:"),
+        "visible banner in the turn: {text}"
+    );
+    assert!(
+        text.contains(BODY400),
+        "banner carries the exact provider body: {text}"
     );
     harness.shutdown();
 }

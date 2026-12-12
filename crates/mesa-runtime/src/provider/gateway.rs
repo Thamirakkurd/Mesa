@@ -188,6 +188,8 @@ mod tests {
             session_id: "ses-123".to_owned(),
             extra_headers: Vec::new(),
             attachments: Vec::new(),
+            tool_set: None,
+            auto_continue_limit: crate::provider::tool_loop::DEFAULT_AUTO_CONTINUE_LIMIT,
             quota: mesa_proto::QuotaSettings::default(),
         }
     }

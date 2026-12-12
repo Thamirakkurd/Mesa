@@ -4,10 +4,16 @@
 //! ends with exactly one [`GenEventKind::Finished`] event, including cancellation
 //! and pre-flight build failures, so the actor can always finalize the row.
 //!
-//! [`stream`] makes exactly one provider request per turn (the API loop
-//! feature was removed: tools are harness/pilot features, not direct-API
-//! features, and any tool calls a model still emits are collected and
-//! ignored rather than executed).
+//! When the request carries a tool set, [`stream`] drives the **unlimited**
+//! API tool loop: stream one response, execute any calls in the guest,
+//! append the results and repeat until the model stops calling tools, the
+//! user taps Stop, a fatal error occurs, or the runaway guard pauses the
+//! turn. A reply cut off by the output-token limit (`max_tokens`/`length`)
+//! auto-continues seamlessly up to the request's auto-continue budget, then
+//! pauses with the Continue chip. HTTP 400 recovery never silently strips
+//! tools: a thinking+tools clash retries with tools intact (thinking
+//! dropped and noted), and a genuine tool-schema rejection retries only
+//! with a visible in-turn banner naming the exact provider error.
 
 mod http;
 mod workspace_ctx;
@@ -15,15 +21,23 @@ mod workspace_ctx;
 pub use http::build_client;
 pub use workspace_ctx::{collect_workspace_context, render_workspace_block, WorkspaceContext};
 
-use mesa_proto::MessageStatus;
+use std::sync::Arc;
+
+use mesa_core::{MessageRole, ThinkingLevel};
+use mesa_proto::{MessageStatus, ToolCallDelta};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use crate::config::GEN_IDLE_TIMEOUT;
 use crate::local_llm::LocalLlmEnsure;
+use crate::pilot::PilotService;
+use crate::provider::tool_loop::{
+    append_tool_turns, classify_http_400, execute_tool_calls, loop_verdict, separator_for,
+    thinking_disabled_notice, tools_disabled_notice, Http400Retry, LoopVerdict, RunawayGuard,
+};
 use crate::provider::{
-    apply_gateway_headers, compact_history, pump_sse, resolve_adapter, GenerationRequest,
-    PumpOutcome, StreamEvent, ThinkingBlock,
+    apply_gateway_headers, compact_history, pump_sse, resolve_adapter, ChatTurn, GenerationRequest,
+    ParsedToolCall, PumpOutcome, StreamEvent, ThinkingBlock, ToolWorkspace,
 };
 
 /// One coalescing-friendly event produced by a generation task.
@@ -38,6 +52,12 @@ pub struct GenEvent {
 pub enum GenEventKind {
     /// Text or thinking text appended to the in-flight assistant turn.
     Delta { text: String, thinking: String },
+    /// Live progress of one API tool call (running, then its result).
+    ToolCall(ToolCallDelta),
+    /// Text of the iteration whose tool calls are about to execute; sent
+    /// once per executed iteration so the actor can group the following
+    /// tool-call deltas into one persisted trace iteration.
+    IterationText(String),
     /// Token accounting reported by the provider.
     Usage {
         input_tokens: Option<u32>,
@@ -49,6 +69,9 @@ pub enum GenEventKind {
     },
     /// A CLI session id captured from `stream-json`; persisted for `--resume`.
     CliSession(String),
+    /// The turn paused (runaway guard or spent auto-continue budget); it
+    /// can resume from the Continue chip with a synthetic "Continue." turn.
+    Capped,
     /// Terminal lifecycle of the assistant turn.
     Finished {
         status: MessageStatus,
@@ -65,6 +88,10 @@ pub struct GenerationJob {
     pub client: reqwest::Client,
     pub token: CancellationToken,
     pub events: mpsc::UnboundedSender<GenEvent>,
+    /// Confined guest workspace for builtin tool execution, when tools are on.
+    pub tool_workspace: Option<ToolWorkspace>,
+    /// In-process `mesa-pilot` service for MCP tool calls, when offered.
+    pub pilot: Option<Arc<PilotService>>,
     /// Local GGUF auto-start handle (`local-gguf` turns only): ensures the
     /// managed `llama-server` is healthy before the first stream and
     /// refreshes its idle timer.
@@ -75,8 +102,9 @@ pub struct GenerationJob {
 enum Failure {
     Cancelled,
     Error(String),
-    // (The structured HTTP failure variant was removed with the API loop;
-    // failures now map straight to `Error(String)` via `Failure::Error`.)
+    /// Structured HTTP failure kept for the HTTP 400 recovery ladder
+    /// (drop thinking / bannered tools strip) in [`stream`].
+    Http(http::HttpFailure),
 }
 
 /// Pump one turn to completion, then always emit one terminal event.
@@ -87,6 +115,8 @@ pub async fn run_generation(job: GenerationJob) {
         client,
         token,
         events,
+        tool_workspace,
+        pilot,
         local_llm,
     } = job;
     // Local GGUF turns auto-start the managed `llama-server` first; a
@@ -97,7 +127,18 @@ pub async fn run_generation(job: GenerationJob) {
         None => Ok(()),
     };
     let result = match local_ready {
-        Ok(()) => stream(&message_id, &request, &client, &token, &events).await,
+        Ok(()) => {
+            stream(
+                &message_id,
+                &request,
+                &client,
+                &token,
+                &events,
+                tool_workspace.as_ref(),
+                pilot.as_ref(),
+            )
+            .await
+        }
         Err(err) => Err(Failure::Error(format!(
             "Local model failed to start: {err}"
         ))),
@@ -106,6 +147,7 @@ pub async fn run_generation(job: GenerationJob) {
         Ok(()) => (MessageStatus::Complete, None),
         Err(Failure::Cancelled) => (MessageStatus::Cancelled, None),
         Err(Failure::Error(text)) => (MessageStatus::Error, Some(text)),
+        Err(Failure::Http(failure)) => (MessageStatus::Error, Some(failure.message)),
     };
     let _ = events.send(GenEvent {
         message_id,
@@ -113,19 +155,22 @@ pub async fn run_generation(job: GenerationJob) {
     });
 }
 
-/// The single provider response: its streamed text, any tool calls the
-/// model emitted anyway (collected and discarded — the API loop is gone),
-/// signed Anthropic thinking blocks, and usage totals.
+/// One provider response: its streamed text plus any completed tool calls,
+/// signed Anthropic thinking blocks, the stop reason, and usage totals.
 struct CollectedTurn {
     text: String,
+    tool_calls: Vec<ParsedToolCall>,
     thinking_blocks: Vec<ThinkingBlock>,
+    finish_reason: Option<String>,
     usage: CollectedUsage,
 }
 
-/// Token accounting for the streamed response. Parsers report a running
+/// Token accounting for one streamed iteration. Parsers report a running
 /// picture (Anthropic sends input at `message_start` and the final output
-/// count at `message_delta`; Gemini repeats cumulative metadata), so the
-/// last reported value per field wins. [`stream`] forwards one event.
+/// count at `message_delta`; Gemini repeats cumulative metadata), so within
+/// an iteration the last reported value per field wins. [`stream`] forwards
+/// one summed event per iteration and the actor accumulates across
+/// iterations, so every request of an unlimited loop is billed.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct CollectedUsage {
     input_tokens: Option<u32>,
@@ -158,27 +203,186 @@ impl CollectedUsage {
     }
 }
 
-/// Drive the turn to completion with exactly one provider request.
+/// Drive the (optionally tool-using) turn to completion.
 ///
-/// The API tool loop was removed: no tools are offered, no calls are
-/// executed, and there is no iteration cap or Continue/resume state.
-/// History compaction (stale tool results digest, older images prune)
-/// still runs once before the request so long harness-era threads stay
-/// quota-cheap.
+/// Iterations are provider requests and are **unlimited**: tool calls
+/// execute between requests until the model stops calling, the user taps
+/// Stop, or a fatal error lands. Rolling compaction runs before every
+/// request. HTTP 400 recovery spends no iteration: a thinking+tools clash
+/// retries with tools intact (thinking dropped, noted in the turn), and a
+/// genuine tool-schema rejection retries once without tools behind a
+/// visible banner — never a silent strip. A `max_tokens`/`length`
+/// truncation stitches via a synthetic Continue turn until the
+/// auto-continue budget is spent, then pauses for the manual chip.
 async fn stream(
     message_id: &str,
     request: &GenerationRequest,
     client: &reqwest::Client,
     token: &CancellationToken,
     events: &mpsc::UnboundedSender<GenEvent>,
+    tool_workspace: Option<&ToolWorkspace>,
+    pilot: Option<&Arc<PilotService>>,
 ) -> Result<(), Failure> {
     let mut current = request.clone();
-    compact_history(&mut current.turns, &current.quota);
-    let collected = match stream_turn(message_id, &current, client, token, events, "").await {
-        Ok(collected) => collected,
-        Err(other) => return Err(other),
-    };
-    let usage = collected.usage;
+    let mut dropped_thinking = false;
+    let mut stripped_tools = false;
+    let mut auto_continues = 0usize;
+    let mut guard = RunawayGuard::default();
+    let mut prior_text_emitted = false;
+    let mut iteration = 0usize;
+    loop {
+        iteration += 1;
+        compact_history(&mut current.turns, &current.quota);
+        let prefix = separator_for(iteration, prior_text_emitted);
+        let collected = match stream_turn(message_id, &current, client, token, events, prefix)
+            .await
+        {
+            Ok(collected) => collected,
+            Err(Failure::Http(failure)) => {
+                match apply_http_retry(
+                    failure,
+                    &mut current,
+                    &mut dropped_thinking,
+                    &mut stripped_tools,
+                    events,
+                    message_id,
+                ) {
+                    Ok(()) => {
+                        iteration -= 1;
+                        continue;
+                    }
+                    Err(message) => return Err(Failure::Error(message)),
+                }
+            }
+            Err(other) => return Err(other),
+        };
+        if !collected.text.is_empty() {
+            prior_text_emitted = true;
+        }
+        forward_usage(events, message_id, collected.usage);
+        let calls = collected.tool_calls.clone();
+        let verdict = loop_verdict(
+            !calls.is_empty(),
+            collected.finish_reason.as_deref(),
+            auto_continues,
+            current.auto_continue_limit,
+        );
+        match verdict {
+            LoopVerdict::Done => return Ok(()),
+            LoopVerdict::AutoContinue => {
+                append_continuation_turns(&mut current.turns, &collected);
+                auto_continues += 1;
+                continue;
+            }
+            LoopVerdict::PausedTruncated => {
+                emit_note(
+                    events,
+                    message_id,
+                    "\n\n[Output truncated at max tokens — tap Continue to resume]".to_owned(),
+                );
+                send_capped(events, message_id);
+                return Ok(());
+            }
+            LoopVerdict::Continue => {}
+        }
+        let Some(set) = current.tool_set.clone() else {
+            return Ok(());
+        };
+        let events_tx = events.clone();
+        let mid = message_id.to_owned();
+        let mut on_delta = |delta: ToolCallDelta| {
+            let _ = events_tx.send(GenEvent {
+                message_id: mid.clone(),
+                kind: GenEventKind::ToolCall(delta),
+            });
+        };
+        // Group boundary for the persisted trace: this iteration's text
+        // precedes its tool-call deltas (see `GenEventKind::IterationText`).
+        let _ = events.send(GenEvent {
+            message_id: message_id.to_owned(),
+            kind: GenEventKind::IterationText(collected.text.clone()),
+        });
+        let results =
+            execute_tool_calls(&calls, &set, tool_workspace, pilot, token, &mut on_delta).await;
+        guard.record(&calls, &results);
+        append_tool_turns(
+            &mut current.turns,
+            &collected.text,
+            &calls,
+            &results,
+            &collected.thinking_blocks,
+        );
+        if guard.tripped() {
+            emit_note(
+                events,
+                message_id,
+                "\n\n[Tool loop paused: repeated identical failing tool calls — tap Continue]"
+                    .to_owned(),
+            );
+            send_capped(events, message_id);
+            return Ok(());
+        }
+        if token.is_cancelled() {
+            return Err(Failure::Cancelled);
+        }
+    }
+}
+
+/// Apply one rung of the HTTP 400 recovery ladder to the live request.
+///
+/// `Ok(())` means the request was adjusted (thinking dropped with tools
+/// intact, or tools stripped behind a visible banner) and the caller must
+/// retry without spending an iteration. `Err(message)` is a failure the
+/// ladder does not cover; the caller surfaces it as the turn error.
+fn apply_http_retry(
+    failure: http::HttpFailure,
+    current: &mut GenerationRequest,
+    dropped_thinking: &mut bool,
+    stripped_tools: &mut bool,
+    events: &mpsc::UnboundedSender<GenEvent>,
+    message_id: &str,
+) -> Result<(), String> {
+    let thinking_on = current.thinking != ThinkingLevel::Off;
+    let retry = classify_http_400(
+        failure.status,
+        &failure.body,
+        thinking_on,
+        *dropped_thinking,
+        *stripped_tools,
+    );
+    match retry {
+        Http400Retry::DropThinkingKeepTools => {
+            *dropped_thinking = true;
+            current.thinking = ThinkingLevel::Off;
+            emit_note(
+                events,
+                message_id,
+                thinking_disabled_notice(failure.status, &failure.body, &failure.message),
+            );
+            Ok(())
+        }
+        // The bannered strip only makes sense when tools were actually
+        // offered; without them the rejection is a plain fatal error.
+        Http400Retry::StripToolsWithBanner if current.tool_set.is_some() => {
+            *stripped_tools = true;
+            current.tool_set = None;
+            emit_note(
+                events,
+                message_id,
+                tools_disabled_notice(failure.status, &failure.body, &failure.message),
+            );
+            Ok(())
+        }
+        Http400Retry::StripToolsWithBanner | Http400Retry::GiveUp => Err(failure.message),
+    }
+}
+
+/// Forward one iteration's usage totals; the actor sums across iterations.
+fn forward_usage(
+    events: &mpsc::UnboundedSender<GenEvent>,
+    message_id: &str,
+    usage: CollectedUsage,
+) {
     if usage.has_any() {
         let _ = events.send(GenEvent {
             message_id: message_id.to_owned(),
@@ -190,14 +394,44 @@ async fn stream(
             },
         });
     }
-    Ok(())
 }
 
-/// Build, send and pump the single provider request for this turn.
+/// Append a visible bracket note to the in-flight turn (recovery banners,
+/// pause markers) so nothing about a degraded turn is ever silent.
+fn emit_note(events: &mpsc::UnboundedSender<GenEvent>, message_id: &str, text: String) {
+    let _ = events.send(GenEvent {
+        message_id: message_id.to_owned(),
+        kind: GenEventKind::Delta {
+            text,
+            thinking: String::new(),
+        },
+    });
+}
+
+/// Mark the turn paused-but-resumable (the Continue chip) without ending it
+/// as an error.
+fn send_capped(events: &mpsc::UnboundedSender<GenEvent>, message_id: &str) {
+    let _ = events.send(GenEvent {
+        message_id: message_id.to_owned(),
+        kind: GenEventKind::Capped,
+    });
+}
+
+/// Append the partial assistant turn plus a synthetic Continue user turn so
+/// the next request stitches onto the truncated reply mid-sentence.
+fn append_continuation_turns(turns: &mut Vec<ChatTurn>, collected: &CollectedTurn) {
+    let mut assistant = ChatTurn::new(MessageRole::Assistant, collected.text.clone());
+    assistant.thinking_blocks = collected.thinking_blocks.clone();
+    turns.push(assistant);
+    turns.push(ChatTurn::new(MessageRole::User, "Continue."));
+}
+
+/// Build, send and pump one provider request, collecting its tool calls.
 ///
 /// A transient send failure (see [`http::is_transient`]) retries the same
 /// request up to twice with the [`http::RETRY_BACKOFF`] sleeps, each of
-/// which stays cancellable.
+/// which stays cancellable. `text_prefix` is emitted ahead of this
+/// iteration's first text chunk only (see `separator_for`).
 async fn stream_turn(
     message_id: &str,
     request: &GenerationRequest,
@@ -223,7 +457,7 @@ async fn stream_turn(
             Ok(response) => break response,
             Err(failure) => {
                 if retries >= http::RETRY_BACKOFF.len() || !http::is_transient(&failure) {
-                    return Err(Failure::Error(failure.message));
+                    return Err(Failure::Http(failure));
                 }
                 let delay = http::RETRY_BACKOFF[retries];
                 retries += 1;
@@ -239,7 +473,9 @@ async fn stream_turn(
     let mut parser = adapter.parser();
     let mut collected = CollectedTurn {
         text: String::new(),
+        tool_calls: Vec::new(),
         thinking_blocks: Vec::new(),
+        finish_reason: None,
         usage: CollectedUsage::default(),
     };
     let mut prefix_pending = !text_prefix.is_empty();
@@ -249,8 +485,8 @@ async fn stream_turn(
         token,
         GEN_IDLE_TIMEOUT,
         |event| match event {
-            // Tool calls are parsed but never executed (API loop removed).
-            StreamEvent::ToolCalls(_calls) => {}
+            StreamEvent::ToolCalls(calls) => collected.tool_calls.extend(calls),
+            StreamEvent::FinishReason(reason) => collected.finish_reason = Some(reason),
             StreamEvent::ThinkingBlocks(blocks) => collected.thinking_blocks.extend(blocks),
             StreamEvent::Usage {
                 input_tokens,
@@ -295,11 +531,12 @@ fn emit(message_id: &str, events: &mpsc::UnboundedSender<GenEvent>, event: Strea
             text: String::new(),
             thinking,
         },
-        // Tool calls, signed thinking blocks and usage are collected by
-        // `stream_turn` (usage is forwarded once by `stream`),
-        // not forwarded as text.
+        // Tool calls, signed thinking blocks, the stop reason and usage are
+        // collected by `stream_turn` (usage is forwarded once per iteration
+        // by `stream`), not forwarded as text.
         StreamEvent::ToolCalls(_)
         | StreamEvent::ThinkingBlocks(_)
+        | StreamEvent::FinishReason(_)
         | StreamEvent::Usage { .. }
         | StreamEvent::Done
         | StreamEvent::Error(_) => return,

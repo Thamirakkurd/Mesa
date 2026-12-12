@@ -328,6 +328,10 @@ impl Session {
             session_id: session_id.to_owned(),
             extra_headers: Vec::new(),
             attachments: Vec::new(),
+            // Table seats deliberate without workspace tools; truncation
+            // auto-continue still applies inside the engine.
+            tool_set: None,
+            auto_continue_limit: crate::provider::tool_loop::DEFAULT_AUTO_CONTINUE_LIMIT,
             quota: self.quota_settings.clone(),
         };
         let token = self.tag_table_gen(message_id, session_id, provider_id, &request.model, run_id);
@@ -341,6 +345,8 @@ impl Session {
             client: self.http_client(),
             token,
             events: self.gen_tx.clone(),
+            tool_workspace: None,
+            pilot: None,
             local_llm,
         };
         tokio::spawn(run_generation(job));

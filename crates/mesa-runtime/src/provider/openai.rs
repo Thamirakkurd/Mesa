@@ -7,9 +7,9 @@ use mesa_core::{MessageRole, ThinkingLevel};
 use serde_json::{json, Value};
 
 use super::{
-    extract_error_message, join_url, multimodal_parts, token_u32, validate_request, ChatTurn,
-    Dialect, GenerationRequest, HttpRequestSpec, ParsedToolCall, ProviderAdapter, ProviderError,
-    SseEvent, StreamEvent, StreamParser,
+    extract_error_message, join_url, multimodal_parts, token_u32, tool_schemas, validate_request,
+    ChatTurn, Dialect, GenerationRequest, HttpRequestSpec, ParsedToolCall, ProviderAdapter,
+    ProviderError, SseEvent, StreamEvent, StreamParser,
 };
 
 /// Adapter for `POST /chat/completions` on any compatible endpoint.
@@ -150,6 +150,10 @@ impl ProviderAdapter for OpenAiCompatibleAdapter {
             };
             body["reasoning_effort"] = json!(effort.as_str());
         }
+        if let Some(set) = &req.tool_set {
+            body["tools"] = tool_schemas(set, Dialect::OpenAi);
+            body["tool_choice"] = json!("auto");
+        }
         if !local && req.quota.cache_breakpoints {
             super::quota::apply_cache_breakpoints(&mut body, Dialect::OpenAi);
         }
@@ -248,14 +252,17 @@ impl OpenAiParser {
         }
     }
 
-    /// Whether this chunk carries a non-null `finish_reason`.
-    fn has_finish_reason(value: &Value) -> bool {
+    /// The chunk's non-null `finish_reason` (`stop`, `tool_calls`,
+    /// `length`, …), when it carries one.
+    fn finish_reason(value: &Value) -> Option<String> {
         value
             .get("choices")
             .and_then(Value::as_array)
             .and_then(|choices| choices.first())
             .and_then(|choice| choice.get("finish_reason"))
-            .is_some_and(|reason| !reason.is_null())
+            .and_then(Value::as_str)
+            .filter(|reason| !reason.is_empty())
+            .map(str::to_owned)
     }
 
     /// Drain the pending calls, decoding each accumulated arguments string.
@@ -295,8 +302,12 @@ impl StreamParser for OpenAiParser {
         }
         self.absorb_tool_calls(&value);
         let mut out = delta_events(&value);
-        if Self::has_finish_reason(&value) && !self.pending.is_empty() {
+        let finish = Self::finish_reason(&value);
+        if finish.is_some() && !self.pending.is_empty() {
             out.push(StreamEvent::ToolCalls(self.take_pending()));
+        }
+        if let Some(reason) = finish {
+            out.push(StreamEvent::FinishReason(reason));
         }
         if let Some(usage) = usage_event(&value) {
             out.push(usage);
@@ -324,6 +335,8 @@ mod tests {
             session_id: "session-1".to_owned(),
             extra_headers: Vec::new(),
             attachments: Vec::new(),
+            tool_set: None,
+            auto_continue_limit: crate::provider::tool_loop::DEFAULT_AUTO_CONTINUE_LIMIT,
             quota: mesa_proto::QuotaSettings::default(),
         }
     }
@@ -424,7 +437,8 @@ mod tests {
         assert!(parser.on_event(&ev(second)).is_empty());
         let finish = r#"{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}"#;
         let out = parser.on_event(&ev(finish));
-        assert_eq!(out.len(), 1);
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[1], StreamEvent::FinishReason("tool_calls".to_owned()));
         match &out[0] {
             StreamEvent::ToolCalls(calls) => {
                 assert_eq!(calls.len(), 1);
@@ -438,8 +452,9 @@ mod tests {
 
     #[test]
     fn builds_tool_request_and_renders_tool_results() {
-        use crate::provider::{ParsedToolCall, ToolResultData};
+        use crate::provider::{tools::ToolSet, ParsedToolCall, ToolResultData};
         let mut req = request(ThinkingLevel::Off);
+        req.tool_set = Some(ToolSet::read_only());
 
         let mut assistant = ChatTurn::new(MessageRole::Assistant, "");
         assistant.tool_calls = vec![ParsedToolCall {
@@ -464,8 +479,10 @@ mod tests {
         let spec = OpenAiCompatibleAdapter
             .build_request(&req)
             .expect("request builds");
-        assert!(spec.body.get("tools").is_none());
-        assert!(spec.body.get("tool_choice").is_none());
+        assert_eq!(spec.body["tools"][0]["type"], "function");
+        assert_eq!(spec.body["tools"][0]["function"]["name"], "list_dir");
+        assert_eq!(spec.body["tools"].as_array().map(Vec::len), Some(3));
+        assert_eq!(spec.body["tool_choice"], "auto");
         assert_eq!(spec.body["messages"][1]["role"], "assistant");
         assert_eq!(spec.body["messages"][1]["tool_calls"][0]["id"], "call_1");
         assert_eq!(

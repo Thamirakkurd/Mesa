@@ -1673,7 +1673,11 @@ pub struct StreamFinished {
     pub error_text: Option<String>,
     pub input_tokens: Option<u32>,
     pub output_tokens: Option<u32>,
-    /// True when the API tool loop stopped at its iteration cap.
+    /// True when the turn paused mid-task and can resume via
+    /// `ContinueTurn`: the unlimited tool loop's runaway guard tripped on
+    /// repeated identical failing calls, or a `max_tokens`/`length`
+    /// truncation outlived the auto-continue budget. (Named `capped` for
+    /// wire compatibility; there is no iteration cap.)
     #[serde(default)]
     pub capped: bool,
     /// Prompt-cache read tokens reported for this turn.

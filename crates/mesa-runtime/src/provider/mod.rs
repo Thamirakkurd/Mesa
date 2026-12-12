@@ -12,6 +12,7 @@ mod openai;
 mod pump;
 pub mod quota;
 mod sse;
+pub mod tool_loop;
 pub mod tools;
 
 pub use anthropic::{AnthropicAdapter, AnthropicParser};
@@ -25,6 +26,7 @@ pub use openai::{OpenAiCompatibleAdapter, OpenAiParser};
 pub use pump::{pump_sse, ChunkSource, PumpOutcome};
 pub use quota::compact_history;
 pub use sse::{SseDecoder, SseEvent};
+pub use tool_loop::execute_tool_calls;
 pub use tools::{
     confine_path, execute_builtin, is_builtin_tool, is_mutating_tool, tool_schemas, Dialect,
     McpToolDef, ParsedToolCall, ToolResultData, ToolSet, ToolWorkspace, MUTATING_TOOLS,
@@ -59,6 +61,11 @@ pub enum StreamEvent {
     /// SSE response, captured so the tool loop can replay it verbatim
     /// ahead of the assistant tool-use turn that follows it.
     ThinkingBlocks(Vec<ThinkingBlock>),
+    /// Why the provider stopped this response (`max_tokens`, `length`,
+    /// `MAX_TOKENS`, `stop`, `tool_calls`, …). Collected by the generation
+    /// engine so a truncated reply can auto-continue instead of cutting
+    /// off dead; never forwarded as text.
+    FinishReason(String),
     Done,
     Error(String),
 }
@@ -269,6 +276,17 @@ pub struct GenerationRequest {
     pub extra_headers: Vec<(String, String)>,
     /// Staged multimodal inputs attached to the final user turn.
     pub attachments: Vec<crate::attachments::StagedAttachment>,
+    /// Workspace/MCP tools offered in this request. `Some` for every
+    /// direct-API turn in an attached project workspace; the generation
+    /// engine may only clear it after a provider genuinely rejects the
+    /// tool schema, and then only with a visible in-turn notice (never
+    /// silently). Tool iterations are **unlimited** — bounded only by the
+    /// user tapping Stop, a fatal error, or the identical-failing-call
+    /// runaway guard in `tool_loop`.
+    pub tool_set: Option<ToolSet>,
+    /// How many times a `max_tokens`/`length`-truncated reply stitches
+    /// itself automatically before pausing for the manual Continue chip.
+    pub auto_continue_limit: usize,
     /// Quota Saver controls for this turn (cache breakpoints, history
     /// compaction budgets); defaults come from Settings at dispatch.
     pub quota: mesa_proto::QuotaSettings,
@@ -463,6 +481,8 @@ mod tests {
             session_id: "session-1".to_owned(),
             extra_headers: Vec::new(),
             attachments: Vec::new(),
+            tool_set: None,
+            auto_continue_limit: crate::provider::tool_loop::DEFAULT_AUTO_CONTINUE_LIMIT,
             quota: mesa_proto::QuotaSettings::default(),
         }
     }

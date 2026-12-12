@@ -505,9 +505,19 @@ text is historical.
 
 ### Tool-loop hardening (supersedes the §5 cap of 15)
 
-- Default API tool-loop cap is now **40** iterations
-  (`DEFAULT_TOOL_ITERATIONS`, configurable `10..=100` in Settings); a capped
-  turn shows a 1-tap **Continue**. Transient connect/timeout provider
+- API tool iterations are **unlimited** (superseding the earlier 15/40 caps
+  and their Settings stepper): a turn stops only on Stop, a fatal error, a
+  tool-free finish, or the runaway guard (the identical failing call three
+  times consecutively). A reply truncated at `max_tokens`/`length`/
+  `MAX_TOKENS` auto-continues seamlessly up to 3 stitches
+  (`DEFAULT_AUTO_CONTINUE_LIMIT`), then pauses; paused, stopped and
+  recoverably-errored turns all show a 1-tap **Continue**
+  (`ClientBody::ContinueTurn`). HTTP 400 recovery never silently strips
+  tools from an attached workspace: a thinking+tools rejection retries
+  with tools intact (thinking dropped and noted), and a genuine
+  tool-schema rejection retries only behind a visible
+  `Tools disabled: provider rejected tool schema (HTTP 400: …)` banner
+  carrying the exact provider body. Transient connect/timeout provider
   failures retry up to 2 times with `1s` / `2.5s` backoff. New tool-loop
   iterations that emit text are joined with `\n\n`; each tool invocation
   renders as a compact collapsible pill between text chunks; the

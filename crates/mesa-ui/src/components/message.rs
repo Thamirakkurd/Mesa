@@ -348,6 +348,16 @@ fn CompletedBlock(block: Block, calls: Vec<ToolCallDelta>) -> Element {
     }
 }
 
+/// Whether the one-tap Continue chip shows under this assistant turn: the
+/// last turn, finished, and paused mid-task (runaway guard or spent
+/// auto-continue budget), stopped by the user, or ended on an error — so
+/// any interrupted turn resumes in place without re-prompting.
+fn show_continue_chip(tool_capped: bool, is_last: bool, status: MessageStatus) -> bool {
+    is_last
+        && status != MessageStatus::Streaming
+        && (tool_capped || status == MessageStatus::Cancelled || status == MessageStatus::Error)
+}
+
 fn assistant_content(view: &MessageView, mut overlay: Signal<Overlay>, is_last: bool) -> Element {
     let msg = &view.msg;
     let streaming = msg.status == MessageStatus::Streaming;
@@ -368,7 +378,7 @@ fn assistant_content(view: &MessageView, mut overlay: Signal<Overlay>, is_last: 
             .to_owned()
     });
     let continue_session = msg.session_id.clone();
-    let show_continue = view.tool_capped && is_last && !streaming;
+    let show_continue = show_continue_chip(view.tool_capped, is_last, msg.status);
     let buckets = tool_pill_buckets(view);
     rsx! {
         div { class: "msg-assistant",
@@ -464,7 +474,23 @@ fn render_tail(tail: TailView) -> Element {
 mod tests {
     use mesa_proto::ToolCallDelta;
 
-    use super::{files_label, first_lines, tool_status, visible_thinking_text};
+    use super::{
+        files_label, first_lines, show_continue_chip, tool_status, visible_thinking_text,
+    };
+
+    #[test]
+    fn continue_chip_covers_paused_stopped_and_errored_last_turns() {
+        use mesa_proto::MessageStatus;
+        // Paused, stopped and errored turns resume with one tap.
+        assert!(show_continue_chip(true, true, MessageStatus::Complete));
+        assert!(show_continue_chip(false, true, MessageStatus::Cancelled));
+        assert!(show_continue_chip(false, true, MessageStatus::Error));
+        // A clean finish, a non-last turn and a live stream never show it.
+        assert!(!show_continue_chip(false, true, MessageStatus::Complete));
+        assert!(!show_continue_chip(true, false, MessageStatus::Complete));
+        assert!(!show_continue_chip(true, true, MessageStatus::Streaming));
+        assert!(!show_continue_chip(false, true, MessageStatus::Streaming));
+    }
 
     #[test]
     fn files_label_is_singular_only_for_one() {

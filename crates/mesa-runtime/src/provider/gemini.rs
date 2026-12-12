@@ -6,9 +6,9 @@ use serde_json::{json, Value};
 use crate::attachments::video::inline_payload_fits;
 
 use super::{
-    extract_error_message, join_url, multimodal_parts, token_u32, validate_request, ChatTurn,
-    GenerationRequest, HttpRequestSpec, ParsedToolCall, ProviderAdapter, ProviderError, SseEvent,
-    StreamEvent, StreamParser,
+    extract_error_message, join_url, multimodal_parts, token_u32, tool_schemas, validate_request,
+    ChatTurn, Dialect, GenerationRequest, HttpRequestSpec, ParsedToolCall, ProviderAdapter,
+    ProviderError, SseEvent, StreamEvent, StreamParser,
 };
 
 const BUDGET_LOW: u32 = 1024;
@@ -173,6 +173,9 @@ impl ProviderAdapter for GeminiAdapter {
         if !system.is_empty() {
             body["systemInstruction"] = json!({ "parts": [{ "text": system }] });
         }
+        if let Some(set) = &req.tool_set {
+            body["tools"] = tool_schemas(set, Dialect::Gemini);
+        }
         if let Some(budget) = thinking_budget(req.thinking, &req.model) {
             body["generationConfig"] = json!({
                 "thinkingConfig": {
@@ -298,6 +301,18 @@ impl StreamParser for GeminiParser {
         if let Some(usage) = usage_event(&value) {
             out.push(usage);
         }
+        // `finishReason` (`STOP`, `MAX_TOKENS`, …) lets the engine
+        // auto-continue a truncated reply.
+        if let Some(reason) = value
+            .get("candidates")
+            .and_then(Value::as_array)
+            .and_then(|candidates| candidates.first())
+            .and_then(|candidate| candidate.get("finishReason"))
+            .and_then(Value::as_str)
+            .filter(|reason| !reason.is_empty())
+        {
+            out.push(StreamEvent::FinishReason(reason.to_owned()));
+        }
         if let Some(reason) = blocked_reason(&value) {
             out.push(StreamEvent::Error(format!("Response blocked: {reason}")));
         }
@@ -328,6 +343,8 @@ mod tests {
             session_id: "session-1".to_owned(),
             extra_headers: Vec::new(),
             attachments: Vec::new(),
+            tool_set: None,
+            auto_continue_limit: crate::provider::tool_loop::DEFAULT_AUTO_CONTINUE_LIMIT,
             quota: mesa_proto::QuotaSettings::default(),
         }
     }
@@ -440,8 +457,8 @@ mod tests {
     }
 
     #[test]
-    fn parses_function_calls_and_renders_tool_history() {
-        use crate::provider::{ParsedToolCall, ToolResultData};
+    fn parses_function_calls_and_builds_tool_requests() {
+        use crate::provider::{tools::ToolSet, ParsedToolCall, ToolResultData};
         let mut parser = GeminiParser;
         let data = r#"{"candidates":[{"content":{"parts":[{"functionCall":{"name":"grep_search","args":{"pattern":"fn main"}},"thoughtSignature":"sig-9"}]}}]}"#;
         let out = parser.on_event(&ev(data));
@@ -456,6 +473,7 @@ mod tests {
         }
 
         let mut req = request(ThinkingLevel::Off);
+        req.tool_set = Some(ToolSet::read_only());
 
         let mut assistant = ChatTurn::new(MessageRole::Assistant, "");
         assistant.tool_calls = vec![ParsedToolCall {
@@ -478,7 +496,12 @@ mod tests {
             results,
         ];
         let spec = GeminiAdapter.build_request(&req).expect("request builds");
-        assert!(spec.body.get("tools").is_none());
+        let declarations = spec.body["tools"][0]["function_declarations"]
+            .as_array()
+            .expect("declarations");
+        assert_eq!(declarations.len(), 3);
+        assert_eq!(declarations[0]["name"], "list_dir");
+        assert_eq!(declarations[0]["parameters"]["type"], "OBJECT");
         assert_eq!(spec.body["contents"][1]["role"], "model");
         assert_eq!(
             spec.body["contents"][1]["parts"][0]["thoughtSignature"],
@@ -517,7 +540,10 @@ mod tests {
         let data = r#"{"candidates":[{"finishReason":"SAFETY"}]}"#;
         assert_eq!(
             parser.on_event(&ev(data)),
-            vec![StreamEvent::Error("Response blocked: SAFETY".to_owned())]
+            vec![
+                StreamEvent::FinishReason("SAFETY".to_owned()),
+                StreamEvent::Error("Response blocked: SAFETY".to_owned()),
+            ]
         );
         assert_eq!(
             parser.on_event(&ev(r#"{"error":{"message":"bad key"}}"#)),

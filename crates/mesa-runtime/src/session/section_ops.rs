@@ -1439,7 +1439,8 @@ impl Session {
             );
             return;
         }
-        // API loop removed: sections run one-shot with no tools offered.
+        // Sections run without workspace tools (blind isolated workers);
+        // output truncation still auto-continues inside the engine.
         let _ = &job.row.id;
         let mut request = GenerationRequest {
             provider_id,
@@ -1454,6 +1455,8 @@ impl Session {
             session_id: context.session_id.clone(),
             extra_headers: Vec::new(),
             attachments: Vec::new(),
+            tool_set: None,
+            auto_continue_limit: crate::provider::tool_loop::DEFAULT_AUTO_CONTINUE_LIMIT,
             quota: self.quota_settings.clone(),
         };
         let local_llm = self.prepare_local_llm(&mut request);
@@ -1463,6 +1466,8 @@ impl Session {
             client: self.http_client(),
             token,
             events: self.gen_tx.clone(),
+            tool_workspace: None,
+            pilot: None,
             local_llm,
         };
         tokio::spawn(run_generation(generation));

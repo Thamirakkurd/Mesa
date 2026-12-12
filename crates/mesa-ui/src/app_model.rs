@@ -1653,6 +1653,13 @@ fn patch_bool(value_json: &str) -> Option<bool> {
     serde_json::from_str(value_json.trim()).ok()
 }
 
+/// Whether a persisted message carries one of the daemon's mid-task pause
+/// notes, so cold replay can resurrect the Continue chip.
+fn paused_note(content: &str) -> bool {
+    content.contains("[Tool loop paused")
+        || content.contains("[Output truncated at max tokens")
+}
+
 /// Completed turns render once; streaming turns keep a live markdown tail.
 fn message_view(msg: ChatMessage) -> MessageView {
     let mut doc = StreamingDoc::default();
@@ -1660,9 +1667,10 @@ fn message_view(msg: ChatMessage) -> MessageView {
     if msg.status != MessageStatus::Streaming {
         doc.finish();
     }
-    // Cold replay has no live capped flag, so recover it from the persisted
-    // note the daemon appends when the tool loop stops at its cap.
-    let tool_capped = msg.content.contains("[Tool loop paused after");
+    // Cold replay has no live paused flag, so recover it from the persisted
+    // note the daemon appends when a turn pauses mid-task (the legacy
+    // cap note, the runaway-guard pause, or a spent truncation budget).
+    let tool_capped = paused_note(&msg.content);
     MessageView {
         msg,
         doc,
@@ -1673,8 +1681,21 @@ fn message_view(msg: ChatMessage) -> MessageView {
 
 #[cfg(test)]
 mod tests {
-    use super::AppModel;
+    use super::{paused_note, AppModel};
     use mesa_proto::{AttachmentSummary, FileContent};
+
+    #[test]
+    fn paused_notes_resurrect_the_continue_chip_on_cold_replay() {
+        assert!(paused_note("work\n\n[Tool loop paused after 40 iterations — tap Continue]"));
+        assert!(paused_note(
+            "work\n\n[Tool loop paused: repeated identical failing tool calls — tap Continue]"
+        ));
+        assert!(paused_note(
+            "partial\n\n[Output truncated at max tokens — tap Continue to resume]"
+        ));
+        assert!(!paused_note("a finished reply"));
+        assert!(!paused_note(""));
+    }
 
     fn summary(id: &str) -> AttachmentSummary {
         AttachmentSummary {

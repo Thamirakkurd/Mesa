@@ -551,7 +551,9 @@ pub(super) struct LiveGen {
     pub(super) trace_iterations: Vec<mesa_proto::ToolTraceIteration>,
     /// Iteration currently collecting tool deltas (text already known).
     pub(super) trace_current: Option<mesa_proto::ToolTraceIteration>,
-    /// Always false since the API loop was removed (kept for the finished frame).
+    /// True once the generation reported `GenEventKind::Capped` (runaway
+    /// guard or spent auto-continue budget): the finished frame carries it
+    /// so the UI shows the Continue chip for this turn.
     pub(super) tool_capped: bool,
     /// Set (via the service-wide atomic at the next finalize) when a pilot
     /// tool of this turn left Mesa for another app.

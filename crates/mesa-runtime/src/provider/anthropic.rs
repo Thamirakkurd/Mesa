@@ -4,9 +4,9 @@ use mesa_core::{MessageRole, ThinkingLevel};
 use serde_json::{json, Value};
 
 use super::{
-    extract_error_message, join_url, multimodal_parts, token_u32, validate_request, ChatTurn,
-    Dialect, GenerationRequest, HttpRequestSpec, ParsedToolCall, ProviderAdapter, ProviderError,
-    SseEvent, StreamEvent, StreamParser, ThinkingBlock,
+    extract_error_message, join_url, multimodal_parts, token_u32, tool_schemas, validate_request,
+    ChatTurn, Dialect, GenerationRequest, HttpRequestSpec, ParsedToolCall, ProviderAdapter,
+    ProviderError, SseEvent, StreamEvent, StreamParser, ThinkingBlock,
 };
 
 const BUDGET_LOW: u32 = 2048;
@@ -243,7 +243,8 @@ impl ProviderAdapter for AnthropicAdapter {
         // never receive the parameter either.
         let budget =
             thinking_budget(req.thinking).filter(|_| anthropic_model_supports_thinking(&req.model));
-        let unsigned_history = req.turns.iter().any(tool_turn_lacks_signed_thinking);
+        let unsigned_history =
+            req.tool_set.is_some() && req.turns.iter().any(tool_turn_lacks_signed_thinking);
         if unsigned_history && budget.is_some() {
             log::info!(
                 "Anthropic: omitting extended thinking for model {} — a historical \
@@ -257,6 +258,10 @@ impl ProviderAdapter for AnthropicAdapter {
                 "Anthropic: omitting extended thinking — model {} does not support it",
                 req.model
             );
+        }
+        if let Some(set) = &req.tool_set {
+            body["tools"] = tool_schemas(set, Dialect::Anthropic);
+            body["tool_choice"] = json!({ "type": "auto" });
         }
         if req.quota.cache_breakpoints {
             super::quota::apply_cache_breakpoints(&mut body, Dialect::Anthropic);
@@ -454,13 +459,25 @@ impl StreamParser for AnthropicParser {
             }
             "content_block_stop" => self.block_stop(),
             "content_block_delta" => self.delta(&value),
-            "message_delta" => usage(
-                None,
-                token_u32(&value["usage"], "output_tokens"),
-                token_u32(&value["usage"], "cache_read_input_tokens").unwrap_or(0),
-            )
-            .into_iter()
-            .collect(),
+            "message_delta" => {
+                let mut out: Vec<StreamEvent> = usage(
+                    None,
+                    token_u32(&value["usage"], "output_tokens"),
+                    token_u32(&value["usage"], "cache_read_input_tokens").unwrap_or(0),
+                )
+                .into_iter()
+                .collect();
+                // `stop_reason` (`end_turn`, `tool_use`, `max_tokens`, …)
+                // lets the engine auto-continue a truncated reply.
+                if let Some(reason) = value["delta"]
+                    .get("stop_reason")
+                    .and_then(Value::as_str)
+                    .filter(|reason| !reason.is_empty())
+                {
+                    out.push(StreamEvent::FinishReason(reason.to_owned()));
+                }
+                out
+            }
             "message_stop" => vec![StreamEvent::Done],
             "error" => vec![StreamEvent::Error(
                 extract_error_message(&ev.data)
@@ -497,6 +514,8 @@ mod tests {
             session_id: "session-1".to_owned(),
             extra_headers: Vec::new(),
             attachments: Vec::new(),
+            tool_set: None,
+            auto_continue_limit: crate::provider::tool_loop::DEFAULT_AUTO_CONTINUE_LIMIT,
             quota: mesa_proto::QuotaSettings::default(),
         }
     }
@@ -660,8 +679,9 @@ mod tests {
 
     #[test]
     fn builds_tool_request_and_renders_tool_results() {
-        use crate::provider::{ParsedToolCall, ToolResultData};
+        use crate::provider::{tools::ToolSet, ParsedToolCall, ToolResultData};
         let mut req = request(ThinkingLevel::High);
+        req.tool_set = Some(ToolSet::read_only());
 
         let mut assistant = ChatTurn::new(MessageRole::Assistant, "checking");
         assistant.tool_calls = vec![ParsedToolCall {
@@ -682,9 +702,10 @@ mod tests {
         let spec = AnthropicAdapter
             .build_request(&req)
             .expect("request builds");
-        // API loop removed: no tools are ever offered in API requests.
-        assert!(spec.body.get("tools").is_none());
-        assert!(spec.body.get("tool_choice").is_none());
+        let tools = spec.body["tools"].as_array().expect("tools");
+        assert_eq!(tools.len(), 3);
+        assert_eq!(tools[0]["name"], "list_dir");
+        assert_eq!(spec.body["tool_choice"]["type"], "auto");
         // The historical tool-use turn carries no signed thinking blocks
         // (SQLite replay), so extended thinking is omitted for this
         // request instead of breaking the round-trip contract.
@@ -711,7 +732,7 @@ mod tests {
         assert_eq!(tool_result[1]["source"]["type"], "base64");
         assert_eq!(tool_result[1]["source"]["media_type"], "image/jpeg");
         assert_eq!(tool_result[1]["source"]["data"], "QUJD");
-        // Plain request likewise carries no tools key.
+        // No tool set, no tools key (the bannered 400 fallback path).
         let plain = request(ThinkingLevel::Off);
         let spec = AnthropicAdapter
             .build_request(&plain)
@@ -721,9 +742,10 @@ mod tests {
 
     #[test]
     fn thinking_and_tools_round_trip_signed_blocks_first() {
-        use crate::provider::{ParsedToolCall, ToolResultData};
+        use crate::provider::{tools::ToolSet, ParsedToolCall, ToolResultData};
         let mut req = request(ThinkingLevel::High);
         req.model = "claude-sonnet-4-5".to_owned();
+        req.tool_set = Some(ToolSet::read_only());
 
         let mut assistant = ChatTurn::new(MessageRole::Assistant, "checking");
         assistant.thinking_blocks = vec![ThinkingBlock {
@@ -859,17 +881,19 @@ mod tests {
 
     #[test]
     fn cache_breakpoints_follow_the_quota_toggle() {
+        use crate::provider::tools::ToolSet;
         let mut req = request(ThinkingLevel::Off);
         req.turns = vec![
             ChatTurn::new(MessageRole::System, "sys"),
             ChatTurn::new(MessageRole::User, "hi"),
         ];
+        req.tool_set = Some(ToolSet::read_only());
 
         let spec = AnthropicAdapter
             .build_request(&req)
             .expect("request builds");
         let marks = spec.body.to_string().matches("cache_control").count();
-        assert_eq!(marks, 2, "{}", spec.body);
+        assert_eq!(marks, 3, "{}", spec.body);
         assert!(marks <= 4);
         req.quota.cache_breakpoints = false;
         let spec = AnthropicAdapter
@@ -891,6 +915,24 @@ mod tests {
                 r#"{"type":"error","error":{"message":"rate limited"}}"#
             )),
             vec![StreamEvent::Error("rate limited".to_owned())]
+        );
+    }
+
+    #[test]
+    fn message_delta_stop_reason_surfaces_as_finish_reason() {
+        let mut parser = AnthropicParser::default();
+        let data = r#"{"type":"message_delta","delta":{"stop_reason":"max_tokens"},"usage":{"output_tokens":42}}"#;
+        assert_eq!(
+            parser.on_event(&ev("message_delta", data)),
+            vec![
+                StreamEvent::Usage {
+                    input_tokens: None,
+                    output_tokens: Some(42),
+                    cached_input_tokens: 0,
+                    thinking_tokens: 0,
+                },
+                StreamEvent::FinishReason("max_tokens".to_owned()),
+            ]
         );
     }
 

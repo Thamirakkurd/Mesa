@@ -428,7 +428,13 @@ pub enum ClientBody {
     },
     /// Hand a finished synthesis off to Chat or Orchestrator Mode.
     TableHandoff(TableHandoff),
-    /// Continue a tool-loop-capped turn with a synthetic "Continue." user turn.
+    /// Continue a paused turn with a synthetic "Continue." user turn.
+    ///
+    /// Offered whenever a turn stopped mid-task — the tool-loop runaway
+    /// guard paused it, its output was truncated at `max_tokens`/`length`
+    /// past the auto-continue budget, it was stopped by the user, or it
+    /// ended on a recoverable error — so the exact turn resumes in one tap
+    /// without re-prompting. Tool iterations themselves are unlimited.
     ContinueTurn {
         session_id: String,
     },
