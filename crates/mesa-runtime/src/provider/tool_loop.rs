@@ -608,7 +608,7 @@ mod tests {
         assert!(!guard.tripped());
         // A different failing call (or a success) resets the streak.
         guard.record(std::slice::from_ref(&other), &[failing(&other)]);
-        guard.record(std::slice::from_ref(&call), &[ok.clone()]);
+        guard.record(std::slice::from_ref(&call), std::slice::from_ref(&ok));
         guard.record(std::slice::from_ref(&call), &[failing(&call)]);
         guard.record(std::slice::from_ref(&call), &[failing(&call)]);
         assert!(
@@ -620,7 +620,7 @@ mod tests {
         // Many successful iterations never trip it.
         let mut fine = RunawayGuard::default();
         for _ in 0..60 {
-            fine.record(std::slice::from_ref(&call), &[ok.clone()]);
+            fine.record(std::slice::from_ref(&call), std::slice::from_ref(&ok));
         }
         assert!(!fine.tripped());
     }
