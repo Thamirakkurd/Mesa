@@ -1,7 +1,5 @@
 //! Guest path confinement for the built-in tools.
 
-use super::*;
-
 /// Confine one model-supplied path to the project root.
 ///
 /// Absolute paths must already live under `guest_cwd` (`/workspace/<project>`

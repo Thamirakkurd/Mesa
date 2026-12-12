@@ -39,10 +39,8 @@ mod tests;
 pub(crate) use command::run_guest;
 use command::*;
 pub use confine::confine_path;
-use confine::*;
 use fs_tools::*;
 pub use schema::tool_schemas;
-use schema::*;
 
 /// Cap on a file read back for an in-host edit or one write payload (1 MiB).
 const MAX_FILE_BYTES: usize = 1024 * 1024;
