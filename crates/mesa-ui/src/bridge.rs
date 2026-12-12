@@ -52,6 +52,8 @@ extern "C" {
     fn save_pref(key: &str, value: &str);
     #[wasm_bindgen(js_namespace = mesaBridge, js_name = setAppearance)]
     fn js_set_appearance(mode: &str);
+    #[wasm_bindgen(js_namespace = mesaBridge, js_name = setMotion)]
+    fn js_set_motion(mode: &str);
     #[wasm_bindgen(js_namespace = mesaBridge)]
     fn fps() -> f64;
     #[wasm_bindgen(js_namespace = mesaBridge, js_name = msgPerSec)]
@@ -256,6 +258,12 @@ pub fn set_pref(key: &str, value: &str) {
 /// transparent system bars.
 pub fn apply_appearance(mode: AppearanceMode) {
     js_set_appearance(mode.as_str());
+}
+
+/// Turn Mesa's own paper motion off (`reduced`) or on (`full`); remembered by
+/// the JS bridge and applied before first paint on the next launch.
+pub fn set_motion(reduced: bool) {
+    js_set_motion(if reduced { "reduced" } else { "full" });
 }
 
 /// Counters sampled from the JS rAF loop.

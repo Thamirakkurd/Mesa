@@ -166,6 +166,25 @@
 
   applyAppearance(readAppearance());
 
+  // Mesa's own "Reduce motion" switch. The phone's reduced-motion request is
+  // deliberately ignored: Paper motion is part of the app's look.
+  function applyMotion(mode) {
+    document.documentElement.dataset.motion = mode === 'reduced' ? 'reduced' : 'full';
+  }
+
+  function setMotion(mode) {
+    applyMotion(mode);
+    try {
+      window.localStorage.setItem('mesa.motion', mode === 'reduced' ? 'reduced' : 'full');
+    } catch (ignored) { /* storage can be unavailable */ }
+  }
+
+  (function initMotion() {
+    var stored = 'full';
+    try { stored = window.localStorage.getItem('mesa.motion') || 'full'; } catch (ignored) { /* none */ }
+    applyMotion(stored);
+  }());
+
   if (appearanceMedia && appearanceMedia.addEventListener) {
     appearanceMedia.addEventListener('change', function () {
       if (state.appearance === 'system') applyAppearance('system');
@@ -784,6 +803,7 @@
     loadPref: loadPref,
     savePref: savePref,
     setAppearance: setAppearance,
+    setMotion: setMotion,
     fps: function () { return state.fps; },
     msgPerSec: function () { return state.msgPerSec; },
     ptyBytesPerSec: function () { return state.ptyBytesPerSec; },
@@ -807,7 +827,7 @@
 (function paperExit() {
   'use strict';
   var SEL = '.sheet, .scrim, .popover, .pop-scrim, .action-sheet';
-  var LIFE_MS = 300;
+  var LIFE_MS = 560;
   function ghost(node) {
     if (!(node instanceof Element) || node.classList.contains('leaving')) { return; }
     var copy = node.cloneNode(true);
@@ -818,7 +838,7 @@
     setTimeout(function () { copy.remove(); }, LIFE_MS);
   }
   function start() {
-    if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) { return; }
+    if (document.documentElement.dataset.motion === 'reduced') { return; }
     new MutationObserver(function (records) {
       records.forEach(function (record) {
         record.removedNodes.forEach(function (node) {

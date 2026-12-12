@@ -217,12 +217,6 @@ button {
   }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .icon-spin svg {
-    animation-duration: 2.4s;
-  }
-}
-
 /* ---- strict three-band layout ----------------------------------------- */
 /* Header and skirt are opaque and in flow; only the stage scrolls. The
    skirt's padding-bottom grows with --ime during the inset animation, so the
@@ -2611,12 +2605,6 @@ html[data-ime="open"] .tabbar {
   background: var(--info);
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .tab-pill {
-    transition: none;
-  }
-}
-
 /* ---- bottom sheets ------------------------------------------------------- */
 .scrim {
   z-index: 40;
@@ -4205,16 +4193,6 @@ button.kit-row:active {
   }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  *,
-  *::before,
-  *::after {
-    animation-duration: 0.01ms !important;
-    animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
-  }
-}
-
 .empty-greeting {
   font: var(--t-greeting);
 }
@@ -4583,75 +4561,89 @@ button.kit-row:active {
   color: var(--text);
 }
 
-/* ==== Paper motion ============================================================
-   One motion everywhere: a surface arrives like a sheet of paper sliding onto
-   the one below (a slight turn that settles flat), and the page underneath
-   sinks a little. Only transform and opacity animate, so the compositor runs
-   it at the panel's refresh rate. Closing plays the reverse on a short-lived
-   copy (see the paper exit block in mesa-bridge.js). */
-:root {
-  --paper-ease: cubic-bezier(0.22, 0.9, 0.24, 1);
-  --paper-out: cubic-bezier(0.5, 0, 0.75, 0.3);
+/* ==== Paper motion (Phase 40) =================================================
+   One motion everywhere: a surface slides in like a sheet of paper and settles
+   flat over 500 ms; the page underneath sinks, tilts and dims; closing plays
+   the reverse. Only transform and opacity animate, so the compositor runs it at
+   the panel's refresh rate. A closed surface is removed at once, so
+   mesa-bridge.js keeps a short-lived copy playing the "leaving" half. Motion is
+   switched off only by Mesa's own "Reduce motion" setting (data-motion), never
+   by the phone's. */
+:root[data-motion="reduced"] *,
+:root[data-motion="reduced"] *::before,
+:root[data-motion="reduced"] *::after {
+  animation-duration: 1ms !important;
+  animation-delay: 0ms !important;
+  transition-duration: 1ms !important;
 }
 
 .app > .stage,
 .app > .topbar {
   transform-origin: 50% 0;
-  transition: transform 340ms var(--paper-ease), opacity 340ms var(--paper-ease);
+  transition: transform var(--paper-ms) var(--paper-ease);
 }
 
+.app > .dock {
+  transform-origin: 50% 100%;
+  transition: transform var(--paper-ms) var(--paper-ease);
+}
+
+.app:has(.sheet:not(.leaving), .action-sheet:not(.leaving), .pop-scrim:not(.leaving)) > .stage,
+.app:has(.sheet:not(.leaving), .action-sheet:not(.leaving), .pop-scrim:not(.leaving)) > .topbar,
+.app:has(.sheet:not(.leaving), .action-sheet:not(.leaving), .pop-scrim:not(.leaving)) > .dock,
 .app.covered > .stage,
-.app.covered > .topbar {
-  transform: translate3d(0, 6px, 0) scale(0.96);
-  opacity: 0.7;
+.app.covered > .topbar,
+.app.covered > .dock {
+  transform: translateY(10px) scale(0.93) rotate(-1deg);
 }
 
 .sheet {
   box-shadow: var(--lift-up);
-  animation: paper-up 360ms var(--paper-ease) both;
+  transform-origin: 20% 100%;
+  animation: paper-up var(--paper-ms) var(--paper-ease) both;
 }
 
 .sheet.leaving,
 .action-sheet.leaving {
-  animation: paper-away 240ms var(--paper-out) both;
+  animation: paper-away 320ms var(--paper-out) both;
 }
 
-.scrim {
-  animation: paper-fade-in 220ms ease-out both;
+.scrim,
+.pop-scrim,
+.action-scrim {
+  background: var(--dim);
+  animation: paper-fade-in var(--paper-ms) ease-out both;
 }
 
 .scrim.leaving,
-.pop-scrim.leaving {
-  animation: paper-fade-out 240ms ease-in both;
+.pop-scrim.leaving,
+.action-scrim.leaving {
+  animation: paper-fade-out 320ms ease-in both;
 }
 
 .popover {
   transform-origin: 12% 0;
   box-shadow: var(--lift-1);
-  animation: paper-drop 260ms var(--paper-ease) both;
+  animation: paper-pop var(--paper-ms) var(--paper-ease) both;
 }
 
 .popover.above-dock {
   transform-origin: 12% 100%;
-  animation-name: paper-rise;
 }
 
 .popover.leaving {
-  animation: paper-lift 180ms var(--paper-out) both;
+  animation: paper-pop-away 260ms var(--paper-out) both;
 }
 
 .action-sheet {
-  animation: paper-up 320ms var(--paper-ease) both;
+  transform-origin: 20% 100%;
+  animation: paper-up var(--paper-ms) var(--paper-ease) both;
 }
 
 .action-sheet .group,
 .action-cancel {
-  background: var(--surface);
+  background: var(--sheet);
   box-shadow: var(--lift-1);
-}
-
-.action-scrim {
-  background: var(--scrim);
 }
 
 .page {
@@ -4659,44 +4651,81 @@ button.kit-row:active {
 }
 
 .menu-page {
-  animation: paper-page 340ms var(--paper-ease) both;
+  animation: paper-page var(--paper-ms) var(--paper-ease) both;
 }
 
 .stage > .enter-right {
-  animation: paper-tab-right 320ms var(--paper-ease) both;
+  z-index: 1;
+  background: var(--paper);
+  box-shadow: -8px 0 24px rgba(30, 31, 29, 0.12);
+  animation: paper-tab-right var(--paper-ms) var(--paper-ease) both;
 }
 
 .stage > .enter-left {
-  animation: paper-tab-left 320ms var(--paper-ease) both;
+  z-index: 1;
+  background: var(--paper);
+  box-shadow: 8px 0 24px rgba(30, 31, 29, 0.12);
+  animation: paper-tab-left var(--paper-ms) var(--paper-ease) both;
+}
+
+.stage > .leave-left,
+.stage > .leave-right {
+  z-index: 0;
+  pointer-events: none;
+}
+
+.stage > .leave-left {
+  animation: paper-leave-left var(--paper-ms) var(--paper-ease) both;
+}
+
+.stage > .leave-right {
+  animation: paper-leave-right var(--paper-ms) var(--paper-ease) both;
 }
 
 .chat-scroller > * > .msg-row:nth-last-child(-n + 2),
 .chat-scroller > .msg-row:nth-last-child(-n + 2),
 .att-tile,
 .pickup-card,
-.project-card {
-  animation: paper-land 340ms var(--paper-ease) both;
+.project-card,
+.kit-group,
+.settings-card {
+  animation: paper-land var(--paper-ms) var(--paper-ease) both;
 }
 
 .pickup-card:nth-child(2),
-.projects-row > :nth-child(2) {
-  animation-delay: 50ms;
+.projects-row > :nth-child(2),
+.kit-group:nth-of-type(2),
+.settings-card:nth-child(2) {
+  animation-delay: 60ms;
 }
 
-.projects-row > :nth-child(3) {
-  animation-delay: 100ms;
+.projects-row > :nth-child(3),
+.kit-group:nth-of-type(3),
+.settings-card:nth-child(3) {
+  animation-delay: 120ms;
 }
 
-.projects-row > :nth-child(n + 4) {
-  animation-delay: 150ms;
+.projects-row > :nth-child(4),
+.kit-group:nth-of-type(4),
+.settings-card:nth-child(4) {
+  animation-delay: 180ms;
+}
+
+.projects-row > :nth-child(5),
+.kit-group:nth-of-type(5),
+.settings-card:nth-child(5) {
+  animation-delay: 240ms;
+}
+
+.projects-row > :nth-child(n + 6),
+.kit-group:nth-of-type(n + 6),
+.settings-card:nth-child(n + 6) {
+  animation-delay: 300ms;
 }
 
 @keyframes paper-up {
   from {
-    transform: translate3d(0, 104%, 0) rotate(-1.2deg);
-  }
-  70% {
-    transform: translate3d(0, -0.5%, 0) rotate(0.15deg);
+    transform: translate3d(0, 110%, 0) rotate(-4deg);
   }
   to {
     transform: none;
@@ -4708,76 +4737,85 @@ button.kit-row:active {
     transform: none;
   }
   to {
-    transform: translate3d(0, 104%, 0) rotate(1deg);
+    transform: translate3d(0, 110%, 0) rotate(3deg);
   }
 }
 
-@keyframes paper-drop {
+@keyframes paper-pop {
   from {
     opacity: 0;
-    transform: translate3d(0, -12px, 0) rotate(-1.6deg) scale(0.97);
+    transform: scale(0.55) rotate(-8deg);
   }
   to {
     opacity: 1;
-    transform: none;
+    transform: rotate(var(--tilt, 0deg));
   }
 }
 
-@keyframes paper-rise {
+@keyframes paper-pop-away {
   from {
-    opacity: 0;
-    transform: translate3d(0, 14px, 0) rotate(1.6deg) scale(0.97);
-  }
-  to {
     opacity: 1;
-    transform: none;
+    transform: rotate(var(--tilt, 0deg));
   }
-}
-
-@keyframes paper-lift {
   to {
     opacity: 0;
-    transform: translate3d(0, -6px, 0) rotate(-1deg) scale(0.98);
+    transform: scale(0.8) rotate(-4deg);
   }
 }
 
 @keyframes paper-page {
   from {
-    opacity: 0.4;
-    transform: translate3d(40px, 0, 0) rotate(0.6deg);
+    transform: translate3d(100%, 0, 0) rotate(2deg);
   }
   to {
-    opacity: 1;
     transform: none;
   }
 }
 
 @keyframes paper-tab-right {
   from {
-    opacity: 0.3;
-    transform: translate3d(32px, 0, 0) rotate(0.4deg);
+    transform: translate3d(100%, 0, 0) rotate(3deg);
   }
   to {
-    opacity: 1;
     transform: none;
   }
 }
 
 @keyframes paper-tab-left {
   from {
-    opacity: 0.3;
-    transform: translate3d(-32px, 0, 0) rotate(-0.4deg);
+    transform: translate3d(-100%, 0, 0) rotate(-3deg);
   }
   to {
+    transform: none;
+  }
+}
+
+@keyframes paper-leave-left {
+  from {
     opacity: 1;
     transform: none;
+  }
+  to {
+    opacity: 0.4;
+    transform: translate3d(-20%, 0, 0) scale(0.92);
+  }
+}
+
+@keyframes paper-leave-right {
+  from {
+    opacity: 1;
+    transform: none;
+  }
+  to {
+    opacity: 0.4;
+    transform: translate3d(20%, 0, 0) scale(0.92);
   }
 }
 
 @keyframes paper-land {
   from {
     opacity: 0;
-    transform: translate3d(0, 12px, 0) rotate(-0.8deg);
+    transform: translate3d(0, 24px, 0) rotate(-2deg);
   }
   to {
     opacity: 1;

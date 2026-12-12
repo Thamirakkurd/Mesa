@@ -3,6 +3,7 @@ use std::collections::VecDeque;
 use std::rc::Rc;
 
 use dioxus::prelude::*;
+use gloo_timers::future::TimeoutFuture;
 use js_sys::{Date, Reflect};
 use mesa_proto::{
     AppPatch, ClientBody, DaemonBody, DaemonFrame, FramePacingPhase, MessageStatus, ProcHealth,
@@ -41,6 +42,9 @@ use crate::ui::shell::overlay::Overlay;
 use crate::ui::shell::tab_bar::TabBar;
 use crate::ui::terminal::keybar::KeyBar;
 use crate::ui::terminal::terminal_view::TerminalView;
+
+/// How long the tab just left stays on screen (a little past the 500 ms slide).
+const LEAVE_MS: u32 = 520;
 
 /// Signal bundle carried through the coalescing loop into `apply_frame`.
 #[derive(Clone, Copy)]
@@ -90,16 +94,40 @@ pub fn App() -> Element {
         run_coalescing_loop(inbox.clone(), chat, stats, health, app, stream, overlay)
     });
 
+    // The tab just left stays on screen while the new one slides over it.
+    let mut leaving = use_signal(|| None::<View>);
+    let mut leave_gen = use_signal(|| 0u32);
+    use_effect(move || {
+        let now = view();
+        let before = *from.peek();
+        if before != now {
+            let id = *leave_gen.peek() + 1;
+            leave_gen.set(id);
+            leaving.set(Some(before));
+            spawn(async move {
+                TimeoutFuture::new(LEAVE_MS).await;
+                if *leave_gen.peek() == id {
+                    leaving.set(None);
+                }
+            });
+        }
+    });
+
     let current = view();
-    // The tab being entered slides in from the side of the tab it left.
-    let enter = if tab_order(from()) <= tab_order(current) {
-        "enter-right"
+    // The tab being entered slides in from the side of the tab it left, and
+    // the tab it left slides the other way.
+    let entering_right = tab_order(from()) <= tab_order(current);
+    let (enter, leave) = if entering_right {
+        ("enter-right", "leave-left")
     } else {
-        "enter-left"
+        ("enter-left", "leave-right")
     };
+    let leaving_view = leaving();
     let pane = |this: View, base: &str| -> String {
         if current == this {
             format!("{base} {enter}")
+        } else if leaving_view == Some(this) {
+            format!("{base} {leave}")
         } else {
             format!("{base} hidden")
         }

@@ -11,7 +11,7 @@ use mesa_proto::{AppearanceMode, ClientBody, ProviderInfo, QuotaSettings};
 use crate::bridge;
 use crate::model::AppModel;
 use crate::ui::kit::icons::{Icon, IconName};
-use crate::ui::kit::parts::{FieldLabel, Group, Row, RowTone};
+use crate::ui::kit::parts::{FieldLabel, Group, Row, RowTone, SwitchRow};
 use crate::ui::kit::ListRow;
 use crate::ui::menu::harness::HarnessCard;
 use crate::ui::menu::local_llm_card::LocalLlmCard;
@@ -65,7 +65,7 @@ fn ApprovalsPanel(mut app: Signal<AppModel>) -> Element {
     }
 }
 
-/// Dark / Light / System.
+/// Paper / Ink / System, then the motion switch.
 #[component]
 fn AppearancePanel(mut app: Signal<AppModel>) -> Element {
     let appearance = app.read().appearance;
@@ -73,6 +73,7 @@ fn AppearancePanel(mut app: Signal<AppModel>) -> Element {
         .into_iter()
         .map(|mode| (mode, mode.label(), mode == appearance))
         .collect();
+    let mut reduced = use_signal(|| bridge::pref("mesa.motion").as_deref() == Some("reduced"));
     rsx! {
         div { class: "menu-group",
             div { class: "menu-group-title", "Theme" }
@@ -86,6 +87,18 @@ fn AppearancePanel(mut app: Signal<AppModel>) -> Element {
                         "{label}"
                     }
                 }
+            }
+        }
+        Group {
+            SwitchRow {
+                label: "Reduce motion".to_owned(),
+                sub: "Skip the paper-sliding animations".to_owned(),
+                on: reduced(),
+                on_toggle: move |_| {
+                    let value = !reduced();
+                    reduced.set(value);
+                    bridge::set_motion(value);
+                },
             }
         }
     }
