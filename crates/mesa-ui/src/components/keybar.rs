@@ -1,7 +1,6 @@
-//! Mobile accessory key bar: Esc/Tab/Ctrl, arrows and a shell restart.
+//! Floating accessory key bar: Esc/Tab/Ctrl and the arrow keys.
 
 use dioxus::prelude::*;
-use mesa_proto::{ClientBody, SHELL_STREAM_ID};
 
 use crate::bridge;
 
@@ -26,22 +25,6 @@ pub fn KeyBar() -> Element {
             NavKey { name: "down", label: "↓" }
             NavKey { name: "left", label: "←" }
             NavKey { name: "right", label: "→" }
-            button {
-                class: "key",
-                r#type: "button",
-                title: "Restart shell",
-                onclick: move |_| {
-                    let (cols, rows) = bridge::term_size();
-                    bridge::send_body(ClientBody::SpawnShell {
-                        stream_id: SHELL_STREAM_ID,
-                        cols,
-                        rows,
-                        no_seccomp: false,
-                    });
-                    bridge::focus_terminal();
-                },
-                "Restart"
-            }
         }
     }
 }

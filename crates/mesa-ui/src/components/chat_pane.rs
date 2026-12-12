@@ -4,12 +4,14 @@
 //! bridge can mark the parent `data-scrolled-up` and CSS reveals the pill.
 
 use dioxus::prelude::*;
+use js_sys::Date;
 use mesa_proto::{ClientBody, SectionedRunSummary, TurnCheckpointSummary};
 
 use crate::app_model::{ActiveStreamState, AppModel, MessageView};
 use crate::bridge;
 use crate::components::icons::{Icon, IconName};
 use crate::components::message::MessageRow;
+use crate::components::nav::{Nav, SettingsPage};
 use crate::components::orchestrator_run::OrchestratorRunRow;
 use crate::components::overlay::Overlay;
 
@@ -107,7 +109,7 @@ pub fn ChatPane(
                     }
                 }
                 if rows.is_empty() {
-                    {empty_state(keyed, overlay)}
+                    EmptyState { keyed, app }
                 } else {
                     for (id, item) in rows.into_iter().map(|item| (item.key(), item)) {
                         ChatItemRow { key: "{id}", app, stream, item, overlay }
@@ -220,19 +222,31 @@ fn ChatItemRow(
     }
 }
 
-fn empty_state(keyed: bool, mut overlay: Signal<Overlay>) -> Element {
+/// The serif greeting for the local hour.
+fn greeting(hour: u32) -> &'static str {
+    match hour {
+        5..=11 => "Good morning",
+        12..=16 => "Good afternoon",
+        17..=21 => "Good evening",
+        _ => "Hello, night owl",
+    }
+}
+
+/// Centred mark and greeting; one pill when no provider can answer yet.
+#[component]
+fn EmptyState(keyed: bool, app: Signal<AppModel>) -> Element {
+    let nav = use_context::<Nav>();
+    let hello = greeting(Date::new_0().get_hours());
     rsx! {
         div { class: "empty-state",
-            div { style: "font-size: 20px; color: var(--text)", "Mesa" }
-            div { "مێزە" }
-            div { style: "margin-top: 10px", "Ask anything" }
+            span { class: "empty-mark", Icon { name: IconName::Mark, size: 28 } }
+            div { class: "empty-greeting", "{hello}" }
             if !keyed {
                 button {
-                    class: "btn",
+                    class: "pill-btn",
                     r#type: "button",
-                    style: "margin-top: 16px",
-                    onclick: move |_| overlay.set(Overlay::Settings),
-                    "Add an API key",
+                    onclick: move |_| nav.open_settings(app, SettingsPage::Providers),
+                    "Add an API key"
                 }
             }
         }
@@ -243,7 +257,7 @@ fn empty_state(keyed: bool, mut overlay: Signal<Overlay>) -> Element {
 mod tests {
     use mesa_proto::{ChatMessage, MessageRole, MessageStatus, SectionedRunSummary};
 
-    use super::{chat_items, ChatItem};
+    use super::{chat_items, greeting, ChatItem};
     use crate::app_model::{AppModel, MessageView};
     use crate::chat::StreamingDoc;
 
@@ -282,6 +296,17 @@ mod tests {
             created_at_ms: at,
             ..SectionedRunSummary::default()
         }
+    }
+
+    #[test]
+    fn greeting_follows_the_hour() {
+        assert_eq!(greeting(5), "Good morning");
+        assert_eq!(greeting(11), "Good morning");
+        assert_eq!(greeting(12), "Good afternoon");
+        assert_eq!(greeting(17), "Good evening");
+        assert_eq!(greeting(21), "Good evening");
+        assert_eq!(greeting(22), "Hello, night owl");
+        assert_eq!(greeting(4), "Hello, night owl");
     }
 
     #[test]

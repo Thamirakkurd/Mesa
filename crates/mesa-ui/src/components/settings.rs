@@ -1,4 +1,5 @@
-//! Providers & Models sheet: non-secret provider metadata and key management.
+//! Settings pages: provider metadata and key management, agent, voice,
+//! phone control, usage and integrations.
 //!
 //! The key value only exists in the local password input and is sent straight
 //! to the daemon's native vault; it is never persisted in this crate.
@@ -11,15 +12,104 @@ use crate::app_model::AppModel;
 use crate::bridge;
 use crate::components::harness::HarnessCard;
 use crate::components::icons::{Icon, IconName};
+use crate::components::kit::ListRow;
 use crate::components::local_llm_card::LocalLlmCard;
+use crate::components::nav::SettingsPage;
 use crate::components::overlay::Overlay;
-use crate::components::sheet::Sheet;
+use crate::components::updates::UpdatesCard;
 
+/// One Settings page: the panels that used to share a single long sheet,
+/// regrouped by topic.
 #[component]
-pub fn SettingsSheet(mut app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Element {
+pub fn SettingsPageBody(
+    app: Signal<AppModel>,
+    overlay: Signal<Overlay>,
+    page: SettingsPage,
+) -> Element {
+    let auto_commit = app.read().auto_commit_global;
+    rsx! {
+        div { class: "page settings-sheet",
+            match page {
+                SettingsPage::Appearance => rsx! { AppearancePanel { app } },
+                SettingsPage::Providers => rsx! { ProvidersPage { app } },
+                SettingsPage::Agent => rsx! {
+                    AutoCommitPanel { auto_commit }
+                    QuotaSaverPanel { app }
+                    QuotaHistoryPanel { app }
+                },
+                SettingsPage::PhoneControl => rsx! { ShizukuPanel { app } },
+                SettingsPage::Voice => rsx! { VoicePanel { app } },
+                SettingsPage::Usage => rsx! { UsagePanel { app } },
+                SettingsPage::Integrations => rsx! { IntegrationsPage { app, overlay } },
+                SettingsPage::Updates => rsx! { UpdatesCard { app } },
+            }
+        }
+    }
+}
+
+/// Dark / Light / System.
+#[component]
+fn AppearancePanel(mut app: Signal<AppModel>) -> Element {
+    let appearance = app.read().appearance;
+    let modes: Vec<(AppearanceMode, &'static str, bool)> = AppearanceMode::ALL
+        .into_iter()
+        .map(|mode| (mode, mode.label(), mode == appearance))
+        .collect();
+    rsx! {
+        div { class: "menu-group",
+            div { class: "menu-group-title", "Theme" }
+            div { class: "pill-row",
+                for (mode, label, active) in modes {
+                    button {
+                        key: "{label}",
+                        class: if active { "level-pill on" } else { "level-pill" },
+                        r#type: "button",
+                        onclick: move |_| app.write().set_appearance(mode),
+                        "{label}"
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// API keys, the local model and the three CLI harnesses.
+#[component]
+fn ProvidersPage(app: Signal<AppModel>) -> Element {
     let providers = app.read().providers.clone();
     let notice = app.read().notice.clone();
-    let appearance = app.read().appearance;
+    rsx! {
+        p { class: "menu-group-title",
+            "Keys are stored in AndroidKeyStore — never in SQLite or WebView storage."
+        }
+        for info in providers {
+            if info.config.provider_id != mesa_proto::LOCAL_GGUF_PROVIDER_ID {
+                ProviderEditor {
+                    key: "{info.config.provider_id}",
+                    info,
+                }
+            }
+        }
+        LocalLlmCard { app }
+        h3 { class: "menu-group-title", "CLI Harnesses (In-App)" }
+        p { class: "menu-group-title",
+            "Official agy, claude and dsh binaries run inside Ubuntu PRoot."
+        }
+        HarnessCard { app, id: mesa_proto::HarnessId::Agy }
+        HarnessCard { app, id: mesa_proto::HarnessId::Claude }
+        HarnessCard { app, id: mesa_proto::HarnessId::Deepseek }
+        if let Some(models_notice) = notice.as_ref().filter(|n| n.scope == "models") {
+            span {
+                class: if models_notice.ok { "status-badge ok" } else { "field-warn" },
+                "{models_notice.text}"
+            }
+        }
+    }
+}
+
+/// MCP servers, Skills Hub, developer tools and backup: each opens its sheet.
+#[component]
+fn IntegrationsPage(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Element {
     let mcp_active = app.read().enabled_mcp_count();
     let skills_count = app.read().skills.iter().filter(|row| row.enabled).count();
     let dev_installed = app
@@ -29,100 +119,47 @@ pub fn SettingsSheet(mut app: Signal<AppModel>, mut overlay: Signal<Overlay>) ->
         .filter(|row| row.installed)
         .count();
     let dev_total = app.read().dev_tools.len();
-    let auto_commit = app.read().auto_commit_global;
-    let modes: Vec<(AppearanceMode, &'static str, bool)> = AppearanceMode::ALL
-        .into_iter()
-        .map(|mode| (mode, mode.label(), mode == appearance))
-        .collect();
     rsx! {
-        Sheet {
-            title: "Providers & Models".to_string(),
-            on_close: move |_| overlay.set(Overlay::None),
-            div { class: "settings-sheet",
-                div { class: "menu-group",
-                    div { class: "menu-group-title", "Appearance" }
-                    div { class: "pill-row",
-                        for (mode, label, active) in modes {
-                            button {
-                                key: "{label}",
-                                class: if active { "level-pill on" } else { "level-pill" },
-                                r#type: "button",
-                                onclick: move |_| app.write().set_appearance(mode),
-                                "{label}"
-                            }
-                        }
-                    }
-                }
-                ShizukuPanel { app }
-                VoicePanel { app }
-                UsagePanel { app }
-                div { class: "menu-group",
-                    button {
-                        class: "mcp-settings-row",
-                        r#type: "button",
-                        onclick: move |_| overlay.set(Overlay::McpServers),
-                        span { class: "mcp-settings-label", "MCP Servers" }
-                        span { class: "status-badge", "{mcp_active} active" }
-                        span { class: "model-chevron", Icon { name: IconName::ChevronRight, size: 14 } }
-                    }
-                }
-                div { class: "menu-group",
-                    button {
-                        class: "mcp-settings-row",
-                        r#type: "button",
-                        onclick: move |_| overlay.set(Overlay::Skills),
-                        span { class: "mcp-settings-label", "Skills Hub" }
-                        span { class: "status-badge", "{skills_count} active" }
-                        span { class: "model-chevron", Icon { name: IconName::ChevronRight, size: 14 } }
-                    }
-                }
-                AutoCommitPanel { auto_commit }
-                QuotaSaverPanel { app }
-                QuotaHistoryPanel { app }
-                div { class: "menu-group",
-                    button {
-                        class: "mcp-settings-row",
-                        r#type: "button",
-                        onclick: move |_| overlay.set(Overlay::DevTools),
-                        span { class: "mcp-settings-label", "Developer tools" }
-                        span { class: "status-badge", "{dev_installed} / {dev_total} installed" }
-                        span { class: "model-chevron", Icon { name: IconName::ChevronRight, size: 14 } }
-                    }
-                }
-                div { class: "menu-group",
-                    button {
-                        class: "mcp-settings-row",
-                        r#type: "button",
-                        onclick: move |_| overlay.set(Overlay::Backup),
-                        span { class: "mcp-settings-label", "Backup & Restore" }
-                        span { class: "model-chevron", Icon { name: IconName::ChevronRight, size: 14 } }
-                    }
-                }
-                p { class: "menu-group-title",
-                    "Keys are stored in AndroidKeyStore — never in SQLite or WebView storage."
-                }
-                for info in providers {
-                    if info.config.provider_id != mesa_proto::LOCAL_GGUF_PROVIDER_ID {
-                        ProviderEditor {
-                            key: "{info.config.provider_id}",
-                            info,
-                        }
-                    }
-                }
-                LocalLlmCard { app }
-                h3 { class: "menu-group-title", "CLI Harnesses (In-App)" }
-                p { class: "menu-group-title",
-                    "Official agy, claude and dsh binaries run inside Ubuntu PRoot."
-                }
-                HarnessCard { app, id: mesa_proto::HarnessId::Agy }
-                HarnessCard { app, id: mesa_proto::HarnessId::Claude }
-                HarnessCard { app, id: mesa_proto::HarnessId::Deepseek }
-                if let Some(models_notice) = notice.as_ref().filter(|n| n.scope == "models") {
-                    span {
-                        class: if models_notice.ok { "status-badge ok" } else { "field-warn" },
-                        "{models_notice.text}"
-                    }
-                }
+        div { class: "group flat",
+            ListRow {
+                icon: IconName::Code,
+                title: "MCP servers".to_owned(),
+                sub: format!("{mcp_active} active"),
+                trailing: String::new(),
+                busy: false,
+                active: false,
+                on_tap: move |_| overlay.set(Overlay::McpServers),
+                on_long: move |_| {},
+            }
+            ListRow {
+                icon: IconName::Sparkle,
+                title: "Skills Hub".to_owned(),
+                sub: format!("{skills_count} active"),
+                trailing: String::new(),
+                busy: false,
+                active: false,
+                on_tap: move |_| overlay.set(Overlay::Skills),
+                on_long: move |_| {},
+            }
+            ListRow {
+                icon: IconName::Terminal,
+                title: "Developer tools".to_owned(),
+                sub: format!("{dev_installed} / {dev_total} installed"),
+                trailing: String::new(),
+                busy: false,
+                active: false,
+                on_tap: move |_| overlay.set(Overlay::DevTools),
+                on_long: move |_| {},
+            }
+            ListRow {
+                icon: IconName::Download,
+                title: "Backup & Restore".to_owned(),
+                sub: String::new(),
+                trailing: String::new(),
+                busy: false,
+                active: false,
+                on_tap: move |_| overlay.set(Overlay::Backup),
+                on_long: move |_| {},
             }
         }
     }

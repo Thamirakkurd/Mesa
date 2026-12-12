@@ -15,6 +15,7 @@ use mesa_proto::{
 use crate::app_model::ActiveStreamState;
 use crate::bridge;
 use crate::chat::StreamingDoc;
+use crate::components::icons::{Icon, IconName};
 use crate::components::message::render_tail;
 use crate::components::overlay::Overlay;
 
@@ -28,7 +29,7 @@ fn run_status_label(status: SectionedRunStatus) -> String {
 pub fn OrchestratorRunRow(
     run: SectionedRunSummary,
     stream: Signal<ActiveStreamState>,
-    overlay: Signal<Overlay>,
+    mut overlay: Signal<Overlay>,
 ) -> Element {
     let done = run
         .sections
@@ -49,14 +50,19 @@ pub fn OrchestratorRunRow(
         .collect();
     rsx! {
         div { id: "{dom_id}", class: "msg-row user",
-            div { class: "msg-user", "{run.prompt}" }
+            div { class: "msg-user",
+                div { class: "msg-user-bubble", "{run.prompt}" }
+            }
         }
         div { class: "msg-row assistant",
             div { class: "msg-assistant orch-run",
-                div { class: "orch-head",
-                    span { class: "orch-badge", "Orchestrator" }
-                    span { class: "status-badge", "{status}" }
-                    span { class: "menu-note", "{done}/{total} steps" }
+                button {
+                    class: "step-line orch-head",
+                    r#type: "button",
+                    onclick: move |_| overlay.set(Overlay::Sections),
+                    span { class: "step-glyph", Icon { name: IconName::Layers, size: 16 } }
+                    span { class: "step-text", "Orchestrator · {done}/{total} steps · {status}" }
+                    Icon { name: IconName::ChevronRight, size: 14 }
                 }
                 if waiting {
                     span { class: "caret" }
@@ -109,7 +115,7 @@ fn OrchestratorStep(
     rsx! {
         details { class: "orch-step", open,
             summary {
-                span { class: "status-badge", "{section.status.as_str()}" }
+                span { class: "orch-state {section.status.as_str()}" }
                 span { class: "section-title", "{section.title}" }
                 if !model.is_empty() {
                     span { class: "menu-note", "{model}" }
@@ -141,7 +147,7 @@ fn RunActions(run_id: String, status: SectionedRunStatus, mut overlay: Signal<Ov
         div { class: "msg-meta",
             if awaiting {
                 button {
-                    class: "btn primary",
+                    class: "pill-btn primary",
                     r#type: "button",
                     onclick: move |_| bridge::send_body(ClientBody::ApproveSectionedRun {
                         run_id: approve_id.clone(),
@@ -151,7 +157,7 @@ fn RunActions(run_id: String, status: SectionedRunStatus, mut overlay: Signal<Ov
             }
             if cancellable {
                 button {
-                    class: "btn ghost",
+                    class: "pill-btn ghost",
                     r#type: "button",
                     onclick: move |_| bridge::send_body(ClientBody::CancelSectionedRun {
                         run_id: run_id.clone(),
@@ -160,7 +166,7 @@ fn RunActions(run_id: String, status: SectionedRunStatus, mut overlay: Signal<Ov
                 }
             }
             button {
-                class: "btn ghost",
+                class: "pill-btn ghost",
                 r#type: "button",
                 onclick: move |_| overlay.set(Overlay::Sections),
                 "Details"

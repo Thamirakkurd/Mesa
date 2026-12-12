@@ -20,20 +20,24 @@ use crate::components::composer::Composer;
 use crate::components::devtools_sheet::DevToolsSheet;
 use crate::components::diagnostics::DiagnosticsSheet;
 use crate::components::diff_sheet::DiffSheet;
-use crate::components::drawer::Drawer;
-use crate::components::files_view::FilesView;
+use crate::components::files_view::{parent_rel, FilesView};
 use crate::components::git_sheet::GitSheet;
-use crate::components::header::{Header, ModelPicker, View};
+use crate::components::header::Header;
 use crate::components::keybar::KeyBar;
+use crate::components::kit::NoticeToast;
+use crate::components::layers::Layers;
 use crate::components::mcp_sheet::McpServersSheet;
-use crate::components::mod_menu::ModMenu;
+use crate::components::menu::MenuTab;
+use crate::components::model_sheet::ModelPicker;
+use crate::components::nav::{MenuRoute, Nav, Popup, View};
 use crate::components::new_project_sheet::NewProjectSheet;
 use crate::components::overlay::Overlay;
-use crate::components::permission::PermissionModal;
+use crate::components::permission::{PermissionModal, PermissionToast};
 use crate::components::preview_sheet::PreviewSheet;
 use crate::components::section_sheet::SectionSheet;
-use crate::components::settings::SettingsSheet;
 use crate::components::skills_sheet::SkillsHubSheet;
+use crate::components::steps_sheet::StepsSheet;
+use crate::components::tab_bar::TabBar;
 use crate::components::table_view::TableSheet;
 use crate::components::terminal_view::TerminalView;
 use crate::state::Telemetry as TelemetryState;
@@ -61,30 +65,156 @@ pub fn App() -> Element {
     let health = use_signal(|| None::<ProcHealth>);
     let app = use_signal(AppModel::from_prefs);
     let stream = use_signal(ActiveStreamState::default);
-    let view = use_signal(|| View::from_pref(bridge::load_view_pref()));
     let overlay = use_signal(|| Overlay::None);
+    let files_search = use_signal(|| false);
+    let view = use_signal(|| View::from_pref(bridge::load_view_pref()));
+    let route = use_signal(|| vec![MenuRoute::Home]);
+    let popup = use_signal(|| Popup::None);
+    let action = use_signal(|| None);
+    let steps = use_signal(|| None);
+    let nav = use_context_provider(|| Nav {
+        view,
+        route,
+        popup,
+        action,
+        steps,
+    });
+    install_back_handler(app, overlay, nav);
 
-    // Android Back closes the topmost sheet before the host exits the Activity.
-    // A visible permission pop-up minimizes before any sheet closes.
-    // (Signal is Copy, so `app` stays usable below.)
-    let mut back_perm = app;
+    // One commit per animation frame (250 ms fallback when hidden).
+    use_future(move || {
+        run_coalescing_loop(inbox.clone(), chat, stats, health, app, stream, overlay)
+    });
+
+    let current = view();
+    let pane = |this: View, base: &str| -> String {
+        if current == this {
+            base.to_owned()
+        } else {
+            format!("{base} hidden")
+        }
+    };
+    let chat_class = pane(View::Chat, "chat-pane");
+    let term_class = pane(View::Terminal, "term-pane");
+    let files_class = pane(View::Files, "files-pane");
+    let menu_class = pane(View::Menu, "menu-pane");
+    rsx! {
+        div { class: "app",
+            Header { app, files_search }
+            main { class: "stage",
+                div { class: "{chat_class}",
+                    ChatPane { app, stream, overlay }
+                }
+                div { class: "{term_class}",
+                    TerminalView { health, app }
+                }
+                div { class: "{files_class}",
+                    FilesView { app, overlay, files_search }
+                }
+                div { class: "{menu_class}",
+                    MenuTab { app, overlay }
+                }
+            }
+            Dock { app, overlay, current }
+            Layers { app, overlay }
+            {sheet_for(overlay(), app, stream, overlay, chat, stats, health, nav)}
+            PermissionModal { app }
+        }
+    }
+}
+
+/// Bottom container: toasts, the composer or key bar, then the tab bar.
+/// It is the only element that owns the keyboard (IME) inset.
+#[component]
+fn Dock(app: Signal<AppModel>, overlay: Signal<Overlay>, current: View) -> Element {
+    rsx! {
+        div { class: "dock",
+            div { class: "toast-slot",
+                PermissionToast { app }
+                NoticeToast { app, overlay }
+            }
+            if current == View::Chat {
+                Composer { app, overlay }
+            } else if current == View::Terminal {
+                KeyBar {}
+            }
+            TabBar { app }
+        }
+    }
+}
+
+/// The sheet for the current overlay.
+#[allow(clippy::too_many_arguments)]
+fn sheet_for(
+    current: Overlay,
+    app: Signal<AppModel>,
+    stream: Signal<ActiveStreamState>,
+    overlay: Signal<Overlay>,
+    chat: Signal<ChatModel>,
+    stats: Signal<TelemetryState>,
+    health: Signal<Option<ProcHealth>>,
+    nav: Nav,
+) -> Element {
+    let view = nav.view;
+    match current {
+        Overlay::ModelPicker => rsx! { ModelPicker { overlay, app } },
+        Overlay::Diagnostics => rsx! {
+            DiagnosticsSheet { overlay, view, chat, stats, health, app }
+        },
+        Overlay::Git => rsx! { GitSheet { app, overlay } },
+        Overlay::McpServers => rsx! { McpServersSheet { app, overlay } },
+        Overlay::Skills => rsx! { SkillsHubSheet { app, overlay } },
+        Overlay::DevTools => rsx! { DevToolsSheet { app, overlay } },
+        Overlay::Backup => rsx! { BackupSheet { app, overlay } },
+        Overlay::Diff => rsx! { DiffSheet { app, overlay } },
+        Overlay::Ci => rsx! { CiSheet { app, overlay } },
+        Overlay::Sections => rsx! { SectionSheet { app, overlay } },
+        Overlay::Table => rsx! { TableSheet { app, overlay } },
+        Overlay::NewProject => rsx! { NewProjectSheet { app, overlay, view } },
+        Overlay::Preview => rsx! { PreviewSheet { app, overlay } },
+        Overlay::Steps => rsx! { StepsSheet { app, stream, overlay } },
+        Overlay::None => rsx! {},
+    }
+}
+
+/// Android Back: undo the most transient thing first. Order: minimise a
+/// permission prompt, close an action sheet, close a popover, close a
+/// sheet, pop a Menu sub-page, go up one folder (or close the open file)
+/// in Files; otherwise let the host exit the Activity.
+fn install_back_handler(app: Signal<AppModel>, overlay: Signal<Overlay>, nav: Nav) {
     use_hook(move || {
+        let mut back_app = app;
         let mut back_overlay = overlay;
+        let mut back_action = nav.action;
+        let mut back_popup = nav.popup;
         let callback = Closure::wrap(Box::new(move || -> bool {
             {
-                let mut model = back_perm.write();
+                let mut model = back_app.write();
                 if !model.permission_queue.is_empty() && !model.permission_minimized {
                     model.permission_minimized = true;
                     return true;
                 }
             }
-            let mut current = back_overlay.write();
-            if *current == Overlay::None {
-                false
-            } else {
-                *current = Overlay::None;
-                true
+            if back_action.peek().is_some() {
+                back_action.set(None);
+                return true;
             }
+            if *back_popup.peek() != Popup::None {
+                back_popup.set(Popup::None);
+                return true;
+            }
+            if *back_overlay.peek() != Overlay::None {
+                back_overlay.set(Overlay::None);
+                return true;
+            }
+            let current = *nav.view.peek();
+            if current == View::Menu {
+                return nav.pop_route();
+            }
+            if current == View::Files {
+                return files_back(back_app);
+            }
+            false
         }) as Box<dyn FnMut() -> bool>);
         let _ = Reflect::set(
             &js_sys::global(),
@@ -93,66 +223,21 @@ pub fn App() -> Element {
         );
         callback.forget();
     });
+}
 
-    // One commit per animation frame (250 ms fallback when hidden).
-    use_future(move || {
-        run_coalescing_loop(inbox.clone(), chat, stats, health, app, stream, overlay)
-    });
-
-    let chat_visible = view() == View::Chat;
-    let files_visible = view() == View::Files;
-    let term_visible = view() == View::Terminal;
-    rsx! {
-        div { class: "app",
-            Header { view, overlay, app }
-            // The one run-mode menu for every screen: mounted in the shell
-            // (Chat / Terminal / Files alike), never per-view.
-            div { class: "mod-menu-bar",
-                ModMenu { app, compact: chat_visible }
-            }
-            main { class: "stage",
-                div {
-                    class: if chat_visible { "chat-pane" } else { "chat-pane hidden" },
-                    ChatPane { app, stream, overlay }
-                }
-                div {
-                    class: if term_visible { "term-pane" } else { "term-pane hidden" },
-                    TerminalView { view, health, app }
-                }
-                div {
-                    class: if files_visible { "files-pane" } else { "files-pane hidden" },
-                    FilesView { app, view }
-                }
-            }
-            footer { class: "skirt",
-                if chat_visible {
-                    Composer { app, overlay }
-                } else if term_visible {
-                    KeyBar {}
-                }
-            }
-            match overlay() {
-                Overlay::ModelPicker => rsx! { ModelPicker { overlay, app } },
-                Overlay::Drawer => rsx! { Drawer { app, overlay, view } },
-                Overlay::Diagnostics => rsx! {
-                    DiagnosticsSheet { overlay, view, chat, stats, health, app }
-                },
-                Overlay::Settings => rsx! { SettingsSheet { app, overlay } },
-                Overlay::Git => rsx! { GitSheet { app, overlay } },
-                Overlay::McpServers => rsx! { McpServersSheet { app, overlay } },
-                Overlay::Skills => rsx! { SkillsHubSheet { app, overlay } },
-                Overlay::DevTools => rsx! { DevToolsSheet { app, overlay } },
-                Overlay::Backup => rsx! { BackupSheet { app, overlay } },
-                Overlay::Diff => rsx! { DiffSheet { app, overlay } },
-                Overlay::Ci => rsx! { CiSheet { app, overlay } },
-                Overlay::Sections => rsx! { SectionSheet { app, overlay } },
-                Overlay::Table => rsx! { TableSheet { app, overlay } },
-                Overlay::NewProject => rsx! { NewProjectSheet { app, overlay, view } },
-                Overlay::Preview => rsx! { PreviewSheet { app, overlay } },
-                Overlay::None => rsx! {},
-            }
-            PermissionModal { app }
+/// Close the open file, else go up one folder; `false` at the project root.
+fn files_back(mut app: Signal<AppModel>) -> bool {
+    if app.peek().files_file.is_some() {
+        app.write().close_file();
+        return true;
+    }
+    let rel = app.peek().files_rel.clone();
+    match parent_rel(&rel) {
+        Some(parent) => {
+            app.peek().list_dir(&parent);
+            true
         }
+        None => false,
     }
 }
 

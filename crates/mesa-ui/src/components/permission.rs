@@ -1,6 +1,8 @@
-//! Top-level interactive permission pop-up for hosted CLI approvals.
+//! Interactive permission approval for hosted CLI prompts, as a bottom sheet
+//! (with a toast in the dock when minimised).
 //!
-//! Mounted last in the app shell so it renders above every view and sheet.
+//! The sheet is mounted last in the app shell so it renders above every
+//! view and sheet.
 //! The queue lives in [`AppModel`]; this component only reads the front
 //! prompt and forwards decisions through `AppModel::respond_permission`.
 
@@ -8,121 +10,126 @@ use dioxus::prelude::*;
 use mesa_proto::{PermissionDecision, PermissionPrompt};
 
 use crate::app_model::AppModel;
+use crate::components::icons::{Icon, IconName};
+use crate::components::kit::ToastBar;
+use crate::components::sheet::{SheetFrame, SheetSize};
 
-/// Front-prompt modal (or minimized pill when the user deferred).
+/// Front prompt as a bottom sheet; a minimised prompt shows nothing here
+/// (see [`PermissionToast`]).
 #[component]
 pub fn PermissionModal(app: Signal<AppModel>) -> Element {
     let model = app.read();
     let Some(prompt) = model.front_permission() else {
         return rsx! {};
     };
+    if model.permission_minimized {
+        return rsx! {};
+    }
     let prompt = prompt.clone();
     let total = model.permission_queue.len();
-    let index = 1usize;
-    let minimized = model.permission_minimized;
     let answers = model.permission_answers.clone();
     let note = model.permission_note.clone();
     drop(model);
-    if minimized {
-        return rsx! {
-            button {
-                class: "perm-pill",
-                r#type: "button",
-                onclick: move |_| {
-                    app.write().permission_minimized = false;
-                },
-                "Approval needed: {prompt.tool_name} ({short_target(&prompt)}) — Tap to review"
-            }
-        };
-    }
+    let title = if total > 1 {
+        format!("Approval needed · 1 of {total}")
+    } else {
+        "Approval needed".to_owned()
+    };
     rsx! {
-        div {
-            class: "perm-scrim",
-            div {
-                class: "perm-modal",
-                role: "dialog",
-                "aria-modal": "true",
-                "aria-label": "Permission approval",
-                header { class: "perm-head",
-                    span { class: "perm-badge", "🛡" }
+        SheetFrame {
+            title,
+            size: SheetSize::Auto,
+            confirm: false,
+            on_close: move |_| {
+                app.write().permission_minimized = true;
+            },
+            on_confirm: move |_| {},
+            div { class: "perm-sheet",
+                div { class: "perm-who",
+                    span { class: "perm-glyph", Icon { name: IconName::Alert, size: 20 } }
                     div { class: "perm-head-text",
                         span { class: "perm-source", "{prompt.source_label}" }
                         span { class: "perm-summary", "{prompt.summary}" }
                     }
                     span { class: "perm-tool", "{prompt.tool_name}" }
-                    if total > 1 {
-                        span { class: "perm-counter", "{index} of {total}" }
-                    }
-                    button {
-                        class: "icon-btn perm-min",
-                        r#type: "button",
-                        title: "Minimize",
-                        onclick: move |_| {
-                            app.write().permission_minimized = true;
-                        },
-                        "–"
-                    }
                 }
-                div { class: "perm-body",
-                    if !prompt.command_or_target.is_empty() {
-                        pre { class: "perm-command", "{prompt.command_or_target}" }
-                    }
-                    if !prompt.input_preview.is_empty()
-                        && prompt.input_preview != prompt.command_or_target
-                    {
-                        pre { class: "perm-preview", "{prompt.input_preview}" }
-                    }
-                    {question_cards(app, &prompt, &answers)}
+                if !prompt.command_or_target.is_empty() {
+                    pre { class: "perm-command", "{prompt.command_or_target}" }
                 }
-                div { class: "perm-note-row",
-                    input {
-                        class: "perm-note",
-                        r#type: "text",
-                        placeholder: "Add note if denying…",
-                        value: "{note}",
-                        oninput: move |event| {
-                            app.write().permission_note = event.value();
-                        },
-                    }
+                if !prompt.input_preview.is_empty()
+                    && prompt.input_preview != prompt.command_or_target
+                {
+                    pre { class: "perm-preview", "{prompt.input_preview}" }
                 }
-                footer { class: "perm-actions",
-                    button {
-                        class: "perm-btn perm-allow",
-                        r#type: "button",
-                        onclick: {
-                            let prompt = prompt.clone();
-                            move |_| {
-                                allow_once(app, &prompt);
-                            }
-                        },
-                        "Allow once"
-                    }
-                    if let Some(label) = prompt.session_rule_label.clone() {
-                        button {
-                            class: "perm-btn perm-session",
-                            r#type: "button",
-                            onclick: {
-                                let prompt = prompt.clone();
-                                move |_| {
-                                    allow_session(app, &prompt);
-                                }
-                            },
-                            "{label}"
-                        }
-                    }
-                    button {
-                        class: "perm-btn perm-deny",
-                        r#type: "button",
-                        onclick: {
-                            let prompt = prompt.clone();
-                            move |_| {
-                                deny(app, &prompt);
-                            }
-                        },
-                        "Deny"
-                    }
+                {question_cards(app, &prompt, &answers)}
+                input {
+                    class: "perm-note",
+                    r#type: "text",
+                    placeholder: "Add note if denying…",
+                    value: "{note}",
+                    oninput: move |event| {
+                        app.write().permission_note = event.value();
+                    },
+                }
+                PermissionButtons { app, prompt }
+            }
+        }
+    }
+}
+
+/// Allow (primary), the session rule (secondary) and Deny (ghost).
+#[component]
+fn PermissionButtons(app: Signal<AppModel>, prompt: PermissionPrompt) -> Element {
+    let allow_prompt = prompt.clone();
+    let session_prompt = prompt.clone();
+    let deny_prompt = prompt.clone();
+    rsx! {
+        div { class: "perm-actions",
+            button {
+                class: "pill-btn primary wide",
+                r#type: "button",
+                onclick: move |_| allow_once(app, &allow_prompt),
+                "Allow once"
+            }
+            if let Some(label) = prompt.session_rule_label.clone() {
+                button {
+                    class: "pill-btn wide",
+                    r#type: "button",
+                    onclick: move |_| allow_session(app, &session_prompt),
+                    "{label}"
                 }
             }
+            button {
+                class: "pill-btn ghost wide",
+                r#type: "button",
+                onclick: move |_| deny(app, &deny_prompt),
+                "Deny"
+            }
+        }
+    }
+}
+
+/// The minimised prompt, shown in the dock above the tab bar.
+#[component]
+pub fn PermissionToast(mut app: Signal<AppModel>) -> Element {
+    let model = app.read();
+    let Some(prompt) = model.front_permission() else {
+        return rsx! {};
+    };
+    if !model.permission_minimized {
+        return rsx! {};
+    }
+    let title = format!("{} · {}", prompt.tool_name, short_target(prompt));
+    drop(model);
+    rsx! {
+        ToastBar {
+            icon: IconName::Alert,
+            title,
+            kicker: "Approval needed".to_owned(),
+            danger: false,
+            on_tap: move |_| {
+                app.write().permission_minimized = false;
+            },
         }
     }
 }

@@ -1,10 +1,12 @@
-//! One chat turn: plain user text, or streaming Markdown assistant text.
+//! One chat turn: a soft user bubble, or unboxed serif assistant prose with
+//! step lines, an action row and a checkpoint card.
 //!
 //! Completed Markdown blocks are rendered to HTML once. A streaming turn's
 //! tail and open fence are re-rendered each tick without touching settled
 //! HTML, which keeps the 30 Hz coalescing loop cheap.
 
 use dioxus::prelude::*;
+use gloo_timers::future::TimeoutFuture;
 use mesa_proto::{
     auth_required_harness, ClientBody, HarnessOp, MessageRole, MessageStatus, ToolCallDelta,
     TurnCheckpointSummary, AUTH_REQUIRED_PREFIX,
@@ -14,9 +16,14 @@ use crate::app_model::{ActiveStreamState, AppModel, MessageView};
 use crate::bridge;
 use crate::chat::{Block, TailView};
 use crate::components::icons::{Icon, IconName};
+use crate::components::nav::{Nav, SettingsPage};
 use crate::components::overlay::Overlay;
+use crate::components::steps::{live_activity, step_icon, step_summary, StepLine};
 
-/// Checkpoint pill file count with correct singular/plural (`1 file`).
+/// How long the copy button shows its check mark.
+const COPIED_MS: u32 = 1200;
+
+/// Checkpoint card file count with correct singular/plural (`1 file`).
 pub fn files_label(n: u32) -> String {
     if n == 1 {
         "1 file".to_owned()
@@ -25,7 +32,7 @@ pub fn files_label(n: u32) -> String {
     }
 }
 
-/// Bounded data for the inline checkpoint pill; ids are pre-cloned so each
+/// Bounded data for the inline checkpoint card; ids are pre-cloned so each
 /// event closure owns its own value.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct PillData {
@@ -35,14 +42,6 @@ struct PillData {
     reverted: bool,
     diff_id: String,
     revert_id: String,
-}
-
-/// Owned ids/text for the per-message `⋯` action menu closures.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct MenuData {
-    content: String,
-    message_id: String,
-    session_id: String,
 }
 
 /// A single message row, keyed by its persisted id so a turn keeps its
@@ -65,23 +64,6 @@ pub fn MessageRow(
     } else {
         "msg-row assistant"
     };
-    let inner = if is_user {
-        let names = view.msg.attachment_names.clone();
-        rsx! {
-            div { class: "msg-user",
-                if !names.is_empty() {
-                    div { class: "msg-attachments",
-                        for name in names {
-                            span { class: "attachment-chip inert", "📎 {name}" }
-                        }
-                    }
-                }
-                "{view.msg.content}"
-            }
-        }
-    } else {
-        assistant_content(&view, overlay, is_last)
-    };
     let pill = checkpoint
         .filter(|row| row.files_changed > 0)
         .map(|row| PillData {
@@ -92,11 +74,6 @@ pub fn MessageRow(
             diff_id: row.message_id.clone(),
             revert_id: row.message_id,
         });
-    let menu = MenuData {
-        content: view.msg.content.clone(),
-        message_id: view.msg.id.clone(),
-        session_id: view.msg.session_id.clone(),
-    };
     let footer = if app.read().usage_footer_enabled && !is_user {
         crate::app_model::usage_footer_text(&view.msg)
     } else {
@@ -105,14 +82,35 @@ pub fn MessageRow(
     let dom_id = format!("msg-{key}");
     rsx! {
         div { key: "{key}", id: "{dom_id}", class: "{class}",
-            {inner}
-            if let Some(text) = footer {
-                div { class: "msg-usage", "{text}" }
+            if is_user {
+                UserBubble { view: view.clone() }
+            } else {
+                AssistantBody { app, overlay, view: view.clone(), is_last, footer }
             }
-            MessageMenu { menu }
             if let Some(pill) = pill {
                 CheckpointPill { app, overlay, pill }
             }
+        }
+    }
+}
+
+/// The right-aligned soft bubble, with attachment names above it.
+#[component]
+fn UserBubble(view: MessageView) -> Element {
+    let names = view.msg.attachment_names.clone();
+    rsx! {
+        div { class: "msg-user",
+            if !names.is_empty() {
+                div { class: "msg-attachments",
+                    for name in names {
+                        span { class: "attachment-chip inert",
+                            Icon { name: IconName::File, size: 14 }
+                            "{name}"
+                        }
+                    }
+                }
+            }
+            div { class: "msg-user-bubble", "{view.msg.content}" }
         }
     }
 }
@@ -121,7 +119,7 @@ pub fn MessageRow(
 /// conditional read is the only subscription, so settled rows never
 /// re-render per delta. The entry is seeded from the static view on its
 /// first delta, so the prefix is never doubled or lost.
-fn live_view(mut view: MessageView, stream: Signal<ActiveStreamState>) -> MessageView {
+pub(crate) fn live_view(mut view: MessageView, stream: Signal<ActiveStreamState>) -> MessageView {
     if view.msg.status == MessageStatus::Streaming {
         if let Some(entry) = stream.read().by_id.get(&view.msg.id) {
             view.msg.content.clone_from(&entry.content);
@@ -134,73 +132,63 @@ fn live_view(mut view: MessageView, stream: Signal<ActiveStreamState>) -> Messag
     view
 }
 
-/// The `⋯` overflow menu with an outside-tap scrim.
+/// Icon row under a reply: copy, fork, export, and the usage footer.
 #[component]
-fn MessageMenu(menu: MenuData) -> Element {
-    let mut menu_open = use_signal(|| false);
+fn ReplyActions(
+    content: String,
+    message_id: String,
+    session_id: String,
+    footer: Option<String>,
+) -> Element {
+    let mut copied = use_signal(|| false);
+    let copy_icon = if copied() {
+        IconName::Check
+    } else {
+        IconName::Copy
+    };
     rsx! {
-        div { class: "msg-actions",
+        div { class: "reply-actions",
             button {
-                class: "msg-menu-btn",
+                class: "icon-btn small",
                 r#type: "button",
-                "aria-label": "Message actions",
-                onclick: move |_| menu_open.set(!menu_open()),
-                Icon { name: IconName::More, size: 20 }
+                title: "Copy",
+                onclick: move |_| {
+                    bridge::copy_text(&content);
+                    copied.set(true);
+                    spawn(async move {
+                        TimeoutFuture::new(COPIED_MS).await;
+                        copied.set(false);
+                    });
+                },
+                Icon { name: copy_icon, size: 18 }
             }
-            if menu_open() {
-                div {
-                    class: "menu-scrim",
-                    onclick: move |_| menu_open.set(false),
-                }
-                div { class: "msg-menu",
-                    button {
-                        class: "msg-menu-item",
-                        r#type: "button",
-                        onclick: {
-                            let content = menu.content.clone();
-                            move |_| {
-                                bridge::copy_text(&content);
-                                menu_open.set(false);
-                            }
-                        },
-                        "Copy"
-                    }
-                    button {
-                        class: "msg-menu-item",
-                        r#type: "button",
-                        onclick: {
-                            let message_id = menu.message_id.clone();
-                            move |_| {
-                                bridge::send_body(ClientBody::ForkSession {
-                                    message_id: message_id.clone(),
-                                });
-                                menu_open.set(false);
-                            }
-                        },
-                        "Fork from here"
-                    }
-                    button {
-                        class: "msg-menu-item",
-                        r#type: "button",
-                        onclick: {
-                            let session_id = menu.session_id.clone();
-                            move |_| {
-                                bridge::send_body(ClientBody::ExportSession {
-                                    session_id: session_id.clone(),
-                                });
-                                menu_open.set(false);
-                            }
-                        },
-                        "Export .md"
-                    }
-                }
+            button {
+                class: "icon-btn small",
+                r#type: "button",
+                title: "Fork from here",
+                onclick: move |_| bridge::send_body(ClientBody::ForkSession {
+                    message_id: message_id.clone(),
+                }),
+                Icon { name: IconName::GitMerge, size: 18 }
+            }
+            button {
+                class: "icon-btn small",
+                r#type: "button",
+                title: "Export .md",
+                onclick: move |_| bridge::send_body(ClientBody::ExportSession {
+                    session_id: session_id.clone(),
+                }),
+                Icon { name: IconName::Share, size: 18 }
+            }
+            if let Some(text) = footer {
+                span { class: "msg-usage", "{text}" }
             }
         }
     }
 }
 
-/// Turn-checkpoint bar below the assistant message: `1 file · +74 / -21`,
-/// a Diff button, and a two-tap Revert (hidden once reverted).
+/// Turn-checkpoint card below the assistant message: file count, `+74`
+/// and `−21` in colour, a Diff button and a two-tap Revert.
 #[component]
 fn CheckpointPill(
     mut app: Signal<AppModel>,
@@ -210,9 +198,13 @@ fn CheckpointPill(
     let mut confirming = use_signal(|| false);
     rsx! {
         div { class: "checkpoint-pill",
-            span { "{files_label(pill.files)} · +{pill.insertions} / -{pill.deletions}" }
+            span { class: "cp-icon", Icon { name: IconName::File, size: 16 } }
+            span { class: "cp-files", "{files_label(pill.files)}" }
+            span { class: "cp-add", "+{pill.insertions}" }
+            span { class: "cp-del", "−{pill.deletions}" }
+            span { class: "cp-gap" }
             button {
-                class: "btn ghost",
+                class: "text-btn",
                 r#type: "button",
                 onclick: move |_| {
                     // Drop the previous turn's diff before requesting the
@@ -226,10 +218,10 @@ fn CheckpointPill(
                 "Diff"
             }
             if pill.reverted {
-                span { class: "status-badge", "Reverted" }
+                span { class: "cp-note", "Reverted" }
             } else if confirming() {
                 button {
-                    class: "btn danger",
+                    class: "text-btn danger",
                     r#type: "button",
                     onclick: move |_| {
                         confirming.set(false);
@@ -240,14 +232,14 @@ fn CheckpointPill(
                     "Confirm revert"
                 }
                 button {
-                    class: "btn ghost",
+                    class: "text-btn",
                     r#type: "button",
                     onclick: move |_| confirming.set(false),
                     "Cancel"
                 }
             } else {
                 button {
-                    class: "btn ghost",
+                    class: "text-btn",
                     r#type: "button",
                     onclick: move |_| confirming.set(true),
                     "Revert"
@@ -257,8 +249,8 @@ fn CheckpointPill(
     }
 }
 
-/// Thinking shown in the pill: real reasoning only, with every legacy or
-/// live `▸` tool-activity line filtered out (pills render those instead).
+/// Thinking shown in the step line: real reasoning only, with every legacy
+/// or live `▸` tool-activity line filtered out (step lines render those).
 fn visible_thinking_text(raw: &str) -> String {
     mesa_proto::clean_thinking_text(raw)
         .lines()
@@ -286,70 +278,52 @@ fn tool_pill_buckets(view: &MessageView) -> Vec<Vec<ToolCallDelta>> {
     buckets
 }
 
-/// Result lines shown inside an expanded pill before the overflow note.
-const TOOL_RESULT_LINES: usize = 40;
-
-/// The first `max` lines of a tool result, with an overflow count.
-fn first_lines(text: &str, max: usize) -> String {
-    let total = text.lines().count();
-    let mut out = text.lines().take(max).collect::<Vec<_>>().join("\n");
-    if total > max {
-        out.push_str(&format!("\n… {} more lines", total - max));
-    }
-    out
-}
-
-/// Compact pill status for one tool call.
-fn tool_status(call: &ToolCallDelta) -> &'static str {
-    if call.failed {
-        "failed"
-    } else if call.result.is_some() {
-        "ok"
+/// Glyph for a group: the shared tool glyph, or the generic one for a mix.
+fn group_icon(calls: &[ToolCallDelta]) -> IconName {
+    let Some(first) = calls.first() else {
+        return IconName::Code;
+    };
+    if calls.iter().all(|call| call.name == first.name) {
+        step_icon(first)
     } else {
-        "running"
+        IconName::Code
     }
 }
 
-/// One collapsible tool-call pill, shared by live deltas and replayed
-/// traces: `▸ name · ok|failed`, expanding to arguments and result text.
+/// One finished group of tool calls as a single step line.
 #[component]
-fn ToolPill(call: ToolCallDelta) -> Element {
-    let status = tool_status(&call);
-    let result = call
-        .result
-        .as_deref()
-        .map(|text| first_lines(text, TOOL_RESULT_LINES));
+fn GroupLine(message_id: String, overlay: Signal<Overlay>, calls: Vec<ToolCallDelta>) -> Element {
     rsx! {
-        details { class: "tool-pill",
-            summary { "▸ {call.name} · {status}" }
-            div { class: "tool-pill-body",
-                if !call.arguments.is_empty() {
-                    pre { class: "tool-pill-args", "{call.arguments}" }
-                }
-                if let Some(text) = result {
-                    pre { class: "tool-pill-result", "{text}" }
-                } else {
-                    div { class: "tool-pill-running", "Running…" }
-                }
-            }
+        StepLine {
+            message_id,
+            overlay,
+            text: step_summary(&calls, false),
+            icon: group_icon(&calls),
+            live: false,
+            failed: calls.iter().any(|call| call.failed),
         }
     }
 }
 
-/// One completed Markdown block plus the tool pills anchored to it. A
+/// One completed Markdown block plus the step line anchored to it. A
 /// component so the parent loop can key each iteration by the block's
 /// stable id (`key` is only allowed on the first node of an rsx block).
 #[component]
-fn CompletedBlock(block: Block, calls: Vec<ToolCallDelta>) -> Element {
+fn CompletedBlock(
+    block: Block,
+    message_id: String,
+    overlay: Signal<Overlay>,
+    calls: Vec<ToolCallDelta>,
+) -> Element {
     rsx! {
-        for call in &calls {
-            ToolPill { key: "{call.id}", call: call.clone() }
+        if !calls.is_empty() {
+            GroupLine { message_id, overlay, calls }
         }
         div { dangerous_inner_html: "{block.html}" }
     }
 }
 
-/// Whether the one-tap Continue chip shows under this assistant turn: the
+/// Whether the one-tap Continue pill shows under this assistant turn: the
 /// last turn, finished, and paused mid-task (runaway guard or spent
 /// auto-continue budget), stopped by the user, or ended on an error — so
 /// any interrupted turn resumes in place without re-prompting.
@@ -359,16 +333,89 @@ fn show_continue_chip(tool_capped: bool, is_last: bool, status: MessageStatus) -
         && (tool_capped || status == MessageStatus::Cancelled || status == MessageStatus::Error)
 }
 
-fn assistant_content(view: &MessageView, mut overlay: Signal<Overlay>, is_last: bool) -> Element {
+/// The assistant column: thinking and tool step lines, serif prose, then
+/// the footer pieces (Continue, stopped note, error card, action row).
+#[component]
+fn AssistantBody(
+    app: Signal<AppModel>,
+    overlay: Signal<Overlay>,
+    view: MessageView,
+    is_last: bool,
+    footer: Option<String>,
+) -> Element {
     let msg = &view.msg;
     let streaming = msg.status == MessageStatus::Streaming;
     let empty = msg.content.is_empty();
-    // Blank lines, legacy markers and tool-activity lines are not
-    // reasoning, so an assistant turn with no real thinking hides the
-    // header entirely (tool lines only ever surface as pills now).
-    let thinking_text = visible_thinking_text(&msg.thinking);
-    let thinking = !thinking_text.is_empty();
+    let thinking = !visible_thinking_text(&msg.thinking).is_empty();
     let tail = streaming.then(|| view.doc.tail_view());
+    let buckets = tool_pill_buckets(&view);
+    let message_id = msg.id.clone();
+    let activity = live_activity(&msg.thinking, &msg.tool_trace);
+    let last_calls = buckets.last().cloned().unwrap_or_default();
+    let show_live = streaming && !activity.is_empty();
+    let mut pinned = use_signal(|| false);
+    let show_actions = !streaming && !empty && (is_last || pinned());
+    rsx! {
+        div { class: "msg-assistant",
+            if thinking {
+                StepLine {
+                    message_id: message_id.clone(),
+                    overlay,
+                    text: if streaming && empty && !show_live { "Thinking…".to_owned() } else { "Thought".to_owned() },
+                    icon: IconName::Sparkle,
+                    live: streaming && empty && !show_live,
+                    failed: false,
+                }
+            }
+            div {
+                class: "md",
+                onclick: move |_| pinned.set(!pinned()),
+                for (index, block) in view.doc.completed.iter().enumerate() {
+                    CompletedBlock {
+                        key: "{block.id}",
+                        block: block.clone(),
+                        message_id: message_id.clone(),
+                        overlay,
+                        calls: buckets[index].clone(),
+                    }
+                }
+                if show_live {
+                    StepLine {
+                        message_id: message_id.clone(),
+                        overlay,
+                        text: activity.clone(),
+                        icon: IconName::Code,
+                        live: true,
+                        failed: false,
+                    }
+                } else if !last_calls.is_empty() {
+                    GroupLine { message_id: message_id.clone(), overlay, calls: last_calls }
+                }
+                if let Some(tail) = tail {
+                    {render_tail(tail)}
+                }
+                if streaming && empty {
+                    span { class: "caret" }
+                }
+            }
+            ReplyNotes { app, view: view.clone(), is_last }
+            if show_actions {
+                ReplyActions {
+                    content: view.msg.content.clone(),
+                    message_id: view.msg.id.clone(),
+                    session_id: view.msg.session_id.clone(),
+                    footer,
+                }
+            }
+        }
+    }
+}
+
+/// Continue pill, stopped note and the error card under a reply.
+#[component]
+fn ReplyNotes(app: Signal<AppModel>, view: MessageView, is_last: bool) -> Element {
+    let nav = use_context::<Nav>();
+    let msg = &view.msg;
     let stopped = msg.status == MessageStatus::Cancelled;
     let error = msg.error_text.clone();
     let auth = error.as_deref().and_then(auth_required_harness);
@@ -380,68 +427,40 @@ fn assistant_content(view: &MessageView, mut overlay: Signal<Overlay>, is_last: 
     });
     let continue_session = msg.session_id.clone();
     let show_continue = show_continue_chip(view.tool_capped, is_last, msg.status);
-    let buckets = tool_pill_buckets(view);
     rsx! {
-        div { class: "msg-assistant",
-            if thinking {
-                details { class: "thinking",
-                    summary {
-                        if streaming && empty { "Thinking…" } else { "Thinking" }
-                    }
-                    div { class: "thinking-body", "{thinking_text}" }
+        if show_continue {
+            div { class: "msg-meta",
+                button {
+                    class: "pill-btn primary",
+                    r#type: "button",
+                    onclick: move |_| {
+                        bridge::send_body(ClientBody::ContinueTurn {
+                            session_id: continue_session.clone(),
+                        });
+                    },
+                    "Continue"
                 }
             }
-            div { class: "md",
-                for (index, block) in view.doc.completed.iter().enumerate() {
-                    CompletedBlock {
-                        key: "{block.id}",
-                        block: block.clone(),
-                        calls: buckets[index].clone(),
-                    }
-                }
-                for call in buckets.last().cloned().unwrap_or_default() {
-                    ToolPill { key: "{call.id}", call }
-                }
-                if let Some(tail) = tail {
-                    {render_tail(tail)}
-                }
-                if streaming && empty {
-                    span { class: "caret" }
-                }
-            }
-            if show_continue {
-                div { class: "msg-meta",
+        }
+        if stopped {
+            div { class: "msg-meta", "Stopped" }
+        }
+        if let Some(text) = shown {
+            div { class: "error-card",
+                Icon { name: IconName::Alert, size: 18 }
+                span { class: "error-text", "{text}" }
+                if let Some(harness) = auth {
                     button {
-                        class: "btn ghost",
+                        class: "pill-btn primary",
                         r#type: "button",
                         onclick: move |_| {
-                            bridge::send_body(ClientBody::ContinueTurn {
-                                session_id: continue_session.clone(),
+                            bridge::send_body(ClientBody::HarnessCommand {
+                                harness,
+                                op: HarnessOp::StartLogin,
                             });
+                            nav.open_settings(app, SettingsPage::Providers);
                         },
-                        "Continue"
-                    }
-                }
-            }
-            if stopped {
-                div { class: "msg-meta", "Stopped" }
-            }
-            if let Some(text) = shown {
-                div { class: "msg-error-banner",
-                    span { "⚠ {text}" }
-                    if let Some(harness) = auth {
-                        button {
-                            class: "btn primary",
-                            r#type: "button",
-                            onclick: move |_| {
-                                bridge::send_body(ClientBody::HarnessCommand {
-                                    harness,
-                                    op: HarnessOp::StartLogin,
-                                });
-                                overlay.set(Overlay::Settings);
-                            },
-                            "Re-authenticate"
-                        }
+                        "Re-authenticate"
                     }
                 }
             }
@@ -475,7 +494,8 @@ pub(crate) fn render_tail(tail: TailView) -> Element {
 mod tests {
     use mesa_proto::ToolCallDelta;
 
-    use super::{files_label, first_lines, show_continue_chip, tool_status, visible_thinking_text};
+    use super::{files_label, group_icon, show_continue_chip, visible_thinking_text};
+    use crate::components::icons::IconName;
 
     #[test]
     fn continue_chip_covers_paused_stopped_and_errored_last_turns() {
@@ -507,28 +527,15 @@ mod tests {
     }
 
     #[test]
-    fn pill_status_and_result_window_follow_the_call() {
-        let running = ToolCallDelta {
-            id: "c1".to_owned(),
-            name: "read_file".to_owned(),
-            arguments: "{}".to_owned(),
-            result: None,
-            failed: false,
+    fn a_group_uses_the_shared_glyph_or_the_generic_one() {
+        let call = |name: &str| ToolCallDelta {
+            id: name.to_owned(),
+            name: name.to_owned(),
+            ..ToolCallDelta::default()
         };
-        assert_eq!(tool_status(&running), "running");
-        let mut done = running.clone();
-        done.result = Some(
-            (0..45)
-                .map(|n| n.to_string())
-                .collect::<Vec<_>>()
-                .join("\n"),
-        );
-        assert_eq!(tool_status(&done), "ok");
-        done.failed = true;
-        assert_eq!(tool_status(&done), "failed");
-        let shown = first_lines(done.result.as_deref().unwrap(), 40);
-        assert!(shown.contains("39"));
-        assert!(shown.contains("… 5 more lines"), "{shown}");
-        assert_eq!(first_lines("a\nb", 40), "a\nb");
+        assert_eq!(group_icon(&[]), IconName::Code);
+        assert_eq!(group_icon(&[call("read_file")]), IconName::File);
+        let mixed = [call("read_file"), call("run_command")];
+        assert_eq!(group_icon(&mixed), IconName::Code);
     }
 }

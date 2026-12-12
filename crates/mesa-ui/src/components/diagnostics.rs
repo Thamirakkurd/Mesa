@@ -6,14 +6,13 @@ use mesa_proto::{ClientBody, DeviceSelfTestStatus, ProcHealth};
 use crate::app_model::AppModel;
 use crate::bridge;
 use crate::chat::ChatModel;
-use crate::components::header::View;
+use crate::components::nav::View;
 use crate::components::overlay::Overlay;
 use crate::components::sheet::Sheet;
 use crate::components::spike2_actions::Spike2Actions;
 use crate::components::spike2_hud::Spike2Hud;
 use crate::components::stress_view::StressView;
 use crate::components::telemetry::Telemetry;
-use crate::components::updates::UpdatesCard;
 use crate::state::Telemetry as TelemetryState;
 
 #[component]
@@ -35,7 +34,6 @@ pub fn DiagnosticsSheet(
                 h3 { class: "menu-group-title", "Build & transport" }
                 Telemetry { stats }
             }
-            UpdatesCard { app }
             div { class: "diag-section",
                 h3 { class: "menu-group-title", "Spike 1 — WebMessagePort" }
                 Spike1Actions {}

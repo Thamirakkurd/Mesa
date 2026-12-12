@@ -3,7 +3,7 @@
 use dioxus::prelude::*;
 use mesa_proto::{ClientBody, GitHubDeviceFlow, GitHubRepo};
 
-use super::header::View;
+use super::nav::View;
 use super::overlay::Overlay;
 use super::sheet::Sheet;
 use crate::app_model::AppModel;

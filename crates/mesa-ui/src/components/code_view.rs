@@ -6,6 +6,7 @@
 use dioxus::prelude::*;
 
 use crate::app_model::AppModel;
+use crate::components::icons::{Icon, IconName};
 use crate::format::format_size;
 
 /// Highlight token kind produced by [`tokenize`].
@@ -377,7 +378,6 @@ pub fn CodeView(app: Signal<AppModel>) -> Element {
     };
     let editing = snapshot.files_editing;
     let draft = snapshot.files_draft.clone();
-    let notice = snapshot.notice.clone().filter(|note| note.scope == "files");
     drop(snapshot);
 
     let query = search.read().trim().to_lowercase();
@@ -423,12 +423,6 @@ pub fn CodeView(app: Signal<AppModel>) -> Element {
                 binary: file.binary,
                 editing,
             }
-            if let Some(note) = notice {
-                p {
-                    class: if note.ok { "status-badge ok" } else { "field-warn" },
-                    "{note.text}"
-                }
-            }
             if file.binary {
                 p {
                     class: "files-empty",
@@ -472,16 +466,17 @@ fn CodeToolbar(
     rsx! {
         div { class: "code-toolbar",
             button {
-                class: "btn ghost",
+                class: "icon-btn",
                 r#type: "button",
+                title: "Back to files",
                 onclick: move |_| app.write().close_file(),
-                "‹ Files"
+                Icon { name: IconName::Back, size: 22 }
             }
             span { class: "code-title", "{rel}" }
             span { class: "code-size", "{size_label}" }
             if !binary && editing {
                 button {
-                    class: "btn ghost",
+                    class: "pill-btn ghost small",
                     r#type: "button",
                     onclick: move |_| {
                         let mut model = app.write();
@@ -493,23 +488,24 @@ fn CodeToolbar(
                     "Cancel"
                 }
                 button {
-                    class: "btn primary",
+                    class: "pill-btn primary small",
                     r#type: "button",
                     onclick: move |_| app.read().save_file(),
                     "Save"
                 }
             } else if !binary {
                 button {
-                    class: "btn ghost",
+                    class: "icon-btn",
                     r#type: "button",
+                    title: "Reload",
                     onclick: move |_| app.write().reload_file(),
-                    "Reload"
+                    Icon { name: IconName::Retry, size: 20 }
                 }
                 button {
-                    class: "btn primary",
+                    class: "pill-btn primary small",
                     r#type: "button",
                     onclick: move |_| app.write().files_editing = true,
-                    "Quick Edit"
+                    "Edit"
                 }
             }
         }
@@ -544,7 +540,7 @@ fn CodeBody(
             }
             span { class: "code-match-count", "{search_label}" }
             button {
-                class: "btn ghost",
+                class: "pill-btn ghost small",
                 r#type: "button",
                 disabled: match_count == 0,
                 onclick: move |_| {
@@ -557,7 +553,7 @@ fn CodeBody(
                 "Prev"
             }
             button {
-                class: "btn ghost",
+                class: "pill-btn ghost small",
                 r#type: "button",
                 disabled: match_count == 0,
                 onclick: move |_| {

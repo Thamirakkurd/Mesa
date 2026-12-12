@@ -1,12 +1,10 @@
-//! The one run-mode menu for every screen: Single · Orchestrator · Table.
+//! The one run-mode control: Single · Orchestrator · Table.
 //!
-//! The same segmented control mounts in the shell beneath the top bar
-//! (Chat / Terminal / Files) and at the head of the model-picker,
-//! Orchestrator and Table sheets, so every screen offers identical
-//! mode selection wired to the same [`AppModel::composer_mode`] state.
+//! It mounts at the head of the Model sheet and of the Orchestrator and
+//! Table sheets, all wired to the same [`AppModel::composer_mode`] state.
 //! Selecting a segment calls [`AppModel::set_composer_mode`] directly —
-//! never the composer pill cycle — so the shell bar, composer pill and
-//! sheet controls can never disagree.
+//! never the composer pill cycle — so the composer chip, the Model sheet
+//! and the other sheets can never disagree.
 
 use dioxus::prelude::*;
 

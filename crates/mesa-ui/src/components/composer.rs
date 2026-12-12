@@ -1,43 +1,17 @@
-//! Pinned composer: attachments, visible queue, and a send/stop/steer action.
+//! Floating composer: attachments, visible queue, model and mode chips, and
+//! one round button that is mic, send or stop depending on the moment.
 
 use dioxus::prelude::*;
-use mesa_proto::{AttachmentSummary, ClientBody, MessageStatus, Notice, QueuedItemSummary};
+use mesa_proto::{AttachmentSummary, ClientBody, Notice, QueuedItemSummary};
 
 use crate::app_model::{AppModel, ComposerMode};
 use crate::bridge;
 use crate::components::icons::{Icon, IconName};
+use crate::components::kit::{ActionRow, PopAnchor, Popover};
 use crate::components::overlay::Overlay;
 
 const INPUT_ID: &str = "composer-input";
 const SCROLLER_ID: &str = "chat-scroller";
-
-/// Latest `▸` tool-activity line of the streaming turn, or empty.
-///
-/// API tool calls now live in the trace (rendered as pills), so the
-/// latest trace entry supplies the same line when thinking has none.
-fn streaming_activity(app: &Signal<AppModel>) -> String {
-    app.read()
-        .messages
-        .iter()
-        .rev()
-        .find(|view| view.msg.status == MessageStatus::Streaming)
-        .and_then(|view| {
-            let line = view
-                .msg
-                .thinking
-                .lines()
-                .rev()
-                .find(|line| line.trim_start().starts_with('▸'))
-                .map(str::to_owned);
-            line.or_else(|| {
-                view.msg
-                    .tool_trace
-                    .last()
-                    .map(|call| format!("▸ {} {}", call.name, call.arguments))
-            })
-        })
-        .unwrap_or_default()
-}
 
 /// Enabled installed skills matching a trailing `/<prefix>` token (max 8).
 fn slash_matches(app: &Signal<AppModel>, token: Option<&str>) -> Vec<mesa_proto::SkillSummary> {
@@ -59,25 +33,15 @@ fn slash_matches(app: &Signal<AppModel>, token: Option<&str>) -> Vec<mesa_proto:
 
 #[component]
 pub fn Composer(mut app: Signal<AppModel>, overlay: Signal<Overlay>) -> Element {
-    let mut attach_open = use_signal(|| false);
-    // One mode status chip mirroring the shared run-mode menu (the shell
-    // bar above; see `mod_menu::ModMenu`). Read-only: mode selection lives
-    // in that one menu, identical on every screen, so the chip, the menu
-    // and the Orchestrator/Table sheets always agree.
+    let attach_open = use_signal(|| false);
     let mode = app.read().composer_mode();
-    let pill_class = match mode {
-        ComposerMode::Orchestrator => "btn ghost orchestrator-on",
-        ComposerMode::Table => "btn ghost table-on",
-        ComposerMode::Single => "btn ghost",
-    };
     let placeholder = match mode {
         ComposerMode::Table => "Message the table…",
-        _ => "Message Mesa",
+        _ => "Ask Mesa",
     };
     let generating = app.read().is_generating();
-    let activity = streaming_activity(&app);
     // The draft lives on the app model, not in a component-local signal, so
-    // it survives this component unmounting (Terminal view) and is never
+    // it survives this component unmounting (other tabs) and is never
     // reset by stream-finish or snapshot handling.
     let text = app.read().draft.clone();
     let blank = text.trim().is_empty();
@@ -87,22 +51,10 @@ pub fn Composer(mut app: Signal<AppModel>, overlay: Signal<Overlay>) -> Element 
     let attachments = app.read().attachments.clone();
     let listening = app.read().voice_listening;
     let voice_partial = app.read().voice_partial.clone();
-    // Notices that must be seen in chat view (not only inside a sheet):
-    // backend Orchestrator/Table failures and composer send failures. The
-    // `"sections"`/`"table"` backends otherwise emit into scopes nobody
-    // renders in chat — exactly the silent-send bug from the bug video.
-    let composer_notice = app
-        .read()
-        .notice
-        .clone()
-        .filter(|note| matches!(note.scope.as_str(), "composer" | "sections" | "table"));
+    let idle = blank && queue.is_empty() && attachments.is_empty() && !generating && !listening;
+    let class = if idle { "composer idle" } else { "composer" };
     rsx! {
-        div { class: "composer",
-            if let Some(notice) = &composer_notice {
-                div { class: if notice.ok { "notice ok" } else { "notice err" },
-                    "{notice.text}"
-                }
-            }
+        div { class: "{class}",
             if !queue.is_empty() {
                 QueueStrip { items: queue }
             }
@@ -128,7 +80,10 @@ pub fn Composer(mut app: Signal<AppModel>, overlay: Signal<Overlay>) -> Element 
                 placeholder: "{placeholder}",
                 rows: "1",
                 value: "{text}",
-                onfocus: move |_| attach_open.set(false),
+                onfocus: move |_| {
+                    let mut open = attach_open;
+                    open.set(false);
+                },
                 oninput: move |event| {
                     app.write().draft = event.value();
                     bridge::autosize_textarea(INPUT_ID);
@@ -136,41 +91,63 @@ pub fn Composer(mut app: Signal<AppModel>, overlay: Signal<Overlay>) -> Element 
             }
             div { class: "composer-row",
                 AttachmentMenu { open: attach_open }
-                button {
-                    class: if listening { "voice-mic listening" } else { "voice-mic" },
-                    r#type: "button",
-                    title: if listening { "Stop voice input" } else { "Voice input" },
-                    onclick: move |_| toggle_voice(app),
-                    Icon { name: IconName::Mic, size: 18 }
-                }
-                if !activity.is_empty() {
-                    span {
-                        class: "thinking-pill active",
-                        title: "Tool activity",
-                        span { class: "thinking-activity", "{activity}" }
-                    }
-                }
-                ComposerActions { app, overlay, generating, blank, pill_class, mode }
+                ModelChips { app, overlay, mode }
+                ComposerActions { app, overlay, generating, blank, listening }
             }
         }
     }
 }
 
-/// Right side of the composer row: Queue/Steer while generating, the mode
-/// pill while idle, then the flex spacer and the send/stop button.
+/// Model chip (always) and mode chip (Orchestrator / Table only); both
+/// open the Model sheet, which holds the run-mode control.
+#[component]
+fn ModelChips(app: Signal<AppModel>, mut overlay: Signal<Overlay>, mode: ComposerMode) -> Element {
+    let label = app.read().selection_label();
+    rsx! {
+        div { class: "composer-chips",
+            button {
+                class: "chip model-chip",
+                r#type: "button",
+                title: "Choose model",
+                onclick: move |_| overlay.set(Overlay::ModelPicker),
+                span { class: "chip-label", "{label}" }
+                Icon { name: IconName::ChevronDown, size: 12 }
+            }
+            if mode != ComposerMode::Single {
+                button {
+                    class: "chip on",
+                    r#type: "button",
+                    title: "Run mode",
+                    onclick: move |_| overlay.set(Overlay::ModelPicker),
+                    "{mode.label()}"
+                }
+            }
+        }
+    }
+}
+
+/// Queue/Steer while generating, then the round mic / send / stop button.
 #[component]
 fn ComposerActions(
     app: Signal<AppModel>,
     overlay: Signal<Overlay>,
     generating: bool,
     blank: bool,
-    pill_class: &'static str,
-    mode: ComposerMode,
+    listening: bool,
 ) -> Element {
+    let (class, title, icon) = if generating {
+        ("round-btn stop", "Stop", IconName::Stop)
+    } else if listening {
+        ("round-btn listening", "Stop voice input", IconName::VoiceWave)
+    } else if blank {
+        ("round-btn", "Voice input", IconName::Mic)
+    } else {
+        ("round-btn", "Send", IconName::ArrowUp)
+    };
     rsx! {
         if generating {
             button {
-                class: "btn ghost",
+                class: "chip",
                 r#type: "button",
                 title: "Queue for after this turn",
                 disabled: blank,
@@ -178,39 +155,28 @@ fn ComposerActions(
                 "Queue"
             }
             button {
-                class: "btn ghost",
+                class: "chip",
                 r#type: "button",
                 title: "Send as steering instruction",
                 disabled: blank,
                 onclick: move |_| steer_message(app),
                 "Steer"
             }
-        } else {
-            span {
-                class: pill_class,
-                title: "Run mode — change it in the menu at the top of the screen",
-                aria_label: "Run mode: {mode.label()}",
-                "{mode.label()}"
-            }
         }
-        div { style: "flex: 1 1 auto" }
         button {
-            class: if generating { "send-btn stop" } else { "send-btn" },
+            class: "{class}",
             r#type: "button",
-            title: if generating { "Stop" } else { "Send" },
-            disabled: !generating && blank,
+            title: "{title}",
             onclick: move |_| {
                 if app.read().is_generating() {
                     cancel_generation(app);
+                } else if app.read().voice_listening || app.read().draft.trim().is_empty() {
+                    toggle_voice(app);
                 } else {
                     submit_message(app, overlay);
                 }
             },
-            if generating {
-                Icon { name: IconName::Stop, size: 18 }
-            } else {
-                Icon { name: IconName::ArrowUp, size: 18 }
-            }
+            Icon { name: icon, size: 20 }
         }
     }
 }
@@ -455,54 +421,47 @@ fn QueueEditor(
     }
 }
 
-/// Photo, document and live-screenshot entry points (signal popover).
-///
-/// Closes on pick, on an outside tap (transparent scrim), and when the
-/// composer textarea regains focus.
+/// Photo, document and live-screenshot entry points (popover above the
+/// composer). Closes on pick, on an outside tap and when the textarea
+/// regains focus.
 #[component]
 fn AttachmentMenu(mut open: Signal<bool>) -> Element {
     rsx! {
-        div { class: "attach-menu",
-            button {
-                class: "btn ghost",
-                r#type: "button",
-                title: "Add attachment",
-                onclick: move |_| open.set(!open()),
-                Icon { name: IconName::Plus, size: 18 }
-            }
-            if open() {
-                div {
-                    class: "attach-scrim",
-                    onclick: move |_| open.set(false),
+        button {
+            class: "round-btn ghost attach-btn",
+            r#type: "button",
+            title: "Add attachment",
+            onclick: move |_| open.set(!open()),
+            Icon { name: IconName::Plus, size: 20 }
+        }
+        if open() {
+            Popover { anchor: PopAnchor::AboveDock, on_close: move |_| open.set(false),
+                ActionRow {
+                    icon: IconName::Image,
+                    label: "Photo / video".to_owned(),
+                    danger: false,
+                    on_tap: move |_| {
+                        open.set(false);
+                        bridge::send_body(ClientBody::PickMedia);
+                    },
                 }
-                div { class: "attach-menu-items",
-                    button {
-                        class: "btn ghost",
-                        r#type: "button",
-                        onclick: move |_| {
-                            open.set(false);
-                            bridge::send_body(ClientBody::PickMedia);
-                        },
-                        "Photo / video"
-                    }
-                    button {
-                        class: "btn ghost",
-                        r#type: "button",
-                        onclick: move |_| {
-                            open.set(false);
-                            bridge::send_body(ClientBody::PickFile);
-                        },
-                        "Document"
-                    }
-                    button {
-                        class: "btn ghost",
-                        r#type: "button",
-                        onclick: move |_| {
-                            open.set(false);
-                            bridge::send_body(ClientBody::CaptureScreenAttachment);
-                        },
-                        "Live screenshot"
-                    }
+                ActionRow {
+                    icon: IconName::File,
+                    label: "Document".to_owned(),
+                    danger: false,
+                    on_tap: move |_| {
+                        open.set(false);
+                        bridge::send_body(ClientBody::PickFile);
+                    },
+                }
+                ActionRow {
+                    icon: IconName::Phone,
+                    label: "Live screenshot".to_owned(),
+                    danger: false,
+                    on_tap: move |_| {
+                        open.set(false);
+                        bridge::send_body(ClientBody::CaptureScreenAttachment);
+                    },
                 }
             }
         }

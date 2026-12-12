@@ -52,6 +52,14 @@ pub enum IconName {
     Settings,
     Trash,
     Paperclip,
+    Mark,
+    Phone,
+    Layers,
+    Table,
+    Sparkle,
+    Image,
+    Alert,
+    Download,
 }
 
 const SVG_ATTRS: &str = r#"xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false""#;
@@ -97,6 +105,16 @@ const CHAT: &str = r#"<path d="M5 5h14a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-6l-4.5 3.5
 const SETTINGS: &str = r#"<path d="M4 7h8M18 7h2M4 17h2M12 17h8"/><circle cx="15" cy="7" r="2.3"/><circle cx="9" cy="17" r="2.3"/>"#;
 const TRASH: &str = r#"<path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4.5h6V7"/>"#;
 const PAPERCLIP: &str = r#"<path d="M20 11.5l-8 8a5 5 0 0 1-7-7l8.5-8.5a3.3 3.3 0 0 1 4.7 4.7L10 17.2a1.7 1.7 0 0 1-2.4-2.4l7.6-7.6"/>"#;
+const MARK: &str = r#"<path class="mk-a" d="M3 20V6l9 8z"/><path class="mk-b" d="M21 20V6l-9 8z"/><path class="mk-c" d="M3 6l9 8 9-8z"/>"#;
+const PHONE: &str = r#"<rect x="7" y="3" width="10" height="18" rx="2.5"/><path d="M11 18h2"/>"#;
+const LAYERS: &str =
+    r#"<path d="M12 4l8 4.5-8 4.5-8-4.5z"/><path d="M4 12.5l8 4.5 8-4.5M4 16.5l8 4.5 8-4.5"/>"#;
+const TABLE: &str =
+    r#"<rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M3 10h18M9 10v9"/>"#;
+const SPARKLE: &str = r#"<path d="M12 4l1.8 5.2L19 11l-5.2 1.8L12 18l-1.8-5.2L5 11l5.2-1.8z"/>"#;
+const IMAGE: &str = r#"<rect x="3" y="4.5" width="18" height="15" rx="3"/><circle cx="9" cy="10" r="1.6"/><path d="M4 17l5-4.5 4 3.5 3-2.5 4 3.5"/>"#;
+const ALERT: &str = r#"<path d="M12 4l9 16H3z"/><path d="M12 10v4M12 17v.5"/>"#;
+const DOWNLOAD: &str = r#"<path d="M12 4v11M7.5 10.5L12 15l4.5-4.5M5 19h14"/>"#;
 
 impl IconName {
     /// The shapes inside the shared `<svg>` wrapper.
@@ -138,12 +156,20 @@ impl IconName {
             IconName::Settings => SETTINGS,
             IconName::Trash => TRASH,
             IconName::Paperclip => PAPERCLIP,
+            IconName::Mark => MARK,
+            IconName::Phone => PHONE,
+            IconName::Layers => LAYERS,
+            IconName::Table => TABLE,
+            IconName::Sparkle => SPARKLE,
+            IconName::Image => IMAGE,
+            IconName::Alert => ALERT,
+            IconName::Download => DOWNLOAD,
         }
     }
 
     /// Every variant, for the markup tests.
     #[cfg(test)]
-    const ALL: [IconName; 36] = [
+    const ALL: [IconName; 44] = [
         IconName::Menu,
         IconName::Plus,
         IconName::Mic,
@@ -180,6 +206,14 @@ impl IconName {
         IconName::Settings,
         IconName::Trash,
         IconName::Paperclip,
+        IconName::Mark,
+        IconName::Phone,
+        IconName::Layers,
+        IconName::Table,
+        IconName::Sparkle,
+        IconName::Image,
+        IconName::Alert,
+        IconName::Download,
     ];
 }
 

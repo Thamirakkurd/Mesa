@@ -347,16 +347,15 @@
       scrollback: 5000,
       fontSize: 13,
       fontFamily: 'ui-monospace, Menlo, monospace',
-      theme: {
-        // Phase 1: the terminal stays dark in both themes and matches the Dark
-        // tokens in mesa.css. Phase 8 makes it follow the active palette.
-        background: '#000000',
-        foreground: '#F3F3F1',
-        cursor: '#8FA88C',
-        selection: 'rgba(143,168,140,0.30)'
-      }
+      theme: termTheme()
     });
     state.term = term;
+    // Follow the active palette: the root's data-theme flips on Appearance.
+    try {
+      new MutationObserver(function () {
+        if (state.term) state.term.options.theme = termTheme();
+      }).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+    } catch (ignored) { /* theme follow is best-effort */ }
     state.term.onData(function (s) {
       var mapped = ctrlMapped(s);
       if (mapped !== null) {
@@ -541,10 +540,46 @@
     var block = button.closest('.code-block');
     var code = block ? block.querySelector('pre code') : null;
     copyText(code ? code.textContent : '');
-    var original = button.textContent;
-    button.textContent = 'Copied';
-    window.setTimeout(function () { button.textContent = original; }, 1200);
+    button.classList.add('done');
+    window.setTimeout(function () { button.classList.remove('done'); }, 1200);
   });
+
+  /* ---- bottom sheets: drag the grabber down to dismiss ------------------ */
+  // Generic for every sheet: clicks the sheet's own close button so every
+  // dismissal path runs the same Rust on_close.
+  (function installSheetDrag() {
+    var drag = null;
+    document.addEventListener('pointerdown', function (event) {
+      var grab = event.target && event.target.closest ? event.target.closest('.sheet-grab') : null;
+      if (!grab) return;
+      var sheet = grab.closest('.sheet');
+      if (!sheet) return;
+      drag = { sheet: sheet, id: event.pointerId, y0: event.clientY, t0: event.timeStamp, dy: 0 };
+      sheet.style.animation = 'none';
+      sheet.style.transition = 'none';
+      try { grab.setPointerCapture(event.pointerId); } catch (ignored) { /* best effort */ }
+    });
+    document.addEventListener('pointermove', function (event) {
+      if (!drag || event.pointerId !== drag.id) return;
+      drag.dy = Math.max(0, event.clientY - drag.y0);
+      drag.sheet.style.transform = 'translateY(' + drag.dy + 'px)';
+    });
+    function finish(event, cancelled) {
+      if (!drag || event.pointerId !== drag.id) return;
+      var sheet = drag.sheet;
+      var dy = drag.dy;
+      var speed = dy / Math.max(1, event.timeStamp - drag.t0);
+      drag = null;
+      if (!cancelled && (dy > 120 || (dy > 40 && speed > 0.6))) {
+        var close = sheet.querySelector('.sheet-close');
+        if (close) { close.click(); return; }
+      }
+      sheet.style.transition = 'transform 0.18s ease-out';
+      sheet.style.transform = '';
+    }
+    document.addEventListener('pointerup', function (event) { finish(event, false); });
+    document.addEventListener('pointercancel', function (event) { finish(event, true); });
+  })();
 
   // Prevent mousedown from stealing xterm/IME focus on the accessory key bar
   // and on any element explicitly marked no-blur.
@@ -657,10 +692,25 @@
     } catch (ignored) { /* storage unavailable: preference is best-effort */ }
   }
 
+  function termTheme() {
+    var css = getComputedStyle(document.documentElement);
+    function token(name, fallback) {
+      var value = css.getPropertyValue(name).trim();
+      return value || fallback;
+    }
+    return {
+      background: token('--bg', '#000000'),
+      foreground: token('--text', '#F3F3F1'),
+      cursor: token('--accent', '#8FA88C'),
+      selectionBackground: token('--accent-muted', 'rgba(143,168,140,0.30)')
+    };
+  }
+
   function setInsets(sat, sab, ime, phase) {
     var root = document.documentElement;
     root.style.setProperty('--sat', sat + 'px');
     root.style.setProperty('--sab', sab + 'px');
+    root.dataset.ime = ime > 0 ? 'open' : 'closed';
     if (phase === 'bars') {
       // System bars changed mid-IME-animation: never touch --ime here.
       return;
