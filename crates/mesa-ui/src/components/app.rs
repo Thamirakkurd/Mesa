@@ -65,9 +65,8 @@ pub fn App() -> Element {
     let overlay = use_signal(|| Overlay::None);
 
     // Android Back closes the topmost sheet before the host exits the Activity.
-    // (Copies — Signal is Copy — so `app` stays usable below; moved later.)
-    let back_app = app;
     // A visible permission pop-up minimizes before any sheet closes.
+    // (Signal is Copy, so `app` stays usable below.)
     let mut back_perm = app;
     use_hook(move || {
         let mut back_overlay = overlay;

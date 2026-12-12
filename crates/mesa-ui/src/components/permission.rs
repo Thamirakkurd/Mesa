@@ -174,7 +174,7 @@ fn deny(mut app: Signal<AppModel>, prompt: &PermissionPrompt) {
 }
 
 fn question_cards(
-    mut app: Signal<AppModel>,
+    app: Signal<AppModel>,
     prompt: &PermissionPrompt,
     answers: &std::collections::HashMap<String, Vec<String>>,
 ) -> Element {
@@ -236,9 +236,4 @@ fn option_row(
             }
         }
     }
-}
-
-/// Header-menu action: forget this session's remembered approvals.
-pub fn reset_approvals(app: &mut AppModel) {
-    app.reset_session_approvals();
 }
