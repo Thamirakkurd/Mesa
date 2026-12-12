@@ -248,13 +248,10 @@ fn push_strategy_note(
         strategy,
     ));
     // Image-only models can sample the video themselves on demand.
-    let file = std::path::Path::new(&attachment.local_path)
-        .file_name()
-        .unwrap_or_default()
-        .to_string_lossy();
+    let relative = crate::attachments::attachment_relative(&attachment.local_path);
     parts.note.push_str(&format!(
         " To see more of it, call the video_frames tool with path \
-         .mesa/attachments/{file} (optionally count, start_sec, end_sec)."
+         {relative} (optionally count, start_sec, end_sec)."
     ));
 }
 

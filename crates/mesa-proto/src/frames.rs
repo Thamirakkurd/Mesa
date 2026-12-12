@@ -11,7 +11,7 @@ use crate::conversation::{
     FileContent, FilesListing, GitHubDeviceFlow, GitHubRepo, GitOp, GitResult, HarnessId,
     HarnessLog, HarnessOp, LocalLlmStatus, McpServerConfig, McpTestResult, MessagePage,
     MessageUsage, Notice, PermissionDecision, PermissionPrompt, ProjectSummary, ProviderInfo,
-    QueuedItemSummary, QuotaSettings, RestoreReport, RootfsProgress, SearchHit, SectionSummary,
+    QueuedItemSummary, QuotaSettings, RecentMediaItem, RestoreReport, RootfsProgress, SearchHit, SectionSummary,
     SectionedRunSummary, SectionedSettings, SessionSummary, ShizukuStatus, SkillDetail,
     SkillSummary, StreamDelta, StreamFinished, TableHandoff, TableRunSummary, TableSeatDelta,
     TableStart, TableSynthesis, ThinkingLevel, TurnCheckpointSummary, TurnDiff, UpdateStatus,
@@ -321,6 +321,12 @@ pub enum ClientBody {
     },
     /// Capture a live Shizuku screenshot and stage it as an attachment.
     CaptureScreenAttachment,
+    /// Ask the host for the newest photos and videos (long-press on +).
+    ListRecentMedia,
+    /// Stage one item from [`DaemonBody::RecentMedia`] by its content URI.
+    AttachRecentMedia {
+        uri: String,
+    },
     /// Send one turn with staged attachments, queueing it when a turn is active.
     SendTurn {
         session_id: String,
@@ -658,6 +664,12 @@ pub enum DaemonBody {
     /// The staged attachment chip list changed.
     AttachmentsUpdated {
         items: Vec<AttachmentSummary>,
+    },
+    /// Newest photos and videos for the long-press pop-up; `denied` when the
+    /// user refused media access (the UI then opens the system picker).
+    RecentMedia {
+        items: Vec<RecentMediaItem>,
+        denied: bool,
     },
     /// GitHub Actions watcher state after a poll.
     CiStatus(CiStatus),

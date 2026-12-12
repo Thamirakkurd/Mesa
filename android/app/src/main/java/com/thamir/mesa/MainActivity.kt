@@ -11,6 +11,7 @@ import android.content.res.Configuration
 import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
+import android.provider.OpenableColumns
 import android.provider.Settings
 import android.util.Log
 import android.view.ViewGroup
@@ -150,6 +151,17 @@ class MainActivity : ComponentActivity() {
                     if (kind == "pick_media") pickMedia.launch(types) else pickFile.launch(types)
                 }
                 "export_file" -> runOnUiThread { requestBackupCopy(payload) }
+                // Long-press on the composer's +: newest photos and videos.
+                "recent_media" -> runOnUiThread {
+                    RecentMedia.request(this) { IO_EXECUTOR.execute(it) }
+                }
+                // Payload "<request id>\t<content uri>" for one pop-up item.
+                "attach_uri" -> {
+                    val parts = payload.split('\t', limit = 2)
+                    if (parts.size == 2) {
+                        IO_EXECUTOR.execute { stagePicked(parts[0], Uri.parse(parts[1])) }
+                    }
+                }
                 // "notify" and "clear_notifications" are handled in
                 // MesaService.onHostRequest so they survive a destroyed Activity.
                 "install_shizuku" -> runOnUiThread { openShizukuInstall() }
@@ -245,6 +257,10 @@ class MainActivity : ComponentActivity() {
         grantResults: IntArray,
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == RecentMedia.REQUEST_MEDIA) {
+            RecentMedia.onPermissionResult(this) { IO_EXECUTOR.execute(it) }
+            return
+        }
         val granted = grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED
         SpeechShim.onPermissionResult(requestCode, granted)
     }
@@ -410,7 +426,7 @@ class MainActivity : ComponentActivity() {
             MesaNative.nativeReportHostNotice(scope, false, "Cannot stage picked file")
             return
         }
-        val name = safeName(uri.lastPathSegment ?: "picked")
+        val name = safeName(displayName(uri) ?: uri.lastPathSegment ?: "picked")
         // The Rust on_file_picked path restores immediately whenever the id
         // starts with "backup", and has no pending-restore handler for any
         // other id. Stage this archive as a local backup instead: the sheet's
@@ -444,6 +460,14 @@ class MainActivity : ComponentActivity() {
             Log.w(TAG, "pick failed: ${err.javaClass.simpleName}")
             MesaNative.nativeReportHostNotice(scope, false, "Could not read picked file")
         }
+    }
+
+    /** The provider's display name (MediaStore URIs end in a bare number). */
+    private fun displayName(uri: Uri): String? = try {
+        contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+            ?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
+    } catch (err: Exception) {
+        null
     }
 
     /** Stream a SAF document into `dest`, returning its size; no parsing here. */

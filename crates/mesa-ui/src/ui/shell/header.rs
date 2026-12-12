@@ -10,7 +10,7 @@ use mesa_proto::ClientBody;
 
 use crate::bridge;
 use crate::model::AppModel;
-use crate::ui::kit::icons::{Icon, IconName};
+use crate::ui::kit::icons::{Icon, IconName, PaperIcon};
 use crate::ui::shell::nav::{MenuRoute, Nav, Popup, View};
 use crate::ui::shell::overlay::Overlay;
 use crate::ui::terminal::terminal_view::{restart_shell, stage_label};
@@ -66,7 +66,7 @@ fn HeadButton(icon: IconName, title: String, on_tap: EventHandler<()>) -> Elemen
             r#type: "button",
             title: "{title}",
             onclick: move |_| on_tap.call(()),
-            Icon { name: icon, size: 20 }
+            PaperIcon { name: icon, size: 22 }
         }
     }
 }
@@ -86,7 +86,13 @@ fn ChatHeader(app: Signal<AppModel>) -> Element {
     };
     rsx! {
         header { class: "topbar",
-            TitleButton { title, sub: project, popup: Popup::Sessions }
+            // The empty chat shows the project as its own chip, so the
+            // header only carries it once a chat exists.
+            TitleButton {
+                title,
+                sub: if has_session { project } else { String::new() },
+                popup: Popup::Sessions,
+            }
             div { class: "head-actions",
                 if pilot_active {
                     button {
@@ -238,6 +244,16 @@ fn MenuHeader(app: Signal<AppModel>) -> Element {
                     }
                     if is_dev {
                         span { class: "dev-badge", "DEV" }
+                    }
+                }
+                div { class: "head-actions",
+                    HeadButton {
+                        icon: IconName::Settings,
+                        title: "Settings".to_owned(),
+                        on_tap: move |_| {
+                            let mut route = nav.route;
+                            route.write().push(MenuRoute::Settings);
+                        },
                     }
                 }
             } else {

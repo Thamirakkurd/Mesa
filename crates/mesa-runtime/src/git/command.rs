@@ -45,11 +45,19 @@ fn git_argv(op: &GitOp) -> String {
         GitOp::Push => "git push".to_owned(),
         GitOp::Commit { message } => format!("git commit -am {}", shell_quote(message)),
         // Full clone: complete history and the repository's current branch.
-        GitOp::Clone { url } => format!("git clone {} .", shell_quote(url)),
-        GitOp::Init => {
-            "[ -d .git ] || { git init -q -b main && git commit -q --allow-empty -m init; }"
-                .to_owned()
-        }
+        // Cloned beside Mesa's hidden `.mesa/` folder (attachments may
+        // already live there), so the target never has to be empty.
+        GitOp::Clone { url } => format!(
+            "git clone --no-checkout {} .mesa-clone && mv .mesa-clone/.git .git && \
+             rm -rf .mesa-clone && git reset -q --hard",
+            shell_quote(url)
+        ),
+        // Existing files become the first commit so worktrees see them;
+        // Mesa's own `.mesa/` folder never does.
+        GitOp::Init => "[ -d .git ] || { git init -q -b main && \
+             printf '.mesa/\\n' >> .git/info/exclude && git add -A && \
+             git commit -q --allow-empty -m 'Initial commit'; }"
+            .to_owned(),
         GitOp::CommitAll { message } => {
             format!("git add -A && git commit -m {}", shell_quote(message))
         }
@@ -88,10 +96,16 @@ pub fn valid_tag_name(name: &str) -> bool {
 /// Build a script whose final line reports the real git exit code in-band.
 fn script_for(op: &GitOp) -> String {
     format!(
-        "set +e\n{}\ncode=$?\nprintf '\\n@@MESA_EXIT %d\\n' \"$code\"\n",
+        "set +e\n{ENSURE_GIT}\n{}\ncode=$?\nprintf '\\n@@MESA_EXIT %d\\n' \"$code\"\n",
         git_argv(op)
     )
 }
+
+/// Installs git first when the guest has none (an earlier toolchain install
+/// can fail part-way), so a git action never dies on "command not found".
+const ENSURE_GIT: &str = "command -v git >/dev/null 2>&1 || { export DEBIAN_FRONTEND=noninteractive; \
+apt-get -o DPkg::Lock::Timeout=60 update -qq >/dev/null 2>&1; \
+apt-get -o DPkg::Lock::Timeout=60 install -y -qq --no-install-recommends git ca-certificates >/dev/null 2>&1; }";
 
 /// Minimal RFC 4648 base64 encoder for a GitHub basic-auth header.
 fn basic_header(pat: &str) -> String {
@@ -225,6 +239,7 @@ mod tests {
 
     use super::{
         basic_header, git_argv, git_auth_env_value, repo_name_from_url, script_for, valid_tag_name,
+        ENSURE_GIT,
     };
     use crate::util::shell::shell_quote;
 
@@ -241,7 +256,8 @@ mod tests {
             git_argv(&GitOp::Clone {
                 url: "https://x/y".into(),
             }),
-            "git clone 'https://x/y' ."
+            "git clone --no-checkout 'https://x/y' .mesa-clone && mv .mesa-clone/.git .git && \
+             rm -rf .mesa-clone && git reset -q --hard"
         );
         assert_eq!(
             git_argv(&GitOp::CommitAll {
@@ -282,8 +298,12 @@ mod tests {
         // is what keeps the token out of shell history and `.git/config`.
         assert_eq!(
             script,
-            "set +e\ngit clone 'https://github.com/owner/repo.git' .\n\
-             code=$?\nprintf '\\n@@MESA_EXIT %d\\n' \"$code\"\n"
+            format!(
+                "set +e\n{ENSURE_GIT}\ngit clone --no-checkout \
+                 'https://github.com/owner/repo.git' .mesa-clone && mv .mesa-clone/.git .git && \
+                 rm -rf .mesa-clone && git reset -q --hard\n\
+                 code=$?\nprintf '\\n@@MESA_EXIT %d\\n' \"$code\"\n"
+            )
         );
         assert!(!script.contains(token));
         assert!(!script.contains(&basic_header(token)));

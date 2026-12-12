@@ -4582,3 +4582,603 @@ button.kit-row:active {
   line-height: 1.05;
   color: var(--text);
 }
+
+/* ==== Paper motion ============================================================
+   One motion everywhere: a surface arrives like a sheet of paper sliding onto
+   the one below (a slight turn that settles flat), and the page underneath
+   sinks a little. Only transform and opacity animate, so the compositor runs
+   it at the panel's refresh rate. Closing plays the reverse on a short-lived
+   copy (see the paper exit block in mesa-bridge.js). */
+:root {
+  --paper-ease: cubic-bezier(0.22, 0.9, 0.24, 1);
+  --paper-out: cubic-bezier(0.5, 0, 0.75, 0.3);
+  --paper-shadow: rgba(0, 0, 0, 0.42);
+}
+
+:root[data-theme="light"] {
+  --paper-shadow: rgba(42, 43, 41, 0.2);
+}
+
+.app > .stage,
+.app > .topbar {
+  transform-origin: 50% 0;
+  transition: transform 340ms var(--paper-ease), opacity 340ms var(--paper-ease);
+}
+
+.app.covered > .stage,
+.app.covered > .topbar {
+  transform: translate3d(0, 6px, 0) scale(0.96);
+  opacity: 0.7;
+}
+
+.sheet {
+  box-shadow: 0 -3px 0 var(--paper-shadow);
+  animation: paper-up 360ms var(--paper-ease) both;
+}
+
+.sheet.leaving,
+.action-sheet.leaving {
+  animation: paper-away 240ms var(--paper-out) both;
+}
+
+.scrim {
+  animation: paper-fade-in 220ms ease-out both;
+}
+
+.scrim.leaving,
+.pop-scrim.leaving {
+  animation: paper-fade-out 240ms ease-in both;
+}
+
+.popover {
+  transform-origin: 12% 0;
+  box-shadow: 3px 3px 0 var(--paper-shadow);
+  animation: paper-drop 260ms var(--paper-ease) both;
+}
+
+.popover.above-dock {
+  transform-origin: 12% 100%;
+  animation-name: paper-rise;
+}
+
+.popover.leaving {
+  animation: paper-lift 180ms var(--paper-out) both;
+}
+
+.action-sheet {
+  animation: paper-up 320ms var(--paper-ease) both;
+}
+
+.action-sheet .group,
+.action-cancel {
+  background: var(--surface);
+  box-shadow: 3px 3px 0 var(--paper-shadow);
+}
+
+.action-scrim {
+  background: var(--scrim);
+}
+
+.page {
+  animation: none;
+}
+
+.menu-page {
+  animation: paper-page 340ms var(--paper-ease) both;
+}
+
+.stage > .enter-right {
+  animation: paper-tab-right 320ms var(--paper-ease) both;
+}
+
+.stage > .enter-left {
+  animation: paper-tab-left 320ms var(--paper-ease) both;
+}
+
+.chat-scroller > * > .msg-row:nth-last-child(-n + 2),
+.chat-scroller > .msg-row:nth-last-child(-n + 2),
+.att-tile,
+.pickup-card,
+.project-card {
+  animation: paper-land 340ms var(--paper-ease) both;
+}
+
+.pickup-card:nth-child(2),
+.projects-row > :nth-child(2) {
+  animation-delay: 50ms;
+}
+
+.projects-row > :nth-child(3) {
+  animation-delay: 100ms;
+}
+
+.projects-row > :nth-child(n + 4) {
+  animation-delay: 150ms;
+}
+
+@keyframes paper-up {
+  from {
+    transform: translate3d(0, 104%, 0) rotate(-1.2deg);
+  }
+  70% {
+    transform: translate3d(0, -0.5%, 0) rotate(0.15deg);
+  }
+  to {
+    transform: none;
+  }
+}
+
+@keyframes paper-away {
+  from {
+    transform: none;
+  }
+  to {
+    transform: translate3d(0, 104%, 0) rotate(1deg);
+  }
+}
+
+@keyframes paper-drop {
+  from {
+    opacity: 0;
+    transform: translate3d(0, -12px, 0) rotate(-1.6deg) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes paper-rise {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 14px, 0) rotate(1.6deg) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes paper-lift {
+  to {
+    opacity: 0;
+    transform: translate3d(0, -6px, 0) rotate(-1deg) scale(0.98);
+  }
+}
+
+@keyframes paper-page {
+  from {
+    opacity: 0.4;
+    transform: translate3d(40px, 0, 0) rotate(0.6deg);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes paper-tab-right {
+  from {
+    opacity: 0.3;
+    transform: translate3d(32px, 0, 0) rotate(0.4deg);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes paper-tab-left {
+  from {
+    opacity: 0.3;
+    transform: translate3d(-32px, 0, 0) rotate(-0.4deg);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes paper-land {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 12px, 0) rotate(-0.8deg);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes paper-fade-in {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes paper-fade-out {
+  to {
+    opacity: 0;
+  }
+}
+
+/* ---- paper icons ---------------------------------------------------------------- */
+.picon {
+  position: relative;
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  line-height: 0;
+}
+
+.picon-back,
+.picon-front {
+  display: inline-flex;
+}
+
+.picon.offset .picon-back {
+  position: absolute;
+  inset: 0;
+  color: var(--accent);
+  opacity: 0.85;
+  transform: translate(1.5px, 1.5px);
+}
+
+.picon.offset .picon-front {
+  position: relative;
+}
+
+.picon.tile {
+  width: 34px;
+  height: 34px;
+}
+
+.picon-sheet {
+  position: absolute;
+  inset: 2px;
+  border-radius: 9px;
+  background: var(--surface-3);
+  transform: rotate(-4deg);
+  transition: transform 260ms var(--paper-ease), background 260ms var(--paper-ease);
+}
+
+.picon-sheet.under {
+  background: var(--ink-card);
+  transform: translate(3px, 3px) rotate(4deg);
+}
+
+.picon.tile .picon-front {
+  position: relative;
+  color: var(--text);
+}
+
+.tab.on .picon-sheet:not(.under) {
+  background: var(--text);
+  transform: rotate(-2deg);
+}
+
+.tab.on .picon-sheet.under {
+  background: var(--accent);
+}
+
+.tab.on .picon.tile .picon-front {
+  color: var(--bg);
+}
+
+.tab-pill {
+  opacity: 0;
+}
+
+.kit-row-icon,
+.list-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+}
+
+/* ---- attachments: big tiles ------------------------------------------------- */
+.attachment-strip {
+  flex-wrap: nowrap;
+  gap: 8px;
+  padding: 2px 2px 6px;
+}
+
+.att-tile {
+  position: relative;
+  flex: 0 0 auto;
+  width: 104px;
+  height: 104px;
+  border-radius: 14px;
+  background: var(--surface-3);
+  overflow: hidden;
+  box-shadow: 3px 3px 0 var(--paper-shadow);
+}
+
+.att-tile.file {
+  width: 92px;
+}
+
+.att-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.att-file,
+.sent-file {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  height: 100%;
+  padding: 10px;
+  color: var(--text);
+}
+
+.att-ext {
+  font-family: var(--font-slab);
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.att-name {
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.att-badge {
+  position: absolute;
+  left: 6px;
+  bottom: 6px;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: rgba(18, 19, 17, 0.82);
+  color: #ece6da;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.att-remove {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border: 0;
+  border-radius: 50%;
+  background: rgba(18, 19, 17, 0.82);
+  color: #ece6da;
+}
+
+.msg-attachments {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+  width: min(72vw, 300px);
+  margin: 0 0 6px auto;
+}
+
+.msg-attachments.n1 {
+  grid-template-columns: 1fr;
+}
+
+.sent-img {
+  width: 100%;
+  aspect-ratio: 1;
+  border-radius: 14px;
+  object-fit: cover;
+  box-shadow: 3px 3px 0 var(--paper-shadow);
+}
+
+.msg-attachments.n1 .sent-img {
+  aspect-ratio: auto;
+  max-height: 340px;
+}
+
+.sent-file {
+  height: 84px;
+  border-radius: 14px;
+  background: var(--surface-2);
+}
+
+/* ---- long-press photo row ------------------------------------------------ */
+.popover:has(.media-row) {
+  right: 12px;
+  width: auto;
+  padding: 6px;
+}
+
+.media-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.media-cell {
+  position: relative;
+  flex: 1 1 0;
+  min-width: 0;
+  aspect-ratio: 1;
+  padding: 0;
+  border: 0;
+  border-radius: 9px;
+  background: var(--surface-3);
+  overflow: hidden;
+  animation: paper-land 300ms var(--paper-ease) both;
+}
+
+.media-cell:nth-child(2) { animation-delay: 30ms; }
+.media-cell:nth-child(3) { animation-delay: 60ms; }
+.media-cell:nth-child(4) { animation-delay: 90ms; }
+.media-cell:nth-child(n + 5) { animation-delay: 120ms; }
+
+.media-cell.loading {
+  animation: shimmer 1.2s ease-in-out infinite;
+}
+
+.media-cell img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.media-cell .att-badge {
+  left: 3px;
+  bottom: 3px;
+  padding: 0 4px;
+  font-size: 11px;
+}
+
+.media-all {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 2px;
+  min-height: 40px;
+  padding: 0 6px;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font-size: 13px;
+}
+
+/* ---- empty chat: greeting plus recent chats ------------------------------- */
+.empty-state {
+  box-sizing: border-box;
+  align-items: flex-start;
+  gap: 16px;
+  min-height: 100%;
+  padding: 9vh 20px 16px;
+  text-align: left;
+}
+
+.empty-greeting {
+  margin: 0;
+  font-family: var(--font-slab);
+  font-size: 40px;
+  font-weight: 700;
+  line-height: 1.08;
+  text-align: left;
+  animation: paper-land 420ms var(--paper-ease) both;
+}
+
+.pickup {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+  margin-top: auto;
+}
+
+.pickup-label {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.pickup-cards {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.pickup-card {
+  display: flex;
+  align-items: flex-end;
+  min-height: 76px;
+  padding: 12px;
+  border: 0;
+  border-radius: 16px;
+  background: var(--card-sage);
+  color: var(--card-sage-fg);
+  text-align: left;
+  box-shadow: 3px 3px 0 var(--paper-shadow);
+}
+
+.pickup-card.tone-clay {
+  background: var(--card-clay);
+  color: var(--card-clay-fg);
+}
+
+.pickup-title {
+  display: -webkit-box;
+  overflow: hidden;
+  font-family: var(--font-slab);
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 1.2;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+/* ---- Menu: projects row ------------------------------------------------------ */
+.projects-row {
+  display: flex;
+  gap: 10px;
+  margin: 0 -16px 6px;
+  padding: 2px 16px 8px;
+  overflow-x: auto;
+  scroll-snap-type: x mandatory;
+  scrollbar-width: none;
+}
+
+.projects-row::-webkit-scrollbar {
+  display: none;
+}
+
+.projects-row .project-card {
+  flex: 0 0 68%;
+  margin: 0;
+  scroll-snap-align: start;
+  box-shadow: 3px 3px 0 var(--paper-shadow);
+}
+
+.project-new {
+  flex: 0 0 38% !important;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border: 1.5px dashed var(--line);
+  background: transparent !important;
+  color: var(--muted) !important;
+  box-shadow: none !important;
+}
+
+.menu-version {
+  margin-top: 18px;
+  color: var(--muted);
+  font-size: 12px;
+  text-align: center;
+}
+
+/* ---- Orchestrator: a run that never started ---------------------------------- */
+.run-stopped {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+  padding-bottom: 14px;
+}
+
+.run-reason {
+  margin: 0 14px;
+  color: var(--text);
+  font-size: 15px;
+  line-height: 1.45;
+}
+
+.run-stopped .pill-btn {
+  margin: 0 14px;
+}
+
+/* ---- Updates: the version never wraps mid-number ---------------------------- */
+.big-number {
+  font-size: clamp(28px, 9vw, 40px);
+  overflow-wrap: anywhere;
+}

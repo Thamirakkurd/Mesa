@@ -18,8 +18,10 @@ pub(super) const UBUNTU_VERSION: &str = "24.04";
 pub const TOOLCHAIN_SCRIPT: &str = "set -eu
 export DEBIAN_FRONTEND=noninteractive
 apt-get -o DPkg::Lock::Timeout=60 update
+apt-get -o DPkg::Lock::Timeout=60 install -y --no-install-recommends git ca-certificates
+echo MESA_GIT_OK
 apt-get -o DPkg::Lock::Timeout=60 install -y --no-install-recommends \
-  git curl ca-certificates ripgrep nodejs npm ffmpeg
+  curl ripgrep nodejs npm ffmpeg || echo MESA_TOOLCHAIN_PARTIAL
 rm -rf /var/lib/apt/lists/*
 echo MESA_TOOLCHAIN_OK
 ";

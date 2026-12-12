@@ -13,7 +13,7 @@ use dioxus::prelude::*;
 use gloo_timers::future::TimeoutFuture;
 
 use crate::model::AppModel;
-use crate::ui::kit::icons::{Icon, IconName};
+use crate::ui::kit::icons::{Icon, IconName, PaperIcon};
 use crate::ui::shell::nav::{Nav, View};
 use crate::ui::shell::overlay::Overlay;
 
@@ -114,7 +114,7 @@ pub fn ActionRow(icon: IconName, label: String, danger: bool, on_tap: EventHandl
             class: "{class}",
             r#type: "button",
             onclick: move |_| on_tap.call(()),
-            Icon { name: icon, size: 20 }
+            PaperIcon { name: icon, size: 20 }
             span { class: "group-label", "{label}" }
         }
     }
@@ -188,7 +188,7 @@ pub fn ListRow(
             label: title.clone(),
             on_tap,
             on_long,
-            span { class: "list-icon", Icon { name: icon, size: 20 } }
+            span { class: "list-icon", PaperIcon { name: icon, size: 20 } }
             span { class: "list-text",
                 span { class: "list-title", "{title}" }
                 if !sub.is_empty() {

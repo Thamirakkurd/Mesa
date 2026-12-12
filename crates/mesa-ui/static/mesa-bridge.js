@@ -800,3 +800,34 @@
     termRows: function () { return state.term ? state.term.rows : 24; }
   };
 }());
+
+// Paper exit motion. Dioxus removes a closed sheet, pop-up or action sheet
+// at once; a short-lived copy keeps playing the "slide away" half of the
+// paper motion so closing reads like a sheet leaving, not vanishing.
+(function paperExit() {
+  'use strict';
+  var SEL = '.sheet, .scrim, .popover, .pop-scrim, .action-sheet';
+  var LIFE_MS = 300;
+  function ghost(node) {
+    if (!(node instanceof Element) || node.classList.contains('leaving')) { return; }
+    var copy = node.cloneNode(true);
+    copy.classList.add('leaving');
+    copy.setAttribute('aria-hidden', 'true');
+    copy.style.pointerEvents = 'none';
+    document.body.appendChild(copy);
+    setTimeout(function () { copy.remove(); }, LIFE_MS);
+  }
+  function start() {
+    if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) { return; }
+    new MutationObserver(function (records) {
+      records.forEach(function (record) {
+        record.removedNodes.forEach(function (node) {
+          if (!(node instanceof Element) || node.classList.contains('leaving')) { return; }
+          if (node.matches(SEL)) { ghost(node); return; }
+          node.querySelectorAll(SEL).forEach(ghost);
+        });
+      });
+    }).observe(document.body, { childList: true, subtree: true });
+  }
+  if (document.body) { start(); } else { document.addEventListener('DOMContentLoaded', start); }
+}());

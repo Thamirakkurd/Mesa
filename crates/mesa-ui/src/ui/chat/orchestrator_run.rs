@@ -15,7 +15,8 @@ use mesa_proto::{
 
 use crate::bridge;
 use crate::chat::StreamingDoc;
-use crate::model::ActiveStreamState;
+use crate::model::{ActiveStreamState, AppModel};
+use crate::ui::shell::overlay::Overlay;
 use crate::ui::chat::message::render_tail;
 use crate::ui::kit::icons::{Icon, IconName};
 use crate::ui::kit::pattern::Pattern;
@@ -36,7 +37,15 @@ fn percent_done(done: usize, total: usize) -> usize {
 
 /// One Orchestrator run as a prompt bubble plus a step-by-step card.
 #[component]
-pub fn OrchestratorRunRow(run: SectionedRunSummary, stream: Signal<ActiveStreamState>) -> Element {
+pub fn OrchestratorRunRow(
+    app: Signal<AppModel>,
+    run: SectionedRunSummary,
+    stream: Signal<ActiveStreamState>,
+    overlay: Signal<Overlay>,
+) -> Element {
+    if run.status == SectionedRunStatus::Failed && run.sections.is_empty() {
+        return rsx! { RunNotStarted { app, run, overlay } };
+    }
     let done = run
         .sections
         .iter()
@@ -102,6 +111,91 @@ pub fn OrchestratorRunRow(run: SectionedRunSummary, stream: Signal<ActiveStreamS
                     }
                 }
                 RunActions { run_id: run.id.clone(), status: run.status }
+            }
+        }
+    }
+}
+
+/// What a run that could not start offers, from the daemon's reason.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum StartFix {
+    GetCode,
+    MakeRepo,
+    TryAgain,
+}
+
+fn start_fix(reason: &str) -> StartFix {
+    if reason.contains("isn't downloaded yet") {
+        StartFix::GetCode
+    } else if reason.contains("isn't a Git repository yet") {
+        StartFix::MakeRepo
+    } else {
+        StartFix::TryAgain
+    }
+}
+
+/// The reason without the bold "could not start" lead-in.
+fn start_reason(merged: &str) -> String {
+    merged
+        .trim()
+        .trim_start_matches("**Orchestrator could not start.**")
+        .trim()
+        .to_owned()
+}
+
+/// A compact card for a run that never started: the reason and one fix.
+#[component]
+fn RunNotStarted(
+    mut app: Signal<AppModel>,
+    run: SectionedRunSummary,
+    mut overlay: Signal<Overlay>,
+) -> Element {
+    let reason = start_reason(&run.merged_output);
+    let fix = start_fix(&reason);
+    let prompt = run.prompt.clone();
+    let (label, primary) = match fix {
+        StartFix::GetCode => ("Get the code", true),
+        StartFix::MakeRepo => ("Make it a Git repo", true),
+        StartFix::TryAgain => ("Try again", false),
+    };
+    rsx! {
+        div { class: "msg-row user",
+            div { class: "msg-user",
+                div { class: "msg-user-bubble", "{run.prompt}" }
+            }
+        }
+        div { class: "msg-row assistant",
+            div { class: "msg-assistant orch-run",
+                div { class: "run-head-card run-stopped",
+                    div { class: "run-head-row",
+                        span { class: "run-head-title",
+                            Icon { name: IconName::Layers, size: 18 }
+                            "Orchestrator"
+                        }
+                        span { class: "tag", "Not started" }
+                    }
+                    p { class: "run-reason", "{reason}" }
+                    button {
+                        class: if primary { "pill-btn primary" } else { "pill-btn" },
+                        r#type: "button",
+                        onclick: move |_| {
+                            match fix {
+                                StartFix::GetCode => overlay.set(Overlay::GetCode),
+                                StartFix::MakeRepo => {
+                                    let project = app.read().active_project_id.clone().unwrap_or_default();
+                                    bridge::send_body(ClientBody::GitCommand {
+                                        project_id: project,
+                                        op: mesa_proto::GitOp::Init,
+                                    });
+                                }
+                                StartFix::TryAgain => {}
+                            }
+                            // Put the prompt back so one tap on Send retries.
+                            app.write().draft.clone_from(&prompt);
+                        },
+                        "{label}"
+                    }
+                }
             }
         }
     }
@@ -325,6 +419,23 @@ mod tests {
     use mesa_proto::SectionedRunStatus;
 
     use super::{percent_done, run_status_label};
+
+    #[test]
+    fn start_failures_pick_their_fix() {
+        assert_eq!(
+            start_fix("This project's code isn't downloaded yet. Get it."),
+            StartFix::GetCode
+        );
+        assert_eq!(
+            start_fix("This project isn't a Git repository yet. Making it one"),
+            StartFix::MakeRepo
+        );
+        assert_eq!(start_fix("The Linux shell is not ready yet"), StartFix::TryAgain);
+        assert_eq!(
+            start_reason("**Orchestrator could not start.** Reason here."),
+            "Reason here."
+        );
+    }
 
     #[test]
     fn progress_is_a_whole_percentage() {

@@ -7,7 +7,7 @@
 
 use dioxus::prelude::*;
 
-use crate::ui::kit::icons::{Icon, IconName};
+use crate::ui::kit::icons::{Icon, IconName, PaperIcon};
 
 /// What sits at the trailing edge of a row.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -108,7 +108,7 @@ pub fn IconRow(
             r#type: "button",
             disabled,
             onclick: move |_| on_tap.call(()),
-            span { class: "kit-row-icon", Icon { name: icon, size: 20 } }
+            span { class: "kit-row-icon", PaperIcon { name: icon, size: 20 } }
             span { class: "kit-row-text",
                 span { class: "kit-row-label", "{label}" }
                 if !sub.is_empty() {

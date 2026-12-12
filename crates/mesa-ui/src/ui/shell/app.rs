@@ -72,12 +72,16 @@ pub fn App() -> Element {
     let popup = use_signal(|| Popup::None);
     let action = use_signal(|| None);
     let steps = use_signal(|| None);
+    let history = use_signal(Vec::new);
+    let from = use_signal(|| View::Chat);
     let nav = use_context_provider(|| Nav {
         view,
         route,
         popup,
         action,
         steps,
+        history,
+        from,
     });
     install_back_handler(app, overlay, nav);
 
@@ -87,19 +91,28 @@ pub fn App() -> Element {
     });
 
     let current = view();
+    // The tab being entered slides in from the side of the tab it left.
+    let enter = if tab_order(from()) <= tab_order(current) {
+        "enter-right"
+    } else {
+        "enter-left"
+    };
     let pane = |this: View, base: &str| -> String {
         if current == this {
-            base.to_owned()
+            format!("{base} {enter}")
         } else {
             format!("{base} hidden")
         }
     };
+    // Something laid over the app: the page underneath sinks a little.
+    let covered = overlay() != Overlay::None || (nav.action)().is_some();
+    let app_class = if covered { "app covered" } else { "app" };
     let chat_class = pane(View::Chat, "chat-pane");
     let term_class = pane(View::Terminal, "term-pane");
     let files_class = pane(View::Files, "files-pane");
     let menu_class = pane(View::Menu, "menu-pane");
     rsx! {
-        div { class: "app",
+        div { class: "{app_class}",
             Header { app, files_search, overlay }
             main { class: "stage",
                 div { class: "{chat_class}",
@@ -210,11 +223,21 @@ fn install_back_handler(app: Signal<AppModel>, overlay: Signal<Overlay>, nav: Na
                 return true;
             }
             let current = *nav.view.peek();
-            if current == View::Menu {
-                return nav.pop_route();
+            if current == View::Menu && nav.pop_route() {
+                return true;
             }
-            if current == View::Files {
-                return files_back(back_app);
+            if current == View::Files && files_back(back_app) {
+                return true;
+            }
+            if nav.back_tab(back_app) {
+                return true;
+            }
+            // An open chat steps back to the new-chat home before exiting.
+            if current == View::Chat && back_app.peek().active_session_id.is_some() {
+                bridge::send_body(mesa_proto::ClientBody::SelectSession {
+                    session_id: String::new(),
+                });
+                return true;
             }
             false
         }) as Box<dyn FnMut() -> bool>);
@@ -225,6 +248,16 @@ fn install_back_handler(app: Signal<AppModel>, overlay: Signal<Overlay>, nav: Na
         );
         callback.forget();
     });
+}
+
+/// Left-to-right position of a tab, for the slide direction.
+fn tab_order(view: View) -> u8 {
+    match view {
+        View::Chat => 0,
+        View::Files => 1,
+        View::Terminal => 2,
+        View::Menu => 3,
+    }
 }
 
 /// Close the open file, else go up one folder; `false` at the project root.
@@ -378,6 +411,9 @@ fn apply_frame(frame: DaemonFrame, stores: &mut Stores) {
         }
         DaemonBody::AttachmentsUpdated { items } => {
             stores.app.write().apply_attachments(items);
+        }
+        DaemonBody::RecentMedia { items, denied } => {
+            stores.app.write().apply_recent_media(items, denied);
         }
         DaemonBody::CiStatus(status) => stores.app.write().apply_ci(status),
         DaemonBody::SectionedRunUpdated(run) => {

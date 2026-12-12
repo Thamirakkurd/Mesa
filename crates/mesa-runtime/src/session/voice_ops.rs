@@ -173,6 +173,12 @@ impl Session {
     /// Partials only flow while listening; finals/errors always land and
     /// end the listening state.
     pub(super) async fn on_speech_event(&mut self, kind: String, text: String) {
+        // The host's string-event channel also carries the newest-media
+        // list for the long-press photo pop-up.
+        if kind == "recent_media" {
+            self.on_recent_media(&text).await;
+            return;
+        }
         // `recorded` is the Whisper shim's "WAV finished" signal, not a
         // transcript: consume the staging slot and transcribe off-actor.
         if kind == "recorded" {

@@ -290,6 +290,12 @@ pub struct AppModel {
     pub queue: Vec<QueuedItemSummary>,
     /// Staged attachment chip strip.
     pub attachments: Vec<AttachmentSummary>,
+    /// Long-press photo pop-up: `None` closed, `Some(items)` open (empty
+    /// while the host is still reading the gallery).
+    pub recent_media: Option<Vec<mesa_proto::RecentMediaItem>>,
+    /// Thumbnails of attachments sent this run, keyed by attachment name,
+    /// so sent pictures show large in the user's bubble.
+    pub sent_thumbs: std::collections::HashMap<String, String>,
     /// Unsent composer text. Kept on the model (not in the Composer
     /// component) so a stream finish, a snapshot replay or a view switch
     /// can never wipe it; only an explicit send clears it — see

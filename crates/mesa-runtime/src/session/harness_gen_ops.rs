@@ -3,7 +3,6 @@
 //! Both CLIs run as native ARM64 binaries inside the Ubuntu PRoot guest. Mesa
 //! only relays their NDJSON deltas; it implements no tool loop of its own.
 
-use std::path::Path;
 
 use mesa_proto::{HarnessId, HarnessState};
 use tokio::sync::oneshot;
@@ -138,11 +137,7 @@ impl Session {
         let project = self.active_project_dir().await.unwrap_or_default();
         let mut lines = vec!["[Attached files]".to_owned()];
         for item in attachments {
-            let file = Path::new(&item.local_path)
-                .file_name()
-                .unwrap_or_default()
-                .to_string_lossy();
-            let relative = format!(".mesa/attachments/{file}");
+            let relative = crate::attachments::attachment_relative(&item.local_path);
             lines.push(format!(
                 "- {} ({}, {}): {}",
                 item.name,

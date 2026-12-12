@@ -174,6 +174,8 @@ pub struct Session {
     pending_steer: HashMap<String, QueuedTurn>,
     /// Staged attachment chips shared by the composer and the next turn.
     attachments: Vec<StagedAttachment>,
+    /// Attachment folder name for a chat that does not exist yet.
+    draft_key: String,
     /// Attachments consumed by the next `GenerationRequest`.
     pending_turn_attachments: Vec<StagedAttachment>,
     /// Pending host file pick: `(request_id, "media" | "file")`.
@@ -642,6 +644,7 @@ impl Session {
             queued: HashMap::new(),
             pending_steer: HashMap::new(),
             attachments: Vec::new(),
+            draft_key: mesa_core::new_id("draft"),
             pending_turn_attachments: Vec::new(),
             pending_pick: None,
             next_queue_id: 0,

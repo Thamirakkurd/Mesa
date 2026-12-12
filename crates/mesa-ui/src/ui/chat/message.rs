@@ -83,7 +83,10 @@ pub fn MessageRow(
     rsx! {
         div { key: "{key}", id: "{dom_id}", class: "{class}",
             if is_user {
-                UserBubble { view: view.clone() }
+                UserBubble {
+                    thumbs: sent_tiles(&app.read().sent_thumbs, &view.msg.attachment_names),
+                    view: view.clone(),
+                }
             } else {
                 AssistantBody { app, overlay, view: view.clone(), is_last, footer }
             }
@@ -96,16 +99,25 @@ pub fn MessageRow(
 
 /// The right-aligned soft bubble, with attachment names above it.
 #[component]
-fn UserBubble(view: MessageView) -> Element {
-    let names = view.msg.attachment_names.clone();
+fn UserBubble(view: MessageView, thumbs: Vec<(String, String)>) -> Element {
+    let count = thumbs.len().min(4);
     rsx! {
         div { class: "msg-user",
-            if !names.is_empty() {
-                div { class: "msg-attachments",
-                    for name in names {
-                        span { class: "attachment-chip inert",
-                            Icon { name: IconName::File, size: 14 }
-                            "{name}"
+            if !thumbs.is_empty() {
+                div { class: "msg-attachments n{count}",
+                    for (name, thumb) in thumbs {
+                        if thumb.is_empty() {
+                            div { class: "sent-file",
+                                Icon { name: IconName::File, size: 18 }
+                                span { class: "att-ext", "{crate::ui::chat::composer::file_type(&name)}" }
+                                span { class: "att-name", "{name}" }
+                            }
+                        } else {
+                            img {
+                                class: "sent-img",
+                                alt: "{name}",
+                                src: "data:image/jpeg;base64,{thumb}",
+                            }
                         }
                     }
                 }
@@ -113,6 +125,17 @@ fn UserBubble(view: MessageView) -> Element {
             div { class: "msg-user-bubble", "{view.msg.content}" }
         }
     }
+}
+
+/// Each attachment name with its thumbnail when it was sent this run.
+fn sent_tiles(
+    thumbs: &std::collections::HashMap<String, String>,
+    names: &[String],
+) -> Vec<(String, String)> {
+    names
+        .iter()
+        .map(|name| (name.clone(), thumbs.get(name).cloned().unwrap_or_default()))
+        .collect()
 }
 
 /// A streaming row renders its live tail from the stream signal; this

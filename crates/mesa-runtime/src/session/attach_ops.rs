@@ -23,8 +23,28 @@ impl Session {
                 self.emit_attachments().await;
             }
             ClientBody::CaptureScreenAttachment => self.capture_screen().await,
+            ClientBody::ListRecentMedia => {
+                let _ = self.shared.transport.host_request("recent_media", "");
+            }
+            ClientBody::AttachRecentMedia { uri } => {
+                // Same staging path as a SAF pick: the host copies the item
+                // and answers through `on_media_picked` with this id.
+                let id = format!("media-{}", new_id("pick"));
+                self.pending_pick = Some((id.clone(), "media".to_owned()));
+                let _ = self
+                    .shared
+                    .transport
+                    .host_request("attach_uri", &format!("{id}\t{uri}"));
+            }
             _ => {}
         }
+    }
+
+    /// Relay the host's newest-media list (JSON from the Kotlin shell).
+    pub(super) async fn on_recent_media(&mut self, json: &str) {
+        let (items, denied) = parse_recent_media(json);
+        self.emit(mesa_proto::DaemonBody::RecentMedia { items, denied })
+            .await;
     }
 
     /// Ask the host SAF for a project `.zip` (label keeps the reply routable).
@@ -189,7 +209,21 @@ impl Session {
         if let Ok(true) = result {
             log::debug!("added .mesa/ to guest git exclude");
         }
-        attachments::attachments_dir(&data_dir, project_dir.as_deref())
+        // One folder per chat (or per new-chat draft) so a turn can never
+        // stumble on files another chat attached.
+        let chat = match self.load_active_session_id().await {
+            Some(Some(id)) if !id.trim().is_empty() => id,
+            _ => self.draft_key.clone(),
+        };
+        let chat: String = chat
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+            .collect();
+        let dir = attachments::attachments_dir(&data_dir, project_dir.as_deref()).join(chat);
+        if let Err(err) = std::fs::create_dir_all(&dir) {
+            log::debug!("cannot create {}: {err}", dir.display());
+        }
+        dir
     }
 }
 
@@ -204,11 +238,8 @@ async fn prepare_video(
     project: &str,
     attachment: &StagedAttachment,
 ) -> (String, Vec<StagedAttachment>) {
-    let file = Path::new(&attachment.local_path)
-        .file_name()
-        .unwrap_or_default()
-        .to_string_lossy();
-    let guest = guest_path_for(project, &format!(".mesa/attachments/{file}"));
+    let relative = attachments::attachment_relative(&attachment.local_path);
+    let guest = guest_path_for(project, &relative);
     let bind = Some(workspace.to_path_buf());
     let probe = crate::attachments::video::ffprobe_script(&guest);
     let raw = match probe_video(launcher, &probe, bind.clone()).await {
@@ -322,4 +353,33 @@ fn stage_video_frames(attachment: &StagedAttachment) -> Vec<StagedAttachment> {
         }
     }
     frames
+}
+
+/// Parse `{"denied":bool,"items":[{uri,video,duration_ms,thumbnail}]}`;
+/// anything malformed reads as an empty, allowed list.
+fn parse_recent_media(json: &str) -> (Vec<mesa_proto::RecentMediaItem>, bool) {
+    #[derive(serde::Deserialize, Default)]
+    struct Reply {
+        #[serde(default)]
+        denied: bool,
+        #[serde(default)]
+        items: Vec<mesa_proto::RecentMediaItem>,
+    }
+    let reply: Reply = serde_json::from_str(json).unwrap_or_default();
+    (reply.items.into_iter().take(12).collect(), reply.denied)
+}
+
+#[cfg(test)]
+mod recent_media_tests {
+    #[test]
+    fn host_media_json_parses_and_caps() {
+        let (items, denied) = super::parse_recent_media(
+            r#"{"denied":false,"items":[{"uri":"content://m/1","video":true,"duration_ms":1500,"thumbnail":"abc"}]}"#,
+        );
+        assert!(!denied);
+        assert_eq!(items[0].uri, "content://m/1");
+        assert!(items[0].video);
+        assert_eq!(super::parse_recent_media("nope").0.len(), 0);
+        assert!(super::parse_recent_media(r#"{"denied":true}"#).1);
+    }
 }

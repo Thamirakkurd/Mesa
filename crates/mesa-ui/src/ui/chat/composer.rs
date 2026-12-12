@@ -7,7 +7,7 @@ use mesa_proto::{AttachmentSummary, ClientBody, Notice, QueuedItemSummary};
 use crate::bridge;
 use crate::model::{AppModel, ComposerMode};
 use crate::ui::kit::icons::{Icon, IconName};
-use crate::ui::kit::{ActionRow, PopAnchor, PopGap, Popover};
+use crate::ui::kit::{ActionRow, PopAnchor, PopGap, Popover, Press};
 use crate::ui::shell::overlay::Overlay;
 
 const INPUT_ID: &str = "composer-input";
@@ -90,7 +90,7 @@ pub fn Composer(mut app: Signal<AppModel>, overlay: Signal<Overlay>) -> Element 
                 },
             }
             div { class: "composer-row",
-                AttachmentMenu { open: attach_open, overlay }
+                AttachmentMenu { app, open: attach_open, overlay }
                 ModelChips { app, overlay, mode }
                 ComposerActions { app, overlay, generating, blank, listening }
             }
@@ -224,28 +224,102 @@ fn SlashPicker(
     }
 }
 
-/// Staged file chips; tapping one removes it before the next send.
+/// Staged attachments as big tiles: pictures fill their tile, videos keep a
+/// length badge, other files show their type. The ✕ removes one.
 #[component]
 fn AttachmentStrip(items: Vec<AttachmentSummary>) -> Element {
     rsx! {
         div { class: "attachment-strip",
             for item in items {
-                button {
-                    key: "{item.id}",
-                    class: "attachment-chip",
-                    r#type: "button",
-                    title: "Remove attachment",
-                    onclick: move |_| bridge::send_body(ClientBody::RemoveAttachment {
-                        id: item.id.clone(),
-                    }),
-                    if !item.thumbnail.is_empty() {
+                div { key: "{item.id}", class: "att-tile {item.kind}",
+                    if item.thumbnail.is_empty() {
+                        div { class: "att-file",
+                            Icon { name: IconName::File, size: 22 }
+                            span { class: "att-ext", "{file_type(&item.name)}" }
+                            span { class: "att-name", "{item.name}" }
+                        }
+                    } else {
                         img {
-                            class: "attachment-thumb",
+                            class: "att-img",
                             alt: "{item.name}",
                             src: "data:image/jpeg;base64,{item.thumbnail}",
                         }
                     }
-                    span { class: "attachment-name", "{item.name}" }
+                    if item.kind == "video" {
+                        span { class: "att-badge", "Video" }
+                    }
+                    button {
+                        class: "att-remove",
+                        r#type: "button",
+                        title: "Remove attachment",
+                        onclick: move |_| bridge::send_body(ClientBody::RemoveAttachment {
+                            id: item.id.clone(),
+                        }),
+                        Icon { name: IconName::Close, size: 12 }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Upper-case extension for a file tile ("PDF"), or "File".
+pub(crate) fn file_type(name: &str) -> String {
+    name.rsplit_once('.')
+        .map(|(_, ext)| ext)
+        .filter(|ext| !ext.is_empty() && ext.len() <= 5)
+        .map_or_else(|| "File".to_owned(), str::to_uppercase)
+}
+
+/// `m:ss` for a video length badge.
+fn clock(duration_ms: u64) -> String {
+    let secs = duration_ms / 1000;
+    format!("{}:{:02}", secs / 60, secs % 60)
+}
+
+/// Long-press pop-up: one row of the newest photos and videos, then All.
+#[component]
+fn RecentMediaRow(mut app: Signal<AppModel>, items: Vec<mesa_proto::RecentMediaItem>) -> Element {
+    let loading = items.is_empty();
+    rsx! {
+        Popover {
+            anchor: PopAnchor::AboveDock,
+            on_close: move |_| app.write().recent_media = None,
+            div { class: "media-row",
+                if loading {
+                    for index in 0..5 {
+                        div { key: "{index}", class: "media-cell loading" }
+                    }
+                }
+                for item in items.into_iter().take(8) {
+                    button {
+                        key: "{item.uri}",
+                        class: "media-cell",
+                        r#type: "button",
+                        onclick: {
+                            let uri = item.uri.clone();
+                            move |_| {
+                                app.write().recent_media = None;
+                                bridge::send_body(ClientBody::AttachRecentMedia { uri: uri.clone() });
+                            }
+                        },
+                        if !item.thumbnail.is_empty() {
+                            img { src: "data:image/jpeg;base64,{item.thumbnail}", alt: "" }
+                        }
+                        if item.video {
+                            span { class: "att-badge", "{clock(item.duration_ms)}" }
+                        }
+                    }
+                }
+                button {
+                    class: "media-all",
+                    r#type: "button",
+                    onclick: move |_| {
+                        app.write().recent_media = None;
+                        bridge::send_body(ClientBody::PickMedia);
+                    },
+                    "All"
+                    Icon { name: IconName::ChevronRight, size: 14 }
                 }
             }
         }
@@ -429,14 +503,26 @@ fn QueueEditor(
 /// composer). Closes on pick, on an outside tap and when the textarea
 /// regains focus.
 #[component]
-fn AttachmentMenu(mut open: Signal<bool>, mut overlay: Signal<Overlay>) -> Element {
+fn AttachmentMenu(
+    mut app: Signal<AppModel>,
+    mut open: Signal<bool>,
+    mut overlay: Signal<Overlay>,
+) -> Element {
+    let recent = app.read().recent_media.clone();
     rsx! {
-        button {
-            class: "round-btn ghost attach-btn",
-            r#type: "button",
-            title: "Add attachment",
-            onclick: move |_| open.set(!open()),
-            Icon { name: IconName::Plus, size: 20 }
+        Press {
+            class: "round-btn ghost attach-btn".to_owned(),
+            label: "Add attachment".to_owned(),
+            on_tap: move |_| open.set(!open()),
+            on_long: move |_| {
+                open.set(false);
+                app.write().recent_media = Some(Vec::new());
+                bridge::send_body(ClientBody::ListRecentMedia);
+            },
+            Icon { name: IconName::Plus, size: 22 }
+        }
+        if let Some(items) = recent {
+            RecentMediaRow { app, items }
         }
         if open() {
             Popover { anchor: PopAnchor::AboveDock, on_close: move |_| open.set(false),

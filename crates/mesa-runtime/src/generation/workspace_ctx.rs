@@ -81,6 +81,7 @@ pub fn render_workspace_block(
     } else {
         push_bounded(&mut out, &ctx.top_level, MAX_TOP_LEVEL);
     }
+    out.push_str(WORKSPACE_RULES);
     if pilot_enabled || github_connected {
         out.push('\n');
         out.push_str(crate::pilot::ci_tools::PILOT_CONTRACT);
@@ -88,6 +89,14 @@ pub fn render_workspace_block(
     }
     out
 }
+
+/// How to use the snapshot: answer from it first, stay in the project and
+/// only touch the attachments of the current message.
+const WORKSPACE_RULES: &str = "\nAnswer questions about the project itself (name, \
+remote, branch) from these details before running tools. Stay inside the working \
+directory. Attachments are only the files listed with the user's current message; \
+never browse `.mesa/`. If the listing is empty, the code has not been downloaded \
+yet: say so and suggest Get code in the Files tab instead of searching elsewhere.\n";
 
 /// Append one `Label: value` line, skipping absent values.
 fn push_field(out: &mut String, label: &str, value: &str) {
@@ -254,6 +263,7 @@ fn host_top_level(workspace: &Path, root_path: &str) -> Vec<String> {
     let mut names: Vec<String> = entries
         .flatten()
         .filter_map(|entry| entry.file_name().into_string().ok())
+        .filter(|name| name != ".mesa")
         .collect();
     names.sort();
     names
@@ -318,7 +328,7 @@ fn push_section_line(sections: &mut GuestSections, current: Option<&str>, line: 
         }
     } else if current == Some(STATUS_MARKER) {
         sections.status_short.push(line.to_owned());
-    } else if current == Some(TOP_MARKER) {
+    } else if current == Some(TOP_MARKER) && line.trim() != ".mesa" {
         sections.top_level.push(line.to_owned());
     }
 }

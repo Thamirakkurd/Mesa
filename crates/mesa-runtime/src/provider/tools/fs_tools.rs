@@ -24,6 +24,9 @@ pub(super) fn tool_list_dir(call: &ParsedToolCall, workspace: &ToolWorkspace) ->
             Err(reason) => return err(call, format!("cannot list '{rel}': {reason}")),
         };
         let name = entry.file_name().to_string_lossy().into_owned();
+        if name == ".mesa" {
+            continue;
+        }
         if entry.path().is_dir() {
             lines.push(format!("{name}/"));
         } else {

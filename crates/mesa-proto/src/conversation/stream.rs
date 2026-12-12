@@ -236,6 +236,17 @@ pub struct AttachmentSummary {
     pub thumbnail: String,
 }
 
+/// One photo or video offered by the long-press pop-up.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecentMediaItem {
+    /// `content://` URI handed back in [`crate::ClientBody::AttachRecentMedia`].
+    pub uri: String,
+    pub video: bool,
+    pub duration_ms: u64,
+    /// Small base64 JPEG preview.
+    pub thumbnail: String,
+}
+
 /// One GitHub Actions workflow run shown in the CI sheet.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CiRun {

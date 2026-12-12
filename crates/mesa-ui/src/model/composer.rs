@@ -5,7 +5,26 @@ use super::*;
 impl AppModel {
     /// Drop submitted attachment chips locally the moment a turn is sent.
     pub fn clear_submitted_attachments(&mut self, ids: &[String]) {
+        for row in self.attachments.iter().filter(|row| ids.contains(&row.id)) {
+            if !row.thumbnail.is_empty() {
+                self.sent_thumbs
+                    .insert(row.name.clone(), row.thumbnail.clone());
+            }
+        }
         self.attachments.retain(|row| !ids.contains(&row.id));
+    }
+
+    /// Host answer for the long-press pop-up; a refusal falls back to the
+    /// system picker so the gesture still gets the user a photo.
+    pub fn apply_recent_media(&mut self, items: Vec<mesa_proto::RecentMediaItem>, denied: bool) {
+        if denied {
+            self.recent_media = None;
+            crate::bridge::send_body(mesa_proto::ClientBody::PickMedia);
+            return;
+        }
+        if self.recent_media.is_some() {
+            self.recent_media = Some(items);
+        }
     }
 
     /// Clear the composer draft. Called only by the explicit

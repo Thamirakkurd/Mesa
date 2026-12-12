@@ -147,14 +147,48 @@ pub struct Nav {
     pub action: Signal<Option<ActionTarget>>,
     /// Message whose Summary sheet is open (`Overlay::Steps`).
     pub steps: Signal<Option<String>>,
+    /// Tabs visited before the current one, newest last (Android Back).
+    pub history: Signal<Vec<View>>,
+    /// The tab the current one was entered from (slide direction).
+    pub from: Signal<View>,
 }
 
 impl Nav {
     /// Switch tab, remember it, and list the project root the first time
     /// the Files tab opens for the active project.
     pub fn select(self, app: Signal<AppModel>, next: View) {
+        let current = *self.view.peek();
+        if current != next {
+            let mut history = self.history;
+            let mut list = history.write();
+            list.retain(|seen| *seen != next);
+            list.push(current);
+            let excess = list.len().saturating_sub(6);
+            list.drain(..excess);
+        }
+        self.go(app, next);
+    }
+
+    /// Android Back across tabs: return to the tab this one was opened
+    /// from; `false` when there is none.
+    pub fn back_tab(self, app: Signal<AppModel>) -> bool {
+        let mut history = self.history;
+        let previous = history.write().pop();
+        match previous {
+            Some(previous) if previous != *self.view.peek() => {
+                self.go(app, previous);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Show `next` without touching the Back history.
+    fn go(self, app: Signal<AppModel>, next: View) {
         let mut view = self.view;
         let mut popup = self.popup;
+        let mut from = self.from;
+        from.set(*view.peek());
         bridge::save_view_pref(next.as_pref());
         view.set(next);
         popup.set(Popup::None);

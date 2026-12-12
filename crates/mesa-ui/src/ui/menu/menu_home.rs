@@ -6,16 +6,15 @@
 
 use dioxus::prelude::*;
 use js_sys::Date;
-use mesa_proto::{ClientBody, SessionSummary, UpdateStage};
+use mesa_proto::{ClientBody, SessionSummary};
 
 use crate::bridge;
 use crate::model::AppModel;
 use crate::ui::kit::icons::{Icon, IconName};
-use crate::ui::kit::parts::{Group, IconRow, RowEnd};
+use crate::ui::kit::parts::{Group, IconRow, RowEnd, SwitchRow};
 use crate::ui::kit::pattern::Pattern;
 use crate::ui::kit::{ListRow, Press};
 use crate::ui::menu::settings::SettingsPageBody;
-use crate::ui::menu::telemetry::BUILD_SHA;
 use crate::ui::shell::nav::{ActionTarget, MenuRoute, Nav, SettingsPage, View};
 use crate::ui::shell::overlay::Overlay;
 
@@ -38,7 +37,7 @@ pub fn MenuTab(app: Signal<AppModel>, overlay: Signal<Overlay>) -> Element {
         div { key: "{key}", class: "menu-page",
             match top {
                 MenuRoute::Home => rsx! { MenuHome { app, overlay } },
-                MenuRoute::Settings => rsx! { SettingsList {} },
+                MenuRoute::Settings => rsx! { SettingsList { overlay } },
                 MenuRoute::Page(page) => rsx! { SettingsPageBody { app, overlay, page } },
             }
         }
@@ -138,15 +137,16 @@ fn clock() -> (u64, i64) {
 
 #[component]
 fn MenuHome(app: Signal<AppModel>, overlay: Signal<Overlay>) -> Element {
-    let daemon_sha = app.read().daemon_sha.clone();
+    let version = app.read().update.current_version_name.clone();
+    let version = version.split('-').next().unwrap_or("").to_owned();
     rsx! {
         div { class: "page",
             MenuSearch { app }
-            ToolsGroup { overlay }
             ProjectsGroup { app, overlay }
             RecentsGroup { app }
-            FooterGroup { app, overlay }
-            div { class: "menu-version", "ui {BUILD_SHA} · daemon {daemon_sha}" }
+            div { class: "section-label", "Tools" }
+            ToolsGroup { overlay }
+            div { class: "menu-version", "Mesa {version}" }
         }
     }
 }
@@ -170,6 +170,7 @@ fn ProjectsGroup(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Element
     let general_active = active_project.is_none();
     rsx! {
         div { class: "section-label", "Projects" }
+        div { class: "projects-row",
         ProjectCard {
             name: "General".to_owned(),
             branch: String::new(),
@@ -202,12 +203,13 @@ fn ProjectsGroup(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Element
                 }
             }
         }
-        Group {
-            IconRow {
-                icon: IconName::Plus,
-                label: "New project".to_owned(),
-                on_tap: move |_| overlay.set(Overlay::NewProject),
-            }
+        button {
+            class: "project-card project-new",
+            r#type: "button",
+            onclick: move |_| overlay.set(Overlay::NewProject),
+            Icon { name: IconName::Plus, size: 22 }
+            span { "New project" }
+        }
         }
     }
 }
@@ -361,65 +363,15 @@ fn ToolsGroup(overlay: Signal<Overlay>) -> Element {
     }
 }
 
-/// Settings, Updates and Diagnostics as three icon buttons at the bottom.
-#[component]
-fn FooterGroup(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Element {
-    let nav = use_context::<Nav>();
-    let has_update = matches!(
-        app.read().update.stage,
-        UpdateStage::Available | UpdateStage::Ready
-    );
-    rsx! {
-        div { class: "menu-foot",
-            FootButton {
-                icon: IconName::Settings,
-                label: "Settings".to_owned(),
-                dot: false,
-                on_tap: move |_| {
-                    let mut route = nav.route;
-                    route.write().push(MenuRoute::Settings);
-                },
-            }
-            FootButton {
-                icon: IconName::Download,
-                label: "Updates".to_owned(),
-                dot: has_update,
-                on_tap: move |_| nav.open_settings(app, SettingsPage::Updates),
-            }
-            FootButton {
-                icon: IconName::Alert,
-                label: "Diagnostics".to_owned(),
-                dot: false,
-                on_tap: move |_| overlay.set(Overlay::Diagnostics),
-            }
-        }
-    }
-}
+/// localStorage key for the developer switch at the end of Settings.
+const DEV_PREF: &str = "mesa.developer";
 
-/// One of the three buttons in the Menu footer; `dot` marks news.
+/// Settings list: one row per page, then the developer switch; Diagnostics
+/// shows only while that switch is on.
 #[component]
-fn FootButton(icon: IconName, label: String, dot: bool, on_tap: EventHandler<()>) -> Element {
-    rsx! {
-        button {
-            class: "menu-foot-btn",
-            r#type: "button",
-            title: "{label}",
-            onclick: move |_| on_tap.call(()),
-            span { class: "menu-foot-icon",
-                Icon { name: icon, size: 22 }
-                if dot {
-                    span { class: "menu-foot-dot" }
-                }
-            }
-            span { class: "menu-foot-label", "{label}" }
-        }
-    }
-}
-
-/// Settings list: one row per page.
-#[component]
-fn SettingsList() -> Element {
+fn SettingsList(mut overlay: Signal<Overlay>) -> Element {
     let nav = use_context::<Nav>();
+    let mut developer = use_signal(|| bridge::pref(DEV_PREF).as_deref() == Some("1"));
     rsx! {
         div { class: "page",
             div { class: "group flat",
@@ -437,6 +389,27 @@ fn SettingsList() -> Element {
                             route.write().push(MenuRoute::Page(page));
                         },
                         on_long: move |_| {},
+                    }
+                }
+            }
+            div { class: "section-label", "Developer" }
+            Group {
+                SwitchRow {
+                    label: "Developer tools".to_owned(),
+                    sub: "Diagnostics and device tests".to_owned(),
+                    on: developer(),
+                    on_toggle: move |_| {
+                        let value = !developer();
+                        developer.set(value);
+                        bridge::set_pref(DEV_PREF, if value { "1" } else { "0" });
+                    },
+                }
+                if developer() {
+                    IconRow {
+                        icon: IconName::Alert,
+                        label: "Diagnostics".to_owned(),
+                        end: RowEnd::Chevron,
+                        on_tap: move |_| overlay.set(Overlay::Diagnostics),
                     }
                 }
             }

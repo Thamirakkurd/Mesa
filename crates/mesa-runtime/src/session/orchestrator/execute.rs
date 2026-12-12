@@ -172,11 +172,11 @@ impl Session {
             Some(project) => git.workspace().join(project),
             None => ensure_scratch_repo(&launcher, git.workspace()).await?,
         };
+        if !text_only && !has_project_files(&repo_dir) {
+            return Err(NOT_DOWNLOADED);
+        }
         if !text_only && !repo_dir.join(".git").is_dir() {
-            return Err(
-                "The active project is not a Git repository — run `git init` in \
-                        it (or clone a repo) so Orchestrator can use worktrees, then resend.",
-            );
+            return Err(NOT_A_REPO);
         }
         Ok(RunPreflight {
             launcher,
@@ -1183,6 +1183,23 @@ impl Session {
         self.emit(DaemonBody::SectionedRunUpdated(run.clone()))
             .await;
     }
+}
+
+/// Shown when a project folder holds no code yet; the UI offers Get code.
+pub(crate) const NOT_DOWNLOADED: &str =
+    "This project's code isn't downloaded yet. Get it with Get code, then send again.";
+
+/// Shown when a project has files but no Git; the UI offers to make it one.
+pub(crate) const NOT_A_REPO: &str =
+    "This project isn't a Git repository yet. Making it one lets every step be undone.";
+
+/// True when `dir` holds anything besides Mesa's own hidden `.mesa` folder.
+fn has_project_files(dir: &std::path::Path) -> bool {
+    std::fs::read_dir(dir).is_ok_and(|entries| {
+        entries
+            .flatten()
+            .any(|entry| entry.file_name() != ".mesa")
+    })
 }
 
 /// Hidden folder under the workspace used when a run has no project.

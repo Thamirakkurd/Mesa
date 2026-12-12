@@ -23,7 +23,7 @@ pub use video::{
 /// Hard cap for one staged attachment (100 MiB).
 pub const MAX_ATTACHMENT_BYTES: u64 = 100 * 1024 * 1024;
 
-const THUMBNAIL_WIDTH: u32 = 96;
+const THUMBNAIL_WIDTH: u32 = 320;
 const THUMBNAIL_QUALITY: u8 = 65;
 const NAME_MAX_CHARS: usize = 96;
 
@@ -39,7 +39,7 @@ pub struct StagedAttachment {
     pub guest_path: String,
     /// Daemon-visible path of the staged copy.
     pub local_path: String,
-    /// Base64 JPEG (at most 96px wide); empty when no thumbnail was possible.
+    /// Base64 JPEG (at most 320px wide); empty when no thumbnail was possible.
     pub thumbnail: String,
     pub kind: AttachmentKind,
 }
@@ -194,6 +194,27 @@ pub fn attachments_dir(data_dir: &Path, project_dir: Option<&Path>) -> PathBuf {
         log::debug!("cannot create {}: {err}", dir.display());
     }
     dir
+}
+
+/// Workspace-relative path of a staged copy: `.mesa/attachments/<chat>/<file>`
+/// for per-chat folders, `.mesa/attachments/<file>` for older flat copies.
+pub fn attachment_relative(local_path: &str) -> String {
+    let path = Path::new(local_path);
+    let file = path
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
+    let parent = path
+        .parent()
+        .and_then(Path::file_name)
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    if parent.is_empty() || parent == "attachments" {
+        format!(".mesa/attachments/{file}")
+    } else {
+        format!(".mesa/attachments/{parent}/{file}")
+    }
 }
 
 fn too_large() -> String {
@@ -465,5 +486,17 @@ mod tests {
         .expect("staged");
         assert_eq!(staged.kind, AttachmentKind::Screenshot);
         assert!(staged.thumbnail.starts_with("/9j/"));
+    }
+
+    #[test]
+    fn attachment_paths_keep_the_chat_folder() {
+        assert_eq!(
+            super::attachment_relative("/data/w/p/.mesa/attachments/s-1/att-x.png"),
+            ".mesa/attachments/s-1/att-x.png"
+        );
+        assert_eq!(
+            super::attachment_relative("/data/w/p/.mesa/attachments/att-x.png"),
+            ".mesa/attachments/att-x.png"
+        );
     }
 }

@@ -106,7 +106,7 @@ impl Session {
     }
 
     /// The persisted active session id, or `None` if the read failed.
-    async fn load_active_session_id(&self) -> Option<Option<String>> {
+    pub(super) async fn load_active_session_id(&self) -> Option<Option<String>> {
         let (reply, receiver) = oneshot::channel();
         self.conv(ConvCmd::GetActiveSession { reply });
         match receiver.await {
@@ -295,7 +295,9 @@ impl Session {
             command @ (ClientBody::PickMedia
             | ClientBody::PickFile
             | ClientBody::RemoveAttachment { .. }
-            | ClientBody::CaptureScreenAttachment) => self.on_attachment_command(command).await,
+            | ClientBody::CaptureScreenAttachment
+            | ClientBody::ListRecentMedia
+            | ClientBody::AttachRecentMedia { .. }) => self.on_attachment_command(command).await,
             command @ (ClientBody::WatchCi { .. } | ClientBody::CheckCi) => {
                 self.on_ci_command(command).await
             }
@@ -463,6 +465,12 @@ impl Session {
                 self.emit_active_session_patch().await;
             }
             ClientBody::SelectSession { session_id } => {
+                // Staged chips belong to the chat they were picked in.
+                self.draft_key = new_id("draft");
+                if !self.attachments.is_empty() {
+                    self.attachments.clear();
+                    self.emit_attachments().await;
+                }
                 self.select_session(session_id);
                 self.emit_active_session_patch().await;
             }

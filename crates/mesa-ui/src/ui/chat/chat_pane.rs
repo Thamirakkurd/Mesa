@@ -13,7 +13,6 @@ use crate::ui::chat::message::MessageRow;
 use crate::ui::chat::orchestrator_run::OrchestratorRunRow;
 use crate::ui::chat::table_run::TableRunRow;
 use crate::ui::kit::icons::{Icon, IconName};
-use crate::ui::kit::pattern::Pattern;
 use crate::ui::shell::nav::{Nav, Popup, SettingsPage};
 use crate::ui::shell::overlay::Overlay;
 
@@ -238,7 +237,7 @@ fn ChatItemRow(
             MessageRow { app, stream, view: *view, overlay, checkpoint, is_last }
         },
         ChatItem::Run(run) => rsx! {
-            OrchestratorRunRow { run, stream }
+            OrchestratorRunRow { app, run, stream, overlay }
         },
         ChatItem::Table(run) => rsx! {
             TableRunRow { app, run }
@@ -256,18 +255,27 @@ fn greeting(hour: u32) -> &'static str {
     }
 }
 
-/// Centred mark and greeting; one pill when no provider can answer yet.
+/// A new chat: a big left-aligned greeting with the project chip, and the
+/// two latest chats of this project above the composer.
 #[component]
 fn EmptyState(keyed: bool, app: Signal<AppModel>) -> Element {
     let nav = use_context::<Nav>();
     let hello = greeting(Date::new_0().get_hours());
+    let (first, second) = hello.split_once(", ").unwrap_or((hello, ""));
     let project = app.read().active_project_name();
+    let mut recent = app.read().visible_sessions();
+    recent.sort_by(|a, b| b.updated_at_ms.cmp(&a.updated_at_ms));
+    recent.truncate(2);
     rsx! {
         div { class: "empty-state",
-            span { class: "empty-mark", Icon { name: IconName::Mark, size: 40 } }
-            div { class: "empty-greeting", "{hello}" }
-            div { class: "empty-art",
-                Pattern { seed: "mesa-empty-chat".to_owned() }
+            h1 { class: "empty-greeting",
+                if second.is_empty() {
+                    "{first}"
+                } else {
+                    "{first},"
+                    br {}
+                    "{second}"
+                }
             }
             button {
                 class: "tag project-chip",
@@ -286,6 +294,34 @@ fn EmptyState(keyed: bool, app: Signal<AppModel>) -> Element {
                     r#type: "button",
                     onclick: move |_| nav.open_settings(app, SettingsPage::Providers),
                     "Add an API key"
+                }
+            }
+            if !recent.is_empty() {
+                div { class: "pickup",
+                    div { class: "pickup-label", "Pick up again" }
+                    div { class: "pickup-cards",
+                        for (index, session) in recent.into_iter().enumerate() {
+                            {
+                                let id = session.id.clone();
+                                let class = if index == 0 {
+                                    "pickup-card tone-sage"
+                                } else {
+                                    "pickup-card tone-clay"
+                                };
+                                rsx! {
+                                    button {
+                                        key: "{session.id}",
+                                        class,
+                                        r#type: "button",
+                                        onclick: move |_| bridge::send_body(ClientBody::SelectSession {
+                                            session_id: id.clone(),
+                                        }),
+                                        span { class: "pickup-title", "{session.title}" }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
