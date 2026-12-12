@@ -243,7 +243,10 @@ fn toast_scope(scope: &str) -> bool {
 
 /// Whether the sheet for this scope is open and already prints the notice.
 fn shown_inline(scope: &str, overlay: Overlay) -> bool {
-    matches!((scope, overlay), ("table" | "sections", Overlay::ModelPicker))
+    matches!(
+        (scope, overlay),
+        ("table" | "sections", Overlay::ModelPicker)
+    )
 }
 
 /// Routes `AppModel.notice` to a toast. Success notices fade after

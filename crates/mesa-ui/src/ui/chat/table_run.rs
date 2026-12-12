@@ -7,8 +7,7 @@
 
 use dioxus::prelude::*;
 use mesa_proto::{
-    ClientBody, TableHandoff, TableHandoffTarget, TableRunStatus, TableRunSummary,
-    TableSeatSummary,
+    ClientBody, TableHandoff, TableHandoffTarget, TableRunStatus, TableRunSummary, TableSeatSummary,
 };
 
 use crate::bridge;

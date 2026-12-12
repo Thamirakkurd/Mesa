@@ -154,7 +154,11 @@ pub fn OrchestratorBody(app: Signal<AppModel>, mut page: Signal<Page>) -> Elemen
 }
 
 /// One row per role the pipeline uses; each opens the role page.
-fn role_rows(app: Signal<AppModel>, mut page: Signal<Page>, settings: &SectionedSettings) -> Element {
+fn role_rows(
+    app: Signal<AppModel>,
+    mut page: Signal<Page>,
+    settings: &SectionedSettings,
+) -> Element {
     let roles = active_roles(settings);
     let labels: Vec<(Role, String)> = roles
         .into_iter()

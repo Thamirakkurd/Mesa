@@ -140,7 +140,12 @@ mod tests {
     fn short_list_puts_the_selected_row_first_and_caps_the_list() {
         let groups = vec![PickGroup {
             label: "Anthropic".to_owned(),
-            rows: vec![row("a", false), row("b", false), row("c", true), row("d", false)],
+            rows: vec![
+                row("a", false),
+                row("b", false),
+                row("c", true),
+                row("d", false),
+            ],
         }];
         let list = short_list(groups, 3);
         let slugs: Vec<&str> = list.iter().map(|row| row.slug.as_str()).collect();
