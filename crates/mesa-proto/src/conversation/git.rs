@@ -18,16 +18,27 @@ pub enum GitOp {
     Fetch,
     Pull,
     Push,
-    Commit { message: String },
-    Clone { url: String },
+    Commit {
+        message: String,
+    },
+    Clone {
+        url: String,
+    },
     /// Create an empty repository with one empty commit when none exists.
     Init,
     /// Stage everything (new files included) and commit it.
-    CommitAll { message: String },
+    CommitAll {
+        message: String,
+    },
     /// Stage everything, commit, then push the current branch.
-    CommitPush { message: String },
+    CommitPush {
+        message: String,
+    },
     /// Annotated tag on HEAD, then push that tag.
-    Tag { name: String, message: String },
+    Tag {
+        name: String,
+        message: String,
+    },
     /// Latest tags and the commits since the newest one.
     Tags,
 }

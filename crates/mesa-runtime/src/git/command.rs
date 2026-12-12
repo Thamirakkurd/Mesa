@@ -46,8 +46,10 @@ fn git_argv(op: &GitOp) -> String {
         GitOp::Commit { message } => format!("git commit -am {}", shell_quote(message)),
         // Full clone: complete history and the repository's current branch.
         GitOp::Clone { url } => format!("git clone {} .", shell_quote(url)),
-        GitOp::Init => "[ -d .git ] || { git init -q -b main && git commit -q --allow-empty -m init; }"
-            .to_owned(),
+        GitOp::Init => {
+            "[ -d .git ] || { git init -q -b main && git commit -q --allow-empty -m init; }"
+                .to_owned()
+        }
         GitOp::CommitAll { message } => {
             format!("git add -A && git commit -m {}", shell_quote(message))
         }
