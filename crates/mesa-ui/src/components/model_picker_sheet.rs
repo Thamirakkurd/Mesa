@@ -424,7 +424,7 @@ fn EffortSlider(
                                     );
                                 }
                             },
-                            "{if active { "●" } else { "○" }}"
+                            {if active { "●" } else { "○" }}
                         }
                     }
                 }
