@@ -74,7 +74,11 @@ fn DockSessionCard(
         (
             model.running_session_ids(),
             model.unread_session_ids.clone(),
-            model.visible_sessions().into_iter().take(6).collect::<Vec<_>>(),
+            model
+                .visible_sessions()
+                .into_iter()
+                .take(6)
+                .collect::<Vec<_>>(),
             model.active_session_id.clone(),
         )
     };

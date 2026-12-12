@@ -59,7 +59,10 @@ fn render_markdown(src: &str) -> String {
                 ]
             }
             Event::End(TagEnd::CodeBlock) => {
-                vec![Event::End(TagEnd::CodeBlock), Event::Html("</div></div>".into())]
+                vec![
+                    Event::End(TagEnd::CodeBlock),
+                    Event::Html("</div></div>".into()),
+                ]
             }
             Event::Start(Tag::Table(..)) => {
                 vec![Event::Html("<div class=\"table-wrap\">".into()), event]

@@ -264,9 +264,7 @@ fn AssistantBody(view: MessageView, mut overlay: Signal<Overlay>, is_last: bool)
         .tool_trace
         .iter()
         .filter(|call| crate::chat::timeline::is_visual_tool(&call.name))
-        .flat_map(|call| {
-            crate::chat::timeline::image_refs(call.result.as_deref().unwrap_or(""))
-        })
+        .flat_map(|call| crate::chat::timeline::image_refs(call.result.as_deref().unwrap_or("")))
         .collect::<Vec<_>>();
     let preview_host = preview_host_for(&view.msg.content);
     rsx! {
@@ -569,7 +567,10 @@ fn CheckpointBar(
 
 /// Render the live tail: escaped prose plus an open fence with header.
 pub(crate) fn render_tail(tail: crate::chat::TailView) -> Element {
-    let crate::chat::TailView { prose_html, open_fence } = tail;
+    let crate::chat::TailView {
+        prose_html,
+        open_fence,
+    } = tail;
     rsx! {
         if !prose_html.is_empty() {
             div { dangerous_inner_html: "{prose_html}" }

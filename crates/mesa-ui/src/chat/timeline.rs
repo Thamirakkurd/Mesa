@@ -163,7 +163,13 @@ pub fn build_timeline(view: &crate::app_model::MessageView) -> Timeline {
 /// pilot capture first, then a running tool, then harness thinking,
 /// then plain generation.
 fn active_label(view: &crate::app_model::MessageView) -> String {
-    if let Some(call) = view.msg.tool_trace.iter().rev().find(|c| c.result.is_none()) {
+    if let Some(call) = view
+        .msg
+        .tool_trace
+        .iter()
+        .rev()
+        .find(|c| c.result.is_none())
+    {
         if is_burst_call(&call.name) {
             return "Capturing burst".to_owned();
         }
@@ -174,7 +180,13 @@ fn active_label(view: &crate::app_model::MessageView) -> String {
     }
     // Harness turns narrate in thinking lines; the newest activity line
     // (or plain reasoning) names the wait.
-    if let Some(line) = view.msg.thinking.lines().rev().find(|l| !l.trim().is_empty()) {
+    if let Some(line) = view
+        .msg
+        .thinking
+        .lines()
+        .rev()
+        .find(|l| !l.trim().is_empty())
+    {
         let trimmed = line.trim();
         if let Some(rest) = trimmed.strip_prefix('▸') {
             let rest = rest.trim();
@@ -402,8 +414,11 @@ pub fn image_refs(text: &str) -> Vec<String> {
         c.is_whitespace()
             || c == '"'
             || c == '\''
-            || c == '(' || c == ')'
-            || c == ',' || c == '[' || c == ']'
+            || c == '('
+            || c == ')'
+            || c == ','
+            || c == '['
+            || c == ']'
     };
     for token in text.split(is_break) {
         let token = token.trim();
@@ -481,7 +496,12 @@ mod tests {
         assert_eq!(tl.steps.len(), 3, "{tl:?}");
         assert!(matches!(tl.steps[0], TimelineStep::Thinking { .. }));
         match &tl.steps[1] {
-            TimelineStep::Tool { title, request, response, .. } => {
+            TimelineStep::Tool {
+                title,
+                request,
+                response,
+                ..
+            } => {
                 assert_eq!(title, "Read file");
                 assert!(request.contains("src/main.rs"), "{request}");
                 assert_eq!(response, "42 lines");
@@ -512,7 +532,11 @@ mod tests {
             "Final.",
             vec![
                 call("read_file", "{\"path\":\"a.rs\"}", Some("ok a")),
-                call("run_command", "{\"command\":\"cargo test\"}", Some("passed")),
+                call(
+                    "run_command",
+                    "{\"command\":\"cargo test\"}",
+                    Some("passed"),
+                ),
             ],
         );
         let tl = build_timeline(&v);
@@ -523,7 +547,9 @@ mod tests {
             other => panic!("{other:?}"),
         }
         match &tl.steps[2] {
-            TimelineStep::Tool { title, description, .. } => {
+            TimelineStep::Tool {
+                title, description, ..
+            } => {
                 assert_eq!(title, "Run command");
                 assert_eq!(description, "Run `cargo test`");
             }

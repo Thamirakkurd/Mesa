@@ -12,8 +12,8 @@ use std::collections::HashMap;
 
 use dioxus::prelude::*;
 use mesa_proto::{
-    format_usd, resolve_grouped_slug, ClientBody, HarnessId, OrchestratorPipeline,
-    TableSeatRef, ThinkingLevel, TABLE_MAX_SEATS, TABLE_MIN_SEATS,
+    format_usd, resolve_grouped_slug, ClientBody, HarnessId, OrchestratorPipeline, TableSeatRef,
+    ThinkingLevel, TABLE_MAX_SEATS, TABLE_MIN_SEATS,
 };
 
 use crate::app_model::{AppModel, ComposerMode};
@@ -686,7 +686,11 @@ fn harness_variant_slug(
     let grouped = state.grouped_harness_models(id);
     drop(state);
     for entry in &grouped {
-        if entry.variants.iter().any(|variant| variant.slug == model_id) {
+        if entry
+            .variants
+            .iter()
+            .any(|variant| variant.slug == model_id)
+        {
             return Some(resolve_grouped_slug(entry, level));
         }
     }
@@ -901,10 +905,12 @@ fn seat_value(seat: &TableSeatRef) -> String {
 }
 
 fn seat_from_value(value: &str) -> Option<TableSeatRef> {
-    value.split_once("::").map(|(provider_id, model_id)| TableSeatRef {
-        provider_id: provider_id.to_owned(),
-        model_id: model_id.to_owned(),
-    })
+    value
+        .split_once("::")
+        .map(|(provider_id, model_id)| TableSeatRef {
+            provider_id: provider_id.to_owned(),
+            model_id: model_id.to_owned(),
+        })
 }
 
 fn seat_label(options: &[(String, String)], seat: &TableSeatRef) -> String {

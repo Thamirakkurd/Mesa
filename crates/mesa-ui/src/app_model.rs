@@ -1457,9 +1457,9 @@ impl AppModel {
 
     /// Prune unread marks for sessions that no longer exist.
     pub fn prune_unread_sessions(&mut self) {
-        let known: HashSet<&str> =
-            self.sessions.iter().map(|row| row.id.as_str()).collect();
-        self.unread_session_ids.retain(|id| known.contains(id.as_str()));
+        let known: HashSet<&str> = self.sessions.iter().map(|row| row.id.as_str()).collect();
+        self.unread_session_ids
+            .retain(|id| known.contains(id.as_str()));
     }
 
     /// API providers first, then every installed hosted CLI harness.

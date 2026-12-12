@@ -74,9 +74,12 @@ pub fn project_rows<'a>(
         })
         .collect();
     rows.sort_by(|a, b| {
-        b.last_active_ms
-            .cmp(&a.last_active_ms)
-            .then_with(|| a.project.name.to_lowercase().cmp(&b.project.name.to_lowercase()))
+        b.last_active_ms.cmp(&a.last_active_ms).then_with(|| {
+            a.project
+                .name
+                .to_lowercase()
+                .cmp(&b.project.name.to_lowercase())
+        })
     });
     rows
 }
@@ -473,7 +476,11 @@ fn ProjectSettingsBody(
         .find(|p| p.id == project_id)
         .cloned();
     let is_active = snapshot.active_project_id.as_deref() == Some(project_id.as_str());
-    let git = if is_active { snapshot.git.clone() } else { None };
+    let git = if is_active {
+        snapshot.git.clone()
+    } else {
+        None
+    };
     drop(snapshot);
 
     let Some(project) = project else {
@@ -572,12 +579,7 @@ fn ProjectSettingsBody(
 
 /// One git op button: disables itself while its command is in flight.
 #[component]
-fn GitOpRow(
-    pid: String,
-    label: &'static str,
-    op: GitOp,
-    busy: Signal<bool>,
-) -> Element {
+fn GitOpRow(pid: String, label: &'static str, op: GitOp, busy: Signal<bool>) -> Element {
     rsx! {
         button {
             class: "row-btn press",
@@ -697,7 +699,10 @@ mod tests {
         assert_eq!(relative_time(0, 100_000), "—");
         assert_eq!(relative_time(99_000, 100_000), "now");
         assert_eq!(relative_time(40_000, 100_000), "1m");
-        assert_eq!(relative_time(100_000 - 7_200_000, 100_000 + 7_200_000), "2h");
+        assert_eq!(
+            relative_time(100_000 - 7_200_000, 100_000 + 7_200_000),
+            "2h"
+        );
         assert_eq!(relative_time(0, 0), "—");
     }
 }

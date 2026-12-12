@@ -7,9 +7,7 @@
 //! jumps to the result via view or overlay.
 
 use dioxus::prelude::*;
-use mesa_proto::{
-    SectionedRunStatus, ShizukuState, TableRunStatus, UpdateStage,
-};
+use mesa_proto::{SectionedRunStatus, ShizukuState, TableRunStatus, UpdateStage};
 
 use crate::app_model::AppModel;
 use crate::components::header::View;
