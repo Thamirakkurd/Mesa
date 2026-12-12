@@ -6,9 +6,8 @@
 //! swaps the pane to [`crate::ui::files::code_view::CodeView`].
 
 use dioxus::prelude::*;
-use mesa_proto::{ClientBody, FileEntry};
+use mesa_proto::FileEntry;
 
-use crate::bridge;
 use crate::format::format_size;
 use crate::model::AppModel;
 use crate::ui::files::code_view::CodeView;
