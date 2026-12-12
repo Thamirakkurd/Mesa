@@ -10,13 +10,14 @@ use std::process::{ExitStatus, Stdio};
 use std::time::Duration;
 
 use mesa_proto::{HarnessId, MessageStatus, AUTH_REQUIRED_PREFIX};
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
-use tokio::process::{Child, ChildStderr, ChildStdout, Command};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command};
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 
 use super::ansi::strip_ansi;
+use super::control::{decision_frame, error_frame, parse_control_line, ControlLine, PendingTool};
 use super::permissions::{permission_args, PermMode};
 use super::spec::AGY_RESUME_FLAG;
 use super::stream::{
@@ -58,10 +59,61 @@ pub struct HarnessRun {
     pub resume: Option<String>,
     /// Extra guest environment (GitHub credentials) for the CLI process.
     pub extra_env: Vec<(String, String)>,
+    /// Interactive-approval plumbing. Set only for Claude runs that are
+    /// not already auto-approved (`PermMode::Auto` = bypass): the run
+    /// sends each pending prompt here and blocks on the reply channel.
+    /// `None` keeps the legacy headless behaviour (stdin closed), which
+    /// non-Claude harnesses require.
+    pub permission_tx: Option<UnboundedSender<PermissionRequestMsg>>,
+    /// Allowlist scope for this run: the owning chat session id. Session
+    /// prompts keep `message_id` as the prompt's `session_id` (UI queue
+    /// key); orchestrator/table runs use `chat_session_id` for the
+    /// allowlist and `source_label` for the modal header.
+    pub chat_session_id: String,
+    /// Header label, e.g. `"Claude · opus"` or `"Orchestrator · Executor"`.
+    pub source_label: String,
+    /// Plan/read-only runs auto-deny `ExitPlanMode` instead of prompting.
+    pub plan_mode: bool,
 }
 
-/// Claude Code argv: the prompt is always one element, never shell text.
-/// `read_only` (the Orchestrator safety switch) overrides `mode`.
+/// One pending approval handed from a Claude run to the session actor.
+pub struct PermissionRequestMsg {
+    pub pending: PendingTool,
+    /// Turn id; becomes the prompt's `session_id` (UI queue key).
+    pub message_id: String,
+    /// Owning chat session id; scopes the allowlist.
+    pub chat_session_id: String,
+    /// Modal header, e.g. `"Claude · opus"` / `"Orchestrator · Executor"`.
+    pub source_label: String,
+    /// Stage label for orchestrator/table runs, when applicable.
+    pub stage_label: Option<String>,
+    /// Reply channel the run blocks on (kept off `GenEvent` on purpose).
+    pub reply: tokio::sync::oneshot::Sender<PermissionReply>,
+}
+
+/// The session's answer to one [`PermissionRequestMsg`].
+#[derive(Debug, Clone)]
+pub struct PermissionReply {
+    pub decision: mesa_proto::PermissionDecision,
+    pub reason: Option<String>,
+    pub answers: Vec<(String, String)>,
+}
+
+impl Default for PermissionReply {
+    fn default() -> Self {
+        Self {
+            decision: mesa_proto::PermissionDecision::Deny,
+            reason: Some("Denied by user".to_owned()),
+            answers: Vec::new(),
+        }
+    }
+}
+
+/// Claude Code argv. Interactive modes keep stdin open and send the
+/// prompt as a `stream-json` line, so `--permission-prompt-tool stdio`
+/// approvals flow back over the same pipe. `Auto` (`bypassPermissions`),
+/// or any run with no `permission_tx` wired, keeps the legacy `-p` argv
+/// launch so the prompt is never left undelivered to a null stdin.
 pub fn claude_args(
     prompt: &str,
     model: &str,
@@ -69,15 +121,46 @@ pub fn claude_args(
     read_only: bool,
     resume: Option<&str>,
 ) -> Vec<String> {
-    let mut args = vec![
-        "claude".to_owned(),
-        "-p".to_owned(),
-        prompt.to_owned(),
-        "--output-format".to_owned(),
-        "stream-json".to_owned(),
-        "--verbose".to_owned(),
-        "--include-partial-messages".to_owned(),
-    ];
+    let interactive =
+        super::permissions::effective_perm_mode(mode, read_only) != Some(PermMode::Auto);
+    claude_args_inner(prompt, model, mode, read_only, resume, interactive)
+}
+
+/// The one condition that decides interactive stdin for a Claude run:
+/// the argv carries no prompt and stdin must be piped — or the legacy
+/// `-p` argv is used and stdin stays closed. Deriving both decisions
+/// from this single predicate makes the null-stdin-with-no-prompt
+/// mismatch impossible: a non-`Auto` run without `permission_tx` is
+/// not interactive, so neither side picks the interactive form.
+fn claude_interactive(run: &HarnessRun) -> bool {
+    run.id == HarnessId::Claude
+        && run.permission_tx.is_some()
+        && super::permissions::effective_perm_mode(&run.permission_mode, run.read_only)
+            != Some(PermMode::Auto)
+}
+
+fn claude_args_inner(
+    prompt: &str,
+    model: &str,
+    mode: &str,
+    read_only: bool,
+    resume: Option<&str>,
+    interactive: bool,
+) -> Vec<String> {
+    let mut args = vec!["claude".to_owned(), "--print".to_owned()];
+    if interactive {
+        args.push("--input-format".to_owned());
+        args.push("stream-json".to_owned());
+        args.push("--permission-prompt-tool".to_owned());
+        args.push("stdio".to_owned());
+    } else {
+        args.push("-p".to_owned());
+        args.push(prompt.to_owned());
+    }
+    args.push("--output-format".to_owned());
+    args.push("stream-json".to_owned());
+    args.push("--verbose".to_owned());
+    args.push("--include-partial-messages".to_owned());
     push_model(&mut args, model);
     extend_permission_args(&mut args, HarnessId::Claude, mode, read_only);
     if let Some(id) = resume.filter(|id| !id.trim().is_empty()) {
@@ -172,8 +255,9 @@ pub async fn run(run: HarnessRun) {
     };
     let pgid = child.id().unwrap_or(0) as libc::pid_t;
     let stdout = child.stdout.take().expect("piped stdout");
+    let stdin = child.stdin.take();
     let stderr_task = tokio::spawn(read_stderr(child.stderr.take().expect("piped stderr")));
-    let outcome = pump(&run, stdout, &mut child, pgid).await;
+    let outcome = pump(&run, stdout, stdin, &mut child, pgid).await;
     let stderr = timeout(Duration::from_secs(2), stderr_task)
         .await
         .ok()
@@ -183,6 +267,12 @@ pub async fn run(run: HarnessRun) {
 }
 
 fn command(run: &HarnessRun) -> Result<Command, String> {
+    // Explicit Auto (`bypassPermissions`) keeps `IS_SANDBOX=1` exported so
+    // the sandbox guard doesn't refuse bypass mode; interactive modes
+    // never set it (approvals flow over the stdio control channel).
+    let auto_sandbox = run.id == HarnessId::Claude
+        && super::permissions::effective_perm_mode(&run.permission_mode, run.read_only)
+            == Some(PermMode::Auto);
     let args = match run.id {
         HarnessId::Agy => agy_args(
             &run.prompt,
@@ -191,12 +281,13 @@ fn command(run: &HarnessRun) -> Result<Command, String> {
             run.read_only,
             run.resume.as_deref(),
         ),
-        HarnessId::Claude => claude_args(
+        HarnessId::Claude => claude_args_inner(
             &run.prompt,
             &run.model,
             &run.permission_mode,
             run.read_only,
             run.resume.as_deref(),
+            claude_interactive(run),
         ),
         HarnessId::Deepseek => dsh_args(
             &run.prompt,
@@ -218,7 +309,13 @@ fn command(run: &HarnessRun) -> Result<Command, String> {
                 script: exec_script(run.id).to_owned(),
                 args,
             }),
-            extra_env: run.extra_env.clone(),
+            extra_env: {
+                let mut env = run.extra_env.clone();
+                if auto_sandbox {
+                    env.push(("IS_SANDBOX".to_owned(), "1".to_owned()));
+                }
+                env
+            },
         },
     )
     .map_err(|err| err.to_string())?;
@@ -226,7 +323,11 @@ fn command(run: &HarnessRun) -> Result<Command, String> {
     cmd.process_group(0);
     cmd.stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .stdin(Stdio::null());
+        .stdin(if claude_interactive(run) {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        });
     Ok(cmd)
 }
 
@@ -256,9 +357,11 @@ impl Outcome {
 async fn pump(
     run: &HarnessRun,
     stdout: ChildStdout,
+    mut stdin: Option<ChildStdin>,
     child: &mut Child,
     pgid: libc::pid_t,
 ) -> Outcome {
+    send_initial_prompt(run, stdin.as_mut()).await;
     let mut parser: Box<dyn HarnessParser + Send> = match run.id {
         HarnessId::Agy => Box::new(AgyParser::default()),
         HarnessId::Claude => Box::new(ClaudeParser),
@@ -266,36 +369,109 @@ async fn pump(
     };
     let mut lines = BufReader::new(stdout).lines();
     let mut outcome = Outcome::default();
-    loop {
-        let line = tokio::select! {
-            biased;
-            _ = run.token.cancelled() => {
-                stop(pgid, child).await;
+    while let Some(action) = pump_next(run, &mut lines, &mut stdin, child, pgid).await {
+        match action {
+            PumpAction::Cancelled => {
                 outcome.cancelled = true;
                 break;
             }
-            line = lines.next_line() => match line {
-                Ok(Some(line)) => line,
-                Ok(None) => break,
-                Err(_) => break,
-            },
-        };
-        // Keep CLI diagnostics that were not NDJSON so a failed turn can show
-        // the real reason instead of a generic "no result" message.
-        if !line.trim_start().starts_with('{') {
-            push_tail(&mut outcome.stdout_tail, &line);
-        }
-        for event in parser.on_line(&line) {
-            apply_event(run, &mut outcome, event);
+            PumpAction::Closed => break,
+            PumpAction::Line(line) => {
+                let done = pump_line(run, &mut *parser, stdin.as_mut(), &mut outcome, &line).await;
+                if done {
+                    // Claude keeps waiting for more input in stream-json
+                    // mode; closing stdin lets it exit instead of hanging.
+                    drop(stdin.take());
+                }
+            }
         }
     }
-    if !outcome.cancelled {
-        // ECHILD from the Android reaper is fine; the result event decides.
-        let waited = timeout(Duration::from_secs(3), child.wait()).await.ok();
-        outcome.exit = Some(describe_exit(waited));
-        mark_clean_exit_done(run.id, &mut outcome);
-    }
+    finish_pump(run, child, &mut outcome).await;
     outcome
+}
+
+enum PumpAction {
+    Cancelled,
+    Closed,
+    Line(String),
+}
+
+/// Write the interactive prompt as the first NDJSON line on live stdin;
+/// the pipe stays open for the whole turn (closing it cancels pending
+/// prompts). Flushed now; control replies flush per decision.
+async fn send_initial_prompt(run: &HarnessRun, stdin: Option<&mut ChildStdin>) {
+    if let Some(writer) = stdin {
+        let mut line = serde_json::json!({
+            "type": "user",
+            "message": {"role": "user", "content": run.prompt},
+        })
+        .to_string();
+        line.push('\n');
+        let _ = writer.write_all(line.as_bytes()).await;
+        let _ = writer.flush().await;
+    }
+}
+
+/// Read the next stdout line, racing cost-cancellation; on cancel, close
+/// stdin cleanly before killing the group (the session clears this
+/// turn's prompts via `finalize_gen`).
+async fn pump_next(
+    run: &HarnessRun,
+    lines: &mut tokio::io::Lines<BufReader<ChildStdout>>,
+    stdin: &mut Option<ChildStdin>,
+    child: &mut Child,
+    pgid: libc::pid_t,
+) -> Option<PumpAction> {
+    tokio::select! {
+        biased;
+        _ = run.token.cancelled() => {
+            drop(stdin.take());
+            stop(pgid, child).await;
+            Some(PumpAction::Cancelled)
+        }
+        line = lines.next_line() => match line {
+            Ok(Some(line)) => Some(PumpAction::Line(line)),
+            Ok(None) | Err(_) => Some(PumpAction::Closed),
+        },
+    }
+}
+
+/// Fold one stdout line into `outcome`; interactive Claude approvals
+/// ride the same stdout pipe and are consumed before parsing. Returns
+/// true when the line completed the turn (`HarnessEvent::Done`).
+async fn pump_line(
+    run: &HarnessRun,
+    parser: &mut (dyn HarnessParser + Send),
+    stdin: Option<&mut ChildStdin>,
+    outcome: &mut Outcome,
+    line: &str,
+) -> bool {
+    // Keep CLI diagnostics that were not NDJSON so a failed turn can show
+    // the real reason instead of a generic "no result" message.
+    if !line.trim_start().starts_with('{') {
+        push_tail(&mut outcome.stdout_tail, line);
+    }
+    // Interactive Claude approvals ride the same stdout pipe.
+    if pump_control_line(run, stdin, line).await {
+        return false;
+    }
+    let mut saw_done = false;
+    for event in parser.on_line(line) {
+        saw_done |= matches!(event, HarnessEvent::Done);
+        apply_event(run, outcome, event);
+    }
+    saw_done
+}
+
+/// Wait briefly for the child to exit unless cancelled; ECHILD from the
+/// Android reaper is fine — the result event decides success.
+async fn finish_pump(run: &HarnessRun, child: &mut Child, outcome: &mut Outcome) {
+    if outcome.cancelled {
+        return;
+    }
+    let waited = timeout(Duration::from_secs(3), child.wait()).await.ok();
+    outcome.exit = Some(describe_exit(waited));
+    mark_clean_exit_done(run.id, outcome);
 }
 
 /// `dsh --profile headless` streams plain text and may never emit a result
@@ -347,6 +523,130 @@ fn emit(run: &HarnessRun, kind: GenEventKind) {
         message_id: run.message_id.clone(),
         kind,
     });
+}
+
+/// Handle one stdout line as a Claude control line. Returns `true` when
+/// the line was consumed (approval handled / error replied / cancel noted)
+/// so the pump skips the ordinary parser for it.
+async fn pump_control_line(run: &HarnessRun, stdin: Option<&mut ChildStdin>, line: &str) -> bool {
+    if run.id != HarnessId::Claude {
+        return false;
+    }
+    match parse_control_line(line) {
+        ControlLine::CanUseTool(pending) => {
+            handle_can_use_tool(run, stdin, *pending).await;
+            true
+        }
+        ControlLine::Unsupported {
+            request_id,
+            subtype,
+        } => {
+            write_control(stdin, &error_frame(&request_id, &subtype)).await;
+            true
+        }
+        ControlLine::Cancel { request_id } => {
+            cancel_pending(run, &request_id).await;
+            true
+        }
+        ControlLine::NotControl => false,
+    }
+}
+
+/// Write one control frame + newline to Claude's stdin and flush.
+async fn write_control(writer: Option<&mut ChildStdin>, frame: &serde_json::Value) {
+    if let Some(writer) = writer {
+        let mut line = frame.to_string();
+        line.push('\n');
+        let _ = writer.write_all(line.as_bytes()).await;
+        let _ = writer.flush().await;
+    }
+}
+
+/// Block on the session decision for one `can_use_tool` request, then
+/// write the exact reply frame. Plan/read-only `ExitPlanMode` is denied
+/// here without ever prompting. Cancellation of the turn token resolves
+/// as a deny so the pump loop can unwind through its Stop branch.
+async fn handle_can_use_tool(
+    run: &HarnessRun,
+    writer: Option<&mut ChildStdin>,
+    pending: PendingTool,
+) {
+    if run.plan_mode && pending.tool_name == "ExitPlanMode" {
+        write_control(
+            writer,
+            &decision_frame(
+                &pending,
+                mesa_proto::PermissionDecision::Deny,
+                Some("Plan mode: stay in plan mode"),
+                &[],
+            ),
+        )
+        .await;
+        return;
+    }
+    let Some(tx) = run.permission_tx.as_ref() else {
+        write_control(
+            writer,
+            &decision_frame(
+                &pending,
+                mesa_proto::PermissionDecision::Deny,
+                Some("Denied by user"),
+                &[],
+            ),
+        )
+        .await;
+        return;
+    };
+    let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
+    if tx
+        .send(PermissionRequestMsg {
+            pending: pending.clone(),
+            message_id: run.message_id.clone(),
+            chat_session_id: run.chat_session_id.clone(),
+            source_label: run.source_label.clone(),
+            stage_label: (!run.source_label.starts_with("Claude"))
+                .then(|| run.source_label.clone()),
+            reply: reply_tx,
+        })
+        .is_err()
+    {
+        write_control(
+            writer,
+            &decision_frame(
+                &pending,
+                mesa_proto::PermissionDecision::Deny,
+                Some("Denied by user"),
+                &[],
+            ),
+        )
+        .await;
+        return;
+    }
+    let reply = tokio::select! {
+        biased;
+        _ = run.token.cancelled() => PermissionReply::default(),
+        reply = reply_rx => reply.unwrap_or_default(),
+    };
+    write_control(
+        writer,
+        &decision_frame(
+            &pending,
+            reply.decision,
+            reply.reason.as_deref(),
+            &reply.answers,
+        ),
+    )
+    .await;
+}
+
+/// A `control_cancel_request` from Claude means the prompt is gone; the
+/// session drops its pending entry when it sees the matching resolution.
+/// (Handled by emitting nothing here: `handle_can_use_tool`'s receiver
+/// still blocks until the session answers or the turn is stopped, at
+/// which point the deny default unwinds cleanly.)
+#[allow(clippy::unused_async)]
+async fn cancel_pending(run: &HarnessRun, request_id: &str) {
+    let _ = (run, request_id);
 }
 
 async fn stop(pgid: libc::pid_t, child: &mut Child) {
@@ -510,9 +810,12 @@ mod tests {
 
     #[test]
     fn claude_args_add_model_and_resume_only_when_set() {
+        // Interactive (plan): prompt rides stdin, never argv.
         let args = claude_args("hi", "default", "plan", false, None);
         assert_eq!(args[0], "claude");
-        assert_eq!(args[2], "hi");
+        assert!(args.iter().any(|arg| arg == "--input-format"));
+        assert!(args.iter().any(|arg| arg == "--permission-prompt-tool"));
+        assert!(!args.iter().any(|arg| arg == "hi"));
         assert!(!args.iter().any(|arg| arg == "--model"));
         assert!(!args.iter().any(|arg| arg == "--resume"));
         let args = claude_args("hi", "opus", "acceptEdits", false, Some("s-9"));
@@ -520,6 +823,11 @@ mod tests {
         assert!(args.iter().any(|arg| arg == "opus"));
         assert!(args.iter().any(|arg| arg == "--resume"));
         assert!(args.iter().any(|arg| arg == "s-9"));
+        // Explicit Auto (bypassPermissions) keeps the legacy `-p` launch.
+        let args = claude_args("hi", "default", "bypassPermissions", false, None);
+        assert!(args.iter().any(|arg| arg == "-p"));
+        assert!(args.iter().any(|arg| arg == "hi"));
+        assert!(!args.iter().any(|arg| arg == "--input-format"));
     }
 
     #[test]

@@ -75,6 +75,7 @@ impl Session {
             github_username: self.github_username.clone(),
             github_device_flow_available: !crate::github::GITHUB_CLIENT_ID.trim().is_empty(),
             pilot_overlay: self.pilot.overlay,
+            pending_permissions: self.pending_permission_prompts(),
             usage_footer: self.usage_footer,
             quota_settings: self.quota_settings.clone(),
             voice_engine: self.voice.engine.clone(),
@@ -343,7 +344,32 @@ impl Session {
                     .shared
                     .complete_selftest_waiter("js_frames", true, &detail);
             }
+            command @ (ClientBody::RespondPermission { .. }
+            | ClientBody::ClearSessionPermissions { .. }) => {
+                self.on_permission_command(command).await;
+            }
             other => self.on_conversation_command(other).await,
+        }
+    }
+
+    /// Approval pop-up replies: record the user's decision, or drop one
+    /// session's remembered rules.
+    async fn on_permission_command(&mut self, command: ClientBody) {
+        match command {
+            ClientBody::RespondPermission {
+                request_id,
+                decision,
+                reason,
+                answers,
+            } => {
+                let _ = self
+                    .respond_permission(&request_id, decision, reason, answers)
+                    .await;
+            }
+            ClientBody::ClearSessionPermissions { session_id } => {
+                self.clear_session_permissions(&session_id);
+            }
+            _ => {}
         }
     }
 
@@ -443,6 +469,8 @@ impl Session {
             ClientBody::DeleteSession { session_id } => {
                 // Cancel the stream first; the writer cascades the rows.
                 self.drop_session_generations(&session_id);
+                self.clear_permissions_for_session(&session_id).await;
+                self.clear_session_permissions(&session_id);
                 let removed = session_id.clone();
                 self.conv(ConvCmd::DeleteSession { id: session_id });
                 self.emit_patch(AppPatch::SessionRemoved {

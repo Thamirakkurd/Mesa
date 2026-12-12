@@ -12,9 +12,9 @@ use mesa_proto::{
     DeviceSelfTestReport, DeviceSelfTestStatus, DeviceSelfTestStep, FileContent, FilesListing,
     GitHubDeviceFlow, GitHubRepo, GitResult, GroupedHarnessModel, HarnessId, HarnessInfo,
     HarnessLog, LocalLlmStatus, McpServerConfig, McpTestResult, MessagePage, MessageStatus,
-    MessageUsage, Notice, PilotSelfTestReport, PilotStatus, ProjectSummary, ProviderInfo,
-    QueuedItemSummary, QuotaSettings, RestoreReport, RootfsProgress, SearchHit,
-    SectionedRunSummary, SectionedSettings, SessionSummary, ShizukuStatus, SkillDetail,
+    MessageUsage, Notice, PermissionDecision, PermissionPrompt, PilotSelfTestReport, PilotStatus,
+    ProjectSummary, ProviderInfo, QueuedItemSummary, QuotaSettings, RestoreReport, RootfsProgress,
+    SearchHit, SectionedRunSummary, SectionedSettings, SessionSummary, ShizukuStatus, SkillDetail,
     SkillSummary, StreamDelta, StreamFinished, TableRunStatus, TableRunSummary, TableSeatDelta,
     TableSeatRef, TableStart, TableSynthesis, ThinkingLevel, ToolCallDelta, TurnCheckpointSummary,
     TurnDiff, UpdateStatus, UsageBucket, UsageSummary,
@@ -351,6 +351,14 @@ pub struct AppModel {
     pub usage_footer_enabled: bool,
     /// Markdown of the last session export, kept for clipboard copy.
     pub last_export_markdown: Option<String>,
+    /// Pending interactive permission prompts in arrival order.
+    pub permission_queue: Vec<PermissionPrompt>,
+    /// True after the user minimized the pop-up to its floating pill.
+    pub permission_minimized: bool,
+    /// Selected `AskUserQuestion` labels per question text (draft state).
+    pub permission_answers: std::collections::HashMap<String, Vec<String>>,
+    /// Deny-note draft for the front prompt.
+    pub permission_note: String,
     /// Pending jump-to-message target `(session_id, message_id)`; the chat
     /// pane scrolls (paging older messages in) until the row exists.
     pub scroll_target: Option<(String, String)>,
@@ -393,6 +401,12 @@ impl AppModel {
         let prev_project = self.active_project_id.clone();
         self.sessions = snapshot.sessions;
         self.usage_footer_enabled = snapshot.usage_footer;
+        self.permission_queue = snapshot.pending_permissions;
+        if self.permission_queue.is_empty() {
+            self.permission_minimized = false;
+            self.permission_answers.clear();
+            self.permission_note.clear();
+        }
         self.active_session_id = snapshot.active_session_id;
         self.messages = snapshot.messages.into_iter().map(message_view).collect();
         self.has_more = snapshot.has_more_messages;
@@ -1272,6 +1286,89 @@ impl AppModel {
     /// Store the latest Usage & Quota rollup for the Settings panel.
     pub fn apply_usage_summary(&mut self, summary: UsageSummary) {
         self.usage_summary = Some(summary);
+    }
+
+    /// Enqueue a new permission prompt (deduped by `request_id`).
+    pub fn apply_permission_request(&mut self, prompt: PermissionPrompt) {
+        if self
+            .permission_queue
+            .iter()
+            .any(|queued| queued.request_id == prompt.request_id)
+        {
+            return;
+        }
+        self.permission_queue.push(prompt);
+    }
+
+    /// Drop one prompt after the daemon resolved/cancelled it.
+    pub fn apply_permission_resolved(&mut self, request_id: &str) {
+        self.permission_queue
+            .retain(|queued| queued.request_id != request_id);
+        if self.permission_queue.is_empty() {
+            self.permission_minimized = false;
+            self.permission_answers.clear();
+            self.permission_note.clear();
+        }
+    }
+
+    /// Front prompt of the queue, if any.
+    pub fn front_permission(&self) -> Option<&PermissionPrompt> {
+        self.permission_queue.first()
+    }
+
+    /// Toggle one option for one `AskUserQuestion` question.
+    pub fn toggle_permission_answer(&mut self, question: &str, label: &str, multi: bool) {
+        let selected = self
+            .permission_answers
+            .entry(question.to_owned())
+            .or_default();
+        if multi {
+            if let Some(index) = selected.iter().position(|value| value == label) {
+                selected.remove(index);
+            } else {
+                selected.push(label.to_owned());
+            }
+        } else if selected.len() == 1 && selected[0] == label {
+            selected.clear();
+        } else {
+            *selected = vec![label.to_owned()];
+        }
+    }
+
+    /// Flatten draft answers into the wire `(question, answer)` pairs.
+    pub fn permission_answer_pairs(&self) -> Vec<(String, String)> {
+        self.permission_answers
+            .iter()
+            .flat_map(|(question, answers)| {
+                answers
+                    .iter()
+                    .map(move |answer| (question.clone(), answer.clone()))
+            })
+            .collect()
+    }
+
+    /// Send the user's decision for the front prompt (or `request_id`).
+    pub fn respond_permission(
+        &mut self,
+        request_id: &str,
+        decision: PermissionDecision,
+        reason: Option<String>,
+        answers: Vec<(String, String)>,
+    ) {
+        self.apply_permission_resolved(request_id);
+        bridge::send_body(ClientBody::RespondPermission {
+            request_id: request_id.to_owned(),
+            decision,
+            reason,
+            answers,
+        });
+    }
+
+    /// Forget every session rule for the active chat session.
+    pub fn reset_session_approvals(&mut self) {
+        if let Some(session_id) = self.active_session_id.clone() {
+            bridge::send_body(ClientBody::ClearSessionPermissions { session_id });
+        }
     }
 
     /// Arm a jump to `message_id` in `session_id` (drawer search hits).

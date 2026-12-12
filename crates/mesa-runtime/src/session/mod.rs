@@ -19,6 +19,7 @@ mod local_llm_ops;
 mod mcp_ops;
 mod models_ops;
 mod notify_ops;
+mod permission_ops;
 mod pilot_ops;
 mod project_ops;
 mod queue_ops;
@@ -127,10 +128,19 @@ pub struct Session {
     gen_tx: UnboundedSender<GenEvent>,
     /// Receiver half taken once by `run` to avoid a second `self` borrow.
     gen_rx: Option<UnboundedReceiver<GenEvent>>,
+    /// Producer half for Claude approval requests; the receiver is
+    /// drained beside `gen_rx` in `run` and folded into `permission_ops`.
+    permission_tx: UnboundedSender<crate::harness::PermissionRequestMsg>,
+    /// Receiver half taken once by `run`, paired with `permission_tx`.
+    permission_rx: Option<UnboundedReceiver<crate::harness::PermissionRequestMsg>>,
     /// Producer half cloned into background tasks (model refresh, git, ...).
     aux_tx: UnboundedSender<AuxEvent>,
     /// Receiver half taken once by `run`, paired with `aux_tx`.
     aux_rx: Option<UnboundedReceiver<AuxEvent>>,
+    /// Pending interactive permission prompts in arrival order.
+    pub(super) pending_permissions: Vec<permission_ops::PendingPermission>,
+    /// "Allow for session" rules per chat session (never persisted).
+    pub(super) session_allowlists: permission_ops::AllowlistMap,
     /// Freshest model ids fetched from a provider's `/models` endpoint.
     remote_models: HashMap<String, Vec<String>>,
     /// Latest non-secret Ubuntu bootstrap progress.
@@ -579,6 +589,7 @@ impl Session {
     ) -> Self {
         let now = Instant::now();
         let (gen_tx, gen_rx) = mpsc::unbounded_channel();
+        let (permission_tx, permission_rx) = mpsc::unbounded_channel();
         let (aux_tx, aux_rx) = mpsc::unbounded_channel();
         let harness_prefs = harness_ops::HarnessPrefs::load(shared.data_dir());
         let pilot = shared.pilot();
@@ -609,8 +620,12 @@ impl Session {
             gens: HashMap::new(),
             gen_tx,
             gen_rx: Some(gen_rx),
+            permission_tx,
+            permission_rx: Some(permission_rx),
             aux_tx,
             aux_rx: Some(aux_rx),
+            pending_permissions: Vec::new(),
+            session_allowlists: permission_ops::AllowlistMap::new(),
             remote_models: HashMap::new(),
             rootfs: RootfsProgress::default(),
             update: update_ops::seed_status(),
@@ -699,6 +714,10 @@ impl Session {
             .aux_rx
             .take()
             .expect("aux receiver is taken exactly once");
+        let mut permission_rx = self
+            .permission_rx
+            .take()
+            .expect("permission receiver is taken exactly once");
 
         self.cold_start_init().await;
 
@@ -751,6 +770,7 @@ impl Session {
                     None => break,
                 },
                 Some(ev) = gen_rx.recv() => self.on_gen_event(ev).await,
+                Some(req) = permission_rx.recv() => self.on_permission_request(req).await,
                 Some(ev) = aux_rx.recv() => self.on_aux_event(ev).await,
                 _ = chat_tick.tick() => {
                     self.on_chat_tick().await;

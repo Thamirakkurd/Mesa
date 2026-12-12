@@ -10,11 +10,12 @@ use crate::conversation::{
     AppSnapshot, AppearanceMode, AttachmentSummary, BackupFile, ChatMessage, CiStatus, DevToolInfo,
     FileContent, FilesListing, GitHubDeviceFlow, GitHubRepo, GitOp, GitResult, HarnessId,
     HarnessLog, HarnessOp, LocalLlmStatus, McpServerConfig, McpTestResult, MessagePage,
-    MessageUsage, Notice, ProjectSummary, ProviderInfo, QueuedItemSummary, QuotaSettings,
-    RestoreReport, RootfsProgress, SearchHit, SectionSummary, SectionedRunSummary,
-    SectionedSettings, SessionSummary, ShizukuStatus, SkillDetail, SkillSummary, StreamDelta,
-    StreamFinished, TableHandoff, TableRunSummary, TableSeatDelta, TableStart, TableSynthesis,
-    ThinkingLevel, TurnCheckpointSummary, TurnDiff, UpdateStatus, UsageSummary,
+    MessageUsage, Notice, PermissionDecision, PermissionPrompt, ProjectSummary, ProviderInfo,
+    QueuedItemSummary, QuotaSettings, RestoreReport, RootfsProgress, SearchHit, SectionSummary,
+    SectionedRunSummary, SectionedSettings, SessionSummary, ShizukuStatus, SkillDetail,
+    SkillSummary, StreamDelta, StreamFinished, TableHandoff, TableRunSummary, TableSeatDelta,
+    TableStart, TableSynthesis, ThinkingLevel, TurnCheckpointSummary, TurnDiff, UpdateStatus,
+    UsageSummary,
 };
 
 /// A frame sent from the WASM/WebView client to the daemon.
@@ -563,6 +564,19 @@ pub enum ClientBody {
     /// Raw WebView-side timings answering a `FramePacingProbe::Report`
     /// during the self-test frame flood (microseconds per sample).
     FramePacingJsSamples(FramePacingJsSamples),
+    /// Answer one pending permission prompt (`AllowOnce` /
+    /// `AllowForSession` / `Deny`); `answers` carries `AskUserQuestion`
+    /// question-text → chosen-label pairs.
+    RespondPermission {
+        request_id: String,
+        decision: PermissionDecision,
+        reason: Option<String>,
+        answers: Vec<(String, String)>,
+    },
+    /// Drop every "Allow for session" rule remembered for one session.
+    ClearSessionPermissions {
+        session_id: String,
+    },
 }
 
 /// Host-side actions that require the Kotlin shell rather than the daemon.
@@ -772,6 +786,10 @@ pub enum AppPatch {
     SkillUpdated(SkillSummary),
     /// One installed skill was uninstalled.
     SkillRemoved { slug: String },
+    /// A hosted CLI harness needs interactive approval for one tool call.
+    PermissionRequest(PermissionPrompt),
+    /// A pending permission prompt was resolved or cancelled; dismiss it.
+    PermissionResolved { request_id: String },
 }
 
 /// Live `mesa-pilot`/Shizuku status pushed whenever it changes.

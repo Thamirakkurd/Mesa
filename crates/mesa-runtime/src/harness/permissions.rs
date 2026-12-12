@@ -61,6 +61,17 @@ fn effective_mode(mode: PermMode, read_only: bool) -> PermMode {
     }
 }
 
+/// Effective mode string-or-default for a run: `read_only` always wins,
+/// otherwise the parsed mode, else CLI default (`None` → interactive stdio
+/// for Claude, never bypass).
+pub fn effective_perm_mode(mode: &str, read_only: bool) -> Option<PermMode> {
+    if read_only {
+        Some(PermMode::Plan)
+    } else {
+        PermMode::from_mode_str(mode)
+    }
+}
+
 /// CLI flags selecting `mode` on harness `id`.
 ///
 /// `read_only` overrides `mode` entirely: `agy` gets `--mode=plan` and

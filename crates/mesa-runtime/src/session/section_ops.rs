@@ -1446,6 +1446,26 @@ impl Session {
             }
             pipeline::Dispatch::Harness(id) => id,
         };
+        let stage_permission_mode = if job.inspect_only
+            || (context.pipeline != OrchestratorPipeline::Sectioned
+                && (job.row.title.starts_with("Plan") || job.row.title.starts_with("Review")))
+        {
+            "plan".to_owned()
+        } else {
+            context.permission_mode.clone()
+        };
+        let stage_plan = job.inspect_only
+            || context.read_only
+            || crate::harness::effective_perm_mode(&stage_permission_mode, false)
+                == Some(crate::harness::PermMode::Plan);
+        let stage_tx = if harness_id == HarnessId::Claude
+            && crate::harness::effective_perm_mode(&stage_permission_mode, context.read_only)
+                != Some(crate::harness::PermMode::Auto)
+        {
+            Some(self.permission_tx())
+        } else {
+            None
+        };
         let run = HarnessRun {
             id: harness_id,
             message_id: section_id,
@@ -1455,24 +1475,21 @@ impl Session {
             workspace: Some(context.git.workspace().to_path_buf()),
             guest_cwd: Some(context.git.guest_path(&job.worktree_dir)),
             prompt,
-            model: model_ref.model,
+            model: model_ref.model.clone(),
             // Planner/Reviewer stages only inspect: they always run in
             // plan mode, never with the Executor's write permission. The
             // explicit `inspect_only` flag covers the Sectioned pipeline's
             // Planner stage and post-merge Review rows; sequential stages
             // keep the title-prefix rule. (Parallel executor sections are
             // work even when a title happens to start with "Plan".)
-            permission_mode: if job.inspect_only
-                || (context.pipeline != OrchestratorPipeline::Sectioned
-                    && (job.row.title.starts_with("Plan") || job.row.title.starts_with("Review")))
-            {
-                "plan".to_owned()
-            } else {
-                context.permission_mode.clone()
-            },
+            permission_mode: stage_permission_mode,
             read_only: context.read_only,
             resume: None,
             extra_env: crate::git::github_env(self.shared.provider_key("git_pat").as_deref()),
+            permission_tx: stage_tx,
+            chat_session_id: context.session_id.clone(),
+            source_label: format!("Orchestrator · {}", job.row.title),
+            plan_mode: stage_plan,
         };
         tokio::spawn(run_harness(run));
     }

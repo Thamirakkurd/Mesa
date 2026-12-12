@@ -8,6 +8,51 @@ use serde::{Deserialize, Serialize};
 
 use crate::frames::ProcHealth;
 
+/// One question of an `AskUserQuestion` permission prompt.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PermissionQuestion {
+    pub question: String,
+    pub header: String,
+    pub multi_select: bool,
+    pub options: Vec<String>,
+}
+
+/// A pending interactive approval from a hosted CLI harness. Shown by the
+/// `PermissionModal` in the UI; `#[serde(default)]` on the snapshot field
+/// keeps older frames decodable.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PermissionPrompt {
+    pub request_id: String,
+    /// Owning chat session id (allowlist scope; UI queue key).
+    pub session_id: String,
+    /// e.g. `"Claude · opus"`, `"Orchestrator · Executor"`.
+    pub source_label: String,
+    /// e.g. `"Bash"`, `"Edit"`, `"Write"`, `"AskUserQuestion"`.
+    pub tool_name: String,
+    /// Concise 1-line title, e.g. `"Run shell command"`.
+    pub summary: String,
+    /// Exact bash command or target path.
+    pub command_or_target: String,
+    /// Formatted input preview, bounded by the daemon.
+    pub input_preview: String,
+    /// Label for "Allow for session", `None` when no session rule applies.
+    pub session_rule_label: Option<String>,
+    /// Populated only for `AskUserQuestion`; empty otherwise.
+    pub questions: Vec<PermissionQuestion>,
+}
+
+/// The user's answer to a [`PermissionPrompt`]. Append-only: keep before
+/// other variants already shipped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PermissionDecision {
+    /// Approve this single tool call.
+    AllowOnce,
+    /// Approve and remember a session-scoped rule for similar calls.
+    AllowForSession,
+    /// Refuse this call; `reason` in `RespondPermission` is optional.
+    Deny,
+}
+
 /// Stable identifiers for the built-in providers.
 pub const PROVIDER_IDS: [&str; 6] = [
     "anthropic",
@@ -1431,6 +1476,10 @@ pub struct AppSnapshot {
     /// Non-secret local GGUF (`llama-server`) status for the Providers card.
     #[serde(default)]
     pub local_llm: LocalLlmStatus,
+    /// Permission prompts still awaiting the user; replayed on reattach
+    /// so a WebView reload re-shows the pop-up. Defaulted for old frames.
+    #[serde(default)]
+    pub pending_permissions: Vec<PermissionPrompt>,
     /// Show the per-turn token/cost footer under assistant messages
     /// (Settings → Usage & Quota toggle; default on).
     #[serde(default = "default_true")]
@@ -1475,6 +1524,7 @@ impl Default for AppSnapshot {
             voice_engine: String::new(),
             voice_whisper_available: false,
             local_llm: LocalLlmStatus::default(),
+            pending_permissions: Vec::new(),
             usage_footer: true,
         }
     }

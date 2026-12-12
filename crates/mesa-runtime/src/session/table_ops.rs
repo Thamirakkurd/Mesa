@@ -290,6 +290,12 @@ impl Session {
             None
         };
         let token = self.tag_table_gen(message_id, session_id, harness.as_str(), model_id, run_id);
+        let table_tx = if harness == HarnessId::Claude {
+            Some(self.permission_tx())
+        } else {
+            None
+        };
+        let table_model = selected_harness_model(model_id, "");
         let run = HarnessRun {
             id: harness,
             message_id: message_id.to_owned(),
@@ -299,7 +305,7 @@ impl Session {
             workspace: Some(self.shared.workspace_root()),
             guest_cwd,
             prompt: prompt.to_owned(),
-            model: selected_harness_model(model_id, ""),
+            model: table_model.clone(),
             permission_mode,
             // Table seats debate, they never write: parallel writable
             // seats in one checkout would race each other, so harness
@@ -307,6 +313,10 @@ impl Session {
             read_only: true,
             resume: None,
             extra_env: crate::git::github_env(self.shared.provider_key("git_pat").as_deref()),
+            permission_tx: table_tx,
+            chat_session_id: session_id.to_owned(),
+            source_label: format!("Table · {table_model}"),
+            plan_mode: true,
         };
         tokio::spawn(harness::run(run));
         Ok(())

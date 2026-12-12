@@ -94,6 +94,19 @@ impl Session {
             gen.prompt_hint = text.to_owned();
             gen.checkpoint = checkpoint;
         }
+        let read_only = self.section.settings.enabled && self.section.settings.read_only;
+        let plan_mode = read_only
+            || crate::harness::effective_perm_mode(&prefs.permission_mode, false)
+                == Some(crate::harness::PermMode::Plan);
+        let permission_tx = if harness == HarnessId::Claude
+            && crate::harness::effective_perm_mode(&prefs.permission_mode, read_only)
+                != Some(crate::harness::PermMode::Auto)
+        {
+            Some(self.permission_tx())
+        } else {
+            None
+        };
+        let model_label = selected_harness_model(model_id, &prefs.model_override);
         let run = HarnessRun {
             id: harness,
             message_id: assistant_id.to_owned(),
@@ -103,12 +116,16 @@ impl Session {
             workspace: Some(self.shared.workspace_root()),
             guest_cwd,
             prompt,
-            model,
+            model: model_label.clone(),
             permission_mode: prefs.permission_mode,
             // Global Orchestrator safety switch: forces plan-equivalent flags.
-            read_only: self.section.settings.enabled && self.section.settings.read_only,
+            read_only,
             resume,
             extra_env: crate::git::github_env(self.shared.provider_key("git_pat").as_deref()),
+            permission_tx,
+            chat_session_id: session_id.to_owned(),
+            source_label: format!("Claude · {model_label}"),
+            plan_mode,
         };
         tokio::spawn(harness::run(run));
     }

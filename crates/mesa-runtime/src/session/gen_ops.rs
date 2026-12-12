@@ -781,6 +781,9 @@ impl Session {
         let Some(gen) = self.gens.remove(message_id) else {
             return;
         };
+        // Every ending path (complete / error / Stop) drops this turn's
+        // pending prompts; the blocked run already unwound by now.
+        self.clear_permissions_for_message(message_id).await;
         let session_id = gen.session_id.clone();
         let hint = gen.prompt_hint.clone();
         let checkpoint = gen.checkpoint.clone();

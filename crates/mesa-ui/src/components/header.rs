@@ -217,6 +217,18 @@ pub fn ModelPicker(mut overlay: Signal<Overlay>, app: Signal<AppModel>) -> Eleme
                     }
                 }
             }
+            div { class: "menu-group",
+                div { class: "menu-group-title", "Session approvals" }
+                button {
+                    class: "menu-item",
+                    r#type: "button",
+                    onclick: move |_| {
+                        app.write().reset_session_approvals();
+                        overlay.set(Overlay::None);
+                    },
+                    span { class: "menu-item-label", "Reset session approvals" }
+                }
+            }
             {thinking_control(app, &selection)}
             if let Some(id) = harness {
                 {permission_group(id, &current_mode, &model_override, modes)}

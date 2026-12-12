@@ -20,6 +20,7 @@ pub mod mod_menu;
 pub mod new_project_sheet;
 pub mod orchestrator_run;
 pub mod overlay;
+pub mod permission;
 pub mod preview_sheet;
 pub mod section_sheet;
 pub mod settings;

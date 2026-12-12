@@ -247,6 +247,7 @@ fn sample_snapshot() -> AppSnapshot {
         voice_engine: "whisper".to_owned(),
         voice_whisper_available: true,
         local_llm: LocalLlmStatus::default(),
+        pending_permissions: Vec::new(),
         usage_footer: true,
     }
 }

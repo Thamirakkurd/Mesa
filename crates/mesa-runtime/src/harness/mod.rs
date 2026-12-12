@@ -6,7 +6,9 @@
 //! user's confirmation code into that PTY. No token is read or persisted.
 
 mod ansi;
+mod approval;
 mod auth;
+mod control;
 mod guest_path;
 mod install;
 mod login;
@@ -21,10 +23,12 @@ mod stream;
 mod wizard;
 
 pub(crate) use ansi::strip_ansi;
+pub(crate) use approval::{session_rule, SessionAllowlist};
 pub use auth::{
     clear_dsh_credentials, clear_verified, credential_files, is_signed_in, mark_verified,
     parse_status, sign_out, status_script, verified_marker, write_dsh_credentials,
 };
+pub use control::{parse_control_line, prompt_for, ControlLine, PendingTool};
 pub use guest_path::{ensure_cli_symlink, guest_is_file};
 pub use install::probe_auth_status;
 pub(crate) use install::{
@@ -32,8 +36,10 @@ pub(crate) use install::{
 };
 pub(crate) use login::{start_login, LoginCommand};
 pub use models::{agy_models_script, dsh_models_at, parse_agy_models_output, probe_agy_models};
-pub use permissions::{dsh_permission_args, permission_args, PermMode};
-pub use run::{agy_args, claude_args, dsh_args, run, HarnessRun};
+pub use permissions::{dsh_permission_args, effective_perm_mode, permission_args, PermMode};
+pub use run::{
+    agy_args, claude_args, dsh_args, run, HarnessRun, PermissionReply, PermissionRequestMsg,
+};
 pub use screen::VirtualScreen;
 pub use spec::{
     agy_mode_flag, InstallKind, AGY_BIN, AGY_RESUME_FLAG, CLAUDE_BIN, DSH_BIN, SENTINEL,
