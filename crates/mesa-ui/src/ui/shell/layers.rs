@@ -130,9 +130,7 @@ fn ProjectsPopover(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Eleme
                             busy: false,
                             active: is_active,
                             on_tap: move |_| {
-                                bridge::send_body(ClientBody::SelectProject {
-                                    project_id: id.clone(),
-                                });
+                                app.read().switch_project(&id);
                                 close_popup(nav);
                             },
                             on_long: move |_| {},
@@ -439,9 +437,7 @@ fn ProjectActions(
                 label: "Browse files".to_owned(),
                 danger: false,
                 on_tap: move |_| {
-                    bridge::send_body(ClientBody::SelectProject {
-                        project_id: files_id.clone(),
-                    });
+                    app.read().switch_project(&files_id);
                     close_action(nav);
                     nav.select(app, View::Files);
                 },
@@ -451,9 +447,7 @@ fn ProjectActions(
                 label: "Git".to_owned(),
                 danger: false,
                 on_tap: move |_| {
-                    bridge::send_body(ClientBody::SelectProject {
-                        project_id: git_id.clone(),
-                    });
+                    app.read().switch_project(&git_id);
                     close_action(nav);
                     overlay.set(Overlay::Git);
                 },

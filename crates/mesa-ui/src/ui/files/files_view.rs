@@ -120,9 +120,7 @@ fn ProjectChooser(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Elemen
                             trailing: String::new(),
                             busy: false,
                             active: false,
-                            on_tap: move |_| bridge::send_body(ClientBody::SelectProject {
-                                project_id: id.clone(),
-                            }),
+                            on_tap: move |_| app.read().switch_project(&id),
                             on_long: move |_| {},
                         }
                     }

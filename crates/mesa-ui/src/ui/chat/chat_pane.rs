@@ -14,7 +14,7 @@ use crate::ui::chat::orchestrator_run::OrchestratorRunRow;
 use crate::ui::chat::table_run::TableRunRow;
 use crate::ui::kit::icons::{Icon, IconName};
 use crate::ui::kit::pattern::Pattern;
-use crate::ui::shell::nav::{Nav, SettingsPage};
+use crate::ui::shell::nav::{Nav, Popup, SettingsPage};
 use crate::ui::shell::overlay::Overlay;
 
 const SCROLLER_ID: &str = "chat-scroller";
@@ -261,12 +261,24 @@ fn greeting(hour: u32) -> &'static str {
 fn EmptyState(keyed: bool, app: Signal<AppModel>) -> Element {
     let nav = use_context::<Nav>();
     let hello = greeting(Date::new_0().get_hours());
+    let project = app.read().active_project_name();
     rsx! {
         div { class: "empty-state",
             span { class: "empty-mark", Icon { name: IconName::Mark, size: 40 } }
             div { class: "empty-greeting", "{hello}" }
             div { class: "empty-art",
                 Pattern { seed: "mesa-empty-chat".to_owned() }
+            }
+            button {
+                class: "tag project-chip",
+                r#type: "button",
+                title: "Choose the project for this chat",
+                onclick: move |_| {
+                    let mut layer = nav.popup;
+                    layer.set(Popup::Projects);
+                },
+                "{project}"
+                Icon { name: IconName::ChevronDown, size: 12 }
             }
             if !keyed {
                 button {

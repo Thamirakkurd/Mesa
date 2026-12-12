@@ -113,6 +113,9 @@ struct RunPreflight {
     specs: Vec<sectioned::SectionSpec>,
     git: GitContext,
     repo_dir: PathBuf,
+    /// No project is active: the run uses a hidden scratch repository and
+    /// is forced read-only, so it can answer without touching any files.
+    text_only: bool,
 }
 
 /// Build the persisted run row plus its pending plan queue, in spec order.

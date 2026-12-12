@@ -27,6 +27,7 @@ use crate::ui::sheets::ci_sheet::CiSheet;
 use crate::ui::sheets::devtools_sheet::DevToolsSheet;
 use crate::ui::sheets::diff_sheet::DiffSheet;
 use crate::ui::sheets::git_sheet::GitSheet;
+use crate::ui::sheets::repo_sheets::{CommitSheet, GetCodeSheet, ReleaseSheet};
 use crate::ui::sheets::mcp_sheet::McpServersSheet;
 use crate::ui::sheets::model_picker::ModelPicker;
 use crate::ui::sheets::new_project_sheet::NewProjectSheet;
@@ -99,7 +100,7 @@ pub fn App() -> Element {
     let menu_class = pane(View::Menu, "menu-pane");
     rsx! {
         div { class: "app",
-            Header { app, files_search }
+            Header { app, files_search, overlay }
             main { class: "stage",
                 div { class: "{chat_class}",
                     ChatPane { app, stream, overlay }
@@ -162,6 +163,9 @@ fn sheet_for(
         },
         Overlay::AddToChat => rsx! { AddToChatSheet { overlay } },
         Overlay::Git => rsx! { GitSheet { app, overlay } },
+        Overlay::Commit => rsx! { CommitSheet { app, overlay } },
+        Overlay::Release => rsx! { ReleaseSheet { app, overlay } },
+        Overlay::GetCode => rsx! { GetCodeSheet { app, overlay } },
         Overlay::McpServers => rsx! { McpServersSheet { app, overlay } },
         Overlay::Skills => rsx! { SkillsHubSheet { app, overlay } },
         Overlay::DevTools => rsx! { DevToolsSheet { app, overlay } },

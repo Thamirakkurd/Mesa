@@ -4636,3 +4636,101 @@ button.kit-row:active {
 .live-dot {
   animation: live-pulse 1.2s ease-in-out infinite;
 }
+
+/* ---- projects: cards, tags, chip ---------------------------------------------- */
+.head-tag {
+  align-self: flex-start;
+  margin-top: 2px;
+  padding: 0 8px;
+  color: var(--muted);
+  font-size: var(--t-micro);
+  line-height: 16px;
+}
+
+.project-chip {
+  gap: 6px;
+  min-height: 32px;
+  padding: 0 14px;
+  background: transparent;
+  color: var(--text);
+}
+
+.project-card {
+  display: flex;
+  flex-direction: column;
+  margin: 0 0 10px;
+  border-radius: var(--r-card);
+  background: var(--card-sage);
+  color: var(--card-sage-fg);
+  overflow: hidden;
+  transition: transform var(--t-fast) var(--ease);
+}
+
+.project-card:active {
+  transform: scale(0.98);
+}
+
+.project-card.tone-clay {
+  background: var(--card-clay);
+  color: var(--card-clay-fg);
+}
+
+.project-card.tone-sand {
+  background: var(--card-sand);
+  color: var(--card-sand-fg);
+}
+
+.project-card .card-band {
+  height: 46px;
+  margin: 0;
+  background: rgba(0, 0, 0, 0.14);
+}
+
+.project-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px 14px;
+}
+
+.project-name {
+  font-family: var(--font-slab);
+  font-size: 22px;
+  font-weight: 700;
+  line-height: 1.1;
+  overflow-wrap: anywhere;
+}
+
+.project-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.project-open {
+  margin-left: auto;
+  font-size: 13px;
+  font-weight: 500;
+}
+
+/* ---- repo sheets (commit, release, get code) ----------------------------------- */
+.sheet-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  margin: 12px 0 4px;
+}
+
+.sheet-body textarea {
+  width: 100%;
+  min-height: 120px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-row);
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  resize: vertical;
+}

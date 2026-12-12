@@ -46,7 +46,41 @@ fn git_argv(op: &GitOp) -> String {
         GitOp::Commit { message } => format!("git commit -am {}", shell_quote(message)),
         // Full clone: complete history and the repository's current branch.
         GitOp::Clone { url } => format!("git clone {} .", shell_quote(url)),
+        GitOp::Init => "[ -d .git ] || { git init -q -b main && git commit -q --allow-empty -m init; }"
+            .to_owned(),
+        GitOp::CommitAll { message } => {
+            format!("git add -A && git commit -m {}", shell_quote(message))
+        }
+        GitOp::CommitPush { message } => format!(
+            "git add -A && git commit -m {} && git push -u origin HEAD",
+            shell_quote(message)
+        ),
+        GitOp::Tag { name, message } => format!(
+            "git tag -a -m {message} {name} && git push origin {tag_ref}",
+            message = shell_quote(message),
+            name = shell_quote(name),
+            tag_ref = shell_quote(&format!("refs/tags/{name}")),
+        ),
+        GitOp::Tags => "git tag --sort=-v:refname | head -5; echo '--'; \
+             if t=$(git describe --tags --abbrev=0 2>/dev/null); then \
+             git log --oneline \"$t..HEAD\" | head -40; else git log --oneline -40; fi"
+            .to_owned(),
     }
+}
+
+/// Whether `name` is a tag name Mesa will pass to git: letters, digits and
+/// `. _ - /`, starting with a letter or digit, at most 64 characters.
+pub fn valid_tag_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    name.len() <= 64
+        && first.is_ascii_alphanumeric()
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '/'))
+        && !name.contains("..")
+        && !name.ends_with('/')
+        && !name.ends_with(".lock")
 }
 
 /// Build a script whose final line reports the real git exit code in-band.
@@ -205,7 +239,31 @@ mod tests {
             }),
             "git clone 'https://x/y' ."
         );
+        assert_eq!(
+            git_argv(&GitOp::CommitAll {
+                message: "it's".into(),
+            }),
+            "git add -A && git commit -m 'it'\\''s'"
+        );
+        assert_eq!(
+            git_argv(&GitOp::Tag {
+                name: "v1.2.3".into(),
+                message: "Release".into(),
+            }),
+            "git tag -a -m 'Release' 'v1.2.3' && git push origin 'refs/tags/v1.2.3'"
+        );
         assert!(script_for(&GitOp::Status).ends_with("@@MESA_EXIT %d\\n' \"$code\"\n"));
+    }
+
+    #[test]
+    fn tag_names_are_validated() {
+        assert!(valid_tag_name("v5.3.0"));
+        assert!(valid_tag_name("release/1_2"));
+        assert!(!valid_tag_name(""));
+        assert!(!valid_tag_name("-v1"));
+        assert!(!valid_tag_name("v1 2"));
+        assert!(!valid_tag_name("a..b"));
+        assert!(!valid_tag_name("v1; rm -rf"));
     }
 
     #[test]

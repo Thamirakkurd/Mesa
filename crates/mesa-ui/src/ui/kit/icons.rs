@@ -60,6 +60,8 @@ pub enum IconName {
     Image,
     Alert,
     Download,
+    Commit,
+    Tag,
 }
 
 const SVG_ATTRS: &str = r#"xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false""#;
@@ -115,6 +117,8 @@ const SPARKLE: &str = r#"<path d="M12 4l1.8 5.2L19 11l-5.2 1.8L12 18l-1.8-5.2L5 
 const IMAGE: &str = r#"<rect x="3" y="4.5" width="18" height="15" rx="3"/><circle cx="9" cy="10" r="1.6"/><path d="M4 17l5-4.5 4 3.5 3-2.5 4 3.5"/>"#;
 const ALERT: &str = r#"<path d="M12 4l9 16H3z"/><path d="M12 10v4M12 17v.5"/>"#;
 const DOWNLOAD: &str = r#"<path d="M12 4v11M7.5 10.5L12 15l4.5-4.5M5 19h14"/>"#;
+const COMMIT: &str = r#"<circle cx="12" cy="12" r="3.2"/><path d="M3 12h5.8M15.2 12H21"/>"#;
+const TAG: &str = r#"<path d="M4 4h8l8 8-8 8-8-8z"/><circle cx="8.5" cy="8.5" r="1.2"/>"#;
 
 impl IconName {
     /// The shapes inside the shared `<svg>` wrapper.
@@ -164,6 +168,8 @@ impl IconName {
             IconName::Image => IMAGE,
             IconName::Alert => ALERT,
             IconName::Download => DOWNLOAD,
+            IconName::Commit => COMMIT,
+            IconName::Tag => TAG,
         }
     }
 
@@ -214,6 +220,8 @@ impl IconName {
         IconName::Image,
         IconName::Alert,
         IconName::Download,
+        IconName::Commit,
+        IconName::Tag,
     ];
 }
 

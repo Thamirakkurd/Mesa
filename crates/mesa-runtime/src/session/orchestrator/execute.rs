@@ -105,8 +105,12 @@ impl Session {
             specs,
             git,
             repo_dir,
+            text_only,
         } = preflight;
-        let settings = self.section.settings.clone();
+        let mut settings = self.section.settings.clone();
+        if text_only {
+            settings.read_only = true;
+        }
         let run_id = new_id("run");
         // Read-only runs never merge, so no pre-merge checkpoint either.
         if !settings.read_only && !self.save_merge_ref(&git, &repo_dir, &run_id).await {
@@ -157,19 +161,18 @@ impl Session {
         let Some(launcher) = self.shared.launcher() else {
             return Err("The Linux shell is not ready yet — wait for it to start, then resend.");
         };
-        let Some(project) = self.active_project_dir().await else {
-            return Err(
-                "Orchestrator runs inside a project — open a Git project from the \
-                        drawer (General has no repository), then resend.",
-            );
-        };
+        let project = self.active_project_dir().await;
         let specs = sectioned::split_sections(prompt, section_count);
         if specs.is_empty() {
             return Err("Nothing to split into sections — write a task first.");
         }
         let git = GitContext::new(launcher.clone(), self.shared.workspace_root());
-        let repo_dir = git.workspace().join(&project);
-        if !repo_dir.join(".git").is_dir() {
+        let text_only = project.is_none();
+        let repo_dir = match project {
+            Some(project) => git.workspace().join(project),
+            None => ensure_scratch_repo(&launcher, git.workspace()).await?,
+        };
+        if !text_only && !repo_dir.join(".git").is_dir() {
             return Err(
                 "The active project is not a Git repository — run `git init` in \
                         it (or clone a repo) so Orchestrator can use worktrees, then resend.",
@@ -180,6 +183,7 @@ impl Session {
             specs,
             git,
             repo_dir,
+            text_only,
         })
     }
 
@@ -1178,5 +1182,37 @@ impl Session {
     pub(super) async fn emit_run(&self, run: &SectionedRunSummary) {
         self.emit(DaemonBody::SectionedRunUpdated(run.clone()))
             .await;
+    }
+}
+
+/// Hidden folder under the workspace used when a run has no project.
+const SCRATCH_DIR: &str = ".mesa-text-only";
+
+/// Create (once) the scratch Git repository a text-only run works in.
+async fn ensure_scratch_repo(
+    launcher: &crate::shell::ShellLauncher,
+    workspace: &std::path::Path,
+) -> Result<PathBuf, &'static str> {
+    const FAILED: &str = "Could not prepare the scratch folder for a text-only run.";
+    let dir = workspace.join(SCRATCH_DIR);
+    if dir.join(".git").is_dir() {
+        return Ok(dir);
+    }
+    std::fs::create_dir_all(&dir).map_err(|_| FAILED)?;
+    let launcher = launcher.clone();
+    let workspace = workspace.to_path_buf();
+    let result = tokio::task::spawn_blocking(move || {
+        crate::git::run_git(
+            &launcher,
+            &workspace,
+            Some(SCRATCH_DIR),
+            mesa_proto::GitOp::Init,
+            None,
+        )
+    })
+    .await;
+    match result {
+        Ok(Ok(git)) if git.ok => Ok(dir),
+        _ => Err(FAILED),
     }
 }

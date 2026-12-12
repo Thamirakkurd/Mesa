@@ -56,6 +56,13 @@ impl Session {
     /// Every other operation requires a real project so a tap never no-ops.
     pub(super) async fn git_command(&mut self, project_id: String, op: GitOp) {
         let op_name = op.name().to_owned();
+        if let GitOp::Tag { name, .. } = &op {
+            if !crate::git::valid_tag_name(name) {
+                self.emit_notice("git", false, "That tag name is not valid")
+                    .await;
+                return;
+            }
+        }
         let data = self.load_app_data().await.unwrap_or_default();
         let mut root = data
             .projects

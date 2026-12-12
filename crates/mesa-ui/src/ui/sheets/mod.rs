@@ -9,4 +9,5 @@ pub mod model_picker;
 pub mod new_project_sheet;
 pub mod permission;
 pub mod preview_sheet;
+pub mod repo_sheets;
 pub mod skills_sheet;

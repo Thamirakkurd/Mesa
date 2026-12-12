@@ -6,5 +6,5 @@ mod command;
 mod parse;
 
 pub use auth_env::{ensure_askpass, github_env};
-pub use command::{repo_name_from_url, run_git};
+pub use command::{repo_name_from_url, run_git, valid_tag_name};
 pub use parse::{branch, error_detail, recent_commits, status_counts, strip_exit_marker};

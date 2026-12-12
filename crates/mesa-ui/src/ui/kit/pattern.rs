@@ -38,7 +38,7 @@ fn layout(seed: &str) -> Layout {
         sun_r: 9 + ((bits >> 8) % 8) as u32,
         hill: 26 + ((bits >> 16) % 14) as u32,
         waves: 2 + ((bits >> 24) % 3) as u32,
-        stripes: (bits >> 32) % 2 == 0,
+        stripes: (bits >> 32).is_multiple_of(2),
     }
 }
 

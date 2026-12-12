@@ -31,6 +31,22 @@ impl AppModel {
             .collect()
     }
 
+    /// Switch the active project. A chat belongs to one project for life, so
+    /// an open chat of another project is closed: the next message starts a
+    /// new chat in the new project.
+    pub fn switch_project(&self, project_id: &str) {
+        let current = self.active_project_id.as_deref().unwrap_or("");
+        if current == project_id {
+            return;
+        }
+        bridge::send_body(ClientBody::SelectProject {
+            project_id: project_id.to_owned(),
+        });
+        bridge::send_body(ClientBody::SelectSession {
+            session_id: String::new(),
+        });
+    }
+
     /// Display name of the selected project, or "General".
     pub fn active_project_name(&self) -> String {
         self.projects

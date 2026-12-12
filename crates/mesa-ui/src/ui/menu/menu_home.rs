@@ -12,7 +12,8 @@ use crate::bridge;
 use crate::model::AppModel;
 use crate::ui::kit::icons::{Icon, IconName};
 use crate::ui::kit::parts::{Group, IconRow, RowEnd};
-use crate::ui::kit::ListRow;
+use crate::ui::kit::pattern::Pattern;
+use crate::ui::kit::{ListRow, Press};
 use crate::ui::menu::settings::SettingsPageBody;
 use crate::ui::menu::telemetry::BUILD_SHA;
 use crate::ui::shell::nav::{ActionTarget, MenuRoute, Nav, SettingsPage, View};
@@ -158,83 +159,111 @@ fn ProjectsGroup(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Element
         .projects
         .iter()
         .map(|project| {
-            let sub = if project.default_branch.is_empty() {
-                project.root_path.clone()
-            } else {
-                project.default_branch.clone()
-            };
-            (project.id.clone(), project.name.clone(), sub)
+            (
+                project.id.clone(),
+                project.name.clone(),
+                project.default_branch.clone(),
+            )
         })
         .collect();
     let active_project = app.read().active_project_id.clone();
     let general_active = active_project.is_none();
     rsx! {
         div { class: "section-label", "Projects" }
-        div { class: "group flat",
-            ListRow {
-                icon: IconName::Folder,
-                title: "General".to_owned(),
-                sub: "Chats outside any project".to_owned(),
-                trailing: active_label(general_active),
-                busy: false,
-                active: general_active,
-                on_tap: move |_| {
-                    bridge::send_body(ClientBody::SelectProject {
-                        project_id: String::new(),
-                    });
-                },
-                on_long: move |_| {},
-            }
-            for (id, name, sub) in projects {
-                {
-                    let is_active = active_project.as_deref() == Some(id.as_str());
-                    let tap_id = id.clone();
-                    let long = (id.clone(), name.clone());
-                    rsx! {
-                        ListRow {
-                            key: "{id}",
-                            icon: IconName::Folder,
-                            title: name,
-                            sub,
-                            trailing: active_label(is_active),
-                            busy: false,
-                            active: is_active,
-                            on_tap: move |_| {
-                                bridge::send_body(ClientBody::SelectProject {
-                                    project_id: tap_id.clone(),
-                                });
-                            },
-                            on_long: move |_| {
-                                let mut action = nav.action;
-                                action.set(Some(ActionTarget::Project {
-                                    id: long.0.clone(),
-                                    name: long.1.clone(),
-                                }));
-                            },
-                        }
+        ProjectCard {
+            name: "General".to_owned(),
+            branch: String::new(),
+            active: general_active,
+            tone: 0,
+            on_open: move |_| open_project(app, nav, ""),
+            on_long: move |_| {},
+        }
+        for (index, (id, name, branch)) in projects.into_iter().enumerate() {
+            {
+                let is_active = active_project.as_deref() == Some(id.as_str());
+                let open_id = id.clone();
+                let long = (id.clone(), name.clone());
+                rsx! {
+                    ProjectCard {
+                        key: "{id}",
+                        name,
+                        branch,
+                        active: is_active,
+                        tone: index + 1,
+                        on_open: move |_| open_project(app, nav, &open_id),
+                        on_long: move |_| {
+                            let mut action = nav.action;
+                            action.set(Some(ActionTarget::Project {
+                                id: long.0.clone(),
+                                name: long.1.clone(),
+                            }));
+                        },
                     }
                 }
             }
-            ListRow {
+        }
+        Group {
+            IconRow {
                 icon: IconName::Plus,
-                title: "New project".to_owned(),
-                sub: String::new(),
-                trailing: String::new(),
-                busy: false,
-                active: false,
+                label: "New project".to_owned(),
                 on_tap: move |_| overlay.set(Overlay::NewProject),
-                on_long: move |_| {},
             }
         }
     }
 }
 
-/// The trailing note of the selected project row.
-fn active_label(active: bool) -> String {
-    if active {
-        "Active".to_owned()
-    } else {
-        String::new()
+/// Make `project_id` the active project ("" is General) and start a fresh
+/// chat in it on the Chat tab.
+fn open_project(app: Signal<AppModel>, nav: Nav, project_id: &str) {
+    let model = app.read();
+    model.switch_project(project_id);
+    if model.active_project_id.as_deref().unwrap_or("") == project_id {
+        bridge::send_body(ClientBody::SelectSession {
+            session_id: String::new(),
+        });
+    }
+    drop(model);
+    nav.select(app, View::Chat);
+}
+
+/// Card colour class for the nth project: sage, clay, sand, repeating.
+fn project_tone(index: usize) -> &'static str {
+    ["tone-sage", "tone-clay", "tone-sand"][index % 3]
+}
+
+/// One project as a colour card with its own pattern, branch tag and Open.
+#[component]
+fn ProjectCard(
+    name: String,
+    branch: String,
+    active: bool,
+    tone: usize,
+    on_open: EventHandler<()>,
+    on_long: EventHandler<()>,
+) -> Element {
+    let class = format!("project-card {}", project_tone(tone));
+    rsx! {
+        Press {
+            class,
+            label: name.clone(),
+            on_tap: on_open,
+            on_long,
+            div { class: "card-band",
+                Pattern { seed: name.clone() }
+            }
+            div { class: "project-body",
+                span { class: "project-name", "{name}" }
+                div { class: "project-meta",
+                    if !branch.is_empty() {
+                        span { class: "tag", "{branch}" }
+                    }
+                    if active {
+                        span { class: "tag quiet", "Active" }
+                    }
+                    span { class: "project-open", "Open \u{2192}" }
+                }
+            }
+        }
     }
 }
 

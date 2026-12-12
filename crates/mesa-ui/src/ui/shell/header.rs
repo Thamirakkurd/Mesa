@@ -12,14 +12,19 @@ use crate::bridge;
 use crate::model::AppModel;
 use crate::ui::kit::icons::{Icon, IconName};
 use crate::ui::shell::nav::{MenuRoute, Nav, Popup, View};
+use crate::ui::shell::overlay::Overlay;
 use crate::ui::terminal::terminal_view::{restart_shell, stage_label};
 
 #[component]
-pub fn Header(app: Signal<AppModel>, files_search: Signal<bool>) -> Element {
+pub fn Header(
+    app: Signal<AppModel>,
+    files_search: Signal<bool>,
+    overlay: Signal<Overlay>,
+) -> Element {
     let nav = use_context::<Nav>();
     match (nav.view)() {
         View::Chat => rsx! { ChatHeader { app } },
-        View::Files => rsx! { FilesHeader { app, files_search } },
+        View::Files => rsx! { FilesHeader { app, files_search, overlay } },
         View::Terminal => rsx! { TerminalHeader { app } },
         View::Menu => rsx! { MenuHeader { app } },
     }
@@ -40,7 +45,11 @@ fn TitleButton(title: String, sub: String, popup: Popup) -> Element {
             span { class: "head-title-text",
                 span { class: "head-title-main", "{title}" }
                 if !sub.is_empty() {
-                    span { class: "head-sub", "{sub}" }
+                    if popup == Popup::Sessions {
+                        span { class: "tag head-tag", "{sub}" }
+                    } else {
+                        span { class: "head-sub", "{sub}" }
+                    }
                 }
             }
             span { class: "head-chev", Icon { name: IconName::ChevronDown, size: 14 } }
@@ -65,18 +74,19 @@ fn HeadButton(icon: IconName, title: String, on_tap: EventHandler<()>) -> Elemen
 #[component]
 fn ChatHeader(app: Signal<AppModel>) -> Element {
     let nav = use_context::<Nav>();
-    let (title, has_session, pilot_active) = {
+    let (title, has_session, pilot_active, project) = {
         let model = app.read();
         let session = model.active_session();
         (
             session.map_or_else(|| "New chat".to_owned(), |row| row.title.clone()),
             session.is_some(),
             model.pilot_active,
+            model.active_project_name(),
         )
     };
     rsx! {
         header { class: "topbar",
-            TitleButton { title, sub: String::new(), popup: Popup::Sessions }
+            TitleButton { title, sub: project, popup: Popup::Sessions }
             div { class: "head-actions",
                 if pilot_active {
                     button {
@@ -114,7 +124,11 @@ fn ChatHeader(app: Signal<AppModel>) -> Element {
 }
 
 #[component]
-fn FilesHeader(app: Signal<AppModel>, mut files_search: Signal<bool>) -> Element {
+fn FilesHeader(
+    app: Signal<AppModel>,
+    mut files_search: Signal<bool>,
+    mut overlay: Signal<Overlay>,
+) -> Element {
     let nav = use_context::<Nav>();
     let has_project = app.read().active_project_id.is_some();
     let title = if has_project {
@@ -136,6 +150,21 @@ fn FilesHeader(app: Signal<AppModel>, mut files_search: Signal<bool>) -> Element
             }
             if has_project && !file_open {
                 div { class: "head-actions",
+                    HeadButton {
+                        icon: IconName::Commit,
+                        title: "Commit and push".to_owned(),
+                        on_tap: move |_| overlay.set(Overlay::Commit),
+                    }
+                    HeadButton {
+                        icon: IconName::Tag,
+                        title: "Tag and release".to_owned(),
+                        on_tap: move |_| overlay.set(Overlay::Release),
+                    }
+                    HeadButton {
+                        icon: IconName::Download,
+                        title: "Get code".to_owned(),
+                        on_tap: move |_| overlay.set(Overlay::GetCode),
+                    }
                     HeadButton {
                         icon: IconName::Search,
                         title: "Filter files".to_owned(),

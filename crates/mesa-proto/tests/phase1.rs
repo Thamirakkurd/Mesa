@@ -412,6 +412,18 @@ fn phase1_client_variants_round_trip() {
         GitOp::Clone {
             url: "https://example.test/r.git".to_owned(),
         },
+        GitOp::Init,
+        GitOp::CommitAll {
+            message: "m".to_owned(),
+        },
+        GitOp::CommitPush {
+            message: "m".to_owned(),
+        },
+        GitOp::Tag {
+            name: "v1.0.0".to_owned(),
+            message: "Release".to_owned(),
+        },
+        GitOp::Tags,
     ] {
         roundtrip_client(ClientBody::GitCommand {
             project_id: "proj-1".to_owned(),

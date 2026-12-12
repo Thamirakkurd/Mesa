@@ -20,6 +20,16 @@ pub enum GitOp {
     Push,
     Commit { message: String },
     Clone { url: String },
+    /// Create an empty repository with one empty commit when none exists.
+    Init,
+    /// Stage everything (new files included) and commit it.
+    CommitAll { message: String },
+    /// Stage everything, commit, then push the current branch.
+    CommitPush { message: String },
+    /// Annotated tag on HEAD, then push that tag.
+    Tag { name: String, message: String },
+    /// Latest tags and the commits since the newest one.
+    Tags,
 }
 
 impl GitOp {
@@ -33,6 +43,11 @@ impl GitOp {
             GitOp::Push => "push",
             GitOp::Commit { .. } => "commit",
             GitOp::Clone { .. } => "clone",
+            GitOp::Init => "init",
+            GitOp::CommitAll { .. } => "commit",
+            GitOp::CommitPush { .. } => "commit_push",
+            GitOp::Tag { .. } => "tag",
+            GitOp::Tags => "tags",
         }
     }
 }
