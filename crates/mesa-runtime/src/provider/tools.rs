@@ -1164,13 +1164,33 @@ enum RunOutcome {
 /// `run_command` on the async path: PRoot child raced against the turn
 /// token and a 60 s deadline, so Stop aborts within ~500 ms with no
 /// orphaned grandchildren (the whole process group is SIGKILLed).
+/// Replace any injected GitHub token value echoed into a tool result
+/// (`GH_TOKEN`/`GITHUB_TOKEN` from the workspace env) with `***`, so the
+/// secret never reaches the UI pill, the persisted tool trace or a replay.
+fn redact_env_token(content: &str, workspace: Option<&ToolWorkspace>) -> String {
+    let Some(workspace) = workspace else {
+        return content.to_owned();
+    };
+    let mut redacted = content.to_owned();
+    for (key, value) in &workspace.extra_env {
+        if (key == "GH_TOKEN" || key == "GITHUB_TOKEN") && !value.is_empty() {
+            redacted = redacted.replace(value.as_str(), "***");
+        }
+    }
+    redacted
+}
+
 pub async fn run_command_async(
     call: &ParsedToolCall,
     set: &ToolSet,
     workspace: Option<&ToolWorkspace>,
     token: &CancellationToken,
 ) -> ToolResultData {
-    let result = run_command_guarded(call, set, workspace, token).await;
+    let mut result = run_command_guarded(call, set, workspace, token).await;
+    // Redact injected GitHub tokens echoed into output (this ran in the
+    // deleted loop executor; run_command is the only remaining execution
+    // path, so it owns redaction now — secret must never reach UI/trace).
+    result.content = redact_env_token(&result.content, workspace);
     ToolResultData {
         content: cap_output(&result.content, set.tool_output_cap_bytes),
         ..result
