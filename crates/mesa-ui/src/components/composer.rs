@@ -85,8 +85,22 @@ pub fn Composer(mut app: Signal<AppModel>, overlay: Signal<Overlay>) -> Element 
     let attachments = app.read().attachments.clone();
     let listening = app.read().voice_listening;
     let voice_partial = app.read().voice_partial.clone();
+    // Notices that must be seen in chat view (not only inside a sheet):
+    // backend Orchestrator/Table failures and composer send failures. The
+    // `"sections"`/`"table"` backends otherwise emit into scopes nobody
+    // renders in chat — exactly the silent-send bug from the bug video.
+    let composer_notice = app
+        .read()
+        .notice
+        .clone()
+        .filter(|note| matches!(note.scope.as_str(), "composer" | "sections" | "table"));
     rsx! {
         div { class: "composer",
+            if let Some(notice) = &composer_notice {
+                div { class: if notice.ok { "notice ok" } else { "notice err" },
+                    "{notice.text}"
+                }
+            }
             if !queue.is_empty() {
                 QueueStrip { items: queue }
             }
@@ -535,12 +549,9 @@ fn submit_message(mut app: Signal<AppModel>, mut overlay: Signal<Overlay>) {
             return;
         }
         ComposerMode::Orchestrator => {
-            // An unset model still needs a picker to resolve roles
-            // against; reopen it instead of silently dropping the send.
-            if app.read().selection.model_id.is_empty() {
-                overlay.set(Overlay::ModelPicker);
-                return;
-            }
+            // An unset model is auto-selected inside start_orchestrator_run
+            // (first configured model) — never silently drop the send or
+            // just reopen a picker with no explanation.
             start_orchestrator_run(app);
             return;
         }
@@ -597,7 +608,47 @@ fn queue_message(mut app: Signal<AppModel>) {
 /// send of the current draft, so it clears it like the other submit paths.
 fn start_orchestrator_run(mut app: Signal<AppModel>) {
     let draft_text = app.read().draft.clone();
+    // Never drop a send silently: when no model is selected, pick the first
+    // usable model automatically (skipping the "Default" placeholder at
+    // index 0), and say so in place. Role pickers encode
+    // `<provider_id>::<model_id>`; decode it back into the selection pair.
+    if app.read().selection.model_id.is_empty() {
+        let fallback = app
+            .read()
+            .role_model_options()
+            .into_iter()
+            .skip(1)
+            .next()
+            .and_then(|(value, _label)| value.split_once("::").map(|(p, m)| (p.to_owned(), m.to_owned())));
+        match fallback {
+            Some((provider_id, model_id)) => {
+                let mut state = app.write();
+                state.selection.provider_id = provider_id;
+                state.selection.model_id = model_id;
+                state.notice = Some(Notice {
+                    scope: "composer".to_owned(),
+                    ok: true,
+                    text: "No model was selected — using your first configured model"
+                        .to_owned(),
+                });
+            }
+            None => {
+                app.write().notice = Some(Notice {
+                    scope: "composer".to_owned(),
+                    ok: false,
+                    text: "Select a model in Orchestrator mode — open Providers & Models to add one"
+                        .to_owned(),
+                });
+                return;
+            }
+        }
+    }
     let Some(fields) = turn_fields(&app, &draft_text, None) else {
+        app.write().notice = Some(Notice {
+            scope: "composer".to_owned(),
+            ok: false,
+            text: "Write a message first".to_owned(),
+        });
         return;
     };
     bridge::send_body(ClientBody::StartSectionedTurn {

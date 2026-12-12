@@ -247,8 +247,6 @@ pub struct AppModel {
     pub restore_report: Option<RestoreReport>,
     /// Global auto-commit-after-turn default.
     pub auto_commit_global: bool,
-    /// API tool-loop iteration cap (10..=100); 0 until first snapshot.
-    pub tool_loop_cap: u32,
     /// Quota Saver controls mirrored from the daemon snapshot.
     pub quota_settings: QuotaSettings,
     /// Local GGUF (`llama-server`) status mirrored from the snapshot and
@@ -457,11 +455,6 @@ impl AppModel {
         self.sectioned_settings = snapshot.sectioned_settings;
         self.github_username = snapshot.github_username;
         self.github_device_flow_available = snapshot.github_device_flow_available;
-        self.tool_loop_cap = if snapshot.tool_loop_cap > 0 {
-            snapshot.tool_loop_cap
-        } else {
-            40
-        };
         self.quota_settings = snapshot.quota_settings.normalized();
         self.voice_engine = mesa_proto::normalize_voice_engine(&snapshot.voice_engine);
         self.voice_whisper_available = snapshot.voice_whisper_available;
@@ -1139,11 +1132,6 @@ impl AppModel {
     /// so an older client tolerates a newer daemon.
     fn apply_setting_patch(&mut self, key: &str, value_json: &str) {
         match key {
-            "tool_loop_cap" => {
-                if let Ok(cap) = serde_json::from_str::<u32>(value_json) {
-                    self.tool_loop_cap = cap;
-                }
-            }
             "quota_settings" => {
                 if let Ok(settings) = serde_json::from_str::<QuotaSettings>(value_json) {
                     self.quota_settings = settings.normalized();
@@ -1305,6 +1293,15 @@ impl AppModel {
             .providers
             .iter()
             .filter(|provider| provider.config.enabled)
+            // Only offer providers the user can actually call: a provider
+            // needing a key that has none must never appear as a selectable
+            // (or auto-selected) model — that was the Table/Orchestrator
+            // "No API key set for Anthropic" dead end. Local-GGUF and
+            // custom endpoints need no key.
+            .filter(|provider| {
+                !mesa_proto::provider_needs_api_key(&provider.config.provider_id)
+                    || provider.has_api_key
+            })
             .filter_map(|provider| {
                 let mut models: Vec<String> = Vec::new();
                 let choices = std::iter::once(&provider.config.default_model)
@@ -1439,23 +1436,6 @@ impl AppModel {
             }
             _ => model_id.to_owned(),
         }
-    }
-
-    /// Tool-loop cap for display/stepping: the daemon value, or the default
-    /// 40 before the first snapshot arrives.
-    pub fn tool_loop_cap_or_default(&self) -> u32 {
-        if self.tool_loop_cap == 0 {
-            40
-        } else {
-            self.tool_loop_cap.clamp(10, 100)
-        }
-    }
-
-    /// Clamp, adopt and persist a new tool-loop cap (10..=100).
-    pub fn set_tool_loop_cap(&mut self, cap: u32) {
-        let clamped = cap.clamp(10, 100);
-        self.tool_loop_cap = clamped;
-        bridge::send_body(ClientBody::SetToolLoopCap { cap: clamped });
     }
 
     /// Clamp, adopt and persist the Quota Saver controls.
@@ -1867,10 +1847,6 @@ mod tests {
 
         let mut model = AppModel::default();
         model.apply_patch(AppPatch::SettingChanged {
-            key: "tool_loop_cap".to_owned(),
-            value_json: "55".to_owned(),
-        });
-        assert_eq!(model.tool_loop_cap, 55);
         model.apply_patch(AppPatch::SettingChanged {
             key: "auto_commit_global".to_owned(),
             value_json: "true".to_owned(),

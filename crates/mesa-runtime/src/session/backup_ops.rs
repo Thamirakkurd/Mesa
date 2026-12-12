@@ -137,7 +137,6 @@ impl Session {
         self.load_sectioned_settings().await;
         self.load_table_runs().await;
         self.load_github_username().await;
-        self.load_tool_loop_cap().await;
         self.load_pilot_overlay().await;
         self.load_usage_footer().await;
         self.load_pricing_overrides().await;

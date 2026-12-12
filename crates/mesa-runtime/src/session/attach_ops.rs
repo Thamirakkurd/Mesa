@@ -77,8 +77,21 @@ impl Session {
                 self.emit_attachments().await;
                 self.emit_notice("files", true, "Attachment staged").await;
                 if is_video {
+                    // Extract keyframes NOW (synchronously, bounded) instead
+                    // of a detached task: the user may hit Send a second
+                    // later, and a detached prep that loses the race left
+                    // the model blind to the video with no error anywhere.
                     if let Some(launcher) = self.shared.launcher() {
-                        self.spawn_video_prep(&attachment, launcher).await;
+                        let workspace = self.shared.workspace_root();
+                        let project = self.active_project_dir().await.unwrap_or_default();
+                        let (name, frames) = prepare_video(&launcher, &workspace, &project, &attachment).await;
+                        if let Some(row) = self.attachments.iter_mut().find(|row| row.id == attachment.id) {
+                            row.name = name;
+                        }
+                        self.attachments.extend(frames);
+                        self.emit_attachments().await;
+                    } else {
+                        self.emit_notice("files", false, "Video frames need a guest shell — open Ubuntu once, then re-attach").await;
                     }
                 }
             }
@@ -138,21 +151,8 @@ impl Session {
         }
     }
 
-    /// Run ffprobe/keyframes off-actor; results land via `AuxEvent`.
-    async fn spawn_video_prep(&self, attachment: &StagedAttachment, launcher: ShellLauncher) {
-        let project = self.active_project_dir().await.unwrap_or_default();
-        let workspace = self.shared.workspace_root();
-        let attachment = attachment.clone();
-        let tx = self.aux_tx.clone();
-        tokio::spawn(async move {
-            let (name, frames) = prepare_video(&launcher, &workspace, &project, &attachment).await;
-            let _ = tx.send(super::AuxEvent::VideoPrepared {
-                id: attachment.id,
-                name,
-                frames,
-            });
-        });
-    }
+    // (spawn_video_prep removed: extraction is now synchronous at attach
+    // time so Send can never race a detached prep task.)
 
     /// Attachments for a project are excluded from guest commits via `.mesa/`.
     async fn attachment_dir_for_active_project(&self) -> std::path::PathBuf {
@@ -190,9 +190,34 @@ async fn prepare_video(
     let guest = guest_path_for(project, &format!(".mesa/attachments/{file}"));
     let bind = Some(workspace.to_path_buf());
     let probe = crate::attachments::video::ffprobe_script(&guest);
-    let Some(raw) = guest_output(launcher, &probe, Duration::from_secs(15), bind.clone()).await
-    else {
-        return (attachment.name.clone(), Vec::new());
+    let probe_out = guest_output(launcher, &probe, Duration::from_secs(15), bind.clone()).await;
+    let raw = match probe_out {
+        Some(raw) => raw,
+        None => {
+            // Guest was provisioned before ffmpeg shipped (or it was never
+            // installed): install it on demand, then retry once. Without
+            // this every video silently yielded zero frames.
+            let install = crate::devtools::install_script("ffmpeg").unwrap_or_default();
+            if install.is_empty() {
+                return (attachment.name.clone(), Vec::new());
+            }
+            let installed =
+                guest_output(launcher, &install, Duration::from_secs(180), bind.clone())
+                    .await
+                    .is_some_and(|out| {
+                        String::from_utf8_lossy(&out).contains(crate::devtools::SENTINEL)
+                    });
+            if !installed {
+                return (
+                    format!("{} · ffmpeg unavailable in guest", attachment.name),
+                    Vec::new(),
+                );
+            }
+            match guest_output(launcher, &probe, Duration::from_secs(15), bind.clone()).await {
+                Some(raw) => raw,
+                None => return (attachment.name.clone(), Vec::new()),
+            }
+        }
     };
     let Some((duration, width, height, codec)) =
         crate::attachments::video::parse_ffprobe(&String::from_utf8_lossy(&raw))

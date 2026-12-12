@@ -1415,9 +1415,6 @@ pub struct AppSnapshot {
     /// flow button is functional. Builds without one offer PAT connect.
     #[serde(default)]
     pub github_device_flow_available: bool,
-    /// API tool-loop iteration cap for one turn (10..=100, default 40).
-    #[serde(default)]
-    pub tool_loop_cap: u32,
     /// Optional floating pilot-progress pill overlay toggle.
     #[serde(default)]
     pub pilot_overlay: bool,
@@ -1442,7 +1439,7 @@ pub struct AppSnapshot {
 
 impl Default for AppSnapshot {
     /// Mirror the serde defaults so `AppSnapshot::default()` matches what
-    /// a legacy frame decodes to: tool-loop cap 40, usage footer on.
+    /// a legacy frame decodes to: usage footer on.
     fn default() -> Self {
         Self {
             sessions: Vec::new(),
@@ -1473,7 +1470,6 @@ impl Default for AppSnapshot {
             sectioned_settings: SectionedSettings::default(),
             github_username: String::new(),
             github_device_flow_available: false,
-            tool_loop_cap: 40,
             pilot_overlay: false,
             quota_settings: QuotaSettings::default(),
             voice_engine: String::new(),

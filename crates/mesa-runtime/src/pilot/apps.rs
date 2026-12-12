@@ -267,6 +267,35 @@ pub fn launch_app_command(
     Ok(format!("am start{display} -n {}", shell_quote(&component)))
 }
 
+/// `settings get system accelerometer_rotation; settings get system user_rotation`.
+pub const ROTATION_GET_COMMAND: &str =
+    "settings get system accelerometer_rotation; settings get system user_rotation";
+/// `settings put system accelerometer_rotation N; settings put system user_rotation N` (value from a `<0|1>:<rotation>` snapshot).
+pub const ROTATION_PUT_PREFIX: &str =
+    "settings put system accelerometer_rotation ";
+/// Parse `<accel>\n<rotation>` lines (`0|1` then `0..3`) from [`ROTATION_GET_COMMAND`].
+pub fn parse_rotation_snapshot(output: &str) -> Option<(u8, u8)> {
+    let mut values = output.lines().filter_map(|line| line.trim().parse::<i64>().ok());
+    let accel = values.next()?;
+    let rotation = values.next()?;
+    if (0..=1).contains(&accel) && (0..=3).contains(&rotation) {
+        Some((accel as u8, rotation as u8))
+    } else {
+        None
+    }
+}
+pub fn rotation_restore_command(snapshot: &str) -> Option<String> {
+    let (accel, rotation) = snapshot
+        .split_once(':')
+        .and_then(|(a, r)| Some((a.trim().parse::<u8>().ok()?, r.trim().parse::<u8>().ok()?)))?;
+    if accel > 1 || rotation > 3 {
+        return None;
+    }
+    Some(format!(
+        "settings put system accelerometer_rotation {accel}; settings put system user_rotation {rotation}"
+    ))
+}
+
 /// `am force-stop <package>`.
 pub fn force_stop_command(package: &str) -> Result<String, String> {
     let package = require_package(package)?;

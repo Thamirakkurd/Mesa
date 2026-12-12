@@ -17,7 +17,7 @@ use super::Session;
 use crate::conv_writer::ConvCmd;
 use crate::generation::{run_generation, GenerationJob};
 use crate::harness::{self, HarnessRun};
-use crate::provider::{ChatTurn, GenerationRequest, ToolSet, ToolWorkspace};
+use crate::provider::{ChatTurn, GenerationRequest};
 use crate::table::{self, SeatAnswer};
 
 /// Separator between a seat's preserved Round 1 answer and its Round 2
@@ -312,27 +312,9 @@ impl Session {
         }
         let api_key = self.shared.provider_key(provider_id).unwrap_or_default();
         let mut turns = Vec::new();
-        let mut tool_set = None;
-        let mut tool_workspace = None;
         if read_only_ctx {
             if let Some(workspace) = self.workspace_turn_context().await {
                 turns.push(ChatTurn::new(MessageRole::System, workspace.block));
-                // Without a guest launcher every tool call would fail;
-                // offer no tools (the workspace block still applies).
-                let launcher = self.shared.launcher();
-                if launcher.is_some() {
-                    let mut set = ToolSet::read_only();
-                    set.tool_output_cap_bytes = self.quota_settings.tool_output_cap_bytes as usize;
-                    tool_set = Some(set);
-                }
-                tool_workspace = Some(ToolWorkspace {
-                    workspace: self.shared.workspace_root(),
-                    root_path: workspace.root_path,
-                    launcher,
-                    extra_env: crate::git::github_env(
-                        self.shared.provider_key("git_pat").as_deref(),
-                    ),
-                });
             }
         }
         turns.push(ChatTurn::new(MessageRole::User, prompt.to_owned()));
@@ -346,12 +328,9 @@ impl Session {
             session_id: session_id.to_owned(),
             extra_headers: Vec::new(),
             attachments: Vec::new(),
-            tool_set,
-            max_iterations: self.tool_loop_cap,
             quota: self.quota_settings.clone(),
         };
         let token = self.tag_table_gen(message_id, session_id, provider_id, &request.model, run_id);
-        let pilot = tool_workspace.as_ref().map(|_| self.shared.pilot());
         // Local seats pin the loopback base, load the resolved model file
         // and auto-start `llama-server` like single-agent chat turns.
         let mut request = request;
@@ -362,8 +341,6 @@ impl Session {
             client: self.http_client(),
             token,
             events: self.gen_tx.clone(),
-            tool_workspace,
-            pilot,
             local_llm,
         };
         tokio::spawn(run_generation(job));

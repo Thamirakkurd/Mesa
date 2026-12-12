@@ -258,7 +258,7 @@ fn app_patch_variants_round_trip() {
         sessions: Vec::new(),
     }));
     roundtrip_daemon(DaemonBody::AppPatch(AppPatch::SettingChanged {
-        key: "tool_loop_cap".to_owned(),
+        key: "from_the_future".to_owned(),
         value_json: "55".to_owned(),
     }));
     roundtrip_daemon(DaemonBody::AppPatch(AppPatch::ProviderUpdated(

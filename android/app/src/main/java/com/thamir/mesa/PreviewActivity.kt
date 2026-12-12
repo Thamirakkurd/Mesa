@@ -2,6 +2,7 @@ package com.thamir.mesa
 
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.content.pm.ActivityInfo
 import android.os.Bundle
 import android.util.Log
 import android.view.Gravity
@@ -39,6 +40,7 @@ class PreviewActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
         enableEdgeToEdge()
         val url = intent.getStringExtra(EXTRA_URL)
         if (url.isNullOrEmpty()) {

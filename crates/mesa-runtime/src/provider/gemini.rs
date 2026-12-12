@@ -6,7 +6,7 @@ use serde_json::{json, Value};
 use crate::attachments::video::inline_payload_fits;
 
 use super::{
-    extract_error_message, join_url, multimodal_parts, token_u32, tool_schemas, validate_request,
+    extract_error_message, join_url, multimodal_parts, token_u32, validate_request,
     ChatTurn, Dialect, GenerationRequest, HttpRequestSpec, ParsedToolCall, ProviderAdapter,
     ProviderError, SseEvent, StreamEvent, StreamParser,
 };
@@ -173,9 +173,6 @@ impl ProviderAdapter for GeminiAdapter {
         if !system.is_empty() {
             body["systemInstruction"] = json!({ "parts": [{ "text": system }] });
         }
-        if let Some(set) = &req.tool_set {
-            body["tools"] = tool_schemas(set, Dialect::Gemini);
-        }
         if let Some(budget) = thinking_budget(req.thinking, &req.model) {
             body["generationConfig"] = json!({
                 "thinkingConfig": {
@@ -331,8 +328,6 @@ mod tests {
             session_id: "session-1".to_owned(),
             extra_headers: Vec::new(),
             attachments: Vec::new(),
-            tool_set: None,
-            max_iterations: 40,
             quota: mesa_proto::QuotaSettings::default(),
         }
     }
@@ -445,8 +440,8 @@ mod tests {
     }
 
     #[test]
-    fn parses_function_calls_and_builds_tool_requests() {
-        use crate::provider::{tools::ToolSet, ParsedToolCall, ToolResultData};
+    fn parses_function_calls_and_renders_tool_history() {
+        use crate::provider::{ParsedToolCall, ToolResultData};
         let mut parser = GeminiParser;
         let data = r#"{"candidates":[{"content":{"parts":[{"functionCall":{"name":"grep_search","args":{"pattern":"fn main"}},"thoughtSignature":"sig-9"}]}}]}"#;
         let out = parser.on_event(&ev(data));
@@ -461,7 +456,7 @@ mod tests {
         }
 
         let mut req = request(ThinkingLevel::Off);
-        req.tool_set = Some(ToolSet::read_only());
+
         let mut assistant = ChatTurn::new(MessageRole::Assistant, "");
         assistant.tool_calls = vec![ParsedToolCall {
             id: "grep_search".to_owned(),
@@ -483,12 +478,7 @@ mod tests {
             results,
         ];
         let spec = GeminiAdapter.build_request(&req).expect("request builds");
-        let declarations = spec.body["tools"][0]["function_declarations"]
-            .as_array()
-            .expect("declarations");
-        assert_eq!(declarations.len(), 3);
-        assert_eq!(declarations[0]["name"], "list_dir");
-        assert_eq!(declarations[0]["parameters"]["type"], "OBJECT");
+        assert!(spec.body.get("tools").is_none());
         assert_eq!(spec.body["contents"][1]["role"], "model");
         assert_eq!(
             spec.body["contents"][1]["parts"][0]["thoughtSignature"],

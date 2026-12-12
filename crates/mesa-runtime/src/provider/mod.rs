@@ -12,7 +12,6 @@ mod openai;
 mod pump;
 pub mod quota;
 mod sse;
-pub mod tool_loop;
 pub mod tools;
 
 pub use anthropic::{AnthropicAdapter, AnthropicParser};
@@ -26,7 +25,6 @@ pub use openai::{OpenAiCompatibleAdapter, OpenAiParser};
 pub use pump::{pump_sse, ChunkSource, PumpOutcome};
 pub use quota::compact_history;
 pub use sse::{SseDecoder, SseEvent};
-pub use tool_loop::execute_tool_calls;
 pub use tools::{
     confine_path, execute_builtin, is_builtin_tool, is_mutating_tool, tool_schemas, Dialect,
     McpToolDef, ParsedToolCall, ToolResultData, ToolSet, ToolWorkspace, MUTATING_TOOLS,
@@ -131,7 +129,11 @@ impl MultimodalParts {
 }
 
 const MAX_ATTACHMENT_BYTES: u64 = 20 * 1024 * 1024;
-const MAX_BINARY_INPUTS: usize = 4;
+/// Cap on binary inputs per turn. Video keyframes arrive as extra image
+/// chips (up to 8 per video, see `choose_video_strategy`), so a cap of 4
+/// silently truncated a single video to 4 frames. Count attachments, not
+/// parts, against this budget so one video's full frame set survives.
+const MAX_BINARY_INPUTS: usize = 16;
 
 /// Read staged attachments into provider-neutral, base64-encoded parts.
 ///
@@ -267,12 +269,6 @@ pub struct GenerationRequest {
     pub extra_headers: Vec<(String, String)>,
     /// Staged multimodal inputs attached to the final user turn.
     pub attachments: Vec<crate::attachments::StagedAttachment>,
-    /// Workspace/MCP tools offered in this request; `None` after the
-    /// one-shot HTTP 400 fallback strips tools mid-loop.
-    pub tool_set: Option<ToolSet>,
-    /// Tool-loop iteration cap for this turn (provider requests, clamped
-    /// to `10..=100` when the Settings value is applied at dispatch).
-    pub max_iterations: usize,
     /// Quota Saver controls for this turn (cache breakpoints, history
     /// compaction budgets); defaults come from Settings at dispatch.
     pub quota: mesa_proto::QuotaSettings,
@@ -467,8 +463,6 @@ mod tests {
             session_id: "session-1".to_owned(),
             extra_headers: Vec::new(),
             attachments: Vec::new(),
-            tool_set: None,
-            max_iterations: 40,
             quota: mesa_proto::QuotaSettings::default(),
         }
     }

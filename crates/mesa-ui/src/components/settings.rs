@@ -76,7 +76,6 @@ pub fn SettingsSheet(mut app: Signal<AppModel>, mut overlay: Signal<Overlay>) ->
                     }
                 }
                 AutoCommitPanel { auto_commit }
-                ToolLoopPanel { app }
                 QuotaSaverPanel { app }
                 QuotaHistoryPanel { app }
                 div { class: "menu-group",
@@ -153,35 +152,6 @@ fn AutoCommitPanel(auto_commit: bool) -> Element {
                 }
             }
             p { class: "menu-note", "Override in Git. Deterministic message, no extra model call." }
-        }
-    }
-}
-
-/// API tool-loop iteration cap stepper (10..=100, default 40).
-#[component]
-fn ToolLoopPanel(app: Signal<AppModel>) -> Element {
-    let cap = app.read().tool_loop_cap_or_default();
-    rsx! {
-        div { class: "menu-group",
-            div { class: "menu-group-title", "API Tool Loop" }
-            div { class: "pill-row",
-                button {
-                    class: "level-pill",
-                    r#type: "button",
-                    onclick: move |_| app.write().set_tool_loop_cap(cap.saturating_sub(1)),
-                    "-"
-                }
-                span { class: "status-badge", "{cap}" }
-                button {
-                    class: "level-pill",
-                    r#type: "button",
-                    onclick: move |_| app.write().set_tool_loop_cap(cap + 1),
-                    "+"
-                }
-            }
-            p { class: "menu-note",
-                "Max tool iterations per turn (10-100, default 40). A capped turn offers Continue."
-            }
         }
     }
 }

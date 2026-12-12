@@ -149,6 +149,13 @@ pub struct PilotService {
     /// path. The session consumes only its own turn's record at
     /// finalize, so concurrent turns cannot steal each other's return.
     left_mesa: Mutex<LeftMesaState>,
+    /// User's system auto-rotate value (`accelerometer_rotation` +
+    /// `user_rotation`) snapshotted before Pilot launches another app.
+    /// Restored verbatim after Pilot returns the user to Mesa, so a
+    /// portrait lock set before opening Mesa is never flipped back on.
+    rotation_snapshot: Mutex<Option<String>>,
+    /// True while a captured rotation value is pending restore.
+    rotation_saved: Mutex<bool>,
 }
 
 /// [`PilotService::capture_guard`] handle: dropping it shows the
@@ -236,6 +243,8 @@ impl PilotService {
             host_sink: Mutex::new(None),
             host_state,
             left_mesa: Mutex::new(LeftMesaState::default()),
+            rotation_snapshot: Mutex::new(None),
+            rotation_saved: Mutex::new(false),
         }
     }
 
@@ -585,12 +594,15 @@ impl PilotService {
         }
         let command = apps::return_to_mesa_command(&self.app_id());
         let priority = self.return_priority(&command, timeout, Instant::now());
-        tokio::time::timeout(timeout, priority).await.map_err(|_| {
+        let out = tokio::time::timeout(timeout, priority).await.map_err(|_| {
             format!(
                 "mesa-pilot return_to_mesa timed out after {}ms",
                 timeout.as_millis()
             )
-        })?
+        })??;
+        // Back in Mesa: put back the user's pre-Pilot auto-rotate lock.
+        self.restore_rotation().await;
+        Ok(out)
     }
 
     /// The priority claim behind [`Self::return_to_mesa`], without the
@@ -712,6 +724,52 @@ impl PilotService {
             log::warn!("auto return_to_mesa failed: {err}");
         }
         true
+    }
+
+    /// Snapshot the system's auto-rotate values before Pilot leaves Mesa.
+    ///
+    /// Best-effort: only a clean `0|1` / `0..3` pair is kept, and only once
+    /// until restored — a later capture never overwrites the user's
+    /// pre-Pilot setting with whatever a launched app left behind.
+    pub async fn capture_rotation(&self) {
+        if *self.rotation_saved.lock().unwrap() {
+            return;
+        }
+        if !self.status().state.connected() {
+            return;
+        }
+        let call = self.begin_call();
+        let out = match self
+            .run_with_timeout(&call, apps::ROTATION_GET_COMMAND, Duration::from_secs(8))
+            .await
+        {
+            Ok(out) => out,
+            Err(_) => return,
+        };
+        if let Some((accel, rotation)) = apps::parse_rotation_snapshot(&out.stdout_text()) {
+            *self.rotation_snapshot.lock().unwrap() =
+                Some(format!("{accel}:{rotation}"));
+            *self.rotation_saved.lock().unwrap() = true;
+        }
+    }
+
+    /// Restore the captured auto-rotate values verbatim after the user is
+    /// back in Mesa. Clears the snapshot either way so a failed restore
+    /// never loops on the next return.
+    pub async fn restore_rotation(&self) {
+        let snapshot = self.rotation_snapshot.lock().unwrap().take();
+        *self.rotation_saved.lock().unwrap() = false;
+        let Some(snapshot) = snapshot else { return };
+        let Some(command) = apps::rotation_restore_command(&snapshot) else {
+            return;
+        };
+        if !self.status().state.connected() {
+            return;
+        }
+        let call = self.begin_call();
+        let _ = self
+            .run_with_timeout(&call, &command, Duration::from_secs(8))
+            .await;
     }
 
     /// Warm the persistent `rish` shell now, while Mesa is foregrounded,

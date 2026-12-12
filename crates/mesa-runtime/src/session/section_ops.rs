@@ -20,7 +20,7 @@ use crate::generation::{
 };
 use crate::git::checkpoint::GitContext;
 use crate::harness::{run as run_harness, HarnessRun};
-use crate::provider::{ChatTurn, GenerationRequest, ToolSet, ToolWorkspace};
+use crate::provider::{ChatTurn, GenerationRequest};
 use crate::sectioned::{self, autofix, pipeline, worktree, worktree::MergeOutcome};
 
 /// One section plus the isolated worktree it runs in.
@@ -1439,21 +1439,8 @@ impl Session {
             );
             return;
         }
-        let inspect_only =
-            context.read_only || job.inspect_only || is_inspect_stage(context, &job.row.title);
-        let mut tool_set = if inspect_only {
-            ToolSet::read_only()
-        } else {
-            ToolSet::writable()
-        };
-        tool_set.tool_output_cap_bytes = self.quota_settings.tool_output_cap_bytes as usize;
-        tool_set.gen_tag = Some(job.row.id.clone());
-        let tool_workspace = ToolWorkspace {
-            workspace: self.shared.workspace_root(),
-            root_path: section_root_path(context, &job.worktree_dir),
-            launcher: Some(context.launcher.clone()),
-            extra_env: crate::git::github_env(self.shared.provider_key("git_pat").as_deref()),
-        };
+        // API loop removed: sections run one-shot with no tools offered.
+        let _ = &job.row.id;
         let mut request = GenerationRequest {
             provider_id,
             base_url: provider.base_url.clone(),
@@ -1467,8 +1454,6 @@ impl Session {
             session_id: context.session_id.clone(),
             extra_headers: Vec::new(),
             attachments: Vec::new(),
-            tool_set: Some(tool_set),
-            max_iterations: self.tool_loop_cap,
             quota: self.quota_settings.clone(),
         };
         let local_llm = self.prepare_local_llm(&mut request);
@@ -1478,8 +1463,6 @@ impl Session {
             client: self.http_client(),
             token,
             events: self.gen_tx.clone(),
-            tool_workspace: Some(tool_workspace),
-            pilot: None,
             local_llm,
         };
         tokio::spawn(run_generation(generation));

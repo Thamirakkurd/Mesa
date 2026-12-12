@@ -42,7 +42,11 @@ pub const PILOT_CONTRACT: &str = "Mesa environment contract:\n\
     replace_on_signature_mismatch=true or call uninstall_app; protected \
     packages are refused.\n\
     3. Inspect apps with ui_snapshot, screenshot, capture_burst (fps 1..=4) and \
-    watch_logs; call return_to_mesa() when verification is finished.";
+    watch_logs; call return_to_mesa() when verification is finished.\n\
+    4. UI/animation checks: capture_burst fps=4/layout=individual for motion; \
+    high_res screenshot for a still; ui_snapshot only for static structure. \
+    Never launch player/gallery apps for video — Mesa extracts keyframes \
+    itself.";
 
 /// How often `ci_trigger_or_watch` polls the runs list.
 pub const WATCH_POLL_INTERVAL: Duration = Duration::from_secs(10);

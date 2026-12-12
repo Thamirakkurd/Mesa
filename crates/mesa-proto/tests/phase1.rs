@@ -236,7 +236,6 @@ fn sample_snapshot() -> AppSnapshot {
         sectioned_settings: sample_sectioned_settings(),
         github_username: "octocat".to_owned(),
         github_device_flow_available: true,
-        tool_loop_cap: 40,
         pilot_overlay: true,
         quota_settings: QuotaSettings {
             cache_breakpoints: true,
@@ -1052,7 +1051,6 @@ fn pilot_status_and_dev_flavor_survive_the_wire() {
     assert!(!default.is_dev_flavor);
     assert!(default.mcp_servers.is_empty());
     // Manual Default mirrors the serde defaults (Phase 4 fields).
-    assert_eq!(default.tool_loop_cap, 40);
     assert!(default.usage_footer);
 }
 

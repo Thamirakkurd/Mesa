@@ -21,10 +21,8 @@ use crate::generation::{
     build_client, collect_workspace_context, render_workspace_block, run_generation, GenEvent,
     GenEventKind, GenerationJob,
 };
-use crate::provider::tool_loop::append_tool_turns;
 use crate::provider::{
-    compact_history, normalize_turns, ChatTurn, GenerationRequest, McpToolDef, ParsedToolCall,
-    ToolResultData, ToolSet, ToolWorkspace,
+    compact_history, normalize_turns, ChatTurn, GenerationRequest, ParsedToolCall, ToolResultData,
 };
 
 impl Session {
@@ -81,28 +79,14 @@ impl Session {
         let api_key = self.shared.provider_key(&provider_id).unwrap_or_default();
         // Direct API models cannot see the guest filesystem, so outside
         // General a leading system turn carries the workspace snapshot
-        // (Anthropic `system`, OpenAI system message, Gemini instructions)
-        // and the same project enables the confined PRoot tool loop.
-        let workspace_turn = self.workspace_turn_context().await;
-        let mut tool_set = None;
-        let mut tool_workspace = None;
-        if let Some(turn_context) = &workspace_turn {
+        // (Anthropic `system`, OpenAI system message, Gemini instructions).
+        // The API tool loop was removed: no tools are offered or executed
+        // for direct-API turns (harness turns keep their own tool sets).
+        if let Some(turn_context) = self.workspace_turn_context().await {
             turns.insert(
                 0,
-                ChatTurn::new(MessageRole::System, turn_context.block.clone()),
+                ChatTurn::new(MessageRole::System, turn_context.block),
             );
-            let launcher = self.shared.launcher();
-            // Without a guest launcher every tool call would fail; offer
-            // no tools at all (the workspace system block still applies).
-            if launcher.is_some() {
-                tool_set = Some(self.api_tool_set(turn_context.pilot_enabled, &assistant_id));
-            }
-            tool_workspace = Some(ToolWorkspace {
-                workspace: self.shared.workspace_root(),
-                root_path: turn_context.root_path.clone(),
-                launcher,
-                extra_env: crate::git::github_env(self.shared.provider_key("git_pat").as_deref()),
-            });
         }
         // The (provider_id, model_id) from the frame are authoritative:
         // `resolve_session` already queued UpdateSessionModel before dispatch,
@@ -117,12 +101,9 @@ impl Session {
             session_id: session_id.clone(),
             extra_headers: Vec::new(),
             attachments: std::mem::take(&mut self.pending_turn_attachments),
-            tool_set,
-            max_iterations: self.tool_loop_cap,
             quota: self.quota_settings.clone(),
         };
-        self.spawn_generation(&assistant_id, &session_id, request, tool_workspace)
-            .await;
+        self.spawn_generation(&assistant_id, &session_id, request).await;
     }
 
     /// Finalize the placeholder when no key is configured and no task was spawned.
@@ -314,7 +295,6 @@ impl Session {
 
     /// Workspace snapshot plus tool-loop inputs for one API turn, outside
     /// `General`. `pilot_enabled` mirrors the registry row only; the live
-    /// Shizuku connection is checked again in [`Self::api_tool_set`].
     pub(super) async fn workspace_turn_context(&self) -> Option<WorkspaceTurn> {
         let project_id = self.active_project_id().await?;
         let data = self.load_app_data().await?;
@@ -346,22 +326,6 @@ impl Session {
     ///
     /// The Orchestrator Read-only safety switch gates mutating tools
     /// exactly like the harness path; `mesa-pilot` MCP tools join only
-    /// when the registry enables the row AND Shizuku is connected now.
-    fn api_tool_set(&self, pilot_enabled: bool, gen_tag: &str) -> ToolSet {
-        let read_only = self.section.settings.enabled && self.section.settings.read_only;
-        let mut set = if read_only {
-            ToolSet::read_only()
-        } else {
-            ToolSet::writable()
-        };
-        set.tool_output_cap_bytes = self.quota_settings.tool_output_cap_bytes as usize;
-        set.gen_tag = Some(gen_tag.to_owned());
-        if pilot_enabled && self.shared.pilot().status().state.connected() {
-            set.mcp = pilot_mcp_defs();
-        }
-        set
-    }
-
     /// Insert live state and return the token shared with the spawned task.
     ///
     /// This is the one insertion point for API generations, harness runs,
@@ -440,7 +404,6 @@ impl Session {
         message_id: &str,
         session_id: &str,
         mut request: GenerationRequest,
-        tool_workspace: Option<ToolWorkspace>,
     ) {
         let local_llm = self.prepare_local_llm(&mut request);
         let hint = request
@@ -465,17 +428,12 @@ impl Session {
             gen.checkpoint = checkpoint;
             gen.vision_images = vision_images;
         }
-        // MCP execution needs the live pilot service; the schemas were only
-        // offered when Shizuku was connected at dispatch time.
-        let pilot = tool_workspace.as_ref().map(|_| self.shared.pilot());
         let job = GenerationJob {
             message_id: message_id.to_owned(),
             request,
             client: self.http_client(),
             token,
             events: self.gen_tx.clone(),
-            tool_workspace,
-            pilot,
             local_llm,
         };
         tokio::spawn(run_generation(job));
@@ -527,23 +485,6 @@ impl Session {
                         gen.pending_thinking.push_str(&thinking);
                     }
                     gen.dirty = true;
-                    None
-                }
-                GenEventKind::ToolCall(delta) => {
-                    record_trace_tool_call(gen, &delta);
-                    if delta.result.is_some() {
-                        gen.completed_tool_calls.push(delta.clone());
-                    }
-                    gen.pending_tool_calls.push(delta);
-                    gen.dirty = true;
-                    None
-                }
-                GenEventKind::IterationText(text) => {
-                    begin_trace_iteration(gen, text);
-                    None
-                }
-                GenEventKind::Capped => {
-                    gen.tool_capped = true;
                     None
                 }
                 GenEventKind::Usage {
@@ -988,19 +929,6 @@ pub(super) struct WorkspaceTurn {
     pub(super) pilot_enabled: bool,
 }
 
-/// `mesa-pilot` tool contracts as API-loop MCP definitions.
-fn pilot_mcp_defs() -> Vec<McpToolDef> {
-    crate::pilot::mcp::builtin_tool_specs()
-        .into_iter()
-        .map(|spec| McpToolDef {
-            server_id: crate::mcp::PILOT_SERVER_ID.to_owned(),
-            name: spec.name,
-            description: spec.description,
-            input_schema: spec.input_schema,
-        })
-        .collect()
-}
-
 /// Reject blank turns, oversized UTF-8 payloads and unknown provider ids.
 /// Only the provider id is ever logged — never the message text.
 fn valid_send(text: &str, provider_id: &str) -> bool {
@@ -1053,7 +981,7 @@ fn tool_history_lines(gen: &LiveGen) -> String {
 /// Replay one persisted message as provider turns.
 ///
 /// An assistant message with a trace expands into the same
-/// assistant(tool_calls) / user(tool_results) pair `append_tool_turns`
+/// assistant(tool_calls) / user(tool_results) pair the removed tool-loop builder
 /// produces for a live turn, followed by its final text, so **Continue**
 /// and follow-ups remember earlier tool outputs. Provider reasoning in
 /// `thinking` is never replayed, and signed Anthropic thinking blocks are
@@ -1070,7 +998,16 @@ fn expand_history_message(m: ChatMessage) -> Vec<ChatTurn> {
         let calls: Vec<ParsedToolCall> = m.tool_trace.iter().map(trace_call).collect();
         let results: Vec<ToolResultData> = m.tool_trace.iter().map(trace_result).collect();
         let mut turns = Vec::with_capacity(3);
-        append_tool_turns(&mut turns, "", &calls, &results, &[]);
+        // History replay only: rebuild the assistant(tool_calls)/user(tool_results)
+        // pair in-place (the live API loop that produced these is removed).
+        {
+            let mut assistant = ChatTurn::new(MessageRole::Assistant, String::new());
+            assistant.tool_calls = calls.clone();
+            turns.push(assistant);
+            let mut user = ChatTurn::new(MessageRole::User, String::new());
+            user.tool_results = results.clone();
+            turns.push(user);
+        }
         let final_text = if m.content.trim().is_empty() {
             "[Turn stopped before final reply]".to_owned()
         } else {
@@ -1209,7 +1146,7 @@ fn finish_trace_json(gen: &LiveGen, token: Option<&str>) -> String {
     }
     let json = serde_json::to_string(&iterations).unwrap_or_default();
     // Defense in depth: tool results are already redacted at execution
-    // time (`tool_loop::redact_env_token`); scrub the vault token here
+    // time (the removed tool-loop redaction); scrub the vault token here
     // too so a result echoed through any other path (MCP, bridge) can
     // never persist into SQLite. GitHub tokens are `[A-Za-z0-9_]`-safe,
     // so a plain replace on the serialized JSON is exact.

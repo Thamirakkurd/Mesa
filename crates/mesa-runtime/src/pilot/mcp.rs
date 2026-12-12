@@ -416,7 +416,7 @@ pub struct PilotServer {
     ///
     /// The loopback bridge has no project context, so `capture_burst` falls
     /// back to timed `screencap` there; the API tool loop supplies its
-    /// active workspace (see `provider::tool_loop::execute_mcp`).
+    /// active workspace (see the harness/pilot bridge).
     guest_workspace: Option<ToolWorkspace>,
     /// Owning generation tag for left-Mesa attribution (`None` on the
     /// loopback bridge, whose harness turn consumes the untagged slot).
@@ -451,7 +451,7 @@ impl PilotServer {
     }
 
     /// Tag left-Mesa records with the owning generation so only that
-    /// turn's finalize auto-returns (see `provider::tool_loop`).
+    /// turn's finalize auto-returns (harness turns).
     pub fn with_gen_tag(mut self, tag: Option<&str>) -> Self {
         self.gen_tag = tag.map(str::to_owned);
         self
@@ -605,6 +605,9 @@ impl PilotServer {
                 if let Err(err) = self.service.warm_up().await {
                     log::warn!("mesa-pilot warm-up before launch_app failed: {err}");
                 }
+                // Preserve the user's pre-Pilot rotation lock: snapshot
+                // now (while still foregrounded), restore on return.
+                self.service.capture_rotation().await;
                 self.command_text(call, Ok(command)).await?
             }
             "force_stop" => {

@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
+import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.graphics.Color
 import android.os.Build
@@ -57,6 +58,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Pin to portrait regardless of the system auto-rotate setting
+        // (manifest also locks both activities): Pilot app-switches can
+        // never rotate Mesa itself.
+        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
         pickMedia = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
             val id = pendingPickId
             pendingPickId = null

@@ -177,9 +177,6 @@ pub struct Session {
     table: TableState,
     /// Connected GitHub login mirrored from `app_meta` (never a token).
     github_username: String,
-    /// API tool-loop iteration cap (`10..=100`, default 40), persisted
-    /// under the `tool_loop_cap` meta key.
-    tool_loop_cap: usize,
     /// Shizuku/`mesa-pilot` bridge session state (see [`PilotSessionState`]).
     pilot: PilotSessionState,
     /// Full Device Self-Test run state (see `selftest_ops`): the
@@ -552,7 +549,7 @@ pub(super) struct LiveGen {
     pub(super) trace_iterations: Vec<mesa_proto::ToolTraceIteration>,
     /// Iteration currently collecting tool deltas (text already known).
     pub(super) trace_current: Option<mesa_proto::ToolTraceIteration>,
-    /// True once the generation reported `GenEventKind::Capped`.
+    /// Always false since the API loop was removed (kept for the finished frame).
     pub(super) tool_capped: bool,
     /// Set (via the service-wide atomic at the next finalize) when a pilot
     /// tool of this turn left Mesa for another app.
@@ -633,7 +630,6 @@ impl Session {
             section: SectionState::default(),
             table: TableState::default(),
             github_username: String::new(),
-            tool_loop_cap: crate::provider::tool_loop::DEFAULT_TOOL_ITERATIONS,
             pilot: PilotSessionState {
                 shizuku,
                 active: pilot_active,

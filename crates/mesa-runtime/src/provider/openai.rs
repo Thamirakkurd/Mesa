@@ -7,7 +7,7 @@ use mesa_core::{MessageRole, ThinkingLevel};
 use serde_json::{json, Value};
 
 use super::{
-    extract_error_message, join_url, multimodal_parts, token_u32, tool_schemas, validate_request,
+    extract_error_message, join_url, multimodal_parts, token_u32, validate_request,
     ChatTurn, Dialect, GenerationRequest, HttpRequestSpec, ParsedToolCall, ProviderAdapter,
     ProviderError, SseEvent, StreamEvent, StreamParser,
 };
@@ -149,10 +149,6 @@ impl ProviderAdapter for OpenAiCompatibleAdapter {
                 req.thinking
             };
             body["reasoning_effort"] = json!(effort.as_str());
-        }
-        if let Some(set) = &req.tool_set {
-            body["tools"] = tool_schemas(set, Dialect::OpenAi);
-            body["tool_choice"] = json!("auto");
         }
         if !local && req.quota.cache_breakpoints {
             super::quota::apply_cache_breakpoints(&mut body, Dialect::OpenAi);
@@ -328,8 +324,6 @@ mod tests {
             session_id: "session-1".to_owned(),
             extra_headers: Vec::new(),
             attachments: Vec::new(),
-            tool_set: None,
-            max_iterations: 40,
             quota: mesa_proto::QuotaSettings::default(),
         }
     }
@@ -444,9 +438,9 @@ mod tests {
 
     #[test]
     fn builds_tool_request_and_renders_tool_results() {
-        use crate::provider::{tools::ToolSet, ParsedToolCall, ToolResultData};
+        use crate::provider::{ParsedToolCall, ToolResultData};
         let mut req = request(ThinkingLevel::Off);
-        req.tool_set = Some(ToolSet::read_only());
+
         let mut assistant = ChatTurn::new(MessageRole::Assistant, "");
         assistant.tool_calls = vec![ParsedToolCall {
             id: "call_1".to_owned(),
@@ -470,9 +464,7 @@ mod tests {
         let spec = OpenAiCompatibleAdapter
             .build_request(&req)
             .expect("request builds");
-        assert_eq!(spec.body["tools"][0]["type"], "function");
-        assert_eq!(spec.body["tools"][0]["function"]["name"], "list_dir");
-        assert_eq!(spec.body["tools"].as_array().map(Vec::len), Some(3));
+        assert!(spec.body.get("tools").is_none());
         assert_eq!(spec.body["tool_choice"], "auto");
         assert_eq!(spec.body["messages"][1]["role"], "assistant");
         assert_eq!(spec.body["messages"][1]["tool_calls"][0]["id"], "call_1");
@@ -501,9 +493,9 @@ mod tests {
 
     #[test]
     fn multi_tool_iteration_emits_all_tool_messages_before_the_image_user_message() {
-        use crate::provider::{tools::ToolSet, ParsedToolCall, ToolResultData};
+        use crate::provider::{ParsedToolCall, ToolResultData};
         let mut req = request(ThinkingLevel::Off);
-        req.tool_set = Some(ToolSet::read_only());
+
         let mut assistant = ChatTurn::new(MessageRole::Assistant, "");
         assistant.tool_calls = vec![
             ParsedToolCall {

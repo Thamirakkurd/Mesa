@@ -4,10 +4,10 @@
 //! ends with exactly one [`GenEventKind::Finished`] event, including cancellation
 //! and pre-flight build failures, so the actor can always finalize the row.
 //!
-//! When the request carries a tool set, [`stream`] drives the capped API
-//! tool loop: stream one response, execute any calls in the guest, append
-//! the results and repeat. A first HTTP 400 that rejects tools retries once
-//! without them, keeping the workspace system turn in place.
+//! [`stream`] makes exactly one provider request per turn (the API loop
+//! feature was removed: tools are harness/pilot features, not direct-API
+//! features, and any tool calls a model still emits are collected and
+//! ignored rather than executed).
 
 mod http;
 mod workspace_ctx;
@@ -15,22 +15,15 @@ mod workspace_ctx;
 pub use http::build_client;
 pub use workspace_ctx::{collect_workspace_context, render_workspace_block, WorkspaceContext};
 
-use std::sync::Arc;
-
-use mesa_proto::{MessageStatus, ToolCallDelta};
+use mesa_proto::MessageStatus;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use crate::config::GEN_IDLE_TIMEOUT;
 use crate::local_llm::LocalLlmEnsure;
-use crate::pilot::PilotService;
-use crate::provider::tool_loop::{
-    append_tool_turns, execute_tool_calls, loop_verdict, separator_for, should_retry_without_tools,
-    LoopVerdict,
-};
 use crate::provider::{
     apply_gateway_headers, compact_history, pump_sse, resolve_adapter, GenerationRequest,
-    ParsedToolCall, PumpOutcome, StreamEvent, ThinkingBlock, ToolWorkspace,
+    PumpOutcome, StreamEvent, ThinkingBlock,
 };
 
 /// One coalescing-friendly event produced by a generation task.
@@ -45,12 +38,6 @@ pub struct GenEvent {
 pub enum GenEventKind {
     /// Text or thinking text appended to the in-flight assistant turn.
     Delta { text: String, thinking: String },
-    /// Live progress of one API tool call (running, then its result).
-    ToolCall(ToolCallDelta),
-    /// Text of the iteration whose tool calls are about to execute; sent
-    /// once per executed iteration so the actor can group the following
-    /// tool-call deltas into one persisted trace iteration.
-    IterationText(String),
     /// Token accounting reported by the provider.
     Usage {
         input_tokens: Option<u32>,
@@ -62,9 +49,6 @@ pub enum GenEventKind {
     },
     /// A CLI session id captured from `stream-json`; persisted for `--resume`.
     CliSession(String),
-    /// The API tool loop stopped at its iteration cap; the turn can resume
-    /// from a synthetic "Continue." user turn.
-    Capped,
     /// Terminal lifecycle of the assistant turn.
     Finished {
         status: MessageStatus,
@@ -81,10 +65,6 @@ pub struct GenerationJob {
     pub client: reqwest::Client,
     pub token: CancellationToken,
     pub events: mpsc::UnboundedSender<GenEvent>,
-    /// Confined guest workspace for builtin tool execution, when tools are on.
-    pub tool_workspace: Option<ToolWorkspace>,
-    /// In-process `mesa-pilot` service for MCP tool calls, when offered.
-    pub pilot: Option<Arc<PilotService>>,
     /// Local GGUF auto-start handle (`local-gguf` turns only): ensures the
     /// managed `llama-server` is healthy before the first stream and
     /// refreshes its idle timer.
@@ -95,8 +75,7 @@ pub struct GenerationJob {
 enum Failure {
     Cancelled,
     Error(String),
-    /// Structured HTTP failure kept for the one-shot 400 tools fallback.
-    Http(http::HttpFailure),
+    /// Structured HTTP failure (message text only; no tools fallback).
 }
 
 /// Pump one turn to completion, then always emit one terminal event.
@@ -107,8 +86,6 @@ pub async fn run_generation(job: GenerationJob) {
         client,
         token,
         events,
-        tool_workspace,
-        pilot,
         local_llm,
     } = job;
     // Local GGUF turns auto-start the managed `llama-server` first; a
@@ -120,16 +97,7 @@ pub async fn run_generation(job: GenerationJob) {
     };
     let result = match local_ready {
         Ok(()) => {
-            stream(
-                &message_id,
-                &request,
-                &client,
-                &token,
-                &events,
-                tool_workspace.as_ref(),
-                pilot.as_ref(),
-            )
-            .await
+            stream(&message_id, &request, &client, &token, &events).await
         }
         Err(err) => Err(Failure::Error(format!(
             "Local model failed to start: {err}"
@@ -147,22 +115,19 @@ pub async fn run_generation(job: GenerationJob) {
     });
 }
 
-/// One provider response: its streamed text plus any completed tool calls
-/// and signed Anthropic thinking blocks.
+/// The single provider response: its streamed text, any tool calls the
+/// model emitted anyway (collected and discarded — the API loop is gone),
+/// signed Anthropic thinking blocks, and usage totals.
 struct CollectedTurn {
     text: String,
-    tool_calls: Vec<ParsedToolCall>,
     thinking_blocks: Vec<ThinkingBlock>,
     usage: CollectedUsage,
 }
 
-/// Token accounting for one streamed iteration. Parsers report a running
+/// Token accounting for the streamed response. Parsers report a running
 /// picture (Anthropic sends input at `message_start` and the final output
-/// count at `message_delta`; Gemini repeats cumulative metadata), so within
-/// an iteration the last reported value per field wins. [`stream`] forwards
-/// one summed event per iteration and the actor accumulates across
-/// iterations, so a 40-iteration tool loop is billed for every request
-/// instead of only the last one.
+/// count at `message_delta`; Gemini repeats cumulative metadata), so the
+/// last reported value per field wins. [`stream`] forwards one event.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct CollectedUsage {
     input_tokens: Option<u32>,
@@ -195,125 +160,47 @@ impl CollectedUsage {
     }
 }
 
-/// Drive the (optionally tool-using) turn to completion.
+/// Drive the turn to completion with exactly one provider request.
 ///
-/// Iterations are provider requests. Tool calls execute between requests;
-/// the HTTP 400 tools fallback spends no iteration and fires at most once.
+/// The API tool loop was removed: no tools are offered, no calls are
+/// executed, and there is no iteration cap or Continue/resume state.
+/// History compaction (stale tool results digest, older images prune)
+/// still runs once before the request so long harness-era threads stay
+/// quota-cheap.
 async fn stream(
     message_id: &str,
     request: &GenerationRequest,
     client: &reqwest::Client,
     token: &CancellationToken,
     events: &mpsc::UnboundedSender<GenEvent>,
-    tool_workspace: Option<&ToolWorkspace>,
-    pilot: Option<&Arc<PilotService>>,
 ) -> Result<(), Failure> {
     let mut current = request.clone();
-    let cap = current.max_iterations.max(1);
-    let mut tools_retried = false;
-    let mut iteration = 0usize;
-    let mut prior_text_emitted = false;
-    loop {
-        iteration += 1;
-        // Rolling compaction: stale tool results digest and older images
-        // prune before every request, so loop turns stay quota-cheap.
-        compact_history(&mut current.turns, &current.quota);
-        let prefix = separator_for(iteration, prior_text_emitted);
-        let turn = stream_turn(message_id, &current, client, token, events, prefix).await;
-        let collected = match turn {
-            Ok(collected) => collected,
-            Err(Failure::Http(failure)) => {
-                let offered = current.tool_set.is_some();
-                if offered
-                    && should_retry_without_tools(failure.status, &failure.body, tools_retried)
-                {
-                    tools_retried = true;
-                    current.tool_set = None;
-                    iteration -= 1;
-                    continue;
-                }
-                return Err(Failure::Error(failure.message));
-            }
-            Err(other) => return Err(other),
-        };
-        if !collected.text.is_empty() {
-            prior_text_emitted = true;
-        }
-        // Usage is forwarded once per iteration with this request's totals;
-        // the actor sums across iterations (see `CollectedUsage`).
-        let usage = collected.usage;
-        if usage.has_any() {
-            let _ = events.send(GenEvent {
-                message_id: message_id.to_owned(),
-                kind: GenEventKind::Usage {
-                    input_tokens: usage.input_tokens,
-                    output_tokens: usage.output_tokens,
-                    cached_input_tokens: usage.cached_input_tokens,
-                    thinking_tokens: usage.thinking_tokens,
-                },
-            });
-        }
-        let calls = collected.tool_calls;
-        let verdict = loop_verdict(iteration, !calls.is_empty(), cap);
-        if matches!(verdict, LoopVerdict::Done) {
-            return Ok(());
-        }
-        let Some(set) = current.tool_set.clone() else {
-            return Ok(());
-        };
-        let events_tx = events.clone();
-        let mid = message_id.to_owned();
-        let mut on_delta = |delta: ToolCallDelta| {
-            let _ = events_tx.send(GenEvent {
-                message_id: mid.clone(),
-                kind: GenEventKind::ToolCall(delta),
-            });
-        };
-        // Group boundary for the persisted trace: this iteration's text
-        // precedes its tool-call deltas (see `GenEventKind::IterationText`).
-        // The capped iteration executes too: its calls and results join
-        // the trace and the in-memory turns, so Continue resumes from
-        // their outputs instead of re-issuing (possibly mutating) calls.
+    compact_history(&mut current.turns, &current.quota);
+    let collected = match stream_turn(message_id, &current, client, token, events, "").await {
+        Ok(collected) => collected,
+        Err(Failure::Http(failure)) => return Err(Failure::Error(failure.message)),
+        Err(other) => return Err(other),
+    };
+    let usage = collected.usage;
+    if usage.has_any() {
         let _ = events.send(GenEvent {
             message_id: message_id.to_owned(),
-            kind: GenEventKind::IterationText(collected.text.clone()),
+            kind: GenEventKind::Usage {
+                input_tokens: usage.input_tokens,
+                output_tokens: usage.output_tokens,
+                cached_input_tokens: usage.cached_input_tokens,
+                thinking_tokens: usage.thinking_tokens,
+            },
         });
-        let results =
-            execute_tool_calls(&calls, &set, tool_workspace, pilot, token, &mut on_delta).await;
-        append_tool_turns(
-            &mut current.turns,
-            &collected.text,
-            &calls,
-            &results,
-            &collected.thinking_blocks,
-        );
-        if matches!(verdict, LoopVerdict::Capped) {
-            let note = format!("\n\n[Tool loop paused after {cap} iterations — tap Continue]");
-            let _ = events.send(GenEvent {
-                message_id: message_id.to_owned(),
-                kind: GenEventKind::Delta {
-                    text: note,
-                    thinking: String::new(),
-                },
-            });
-            let _ = events.send(GenEvent {
-                message_id: message_id.to_owned(),
-                kind: GenEventKind::Capped,
-            });
-            return Ok(());
-        }
-        if token.is_cancelled() {
-            return Err(Failure::Cancelled);
-        }
     }
+    Ok(())
 }
 
-/// Build, send and pump one provider request, collecting its tool calls.
+/// Build, send and pump the single provider request for this turn.
 ///
 /// A transient send failure (see [`http::is_transient`]) retries the same
 /// request up to twice with the [`http::RETRY_BACKOFF`] sleeps, each of
-/// which stays cancellable. `text_prefix` is emitted ahead of this
-/// iteration's first text chunk only (see `separator_for`).
+/// which stays cancellable.
 async fn stream_turn(
     message_id: &str,
     request: &GenerationRequest,
@@ -355,7 +242,6 @@ async fn stream_turn(
     let mut parser = adapter.parser();
     let mut collected = CollectedTurn {
         text: String::new(),
-        tool_calls: Vec::new(),
         thinking_blocks: Vec::new(),
         usage: CollectedUsage::default(),
     };
@@ -366,7 +252,8 @@ async fn stream_turn(
         token,
         GEN_IDLE_TIMEOUT,
         |event| match event {
-            StreamEvent::ToolCalls(calls) => collected.tool_calls.extend(calls),
+            // Tool calls are parsed but never executed (API loop removed).
+            StreamEvent::ToolCalls(_calls) => {}
             StreamEvent::ThinkingBlocks(blocks) => collected.thinking_blocks.extend(blocks),
             StreamEvent::Usage {
                 input_tokens,
@@ -412,8 +299,8 @@ fn emit(message_id: &str, events: &mpsc::UnboundedSender<GenEvent>, event: Strea
             thinking,
         },
         // Tool calls, signed thinking blocks and usage are collected by
-        // `stream_turn` (usage is forwarded once per iteration by
-        // `stream`), not forwarded as text.
+        // `stream_turn` (usage is forwarded once by `stream`),
+        // not forwarded as text.
         StreamEvent::ToolCalls(_)
         | StreamEvent::ThinkingBlocks(_)
         | StreamEvent::Usage { .. }
@@ -443,8 +330,7 @@ mod tests {
         assert_eq!(usage.cached_input_tokens, 30);
         assert_eq!(usage.thinking_tokens, 0);
         assert!(usage.has_any());
-        // A later cumulative report replaces, never adds, within the
-        // iteration; the actor is responsible for summing iterations.
+        // A later cumulative report replaces, never adds.
         usage.merge(Some(200), Some(50), 40, 12);
         assert_eq!(usage.input_tokens, Some(200));
         assert_eq!(usage.output_tokens, Some(50));

@@ -188,8 +188,6 @@ mod tests {
             session_id: "ses-123".to_owned(),
             extra_headers: Vec::new(),
             attachments: Vec::new(),
-            tool_set: None,
-            max_iterations: 40,
             quota: mesa_proto::QuotaSettings::default(),
         }
     }

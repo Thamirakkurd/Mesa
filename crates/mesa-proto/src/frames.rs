@@ -428,10 +428,6 @@ pub enum ClientBody {
     },
     /// Hand a finished synthesis off to Chat or Orchestrator Mode.
     TableHandoff(TableHandoff),
-    /// Set the API tool-loop iteration cap (10..=100, clamped by the daemon).
-    SetToolLoopCap {
-        cap: u32,
-    },
     /// Continue a tool-loop-capped turn with a synthetic "Continue." user turn.
     ContinueTurn {
         session_id: String,

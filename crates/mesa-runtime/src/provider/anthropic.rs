@@ -4,7 +4,7 @@ use mesa_core::{MessageRole, ThinkingLevel};
 use serde_json::{json, Value};
 
 use super::{
-    extract_error_message, join_url, multimodal_parts, token_u32, tool_schemas, validate_request,
+    extract_error_message, join_url, multimodal_parts, token_u32, validate_request,
     ChatTurn, Dialect, GenerationRequest, HttpRequestSpec, ParsedToolCall, ProviderAdapter,
     ProviderError, SseEvent, StreamEvent, StreamParser, ThinkingBlock,
 };
@@ -244,7 +244,7 @@ impl ProviderAdapter for AnthropicAdapter {
         let budget =
             thinking_budget(req.thinking).filter(|_| anthropic_model_supports_thinking(&req.model));
         let unsigned_history =
-            req.tool_set.is_some() && req.turns.iter().any(tool_turn_lacks_signed_thinking);
+            req.turns.iter().any(tool_turn_lacks_signed_thinking);
         if unsigned_history && budget.is_some() {
             log::info!(
                 "Anthropic: omitting extended thinking for model {} — a historical \
@@ -258,10 +258,6 @@ impl ProviderAdapter for AnthropicAdapter {
                 "Anthropic: omitting extended thinking — model {} does not support it",
                 req.model
             );
-        }
-        if let Some(set) = &req.tool_set {
-            body["tools"] = tool_schemas(set, Dialect::Anthropic);
-            body["tool_choice"] = json!({ "type": "auto" });
         }
         if req.quota.cache_breakpoints {
             super::quota::apply_cache_breakpoints(&mut body, Dialect::Anthropic);
@@ -502,8 +498,6 @@ mod tests {
             session_id: "session-1".to_owned(),
             extra_headers: Vec::new(),
             attachments: Vec::new(),
-            tool_set: None,
-            max_iterations: 40,
             quota: mesa_proto::QuotaSettings::default(),
         }
     }
@@ -667,9 +661,9 @@ mod tests {
 
     #[test]
     fn builds_tool_request_and_renders_tool_results() {
-        use crate::provider::{tools::ToolSet, ParsedToolCall, ToolResultData};
+        use crate::provider::{ParsedToolCall, ToolResultData};
         let mut req = request(ThinkingLevel::High);
-        req.tool_set = Some(ToolSet::read_only());
+
         let mut assistant = ChatTurn::new(MessageRole::Assistant, "checking");
         assistant.tool_calls = vec![ParsedToolCall {
             id: "toolu_1".to_owned(),
@@ -689,10 +683,9 @@ mod tests {
         let spec = AnthropicAdapter
             .build_request(&req)
             .expect("request builds");
-        let tools = spec.body["tools"].as_array().expect("tools");
-        assert_eq!(tools.len(), 3);
-        assert_eq!(tools[0]["name"], "list_dir");
-        assert_eq!(spec.body["tool_choice"]["type"], "auto");
+        // API loop removed: no tools are ever offered in API requests.
+        assert!(spec.body.get("tools").is_none());
+        assert!(spec.body.get("tool_choice").is_none());
         // The historical tool-use turn carries no signed thinking blocks
         // (SQLite replay), so extended thinking is omitted for this
         // request instead of breaking the round-trip contract.
@@ -719,7 +712,7 @@ mod tests {
         assert_eq!(tool_result[1]["source"]["type"], "base64");
         assert_eq!(tool_result[1]["source"]["media_type"], "image/jpeg");
         assert_eq!(tool_result[1]["source"]["data"], "QUJD");
-        // No tool set, no tools key (the 400 fallback path).
+        // Plain request likewise carries no tools key.
         let plain = request(ThinkingLevel::Off);
         let spec = AnthropicAdapter
             .build_request(&plain)
@@ -729,10 +722,10 @@ mod tests {
 
     #[test]
     fn thinking_and_tools_round_trip_signed_blocks_first() {
-        use crate::provider::{tools::ToolSet, ParsedToolCall, ToolResultData};
+        use crate::provider::{ParsedToolCall, ToolResultData};
         let mut req = request(ThinkingLevel::High);
         req.model = "claude-sonnet-4-5".to_owned();
-        req.tool_set = Some(ToolSet::read_only());
+
         let mut assistant = ChatTurn::new(MessageRole::Assistant, "checking");
         assistant.thinking_blocks = vec![ThinkingBlock {
             thinking: "plan the listing".to_owned(),
@@ -867,13 +860,12 @@ mod tests {
 
     #[test]
     fn cache_breakpoints_follow_the_quota_toggle() {
-        use crate::provider::tools::ToolSet;
         let mut req = request(ThinkingLevel::Off);
         req.turns = vec![
             ChatTurn::new(MessageRole::System, "sys"),
             ChatTurn::new(MessageRole::User, "hi"),
         ];
-        req.tool_set = Some(ToolSet::read_only());
+
         let spec = AnthropicAdapter
             .build_request(&req)
             .expect("request builds");

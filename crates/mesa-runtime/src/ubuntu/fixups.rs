@@ -19,7 +19,7 @@ pub const TOOLCHAIN_SCRIPT: &str = "set -eu
 export DEBIAN_FRONTEND=noninteractive
 apt-get -o DPkg::Lock::Timeout=60 update
 apt-get -o DPkg::Lock::Timeout=60 install -y --no-install-recommends \
-  git curl ca-certificates ripgrep nodejs npm
+  git curl ca-certificates ripgrep nodejs npm ffmpeg
 rm -rf /var/lib/apt/lists/*
 echo MESA_TOOLCHAIN_OK
 ";

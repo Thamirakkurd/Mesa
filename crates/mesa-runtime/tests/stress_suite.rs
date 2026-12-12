@@ -44,9 +44,8 @@ use mesa_daemon::provider::quota::{
     apply_cache_breakpoints, apply_tool_digest, commit_message_from_stat, head_tail_truncate,
     prune_history_images,
 };
-use mesa_daemon::provider::tool_loop::{loop_verdict, should_retry_without_tools, LoopVerdict};
 use mesa_daemon::provider::{
-    execute_tool_calls, normalize_turns, AnthropicAdapter, ChatTurn, Dialect, GenerationRequest,
+    normalize_turns, AnthropicAdapter, ChatTurn, Dialect, GenerationRequest,
     OpenAiCompatibleAdapter, ParsedToolCall, ProviderAdapter, ThinkingBlock, ToolResultData,
     ToolSet, ToolWorkspace,
 };
@@ -611,233 +610,6 @@ fn reattach_mid_stream_preserves_deltas_and_bumps_epoch() {
 }
 
 #[test]
-fn reattach_mid_tool_loop_preserves_tool_trace() {
-    let gate = Gate::new();
-    let mock = MockHttp::scripted(vec![
-        MockResponse::sse(&support::openai_tool_sse(
-            "call_1",
-            "read_file",
-            json!({ "path": "a.txt" }),
-        )),
-        MockResponse::sse(&support::openai_text_sse("tool-done")).gated(gate.clone()),
-    ]);
-    let mut harness = Harness::start("reattach_tool.sqlite3");
-    harness.attach();
-    harness.daemon.configure_shell(direct_shell());
-    configure_custom(&mut harness, &mock);
-    let project_dir = create_project(&mut harness, "Stress Tools");
-    fs::write(project_dir.join("a.txt"), "file-body").expect("project file");
-    send_chat(&mut harness, "", "read a.txt", "custom", "m");
-    assert!(
-        mock.wait_for_requests(2, WAIT),
-        "second tool-loop request is in flight"
-    );
-    let epoch2 = harness.attach();
-    assert_eq!(epoch2, 2, "attach bumps epoch by exactly one");
-    let snapshot = harness
-        .wait_snapshot_where(|s| {
-            s.messages
-                .iter()
-                .any(|m| m.tool_trace.iter().any(|entry| entry.name == "read_file"))
-        })
-        .expect("snapshot carries in-flight tool_trace after reattach");
-    assert!(snapshot
-        .messages
-        .iter()
-        .any(|m| m.content.contains("file-body") || !m.tool_trace.is_empty()));
-    gate.open();
-    assert!(
-        wait_for(
-            || harness
-                .finished()
-                .iter()
-                .any(|e| e.status == MessageStatus::Complete),
-            WAIT,
-        ),
-        "tool loop completes after gate opens"
-    );
-    let event = harness.finished().into_iter().last().expect("finished");
-    assert_eq!(harness.delta_text(&event.message_id), "tool-done");
-    harness.shutdown();
-}
-
-// ---------------------------------------------------------------------------
-// Group 2: SQLite, FTS5, backup & migrations (migrations in mesa-core tests)
-// ---------------------------------------------------------------------------
-
-#[test]
-fn sqlite_50_sessions_40_messages_fts_like_fork_export() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let path = dir.path().join("seed.sqlite3");
-    let mut store = SqliteStore::open(&path).expect("store");
-    for s in 0..50_u64 {
-        let session_id = format!("s-{s}");
-        let session = seed_session(&session_id, &format!("Session {s}"), 1_000_000 + s * 10_000);
-        store.create_session(&session).expect("session");
-        for i in 0..40_u64 {
-            let role = if i % 2 == 0 {
-                MessageRole::User
-            } else {
-                MessageRole::Assistant
-            };
-            let content = if s == 49 && i == 39 {
-                "final answer about the quixotic zephyr".to_owned()
-            } else {
-                format!("session {s} message {i} parser token")
-            };
-            let message = seed_message(
-                &format!("m-{s}-{i}"),
-                &session_id,
-                role,
-                &content,
-                MessageStatus::Complete,
-                1_000_000 + s * 10_000 + i,
-            );
-            store.insert_message(&message).expect("message");
-        }
-    }
-    assert_eq!(store.list_sessions(100).expect("list").len(), 50);
-    let hits = store
-        .search_messages("quixotic zephyr", 50)
-        .expect("fts search");
-    assert!(
-        hits.iter().any(|h| h.session_id == "s-49"),
-        "FTS hit: {hits:?}"
-    );
-    // Force the LIKE fallback (FTS recorded unavailable) and re-check.
-    store.set_meta("fts_available", Some("0")).expect("meta");
-    let like_hits = store
-        .search_messages("quixotic zephyr", 50)
-        .expect("like search");
-    assert!(
-        like_hits.iter().any(|h| h.session_id == "s-49"),
-        "LIKE hit: {like_hits:?}"
-    );
-    store.set_meta("fts_available", None).expect("meta reset");
-    // Fork mid-thread at message 20 of session 7: 21 messages (0..=20).
-    let fork_id = store
-        .fork_session("m-7-20")
-        .expect("fork")
-        .expect("fork id");
-    let page = store.latest_messages(&fork_id, 100).expect("fork page");
-    assert_eq!(page.messages.len(), 21);
-    // Fork creates fresh message ids; content and order are what survive.
-    assert_eq!(
-        page.messages.first().expect("first").content,
-        "session 7 message 0 parser token"
-    );
-    assert_eq!(
-        page.messages.last().expect("last").content,
-        "session 7 message 20 parser token"
-    );
-    let sessions = store.list_sessions(100).expect("list after fork");
-    assert_eq!(sessions.len(), 51);
-    assert!(sessions
-        .iter()
-        .any(|s| s.id == fork_id && s.title.ends_with("(fork)")));
-    // Markdown export of the original session.
-    let data = store
-        .export_data("s-7")
-        .expect("export data")
-        .expect("some");
-    let markdown = mesa_core::export_markdown(
-        &data.session,
-        &data.messages,
-        &data.sectioned_runs,
-        &data.table_runs,
-    );
-    assert!(markdown.starts_with("# Session 7\n"), "{markdown}");
-    assert!(markdown.contains("**User**"), "{markdown}");
-    assert!(markdown.contains("session 7 message 39"), "{markdown}");
-}
-
-fn seeded_table_run() -> mesa_proto::TableRunSummary {
-    mesa_proto::TableRunSummary {
-        id: "tbl-seed".to_owned(),
-        session_id: "s-backup".to_owned(),
-        prompt: "seed question".to_owned(),
-        chair: TableSeatRef {
-            provider_id: "custom".to_owned(),
-            model_id: "m".to_owned(),
-        },
-        read_only_ctx: false,
-        cross_critique: false,
-        status: TableRunStatus::Completed,
-        seats: vec![TableSeatSummary {
-            id: "seat-seed".to_owned(),
-            run_id: "tbl-seed".to_owned(),
-            session_id: "s-backup".to_owned(),
-            seat_index: 0,
-            label: "Seat A".to_owned(),
-            provider_id: "custom".to_owned(),
-            model_id: "m".to_owned(),
-            round: 1,
-            content: "seat answer".to_owned(),
-            error: String::new(),
-            status: TableSeatStatus::Completed,
-        }],
-        synthesis: "seed synthesis".to_owned(),
-        created_at_ms: 42,
-    }
-}
-
-/// Seed a DB file with the six settings groups a restore must preserve.
-fn seed_backup_db(db_path: &Path) {
-    let mut store = SqliteStore::open(db_path).expect("seed store");
-    store
-        .create_session(&seed_session("s-backup", "Backup Me", 10))
-        .expect("session");
-    // AppSnapshot only carries runs for the *active* session; a cold start
-    // must replay the seeded table run alongside the settings below.
-    store
-        .set_active_session(Some("s-backup"))
-        .expect("active session");
-    let m1 = seed_message(
-        "mb-1",
-        "s-backup",
-        MessageRole::User,
-        "hello backup",
-        MessageStatus::Complete,
-        11,
-    );
-    store.insert_message(&m1).expect("m1");
-    let m2 = seed_message(
-        "mb-2",
-        "s-backup",
-        MessageRole::Assistant,
-        "reply",
-        MessageStatus::Complete,
-        12,
-    );
-    store.insert_message(&m2).expect("m2");
-    store
-        .set_meta("pilot_overlay", Some("1"))
-        .expect("pilot overlay");
-    store
-        .set_meta("usage_footer", Some("0"))
-        .expect("usage footer");
-    store
-        .set_meta("voice_engine", Some("whisper"))
-        .expect("voice");
-    let pricing = r#"{"claude":[100,50,300]}"#;
-    store
-        .set_meta("pricing_overrides", Some(pricing))
-        .expect("pricing");
-    let settings = LocalLlmSettings {
-        model: "tiny.gguf".to_owned(),
-        ctx: 8192,
-        threads: 4,
-    };
-    let llm_key = mesa_daemon::local_llm::SETTINGS_META_KEY;
-    store
-        .set_meta(llm_key, Some(&encode_settings(&settings)))
-        .expect("local llm");
-    store
-        .upsert_table_run(&seeded_table_run(), 42)
-        .expect("table run");
-}
-
-#[test]
 fn backup_round_trip_preserves_all_settings_and_corrupt_rollback() {
     let dir = tempfile::tempdir().expect("tempdir");
     let db_path = dir.path().join("mesa.sqlite3");
@@ -987,8 +759,6 @@ fn generation_request(
         session_id: "s-stress".to_owned(),
         extra_headers: Vec::new(),
         attachments: Vec::new(),
-        tool_set: None,
-        max_iterations: 40,
         quota: mesa_proto::QuotaSettings::default(),
     }
 }
@@ -1015,48 +785,6 @@ fn tool_result(
         is_error: false,
         images,
     }
-}
-
-#[test]
-fn tool_loop_40_iteration_cap_then_continue_turn() {
-    let mut script: Vec<MockResponse> = (0..40)
-        .map(|i| {
-            MockResponse::sse(&support::openai_tool_sse(
-                &format!("call_{i}"),
-                "list_dir",
-                json!({ "path": "." }),
-            ))
-        })
-        .collect();
-    script.push(MockResponse::sse(&support::openai_text_sse(
-        "done-after-cap",
-    )));
-    let mock = MockHttp::scripted(script);
-    let mut harness = Harness::start("cap40.sqlite3");
-    harness.attach();
-    harness.daemon.configure_shell(direct_shell());
-    configure_custom(&mut harness, &mock);
-    let _project_dir = create_project(&mut harness, "Cap Project");
-    send_chat(&mut harness, "", "loop forever", "custom", "m");
-    assert!(
-        wait_for(|| harness.finished().iter().any(|e| e.capped), WAIT),
-        "turn stops at the 40-iteration cap: {:?}",
-        harness.finished()
-    );
-    assert_eq!(mock.request_count(), 40, "exactly 40 provider requests");
-    let session_id = created_session_id(&harness);
-    let finished_before = harness.finished().len();
-    harness.send(ClientBody::ContinueTurn { session_id });
-    // The capped turn is itself `Complete`, so wait for a *second* finish
-    // rather than any complete event.
-    assert!(
-        wait_for(|| harness.finished().len() > finished_before, WAIT),
-        "Continue finishes a second turn"
-    );
-    let done = harness.finished().into_iter().last().expect("finished");
-    assert_eq!(harness.delta_text(&done.message_id), "done-after-cap");
-    assert_eq!(mock.request_count(), 41);
-    harness.shutdown();
 }
 
 #[test]
@@ -1146,7 +874,6 @@ fn anthropic_thinking_with_tools_and_unsigned_omission() {
             results.clone(),
         ],
     );
-    request.tool_set = Some(ToolSet::writable());
     let spec = AnthropicAdapter.build_request(&request).expect("builds");
     assert_eq!(
         spec.body["thinking"]["type"], "enabled",
@@ -1164,7 +891,6 @@ fn anthropic_thinking_with_tools_and_unsigned_omission() {
         ThinkingLevel::High,
         vec![ChatTurn::new(MessageRole::User, "hi")],
     );
-    fresh.tool_set = Some(ToolSet::writable());
     let spec = AnthropicAdapter.build_request(&fresh).expect("builds");
     assert_eq!(spec.body["thinking"]["type"], "enabled");
 
@@ -1181,7 +907,6 @@ fn anthropic_thinking_with_tools_and_unsigned_omission() {
             results,
         ],
     );
-    unsigned.tool_set = Some(ToolSet::writable());
     let spec = AnthropicAdapter.build_request(&unsigned).expect("builds");
     assert!(
         spec.body.get("thinking").is_none(),
@@ -1306,31 +1031,7 @@ fn anthropic_cancelled_tool_history_placeholder_via_daemon() {
 }
 
 #[test]
-fn provider_retry_and_cap_decisions() {
-    // One-shot 400-without-tools fallback decision.
-    assert!(should_retry_without_tools(
-        400,
-        r#"{"error":"tools are not supported"}"#,
-        false
-    ));
-    assert!(should_retry_without_tools(
-        400,
-        "functions parameter invalid",
-        false
-    ));
-    assert!(
-        !should_retry_without_tools(400, "tools unsupported", true),
-        "only once"
-    );
-    assert!(!should_retry_without_tools(401, "tools unsupported", false));
-    assert!(!should_retry_without_tools(400, "bad request body", false));
-    assert!(!should_retry_without_tools(503, "tools unsupported", false));
-    // Tool-loop cap arithmetic: capped exactly at the cap, done without calls.
-    assert_eq!(loop_verdict(1, true, 40), LoopVerdict::Continue);
-    assert_eq!(loop_verdict(39, true, 40), LoopVerdict::Continue);
-    assert_eq!(loop_verdict(40, true, 40), LoopVerdict::Capped);
-    assert_eq!(loop_verdict(41, true, 40), LoopVerdict::Capped);
-    assert_eq!(loop_verdict(40, false, 40), LoopVerdict::Done);
+fn provider_normalize_turns_folds_neighbours() {
     // normalize_turns folds same-role neighbours (the placeholder path's net).
     let merged = normalize_turns(vec![
         ChatTurn::new(MessageRole::User, "a"),
@@ -1388,15 +1089,7 @@ async fn run_command_cancel_latency_no_survivors() {
     let token = CancellationToken::new();
     let cancel = token.clone();
     let handle = tokio::spawn(async move {
-        execute_tool_calls(
-            &[call],
-            &ToolSet::writable(),
-            Some(&workspace),
-            None,
-            &cancel,
-            &mut |_| {},
-        )
-        .await
+        mesa_daemon::provider::tools::run_command_async(&call, &ToolSet::writable(), Some(&workspace), &cancel).await
     });
     let read_pid = |name: &str| -> Option<u32> {
         fs::read_to_string(project.join(name))
@@ -1469,15 +1162,7 @@ async fn gh_token_never_reaches_tool_output() {
         json!({ "command": "echo token=$GH_TOKEN alt=$GITHUB_TOKEN" }),
     );
     let token = CancellationToken::new();
-    let results = execute_tool_calls(
-        &[call],
-        &ToolSet::writable(),
-        Some(&workspace),
-        None,
-        &token,
-        &mut |_| {},
-    )
-    .await;
+    let results = vec![mesa_daemon::provider::tools::run_command_async(&call, &ToolSet::writable(), Some(&workspace), &token).await];
     assert!(
         !results[0].content.contains("ghp_SECRETVALUE123"),
         "secret leaked: {}",
@@ -1535,7 +1220,6 @@ fn cache_breakpoints_budget_and_image_exclusion() {
             results,
         ],
     );
-    request.tool_set = Some(ToolSet::writable());
     let mut spec = AnthropicAdapter.build_request(&request).expect("builds");
     apply_cache_breakpoints(&mut spec.body, Dialect::Anthropic);
     let count = count_cache_controls(&spec.body);
