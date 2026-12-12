@@ -2550,29 +2550,6 @@ html[data-ime="open"] .tabbar {
   box-shadow: var(--shadow-float);
 }
 
-.tab-pill {
-  position: absolute;
-  top: 4px;
-  bottom: 4px;
-  left: 4px;
-  width: calc((100% - 8px) / 4);
-  border-radius: var(--r-pill);
-  background: var(--surface-3);
-  transition: transform 0.22s cubic-bezier(0.3, 0.8, 0.3, 1);
-}
-
-.tabbar[data-active="1"] .tab-pill {
-  transform: translateX(100%);
-}
-
-.tabbar[data-active="2"] .tab-pill {
-  transform: translateX(200%);
-}
-
-.tabbar[data-active="3"] .tab-pill {
-  transform: translateX(300%);
-}
-
 .tab {
   position: relative;
   z-index: 1;
@@ -2971,14 +2948,6 @@ html[data-ime="open"] .tabbar {
 
 .list-row.active .list-title {
   color: var(--accent);
-}
-
-.list-icon {
-  display: inline-flex;
-  flex: 0 0 auto;
-  width: 28px;
-  justify-content: center;
-  color: var(--muted);
 }
 
 .list-text {
@@ -3832,12 +3801,6 @@ button.kit-row:active {
 
 .kit-row.dim {
   opacity: 0.45;
-}
-
-.kit-row-icon {
-  display: inline-flex;
-  flex: 0 0 auto;
-  color: var(--muted);
 }
 
 .kit-row-text {
@@ -4835,82 +4798,6 @@ button.kit-row:active {
   }
 }
 
-/* ---- paper icons ---------------------------------------------------------------- */
-.picon {
-  position: relative;
-  display: inline-flex;
-  flex: 0 0 auto;
-  align-items: center;
-  justify-content: center;
-  line-height: 0;
-}
-
-.picon-back,
-.picon-front {
-  display: inline-flex;
-}
-
-.picon.offset .picon-back {
-  position: absolute;
-  inset: 0;
-  color: var(--accent);
-  opacity: 0.85;
-  transform: translate(1.5px, 1.5px);
-}
-
-.picon.offset .picon-front {
-  position: relative;
-}
-
-.picon.tile {
-  width: 34px;
-  height: 34px;
-}
-
-.picon-sheet {
-  position: absolute;
-  inset: 2px;
-  border-radius: 9px;
-  background: var(--surface-3);
-  transform: rotate(-4deg);
-  transition: transform 260ms var(--paper-ease), background 260ms var(--paper-ease);
-}
-
-.picon-sheet.under {
-  background: var(--ink-card);
-  transform: translate(3px, 3px) rotate(4deg);
-}
-
-.picon.tile .picon-front {
-  position: relative;
-  color: var(--text);
-}
-
-.tab.on .picon-sheet:not(.under) {
-  background: var(--text);
-  transform: rotate(-2deg);
-}
-
-.tab.on .picon-sheet.under {
-  background: var(--accent);
-}
-
-.tab.on .picon.tile .picon-front {
-  color: var(--bg);
-}
-
-.tab-pill {
-  opacity: 0;
-}
-
-.kit-row-icon,
-.list-icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 28px;
-}
-
 /* ---- attachments: big tiles ------------------------------------------------- */
 .attachment-strip {
   flex-wrap: nowrap;
@@ -5314,4 +5201,49 @@ button.kit-row:active {
 button:not(.kit-row):not(.tab):active {
   transform: scale(0.97);
   transition: transform 160ms var(--paper-ease);
+}
+
+/* ==== Phase 42: outline icons ===================================================
+   Icons appear only where there is no text: the tab bar, header buttons and the
+   composer + and mic. Plain strokes, no fill, no tile, no offset copy. The
+   active tab is marked by a small sage paper strip that slides between tabs. */
+.tab-strip {
+  position: absolute;
+  left: 4px;
+  bottom: 3px;
+  width: calc((100% - 8px) / 4);
+  height: 4px;
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
+  transition: transform var(--paper-ms) var(--paper-ease);
+}
+
+.tab-strip::after {
+  content: "";
+  width: 22px;
+  height: 4px;
+  background: var(--sage);
+  box-shadow: 0 1px 2px rgba(30, 31, 29, 0.18);
+  transform: rotate(-2deg);
+}
+
+.tabbar[data-active="1"] .tab-strip {
+  transform: translateX(100%);
+}
+
+.tabbar[data-active="2"] .tab-strip {
+  transform: translateX(200%);
+}
+
+.tabbar[data-active="3"] .tab-strip {
+  transform: translateX(300%);
+}
+
+.tab {
+  color: var(--ink-mute, var(--muted));
+}
+
+.tab.on {
+  color: var(--ink, var(--text));
 }

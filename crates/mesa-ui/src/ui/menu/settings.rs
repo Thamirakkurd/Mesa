@@ -153,7 +153,6 @@ fn IntegrationsPage(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Elem
     rsx! {
         div { class: "group flat",
             ListRow {
-                icon: IconName::Code,
                 title: "MCP servers".to_owned(),
                 sub: format!("{mcp_active} active"),
                 trailing: String::new(),
@@ -163,7 +162,6 @@ fn IntegrationsPage(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Elem
                 on_long: move |_| {},
             }
             ListRow {
-                icon: IconName::Sparkle,
                 title: "Skills Hub".to_owned(),
                 sub: format!("{skills_count} active"),
                 trailing: String::new(),
@@ -173,7 +171,6 @@ fn IntegrationsPage(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Elem
                 on_long: move |_| {},
             }
             ListRow {
-                icon: IconName::Terminal,
                 title: "Developer tools".to_owned(),
                 sub: format!("{dev_installed} / {dev_total} installed"),
                 trailing: String::new(),
@@ -183,7 +180,6 @@ fn IntegrationsPage(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Elem
                 on_long: move |_| {},
             }
             ListRow {
-                icon: IconName::Download,
                 title: "Backup & Restore".to_owned(),
                 sub: String::new(),
                 trailing: String::new(),

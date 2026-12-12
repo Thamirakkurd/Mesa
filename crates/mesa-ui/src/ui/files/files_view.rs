@@ -113,7 +113,6 @@ fn ProjectChooser(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Elemen
                     rsx! {
                         ListRow {
                             key: "{project.id}",
-                            icon: IconName::Folder,
                             title: project.name.clone(),
                             sub: project.root_path.clone(),
                             trailing: String::new(),

@@ -7,7 +7,7 @@ use dioxus::prelude::*;
 use mesa_proto::UpdateStage;
 
 use crate::model::AppModel;
-use crate::ui::kit::icons::{IconName, Paper, PaperIcon};
+use crate::ui::kit::icons::{Icon, IconName};
 use crate::ui::kit::Press;
 use crate::ui::shell::nav::{MenuRoute, Nav, Popup, View};
 
@@ -50,7 +50,7 @@ pub fn TabBar(app: Signal<AppModel>) -> Element {
             class: "tabbar",
             role: "tablist",
             "data-active": "{index}",
-            span { class: "tab-pill" }
+            span { class: "tab-strip" }
             TabItem {
                 app,
                 target: View::Chat,
@@ -115,7 +115,7 @@ fn TabItem(
                     popup.set(Popup::Sessions);
                 }
             },
-            PaperIcon { name: icon, size: 20, style: Paper::Tile }
+            Icon { name: icon, size: 26 }
             if !dot.is_empty() {
                 span { class: "tab-dot {dot}" }
             }

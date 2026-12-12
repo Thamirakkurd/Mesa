@@ -9,7 +9,6 @@ use dioxus::prelude::*;
 
 use crate::bridge;
 use crate::model::AppModel;
-use crate::ui::kit::icons::IconName;
 
 /// The top-level tabs. Persisted so a renderer restart restores the tab.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -84,7 +83,7 @@ impl SettingsPage {
     /// One muted line under the title in the Settings list.
     pub fn hint(self) -> &'static str {
         match self {
-            SettingsPage::Appearance => "Dark, light or follow the system",
+            SettingsPage::Appearance => "Paper, Ink or follow the system, and motion",
             SettingsPage::Providers => "API keys, local models and CLI harnesses",
             SettingsPage::Agent => "Tool loop, auto-commit and quota saver",
             SettingsPage::PhoneControl => "Shizuku and mesa-pilot",
@@ -92,19 +91,6 @@ impl SettingsPage {
             SettingsPage::Usage => "Tokens and cost",
             SettingsPage::Integrations => "MCP servers, skills, developer tools, backup",
             SettingsPage::Updates => "Install a new build",
-        }
-    }
-
-    pub fn icon(self) -> IconName {
-        match self {
-            SettingsPage::Appearance => IconName::Image,
-            SettingsPage::Providers => IconName::Sparkle,
-            SettingsPage::Agent => IconName::Settings,
-            SettingsPage::PhoneControl => IconName::Phone,
-            SettingsPage::Voice => IconName::Mic,
-            SettingsPage::Usage => IconName::Filter,
-            SettingsPage::Integrations => IconName::Code,
-            SettingsPage::Updates => IconName::Download,
         }
     }
 }

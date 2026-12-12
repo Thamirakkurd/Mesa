@@ -180,7 +180,7 @@ fn ComposerActions(
                     submit_message(app, overlay);
                 }
             },
-            Icon { name: icon, size: 20 }
+            Icon { name: icon, size: 24 }
         }
     }
 }
@@ -519,7 +519,7 @@ fn AttachmentMenu(
                 app.write().recent_media = Some(Vec::new());
                 bridge::send_body(ClientBody::ListRecentMedia);
             },
-            Icon { name: IconName::Plus, size: 22 }
+            Icon { name: IconName::Plus, size: 24 }
         }
         if let Some(items) = recent {
             RecentMediaRow { app, items }
@@ -527,7 +527,6 @@ fn AttachmentMenu(
         if open() {
             Popover { anchor: PopAnchor::AboveDock, on_close: move |_| open.set(false),
                 ActionRow {
-                    icon: IconName::Image,
                     label: "Photos".to_owned(),
                     danger: false,
                     on_tap: move |_| {
@@ -536,7 +535,6 @@ fn AttachmentMenu(
                     },
                 }
                 ActionRow {
-                    icon: IconName::File,
                     label: "Files".to_owned(),
                     danger: false,
                     on_tap: move |_| {
@@ -545,7 +543,6 @@ fn AttachmentMenu(
                     },
                 }
                 ActionRow {
-                    icon: IconName::Phone,
                     label: "Live screenshot".to_owned(),
                     danger: false,
                     on_tap: move |_| {
@@ -555,7 +552,6 @@ fn AttachmentMenu(
                 }
                 PopGap {}
                 ActionRow {
-                    icon: IconName::Sparkle,
                     label: "Skills".to_owned(),
                     danger: false,
                     on_tap: move |_| {
@@ -564,7 +560,6 @@ fn AttachmentMenu(
                     },
                 }
                 ActionRow {
-                    icon: IconName::Layers,
                     label: "MCP servers".to_owned(),
                     danger: false,
                     on_tap: move |_| {
@@ -574,7 +569,6 @@ fn AttachmentMenu(
                 }
                 PopGap {}
                 ActionRow {
-                    icon: IconName::More,
                     label: "More".to_owned(),
                     danger: false,
                     on_tap: move |_| {

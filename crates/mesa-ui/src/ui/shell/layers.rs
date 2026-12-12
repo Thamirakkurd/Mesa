@@ -6,7 +6,6 @@ use mesa_proto::{ClientBody, SessionSummary};
 
 use crate::bridge;
 use crate::model::AppModel;
-use crate::ui::kit::icons::IconName;
 use crate::ui::kit::sheet::{SheetFrame, SheetSize};
 use crate::ui::kit::{ActionRow, ActionSheet, ListRow, PopAnchor, PopGap, Popover};
 use crate::ui::shell::nav::{ActionTarget, Nav, Popup, View};
@@ -72,7 +71,6 @@ fn SessionsPopover(app: Signal<AppModel>) -> Element {
                     rsx! {
                         ListRow {
                             key: "{session.id}",
-                            icon: IconName::Chat,
                             title: session.title.clone(),
                             sub: String::new(),
                             trailing: String::new(),
@@ -91,7 +89,6 @@ fn SessionsPopover(app: Signal<AppModel>) -> Element {
             }
             PopGap {}
             ActionRow {
-                icon: IconName::Edit,
                 label: "New chat".to_owned(),
                 danger: false,
                 on_tap: move |_| {
@@ -123,7 +120,6 @@ fn ProjectsPopover(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Eleme
                     rsx! {
                         ListRow {
                             key: "{id}",
-                            icon: IconName::Folder,
                             title: name,
                             sub: String::new(),
                             trailing: String::new(),
@@ -140,7 +136,6 @@ fn ProjectsPopover(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Eleme
             }
             PopGap {}
             ActionRow {
-                icon: IconName::Plus,
                 label: "New project".to_owned(),
                 danger: false,
                 on_tap: move |_| {
@@ -164,7 +159,6 @@ fn FilesMenu(mut app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Element
     rsx! {
         Popover { anchor: PopAnchor::TopRight, on_close: move |_| close_popup(nav),
             ActionRow {
-                icon: IconName::Filter,
                 label: hidden_label.to_owned(),
                 danger: false,
                 on_tap: move |_| {
@@ -175,7 +169,6 @@ fn FilesMenu(mut app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Element
                 },
             }
             ActionRow {
-                icon: IconName::Retry,
                 label: "Refresh".to_owned(),
                 danger: false,
                 on_tap: move |_| {
@@ -186,7 +179,6 @@ fn FilesMenu(mut app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Element
             }
             PopGap {}
             ActionRow {
-                icon: IconName::GitMerge,
                 label: "Git".to_owned(),
                 danger: false,
                 on_tap: move |_| {
@@ -195,7 +187,6 @@ fn FilesMenu(mut app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Element
                 },
             }
             ActionRow {
-                icon: IconName::Phone,
                 label: "Local preview".to_owned(),
                 danger: false,
                 on_tap: move |_| {
@@ -214,7 +205,6 @@ fn TerminalMenu(mut overlay: Signal<Overlay>) -> Element {
     rsx! {
         Popover { anchor: PopAnchor::TopRight, on_close: move |_| close_popup(nav),
             ActionRow {
-                icon: IconName::Retry,
                 label: "Restart shell".to_owned(),
                 danger: false,
                 on_tap: move |_| {
@@ -223,7 +213,6 @@ fn TerminalMenu(mut overlay: Signal<Overlay>) -> Element {
                 },
             }
             ActionRow {
-                icon: IconName::Download,
                 label: "Install / resume Ubuntu".to_owned(),
                 danger: false,
                 on_tap: move |_| {
@@ -232,7 +221,6 @@ fn TerminalMenu(mut overlay: Signal<Overlay>) -> Element {
                 },
             }
             ActionRow {
-                icon: IconName::Code,
                 label: "Install tools".to_owned(),
                 danger: false,
                 on_tap: move |_| {
@@ -242,7 +230,6 @@ fn TerminalMenu(mut overlay: Signal<Overlay>) -> Element {
             }
             PopGap {}
             ActionRow {
-                icon: IconName::Alert,
                 label: "Diagnostics".to_owned(),
                 danger: false,
                 on_tap: move |_| {
@@ -266,7 +253,6 @@ fn ChatMenu(app: Signal<AppModel>) -> Element {
     rsx! {
         Popover { anchor: PopAnchor::TopRight, on_close: move |_| close_popup(nav),
             ActionRow {
-                icon: IconName::Edit,
                 label: "Rename".to_owned(),
                 danger: false,
                 on_tap: move |_| {
@@ -279,7 +265,6 @@ fn ChatMenu(app: Signal<AppModel>) -> Element {
                 },
             }
             ActionRow {
-                icon: IconName::Share,
                 label: "Export .md".to_owned(),
                 danger: false,
                 on_tap: move |_| {
@@ -291,7 +276,6 @@ fn ChatMenu(app: Signal<AppModel>) -> Element {
             }
             PopGap {}
             ActionRow {
-                icon: IconName::Trash,
                 label: "Delete chat".to_owned(),
                 danger: true,
                 on_tap: move |_| {
@@ -327,7 +311,6 @@ fn SessionActions(id: String, title: String) -> Element {
     rsx! {
         ActionSheet { title, on_close: move |_| close_action(nav),
             ActionRow {
-                icon: IconName::Edit,
                 label: "Rename".to_owned(),
                 danger: false,
                 on_tap: move |_| {
@@ -339,7 +322,6 @@ fn SessionActions(id: String, title: String) -> Element {
                 },
             }
             ActionRow {
-                icon: IconName::Share,
                 label: "Export .md".to_owned(),
                 danger: false,
                 on_tap: move |_| {
@@ -350,7 +332,6 @@ fn SessionActions(id: String, title: String) -> Element {
                 },
             }
             ActionRow {
-                icon: IconName::Trash,
                 label: "Delete".to_owned(),
                 danger: true,
                 on_tap: move |_| {
@@ -405,7 +386,6 @@ fn DeleteSessionSheet(id: String, title: String) -> Element {
     rsx! {
         ActionSheet { title: heading, on_close: move |_| close_action(nav),
             ActionRow {
-                icon: IconName::Trash,
                 label: "Delete chat".to_owned(),
                 danger: true,
                 on_tap: move |_| {
@@ -433,7 +413,6 @@ fn ProjectActions(
     rsx! {
         ActionSheet { title: name, on_close: move |_| close_action(nav),
             ActionRow {
-                icon: IconName::Folder,
                 label: "Browse files".to_owned(),
                 danger: false,
                 on_tap: move |_| {
@@ -443,7 +422,6 @@ fn ProjectActions(
                 },
             }
             ActionRow {
-                icon: IconName::GitMerge,
                 label: "Git".to_owned(),
                 danger: false,
                 on_tap: move |_| {
@@ -453,7 +431,6 @@ fn ProjectActions(
                 },
             }
             ActionRow {
-                icon: IconName::Trash,
                 label: "Remove…".to_owned(),
                 danger: true,
                 on_tap: move |_| {
@@ -476,7 +453,6 @@ fn DeleteProjectSheet(id: String, name: String) -> Element {
     rsx! {
         ActionSheet { title: heading, on_close: move |_| close_action(nav),
             ActionRow {
-                icon: IconName::Close,
                 label: "Remove from Mesa, keep files".to_owned(),
                 danger: false,
                 on_tap: move |_| {
@@ -488,7 +464,6 @@ fn DeleteProjectSheet(id: String, name: String) -> Element {
                 },
             }
             ActionRow {
-                icon: IconName::Trash,
                 label: "Delete project files too".to_owned(),
                 danger: true,
                 on_tap: move |_| {

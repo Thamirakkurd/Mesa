@@ -7,7 +7,7 @@
 
 use dioxus::prelude::*;
 
-use crate::ui::kit::icons::{Icon, IconName, PaperIcon};
+use crate::ui::kit::icons::{Icon, IconName};
 
 /// What sits at the trailing edge of a row.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -76,39 +76,6 @@ pub fn Row(
             r#type: "button",
             disabled,
             onclick: move |_| on_tap.call(()),
-            span { class: "kit-row-text",
-                span { class: "kit-row-label", "{label}" }
-                if !sub.is_empty() {
-                    span { class: "kit-row-sub", "{sub}" }
-                }
-            }
-            if !value.is_empty() {
-                span { class: "kit-row-value", "{value}" }
-            }
-            {row_end(end)}
-        }
-    }
-}
-
-/// A row with a leading outline icon, used in pop-ups and menus.
-#[component]
-pub fn IconRow(
-    icon: IconName,
-    label: String,
-    #[props(default)] sub: String,
-    #[props(default)] value: String,
-    #[props(default)] end: RowEnd,
-    #[props(default)] tone: RowTone,
-    on_tap: EventHandler<()>,
-) -> Element {
-    let disabled = tone == RowTone::Dim;
-    rsx! {
-        button {
-            class: "{tone.class()}",
-            r#type: "button",
-            disabled,
-            onclick: move |_| on_tap.call(()),
-            span { class: "kit-row-icon", PaperIcon { name: icon, size: 20 } }
             span { class: "kit-row-text",
                 span { class: "kit-row-label", "{label}" }
                 if !sub.is_empty() {

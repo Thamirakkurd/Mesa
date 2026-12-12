@@ -11,7 +11,7 @@ use mesa_proto::{ClientBody, SessionSummary};
 use crate::bridge;
 use crate::model::AppModel;
 use crate::ui::kit::icons::{Icon, IconName};
-use crate::ui::kit::parts::{Group, IconRow, RowEnd, SwitchRow};
+use crate::ui::kit::parts::{Group, Row, RowEnd, SwitchRow};
 use crate::ui::kit::pattern::Pattern;
 use crate::ui::kit::{ListRow, Press};
 use crate::ui::menu::settings::SettingsPageBody;
@@ -302,7 +302,6 @@ fn RecentsGroup(app: Signal<AppModel>) -> Element {
                             div { class: "date-label", "{header}" }
                         }
                         ListRow {
-                            icon: IconName::Chat,
                             title: session.title.clone(),
                             sub: item.when.clone(),
                             trailing: String::new(),
@@ -341,20 +340,17 @@ fn RecentsGroup(app: Signal<AppModel>) -> Element {
 fn ToolsGroup(overlay: Signal<Overlay>) -> Element {
     rsx! {
         Group {
-            IconRow {
-                icon: IconName::Sparkle,
+            Row {
                 label: "Skills".to_owned(),
                 end: RowEnd::Chevron,
                 on_tap: move |_| overlay.set(Overlay::Skills),
             }
-            IconRow {
-                icon: IconName::Layers,
+            Row {
                 label: "MCP servers".to_owned(),
                 end: RowEnd::Chevron,
                 on_tap: move |_| overlay.set(Overlay::McpServers),
             }
-            IconRow {
-                icon: IconName::GitMerge,
+            Row {
                 label: "CI Watcher".to_owned(),
                 end: RowEnd::Chevron,
                 on_tap: move |_| overlay.set(Overlay::Ci),
@@ -378,7 +374,6 @@ fn SettingsList(mut overlay: Signal<Overlay>) -> Element {
                 for page in SettingsPage::ALL {
                     ListRow {
                         key: "{page.title()}",
-                        icon: page.icon(),
                         title: page.title().to_owned(),
                         sub: page.hint().to_owned(),
                         trailing: String::new(),
@@ -405,8 +400,7 @@ fn SettingsList(mut overlay: Signal<Overlay>) -> Element {
                     },
                 }
                 if developer() {
-                    IconRow {
-                        icon: IconName::Alert,
+                    Row {
                         label: "Diagnostics".to_owned(),
                         end: RowEnd::Chevron,
                         on_tap: move |_| overlay.set(Overlay::Diagnostics),

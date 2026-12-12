@@ -5,8 +5,7 @@ use dioxus::prelude::*;
 use mesa_proto::ClientBody;
 
 use crate::bridge;
-use crate::ui::kit::icons::IconName;
-use crate::ui::kit::parts::{FieldLabel, Group, IconRow, RowEnd};
+use crate::ui::kit::parts::{FieldLabel, Group, Row, RowEnd};
 use crate::ui::kit::sheet::Sheet;
 use crate::ui::shell::overlay::Overlay;
 
@@ -19,24 +18,21 @@ pub fn AddToChatSheet(mut overlay: Signal<Overlay>) -> Element {
             div { class: "kit-page",
                 FieldLabel { text: "Attach".to_owned() }
                 Group {
-                    IconRow {
-                        icon: IconName::Image,
+                    Row {
                         label: "Photos and videos".to_owned(),
                         on_tap: move |_| {
                             overlay.set(Overlay::None);
                             bridge::send_body(ClientBody::PickMedia);
                         },
                     }
-                    IconRow {
-                        icon: IconName::File,
+                    Row {
                         label: "Files".to_owned(),
                         on_tap: move |_| {
                             overlay.set(Overlay::None);
                             bridge::send_body(ClientBody::PickFile);
                         },
                     }
-                    IconRow {
-                        icon: IconName::Phone,
+                    Row {
                         label: "Live screenshot".to_owned(),
                         sub: "Capture the screen and attach it".to_owned(),
                         on_tap: move |_| {
@@ -48,14 +44,12 @@ pub fn AddToChatSheet(mut overlay: Signal<Overlay>) -> Element {
                 div { class: "kit-spacer" }
                 FieldLabel { text: "Tools".to_owned() }
                 Group {
-                    IconRow {
-                        icon: IconName::Sparkle,
+                    Row {
                         label: "Skills".to_owned(),
                         end: RowEnd::Chevron,
                         on_tap: move |_| overlay.set(Overlay::Skills),
                     }
-                    IconRow {
-                        icon: IconName::Layers,
+                    Row {
                         label: "MCP servers".to_owned(),
                         end: RowEnd::Chevron,
                         on_tap: move |_| overlay.set(Overlay::McpServers),

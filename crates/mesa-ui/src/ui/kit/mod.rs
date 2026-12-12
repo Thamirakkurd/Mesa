@@ -14,7 +14,7 @@ use gloo_timers::future::TimeoutFuture;
 
 use crate::bridge;
 use crate::model::AppModel;
-use crate::ui::kit::icons::{Icon, IconName, PaperIcon};
+use crate::ui::kit::icons::{Icon, IconName};
 use crate::ui::shell::nav::{Nav, View};
 use crate::ui::shell::overlay::Overlay;
 
@@ -104,7 +104,7 @@ pub fn ActionSheet(title: String, on_close: EventHandler<()>, children: Element)
 
 /// One action in a popover or action sheet.
 #[component]
-pub fn ActionRow(icon: IconName, label: String, danger: bool, on_tap: EventHandler<()>) -> Element {
+pub fn ActionRow(label: String, danger: bool, on_tap: EventHandler<()>) -> Element {
     let class = if danger {
         "group-row danger"
     } else {
@@ -115,7 +115,6 @@ pub fn ActionRow(icon: IconName, label: String, danger: bool, on_tap: EventHandl
             class: "{class}",
             r#type: "button",
             onclick: move |_| on_tap.call(()),
-            PaperIcon { name: icon, size: 20 }
             span { class: "group-label", "{label}" }
         }
     }
@@ -170,7 +169,6 @@ pub fn Press(
 /// An unboxed list row: icon, title, muted subtitle and a trailing note.
 #[component]
 pub fn ListRow(
-    icon: IconName,
     title: String,
     sub: String,
     trailing: String,
@@ -190,7 +188,6 @@ pub fn ListRow(
             label: title.clone(),
             on_tap,
             on_long,
-            span { class: "list-icon", PaperIcon { name: icon, size: 20 } }
             span { class: "list-text",
                 span { class: "list-title", "{title}" }
                 if !sub.is_empty() {

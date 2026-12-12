@@ -10,7 +10,7 @@ use mesa_proto::ClientBody;
 
 use crate::bridge;
 use crate::model::AppModel;
-use crate::ui::kit::icons::{Icon, IconName, PaperIcon};
+use crate::ui::kit::icons::{Icon, IconName};
 use crate::ui::shell::nav::{MenuRoute, Nav, Popup, View};
 use crate::ui::shell::overlay::Overlay;
 use crate::ui::terminal::terminal_view::{restart_shell, stage_label};
@@ -66,7 +66,7 @@ fn HeadButton(icon: IconName, title: String, on_tap: EventHandler<()>) -> Elemen
             r#type: "button",
             title: "{title}",
             onclick: move |_| on_tap.call(()),
-            PaperIcon { name: icon, size: 22 }
+            Icon { name: icon, size: 24 }
         }
     }
 }

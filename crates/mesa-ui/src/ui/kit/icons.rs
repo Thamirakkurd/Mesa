@@ -231,41 +231,6 @@ fn svg_markup(name: IconName, size: u32) -> String {
     format!(r#"<svg width="{size}" height="{size}" {SVG_ATTRS}>{body}</svg>"#)
 }
 
-/// How a [`PaperIcon`] is cut: an ink glyph over a sage copy set a hair
-/// down-right (small row and header icons), or the glyph inked on a small
-/// paper tile lying on a second sheet (tab bar).
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-pub enum Paper {
-    #[default]
-    Offset,
-    Tile,
-}
-
-/// A feature icon in the paper style; see [`Paper`].
-#[component]
-pub fn PaperIcon(
-    name: IconName,
-    #[props(default = 20)] size: u32,
-    #[props(default)] style: Paper,
-) -> Element {
-    let html = svg_markup(name, size);
-    match style {
-        Paper::Offset => rsx! {
-            span { class: "picon offset",
-                span { class: "picon-back", dangerous_inner_html: "{html}" }
-                span { class: "picon-front", dangerous_inner_html: "{html}" }
-            }
-        },
-        Paper::Tile => rsx! {
-            span { class: "picon tile",
-                span { class: "picon-sheet under" }
-                span { class: "picon-sheet" }
-                span { class: "picon-front", dangerous_inner_html: "{html}" }
-            }
-        },
-    }
-}
-
 /// One icon. `class` is appended to the wrapper (`icon`), for example
 /// `icon-spin` on [`IconName::Spinner`].
 #[component]
