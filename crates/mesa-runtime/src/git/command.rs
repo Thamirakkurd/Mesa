@@ -223,7 +223,9 @@ mod tests {
 
     use mesa_proto::GitOp;
 
-    use super::{basic_header, git_argv, git_auth_env_value, repo_name_from_url, script_for};
+    use super::{
+        basic_header, git_argv, git_auth_env_value, repo_name_from_url, script_for, valid_tag_name,
+    };
     use crate::util::shell::shell_quote;
 
     #[test]
