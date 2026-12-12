@@ -7,9 +7,9 @@ use mesa_core::{MessageRole, ThinkingLevel};
 use serde_json::{json, Value};
 
 use super::{
-    extract_error_message, join_url, multimodal_parts, token_u32, validate_request,
-    ChatTurn, Dialect, GenerationRequest, HttpRequestSpec, ParsedToolCall, ProviderAdapter,
-    ProviderError, SseEvent, StreamEvent, StreamParser,
+    extract_error_message, join_url, multimodal_parts, token_u32, validate_request, ChatTurn,
+    Dialect, GenerationRequest, HttpRequestSpec, ParsedToolCall, ProviderAdapter, ProviderError,
+    SseEvent, StreamEvent, StreamParser,
 };
 
 /// Adapter for `POST /chat/completions` on any compatible endpoint.

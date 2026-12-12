@@ -619,7 +619,11 @@ fn start_orchestrator_run(mut app: Signal<AppModel>) {
             .into_iter()
             .skip(1)
             .next()
-            .and_then(|(value, _label)| value.split_once("::").map(|(p, m)| (p.to_owned(), m.to_owned())));
+            .and_then(|(value, _label)| {
+                value
+                    .split_once("::")
+                    .map(|(p, m)| (p.to_owned(), m.to_owned()))
+            });
         match fallback {
             Some((provider_id, model_id)) => {
                 let mut state = app.write();
@@ -628,16 +632,16 @@ fn start_orchestrator_run(mut app: Signal<AppModel>) {
                 state.notice = Some(Notice {
                     scope: "composer".to_owned(),
                     ok: true,
-                    text: "No model was selected — using your first configured model"
-                        .to_owned(),
+                    text: "No model was selected — using your first configured model".to_owned(),
                 });
             }
             None => {
                 app.write().notice = Some(Notice {
                     scope: "composer".to_owned(),
                     ok: false,
-                    text: "Select a model in Orchestrator mode — open Providers & Models to add one"
-                        .to_owned(),
+                    text:
+                        "Select a model in Orchestrator mode — open Providers & Models to add one"
+                            .to_owned(),
                 });
                 return;
             }

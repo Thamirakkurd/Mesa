@@ -1089,7 +1089,13 @@ async fn run_command_cancel_latency_no_survivors() {
     let token = CancellationToken::new();
     let cancel = token.clone();
     let handle = tokio::spawn(async move {
-        mesa_daemon::provider::tools::run_command_async(&call, &ToolSet::writable(), Some(&workspace), &cancel).await
+        mesa_daemon::provider::tools::run_command_async(
+            &call,
+            &ToolSet::writable(),
+            Some(&workspace),
+            &cancel,
+        )
+        .await
     });
     let read_pid = |name: &str| -> Option<u32> {
         fs::read_to_string(project.join(name))
@@ -1162,7 +1168,15 @@ async fn gh_token_never_reaches_tool_output() {
         json!({ "command": "echo token=$GH_TOKEN alt=$GITHUB_TOKEN" }),
     );
     let token = CancellationToken::new();
-    let results = vec![mesa_daemon::provider::tools::run_command_async(&call, &ToolSet::writable(), Some(&workspace), &token).await];
+    let results = vec![
+        mesa_daemon::provider::tools::run_command_async(
+            &call,
+            &ToolSet::writable(),
+            Some(&workspace),
+            &token,
+        )
+        .await,
+    ];
     assert!(
         !results[0].content.contains("ghp_SECRETVALUE123"),
         "secret leaked: {}",

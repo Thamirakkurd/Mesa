@@ -83,10 +83,7 @@ impl Session {
         // The API tool loop was removed: no tools are offered or executed
         // for direct-API turns (harness turns keep their own tool sets).
         if let Some(turn_context) = self.workspace_turn_context().await {
-            turns.insert(
-                0,
-                ChatTurn::new(MessageRole::System, turn_context.block),
-            );
+            turns.insert(0, ChatTurn::new(MessageRole::System, turn_context.block));
         }
         // The (provider_id, model_id) from the frame are authoritative:
         // `resolve_session` already queued UpdateSessionModel before dispatch,
@@ -103,7 +100,8 @@ impl Session {
             attachments: std::mem::take(&mut self.pending_turn_attachments),
             quota: self.quota_settings.clone(),
         };
-        self.spawn_generation(&assistant_id, &session_id, request).await;
+        self.spawn_generation(&assistant_id, &session_id, request)
+            .await;
     }
 
     /// Finalize the placeholder when no key is configured and no task was spawned.

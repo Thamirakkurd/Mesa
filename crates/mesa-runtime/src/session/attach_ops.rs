@@ -84,14 +84,24 @@ impl Session {
                     if let Some(launcher) = self.shared.launcher() {
                         let workspace = self.shared.workspace_root();
                         let project = self.active_project_dir().await.unwrap_or_default();
-                        let (name, frames) = prepare_video(&launcher, &workspace, &project, &attachment).await;
-                        if let Some(row) = self.attachments.iter_mut().find(|row| row.id == attachment.id) {
+                        let (name, frames) =
+                            prepare_video(&launcher, &workspace, &project, &attachment).await;
+                        if let Some(row) = self
+                            .attachments
+                            .iter_mut()
+                            .find(|row| row.id == attachment.id)
+                        {
                             row.name = name;
                         }
                         self.attachments.extend(frames);
                         self.emit_attachments().await;
                     } else {
-                        self.emit_notice("files", false, "Video frames need a guest shell — open Ubuntu once, then re-attach").await;
+                        self.emit_notice(
+                            "files",
+                            false,
+                            "Video frames need a guest shell — open Ubuntu once, then re-attach",
+                        )
+                        .await;
                     }
                 }
             }

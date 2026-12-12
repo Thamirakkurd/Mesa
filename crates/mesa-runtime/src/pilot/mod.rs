@@ -594,12 +594,14 @@ impl PilotService {
         }
         let command = apps::return_to_mesa_command(&self.app_id());
         let priority = self.return_priority(&command, timeout, Instant::now());
-        let out = tokio::time::timeout(timeout, priority).await.map_err(|_| {
-            format!(
-                "mesa-pilot return_to_mesa timed out after {}ms",
-                timeout.as_millis()
-            )
-        })??;
+        let out = tokio::time::timeout(timeout, priority)
+            .await
+            .map_err(|_| {
+                format!(
+                    "mesa-pilot return_to_mesa timed out after {}ms",
+                    timeout.as_millis()
+                )
+            })??;
         // Back in Mesa: put back the user's pre-Pilot auto-rotate lock.
         self.restore_rotation().await;
         Ok(out)
@@ -747,8 +749,7 @@ impl PilotService {
             Err(_) => return,
         };
         if let Some((accel, rotation)) = apps::parse_rotation_snapshot(&out.stdout_text()) {
-            *self.rotation_snapshot.lock().unwrap() =
-                Some(format!("{accel}:{rotation}"));
+            *self.rotation_snapshot.lock().unwrap() = Some(format!("{accel}:{rotation}"));
             *self.rotation_saved.lock().unwrap() = true;
         }
     }

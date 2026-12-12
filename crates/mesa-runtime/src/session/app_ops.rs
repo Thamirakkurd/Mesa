@@ -549,8 +549,6 @@ impl Session {
         }
     }
 
-
-
     /// Load the persisted Quota Saver controls once on cold start.
     pub(super) async fn load_quota_settings(&mut self) {
         let (reply, receiver) = oneshot::channel();

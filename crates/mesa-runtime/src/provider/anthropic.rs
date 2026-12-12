@@ -4,9 +4,9 @@ use mesa_core::{MessageRole, ThinkingLevel};
 use serde_json::{json, Value};
 
 use super::{
-    extract_error_message, join_url, multimodal_parts, token_u32, validate_request,
-    ChatTurn, Dialect, GenerationRequest, HttpRequestSpec, ParsedToolCall, ProviderAdapter,
-    ProviderError, SseEvent, StreamEvent, StreamParser, ThinkingBlock,
+    extract_error_message, join_url, multimodal_parts, token_u32, validate_request, ChatTurn,
+    Dialect, GenerationRequest, HttpRequestSpec, ParsedToolCall, ProviderAdapter, ProviderError,
+    SseEvent, StreamEvent, StreamParser, ThinkingBlock,
 };
 
 const BUDGET_LOW: u32 = 2048;
@@ -243,8 +243,7 @@ impl ProviderAdapter for AnthropicAdapter {
         // never receive the parameter either.
         let budget =
             thinking_budget(req.thinking).filter(|_| anthropic_model_supports_thinking(&req.model));
-        let unsigned_history =
-            req.turns.iter().any(tool_turn_lacks_signed_thinking);
+        let unsigned_history = req.turns.iter().any(tool_turn_lacks_signed_thinking);
         if unsigned_history && budget.is_some() {
             log::info!(
                 "Anthropic: omitting extended thinking for model {} — a historical \

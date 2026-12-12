@@ -97,9 +97,7 @@ pub async fn run_generation(job: GenerationJob) {
         None => Ok(()),
     };
     let result = match local_ready {
-        Ok(()) => {
-            stream(&message_id, &request, &client, &token, &events).await
-        }
+        Ok(()) => stream(&message_id, &request, &client, &token, &events).await,
         Err(err) => Err(Failure::Error(format!(
             "Local model failed to start: {err}"
         ))),
