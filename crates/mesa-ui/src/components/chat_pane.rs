@@ -8,6 +8,7 @@ use mesa_proto::{ClientBody, SectionedRunSummary, TurnCheckpointSummary};
 
 use crate::app_model::{ActiveStreamState, AppModel, MessageView};
 use crate::bridge;
+use crate::components::logo::MesaLogoMark;
 use crate::components::message::MessageRow;
 use crate::components::orchestrator_run::OrchestratorRunRow;
 use crate::components::overlay::Overlay;
@@ -80,8 +81,6 @@ pub fn ChatPane(
 
     let state = app.read();
     let has_more = state.has_more;
-    let keyed = state.providers.iter().any(|provider| provider.has_api_key)
-        || state.harnesses.values().any(|info| info.accepts_turns());
     let session_id = state.active_session_id.clone().unwrap_or_default();
     let first_id = state.messages.first().map(|view| view.msg.id.clone());
     let rows = chat_items(&state);
@@ -106,7 +105,7 @@ pub fn ChatPane(
                     }
                 }
                 if rows.is_empty() {
-                    {empty_state(keyed, overlay)}
+                    {empty_state()}
                 } else {
                     for (id, item) in rows.into_iter().map(|item| (item.key(), item)) {
                         ChatItemRow { key: "{id}", app, stream, item, overlay }
@@ -219,21 +218,10 @@ fn ChatItemRow(
     }
 }
 
-fn empty_state(keyed: bool, mut overlay: Signal<Overlay>) -> Element {
+fn empty_state() -> Element {
     rsx! {
         div { class: "empty-state",
-            div { style: "font-size: 20px; color: var(--text)", "Mesa" }
-            div { "مێزە" }
-            div { style: "margin-top: 10px", "Ask anything" }
-            if !keyed {
-                button {
-                    class: "btn",
-                    r#type: "button",
-                    style: "margin-top: 16px",
-                    onclick: move |_| overlay.set(Overlay::Settings),
-                    "Add an API key",
-                }
-            }
+            MesaLogoMark { size: 88 }
         }
     }
 }

@@ -11,7 +11,8 @@ fn code_head(lang: &str) -> String {
     format!(
         "<div class=\"code-block\"><div class=\"code-head\">\
          <span class=\"code-lang\">{}</span>\
-         <button class=\"code-copy\" type=\"button\">Copy</button></div>",
+         <button class=\"code-copy\" type=\"button\">Copy</button></div>\
+         <div class=\"code-scroll hscroll\" data-no-swipe=\"true\">",
         escape_html(lang)
     )
 }
@@ -58,7 +59,7 @@ fn render_markdown(src: &str) -> String {
                 ]
             }
             Event::End(TagEnd::CodeBlock) => {
-                vec![Event::End(TagEnd::CodeBlock), Event::Html("</div>".into())]
+                vec![Event::End(TagEnd::CodeBlock), Event::Html("</div></div>".into())]
             }
             Event::Start(Tag::Table(..)) => {
                 vec![Event::Html("<div class=\"table-wrap\">".into()), event]
