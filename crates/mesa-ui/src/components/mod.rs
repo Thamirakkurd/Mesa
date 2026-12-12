@@ -16,6 +16,7 @@ pub mod keybar;
 pub mod local_llm_card;
 pub mod mcp_sheet;
 pub mod message;
+pub mod mod_menu;
 pub mod new_project_sheet;
 pub mod overlay;
 pub mod preview_sheet;

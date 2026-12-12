@@ -26,6 +26,7 @@ use crate::components::git_sheet::GitSheet;
 use crate::components::header::{Header, ModelPicker, View};
 use crate::components::keybar::KeyBar;
 use crate::components::mcp_sheet::McpServersSheet;
+use crate::components::mod_menu::ModMenu;
 use crate::components::new_project_sheet::NewProjectSheet;
 use crate::components::overlay::Overlay;
 use crate::components::preview_sheet::PreviewSheet;
@@ -93,6 +94,11 @@ pub fn App() -> Element {
     rsx! {
         div { class: "app",
             Header { view, overlay, app }
+            // The one run-mode menu for every screen: mounted in the shell
+            // (Chat / Terminal / Files alike), never per-view.
+            div { class: "mod-menu-bar",
+                ModMenu { app, compact: chat_visible }
+            }
             main { class: "stage",
                 div {
                     class: if chat_visible { "chat-pane" } else { "chat-pane hidden" },

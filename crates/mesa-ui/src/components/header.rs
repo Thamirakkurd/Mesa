@@ -10,6 +10,7 @@ use mesa_proto::{
 
 use crate::app_model::{AppModel, ModelSelection};
 use crate::bridge;
+use crate::components::mod_menu::ModMenu;
 use crate::components::overlay::Overlay;
 
 /// The top-level views. Persisted so a renderer restart restores the tab.
@@ -191,6 +192,10 @@ pub fn ModelPicker(mut overlay: Signal<Overlay>, app: Signal<AppModel>) -> Eleme
             onclick: move |_| overlay.set(Overlay::None),
         }
         div { class: "menu",
+            div { class: "menu-group",
+                div { class: "menu-group-title", "Run mode" }
+                ModMenu { app, compact: true }
+            }
             for group in options {
                 div { class: "menu-group",
                     div { class: "menu-group-title",

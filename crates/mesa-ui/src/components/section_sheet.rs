@@ -16,6 +16,7 @@ use super::overlay::Overlay;
 use super::sheet::Sheet;
 use crate::app_model::AppModel;
 use crate::bridge;
+use crate::components::mod_menu::ModMenu;
 
 fn save(mut settings: SectionedSettings) {
     settings = settings.normalized();
@@ -41,6 +42,10 @@ pub fn SectionSheet(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Elem
             on_close: move |_| overlay.set(Overlay::None),
             div { class: "menu-group",
                 div { class: "menu-group-title", "Orchestrator Mode" }
+                // One run-mode menu for every screen: selecting Single/Table
+                // here turns Orchestrator Mode off, exactly as in the shell
+                // bar, the Model Picker and the Table sheet.
+                ModMenu { app, compact: true }
                 ToggleRow {
                     label: "Orchestrator Mode".to_owned(),
                     on: enabled,
@@ -52,7 +57,7 @@ pub fn SectionSheet(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Elem
                 }
                 if enabled {
                     p { class: "menu-note",
-                        "Pipelines run in the active project. The composer pill mirrors this \
+                        "Pipelines run in the active project. The run-mode menu above mirrors this \
                          switch."
                     }
                     OrchestratorControls { app, settings }

@@ -59,9 +59,10 @@ fn slash_matches(app: &Signal<AppModel>, token: Option<&str>) -> Vec<mesa_proto:
 #[component]
 pub fn Composer(mut app: Signal<AppModel>, overlay: Signal<Overlay>) -> Element {
     let mut attach_open = use_signal(|| false);
-    // One mode pill cycling Single → Orchestrator → Table, driven by the
-    // same app-model state the Orchestrator and Table sheets edit, so the
-    // pill highlight and the sheet switches always agree.
+    // One mode status chip mirroring the shared run-mode menu (the shell
+    // bar above; see `mod_menu::ModMenu`). Read-only: mode selection lives
+    // in that one menu, identical on every screen, so the chip, the menu
+    // and the Orchestrator/Table sheets always agree.
     let mode = app.read().composer_mode();
     let pill_class = match mode {
         ComposerMode::Orchestrator => "btn ghost orchestrator-on",
@@ -184,11 +185,10 @@ fn ComposerActions(
                 "Steer"
             }
         } else {
-            button {
+            span {
                 class: pill_class,
-                r#type: "button",
-                title: "Cycle mode: Single → Orchestrator → Table",
-                onclick: move |_| app.write().cycle_composer_mode(),
+                title: "Run mode — change it in the menu at the top of the screen",
+                aria_label: "Run mode: {mode.label()}",
                 "{mode.label()}"
             }
         }

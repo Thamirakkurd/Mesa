@@ -166,6 +166,18 @@ pub enum ComposerMode {
 }
 
 impl ComposerMode {
+    /// Every mode, in segmented-menu order: Single · Orchestrator · Table.
+    pub const ALL: [ComposerMode; 3] = [Self::Single, Self::Orchestrator, Self::Table];
+
+    /// Segment caption in the shared [`ModMenu`](crate::components::mod_menu::ModMenu).
+    pub fn segment(self) -> &'static str {
+        match self {
+            Self::Single => "Single",
+            Self::Orchestrator => "Orchestrator",
+            Self::Table => "Table",
+        }
+    }
+
     /// Next mode in the pill cycle (Single → Orchestrator → Table → Single).
     pub fn next(self) -> Self {
         match self {
@@ -874,10 +886,11 @@ impl AppModel {
         }
     }
 
-    /// Cycle Single → Orchestrator → Table → Single, persisting the
-    /// Orchestrator switch whenever it flips so the sheet and pill agree.
-    pub fn cycle_composer_mode(&mut self) {
-        match self.composer_mode().next() {
+    /// Set the run mode directly (the shared segmented menu); equivalent to
+    /// cycling to `mode`, keeping Orchestrator/Table mutually exclusive and
+    /// persisting the Orchestrator switch whenever it flips.
+    pub fn set_composer_mode(&mut self, mode: ComposerMode) {
+        match mode {
             ComposerMode::Single => {
                 self.table_mode = false;
                 if self.sectioned_settings.enabled {
@@ -896,6 +909,12 @@ impl AppModel {
                 self.send_sectioned_settings();
             }
         }
+    }
+
+    /// Cycle Single → Orchestrator → Table → Single, persisting the
+    /// Orchestrator switch whenever it flips so the sheet and pill agree.
+    pub fn cycle_composer_mode(&mut self) {
+        self.set_composer_mode(self.composer_mode().next());
     }
 
     /// Persist the Orchestrator settings exactly as the mode pill sends them.

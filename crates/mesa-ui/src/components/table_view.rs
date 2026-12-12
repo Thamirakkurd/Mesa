@@ -16,6 +16,7 @@ use super::overlay::Overlay;
 use super::sheet::Sheet;
 use crate::app_model::{parse_seat_value, seat_value, AppModel};
 use crate::bridge;
+use crate::components::mod_menu::ModMenu;
 
 /// Validate and dispatch one table run from the configured seats/Chair.
 /// Returns the validation message to show inline when the start is refused.
@@ -88,20 +89,14 @@ pub fn TableSheet(mut app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> El
     }
 }
 
-/// Current composer mode plus its cycle switch (mirrors the composer pill).
+/// Current composer mode — the shared run-mode menu (Single · Orchestrator ·
+/// Table), identical to the shell bar and the Model Picker head.
 #[component]
-fn ModeRow(mut app: Signal<AppModel>) -> Element {
-    let mode = app.read().composer_mode();
+fn ModeRow(app: Signal<AppModel>) -> Element {
     rsx! {
-        div { class: "row",
-            span { class: "menu-note", "Mode: {mode.label()}" }
-            button {
-                class: "level-pill",
-                r#type: "button",
-                title: "Cycle Single → Orchestrator → Table",
-                onclick: move |_| app.write().cycle_composer_mode(),
-                "Switch mode"
-            }
+        div { class: "menu-group",
+            div { class: "menu-group-title", "Run mode" }
+            ModMenu { app, compact: true }
         }
     }
 }
