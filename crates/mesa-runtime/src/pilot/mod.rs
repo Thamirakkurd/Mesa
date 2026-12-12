@@ -733,7 +733,7 @@ impl PilotService {
     /// Best-effort: only a clean `0|1` / `0..3` pair is kept, and only once
     /// until restored — a later capture never overwrites the user's
     /// pre-Pilot setting with whatever a launched app left behind.
-    pub async fn capture_rotation(&self) {
+    pub async fn capture_rotation(self: &std::sync::Arc<Self>) {
         if *self.rotation_saved.lock().unwrap() {
             return;
         }
@@ -757,7 +757,7 @@ impl PilotService {
     /// Restore the captured auto-rotate values verbatim after the user is
     /// back in Mesa. Clears the snapshot either way so a failed restore
     /// never loops on the next return.
-    pub async fn restore_rotation(&self) {
+    pub async fn restore_rotation(self: &std::sync::Arc<Self>) {
         let snapshot = self.rotation_snapshot.lock().unwrap().take();
         *self.rotation_saved.lock().unwrap() = false;
         let Some(snapshot) = snapshot else { return };

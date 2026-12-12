@@ -609,6 +609,92 @@ fn reattach_mid_stream_preserves_deltas_and_bumps_epoch() {
     harness.shutdown();
 }
 
+fn seeded_table_run() -> mesa_proto::TableRunSummary {
+    mesa_proto::TableRunSummary {
+        id: "tbl-seed".to_owned(),
+        session_id: "s-backup".to_owned(),
+        prompt: "seed question".to_owned(),
+        chair: TableSeatRef {
+            provider_id: "custom".to_owned(),
+            model_id: "m".to_owned(),
+        },
+        read_only_ctx: false,
+        cross_critique: false,
+        status: TableRunStatus::Completed,
+        seats: vec![TableSeatSummary {
+            id: "seat-seed".to_owned(),
+            run_id: "tbl-seed".to_owned(),
+            session_id: "s-backup".to_owned(),
+            seat_index: 0,
+            label: "Seat A".to_owned(),
+            provider_id: "custom".to_owned(),
+            model_id: "m".to_owned(),
+            round: 1,
+            content: "seat answer".to_owned(),
+            error: String::new(),
+            status: TableSeatStatus::Completed,
+        }],
+        synthesis: "seed synthesis".to_owned(),
+        created_at_ms: 42,
+    }
+}
+
+/// Seed a DB file with the six settings groups a restore must preserve.
+fn seed_backup_db(db_path: &Path) {
+    let mut store = SqliteStore::open(db_path).expect("seed store");
+    store
+        .create_session(&seed_session("s-backup", "Backup Me", 10))
+        .expect("session");
+    // AppSnapshot only carries runs for the *active* session; a cold start
+    // must replay the seeded table run alongside the settings below.
+    store
+        .set_active_session(Some("s-backup"))
+        .expect("active session");
+    let m1 = seed_message(
+        "mb-1",
+        "s-backup",
+        MessageRole::User,
+        "hello backup",
+        MessageStatus::Complete,
+        11,
+    );
+    store.insert_message(&m1).expect("m1");
+    let m2 = seed_message(
+        "mb-2",
+        "s-backup",
+        MessageRole::Assistant,
+        "reply",
+        MessageStatus::Complete,
+        12,
+    );
+    store.insert_message(&m2).expect("m2");
+    store
+        .set_meta("pilot_overlay", Some("1"))
+        .expect("pilot overlay");
+    store
+        .set_meta("usage_footer", Some("0"))
+        .expect("usage footer");
+    store
+        .set_meta("voice_engine", Some("whisper"))
+        .expect("voice");
+    let pricing = r#"{"claude":[100,50,300]}"#;
+    store
+        .set_meta("pricing_overrides", Some(pricing))
+        .expect("pricing");
+    let settings = LocalLlmSettings {
+        model: "tiny.gguf".to_owned(),
+        ctx: 8192,
+        threads: 4,
+    };
+    let llm_key = mesa_daemon::local_llm::SETTINGS_META_KEY;
+    store
+        .set_meta(llm_key, Some(&encode_settings(&settings)))
+        .expect("local llm");
+    store
+        .upsert_table_run(&seeded_table_run(), 42)
+        .expect("table run");
+}
+
 #[test]
 fn backup_round_trip_preserves_all_settings_and_corrupt_rollback() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -864,7 +950,7 @@ fn anthropic_thinking_with_tools_and_unsigned_omission() {
         a.thinking_blocks = assistant.thinking_blocks.clone();
         a
     };
-    let mut request = generation_request(
+    let request = generation_request(
         "anthropic",
         "claude-sonnet-4-5",
         ThinkingLevel::High,
@@ -885,7 +971,7 @@ fn anthropic_thinking_with_tools_and_unsigned_omission() {
     assert_eq!(assistant_msg["content"][1]["type"], "tool_use");
 
     // Fresh tool-using turn (no unsigned history): thinking stays on.
-    let mut fresh = generation_request(
+    let fresh = generation_request(
         "anthropic",
         "claude-sonnet-4-5",
         ThinkingLevel::High,
@@ -897,7 +983,7 @@ fn anthropic_thinking_with_tools_and_unsigned_omission() {
     // Unsigned historical tool turn: thinking omitted, never replayed broken.
     let mut unsigned_assistant = ChatTurn::new(MessageRole::Assistant, "");
     unsigned_assistant.tool_calls = vec![tool_call("toolu_1", "list_dir", json!({ "path": "." }))];
-    let mut unsigned = generation_request(
+    let unsigned = generation_request(
         "anthropic",
         "claude-sonnet-4-5",
         ThinkingLevel::High,
@@ -1128,11 +1214,11 @@ async fn run_command_cancel_latency_no_survivors() {
         latency < Duration::from_millis(500),
         "cancel latency {latency:?} must be <500ms"
     );
-    assert!(results[0].is_error, "{}", results[0].content);
+    assert!(results.is_error, "{}", results.content);
     assert!(
-        results[0].content.contains("[cancelled]"),
+        results.content.contains("[cancelled]"),
         "{}",
-        results[0].content
+        results.content
     );
     // Zero survivors: neither the leader nor its backgrounded child lives.
     let alive = |pid: u32| Path::new(&format!("/proc/{pid}")).exists();
@@ -1168,15 +1254,13 @@ async fn gh_token_never_reaches_tool_output() {
         json!({ "command": "echo token=$GH_TOKEN alt=$GITHUB_TOKEN" }),
     );
     let token = CancellationToken::new();
-    let results = vec![
-        mesa_daemon::provider::tools::run_command_async(
-            &call,
-            &ToolSet::writable(),
-            Some(&workspace),
-            &token,
-        )
-        .await,
-    ];
+    let results = [mesa_daemon::provider::tools::run_command_async(
+        &call,
+        &ToolSet::writable(),
+        Some(&workspace),
+        &token,
+    )
+    .await];
     assert!(
         !results[0].content.contains("ghp_SECRETVALUE123"),
         "secret leaked: {}",
@@ -1224,7 +1308,7 @@ fn cache_breakpoints_budget_and_image_exclusion() {
         "shot",
         vec![("image/jpeg".to_owned(), "QUJD".to_owned())],
     )];
-    let mut request = generation_request(
+    let request = generation_request(
         "anthropic",
         "claude-sonnet-4-5",
         ThinkingLevel::Off,

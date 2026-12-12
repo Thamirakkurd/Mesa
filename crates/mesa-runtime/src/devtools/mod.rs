@@ -10,7 +10,7 @@ use mesa_proto::DevToolInfo;
 use crate::harness::strip_ansi;
 use crate::util::shell::shell_quote;
 
-const SENTINEL: &str = "MESA_DEVTOOLS_OK";
+pub const SENTINEL: &str = "MESA_DEVTOOLS_OK";
 
 /// One non-secret developer tool, addressed by its stable protocol id.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

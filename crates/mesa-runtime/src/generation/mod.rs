@@ -106,7 +106,6 @@ pub async fn run_generation(job: GenerationJob) {
         Ok(()) => (MessageStatus::Complete, None),
         Err(Failure::Cancelled) => (MessageStatus::Cancelled, None),
         Err(Failure::Error(text)) => (MessageStatus::Error, Some(text)),
-        Err(Failure::Http(failure)) => (MessageStatus::Error, Some(failure.message)),
     };
     let _ = events.send(GenEvent {
         message_id,
@@ -177,7 +176,6 @@ async fn stream(
     compact_history(&mut current.turns, &current.quota);
     let collected = match stream_turn(message_id, &current, client, token, events, "").await {
         Ok(collected) => collected,
-        Err(Failure::Http(failure)) => return Err(Failure::Error(failure.message)),
         Err(other) => return Err(other),
     };
     let usage = collected.usage;
@@ -225,7 +223,7 @@ async fn stream_turn(
             Ok(response) => break response,
             Err(failure) => {
                 if retries >= http::RETRY_BACKOFF.len() || !http::is_transient(&failure) {
-                    return Err(Failure::Http(failure));
+                    return Err(Failure::Error(failure.message));
                 }
                 let delay = http::RETRY_BACKOFF[retries];
                 retries += 1;

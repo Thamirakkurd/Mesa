@@ -7,8 +7,8 @@ use crate::attachments::video::inline_payload_fits;
 
 use super::{
     extract_error_message, join_url, multimodal_parts, token_u32, validate_request, ChatTurn,
-    Dialect, GenerationRequest, HttpRequestSpec, ParsedToolCall, ProviderAdapter, ProviderError,
-    SseEvent, StreamEvent, StreamParser,
+    GenerationRequest, HttpRequestSpec, ParsedToolCall, ProviderAdapter, ProviderError, SseEvent,
+    StreamEvent, StreamParser,
 };
 
 const BUDGET_LOW: u32 = 1024;

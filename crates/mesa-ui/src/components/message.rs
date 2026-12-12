@@ -438,6 +438,28 @@ fn assistant_content(view: &MessageView, mut overlay: Signal<Overlay>, is_last: 
     }
 }
 
+/// Render the live tail: escaped prose plus a fenced block with a copy button.
+fn render_tail(tail: TailView) -> Element {
+    let TailView {
+        prose_html,
+        open_fence,
+    } = tail;
+    rsx! {
+        if !prose_html.is_empty() {
+            div { dangerous_inner_html: "{prose_html}" }
+        }
+        if let Some((language, code)) = open_fence {
+            div { class: "code-block",
+                div { class: "code-head",
+                    span { class: "code-lang", "{language}" }
+                    button { class: "code-copy", r#type: "button", "Copy" }
+                }
+                pre { code { "{code}" } }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use mesa_proto::ToolCallDelta;
@@ -483,27 +505,5 @@ mod tests {
         assert!(shown.contains("39"));
         assert!(shown.contains("… 5 more lines"), "{shown}");
         assert_eq!(first_lines("a\nb", 40), "a\nb");
-    }
-}
-
-/// Render the live tail: escaped prose plus a fenced block with a copy button.
-fn render_tail(tail: TailView) -> Element {
-    let TailView {
-        prose_html,
-        open_fence,
-    } = tail;
-    rsx! {
-        if !prose_html.is_empty() {
-            div { dangerous_inner_html: "{prose_html}" }
-        }
-        if let Some((language, code)) = open_fence {
-            div { class: "code-block",
-                div { class: "code-head",
-                    span { class: "code-lang", "{language}" }
-                    button { class: "code-copy", r#type: "button", "Copy" }
-                }
-                pre { code { "{code}" } }
-            }
-        }
     }
 }

@@ -8,8 +8,10 @@ use mesa_core::{new_id, now_ms, Billing, MessageFinal, UsageEvent};
 use mesa_proto::{
     is_chat_provider, is_harness_provider, ChatMessage, DaemonBody, HarnessId, MessageRole,
     MessageStatus, MessageUsage, SessionSummary, StreamDelta, StreamFinished, TableSeatDelta,
-    ThinkingLevel, ToolCallDelta, ToolTraceCall, ToolTraceIteration, ToolTraceResult,
+    ThinkingLevel, ToolCallDelta, ToolTraceResult,
 };
+#[cfg(test)]
+use mesa_proto::{ToolTraceCall, ToolTraceIteration};
 use tokio::sync::oneshot;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
@@ -304,7 +306,7 @@ impl Session {
             .projects
             .into_iter()
             .find(|project| project.id == project_id)?;
-        let root_path = project.root_path.trim().trim_matches('/').to_owned();
+        let _root_path = project.root_path.trim().trim_matches('/').to_owned();
         let launcher = self.shared.launcher();
         let ctx =
             collect_workspace_context(launcher.as_ref(), &self.shared.workspace_root(), &project)
@@ -315,8 +317,6 @@ impl Session {
         let github_connected = self.shared.has_provider_key("git_pat");
         Some(WorkspaceTurn {
             block: render_workspace_block(&ctx, pilot_enabled, github_connected),
-            root_path,
-            pilot_enabled,
         })
     }
 
@@ -923,8 +923,6 @@ impl Session {
 /// Snapshot block and tool inputs gathered for one API turn.
 pub(super) struct WorkspaceTurn {
     pub(super) block: String,
-    pub(super) root_path: String,
-    pub(super) pilot_enabled: bool,
 }
 
 /// Reject blank turns, oversized UTF-8 payloads and unknown provider ids.
@@ -1077,6 +1075,7 @@ fn accumulate_usage(
 
 /// Start a new trace iteration with the text that preceded its tool calls,
 /// closing (and keeping) the iteration collected so far.
+#[cfg(test)]
 fn begin_trace_iteration(gen: &mut LiveGen, text: String) {
     if let Some(done) = gen.trace_current.take() {
         if !done.calls.is_empty() || !done.results.is_empty() {
@@ -1091,6 +1090,7 @@ fn begin_trace_iteration(gen: &mut LiveGen, text: String) {
 }
 
 /// Upsert one live tool-call delta into the open trace iteration.
+#[cfg(test)]
 fn record_trace_tool_call(gen: &mut LiveGen, delta: &ToolCallDelta) {
     let iteration = gen
         .trace_current
@@ -1155,10 +1155,12 @@ fn finish_trace_json(gen: &LiveGen, token: Option<&str>) -> String {
 }
 
 /// Persisted result ceiling: 6 KiB per tool result in the trace column.
+#[cfg(test)]
 const TRACE_RESULT_CAP: usize = 6 * 1024;
 
 /// Cap one persisted result at [`TRACE_RESULT_CAP`] with the shared
 /// ANSI-stripping head+tail compaction used for live tool outputs.
+#[cfg(test)]
 fn cap_trace_result(content: &str) -> String {
     crate::provider::quota::head_tail_truncate(content, TRACE_RESULT_CAP)
 }

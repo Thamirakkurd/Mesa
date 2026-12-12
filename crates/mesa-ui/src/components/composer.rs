@@ -613,17 +613,16 @@ fn start_orchestrator_run(mut app: Signal<AppModel>) {
     // index 0), and say so in place. Role pickers encode
     // `<provider_id>::<model_id>`; decode it back into the selection pair.
     if app.read().selection.model_id.is_empty() {
-        let fallback = app
-            .read()
-            .role_model_options()
-            .into_iter()
-            .skip(1)
-            .next()
-            .and_then(|(value, _label)| {
-                value
-                    .split_once("::")
-                    .map(|(p, m)| (p.to_owned(), m.to_owned()))
-            });
+        let fallback =
+            app.read()
+                .role_model_options()
+                .into_iter()
+                .nth(1)
+                .and_then(|(value, _label)| {
+                    value
+                        .split_once("::")
+                        .map(|(p, m)| (p.to_owned(), m.to_owned()))
+                });
         match fallback {
             Some((provider_id, model_id)) => {
                 let mut state = app.write();

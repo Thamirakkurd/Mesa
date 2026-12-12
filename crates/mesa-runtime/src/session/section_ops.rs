@@ -2458,32 +2458,6 @@ fn stage_row(
     }
 }
 
-/// Whether a sequential stage only inspects the repo (Plan/Review): it
-/// must never receive mutating tools, mirroring the harness `plan`
-/// permission mapping. Parallel section titles are executor work even
-/// when they happen to start with "Plan".
-fn is_inspect_stage(context: &SectionContext, title: &str) -> bool {
-    context.pipeline != OrchestratorPipeline::Sectioned
-        && (title.starts_with("Plan") || title.starts_with("Review"))
-}
-
-/// Workspace-relative root of one section worktree, so the tool
-/// executor's derived guest cwd is exactly
-/// `context.git.guest_path(worktree_dir)` (PRoot `/workspace/...` mount
-/// or the Direct host path), and host file tools stay confined to the
-/// worktree itself.
-fn section_root_path(context: &SectionContext, worktree_dir: &std::path::Path) -> String {
-    if let Ok(relative) = worktree_dir.strip_prefix(context.git.workspace()) {
-        return relative.to_string_lossy().trim_matches('/').to_owned();
-    }
-    let guest = context.git.guest_path(worktree_dir);
-    guest
-        .strip_prefix("/workspace/")
-        .unwrap_or_else(|| guest.trim_start_matches('/'))
-        .trim_matches('/')
-        .to_owned()
-}
-
 /// Stage of a sequential row, recovered from its title prefix.
 fn stage_of_title(title: &str) -> pipeline::Stage {
     if title.starts_with("Plan") {

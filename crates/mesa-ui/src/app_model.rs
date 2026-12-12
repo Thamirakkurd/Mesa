@@ -1674,7 +1674,7 @@ fn message_view(msg: ChatMessage) -> MessageView {
 #[cfg(test)]
 mod tests {
     use super::AppModel;
-    use mesa_proto::AttachmentSummary;
+    use mesa_proto::{AttachmentSummary, FileContent};
 
     fn summary(id: &str) -> AttachmentSummary {
         AttachmentSummary {
