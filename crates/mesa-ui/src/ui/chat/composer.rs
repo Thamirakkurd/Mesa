@@ -144,7 +144,7 @@ fn ComposerActions(
             IconName::VoiceWave,
         )
     } else if blank {
-        ("round-btn", "Voice input", IconName::Mic)
+        ("round-btn ghost", "Voice input", IconName::Mic)
     } else {
         ("round-btn", "Send", IconName::ArrowUp)
     };

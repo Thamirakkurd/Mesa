@@ -5693,3 +5693,161 @@ button:not(.kit-row):not(.tab):active {
 .sheet-head .sheet-head-gap {
   display: none;
 }
+
+/* ==== Phase 45: the bottom paper ================================================
+   The composer and the tab bar share one white paper with a sage edge peeking
+   out behind it. The paper itself is straight (it holds the text field); only
+   the edge is crooked. Tilts on animated elements use the `rotate` property so
+   they compose with the motion keyframes instead of being overridden. */
+.dock {
+  background: transparent;
+  border-radius: 0;
+}
+
+.dock::before {
+  content: "";
+  position: absolute;
+  top: -6px;
+  left: 14px;
+  right: 10px;
+  height: 20px;
+  z-index: -2;
+  background: var(--sage-soft);
+  transform: rotate(-1.2deg);
+}
+
+.dock::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: var(--sheet);
+  box-shadow: var(--lift-up);
+}
+
+.composer,
+.composer.idle,
+.composer:focus-within {
+  padding: 4px 0 2px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+.composer-input {
+  padding: 8px 2px;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+.composer-input::placeholder {
+  color: var(--ink-mute);
+}
+
+.composer .chip,
+.model-chip {
+  padding: 0 6px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--ink-soft);
+  font-size: 13px;
+}
+
+.composer .chip.on {
+  background: transparent;
+  color: var(--sage-deep);
+}
+
+.round-btn {
+  width: 36px;
+  height: 36px;
+  background: var(--sage-deep);
+  color: #fff;
+}
+
+.round-btn.ghost {
+  width: 40px;
+  height: 40px;
+  background: transparent;
+  color: var(--ink);
+}
+
+.round-btn.stop {
+  background: var(--base);
+  color: var(--ink);
+}
+
+.tabbar {
+  height: 52px;
+  padding: 2px 0 0;
+  border-top: 1px dashed rgba(30, 31, 29, 0.12);
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+.tab-dot {
+  box-shadow: 0 0 0 2px var(--sheet);
+}
+
+/* Attachment tiles and queued messages sit on the bottom paper. */
+.att-tile {
+  border-radius: 0;
+  background: var(--base);
+  box-shadow: var(--lift-1);
+}
+
+.att-tile:nth-child(odd) {
+  rotate: -0.8deg;
+}
+
+.att-tile:nth-child(even) {
+  rotate: 0.8deg;
+}
+
+.queue-item {
+  flex-wrap: nowrap;
+  padding: 4px 8px;
+  border-left: 0;
+  background: var(--butter-soft);
+  box-shadow: var(--lift-1);
+  color: var(--ink-soft);
+}
+
+.queue-item:has(.queue-edit-input) {
+  flex-wrap: wrap;
+}
+
+.queue-edit-input {
+  flex: 1 1 100%;
+  min-width: 0;
+  border: 0;
+  border-radius: 0;
+  background: var(--sheet);
+  color: var(--ink);
+}
+
+.queue-item .btn {
+  flex: 0 0 auto;
+  white-space: nowrap;
+  border: 0;
+  border-radius: 0;
+}
+
+/* Pick-up cards on the empty chat. */
+.pickup-card {
+  border-radius: 0;
+  background: var(--sage-soft);
+  color: var(--ink);
+  box-shadow: var(--lift-1);
+  rotate: -0.8deg;
+}
+
+.pickup-card.tone-clay {
+  background: var(--clay-soft);
+  color: var(--ink);
+  rotate: 0.6deg;
+}
