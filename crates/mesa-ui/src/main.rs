@@ -1,17 +1,16 @@
 //! Mesa WebView UI: a Dioxus 0.7 WASM app backed by the plain JS transport
 //! bridge in `static/mesa-bridge.js`.
 
-// The Phase 1 data model is populated by this section; the production Chat,
-// Drawer and Settings views that read its fields are wired up in the next one.
-#[allow(dead_code)]
-mod app_model;
 mod bridge;
 mod chat;
-mod components;
 mod format;
+// The data model carries state for features the shell does not read yet.
+#[allow(dead_code)]
+mod model;
 mod state;
+mod ui;
 
-use crate::components::app::App;
+use crate::ui::shell::app::App;
 
 fn main() {
     dioxus::launch(App);

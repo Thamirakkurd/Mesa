@@ -1,0 +1,10 @@
+pub mod diagnostics;
+pub mod harness;
+pub mod local_llm_card;
+pub mod menu_home;
+pub mod settings;
+pub mod spike2_actions;
+pub mod spike2_hud;
+pub mod stress_view;
+pub mod telemetry;
+pub mod updates;
