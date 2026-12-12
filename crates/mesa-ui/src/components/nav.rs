@@ -126,7 +126,6 @@ pub enum Popup {
     FilesMenu,
     TerminalMenu,
     ChatMenu,
-    Attach,
 }
 
 /// Target of the long-press action sheets and their follow-up steps.
