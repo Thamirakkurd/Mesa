@@ -6,9 +6,9 @@ use mesa_proto::{ClientBody, SessionSummary};
 
 use crate::bridge;
 use crate::model::AppModel;
-use crate::ui::kit::{ActionRow, ActionSheet, ListRow, PopAnchor, Popover};
 use crate::ui::kit::icons::IconName;
 use crate::ui::kit::sheet::{SheetFrame, SheetSize};
+use crate::ui::kit::{ActionRow, ActionSheet, ListRow, PopAnchor, Popover};
 use crate::ui::shell::nav::{ActionTarget, Nav, Popup, View};
 use crate::ui::shell::overlay::Overlay;
 use crate::ui::terminal::terminal_view::restart_shell;

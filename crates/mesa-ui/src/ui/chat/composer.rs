@@ -6,8 +6,8 @@ use mesa_proto::{AttachmentSummary, ClientBody, Notice, QueuedItemSummary};
 
 use crate::bridge;
 use crate::model::{AppModel, ComposerMode};
-use crate::ui::kit::{ActionRow, PopAnchor, Popover};
 use crate::ui::kit::icons::{Icon, IconName};
+use crate::ui::kit::{ActionRow, PopAnchor, Popover};
 use crate::ui::shell::overlay::Overlay;
 
 const INPUT_ID: &str = "composer-input";

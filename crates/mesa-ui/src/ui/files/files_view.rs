@@ -12,8 +12,8 @@ use crate::bridge;
 use crate::format::format_size;
 use crate::model::AppModel;
 use crate::ui::files::code_view::CodeView;
-use crate::ui::kit::{Chip, ListRow};
 use crate::ui::kit::icons::{Icon, IconName};
+use crate::ui::kit::{Chip, ListRow};
 use crate::ui::shell::nav::{Nav, View};
 use crate::ui::shell::overlay::Overlay;
 

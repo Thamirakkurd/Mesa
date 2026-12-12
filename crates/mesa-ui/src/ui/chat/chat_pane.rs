@@ -258,8 +258,8 @@ mod tests {
     use mesa_proto::{ChatMessage, MessageRole, MessageStatus, SectionedRunSummary};
 
     use super::{chat_items, greeting, ChatItem};
-    use crate::model::{AppModel, MessageView};
     use crate::chat::StreamingDoc;
+    use crate::model::{AppModel, MessageView};
 
     fn view(id: &str, at: u64) -> MessageView {
         MessageView {

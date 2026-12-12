@@ -182,8 +182,8 @@ fn stream_deltas_live_outside_app_model_until_finished_merges() {
 #[test]
 fn app_patch_settings_provider_and_sessions_apply() {
     use mesa_proto::{
-        AppPatch, ProviderConfig, ProviderInfo, SectionedRunSummary, SessionSummary,
-        SkillSummary, ThinkingLevel,
+        AppPatch, ProviderConfig, ProviderInfo, SectionedRunSummary, SessionSummary, SkillSummary,
+        ThinkingLevel,
     };
 
     let mut model = AppModel::default();
