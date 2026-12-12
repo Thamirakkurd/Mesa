@@ -12,6 +12,7 @@ pub mod files_view;
 pub mod git_sheet;
 pub mod harness;
 pub mod header;
+pub mod icons;
 pub mod keybar;
 pub mod local_llm_card;
 pub mod mcp_sheet;

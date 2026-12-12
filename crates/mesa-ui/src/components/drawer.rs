@@ -6,6 +6,7 @@ use mesa_proto::{ClientBody, SessionSummary, UpdateStage};
 use crate::app_model::AppModel;
 use crate::bridge;
 use crate::components::header::View;
+use crate::components::icons::{Icon, IconName};
 use crate::components::overlay::Overlay;
 use crate::components::telemetry::BUILD_SHA;
 
@@ -177,7 +178,13 @@ fn ProjectSwitcher(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Eleme
             r#type: "button",
             onclick: move |_| expanded.set(!expanded()),
             span { class: "session-title", "{active_name}" }
-            span { class: "model-chevron", if expanded() { "▴" } else { "▾" } }
+            span { class: "model-chevron",
+                if expanded() {
+                    Icon { name: IconName::ChevronUp, size: 14 }
+                } else {
+                    Icon { name: IconName::ChevronDown, size: 14 }
+                }
+            }
         }
         button {
             class: "btn drawer-new",
@@ -256,7 +263,10 @@ fn ProjectRow(
                         confirm.set(Some(del_id.clone()));
                     }
                 },
-                if deleting { "✕?" } else { "✕" }
+                Icon { name: IconName::Close, size: 16 }
+                if deleting {
+                    "?"
+                }
             }
             if deleting {
                 button {
@@ -357,7 +367,11 @@ fn SessionRow(
                             confirm.set(Some(del_id.clone()));
                         }
                     },
-                    if deleting { "Delete?" } else { "✕" }
+                    if deleting {
+                        "Delete?"
+                    } else {
+                        Icon { name: IconName::Close, size: 16 }
+                    }
                 }
             }
         }
@@ -485,7 +499,7 @@ fn DrawerFoot(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Element {
                 onclick: move |_| overlay.set(Overlay::Diagnostics),
                 "Updates"
                 if has_update {
-                    span { class: "update-dot", "●" }
+                    span { class: "update-dot" }
                 }
             }
             span { class: "sha-badge", "ui {BUILD_SHA} · daemon {daemon_sha}" }

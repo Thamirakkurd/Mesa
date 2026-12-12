@@ -10,6 +10,7 @@ use mesa_proto::{
 
 use crate::app_model::{AppModel, ModelSelection};
 use crate::bridge;
+use crate::components::icons::{Icon, IconName};
 use crate::components::mod_menu::ModMenu;
 use crate::components::overlay::Overlay;
 
@@ -82,9 +83,9 @@ pub fn Header(
                 r#type: "button",
                 title: "Menu",
                 onclick: move |_| overlay.set(Overlay::Drawer),
-                "☰"
+                Icon { name: IconName::Menu, size: 20 }
                 if has_update {
-                    span { class: "update-dot", "●" }
+                    span { class: "update-dot" }
                 }
             }
             button {
@@ -93,7 +94,7 @@ pub fn Header(
                 title: "{title}",
                 onclick: move |_| overlay.set(Overlay::ModelPicker),
                 span { class: "model-label", "{label}" }
-                span { class: "model-chevron", "▾" }
+                span { class: "model-chevron", Icon { name: IconName::ChevronDown, size: 14 } }
             }
             if pilot_active {
                 button {
@@ -101,7 +102,7 @@ pub fn Header(
                     r#type: "button",
                     title: "Stop pilot automation",
                     onclick: move |_| bridge::send_body(ClientBody::StopPilot),
-                    span { class: "pilot-dot", "●" }
+                    span { class: "pilot-dot" }
                     span { class: "pilot-label", "Pilot" }
                 }
             }

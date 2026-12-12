@@ -10,6 +10,7 @@ use mesa_proto::{AppearanceMode, ClientBody, ProviderInfo, QuotaSettings};
 use crate::app_model::AppModel;
 use crate::bridge;
 use crate::components::harness::HarnessCard;
+use crate::components::icons::{Icon, IconName};
 use crate::components::local_llm_card::LocalLlmCard;
 use crate::components::overlay::Overlay;
 use crate::components::sheet::Sheet;
@@ -62,7 +63,7 @@ pub fn SettingsSheet(mut app: Signal<AppModel>, mut overlay: Signal<Overlay>) ->
                         onclick: move |_| overlay.set(Overlay::McpServers),
                         span { class: "mcp-settings-label", "MCP Servers" }
                         span { class: "status-badge", "{mcp_active} active" }
-                        span { class: "model-chevron", "▸" }
+                        span { class: "model-chevron", Icon { name: IconName::ChevronRight, size: 14 } }
                     }
                 }
                 div { class: "menu-group",
@@ -72,7 +73,7 @@ pub fn SettingsSheet(mut app: Signal<AppModel>, mut overlay: Signal<Overlay>) ->
                         onclick: move |_| overlay.set(Overlay::Skills),
                         span { class: "mcp-settings-label", "Skills Hub" }
                         span { class: "status-badge", "{skills_count} active" }
-                        span { class: "model-chevron", "▸" }
+                        span { class: "model-chevron", Icon { name: IconName::ChevronRight, size: 14 } }
                     }
                 }
                 AutoCommitPanel { auto_commit }
@@ -85,7 +86,7 @@ pub fn SettingsSheet(mut app: Signal<AppModel>, mut overlay: Signal<Overlay>) ->
                         onclick: move |_| overlay.set(Overlay::DevTools),
                         span { class: "mcp-settings-label", "Developer tools" }
                         span { class: "status-badge", "{dev_installed} / {dev_total} installed" }
-                        span { class: "model-chevron", "▸" }
+                        span { class: "model-chevron", Icon { name: IconName::ChevronRight, size: 14 } }
                     }
                 }
                 div { class: "menu-group",
@@ -94,7 +95,7 @@ pub fn SettingsSheet(mut app: Signal<AppModel>, mut overlay: Signal<Overlay>) ->
                         r#type: "button",
                         onclick: move |_| overlay.set(Overlay::Backup),
                         span { class: "mcp-settings-label", "Backup & Restore" }
-                        span { class: "model-chevron", "▸" }
+                        span { class: "model-chevron", Icon { name: IconName::ChevronRight, size: 14 } }
                     }
                 }
                 p { class: "menu-group-title",
@@ -453,9 +454,9 @@ fn PilotSelfTestView(app: Signal<AppModel>) -> Element {
                         div { class: "row",
                             span {
                                 if step.ok {
-                                    "✓"
+                                    Icon { name: IconName::Check, size: 16 }
                                 } else {
-                                    "✗"
+                                    Icon { name: IconName::Close, size: 16 }
                                 }
                             }
                             span { "{step.name}" }

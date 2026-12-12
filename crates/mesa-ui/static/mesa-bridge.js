@@ -348,10 +348,12 @@
       fontSize: 13,
       fontFamily: 'ui-monospace, Menlo, monospace',
       theme: {
-        background: '#0D0F10',
-        foreground: '#E6E8EA',
-        cursor: '#22C55E',
-        selection: 'rgba(34,197,94,0.30)'
+        // Phase 1: the terminal stays dark in both themes and matches the Dark
+        // tokens in mesa.css. Phase 8 makes it follow the active palette.
+        background: '#000000',
+        foreground: '#F3F3F1',
+        cursor: '#8FA88C',
+        selection: 'rgba(143,168,140,0.30)'
       }
     });
     state.term = term;

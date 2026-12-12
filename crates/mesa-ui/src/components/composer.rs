@@ -5,6 +5,7 @@ use mesa_proto::{AttachmentSummary, ClientBody, MessageStatus, Notice, QueuedIte
 
 use crate::app_model::{AppModel, ComposerMode};
 use crate::bridge;
+use crate::components::icons::{Icon, IconName};
 use crate::components::overlay::Overlay;
 
 const INPUT_ID: &str = "composer-input";
@@ -140,7 +141,7 @@ pub fn Composer(mut app: Signal<AppModel>, overlay: Signal<Overlay>) -> Element 
                     r#type: "button",
                     title: if listening { "Stop voice input" } else { "Voice input" },
                     onclick: move |_| toggle_voice(app),
-                    "🎙"
+                    Icon { name: IconName::Mic, size: 18 }
                 }
                 if !activity.is_empty() {
                     span {
@@ -205,7 +206,11 @@ fn ComposerActions(
                     submit_message(app, overlay);
                 }
             },
-            if generating { "■" } else { "↑" },
+            if generating {
+                Icon { name: IconName::Stop, size: 18 }
+            } else {
+                Icon { name: IconName::ArrowUp, size: 18 }
+            }
         }
     }
 }
@@ -339,7 +344,7 @@ fn QueueItem(
                             editing.set(Some(queue_id.clone()));
                         }
                     },
-                    "✎"
+                    Icon { name: IconName::Edit, size: 16 }
                 }
             }
             button {
@@ -355,7 +360,7 @@ fn QueueItem(
                         up: true,
                     })
                 },
-                "↑"
+                Icon { name: IconName::ArrowUp, size: 16 }
             }
             button {
                 class: "btn ghost",
@@ -370,7 +375,7 @@ fn QueueItem(
                         up: false,
                     })
                 },
-                "↓"
+                Icon { name: IconName::ArrowDown, size: 16 }
             }
             button {
                 class: "btn ghost",
@@ -384,7 +389,7 @@ fn QueueItem(
                         queue_id: queue_id.clone(),
                     })
                 },
-                "×"
+                Icon { name: IconName::Close, size: 16 }
             }
         }
     }
@@ -463,7 +468,7 @@ fn AttachmentMenu(mut open: Signal<bool>) -> Element {
                 r#type: "button",
                 title: "Add attachment",
                 onclick: move |_| open.set(!open()),
-                "+"
+                Icon { name: IconName::Plus, size: 18 }
             }
             if open() {
                 div {

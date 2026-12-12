@@ -655,7 +655,7 @@ class MainActivity : ComponentActivity() {
 
     companion object {
         private const val TAG = "MesaSpike"
-        private const val CANVAS = 0xFF0D0F10.toInt()
+        private const val CANVAS = 0xFF000000.toInt()
         private const val ASSET_HOST = "appassets.androidplatform.net"
         private const val APP_URL = "https://appassets.androidplatform.net/assets/index.html"
         private const val REQUEST_NOTIFICATIONS = 1

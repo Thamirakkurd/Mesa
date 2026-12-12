@@ -2,6 +2,8 @@
 
 use dioxus::prelude::*;
 
+use crate::components::icons::{Icon, IconName};
+
 /// A bottom-up sheet with an opaque head and a scrollable body.
 ///
 /// Both the scrim and the head's close button call `on_close`, so a tap
@@ -21,7 +23,7 @@ pub fn Sheet(title: String, on_close: EventHandler<()>, children: Element) -> El
                     r#type: "button",
                     title: "Close",
                     onclick: move |_| on_close.call(()),
-                    "✕"
+                    Icon { name: IconName::Close, size: 20 }
                 }
             }
             div { class: "sheet-body", {children} }

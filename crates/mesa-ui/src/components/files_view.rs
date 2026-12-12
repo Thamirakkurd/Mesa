@@ -10,6 +10,7 @@ use mesa_proto::FileEntry;
 use crate::app_model::AppModel;
 use crate::components::code_view::CodeView;
 use crate::components::header::View;
+use crate::components::icons::{Icon, IconName};
 use crate::format::format_size;
 
 #[component]
@@ -241,7 +242,7 @@ fn FileRow(entry: FileEntry, app: Signal<AppModel>) -> Element {
             }
             span { class: "file-size", "{size}" }
             if is_dir {
-                span { class: "file-chev", "›" }
+                span { class: "file-chev", Icon { name: IconName::ChevronRight, size: 16 } }
             }
         }
     }

@@ -14,6 +14,7 @@ use mesa_proto::{
 
 use crate::app_model::AppModel;
 use crate::bridge;
+use crate::components::icons::{Icon, IconName};
 use crate::components::overlay::Overlay;
 use crate::components::sheet::Sheet;
 
@@ -417,7 +418,7 @@ fn EntriesEditor(form: Signal<McpFormState>, kind: EntryKind) -> Element {
                         class: "btn ghost",
                         r#type: "button",
                         onclick: move |_| remove_entry(form, kind, index),
-                        "✕"
+                        Icon { name: IconName::Close, size: 16 }
                     }
                 }
             }

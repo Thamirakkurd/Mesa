@@ -52,7 +52,7 @@ class PreviewActivity : ComponentActivity() {
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.parseColor("#0D0F10"))
+            setBackgroundColor(Color.parseColor("#000000"))
         }
         // Edge-to-edge on Android 16: keep the toolbar clear of the status
         // bar and camera cutout by padding the root with the system-bar and

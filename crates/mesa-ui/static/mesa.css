@@ -1,38 +1,133 @@
-/* Mesa shell — dense, unboxed, light/dark. One token set per palette:
-   Dark is the frame-0 default, Light is selected in Settings, and System
-   follows the host `prefers-color-scheme`. No cards, no shadows. */
+/* Mesa shell: flat content, floating controls.
+   Content (messages, lists, file rows) sits straight on the page; only
+   controls (composer, tab bar, popovers, sheets, toasts) float, with a soft
+   shadow. One token set per palette: Dark is the frame-0 default, Light is
+   selected in Settings, and System follows the host `prefers-color-scheme`.
+   Never hard-code a colour in a component: add or reuse a token below.
+
+   Fonts: "Mesa Sans" (Inter) for every control, "Mesa Serif" (a renamed Lora
+   subset) for the app's voice: greeting, assistant prose, step timeline and
+   sheet titles. Both are Latin subsets; Kurdish and Arabic script fall
+   through to the system Naskh/Sans Arabic faces. Licences: FONT_LICENSES.txt. */
+
+@font-face {
+  font-family: "Mesa Sans";
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+  src: url("mesa-sans-Regular.woff") format("woff");
+}
+
+@font-face {
+  font-family: "Mesa Sans";
+  font-weight: 500;
+  font-style: normal;
+  font-display: swap;
+  src: url("mesa-sans-Medium.woff") format("woff");
+}
+
+@font-face {
+  font-family: "Mesa Sans";
+  font-weight: 600;
+  font-style: normal;
+  font-display: swap;
+  src: url("mesa-sans-SemiBold.woff") format("woff");
+}
+
+@font-face {
+  font-family: "Mesa Serif";
+  font-weight: 400 700;
+  font-style: normal;
+  font-display: swap;
+  src: url("mesa-serif.woff") format("woff");
+}
+
+@font-face {
+  font-family: "Mesa Serif";
+  font-weight: 400 700;
+  font-style: italic;
+  font-display: swap;
+  src: url("mesa-serif-italic.woff") format("woff");
+}
+
 :root {
   --sat: 0px;
   --sab: 0px;
   --ime: 0px;
   --ime-committed: 0px;
 
-  --bg: #0D0F10;
-  --surface: #111315;
-  --surface-2: #171A1C;
-  --text: #ECEDEE;
-  --muted: #8A9096;
-  --line: rgba(255, 255, 255, 0.08);
-  --accent: #22C55E;
-  --accent-muted: rgba(34, 197, 94, 0.14);
-  --danger: #F87171;
+  /* Colour: Dark (default). Accent sage is sampled from the Mesa icon. */
+  --bg: #000000;
+  --surface: #141416;
+  --surface-2: #1E1F22;
+  --surface-3: #2A2B2F;
+  --text: #F3F3F1;
+  --muted: #8E8F94;
+  --faint: #6A6B70;
+  --line: rgba(255, 255, 255, 0.07);
+  --accent: #8FA88C;
+  --accent-soft: rgba(143, 168, 140, 0.16);
+  --accent-muted: var(--accent-soft);
+  --on-accent: #0B120C;
+  --primary-btn: #F3F3F1;
+  --primary-btn-text: #000000;
+  --info: #6EA8FE;
+  --success: #7FBF7F;
+  --danger: #F28B82;
+  --danger-soft: rgba(242, 139, 130, 0.14);
+  --scrim: rgba(0, 0, 0, 0.55);
+  --shadow-float: 0 8px 28px rgba(0, 0, 0, 0.6), inset 0 0 0 1px rgba(255, 255, 255, 0.06);
+  --shadow-sheet: 0 -8px 40px rgba(0, 0, 0, 0.6);
+
+  /* Shape and spacing. */
+  --r-pill: 999px;
+  --r-composer: 26px;
+  --r-card: 18px;
+  --r-sheet: 28px;
+  --r-row: 12px;
+  --gap-page: 16px;
+  --gap-row: 14px;
+
+  /* Type. `font: var(--t-body)` sets weight, size/line-height and family. */
+  --font-sans: "Mesa Sans", "Inter", system-ui, -apple-system, "Segoe UI", "Noto Sans Arabic",
+    "Noto Naskh Arabic", sans-serif;
+  --font-serif: "Mesa Serif", "Noto Serif", Georgia, "Noto Naskh Arabic", serif;
+  --font-mono: ui-monospace, Menlo, "Noto Sans Mono", monospace;
+  --t-greeting: 400 26px/32px var(--font-serif);
+  --t-prose: 400 16.5px/26px var(--font-serif);
+  --t-title: 600 17px/22px var(--font-sans);
+  --t-body: 400 15.5px/22px var(--font-sans);
+  --t-sub: 400 13px/18px var(--font-sans);
+  --t-micro: 400 11.5px/16px var(--font-sans);
+  --t-mono: 400 13.5px/20px var(--font-mono);
 
   color-scheme: dark;
 }
 
-/* Light palette: the same dense, unboxed layout with Mesa's own tokens.
+/* Light palette: same layout, same shape and type tokens; colours only.
    `data-theme` is written synchronously by mesa-bridge.js at <head> load, so
    frame 0 is dark by default and never flashes a light card. */
 :root[data-theme="light"] {
-  --bg: #F6F7F7;
+  --bg: #FAFAF8;
   --surface: #FFFFFF;
-  --surface-2: #ECEFEF;
-  --text: #141617;
-  --muted: #5F666B;
-  --line: rgba(0, 0, 0, 0.10);
-  --accent: #16A34A;
-  --accent-muted: rgba(22, 163, 74, 0.14);
-  --danger: #DC2626;
+  --surface-2: #F1F1EE;
+  --surface-3: #E7E7E3;
+  --text: #1A1A1A;
+  --muted: #6B6C70;
+  --faint: #A9AAAD;
+  --line: rgba(0, 0, 0, 0.07);
+  --accent: #4E6551;
+  --accent-soft: rgba(78, 101, 81, 0.12);
+  --on-accent: #FFFFFF;
+  --primary-btn: #1A1A1A;
+  --primary-btn-text: #FFFFFF;
+  --info: #2F6FEB;
+  --success: #2E7D32;
+  --danger: #C62828;
+  --danger-soft: rgba(198, 40, 40, 0.10);
+  --scrim: rgba(0, 0, 0, 0.25);
+  --shadow-float: 0 8px 28px rgba(0, 0, 0, 0.10), 0 1px 3px rgba(0, 0, 0, 0.06);
+  --shadow-sheet: 0 -8px 40px rgba(0, 0, 0, 0.18);
 
   color-scheme: light;
 }
@@ -40,10 +135,6 @@
 :root[data-theme="light"],
 :root[data-theme="light"] body {
   color-scheme: light;
-}
-
-:root[data-theme="light"] .scrim {
-  background: rgba(0, 0, 0, 0.28);
 }
 
 * {
@@ -58,7 +149,7 @@ body {
   background: var(--bg);
   color: var(--text);
   color-scheme: dark;
-  font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  font-family: var(--font-sans);
   -webkit-font-smoothing: antialiased;
   -webkit-tap-highlight-color: transparent;
 }
@@ -76,6 +167,38 @@ button {
 
 .hidden {
   display: none !important;
+}
+
+/* ---- icons (components/icons.rs) ---------------------------------------- */
+/* Inline SVG on `currentColor`: an icon takes its colour from the control it
+   sits in, so Light/Dark need no icon rules. */
+.icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  line-height: 0;
+  vertical-align: middle;
+}
+
+.icon svg {
+  display: block;
+}
+
+.icon-spin svg {
+  animation: icon-spin 0.9s linear infinite;
+}
+
+@keyframes icon-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .icon-spin svg {
+    animation-duration: 2.4s;
+  }
 }
 
 /* ---- strict three-band layout ----------------------------------------- */
@@ -124,7 +247,7 @@ button {
   padding: 3px;
   border: 1px solid var(--line);
   border-radius: 999px;
-  background: var(--panel);
+  background: var(--surface-2);
 }
 
 .mod-menu.compact {
@@ -259,8 +382,11 @@ button {
 }
 
 .pilot-dot {
-  font-size: 8px;
-  line-height: 1;
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
 }
 
 .mode-toggle {
@@ -359,9 +485,9 @@ button {
 .msg-error-banner {
   margin-top: 8px;
   padding: 8px 10px;
-  border: 1px solid rgba(248, 113, 113, 0.22);
+  border: 1px solid var(--danger-soft);
   border-radius: 10px;
-  background: rgba(248, 113, 113, 0.08);
+  background: var(--danger-soft);
   color: var(--danger);
   font-size: 12px;
   line-height: 1.45;
@@ -425,7 +551,7 @@ button {
   list-style: none;
   overflow: hidden;
   color: var(--muted);
-  font-family: ui-monospace, monospace;
+  font-family: var(--font-mono);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -556,7 +682,7 @@ button {
   padding: 2px 4px;
   border-radius: 4px;
   background: var(--surface-2);
-  font-family: ui-monospace, Menlo, monospace;
+  font-family: var(--font-mono);
   font-size: 0.92em;
 }
 
@@ -706,8 +832,8 @@ button {
   padding: 8px 16px;
   border: 0;
   border-radius: 999px;
-  background: var(--accent);
-  color: var(--bg);
+  background: var(--primary-btn);
+  color: var(--primary-btn-text);
   font-size: 13px;
   font-weight: 600;
 }
@@ -857,7 +983,7 @@ button {
   position: fixed;
   inset: 0;
   z-index: 10;
-  background: rgba(0, 0, 0, 0.55);
+  background: var(--scrim);
 }
 
 .menu {
@@ -1160,15 +1286,17 @@ button {
 
 .sha-badge {
   color: var(--muted);
-  font-family: ui-monospace, Menlo, monospace;
+  font-family: var(--font-mono);
   font-size: 10px;
 }
 
 .update-dot {
   display: inline-block;
+  width: 7px;
+  height: 7px;
   margin-left: 4px;
-  color: var(--accent);
-  font-size: 9px;
+  border-radius: 50%;
+  background: var(--accent);
   vertical-align: top;
 }
 
@@ -1368,8 +1496,8 @@ button {
 
 .btn.primary {
   border-color: transparent;
-  background: var(--accent);
-  color: var(--bg);
+  background: var(--primary-btn);
+  color: var(--primary-btn-text);
   font-weight: 600;
 }
 
@@ -1443,7 +1571,7 @@ button {
   border-radius: 12px;
   background: var(--surface-2);
   color: var(--text);
-  font-family: ui-monospace, Menlo, monospace;
+  font-family: var(--font-mono);
   font-size: 12px;
   line-height: 1.5;
 }
@@ -1558,7 +1686,7 @@ pre > code {
   gap: 4px 12px;
   padding: 8px 10px;
   color: var(--muted);
-  font-family: ui-monospace, Menlo, monospace;
+  font-family: var(--font-mono);
   font-size: 10px;
   font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
@@ -1633,7 +1761,7 @@ pre > code {
 .warn {
   padding: 0 4px;
   border-radius: 4px;
-  background: rgba(248, 113, 113, 0.14);
+  background: var(--danger-soft);
   color: var(--danger);
 }
 
@@ -1754,7 +1882,7 @@ pre > code {
 }
 
 .status-badge.warn {
-  background: rgba(248, 113, 113, 0.14);
+  background: var(--danger-soft);
   color: var(--danger);
 }
 
@@ -2773,33 +2901,21 @@ input {
 }
 
 .tok-kw {
-  color: #c792ea;
+  color: var(--accent);
   font-weight: 600;
 }
 
 .tok-str {
-  color: #98c379;
+  color: var(--success);
 }
 
 .tok-com {
-  color: var(--muted);
+  color: var(--faint);
   font-style: italic;
 }
 
 .tok-num {
-  color: #e5c07b;
-}
-
-:root[data-theme="light"] .tok-kw {
-  color: #7c3aed;
-}
-
-:root[data-theme="light"] .tok-str {
-  color: #15803d;
-}
-
-:root[data-theme="light"] .tok-num {
-  color: #b45309;
+  color: var(--info);
 }
 
 .code-edit {
@@ -2992,7 +3108,7 @@ input {
   border: 1px solid var(--line);
   border-radius: 10px;
   background: var(--surface-2);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+  box-shadow: var(--shadow-float);
 }
 
 .msg-menu-item {
@@ -3062,34 +3178,34 @@ input {
 }
 
 /* Interactive permission pop-up (hosted CLI approvals) */
-.perm-scrim{position:fixed;inset:0;background:rgba(20,16,12,.45);display:flex;align-items:flex-end;justify-content:center;z-index:120;padding:12px}
-.perm-modal{background:var(--sheet,#fffdf7);color:var(--ink,#241c15);border-radius:20px 20px 14px 14px;width:min(560px,100%);max-height:82vh;overflow:auto;box-shadow:0 18px 50px rgba(0,0,0,.35);animation:perm-in .18s ease-out;padding:14px}
+.perm-scrim{position:fixed;inset:0;background:var(--scrim);display:flex;align-items:flex-end;justify-content:center;z-index:120;padding:12px}
+.perm-modal{background:var(--surface);color:var(--text);border-radius:20px 20px 14px 14px;width:min(560px,100%);max-height:82vh;overflow:auto;box-shadow:var(--shadow-float);animation:perm-in .18s ease-out;padding:14px}
 @keyframes perm-in{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
 .perm-head{display:flex;align-items:center;gap:8px}
-.perm-badge{display:grid;place-items:center;width:34px;height:34px;border-radius:10px;background:var(--accent-soft,#f3e3c8)}
+.perm-badge{display:grid;place-items:center;width:34px;height:34px;border-radius:10px;background:var(--accent-soft)}
 .perm-head-text{display:flex;flex-direction:column;flex:1;min-width:0}
 .perm-source{font-weight:700;font-size:13px}
-.perm-summary{font-size:12px;color:var(--muted,#7a6a5c);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.perm-tool{font-size:11px;font-weight:700;padding:4px 8px;border-radius:999px;background:var(--accent,#b8862f);color:#fff}
-.perm-counter{font-size:11px;color:var(--muted,#7a6a5c)}
+.perm-summary{font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.perm-tool{font-size:11px;font-weight:700;padding:4px 8px;border-radius:999px;background:var(--accent);color:var(--on-accent)}
+.perm-counter{font-size:11px;color:var(--muted)}
 .perm-min{min-width:44px;min-height:44px}
 .perm-body{display:flex;flex-direction:column;gap:10px;margin-top:10px}
-.perm-command,.perm-preview{font-family:ui-monospace,Menlo,monospace;font-size:12.5px;white-space:pre-wrap;word-break:break-word;background:rgba(0,0,0,.06);border-radius:10px;padding:10px;max-height:180px;overflow:auto;margin:0}
+.perm-command,.perm-preview{font-family:ui-monospace,Menlo,monospace;font-size:12.5px;white-space:pre-wrap;word-break:break-word;background:var(--surface-2);border-radius:10px;padding:10px;max-height:180px;overflow:auto;margin:0}
 .perm-questions{display:flex;flex-direction:column;gap:12px}
 .perm-question{display:flex;flex-direction:column;gap:6px}
 .perm-q-head{display:flex;flex-direction:column;gap:2px}
-.perm-q-header{font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;color:var(--accent,#b8862f)}
+.perm-q-header{font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;color:var(--accent)}
 .perm-q-text{font-weight:600}
-.perm-q-multi{font-size:11px;color:var(--muted,#7a6a5c)}
-.perm-option{display:flex;flex-direction:column;align-items:flex-start;gap:2px;min-height:44px;width:100%;text-align:left;padding:10px 12px;border-radius:12px;border:1px solid rgba(0,0,0,.14);background:transparent;color:inherit;cursor:pointer}
-.perm-option.selected{border-color:var(--accent,#b8862f);background:var(--accent-soft,#f3e3c8)}
-.perm-option-desc{font-size:12px;color:var(--muted,#7a6a5c)}
+.perm-q-multi{font-size:11px;color:var(--muted)}
+.perm-option{display:flex;flex-direction:column;align-items:flex-start;gap:2px;min-height:44px;width:100%;text-align:left;padding:10px 12px;border-radius:12px;border:1px solid var(--line);background:transparent;color:inherit;cursor:pointer}
+.perm-option.selected{border-color:var(--accent);background:var(--accent-soft)}
+.perm-option-desc{font-size:12px;color:var(--muted)}
 .perm-note-row{margin-top:10px}
-.perm-note{width:100%;min-height:44px;border-radius:10px;border:1px solid rgba(0,0,0,.16);padding:8px 10px;background:transparent;color:inherit}
+.perm-note{width:100%;min-height:44px;border-radius:10px;border:1px solid var(--line);padding:8px 10px;background:transparent;color:inherit}
 .perm-actions{display:flex;gap:8px;margin-top:12px;flex-wrap:wrap}
 .perm-btn{min-height:48px;flex:1;border-radius:12px;border:0;padding:10px 12px;font-weight:700;cursor:pointer}
-.perm-allow{background:var(--accent,#b8862f);color:#fff}
-.perm-session{background:var(--accent-soft,#f3e3c8);color:var(--ink,#241c15)}
-.perm-deny{background:transparent;color:#b3261e;border:1px solid rgba(179,38,30,.4)}
-.perm-pill{position:fixed;left:50%;transform:translateX(-50%);bottom:96px;z-index:119;min-height:44px;border-radius:999px;border:0;padding:10px 16px;background:var(--accent,#b8862f);color:#fff;font-weight:700;box-shadow:0 8px 24px rgba(0,0,0,.35);animation:perm-pulse 1.6s ease-in-out infinite;max-width:92vw}
+.perm-allow{background:var(--primary-btn);color:var(--primary-btn-text)}
+.perm-session{background:var(--accent-soft);color:var(--text)}
+.perm-deny{background:transparent;color:var(--danger);border:1px solid var(--danger-soft)}
+.perm-pill{position:fixed;left:50%;transform:translateX(-50%);bottom:96px;z-index:119;min-height:44px;border-radius:999px;border:0;padding:10px 16px;background:var(--accent);color:var(--on-accent);font-weight:700;box-shadow:var(--shadow-float);animation:perm-pulse 1.6s ease-in-out infinite;max-width:92vw}
 @keyframes perm-pulse{0%,100%{opacity:1}50%{opacity:.72}}

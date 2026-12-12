@@ -8,6 +8,7 @@ use mesa_proto::{ClientBody, SectionedRunSummary, TurnCheckpointSummary};
 
 use crate::app_model::{ActiveStreamState, AppModel, MessageView};
 use crate::bridge;
+use crate::components::icons::{Icon, IconName};
 use crate::components::message::MessageRow;
 use crate::components::orchestrator_run::OrchestratorRunRow;
 use crate::components::overlay::Overlay;
@@ -119,7 +120,7 @@ pub fn ChatPane(
             r#type: "button",
             title: "Scroll to latest",
             onclick: move |_| bridge::scroll_chat_to_bottom(SCROLLER_ID),
-            "↓",
+            Icon { name: IconName::ArrowDown, size: 16 }
         }
     }
 }

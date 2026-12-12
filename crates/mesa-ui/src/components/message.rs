@@ -13,6 +13,7 @@ use mesa_proto::{
 use crate::app_model::{ActiveStreamState, AppModel, MessageView};
 use crate::bridge;
 use crate::chat::{Block, TailView};
+use crate::components::icons::{Icon, IconName};
 use crate::components::overlay::Overlay;
 
 /// Checkpoint pill file count with correct singular/plural (`1 file`).
@@ -144,7 +145,7 @@ fn MessageMenu(menu: MenuData) -> Element {
                 r#type: "button",
                 "aria-label": "Message actions",
                 onclick: move |_| menu_open.set(!menu_open()),
-                "⋯"
+                Icon { name: IconName::More, size: 20 }
             }
             if menu_open() {
                 div {
