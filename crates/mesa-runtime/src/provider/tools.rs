@@ -1558,6 +1558,7 @@ mod tests {
                 "list_dir",
                 "read_file",
                 "grep_search",
+                "video_frames",
                 "alpha",
                 "mid",
                 "zeta"

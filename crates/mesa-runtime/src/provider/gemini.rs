@@ -499,7 +499,7 @@ mod tests {
         let declarations = spec.body["tools"][0]["function_declarations"]
             .as_array()
             .expect("declarations");
-        assert_eq!(declarations.len(), 3);
+        assert_eq!(declarations.len(), 4);
         assert_eq!(declarations[0]["name"], "list_dir");
         assert_eq!(declarations[0]["parameters"]["type"], "OBJECT");
         assert_eq!(spec.body["contents"][1]["role"], "model");

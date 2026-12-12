@@ -481,7 +481,7 @@ mod tests {
             .expect("request builds");
         assert_eq!(spec.body["tools"][0]["type"], "function");
         assert_eq!(spec.body["tools"][0]["function"]["name"], "list_dir");
-        assert_eq!(spec.body["tools"].as_array().map(Vec::len), Some(3));
+        assert_eq!(spec.body["tools"].as_array().map(Vec::len), Some(4));
         assert_eq!(spec.body["tool_choice"], "auto");
         assert_eq!(spec.body["messages"][1]["role"], "assistant");
         assert_eq!(spec.body["messages"][1]["tool_calls"][0]["id"], "call_1");

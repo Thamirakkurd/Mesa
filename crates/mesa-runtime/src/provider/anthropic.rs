@@ -703,7 +703,7 @@ mod tests {
             .build_request(&req)
             .expect("request builds");
         let tools = spec.body["tools"].as_array().expect("tools");
-        assert_eq!(tools.len(), 3);
+        assert_eq!(tools.len(), 4);
         assert_eq!(tools[0]["name"], "list_dir");
         assert_eq!(spec.body["tool_choice"]["type"], "auto");
         // The historical tool-use turn carries no signed thinking blocks
