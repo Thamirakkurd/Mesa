@@ -35,11 +35,15 @@ if ! grep -q 'mesa-bridge.js' "$INDEX"; then
   trap 'rm -f "$INJECT" "$TMP"' EXIT
   cat > "$INJECT" <<'EOF'
     <meta name="color-scheme" content="dark light">
-    <meta name="theme-color" content="#0D0F10">
+    <meta name="theme-color" content="#000000">
     <script>try{var m=localStorage.getItem('mesa.appearance');if(m==='light'||(m==='system'&&matchMedia('(prefers-color-scheme: light)').matches)){document.documentElement.dataset.theme='light'}}catch(e){}</script>
-    <style>html,body{background:#0D0F10;margin:0}html[data-theme=light],html[data-theme=light] body{background:#F6F7F7}</style>
+    <style>html,body{background:#000000;margin:0}html[data-theme=light],html[data-theme=light] body{background:#FAF9F6}</style>
     <link rel="stylesheet" href="/assets/static/xterm.css">
     <link rel="stylesheet" href="/assets/static/mesa.css">
+    <link rel="stylesheet" href="/assets/static/mesa-chrome.css">
+    <link rel="stylesheet" href="/assets/static/mesa-composer.css">
+    <link rel="stylesheet" href="/assets/static/mesa-chat.css">
+    <link rel="stylesheet" href="/assets/static/mesa-tabs.css">
     <script src="/assets/static/xterm.js"></script>
     <script src="/assets/static/addon-fit.js"></script>
     <script src="/assets/static/addon-webgl.js"></script>
