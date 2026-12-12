@@ -64,6 +64,9 @@ pub const APP_SESSION_LIMIT: usize = 200;
 pub const PAGE_LIMIT: usize = 100;
 /// Maximum number of characters kept from a user-supplied session title.
 pub const MAX_TITLE_CHARS: usize = 120;
+/// Upper bound on model ids persisted per provider (refreshed catalog
+/// merged with manually added custom models).
+pub const MAX_CUSTOM_MODELS: usize = 64;
 /// Idle window for one provider SSE stream before the turn is failed.
 pub const GEN_IDLE_TIMEOUT: Duration = Duration::from_secs(120);
 /// TCP/TLS connect budget for a provider request.

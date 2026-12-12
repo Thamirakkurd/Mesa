@@ -168,7 +168,7 @@ impl Session {
     }
 
     /// Find or create the session a user turn belongs to, selecting it.
-    async fn resolve_session(
+    pub(super) async fn resolve_session(
         &mut self,
         session_id: &str,
         text: &str,

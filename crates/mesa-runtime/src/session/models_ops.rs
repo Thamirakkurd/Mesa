@@ -7,6 +7,8 @@ use mesa_proto::DaemonBody;
 use serde_json::Value;
 
 use super::{AuxEvent, Session};
+use crate::config::MAX_CUSTOM_MODELS;
+use crate::conv_writer::ConvCmd;
 use crate::generation::build_client;
 use crate::provider::{opencode_base, opencode_session_uuid};
 
@@ -151,6 +153,19 @@ impl Session {
         match result {
             Ok(models) => {
                 let text = format!("{} models available", models.len());
+                // Persist the refreshed catalog into `custom_models` so the
+                // full list survives a restart instead of falling back to
+                // the curated catalog until the next manual refresh.
+                // Merge (refreshed order first, then any manually added
+                // models not in the refresh), deduped and bounded.
+                if let Some(mut config) = self.load_app_data().await.and_then(|data| {
+                    data.providers
+                        .into_iter()
+                        .find(|config| config.provider_id == provider_id)
+                }) {
+                    config.custom_models = merge_refreshed_models(&models, &config.custom_models);
+                    self.conv(ConvCmd::SaveProviderConfig(config));
+                }
                 self.remote_models.insert(provider_id.clone(), models);
                 self.emit_notice("models", true, text).await;
                 self.emit_provider_patch(&provider_id).await;
@@ -213,9 +228,24 @@ async fn fetch_models(
     Ok(models)
 }
 
+/// Merge a refreshed provider catalog with previously persisted custom
+/// models: refreshed order first, manual extras appended, deduped and
+/// bounded so a refresh never drops a hand-added model.
+fn merge_refreshed_models(refreshed: &[String], existing: &[String]) -> Vec<String> {
+    let mut merged = refreshed.to_vec();
+    for model in refreshed.iter().chain(existing.iter()) {
+        if !merged.contains(model) {
+            merged.push(model.clone());
+        }
+    }
+    merged.dedup();
+    merged.truncate(MAX_CUSTOM_MODELS);
+    merged
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{models_url, opencode_base};
+    use super::{merge_refreshed_models, models_url, opencode_base, MAX_CUSTOM_MODELS};
 
     #[test]
     fn builds_endpoint_per_provider() {
@@ -235,5 +265,17 @@ mod tests {
             models_url("custom", "https://api.example.test/v1"),
             "https://api.example.test/v1/models"
         );
+    }
+
+    #[test]
+    fn refreshed_merge_keeps_manual_models_dedupes_and_bounds() {
+        assert_eq!(
+            merge_refreshed_models(&["a".into(), "b".into()], &["b".into(), "manual".into()]),
+            vec!["a".to_owned(), "b".to_owned(), "manual".to_owned()]
+        );
+        let many: Vec<String> = (0..MAX_CUSTOM_MODELS + 10)
+            .map(|i| format!("m{i}"))
+            .collect();
+        assert_eq!(merge_refreshed_models(&many, &[]).len(), MAX_CUSTOM_MODELS);
     }
 }

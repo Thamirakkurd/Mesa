@@ -678,11 +678,10 @@ fn start_table_run(mut app: Signal<AppModel>, mut overlay: Signal<Overlay>) {
             state.table_start(draft_text.trim().to_owned()),
         )
     };
-    let rejection = if session_id.is_empty() {
-        Some("Select a chat session first".to_owned())
-    } else {
-        start.validate().err().map(str::to_owned)
-    };
+    // A fresh "New chat" has no session yet: the daemon creates and
+    // selects one on first send (like Single mode) and broadcasts a
+    // snapshot, so only validate the Table payload here.
+    let rejection = start.validate().err().map(str::to_owned);
     if let Some(message) = rejection {
         app.write().notice = Some(Notice {
             scope: "table".to_owned(),

@@ -159,11 +159,33 @@ impl Session {
         model_id: &str,
         section_count: u32,
     ) {
-        if session_id.trim().is_empty() {
-            self.emit_notice("sections", false, "Select a chat session first")
-                .await;
-            return;
-        }
+        // A fresh "New chat" carries no session id yet (the drawer only
+        // deselects). Like Single mode, create + select the session on
+        // first send and broadcast a snapshot so the UI adopts it before
+        // any streamed output arrives, instead of rejecting the send
+        // with "Select a chat session first" and showing no output.
+        let created_session = if session_id.trim().is_empty() {
+            match self
+                .resolve_session(
+                    session_id,
+                    prompt,
+                    provider_id,
+                    model_id,
+                    ThinkingLevel::Medium,
+                )
+                .await
+            {
+                Some(id) => Some(id),
+                None => {
+                    self.emit_notice("sections", false, "Could not create a chat session")
+                        .await;
+                    return;
+                }
+            }
+        } else {
+            None
+        };
+        let session_id = created_session.as_deref().unwrap_or(session_id);
         if self.gens.values().any(|gen| gen.session_id == session_id) {
             self.emit_notice("sections", false, "Session is busy; wait for its turn")
                 .await;

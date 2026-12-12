@@ -19,7 +19,7 @@ use crate::provider::catalog_models;
 use crate::writer::WriterCmd;
 
 /// Upper bound on user-entered custom model ids in one provider config.
-const MAX_CUSTOM_MODELS: usize = 64;
+const MAX_CUSTOM_MODELS: usize = crate::config::MAX_CUSTOM_MODELS;
 
 impl Session {
     /// Replay authoritative Phase 1 state, including non-secret key status.
