@@ -1656,8 +1656,7 @@ fn patch_bool(value_json: &str) -> Option<bool> {
 /// Whether a persisted message carries one of the daemon's mid-task pause
 /// notes, so cold replay can resurrect the Continue chip.
 fn paused_note(content: &str) -> bool {
-    content.contains("[Tool loop paused")
-        || content.contains("[Output truncated at max tokens")
+    content.contains("[Tool loop paused") || content.contains("[Output truncated at max tokens")
 }
 
 /// Completed turns render once; streaming turns keep a live markdown tail.
@@ -1686,7 +1685,9 @@ mod tests {
 
     #[test]
     fn paused_notes_resurrect_the_continue_chip_on_cold_replay() {
-        assert!(paused_note("work\n\n[Tool loop paused after 40 iterations — tap Continue]"));
+        assert!(paused_note(
+            "work\n\n[Tool loop paused after 40 iterations — tap Continue]"
+        ));
         assert!(paused_note(
             "work\n\n[Tool loop paused: repeated identical failing tool calls — tap Continue]"
         ));

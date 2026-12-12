@@ -204,7 +204,11 @@ pub fn thinking_disabled_notice(status: u16, body: &str, message: &str) -> Strin
 /// (capped so one banner cannot flood the turn), else the short message.
 fn bounded_detail(body: &str, message: &str) -> String {
     let detail = body.trim();
-    let detail = if detail.is_empty() { message.trim() } else { detail };
+    let detail = if detail.is_empty() {
+        message.trim()
+    } else {
+        detail
+    };
     const CAP: usize = 1000;
     match detail.char_indices().nth(CAP) {
         Some((cut, _)) => format!("{}\u{2026}", &detail[..cut]),
@@ -488,10 +492,10 @@ mod tests {
     use serde_json::json;
 
     use super::{
-        append_tool_turns, classify_http_400, execute_tool_calls, is_truncation_stop,
-        loop_verdict, mcp_result_images, redact_env_token, separator_for,
-        thinking_disabled_notice, tools_disabled_notice, CancellationToken, Http400Retry,
-        LoopVerdict, RunawayGuard, DEFAULT_AUTO_CONTINUE_LIMIT, RUNAWAY_FAILURE_THRESHOLD,
+        append_tool_turns, classify_http_400, execute_tool_calls, is_truncation_stop, loop_verdict,
+        mcp_result_images, redact_env_token, separator_for, thinking_disabled_notice,
+        tools_disabled_notice, CancellationToken, Http400Retry, LoopVerdict, RunawayGuard,
+        DEFAULT_AUTO_CONTINUE_LIMIT, RUNAWAY_FAILURE_THRESHOLD,
     };
     use crate::provider::tools::{ParsedToolCall, ToolResultData, ToolSet, ToolWorkspace};
     use crate::shell::ShellLauncher;
@@ -688,7 +692,10 @@ mod tests {
             classify_http_400(400, "Function calling is unsupported", false, false, false),
             Http400Retry::StripToolsWithBanner
         );
-        assert_eq!(classify_http_400(400, "", false, false, false), Http400Retry::GiveUp);
+        assert_eq!(
+            classify_http_400(400, "", false, false, false),
+            Http400Retry::GiveUp
+        );
         // The banner carries the exact provider body, never a silent strip.
         let notice = tools_disabled_notice(400, body, "HTTP 400");
         assert!(

@@ -234,8 +234,7 @@ async fn stream(
         iteration += 1;
         compact_history(&mut current.turns, &current.quota);
         let prefix = separator_for(iteration, prior_text_emitted);
-        let collected = match stream_turn(message_id, &current, client, token, events, prefix)
-            .await
+        let collected = match stream_turn(message_id, &current, client, token, events, prefix).await
         {
             Ok(collected) => collected,
             Err(Failure::Http(failure)) => {

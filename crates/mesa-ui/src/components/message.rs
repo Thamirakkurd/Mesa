@@ -474,9 +474,7 @@ fn render_tail(tail: TailView) -> Element {
 mod tests {
     use mesa_proto::ToolCallDelta;
 
-    use super::{
-        files_label, first_lines, show_continue_chip, tool_status, visible_thinking_text,
-    };
+    use super::{files_label, first_lines, show_continue_chip, tool_status, visible_thinking_text};
 
     #[test]
     fn continue_chip_covers_paused_stopped_and_errored_last_turns() {

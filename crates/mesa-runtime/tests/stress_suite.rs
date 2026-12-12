@@ -1172,7 +1172,13 @@ fn attached_workspace_tool_loop_runs_past_the_old_cap() {
         }
     });
     let (mut harness, session_id) = tool_loop_harness("tool45.sqlite3", &mock);
-    send_chat(&mut harness, &session_id, "read it again and again", "custom", "m");
+    send_chat(
+        &mut harness,
+        &session_id,
+        "read it again and again",
+        "custom",
+        "m",
+    );
     assert!(
         wait_for(
             || harness
@@ -1195,7 +1201,10 @@ fn attached_workspace_tool_loop_runs_past_the_old_cap() {
     }
     let event = harness.finished().into_iter().last().expect("finished");
     let text = harness.delta_text(&event.message_id);
-    assert!(text.contains("all reads done"), "final answer streamed: {text}");
+    assert!(
+        text.contains("all reads done"),
+        "final answer streamed: {text}"
+    );
     harness.shutdown();
 }
 
@@ -1211,7 +1220,13 @@ fn length_truncation_auto_continues_seamlessly() {
         }
     });
     let (mut harness, session_id) = tool_loop_harness("trunc_auto.sqlite3", &mock);
-    send_chat(&mut harness, &session_id, "long answer please", "custom", "m");
+    send_chat(
+        &mut harness,
+        &session_id,
+        "long answer please",
+        "custom",
+        "m",
+    );
     assert!(
         wait_for(
             || harness
@@ -1273,19 +1288,13 @@ fn spent_auto_continue_pauses_then_continue_turn_resumes() {
     assert!(
         wait_for(
             || harness.finished().iter().any(|e| {
-                e.message_id != first.message_id
-                    && e.status == MessageStatus::Complete
-                    && !e.capped
+                e.message_id != first.message_id && e.status == MessageStatus::Complete && !e.capped
             }),
             WAIT,
         ),
         "ContinueTurn resumes the paused turn end to end"
     );
-    let resumed = harness
-        .finished()
-        .into_iter()
-        .last()
-        .expect("resumed turn");
+    let resumed = harness.finished().into_iter().last().expect("resumed turn");
     let text = harness.delta_text(&resumed.message_id);
     assert!(text.contains("continued and done"), "resumed reply: {text}");
     harness.shutdown();
@@ -1332,7 +1341,10 @@ fn thinking_tools_400_retries_with_tools_intact() {
     );
     let bodies = mock.bodies_json_to("/v1/chat/completions");
     assert_eq!(bodies.len(), 3, "400 + tools retry + final answer");
-    assert!(bodies[0].get("reasoning_effort").is_some(), "thinking was on");
+    assert!(
+        bodies[0].get("reasoning_effort").is_some(),
+        "thinking was on"
+    );
     assert!(
         bodies[1].get("reasoning_effort").is_none(),
         "only thinking was dropped"
