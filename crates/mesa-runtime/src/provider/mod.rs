@@ -525,7 +525,9 @@ mod tests {
         assert!(parts.videos.is_empty());
         assert!(parts.note.contains("keyframes advised"));
         assert!(parts.note.contains("clip.mp4"));
-        assert!(parts.note.contains("video_frames tool with path .mesa/attachments/missing.mp4"));
+        assert!(parts
+            .note
+            .contains("video_frames tool with path .mesa/attachments/missing.mp4"));
         let parts = multimodal_parts("gemini", "gemini-test", &[video_attachment("missing.mp4")]);
         assert!(parts.videos.is_empty());
         assert!(parts.note.contains("could not be read"));

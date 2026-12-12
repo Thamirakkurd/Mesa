@@ -134,7 +134,10 @@ impl Session {
                 guest_path_for(&project, &relative)
             ));
         }
-        if attachments.iter().any(|item| item.kind == AttachmentKind::Video) {
+        if attachments
+            .iter()
+            .any(|item| item.kind == AttachmentKind::Video)
+        {
             lines.push(VIDEO_HINT.to_owned());
         }
         lines.join("\n")

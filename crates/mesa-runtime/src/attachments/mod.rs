@@ -446,8 +446,8 @@ mod tests {
         let dir = tempdir().expect("tempdir");
         let root = dir.path().join("attachments");
         let bytes = vec![0; 8];
-        let staged = stage_bytes(&root, "video_1", "video/mp4".to_owned(), bytes, "att-2")
-            .expect("staged");
+        let staged =
+            stage_bytes(&root, "video_1", "video/mp4".to_owned(), bytes, "att-2").expect("staged");
         assert_eq!(staged.kind, AttachmentKind::Video);
         assert!(staged.local_path.ends_with("att-2-video_1.mp4"));
     }
