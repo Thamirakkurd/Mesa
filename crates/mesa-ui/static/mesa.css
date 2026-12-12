@@ -5247,3 +5247,199 @@ button:not(.kit-row):not(.tab):active {
 .tab.on {
   color: var(--ink, var(--text));
 }
+
+/* ==== Phase 43: message papers, styled text, coloured code ====================
+   Every message is a paper. Tilt the whole paper, never individual lines, and
+   keep it at or under 0.6 degrees so long replies stay readable. */
+
+/* Ink keeps working: the paper tokens map onto its darker surfaces. */
+:root:not([data-theme="light"]) {
+  --paper: var(--bg);
+  --sheet: var(--surface);
+  --base: var(--surface-2);
+  --ink: var(--text);
+  --ink-soft: var(--muted);
+  --ink-mute: var(--faint);
+  --sage: #5C7554;
+  --sage-soft: rgba(168, 191, 154, 0.2);
+  --sage-deep: #A8BF9A;
+  --clay-soft: rgba(224, 164, 140, 0.2);
+  --clay-deep: #E0A48C;
+  --butter: #8A7430;
+  --butter-soft: rgba(242, 217, 139, 0.2);
+  --butter-deep: #F2D98B;
+  --sky: #4A6B80;
+  --sky-soft: rgba(169, 199, 217, 0.2);
+  --sky-deep: #A9C7D9;
+  --lilac: #6E5C88;
+  --lilac-soft: rgba(201, 184, 221, 0.2);
+  --lilac-deep: #C9B8DD;
+}
+
+.msg-user-bubble {
+  max-width: 78%;
+  border-radius: 0;
+  background: var(--sage-soft);
+  color: var(--ink);
+  box-shadow: var(--lift-1);
+  transform: rotate(0.6deg);
+}
+
+.msg-row.assistant > .msg-assistant:not(.orch-run) {
+  padding: 14px;
+  border-radius: 0;
+  background: var(--sheet);
+  box-shadow: var(--lift-1);
+  transform: rotate(-0.3deg);
+}
+
+.msg-row.assistant:nth-child(even) > .msg-assistant:not(.orch-run) {
+  transform: rotate(0.25deg);
+}
+
+.head-tag {
+  border: 0;
+  border-radius: 0;
+  padding: 0 8px;
+  background: var(--sky-soft);
+  color: var(--sky-deep);
+  box-shadow: var(--lift-1);
+  transform: rotate(-1.5deg);
+}
+
+.run-head-card,
+.seat-card {
+  border-radius: 0;
+  box-shadow: var(--lift-1);
+}
+
+.run-head-card {
+  background: var(--sheet);
+  color: var(--ink);
+}
+
+.run-head-card .card-band {
+  background: var(--sky-soft);
+}
+
+.run-head-card:has(.run-count) .card-band {
+  background: var(--butter-soft);
+}
+
+.run-rule {
+  background: rgba(30, 31, 29, 0.12);
+}
+
+.run-count-of {
+  color: var(--ink-soft);
+  opacity: 1;
+}
+
+/* Styled text inside replies. */
+.msg-assistant .md h1,
+.msg-assistant .md h2,
+.msg-assistant .md h3,
+.msg-assistant .md h4 {
+  color: var(--ink);
+  font-family: var(--font-slab);
+  font-weight: 700;
+}
+
+.msg-assistant .md h1 {
+  font-size: 22px;
+}
+
+.msg-assistant .md h2 {
+  font-size: 18px;
+}
+
+.msg-assistant .md h3,
+.msg-assistant .md h4 {
+  font-size: 16px;
+}
+
+.md :not(pre) > code {
+  padding: 0 4px;
+  border-radius: 0;
+  background: var(--butter-soft);
+  color: #7A5410;
+  font-family: var(--font-mono);
+  font-size: 13px;
+}
+
+.md blockquote {
+  padding-left: 12px;
+  border-left: 3px solid var(--sage);
+  color: var(--ink-soft);
+  font-style: italic;
+}
+
+.md a {
+  color: var(--sky-deep);
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+}
+
+.md li::marker {
+  color: var(--clay-deep);
+}
+
+.md th {
+  background: var(--base);
+  color: var(--ink);
+}
+
+.md th,
+.md td {
+  border-radius: 0;
+  border-bottom: 1px solid rgba(30, 31, 29, 0.08);
+}
+
+/* Code: a tinted paper with a clay edge; tokens carry the colour. */
+.code-block,
+.tail-fence {
+  border-left: 3px solid var(--clay);
+  border-radius: 0;
+  background: var(--base);
+}
+
+.code-head {
+  padding: 4px 4px 0 12px;
+  border-radius: 0;
+  background: transparent;
+}
+
+.code-lang {
+  color: var(--ink-mute);
+  font-size: 11px;
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+.code-block pre,
+.tail-fence pre {
+  border-radius: 0;
+  background: transparent;
+  color: var(--ink);
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+
+.tok-kw {
+  color: var(--clay-deep);
+  font-weight: 600;
+}
+
+.tok-str {
+  color: var(--sage-deep);
+}
+
+.tok-num {
+  color: var(--sky-deep);
+}
+
+.tok-com {
+  color: #9A9488;
+  font-style: italic;
+}

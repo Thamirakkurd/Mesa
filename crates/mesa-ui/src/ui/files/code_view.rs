@@ -356,7 +356,7 @@ pub fn token_lines(toks: &[Tok]) -> Vec<Vec<Tok>> {
     lines
 }
 
-fn tok_class(kind: TokKind) -> &'static str {
+pub fn tok_class(kind: TokKind) -> &'static str {
     match kind {
         TokKind::Plain => "tok-plain",
         TokKind::Keyword => "tok-kw",

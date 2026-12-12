@@ -6,6 +6,8 @@
 
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 
+use crate::ui::files::code_view::{tok_class, tokenize, TokKind};
+
 /// Wrap a fenced block with a language label and a one-tap copy button.
 fn code_head(lang: &str) -> String {
     format!(
@@ -32,54 +34,107 @@ fn escape_html(input: &str) -> String {
     out
 }
 
+/// Map a fence name to the tokenizer's language string; anything else is plain.
+fn tok_lang(fence: &str) -> &'static str {
+    match fence.to_ascii_lowercase().as_str() {
+        "rs" | "rust" => "rust",
+        "js" | "jsx" | "javascript" => "javascript",
+        "ts" | "tsx" | "typescript" => "typescript",
+        "py" | "python" => "python",
+        "sh" | "bash" | "shell" | "zsh" => "shell",
+        "kt" | "kts" | "kotlin" => "kotlin",
+        "json" => "json",
+        "toml" => "toml",
+        "yaml" | "yml" => "yaml",
+        _ => "",
+    }
+}
+
+/// A finished fenced block: the header, then the code with one coloured span
+/// per highlighted token (plain text stays unwrapped).
+fn code_block_html(fence: &str, body: &str) -> String {
+    let mut html = code_head(fence);
+    html.push_str("<pre><code>");
+    let lang = tok_lang(fence);
+    if lang.is_empty() {
+        html.push_str(&escape_html(body));
+    } else {
+        for tok in tokenize(body, lang) {
+            if tok.kind == TokKind::Plain {
+                html.push_str(&escape_html(&tok.text));
+            } else {
+                html.push_str("<span class=\"");
+                html.push_str(tok_class(tok.kind));
+                html.push_str("\">");
+                html.push_str(&escape_html(&tok.text));
+                html.push_str("</span>");
+            }
+        }
+    }
+    html.push_str("</code></pre></div>");
+    html
+}
+
 /// Render Markdown while escaping any raw HTML the model may emit.
 ///
-/// The `Html -> Text` pass runs first. The wrapper pass runs afterwards, so the
-/// `Html` events it injects survive as markup instead of being escaped too.
+/// The `Html -> Text` pass runs first. Fenced code is buffered until its end
+/// event so the finished block can be coloured as a whole; the wrapper markup
+/// is injected as `Html` events afterwards, so it survives unescaped.
 fn render_markdown(src: &str) -> String {
     let mut options = Options::empty();
     options.insert(Options::ENABLE_TABLES);
     options.insert(Options::ENABLE_STRIKETHROUGH);
     options.insert(Options::ENABLE_TASKLISTS);
-    let events = Parser::new_ext(src, options)
-        .map(|event| match event {
+    let mut events: Vec<Event> = Vec::new();
+    let mut code: Option<(String, String)> = None;
+    for event in Parser::new_ext(src, options) {
+        let event = match event {
             Event::Html(text) | Event::InlineHtml(text) => Event::Text(text),
             other => other,
-        })
-        .flat_map(|event| match event {
+        };
+        match event {
             Event::Start(Tag::CodeBlock(kind)) => {
-                let lang = match &kind {
+                let fence = match &kind {
                     CodeBlockKind::Fenced(info) => info.split_whitespace().next().unwrap_or(""),
                     CodeBlockKind::Indented => "",
                 };
-                vec![
-                    Event::Html(code_head(lang).into()),
-                    Event::Start(Tag::CodeBlock(kind)),
-                ]
+                code = Some((fence.to_owned(), String::new()));
             }
             Event::End(TagEnd::CodeBlock) => {
-                vec![Event::End(TagEnd::CodeBlock), Event::Html("</div>".into())]
+                if let Some((fence, body)) = code.take() {
+                    events.push(Event::Html(code_block_html(&fence, &body).into()));
+                }
+            }
+            Event::Text(text) if code.is_some() => {
+                if let Some((_, body)) = code.as_mut() {
+                    body.push_str(&text);
+                }
             }
             Event::Start(Tag::Table(..)) => {
-                vec![Event::Html("<div class=\"table-wrap\">".into()), event]
+                events.push(Event::Html("<div class=\"table-wrap\">".into()));
+                events.push(event);
             }
-            Event::End(TagEnd::Table) => vec![event, Event::Html("</div>".into())],
+            Event::End(TagEnd::Table) => {
+                events.push(event);
+                events.push(Event::Html("</div>".into()));
+            }
             Event::Start(Tag::Image {
                 link_type,
                 dest_url,
                 title,
                 id,
-            }) => vec![Event::Start(Tag::Link {
+            }) => events.push(Event::Start(Tag::Link {
                 link_type,
                 dest_url,
                 title,
                 id,
-            })],
-            Event::End(TagEnd::Image) => vec![Event::End(TagEnd::Link)],
-            other => vec![other],
-        });
+            })),
+            Event::End(TagEnd::Image) => events.push(Event::End(TagEnd::Link)),
+            other => events.push(other),
+        }
+    }
     let mut html = String::new();
-    pulldown_cmark::html::push_html(&mut html, events);
+    pulldown_cmark::html::push_html(&mut html, events.into_iter());
     html
 }
 
@@ -267,6 +322,26 @@ mod tests {
         assert!(html.contains("class=\"code-copy\""));
         assert!(html.contains("class=\"code-lang\">rust<"));
         assert!(html.contains("fn main()"));
+    }
+
+    #[test]
+    fn fenced_rust_is_coloured_by_token() {
+        let mut doc = StreamingDoc::default();
+        doc.push("```rust\nfn x() { let n = 1; }\n```\n\n");
+        let html = &doc.completed[0].html;
+        assert!(html.contains("<span class=\"tok-kw\">fn</span>"), "{html}");
+        assert!(html.contains("<span class=\"tok-num\">1</span>"), "{html}");
+        assert!(html.contains("<pre><code>"));
+        assert!(html.contains("class=\"code-copy\""));
+    }
+
+    #[test]
+    fn unknown_fences_stay_plain_and_escaped() {
+        let mut doc = StreamingDoc::default();
+        doc.push("```text\na < b\n```\n\n");
+        let html = &doc.completed[0].html;
+        assert!(html.contains("a &lt; b"));
+        assert!(!html.contains("tok-"));
     }
 
     #[test]
