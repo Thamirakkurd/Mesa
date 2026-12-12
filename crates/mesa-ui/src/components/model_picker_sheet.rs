@@ -455,7 +455,11 @@ fn apply_effort_level(
     }
 }
 #[component]
-fn OrchestratorTab(app: Signal<AppModel>, overlay: Signal<Overlay>, mut roles_open: Signal<bool>) -> Element {
+fn OrchestratorTab(
+    app: Signal<AppModel>,
+    overlay: Signal<Overlay>,
+    mut roles_open: Signal<bool>,
+) -> Element {
     let state = app.read();
     let pipeline = state.sectioned_settings.pipeline;
     let read_only = state.sectioned_settings.read_only;
@@ -674,7 +678,12 @@ fn add_fix_cycles(app: Signal<AppModel>, delta: i32) {
 /// The effort slider on a harness row has to land a variant slug, not the
 /// generic tier; resolve it from the grouped model when the provider is a
 /// harness.
-fn harness_variant_slug(app: &Signal<AppModel>, provider_id: &str, model_id: &str, level: &str) -> Option<String> {
+fn harness_variant_slug(
+    app: &Signal<AppModel>,
+    provider_id: &str,
+    model_id: &str,
+    level: &str,
+) -> Option<String> {
     let id = HarnessId::parse(provider_id)?;
     let state = app.read();
     let grouped = state.grouped_harness_models(id);

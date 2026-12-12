@@ -63,7 +63,12 @@ fn DockLabel(view: View) -> Element {
 
 /// Elevated recent-sessions card for a long-pressed Chat/Terminal dock icon.
 #[component]
-fn DockSessionCard(app: Signal<AppModel>, view: Signal<View>, overlay: Signal<Overlay>, tab: View) -> Element {
+fn DockSessionCard(
+    app: Signal<AppModel>,
+    view: Signal<View>,
+    overlay: Signal<Overlay>,
+    tab: View,
+) -> Element {
     let (running, unread, sessions, active_id) = {
         let model = app.read();
         (

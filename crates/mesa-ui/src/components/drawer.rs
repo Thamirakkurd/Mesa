@@ -546,7 +546,11 @@ fn SessionRenameEditor(
 }
 
 #[component]
-fn DrawerFoot(app: Signal<AppModel>, mut overlay: Signal<Overlay>, mut view: Signal<View>) -> Element {
+fn DrawerFoot(
+    app: Signal<AppModel>,
+    mut overlay: Signal<Overlay>,
+    mut view: Signal<View>,
+) -> Element {
     let daemon_sha = app.read().daemon_sha.clone();
     let has_update = matches!(
         app.read().update.stage,

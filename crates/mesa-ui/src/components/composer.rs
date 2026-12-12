@@ -310,7 +310,11 @@ fn SendButton(
 /// Files, Live screenshot) alongside the new destinations. Dismissal is by
 /// an outside-tap scrim (the sheet's own scrim owns the rest).
 #[component]
-fn PlusMenu(app: Signal<AppModel>, mut overlay: Signal<Overlay>, mut open: Signal<bool>) -> Element {
+fn PlusMenu(
+    app: Signal<AppModel>,
+    mut overlay: Signal<Overlay>,
+    mut open: Signal<bool>,
+) -> Element {
     let is_open = open();
     rsx! {
         div { class: "plus-menu-wrap",
