@@ -1,139 +1,316 @@
-//! Opaque top bar: drawer entry, model picker and the Chat/Terminal toggle.
-
-use std::collections::HashMap;
+//! Floating chrome: drawer button, centered title and per-view capsule.
+//!
+//! The run-mode trigger now lives in the Composer (see `composer.rs`), so this
+//! module no longer mounts the model picker or the mode toggle.
 
 use dioxus::prelude::*;
-use mesa_proto::{
-    resolve_grouped_slug, thinking_level_pill, ClientBody, GroupedHarnessModel, HarnessId,
-    HarnessOp, ThinkingLevel, UpdateStage,
-};
+use mesa_proto::ClientBody;
 
-use crate::app_model::{AppModel, ModelSelection};
+use crate::app_model::AppModel;
 use crate::bridge;
-use crate::components::mod_menu::ModMenu;
 use crate::components::overlay::Overlay;
 
-/// The top-level views. Persisted so a renderer restart restores the tab.
-/// `Files` is only offered for a non-General project (see [`Header`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Top-level tabs. Order is the dock order and the swipe-paging order.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum View {
+    #[default]
     Chat,
+    Projects,
     Terminal,
     Files,
 }
 
 impl View {
-    /// Stable localStorage value for the selected tab.
-    pub fn as_pref(self) -> &'static str {
+    pub const ALL: [View; 4] = [View::Chat, View::Projects, View::Terminal, View::Files];
+
+    pub fn pref(self) -> &'static str {
         match self {
             View::Chat => "chat",
+            View::Projects => "projects",
             View::Terminal => "terminal",
             View::Files => "files",
         }
     }
 
-    /// Restore a saved tab; absent or unknown values default to Chat.
-    pub fn from_pref(s: Option<String>) -> View {
-        match s.as_deref() {
-            Some("terminal") => View::Terminal,
-            Some("files") => View::Files,
+    pub fn from_pref(pref: &str) -> View {
+        match pref {
+            "projects" => View::Projects,
+            "terminal" => View::Terminal,
+            "files" => View::Files,
             _ => View::Chat,
         }
     }
+
+    /// Files is only offered for non-General projects (see `App` shell).
+    pub fn files_available(app: &AppModel) -> bool {
+        app.active_project_id.is_some()
+    }
+
+    fn available(self, app: &AppModel) -> bool {
+        self != View::Files || Self::files_available(app)
+    }
+
+    /// Next tab in dock order, wrapping and skipping hidden tabs.
+    pub fn next(self, app: &AppModel) -> View {
+        self.step(app, 1)
+    }
+
+    /// Previous tab in dock order, wrapping and skipping hidden tabs.
+    pub fn prev(self, app: &AppModel) -> View {
+        self.step(app, -1)
+    }
+
+    fn step(self, app: &AppModel, delta: i32) -> View {
+        let n = Self::ALL.len() as i32;
+        let mut idx = Self::ALL.iter().position(|v| *v == self).unwrap_or(0) as i32;
+        for _ in 0..n {
+            idx = (idx + delta).rem_euclid(n);
+            let candidate = Self::ALL[idx as usize];
+            if candidate.available(app) {
+                return candidate;
+            }
+        }
+        self
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            View::Chat => "Chat",
+            View::Projects => "Projects",
+            View::Terminal => "Terminal",
+            View::Files => "Files",
+        }
+    }
+
+    pub fn icon(self) -> &'static str {
+        match self {
+            View::Chat => "M4 5h16v11H9l-5 4V5z",
+            View::Projects => "M4 5h7l2 2h9v11H4z",
+            View::Terminal => "M5 6l4 4-4 4M12 14h7",
+            View::Files => "M6 3h8l4 4v14H6zM14 3v4h4",
+        }
+    }
 }
 
-/// One rendered row of the harness model list.
-struct HarnessRow {
-    slug: String,
-    label: String,
-    /// Muted slug shown only when two base models share a display name.
-    sub: String,
-    selected: bool,
+/// New chat = clear the active selection; the daemon creates the session
+/// on first send (same contract as the drawer's "New chat" button).
+fn open_new_session(_app: &mut AppModel) {
+    bridge::send_body(ClientBody::SelectSession {
+        session_id: String::new(),
+    });
+}
+
+fn fork_active_session(app: &AppModel) {
+    // ForkSession clones up to a message; fork from the last turn.
+    if let Some(message) = app.messages.last() {
+        bridge::send_body(ClientBody::ForkSession {
+            message_id: message.id.clone(),
+        });
+    }
+}
+
+fn export_active_session(app: &AppModel) {
+    if let Some(id) = app.active_session_id.clone() {
+        bridge::send_body(ClientBody::ExportSession { session_id: id });
+    }
+}
+
+/// Left circular button (≡) that opens the drawer.
+#[component]
+fn DrawerButton(overlay: Signal<Overlay>) -> Element {
+    rsx! {
+        button {
+            class: "chrome-btn chrome-drawer-btn press",
+            aria_label: "Open menu",
+            onclick: move |_| overlay.set(Overlay::Drawer),
+            span { class: "chrome-icon", "≡" }
+        }
+    }
 }
 
 #[component]
-pub fn Header(
-    mut view: Signal<View>,
-    mut overlay: Signal<Overlay>,
-    app: Signal<AppModel>,
-) -> Element {
-    let selection = app.read().selection.clone();
-    let model_id = selection.model_id.clone();
-    // Friendly base-model label; the exact slug stays in `selection.model_id`.
-    let label = app.read().selection_label();
-    let provider_name = app
-        .read()
-        .providers
-        .iter()
-        .find(|provider| provider.config.provider_id == selection.provider_id)
-        .map(|provider| provider.config.display_name.clone())
-        .unwrap_or_else(|| selection.provider_id.clone());
-    let title = format!("{provider_name} · {model_id}");
-    let has_update = matches!(
-        app.read().update.stage,
-        UpdateStage::Available | UpdateStage::Ready
-    );
-    let pilot_active = app.read().pilot_active;
+fn ChatCapsule(app: Signal<AppModel>, overlay: Signal<Overlay>) -> Element {
+    rsx! {
+        div { class: "chrome-capsule",
+            button {
+                class: "chrome-cap-btn press",
+                aria_label: "New chat",
+                onclick: move |_| {
+                    let mut model = app.write();
+                    open_new_session(&mut model);
+                },
+                span { class: "chrome-cap-icon", "✎" }
+                span { class: "chrome-cap-label", "New" }
+            }
+            span { class: "chrome-cap-sep" }
+            button {
+                class: "chrome-cap-btn press",
+                aria_label: "Chat options",
+                onclick: move |_| overlay.set(Overlay::ChatMenu),
+                span { class: "chrome-cap-icon", "⋯" }
+            }
+        }
+    }
+}
+
+#[component]
+fn ProjectsCapsule(overlay: Signal<Overlay>) -> Element {
+    rsx! {
+        div { class: "chrome-capsule",
+            button {
+                class: "chrome-cap-btn press",
+                aria_label: "Search projects",
+                onclick: move |_| overlay.set(Overlay::ProjectsSearch),
+                span { class: "chrome-cap-icon", "⌕" }
+            }
+            span { class: "chrome-cap-sep" }
+            button {
+                class: "chrome-cap-btn press",
+                aria_label: "New project",
+                onclick: move |_| overlay.set(Overlay::NewProject),
+                span { class: "chrome-cap-icon", "+" }
+                span { class: "chrome-cap-label", "New" }
+            }
+        }
+    }
+}
+
+#[component]
+fn TerminalCapsule(app: Signal<AppModel>, overlay: Signal<Overlay>) -> Element {
+    rsx! {
+        div { class: "chrome-capsule",
+            button {
+                class: "chrome-cap-btn press",
+                aria_label: "New shell",
+                onclick: move |_| {
+                    let _ = app.read();
+                    let (cols, rows) = bridge::term_size();
+                    bridge::send_body(ClientBody::SpawnShell {
+                        stream_id: mesa_proto::SHELL_STREAM_ID,
+                        cols,
+                        rows,
+                        no_seccomp: false,
+                    });
+                },
+                span { class: "chrome-cap-icon", "+" }
+                span { class: "chrome-cap-label", "New shell" }
+            }
+            span { class: "chrome-cap-sep" }
+            button {
+                class: "chrome-cap-btn press",
+                aria_label: "Terminal options",
+                onclick: move |_| overlay.set(Overlay::TerminalMenu),
+                span { class: "chrome-cap-icon", "⋯" }
+            }
+        }
+    }
+}
+
+#[component]
+fn FilesCapsule(app: Signal<AppModel>, overlay: Signal<Overlay>) -> Element {
     let has_project = app.read().active_project_id.is_some();
     rsx! {
-        header { class: "topbar",
+        div { class: "chrome-capsule",
             button {
-                class: "icon-btn",
-                r#type: "button",
-                title: "Menu",
-                onclick: move |_| overlay.set(Overlay::Drawer),
-                "☰"
-                if has_update {
-                    span { class: "update-dot", "●" }
-                }
+                class: "chrome-cap-btn press",
+                aria_label: "Search files",
+                onclick: move |_| overlay.set(Overlay::FilesSearch),
+                span { class: "chrome-cap-icon", "⌕" }
             }
+            span { class: "chrome-cap-sep" }
             button {
-                class: "model-pill",
-                r#type: "button",
-                title: "{title}",
-                onclick: move |_| overlay.set(Overlay::ModelPicker),
-                span { class: "model-label", "{label}" }
-                span { class: "model-chevron", "▾" }
+                class: "chrome-cap-btn press",
+                aria_label: "Preview",
+                disabled: !has_project,
+                onclick: move |_| overlay.set(Overlay::Preview),
+                span { class: "chrome-cap-icon", "◧" }
+                span { class: "chrome-cap-label", "Preview" }
             }
-            if pilot_active {
-                button {
-                    class: "pilot-pill",
-                    r#type: "button",
-                    title: "Stop pilot automation",
-                    onclick: move |_| bridge::send_body(ClientBody::StopPilot),
-                    span { class: "pilot-dot", "●" }
-                    span { class: "pilot-label", "Pilot" }
-                }
-            }
-            div { class: "mode-toggle",
-                button {
-                    class: if view() == View::Chat { "mode-btn active" } else { "mode-btn" },
-                    r#type: "button",
-                    onclick: move |_| {
-                        bridge::save_view_pref(View::Chat.as_pref());
-                        view.set(View::Chat);
-                    },
-                    "Chat"
-                }
-                button {
-                    class: if view() == View::Terminal { "mode-btn active" } else { "mode-btn" },
-                    r#type: "button",
-                    onclick: move |_| {
-                        bridge::save_view_pref(View::Terminal.as_pref());
-                        view.set(View::Terminal);
-                    },
-                    "Terminal"
-                }
-                if has_project {
-                    button {
-                        class: if view() == View::Files { "mode-btn active" } else { "mode-btn" },
-                        r#type: "button",
-                        onclick: move |_| {
-                            bridge::save_view_pref(View::Files.as_pref());
-                            view.set(View::Files);
-                            app.read().list_dir("");
+        }
+    }
+}
+
+/// Anchored ⋯ menu for the active chat (opened from the header capsule).
+#[component]
+pub fn ChatMenu(app: Signal<AppModel>, overlay: Signal<Overlay>) -> Element {
+    let has_session = app.read().active_session_id.is_some();
+    let mut renaming = use_signal(|| false);
+    let mut draft = use_signal(String::new);
+    rsx! {
+        div { class: "chrome-menu-scrim", onclick: move |_| overlay.set(Overlay::None),
+            div {
+                class: "chrome-menu",
+                onclick: move |e| e.stop_propagation(),
+                if renaming() {
+                    form {
+                        class: "chrome-rename",
+                        onsubmit: move |e: FormEvent| {
+                            let title = e.values().get("title").cloned().unwrap_or_default();
+                            let title = title.trim().to_owned();
+                            if !title.is_empty() {
+                                if let Some(id) = app.read().active_session_id.clone() {
+                                    bridge::send_body(ClientBody::RenameSession {
+                                        session_id: id,
+                                        title,
+                                    });
+                                }
+                            }
+                            draft.set(String::new());
+                            renaming.set(false);
+                            overlay.set(Overlay::None);
                         },
-                        "Files"
+                        input {
+                            name: "title",
+                            value: "{draft}",
+                            placeholder: "Session name",
+                            oninput: move |e| draft.set(e.value()),
+                        }
+                        button { class: "press", r#type: "submit", "Save" }
+                    }
+                } else {
+                    button {
+                        class: "chrome-menu-item press",
+                        disabled: !has_session,
+                        onclick: move |_| {
+                            if let Some(session) = app.read().active_session().cloned() {
+                                draft.set(session.title.clone());
+                            }
+                            renaming.set(true);
+                        },
+                        "Rename"
+                    }
+                    button {
+                        class: "chrome-menu-item press",
+                        disabled: !has_session,
+                        onclick: move |_| {
+                            fork_active_session(&app.read());
+                            overlay.set(Overlay::None);
+                        },
+                        "Fork"
+                    }
+                    button {
+                        class: "chrome-menu-item press",
+                        disabled: !has_session,
+                        onclick: move |_| {
+                            export_active_session(&app.read());
+                            overlay.set(Overlay::None);
+                        },
+                        "Export Markdown"
+                    }
+                    button {
+                        class: "chrome-menu-item press",
+                        onclick: move |_| overlay.set(Overlay::Git),
+                        "Git"
+                    }
+                    button {
+                        class: "chrome-menu-item press",
+                        onclick: move |_| overlay.set(Overlay::Diff),
+                        "Diff"
+                    }
+                    button {
+                        class: "chrome-menu-item press",
+                        onclick: move |_| overlay.set(Overlay::Diagnostics),
+                        "Diagnostics"
                     }
                 }
             }
@@ -141,351 +318,119 @@ pub fn Header(
     }
 }
 
+/// Anchored ⋯ menu for the terminal (clear + restart the shell).
 #[component]
-pub fn ModelPicker(mut overlay: Signal<Overlay>, app: Signal<AppModel>) -> Element {
-    let options = app.read().model_options();
-    let selection = app.read().selection.clone();
-    let flags: HashMap<String, (bool, bool)> = app
-        .read()
-        .providers
-        .iter()
-        .map(|provider| {
-            (
-                provider.config.provider_id.clone(),
-                (
-                    provider.has_api_key,
-                    provider.config.base_url.trim().is_empty(),
-                ),
-            )
-        })
-        .collect();
-    let harness = HarnessId::parse(&selection.provider_id);
-    let harness_info = harness.and_then(|id| app.read().harnesses.get(&id).cloned());
-    let current_mode = harness_info
-        .as_ref()
-        .map(|info| info.permission_mode.clone())
-        .unwrap_or_default();
-    let model_override = harness_info
-        .as_ref()
-        .map(|info| info.model_override.clone())
-        .unwrap_or_default();
-    let modes: &[&str] = harness.map(HarnessId::permission_modes).unwrap_or(&[]);
-    // Rows per group: a harness with discovered models shows one clean
-    // base-model row each, never a row per thinking level.
-    let rows: HashMap<String, Vec<HarnessRow>> = options
-        .iter()
-        .map(|group| {
-            let grouped = HarnessId::parse(&group.provider_id)
-                .map(|id| app.read().grouped_harness_models(id))
-                .unwrap_or_default();
-            let rows = if grouped.is_empty() {
-                flat_rows(&group.models, &group.provider_id, &selection)
-            } else {
-                harness_rows(&grouped, &group.provider_id, &selection)
-            };
-            (group.provider_id.clone(), rows)
-        })
-        .collect();
+pub fn TerminalMenu(overlay: Signal<Overlay>) -> Element {
     rsx! {
-        div {
-            class: "scrim",
-            onclick: move |_| overlay.set(Overlay::None),
-        }
-        div { class: "menu",
-            div { class: "menu-group",
-                div { class: "menu-group-title", "Run mode" }
-                ModMenu { app, compact: true }
-            }
-            for group in options {
-                div { class: "menu-group",
-                    div { class: "menu-group-title",
-                        "{group.label}"
-                        if let Some(tag) = group.tag.as_ref() {
-                            span { class: "no-key", " · {tag}" }
-                        }
-                        if let Some(&(has_key, empty_base)) = flags.get(&group.provider_id) {
-                            if !has_key && group.provider_id != "custom" {
-                                span { class: "no-key", " · no key" }
-                            }
-                            if group.provider_id == "custom" && empty_base {
-                                span { class: "no-key", " · no base URL" }
-                            }
-                        }
-                    }
-                    for row in rows.get(&group.provider_id).into_iter().flatten() {
-                        {harness_row(app, overlay, &group.provider_id, row)}
-                    }
-                }
-            }
-            div { class: "menu-group",
-                div { class: "menu-group-title", "Session approvals" }
+        div { class: "chrome-menu-scrim", onclick: move |_| overlay.set(Overlay::None),
+            div {
+                class: "chrome-menu",
+                onclick: move |e| e.stop_propagation(),
                 button {
-                    class: "menu-item",
-                    r#type: "button",
+                    class: "chrome-menu-item press",
                     onclick: move |_| {
-                        app.write().reset_session_approvals();
+                        let (cols, rows) = bridge::term_size();
+                        bridge::send_body(ClientBody::SpawnShell {
+                            stream_id: mesa_proto::SHELL_STREAM_ID,
+                            cols,
+                            rows,
+                            no_seccomp: false,
+                        });
                         overlay.set(Overlay::None);
                     },
-                    span { class: "menu-item-label", "Reset session approvals" }
+                    "Restart shell"
                 }
-            }
-            {thinking_control(app, &selection)}
-            if let Some(id) = harness {
-                {permission_group(id, &current_mode, &model_override, modes)}
-            }
-            button {
-                class: "menu-item menu-note",
-                r#type: "button",
-                onclick: move |_| overlay.set(Overlay::Settings),
-                "Providers & Models…"
-            }
-            button {
-                class: "menu-item menu-note",
-                r#type: "button",
-                onclick: move |_| {
-                    bridge::send_body(ClientBody::ListLocalPorts);
-                    overlay.set(Overlay::Preview);
-                },
-                "Local Preview…"
+                button {
+                    class: "chrome-menu-item press",
+                    onclick: move |_| overlay.set(Overlay::Diagnostics),
+                    "Diagnostics"
+                }
             }
         }
     }
 }
 
-/// Plain rows for one provider, or for a harness without a model table.
-fn flat_rows(models: &[String], provider_id: &str, selection: &ModelSelection) -> Vec<HarnessRow> {
-    models
-        .iter()
-        .map(|model| HarnessRow {
-            slug: model.clone(),
-            label: model.clone(),
-            sub: String::new(),
-            selected: selection.provider_id == provider_id && selection.model_id == *model,
-        })
-        .collect()
+fn header_title(app: &AppModel, view: View) -> String {
+    match view {
+        View::Chat => app
+            .active_session()
+            .map(|s| s.title.clone())
+            .unwrap_or_default(),
+        View::Projects => "Projects".to_owned(),
+        View::Terminal => "Terminal".to_owned(),
+        View::Files => "Files".to_owned(),
+    }
 }
 
-/// The single `Default` row plus one clean row per discovered base model.
-fn harness_rows(
-    models: &[GroupedHarnessModel],
-    provider_id: &str,
-    selection: &ModelSelection,
-) -> Vec<HarnessRow> {
-    let owned = selection.provider_id == provider_id;
-    let mut rows = vec![HarnessRow {
-        slug: "default".to_owned(),
-        label: "Default".to_owned(),
-        sub: String::new(),
-        selected: owned && matches!(selection.model_id.trim(), "" | "default"),
-    }];
-    rows.extend(models.iter().map(|group| {
-        let duplicate = models
-            .iter()
-            .filter(|other| other.base_slug != group.base_slug)
-            .any(|other| other.display_name == group.display_name);
-        let current = group
-            .variants
-            .iter()
-            .find(|variant| variant.slug == selection.model_id)
-            .map(|variant| variant.level.as_str())
-            .unwrap_or("high");
-        HarnessRow {
-            slug: resolve_grouped_slug(group, current),
-            label: group.display_name.clone(),
-            sub: if duplicate {
-                group.base_slug.clone()
-            } else {
-                String::new()
-            },
-            selected: owned
-                && group
-                    .variants
-                    .iter()
-                    .any(|variant| variant.slug == selection.model_id),
-        }
-    }));
-    rows
-}
-
-/// One picker row: selects the exact slug and closes the sheet.
-fn harness_row(
-    mut app: Signal<AppModel>,
-    mut overlay: Signal<Overlay>,
-    provider_id: &str,
-    row: &HarnessRow,
-) -> Element {
-    let slug = row.slug.clone();
-    let label = row.label.clone();
-    let sub = row.sub.clone();
-    let selected = row.selected;
-    let key = slug.clone();
-    let provider = provider_id.to_owned();
-    let show_sub = !sub.is_empty();
+/// Floating chrome inside the safe-area top inset.
+#[component]
+pub fn Header(app: Signal<AppModel>, view: Signal<View>, overlay: Signal<Overlay>) -> Element {
+    let model = app.read();
+    let current = view();
+    let title = header_title(&model, current);
+    let show_title = current != View::Chat || !title.is_empty();
     rsx! {
-        button {
-            key: "{key}",
-            class: if selected { "menu-item selected" } else { "menu-item" },
-            r#type: "button",
-            onclick: move |_| {
-                app.write().select_model(&provider, &slug);
-                overlay.set(Overlay::None);
-            },
-            span { class: "menu-item-label", "{label}" }
-            if show_sub {
-                span { class: "menu-sub", "{sub}" }
+        header { class: "chrome-header",
+            DrawerButton { overlay }
+            div { class: "chrome-title-wrap",
+                if show_title {
+                    span { class: "chrome-title", "{title}" }
+                }
+            }
+            match current {
+                View::Chat => rsx! { ChatCapsule { app, overlay } },
+                View::Projects => rsx! { ProjectsCapsule { overlay } },
+                View::Terminal => rsx! { TerminalCapsule { app, overlay } },
+                View::Files => rsx! { FilesCapsule { app, overlay } },
             }
         }
     }
 }
 
-/// The single compact thinking control shared by every selected model.
-fn thinking_control(app: Signal<AppModel>, selection: &ModelSelection) -> Element {
-    if HarnessId::parse(&selection.provider_id).is_some() {
-        return harness_thinking_pills(app, selection);
-    }
-    api_thinking_pills(app, selection)
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-/// Only the levels the selected base model actually advertises.
-fn harness_thinking_pills(app: Signal<AppModel>, selection: &ModelSelection) -> Element {
-    let Some(group) = app.read().selected_grouped_model() else {
-        return rsx! {};
-    };
-    let current = group
-        .variants
-        .iter()
-        .find(|variant| variant.slug == selection.model_id)
-        .map(|variant| variant.level.clone())
-        .unwrap_or_default();
-    // An ungrouped model has no thinking suffix: no control at all.
-    if current.is_empty() {
-        return rsx! {};
+    fn general_model() -> AppModel {
+        AppModel::default()
     }
-    let provider = selection.provider_id.clone();
-    rsx! {
-        div { class: "menu-group",
-            div { class: "menu-group-title", "Thinking level" }
-            div { class: "pill-row",
-                for level in mesa_proto::THINKING_LEVELS {
-                    {
-                        let supported = group.variants.iter().any(|variant| variant.level == level);
-                        level_pill(
-                            app,
-                            provider.clone(),
-                            group.clone(),
-                            level,
-                            current == level,
-                            supported,
-                        )
-                    }
-                }
-            }
+
+    fn project_model() -> AppModel {
+        let mut model = AppModel::default();
+        model.active_project_id = Some("p1".to_owned());
+        model
+    }
+
+    #[test]
+    fn prefs_round_trip_and_default_to_chat() {
+        assert_eq!(View::from_pref("projects"), View::Projects);
+        assert_eq!(View::from_pref("terminal"), View::Terminal);
+        assert_eq!(View::from_pref("files"), View::Files);
+        assert_eq!(View::from_pref("chat"), View::Chat);
+        assert_eq!(View::from_pref("bogus"), View::Chat);
+        assert_eq!(View::from_pref(""), View::Chat);
+        for view in View::ALL {
+            assert_eq!(View::from_pref(view.pref()), view);
         }
     }
-}
 
-fn level_pill(
-    mut app: Signal<AppModel>,
-    provider: String,
-    group: GroupedHarnessModel,
-    level: &'static str,
-    active: bool,
-    supported: bool,
-) -> Element {
-    let slug = resolve_grouped_slug(&group, level);
-    let label = thinking_level_pill(level).to_owned();
-    let key = slug.clone();
-    rsx! {
-        button {
-            key: "{key}",
-            class: if active { "level-pill on" } else { "level-pill" },
-            r#type: "button",
-            disabled: !supported,
-            title: if supported { "" } else { "Not offered for this model" },
-            onclick: move |_| app.write().select_model(&provider, &slug),
-            "{label}"
-        }
+    #[test]
+    fn next_prev_skip_files_when_hidden() {
+        let model = general_model();
+        assert_eq!(View::Chat.next(&model), View::Projects);
+        assert_eq!(View::Projects.next(&model), View::Terminal);
+        assert_eq!(View::Terminal.next(&model), View::Chat);
+        assert_eq!(View::Chat.prev(&model), View::Terminal);
+        assert_eq!(View::Terminal.prev(&model), View::Projects);
+        assert_eq!(View::Projects.prev(&model), View::Chat);
     }
-}
 
-/// API providers keep the five budget tiers on the same compact control.
-/// `XHigh` is disabled unless the provider accepts it: Anthropic budgets
-/// and Gemini (clamped to its ceiling) do; OpenAI-compatible reasoning
-/// effort values top out at `high`, so the pill is not offered there.
-fn api_thinking_pills(mut app: Signal<AppModel>, selection: &ModelSelection) -> Element {
-    let current = app.read().thinking;
-    let xhigh_offered = matches!(selection.provider_id.as_str(), "anthropic" | "gemini");
-    let mut pills: Vec<(ThinkingLevel, &'static str, bool, bool)> = Vec::new();
-    for level in [
-        ThinkingLevel::Off,
-        ThinkingLevel::Low,
-        ThinkingLevel::Medium,
-        ThinkingLevel::High,
-        ThinkingLevel::XHigh,
-    ] {
-        let supported = level != ThinkingLevel::XHigh || xhigh_offered;
-        pills.push((level, level.label(), level == current, supported));
-    }
-    rsx! {
-        div { class: "menu-group",
-            div { class: "menu-group-title", "Thinking level" }
-            div { class: "pill-row",
-                for (level, label, active, supported) in pills {
-                    button {
-                        key: "{label}",
-                        class: if active { "level-pill on" } else { "level-pill" },
-                        r#type: "button",
-                        disabled: !supported,
-                        title: if supported { "" } else { "Not offered for this model" },
-                        onclick: move |_| app.write().set_thinking(level),
-                        "{label}"
-                    }
-                }
-            }
-        }
-    }
-}
-
-fn permission_group(
-    id: HarnessId,
-    current_mode: &str,
-    model_override: &str,
-    modes: &[&str],
-) -> Element {
-    let current = current_mode.to_owned();
-    let override_model = model_override.to_owned();
-    let modes: Vec<String> = modes.iter().map(|mode| (*mode).to_owned()).collect();
-    rsx! {
-        div { class: "menu-group",
-            div { class: "menu-group-title", "Permission mode" }
-            select {
-                class: "input",
-                value: "{current}",
-                onchange: move |event| bridge::send_body(ClientBody::HarnessCommand {
-                    harness: id,
-                    op: HarnessOp::SetPrefs {
-                        permission_mode: event.value(),
-                        model_override: override_model.clone(),
-                    },
-                }),
-                option {
-                    value: "",
-                    selected: current.is_empty(),
-                    "CLI default"
-                }
-                for mode in modes {
-                    option {
-                        value: "{mode}",
-                        selected: current == mode,
-                        "{mode}"
-                    }
-                }
-            }
-            if id == HarnessId::Claude {
-                p { class: "menu-note",
-                    "Scoped to the active project; may be refused when running as root."
-                }
-            }
-        }
+    #[test]
+    fn next_prev_include_files_when_project_active() {
+        let model = project_model();
+        assert_eq!(View::Terminal.next(&model), View::Files);
+        assert_eq!(View::Files.next(&model), View::Chat);
+        assert_eq!(View::Chat.prev(&model), View::Files);
+        assert_eq!(View::Files.prev(&model), View::Terminal);
     }
 }

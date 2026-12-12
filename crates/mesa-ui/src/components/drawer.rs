@@ -1,4 +1,6 @@
-//! Navigation drawer: session switching plus entry points to settings and diagnostics.
+//! Navigation drawer: about 84% wide, Pinned / Recents sessions and a sticky
+//! bottom bar (Settings, FTS5 search, New chat). Pinned is a UI-local set —
+//! the protocol has no pin body. Opens with `translate3d` (--spring-sheet).
 
 use dioxus::prelude::*;
 use mesa_proto::{ClientBody, SessionSummary, UpdateStage};
@@ -16,6 +18,9 @@ pub fn Drawer(
     mut view: Signal<View>,
 ) -> Element {
     let active = app.read().active_session_id.clone();
+    let running = app.read().running_session_ids();
+    let unread: std::collections::HashSet<String> =
+        app.read().unread_session_ids.clone();
     let rows: Vec<(SessionSummary, bool)> = app
         .read()
         .visible_sessions()
@@ -26,13 +31,35 @@ pub fn Drawer(
         })
         .collect();
     let confirm = use_signal(|| None::<String>);
+    let menu_for = use_signal(|| None::<String>);
+    let mut pinned: Signal<std::collections::HashSet<String>> =
+        use_signal(std::collections::HashSet::new);
+    let mut pinned_open = use_signal(|| true);
+    let mut show_all = use_signal(|| false);
     let is_dev = app.read().is_dev_flavor;
+    let pinned_rows: Vec<(SessionSummary, bool)> = rows
+        .iter()
+        .filter(|(session, _)| pinned.read().contains(&session.id))
+        .cloned()
+        .collect();
+    let unpinned: Vec<(SessionSummary, bool)> = rows
+        .iter()
+        .filter(|(session, _)| !pinned.read().contains(&session.id))
+        .cloned()
+        .collect();
+    let recent_rows: Vec<(SessionSummary, bool)> = if show_all() {
+        unpinned.clone()
+    } else {
+        unpinned.iter().take(12).cloned().collect()
+    };
+    let has_more = unpinned.len() > 12;
     rsx! {
         div {
-            class: "scrim",
+            class: "scrim drawer-scrim",
+            "data-drawer-scrim": "true",
             onclick: move |_| overlay.set(Overlay::None),
         }
-        aside { class: "drawer",
+        aside { class: "drawer drawer-panel",
             div { class: "drawer-head",
                 "Mesa"
                 if is_dev {
@@ -40,33 +67,66 @@ pub fn Drawer(
                 }
             }
             ProjectSwitcher { app, overlay }
-            button {
-                class: "btn drawer-new",
-                r#type: "button",
-                onclick: move |_| {
-                    bridge::send_body(ClientBody::SelectSession {
-                        session_id: String::new(),
-                    });
-                    bridge::save_view_pref(View::Chat.as_pref());
-                    view.set(View::Chat);
-                    overlay.set(Overlay::None);
-                },
-                "New chat"
-            }
             DrawerSearch { app, overlay, view }
-            div { class: "session-list",
-                for (session, is_active) in rows {
-                    SessionRow {
-                        key: "{session.id}",
-                        session,
-                        is_active,
-                        confirm,
-                        overlay,
-                        view,
+            div { class: "drawer-scroll",
+                if !pinned_rows.is_empty() {
+                    div { class: "drawer-section",
+                        button {
+                            class: "drawer-section-head press",
+                            r#type: "button",
+                            onclick: move |_| pinned_open.set(!pinned_open()),
+                            span { class: "drawer-section-title", "Pinned" }
+                            span { class: "drawer-chevron", if pinned_open() { "▾" } else { "▸" } }
+                        }
+                        if pinned_open() {
+                            for (session, is_active) in pinned_rows {
+                                SessionRow {
+                                    key: "p-{session.id}",
+                                    session,
+                                    is_active,
+                                    is_running: running.contains(&session.id),
+                                    is_unread: unread.contains(&session.id),
+                                    pinned,
+                                    menu_for,
+                                    confirm,
+                                    overlay,
+                                    view,
+                                }
+                            }
+                        }
+                    }
+                }
+                div { class: "drawer-section",
+                    div { class: "drawer-section-head static",
+                        span { class: "drawer-section-title", "Recents" }
+                    }
+                    div { class: "session-list",
+                        for (session, is_active) in recent_rows {
+                            SessionRow {
+                                key: "{session.id}",
+                                session,
+                                is_active,
+                                is_running: running.contains(&session.id),
+                                is_unread: unread.contains(&session.id),
+                                pinned,
+                                menu_for,
+                                confirm,
+                                overlay,
+                                view,
+                            }
+                        }
+                    }
+                    if has_more && !show_all() {
+                        button {
+                            class: "drawer-show-more press",
+                            r#type: "button",
+                            onclick: move |_| show_all.set(true),
+                            "Show more"
+                        }
                     }
                 }
             }
-            DrawerFoot { app, overlay }
+            DrawerFoot { app, overlay, view }
         }
     }
 }
@@ -143,7 +203,7 @@ fn DrawerSearch(
                             bridge::send_body(ClientBody::SelectSession {
                                 session_id: session_id.clone(),
                             });
-                            bridge::save_view_pref(View::Chat.as_pref());
+                            bridge::save_view_pref(View::Chat.pref());
                             view.set(View::Chat);
                             overlay.set(Overlay::None);
                         },
@@ -292,6 +352,10 @@ fn ProjectRow(
 fn SessionRow(
     session: SessionSummary,
     is_active: bool,
+    is_running: bool,
+    is_unread: bool,
+    mut pinned: Signal<std::collections::HashSet<String>>,
+    mut menu_for: Signal<Option<String>>,
     mut confirm: Signal<Option<String>>,
     mut overlay: Signal<Overlay>,
     mut view: Signal<View>,
@@ -319,7 +383,7 @@ fn SessionRow(
                 bridge::send_body(ClientBody::SelectSession {
                     session_id: row_id.clone(),
                 });
-                bridge::save_view_pref(View::Chat.as_pref());
+                bridge::save_view_pref(View::Chat.pref());
                 view.set(View::Chat);
                 overlay.set(Overlay::None);
             },
@@ -332,6 +396,62 @@ fn SessionRow(
             } else {
                 span { class: "session-title", "{session.title}" }
                 span { class: "session-sub", "{session.model_id}" }
+                if is_running {
+                    span { class: "dock-spinner session-spin", aria_hidden: "true" }
+                } else if is_unread {
+                    span { class: "dock-unread-dot session-dot", aria_hidden: "true" }
+                }
+                button {
+                    class: "session-more press",
+                    r#type: "button",
+                    title: "Session actions",
+                    onclick: move |event| {
+                        event.stop_propagation();
+                        if menu_for.read().as_deref() == Some(del_id.as_str()) {
+                            menu_for.set(None);
+                        } else {
+                            menu_for.set(Some(del_id.clone()));
+                        }
+                    },
+                    "⋯"
+                }
+                if menu_for.read().as_deref() == Some(del_id.as_str()) {
+                    {
+                        let pin_id = del_id.clone();
+                        let is_pinned = pinned.read().contains(&del_id);
+                        rsx! {
+                            div { class: "session-menu",
+                                button {
+                                    class: "session-menu-item press",
+                                    r#type: "button",
+                                    onclick: move |event| {
+                                        event.stop_propagation();
+                                        let mut set = pinned.read().clone();
+                                        if set.contains(&pin_id) {
+                                            set.remove(&pin_id);
+                                        } else {
+                                            set.insert(pin_id.clone());
+                                        }
+                                        pinned.set(set);
+                                        menu_for.set(None);
+                                    },
+                                    if is_pinned { "Unpin" } else { "Pin" }
+                                }
+                                button {
+                                    class: "session-menu-item press",
+                                    r#type: "button",
+                                    onclick: move |event| {
+                                        event.stop_propagation();
+                                        rename_text.set(current_title.clone());
+                                        editing.set(true);
+                                        menu_for.set(None);
+                                    },
+                                    "Rename"
+                                }
+                            }
+                        }
+                    }
+                }
                 button {
                     class: "session-del",
                     r#type: "button",
@@ -426,66 +546,109 @@ fn SessionRenameEditor(
 }
 
 #[component]
-fn DrawerFoot(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Element {
+fn DrawerFoot(app: Signal<AppModel>, mut overlay: Signal<Overlay>, mut view: Signal<View>) -> Element {
     let daemon_sha = app.read().daemon_sha.clone();
     let has_update = matches!(
         app.read().update.stage,
         UpdateStage::Available | UpdateStage::Ready
     );
+    let mut query = use_signal(String::new);
     rsx! {
-        div { class: "drawer-foot",
-            button {
-                class: "drawer-link",
-                r#type: "button",
-                onclick: move |_| overlay.set(Overlay::Settings),
-                "Providers & Models"
+        div { class: "drawer-foot drawer-bottom",
+            div { class: "drawer-bottom-actions",
+                button {
+                    class: "drawer-settings-btn press",
+                    r#type: "button",
+                    aria_label: "Settings",
+                    onclick: move |_| overlay.set(Overlay::Settings),
+                    "⚙"
+                }
+                form {
+                    class: "drawer-search-pill",
+                    onsubmit: move |e: FormEvent| {
+                        let q = e
+                            .values()
+                            .get("q")
+                            .cloned()
+                            .unwrap_or_else(|| query().clone());
+                        let q = q.trim().to_owned();
+                        if !q.is_empty() {
+                            bridge::send_body(ClientBody::SearchSessions { q });
+                        }
+                    },
+                    span { class: "drawer-search-icon", "⌕" }
+                    input {
+                        name: "q",
+                        class: "drawer-search-input",
+                        r#type: "text",
+                        placeholder: "Search",
+                        value: "{query}",
+                        oninput: move |event| query.set(event.value()),
+                    }
+                }
+                button {
+                    class: "drawer-new-btn press",
+                    r#type: "button",
+                    aria_label: "New chat",
+                    onclick: move |_| {
+                        bridge::send_body(ClientBody::SelectSession {
+                            session_id: String::new(),
+                        });
+                        bridge::save_view_pref(View::Chat.pref());
+                        view.set(View::Chat);
+                        overlay.set(Overlay::None);
+                    },
+                    "✎"
+                }
             }
-            button {
-                class: "drawer-link",
-                r#type: "button",
-                onclick: move |_| overlay.set(Overlay::Skills),
-                "Skills Hub"
-            }
-            button {
-                class: "drawer-link",
-                r#type: "button",
-                onclick: move |_| overlay.set(Overlay::Ci),
-                "CI Watcher"
-            }
-            button {
-                class: "drawer-link",
-                r#type: "button",
-                onclick: move |_| overlay.set(Overlay::Sections),
-                "Orchestrator Mode"
-            }
-            button {
-                class: "drawer-link",
-                r#type: "button",
-                onclick: move |_| overlay.set(Overlay::Table),
-                "Table Mode · مێزە"
-            }
-            button {
-                class: "drawer-link",
-                r#type: "button",
-                onclick: move |_| {
-                    bridge::send_body(ClientBody::ListLocalPorts);
-                    overlay.set(Overlay::Preview);
-                },
-                "Local Preview"
-            }
-            button {
-                class: "drawer-link",
-                r#type: "button",
-                onclick: move |_| overlay.set(Overlay::Diagnostics),
-                "Diagnostics"
-            }
-            button {
-                class: "drawer-link updates-row",
-                r#type: "button",
-                onclick: move |_| overlay.set(Overlay::Diagnostics),
-                "Updates"
-                if has_update {
-                    span { class: "update-dot", "●" }
+            div { class: "drawer-foot-links",
+                button {
+                    class: "drawer-link",
+                    r#type: "button",
+                    onclick: move |_| overlay.set(Overlay::Skills),
+                    "Skills Hub"
+                }
+                button {
+                    class: "drawer-link",
+                    r#type: "button",
+                    onclick: move |_| overlay.set(Overlay::Ci),
+                    "CI Watcher"
+                }
+                button {
+                    class: "drawer-link",
+                    r#type: "button",
+                    onclick: move |_| overlay.set(Overlay::Sections),
+                    "Orchestrator Mode"
+                }
+                button {
+                    class: "drawer-link",
+                    r#type: "button",
+                    onclick: move |_| overlay.set(Overlay::Table),
+                    "Table Mode · مێزە"
+                }
+                button {
+                    class: "drawer-link",
+                    r#type: "button",
+                    onclick: move |_| {
+                        bridge::send_body(ClientBody::ListLocalPorts);
+                        overlay.set(Overlay::Preview);
+                    },
+                    "Local Preview"
+                }
+                button {
+                    class: "drawer-link",
+                    r#type: "button",
+                    onclick: move |_| overlay.set(Overlay::Diagnostics),
+                    "Diagnostics"
+                }
+                button {
+                    class: "drawer-link updates-row",
+                    r#type: "button",
+                    onclick: move |_| overlay.set(Overlay::Diagnostics),
+                    "Updates"
+                    if has_update {
+                        span { class: "update-dot", "●" }
+                    }
                 }
             }
             span { class: "sha-badge", "ui {BUILD_SHA} · daemon {daemon_sha}" }
