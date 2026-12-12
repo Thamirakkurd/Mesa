@@ -87,7 +87,12 @@ impl Session {
     /// The stored resolver prompt is consumed either way, so the action
     /// can never loop: success retries the merge once, failure restores
     /// the conflict-failed row for manual retry/drop in the sheet.
-    pub(super) async fn finish_resolver(&mut self, run_id: &str, section_id: &str, status: MessageStatus) {
+    pub(super) async fn finish_resolver(
+        &mut self,
+        run_id: &str,
+        section_id: &str,
+        status: MessageStatus,
+    ) {
         if let Some(job) = self.section.jobs.get_mut(section_id) {
             job.prompt.clear();
         }
@@ -290,7 +295,12 @@ impl Session {
 
     /// Resolve one conflicted section: `retry` re-merges, `drop` discards
     /// it, `ai` spends the one-shot hunk-only resolver on the Fixer role.
-    pub(super) async fn resolve_section_conflict(&mut self, run_id: &str, section_id: &str, strategy: &str) {
+    pub(super) async fn resolve_section_conflict(
+        &mut self,
+        run_id: &str,
+        section_id: &str,
+        strategy: &str,
+    ) {
         if !self.section.git.contains_key(run_id) {
             self.emit_notice("sections", false, "Run is no longer live")
                 .await;

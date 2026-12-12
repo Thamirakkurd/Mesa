@@ -132,7 +132,11 @@ impl Session {
     }
 
     /// Executor/Fix outputs plus the verdict summary, for `merged_output`.
-    pub(super) fn sequential_summary(&self, run_id: &str, verdict: &autofix::ReviewVerdict) -> String {
+    pub(super) fn sequential_summary(
+        &self,
+        run_id: &str,
+        verdict: &autofix::ReviewVerdict,
+    ) -> String {
         let mut text = self
             .section
             .runs
@@ -287,7 +291,11 @@ impl Session {
     }
 
     /// Executor/Fix outputs plus the verdict summary, for `merged_output`.
-    pub(super) fn post_merge_summary(&self, run_id: &str, verdict: &autofix::ReviewVerdict) -> String {
+    pub(super) fn post_merge_summary(
+        &self,
+        run_id: &str,
+        verdict: &autofix::ReviewVerdict,
+    ) -> String {
         let sections: Vec<SectionSummary> = self
             .section
             .runs

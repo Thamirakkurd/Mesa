@@ -384,7 +384,6 @@ pub struct AppModel {
 const MAX_PREVIEW_CONSOLE_LINES: usize = 500;
 
 impl AppModel {
-impl AppModel {
     /// Restore the local, non-secret UI preferences before the first snapshot.
     pub fn from_prefs() -> Self {
         let mut model = Self::default();

@@ -166,9 +166,9 @@ impl PilotServer {
             self.service.mark_left_mesa_for(self.gen_tag.as_deref());
         }
         self.service
-            .emit_status(crate::pilot::PilotStatusUpdate::active(crate::pilot::step_label(
-                name, &arguments,
-            )));
+            .emit_status(crate::pilot::PilotStatusUpdate::active(
+                crate::pilot::step_label(name, &arguments),
+            ));
         let outcome = self.dispatch(name, &arguments, &call).await;
         if name == "return_to_mesa" && !outcome.is_error {
             // The agent already came back; the turn finalize must not
@@ -290,7 +290,11 @@ impl PilotServer {
     /// with `replace_on_signature_mismatch=true`, the conflicting package
     /// (protected packages refused) is uninstalled and the install retried
     /// once against the same staging path.
-    pub(super) async fn install_apk_tool(&self, args: &Value, call: &PilotCall) -> Result<String, String> {
+    pub(super) async fn install_apk_tool(
+        &self,
+        args: &Value,
+        call: &PilotCall,
+    ) -> Result<String, String> {
         let raw_path = required_str(args, "path")?;
         let guest_path = apps::validate_apk_path(&raw_path)?;
         let host_path = paths::guest_to_host(self.service.data_dir(), guest_path)?;
@@ -402,7 +406,12 @@ impl PilotServer {
     }
 
     /// Append `versionName`/`versionCode` lines for `package` to `text`.
-    pub(super) async fn append_installed_version(&self, call: &PilotCall, package: &str, text: &mut String) {
+    pub(super) async fn append_installed_version(
+        &self,
+        call: &PilotCall,
+        package: &str,
+        text: &mut String,
+    ) {
         let command = match apps::dumpsys_package_command(package) {
             Ok(command) => command,
             Err(err) => {
@@ -565,10 +574,9 @@ impl PilotServer {
             .ok_or_else(|| "downloaded APK has no file name".to_owned())?;
         let guest_path = format!("/workspace/.mesa/apks/{file_name}");
         self.service
-            .emit_status(crate::pilot::PilotStatusUpdate::active(crate::pilot::step_label(
-                "install_apk",
-                &json!({}),
-            )));
+            .emit_status(crate::pilot::PilotStatusUpdate::active(
+                crate::pilot::step_label("install_apk", &json!({})),
+            ));
         // The install leg installs a foreign APK just like a direct call.
         self.service.mark_left_mesa_for(self.gen_tag.as_deref());
         let install_args = json!({ "path": guest_path });

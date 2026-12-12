@@ -127,7 +127,11 @@ pub(super) async fn preview_port_probe(ctx: &SelfTestContext) -> StepOutcome {
 }
 
 /// Verdict for one listener probe against a discovery result.
-pub(super) fn port_outcome(port: u16, found: &crate::files::PortDiscovery, what: &str) -> StepOutcome {
+pub(super) fn port_outcome(
+    port: u16,
+    found: &crate::files::PortDiscovery,
+    what: &str,
+) -> StepOutcome {
     let text = format!("{what} on 127.0.0.1:{port}");
     if found.ports.contains(&port) {
         let hinted = if found.tier == crate::files::PortTier::ConnectProbe {

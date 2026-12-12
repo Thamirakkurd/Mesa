@@ -4,7 +4,12 @@ use super::*;
 
 impl Session {
     /// Respawn a quota-failed section once on the quota-fallback model.
-    pub(super) async fn try_section_fallback(&mut self, run_id: &str, section_id: &str, error: &str) -> bool {
+    pub(super) async fn try_section_fallback(
+        &mut self,
+        run_id: &str,
+        section_id: &str,
+        error: &str,
+    ) -> bool {
         if !pipeline::is_quota_error(error) {
             return false;
         }

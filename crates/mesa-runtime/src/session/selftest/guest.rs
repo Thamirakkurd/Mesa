@@ -228,7 +228,10 @@ pub(super) async fn proot_killpg_probe(launcher: &ShellLauncher, workspace: &Pat
 /// (b3) Twenty parallel guest `true` processes, sampled by the PPK
 /// `/proc` scanner while they run (peak descendant count is reported;
 /// the verdict rides the 20/20 exit codes).
-pub(super) async fn proot_parallel_probe(launcher: &ShellLauncher, workspace: &Path) -> StepOutcome {
+pub(super) async fn proot_parallel_probe(
+    launcher: &ShellLauncher,
+    workspace: &Path,
+) -> StepOutcome {
     let mut set = tokio::task::JoinSet::new();
     for _ in 0..20 {
         let launcher = launcher.clone();

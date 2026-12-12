@@ -26,9 +26,9 @@ mod tests;
 
 use notices::*;
 use server::*;
-use specs::*;
 pub use specs::builtin_tool_specs;
 pub(super) use specs::tool;
+use specs::*;
 
 /// MCP protocol revision implemented by the built-in tool set.
 pub const PROTOCOL_VERSION: &str = "2025-06-18";
@@ -129,8 +129,4 @@ pub struct PilotServer {
     /// Owning generation tag for left-Mesa attribution (`None` on the
     /// loopback bridge, whose harness turn consumes the untagged slot).
     gen_tag: Option<String>,
-}
-
-impl PilotServer {
-
 }

@@ -66,11 +66,10 @@ impl RishRunner for MockRunner {
         _cancel: &'a CancellationToken,
     ) -> RishFuture<'a> {
         Box::pin(async move {
-            self.stdin_calls.lock().expect("stdin calls").push((
-                cmd.to_owned(),
-                stdin,
-                timeout,
-            ));
+            self.stdin_calls
+                .lock()
+                .expect("stdin calls")
+                .push((cmd.to_owned(), stdin, timeout));
             Ok(RishOutput {
                 code: 0,
                 stdout: b"Success\npackage:com.thamir.mesa.dev\n".to_vec(),
@@ -403,8 +402,7 @@ impl RishRunner for OrderRunner {
     fn warm_up<'a>(
         &'a self,
         _cancel: &'a CancellationToken,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<u32, String>> + Send + 'a>>
-    {
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<u32, String>> + Send + 'a>> {
         Box::pin(async move {
             self.events.lock().expect("events").push("warm".to_owned());
             Ok(2000)

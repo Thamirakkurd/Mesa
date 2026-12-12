@@ -208,7 +208,12 @@ impl Session {
     /// JSON sections (see [`crate::sectioned::planner_prompt`]); a missing
     /// planner or an unusable reply falls back to the deterministic
     /// bullet split computed in `start_run`.
-    pub(super) async fn start_parallel_run(&mut self, prep: RunPrep, session_id: &str, prompt: &str) {
+    pub(super) async fn start_parallel_run(
+        &mut self,
+        prep: RunPrep,
+        session_id: &str,
+        prompt: &str,
+    ) {
         let RunPrep {
             run_id,
             settings,
@@ -1147,7 +1152,11 @@ impl Session {
     }
 
     /// Flip one section to running and return its updated wire row.
-    pub(super) fn mark_section_running(&mut self, run_id: &str, section_id: &str) -> Option<SectionSummary> {
+    pub(super) fn mark_section_running(
+        &mut self,
+        run_id: &str,
+        section_id: &str,
+    ) -> Option<SectionSummary> {
         let run = self.section.runs.get_mut(run_id)?;
         let row = run.sections.iter_mut().find(|row| row.id == section_id)?;
         row.status = SectionStatus::Running;

@@ -392,8 +392,7 @@ fn executor_preserves_bytes_and_chunks_large_writes() {
     // A symlink out of the project is refused for reads.
     #[cfg(unix)]
     {
-        std::os::unix::fs::symlink("/etc/hostname", project.join("notes/escape"))
-            .expect("link");
+        std::os::unix::fs::symlink("/etc/hostname", project.join("notes/escape")).expect("link");
         let escaped = execute_builtin(
             &call("read_file", json!({ "path": "notes/escape" })),
             &set,

@@ -129,7 +129,10 @@ pub(super) async fn pilot_command_text(
 }
 
 /// Background screenshot: non-empty staged JPEG (size + dimensions).
-pub(super) async fn pilot_screenshot(service: &PilotService, call: &crate::pilot::PilotCall) -> StepOutcome {
+pub(super) async fn pilot_screenshot(
+    service: &PilotService,
+    call: &crate::pilot::PilotCall,
+) -> StepOutcome {
     service.begin_capture().await;
     let guard = service.capture_guard();
     let shot = vision::capture_screenshot(service, call, None, None, None).await;
@@ -154,7 +157,10 @@ pub(super) async fn pilot_screenshot(service: &PilotService, call: &crate::pilot
 
 /// Bounded `uiautomator dump`: pass when a hierarchy (or parsed elements)
 /// comes back; the cached snapshot is refreshed for later pilot calls.
-pub(super) async fn pilot_ui_snapshot(service: &PilotService, call: &crate::pilot::PilotCall) -> StepOutcome {
+pub(super) async fn pilot_ui_snapshot(
+    service: &PilotService,
+    call: &crate::pilot::PilotCall,
+) -> StepOutcome {
     match service
         .run_with_timeout(call, ui_tree::UI_DUMP_COMMAND, Duration::from_secs(10))
         .await
@@ -180,7 +186,10 @@ pub(super) async fn pilot_ui_snapshot(service: &PilotService, call: &crate::pilo
 }
 
 /// Two-second burst at 2 fps through the screencap fallback/video path.
-pub(super) async fn pilot_burst(service: &PilotService, call: &crate::pilot::PilotCall) -> StepOutcome {
+pub(super) async fn pilot_burst(
+    service: &PilotService,
+    call: &crate::pilot::PilotCall,
+) -> StepOutcome {
     let params = burst::BurstParams {
         duration_sec: 2.0,
         fps: 2.0,
@@ -201,7 +210,10 @@ pub(super) async fn pilot_burst(service: &PilotService, call: &crate::pilot::Pil
 /// `watch_logs` for Mesa's own package: resolve PIDs in Rust, then read
 /// each PID's logcat (the 0-PID crash-buffer path is covered by unit
 /// tests in `pilot::apps`).
-pub(super) async fn pilot_watch_logs(service: &PilotService, call: &crate::pilot::PilotCall) -> StepOutcome {
+pub(super) async fn pilot_watch_logs(
+    service: &PilotService,
+    call: &crate::pilot::PilotCall,
+) -> StepOutcome {
     let package = service.app_id();
     let pidof = match apps::pidof_command(&package) {
         Ok(command) => command,

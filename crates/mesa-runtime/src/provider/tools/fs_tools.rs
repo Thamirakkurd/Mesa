@@ -71,7 +71,10 @@ pub(super) fn read_host_bytes(
 
 /// Decode host file bytes as UTF-8 text; binary content is a tool error the
 /// model can read and work around (the old lossy decode silently mangled it).
-pub(super) fn decode_host_text(call: &ParsedToolCall, bytes: Vec<u8>) -> Result<String, ToolResultData> {
+pub(super) fn decode_host_text(
+    call: &ParsedToolCall,
+    bytes: Vec<u8>,
+) -> Result<String, ToolResultData> {
     if bytes.contains(&0) {
         return Err(err(call, "file is binary or not valid UTF-8 text"));
     }
@@ -105,7 +108,10 @@ pub(super) fn tool_read_file(call: &ParsedToolCall, workspace: &ToolWorkspace) -
 /// Optional `start_line`/`end_line` window of `read_file` (1-based,
 /// inclusive, clamped to the file). No arguments returns the whole text;
 /// an inverted range is a tool error the model can correct.
-pub(super) fn slice_line_range(call: &ParsedToolCall, text: &str) -> Result<String, ToolResultData> {
+pub(super) fn slice_line_range(
+    call: &ParsedToolCall,
+    text: &str,
+) -> Result<String, ToolResultData> {
     let start_arg = call.arguments.get("start_line").and_then(Value::as_u64);
     let end_arg = call.arguments.get("end_line").and_then(Value::as_u64);
     if start_arg.is_none() && end_arg.is_none() {

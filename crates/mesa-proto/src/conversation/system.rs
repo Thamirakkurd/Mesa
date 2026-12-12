@@ -2,12 +2,12 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::frames::ProcHealth;
 use super::{
     AppearanceMode, CatalogSkill, ChatMessage, DevToolInfo, HarnessInfo, McpServerConfig,
     PermissionPrompt, ProjectSummary, ProviderInfo, RootfsProgress, SectionedRunSummary,
     SectionedSettings, SessionSummary, SkillSummary, TableRunSummary,
 };
+use crate::frames::ProcHealth;
 
 /// Lifecycle of the in-app APK self-updater.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
