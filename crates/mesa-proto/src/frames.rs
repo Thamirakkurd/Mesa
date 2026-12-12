@@ -11,11 +11,11 @@ use crate::conversation::{
     FileContent, FilesListing, GitHubDeviceFlow, GitHubRepo, GitOp, GitResult, HarnessId,
     HarnessLog, HarnessOp, LocalLlmStatus, McpServerConfig, McpTestResult, MessagePage,
     MessageUsage, Notice, PermissionDecision, PermissionPrompt, ProjectSummary, ProviderInfo,
-    QueuedItemSummary, QuotaSettings, RecentMediaItem, RestoreReport, RootfsProgress, SearchHit, SectionSummary,
-    SectionedRunSummary, SectionedSettings, SessionSummary, ShizukuStatus, SkillDetail,
-    SkillSummary, StreamDelta, StreamFinished, TableHandoff, TableRunSummary, TableSeatDelta,
-    TableStart, TableSynthesis, ThinkingLevel, TurnCheckpointSummary, TurnDiff, UpdateStatus,
-    UsageSummary,
+    QueuedItemSummary, QuotaSettings, RecentMediaItem, RestoreReport, RootfsProgress, SearchHit,
+    SectionSummary, SectionedRunSummary, SectionedSettings, SessionSummary, ShizukuStatus,
+    SkillDetail, SkillSummary, StreamDelta, StreamFinished, TableHandoff, TableRunSummary,
+    TableSeatDelta, TableStart, TableSynthesis, ThinkingLevel, TurnCheckpointSummary, TurnDiff,
+    UpdateStatus, UsageSummary,
 };
 
 /// A frame sent from the WASM/WebView client to the daemon.

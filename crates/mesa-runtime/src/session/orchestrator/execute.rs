@@ -1195,11 +1195,8 @@ pub(crate) const NOT_A_REPO: &str =
 
 /// True when `dir` holds anything besides Mesa's own hidden `.mesa` folder.
 fn has_project_files(dir: &std::path::Path) -> bool {
-    std::fs::read_dir(dir).is_ok_and(|entries| {
-        entries
-            .flatten()
-            .any(|entry| entry.file_name() != ".mesa")
-    })
+    std::fs::read_dir(dir)
+        .is_ok_and(|entries| entries.flatten().any(|entry| entry.file_name() != ".mesa"))
 }
 
 /// Hidden folder under the workspace used when a run has no project.

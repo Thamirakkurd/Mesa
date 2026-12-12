@@ -3,7 +3,6 @@
 //! Both CLIs run as native ARM64 binaries inside the Ubuntu PRoot guest. Mesa
 //! only relays their NDJSON deltas; it implements no tool loop of its own.
 
-
 use mesa_proto::{HarnessId, HarnessState};
 use tokio::sync::oneshot;
 

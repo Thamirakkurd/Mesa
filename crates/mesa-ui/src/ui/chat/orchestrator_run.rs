@@ -16,10 +16,10 @@ use mesa_proto::{
 use crate::bridge;
 use crate::chat::StreamingDoc;
 use crate::model::{ActiveStreamState, AppModel};
-use crate::ui::shell::overlay::Overlay;
 use crate::ui::chat::message::render_tail;
 use crate::ui::kit::icons::{Icon, IconName};
 use crate::ui::kit::pattern::Pattern;
+use crate::ui::shell::overlay::Overlay;
 
 /// Human label for a run status (`awaiting_approval` → `awaiting approval`).
 fn run_status_label(status: SectionedRunStatus) -> String {
@@ -430,7 +430,10 @@ mod tests {
             start_fix("This project isn't a Git repository yet. Making it one"),
             StartFix::MakeRepo
         );
-        assert_eq!(start_fix("The Linux shell is not ready yet"), StartFix::TryAgain);
+        assert_eq!(
+            start_fix("The Linux shell is not ready yet"),
+            StartFix::TryAgain
+        );
         assert_eq!(
             start_reason("**Orchestrator could not start.** Reason here."),
             "Reason here."
