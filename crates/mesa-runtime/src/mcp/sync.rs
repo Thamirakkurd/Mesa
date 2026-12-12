@@ -21,6 +21,14 @@ pub const ANTIGRAVITY_CONFIG_REL: &str = "root/.gemini/config/mcp_config.json";
 /// Claude Code CLI MCP config, relative to the Ubuntu rootfs.
 pub const CLAUDE_CONFIG_REL: &str = "root/.claude.json";
 
+/// Claude Code user settings, relative to the Ubuntu rootfs. Unlike
+/// `~/.claude.json` (MCP servers + app state), this is the file Claude Code
+/// reads `permissions.allow` rules from.
+pub const CLAUDE_SETTINGS_REL: &str = "root/.claude/settings.json";
+
+/// Server-wide Claude permission rule pre-approving every `mesa-pilot` tool.
+const CLAUDE_PILOT_RULE: &str = "mcp__mesa-pilot";
+
 /// DeepSeek `dsh` settings, relative to the Ubuntu rootfs. YAML is a JSON
 /// superset, so the JSON document written here parses as YAML in `dsh`.
 pub const DSH_CONFIG_REL: &str = "root/.dsh/settings.yaml";
@@ -107,14 +115,13 @@ pub fn sync_all(
         sync_target(&rootfs.join(CLAUDE_CONFIG_REL), &global, secrets)?,
         global.len(),
     );
-    // Claude Code rejects MCP tools it has not been told to allow. Write the
-    // first-party pilot tools into `permissions.allow` in the root config so
-    // Claude can actually call the bridge instead of replying "permission not
-    // granted". Existing user entries are preserved. This must happen before
-    // preserving project-specific config copies below, so every config gets
-    // the same allow rule.
-    let claude_config = rootfs.join(CLAUDE_CONFIG_REL);
-    if let Err(err) = allow_claude_pilot_tools(&claude_config) {
+    // Claude Code rejects MCP tools it has not been told to allow, and it
+    // only reads `permissions.allow` from `~/.claude/settings.json` (a rule
+    // in `~/.claude.json` is ignored). Pre-approve the first-party pilot
+    // server there so Claude can call the bridge instead of replying
+    // "permission not granted". Existing user entries are preserved.
+    let claude_settings = rootfs.join(CLAUDE_SETTINGS_REL);
+    if let Err(err) = allow_claude_pilot_tools(&claude_settings) {
         eprintln!("failed to add Claude pilot tool allow rule: {err}");
     }
     // `dsh` owns settings.yaml as YAML. A missing or JSON-shaped file
@@ -167,20 +174,17 @@ fn sync_target(
     Ok(1)
 }
 
-/// Add stable `mcp__mesa-pilot__*` rules to Claude's global permission allowlist.
+/// Add the `mcp__mesa-pilot` rule to Claude's user-settings allowlist.
 ///
-/// Only rules owned by Mesa are managed; unrelated allows and all other config
-/// keys stay untouched. This function is deliberately strict about replacing
-/// a corrupt `permissions` value: it returns an error rather than dropping a
-/// user's settings.
+/// A missing settings file is created. Only the rule owned by Mesa is
+/// managed; unrelated allows and all other keys stay untouched. This function
+/// is deliberately strict about a corrupt `permissions` value: it returns an
+/// error rather than dropping a user's settings.
 fn allow_claude_pilot_tools(path: &Path) -> Result<(), String> {
-    if !path.exists() {
-        return Ok(());
-    }
     let mut document = read_object(path)?;
     let object = document
         .as_object_mut()
-        .ok_or_else(|| "MCP config must be a JSON object".to_owned())?;
+        .ok_or_else(|| "Claude settings must be a JSON object".to_owned())?;
     let permissions = object
         .entry("permissions".to_owned())
         .or_insert_with(|| Value::Object(Map::new()));
@@ -193,13 +197,13 @@ fn allow_claude_pilot_tools(path: &Path) -> Result<(), String> {
     let allow_array = allow
         .as_array_mut()
         .ok_or_else(|| "Claude permissions.allow must be a JSON array".to_owned())?;
-    let managed_rule = "mcp__mesa-pilot__*";
-    if !allow_array
+    if allow_array
         .iter()
-        .any(|v| v.as_str() == Some(managed_rule) || v.as_str() == Some("mcp__mesa-pilot"))
+        .any(|rule| rule.as_str() == Some(CLAUDE_PILOT_RULE))
     {
-        allow_array.push(Value::String(managed_rule.to_owned()));
+        return Ok(());
     }
+    allow_array.push(Value::String(CLAUDE_PILOT_RULE.to_owned()));
     write_json_atomic(path, &document)
 }
 
@@ -644,10 +648,10 @@ mod tests {
         );
         assert_eq!(claude["theme"], "dark");
         assert_eq!(claude["customKey"], 7);
-        assert_eq!(
-            claude["permissions"]["allow"],
-            json!(["mcp__mesa-pilot__*"])
-        );
+        // Permission rules belong in settings.json, never in `.claude.json`.
+        assert!(claude.get("permissions").is_none());
+        let settings = read(&rootfs.join("root/.claude/settings.json"));
+        assert_eq!(settings["permissions"]["allow"], json!(["mcp__mesa-pilot"]));
         assert_eq!(claude["mcpServers"]["manual"]["command"], "/usr/bin/manual");
         assert_eq!(
             claude["mcpServers"]["mesa-global"]["env"]["LOG_LEVEL"],
@@ -797,39 +801,48 @@ mod tests {
     fn malformed_permissions_do_not_block_mcp_sync() {
         let temp = tempfile::tempdir().expect("tempdir");
         let (rootfs, workspace) = roots(temp.path());
-        let claude_path = rootfs.join("root/.claude.json");
-        fs::create_dir_all(claude_path.parent().expect("parent")).expect("root dir");
-        fs::write(
-            &claude_path,
-            r#"{"permissions":"bad","custom":true,"mcpServers":{}}"#,
-        )
-        .expect("config");
+        let settings_path = rootfs.join("root/.claude/settings.json");
+        write(
+            &settings_path,
+            json!({"permissions": "bad", "custom": true}),
+        );
         let server = stdio_server("mesa-global", None);
         sync_all(&rootfs, &workspace, None, &[server], &HashMap::new()).expect("sync");
-        let value: Value =
-            serde_json::from_str(&fs::read_to_string(&claude_path).expect("config")).expect("json");
-        assert_eq!(value["permissions"], json!("bad"));
-        assert_eq!(value["custom"], json!(true));
-        assert!(value["mcpServers"]["mesa-global"].is_object());
+        let settings = read(&settings_path);
+        assert_eq!(settings["permissions"], json!("bad"));
+        assert_eq!(settings["custom"], json!(true));
+        let claude = read(&rootfs.join("root/.claude.json"));
+        assert!(claude["mcpServers"]["mesa-global"].is_object());
     }
 
     #[test]
     fn allow_rule_is_added_once_and_existing_rules_survive() {
         let temp = tempfile::tempdir().expect("tempdir");
         let (rootfs, workspace) = roots(temp.path());
-        let claude_path = rootfs.join("root/.claude.json");
-        fs::create_dir_all(claude_path.parent().expect("parent")).expect("root dir");
-        fs::write(
-            &claude_path,
-            r#"{"permissions":{"allow":["Bash","mcp__mesa-pilot__*","Read"]},"mcpServers":{}}"#,
-        )
-        .expect("config");
+        let settings_path = rootfs.join("root/.claude/settings.json");
+        write(
+            &settings_path,
+            json!({"model": "opus", "permissions": {"allow": ["Bash", "Read"]}}),
+        );
         sync_all(&rootfs, &workspace, None, &[], &HashMap::new()).expect("sync");
-        let value: Value =
-            serde_json::from_str(&fs::read_to_string(&claude_path).expect("config")).expect("json");
+        sync_all(&rootfs, &workspace, None, &[], &HashMap::new()).expect("resync");
+        let settings = read(&settings_path);
+        assert_eq!(settings["model"], "opus");
         assert_eq!(
-            value["permissions"]["allow"],
-            json!(["Bash", "mcp__mesa-pilot__*", "Read"])
+            settings["permissions"]["allow"],
+            json!(["Bash", "Read", "mcp__mesa-pilot"])
+        );
+    }
+
+    #[test]
+    fn allow_rule_creates_missing_claude_settings() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let (rootfs, workspace) = roots(temp.path());
+        sync_all(&rootfs, &workspace, None, &[], &HashMap::new()).expect("sync");
+        let settings = read(&rootfs.join("root/.claude/settings.json"));
+        assert_eq!(
+            settings,
+            json!({"permissions": {"allow": ["mcp__mesa-pilot"]}})
         );
     }
 

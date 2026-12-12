@@ -100,6 +100,14 @@ struct RunPrep {
     specs: Vec<sectioned::SectionSpec>,
 }
 
+/// Environment checks every orchestrator run must pass before planning.
+struct RunPreflight {
+    launcher: crate::shell::ShellLauncher,
+    specs: Vec<sectioned::SectionSpec>,
+    git: GitContext,
+    repo_dir: PathBuf,
+}
+
 impl Session {
     /// Dispatch sectioned-run control bodies.
     pub(super) async fn on_section_command(&mut self, body: ClientBody) {
@@ -191,39 +199,26 @@ impl Session {
                 .await;
             return;
         }
-        if !self.section.settings.enabled {
-            self.emit_notice(
-                "sections",
-                false,
-                "Sections is off — enable it in Sectioned Mode or the composer pill",
-            )
-            .await;
-            return;
-        }
-        let launcher = self.shared.launcher();
-        let project = self.active_project_dir().await;
-        let (Some(launcher), Some(project)) = (launcher, project) else {
-            self.emit_notice("sections", false, "Shell launcher or project unavailable")
-                .await;
-            return;
+        let preflight = match self.run_preflight(prompt, section_count).await {
+            Ok(preflight) => preflight,
+            Err(reason) => {
+                self.fail_run_inline(session_id, prompt, reason).await;
+                return;
+            }
         };
-        let specs = sectioned::split_sections(prompt, section_count);
-        if specs.is_empty() {
-            self.emit_notice("sections", false, "Nothing to split into sections")
-                .await;
-            return;
-        }
+        let RunPreflight {
+            launcher,
+            specs,
+            git,
+            repo_dir,
+        } = preflight;
         let settings = self.section.settings.clone();
-        let git = GitContext::new(launcher.clone(), self.shared.workspace_root());
-        let repo_dir = git.workspace().join(&project);
-        if !repo_dir.join(".git").is_dir() {
-            self.emit_notice("sections", false, "Active project is not a Git repo")
-                .await;
-            return;
-        }
         let run_id = new_id("run");
         // Read-only runs never merge, so no pre-merge checkpoint either.
         if !settings.read_only && !self.save_merge_ref(&git, &repo_dir, &run_id).await {
+            let reason = "Could not snapshot the target branch — make sure the project has \
+                          at least one commit (or turn on Read-only), then resend.";
+            self.fail_run_inline(session_id, prompt, reason).await;
             return;
         }
         let active = pipeline::ModelRef::new(provider_id, &selected_harness_model(model_id, ""));
@@ -253,6 +248,60 @@ impl Session {
             specs,
         };
         self.start_parallel_run(prep, session_id, prompt).await;
+    }
+
+    /// Check Orchestrator is on and the active project is a usable Git
+    /// checkout; the error is a user-facing reason shown in the chat.
+    async fn run_preflight(
+        &self,
+        prompt: &str,
+        section_count: u32,
+    ) -> Result<RunPreflight, &'static str> {
+        if !self.section.settings.enabled {
+            return Err("Orchestrator is off — pick Orchestrator in the run-mode menu.");
+        }
+        let Some(launcher) = self.shared.launcher() else {
+            return Err("The Linux shell is not ready yet — wait for it to start, then resend.");
+        };
+        let Some(project) = self.active_project_dir().await else {
+            return Err("Orchestrator runs inside a project — open a Git project from the \
+                        drawer (General has no repository), then resend.");
+        };
+        let specs = sectioned::split_sections(prompt, section_count);
+        if specs.is_empty() {
+            return Err("Nothing to split into sections — write a task first.");
+        }
+        let git = GitContext::new(launcher.clone(), self.shared.workspace_root());
+        let repo_dir = git.workspace().join(&project);
+        if !repo_dir.join(".git").is_dir() {
+            return Err("The active project is not a Git repository — run `git init` in \
+                        it (or clone a repo) so Orchestrator can use worktrees, then resend.");
+        }
+        Ok(RunPreflight {
+            launcher,
+            specs,
+            git,
+            repo_dir,
+        })
+    }
+
+    /// Show a run that could not start inline in the chat: the prompt plus
+    /// a failed card naming the reason, persisted like any other run. A
+    /// send — especially the first one, which just created the chat —
+    /// never lands in an empty conversation with only a transient notice.
+    async fn fail_run_inline(&self, session_id: &str, prompt: &str, reason: &str) {
+        let run = SectionedRunSummary {
+            id: new_id("run"),
+            session_id: session_id.to_owned(),
+            prompt: prompt.to_owned(),
+            status: SectionedRunStatus::Failed,
+            sections: Vec::new(),
+            merged_output: format!("**Orchestrator could not start.** {reason}"),
+            created_at_ms: now_ms(),
+        };
+        self.conv(ConvCmd::UpsertSectionedRun { run: run.clone() });
+        self.emit_run(&run).await;
+        self.emit_notice("sections", false, reason).await;
     }
 
     /// Persist and spawn the parallel-blind-worktree (Sectioned) pipeline.
@@ -932,14 +981,8 @@ impl Session {
             worktree::save_pre_merge_checkpoint(&ctx, &path, &id)
         })
         .await;
-        match saved {
-            Ok(Ok(_)) => true,
-            _ => {
-                self.emit_notice("sections", false, "Could not snapshot the target branch")
-                    .await;
-                false
-            }
-        }
+        // The caller reports a failure inline in the chat.
+        matches!(saved, Ok(Ok(_)))
     }
 
     /// Approve a paused plan: flip to Running and create worktrees + waves.

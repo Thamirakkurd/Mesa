@@ -240,12 +240,19 @@ fn app_patch_variants_round_trip() {
         session: Some(session.clone()),
         messages: vec![message],
         has_more: true,
+        sectioned_runs: vec![SectionedRunSummary {
+            id: "run-1".to_owned(),
+            session_id: "ses-1".to_owned(),
+            status: SectionedRunStatus::Failed,
+            ..SectionedRunSummary::default()
+        }],
     }));
     roundtrip_daemon(DaemonBody::AppPatch(AppPatch::ActiveSession {
         active_session_id: None,
         session: None,
         messages: Vec::new(),
         has_more: false,
+        sectioned_runs: Vec::new(),
     }));
     roundtrip_daemon(DaemonBody::AppPatch(AppPatch::ProjectSwitched {
         project: Some(project.clone()),

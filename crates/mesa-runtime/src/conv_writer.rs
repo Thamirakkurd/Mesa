@@ -94,6 +94,11 @@ pub enum ConvCmd {
         session_id: String,
         reply: oneshot::Sender<Result<MessagePageData, StoreError>>,
     },
+    /// Recent Orchestrator runs of one session, for `AppPatch::ActiveSession`.
+    LoadSessionRuns {
+        session_id: String,
+        reply: oneshot::Sender<Result<Vec<SectionedRunSummary>, StoreError>>,
+    },
     /// Sessions of one project (`None` = General), newest first, for
     /// `AppPatch::ProjectSwitched`.
     LoadProjectSessions {
@@ -619,6 +624,10 @@ fn handle_conv_load<S: ConversationStore>(store: &mut S, cmd: ConvCmd) {
         ConvCmd::LoadSessionReplay { session_id, reply } => {
             let result = store.latest_messages(&session_id, APP_MESSAGE_LIMIT);
             reply_with("session replay load", result, reply);
+        }
+        ConvCmd::LoadSessionRuns { session_id, reply } => {
+            let result = store.list_sectioned_runs(&session_id);
+            reply_with("session runs load", result, reply);
         }
         ConvCmd::LoadProjectSessions { project_id, reply } => {
             let result = store

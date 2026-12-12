@@ -8,7 +8,7 @@ use mesa_core::{new_id, now_ms, AppData, MessagePageData, ProviderConfig};
 use mesa_proto::{
     is_chat_provider, is_known_provider, AppPatch, AppSnapshot, AppearanceMode, ChatMessage,
     ClientBody, DaemonBody, MessagePage, MessageStatus, Notice, ProviderInfo, QuotaSettings,
-    SessionSummary, ThinkingLevel,
+    SectionedRunSummary, SessionSummary, ThinkingLevel,
 };
 use tokio::sync::oneshot;
 
@@ -134,6 +134,20 @@ impl Session {
         Some(page)
     }
 
+    /// Recent Orchestrator runs of one session (empty on a read failure, so
+    /// a switch still lands in the conversation).
+    async fn load_session_runs(&self, session_id: &str) -> Vec<SectionedRunSummary> {
+        let (reply, receiver) = oneshot::channel();
+        self.conv(ConvCmd::LoadSessionRuns {
+            session_id: session_id.to_owned(),
+            reply,
+        });
+        match receiver.await {
+            Ok(Ok(runs)) => runs,
+            _ => Vec::new(),
+        }
+    }
+
     /// Publish the active-session switch (row + replay page + queue/chips)
     /// without a full snapshot. Falls back to a snapshot when the targeted
     /// reads fail or the active row vanished mid-switch.
@@ -142,7 +156,7 @@ impl Session {
             self.send_app_snapshot().await;
             return;
         };
-        let (session, messages, has_more) = match &active {
+        let (session, messages, has_more, sectioned_runs) = match &active {
             Some(id) => {
                 let Some(row) = self.get_session(id).await else {
                     self.send_app_snapshot().await;
@@ -152,15 +166,17 @@ impl Session {
                     self.send_app_snapshot().await;
                     return;
                 };
-                (Some(row), page.messages, page.has_more)
+                let runs = self.load_session_runs(id).await;
+                (Some(row), page.messages, page.has_more, runs)
             }
-            None => (None, Vec::new(), false),
+            None => (None, Vec::new(), false, Vec::new()),
         };
         self.emit_patch(AppPatch::ActiveSession {
             active_session_id: active.clone(),
             session,
             messages,
             has_more,
+            sectioned_runs,
         })
         .await;
         if let Some(id) = active.as_deref() {

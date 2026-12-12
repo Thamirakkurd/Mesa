@@ -736,12 +736,15 @@ pub enum DaemonBody {
 pub enum AppPatch {
     /// The active session changed (select/create/fork/delete). Carries the
     /// adopted session row (when one is active) plus its replay page, which
-    /// is all the UI needs to land in the conversation.
+    /// is all the UI needs to land in the conversation, including the
+    /// session's Orchestrator runs (rendered inline in the chat).
     ActiveSession {
         active_session_id: Option<String>,
         session: Option<SessionSummary>,
         messages: Vec<ChatMessage>,
         has_more: bool,
+        #[serde(default)]
+        sectioned_runs: Vec<SectionedRunSummary>,
     },
     /// The active project switched (General when `None`). `sessions` holds
     /// only the newly active project's rows; the UI merges them over the

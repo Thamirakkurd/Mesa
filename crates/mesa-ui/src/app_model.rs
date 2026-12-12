@@ -1041,7 +1041,11 @@ impl AppModel {
                 session,
                 messages,
                 has_more,
-            } => self.apply_active_session_patch(active_session_id, session, messages, has_more),
+                sectioned_runs,
+            } => {
+                self.sectioned_runs = sectioned_runs;
+                self.apply_active_session_patch(active_session_id, session, messages, has_more);
+            }
             AppPatch::ProjectSwitched {
                 project,
                 active_project_id,
@@ -1883,7 +1887,8 @@ mod tests {
     #[test]
     fn app_patch_settings_provider_and_sessions_apply() {
         use mesa_proto::{
-            AppPatch, ProviderConfig, ProviderInfo, SessionSummary, SkillSummary, ThinkingLevel,
+            AppPatch, ProviderConfig, ProviderInfo, SectionedRunSummary, SessionSummary,
+            SkillSummary, ThinkingLevel,
         };
 
         let mut model = AppModel::default();
@@ -1918,9 +1923,17 @@ mod tests {
             session: Some(session.clone()),
             messages: Vec::new(),
             has_more: false,
+            sectioned_runs: vec![SectionedRunSummary {
+                id: "run-1".to_owned(),
+                session_id: "s1".to_owned(),
+                ..SectionedRunSummary::default()
+            }],
         });
         assert_eq!(model.active_session_id.as_deref(), Some("s1"));
         assert_eq!(model.sessions.len(), 1);
+        // A session switch replaces the inline Orchestrator runs too.
+        assert_eq!(model.sectioned_runs.len(), 1);
+        assert_eq!(model.sectioned_runs[0].session_id, "s1");
         let mut renamed = session.clone();
         renamed.title = "Renamed".to_owned();
         model.apply_patch(AppPatch::SessionUpdated(renamed));
