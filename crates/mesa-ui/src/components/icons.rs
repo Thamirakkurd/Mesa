@@ -66,10 +66,8 @@ const ARROW_DOWN: &str = r#"<path d="M12 5v14M6 13l6 6 6-6"/>"#;
 const ARROW_LEFT: &str = r#"<path d="M19 12H5M11 6l-6 6 6 6"/>"#;
 const ARROW_RIGHT: &str = r#"<path d="M5 12h14M13 6l6 6-6 6"/>"#;
 const STOP: &str = r#"<rect x="7" y="7" width="10" height="10" rx="2" fill="currentColor"/>"#;
-const EDIT: &str =
-    r#"<path d="M12 5H6a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-6"/><path d="M18.5 3.5a2.1 2.1 0 0 1 3 3L12 16l-4 1 1-4 9.5-9.5z"/>"#;
-const MORE: &str =
-    r#"<g fill="currentColor" stroke="none"><circle cx="5" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/></g>"#;
+const EDIT: &str = r#"<path d="M12 5H6a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-6"/><path d="M18.5 3.5a2.1 2.1 0 0 1 3 3L12 16l-4 1 1-4 9.5-9.5z"/>"#;
+const MORE: &str = r#"<g fill="currentColor" stroke="none"><circle cx="5" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/></g>"#;
 const CLOSE: &str = r#"<path d="M6 6l12 12M18 6L6 18"/>"#;
 const CHECK: &str = r#"<path d="M5 12.5l4.5 4.5L19 7.5"/>"#;
 const CHEVRON_RIGHT: &str = r#"<path d="M9 6l6 6-6 6"/>"#;
@@ -78,16 +76,12 @@ const CHEVRON_UP: &str = r#"<path d="M6 15l6-6 6 6"/>"#;
 const BACK: &str = r#"<path d="M15 6l-6 6 6 6"/>"#;
 const SEARCH: &str = r#"<circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.2-4.2"/>"#;
 const FILTER: &str = r#"<path d="M4 6h16M7 12h10M10 18h4"/>"#;
-const COPY: &str =
-    r#"<rect x="9" y="9" width="11" height="11" rx="2.5"/><path d="M5 15V6.5A2.5 2.5 0 0 1 7.5 4H15"/>"#;
+const COPY: &str = r#"<rect x="9" y="9" width="11" height="11" rx="2.5"/><path d="M5 15V6.5A2.5 2.5 0 0 1 7.5 4H15"/>"#;
 const SHARE: &str =
     r#"<path d="M12 15V4M7.5 8.5L12 4l4.5 4.5M5 13v5a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-5"/>"#;
-const SPEAKER: &str =
-    r#"<path d="M4 10v4h3.5L12 18V6L7.5 10H4z"/><path d="M15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11"/>"#;
-const THUMB_UP: &str =
-    r#"<path d="M7 11v9H4v-9h3zM7 11l4-7a2 2 0 0 1 2 2v4h5.2a2 2 0 0 1 2 2.3l-1 6a2 2 0 0 1-2 1.7H7"/>"#;
-const THUMB_DOWN: &str =
-    r#"<path d="M7 13V4H4v9h3zM7 13l4 7a2 2 0 0 0 2-2v-4h5.2a2 2 0 0 0 2-2.3l-1-6A2 2 0 0 0 17.2 4H7"/>"#;
+const SPEAKER: &str = r#"<path d="M4 10v4h3.5L12 18V6L7.5 10H4z"/><path d="M15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11"/>"#;
+const THUMB_UP: &str = r#"<path d="M7 11v9H4v-9h3zM7 11l4-7a2 2 0 0 1 2 2v4h5.2a2 2 0 0 1 2 2.3l-1 6a2 2 0 0 1-2 1.7H7"/>"#;
+const THUMB_DOWN: &str = r#"<path d="M7 13V4H4v9h3zM7 13l4 7a2 2 0 0 0 2-2v-4h5.2a2 2 0 0 0 2-2.3l-1-6A2 2 0 0 0 17.2 4H7"/>"#;
 const RETRY: &str = r#"<path d="M20 12a8 8 0 1 1-2.6-5.9M20 4v4.5h-4.5"/>"#;
 const TERMINAL: &str =
     r#"<rect x="3" y="4.5" width="18" height="15" rx="3"/><path d="M7.5 10l3 2.5-3 2.5M13 15h4"/>"#;
@@ -97,17 +91,12 @@ const FILE: &str =
 const FOLDER: &str =
     r#"<path d="M3 7a2 2 0 0 1 2-2h4l2 2.5h8a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z"/>"#;
 const CODE: &str = r#"<path d="M8.5 8l-4 4 4 4M15.5 8l4 4-4 4M13.5 6l-3 12"/>"#;
-const GIT_MERGE: &str =
-    r#"<circle cx="6" cy="6" r="2.2"/><circle cx="6" cy="18" r="2.2"/><circle cx="18" cy="12" r="2.2"/><path d="M6 8.2v7.6M8.2 6C14 6 18 7 18 9.8"/>"#;
+const GIT_MERGE: &str = r#"<circle cx="6" cy="6" r="2.2"/><circle cx="6" cy="18" r="2.2"/><circle cx="18" cy="12" r="2.2"/><path d="M6 8.2v7.6M8.2 6C14 6 18 7 18 9.8"/>"#;
 const SPINNER: &str = r#"<path d="M12 3a9 9 0 1 0 9 9"/>"#;
-const CHAT: &str =
-    r#"<path d="M5 5h14a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-6l-4.5 3.5V17H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z"/>"#;
-const SETTINGS: &str =
-    r#"<path d="M4 7h8M18 7h2M4 17h2M12 17h8"/><circle cx="15" cy="7" r="2.3"/><circle cx="9" cy="17" r="2.3"/>"#;
-const TRASH: &str =
-    r#"<path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4.5h6V7"/>"#;
-const PAPERCLIP: &str =
-    r#"<path d="M20 11.5l-8 8a5 5 0 0 1-7-7l8.5-8.5a3.3 3.3 0 0 1 4.7 4.7L10 17.2a1.7 1.7 0 0 1-2.4-2.4l7.6-7.6"/>"#;
+const CHAT: &str = r#"<path d="M5 5h14a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-6l-4.5 3.5V17H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z"/>"#;
+const SETTINGS: &str = r#"<path d="M4 7h8M18 7h2M4 17h2M12 17h8"/><circle cx="15" cy="7" r="2.3"/><circle cx="9" cy="17" r="2.3"/>"#;
+const TRASH: &str = r#"<path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4.5h6V7"/>"#;
+const PAPERCLIP: &str = r#"<path d="M20 11.5l-8 8a5 5 0 0 1-7-7l8.5-8.5a3.3 3.3 0 0 1 4.7 4.7L10 17.2a1.7 1.7 0 0 1-2.4-2.4l7.6-7.6"/>"#;
 
 impl IconName {
     /// The shapes inside the shared `<svg>` wrapper.
@@ -227,7 +216,11 @@ mod tests {
             assert_eq!(markup.matches("<svg").count(), 1, "{name:?}");
             assert!(markup.contains("width=\"20\""), "{name:?}");
             assert!(name.body().len() > 10, "{name:?} has no shapes");
-            assert_eq!(markup.matches('<').count(), markup.matches('>').count(), "{name:?}");
+            assert_eq!(
+                markup.matches('<').count(),
+                markup.matches('>').count(),
+                "{name:?}"
+            );
         }
     }
 
