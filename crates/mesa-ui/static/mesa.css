@@ -3933,3 +3933,234 @@ html[data-ime="open"] .tabbar {
 
 /* A hidden permission pill from the old design is gone. */
 
+
+/* ---- kit parts: field labels, soft groups, rows (phase 21) ----------------- */
+.kit-label {
+  padding: 20px 16px 8px;
+  color: var(--muted);
+  font: var(--t-sub);
+}
+
+.kit-group {
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--r-card);
+  background: var(--surface-2);
+  overflow: hidden;
+}
+
+.kit-note {
+  margin: 6px 16px 0;
+  color: var(--muted);
+  font: var(--t-micro);
+}
+
+.kit-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 52px;
+  padding: 8px 16px;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font: var(--t-body);
+  text-align: left;
+}
+
+button.kit-row:active {
+  background: var(--surface-3);
+}
+
+.kit-row.danger {
+  color: var(--danger);
+}
+
+.kit-row.dim {
+  opacity: 0.45;
+}
+
+.kit-row-icon {
+  display: inline-flex;
+  flex: 0 0 auto;
+  color: var(--muted);
+}
+
+.kit-row-text {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.kit-row-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kit-row-sub {
+  color: var(--muted);
+  font: var(--t-sub);
+}
+
+.kit-row-value {
+  flex: 0 1 auto;
+  max-width: 45%;
+  overflow: hidden;
+  color: var(--muted);
+  font: var(--t-sub);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kit-row-end {
+  display: inline-flex;
+  flex: 0 0 auto;
+  color: var(--faint);
+}
+
+.kit-row-end.check {
+  color: var(--accent);
+}
+
+.kit-switch {
+  position: relative;
+  flex: 0 0 auto;
+  width: 44px;
+  height: 26px;
+  border-radius: 13px;
+  background: var(--surface-3);
+  transition: background 0.15s ease;
+}
+
+.kit-switch.on {
+  background: var(--accent);
+}
+
+.kit-switch-knob {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: #fff;
+  transition: transform 0.15s ease;
+}
+
+.kit-switch.on .kit-switch-knob {
+  transform: translateX(18px);
+}
+
+.kit-step {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 4px;
+}
+
+.kit-step-btn {
+  width: 30px;
+  height: 30px;
+  border: 0;
+  border-radius: 50%;
+  background: var(--surface-3);
+  color: var(--text);
+  font-size: 18px;
+  line-height: 1;
+}
+
+.kit-step-btn:disabled {
+  opacity: 0.35;
+}
+
+.kit-step-value {
+  min-width: 24px;
+  text-align: center;
+  font: var(--t-body);
+}
+
+.kit-seg {
+  display: flex;
+  gap: 2px;
+  padding: 3px;
+  border-radius: var(--r-pill);
+  background: var(--surface-2);
+}
+
+.kit-seg-btn {
+  flex: 1 1 0;
+  min-height: 34px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--r-pill);
+  background: transparent;
+  color: var(--muted);
+  font: var(--t-sub);
+  font-weight: 600;
+}
+
+.kit-seg-btn.on {
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
+}
+
+.kit-dots {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 6px;
+}
+
+.kit-dot {
+  width: 10px;
+  height: 10px;
+  padding: 0;
+  border: 1.5px solid var(--faint);
+  border-radius: 50%;
+  background: transparent;
+}
+
+.kit-dot.on {
+  border-color: var(--text);
+  background: var(--text);
+}
+
+.sheet-confirm.solid {
+  background: var(--primary-btn);
+  color: var(--primary-btn-text);
+  border-radius: 50%;
+}
+
+.kit-page {
+  display: flex;
+  flex-direction: column;
+  padding-bottom: 8px;
+}
+
+.kit-pad {
+  padding: 0 16px;
+}
+
+.kit-spacer {
+  height: 14px;
+}
+
+.kit-note.warn {
+  color: var(--danger);
+}
+
+.kit-row.static {
+  min-height: 56px;
+}
+
+.orch-head.static {
+  pointer-events: none;
+}
+
+.msg-meta .pill-btn[disabled] {
+  opacity: 0.4;
+}

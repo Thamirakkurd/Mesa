@@ -5,6 +5,7 @@
 //! [`crate::ui::kit::sheet`], so a style change lands everywhere at once.
 
 pub mod icons;
+pub mod parts;
 pub mod sheet;
 
 use dioxus::prelude::*;
@@ -242,10 +243,7 @@ fn toast_scope(scope: &str) -> bool {
 
 /// Whether the sheet for this scope is open and already prints the notice.
 fn shown_inline(scope: &str, overlay: Overlay) -> bool {
-    matches!(
-        (scope, overlay),
-        ("table", Overlay::Table) | ("sections", Overlay::Sections)
-    )
+    matches!((scope, overlay), ("table" | "sections", Overlay::ModelPicker))
 }
 
 /// Routes `AppModel.notice` to a toast. Success notices fade after
@@ -306,9 +304,9 @@ mod tests {
 
     #[test]
     fn open_sheets_keep_their_own_inline_notice() {
-        assert!(shown_inline("table", Overlay::Table));
-        assert!(shown_inline("sections", Overlay::Sections));
+        assert!(shown_inline("table", Overlay::ModelPicker));
+        assert!(shown_inline("sections", Overlay::ModelPicker));
         assert!(!shown_inline("table", Overlay::None));
-        assert!(!shown_inline("composer", Overlay::Table));
+        assert!(!shown_inline("composer", Overlay::ModelPicker));
     }
 }

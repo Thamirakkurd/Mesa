@@ -5,7 +5,8 @@
 //! parallel sections) with its live Markdown output. Running steps read
 //! their tail from the stream signal (sections stream as ordinary
 //! `StreamDelta`s keyed by section id); settled steps render their
-//! persisted output. The Orchestrator sheet keeps the full controls.
+//! persisted output. Plan approval, step edits and merge-conflict controls
+//! live on the card itself; the model picker holds only the settings.
 
 use dioxus::prelude::*;
 use mesa_proto::{
@@ -17,7 +18,6 @@ use crate::chat::StreamingDoc;
 use crate::model::ActiveStreamState;
 use crate::ui::chat::message::render_tail;
 use crate::ui::kit::icons::{Icon, IconName};
-use crate::ui::shell::overlay::Overlay;
 
 /// Human label for a run status (`awaiting_approval` → `awaiting approval`).
 fn run_status_label(status: SectionedRunStatus) -> String {
@@ -26,11 +26,7 @@ fn run_status_label(status: SectionedRunStatus) -> String {
 
 /// One Orchestrator run as a prompt bubble plus a step-by-step card.
 #[component]
-pub fn OrchestratorRunRow(
-    run: SectionedRunSummary,
-    stream: Signal<ActiveStreamState>,
-    mut overlay: Signal<Overlay>,
-) -> Element {
+pub fn OrchestratorRunRow(run: SectionedRunSummary, stream: Signal<ActiveStreamState>) -> Element {
     let done = run
         .sections
         .iter()
@@ -42,6 +38,7 @@ pub fn OrchestratorRunRow(
     let dom_id = format!("run-{}", run.id);
     let merged = run.merged_output.clone();
     let waiting = total == 0 && run.status == SectionedRunStatus::Running;
+    let awaiting = run.status == SectionedRunStatus::AwaitingApproval;
     let steps: Vec<(String, bool, SectionSummary)> = run
         .sections
         .iter()
@@ -56,26 +53,29 @@ pub fn OrchestratorRunRow(
         }
         div { class: "msg-row assistant",
             div { class: "msg-assistant orch-run",
-                button {
-                    class: "step-line orch-head",
-                    r#type: "button",
-                    onclick: move |_| overlay.set(Overlay::Sections),
+                div { class: "step-line orch-head static",
                     span { class: "step-glyph", Icon { name: IconName::Layers, size: 16 } }
                     span { class: "step-text", "Orchestrator · {done}/{total} steps · {status}" }
-                    Icon { name: IconName::ChevronRight, size: 14 }
                 }
                 if waiting {
                     span { class: "caret" }
                 }
                 for (id, is_last, section) in steps {
-                    OrchestratorStep { key: "{id}", section, stream, is_last }
+                    OrchestratorStep {
+                        key: "{id}",
+                        run_id: run.id.clone(),
+                        section,
+                        stream,
+                        is_last,
+                        awaiting,
+                    }
                 }
                 if !merged.is_empty() {
                     div { class: "md orch-merged",
                         {markdown_view(settled_doc(&merged), false)}
                     }
                 }
-                RunActions { run_id: run.id.clone(), status: run.status, overlay }
+                RunActions { run_id: run.id.clone(), status: run.status }
             }
         }
     }
@@ -87,9 +87,11 @@ pub fn OrchestratorRunRow(
 /// steps collapse to their header so long runs stay readable.
 #[component]
 fn OrchestratorStep(
+    run_id: String,
     section: SectionSummary,
     stream: Signal<ActiveStreamState>,
     is_last: bool,
+    awaiting: bool,
 ) -> Element {
     let running = section.status == SectionStatus::Running;
     // Only running steps subscribe to the stream signal, so settled steps
@@ -130,13 +132,14 @@ fn OrchestratorStep(
                     span { class: "caret" }
                 }
             }
+            StepActions { run_id, section, awaiting }
         }
     }
 }
 
-/// Approve / Cancel / Details controls under a run.
+/// Approve and Cancel controls under a run.
 #[component]
-fn RunActions(run_id: String, status: SectionedRunStatus, mut overlay: Signal<Overlay>) -> Element {
+fn RunActions(run_id: String, status: SectionedRunStatus) -> Element {
     let awaiting = status == SectionedRunStatus::AwaitingApproval;
     let cancellable = matches!(
         status,
@@ -165,12 +168,107 @@ fn RunActions(run_id: String, status: SectionedRunStatus, mut overlay: Signal<Ov
                     "Cancel"
                 }
             }
-            button {
-                class: "pill-btn ghost",
-                r#type: "button",
-                onclick: move |_| overlay.set(Overlay::Sections),
-                "Details"
+        }
+    }
+}
+
+/// Edit or drop a step while the plan awaits approval, and resolve a
+/// merge conflict once a step fails on one.
+#[component]
+fn StepActions(run_id: String, section: SectionSummary, awaiting: bool) -> Element {
+    let mut editing = use_signal(|| false);
+    let mut draft = use_signal(|| section.title.clone());
+    let conflict =
+        section.status == SectionStatus::Failed && section.error.starts_with("merge conflict");
+    if !awaiting && !conflict {
+        return rsx! {};
+    }
+    let section_id = section.id.clone();
+    let edit_run = run_id.clone();
+    let edit_section = section_id.clone();
+    let drop_run = run_id.clone();
+    let drop_section = section_id.clone();
+    rsx! {
+        if awaiting {
+            if editing() {
+                input {
+                    class: "text-input",
+                    r#type: "text",
+                    value: "{draft}",
+                    oninput: move |event| draft.set(event.value()),
+                }
             }
+            div { class: "msg-meta",
+                if editing() {
+                    button {
+                        class: "pill-btn primary",
+                        r#type: "button",
+                        onclick: move |_| {
+                            bridge::send_body(ClientBody::EditSectionPlan {
+                                run_id: edit_run.clone(),
+                                section_id: edit_section.clone(),
+                                title: draft.read().trim().to_owned(),
+                            });
+                            editing.set(false);
+                        },
+                        "Save step"
+                    }
+                } else {
+                    button {
+                        class: "pill-btn ghost",
+                        r#type: "button",
+                        onclick: move |_| editing.set(true),
+                        "Edit step"
+                    }
+                }
+                button {
+                    class: "pill-btn ghost",
+                    r#type: "button",
+                    onclick: move |_| bridge::send_body(ClientBody::DropSectionPlan {
+                        run_id: drop_run.clone(),
+                        section_id: drop_section.clone(),
+                    }),
+                    "Drop step"
+                }
+            }
+        }
+        if conflict {
+            ConflictActions { run_id, section_id }
+        }
+    }
+}
+
+/// Retry the merge, let the AI resolve it, or drop the step.
+#[component]
+fn ConflictActions(run_id: String, section_id: String) -> Element {
+    rsx! {
+        div { class: "msg-meta",
+            {conflict_button("Retry merge", "pill-btn primary", "retry", &run_id, &section_id)}
+            {conflict_button("Resolve with AI", "pill-btn primary", "ai", &run_id, &section_id)}
+            {conflict_button("Drop step", "pill-btn ghost", "drop", &run_id, &section_id)}
+        }
+    }
+}
+
+fn conflict_button(
+    label: &'static str,
+    class: &'static str,
+    strategy: &'static str,
+    run_id: &str,
+    section_id: &str,
+) -> Element {
+    let run_id = run_id.to_owned();
+    let section_id = section_id.to_owned();
+    rsx! {
+        button {
+            class: "{class}",
+            r#type: "button",
+            onclick: move |_| bridge::send_body(ClientBody::ResolveSectionConflict {
+                run_id: run_id.clone(),
+                section_id: section_id.clone(),
+                strategy: strategy.to_owned(),
+            }),
+            "{label}"
         }
     }
 }

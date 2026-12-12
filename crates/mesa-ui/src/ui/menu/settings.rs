@@ -11,6 +11,7 @@ use mesa_proto::{AppearanceMode, ClientBody, ProviderInfo, QuotaSettings};
 use crate::bridge;
 use crate::model::AppModel;
 use crate::ui::kit::icons::{Icon, IconName};
+use crate::ui::kit::parts::{FieldLabel, Group, Row};
 use crate::ui::kit::ListRow;
 use crate::ui::menu::harness::HarnessCard;
 use crate::ui::menu::local_llm_card::LocalLlmCard;
@@ -33,6 +34,7 @@ pub fn SettingsPageBody(
                 SettingsPage::Appearance => rsx! { AppearancePanel { app } },
                 SettingsPage::Providers => rsx! { ProvidersPage { app } },
                 SettingsPage::Agent => rsx! {
+                    ApprovalsPanel { app }
                     AutoCommitPanel { auto_commit }
                     QuotaSaverPanel { app }
                     QuotaHistoryPanel { app }
@@ -42,6 +44,21 @@ pub fn SettingsPageBody(
                 SettingsPage::Usage => rsx! { UsagePanel { app } },
                 SettingsPage::Integrations => rsx! { IntegrationsPage { app, overlay } },
                 SettingsPage::Updates => rsx! { UpdatesCard { app } },
+            }
+        }
+    }
+}
+
+/// Forget the permissions granted for this session.
+#[component]
+fn ApprovalsPanel(mut app: Signal<AppModel>) -> Element {
+    rsx! {
+        FieldLabel { text: "Permissions".to_owned() }
+        Group {
+            Row {
+                label: "Reset session approvals".to_owned(),
+                sub: "Ask again before each action that was allowed for this session".to_owned(),
+                on_tap: move |_| app.write().reset_session_approvals(),
             }
         }
     }

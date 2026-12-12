@@ -27,13 +27,11 @@ use crate::ui::sheets::devtools_sheet::DevToolsSheet;
 use crate::ui::sheets::diff_sheet::DiffSheet;
 use crate::ui::sheets::git_sheet::GitSheet;
 use crate::ui::sheets::mcp_sheet::McpServersSheet;
-use crate::ui::sheets::model_sheet::ModelPicker;
+use crate::ui::sheets::model_picker::ModelPicker;
 use crate::ui::sheets::new_project_sheet::NewProjectSheet;
 use crate::ui::sheets::permission::{PermissionModal, PermissionToast};
 use crate::ui::sheets::preview_sheet::PreviewSheet;
-use crate::ui::sheets::section_sheet::SectionSheet;
 use crate::ui::sheets::skills_sheet::SkillsHubSheet;
-use crate::ui::sheets::table_view::TableSheet;
 use crate::ui::shell::header::Header;
 use crate::ui::shell::layers::Layers;
 use crate::ui::shell::nav::{MenuRoute, Nav, Popup, View};
@@ -168,8 +166,6 @@ fn sheet_for(
         Overlay::Backup => rsx! { BackupSheet { app, overlay } },
         Overlay::Diff => rsx! { DiffSheet { app, overlay } },
         Overlay::Ci => rsx! { CiSheet { app, overlay } },
-        Overlay::Sections => rsx! { SectionSheet { app, overlay } },
-        Overlay::Table => rsx! { TableSheet { app, overlay } },
         Overlay::NewProject => rsx! { NewProjectSheet { app, overlay, view } },
         Overlay::Preview => rsx! { PreviewSheet { app, overlay } },
         Overlay::Steps => rsx! { StepsSheet { app, stream, overlay } },

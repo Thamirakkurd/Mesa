@@ -1,0 +1,309 @@
+//! Orchestrator body: pipeline, per-role models and run behaviour.
+//!
+//! Every control reads and writes the one persisted [`SectionedSettings`]
+//! on the app model, so this body and the composer pill can never
+//! disagree. Writes go through the canonical fields; `save` normalizes,
+//! which syncs the legacy mirror strings.
+
+use dioxus::prelude::*;
+use mesa_proto::{ClientBody, OrchestratorPipeline, SectionedSettings};
+
+use super::{Page, Role};
+use crate::bridge;
+use crate::model::AppModel;
+use crate::ui::kit::parts::{FieldLabel, Group, GroupNote, Row, RowEnd, StepRow, SwitchRow};
+
+pub(super) fn save(settings: SectionedSettings) {
+    let settings = settings.normalized();
+    bridge::send_body(ClientBody::SetSectionedSettings { settings });
+}
+
+/// Display label for one pipeline. The parallel-worktree variant keeps its
+/// internal name in storage, so its label spells out the mechanism.
+pub(super) fn pipeline_label(pipeline: OrchestratorPipeline) -> &'static str {
+    match pipeline {
+        OrchestratorPipeline::ExecutorReview => "Executor + Review",
+        OrchestratorPipeline::PlannerExecutor => "Planner + Executor",
+        OrchestratorPipeline::PlannerExecutorReviewer => "Planner + Executor + Reviewer",
+        OrchestratorPipeline::Sectioned => "Parallel Blind Worktrees",
+    }
+}
+
+/// Stored picker slug as a canonical role slot: blank means Default.
+fn role_slot(slug: String) -> Option<String> {
+    let slug = slug.trim().to_owned();
+    if slug.is_empty() {
+        None
+    } else {
+        Some(slug)
+    }
+}
+
+fn slot_of(settings: &SectionedSettings, role: Role) -> Option<&str> {
+    match role {
+        Role::Planner => settings.planner.as_deref(),
+        Role::Executor => settings.executor.as_deref(),
+        Role::Reviewer => settings.reviewer.as_deref(),
+        Role::Fixer => settings.fixer.as_deref(),
+        Role::Fallback => settings.quota_fallback.as_deref(),
+    }
+}
+
+/// Write one role's model; an empty value means "same as chat".
+pub(super) fn set_slot(settings: &mut SectionedSettings, role: Role, value: String) {
+    let slot = role_slot(value);
+    match role {
+        Role::Planner => settings.planner = slot,
+        Role::Executor => settings.executor = slot,
+        Role::Reviewer => settings.reviewer = slot,
+        Role::Fixer => settings.fixer = slot,
+        Role::Fallback => settings.quota_fallback = slot,
+    }
+}
+
+/// The picker value a role currently resolves to (empty = same as chat).
+pub(super) fn slot_value(app: &AppModel, settings: &SectionedSettings, role: Role) -> String {
+    app.resolve_role_value(slot_of(settings, role).unwrap_or_default())
+}
+
+/// Every model a role can route to; the first entry is "Same as chat".
+pub(super) fn role_options(app: &AppModel) -> Vec<(String, String)> {
+    let mut options = app.role_model_options();
+    if let Some(first) = options.first_mut() {
+        first.1 = "Same as chat".to_owned();
+    }
+    options
+}
+
+/// The model name shown on a role row.
+fn role_label(app: &AppModel, settings: &SectionedSettings, role: Role) -> String {
+    let value = slot_value(app, settings, role);
+    role_options(app)
+        .into_iter()
+        .find(|(candidate, _)| *candidate == value)
+        .map_or(value, |(_, label)| label)
+}
+
+fn uses_planner(pipeline: OrchestratorPipeline) -> bool {
+    pipeline != OrchestratorPipeline::ExecutorReview
+}
+
+fn uses_reviewer(pipeline: OrchestratorPipeline) -> bool {
+    pipeline != OrchestratorPipeline::PlannerExecutor
+}
+
+/// The roles the chosen pipeline and settings actually use.
+fn active_roles(settings: &SectionedSettings) -> Vec<Role> {
+    let mut roles = Vec::new();
+    if uses_planner(settings.pipeline) {
+        roles.push(Role::Planner);
+    }
+    roles.push(Role::Executor);
+    if uses_reviewer(settings.pipeline) {
+        roles.push(Role::Reviewer);
+    }
+    if settings.auto_fix {
+        roles.push(Role::Fixer);
+    }
+    roles.push(Role::Fallback);
+    roles
+}
+
+#[component]
+pub fn OrchestratorBody(app: Signal<AppModel>, mut page: Signal<Page>) -> Element {
+    let settings = app.read().sectioned_settings.clone();
+    let notice = app
+        .read()
+        .notice
+        .clone()
+        .filter(|note| note.scope == "sections");
+    let for_routing = settings.clone();
+    rsx! {
+        div { class: "kit-page",
+            if let Some(note) = notice {
+                p { class: if note.ok { "kit-note" } else { "kit-note warn" }, "{note.text}" }
+            }
+            FieldLabel { text: "Pipeline".to_owned() }
+            Group {
+                Row {
+                    label: pipeline_label(settings.pipeline).to_owned(),
+                    end: RowEnd::Chevron,
+                    on_tap: move |_| page.set(Page::Pipeline),
+                }
+            }
+            FieldLabel { text: "Models".to_owned() }
+            Group {
+                SwitchRow {
+                    label: "Different model per role".to_owned(),
+                    sub: "Off uses the chat model for every role".to_owned(),
+                    on: settings.role_routing,
+                    on_toggle: move |_| {
+                        let mut next = for_routing.clone();
+                        next.role_routing = !next.role_routing;
+                        save(next);
+                    },
+                }
+                if settings.role_routing {
+                    {role_rows(app, page, &settings)}
+                }
+            }
+            FieldLabel { text: "Behaviour".to_owned() }
+            BehaviourGroup { settings: settings.clone() }
+        }
+    }
+}
+
+/// One row per role the pipeline uses; each opens the role page.
+fn role_rows(app: Signal<AppModel>, mut page: Signal<Page>, settings: &SectionedSettings) -> Element {
+    let roles = active_roles(settings);
+    let labels: Vec<(Role, String)> = roles
+        .into_iter()
+        .map(|role| (role, role_label(&app.read(), settings, role)))
+        .collect();
+    rsx! {
+        for (role, value) in labels {
+            Row {
+                key: "{role.title()}",
+                label: role.title().to_owned(),
+                value,
+                end: RowEnd::Chevron,
+                on_tap: move |_| page.set(Page::Role(role)),
+            }
+        }
+    }
+}
+
+/// Auto-run, auto-fix, fix cycles, read-only and parallel steps.
+#[component]
+fn BehaviourGroup(settings: SectionedSettings) -> Element {
+    let for_auto_run = settings.clone();
+    let for_auto_fix = settings.clone();
+    let for_read_only = settings.clone();
+    rsx! {
+        Group {
+            SwitchRow {
+                label: "Run without approval".to_owned(),
+                sub: "Off pauses at the plan for you to approve".to_owned(),
+                on: settings.auto_run,
+                on_toggle: move |_| {
+                    let mut next = for_auto_run.clone();
+                    next.auto_run = !next.auto_run;
+                    save(next);
+                },
+            }
+            SwitchRow {
+                label: "Fix review findings".to_owned(),
+                sub: "Blocking findings go back to a fixer".to_owned(),
+                on: settings.auto_fix,
+                on_toggle: move |_| {
+                    let mut next = for_auto_fix.clone();
+                    next.auto_fix = !next.auto_fix;
+                    save(next);
+                },
+            }
+            if settings.auto_fix {
+                {fix_cycles_row(&settings)}
+            }
+            SwitchRow {
+                label: "Read-only".to_owned(),
+                sub: "No file writes and no merges".to_owned(),
+                on: settings.read_only,
+                on_toggle: move |_| {
+                    let mut next = for_read_only.clone();
+                    next.read_only = !next.read_only;
+                    save(next);
+                },
+            }
+            if settings.pipeline == OrchestratorPipeline::Sectioned {
+                {parallel_row(&settings)}
+            }
+        }
+        GroupNote { text: "Changes save as you make them.".to_owned() }
+    }
+}
+
+fn fix_cycles_row(settings: &SectionedSettings) -> Element {
+    let value = settings.max_fix_cycles;
+    let for_decrease = settings.clone();
+    let for_increase = settings.clone();
+    rsx! {
+        StepRow {
+            label: "Fix cycles".to_owned(),
+            sub: "At most this many review and fix rounds".to_owned(),
+            value,
+            can_decrease: value > 1,
+            can_increase: value < 5,
+            on_decrease: move |_| {
+                let mut next = for_decrease.clone();
+                next.max_fix_cycles = next.max_fix_cycles.saturating_sub(1).clamp(1, 5);
+                save(next);
+            },
+            on_increase: move |_| {
+                let mut next = for_increase.clone();
+                next.max_fix_cycles = (next.max_fix_cycles + 1).clamp(1, 5);
+                save(next);
+            },
+        }
+    }
+}
+
+fn parallel_row(settings: &SectionedSettings) -> Element {
+    let value = settings.parallel_concurrency;
+    let for_decrease = settings.clone();
+    let for_increase = settings.clone();
+    rsx! {
+        StepRow {
+            label: "Parallel steps".to_owned(),
+            sub: "Worktrees in flight at once".to_owned(),
+            value,
+            can_decrease: value > 1,
+            can_increase: value < 6,
+            on_decrease: move |_| {
+                let mut next = for_decrease.clone();
+                next.parallel_concurrency = next.parallel_concurrency.saturating_sub(1).clamp(1, 6);
+                save(next);
+            },
+            on_increase: move |_| {
+                let mut next = for_increase.clone();
+                next.parallel_concurrency = (next.parallel_concurrency + 1).clamp(1, 6);
+                save(next);
+            },
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use mesa_proto::{OrchestratorPipeline, SectionedSettings};
+
+    use super::{active_roles, role_slot, set_slot, Role};
+
+    #[test]
+    fn roles_follow_the_pipeline() {
+        let mut settings = SectionedSettings {
+            pipeline: OrchestratorPipeline::ExecutorReview,
+            ..SectionedSettings::default()
+        };
+        settings.auto_fix = false;
+        assert_eq!(
+            active_roles(&settings),
+            [Role::Executor, Role::Reviewer, Role::Fallback]
+        );
+        settings.pipeline = OrchestratorPipeline::PlannerExecutor;
+        settings.auto_fix = true;
+        assert_eq!(
+            active_roles(&settings),
+            [Role::Planner, Role::Executor, Role::Fixer, Role::Fallback]
+        );
+    }
+
+    #[test]
+    fn blank_role_value_clears_the_slot() {
+        assert_eq!(role_slot("  ".to_owned()), None);
+        let mut settings = SectionedSettings::default();
+        set_slot(&mut settings, Role::Planner, "anthropic::opus".to_owned());
+        assert_eq!(settings.planner.as_deref(), Some("anthropic::opus"));
+        set_slot(&mut settings, Role::Planner, String::new());
+        assert_eq!(settings.planner, None);
+    }
+}

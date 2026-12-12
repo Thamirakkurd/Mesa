@@ -187,7 +187,7 @@ impl ComposerMode {
     /// Every mode, in segmented-menu order: Single · Orchestrator · Table.
     pub const ALL: [ComposerMode; 3] = [Self::Single, Self::Orchestrator, Self::Table];
 
-    /// Segment caption in the shared [`ModMenu`](crate::ui::sheets::mod_menu::ModMenu).
+    /// Segment caption in the model picker's run-mode control.
     pub fn segment(self) -> &'static str {
         match self {
             Self::Single => "Single",

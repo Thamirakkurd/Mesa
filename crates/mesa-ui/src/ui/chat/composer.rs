@@ -98,29 +98,29 @@ pub fn Composer(mut app: Signal<AppModel>, overlay: Signal<Overlay>) -> Element 
     }
 }
 
-/// Model chip (always) and mode chip (Orchestrator / Table only); both
-/// open the Model sheet, which holds the run-mode control.
+/// The one model pill. It names the model in Single mode and the run mode
+/// otherwise; either way it opens the model picker, which holds the
+/// run-mode control.
 #[component]
 fn ModelChips(app: Signal<AppModel>, mut overlay: Signal<Overlay>, mode: ComposerMode) -> Element {
-    let label = app.read().selection_label();
+    let label = match mode {
+        ComposerMode::Single => app.read().selection_label(),
+        other => other.segment().to_owned(),
+    };
     rsx! {
         div { class: "composer-chips",
             button {
                 class: "chip model-chip",
                 r#type: "button",
-                title: "Choose model",
+                title: "Choose model and run mode",
                 onclick: move |_| overlay.set(Overlay::ModelPicker),
+                match mode {
+                    ComposerMode::Single => rsx! {},
+                    ComposerMode::Orchestrator => rsx! { Icon { name: IconName::Layers, size: 14 } },
+                    ComposerMode::Table => rsx! { Icon { name: IconName::Table, size: 14 } },
+                }
                 span { class: "chip-label", "{label}" }
                 Icon { name: IconName::ChevronDown, size: 12 }
-            }
-            if mode != ComposerMode::Single {
-                button {
-                    class: "chip on",
-                    r#type: "button",
-                    title: "Run mode",
-                    onclick: move |_| overlay.set(Overlay::ModelPicker),
-                    "{mode.label()}"
-                }
             }
         }
     }
@@ -656,12 +656,11 @@ fn start_table_run(mut app: Signal<AppModel>, mut overlay: Signal<Overlay>) {
             ok: false,
             text: message,
         });
-        overlay.set(Overlay::Table);
+        overlay.set(Overlay::ModelPicker);
         return;
     }
     bridge::send_body(ClientBody::StartTableTurn { session_id, start });
     app.write().clear_draft();
-    overlay.set(Overlay::Table);
 }
 
 fn steer_message(mut app: Signal<AppModel>) {

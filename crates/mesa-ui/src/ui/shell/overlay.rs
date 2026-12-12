@@ -18,8 +18,6 @@ pub enum Overlay {
     Backup,
     Diff,
     Ci,
-    Sections,
-    Table,
     NewProject,
     Preview,
     Steps,

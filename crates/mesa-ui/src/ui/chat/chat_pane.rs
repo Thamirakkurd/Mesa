@@ -5,12 +5,13 @@
 
 use dioxus::prelude::*;
 use js_sys::Date;
-use mesa_proto::{ClientBody, SectionedRunSummary, TurnCheckpointSummary};
+use mesa_proto::{ClientBody, SectionedRunSummary, TableRunSummary, TurnCheckpointSummary};
 
 use crate::bridge;
 use crate::model::{ActiveStreamState, AppModel, MessageView};
 use crate::ui::chat::message::MessageRow;
 use crate::ui::chat::orchestrator_run::OrchestratorRunRow;
+use crate::ui::chat::table_run::TableRunRow;
 use crate::ui::kit::icons::{Icon, IconName};
 use crate::ui::shell::nav::{Nav, SettingsPage};
 use crate::ui::shell::overlay::Overlay;
@@ -49,6 +50,7 @@ pub fn ChatPane(
                 .iter()
                 .map(|run| run.sections.len() + run.merged_output.len())
                 .sum();
+            let _tables: usize = state.table_runs.iter().map(table_text_len).sum();
             state.scroll_target.clone().map(|(session, id)| {
                 let active = state.active_session_id.as_deref() == Some(session.as_str());
                 let found = state.messages.iter().any(|view| view.msg.id == id);
@@ -127,6 +129,12 @@ pub fn ChatPane(
     }
 }
 
+/// Characters a table run has produced so far (seats plus synthesis).
+fn table_text_len(run: &TableRunSummary) -> usize {
+    let seats: usize = run.seats.iter().map(|seat| seat.content.len()).sum();
+    seats + run.synthesis.len()
+}
+
 /// One row of the chat column: a persisted message or an inline
 /// Orchestrator run (whose steps never become chat messages).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -137,6 +145,7 @@ enum ChatItem {
         is_last: bool,
     },
     Run(SectionedRunSummary),
+    Table(TableRunSummary),
 }
 
 impl ChatItem {
@@ -145,6 +154,7 @@ impl ChatItem {
         match self {
             Self::Message { view, .. } => view.msg.id.clone(),
             Self::Run(run) => format!("run-{}", run.id),
+            Self::Table(run) => format!("table-{}", run.id),
         }
     }
 
@@ -152,6 +162,7 @@ impl ChatItem {
         match self {
             Self::Message { view, .. } => view.msg.created_at_ms,
             Self::Run(run) => run.created_at_ms,
+            Self::Table(run) => run.created_at_ms,
         }
     }
 }
@@ -192,6 +203,15 @@ fn chat_items(state: &AppModel) -> Vec<ChatItem> {
             .cloned()
             .map(ChatItem::Run),
     );
+    items.extend(
+        state
+            .table_runs
+            .iter()
+            .filter(|run| !active.is_empty() && run.session_id == active)
+            .filter(|run| run.created_at_ms >= floor)
+            .cloned()
+            .map(ChatItem::Table),
+    );
     // Stable sort: equal timestamps keep messages before runs.
     items.sort_by_key(ChatItem::created_at_ms);
     if let Some(ChatItem::Message { is_last, .. }) = items.last_mut() {
@@ -217,7 +237,10 @@ fn ChatItemRow(
             MessageRow { app, stream, view: *view, overlay, checkpoint, is_last }
         },
         ChatItem::Run(run) => rsx! {
-            OrchestratorRunRow { run, stream, overlay }
+            OrchestratorRunRow { run, stream }
+        },
+        ChatItem::Table(run) => rsx! {
+            TableRunRow { app, run }
         },
     }
 }

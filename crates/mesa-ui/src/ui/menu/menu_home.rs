@@ -311,8 +311,6 @@ fn ToolsGroup(overlay: Signal<Overlay>) -> Element {
         div { class: "section-label", "Tools" }
         div { class: "group flat",
             {tool_row(overlay, IconName::Sparkle, "Skills Hub", "Install and invoke skills", Overlay::Skills)}
-            {tool_row(overlay, IconName::Layers, "Orchestrator", "Planner, executor and reviewer", Overlay::Sections)}
-            {tool_row(overlay, IconName::Table, "Table · مێزە", "Several models, one chair", Overlay::Table)}
             {tool_row(overlay, IconName::GitMerge, "CI Watcher", "Watch builds and releases", Overlay::Ci)}
         }
     }
