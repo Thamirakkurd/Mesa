@@ -20,25 +20,25 @@ use crate::components::composer::Composer;
 use crate::components::devtools_sheet::DevToolsSheet;
 use crate::components::diagnostics::DiagnosticsSheet;
 use crate::components::diff_sheet::DiffSheet;
+use crate::components::dock::Dock;
 use crate::components::drawer::Drawer;
 use crate::components::files_view::FilesView;
 use crate::components::git_sheet::GitSheet;
-use crate::components::dock::Dock;
 use crate::components::header::{ChatMenu, Header, TerminalMenu, View};
 use crate::components::keybar::KeyBar;
 use crate::components::mcp_sheet::McpServersSheet;
 use crate::components::model_picker_sheet::ModelPicker;
-use crate::components::projects_view::ProjectsView;
-use crate::components::toast::CompletionToasts;
 use crate::components::new_project_sheet::NewProjectSheet;
 use crate::components::overlay::Overlay;
 use crate::components::permission::PermissionModal;
 use crate::components::preview_sheet::PreviewSheet;
+use crate::components::projects_view::ProjectsView;
 use crate::components::section_sheet::SectionSheet;
 use crate::components::settings::SettingsSheet;
 use crate::components::skills_sheet::SkillsHubSheet;
 use crate::components::table_view::TableSheet;
 use crate::components::terminal_view::TerminalView;
+use crate::components::toast::CompletionToasts;
 use crate::state::Telemetry as TelemetryState;
 
 /// Signal bundle carried through the coalescing loop into `apply_frame`.

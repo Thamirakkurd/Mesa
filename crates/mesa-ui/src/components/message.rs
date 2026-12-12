@@ -212,10 +212,7 @@ fn AttachmentDeck(names: Vec<String>, mut lightbox: Signal<Option<String>>) -> E
 /// Collapsed activity line above the reply: sage wave while live, a
 /// static summary once settled, cross-fading live label, `›` chevron.
 #[component]
-fn ActivityLine(
-    timeline: crate::chat::timeline::Timeline,
-    on_tap: EventHandler<()>,
-) -> Element {
+fn ActivityLine(timeline: crate::chat::timeline::Timeline, on_tap: EventHandler<()>) -> Element {
     let label = timeline.live_label().map(str::to_owned);
     let summary = timeline.collapsed_label();
     let clock = timeline.clock.clone();

@@ -93,10 +93,7 @@ struct WheelSection {
 /// Order the wheel sections: API providers in picker order, then CLI
 /// harnesses (ready ones only — `in_model_picker` keeps installed pickers),
 /// then Local GGUF last.
-pub fn wheel_sections(
-    app: &AppModel,
-    usage: &HashMap<String, u64>,
-) -> Vec<WheelSection> {
+pub fn wheel_sections(app: &AppModel, usage: &HashMap<String, u64>) -> Vec<WheelSection> {
     let selection = &app.selection;
     let mut api: Vec<WheelSection> = Vec::new();
     let mut cli: Vec<WheelSection> = Vec::new();
