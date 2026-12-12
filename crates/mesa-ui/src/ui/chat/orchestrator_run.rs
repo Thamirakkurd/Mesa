@@ -132,7 +132,7 @@ fn OrchestratorStep(
                     span { class: "caret" }
                 }
             }
-            StepActions { run_id, section, awaiting }
+            StepActions { run_id, section: section.clone(), awaiting }
         }
     }
 }
