@@ -214,6 +214,42 @@ fn kind_from_mime(mime: &str) -> AttachmentKind {
     }
 }
 
+/// File extension for common media MIME types.
+fn extension_for_mime(mime: &str) -> Option<&'static str> {
+    let lowered = mime.trim().to_ascii_lowercase();
+    let essence = lowered.split(';').next().unwrap_or_default().trim();
+    let ext = match essence {
+        "video/mp4" => "mp4",
+        "video/webm" => "webm",
+        "video/quicktime" => "mov",
+        "video/3gpp" => "3gp",
+        "video/x-matroska" => "mkv",
+        "image/png" => "png",
+        "image/jpeg" | "image/jpg" => "jpg",
+        "image/gif" => "gif",
+        "image/webp" => "webp",
+        "image/heic" => "heic",
+        "application/pdf" => "pdf",
+        "text/plain" => "txt",
+        _ => return None,
+    };
+    Some(ext)
+}
+
+/// Append a MIME-derived extension when the picked name has none.
+///
+/// SAF often reports bare names such as `video_833502`; without an extension
+/// CLI agents and their file tools cannot tell the staged copy is a video.
+fn with_mime_extension(name: String, mime: &str) -> String {
+    if Path::new(&name).extension().is_some() {
+        return name;
+    }
+    match extension_for_mime(mime) {
+        Some(ext) => format!("{name}.{ext}"),
+        None => name,
+    }
+}
+
 fn store_attachment(
     attachments_dir: &Path,
     name: &str,
@@ -225,7 +261,7 @@ fn store_attachment(
     if bytes.len() as u64 > MAX_ATTACHMENT_BYTES {
         return Err(too_large());
     }
-    let safe_name = sanitize_name(name);
+    let safe_name = with_mime_extension(sanitize_name(name), mime);
     let file_name = format!("{}-{safe_name}", sanitize_name(id));
     fs::create_dir_all(attachments_dir)
         .map_err(|err| format!("cannot create {}: {err}", attachments_dir.display()))?;
@@ -301,7 +337,7 @@ mod tests {
 
     use super::{
         attachments_dir, ensure_git_exclude, guest_path_for, sanitize_name, stage_bytes,
-        AttachmentKind,
+        with_mime_extension, AttachmentKind,
     };
 
     fn png_bytes() -> Vec<u8> {
@@ -391,6 +427,29 @@ mod tests {
             root.join("att-1-photo.png").to_string_lossy()
         );
         assert!(root.join("att-1-photo.png").is_file());
+    }
+
+    #[test]
+    fn bare_names_gain_a_mime_extension() {
+        assert_eq!(
+            with_mime_extension("video_833502".to_owned(), "video/mp4"),
+            "video_833502.mp4"
+        );
+        assert_eq!(
+            with_mime_extension("clip.mov".to_owned(), "video/mp4"),
+            "clip.mov"
+        );
+        assert_eq!(
+            with_mime_extension("notes".to_owned(), "application/x-unknown"),
+            "notes"
+        );
+        let dir = tempdir().expect("tempdir");
+        let root = dir.path().join("attachments");
+        let bytes = vec![0; 8];
+        let staged = stage_bytes(&root, "video_1", "video/mp4".to_owned(), bytes, "att-2")
+            .expect("staged");
+        assert_eq!(staged.kind, AttachmentKind::Video);
+        assert!(staged.local_path.ends_with("att-2-video_1.mp4"));
     }
 
     #[test]

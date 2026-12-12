@@ -267,7 +267,11 @@ synchronous and FFI-free. The full runbook and CI verification matrix live in
   failed turn.
 - The generation engine runs a bounded tool loop (`MAX_TOOL_ITERATIONS = 15`,
   `provider/tool_loop.rs` + `provider/tools.rs`) over PRoot-confined tools:
-  `list_dir`, `read_file`, `grep_search` always; `write_file`, `edit_file`,
+  `list_dir`, `read_file`, `grep_search`, `video_frames` always (the last
+  samples a workspace video into timestamped JPEG contact sheets via guest
+  `ffmpeg` so image-only models can see motion and UI changes; scratch
+  frames live in git-excluded `.mesa/tmp/` and are deleted before the result
+  returns); `write_file`, `edit_file`,
   `run_command` only when the turn is not read-only; plus enabled MCP tools
   (including `mesa-pilot` when Shizuku is connected). Every path is confined
   to `/workspace/<project>` and every tool output is truncated to 32 KiB on a
@@ -327,7 +331,8 @@ Orchestrator screen state. The four selectable pipelines
   the single translation table in `harness/permissions.rs` (canonical Mesa
   modes `plan` / `accept-edits` / `auto`): `agy` → `--mode=plan`; `claude` →
   `--permission-mode plan`; `dsh` → `--permission-mode read-only`; direct-API
-  providers receive only `list_dir` / `read_file` / `grep_search` (mutating
+  providers receive only `list_dir` / `read_file` / `grep_search` /
+  `video_frames` (mutating
   tools are omitted from the schema entirely). Read-only overrides any
   selected permission mode.
 - **Role Routing & Quota Fallback pickers** are populated for Planner,

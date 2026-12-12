@@ -93,8 +93,19 @@ impl Session {
                         {
                             row.name = name;
                         }
+                        let no_frames = frames.is_empty();
                         self.attachments.extend(frames);
                         self.emit_attachments().await;
+                        if no_frames {
+                            // Never fail silently: without frames, models
+                            // other than native-video Gemini see only a path.
+                            self.emit_notice(
+                                "files",
+                                false,
+                                "No video frames extracted — only Gemini can see this video",
+                            )
+                            .await;
+                        }
                     } else {
                         self.emit_notice(
                             "files",
@@ -200,8 +211,7 @@ async fn prepare_video(
     let guest = guest_path_for(project, &format!(".mesa/attachments/{file}"));
     let bind = Some(workspace.to_path_buf());
     let probe = crate::attachments::video::ffprobe_script(&guest);
-    let probe_out = guest_output(launcher, &probe, Duration::from_secs(15), bind.clone()).await;
-    let raw = match probe_out {
+    let raw = match probe_video(launcher, &probe, bind.clone()).await {
         Some(raw) => raw,
         None => {
             // Guest was provisioned before ffmpeg shipped (or it was never
@@ -223,7 +233,7 @@ async fn prepare_video(
                     Vec::new(),
                 );
             }
-            match guest_output(launcher, &probe, Duration::from_secs(15), bind.clone()).await {
+            match probe_video(launcher, &probe, bind.clone()).await {
                 Some(raw) => raw,
                 None => return (attachment.name.clone(), Vec::new()),
             }
@@ -258,6 +268,23 @@ async fn prepare_video(
         }
     }
     (name, Vec::new())
+}
+
+/// Run the ffprobe script; `None` unless it printed the success sentinel.
+///
+/// The guest shell exits 0 even when `ffprobe` is missing, so only the
+/// sentinel (printed after a successful probe) proves the tool ran. Treating
+/// any stdout as success skipped the on-demand ffmpeg install and left every
+/// video with zero frames.
+async fn probe_video(
+    launcher: &ShellLauncher,
+    script: &str,
+    bind: Option<std::path::PathBuf>,
+) -> Option<Vec<u8>> {
+    let raw = guest_output(launcher, script, Duration::from_secs(15), bind).await?;
+    String::from_utf8_lossy(&raw)
+        .contains(crate::attachments::video::SENTINEL)
+        .then_some(raw)
 }
 
 /// Copy extracted keyframe JPEGs from `<video>-frames/` into image chips.

@@ -155,7 +155,7 @@ parser — only thin OS primitives (e.g. the `PackageInstaller` install intent).
    direct-API turn in a non-`General` project, a bounded system workspace
    block (project name, `/workspace/<project>`, git remote/branch,
    `git status --short`, top-level listing) plus scoped PRoot tools
-   (`list_dir`, `read_file`, `grep_search`; `write_file`, `edit_file`,
+   (`list_dir`, `read_file`, `grep_search`, `video_frames`; `write_file`, `edit_file`,
    `run_command` when not read-only; enabled MCP tools such as `mesa-pilot`
    when Shizuku is connected). Capped at 15 iterations; a tools-rejecting
    HTTP 400 retries once without `tools`, keeping the workspace block.

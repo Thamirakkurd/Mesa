@@ -8,7 +8,8 @@ use serde_json::Value;
 
 use crate::util::shell::shell_quote;
 
-/// Success marker printed after an ffprobe or ffmpeg script.
+/// Success marker printed only when the ffprobe or ffmpeg step exits 0, so a
+/// missing binary is distinguishable from a successful run.
 pub const SENTINEL: &str = "MESA_VIDEO_OK";
 
 const GEMINI_MAX_BYTES: u64 = 20 * 1024 * 1024;
@@ -63,12 +64,14 @@ pub fn choose_video_strategy(
     if provider_id == "cli-agy" && is_gemini_model(model_id) && size_bytes <= CLI_AGY_MAX_BYTES {
         return VideoStrategy::NativeVideo;
     }
+    // Dense enough to follow UI animations and transitions, while one video
+    // plus its frames stays under the 16-input per-turn budget.
     let frame_count = if duration_secs <= 15.0 {
-        4
-    } else if duration_secs <= 45.0 {
-        6
-    } else {
         8
+    } else if duration_secs <= 45.0 {
+        10
+    } else {
+        12
     };
     VideoStrategy::ExtractKeyframes { frame_count }
 }
@@ -76,7 +79,7 @@ pub fn choose_video_strategy(
 /// Probe a video for duration, dimensions and codec, keeping the path quoted.
 pub fn ffprobe_script(path: &str) -> String {
     format!(
-        "ffprobe -v quiet -print_format json -show_format -show_streams {}\necho {SENTINEL}\n",
+        "ffprobe -v quiet -print_format json -show_format -show_streams {} && echo {SENTINEL}\n",
         shell_quote(path)
     )
 }
@@ -162,8 +165,7 @@ pub fn keyframe_script(path: &str, out_dir: &str, count: usize, duration_secs: f
     };
     format!(
         "mkdir -p {dir}\n\
-         ffmpeg -v error -y -i {input} -vf \"{filter}\" -q:v 5 {pattern}\n\
-         echo {SENTINEL}\n",
+         ffmpeg -v error -y -i {input} -vf \"{filter}\" -q:v 5 {pattern} && echo {SENTINEL}\n",
         dir = shell_quote(out_dir),
         input = shell_quote(path),
         pattern = shell_quote(&pattern),
@@ -200,7 +202,7 @@ mod tests {
                 "gemini-2.5-flash",
                 20 * mib + 1,
                 60.0,
-                keyframes(8),
+                keyframes(12),
             ),
             (
                 "cli-agy",
@@ -217,12 +219,12 @@ mod tests {
                 VideoStrategy::NativeVideo,
             ),
             ("cli-agy", "", 50 * mib, 30.0, VideoStrategy::NativeVideo),
-            ("cli-agy", "claude-sonnet", mib, 10.0, keyframes(4)),
-            ("cli-agy", "gemini", 50 * mib + 1, 15.0, keyframes(4)),
-            ("cli-claude", "sonnet", mib, 10.0, keyframes(4)),
-            ("openai", "gpt-4o", mib, 10.0, keyframes(4)),
-            ("openai", "gpt-4o", mib, 30.0, keyframes(6)),
-            ("openai", "gpt-4o", mib, 60.0, keyframes(8)),
+            ("cli-agy", "claude-sonnet", mib, 10.0, keyframes(8)),
+            ("cli-agy", "gemini", 50 * mib + 1, 15.0, keyframes(8)),
+            ("cli-claude", "sonnet", mib, 10.0, keyframes(8)),
+            ("openai", "gpt-4o", mib, 10.0, keyframes(8)),
+            ("openai", "gpt-4o", mib, 30.0, keyframes(10)),
+            ("openai", "gpt-4o", mib, 60.0, keyframes(12)),
         ];
         for (provider, model, size, duration, expected) in cases {
             assert_eq!(
@@ -277,12 +279,12 @@ mod tests {
         let prefix = "ffprobe -v quiet -print_format json -show_format -show_streams ";
         assert!(probe.starts_with(prefix));
         assert!(probe.contains("'/tmp/a b'\\''c.mp4'"));
-        assert!(probe.ends_with(&format!("echo {SENTINEL}\n")));
+        assert!(probe.ends_with(&format!(" && echo {SENTINEL}\n")));
 
         let frames = keyframe_script("/tmp/v.mp4", "/tmp/frames", 4, 20.0);
         assert!(frames.contains("fps=0.2,scale='min(768,iw)':-2"));
         assert!(frames.contains("-q:v 5 '/tmp/frames/frame_%02d.jpg'"));
-        assert!(frames.ends_with(&format!("echo {SENTINEL}\n")));
+        assert!(frames.ends_with(&format!(" && echo {SENTINEL}\n")));
         assert_eq!(fps_text(4, 0.0), "1");
         assert_eq!(fps_text(4, -5.0), "1");
         assert_eq!(fps_text(6, 20.0), "0.3");

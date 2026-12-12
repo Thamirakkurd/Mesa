@@ -21,6 +21,7 @@ use serde_json::{json, Value};
 use tokio::io::AsyncReadExt;
 use tokio_util::sync::CancellationToken;
 
+use super::video_tool;
 use crate::files::tree::{safe_join, MAX_LISTING_ENTRIES};
 use crate::git::strip_exit_marker;
 use crate::shell::{build_exec_plan, LaunchOptions, ShellLauncher};
@@ -69,7 +70,7 @@ pub struct McpToolDef {
 /// Tools offered to one API turn.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ToolSet {
-    /// When true only `list_dir`, `read_file` and `grep_search` are offered
+    /// When true only `list_dir`, `read_file`, `grep_search` and `video_frames` are offered
     /// (plus any MCP tools) and mutating builtins are refused by the executor.
     pub read_only: bool,
     /// Enabled MCP tools appended after the builtins.
@@ -187,7 +188,10 @@ impl ToolWorkspace {
 }
 
 /// Read-only builtin tool names, in schema order.
-pub const READ_ONLY_TOOLS: [&str; 3] = ["list_dir", "read_file", "grep_search"];
+///
+/// `video_frames` only stages scratch JPEGs under the git-excluded `.mesa/tmp/`
+/// and deletes them before returning, so it stays available in read-only mode.
+pub const READ_ONLY_TOOLS: [&str; 4] = ["list_dir", "read_file", "grep_search", video_tool::NAME];
 
 /// Mutating builtin tool names, appended only when not read-only.
 pub const MUTATING_TOOLS: [&str; 3] = ["write_file", "edit_file", "run_command"];
@@ -210,7 +214,7 @@ struct ToolContract {
 }
 
 /// Read-only builtin contracts in schema order (always offered).
-fn read_only_contracts() -> [ToolContract; 3] {
+fn read_only_contracts() -> [ToolContract; 4] {
     [
         ToolContract {
             name: "list_dir",
@@ -269,6 +273,11 @@ fn read_only_contracts() -> [ToolContract; 3] {
                 "required": ["pattern"],
                 "additionalProperties": false,
             }),
+        },
+        ToolContract {
+            name: video_tool::NAME,
+            description: video_tool::DESCRIPTION,
+            parameters: video_tool::parameters(),
         },
     ]
 }
@@ -534,7 +543,7 @@ fn optional_str(args: &Value, key: &str) -> Option<String> {
 }
 
 /// Successful tool result; the cap is applied once by [`execute_builtin`].
-fn ok(call: &ParsedToolCall, text: String) -> ToolResultData {
+pub(super) fn ok(call: &ParsedToolCall, text: String) -> ToolResultData {
     ToolResultData {
         id: call.id.clone(),
         name: call.name.clone(),
@@ -545,7 +554,7 @@ fn ok(call: &ParsedToolCall, text: String) -> ToolResultData {
 }
 
 /// Failed tool result; the model reads the reason and can retry differently.
-fn err(call: &ParsedToolCall, text: impl Into<String>) -> ToolResultData {
+pub(super) fn err(call: &ParsedToolCall, text: impl Into<String>) -> ToolResultData {
     ToolResultData {
         id: call.id.clone(),
         name: call.name.clone(),
@@ -598,6 +607,7 @@ fn execute_builtin_inner(
         "list_dir" => tool_list_dir(call, workspace),
         "read_file" => tool_read_file(call, workspace),
         "grep_search" => tool_grep_search(call, workspace),
+        video_tool::NAME => video_tool::tool_video_frames(call, workspace),
         "write_file" => tool_write_file(call, workspace),
         "edit_file" => tool_edit_file(call, workspace),
         "run_command" => tool_run_command(call, workspace),
@@ -606,7 +616,7 @@ fn execute_builtin_inner(
 }
 
 /// Confined relative path for one call argument.
-fn confined_arg(
+pub(super) fn confined_arg(
     call: &ParsedToolCall,
     workspace: &ToolWorkspace,
     raw: &str,
@@ -655,7 +665,7 @@ pub(crate) fn run_guest(
 }
 
 /// Wrap one confined shell body with `cd` into the project and an exit marker.
-fn confined_script(workspace: &ToolWorkspace, body: &str) -> String {
+pub(super) fn confined_script(workspace: &ToolWorkspace, body: &str) -> String {
     format!(
         "set +e\ncd {} || exit 0\n{}\ncode=$?\nprintf '\\n@@MESA_EXIT %d\\n' \"$code\"\n",
         shell_quote(&workspace.guest_cwd()),
@@ -698,7 +708,7 @@ fn run_checked(
 /// then canonicalises the result (or its nearest existing ancestor for a
 /// write target) and refuses anything resolving outside the project root,
 /// which defeats symlink escapes for both reads and writes.
-fn host_path(workspace: &ToolWorkspace, rel: &str) -> Result<PathBuf, String> {
+pub(super) fn host_path(workspace: &ToolWorkspace, rel: &str) -> Result<PathBuf, String> {
     safe_join(&workspace.host_project_dir(), rel)
 }
 
@@ -1444,7 +1454,7 @@ mod tests {
             let read_names = names(&tool_schemas(&read_only, dialect), dialect);
             assert_eq!(
                 read_names,
-                vec!["list_dir", "read_file", "grep_search"],
+                vec!["list_dir", "read_file", "grep_search", "video_frames"],
                 "{dialect:?}"
             );
             let full_names = names(&tool_schemas(&writable, dialect), dialect);
@@ -1454,6 +1464,7 @@ mod tests {
                     "list_dir",
                     "read_file",
                     "grep_search",
+                    "video_frames",
                     "write_file",
                     "edit_file",
                     "run_command"
@@ -1473,17 +1484,17 @@ mod tests {
         set.mcp.push(pilot_def());
         let anthropic = tool_schemas(&set, Dialect::Anthropic);
         assert_eq!(anthropic[0]["input_schema"]["type"], "object");
-        assert_eq!(anthropic[3]["name"], "tap");
+        assert_eq!(anthropic[4]["name"], "tap");
         let openai = tool_schemas(&set, Dialect::OpenAi);
         assert_eq!(openai[0]["type"], "function");
         assert_eq!(openai[0]["function"]["parameters"]["type"], "object");
-        assert_eq!(openai[3]["function"]["name"], "tap");
+        assert_eq!(openai[4]["function"]["name"], "tap");
         let gemini = tool_schemas(&set, Dialect::Gemini);
         assert_eq!(
             gemini[0]["function_declarations"][0]["parameters"]["type"],
             "OBJECT"
         );
-        assert_eq!(gemini[0]["function_declarations"][3]["name"], "tap");
+        assert_eq!(gemini[0]["function_declarations"][4]["name"], "tap");
         // Gemini rejects `additionalProperties` anywhere in parameters.
         assert_no_additional_properties(&gemini);
     }

@@ -9,7 +9,7 @@ use mesa_proto::{HarnessId, HarnessState};
 use tokio::sync::oneshot;
 
 use super::Session;
-use crate::attachments::{guest_path_for, StagedAttachment};
+use crate::attachments::{guest_path_for, AttachmentKind, StagedAttachment};
 use crate::conv_writer::ConvCmd;
 use crate::harness::{self, HarnessRun};
 
@@ -127,10 +127,15 @@ impl Session {
                 .to_string_lossy();
             let relative = format!(".mesa/attachments/{file}");
             lines.push(format!(
-                "- {}: {}",
+                "- {} ({}, {}): {}",
                 item.name,
+                item.kind,
+                item.mime,
                 guest_path_for(&project, &relative)
             ));
+        }
+        if attachments.iter().any(|item| item.kind == AttachmentKind::Video) {
+            lines.push(VIDEO_HINT.to_owned());
         }
         lines.join("\n")
     }
@@ -147,6 +152,12 @@ impl Session {
         receiver.await.ok().and_then(|result| result.ok()).flatten()
     }
 }
+
+/// Footer guidance so any CLI agent can see video motion through still frames.
+const VIDEO_HINT: &str = "Videos are pre-sampled into the evenly spaced `-frame-NN.jpg` \
+     keyframes listed above: open them in order to follow motion, animation and UI changes. \
+     If none are listed, sample frames yourself, e.g. \
+     `ffmpeg -i <video> -vf fps=2,scale=768:-2 /tmp/frames/%02d.jpg` (create /tmp/frames first).";
 
 /// Exact `--model` slug for one harness turn.
 ///
