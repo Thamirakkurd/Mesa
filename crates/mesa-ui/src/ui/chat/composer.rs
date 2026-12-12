@@ -7,7 +7,7 @@ use mesa_proto::{AttachmentSummary, ClientBody, Notice, QueuedItemSummary};
 use crate::bridge;
 use crate::model::{AppModel, ComposerMode};
 use crate::ui::kit::icons::{Icon, IconName};
-use crate::ui::kit::{ActionRow, PopAnchor, Popover};
+use crate::ui::kit::{ActionRow, PopAnchor, PopGap, Popover};
 use crate::ui::shell::overlay::Overlay;
 
 const INPUT_ID: &str = "composer-input";
@@ -90,7 +90,7 @@ pub fn Composer(mut app: Signal<AppModel>, overlay: Signal<Overlay>) -> Element 
                 },
             }
             div { class: "composer-row",
-                AttachmentMenu { open: attach_open }
+                AttachmentMenu { open: attach_open, overlay }
                 ModelChips { app, overlay, mode }
                 ComposerActions { app, overlay, generating, blank, listening }
             }
@@ -429,7 +429,7 @@ fn QueueEditor(
 /// composer). Closes on pick, on an outside tap and when the textarea
 /// regains focus.
 #[component]
-fn AttachmentMenu(mut open: Signal<bool>) -> Element {
+fn AttachmentMenu(mut open: Signal<bool>, mut overlay: Signal<Overlay>) -> Element {
     rsx! {
         button {
             class: "round-btn ghost attach-btn",
@@ -442,7 +442,7 @@ fn AttachmentMenu(mut open: Signal<bool>) -> Element {
             Popover { anchor: PopAnchor::AboveDock, on_close: move |_| open.set(false),
                 ActionRow {
                     icon: IconName::Image,
-                    label: "Photo / video".to_owned(),
+                    label: "Photos".to_owned(),
                     danger: false,
                     on_tap: move |_| {
                         open.set(false);
@@ -451,7 +451,7 @@ fn AttachmentMenu(mut open: Signal<bool>) -> Element {
                 }
                 ActionRow {
                     icon: IconName::File,
-                    label: "Document".to_owned(),
+                    label: "Files".to_owned(),
                     danger: false,
                     on_tap: move |_| {
                         open.set(false);
@@ -465,6 +465,35 @@ fn AttachmentMenu(mut open: Signal<bool>) -> Element {
                     on_tap: move |_| {
                         open.set(false);
                         bridge::send_body(ClientBody::CaptureScreenAttachment);
+                    },
+                }
+                PopGap {}
+                ActionRow {
+                    icon: IconName::Sparkle,
+                    label: "Skills".to_owned(),
+                    danger: false,
+                    on_tap: move |_| {
+                        open.set(false);
+                        overlay.set(Overlay::Skills);
+                    },
+                }
+                ActionRow {
+                    icon: IconName::Layers,
+                    label: "MCP servers".to_owned(),
+                    danger: false,
+                    on_tap: move |_| {
+                        open.set(false);
+                        overlay.set(Overlay::McpServers);
+                    },
+                }
+                PopGap {}
+                ActionRow {
+                    icon: IconName::More,
+                    label: "More".to_owned(),
+                    danger: false,
+                    on_tap: move |_| {
+                        open.set(false);
+                        overlay.set(Overlay::AddToChat);
                     },
                 }
             }

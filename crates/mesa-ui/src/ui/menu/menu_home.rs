@@ -11,6 +11,7 @@ use mesa_proto::{ClientBody, SessionSummary, UpdateStage};
 use crate::bridge;
 use crate::model::AppModel;
 use crate::ui::kit::icons::{Icon, IconName};
+use crate::ui::kit::parts::{Group, IconRow, RowEnd};
 use crate::ui::kit::ListRow;
 use crate::ui::menu::settings::SettingsPageBody;
 use crate::ui::menu::telemetry::BUILD_SHA;
@@ -140,9 +141,9 @@ fn MenuHome(app: Signal<AppModel>, overlay: Signal<Overlay>) -> Element {
     rsx! {
         div { class: "page",
             MenuSearch { app }
+            ToolsGroup { overlay }
             ProjectsGroup { app, overlay }
             RecentsGroup { app }
-            ToolsGroup { overlay }
             FooterGroup { app, overlay }
             div { class: "menu-version", "ui {BUILD_SHA} · daemon {daemon_sha}" }
         }
@@ -308,14 +309,30 @@ fn RecentsGroup(app: Signal<AppModel>) -> Element {
 #[component]
 fn ToolsGroup(overlay: Signal<Overlay>) -> Element {
     rsx! {
-        div { class: "section-label", "Tools" }
-        div { class: "group flat",
-            {tool_row(overlay, IconName::Sparkle, "Skills Hub", "Install and invoke skills", Overlay::Skills)}
-            {tool_row(overlay, IconName::GitMerge, "CI Watcher", "Watch builds and releases", Overlay::Ci)}
+        Group {
+            IconRow {
+                icon: IconName::Sparkle,
+                label: "Skills".to_owned(),
+                end: RowEnd::Chevron,
+                on_tap: move |_| overlay.set(Overlay::Skills),
+            }
+            IconRow {
+                icon: IconName::Layers,
+                label: "MCP servers".to_owned(),
+                end: RowEnd::Chevron,
+                on_tap: move |_| overlay.set(Overlay::McpServers),
+            }
+            IconRow {
+                icon: IconName::GitMerge,
+                label: "CI Watcher".to_owned(),
+                end: RowEnd::Chevron,
+                on_tap: move |_| overlay.set(Overlay::Ci),
+            }
         }
     }
 }
 
+/// Settings, Updates and Diagnostics as three icon buttons at the bottom.
 #[component]
 fn FooterGroup(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Element {
     let nav = use_context::<Nav>();
@@ -323,64 +340,49 @@ fn FooterGroup(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Element {
         app.read().update.stage,
         UpdateStage::Available | UpdateStage::Ready
     );
-    let update_note = if has_update { "New build" } else { "" };
     rsx! {
-        div { class: "group flat footer-group",
-            ListRow {
+        div { class: "menu-foot",
+            FootButton {
                 icon: IconName::Settings,
-                title: "Settings".to_owned(),
-                sub: "Providers, agent, appearance and more".to_owned(),
-                trailing: String::new(),
-                busy: false,
-                active: false,
+                label: "Settings".to_owned(),
+                dot: false,
                 on_tap: move |_| {
                     let mut route = nav.route;
                     route.write().push(MenuRoute::Settings);
                 },
-                on_long: move |_| {},
             }
-            ListRow {
-                icon: IconName::Alert,
-                title: "Diagnostics".to_owned(),
-                sub: "Self-test, transport and PRoot gates".to_owned(),
-                trailing: String::new(),
-                busy: false,
-                active: false,
-                on_tap: move |_| overlay.set(Overlay::Diagnostics),
-                on_long: move |_| {},
-            }
-            ListRow {
+            FootButton {
                 icon: IconName::Download,
-                title: "Updates".to_owned(),
-                sub: String::new(),
-                trailing: update_note.to_owned(),
-                busy: false,
-                active: false,
+                label: "Updates".to_owned(),
+                dot: has_update,
                 on_tap: move |_| nav.open_settings(app, SettingsPage::Updates),
-                on_long: move |_| {},
+            }
+            FootButton {
+                icon: IconName::Alert,
+                label: "Diagnostics".to_owned(),
+                dot: false,
+                on_tap: move |_| overlay.set(Overlay::Diagnostics),
             }
         }
     }
 }
 
-/// One row of the Tools group; opens its sheet.
-fn tool_row(
-    mut overlay: Signal<Overlay>,
-    icon: IconName,
-    title: &str,
-    sub: &str,
-    target: Overlay,
-) -> Element {
+/// One of the three buttons in the Menu footer; `dot` marks news.
+#[component]
+fn FootButton(icon: IconName, label: String, dot: bool, on_tap: EventHandler<()>) -> Element {
     rsx! {
-        ListRow {
-            icon,
-            title: title.to_owned(),
-            sub: sub.to_owned(),
-            trailing: String::new(),
-            busy: false,
-            active: false,
-            on_tap: move |_| overlay.set(target),
-            on_long: move |_| {},
+        button {
+            class: "menu-foot-btn",
+            r#type: "button",
+            title: "{label}",
+            onclick: move |_| on_tap.call(()),
+            span { class: "menu-foot-icon",
+                Icon { name: icon, size: 22 }
+                if dot {
+                    span { class: "menu-foot-dot" }
+                }
+            }
+            span { class: "menu-foot-label", "{label}" }
         }
     }
 }

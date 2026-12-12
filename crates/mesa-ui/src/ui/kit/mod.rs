@@ -65,6 +65,12 @@ pub fn Popover(anchor: PopAnchor, on_close: EventHandler<()>, children: Element)
     }
 }
 
+/// A gap that splits a pop-up card into groups.
+#[component]
+pub fn PopGap() -> Element {
+    rsx! { div { class: "pop-gap" } }
+}
+
 /// A compact bottom sheet of grouped actions plus a Cancel row.
 #[component]
 pub fn ActionSheet(title: String, on_close: EventHandler<()>, children: Element) -> Element {

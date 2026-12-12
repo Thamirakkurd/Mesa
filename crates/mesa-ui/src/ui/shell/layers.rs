@@ -8,7 +8,7 @@ use crate::bridge;
 use crate::model::AppModel;
 use crate::ui::kit::icons::IconName;
 use crate::ui::kit::sheet::{SheetFrame, SheetSize};
-use crate::ui::kit::{ActionRow, ActionSheet, ListRow, PopAnchor, Popover};
+use crate::ui::kit::{ActionRow, ActionSheet, ListRow, PopAnchor, PopGap, Popover};
 use crate::ui::shell::nav::{ActionTarget, Nav, Popup, View};
 use crate::ui::shell::overlay::Overlay;
 use crate::ui::terminal::terminal_view::restart_shell;
@@ -89,6 +89,7 @@ fn SessionsPopover(app: Signal<AppModel>) -> Element {
                     }
                 }
             }
+            PopGap {}
             ActionRow {
                 icon: IconName::Edit,
                 label: "New chat".to_owned(),
@@ -139,6 +140,7 @@ fn ProjectsPopover(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Eleme
                     }
                 }
             }
+            PopGap {}
             ActionRow {
                 icon: IconName::Plus,
                 label: "New project".to_owned(),
@@ -184,6 +186,7 @@ fn FilesMenu(mut app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Element
                     close_popup(nav);
                 },
             }
+            PopGap {}
             ActionRow {
                 icon: IconName::GitMerge,
                 label: "Git".to_owned(),
@@ -239,6 +242,7 @@ fn TerminalMenu(mut overlay: Signal<Overlay>) -> Element {
                     close_popup(nav);
                 },
             }
+            PopGap {}
             ActionRow {
                 icon: IconName::Alert,
                 label: "Diagnostics".to_owned(),
@@ -287,6 +291,7 @@ fn ChatMenu(app: Signal<AppModel>) -> Element {
                     close_popup(nav);
                 },
             }
+            PopGap {}
             ActionRow {
                 icon: IconName::Trash,
                 label: "Delete chat".to_owned(),

@@ -10,6 +10,7 @@
 pub enum Overlay {
     None,
     ModelPicker,
+    AddToChat,
     Diagnostics,
     Git,
     McpServers,

@@ -21,6 +21,7 @@ use crate::ui::files::files_view::{parent_rel, FilesView};
 use crate::ui::kit::NoticeToast;
 use crate::ui::menu::diagnostics::DiagnosticsSheet;
 use crate::ui::menu::menu_home::MenuTab;
+use crate::ui::sheets::add_to_chat::AddToChatSheet;
 use crate::ui::sheets::backup_sheet::BackupSheet;
 use crate::ui::sheets::ci_sheet::CiSheet;
 use crate::ui::sheets::devtools_sheet::DevToolsSheet;
@@ -159,6 +160,7 @@ fn sheet_for(
         Overlay::Diagnostics => rsx! {
             DiagnosticsSheet { overlay, view, chat, stats, health, app }
         },
+        Overlay::AddToChat => rsx! { AddToChatSheet { overlay } },
         Overlay::Git => rsx! { GitSheet { app, overlay } },
         Overlay::McpServers => rsx! { McpServersSheet { app, overlay } },
         Overlay::Skills => rsx! { SkillsHubSheet { app, overlay } },
