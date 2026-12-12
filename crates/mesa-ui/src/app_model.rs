@@ -1847,7 +1847,6 @@ mod tests {
 
         let mut model = AppModel::default();
         model.apply_patch(AppPatch::SettingChanged {
-        model.apply_patch(AppPatch::SettingChanged {
             key: "auto_commit_global".to_owned(),
             value_json: "true".to_owned(),
         });

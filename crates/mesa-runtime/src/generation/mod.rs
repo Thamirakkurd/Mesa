@@ -75,7 +75,8 @@ pub struct GenerationJob {
 enum Failure {
     Cancelled,
     Error(String),
-    /// Structured HTTP failure (message text only; no tools fallback).
+    // (The structured HTTP failure variant was removed with the API loop;
+    // failures now map straight to `Error(String)` via `Failure::Error`.)
 }
 
 /// Pump one turn to completion, then always emit one terminal event.
