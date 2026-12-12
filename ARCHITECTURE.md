@@ -346,7 +346,7 @@ Orchestrator screen state. The four selectable pipelines
 ### Table Mode (`مێزە`) — multi-model roundtable
 
 Table Mode sits alongside Single Agent and Orchestrator Mode (Menu tab +
-Model sheet run-mode control and the composer mode chip):
+model picker's run-mode control and the composer mode pill):
 
 - **Seat picker:** 2–5 seats (`TABLE_MIN_SEATS`/`TABLE_MAX_SEATS`) from any
   mix of ready CLI harnesses (`AGY`, `CLAUDE`, `DEEPSEEK`) and configured API

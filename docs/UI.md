@@ -27,12 +27,27 @@ otherwise exit.
 | --- | --- |
 | `model/` | `AppModel` (one struct) and its feature `impl` blocks: chat, composer, selection, files, orchestrator, table, permissions, pilot, integrations, usage. Tests in `model/tests.rs`. |
 | `ui/shell/` | `app`, `tab_bar`, `header`, `nav`, `layers` (popovers and action sheets), `overlay` |
-| `ui/kit/` | `mod.rs` (popover, action sheet, rows, chips, long press, toasts), `icons`, `sheet` |
-| `ui/chat/` | chat pane, message, step lines and Summary sheet, composer, orchestrator run rows |
+| `ui/kit/` | `mod.rs` (popover, action sheet, rows, chips, long press, toasts), `parts` (field labels, soft groups, rows, switches, steppers, segmented control, effort dots), `icons`, `sheet` |
+| `ui/chat/` | chat pane, message, step lines and Summary sheet, composer, orchestrator run rows, table run rows |
 | `ui/files/` | file browser and code viewer |
 | `ui/terminal/` | terminal view and key bar |
 | `ui/menu/` | Menu home, Settings pages, updates, diagnostics and the Spike 1/2 views |
-| `ui/sheets/` | Model, Git, Diff, Preview, New project, Skills, MCP, Dev tools, Orchestrator, Table, CI, Backup and the permission approval sheet |
+| `ui/sheets/` | `model_picker/` (Single, Orchestrator and Table in one sheet with pushed pages), Add to chat, Git, Diff, Preview, New project, Skills, MCP, Dev tools, CI, Backup and the permission approval sheet |
+
+## Model picker and runs
+
+One sheet, `ui/sheets/model_picker`, holds the model choice and the run
+settings. A segmented control at the top switches Single, Orchestrator and
+Table. Single shows a short model list, the effort row and "More models";
+Orchestrator shows the pipeline, optional per-role models and the behaviour
+switches; Table shows seats, chair and the two switches. Deeper choices are
+pages pushed inside the same sheet (back arrow, no nested sheets). Every
+setting saves as soon as it changes, so there is no confirm button.
+
+Orchestrator and Table runs are chat cards, not sheets. The Orchestrator card
+carries Approve, Cancel, Edit step, Drop step and the merge-conflict actions;
+the Table card shows one collapsible card per seat plus the Chair synthesis
+with Send to chat and Build with Orchestrator.
 
 ## Rules
 
