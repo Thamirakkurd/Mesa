@@ -68,7 +68,7 @@ pub fn App() -> Element {
     // (Copies — Signal is Copy — so `app` stays usable below; moved later.)
     let back_app = app;
     // A visible permission pop-up minimizes before any sheet closes.
-    let back_perm = app;
+    let mut back_perm = app;
     use_hook(move || {
         let mut back_overlay = overlay;
         let callback = Closure::wrap(Box::new(move || -> bool {

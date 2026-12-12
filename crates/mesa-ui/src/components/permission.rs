@@ -137,7 +137,7 @@ fn short_target(prompt: &PermissionPrompt) -> String {
         .to_owned()
 }
 
-fn allow_once(app: Signal<AppModel>, prompt: &PermissionPrompt) {
+fn allow_once(mut app: Signal<AppModel>, prompt: &PermissionPrompt) {
     let answers = if prompt.tool_name == "AskUserQuestion" {
         app.read().permission_answer_pairs()
     } else {
@@ -148,7 +148,7 @@ fn allow_once(app: Signal<AppModel>, prompt: &PermissionPrompt) {
         .respond_permission(&request_id, PermissionDecision::AllowOnce, None, answers);
 }
 
-fn allow_session(app: Signal<AppModel>, prompt: &PermissionPrompt) {
+fn allow_session(mut app: Signal<AppModel>, prompt: &PermissionPrompt) {
     let answers = if prompt.tool_name == "AskUserQuestion" {
         app.read().permission_answer_pairs()
     } else {
@@ -163,7 +163,7 @@ fn allow_session(app: Signal<AppModel>, prompt: &PermissionPrompt) {
     );
 }
 
-fn deny(app: Signal<AppModel>, prompt: &PermissionPrompt) {
+fn deny(mut app: Signal<AppModel>, prompt: &PermissionPrompt) {
     let reason = {
         let note = app.read().permission_note.trim().to_owned();
         (!note.is_empty()).then_some(note)
@@ -174,7 +174,7 @@ fn deny(app: Signal<AppModel>, prompt: &PermissionPrompt) {
 }
 
 fn question_cards(
-    app: Signal<AppModel>,
+    mut app: Signal<AppModel>,
     prompt: &PermissionPrompt,
     answers: &std::collections::HashMap<String, Vec<String>>,
 ) -> Element {
@@ -204,7 +204,7 @@ fn question_cards(
 }
 
 fn option_row(
-    app: Signal<AppModel>,
+    mut app: Signal<AppModel>,
     _prompt: &PermissionPrompt,
     question: &mesa_proto::PermissionQuestion,
     option: &str,
