@@ -774,3 +774,14 @@ A bug-fix / deduplication / performance pass over the Phase 4 surface
   `Session` state grouped into `VoiceState` / `CiState` / `SectionState` /
   `TableState` / `PilotSessionState` sub-structs, and merged duplicate CSS
   rules. Crate boundaries and purity invariants are unchanged.
+
+## Projects in chats, text-only Orchestrator and repo operations
+
+`mesa-runtime` creates every chat in the active project (`create_session`,
+`resolve_session`); the UI never moves a chat between projects
+(`AppModel::switch_project` clears the active chat). `run_preflight` in
+`session/orchestrator/execute.rs` accepts a missing project: it prepares the
+hidden `.mesa-text-only` repository (`GitOp::Init`) and forces the run
+read-only. `mesa-proto::GitOp` also carries `CommitAll`, `CommitPush`, `Tag`
+(annotated tag plus push of that tag) and `Tags` (latest tags and commits
+since the newest one); `session/git_ops.rs` rejects invalid tag names.

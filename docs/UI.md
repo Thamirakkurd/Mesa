@@ -49,6 +49,41 @@ carries Approve, Cancel, Edit step, Drop step and the merge-conflict actions;
 the Table card shows one collapsible card per seat plus the Chair synthesis
 with Send to chat and Build with Orchestrator.
 
+## Paper and Ink style
+
+- **Themes.** Ink (dark, the default) and Paper (light) are token blocks at
+  the top of `static/mesa.css` (`:root` and `:root[data-theme="light"]`).
+  Sage (`--accent`) leads; red (`--danger`) is only for live, stop and
+  destructive actions. The Terminal is always ink.
+- **Type.** Headlines use the bundled slab (`static/mesa-slab.woff`, "Mesa
+  Slab", a subset of Bitter) through `--font-slab` / `--t-greeting`. Set
+  `font: var(--t-greeting)`, never `font-size: var(--t-…)` with a shorthand
+  token (it computes to invalid and the element inherits its size).
+- **Patterns.** `ui/kit/pattern.rs` draws a seeded SVG (sun, hills, waves,
+  stripes) from a name: the empty chat, Orchestrator and Table headers, and
+  each project card. Same seed, same picture.
+- **Colour cards.** `--card-sage/-clay/-sand` (+ `-fg`) back run cards, seat
+  cards and project cards; the tone repeats sage, clay, sand.
+- **Motion.** Sheets slide, seat cards are dealt in, press scales, and
+  `prefers-reduced-motion` turns it all off.
+- **Icon.** Adaptive icon in `res/mipmap-anydpi-v26` (sage strip plus paper
+  strip with a hard offset shadow); Android 12+ gets the animated splash in
+  `res/values-v31`.
+
+## Projects, git and Orchestrator in chats
+
+- A chat belongs to one project for life. `AppModel::switch_project`
+  selects the project and clears the active chat; the project shows as a tag
+  under the chat title and as a chip on the empty chat. Menu → Projects are
+  colour cards (long-press: Rename, Get code, Delete).
+- Orchestrator with no project runs **text only**: the daemon prepares a
+  hidden scratch repository (`.mesa-text-only` in the workspace) and forces
+  the run read-only, so nothing is merged and no project file is touched.
+- Files header: **Commit and push**, **Tag and release**, **Get code**
+  (`ui/sheets/repo_sheets.rs`). They use `GitOp::{CommitAll, CommitPush,
+  Tag, Tags, Pull, Clone}`; the daemon validates tag names. Pushing a `v*`
+  tag starts the release build on GitHub.
+
 ## Rules
 
 - **Tokens, not colours.** Every colour, radius and type size comes from the

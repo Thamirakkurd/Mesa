@@ -57,9 +57,8 @@ pub fn UpdatesCard(app: Signal<AppModel>) -> Element {
     rsx! {
         div { class: "diag-section",
             h3 { class: "menu-group-title", "Updates" }
-            p { class: "diag-note",
-                "{update.current_version_name} ({update.current_version_code}) · {sha}"
-            }
+            div { class: "big-number", "{update.current_version_name}" }
+            p { class: "diag-note", "build {update.current_version_code} · {sha}" }
             div { class: "row",
                 span { class: "{badge}", "{stage}" }
                 if !latest.is_empty() {

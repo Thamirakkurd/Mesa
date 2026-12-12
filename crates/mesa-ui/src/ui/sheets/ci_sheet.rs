@@ -5,6 +5,7 @@ use mesa_proto::ClientBody;
 
 use crate::bridge;
 use crate::model::AppModel;
+use crate::ui::kit::parts::{FieldLabel, Group, Row, RowEnd};
 use crate::ui::kit::sheet::Sheet;
 use crate::ui::shell::overlay::Overlay;
 
@@ -14,6 +15,7 @@ pub fn CiSheet(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Element {
     let mut repo = use_signal(String::new);
     let notice = app.read().notice.clone();
     let ci_notice = notice.filter(|note| note.scope == "ci");
+    let repos = app.read().github_repos.clone();
     rsx! {
         Sheet {
             title: "CI Watcher".to_string(),
@@ -24,6 +26,29 @@ pub fn CiSheet(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Element {
                         class: if note.ok { "status-badge ok" } else { "field-warn" },
                         "{note.text}"
                     }
+                }
+                if !repos.is_empty() {
+                    FieldLabel { text: "Your repositories".to_owned() }
+                    Group {
+                        for item in repos.into_iter().take(8) {
+                            {
+                                let name = item.full_name.clone();
+                                rsx! {
+                                    Row {
+                                        key: "{item.full_name}",
+                                        label: item.full_name.clone(),
+                                        sub: item.default_branch.clone(),
+                                        end: RowEnd::Chevron,
+                                        on_tap: move |_| bridge::send_body(ClientBody::WatchCi {
+                                            enabled: true,
+                                            repository: name.clone(),
+                                        }),
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    FieldLabel { text: "Or type one".to_owned() }
                 }
                 div { class: "ci-controls",
                     input {
