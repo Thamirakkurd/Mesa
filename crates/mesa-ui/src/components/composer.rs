@@ -138,7 +138,11 @@ fn ComposerActions(
     let (class, title, icon) = if generating {
         ("round-btn stop", "Stop", IconName::Stop)
     } else if listening {
-        ("round-btn listening", "Stop voice input", IconName::VoiceWave)
+        (
+            "round-btn listening",
+            "Stop voice input",
+            IconName::VoiceWave,
+        )
     } else if blank {
         ("round-btn", "Voice input", IconName::Mic)
     } else {

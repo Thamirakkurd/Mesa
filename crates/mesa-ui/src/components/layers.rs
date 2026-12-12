@@ -306,11 +306,7 @@ fn ChatMenu(app: Signal<AppModel>) -> Element {
 
 /// Renders the action sheet (or rename sheet) for one long-press target.
 #[component]
-fn ActionLayer(
-    app: Signal<AppModel>,
-    overlay: Signal<Overlay>,
-    target: ActionTarget,
-) -> Element {
+fn ActionLayer(app: Signal<AppModel>, overlay: Signal<Overlay>, target: ActionTarget) -> Element {
     match target {
         ActionTarget::Session { id, title } => rsx! { SessionActions { id, title } },
         ActionTarget::RenameSession { id, title } => rsx! { RenameSheet { id, title } },

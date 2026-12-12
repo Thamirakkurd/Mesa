@@ -261,7 +261,10 @@ mod tests {
             call("edit_file", "{}"),
             call("write_file", "{}"),
         ];
-        assert_eq!(step_summary(&calls, false), "Ran 3 commands, edited 2 files");
+        assert_eq!(
+            step_summary(&calls, false),
+            "Ran 3 commands, edited 2 files"
+        );
         assert_eq!(step_summary(&calls[..1], true), "Thought, ran 1 command");
         assert_eq!(step_summary(&[], true), "Thought");
         assert_eq!(step_summary(&[], false), "Worked");
@@ -284,7 +287,10 @@ mod tests {
 
     #[test]
     fn result_window_notes_the_overflow() {
-        let text = (0..45).map(|n| n.to_string()).collect::<Vec<_>>().join("\n");
+        let text = (0..45)
+            .map(|n| n.to_string())
+            .collect::<Vec<_>>()
+            .join("\n");
         let shown = first_lines(&text, 40);
         assert!(shown.contains("39"));
         assert!(shown.contains("… 5 more lines"), "{shown}");

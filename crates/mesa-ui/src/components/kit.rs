@@ -91,12 +91,7 @@ pub fn ActionSheet(title: String, on_close: EventHandler<()>, children: Element)
 
 /// One action in a popover or action sheet.
 #[component]
-pub fn ActionRow(
-    icon: IconName,
-    label: String,
-    danger: bool,
-    on_tap: EventHandler<()>,
-) -> Element {
+pub fn ActionRow(icon: IconName, label: String, danger: bool, on_tap: EventHandler<()>) -> Element {
     let class = if danger {
         "group-row danger"
     } else {
@@ -170,7 +165,11 @@ pub fn ListRow(
     on_tap: EventHandler<()>,
     on_long: EventHandler<()>,
 ) -> Element {
-    let class = if active { "list-row active" } else { "list-row" };
+    let class = if active {
+        "list-row active"
+    } else {
+        "list-row"
+    };
     rsx! {
         Press {
             class: class.to_string(),
