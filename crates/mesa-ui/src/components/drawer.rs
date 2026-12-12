@@ -19,8 +19,7 @@ pub fn Drawer(
 ) -> Element {
     let active = app.read().active_session_id.clone();
     let running = app.read().running_session_ids();
-    let unread: std::collections::HashSet<String> =
-        app.read().unread_session_ids.clone();
+    let unread: std::collections::HashSet<String> = app.read().unread_session_ids.clone();
     let rows: Vec<(SessionSummary, bool)> = app
         .read()
         .visible_sessions()

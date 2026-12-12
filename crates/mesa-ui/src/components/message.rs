@@ -246,11 +246,7 @@ fn ActivityLine(timeline: crate::chat::timeline::Timeline, on_tap: EventHandler<
 /// Thinking lives in the timeline; only settled blocks, the live tail,
 /// Continue/Stopped/error affordances and rich cards render here.
 #[component]
-fn AssistantBody(
-    view: MessageView,
-    mut overlay: Signal<Overlay>,
-    is_last: bool,
-) -> Element {
+fn AssistantBody(view: MessageView, mut overlay: Signal<Overlay>, is_last: bool) -> Element {
     let msg = &view.msg;
     let streaming = msg.status == MessageStatus::Streaming;
     let error = msg.error_text.clone();
