@@ -11,8 +11,12 @@ import android.content.res.Configuration
 import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import android.util.Log
+import android.view.MotionEvent
+import android.view.View
 import android.view.ViewGroup
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.WindowManager
@@ -55,6 +59,49 @@ class MainActivity : ComponentActivity() {
     private lateinit var saveMarkdown: ActivityResultLauncher<String>
     private var pendingExportPath: String? = null
     private var pendingPickId: String? = null
+
+    /** Last appearance mode passed to [applyAppearance]; re-applied on
+     *  night-mode configuration changes so System follows the OS. */
+    private var currentAppearanceMode: String = THEME_DARK
+
+    // High frame rate while touching (API 35+): the WebView requests the
+    // high category on DOWN/MOVE and resets 400ms after UP/CANCEL. One
+    // reused Runnable is rescheduled on every touch so fast successive
+    // gestures never schedule duplicates. No business logic lives here.
+    private val frameRateResetHandler = Handler(Looper.getMainLooper())
+    private val frameRateResetRunnable = Runnable {
+        if (Build.VERSION.SDK_INT >= 35) {
+            webView?.setRequestedFrameRate(View.REQUESTED_FRAME_RATE_CATEGORY_DEFAULT)
+        }
+    }
+
+    override fun dispatchTouchEvent(ev: MotionEvent?): Boolean {
+        when (ev?.actionMasked) {
+            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> {
+                if (Build.VERSION.SDK_INT >= 35) {
+                    frameRateResetHandler.removeCallbacks(frameRateResetRunnable)
+                    webView?.setRequestedFrameRate(View.REQUESTED_FRAME_RATE_CATEGORY_HIGH)
+                }
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                if (Build.VERSION.SDK_INT >= 35) {
+                    frameRateResetHandler.removeCallbacks(frameRateResetRunnable)
+                    frameRateResetHandler.postDelayed(frameRateResetRunnable, 400L)
+                }
+            }
+        }
+        return super.dispatchTouchEvent(ev)
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        // Night-mode flips arrive here because the manifest lists uiMode in
+        // configChanges; re-apply the last pushed appearance mode so a
+        // System-mode user follows the OS without relaunching. The mode
+        // itself stays in the Rust sqlite APPEARANCE_KEY store
+        // (push_host_theme) — this only re-drives the icon contrast.
+        applyAppearance(currentAppearanceMode)
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -217,6 +264,7 @@ class MainActivity : ComponentActivity() {
      * bars: no dim, no scrim and no opaque bar background is ever added.
      */
     private fun applyAppearance(mode: String) {
+        currentAppearanceMode = mode
         val light = when (mode) {
             THEME_LIGHT -> true
             THEME_SYSTEM -> (resources.configuration.uiMode and

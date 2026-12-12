@@ -1,40 +1,164 @@
-/* Mesa shell — dense, unboxed, light/dark. One token set per palette:
-   Dark is the frame-0 default, Light is selected in Settings, and System
-   follows the host `prefers-color-scheme`. No cards, no shadows. */
+/* Mesa shell — editorial, warm-paper light / OLED-black dark. Tokens are
+   defined once here (--bg, --surface, --surface-2, --pill, --hairline, --ink,
+   --ink-2, --ink-3, --bubble-user, --bubble-user-ink, --btn-primary,
+   --btn-primary-ink, --accent, --accent-press, --accent-soft, --success,
+   --danger, --shadow-pop) plus aliases so older rules keep rendering until
+   each section restyles its own sheet. Dark is the default; Light follows
+   `data-theme="light"` (written synchronously by mesa-bridge.js at <head>
+   load, so frame 0 is dark and never flashes) and System follows the host
+   `prefers-color-scheme`. Motion animates transform/opacity only: spring
+   curves below, a `.press` scale press, and a reduced-motion fallback. */
 :root {
   --sat: 0px;
   --sab: 0px;
   --ime: 0px;
   --ime-committed: 0px;
 
-  --bg: #0D0F10;
-  --surface: #111315;
-  --surface-2: #171A1C;
-  --text: #ECEDEE;
-  --muted: #8A9096;
-  --line: rgba(255, 255, 255, 0.08);
-  --accent: #22C55E;
-  --accent-muted: rgba(34, 197, 94, 0.14);
+  /* Dark — OLED Black */
+  --bg: #000000;
+  --surface: #141414;
+  --surface-2: #1C1C1B;
+  --pill: #222220;
+  --hairline: rgba(255, 255, 255, 0.09);
+  --ink: #F5F4F0;
+  --ink-2: #9C9A92;
+  --ink-3: #6B6963;
+  --bubble-user: #132636;
+  --bubble-user-ink: #F5F4F0;
+  --btn-primary: #F5F4F0;
+  --btn-primary-ink: #000000;
+  --accent: #759A7D;
+  --accent-press: #648A6C;
+  --accent-soft: rgba(117, 154, 125, 0.18);
+  --success: #759A7D;
   --danger: #F87171;
+  --shadow-pop: 0 12px 32px rgba(0, 0, 0, 0.45), 0 2px 8px rgba(0, 0, 0, 0.35);
+  --chrome: rgba(16, 16, 16, 0.94);
+
+  /* Radius + motion */
+  --radius-sm: 10px;
+  --radius-md: 16px;
+  --radius-lg: 24px;
+  --dur-fast: 140ms;
+  --dur-med: 240ms;
+  --dur-slow: 360ms;
+  --ease-out-expo: cubic-bezier(0.22, 1, 0.36, 1);
+  --spring-sheet: var(--ease-out-expo);
+  --spring-pop: var(--ease-out-expo);
+  --spring-press: var(--ease-out-expo);
+
+  /* Syntax (token-driven) */
+  --syntax-kw: #C792EA;
+  --syntax-str: #98C379;
+  --syntax-com: #6B6963;
+  --syntax-num: #E5C07B;
+
+  /* Aliases for rules not yet restyled by later sections */
+  --text: var(--ink);
+  --muted: var(--ink-2);
+  --faint: var(--ink-3);
+  --panel: var(--surface-2);
+  --line: var(--hairline);
+  --accent-muted: var(--accent-soft);
+  --warn: var(--accent);
+  --info: var(--ink-2);
 
   color-scheme: dark;
 }
 
-/* Light palette: the same dense, unboxed layout with Mesa's own tokens.
-   `data-theme` is written synchronously by mesa-bridge.js at <head> load, so
-   frame 0 is dark by default and never flashes a light card. */
+@supports (animation-timing-function: linear(0, 1)) {
+  :root {
+    --spring-sheet: linear(0, 0.7, 0.92, 1.02, 1.008, 1.004, 1.001, 1);
+    --spring-pop: linear(0, 0.82, 0.96, 1.03, 1.015, 1.005, 1.001, 1);
+    --spring-press: linear(0, 0.9, 0.98, 1.012, 1.006, 1.002, 1);
+    --ease-out-expo: linear(0, 0.55, 0.78, 0.9, 0.97, 0.995, 1);
+  }
+}
+
+/* Light palette — Warm Paper */
 :root[data-theme="light"] {
-  --bg: #F6F7F7;
+  --bg: #FAF9F6;
   --surface: #FFFFFF;
-  --surface-2: #ECEFEF;
-  --text: #141617;
-  --muted: #5F666B;
-  --line: rgba(0, 0, 0, 0.10);
-  --accent: #16A34A;
-  --accent-muted: rgba(22, 163, 74, 0.14);
+  --surface-2: #F2F0EC;
+  --pill: #F2F0EC;
+  --hairline: rgba(25, 25, 24, 0.08);
+  --ink: #191918;
+  --ink-2: #6E6C66;
+  --ink-3: #9B9890;
+  --bubble-user: #EBF1F6;
+  --bubble-user-ink: #191918;
+  --btn-primary: #191918;
+  --btn-primary-ink: #FAF9F6;
+  --accent: #5C7A63;
+  --accent-press: #4D6853;
+  --accent-soft: rgba(92, 122, 99, 0.12);
+  --success: #5C7A63;
   --danger: #DC2626;
+  --shadow-pop: 0 12px 32px rgba(25, 25, 24, 0.12), 0 2px 8px rgba(25, 25, 24, 0.08);
+  --chrome: rgba(250, 249, 246, 0.95);
+
+  --syntax-kw: #7C3AED;
+  --syntax-str: #15803D;
+  --syntax-com: #9B9890;
+  --syntax-num: #B45309;
 
   color-scheme: light;
+}
+
+.logo-ivory {
+  fill: #EFEFEF;
+}
+
+.logo-sage {
+  fill: #5C7A63;
+}
+
+.logo-fold {
+  fill: #3A3E42;
+}
+
+:root[data-theme="light"] .logo-ivory {
+  fill: #EFEFEF;
+  stroke: #E5E3DD;
+  stroke-width: 0.9;
+}
+
+:root[data-theme="light"] .logo-sage {
+  fill: #5C7A63;
+  stroke: #2E3135;
+  stroke-width: 0.7;
+}
+
+:root[data-theme="light"] .logo-fold {
+  fill: #3A3E42;
+  stroke: #2E3135;
+  stroke-width: 0.7;
+}
+
+.press {
+  transition:
+    transform var(--dur-fast) var(--spring-press),
+    opacity var(--dur-fast) var(--ease-out-expo);
+}
+
+.press:active {
+  transform: scale(0.97);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    transition-delay: 0s !important;
+    scroll-behavior: auto !important;
+  }
+
+  .press:active {
+    transform: none;
+  }
 }
 
 :root[data-theme="light"],
@@ -1191,7 +1315,8 @@ button {
 .update-progress-fill {
   height: 100%;
   background: var(--accent);
-  transition: width 120ms linear;
+  transform-origin: left center;
+  transition: transform var(--dur-fast) linear;
 }
 
 .changelog {
@@ -2773,12 +2898,12 @@ input {
 }
 
 .tok-kw {
-  color: #c792ea;
+  color: var(--syntax-kw);
   font-weight: 600;
 }
 
 .tok-str {
-  color: #98c379;
+  color: var(--syntax-str);
 }
 
 .tok-com {
@@ -2787,20 +2912,9 @@ input {
 }
 
 .tok-num {
-  color: #e5c07b;
+  color: var(--syntax-num);
 }
 
-:root[data-theme="light"] .tok-kw {
-  color: #7c3aed;
-}
-
-:root[data-theme="light"] .tok-str {
-  color: #15803d;
-}
-
-:root[data-theme="light"] .tok-num {
-  color: #b45309;
-}
 
 .code-edit {
   flex: 1 1 auto;

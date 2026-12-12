@@ -28,6 +28,10 @@ required=(
     "assets/$ASSET"
     "assets/index.html"
     "assets/static/mesa.css"
+    "assets/static/mesa-chrome.css"
+    "assets/static/mesa-composer.css"
+    "assets/static/mesa-chat.css"
+    "assets/static/mesa-tabs.css"
     "assets/static/mesa-bridge.js"
     "assets/static/xterm.js"
 )
