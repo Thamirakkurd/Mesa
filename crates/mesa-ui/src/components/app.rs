@@ -65,13 +65,15 @@ pub fn App() -> Element {
     let overlay = use_signal(|| Overlay::None);
 
     // Android Back closes the topmost sheet before the host exits the Activity.
+    // (Copies — Signal is Copy — so `app` stays usable below; moved later.)
     let back_app = app;
+    // A visible permission pop-up minimizes before any sheet closes.
+    let back_perm = app;
     use_hook(move || {
         let mut back_overlay = overlay;
         let callback = Closure::wrap(Box::new(move || -> bool {
-            // A visible permission pop-up minimizes before any sheet closes.
             {
-                let mut model = back_app.write();
+                let mut model = back_perm.write();
                 if !model.permission_queue.is_empty() && !model.permission_minimized {
                     model.permission_minimized = true;
                     return true;
@@ -292,12 +294,6 @@ fn apply_frame(frame: DaemonFrame, stores: &mut Stores) {
             stores.app.write().apply_attachments(items);
         }
         DaemonBody::CiStatus(status) => stores.app.write().apply_ci(status),
-        DaemonBody::PermissionRequest(prompt) => {
-            stores.app.write().apply_permission_request(prompt);
-        }
-        DaemonBody::PermissionResolved { request_id } => {
-            stores.app.write().apply_permission_resolved(&request_id);
-        }
         DaemonBody::SectionedRunUpdated(run) => {
             stores.app.write().apply_sectioned_run(run);
         }

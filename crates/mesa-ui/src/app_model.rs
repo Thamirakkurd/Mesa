@@ -1096,6 +1096,10 @@ impl AppModel {
             AppPatch::SkillRemoved { slug } => {
                 self.skills.retain(|row| row.slug != slug);
             }
+            AppPatch::PermissionRequest(prompt) => self.apply_permission_request(prompt),
+            AppPatch::PermissionResolved { request_id } => {
+                self.apply_permission_resolved(&request_id);
+            }
         }
     }
 

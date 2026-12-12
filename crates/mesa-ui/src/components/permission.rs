@@ -89,8 +89,11 @@ pub fn PermissionModal(app: Signal<AppModel>) -> Element {
                     button {
                         class: "perm-btn perm-allow",
                         r#type: "button",
-                        onclick: move |_| {
-                            allow_once(app, &prompt);
+                        onclick: {
+                            let prompt = prompt.clone();
+                            move |_| {
+                                allow_once(app, &prompt);
+                            }
                         },
                         "Allow once"
                     }
@@ -98,8 +101,11 @@ pub fn PermissionModal(app: Signal<AppModel>) -> Element {
                         button {
                             class: "perm-btn perm-session",
                             r#type: "button",
-                            onclick: move |_| {
-                                allow_session(app, &prompt);
+                            onclick: {
+                                let prompt = prompt.clone();
+                                move |_| {
+                                    allow_session(app, &prompt);
+                                }
                             },
                             "{label}"
                         }
@@ -107,8 +113,11 @@ pub fn PermissionModal(app: Signal<AppModel>) -> Element {
                     button {
                         class: "perm-btn perm-deny",
                         r#type: "button",
-                        onclick: move |_| {
-                            deny(app, &prompt);
+                        onclick: {
+                            let prompt = prompt.clone();
+                            move |_| {
+                                deny(app, &prompt);
+                            }
                         },
                         "Deny"
                     }
@@ -128,47 +137,47 @@ fn short_target(prompt: &PermissionPrompt) -> String {
         .to_owned()
 }
 
-fn allow_once(mut app: Signal<AppModel>, prompt: &PermissionPrompt) {
+fn allow_once(app: Signal<AppModel>, prompt: &PermissionPrompt) {
     let answers = if prompt.tool_name == "AskUserQuestion" {
         app.read().permission_answer_pairs()
     } else {
         Vec::new()
     };
+    let request_id = prompt.request_id.clone();
     app.write().respond_permission(
-        &prompt.request_id,
+        &request_id,
         PermissionDecision::AllowOnce,
         None,
         answers,
     );
 }
 
-fn allow_session(mut app: Signal<AppModel>, prompt: &PermissionPrompt) {
+fn allow_session(app: Signal<AppModel>, prompt: &PermissionPrompt) {
     let answers = if prompt.tool_name == "AskUserQuestion" {
         app.read().permission_answer_pairs()
     } else {
         Vec::new()
     };
+    let request_id = prompt.request_id.clone();
     app.write().respond_permission(
-        &prompt.request_id,
+        &request_id,
         PermissionDecision::AllowForSession,
         None,
         answers,
     );
 }
 
-fn deny(mut app: Signal<AppModel>, prompt: &PermissionPrompt) {
-    let note = app.read().permission_note.trim().to_owned();
-    let reason = (!note.is_empty()).then_some(note);
-    app.write().respond_permission(
-        &prompt.request_id,
-        PermissionDecision::Deny,
-        reason,
-        Vec::new(),
-    );
+fn deny(app: Signal<AppModel>, prompt: &PermissionPrompt) {
+    let reason = {
+        let note = app.read().permission_note.trim().to_owned();
+        (!note.is_empty()).then_some(note)
+    };
+    let request_id = prompt.request_id.clone();
+    app.write().respond_permission(&request_id, PermissionDecision::Deny, reason, Vec::new());
 }
 
 fn question_cards(
-    mut app: Signal<AppModel>,
+    app: Signal<AppModel>,
     prompt: &PermissionPrompt,
     answers: &std::collections::HashMap<String, Vec<String>>,
 ) -> Element {
@@ -198,7 +207,7 @@ fn question_cards(
 }
 
 fn option_row(
-    mut app: Signal<AppModel>,
+    app: Signal<AppModel>,
     _prompt: &PermissionPrompt,
     question: &mesa_proto::PermissionQuestion,
     option: &str,
