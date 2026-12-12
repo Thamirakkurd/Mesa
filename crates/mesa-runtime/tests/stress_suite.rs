@@ -4,7 +4,7 @@
 //! `tests/support`; no test fetches an external host (any `https://`
 //! string below is parser input only, never dialed).
 //!
-//! Group map (see `PRE_UI_HARDENING_REPORT.md` Checkpoint 4):
+//! Group map (see `docs/reports/PRE_UI_HARDENING_REPORT.md` Checkpoint 4):
 //! 1. transport, epoch fencing, mid-stream/mid-tool-loop reattach
 //! 2. SQLite 50x40 seed, FTS5/LIKE, fork, export, backup round-trip +
 //!    corrupt-archive rollback (migration replay lives in mesa-core tests)

@@ -111,15 +111,16 @@ Phase 1 builds the production app shell:
    and dark edge-to-edge bars with no dimmed/scrimmed status bar.
 5. Production minimal UI: dark Chat + Terminal views, strictly clipped IME-safe
    viewport, Markdown with horizontally scrollable code blocks + Copy, model
-   picker, single Thinking pill, drawer with sessions, and Providers & Models
-   plus Diagnostics sheets.
+   picker, single Thinking pill, sessions list (now the Menu tab), and Providers &
+   Models plus Diagnostics sheets. The shell is now four bottom tabs (Chat, Files,
+   Terminal, Menu); see [`docs/UI.md`](docs/UI.md).
 
 See [`docs/PHASE1.md`](docs/PHASE1.md) for the on-device runbook and
 [`docs/SPIKE2.md`](docs/SPIKE2.md) for the original spike gates.
 
 Phase 2 builds on top of that shell without regressing it:
 
-1. Project workspaces with a schema migration, a drawer switcher and a
+1. Project workspaces with a schema migration, a project switcher (Menu tab, Files header) and a
    bind-mounted guest cwd.
 2. An optional Ubuntu Base ARM64 rootfs with SHA256SUMS-verified resumable
    download, staged extraction, progress frames and a guest toolchain script.
@@ -128,7 +129,7 @@ Phase 2 builds on top of that shell without regressing it:
    the AndroidKeyStore-backed vault.
 
 See [`docs/PHASE2.md`](docs/PHASE2.md) for the Phase 2 runbook and
-[`PHASE2_REPORT.md`](PHASE2_REPORT.md) for the implementation report.
+[`docs/reports/PHASE2_REPORT.md`](docs/reports/PHASE2_REPORT.md) for the implementation report.
 
 ### Phase 3A
 
@@ -137,7 +138,7 @@ Phase 3A adds persistent release signing (`MESA_KEYSTORE_B64`,
 in-app APK updater, and in-app management of the official `agy` and `claude`
 Linux ARM64 binaries inside Mesa's Ubuntu PRoot rootfs. Google sign-in for
 Gemini was removed: Gemini is an AndroidKeyStore API-key provider only. See
-[`docs/PHASE3A.md`](docs/PHASE3A.md) and [`PHASE3A_REPORT.md`](PHASE3A_REPORT.md).
+[`docs/PHASE3A.md`](docs/PHASE3A.md) and [`docs/reports/PHASE3A_REPORT.md`](docs/reports/PHASE3A_REPORT.md).
 
 At Phase 3A ship time Mesa implemented no tool loop or orchestrator of its own.
 That exclusion was **superseded by the user-authorized Phase 3B scope change
@@ -212,7 +213,7 @@ gate; `cargo deny`; 16 KB alignment; signed `mesa-arm64.apk` /
 ### Phase 4 — user-authorized scope change (tool-loop hardening, `mesa-pilot`, quota engine, Files/Preview, voice, local GGUF, search/fork/telemetry)
 
 Phase 4 (see [`docs/PHASE4.md`](docs/PHASE4.md),
-[`PHASE4_UNIFIED_REPORT.md`](PHASE4_UNIFIED_REPORT.md) and
+[`docs/reports/PHASE4_UNIFIED_REPORT.md`](docs/reports/PHASE4_UNIFIED_REPORT.md) and
 `ARCHITECTURE.md` §6; current `SCHEMA_VERSION = 17`) supersedes the Phase 3B
 15-iteration cap and the "no Files screen / no cleartext" exclusions below.
 All logic stays in Rust; Kotlin gains only thin OS shims (`PilotProgressNotifier`,
@@ -259,7 +260,7 @@ forwarding OS callbacks — no HTTP client, parser or business logic in Kotlin.
    and the opt-in overlay pill show live pilot progress (hidden during
    captures); a turn that leaves Mesa auto-returns to the chat on
    completion/error/cancel. Root cause/fix history:
-   [`PILOT_BACKGROUND_ROOT_CAUSE.md`](PILOT_BACKGROUND_ROOT_CAUSE.md).
+   [`docs/reports/PILOT_BACKGROUND_ROOT_CAUSE.md`](docs/reports/PILOT_BACKGROUND_ROOT_CAUSE.md).
 3. **Quota efficiency** (`mesa-core`/`mesa-runtime`/`mesa-ui`, Settings →
    Quota Saver): deterministic prompt prefixes with ephemeral
    `cache_control` breakpoints (Anthropic/OpenRouter, ≤4, never on images);
@@ -287,7 +288,7 @@ forwarding OS callbacks — no HTTP client, parser or business logic in Kotlin.
    downloads). **Never bundle** `llama-server` or `.gguf` models in the base
    APK `jniLibs` — they are fetched into app-private/PRoot storage at runtime.
 7. **Search / Fork / Export / Telemetry**: FTS5 session search (Schema **V17**,
-   `LIKE` fallback) in the Drawer; **Fork from here** branch sessions;
+   `LIKE` fallback) in the Menu tab; **Fork from here** branch sessions;
    Markdown export of chats/runs; per-turn token + USD (`$0.0000`) telemetry
    (Schema **V16** `usage_events`, billing classes incl.
    `$0.00 (Free / Local / Subscription)`) with per-turn footers and a

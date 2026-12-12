@@ -322,34 +322,6 @@ button {
   line-height: 1;
 }
 
-.model-pill {
-  min-width: 0;
-  max-width: 100%;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 4px;
-  padding: 8px 10px;
-  border: 0;
-  border-radius: 999px;
-  background: var(--surface-2);
-  color: var(--text);
-  font-size: 13px;
-}
-
-.model-label {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.model-chevron {
-  flex: 0 0 auto;
-  color: var(--muted);
-  font-size: 10px;
-}
-
 /* Live mesa-pilot activity: one subtle pill, tap to abort the host command. */
 .pilot-pill {
   display: flex;
@@ -373,30 +345,13 @@ button {
   background: currentColor;
 }
 
-.mode-btn {
-  border: 0;
-  border-radius: 999px;
-  padding: 6px 10px;
-  background: transparent;
-  color: var(--muted);
-  font-size: 12px;
-  white-space: nowrap;
-}
-
-.mode-btn.active {
-  background: var(--accent-muted);
-  color: var(--accent);
-}
-
 @media (max-width: 400px) {
   .topbar {
     gap: 4px;
     padding-left: 8px;
     padding-right: 8px;
   }
-  .mode-btn {
-    padding: 6px 8px;
-  }
+  
 }
 
 /* ---- chat -------------------------------------------------------------- */
@@ -449,34 +404,6 @@ button {
   font-size: 11px;
 }
 
-.msg-error {
-  margin-top: 6px;
-  color: var(--danger);
-  font-size: 12px;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-
-.msg-error-banner {
-  margin-top: 8px;
-  padding: 8px 10px;
-  border: 1px solid var(--danger-soft);
-  border-radius: 10px;
-  background: var(--danger-soft);
-  color: var(--danger);
-  font-size: 12px;
-  line-height: 1.45;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  min-width: 0;
-  max-width: 100%;
-}
-
-.msg-error-banner .btn {
-  display: block;
-  margin-top: 6px;
-}
-
 .caret {
   display: inline-block;
   width: 2px;
@@ -501,62 +428,6 @@ button {
 
 .thinking > summary::-webkit-details-marker {
   display: none;
-}
-
-.thinking-body {
-  padding: 8px 0 4px;
-  line-height: 1.6;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-
-.tool-pill {
-  margin: 6px 0;
-  color: var(--muted);
-  font-size: 12px;
-}
-
-.tool-pill > summary {
-  display: inline-block;
-  max-width: 100%;
-  padding: 4px 10px;
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  cursor: pointer;
-  list-style: none;
-  overflow: hidden;
-  color: var(--muted);
-  font-family: var(--font-mono);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.tool-pill > summary::-webkit-details-marker {
-  display: none;
-}
-
-.tool-pill-body {
-  padding: 4px 0 2px;
-}
-
-.tool-pill-args,
-.tool-pill-result {
-  max-height: 240px;
-  margin: 4px 0;
-  padding: 8px;
-  border-radius: 8px;
-  background: var(--surface-2);
-  overflow: auto;
-  font-size: 11px;
-  line-height: 1.5;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-
-.tool-pill-running {
-  padding: 4px 8px;
-  color: var(--muted);
-  font-size: 11px;
 }
 
 .empty-state {
@@ -723,9 +594,6 @@ button {
 /* ---- composer ---------------------------------------------------------- */
 /* The old stress composer still mounts .composer-wrap; it is in normal flow
    inside the skirt now, never a fixed overlay. */
-.composer-wrap {
-  width: 100%;
-}
 
 .composer {
   display: flex;
@@ -752,88 +620,11 @@ button {
   line-height: 1.4;
 }
 
-.composer-row,
-.composer-actions {
+.composer-row{
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 6px;
-}
-
-.composer-actions {
-  padding-top: 6px;
-  border-top: 1px solid var(--line);
-}
-
-.composer-actions button {
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  padding: 6px 12px;
-  background: var(--surface-2);
-  color: var(--text);
-  font-size: 12px;
-}
-
-.thinking-pill {
-  flex: 0 0 auto;
-  padding: 6px 12px;
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  background: transparent;
-  color: var(--muted);
-  font-size: 12px;
-}
-
-.thinking-pill.on {
-  border-color: var(--accent-muted);
-  background: var(--accent-muted);
-  color: var(--accent);
-}
-
-.thinking-activity {
-  display: inline-block;
-  max-width: 90px;
-  margin-left: 6px;
-  overflow: hidden;
-  color: var(--accent);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  vertical-align: bottom;
-}
-
-.send-btn {
-  flex: 0 0 auto;
-  min-width: 64px;
-  padding: 8px 16px;
-  border: 0;
-  border-radius: 999px;
-  background: var(--primary-btn);
-  color: var(--primary-btn-text);
-  font-size: 13px;
-  font-weight: 600;
-}
-
-.send-btn.stop {
-  background: var(--surface-2);
-  color: var(--danger);
-}
-
-.voice-mic {
-  flex: 0 0 auto;
-  min-width: 36px;
-  padding: 6px 8px;
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  background: transparent;
-  color: var(--text);
-  font-size: 14px;
-}
-
-.voice-mic.listening {
-  border-color: var(--accent-muted);
-  background: var(--accent-muted);
-  color: var(--accent);
-  animation: voice-pulse 1.2s ease-in-out infinite;
 }
 
 @keyframes voice-pulse {
@@ -877,28 +668,6 @@ button {
   flex-direction: column;
   min-height: 0;
   overflow: hidden;
-}
-
-.rootfs-badge {
-  flex: 0 0 auto;
-  padding: 2px 8px;
-  border-radius: 10px;
-  background: var(--accent-muted);
-  color: var(--accent);
-}
-
-.rootfs-text {
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--muted);
-}
-
-.rootfs-percent {
-  flex: 0 0 auto;
-  color: var(--accent);
 }
 
 .term-host {
@@ -1051,12 +820,6 @@ button {
   cursor: not-allowed;
 }
 
-.orchestrator-on {
-  border-color: var(--accent-muted);
-  background: var(--accent-muted);
-  color: var(--accent);
-}
-
 /* ---- drawer and sheets ------------------------------------------------- */
 .drawer {
   position: fixed;
@@ -1073,15 +836,6 @@ button {
   transition: opacity 160ms ease, transform 160ms ease;
 }
 
-.drawer-head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 16px;
-  font-size: 16px;
-  font-weight: 600;
-}
-
 /* Side-by-side debug flavor marker; muted, never a boxed card. */
 .dev-badge {
   padding: 2px 6px;
@@ -1093,126 +847,7 @@ button {
   letter-spacing: 0.04em;
 }
 
-.drawer-new {
-  margin: 0 16px 12px;
-}
-
-.project-row {
-  width: 100%;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 10px 12px;
-  border: 0;
-  border-radius: 10px;
-  background: var(--surface-2);
-  color: var(--text);
-  font-size: 14px;
-  text-align: left;
-}
-
-.project-list {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding: 6px 4px;
-  border-bottom: 1px solid var(--line);
-}
-
-.project-item {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  padding: 8px 10px;
-  border-radius: 10px;
-  color: var(--text);
-  font-size: 13px;
-}
-
-.project-item.active {
-  background: var(--accent-muted);
-  color: var(--accent);
-}
-
-.project-name {
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  border: 0;
-  background: transparent;
-  color: inherit;
-  font-size: inherit;
-  text-align: left;
-}
-
-.project-new {
-  display: flex;
-  gap: 6px;
-  padding: 6px 8px;
-}
-
-.project-new input {
-  flex: 1 1 auto;
-  min-width: 0;
-  padding: 6px 8px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--surface-2);
-  color: var(--text);
-  font-size: 13px;
-}
-
-.session-list {
-  flex: 1 1 auto;
-  min-height: 0;
-  overflow-y: auto;
-  padding: 0 8px 12px;
-}
-
-.session-item {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 10px 12px;
-  border-radius: 12px;
-}
-
-.session-item.active {
-  background: var(--surface-2);
-}
-
-.session-title {
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 14px;
-}
-
-.session-sub {
-  color: var(--muted);
-  font-size: 11px;
-}
-
-.session-del {
-  flex: 0 0 auto;
-  border: 0;
-  padding: 6px;
-  background: transparent;
-  color: var(--muted);
-}
-
-.session-del.confirm {
-  color: var(--danger);
-}
-
-.session-rename-input,
-.queue-edit-input {
+.queue-edit-input{
   flex: 1 1 auto;
   min-width: 0;
   padding: 6px 8px;
@@ -1224,49 +859,11 @@ button {
 }
 
 /* Safe-area side/bottom insets (Section 11) folded into the base rule. */
-.drawer-foot {
-  padding: 12px 16px;
-  border-top: 1px solid var(--line);
-  padding-left: max(10px, env(safe-area-inset-left));
-  padding-right: max(10px, env(safe-area-inset-right));
-  padding-bottom: max(6px, env(safe-area-inset-bottom));
-  max-height: 40vh;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  touch-action: pan-y;
-}
-
-.drawer-link {
-  display: block;
-  width: 100%;
-  padding: 8px 0;
-  border: 0;
-  background: transparent;
-  color: var(--text);
-  font-size: 13px;
-  text-align: left;
-}
 
 .sha-badge {
   color: var(--muted);
   font-family: var(--font-mono);
   font-size: 10px;
-}
-
-.update-dot {
-  display: inline-block;
-  width: 7px;
-  height: 7px;
-  margin-left: 4px;
-  border-radius: 50%;
-  background: var(--accent);
-  vertical-align: top;
-}
-
-.updates-row {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
 }
 
 .update-progress {
@@ -1562,14 +1159,6 @@ pre > code {
   margin: 0 0 20px;
 }
 
-.project-git {
-  flex: 0 0 auto;
-  border: 0;
-  background: transparent;
-  color: var(--muted);
-  font-size: 11px;
-}
-
 .git-projects {
   display: flex;
   flex-wrap: wrap;
@@ -1747,22 +1336,6 @@ pre > code {
   font-size: 12px;
   line-height: 1.45;
   overflow-wrap: anywhere;
-}
-
-.mcp-settings-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-  min-width: 0;
-  max-width: 100%;
-  padding: 10px 12px;
-  border: 0;
-  border-radius: 10px;
-  background: var(--surface-2);
-  color: var(--text);
-  font-size: 13px;
-  text-align: left;
 }
 
 .mcp-settings-label {
@@ -2294,56 +1867,6 @@ pre > code {
   cursor: pointer;
 }
 
-.attach-menu {
-  position: relative;
-  flex: 0 0 auto;
-  min-width: 0;
-  max-width: 100%;
-}
-
-.attach-menu summary {
-  list-style: none;
-  padding: 2px 9px;
-  border: 1px solid var(--line);
-  border-radius: 50%;
-  color: var(--accent);
-  cursor: pointer;
-}
-
-.attach-menu summary::-webkit-details-marker {
-  display: none;
-}
-
-.attach-menu-items {
-  position: absolute;
-  bottom: 100%;
-  left: 0;
-  z-index: 50;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding: 6px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--bg);
-  min-width: 190px;
-  width: max-content;
-  max-width: calc(100vw - 32px);
-  white-space: nowrap;
-}
-
-.attach-menu-items .btn {
-  white-space: nowrap;
-  text-align: left;
-}
-
-.attach-scrim {
-  position: fixed;
-  inset: 0;
-  z-index: 49;
-  background: transparent;
-}
-
 /* GitHub Actions watcher sheet. */
 .ci-sheet,
 .ci-runs,
@@ -2418,15 +1941,6 @@ pre > code {
   gap: 6px;
 }
 
-.orch-badge {
-  padding: 3px 8px;
-  border-radius: 999px;
-  background: var(--accent-muted);
-  color: var(--accent);
-  font-size: 11px;
-  font-weight: 600;
-}
-
 .orch-step {
   min-width: 0;
   max-width: 100%;
@@ -2471,15 +1985,6 @@ pre > code {
 }
 
 /* Orchestrator runs: bounded per-step output and merged result. */
-.section-sheet,
-.section-run-head,
-.section-merged {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  min-width: 0;
-  max-width: 100%;
-}
 
 .section-run {
   display: flex;
@@ -2492,45 +1997,13 @@ pre > code {
   max-width: 100%;
 }
 
-.section-run-head {
-  flex-direction: row;
-  align-items: center;
-  gap: 6px;
-}
-
-.section-prompt {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--text);
-  font-size: 12px;
-}
-
-.section-output {
-  max-width: 100%;
-  min-width: 0;
-  max-height: 180px;
-  overflow: auto;
-  touch-action: pan-x pan-y;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  padding: 6px;
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  background: var(--surface);
-  color: var(--text);
-  font-size: 11px;
-}
-
 /* Section 11: long-label wrapping (drawer-footer safe-area insets live on
    the base `.drawer-foot` rule above). Sheet bodies keep the IME-aware
    padding-bottom from their base rule; the composer already sits inside
    `.skirt`, which owns the IME inset. */
-.drawer-link,
 .menu-group-title,
 .status-badge,
-.btn {
+.btn{
   max-width: 100%;
   overflow-wrap: anywhere;
 }
@@ -2610,11 +2083,6 @@ input {
 }
 
 /* Table Mode (مێزە): seat picker, live seat cards and the Chair synthesis. */
-.table-on {
-  border-color: var(--accent-muted);
-  background: var(--accent-muted);
-  color: var(--accent);
-}
 
 .seat-option {
   display: block;
@@ -2681,11 +2149,10 @@ input {
 /* Files tab, code viewer and local preview (Section 8). Every block is
    width-clamped so horizontally long code/wrapped names can only scroll
    inside their own pane, never the app shell. */
-.files-toolbar,
 .code-toolbar,
 .code-search,
 .preview-open-row,
-.preview-head-row {
+.preview-head-row{
   display: flex;
   align-items: center;
   gap: 8px;
@@ -2695,8 +2162,7 @@ input {
   border-bottom: 1px solid var(--line);
 }
 
-.files-project,
-.code-title {
+.code-title{
   flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
@@ -2707,8 +2173,7 @@ input {
 }
 
 .code-size,
-.code-match-count,
-.file-size {
+.code-match-count{
   flex: 0 0 auto;
   color: var(--muted);
   font-size: 11px;
@@ -2723,27 +2188,6 @@ input {
   max-width: 100%;
   padding: 6px 12px 0;
   overflow-x: auto;
-}
-
-.crumb-btn {
-  flex: 0 0 auto;
-  border: 0;
-  background: transparent;
-  color: var(--accent);
-  font-size: 12px;
-  padding: 4px 6px;
-  border-radius: 6px;
-}
-
-.files-filter-row {
-  padding: 6px 12px;
-  min-width: 0;
-  max-width: 100%;
-}
-
-.files-filter {
-  width: 100%;
-  min-width: 0;
 }
 
 .file-list {
@@ -2771,19 +2215,6 @@ input {
   font-size: 13px;
 }
 
-.file-row .file-name {
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.file-row.dir .file-name {
-  color: var(--accent);
-  font-weight: 600;
-}
-
 .file-badge {
   flex: 0 0 auto;
   font-size: 10px;
@@ -2800,11 +2231,6 @@ input {
 
 .file-badge.new {
   color: var(--danger);
-}
-
-.file-chev {
-  flex: 0 0 auto;
-  color: var(--muted);
 }
 
 .files-empty {
@@ -2972,13 +2398,6 @@ input {
 
 /* ---- Section 11: search, message actions, usage footer ------------------ */
 
-.drawer-search {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  margin: 0 12px 8px;
-}
-
 .search-input {
   width: 100%;
   padding: 9px 12px;
@@ -2987,11 +2406,6 @@ input {
   background: var(--surface-2);
   color: var(--text);
   font-size: 14px;
-}
-
-.search-note {
-  color: var(--muted);
-  font-size: 11px;
 }
 
 .search-empty {
@@ -3036,58 +2450,7 @@ input {
   margin: 2px 0 4px;
 }
 
-.msg-actions {
-  position: relative;
-  align-self: flex-end;
-}
-
-.msg-menu-btn {
-  border: 0;
-  background: transparent;
-  color: var(--muted);
-  font-size: 16px;
-  line-height: 1;
-  padding: 2px 6px;
-  cursor: pointer;
-}
-
 /* Outside-tap dismiss layer behind the open message menu. */
-.menu-scrim {
-  position: fixed;
-  inset: 0;
-  z-index: 29;
-  background: transparent;
-}
-
-.msg-menu {
-  position: absolute;
-  right: 0;
-  bottom: 100%;
-  z-index: 30;
-  display: flex;
-  flex-direction: column;
-  min-width: 168px;
-  padding: 4px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: var(--surface-2);
-  box-shadow: var(--shadow-float);
-}
-
-.msg-menu-item {
-  border: 0;
-  background: transparent;
-  color: var(--text);
-  font-size: 13px;
-  text-align: left;
-  padding: 9px 10px;
-  border-radius: 8px;
-  cursor: pointer;
-}
-
-.msg-menu-item:active {
-  background: var(--line);
-}
 
 .usage-panel {
   display: flex;
@@ -3141,18 +2504,15 @@ input {
 }
 
 /* Interactive permission pop-up (hosted CLI approvals) */
-.perm-scrim{position:fixed;inset:0;background:var(--scrim);display:flex;align-items:flex-end;justify-content:center;z-index:120;padding:12px}
-.perm-modal{background:var(--surface);color:var(--text);border-radius:20px 20px 14px 14px;width:min(560px,100%);max-height:82vh;overflow:auto;box-shadow:var(--shadow-float);animation:perm-in .18s ease-out;padding:14px}
+
 @keyframes perm-in{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
 .perm-head{display:flex;align-items:center;gap:8px}
-.perm-badge{display:grid;place-items:center;width:34px;height:34px;border-radius:10px;background:var(--accent-soft)}
+
 .perm-head-text{display:flex;flex-direction:column;flex:1;min-width:0}
 .perm-source{font-weight:700;font-size:13px}
 .perm-summary{font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .perm-tool{font-size:11px;font-weight:700;padding:4px 8px;border-radius:999px;background:var(--accent);color:var(--on-accent)}
-.perm-counter{font-size:11px;color:var(--muted)}
-.perm-min{min-width:44px;min-height:44px}
-.perm-body{display:flex;flex-direction:column;gap:10px;margin-top:10px}
+
 .perm-command,.perm-preview{font-family:ui-monospace,Menlo,monospace;font-size:12.5px;white-space:pre-wrap;word-break:break-word;background:var(--surface-2);border-radius:10px;padding:10px;max-height:180px;overflow:auto;margin:0}
 .perm-questions{display:flex;flex-direction:column;gap:12px}
 .perm-question{display:flex;flex-direction:column;gap:6px}
@@ -3163,14 +2523,10 @@ input {
 .perm-option{display:flex;flex-direction:column;align-items:flex-start;gap:2px;min-height:44px;width:100%;text-align:left;padding:10px 12px;border-radius:12px;border:1px solid var(--line);background:transparent;color:inherit;cursor:pointer}
 .perm-option.selected{border-color:var(--accent);background:var(--accent-soft)}
 .perm-option-desc{font-size:12px;color:var(--muted)}
-.perm-note-row{margin-top:10px}
+
 .perm-note{width:100%;min-height:44px;border-radius:10px;border:1px solid var(--line);padding:8px 10px;background:transparent;color:inherit}
 .perm-actions{display:flex;gap:8px;margin-top:12px;flex-wrap:wrap}
-.perm-btn{min-height:48px;flex:1;border-radius:12px;border:0;padding:10px 12px;font-weight:700;cursor:pointer}
-.perm-allow{background:var(--primary-btn);color:var(--primary-btn-text)}
-.perm-session{background:var(--accent-soft);color:var(--text)}
-.perm-deny{background:transparent;color:var(--danger);border:1px solid var(--danger-soft)}
-.perm-pill{position:fixed;left:50%;transform:translateX(-50%);bottom:96px;z-index:119;min-height:44px;border-radius:999px;border:0;padding:10px 16px;background:var(--accent);color:var(--on-accent);font-weight:700;box-shadow:var(--shadow-float);animation:perm-pulse 1.6s ease-in-out infinite;max-width:92vw}
+
 @keyframes perm-pulse{0%,100%{opacity:1}50%{opacity:.72}}
 
 /* ======================================================================
@@ -4576,6 +3932,4 @@ html[data-ime="open"] .tabbar {
 }
 
 /* A hidden permission pill from the old design is gone. */
-.perm-pill {
-  display: none;
-}
+

@@ -23,7 +23,7 @@ and raising the API tool-loop default cap from 15 to **40**
    capture with contact sheets, closed-loop CI/release/install tools,
    live progress (Android 16 Live Update + opt-in overlay pill) and
    automatic return to Mesa on turn end. A follow-up hardening pass
-   (Sections BG 1–9; [`PILOT_BACKGROUND_ROOT_CAUSE.md`](../PILOT_BACKGROUND_ROOT_CAUSE.md))
+   (Sections BG 1–9; [`docs/reports/PILOT_BACKGROUND_ROOT_CAUSE.md`](reports/PILOT_BACKGROUND_ROOT_CAUSE.md))
    made background execution reliable: one persistent sentinel-framed
    `rish` shell warmed up while foregrounded (zero new Binder handshakes
    while backgrounded), structured phase/elapsed/FGS/stderr diagnostics,
@@ -74,7 +74,7 @@ remains pure synchronous Rust (zero `tokio`/`reqwest`/`jni`).
 | 9 | Voice-to-prompt: composer mic, `SpeechRecognizer` partials as ghost text, final transcript appended via pure `append_transcript`; opt-in local `whisper-cli` path. (`9c8cd48`) |
 | 10 | Local GGUF provider: on-demand `llama-server` install (apt or pinned SHA-verified b5200 archive into `/root/.local/bin`), health check, ctx 4K/8K/16K, idle auto-stop, resumable Hugging Face model downloads, `local-gguf` provider across Chat/Orchestrator/Table. (`1fa0c85`) |
 | 11 | Schema **V16** `usage_events` + **V17** FTS5 (`messages_fts`, triggers, `LIKE` fallback); drawer search with jump-to-message; Fork from here; Markdown export; USD pricing (`pricing.rs`, `$0.0000`, billing classes) with per-turn footers and Settings **Usage & Quota**. (`3048ae6`) |
-| BG 1–9 | Background-Shizuku hardening pass: root-cause report (`PILOT_BACKGROUND_ROOT_CAUSE.md`); pure sentinel framing + structured `PilotError` (`pilot/framing.rs`); persistent `rish` shell with concurrent draining and self-healing recycle (`pilot/persistent.rs`); every pilot call routed through the one lane, warm-up on Check Shizuku/first call/`launch_app`, priority `return_to_mesa`; real diagnostics + bounded `timeout 6` `ui_snapshot` with non-fatal animated-app notice; FGS/WakeLock pilot-active keep-alive (thin Kotlin); `uninstall_app` (19th tool), signature-mismatch replace and the protected-package blocklist (`mesa-core/pilot_safety.rs`); zero-token **Test Background Pilot** (`pilot/selftest.rs` + Settings button); this documentation/contract/audit section. (`f8811dc`, `8dedd4d`, `5ee74d3`, `2954be0`, `4a79f0c`, `762c142`, `ee4b60f`) |
+| BG 1–9 | Background-Shizuku hardening pass: root-cause report (`docs/reports/PILOT_BACKGROUND_ROOT_CAUSE.md`); pure sentinel framing + structured `PilotError` (`pilot/framing.rs`); persistent `rish` shell with concurrent draining and self-healing recycle (`pilot/persistent.rs`); every pilot call routed through the one lane, warm-up on Check Shizuku/first call/`launch_app`, priority `return_to_mesa`; real diagnostics + bounded `timeout 6` `ui_snapshot` with non-fatal animated-app notice; FGS/WakeLock pilot-active keep-alive (thin Kotlin); `uninstall_app` (19th tool), signature-mismatch replace and the protected-package blocklist (`mesa-core/pilot_safety.rs`); zero-token **Test Background Pilot** (`pilot/selftest.rs` + Settings button); this documentation/contract/audit section. (`f8811dc`, `8dedd4d`, `5ee74d3`, `2954be0`, `4a79f0c`, `762c142`, `ee4b60f`) |
 
 ## Key contracts
 

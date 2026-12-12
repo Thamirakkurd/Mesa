@@ -161,7 +161,7 @@ checking and APK verification) lives in `mesa-core`, `mesa-proto` or
   which can be exhausted account-wide by unrelated repos; artifact uploads are
   best-effort diagnostics only.
 
-See [`HOTFIX_4568b6d_REPORT.md`](HOTFIX_4568b6d_REPORT.md) for the shell audit,
+See [`docs/reports/HOTFIX_4568b6d_REPORT.md`](docs/reports/HOTFIX_4568b6d_REPORT.md) for the shell audit,
 root-cause list and test inventory.
 
 ---
@@ -172,7 +172,7 @@ This hotfix fixes CLI auth detection, the first-run wizard and the guest PATH.
 All probing, auth state, PTY state machines and environment setup stay in Rust;
 no Kotlin/Java logic was added. The on-device runbook is in
 [`docs/PHASE3A.md`](docs/PHASE3A.md) and the implementation report in
-[`HOTFIX_948b4e7_REPORT.md`](HOTFIX_948b4e7_REPORT.md).
+[`docs/reports/HOTFIX_948b4e7_REPORT.md`](docs/reports/HOTFIX_948b4e7_REPORT.md).
 
 ### Unified guest environment
 
@@ -345,8 +345,8 @@ Orchestrator screen state. The four selectable pipelines
 
 ### Table Mode (`مێزە`) — multi-model roundtable
 
-Table Mode sits alongside Single Agent and Orchestrator Mode (Drawer +
-composer mode pill):
+Table Mode sits alongside Single Agent and Orchestrator Mode (Menu tab +
+Model sheet run-mode control and the composer mode chip):
 
 - **Seat picker:** 2–5 seats (`TABLE_MIN_SEATS`/`TABLE_MAX_SEATS`) from any
   mix of ready CLI harnesses (`AGY`, `CLAUDE`, `DEEPSEEK`) and configured API
@@ -497,7 +497,7 @@ dropdown, Orchestrator Mode and Table Mode (`HarnessId::Deepseek`,
 ## 6. Phase 4 additions (user-authorized scope change)
 
 Phase 4 (Sections 1–12; see [`docs/PHASE4.md`](docs/PHASE4.md) and
-[`PHASE4_UNIFIED_REPORT.md`](PHASE4_UNIFIED_REPORT.md)) is a second
+[`docs/reports/PHASE4_UNIFIED_REPORT.md`](docs/reports/PHASE4_UNIFIED_REPORT.md)) is a second
 user-authorized scope change on top of §5. All logic stays in Rust
 (`mesa-core` / `mesa-proto` / `mesa-runtime` / `mesa-ui`); Kotlin gains only
 the four thin OS shims listed below, and the crate boundaries are unchanged:
@@ -633,7 +633,7 @@ text is historical.
   Settings → Shizuku / mesa-pilot carries a zero-token **Test Background
   Pilot** self-test (warm `uid=2000` → FGS check → launch Settings →
   background screenshot → resumed activity → priority return, timed
-  per step). Full root-cause history: [`PILOT_BACKGROUND_ROOT_CAUSE.md`](PILOT_BACKGROUND_ROOT_CAUSE.md).
+  per step). Full root-cause history: [`docs/reports/PILOT_BACKGROUND_ROOT_CAUSE.md`](docs/reports/PILOT_BACKGROUND_ROOT_CAUSE.md).
 - Live progress is two thin Android shims driven by Rust `PilotStatusUpdate`
   strings via the `nativePilotAction` JNI callback: `PilotProgressNotifier`
   (Android 16 `Notification.ProgressStyle` Live Update chip with **Stop** /
@@ -702,7 +702,7 @@ text is historical.
 ### Session search, forking, export & USD telemetry (Schema V16/V17)
 
 - Full-text search (FTS5 `messages_fts` with a `LIKE` fallback) from the
-  Drawer, jumping to the matching message. **Fork from here** clones the
+  Menu tab, jumping to the matching message. **Fork from here** clones the
   session up to the chosen message (messages, tool trace and checkpoint
   reference) into a new branch session. Any chat / Orchestrator run /
   Table transcript exports as Markdown (clipboard or save/share).
@@ -751,7 +751,7 @@ feature.
 ## 7. Pre-UI hardening pass (Sections 1–12)
 
 A bug-fix / deduplication / performance pass over the Phase 4 surface
-(full record in `PRE_UI_HARDENING_REPORT.md`). Notable structural changes:
+(full record in `docs/reports/PRE_UI_HARDENING_REPORT.md`). Notable structural changes:
 
 - **Fast APK staging for `mesa-pilot` installs** (Section 3): APK bytes
   stream over a short-lived loopback TCP socket served in Rust on
