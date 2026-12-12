@@ -144,12 +144,8 @@ fn allow_once(app: Signal<AppModel>, prompt: &PermissionPrompt) {
         Vec::new()
     };
     let request_id = prompt.request_id.clone();
-    app.write().respond_permission(
-        &request_id,
-        PermissionDecision::AllowOnce,
-        None,
-        answers,
-    );
+    app.write()
+        .respond_permission(&request_id, PermissionDecision::AllowOnce, None, answers);
 }
 
 fn allow_session(app: Signal<AppModel>, prompt: &PermissionPrompt) {
@@ -173,7 +169,8 @@ fn deny(app: Signal<AppModel>, prompt: &PermissionPrompt) {
         (!note.is_empty()).then_some(note)
     };
     let request_id = prompt.request_id.clone();
-    app.write().respond_permission(&request_id, PermissionDecision::Deny, reason, Vec::new());
+    app.write()
+        .respond_permission(&request_id, PermissionDecision::Deny, reason, Vec::new());
 }
 
 fn question_cards(
