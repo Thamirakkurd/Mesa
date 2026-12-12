@@ -1,0 +1,291 @@
+/* Phase 5 s2 chrome: floating header, dock, drawer, anchored menus.
+   Tokens come from mesa.css (s1); this file only consumes var(--*) names.
+   Animates transform/opacity only. Press feedback via .press (scale .97). */
+
+.chrome-header {
+  position: fixed;
+  top: 0; left: 0; right: 0;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: calc(env(safe-area-inset-top, 0px) + 8px) 12px 8px;
+  pointer-events: none;
+}
+.chrome-header > * { pointer-events: auto; }
+.chrome-drawer-btn {
+  width: 44px; height: 44px; min-width: 44px;
+  border-radius: 50%;
+  border: 1px solid var(--hairline);
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: var(--shadow-pop);
+  display: grid; place-items: center;
+  font-size: 20px; line-height: 1;
+}
+.chrome-title-wrap {
+  flex: 1 1 auto; min-width: 0;
+  display: flex; justify-content: center;
+}
+.chrome-title {
+  max-width: 100%;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: 15px; font-weight: 600; color: var(--ink);
+  padding: 6px 12px;
+}
+.chrome-capsule {
+  display: flex; align-items: center;
+  background: var(--surface);
+  border: 1px solid var(--hairline);
+  border-radius: 999px;
+  box-shadow: var(--shadow-pop);
+  overflow: hidden;
+  flex: 0 0 auto;
+}
+.chrome-cap-btn {
+  min-height: 44px; min-width: 44px;
+  padding: 0 12px;
+  display: flex; align-items: center; gap: 6px;
+  background: transparent; border: 0; color: var(--ink);
+  font-size: 14px; font-weight: 600;
+}
+.chrome-cap-btn:disabled { opacity: .45; }
+.chrome-cap-sep { width: 1px; height: 22px; background: var(--hairline); }
+.chrome-cap-icon { font-size: 18px; line-height: 1; }
+.chrome-cap-label { font-size: 13px; }
+
+.chrome-menu-scrim {
+  position: fixed; inset: 0; z-index: 70;
+  background: transparent;
+}
+.chrome-menu {
+  position: absolute; top: calc(env(safe-area-inset-top, 0px) + 60px); right: 12px;
+  min-width: 210px;
+  background: var(--surface);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-pop);
+  padding: 6px;
+  display: flex; flex-direction: column;
+  animation: chrome-pop var(--dur-fast) var(--ease-out-expo);
+  transform-origin: top right;
+}
+.chrome-menu-item {
+  min-height: 44px; text-align: left;
+  padding: 0 12px; border-radius: var(--radius-md);
+  background: transparent; border: 0; color: var(--ink);
+  font-size: 15px;
+}
+.chrome-menu-item:active { background: var(--accent-soft); }
+.chrome-menu-item:disabled { opacity: .45; }
+.chrome-rename { display: flex; flex-direction: column; gap: 8px; padding: 8px; }
+.chrome-rename input {
+  min-height: 44px; border-radius: var(--radius-md);
+  border: 1px solid var(--hairline); background: var(--surface-2);
+  color: var(--ink); padding: 0 12px; font-size: 15px;
+}
+@keyframes chrome-pop {
+  from { transform: scale(.96); opacity: 0; }
+  to { transform: scale(1); opacity: 1; }
+}
+
+/* Hidden JS gesture targets (Rust-rendered, driven by mesa-bridge.js). */
+.gesture-target {
+  position: fixed; width: 1px; height: 1px;
+  opacity: 0; pointer-events: none; border: 0; padding: 0;
+}
+
+/* View body panes: inactive panes are hidden, active fills the stage. */
+.view-pane.hidden { display: none; }
+.view-body { padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 84px); }
+
+/* ---------- Dock ---------- */
+.dock {
+  position: fixed;
+  left: 12px; right: 12px;
+  bottom: calc(env(safe-area-inset-bottom, 0px) + 10px);
+  z-index: 60;
+  display: flex;
+  background: var(--surface);
+  border: 1px solid var(--hairline);
+  border-radius: 999px;
+  box-shadow: var(--shadow-pop);
+  padding: 4px;
+  --dock-index: 0;
+}
+.dock-pill-track {
+  position: absolute; inset: 4px;
+  pointer-events: none;
+}
+.dock-pill {
+  position: absolute; top: 0; bottom: 0;
+  width: calc((100% - 0px) / 4);
+  max-width: 25%;
+  left: 0;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  transform: translate3d(calc(var(--dock-index) * 100%), 0, 0);
+  transition: transform var(--dur-med) cubic-bezier(.22, 1.4, .36, 1);
+  will-change: transform;
+}
+.dock-btn {
+  position: relative; z-index: 1;
+  flex: 1 1 0;
+  min-height: 52px; min-width: 44px;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
+  background: transparent; border: 0; color: var(--ink-2);
+  border-radius: 999px;
+  touch-action: none;
+}
+.dock-btn.is-active { color: var(--ink); }
+.dock-btn.is-scrub { color: var(--accent); }
+.dock-icon { width: 22px; height: 22px; }
+.dock-btn-label { font-size: 10px; font-weight: 600; letter-spacing: .02em; }
+.dock-label {
+  position: absolute; left: 50%; top: -52px;
+  transform: translateX(-50%) scale(1);
+  background: var(--ink); color: var(--bg);
+  padding: 7px 14px; border-radius: 999px;
+  font-size: 13px; font-weight: 700;
+  box-shadow: var(--shadow-pop);
+  animation: dock-label-in var(--dur-fast) var(--spring-pop, var(--ease-out-expo));
+  pointer-events: none; white-space: nowrap; z-index: 3;
+}
+@keyframes dock-label-in {
+  from { transform: translateX(-50%) translateY(8px) scale(.85); opacity: 0; }
+  to { transform: translateX(-50%) translateY(0) scale(1); opacity: 1; }
+}
+.dock-card-wrap { position: absolute; left: 0; right: 0; bottom: calc(100% + 12px); z-index: 4; }
+.dock-card-scrim { position: fixed; inset: 0; z-index: -1; }
+.dock-card {
+  background: var(--surface);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-pop);
+  padding: 8px;
+  display: flex; flex-direction: column; gap: 2px;
+  animation: chrome-pop var(--dur-med) var(--spring-pop, var(--ease-out-expo));
+  transform-origin: bottom center;
+}
+.dock-card-row {
+  min-height: 48px;
+  display: flex; align-items: center; gap: 10px;
+  padding: 0 12px; border-radius: var(--radius-md);
+  background: transparent; border: 0; color: var(--ink);
+  font-size: 15px; text-align: left; width: 100%;
+}
+.dock-card-row.is-active { background: var(--accent-soft); font-weight: 700; }
+.dock-card-title { flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dock-card-unread { font-size: 11px; font-weight: 700; color: var(--accent); }
+.dock-card-new {
+  min-height: 48px; border-radius: var(--radius-md);
+  background: var(--btn-primary); color: var(--btn-primary-ink);
+  border: 0; font-size: 15px; font-weight: 700;
+}
+.dock-spinner {
+  width: 16px; height: 16px; flex: 0 0 auto;
+  border-radius: 50%;
+  border: 2px solid var(--hairline);
+  border-top-color: var(--accent);
+  animation: dock-spin .8s linear infinite;
+}
+@keyframes dock-spin { to { transform: rotate(360deg); } }
+.dock-unread-dot {
+  width: 9px; height: 9px; flex: 0 0 auto;
+  border-radius: 50%; background: var(--accent);
+}
+
+/* Press feedback (scale only) shared with the rest of the app. */
+.press { transition: transform var(--dur-fast) var(--ease-out-expo); }
+.press:active { transform: scale(.97); }
+
+/* ---------- Drawer ---------- */
+.drawer-panel {
+  width: 84vw; max-width: 380px;
+  height: 100dvh;
+  background: var(--bg);
+  border-radius: 0 var(--radius-lg) var(--radius-lg) 0;
+  box-shadow: var(--shadow-pop);
+  animation: drawer-in var(--dur-med) var(--spring-sheet, var(--ease-out-expo));
+  display: flex; flex-direction: column;
+}
+@keyframes drawer-in {
+  from { transform: translate3d(-100%, 0, 0); }
+  to { transform: translate3d(0, 0, 0); }
+}
+.drawer-scrim { background: rgba(0,0,0,.45); }
+.drawer-scroll { flex: 1 1 auto; overflow-y: auto; min-height: 0; padding: 8px 12px 16px; }
+.drawer-section { margin-top: 14px; }
+.drawer-section-head {
+  width: 100%; min-height: 44px;
+  display: flex; align-items: center; justify-content: space-between;
+  background: transparent; border: 0; color: var(--ink-3);
+  font-size: 12px; font-weight: 800; letter-spacing: .08em; text-transform: uppercase;
+  padding: 0 4px;
+}
+.drawer-section-head.static { cursor: default; }
+.drawer-chevron { font-size: 13px; }
+.drawer-show-more {
+  width: 100%; min-height: 44px; margin-top: 6px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--hairline); background: var(--surface-2); color: var(--ink);
+  font-weight: 700;
+}
+.session-spin { margin-left: 2px; }
+.session-dot { margin-left: 2px; }
+.session-more {
+  min-width: 44px; min-height: 44px;
+  background: transparent; border: 0; color: var(--ink-2); font-size: 20px;
+}
+.session-menu {
+  display: flex; gap: 6px; padding: 4px 0 8px 8px;
+}
+.session-menu-item {
+  min-height: 40px; padding: 0 12px;
+  border-radius: 999px; border: 1px solid var(--hairline);
+  background: var(--pill); color: var(--ink); font-size: 13px; font-weight: 700;
+}
+.drawer-bottom {
+  flex: 0 0 auto;
+  padding: 12px 12px calc(env(safe-area-inset-bottom, 0px) + 12px);
+  border-top: 1px solid var(--hairline);
+  background: var(--bg);
+}
+.drawer-bottom-actions { display: flex; align-items: center; gap: 10px; }
+.drawer-settings-btn {
+  width: 48px; height: 48px; flex: 0 0 auto;
+  border-radius: 50%;
+  border: 1px solid var(--hairline); background: var(--surface); color: var(--ink);
+  font-size: 20px;
+}
+.drawer-search-pill {
+  flex: 1 1 auto; min-width: 0;
+  display: flex; align-items: center; gap: 8px;
+  min-height: 48px; padding: 0 14px;
+  border-radius: 999px; background: var(--pill); border: 1px solid var(--hairline);
+}
+.drawer-search-icon { color: var(--ink-3); font-size: 17px; }
+.drawer-search-input {
+  flex: 1 1 auto; min-width: 0;
+  background: transparent; border: 0; outline: none;
+  color: var(--ink); font-size: 15px; min-height: 44px;
+}
+.drawer-search-input::placeholder { color: var(--ink-3); }
+.drawer-new-btn {
+  width: 52px; height: 52px; flex: 0 0 auto;
+  border-radius: 50%;
+  border: 0; background: var(--btn-primary); color: var(--btn-primary-ink);
+  font-size: 22px; box-shadow: var(--shadow-pop);
+}
+.drawer-foot-links {
+  display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: 12px;
+}
+.drawer-foot-links .drawer-link { padding: 6px 2px; min-height: 36px; }
+
+@media (prefers-reduced-motion: reduce) {
+  .dock-pill, .press, .drawer-panel, .dock-label, .dock-card, .chrome-menu {
+    animation: none !important;
+    transition: none !important;
+  }
+  .dock-spinner { animation-duration: 1.6s; }
+}

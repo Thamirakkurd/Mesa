@@ -64,6 +64,8 @@ extern "C" {
     fn on_term_input(callback: &Closure<dyn FnMut(Uint8Array)>);
     #[wasm_bindgen(js_namespace = mesaBridge, js_name = onTermResize)]
     fn on_term_resize(callback: &Closure<dyn FnMut(f64, f64)>);
+    #[wasm_bindgen(js_namespace = mesaBridge, js_name = onDockGesture)]
+    fn on_dock_gesture(callback: &Closure<dyn FnMut(JsValue)>);
     #[wasm_bindgen(js_namespace = mesaBridge, js_name = termCols)]
     fn term_cols() -> f64;
     #[wasm_bindgen(js_namespace = mesaBridge, js_name = termRows)]
@@ -153,6 +155,55 @@ pub fn install_terminal_callbacks() {
     }) as Box<dyn FnMut(f64, f64)>);
     on_term_resize(&resize);
     resize.forget();
+}
+
+/// One dock pointer gesture reported by the bridge (plain-object payload).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DockGestureKind {
+    LongPress,
+    Scrub,
+    Release,
+}
+
+/// Thin dock gesture event: JS owns only detection, Rust owns the state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DockGesture {
+    pub kind: DockGestureKind,
+    pub tab: String,
+    pub x: f64,
+}
+
+fn dock_gesture_from(value: &JsValue) -> Option<DockGesture> {
+    let reflect = js_sys::Reflect::get(value, &JsValue::from_str("kind")).ok()?;
+    let kind = reflect.as_string()?;
+    let kind = match kind.as_str() {
+        "longpress" => DockGestureKind::LongPress,
+        "scrub" => DockGestureKind::Scrub,
+        "release" => DockGestureKind::Release,
+        _ => return None,
+    };
+    let tab = js_sys::Reflect::get(value, &JsValue::from_str("tab"))
+        .ok()?
+        .as_string()?;
+    let x = js_sys::Reflect::get(value, &JsValue::from_str("x"))
+        .ok()?
+        .as_f64()
+        .unwrap_or(0.0);
+    Some(DockGesture { kind, tab, x })
+}
+
+/// Register the dock gesture callback; leaked for the page lifetime.
+pub fn install_dock_callbacks<F>(handler: F)
+where
+    F: FnMut(DockGesture) + 'static,
+{
+    let callback = Closure::wrap(Box::new(move |value: JsValue| {
+        if let Some(gesture) = dock_gesture_from(&value) {
+            handler(gesture);
+        }
+    }) as Box<dyn FnMut(JsValue)>);
+    on_dock_gesture(&callback);
+    callback.forget();
 }
 
 /// Current xterm.js grid size in columns and rows.

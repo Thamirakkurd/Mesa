@@ -123,6 +123,18 @@ impl ActiveStreamState {
         entry.push_delta(&delta);
     }
 
+    /// Live session ids with at least one streaming turn in progress.
+    pub fn running_session_ids(&self) -> Vec<String> {
+        let mut ids: Vec<String> = Vec::new();
+        for message in self.by_id.values() {
+            if !message.session_id.is_empty() && !ids.contains(&message.session_id) {
+                ids.push(message.session_id.clone());
+            }
+        }
+        ids.sort();
+        ids
+    }
+
     /// Remove and return one finished turn's live tail for merging.
     pub fn take(&mut self, message_id: &str) -> Option<StreamingMessage> {
         self.by_id.remove(message_id)
@@ -277,6 +289,8 @@ pub struct AppModel {
     /// can never wipe it; only an explicit send clears it — see
     /// [`AppModel::clear_draft`]. Local UI state only, never serialised.
     pub draft: String,
+    /// Sessions whose stream finished while another session was active.
+    pub unread_session_ids: HashSet<String>,
     /// Non-secret GitHub Actions watcher state.
     pub ci: CiStatus,
     /// Recent orchestrator runs.
@@ -1116,7 +1130,13 @@ impl AppModel {
         if let Some(row) = session {
             self.upsert_session_row(row);
         }
-        self.active_session_id = active_session_id;
+        self.active_session_id = active_session_id.clone();
+        // Opening a session acknowledges its unread completion.
+        if changed {
+            if let Some(id) = active_session_id.as_deref() {
+                self.unread_session_ids.remove(id);
+            }
+        }
         self.messages = messages.into_iter().map(message_view).collect();
         self.has_more = has_more;
         self.ready = true;
@@ -1409,6 +1429,37 @@ impl AppModel {
     pub fn active_session(&self) -> Option<&SessionSummary> {
         let id = self.active_session_id.as_deref()?;
         self.sessions.iter().find(|session| session.id == id)
+    }
+
+    /// Sessions with a live stream right now (thin wrapper over the
+    /// signal kept outside the model; see `AppModel::unread_session_ids`).
+    pub fn running_session_ids(stream: &ActiveStreamState) -> Vec<String> {
+        stream.running_session_ids()
+    }
+
+    /// Mark one finished session unread unless it is currently active.
+    pub fn mark_stream_finished(&mut self, session_id: &str, active_id: Option<&str>) {
+        if active_id == Some(session_id) {
+            return;
+        }
+        self.unread_session_ids.insert(session_id.to_owned());
+    }
+
+    /// True when this session completed in the background and is unread.
+    pub fn is_unread_session(&self, session_id: &str) -> bool {
+        self.unread_session_ids.contains(session_id)
+    }
+
+    /// Acknowledge one session's unread completion (clear on open).
+    pub fn clear_unread_session(&mut self, session_id: &str) {
+        self.unread_session_ids.remove(session_id);
+    }
+
+    /// Prune unread marks for sessions that no longer exist.
+    pub fn prune_unread_sessions(&mut self) {
+        let known: HashSet<&str> =
+            self.sessions.iter().map(|row| row.id.as_str()).collect();
+        self.unread_session_ids.retain(|id| known.contains(id.as_str()));
     }
 
     /// API providers first, then every installed hosted CLI harness.
@@ -2331,6 +2382,47 @@ mod tests {
         model.apply_pilot_selftest(report.clone());
         assert!(!model.pilot_selftest_running);
         assert_eq!(model.pilot_selftest, Some(report));
+    }
+
+    #[test]
+    fn stream_finish_marks_inactive_session_unread_and_active_skips() {
+        let mut model = AppModel::default();
+        model.mark_stream_finished("s2", Some("s1"));
+        assert!(model.is_unread_session("s2"));
+        model.mark_stream_finished("s1", Some("s1"));
+        assert!(!model.is_unread_session("s1"));
+        model.mark_stream_finished("s3", None);
+        assert!(model.is_unread_session("s3"));
+    }
+
+    #[test]
+    fn unread_clears_on_open_and_prunes_missing_sessions() {
+        let mut model = AppModel::default();
+        model.mark_stream_finished("s2", Some("s1"));
+        model.clear_unread_session("s2");
+        assert!(!model.is_unread_session("s2"));
+        model.mark_stream_finished("gone", Some("s1"));
+        model.prune_unread_sessions();
+        assert!(!model.is_unread_session("gone"));
+    }
+
+    #[test]
+    fn running_session_ids_dedupe_and_sort_stream_sessions() {
+        let mut stream = super::ActiveStreamState::default();
+        for (message_id, session_id) in [("m1", "s2"), ("m2", "s1"), ("m3", "s2")] {
+            stream.by_id.insert(
+                message_id.to_owned(),
+                super::StreamingMessage::new(session_id.to_owned()),
+            );
+        }
+        assert_eq!(
+            super::ActiveStreamState::running_session_ids(&stream),
+            vec!["s1".to_owned(), "s2".to_owned()]
+        );
+        assert_eq!(
+            AppModel::running_session_ids(&stream),
+            vec!["s1".to_owned(), "s2".to_owned()]
+        );
     }
 
     #[test]
