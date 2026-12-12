@@ -160,7 +160,10 @@ impl ChatItem {
 fn chat_items(state: &AppModel) -> Vec<ChatItem> {
     let active = state.active_session_id.as_deref().unwrap_or_default();
     let floor = if state.has_more {
-        state.messages.first().map_or(0, |view| view.msg.created_at_ms)
+        state
+            .messages
+            .first()
+            .map_or(0, |view| view.msg.created_at_ms)
     } else {
         0
     };

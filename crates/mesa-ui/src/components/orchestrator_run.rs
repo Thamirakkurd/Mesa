@@ -130,11 +130,7 @@ fn OrchestratorStep(
 
 /// Approve / Cancel / Details controls under a run.
 #[component]
-fn RunActions(
-    run_id: String,
-    status: SectionedRunStatus,
-    mut overlay: Signal<Overlay>,
-) -> Element {
+fn RunActions(run_id: String, status: SectionedRunStatus, mut overlay: Signal<Overlay>) -> Element {
     let awaiting = status == SectionedRunStatus::AwaitingApproval;
     let cancellable = matches!(
         status,
