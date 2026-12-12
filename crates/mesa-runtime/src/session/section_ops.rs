@@ -264,8 +264,10 @@ impl Session {
             return Err("The Linux shell is not ready yet — wait for it to start, then resend.");
         };
         let Some(project) = self.active_project_dir().await else {
-            return Err("Orchestrator runs inside a project — open a Git project from the \
-                        drawer (General has no repository), then resend.");
+            return Err(
+                "Orchestrator runs inside a project — open a Git project from the \
+                        drawer (General has no repository), then resend.",
+            );
         };
         let specs = sectioned::split_sections(prompt, section_count);
         if specs.is_empty() {
@@ -274,8 +276,10 @@ impl Session {
         let git = GitContext::new(launcher.clone(), self.shared.workspace_root());
         let repo_dir = git.workspace().join(&project);
         if !repo_dir.join(".git").is_dir() {
-            return Err("The active project is not a Git repository — run `git init` in \
-                        it (or clone a repo) so Orchestrator can use worktrees, then resend.");
+            return Err(
+                "The active project is not a Git repository — run `git init` in \
+                        it (or clone a repo) so Orchestrator can use worktrees, then resend.",
+            );
         }
         Ok(RunPreflight {
             launcher,
