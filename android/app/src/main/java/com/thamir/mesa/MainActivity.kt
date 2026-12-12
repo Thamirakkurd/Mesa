@@ -527,6 +527,8 @@ class MainActivity : ComponentActivity() {
             allowFileAccess = false
             allowContentAccess = false
         }
+        // Haptic ticks for the paper touch effect (page-side: mesaBridge.haptic).
+        view.addJavascriptInterface(HapticBridge(view), "MesaHaptics")
         WebView.setWebContentsDebuggingEnabled(
             (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
         )

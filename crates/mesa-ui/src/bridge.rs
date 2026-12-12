@@ -32,6 +32,8 @@ extern "C" {
     fn js_reset_terminal();
     #[wasm_bindgen(js_namespace = mesaBridge, js_name = copyText)]
     fn js_copy_text(text: &str);
+    #[wasm_bindgen(js_namespace = mesaBridge, js_name = haptic)]
+    fn js_haptic(kind: &str);
     #[wasm_bindgen(js_namespace = mesaBridge, js_name = chatAfterRender)]
     fn js_chat_after_render(id: &str);
     #[wasm_bindgen(js_namespace = mesaBridge, js_name = scrollChatToBottom)]
@@ -193,6 +195,11 @@ pub fn load_view_pref() -> Option<String> {
 /// Persist the selected tab so a renderer crash reload restores it.
 pub fn save_view_pref(v: &str) {
     save_pref(VIEW_PREF_KEY, v);
+}
+
+/// One haptic tick: `long` (long-press buzz), `confirm`, or a light tap.
+pub fn haptic(kind: &str) {
+    js_haptic(kind);
 }
 
 /// Copy plain text through the browser clipboard bridge.

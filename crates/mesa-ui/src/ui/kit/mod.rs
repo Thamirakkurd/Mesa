@@ -12,6 +12,7 @@ pub mod sheet;
 use dioxus::prelude::*;
 use gloo_timers::future::TimeoutFuture;
 
+use crate::bridge;
 use crate::model::AppModel;
 use crate::ui::kit::icons::{Icon, IconName, PaperIcon};
 use crate::ui::shell::nav::{Nav, View};
@@ -134,7 +135,7 @@ pub fn Press(
     let mut fired = use_signal(|| false);
     rsx! {
         div {
-            class: "{class} press",
+            class: "{class} press paper-press",
             role: "button",
             aria_label: "{label}",
             oncontextmenu: move |event| event.prevent_default(),
@@ -146,6 +147,7 @@ pub fn Press(
                     TimeoutFuture::new(LONG_PRESS_MS).await;
                     if press_id() == id {
                         fired.set(true);
+                        bridge::haptic("long");
                         on_long.call(());
                     }
                 });
