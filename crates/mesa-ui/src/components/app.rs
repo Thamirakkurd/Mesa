@@ -20,25 +20,22 @@ use crate::components::composer::Composer;
 use crate::components::devtools_sheet::DevToolsSheet;
 use crate::components::diagnostics::DiagnosticsSheet;
 use crate::components::diff_sheet::DiffSheet;
-use crate::components::dock::Dock;
 use crate::components::drawer::Drawer;
 use crate::components::files_view::FilesView;
 use crate::components::git_sheet::GitSheet;
-use crate::components::header::{ChatMenu, Header, TerminalMenu, View};
+use crate::components::header::{Header, ModelPicker, View};
 use crate::components::keybar::KeyBar;
 use crate::components::mcp_sheet::McpServersSheet;
-use crate::components::model_picker_sheet::ModelPicker;
+use crate::components::mod_menu::ModMenu;
 use crate::components::new_project_sheet::NewProjectSheet;
 use crate::components::overlay::Overlay;
 use crate::components::permission::PermissionModal;
 use crate::components::preview_sheet::PreviewSheet;
-use crate::components::projects_view::ProjectsView;
 use crate::components::section_sheet::SectionSheet;
 use crate::components::settings::SettingsSheet;
 use crate::components::skills_sheet::SkillsHubSheet;
 use crate::components::table_view::TableSheet;
 use crate::components::terminal_view::TerminalView;
-use crate::components::toast::CompletionToasts;
 use crate::state::Telemetry as TelemetryState;
 
 /// Signal bundle carried through the coalescing loop into `apply_frame`.
@@ -105,79 +102,38 @@ pub fn App() -> Element {
     let chat_visible = view() == View::Chat;
     let files_visible = view() == View::Files;
     let term_visible = view() == View::Terminal;
-    let projects_visible = view() == View::Projects;
-    // Files stays hidden for the General project: coerce on render.
-    let files_available = View::files_available(&app.read());
     rsx! {
-        div { class: "app app-shell",
-            // Hidden gesture targets driven by mesa-bridge.js (spec a/b).
-            button {
-                class: "gesture-target",
-                "data-open-drawer": "true",
-                aria_hidden: "true",
-                tabindex: "-1",
-                onclick: move |_| overlay.set(Overlay::Drawer),
-                ""
+        div { class: "app",
+            Header { view, overlay, app }
+            // The one run-mode menu for every screen: mounted in the shell
+            // (Chat / Terminal / Files alike), never per-view.
+            div { class: "mod-menu-bar",
+                ModMenu { app, compact: chat_visible }
             }
-            button {
-                class: "gesture-target",
-                "data-tab-next": "true",
-                aria_hidden: "true",
-                tabindex: "-1",
-                onclick: move |_| {
-                    let model = app.read();
-                    view.set(view().next(&model));
-                },
-                ""
-            }
-            button {
-                class: "gesture-target",
-                "data-tab-prev": "true",
-                aria_hidden: "true",
-                tabindex: "-1",
-                onclick: move |_| {
-                    let model = app.read();
-                    view.set(view().prev(&model));
-                },
-                ""
-            }
-            Header { app, view, overlay }
-            main { class: "stage view-body", "data-view": "{view().pref()}",
+            main { class: "stage",
                 div {
-                    class: if chat_visible { "chat-pane view-pane" } else { "chat-pane view-pane hidden" },
+                    class: if chat_visible { "chat-pane" } else { "chat-pane hidden" },
                     ChatPane { app, stream, overlay }
                 }
                 div {
-                    class: if projects_visible { "projects-pane view-pane" } else { "projects-pane view-pane hidden" },
-                    ProjectsView { app, view, overlay }
-                }
-                div {
-                    class: if term_visible { "term-pane view-pane" } else { "term-pane view-pane hidden" },
+                    class: if term_visible { "term-pane" } else { "term-pane hidden" },
                     TerminalView { view, health, app }
                 }
-                if files_available {
-                    div {
-                        class: if files_visible { "files-pane view-pane" } else { "files-pane view-pane hidden" },
-                        FilesView { app, view }
-                    }
+                div {
+                    class: if files_visible { "files-pane" } else { "files-pane hidden" },
+                    FilesView { app, view }
                 }
             }
-            CompletionToasts { app, overlay, view }
-            if chat_visible {
-                Composer { app, overlay }
+            footer { class: "skirt",
+                if chat_visible {
+                    Composer { app, overlay }
+                } else if term_visible {
+                    KeyBar {}
+                }
             }
-            if term_visible {
-                KeyBar {}
-            }
-            Dock { app, view, overlay }
             match overlay() {
                 Overlay::ModelPicker => rsx! { ModelPicker { overlay, app } },
                 Overlay::Drawer => rsx! { Drawer { app, overlay, view } },
-                Overlay::ChatMenu => rsx! { ChatMenu { app, overlay } },
-                Overlay::TerminalMenu => rsx! { TerminalMenu { overlay } },
-                Overlay::DockSessions => rsx! {},
-                Overlay::ProjectsSearch => rsx! { ProjectsView { app, view, overlay } },
-                Overlay::FilesSearch => rsx! {},
                 Overlay::Diagnostics => rsx! {
                     DiagnosticsSheet { overlay, view, chat, stats, health, app }
                 },
@@ -295,13 +251,7 @@ fn apply_frame(frame: DaemonFrame, stores: &mut Stores) {
         DaemonBody::StreamDelta(delta) => apply_stream_delta(delta, stores),
         DaemonBody::StreamFinished(finished) => {
             let entry = stores.stream.write().take(&finished.message_id);
-            let session_id = finished.session_id.clone();
-            {
-                let mut model = stores.app.write();
-                let active = model.active_session_id.clone();
-                model.mark_stream_finished(&session_id, active.as_deref());
-                model.apply_finished(finished, entry.as_ref());
-            }
+            stores.app.write().apply_finished(finished, entry.as_ref());
         }
         DaemonBody::MessagePage(page) => stores.app.write().apply_page(page),
         DaemonBody::Notice(notice) => stores.app.write().notice = Some(notice),

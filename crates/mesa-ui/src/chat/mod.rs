@@ -1,7 +1,6 @@
 //! View model for streamed chat runs, rebuilt from snapshots on reattach.
 
 mod blocks;
-pub mod timeline;
 
 use js_sys::Date;
 use mesa_proto::{ChatDeltaBatch, RunSnapshot, RunStatus, StateSnapshot};

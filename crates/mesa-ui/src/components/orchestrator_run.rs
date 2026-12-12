@@ -49,9 +49,7 @@ pub fn OrchestratorRunRow(
         .collect();
     rsx! {
         div { id: "{dom_id}", class: "msg-row user",
-            div { class: "msg-user-wrap",
-                div { class: "msg-bubble-user", "{run.prompt}" }
-            }
+            div { class: "msg-user", "{run.prompt}" }
         }
         div { class: "msg-row assistant",
             div { class: "msg-assistant orch-run",
@@ -60,13 +58,11 @@ pub fn OrchestratorRunRow(
                     span { class: "status-badge", "{status}" }
                     span { class: "menu-note", "{done}/{total} steps" }
                 }
-                div { class: "run-rail",
-                    if waiting {
-                        span { class: "caret" }
-                    }
-                    for (id, is_last, section) in steps {
-                        OrchestratorStep { key: "{id}", section, stream, is_last }
-                    }
+                if waiting {
+                    span { class: "caret" }
+                }
+                for (id, is_last, section) in steps {
+                    OrchestratorStep { key: "{id}", section, stream, is_last }
                 }
                 if !merged.is_empty() {
                     div { class: "md orch-merged",
@@ -110,26 +106,19 @@ fn OrchestratorStep(
         section.model_id.clone()
     };
     let open = running || is_last || section.status == SectionStatus::Failed;
-    let step_class = if running {
-        "run-step run-step-active"
-    } else if section.status == SectionStatus::Failed {
-        "run-step run-row-special"
-    } else {
-        "run-step"
-    };
     rsx! {
-        details { class: "{step_class} orch-step", open,
+        details { class: "orch-step", open,
             summary {
                 span { class: "status-badge", "{section.status.as_str()}" }
-                span { class: "run-step-title", "{section.title}" }
+                span { class: "section-title", "{section.title}" }
                 if !model.is_empty() {
-                    span { class: "run-step-sub", "{model}" }
+                    span { class: "menu-note", "{model}" }
                 }
             }
             if !section.error.is_empty() {
                 div { class: "notice err", "{section.error}" }
             }
-            div { class: "md run-body",
+            div { class: "md",
                 {markdown_view(doc, streaming)}
                 if running && empty {
                     span { class: "caret" }

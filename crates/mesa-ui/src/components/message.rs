@@ -1,25 +1,21 @@
-//! One chat turn: a right-aligned user bubble, or full-width assistant
-//! prose with a collapsed activity line above it.
+//! One chat turn: plain user text, or streaming Markdown assistant text.
 //!
-//! Completed Markdown blocks render to HTML once. Tool activity no
-//! longer spams inline pills: [`crate::chat::timeline`] folds trace,
-//! harness lines and thinking into ordered steps behind the activity
-//! line, opening [`crate::components::summary_sheet::SummarySheet`].
+//! Completed Markdown blocks are rendered to HTML once. A streaming turn's
+//! tail and open fence are re-rendered each tick without touching settled
+//! HTML, which keeps the 30 Hz coalescing loop cheap.
 
 use dioxus::prelude::*;
 use mesa_proto::{
-    auth_required_harness, ClientBody, HarnessOp, MessageRole, MessageStatus,
+    auth_required_harness, ClientBody, HarnessOp, MessageRole, MessageStatus, ToolCallDelta,
     TurnCheckpointSummary, AUTH_REQUIRED_PREFIX,
 };
 
 use crate::app_model::{ActiveStreamState, AppModel, MessageView};
 use crate::bridge;
-use crate::chat::timeline::build_timeline;
-use crate::chat::Block;
+use crate::chat::{Block, TailView};
 use crate::components::overlay::Overlay;
-use crate::components::summary_sheet::SummarySheet;
 
-/// Checkpoint file count with correct singular/plural (`1 file`).
+/// Checkpoint pill file count with correct singular/plural (`1 file`).
 pub fn files_label(n: u32) -> String {
     if n == 1 {
         "1 file".to_owned()
@@ -28,8 +24,8 @@ pub fn files_label(n: u32) -> String {
     }
 }
 
-/// Bounded data for the checkpoint bar; ids are pre-cloned so each event
-/// closure owns its own value.
+/// Bounded data for the inline checkpoint pill; ids are pre-cloned so each
+/// event closure owns its own value.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct PillData {
     files: u32,
@@ -40,7 +36,7 @@ struct PillData {
     revert_id: String,
 }
 
-/// Owned ids/text for the per-message action closures.
+/// Owned ids/text for the per-message `⋯` action menu closures.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct MenuData {
     content: String,
@@ -48,7 +44,8 @@ struct MenuData {
     session_id: String,
 }
 
-/// A single message row, keyed by its persisted id. The DOM id
+/// A single message row, keyed by its persisted id so a turn keeps its
+/// identity across snapshots, deltas and renderer reattach. The DOM id
 /// (`msg-<id>`) is the search-jump scroll target.
 #[component]
 pub fn MessageRow(
@@ -59,18 +56,30 @@ pub fn MessageRow(
     checkpoint: Option<TurnCheckpointSummary>,
     is_last: bool,
 ) -> Element {
-    let mut summary_open = use_signal(|| false);
     let view = live_view(view, stream);
     let key = view.msg.id.clone();
     let is_user = view.msg.role == MessageRole::User;
-    let timeline = build_timeline(&view);
-    let show_activity = !is_user && !timeline.is_empty();
-    let names = view.msg.attachment_names.clone();
-    let prev_user = prev_user_text(&app.read(), &view.msg.id);
     let class = if is_user {
         "msg-row user"
     } else {
         "msg-row assistant"
+    };
+    let inner = if is_user {
+        let names = view.msg.attachment_names.clone();
+        rsx! {
+            div { class: "msg-user",
+                if !names.is_empty() {
+                    div { class: "msg-attachments",
+                        for name in names {
+                            span { class: "attachment-chip inert", "📎 {name}" }
+                        }
+                    }
+                }
+                "{view.msg.content}"
+            }
+        }
+    } else {
+        assistant_content(&view, overlay, is_last)
     };
     let pill = checkpoint
         .filter(|row| row.files_changed > 0)
@@ -92,56 +101,25 @@ pub fn MessageRow(
     } else {
         None
     };
-    let streaming = view.msg.status == MessageStatus::Streaming;
-    let finished = !is_user && !view.msg.content.is_empty() && !streaming;
     let dom_id = format!("msg-{key}");
     rsx! {
         div { key: "{key}", id: "{dom_id}", class: "{class}",
-            if is_user {
-                UserBubble { names, content: view.msg.content.clone() }
-            } else {
-                if show_activity {
-                    ActivityLine {
-                        timeline: timeline.clone(),
-                        on_tap: move |_| summary_open.set(true),
-                    }
-                }
-                AssistantBody { view: view.clone(), overlay, is_last }
-                if finished {
-                    ActionRow { app, menu: menu.clone(), prev_user }
-                }
-            }
+            {inner}
             if let Some(text) = footer {
                 div { class: "msg-usage", "{text}" }
             }
+            MessageMenu { menu }
             if let Some(pill) = pill {
-                CheckpointBar { app, overlay, pill }
-            }
-            if summary_open() {
-                SummarySheet {
-                    timeline,
-                    on_close: move |_| summary_open.set(false),
-                }
+                CheckpointPill { app, overlay, pill }
             }
         }
     }
 }
 
-/// The previous user turn's text, for Retry-by-resend. Bounded to the
-/// composer limits by the caller only when actually tapped.
-fn prev_user_text(app: &AppModel, assistant_id: &str) -> Option<String> {
-    let pos = app.messages.iter().position(|v| v.msg.id == assistant_id)?;
-    app.messages[..pos]
-        .iter()
-        .rev()
-        .find(|v| v.msg.role == MessageRole::User)
-        .map(|v| v.msg.content.clone())
-        .filter(|text| !text.trim().is_empty())
-}
-
 /// A streaming row renders its live tail from the stream signal; this
 /// conditional read is the only subscription, so settled rows never
-/// re-render per delta.
+/// re-render per delta. The entry is seeded from the static view on its
+/// first delta, so the prefix is never doubled or lost.
 fn live_view(mut view: MessageView, stream: Signal<ActiveStreamState>) -> MessageView {
     if view.msg.status == MessageStatus::Streaming {
         if let Some(entry) = stream.read().by_id.get(&view.msg.id) {
@@ -155,328 +133,62 @@ fn live_view(mut view: MessageView, stream: Signal<ActiveStreamState>) -> Messag
     view
 }
 
-/// Right-aligned user bubble with image attachments above it. Names are
-/// display labels only (no bytes cross the wire); image-like names get
-/// a tappable deck tile that opens the lightbox.
+/// The `⋯` overflow menu with an outside-tap scrim.
 #[component]
-fn UserBubble(names: Vec<String>, content: String) -> Element {
-    let mut lightbox = use_signal(|| None::<String>);
-    let has_text = !content.trim().is_empty();
+fn MessageMenu(menu: MenuData) -> Element {
+    let mut menu_open = use_signal(|| false);
     rsx! {
-        div { class: "msg-user-wrap",
-            if !names.is_empty() {
-                AttachmentDeck { names: names.clone(), lightbox }
-            }
-            if has_text {
-                div { class: "msg-bubble-user", "{content}" }
-            } else if names.is_empty() {
-                div { class: "msg-bubble-user", "" }
-            }
-            if let Some(name) = lightbox() {
-                div {
-                    class: "msg-lightbox",
-                    onclick: move |_| lightbox.set(None),
-                    div { class: "msg-lightbox-card",
-                        div { class: "msg-lightbox-name", "{name}" }
-                        div { class: "msg-lightbox-caption", "Attachment preview" }
-                    }
-                }
-            }
-        }
-    }
-}
-
-/// Stacked-deck of attachment tiles: 2+ images tilt subtly; tapping
-/// opens the lightbox. Non-image files stay as quiet chips.
-#[component]
-fn AttachmentDeck(names: Vec<String>, mut lightbox: Signal<Option<String>>) -> Element {
-    let stacked = names.len() >= 2;
-    rsx! {
-        div { class: if stacked { "attach-deck stacked" } else { "attach-deck" },
-            for (index, name) in names.iter().enumerate() {
-                button {
-                    key: "{index}",
-                    class: "attach-tile",
-                    r#type: "button",
-                    onclick: {
-                        let name = name.clone();
-                        move |_| lightbox.set(Some(name.clone()))
-                    },
-                    span { class: "attach-tile-label", "{name}" }
-                }
-            }
-        }
-    }
-}
-
-/// Collapsed activity line above the reply: sage wave while live, a
-/// static summary once settled, cross-fading live label, `›` chevron.
-#[component]
-fn ActivityLine(timeline: crate::chat::timeline::Timeline, on_tap: EventHandler<()>) -> Element {
-    let label = timeline.live_label().map(str::to_owned);
-    let summary = timeline.collapsed_label();
-    let clock = timeline.clock.clone();
-    rsx! {
-        button {
-            class: "activity-line",
-            r#type: "button",
-            "aria-label": "Activity summary",
-            onclick: move |_| on_tap.call(()),
-            span { class: "activity-dots",
-                span { class: "activity-dot", "" }
-                span { class: "activity-dot", "" }
-                span { class: "activity-dot", "" }
-            }
-            span { class: "activity-label",
-                if let Some(text) = label {
-                    span { class: "activity-live", "{text}" }
-                } else {
-                    span { "{summary}" }
-                }
-                if !clock.is_empty() {
-                    span { class: "activity-clock", " · {clock}" }
-                }
-            }
-            span { class: "activity-chevron", "›" }
-        }
-    }
-}
-
-/// Full-width assistant prose on the canvas: no card, no pill spam.
-/// Thinking lives in the timeline; only settled blocks, the live tail,
-/// Continue/Stopped/error affordances and rich cards render here.
-#[component]
-fn AssistantBody(view: MessageView, mut overlay: Signal<Overlay>, is_last: bool) -> Element {
-    let msg = &view.msg;
-    let streaming = msg.status == MessageStatus::Streaming;
-    let error = msg.error_text.clone();
-    let auth = error.as_deref().and_then(auth_required_harness);
-    let shown = error.as_deref().map(|text| {
-        text.strip_prefix(AUTH_REQUIRED_PREFIX)
-            .unwrap_or(text)
-            .trim()
-            .to_owned()
-    });
-    let continue_session = msg.session_id.clone();
-    let show_continue = show_continue_chip(view.tool_capped, is_last, msg.status);
-    let pilot_images: Vec<String> = view
-        .msg
-        .tool_trace
-        .iter()
-        .filter(|call| crate::chat::timeline::is_visual_tool(&call.name))
-        .flat_map(|call| crate::chat::timeline::image_refs(call.result.as_deref().unwrap_or("")))
-        .collect::<Vec<_>>();
-    let preview_host = preview_host_for(&view.msg.content);
-    rsx! {
-        div { class: "msg-assistant",
-            if !pilot_images.is_empty() {
-                PilotCard { images: pilot_images }
-            }
-            if let Some(host) = preview_host {
-                PreviewCard { host, overlay }
-            }
-            div { class: "md",
-                for block in &view.doc.completed {
-                    CompletedBlock { key: "{block.id}", block: block.clone() }
-                }
-                if streaming {
-                    {render_tail(view.doc.tail_view())}
-                }
-                if streaming && msg.content.is_empty() {
-                    span { class: "caret" }
-                }
-            }
-            if show_continue {
-                div { class: "msg-meta",
-                    button {
-                        class: "btn ghost msg-continue",
-                        r#type: "button",
-                        onclick: move |_| {
-                            bridge::send_body(ClientBody::ContinueTurn {
-                                session_id: continue_session.clone(),
-                            });
-                        },
-                        "Continue"
-                    }
-                }
-            }
-            if msg.status == MessageStatus::Cancelled {
-                div { class: "msg-meta", "Stopped" }
-            }
-            if let Some(text) = shown {
-                div { class: "msg-error-banner",
-                    span { "⚠ {text}" }
-                    if let Some(harness) = auth {
-                        button {
-                            class: "btn primary",
-                            r#type: "button",
-                            onclick: move |_| {
-                                bridge::send_body(ClientBody::HarnessCommand {
-                                    harness,
-                                    op: HarnessOp::StartLogin,
-                                });
-                                overlay.set(Overlay::Settings);
-                            },
-                            "Re-authenticate"
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-/// Whether the one-tap Continue button shows under this turn: the last
-/// turn, finished, and paused/stopped/errored so it resumes in place.
-fn show_continue_chip(tool_capped: bool, is_last: bool, status: MessageStatus) -> bool {
-    is_last
-        && status != MessageStatus::Streaming
-        && (tool_capped || status == MessageStatus::Cancelled || status == MessageStatus::Error)
-}
-
-/// Host for a local preview link in the reply, if any (`localhost:NNNN`
-/// / `127.0.0.1:NNNN`), for the preview card.
-fn preview_host_for(content: &str) -> Option<String> {
-    let is_break = |c: char| {
-        c.is_whitespace() || c == '"' || c == '\'' || c == '(' || c == ')' || c == ',' || c == '`'
-    };
-    let prefixes = [
-        "http://localhost:",
-        "https://localhost:",
-        "http://127.0.0.1:",
-        "https://127.0.0.1:",
-    ];
-    for token in content.split(is_break) {
-        for prefix in prefixes {
-            if let Some(rest) = token.strip_prefix(prefix) {
-                let port: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
-                if !port.is_empty() {
-                    return Some(format!("localhost:{port}"));
-                }
-            }
-        }
-    }
-    None
-}
-
-/// One settled Markdown block (tool pills are gone; cards render below).
-#[component]
-fn CompletedBlock(block: Block) -> Element {
-    rsx! {
-        div { dangerous_inner_html: "{block.html}" }
-    }
-}
-
-/// Inline mesa-pilot visuals: a single screenshot, else a 2×2 burst
-/// filmstrip. Tapping a frame opens the summary inspector via the
-/// activity line, so frames themselves need no handler.
-#[component]
-fn PilotCard(images: Vec<String>) -> Element {
-    if images.len() >= 2 {
-        rsx! {
-            div { class: "pilot-card",
-                div { class: "pilot-filmstrip",
-                    for src in &images {
-                        img { class: "pilot-frame", src: "{src}", alt: "Pilot capture" }
-                    }
-                }
-            }
-        }
-    } else {
-        rsx! {
-            div { class: "pilot-card",
-                img { class: "pilot-single", src: "{images[0]}", alt: "Pilot screenshot" }
-            }
-        }
-    }
-}
-
-/// Local preview server card with an Open Preview action.
-#[component]
-fn PreviewCard(host: String, mut overlay: Signal<Overlay>) -> Element {
-    rsx! {
-        div { class: "preview-card",
-            span { class: "preview-host", "{host}" }
+        div { class: "msg-actions",
             button {
-                class: "btn ghost preview-open",
+                class: "msg-menu-btn",
                 r#type: "button",
-                onclick: move |_| overlay.set(Overlay::Preview),
-                "Open Preview"
-            }
-        }
-    }
-}
-
-/// Compact action row under finished replies: Copy, Fork, Retry, `⋯`.
-#[component]
-fn ActionRow(mut app: Signal<AppModel>, menu: MenuData, prev_user: Option<String>) -> Element {
-    let mut overflow = use_signal(|| false);
-    let session_id = menu.session_id.clone();
-    rsx! {
-        div { class: "msg-actions-row",
-            button {
-                class: "msg-action",
-                r#type: "button",
-                "aria-label": "Copy reply",
-                onclick: {
-                    let text = menu.content.clone();
-                    move |_| bridge::copy_text(&text)
-                },
-                "Copy"
-            }
-            button {
-                class: "msg-action",
-                r#type: "button",
-                "aria-label": "Fork from here",
-                onclick: {
-                    let message_id = menu.message_id.clone();
-                    move |_| bridge::send_body(ClientBody::ForkSession {
-                        message_id: message_id.clone(),
-                    })
-                },
-                "Fork"
-            }
-            if let Some(text) = prev_user {
-                button {
-                    class: "msg-action",
-                    r#type: "button",
-                    "aria-label": "Retry last turn",
-                    onclick: move |_| retry_last(&mut app, &text),
-                    "Retry"
-                }
-            }
-            button {
-                class: "msg-action msg-action-overflow",
-                r#type: "button",
-                "aria-label": "More actions",
-                onclick: move |_| overflow.set(true),
+                "aria-label": "Message actions",
+                onclick: move |_| menu_open.set(!menu_open()),
                 "⋯"
             }
-            if overflow() {
+            if menu_open() {
                 div {
-                    class: "msg-scrim",
-                    onclick: move |_| overflow.set(false),
+                    class: "menu-scrim",
+                    onclick: move |_| menu_open.set(false),
                 }
-                div { class: "msg-overflow-menu",
+                div { class: "msg-menu",
                     button {
                         class: "msg-menu-item",
                         r#type: "button",
-                        onclick: move |_| {
-                            bridge::send_body(ClientBody::ForkSession {
-                                message_id: menu.message_id.clone(),
-                            });
-                            overflow.set(false);
+                        onclick: {
+                            let content = menu.content.clone();
+                            move |_| {
+                                bridge::copy_text(&content);
+                                menu_open.set(false);
+                            }
+                        },
+                        "Copy"
+                    }
+                    button {
+                        class: "msg-menu-item",
+                        r#type: "button",
+                        onclick: {
+                            let message_id = menu.message_id.clone();
+                            move |_| {
+                                bridge::send_body(ClientBody::ForkSession {
+                                    message_id: message_id.clone(),
+                                });
+                                menu_open.set(false);
+                            }
                         },
                         "Fork from here"
                     }
                     button {
                         class: "msg-menu-item",
                         r#type: "button",
-                        onclick: move |_| {
-                            bridge::send_body(ClientBody::ExportSession {
-                                session_id: session_id.clone(),
-                            });
-                            overflow.set(false);
+                        onclick: {
+                            let session_id = menu.session_id.clone();
+                            move |_| {
+                                bridge::send_body(ClientBody::ExportSession {
+                                    session_id: session_id.clone(),
+                                });
+                                menu_open.set(false);
+                            }
                         },
                         "Export .md"
                     }
@@ -486,45 +198,24 @@ fn ActionRow(mut app: Signal<AppModel>, menu: MenuData, prev_user: Option<String
     }
 }
 
-/// Retry by resending the previous user text as a fresh turn (there is
-/// no dedicated retry frame). No-op without an active session.
-fn retry_last(app: &mut Signal<AppModel>, text: &str) {
-    let session_id = app.read().active_session_id.clone();
-    let Some(session_id) = session_id else {
-        return;
-    };
-    let provider_id = app.read().selection.provider_id.clone();
-    let model_id = app.read().selection.model_id.clone();
-    let thinking_level = app.read().thinking;
-    bridge::send_body(ClientBody::SendTurn {
-        session_id,
-        text: text.to_owned(),
-        provider_id,
-        model_id,
-        thinking_level,
-        attachment_ids: Vec::new(),
-    });
-}
-
-/// Turn-checkpoint bar below the assistant message:
-/// `N file · +a / -b · Diff · Revert`, hidden once reverted except the
-/// badge. Diff opens [`Overlay::Diff`].
+/// Turn-checkpoint bar below the assistant message: `1 file · +74 / -21`,
+/// a Diff button, and a two-tap Revert (hidden once reverted).
 #[component]
-fn CheckpointBar(
+fn CheckpointPill(
     mut app: Signal<AppModel>,
     mut overlay: Signal<Overlay>,
     pill: PillData,
 ) -> Element {
     let mut confirming = use_signal(|| false);
     rsx! {
-        div { class: "checkpoint-bar",
-            span { class: "checkpoint-count", "{files_label(pill.files)}" }
-            span { class: "checkpoint-delta-add", "+{pill.insertions}" }
-            span { class: "checkpoint-delta-del", "-{pill.deletions}" }
+        div { class: "checkpoint-pill",
+            span { "{files_label(pill.files)} · +{pill.insertions} / -{pill.deletions}" }
             button {
-                class: "btn ghost checkpoint-diff",
+                class: "btn ghost",
                 r#type: "button",
                 onclick: move |_| {
+                    // Drop the previous turn's diff before requesting the
+                    // new one so the sheet can never show stale hunks.
                     app.write().turn_diff = None;
                     bridge::send_body(ClientBody::LoadTurnDiff {
                         message_id: pill.diff_id.clone(),
@@ -555,7 +246,7 @@ fn CheckpointBar(
                 }
             } else {
                 button {
-                    class: "btn ghost checkpoint-revert",
+                    class: "btn ghost",
                     r#type: "button",
                     onclick: move |_| confirming.set(true),
                     "Revert"
@@ -565,9 +256,201 @@ fn CheckpointBar(
     }
 }
 
-/// Render the live tail: escaped prose plus an open fence with header.
-pub(crate) fn render_tail(tail: crate::chat::TailView) -> Element {
-    let crate::chat::TailView {
+/// Thinking shown in the pill: real reasoning only, with every legacy or
+/// live `▸` tool-activity line filtered out (pills render those instead).
+fn visible_thinking_text(raw: &str) -> String {
+    mesa_proto::clean_thinking_text(raw)
+        .lines()
+        .filter(|line| !line.starts_with('▸'))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Group the view's trace into one bucket per completed-block boundary.
+///
+/// Bucket `i` renders before block `i`; the final bucket renders after the
+/// last block (and before the live tail). Live calls carry a recorded
+/// block mark; replayed traces have none and land in the final bucket.
+fn tool_pill_buckets(view: &MessageView) -> Vec<Vec<ToolCallDelta>> {
+    let end = view.doc.completed_len();
+    let mut buckets: Vec<Vec<ToolCallDelta>> = vec![Vec::new(); end + 1];
+    for call in &view.msg.tool_trace {
+        let at = view
+            .tool_marks
+            .iter()
+            .find(|(_, id)| id == &call.id)
+            .map_or(end, |(block, _)| (*block).min(end));
+        buckets[at].push(call.clone());
+    }
+    buckets
+}
+
+/// Result lines shown inside an expanded pill before the overflow note.
+const TOOL_RESULT_LINES: usize = 40;
+
+/// The first `max` lines of a tool result, with an overflow count.
+fn first_lines(text: &str, max: usize) -> String {
+    let total = text.lines().count();
+    let mut out = text.lines().take(max).collect::<Vec<_>>().join("\n");
+    if total > max {
+        out.push_str(&format!("\n… {} more lines", total - max));
+    }
+    out
+}
+
+/// Compact pill status for one tool call.
+fn tool_status(call: &ToolCallDelta) -> &'static str {
+    if call.failed {
+        "failed"
+    } else if call.result.is_some() {
+        "ok"
+    } else {
+        "running"
+    }
+}
+
+/// One collapsible tool-call pill, shared by live deltas and replayed
+/// traces: `▸ name · ok|failed`, expanding to arguments and result text.
+#[component]
+fn ToolPill(call: ToolCallDelta) -> Element {
+    let status = tool_status(&call);
+    let result = call
+        .result
+        .as_deref()
+        .map(|text| first_lines(text, TOOL_RESULT_LINES));
+    rsx! {
+        details { class: "tool-pill",
+            summary { "▸ {call.name} · {status}" }
+            div { class: "tool-pill-body",
+                if !call.arguments.is_empty() {
+                    pre { class: "tool-pill-args", "{call.arguments}" }
+                }
+                if let Some(text) = result {
+                    pre { class: "tool-pill-result", "{text}" }
+                } else {
+                    div { class: "tool-pill-running", "Running…" }
+                }
+            }
+        }
+    }
+}
+
+/// One completed Markdown block plus the tool pills anchored to it. A
+/// component so the parent loop can key each iteration by the block's
+/// stable id (`key` is only allowed on the first node of an rsx block).
+#[component]
+fn CompletedBlock(block: Block, calls: Vec<ToolCallDelta>) -> Element {
+    rsx! {
+        for call in &calls {
+            ToolPill { key: "{call.id}", call: call.clone() }
+        }
+        div { dangerous_inner_html: "{block.html}" }
+    }
+}
+
+/// Whether the one-tap Continue chip shows under this assistant turn: the
+/// last turn, finished, and paused mid-task (runaway guard or spent
+/// auto-continue budget), stopped by the user, or ended on an error — so
+/// any interrupted turn resumes in place without re-prompting.
+fn show_continue_chip(tool_capped: bool, is_last: bool, status: MessageStatus) -> bool {
+    is_last
+        && status != MessageStatus::Streaming
+        && (tool_capped || status == MessageStatus::Cancelled || status == MessageStatus::Error)
+}
+
+fn assistant_content(view: &MessageView, mut overlay: Signal<Overlay>, is_last: bool) -> Element {
+    let msg = &view.msg;
+    let streaming = msg.status == MessageStatus::Streaming;
+    let empty = msg.content.is_empty();
+    // Blank lines, legacy markers and tool-activity lines are not
+    // reasoning, so an assistant turn with no real thinking hides the
+    // header entirely (tool lines only ever surface as pills now).
+    let thinking_text = visible_thinking_text(&msg.thinking);
+    let thinking = !thinking_text.is_empty();
+    let tail = streaming.then(|| view.doc.tail_view());
+    let stopped = msg.status == MessageStatus::Cancelled;
+    let error = msg.error_text.clone();
+    let auth = error.as_deref().and_then(auth_required_harness);
+    let shown = error.as_deref().map(|text| {
+        text.strip_prefix(AUTH_REQUIRED_PREFIX)
+            .unwrap_or(text)
+            .trim()
+            .to_owned()
+    });
+    let continue_session = msg.session_id.clone();
+    let show_continue = show_continue_chip(view.tool_capped, is_last, msg.status);
+    let buckets = tool_pill_buckets(view);
+    rsx! {
+        div { class: "msg-assistant",
+            if thinking {
+                details { class: "thinking",
+                    summary {
+                        if streaming && empty { "Thinking…" } else { "Thinking" }
+                    }
+                    div { class: "thinking-body", "{thinking_text}" }
+                }
+            }
+            div { class: "md",
+                for (index, block) in view.doc.completed.iter().enumerate() {
+                    CompletedBlock {
+                        key: "{block.id}",
+                        block: block.clone(),
+                        calls: buckets[index].clone(),
+                    }
+                }
+                for call in buckets.last().cloned().unwrap_or_default() {
+                    ToolPill { key: "{call.id}", call }
+                }
+                if let Some(tail) = tail {
+                    {render_tail(tail)}
+                }
+                if streaming && empty {
+                    span { class: "caret" }
+                }
+            }
+            if show_continue {
+                div { class: "msg-meta",
+                    button {
+                        class: "btn ghost",
+                        r#type: "button",
+                        onclick: move |_| {
+                            bridge::send_body(ClientBody::ContinueTurn {
+                                session_id: continue_session.clone(),
+                            });
+                        },
+                        "Continue"
+                    }
+                }
+            }
+            if stopped {
+                div { class: "msg-meta", "Stopped" }
+            }
+            if let Some(text) = shown {
+                div { class: "msg-error-banner",
+                    span { "⚠ {text}" }
+                    if let Some(harness) = auth {
+                        button {
+                            class: "btn primary",
+                            r#type: "button",
+                            onclick: move |_| {
+                                bridge::send_body(ClientBody::HarnessCommand {
+                                    harness,
+                                    op: HarnessOp::StartLogin,
+                                });
+                                overlay.set(Overlay::Settings);
+                            },
+                            "Re-authenticate"
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Render the live tail: escaped prose plus a fenced block with a copy button.
+pub(crate) fn render_tail(tail: TailView) -> Element {
+    let TailView {
         prose_html,
         open_fence,
     } = tail;
@@ -579,17 +462,9 @@ pub(crate) fn render_tail(tail: crate::chat::TailView) -> Element {
             div { class: "code-block",
                 div { class: "code-head",
                     span { class: "code-lang", "{language}" }
-                    button {
-                        class: "code-copy",
-                        r#type: "button",
-                        onclick: {
-                            let text = code.clone();
-                            move |_| bridge::copy_text(&text)
-                        },
-                        "Copy"
-                    }
+                    button { class: "code-copy", r#type: "button", "Copy" }
                 }
-                pre { class: "code-scroll hscroll", "data-no-swipe": "true", code { "{code}" } }
+                pre { code { "{code}" } }
             }
         }
     }
@@ -597,17 +472,22 @@ pub(crate) fn render_tail(tail: crate::chat::TailView) -> Element {
 
 #[cfg(test)]
 mod tests {
-    use super::{files_label, preview_host_for, show_continue_chip};
-    use mesa_proto::MessageStatus;
+    use mesa_proto::ToolCallDelta;
+
+    use super::{files_label, first_lines, show_continue_chip, tool_status, visible_thinking_text};
 
     #[test]
     fn continue_chip_covers_paused_stopped_and_errored_last_turns() {
+        use mesa_proto::MessageStatus;
+        // Paused, stopped and errored turns resume with one tap.
         assert!(show_continue_chip(true, true, MessageStatus::Complete));
         assert!(show_continue_chip(false, true, MessageStatus::Cancelled));
         assert!(show_continue_chip(false, true, MessageStatus::Error));
+        // A clean finish, a non-last turn and a live stream never show it.
         assert!(!show_continue_chip(false, true, MessageStatus::Complete));
         assert!(!show_continue_chip(true, false, MessageStatus::Complete));
         assert!(!show_continue_chip(true, true, MessageStatus::Streaming));
+        assert!(!show_continue_chip(false, true, MessageStatus::Streaming));
     }
 
     #[test]
@@ -615,14 +495,39 @@ mod tests {
         assert_eq!(files_label(1), "1 file");
         assert_eq!(files_label(0), "0 files");
         assert_eq!(files_label(2), "2 files");
+        assert_eq!(files_label(74), "74 files");
     }
 
     #[test]
-    fn preview_host_extracts_local_dev_server() {
-        assert_eq!(
-            preview_host_for("open http://localhost:5173 now"),
-            Some("localhost:5173".to_owned())
+    fn thinking_hides_tool_lines_but_keeps_reasoning() {
+        let raw = "Weighing options\n▸ read_file {} → hi\nSecond line";
+        assert_eq!(visible_thinking_text(raw), "Weighing options\nSecond line");
+        assert_eq!(visible_thinking_text("▸ read_file {} → hi"), "");
+    }
+
+    #[test]
+    fn pill_status_and_result_window_follow_the_call() {
+        let running = ToolCallDelta {
+            id: "c1".to_owned(),
+            name: "read_file".to_owned(),
+            arguments: "{}".to_owned(),
+            result: None,
+            failed: false,
+        };
+        assert_eq!(tool_status(&running), "running");
+        let mut done = running.clone();
+        done.result = Some(
+            (0..45)
+                .map(|n| n.to_string())
+                .collect::<Vec<_>>()
+                .join("\n"),
         );
-        assert_eq!(preview_host_for("no server here"), None);
+        assert_eq!(tool_status(&done), "ok");
+        done.failed = true;
+        assert_eq!(tool_status(&done), "failed");
+        let shown = first_lines(done.result.as_deref().unwrap(), 40);
+        assert!(shown.contains("39"));
+        assert!(shown.contains("… 5 more lines"), "{shown}");
+        assert_eq!(first_lines("a\nb", 40), "a\nb");
     }
 }

@@ -23,14 +23,4 @@ pub enum Overlay {
     Table,
     NewProject,
     Preview,
-    /// Anchored ⋯ menu for the active chat (header capsule).
-    ChatMenu,
-    /// Anchored scroll/terminal menu for the active shell (header capsule).
-    TerminalMenu,
-    /// Anchored recent-sessions card opened by a dock long-press.
-    DockSessions,
-    /// Project search opened from the Projects header capsule.
-    ProjectsSearch,
-    /// File search opened from the Files header capsule.
-    FilesSearch,
 }

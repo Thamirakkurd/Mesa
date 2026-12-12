@@ -1,277 +1,175 @@
-//! Floating composer above the dock: a resting pill that expands to an
-//! elevated card on focus/content/attachments/queue. The draft lives on
-//! [`AppModel`] (never a local signal) so it survives view switches. Only
-//! explicit Send/Queue/Steer clear it (see [`submit_message`],
-//! [`queue_message`], [`steer_message`]), exactly as before the redesign.
+//! Pinned composer: attachments, visible queue, and a send/stop/steer action.
 
 use dioxus::prelude::*;
-use mesa_proto::{AttachmentSummary, ClientBody, QueuedItemSummary, SkillSummary, ThinkingLevel};
+use mesa_proto::{AttachmentSummary, ClientBody, MessageStatus, Notice, QueuedItemSummary};
 
-use crate::app_model::{AppModel, ComposerMode, ThinkingLevel as ModelThinkingLevel};
+use crate::app_model::{AppModel, ComposerMode};
 use crate::bridge;
 use crate::components::overlay::Overlay;
 
 const INPUT_ID: &str = "composer-input";
 const SCROLLER_ID: &str = "chat-scroller";
 
-/// Label for the `[Model · Effort]` pill: the active model plus the compact
-/// effort-dots glyph in single-agent mode, or the Orchestrator/Table
-/// summary in multi-agent modes.
-pub fn pill_label(
-    mode: ComposerMode,
-    model_name: &str,
-    effort: Option<ModelThinkingLevel>,
-    pipeline: &str,
-    seats: usize,
-) -> String {
-    match mode {
-        ComposerMode::Single => match effort {
-            Some(level) => format!("{model_name} · {}", effort_dots(level, true)),
-            None => model_name.to_owned(),
-        },
-        ComposerMode::Orchestrator => format!("Orchestrator · {pipeline}"),
-        ComposerMode::Table => format!("Table · {seats} seats"),
-    }
-}
-
-/// Compact effort glyph: filled dots up to the level on a 4-dot track.
-/// Returns an empty string for non-reasoning models (`supports == false`);
-/// `Off` renders four hollow dots.
-pub fn effort_dots(level: ThinkingLevel, supports: bool) -> String {
-    if !supports {
-        return String::new();
-    }
-    let filled = match level {
-        ThinkingLevel::Off => 0usize,
-        ThinkingLevel::Low => 1,
-        ThinkingLevel::Medium => 2,
-        ThinkingLevel::High => 3,
-        ThinkingLevel::XHigh => 4,
-    };
-    let mut out = String::with_capacity(8);
-    for index in 0..4 {
-        out.push(if index < filled { '●' } else { '○' });
-    }
-    out
-}
-
+/// Latest `▸` tool-activity line of the streaming turn, or empty.
+///
+/// API tool calls now live in the trace (rendered as pills), so the
+/// latest trace entry supplies the same line when thinking has none.
 fn streaming_activity(app: &Signal<AppModel>) -> String {
-    let state = app.read();
-    if state.streaming.is_none() {
-        return String::new();
-    }
-    state
-        .streaming_activity
-        .clone()
-        .filter(|text| !text.is_empty())
-        .unwrap_or_else(|| "Thinking…".to_owned())
+    app.read()
+        .messages
+        .iter()
+        .rev()
+        .find(|view| view.msg.status == MessageStatus::Streaming)
+        .and_then(|view| {
+            let line = view
+                .msg
+                .thinking
+                .lines()
+                .rev()
+                .find(|line| line.trim_start().starts_with('▸'))
+                .map(str::to_owned);
+            line.or_else(|| {
+                view.msg
+                    .tool_trace
+                    .last()
+                    .map(|call| format!("▸ {} {}", call.name, call.arguments))
+            })
+        })
+        .unwrap_or_default()
 }
 
-fn slash_matches(app: &Signal<AppModel>, token: Option<&str>) -> Vec<SkillSummary> {
+/// Enabled installed skills matching a trailing `/<prefix>` token (max 8).
+fn slash_matches(app: &Signal<AppModel>, token: Option<&str>) -> Vec<mesa_proto::SkillSummary> {
     let Some(token) = token else {
         return Vec::new();
     };
+    let lowered = token.to_ascii_lowercase();
     app.read()
         .skills
         .iter()
-        .filter(|skill| skill.name.contains(token))
+        .filter(|skill| skill.enabled)
+        .filter(|skill| {
+            skill.slug.contains(token) || skill.name.to_ascii_lowercase().contains(&lowered)
+        })
         .take(8)
         .cloned()
         .collect()
 }
 
 #[component]
-pub fn Composer(mut app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Element {
-    let mut menu_open = use_signal(|| false);
-    let mut focused = use_signal(|| false);
-    let state = app.read();
-    let mode = state.composer_mode();
-    let generating = state.is_generating();
+pub fn Composer(mut app: Signal<AppModel>, overlay: Signal<Overlay>) -> Element {
+    let mut attach_open = use_signal(|| false);
+    // One mode status chip mirroring the shared run-mode menu (the shell
+    // bar above; see `mod_menu::ModMenu`). Read-only: mode selection lives
+    // in that one menu, identical on every screen, so the chip, the menu
+    // and the Orchestrator/Table sheets always agree.
+    let mode = app.read().composer_mode();
+    let pill_class = match mode {
+        ComposerMode::Orchestrator => "btn ghost orchestrator-on",
+        ComposerMode::Table => "btn ghost table-on",
+        ComposerMode::Single => "btn ghost",
+    };
+    let placeholder = match mode {
+        ComposerMode::Table => "Message the table…",
+        _ => "Message Mesa",
+    };
+    let generating = app.read().is_generating();
     let activity = streaming_activity(&app);
-    let text = state.draft.clone();
+    // The draft lives on the app model, not in a component-local signal, so
+    // it survives this component unmounting (Terminal view) and is never
+    // reset by stream-finish or snapshot handling.
+    let text = app.read().draft.clone();
     let blank = text.trim().is_empty();
     let slash = slash_token(&text);
     let matches = slash_matches(&app, slash.as_deref());
-    let queue = state.queue.clone();
-    let attachments = state.attachments.clone();
-    let listening = state.voice_listening;
-    let voice_partial = state.voice_partial.clone();
-    let expanded =
-        focused() || !text.trim().is_empty() || !attachments.is_empty() || !queue.is_empty();
-    let composer_notice = state
+    let queue = app.read().queue.clone();
+    let attachments = app.read().attachments.clone();
+    let listening = app.read().voice_listening;
+    let voice_partial = app.read().voice_partial.clone();
+    // Notices that must be seen in chat view (not only inside a sheet):
+    // backend Orchestrator/Table failures and composer send failures. The
+    // `"sections"`/`"table"` backends otherwise emit into scopes nobody
+    // renders in chat — exactly the silent-send bug from the bug video.
+    let composer_notice = app
+        .read()
         .notice
         .clone()
         .filter(|note| matches!(note.scope.as_str(), "composer" | "sections" | "table"));
-    let placeholder = match mode {
-        ComposerMode::Table => "Message the table…",
-        ComposerMode::Orchestrator => "Ask the orchestrator…",
-        ComposerMode::Single => "Ask Mesa",
-    };
-    drop(state);
     rsx! {
-        div { class: "composer-wrap", "data-no-swipe": "true",
+        div { class: "composer",
             if let Some(notice) = &composer_notice {
                 div { class: if notice.ok { "notice ok" } else { "notice err" },
                     "{notice.text}"
                 }
             }
-            SlashPickerSlot { matches: matches.clone(), slash: slash.clone(), app, expanded }
-            div {
-                class: if expanded { "composer expanded" } else { "composer" },
-                if !attachments.is_empty() {
-                    { AttachmentStrip { items: attachments.clone() } }
-                }
-                if !queue.is_empty() {
-                    { QueueStrip { items: queue } }
-                }
-                if listening {
-                    div { class: "voice-ghost",
-                        span { class: "voice-ghost-dot" }
-                        if voice_partial.is_empty() {
-                            "Listening…"
-                        } else {
-                            "{voice_partial}"
-                        }
-                    }
-                }
-                textarea {
-                    id: "{INPUT_ID}",
-                    class: "composer-input",
-                    placeholder: "{placeholder}",
-                    rows: "1",
-                    value: "{text}",
-                    onfocus: move |_| {
-                        focused.set(true);
-                        menu_open.set(false);
-                    },
-                    onblur: move |_| focused.set(false),
-                    oninput: move |event| {
-                        app.write().draft = event.value();
-                        bridge::autosize_textarea(INPUT_ID);
-                    },
-                }
-                div { class: "composer-toolbar",
-                    PlusMenu { app, overlay, open: menu_open }
-                    ModelPill { app, overlay, mode }
-                    div { style: "flex: 1 1 auto" }
-                    if !activity.is_empty() {
-                        span {
-                            class: "thinking-pill active",
-                            title: "Tool activity",
-                            span { class: "thinking-activity", "{activity}" }
-                        }
-                    }
-                    button {
-                        class: if listening { "voice-mic listening" } else { "voice-mic" },
-                        r#type: "button",
-                        title: if listening { "Stop voice input" } else { "Voice input" },
-                        aria_label: if listening { "Stop voice input" } else { "Voice input" },
-                        onclick: move |_| toggle_voice(app),
-                        "🎙"
-                    }
-                    SendButton { app, overlay, generating, blank }
-                }
+            if !queue.is_empty() {
+                QueueStrip { items: queue }
             }
-        }
-    }
-}
-
-/// Slash completions floating above the composer card.
-#[component]
-fn SlashPickerSlot(
-    matches: Vec<SkillSummary>,
-    slash: Option<String>,
-    app: Signal<AppModel>,
-    expanded: bool,
-) -> Element {
-    if !expanded || matches.is_empty() {
-        return rsx! {};
-    }
-    rsx! {
-        div { class: "slash-picker",
-            for skill in matches {
-                SlashRow { key: "{skill.name}", skill, slash: slash.clone(), app }
+            if !attachments.is_empty() {
+                AttachmentStrip { items: attachments }
             }
-        }
-    }
-}
-
-#[component]
-fn SlashRow(skill: SkillSummary, slash: Option<String>, mut app: Signal<AppModel>) -> Element {
-    rsx! {
-        button {
-            class: "slash-row",
-            r#type: "button",
-            onclick: move |_| {
-                let insert = format!("/{name} ", name = skill.name);
-                let mut state = app.write();
-                let mut draft = state.draft.clone();
-                if let Some(token) = &slash {
-                    if let Some(pos) = draft.rfind(&format!("/{token}")) {
-                        draft.replace_range(pos.., &insert);
+            if !matches.is_empty() {
+                SlashPicker { matches, slash, app }
+            }
+            if listening {
+                div { class: "voice-ghost",
+                    span { class: "voice-ghost-dot" }
+                    if voice_partial.is_empty() {
+                        "Listening…"
                     } else {
-                        draft.push_str(&insert);
+                        "{voice_partial}"
                     }
-                } else {
-                    draft.push_str(&insert);
                 }
-                state.draft = draft;
-                drop(state);
-                bridge::autosize_textarea(INPUT_ID);
-            },
-            span { class: "slash-name", "/{skill.name}" }
-            if !skill.description.is_empty() {
-                span { class: "slash-desc", "{skill.description}" }
+            }
+            textarea {
+                id: "{INPUT_ID}",
+                class: "composer-input",
+                placeholder: "{placeholder}",
+                rows: "1",
+                value: "{text}",
+                onfocus: move |_| attach_open.set(false),
+                oninput: move |event| {
+                    app.write().draft = event.value();
+                    bridge::autosize_textarea(INPUT_ID);
+                },
+            }
+            div { class: "composer-row",
+                AttachmentMenu { open: attach_open }
+                button {
+                    class: if listening { "voice-mic listening" } else { "voice-mic" },
+                    r#type: "button",
+                    title: if listening { "Stop voice input" } else { "Voice input" },
+                    onclick: move |_| toggle_voice(app),
+                    "🎙"
+                }
+                if !activity.is_empty() {
+                    span {
+                        class: "thinking-pill active",
+                        title: "Tool activity",
+                        span { class: "thinking-activity", "{activity}" }
+                    }
+                }
+                ComposerActions { app, overlay, generating, blank, pill_class, mode }
             }
         }
     }
 }
 
-/// `[Model · Effort]` inline pill opening the model sheet. Shows the active
-/// model name (or the Orchestrator/Table summary) with the effort glyph.
+/// Right side of the composer row: Queue/Steer while generating, the mode
+/// pill while idle, then the flex spacer and the send/stop button.
 #[component]
-fn ModelPill(app: Signal<AppModel>, mut overlay: Signal<Overlay>, mode: ComposerMode) -> Element {
-    let state = app.read();
-    let model_name = match state.model_options().into_iter().find(|option| {
-        option.provider_id == state.selection.provider_id
-            && option.model_id == state.selection.model_id
-    }) {
-        Some(option) => option.label.clone(),
-        None => state.selection.model_id.clone(),
-    };
-    let effort = match state.thinking {
-        ModelThinkingLevel::Off => None,
-        level => Some(level),
-    };
-    let pipeline = state.sectioned_settings.pipeline.label().to_owned();
-    let seats = state.table_seats.len();
-    drop(state);
-    let label = pill_label(mode, &model_name, effort, &pipeline, seats);
-    rsx! {
-        button {
-            class: "model-pill press",
-            r#type: "button",
-            title: "Model and effort",
-            aria_label: "Model: {label}",
-            onclick: move |_| overlay.set(Overlay::ModelPicker),
-            "{label}"
-        }
-    }
-}
-
-/// Circular send/stop cross-fade: high-contrast ↑ at rest, ■ while
-/// generating. Queue/Steer sit beside it during generation.
-#[component]
-fn SendButton(
+fn ComposerActions(
     app: Signal<AppModel>,
     overlay: Signal<Overlay>,
     generating: bool,
     blank: bool,
+    pill_class: &'static str,
+    mode: ComposerMode,
 ) -> Element {
     rsx! {
         if generating {
             button {
-                class: "btn ghost composer-queue-btn",
+                class: "btn ghost",
                 r#type: "button",
                 title: "Queue for after this turn",
                 disabled: blank,
@@ -279,20 +177,27 @@ fn SendButton(
                 "Queue"
             }
             button {
-                class: "btn ghost composer-queue-btn",
+                class: "btn ghost",
                 r#type: "button",
                 title: "Send as steering instruction",
                 disabled: blank,
                 onclick: move |_| steer_message(app),
                 "Steer"
             }
+        } else {
+            span {
+                class: pill_class,
+                title: "Run mode — change it in the menu at the top of the screen",
+                aria_label: "Run mode: {mode.label()}",
+                "{mode.label()}"
+            }
         }
+        div { style: "flex: 1 1 auto" }
         button {
             class: if generating { "send-btn stop" } else { "send-btn" },
             r#type: "button",
             title: if generating { "Stop" } else { "Send" },
             disabled: !generating && blank,
-            aria_label: if generating { "Stop" } else { "Send" },
             onclick: move |_| {
                 if app.read().is_generating() {
                     cancel_generation(app);
@@ -300,180 +205,87 @@ fn SendButton(
                     submit_message(app, overlay);
                 }
             },
-            span { class: "send-glyph", if generating { "■" } else { "↑" } }
+            if generating { "■" } else { "↑" },
         }
     }
 }
 
-/// `+` anchored popover: a component-local spring above the button with
-/// icon+label rows. Every legacy attach capability is kept (Camera, Photos,
-/// Files, Live screenshot) alongside the new destinations. Dismissal is by
-/// an outside-tap scrim (the sheet's own scrim owns the rest).
+/// Skill completions for a trailing `/<prefix>` token.
 #[component]
-fn PlusMenu(
-    app: Signal<AppModel>,
-    mut overlay: Signal<Overlay>,
-    mut open: Signal<bool>,
+fn SlashPicker(
+    matches: Vec<mesa_proto::SkillSummary>,
+    slash: Option<String>,
+    mut app: Signal<AppModel>,
 ) -> Element {
-    let is_open = open();
     rsx! {
-        div { class: "plus-menu-wrap",
-            button {
-                class: if is_open { "plus-btn open press" } else { "plus-btn press" },
-                r#type: "button",
-                title: "Add to chat",
-                aria_label: "Add to chat",
-                aria_expanded: "{is_open}",
-                onclick: move |_| open.set(!open()),
-                "+"
-            }
-            if is_open {
-                div {
-                    class: "plus-scrim",
-                    onclick: move |_| open.set(false),
-                }
-                div { class: "plus-popover", role: "menu",
-                    PlusRow {
-                        icon: "📷",
-                        label: "Camera",
-                        onclick: move |_| {
-                            open.set(false);
-                            bridge::send_body(ClientBody::PickMedia);
-                        },
-                    }
-                    PlusRow {
-                        icon: "🖼",
-                        label: "Photos",
-                        onclick: move |_| {
-                            open.set(false);
-                            bridge::send_body(ClientBody::PickMedia);
-                        },
-                    }
-                    PlusRow {
-                        icon: "📄",
-                        label: "Files",
-                        onclick: move |_| {
-                            open.set(false);
-                            bridge::send_body(ClientBody::PickFile);
-                        },
-                    }
-                    PlusRow {
-                        icon: "🖥",
-                        label: "Live screenshot",
-                        onclick: move |_| {
-                            open.set(false);
-                            bridge::send_body(ClientBody::CaptureScreenAttachment);
-                        },
-                    }
-                    PlusRow {
-                        icon: "＋",
-                        label: "Project",
-                        onclick: move |_| {
-                            open.set(false);
-                            overlay.set(Overlay::NewProject);
-                        },
-                    }
-                    PlusRow {
-                        icon: "✦",
-                        label: "Skills Hub",
-                        onclick: move |_| {
-                            open.set(false);
-                            overlay.set(Overlay::Skills);
-                        },
-                    }
-                    PlusRow {
-                        icon: "🔌",
-                        label: "MCP Connectors",
-                        onclick: move |_| {
-                            open.set(false);
-                            overlay.set(Overlay::McpServers);
-                        },
-                    }
-                    PlusRow {
-                        icon: "⎇",
-                        label: "Git & Diff",
-                        onclick: move |_| {
-                            open.set(false);
-                            overlay.set(Overlay::Git);
-                        },
-                    }
-                    PlusRow {
-                        icon: "👁",
-                        label: "Local Preview",
-                        onclick: move |_| {
-                            open.set(false);
-                            overlay.set(Overlay::Preview);
-                        },
-                    }
-                    span { class: "plus-popover-hint", "More in the drawer" }
+        div { class: "slash-picker",
+            for skill in matches {
+                button {
+                    key: "{skill.slug}",
+                    class: "slash-item",
+                    r#type: "button",
+                    onclick: {
+                        let click_token = slash.clone();
+                        let slug = skill.slug.clone();
+                        move |_| {
+                            let mut current = app.read().draft.clone();
+                            if let Some(token) = click_token.as_ref() {
+                                let at = current.rfind('/').unwrap_or(current.len());
+                                let mut end = (at + token.len() + 1).min(current.len());
+                                while end > at && !current.is_char_boundary(end) {
+                                    end -= 1;
+                                }
+                                current.replace_range(at..end, &format!("/{} ", slug));
+                            }
+                            app.write().draft = current;
+                            bridge::autosize_textarea(INPUT_ID);
+                        }
+                    },
+                    span { class: "slash-name", "/{skill.slug}" }
+                    span { class: "slash-desc", "{skill.name}" }
                 }
             }
         }
     }
 }
 
-#[component]
-fn PlusRow(icon: &'static str, label: &'static str, onclick: EventHandler<()>) -> Element {
-    rsx! {
-        button {
-            class: "plus-row",
-            r#type: "button",
-            role: "menuitem",
-            onclick: move |_| onclick.call(()),
-            span { class: "plus-row-icon", "{icon}" }
-            span { "{label}" }
-        }
-    }
-}
-
-/// Top attachment strip: rounded thumbnails with × badges in a horizontal
-/// scroller; two or more images overlap into a deck.
+/// Staged file chips; tapping one removes it before the next send.
 #[component]
 fn AttachmentStrip(items: Vec<AttachmentSummary>) -> Element {
-    let deck = items.len() >= 2;
     rsx! {
-        div { class: if deck { "attachment-strip hscroll deck" } else { "attachment-strip hscroll" },
-            for item in items.into_iter() {
-                AttachmentChip { key: "{item.id}", item }
-            }
-        }
-    }
-}
-
-#[component]
-fn AttachmentChip(item: AttachmentSummary) -> Element {
-    rsx! {
-        span { class: "attachment-chip-wrap",
-            if !item.thumbnail.is_empty() {
-                img {
-                    class: "attachment-thumb",
-                    alt: "{item.name}",
-                    src: "data:image/jpeg;base64,{item.thumbnail}",
+        div { class: "attachment-strip",
+            for item in items {
+                button {
+                    key: "{item.id}",
+                    class: "attachment-chip",
+                    r#type: "button",
+                    title: "Remove attachment",
+                    onclick: move |_| bridge::send_body(ClientBody::RemoveAttachment {
+                        id: item.id.clone(),
+                    }),
+                    if !item.thumbnail.is_empty() {
+                        img {
+                            class: "attachment-thumb",
+                            alt: "{item.name}",
+                            src: "data:image/jpeg;base64,{item.thumbnail}",
+                        }
+                    }
+                    span { class: "attachment-name", "{item.name}" }
                 }
-            } else {
-                span { class: "attachment-file", "{item.name}" }
-            }
-            button {
-                class: "attachment-remove press",
-                r#type: "button",
-                title: "Remove attachment",
-                aria_label: "Remove {item.name}",
-                onclick: move |_| bridge::send_body(ClientBody::RemoveAttachment {
-                    id: item.id.clone(),
-                }),
-                "×"
             }
         }
     }
 }
 
-/// Visible queue: compact pills (tap text to edit, × to cancel).
+/// Visible queue strip: one row per pending turn, with edit, reorder and
+/// cancel controls. The editing target lives in two signals owned here so
+/// every row shares one inline editor at a time.
 #[component]
 fn QueueStrip(items: Vec<QueuedItemSummary>) -> Element {
     let editing = use_signal(|| None::<String>);
     let edit_text = use_signal(String::new);
     rsx! {
-        div { class: "queue-strip hscroll",
+        div { class: "queue-strip",
             for (index, item) in items.into_iter().enumerate() {
                 QueueItem { key: "{item.id}", index, item, editing, edit_text }
             }
@@ -481,6 +293,8 @@ fn QueueStrip(items: Vec<QueuedItemSummary>) -> Element {
     }
 }
 
+/// One pending turn. Tapping its text (or the ✎ button) swaps the text for
+/// the inline [`QueueEditor`]; reorder/cancel stay reachable either way.
 #[component]
 fn QueueItem(
     index: usize,
@@ -490,7 +304,7 @@ fn QueueItem(
 ) -> Element {
     let is_editing = editing() == Some(item.id.clone());
     rsx! {
-        span { class: "queue-pill",
+        div { class: "queue-item",
             span { class: "queue-index", "{index + 1}" }
             if is_editing {
                 QueueEditor {
@@ -500,9 +314,8 @@ fn QueueItem(
                     editing,
                 }
             } else {
-                button {
-                    class: "queue-text press",
-                    r#type: "button",
+                span {
+                    class: "queue-text",
                     title: "Tap to edit",
                     onclick: {
                         let queue_id = item.id.clone();
@@ -515,25 +328,70 @@ fn QueueItem(
                     "{item.text}"
                 }
                 button {
-                    class: "queue-remove press",
+                    class: "btn ghost",
                     r#type: "button",
-                    title: "Remove queued message",
-                    aria_label: "Remove queued message",
+                    title: "Edit queued message",
                     onclick: {
-                        let session_id = item.session_id.clone();
                         let queue_id = item.id.clone();
-                        move |_| bridge::send_body(ClientBody::CancelQueuedMessage {
-                            session_id,
-                            queue_id,
-                        })
+                        let text = item.text.clone();
+                        move |_| {
+                            edit_text.set(text.clone());
+                            editing.set(Some(queue_id.clone()));
+                        }
                     },
-                    "×"
+                    "✎"
                 }
+            }
+            button {
+                class: "btn ghost",
+                r#type: "button",
+                title: "Move earlier",
+                onclick: {
+                    let session_id = item.session_id.clone();
+                    let queue_id = item.id.clone();
+                    move |_| bridge::send_body(ClientBody::ReorderQueuedMessage {
+                        session_id: session_id.clone(),
+                        queue_id: queue_id.clone(),
+                        up: true,
+                    })
+                },
+                "↑"
+            }
+            button {
+                class: "btn ghost",
+                r#type: "button",
+                title: "Move later",
+                onclick: {
+                    let session_id = item.session_id.clone();
+                    let queue_id = item.id.clone();
+                    move |_| bridge::send_body(ClientBody::ReorderQueuedMessage {
+                        session_id: session_id.clone(),
+                        queue_id: queue_id.clone(),
+                        up: false,
+                    })
+                },
+                "↓"
+            }
+            button {
+                class: "btn ghost",
+                r#type: "button",
+                title: "Cancel",
+                onclick: {
+                    let session_id = item.session_id.clone();
+                    let queue_id = item.id.clone();
+                    move |_| bridge::send_body(ClientBody::CancelQueuedMessage {
+                        session_id: session_id.clone(),
+                        queue_id: queue_id.clone(),
+                    })
+                },
+                "×"
             }
         }
     }
 }
 
+/// Inline editor for one queued turn: Save (or Enter) sends
+/// `EditQueuedMessage`, Cancel just closes the editor.
 #[component]
 fn QueueEditor(
     session_id: String,
@@ -541,58 +399,107 @@ fn QueueEditor(
     mut edit_text: Signal<String>,
     mut editing: Signal<Option<String>>,
 ) -> Element {
-    let value = edit_text();
+    let enter_session = session_id.clone();
+    let enter_queue = queue_id.clone();
+    let save_session = session_id.clone();
+    let save_queue = queue_id.clone();
     rsx! {
         input {
             class: "queue-edit-input",
             r#type: "text",
-            value: "{value}",
-            autofocus: true,
+            value: "{edit_text}",
             oninput: move |event| edit_text.set(event.value()),
             onkeydown: move |event| {
                 if event.key() == Key::Enter {
                     let text = edit_text().trim().to_owned();
                     if !text.is_empty() {
                         bridge::send_body(ClientBody::EditQueuedMessage {
-                            session_id: session_id.clone(),
-                            queue_id: queue_id.clone(),
+                            session_id: enter_session.clone(),
+                            queue_id: enter_queue.clone(),
                             text,
                         });
-                        editing.set(None);
                     }
-                }
-                if event.key() == Key::Escape {
                     editing.set(None);
                 }
             },
         }
         button {
-            class: "btn ghost queue-edit-save press",
+            class: "btn ghost",
             r#type: "button",
-            title: "Save queued message",
-            onclick: {
-                let session_id = session_id.clone();
-                let queue_id = queue_id.clone();
-                move |_| {
-                    let text = edit_text().trim().to_owned();
-                    if !text.is_empty() {
-                        bridge::send_body(ClientBody::EditQueuedMessage {
-                            session_id: session_id.clone(),
-                            queue_id: queue_id.clone(),
-                            text,
-                        });
-                    }
-                    editing.set(None);
+            title: "Save edited message",
+            onclick: move |_| {
+                let text = edit_text().trim().to_owned();
+                if !text.is_empty() {
+                    bridge::send_body(ClientBody::EditQueuedMessage {
+                        session_id: save_session.clone(),
+                        queue_id: save_queue.clone(),
+                        text,
+                    });
                 }
+                editing.set(None);
             },
             "Save"
         }
         button {
-            class: "btn ghost queue-edit-cancel press",
+            class: "btn ghost",
             r#type: "button",
-            title: "Cancel editing",
+            title: "Cancel edit",
             onclick: move |_| editing.set(None),
-            "×"
+            "Cancel"
+        }
+    }
+}
+
+/// Photo, document and live-screenshot entry points (signal popover).
+///
+/// Closes on pick, on an outside tap (transparent scrim), and when the
+/// composer textarea regains focus.
+#[component]
+fn AttachmentMenu(mut open: Signal<bool>) -> Element {
+    rsx! {
+        div { class: "attach-menu",
+            button {
+                class: "btn ghost",
+                r#type: "button",
+                title: "Add attachment",
+                onclick: move |_| open.set(!open()),
+                "+"
+            }
+            if open() {
+                div {
+                    class: "attach-scrim",
+                    onclick: move |_| open.set(false),
+                }
+                div { class: "attach-menu-items",
+                    button {
+                        class: "btn ghost",
+                        r#type: "button",
+                        onclick: move |_| {
+                            open.set(false);
+                            bridge::send_body(ClientBody::PickMedia);
+                        },
+                        "Photo / video"
+                    }
+                    button {
+                        class: "btn ghost",
+                        r#type: "button",
+                        onclick: move |_| {
+                            open.set(false);
+                            bridge::send_body(ClientBody::PickFile);
+                        },
+                        "Document"
+                    }
+                    button {
+                        class: "btn ghost",
+                        r#type: "button",
+                        onclick: move |_| {
+                            open.set(false);
+                            bridge::send_body(ClientBody::CaptureScreenAttachment);
+                        },
+                        "Live screenshot"
+                    }
+                }
+            }
         }
     }
 }
@@ -602,13 +509,14 @@ fn QueueEditor(
 /// `VoiceTranscript` frames; a final appends to the draft in the model.
 fn toggle_voice(mut app: Signal<AppModel>) {
     let listening = app.read().voice_listening;
-    let mut state = app.write();
     if listening {
+        let mut state = app.write();
         state.voice_listening = false;
         state.voice_partial.clear();
         drop(state);
         bridge::send_body(ClientBody::StopVoice);
     } else {
+        let mut state = app.write();
         state.voice_listening = true;
         state.voice_partial.clear();
         drop(state);
@@ -617,20 +525,33 @@ fn toggle_voice(mut app: Signal<AppModel>) {
 }
 
 fn cancel_generation(app: Signal<AppModel>) {
-    let session_id = app.read().active_session_id.clone();
+    let session_id = app.read().active_session_id.clone().unwrap_or_default();
     bridge::send_body(ClientBody::CancelGeneration { session_id });
 }
 
 fn submit_message(mut app: Signal<AppModel>, mut overlay: Signal<Overlay>) {
     // Send follows the pill mode: Orchestrator and Table runs consume the
     // draft as their prompt; Single Agent sends a plain chat turn below.
+    // The mode is copied out first: matching on the read guard would keep
+    // it borrowed while the arms take a write lock and panic.
     let mode = app.read().composer_mode();
+    // Orchestrator Mode always starts an Orchestrator run — never a plain
+    // chat turn on the top picker. The daemon resolves every role
+    // (Planner/Executor/Reviewer/Fixer) from the persisted role routing
+    // and dispatches each on its own provider (`resolve_role` +
+    // `spawn_section`), so no CLI harness needs to be selected: an API
+    // selection (e.g. Muse Ember) runs the API tool loop, a harness
+    // selection spawns the harness. Role-routed models therefore win
+    // over the top picker here.
     match mode {
         ComposerMode::Table => {
             start_table_run(app, overlay);
             return;
         }
         ComposerMode::Orchestrator => {
+            // An unset model is auto-selected inside start_orchestrator_run
+            // (first configured model) — never silently drop the send or
+            // just reopen a picker with no explanation.
             start_orchestrator_run(app);
             return;
         }
@@ -641,19 +562,19 @@ fn submit_message(mut app: Signal<AppModel>, mut overlay: Signal<Overlay>) {
         return;
     };
     let submitted = fields.attachment_ids.clone();
-    bridge::send_body(ClientBody::SendUserMessage {
+    bridge::send_body(ClientBody::SendTurn {
         session_id: fields.session_id,
         text: fields.text,
         provider_id: fields.provider_id,
         model_id: fields.model_id,
-        thinking_level: fields.thinking_level,
+        thinking_level: fields.thinking,
         attachment_ids: fields.attachment_ids,
     });
     // Explicit send: the only path that clears the draft, alongside the
     // submitted attachment chips.
     let mut state = app.write();
     state.clear_submitted_attachments(&submitted);
-    state.draft.clear();
+    state.clear_draft();
     drop(state);
     bridge::autosize_textarea(INPUT_ID);
     bridge::scroll_chat_to_bottom(SCROLLER_ID);
@@ -666,25 +587,70 @@ fn queue_message(mut app: Signal<AppModel>) {
         return;
     };
     let submitted = fields.attachment_ids.clone();
-    bridge::send_body(ClientBody::QueueUserMessage { fields });
+    bridge::send_body(ClientBody::QueueUserMessage {
+        session_id: fields.session_id,
+        text: fields.text,
+        provider_id: fields.provider_id,
+        model_id: fields.model_id,
+        thinking_level: fields.thinking,
+        attachment_ids: fields.attachment_ids,
+    });
     let mut state = app.write();
     state.clear_submitted_attachments(&submitted);
-    state.draft.clear();
+    state.clear_draft();
     drop(state);
     bridge::autosize_textarea(INPUT_ID);
 }
 
 /// Send the draft as an Orchestrator Mode run. Provider/model ride along
 /// as the run defaults; the daemon resolves each role from the role
-/// routing and dispatches API or harness per ref.
+/// routing and dispatches API or harness per ref. This is an explicit
+/// send of the current draft, so it clears it like the other submit paths.
 fn start_orchestrator_run(mut app: Signal<AppModel>) {
     let draft_text = app.read().draft.clone();
+    // Never drop a send silently: when no model is selected, pick the first
+    // usable model automatically (skipping the "Default" placeholder at
+    // index 0), and say so in place. Role pickers encode
+    // `<provider_id>::<model_id>`; decode it back into the selection pair.
+    if app.read().selection.model_id.is_empty() {
+        let fallback =
+            app.read()
+                .role_model_options()
+                .into_iter()
+                .nth(1)
+                .and_then(|(value, _label)| {
+                    value
+                        .split_once("::")
+                        .map(|(p, m)| (p.to_owned(), m.to_owned()))
+                });
+        match fallback {
+            Some((provider_id, model_id)) => {
+                let mut state = app.write();
+                state.selection.provider_id = provider_id;
+                state.selection.model_id = model_id;
+                state.notice = Some(Notice {
+                    scope: "composer".to_owned(),
+                    ok: true,
+                    text: "No model was selected — using your first configured model".to_owned(),
+                });
+            }
+            None => {
+                app.write().notice = Some(Notice {
+                    scope: "composer".to_owned(),
+                    ok: false,
+                    text:
+                        "Select a model in Orchestrator mode — open Providers & Models to add one"
+                            .to_owned(),
+                });
+                return;
+            }
+        }
+    }
     let Some(fields) = turn_fields(&app, &draft_text, None) else {
-        app.write().notice = Some(mesa_proto::Notice {
+        app.write().notice = Some(Notice {
             scope: "composer".to_owned(),
             ok: false,
-            text: "Select a model in Orchestrator mode — open Providers & Models to add one"
-                .to_owned(),
+            text: "Write a message first".to_owned(),
         });
         return;
     };
@@ -693,34 +659,41 @@ fn start_orchestrator_run(mut app: Signal<AppModel>) {
         prompt: fields.text,
         provider_id: fields.provider_id,
         model_id: fields.model_id,
-        thinking_level: fields.thinking_level,
+        // Plan up to six parallel worktrees; how many run at once is the
+        // persisted concurrency wave size, not the plan size.
         section_count: 6,
     });
-    app.write().draft.clear();
+    app.write().clear_draft();
 }
 
 /// Send the draft as a Table Mode run with the seats/Chair/toggles configured
-/// in the Table sheet. `table_start` always returns a payload (the Chair
-/// falls back to the first seat, then the active selection), so the run
-/// starts without an extra round-trip through the sheet.
-fn start_table_run(mut app: Signal<AppModel>, _overlay: Signal<Overlay>) {
+/// in the Table sheet. An incomplete configuration opens that sheet (with the
+/// exact validation message) instead of dropping the draft.
+fn start_table_run(mut app: Signal<AppModel>, mut overlay: Signal<Overlay>) {
     let draft_text = app.read().draft.clone();
     let (session_id, start) = {
         let state = app.read();
         (
-            state.active_session_id.clone(),
+            state.active_session_id.clone().unwrap_or_default(),
             state.table_start(draft_text.trim().to_owned()),
         )
     };
-    bridge::send_body(ClientBody::StartTableTurn {
-        session_id,
-        prompt: start.prompt,
-        seats: start.seats,
-        chair: start.chair,
-        read_only_ctx: start.read_only_ctx,
-        cross_critique: start.cross_critique,
-    });
-    app.write().draft.clear();
+    // A fresh "New chat" has no session yet: the daemon creates and
+    // selects one on first send (like Single mode) and broadcasts a
+    // snapshot, so only validate the Table payload here.
+    let rejection = start.validate().err().map(str::to_owned);
+    if let Some(message) = rejection {
+        app.write().notice = Some(Notice {
+            scope: "table".to_owned(),
+            ok: false,
+            text: message,
+        });
+        overlay.set(Overlay::Table);
+        return;
+    }
+    bridge::send_body(ClientBody::StartTableTurn { session_id, start });
+    app.write().clear_draft();
+    overlay.set(Overlay::Table);
 }
 
 fn steer_message(mut app: Signal<AppModel>) {
@@ -732,24 +705,26 @@ fn steer_message(mut app: Signal<AppModel>) {
     bridge::send_body(ClientBody::SteerGeneration {
         session_id: fields.session_id,
         text: fields.text,
+        queue_id: None,
         provider_id: fields.provider_id,
         model_id: fields.model_id,
-        thinking_level: fields.thinking_level,
+        thinking_level: fields.thinking,
         attachment_ids: fields.attachment_ids,
     });
     let mut state = app.write();
     state.clear_submitted_attachments(&submitted);
-    state.draft.clear();
+    state.clear_draft();
     drop(state);
     bridge::autosize_textarea(INPUT_ID);
 }
 
+/// Common draft/model/attachment fields, or `None` when the model is unset.
 struct TurnFields {
-    session_id: Option<String>,
+    session_id: String,
     text: String,
     provider_id: String,
     model_id: String,
-    thinking_level: ThinkingLevel,
+    thinking: mesa_proto::ThinkingLevel,
     attachment_ids: Vec<String>,
 }
 
@@ -763,99 +738,34 @@ fn turn_fields(
         return None;
     }
     let state = app.read();
-    let selection = state.selection.clone();
-    let attachments = state
-        .attachments
-        .iter()
-        .map(|row| row.id.clone())
-        .collect::<Vec<_>>();
-    let session_id = state.active_session_id.clone();
-    let thinking_level = state.thinking;
-    if selection.provider_id.is_empty() || selection.model_id.is_empty() {
-        drop(state);
-        if let Some(overlay) = overlay.as_deref_mut() {
+    if state.selection.model_id.is_empty() {
+        if let Some(overlay) = overlay.as_mut() {
             overlay.set(Overlay::ModelPicker);
         }
         return None;
     }
     Some(TurnFields {
-        session_id,
+        session_id: state.active_session_id.clone().unwrap_or_default(),
         text,
-        provider_id: selection.provider_id,
-        model_id: selection.model_id,
-        thinking_level: match thinking_level {
-            ModelThinkingLevel::Off => ThinkingLevel::Auto,
-            ModelThinkingLevel::Low => ThinkingLevel::Low,
-            ModelThinkingLevel::Medium => ThinkingLevel::Medium,
-            ModelThinkingLevel::High => ThinkingLevel::High,
-            ModelThinkingLevel::XHigh => ThinkingLevel::XHigh,
-        },
-        attachment_ids: attachments,
+        provider_id: state.selection.provider_id.clone(),
+        model_id: state.selection.model_id.clone(),
+        thinking: state.thinking,
+        attachment_ids: state.attachments.iter().map(|row| row.id.clone()).collect(),
     })
 }
 
+/// The active `/<prefix>` token at the end of the draft, when the slash is at
+/// the start of the input or follows whitespace. An empty prefix opens the full
+/// installed-skills list.
 fn slash_token(text: &str) -> Option<String> {
-    let tail = text.rsplit('\n').next().unwrap_or(text);
-    let token_start = tail.rfind('/')?;
-    let after = &tail[token_start + 1..];
-    if after.contains(char::is_whitespace) {
+    let at = text.rfind('/')?;
+    let before = text[..at].chars().next_back();
+    if before.is_some_and(|ch| !ch.is_whitespace()) {
         return None;
     }
-    Some(after.to_owned())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{effort_dots, pill_label};
-    use crate::app_model::{ComposerMode, ThinkingLevel};
-
-    #[test]
-    fn pill_shows_model_and_dots_for_single_agent() {
-        let label = pill_label(
-            ComposerMode::Single,
-            "Muse Ember",
-            Some(ThinkingLevel::High),
-            "Planner+Executor",
-            3,
-        );
-        assert_eq!(label, "Muse Ember · ●●●○");
+    let tail = &text[at + 1..];
+    if tail.chars().any(char::is_whitespace) {
+        return None;
     }
-
-    #[test]
-    fn pill_hides_dots_without_thinking_support() {
-        let label = pill_label(
-            ComposerMode::Single,
-            "gpt-4o-mini",
-            None,
-            "Planner+Executor",
-            3,
-        );
-        assert_eq!(label, "gpt-4o-mini");
-        assert_eq!(effort_dots(ThinkingLevel::High, false), "");
-    }
-
-    #[test]
-    fn pill_summarises_orchestrator_and_table_modes() {
-        assert_eq!(
-            pill_label(
-                ComposerMode::Orchestrator,
-                "Any",
-                None,
-                "Planner+Executor+Reviewer",
-                4,
-            ),
-            "Orchestrator · Planner+Executor+Reviewer"
-        );
-        assert_eq!(
-            pill_label(ComposerMode::Table, "Any", None, "Planner+Executor", 4),
-            "Table · 4 seats"
-        );
-    }
-
-    #[test]
-    fn dots_fill_is_capped_at_xhigh() {
-        assert_eq!(effort_dots(ThinkingLevel::Low, true), "●○○○");
-        assert_eq!(effort_dots(ThinkingLevel::XHigh, true), "●●●●");
-        assert_eq!(effort_dots(ThinkingLevel::Off, true), "○○○○");
-    }
+    Some(tail.to_owned())
 }
