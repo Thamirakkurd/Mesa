@@ -7,7 +7,7 @@ use mesa_proto::{AttachmentSummary, ClientBody, Notice, QueuedItemSummary};
 use crate::bridge;
 use crate::model::{AppModel, ComposerMode};
 use crate::ui::kit::icons::{Icon, IconName};
-use crate::ui::kit::{ActionRow, PopAnchor, PopGap, Popover, Press};
+use crate::ui::kit::{ActionRow, Band, PopAnchor, PopGap, Popover, Press, Tone};
 use crate::ui::shell::overlay::Overlay;
 
 const INPUT_ID: &str = "composer-input";
@@ -284,6 +284,10 @@ fn RecentMediaRow(mut app: Signal<AppModel>, items: Vec<mesa_proto::RecentMediaI
     rsx! {
         Popover {
             anchor: PopAnchor::AboveDock,
+            tone: Tone::Butter,
+            back: Tone::Sky,
+            band: Band::Dots,
+            title: "Recent photos".to_owned(),
             on_close: move |_| app.write().recent_media = None,
             div { class: "media-row",
                 if loading {
@@ -525,7 +529,13 @@ fn AttachmentMenu(
             RecentMediaRow { app, items }
         }
         if open() {
-            Popover { anchor: PopAnchor::AboveDock, on_close: move |_| open.set(false),
+            Popover {
+                anchor: PopAnchor::AboveDock,
+                tone: Tone::Butter,
+                back: Tone::Clay,
+                band: Band::Stripes,
+                title: "Add to chat".to_owned(),
+                on_close: move |_| open.set(false),
                 ActionRow {
                     label: "Photos".to_owned(),
                     danger: false,

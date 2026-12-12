@@ -5443,3 +5443,253 @@ button:not(.kit-row):not(.tab):active {
   color: #9A9488;
   font-style: italic;
 }
+
+/* ==== Phase 44: pop-ups, action sheets and sheets ================================
+   A pop-up is two coloured papers: a front with a patterned title band and a
+   second sheet peeking out behind it. Everything dims the page and sinks it
+   (see the Phase 40 motion block). No outlines; depth is colour and lift. */
+.tone-butter {
+  --tone: #F7E3A6;
+  --tone-ink: #EFD27E;
+  --tone-body: #FCF4D8;
+}
+
+.tone-sky {
+  --tone: #CFE0EB;
+  --tone-ink: #9FC0D4;
+  --tone-body: #E8F1F7;
+}
+
+.tone-sage {
+  --tone: #D5E3CB;
+  --tone-ink: #BCD0AE;
+  --tone-body: #EAF1E4;
+}
+
+.tone-clay {
+  --tone: #F3D5C8;
+  --tone-ink: #E8B9A6;
+  --tone-body: #FAEBE3;
+}
+
+.tone-lilac {
+  --tone: #E4DAF0;
+  --tone-ink: #D6C8E8;
+  --tone-body: #F1ECF8;
+}
+
+.back-butter {
+  --back: #EFD27E;
+}
+
+.back-sky {
+  --back: #9FC0D4;
+}
+
+.back-sage {
+  --back: #BCD0AE;
+}
+
+.back-clay {
+  --back: #E8B9A6;
+}
+
+.back-lilac {
+  --back: #D6C8E8;
+}
+
+.pop-scrim {
+  background: var(--dim);
+}
+
+.popover {
+  width: min(66vw, 280px);
+  padding: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  transform: rotate(var(--tilt, 0deg));
+}
+
+.popover.above-dock {
+  --tilt: -1deg;
+}
+
+.popover.top-left,
+.popover.top-right {
+  --tilt: 0.8deg;
+}
+
+.pop-back {
+  position: absolute;
+  inset: 6px -6px -6px 6px;
+  background: var(--back);
+  box-shadow: 0 4px 10px rgba(30, 31, 29, 0.15);
+  transform: rotate(3deg);
+}
+
+.pop-front {
+  position: relative;
+  background: var(--tone-body);
+  box-shadow: var(--lift-2);
+}
+
+.pop-band {
+  display: flex;
+  align-items: center;
+  height: 34px;
+  padding: 0 10px;
+}
+
+.band-stripes {
+  background: repeating-linear-gradient(135deg, var(--tone-ink) 0 6px, var(--tone) 6px 12px);
+}
+
+.band-dots {
+  background: radial-gradient(circle, var(--tone-ink) 1.6px, transparent 1.8px) 0 0 / 10px 10px, var(--tone);
+}
+
+.band-lines {
+  background: repeating-linear-gradient(0deg, var(--tone-ink) 0 1.5px, var(--tone) 1.5px 6px);
+}
+
+.pop-title {
+  padding: 1px 7px;
+  background: var(--tone-body);
+  color: var(--ink);
+  font: 700 13px/18px var(--font-slab);
+}
+
+.pop-body {
+  padding: 4px 0;
+}
+
+.popover .group-row,
+.popover .list-row {
+  min-height: 44px;
+  padding: 10px 14px;
+  border-radius: 0;
+}
+
+.popover .group-row:active,
+.popover .list-row:active {
+  background: var(--tone);
+}
+
+.pop-gap {
+  height: 0;
+  margin: 4px 14px;
+  background: transparent;
+  border-top: 1px dashed rgba(30, 31, 29, 0.25);
+}
+
+.popover:has(.media-row) .pop-body {
+  padding: 8px;
+}
+
+.media-cell {
+  border-radius: 0;
+  box-shadow: var(--lift-1);
+}
+
+/* Action sheets: the same two papers, anchored at the bottom. */
+.action-sheet {
+  gap: 10px;
+}
+
+.action-stack {
+  position: relative;
+}
+
+.action-sheet .pop-front .group {
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+.action-sheet .group-row {
+  border-radius: 0;
+}
+
+.action-sheet .group-row:active {
+  background: var(--tone);
+}
+
+.action-cancel {
+  border-radius: 0;
+  background: var(--sheet);
+  box-shadow: var(--lift-1);
+  transform: rotate(0.5deg);
+}
+
+/* Sheets: white paper with two coloured edges peeking above it. The sheet's
+   own paper is drawn on ::before so the edges can sit beneath it while still
+   moving with the sheet. */
+.sheet {
+  overflow: visible;
+  background: transparent;
+  box-shadow: none;
+}
+
+.sheet::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: 18px 18px 0 0;
+  background: var(--sheet);
+  box-shadow: var(--lift-up);
+}
+
+.sheet-body {
+  overflow-x: hidden;
+}
+
+.sheet-edge {
+  position: absolute;
+  z-index: -2;
+  height: 40px;
+  box-shadow: 0 2px 6px rgba(30, 31, 29, 0.12);
+}
+
+.sheet-edge.e1 {
+  top: -14px;
+  left: 26px;
+  right: 26px;
+  background: var(--sage-soft);
+  transform: rotate(-1.6deg);
+}
+
+.sheet-edge.e2 {
+  top: -7px;
+  left: 12px;
+  right: 12px;
+  background: var(--butter);
+  transform: rotate(1deg);
+}
+
+.sheet-title {
+  font: 700 18px/24px var(--font-slab);
+  text-align: left;
+}
+
+.sheet-head {
+  grid-template-columns: minmax(0, 1fr) auto auto;
+}
+
+.sheet-head .sheet-title {
+  order: 1;
+  padding-left: 4px;
+}
+
+.sheet-head .sheet-confirm {
+  order: 2;
+}
+
+.sheet-head .sheet-close {
+  order: 3;
+}
+
+.sheet-head .sheet-head-gap {
+  display: none;
+}

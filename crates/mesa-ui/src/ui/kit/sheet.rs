@@ -50,6 +50,8 @@ pub fn SheetFrame(
             onclick: move |_| on_close.call(()),
         }
         section { class: "{class}",
+            span { class: "sheet-edge e1" }
+            span { class: "sheet-edge e2" }
             div { class: "sheet-grab",
                 div { class: "sheet-grabber" }
             }
@@ -59,7 +61,7 @@ pub fn SheetFrame(
                     r#type: "button",
                     title: "Close",
                     onclick: move |_| on_close.call(()),
-                    Icon { name: IconName::Close, size: 20 }
+                    Icon { name: IconName::Close, size: 24 }
                 }
                 span { class: "sheet-title", "{title}" }
                 if confirm {

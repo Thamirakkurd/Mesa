@@ -7,7 +7,7 @@ use mesa_proto::{ClientBody, SessionSummary};
 use crate::bridge;
 use crate::model::AppModel;
 use crate::ui::kit::sheet::{SheetFrame, SheetSize};
-use crate::ui::kit::{ActionRow, ActionSheet, ListRow, PopAnchor, PopGap, Popover};
+use crate::ui::kit::{ActionRow, ActionSheet, Band, ListRow, PopAnchor, PopGap, Popover, Tone};
 use crate::ui::shell::nav::{ActionTarget, Nav, Popup, View};
 use crate::ui::shell::overlay::Overlay;
 use crate::ui::terminal::terminal_view::restart_shell;
@@ -62,8 +62,20 @@ fn SessionsPopover(app: Signal<AppModel>) -> Element {
         .into_iter()
         .take(RECENT_COUNT)
         .collect();
+    let project = app.read().active_project_name();
+    let title = if project.is_empty() {
+        "Chats".to_owned()
+    } else {
+        format!("Chats in {project}")
+    };
     rsx! {
-        Popover { anchor: PopAnchor::TopLeft, on_close: move |_| close_popup(nav),
+        Popover {
+            anchor: PopAnchor::TopLeft,
+            tone: Tone::Sky,
+            back: Tone::Sage,
+            band: Band::Dots,
+            title,
+            on_close: move |_| close_popup(nav),
             for session in rows {
                 {
                     let id = session.id.clone();
@@ -113,7 +125,13 @@ fn ProjectsPopover(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Eleme
         .map(|project| (project.id.clone(), project.name.clone()))
         .collect();
     rsx! {
-        Popover { anchor: PopAnchor::TopLeft, on_close: move |_| close_popup(nav),
+        Popover {
+            anchor: PopAnchor::TopLeft,
+            tone: Tone::Sage,
+            back: Tone::Butter,
+            band: Band::Lines,
+            title: "Projects".to_owned(),
+            on_close: move |_| close_popup(nav),
             for (id, name) in rows {
                 {
                     let is_active = active.as_deref() == Some(id.as_str());
@@ -157,7 +175,13 @@ fn FilesMenu(mut app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Element
         "Show dotfiles"
     };
     rsx! {
-        Popover { anchor: PopAnchor::TopRight, on_close: move |_| close_popup(nav),
+        Popover {
+            anchor: PopAnchor::TopRight,
+            tone: Tone::Lilac,
+            back: Tone::Sage,
+            band: Band::Dots,
+            title: "Files".to_owned(),
+            on_close: move |_| close_popup(nav),
             ActionRow {
                 label: hidden_label.to_owned(),
                 danger: false,
@@ -203,7 +227,13 @@ fn FilesMenu(mut app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Element
 fn TerminalMenu(mut overlay: Signal<Overlay>) -> Element {
     let nav = use_context::<Nav>();
     rsx! {
-        Popover { anchor: PopAnchor::TopRight, on_close: move |_| close_popup(nav),
+        Popover {
+            anchor: PopAnchor::TopRight,
+            tone: Tone::Sage,
+            back: Tone::Clay,
+            band: Band::Stripes,
+            title: "Terminal".to_owned(),
+            on_close: move |_| close_popup(nav),
             ActionRow {
                 label: "Restart shell".to_owned(),
                 danger: false,
@@ -251,7 +281,13 @@ fn ChatMenu(app: Signal<AppModel>) -> Element {
     let rename = (id.clone(), title.clone());
     let delete = (id, title);
     rsx! {
-        Popover { anchor: PopAnchor::TopRight, on_close: move |_| close_popup(nav),
+        Popover {
+            anchor: PopAnchor::TopRight,
+            tone: Tone::Clay,
+            back: Tone::Sky,
+            band: Band::Stripes,
+            title: "This chat".to_owned(),
+            on_close: move |_| close_popup(nav),
             ActionRow {
                 label: "Rename".to_owned(),
                 danger: false,

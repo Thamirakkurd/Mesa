@@ -46,15 +46,68 @@ pub enum PopAnchor {
     AboveDock,
 }
 
-/// A floating card with a transparent outside-tap catcher.
+/// The paper colour of a pop-up: its front, or the sheet peeking out behind.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Tone {
+    Butter,
+    Sky,
+    Sage,
+    Clay,
+    Lilac,
+}
+
+impl Tone {
+    /// The CSS suffix: `tone-<name>` on the front, `back-<name>` behind it.
+    fn name(self) -> &'static str {
+        match self {
+            Self::Butter => "butter",
+            Self::Sky => "sky",
+            Self::Sage => "sage",
+            Self::Clay => "clay",
+            Self::Lilac => "lilac",
+        }
+    }
+}
+
+/// The pattern drawn across the top band of a pop-up.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Band {
+    Stripes,
+    Dots,
+    Lines,
+}
+
+impl Band {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Stripes => "stripes",
+            Self::Dots => "dots",
+            Self::Lines => "lines",
+        }
+    }
+}
+
+/// A floating pop-up: a coloured front paper with a patterned title band over
+/// a second sheet of another colour, a dimming scrim behind both.
 #[component]
-pub fn Popover(anchor: PopAnchor, on_close: EventHandler<()>, children: Element) -> Element {
+pub fn Popover(
+    anchor: PopAnchor,
+    tone: Tone,
+    back: Tone,
+    band: Band,
+    title: String,
+    on_close: EventHandler<()>,
+    children: Element,
+) -> Element {
     let armed = use_armed();
-    let class = match anchor {
-        PopAnchor::TopLeft => "popover top-left",
-        PopAnchor::TopRight => "popover top-right",
-        PopAnchor::AboveDock => "popover above-dock",
+    let place = match anchor {
+        PopAnchor::TopLeft => "top-left",
+        PopAnchor::TopRight => "top-right",
+        PopAnchor::AboveDock => "above-dock",
     };
+    let class = format!("popover {place} tone-{}", tone.name());
+    let back_class = format!("pop-back back-{}", back.name());
+    let band_class = format!("pop-band band-{}", band.name());
     rsx! {
         div {
             class: "pop-scrim",
@@ -64,7 +117,15 @@ pub fn Popover(anchor: PopAnchor, on_close: EventHandler<()>, children: Element)
                 }
             },
         }
-        div { class: "{class}", role: "menu", {children} }
+        div { class: "{class}", role: "menu",
+            span { class: "{back_class}" }
+            div { class: "pop-front",
+                div { class: "{band_class}",
+                    span { class: "pop-title", "{title}" }
+                }
+                div { class: "pop-body", {children} }
+            }
+        }
     }
 }
 
@@ -87,11 +148,16 @@ pub fn ActionSheet(title: String, on_close: EventHandler<()>, children: Element)
                 }
             },
         }
-        section { class: "action-sheet",
-            if !title.is_empty() {
-                div { class: "action-title", "{title}" }
+        section { class: "action-sheet tone-sky",
+            div { class: "action-stack",
+                span { class: "pop-back back-sage" }
+                div { class: "pop-front",
+                    div { class: "pop-band band-stripes",
+                        span { class: "pop-title", "{title}" }
+                    }
+                    div { class: "group", {children} }
+                }
             }
-            div { class: "group", {children} }
             button {
                 class: "action-cancel",
                 r#type: "button",
