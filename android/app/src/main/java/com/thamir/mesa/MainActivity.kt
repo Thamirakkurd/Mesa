@@ -118,8 +118,8 @@ class MainActivity : ComponentActivity() {
         )
         window.isStatusBarContrastEnforced = false
         window.isNavigationBarContrastEnforced = false
-        // Frame 0 is always dark; the palette is applied from JS before paint.
-        applyAppearance(THEME_DARK)
+        // Frame 0 is Paper (light); the palette is applied from JS before paint.
+        applyAppearance(THEME_LIGHT)
         root = FrameLayout(this)
         root.setBackgroundColor(CANVAS)
         setContentView(root)
@@ -679,11 +679,10 @@ class MainActivity : ComponentActivity() {
 
     companion object {
         private const val TAG = "MesaSpike"
-        private const val CANVAS = 0xFF000000.toInt()
+        private const val CANVAS = 0xFFFBF9F4.toInt()
         private const val ASSET_HOST = "appassets.androidplatform.net"
         private const val APP_URL = "https://appassets.androidplatform.net/assets/index.html"
         private const val REQUEST_NOTIFICATIONS = 1
-        private const val THEME_DARK = "dark"
         private const val THEME_LIGHT = "light"
         private const val THEME_SYSTEM = "system"
         private const val MAX_ATTACH_RETRIES = 50

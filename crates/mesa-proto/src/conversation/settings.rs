@@ -63,15 +63,15 @@ impl ThinkingLevel {
 /// Palette selected in Settings, persisted in `app_meta` and replayed to the UI.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum AppearanceMode {
-    #[default]
     Dark,
+    #[default]
     Light,
     System,
 }
 
 impl AppearanceMode {
-    /// Every mode in selector order (Dark is the frame-0 default).
-    pub const ALL: [Self; 3] = [Self::Dark, Self::Light, Self::System];
+    /// Every mode in selector order (Light, the Paper theme, is the default).
+    pub const ALL: [Self; 3] = [Self::Light, Self::Dark, Self::System];
 
     /// Stable lowercase value persisted in SQLite, localStorage and the
     /// `set_theme` host request.

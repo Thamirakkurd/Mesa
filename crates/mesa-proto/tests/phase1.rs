@@ -859,7 +859,7 @@ fn appearance_mode_round_trips_and_parses() {
     for mode in AppearanceMode::ALL {
         assert_eq!(AppearanceMode::parse(mode.as_str()), Some(mode));
     }
-    assert_eq!(AppearanceMode::default(), AppearanceMode::Dark);
+    assert_eq!(AppearanceMode::default(), AppearanceMode::Light);
     assert_eq!(
         AppearanceMode::parse("  Light "),
         Some(AppearanceMode::Light)

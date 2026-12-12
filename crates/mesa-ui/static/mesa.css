@@ -127,7 +127,7 @@
    `data-theme` is written synchronously by mesa-bridge.js at <head> load, so
    frame 0 is Ink by default and never flashes a light card. */
 :root[data-theme="light"] {
-  --bg: #EEE9DF;
+  --bg: #FBF9F4;
   --surface: #F7F4EE;
   --surface-2: #E2D7C2;
   --surface-3: #D3C6AE;
@@ -4592,11 +4592,6 @@ button.kit-row:active {
 :root {
   --paper-ease: cubic-bezier(0.22, 0.9, 0.24, 1);
   --paper-out: cubic-bezier(0.5, 0, 0.75, 0.3);
-  --paper-shadow: rgba(0, 0, 0, 0.42);
-}
-
-:root[data-theme="light"] {
-  --paper-shadow: rgba(42, 43, 41, 0.2);
 }
 
 .app > .stage,
@@ -4612,7 +4607,7 @@ button.kit-row:active {
 }
 
 .sheet {
-  box-shadow: 0 -3px 0 var(--paper-shadow);
+  box-shadow: var(--lift-up);
   animation: paper-up 360ms var(--paper-ease) both;
 }
 
@@ -4632,7 +4627,7 @@ button.kit-row:active {
 
 .popover {
   transform-origin: 12% 0;
-  box-shadow: 3px 3px 0 var(--paper-shadow);
+  box-shadow: var(--lift-1);
   animation: paper-drop 260ms var(--paper-ease) both;
 }
 
@@ -4652,7 +4647,7 @@ button.kit-row:active {
 .action-sheet .group,
 .action-cancel {
   background: var(--surface);
-  box-shadow: 3px 3px 0 var(--paper-shadow);
+  box-shadow: var(--lift-1);
 }
 
 .action-scrim {
@@ -4893,7 +4888,7 @@ button.kit-row:active {
   border-radius: 14px;
   background: var(--surface-3);
   overflow: hidden;
-  box-shadow: 3px 3px 0 var(--paper-shadow);
+  box-shadow: var(--lift-1);
 }
 
 .att-tile.file {
@@ -4974,7 +4969,7 @@ button.kit-row:active {
   aspect-ratio: 1;
   border-radius: 14px;
   object-fit: cover;
-  box-shadow: 3px 3px 0 var(--paper-shadow);
+  box-shadow: var(--lift-1);
 }
 
 .msg-attachments.n1 .sent-img {
@@ -5098,7 +5093,7 @@ button.kit-row:active {
   background: var(--card-sage);
   color: var(--card-sage-fg);
   text-align: left;
-  box-shadow: 3px 3px 0 var(--paper-shadow);
+  box-shadow: var(--lift-1);
 }
 
 .pickup-card.tone-clay {
@@ -5136,7 +5131,7 @@ button.kit-row:active {
   flex: 0 0 68%;
   margin: 0;
   scroll-snap-align: start;
-  box-shadow: 3px 3px 0 var(--paper-shadow);
+  box-shadow: var(--lift-1);
 }
 
 .project-new {
@@ -5181,4 +5176,67 @@ button.kit-row:active {
 .big-number {
   font-size: clamp(28px, 9vw, 40px);
   overflow-wrap: anywhere;
+}
+
+/* ==== Phase 39: Paper tokens ===================================================
+   One set of paper tokens drives every later block. Colours live in the Paper
+   theme; lifts and motion values are shared so Ink never loses a shadow. */
+:root {
+  --lift-1: 0 1px 1px rgba(30, 31, 29, 0.06), 0 6px 16px rgba(30, 31, 29, 0.09);
+  --lift-2: 0 2px 3px rgba(30, 31, 29, 0.10), 0 18px 36px rgba(30, 31, 29, 0.22);
+  --lift-up: 0 -1px 2px rgba(30, 31, 29, 0.06), 0 -10px 24px rgba(30, 31, 29, 0.10);
+  --dim: rgba(30, 31, 29, 0.28);
+  --paper-ms: 500ms;
+  --paper-ease: cubic-bezier(0.2, 0.9, 0.25, 1);
+  --paper-out: cubic-bezier(0.5, 0, 0.75, 0.3);
+}
+
+:root[data-theme="light"] {
+  --paper: #FBF9F4;
+  --sheet: #FFFFFF;
+  --base: #F1ECE2;
+  --ink: #1E1F1D;
+  --ink-soft: #4A4C46;
+  --ink-mute: #8C867A;
+  --sage: #A8BF9A;
+  --sage-soft: #D5E3CB;
+  --sage-deep: #4E7A43;
+  --clay: #E0A48C;
+  --clay-soft: #F3D5C8;
+  --clay-deep: #B2705A;
+  --butter: #F2D98B;
+  --butter-soft: #F7E3A6;
+  --butter-deep: #A87A12;
+  --sky: #A9C7D9;
+  --sky-soft: #CFE0EB;
+  --sky-deep: #2F6E96;
+  --lilac: #C9B8DD;
+  --lilac-soft: #E4DAF0;
+  --lilac-deep: #6E58A0;
+  --bg: var(--paper);
+  --surface: var(--sheet);
+  --text: var(--ink);
+  --muted: var(--ink-mute);
+  --accent: var(--sage-deep);
+  --scrim: var(--dim);
+}
+
+.paper {
+  background: var(--sheet);
+  box-shadow: var(--lift-1);
+  border-radius: 0;
+}
+
+.tilt-l {
+  transform: rotate(-0.4deg);
+}
+
+.tilt-r {
+  transform: rotate(0.5deg);
+}
+
+.paper-press:active {
+  transform: translateY(1px) scale(0.99);
+  box-shadow: 0 0 1px rgba(30, 31, 29, 0.08), 0 2px 5px rgba(30, 31, 29, 0.08);
+  transition: transform 160ms var(--paper-ease), box-shadow 160ms var(--paper-ease);
 }

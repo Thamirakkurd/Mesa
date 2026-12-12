@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="mesa_bg">#FF1E1F1D</color>
+    <color name="mesa_bg">#FFFBF9F4</color>
+    <color name="paper_splash">#FFFBF9F4</color>
     <color name="ic_launcher_bg">#FF2A2B29</color>
 </resources>

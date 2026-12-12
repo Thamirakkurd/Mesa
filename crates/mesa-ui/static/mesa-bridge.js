@@ -127,8 +127,8 @@
   }
 
   /* ---- appearance ------------------------------------------------------ */
-  // Runs synchronously while <head> is parsed, so frame 0 is already dark (or
-  // light, once chosen) and the WebView never flashes the wrong palette.
+  // Runs synchronously while <head> is parsed, so frame 0 is already Paper (or
+  // Ink, once chosen) and the WebView never flashes the wrong palette.
   var APPEARANCE_KEY = 'mesa.appearance';
   var appearanceMedia = window.matchMedia
     ? window.matchMedia('(prefers-color-scheme: light)') : null;
@@ -140,18 +140,18 @@
         return value;
       }
     } catch (ignored) { /* storage can be unavailable */ }
-    return 'dark';
+    return 'light';
   }
 
   function resolvedTheme(mode) {
     if (mode === 'system') {
       return appearanceMedia && appearanceMedia.matches ? 'light' : 'dark';
     }
-    return mode === 'light' ? 'light' : 'dark';
+    return mode === 'dark' ? 'dark' : 'light';
   }
 
   function applyAppearance(mode) {
-    var next = mode === 'light' || mode === 'system' ? mode : 'dark';
+    var next = mode === 'dark' || mode === 'system' ? mode : 'light';
     state.appearance = next;
     document.documentElement.dataset.theme = resolvedTheme(next);
     document.documentElement.dataset.appearance = next;

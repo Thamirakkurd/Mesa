@@ -533,23 +533,23 @@ fn harness_models_cache_round_trips_in_cli_order() {
 }
 
 #[test]
-fn appearance_persists_and_defaults_to_dark() {
+fn appearance_persists_and_defaults_to_light() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("appearance.sqlite3");
     {
         let mut store = SqliteStore::open(&path).unwrap();
-        assert_eq!(store.appearance().unwrap(), AppearanceMode::Dark);
+        assert_eq!(store.appearance().unwrap(), AppearanceMode::Light);
         store.set_appearance(AppearanceMode::System).unwrap();
     }
     let mut store = SqliteStore::open(&path).unwrap();
     assert_eq!(store.appearance().unwrap(), AppearanceMode::System);
-    store.set_appearance(AppearanceMode::Light).unwrap();
+    store.set_appearance(AppearanceMode::Dark).unwrap();
     assert_eq!(
         store.get_meta("appearance").unwrap().as_deref(),
-        Some("light")
+        Some("dark")
     );
     store.set_meta("appearance", None).unwrap();
-    assert_eq!(store.appearance().unwrap(), AppearanceMode::Dark);
+    assert_eq!(store.appearance().unwrap(), AppearanceMode::Light);
 }
 
 fn mcp_server(id: &str, name: &str) -> McpServerConfig {
