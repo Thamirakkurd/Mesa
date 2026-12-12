@@ -1,0 +1,259 @@
+//! Tool contracts and the per-dialect JSON schemas offered to a provider.
+
+use super::*;
+
+/// Read-only builtin contracts in schema order (always offered).
+pub(super) fn read_only_contracts() -> [ToolContract; 4] {
+    [
+        ToolContract {
+            name: "list_dir",
+            description: "List entries of a directory inside the project workspace.",
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "path": {
+                        "type": "string",
+                        "description": "Workspace-relative directory (default: project root).",
+                    }
+                },
+                "additionalProperties": false,
+            }),
+        },
+        ToolContract {
+            name: "read_file",
+            description: "Read a UTF-8 text file inside the project workspace.",
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "path": {
+                        "type": "string",
+                        "description": "Workspace-relative file path.",
+                    },
+                    "start_line": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "Optional 1-based first line to include.",
+                    },
+                    "end_line": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "Optional 1-based last line to include.",
+                    }
+                },
+                "required": ["path"],
+                "additionalProperties": false,
+            }),
+        },
+        ToolContract {
+            name: "grep_search",
+            description: "Recursively search workspace text for a fixed string.",
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "pattern": {
+                        "type": "string",
+                        "description": "Fixed (non-regex) search string.",
+                    },
+                    "path": {
+                        "type": "string",
+                        "description": "Workspace-relative path (default: project root).",
+                    }
+                },
+                "required": ["pattern"],
+                "additionalProperties": false,
+            }),
+        },
+        ToolContract {
+            name: video_tool::NAME,
+            description: video_tool::DESCRIPTION,
+            parameters: video_tool::parameters(),
+        },
+    ]
+}
+
+/// Mutating builtin contracts in schema order (offered only when writable).
+pub(super) fn mutating_contracts() -> [ToolContract; 3] {
+    [
+        ToolContract {
+            name: "write_file",
+            description: "Write a text file inside the project workspace, creating parents.",
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "path": {
+                        "type": "string",
+                        "description": "Workspace-relative file path.",
+                    },
+                    "content": {
+                        "type": "string",
+                        "description": "Complete new file content.",
+                    }
+                },
+                "required": ["path", "content"],
+                "additionalProperties": false,
+            }),
+        },
+        ToolContract {
+            name: "edit_file",
+            description: "Replace old_string with new_string in a workspace text file.",
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "path": {
+                        "type": "string",
+                        "description": "Workspace-relative file path.",
+                    },
+                    "old_string": {
+                        "type": "string",
+                        "description": "Exact text to replace.",
+                    },
+                    "new_string": {
+                        "type": "string",
+                        "description": "Replacement text.",
+                    },
+                    "replace_all": {
+                        "type": "boolean",
+                        "description": "Replace every occurrence instead of the first.",
+                    }
+                },
+                "required": ["path", "old_string", "new_string"],
+                "additionalProperties": false,
+            }),
+        },
+        ToolContract {
+            name: "run_command",
+            description: "Run a shell command in the project root inside the guest.",
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "command": {
+                        "type": "string",
+                        "description": "Shell command run from the project root.",
+                    }
+                },
+                "required": ["command"],
+                "additionalProperties": false,
+            }),
+        },
+    ]
+}
+
+/// Every `(name, description, schema)` pair a set offers, builtins first.
+///
+/// Mutating builtins appear only when `set.read_only` is false; enabled MCP
+/// tools follow sorted by name so the prompt prefix stays deterministic.
+pub(super) fn offered_tools(set: &ToolSet) -> Vec<(String, String, Value)> {
+    let mut contracts: Vec<ToolContract> = read_only_contracts().into_iter().collect();
+    if !set.read_only {
+        contracts.extend(mutating_contracts());
+    }
+    let mut out: Vec<(String, String, Value)> = contracts
+        .into_iter()
+        .map(|contract| {
+            (
+                contract.name.to_owned(),
+                contract.description.to_owned(),
+                contract.parameters,
+            )
+        })
+        .collect();
+    // Deterministic prefix for prompt caching: builtins first (contract
+    // order above), then MCP tools sorted by name on every request.
+    let mut mcp = set.mcp.clone();
+    mcp.sort_by(|left, right| left.name.cmp(&right.name));
+    for tool in &mcp {
+        out.push((
+            tool.name.clone(),
+            tool.description.clone(),
+            tool.input_schema.clone(),
+        ));
+    }
+    out
+}
+
+/// Shape `set`'s tools for one provider dialect.
+///
+/// Anthropic uses bare `{name, description, input_schema}` entries, OpenAI
+/// wraps each in `{type: "function", function: {...}}`, and Gemini nests
+/// declarations under one `function_declarations` object.
+pub fn tool_schemas(set: &ToolSet, dialect: Dialect) -> Value {
+    let tools = offered_tools(set);
+    match dialect {
+        Dialect::Anthropic => Value::Array(
+            tools
+                .into_iter()
+                .map(|(name, description, schema)| {
+                    json!({
+                        "name": name,
+                        "description": description,
+                        "input_schema": schema,
+                    })
+                })
+                .collect(),
+        ),
+        Dialect::OpenAi => Value::Array(
+            tools
+                .into_iter()
+                .map(|(name, description, schema)| {
+                    json!({
+                        "type": "function",
+                        "function": {
+                            "name": name,
+                            "description": description,
+                            "parameters": schema,
+                        },
+                    })
+                })
+                .collect(),
+        ),
+        Dialect::Gemini => {
+            let declarations: Vec<Value> = tools
+                .into_iter()
+                .map(|(name, description, schema)| {
+                    json!({
+                        "name": name,
+                        "description": description,
+                        "parameters": gemini_schema(&schema),
+                    })
+                })
+                .collect();
+            json!([{ "function_declarations": declarations }])
+        }
+    }
+}
+
+/// Uppercase JSON-Schema `type` values for Gemini's OpenAPI subset.
+pub(super) fn gemini_schema(schema: &Value) -> Value {
+    match schema {
+        Value::Object(map) => {
+            let mut out = serde_json::Map::with_capacity(map.len());
+            for (key, value) in map {
+                // Gemini's parameters schema rejects `additionalProperties`.
+                if key == "additionalProperties" {
+                    continue;
+                }
+                let converted = if key == "type" {
+                    match value {
+                        Value::String(kind) => Value::String(kind.to_ascii_uppercase()),
+                        Value::Array(kinds) => Value::Array(
+                            kinds
+                                .iter()
+                                .map(|kind| match kind {
+                                    Value::String(kind) => Value::String(kind.to_ascii_uppercase()),
+                                    other => other.clone(),
+                                })
+                                .collect(),
+                        ),
+                        other => other.clone(),
+                    }
+                } else {
+                    gemini_schema(value)
+                };
+                out.insert(key.clone(), converted);
+            }
+            Value::Object(out)
+        }
+        Value::Array(items) => Value::Array(items.iter().map(gemini_schema).collect()),
+        other => other.clone(),
+    }
+}

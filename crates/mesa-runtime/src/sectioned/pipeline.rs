@@ -1,7 +1,7 @@
 //! Pure Orchestrator pipeline state machine: stages, roles and model routing.
 //!
 //! Everything here is deterministic and I/O-free so the actor in
-//! `session::section_ops` can drive runs off these helpers and the stage
+//! `session::orchestrator` can drive runs off these helpers and the stage
 //! sequences can be unit-tested exhaustively. Execution itself (spawning
 //! harnesses, git merges) stays in the actor and [`super::worktree`].
 

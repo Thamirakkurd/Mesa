@@ -19,12 +19,12 @@ mod local_llm_ops;
 mod mcp_ops;
 mod models_ops;
 mod notify_ops;
+mod orchestrator;
 mod permission_ops;
 mod pilot_ops;
 mod project_ops;
 mod queue_ops;
-mod section_ops;
-mod selftest_ops;
+mod selftest;
 mod shell_ops;
 mod skill_ops;
 mod table_ops;
@@ -189,10 +189,10 @@ pub struct Session {
     github_username: String,
     /// Shizuku/`mesa-pilot` bridge session state (see [`PilotSessionState`]).
     pilot: PilotSessionState,
-    /// Full Device Self-Test run state (see `selftest_ops`): the
+    /// Full Device Self-Test run state (see `selftest`): the
     /// single-flight flag, live step rows behind the Diagnostics timeline
     /// and the device-info lines folded into the final Markdown report.
-    device_selftest: selftest_ops::DeviceSelfTestState,
+    device_selftest: selftest::DeviceSelfTestState,
     /// Show the per-turn token/cost footer (Settings → Usage & Quota),
     /// persisted under the `usage_footer` meta key, default on.
     usage_footer: bool,
@@ -301,13 +301,13 @@ struct SectionState {
     /// Guest git context and project repo retained for section merges.
     git: HashMap<String, (crate::git::checkpoint::GitContext, std::path::PathBuf)>,
     /// Spawn inputs retained per live run (waves, approval, conflict retry).
-    contexts: HashMap<String, section_ops::SectionContext>,
+    contexts: HashMap<String, orchestrator::SectionContext>,
     /// Planned sections awaiting approval/worktrees (the pre-wave plan queue).
-    pending: HashMap<String, std::collections::VecDeque<section_ops::PendingSection>>,
+    pending: HashMap<String, std::collections::VecDeque<orchestrator::PendingSection>>,
     /// Worktree-ready jobs not yet spawned because the concurrency wave is full.
-    ready: HashMap<String, std::collections::VecDeque<section_ops::SectionJob>>,
+    ready: HashMap<String, std::collections::VecDeque<orchestrator::SectionJob>>,
     /// Spawned jobs by section id (quota-fallback retries, conflict retry).
-    jobs: HashMap<String, section_ops::SectionJob>,
+    jobs: HashMap<String, orchestrator::SectionJob>,
     /// Section ids whose quota-fallback attempt was already spent.
     fallback_used: HashSet<String>,
     /// Persisted sectioned-mode controls mirrored into every snapshot.
@@ -654,7 +654,7 @@ impl Session {
                 active: pilot_active,
                 ..PilotSessionState::default()
             },
-            device_selftest: selftest_ops::DeviceSelfTestState::default(),
+            device_selftest: selftest::DeviceSelfTestState::default(),
             usage_footer: true,
             pricing_overrides: String::new(),
             quota_settings: QuotaSettings::default(),

@@ -1,0 +1,760 @@
+//! The `PilotServer` JSON-RPC loop and tool dispatch.
+
+use super::*;
+
+/// MCP `initialize` result.
+pub(super) fn initialize_result() -> Value {
+    json!({
+        "protocolVersion": PROTOCOL_VERSION,
+        "capabilities": {"tools": {"listChanged": false}},
+        "serverInfo": {
+            "name": SERVER_NAME,
+            "version": env!("CARGO_PKG_VERSION"),
+        },
+        "instructions": "Mesa's Android control plane. Call ui_snapshot before tap(ref_id) \
+                         and screenshot to inspect layout or visual bugs. For builds use \
+                         the closed-loop CI tools instead of local JDK/Android SDK installs.",
+    })
+}
+
+pub(super) fn success_response(id: Value, result: Value) -> Value {
+    json!({"jsonrpc": "2.0", "id": id, "result": result})
+}
+
+pub(super) fn error_response(id: Value, code: i64, message: &str) -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "error": {"code": code, "message": message},
+    })
+}
+
+pub(super) fn invalid_request(id: Value) -> Value {
+    error_response(id, INVALID_REQUEST, "Invalid Request")
+}
+
+/// Required signed integer argument.
+pub(super) fn required_i32(args: &Value, key: &str) -> Result<i32, String> {
+    optional_i32(args, key).ok_or_else(|| format!("missing required integer argument: {key}"))
+}
+
+/// Optional boolean argument.
+pub(super) fn optional_bool(args: &Value, key: &str) -> Option<bool> {
+    args.get(key).and_then(Value::as_bool)
+}
+
+impl PilotServer {
+    /// Server exposing the nineteen built-in tools.
+    pub fn new(service: Arc<PilotService>) -> Self {
+        Self {
+            service,
+            tools: builtin_tool_specs(),
+            guest_workspace: None,
+            gen_tag: None,
+        }
+    }
+
+    /// Server with an explicit tool list (host tests and future sections).
+    pub fn with_tools(service: Arc<PilotService>, tools: Vec<ToolSpec>) -> Self {
+        Self {
+            service,
+            tools,
+            guest_workspace: None,
+            gen_tag: None,
+        }
+    }
+
+    /// Attach the active guest workspace used for burst `ffmpeg` extraction.
+    pub fn with_guest_workspace(mut self, workspace: Option<ToolWorkspace>) -> Self {
+        self.guest_workspace = workspace;
+        self
+    }
+
+    /// Tag left-Mesa records with the owning generation so only that
+    /// turn's finalize auto-returns (harness turns).
+    pub fn with_gen_tag(mut self, tag: Option<&str>) -> Self {
+        self.gen_tag = tag.map(str::to_owned);
+        self
+    }
+
+    /// Register one additional tool.
+    pub fn register_tool(&mut self, spec: ToolSpec) {
+        if self.tools.iter().any(|tool| tool.name == spec.name) {
+            return;
+        }
+        self.tools.push(spec);
+    }
+
+    /// Registered tool contracts.
+    pub fn tools(&self) -> &[ToolSpec] {
+        &self.tools
+    }
+
+    /// Handle one newline-delimited JSON-RPC message.
+    ///
+    /// Returns `None` for notifications, which never receive a response.
+    pub async fn handle_line(&self, line: &str) -> Option<String> {
+        let request: Value = match serde_json::from_str(line.trim()) {
+            Ok(value) => value,
+            Err(_) => {
+                let error = error_response(Value::Null, PARSE_ERROR, "Parse error");
+                return Some(error.to_string());
+            }
+        };
+        self.handle_value(request).await
+    }
+
+    pub(super) async fn handle_value(&self, request: Value) -> Option<String> {
+        let id = request.get("id").cloned();
+        let method = request
+            .get("method")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        if method.is_empty() {
+            return id.map(|id| invalid_request(id).to_string());
+        }
+        if method.starts_with("notifications/") || id.is_none() {
+            return None;
+        }
+        let id = id?;
+        let params = request.get("params").cloned().unwrap_or(Value::Null);
+        let response = match method.as_str() {
+            "initialize" => success_response(id, initialize_result()),
+            "ping" => success_response(id, json!({})),
+            "tools/list" => success_response(id, json!({"tools": self.tools_json()})),
+            "tools/call" => self.call_tool_request(id, &params).await,
+            other => error_response(id, METHOD_NOT_FOUND, &format!("Unknown method: {other}")),
+        };
+        Some(response.to_string())
+    }
+
+    /// MCP `tools/list` payload.
+    pub(super) fn tools_json(&self) -> Vec<Value> {
+        self.tools
+            .iter()
+            .map(|spec| {
+                json!({
+                    "name": spec.name,
+                    "description": spec.description,
+                    "inputSchema": spec.input_schema,
+                })
+            })
+            .collect()
+    }
+
+    /// Validate and dispatch one `tools/call`.
+    pub(super) async fn call_tool_request(&self, id: Value, params: &Value) -> Value {
+        let name = params.get("name").and_then(Value::as_str).unwrap_or("");
+        if name.is_empty() {
+            return error_response(id, INVALID_PARAMS, "Missing tool name");
+        }
+        if !self.tools.iter().any(|spec| spec.name == name) {
+            return error_response(id, INVALID_PARAMS, &format!("Unknown tool: {name}"));
+        }
+        let arguments = params
+            .get("arguments")
+            .cloned()
+            .unwrap_or_else(|| json!({}));
+        let call = self.service.begin_call();
+        // Live user progress: the session forwards this to the Android 16
+        // Live Update notification (and the optional overlay pill), and
+        // records whether this tool leaves Mesa so the finished turn can
+        // bring the user back automatically.
+        let app_id = self.service.app_id();
+        if crate::pilot::leaves_mesa(name, &arguments, &app_id) {
+            self.service.mark_left_mesa_for(self.gen_tag.as_deref());
+        }
+        self.service
+            .emit_status(crate::pilot::PilotStatusUpdate::active(crate::pilot::step_label(
+                name, &arguments,
+            )));
+        let outcome = self.dispatch(name, &arguments, &call).await;
+        if name == "return_to_mesa" && !outcome.is_error {
+            // The agent already came back; the turn finalize must not
+            // run the return command a second time.
+            self.service.clear_left_mesa_for(self.gen_tag.as_deref());
+        }
+        success_response(id, outcome.to_json())
+    }
+
+    /// Route a tool name to its group implementation.
+    pub(super) async fn dispatch(&self, name: &str, args: &Value, call: &PilotCall) -> ToolOutcome {
+        let result = match name {
+            "install_apk" | "launch_app" | "force_stop" | "uninstall_app" | "list_packages"
+            | "watch_logs" => self.call_app_tool(name, args, call).await,
+            "ui_snapshot" | "screenshot" | "capture_burst" => {
+                self.call_vision_tool(name, args, call).await
+            }
+            "get_current_activity" | "wait_for_ui" | "return_to_mesa" => {
+                self.call_nav_tool(name, args, call).await
+            }
+            "ci_trigger_or_watch" | "ci_create_release" | "ci_download_and_install_apk" => {
+                self.call_ci_tool(name, args, call).await
+            }
+            _ => self.call_input_tool(name, args, call).await,
+        };
+        match result {
+            Ok(outcome) => outcome,
+            Err(err) => ToolOutcome::error(err),
+        }
+    }
+
+    /// Build, install and log tools.
+    pub(super) async fn call_app_tool(
+        &self,
+        name: &str,
+        args: &Value,
+        call: &PilotCall,
+    ) -> Result<ToolOutcome, String> {
+        let text = match name {
+            "install_apk" => self.install_apk_tool(args, call).await?,
+            "launch_app" => {
+                let package = required_str(args, "package")?;
+                let activity = optional_str(args, "activity");
+                let command = apps::launch_app_command(
+                    &package,
+                    activity.as_deref(),
+                    optional_u32(args, "display_id"),
+                )?;
+                // Warm the persistent shell explicitly while Mesa is still
+                // foregrounded: launching backgrounds Mesa, and every later
+                // command must reuse the already-connected shell (zero new
+                // Binder handshakes in the background). Best-effort — the
+                // launch command itself still runs when warming fails.
+                if let Err(err) = self.service.warm_up().await {
+                    log::warn!("mesa-pilot warm-up before launch_app failed: {err}");
+                }
+                // Preserve the user's pre-Pilot rotation lock: snapshot
+                // now (while still foregrounded), restore on return.
+                self.service.capture_rotation().await;
+                self.command_text(call, Ok(command)).await?
+            }
+            "force_stop" => {
+                let command = required_str(args, "package")
+                    .and_then(|package| apps::force_stop_command(&package));
+                self.command_text(call, command).await?
+            }
+            "uninstall_app" => {
+                let package = required_str(args, "package")?;
+                let package = package.trim();
+                // Refuse protected packages before any host call; the
+                // command builder repeats the check as defence in depth.
+                if let Some(reason) = mesa_core::pilot_safety::protected_reason(package) {
+                    return Err(format!("refused: {package} is protected ({reason})"));
+                }
+                let command = apps::uninstall_command(package);
+                self.command_text(call, command).await?
+            }
+            "list_packages" => {
+                let filter = optional_str(args, "filter");
+                let output = self.service.run(call, "pm list packages").await?;
+                let packages = apps::parse_packages(&output.stdout_text(), filter.as_deref());
+                if packages.is_empty() {
+                    "no packages matched".to_owned()
+                } else {
+                    packages.join("\n")
+                }
+            }
+            "watch_logs" => {
+                let package = required_str(args, "package")?;
+                let lines = optional_u32(args, "lines")
+                    .map_or(apps::DEFAULT_LOG_LINES, |lines| lines as usize);
+                // Two phases: resolve the package's pids in Rust first
+                // (one, several, or zero when it already crashed), then
+                // build the bounded logcat read for exactly those pids.
+                // Building the pidof command also validates the package
+                // on the crash-only path, which never puts it in a shell.
+                let pidof = apps::pidof_command(&package)?;
+                let command = if optional_bool(args, "crash_only").unwrap_or(false) {
+                    apps::crash_only_command(lines)
+                } else {
+                    let pid_output = self.service.run(call, &pidof).await?;
+                    let pids = apps::parse_pids(&pid_output.stdout_text());
+                    apps::watch_logs_command(&package, &pids, lines)
+                };
+                let output = self.service.run(call, &command).await?;
+                apps::log_output(&output)
+            }
+            other => return Err(format!("unknown app tool: {other}")),
+        };
+        Ok(ToolOutcome::text(text))
+    }
+
+    /// Stream an APK from the Mesa host into `pm install` over `rish` stdin.
+    ///
+    /// The guest path is translated to its host path, the bytes are read here
+    /// (bounded), and `pm` only ever sees the shell-owned staging path. The
+    /// installed version is then verified with `dumpsys package` when the
+    /// package can be determined. On `INSTALL_FAILED_UPDATE_INCOMPATIBLE`
+    /// with `replace_on_signature_mismatch=true`, the conflicting package
+    /// (protected packages refused) is uninstalled and the install retried
+    /// once against the same staging path.
+    pub(super) async fn install_apk_tool(&self, args: &Value, call: &PilotCall) -> Result<String, String> {
+        let raw_path = required_str(args, "path")?;
+        let guest_path = apps::validate_apk_path(&raw_path)?;
+        let host_path = paths::guest_to_host(self.service.data_dir(), guest_path)?;
+        let metadata = tokio::fs::metadata(&host_path)
+            .await
+            .map_err(|err| format!("cannot read APK {}: {err}", host_path.display()))?;
+        if metadata.len() > apps::MAX_APK_BYTES {
+            return Err(format!(
+                "APK {} exceeds the 512 MiB mesa-pilot install limit",
+                host_path.display()
+            ));
+        }
+        let bytes = tokio::fs::read(&host_path)
+            .await
+            .map_err(|err| format!("cannot read APK {}: {err}", host_path.display()))?;
+        if bytes.len() as u64 > apps::MAX_APK_BYTES {
+            return Err(format!(
+                "APK {} exceeds the 512 MiB mesa-pilot install limit",
+                host_path.display()
+            ));
+        }
+        let replace = optional_bool(args, "replace_on_signature_mismatch").unwrap_or(false);
+        // A signature-mismatch retry re-streams the same bytes to the same
+        // staging path, so keep a second copy when replace is on.
+        let retry_bytes = replace.then(|| bytes.clone());
+        let mut output = self
+            .service
+            .run_stdin(
+                call,
+                apps::install_apk_stdin_command(),
+                bytes,
+                rish::INSTALL_TIMEOUT,
+            )
+            .await?;
+        let mut replaced: Option<String> = None;
+        if !output.ok() && replace && apps::is_update_incompatible(&output.combined()) {
+            let conflicting = optional_str(args, "package")
+                .map(|package| package.trim().to_owned())
+                .filter(|package| !package.is_empty())
+                .or_else(|| apps::parse_incompatible_package(&output.combined()));
+            let Some(pkg) = conflicting else {
+                return Err(format!(
+                    "install_apk failed\n{}\nsignature mismatch, but the conflicting \
+                     package could not be determined; pass package=... to retry",
+                    render_output(&output)
+                ));
+            };
+            if let Some(reason) = mesa_core::pilot_safety::protected_reason(&pkg) {
+                return Err(format!(
+                    "refused: {pkg} is protected ({reason})\ninstall_apk failed\n{}",
+                    render_output(&output)
+                ));
+            }
+            let uninstall = apps::uninstall_command(&pkg)?;
+            let uninstall_output = self.service.run(call, &uninstall).await?;
+            if !uninstall_output.ok() {
+                return Err(format!(
+                    "install_apk failed: could not uninstall conflicting package {pkg}\n{}",
+                    render_output(&uninstall_output)
+                ));
+            }
+            match retry_bytes {
+                Some(retry) => {
+                    output = self
+                        .service
+                        .run_stdin(
+                            call,
+                            apps::install_apk_stdin_command(),
+                            retry,
+                            rish::INSTALL_TIMEOUT,
+                        )
+                        .await?;
+                }
+                None => return Err("install_apk retry lost its APK bytes".to_owned()),
+            }
+            replaced = Some(pkg);
+        }
+        let mut text = render_output(&output);
+        if !output.ok() {
+            // A failed install must not "verify" a pre-existing version:
+            // dumpsys would happily report the old build as installed.
+            let mut failed = format!("install_apk failed\n{text}");
+            if !replace && apps::is_update_incompatible(&output.combined()) {
+                failed.push_str(
+                    "\nretry with replace_on_signature_mismatch=true or call uninstall_app",
+                );
+            }
+            return Err(failed);
+        }
+        if let Some(pkg) = &replaced {
+            text =
+                format!("replaced {pkg} (signature mismatch): uninstalled and reinstalled\n{text}");
+        }
+        let package = apps::parse_installed_package(
+            &output.combined(),
+            optional_str(args, "package").as_deref(),
+        );
+        match package {
+            Some(package) => {
+                self.append_installed_version(call, &package, &mut text)
+                    .await
+            }
+            None => text.push_str(
+                "\ninstalled package unknown; pass package=... to verify \
+                     versionName/versionCode",
+            ),
+        }
+        Ok(text)
+    }
+
+    /// Append `versionName`/`versionCode` lines for `package` to `text`.
+    pub(super) async fn append_installed_version(&self, call: &PilotCall, package: &str, text: &mut String) {
+        let command = match apps::dumpsys_package_command(package) {
+            Ok(command) => command,
+            Err(err) => {
+                text.push_str(&format!("\n{err}"));
+                return;
+            }
+        };
+        match self
+            .service
+            .run_with_timeout(call, &command, rish::CAPTURE_TIMEOUT)
+            .await
+        {
+            Ok(verify) => {
+                let raw = verify.stdout_text();
+                if let Some((version_name, version_code)) = apps::parse_dumpsys_version(&raw) {
+                    text.push_str(&format!(
+                        "\nversionName={version_name}\nversionCode={version_code}"
+                    ));
+                } else if !raw.trim().is_empty() {
+                    text.push_str(&format!("\n{}", raw.trim()));
+                }
+            }
+            Err(err) => {
+                text.push_str(&format!("\ndumpsys package {package} failed: {err}"));
+            }
+        }
+    }
+
+    /// Navigation tools: current activity, wait-for-UI and return-to-Mesa.
+    pub(super) async fn call_nav_tool(
+        &self,
+        name: &str,
+        args: &Value,
+        call: &PilotCall,
+    ) -> Result<ToolOutcome, String> {
+        match name {
+            "get_current_activity" => {
+                let output = self
+                    .service
+                    .run(call, apps::CURRENT_ACTIVITY_COMMAND)
+                    .await?;
+                match apps::parse_resumed_activity(&output.stdout_text()) {
+                    Some(activity) => Ok(ToolOutcome::text(activity)),
+                    None => Err(format!(
+                        "could not determine current activity (exit {})\n{}",
+                        output.code,
+                        apps::bounded_log(output.combined().trim(), 4000)
+                    )),
+                }
+            }
+            "return_to_mesa" => {
+                // Priority path: even with a stuck call holding the
+                // serialized slot, this cancels the holder and still gets
+                // Mesa back (see PilotService::return_to_mesa).
+                let text = self.service.return_to_mesa(rish::CAPTURE_TIMEOUT).await?;
+                Ok(ToolOutcome::text(text))
+            }
+            "wait_for_ui" => {
+                let needle = required_str(args, "text_or_id")?;
+                let timeout_sec = optional_u32(args, "timeout_sec")
+                    .unwrap_or(DEFAULT_WAIT_TIMEOUT_SEC)
+                    .clamp(1, 30);
+                let deadline = Instant::now() + Duration::from_secs(u64::from(timeout_sec));
+                loop {
+                    // Bound each dump by the remaining wait so `rish`
+                    // latency cannot overrun `timeout_sec` by a full dump.
+                    // An unavailable dump (animations starving
+                    // `uiautomator` idle, exit 124 / command timeout)
+                    // counts as "not yet visible" and polling continues
+                    // until the deadline instead of erroring early.
+                    let remaining = deadline.saturating_duration_since(Instant::now());
+                    let elements = match self
+                        .service
+                        .run_with_timeout(call, ui_tree::UI_DUMP_COMMAND, remaining)
+                        .await
+                    {
+                        Ok(output) => {
+                            let xml = output.stdout_text();
+                            if ui_dump_unavailable(output.code, &xml) {
+                                Vec::new()
+                            } else {
+                                ui_tree::parse_ui_xml(&xml)
+                            }
+                        }
+                        Err(err) if is_pilot_command_timeout(&err) => Vec::new(),
+                        Err(err) => return Err(err),
+                    };
+                    if let Some(element) = ui_tree::find_element(&elements, &needle) {
+                        let line = ui_tree::render_element(element);
+                        self.service.cache_snapshot(elements);
+                        return Ok(ToolOutcome::text(format!("found '{needle}':\n{line}")));
+                    }
+                    if Instant::now() >= deadline {
+                        return Err(format!(
+                            "timed out after {timeout_sec}s waiting for UI element \
+                             matching '{needle}'"
+                        ));
+                    }
+                    let remaining = deadline.saturating_duration_since(Instant::now());
+                    let poll = WAIT_POLL_INTERVAL.min(remaining);
+                    tokio::select! {
+                        biased;
+                        _ = call.token.cancelled() => {
+                            return Err(rish::CANCELLED.to_owned());
+                        }
+                        _ = tokio::time::sleep(poll) => {}
+                    }
+                }
+            }
+            other => Err(format!("unknown nav tool: {other}")),
+        }
+    }
+
+    /// Closed-loop GitHub CI tools (HTTP leg lives in `ci_tools`).
+    pub(super) async fn call_ci_tool(
+        &self,
+        name: &str,
+        args: &Value,
+        call: &PilotCall,
+    ) -> Result<ToolOutcome, String> {
+        match name {
+            "ci_trigger_or_watch" => {
+                let text = ci_tools::trigger_or_watch(
+                    &self.service,
+                    self.guest_workspace.as_ref(),
+                    args,
+                    call,
+                )
+                .await?;
+                Ok(ToolOutcome::text(text))
+            }
+            "ci_create_release" => {
+                let text =
+                    ci_tools::create_release(&self.service, self.guest_workspace.as_ref(), args)
+                        .await?;
+                Ok(ToolOutcome::text(text))
+            }
+            "ci_download_and_install_apk" => self.download_and_install_tool(args, call).await,
+            other => Err(format!("unknown ci tool: {other}")),
+        }
+    }
+
+    /// Download a run/release APK, then install it through the regular
+    /// stdin-streamed `install_apk` path (guest path `/workspace/.mesa/apks/`).
+    pub(super) async fn download_and_install_tool(
+        &self,
+        args: &Value,
+        call: &PilotCall,
+    ) -> Result<ToolOutcome, String> {
+        let host_path = ci_tools::download_apk_to_workspace(
+            &self.service,
+            self.guest_workspace.as_ref(),
+            args,
+            call,
+        )
+        .await?;
+        let file_name = host_path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or_else(|| "downloaded APK has no file name".to_owned())?;
+        let guest_path = format!("/workspace/.mesa/apks/{file_name}");
+        self.service
+            .emit_status(crate::pilot::PilotStatusUpdate::active(crate::pilot::step_label(
+                "install_apk",
+                &json!({}),
+            )));
+        // The install leg installs a foreign APK just like a direct call.
+        self.service.mark_left_mesa_for(self.gen_tag.as_deref());
+        let install_args = json!({ "path": guest_path });
+        let install_text = self.install_apk_tool(&install_args, call).await?;
+        Ok(ToolOutcome::text(format!(
+            "downloaded to {guest_path}\n{install_text}"
+        )))
+    }
+
+    /// UI tree and vision tools.
+    pub(super) async fn call_vision_tool(
+        &self,
+        name: &str,
+        args: &Value,
+        call: &PilotCall,
+    ) -> Result<ToolOutcome, String> {
+        match name {
+            "ui_snapshot" => {
+                // Bounded host-side at 10s over the device-side
+                // `timeout 6` dump: an app whose animations keep
+                // `uiautomator` from reaching idle yields exit 124 (or a
+                // command-timeout error), which is a non-fatal notice —
+                // the cached snapshot is kept and inspection continues
+                // via screenshot/capture_burst.
+                let started = Instant::now();
+                let output = match self
+                    .service
+                    .run_with_timeout(call, ui_tree::UI_DUMP_COMMAND, UI_SNAPSHOT_TIMEOUT)
+                    .await
+                {
+                    Ok(output) => output,
+                    Err(err) if is_pilot_command_timeout(&err) => {
+                        return Ok(ToolOutcome::text(ui_dump_unavailable_notice(
+                            124,
+                            elapsed_ms(started),
+                        )));
+                    }
+                    Err(err) => return Err(err),
+                };
+                let xml = output.stdout_text();
+                if ui_dump_unavailable(output.code, &xml) {
+                    return Ok(ToolOutcome::text(ui_dump_notice(
+                        output.code,
+                        elapsed_ms(started),
+                        &output.combined(),
+                    )));
+                }
+                let elements = ui_tree::parse_ui_xml(&xml);
+                if elements.is_empty() {
+                    let detail = apps::bounded_log(output.combined().trim(), 4000);
+                    return Ok(ToolOutcome::text(format!(
+                        "no interactive elements (exit {})\n{detail}",
+                        output.code
+                    )));
+                }
+                let rendered = ui_tree::render_snapshot(&elements);
+                self.service.cache_snapshot(elements.clone());
+                let text = format!(
+                    "{} interactive elements\n{}",
+                    elements.len(),
+                    apps::bounded_log(&rendered, MAX_SNAPSHOT_BYTES)
+                );
+                Ok(ToolOutcome::text(text))
+            }
+            "screenshot" => {
+                let quality = optional_u32(args, "quality").map(|value| value.clamp(40, 90) as u8);
+                // The overlay pill must never appear in the captured frame:
+                // hide it and let the hide land before `screencap` runs.
+                // The capture itself rides the serialized service lock.
+                self.service.begin_capture().await;
+                let shot = vision::capture_screenshot(
+                    &self.service,
+                    call,
+                    optional_u32(args, "display_id"),
+                    Some(vision::screenshot_width(
+                        optional_u32(args, "max_width"),
+                        optional_bool(args, "high_res").unwrap_or(false),
+                    )),
+                    quality,
+                )
+                .await;
+                self.service.end_capture();
+                let shot = shot?;
+                let text = format!(
+                    "{}x{} JPEG staged at {}",
+                    shot.width,
+                    shot.height,
+                    shot.staged_path.display()
+                );
+                Ok(ToolOutcome::image(shot.mime_type, shot.base64, text))
+            }
+            "capture_burst" => {
+                let params = burst::burst_params(args)?;
+                let elements = self.service.cached_snapshot().unwrap_or_default();
+                let trigger = burst::trigger_commands(args, &elements, None)?;
+                let result = burst::capture_burst(
+                    &self.service,
+                    call,
+                    self.guest_workspace.as_ref(),
+                    &params,
+                    &trigger,
+                )
+                .await?;
+                Ok(ToolOutcome::with_images(result.images, result.text))
+            }
+            other => Err(format!("unknown vision tool: {other}")),
+        }
+    }
+
+    /// Input tools.
+    pub(super) async fn call_input_tool(
+        &self,
+        name: &str,
+        args: &Value,
+        call: &PilotCall,
+    ) -> Result<ToolOutcome, String> {
+        let display_id = optional_u32(args, "display_id");
+        let commands = self.input_commands(name, args, display_id)?;
+        let mut output: Vec<String> = Vec::new();
+        for command in commands {
+            let result = self.service.run(call, &command).await?;
+            output.push(describe(&command, &result));
+        }
+        Ok(ToolOutcome::text(output.join("\n")))
+    }
+
+    /// Validate one input tool and build its host command sequence.
+    pub(super) fn input_commands(
+        &self,
+        name: &str,
+        args: &Value,
+        display_id: Option<u32>,
+    ) -> Result<Vec<String>, String> {
+        match name {
+            "tap" => {
+                let elements = self.service.cached_snapshot().unwrap_or_default();
+                let (x, y) = input::resolve_tap(
+                    optional_str(args, "ref_id").as_deref(),
+                    optional_i32(args, "x"),
+                    optional_i32(args, "y"),
+                    &elements,
+                )?;
+                Ok(vec![input::tap_command(x, y, display_id)])
+            }
+            "swipe" => {
+                let x1 = required_i32(args, "x1")?;
+                let y1 = required_i32(args, "y1")?;
+                let x2 = required_i32(args, "x2")?;
+                let y2 = required_i32(args, "y2")?;
+                let command = input::swipe_command(
+                    x1,
+                    y1,
+                    x2,
+                    y2,
+                    optional_u32(args, "duration_ms"),
+                    display_id,
+                );
+                Ok(vec![command])
+            }
+            "type_text" => {
+                let text = required_str(args, "text")?;
+                let elements = self.service.cached_snapshot().unwrap_or_default();
+                input::type_text_commands(
+                    &text,
+                    optional_str(args, "ref_id").as_deref(),
+                    display_id,
+                    &elements,
+                )
+            }
+            "press_key" => {
+                let command = required_str(args, "key")
+                    .and_then(|key| input::press_key_command(&key, display_id))?;
+                Ok(vec![command])
+            }
+            other => Err(format!("unknown input tool: {other}")),
+        }
+    }
+
+    /// Run one already-validated command and render its result.
+    pub(super) async fn command_text(
+        &self,
+        call: &PilotCall,
+        command: Result<String, String>,
+    ) -> Result<String, String> {
+        let command = command?;
+        let output = self.service.run(call, &command).await?;
+        Ok(render_output(&output))
+    }
+}

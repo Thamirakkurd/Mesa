@@ -1,0 +1,309 @@
+//! Pilot tool specs: names, descriptions and JSON schemas.
+
+use super::*;
+
+/// Build one tool schema with `additionalProperties: false`.
+pub(in crate::pilot) fn tool(
+    name: &str,
+    description: &str,
+    properties: Value,
+    required: &[&str],
+) -> ToolSpec {
+    let mut schema = json!({
+        "type": "object",
+        "properties": properties,
+        "additionalProperties": false,
+    });
+    if !required.is_empty() {
+        schema["required"] = json!(required);
+    }
+    ToolSpec {
+        name: name.to_owned(),
+        description: description.to_owned(),
+        input_schema: schema,
+    }
+}
+
+/// Optional secondary-display selector.
+pub(super) fn display_id_property() -> Value {
+    json!({
+        "type": "integer",
+        "minimum": 0,
+        "description": "Optional Android display id (input -d / am start --display).",
+    })
+}
+
+/// Build, install and log tools.
+pub(super) fn app_tool_specs() -> Vec<ToolSpec> {
+    vec![
+        tool(
+            "install_apk",
+            "Install or update an APK on the device by streaming it to `pm install` \
+             over Shizuku stdin. Accepts /workspace/..., /root/... and /tmp/... \
+             guest paths directly; the bytes are read on the Mesa host and never \
+             handed to `pm` by app-private path.",
+            json!({
+                "path": {
+                    "type": "string",
+                    "description": "Guest path to an .apk file, e.g. /workspace/app-release.apk.",
+                },
+                "package": {
+                    "type": "string",
+                    "description": "Optional Android package name used to verify the installed version.",
+                },
+                "replace_on_signature_mismatch": {
+                    "type": "boolean",
+                    "description": "When true and `pm install` returns \
+                                    INSTALL_FAILED_UPDATE_INCOMPATIBLE, uninstall the \
+                                    conflicting package and retry once. Protected \
+                                    packages (Mesa, Shizuku/Shevery, Android system) \
+                                    are refused even when true.",
+                }
+            }),
+            &["path"],
+        ),
+        tool(
+            "launch_app",
+            "Launch an app by package (optionally a specific activity) on an optional display.",
+            json!({
+                "package": {"type": "string", "description": "Android package name."},
+                "activity": {
+                    "type": "string",
+                    "description": "Optional activity; .MainActivity and full components are accepted.",
+                },
+                "display_id": display_id_property(),
+            }),
+            &["package"],
+        ),
+        tool(
+            "force_stop",
+            "Force-stop an app with `am force-stop`.",
+            json!({
+                "package": {"type": "string", "description": "Android package name."},
+            }),
+            &["package"],
+        ),
+        tool(
+            "uninstall_app",
+            "Uninstall a package over the Shizuku shell. Protected packages \
+             (Mesa itself, Shizuku/Shevery, `com.android.*`, `android`) are \
+             refused in Rust before any shell command runs.",
+            json!({
+                "package": {"type": "string", "description": "Android package name."},
+            }),
+            &["package"],
+        ),
+        tool(
+            "list_packages",
+            "List installed packages, optionally filtered by a case-insensitive substring.",
+            json!({
+                "filter": {
+                    "type": "string",
+                    "description": "Optional case-insensitive package substring.",
+                }
+            }),
+            &[],
+        ),
+        tool(
+            "watch_logs",
+            "Read the app's logcat tail plus the crash buffer (Rust panics, WebView errors, stack traces).",
+            json!({
+                "package": {"type": "string", "description": "Android package name."},
+                "lines": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 2000,
+                    "description": "Lines per buffer (default 200, max 2000).",
+                },
+                "crash_only": {
+                    "type": "boolean",
+                    "description": "Only read the crash buffer.",
+                },
+            }),
+            &["package"],
+        ),
+    ]
+}
+
+/// See (UI tree and vision) tools.
+pub(super) fn vision_tool_specs() -> Vec<ToolSpec> {
+    vec![
+        tool(
+            "ui_snapshot",
+            "Dump the current window hierarchy and return numbered interactive elements [e1], [e2], ...",
+            json!({}),
+            &[],
+        ),
+        tool(
+            "screenshot",
+            "Capture the screen as a compact JPEG (base64 image plus staged file path).",
+            json!({
+                "max_width": {
+                    "type": "integer",
+                    "minimum": 240,
+                    "maximum": 1440,
+                    "description": "Downscale width in pixels (default 720).",
+                },
+                "quality": {
+                    "type": "integer",
+                    "minimum": 40,
+                    "maximum": 90,
+                    "description": "JPEG quality 40..=90 (default 72, clamped).",
+                },
+                "high_res": {
+                    "type": "boolean",
+                    "description": "Capture at max_width=1440 for finer detail.",
+                },
+                "display_id": display_id_property(),
+            }),
+            &[],
+        ),
+        tool(
+            "capture_burst",
+            "Record the screen for duration_sec at fps (0.5..=4.0), optionally firing \
+             a trigger_action ~150ms in, and attach the result as timestamped 2x2 JPEG \
+             contact sheets (layout=grid, default) or individual frames \
+             (layout=individual). Near-identical static frames are deduplicated and \
+             their timestamps reported.",
+            json!({
+                "duration_sec": {
+                    "type": "number",
+                    "minimum": 0.5,
+                    "maximum": 6.0,
+                    "description": "Burst length in seconds (default 1.0, clamped 0.5..=6.0).",
+                },
+                "fps": {
+                    "type": "number",
+                    "minimum": 0.5,
+                    "maximum": 4.0,
+                    "description": "Frames per second (default 2.0, clamped 0.5..=4.0).",
+                },
+                "layout": {
+                    "type": "string",
+                    "enum": ["grid", "individual"],
+                    "description": "grid (default): 2x2 contact sheets; individual: one JPEG per kept frame.",
+                },
+                "max_width": {
+                    "type": "integer",
+                    "minimum": 240,
+                    "maximum": 1440,
+                    "description": "Frame downscale width in pixels (default 720).",
+                },
+                "trigger_action": {
+                    "type": "object",
+                    "description": "Optional gesture fired ~150ms after recording starts: \
+                                    {\"tap\":{\"ref_id\":\"e1\"}} or {\"tap\":{\"x\":1,\"y\":2}}, \
+                                    {\"swipe\":{\"x1\":0,\"y1\":0,\"x2\":10,\"y2\":10}}, or \
+                                    {\"press_key\":\"BACK\"}.",
+                },
+            }),
+            &[],
+        ),
+    ]
+}
+
+/// Control (input) tools.
+pub(super) fn input_tool_specs() -> Vec<ToolSpec> {
+    vec![
+        tool(
+            "tap",
+            "Tap by snapshot ref_id (center of its bounds) or by explicit x/y coordinates.",
+            json!({
+                "ref_id": {
+                    "type": "string",
+                    "description": "Element reference from the latest ui_snapshot, for example e3.",
+                },
+                "x": {"type": "integer", "description": "X coordinate in display pixels."},
+                "y": {"type": "integer", "description": "Y coordinate in display pixels."},
+                "display_id": display_id_property(),
+            }),
+            &[],
+        ),
+        tool(
+            "swipe",
+            "Swipe between two points on the screen.",
+            json!({
+                "x1": {"type": "integer"},
+                "y1": {"type": "integer"},
+                "x2": {"type": "integer"},
+                "y2": {"type": "integer"},
+                "duration_ms": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 10000,
+                    "description": "Gesture duration in milliseconds.",
+                },
+                "display_id": display_id_property(),
+            }),
+            &["x1", "y1", "x2", "y2"],
+        ),
+        tool(
+            "type_text",
+            "Type text; optionally focuses a ref_id first. Unicode/Arabic/Kurdish uses clipboard + PASTE.",
+            json!({
+                "text": {"type": "string", "description": "Exact text to enter."},
+                "ref_id": {
+                    "type": "string",
+                    "description": "Optional input field reference from ui_snapshot.",
+                },
+                "display_id": display_id_property(),
+            }),
+            &["text"],
+        ),
+        tool(
+            "press_key",
+            "Press one Android key: BACK, HOME, ENTER, TAB, DEL, ESCAPE, RECENT or a DPAD key.",
+            json!({
+                "key": {"type": "string", "description": input::ACCEPTED_KEYS},
+                "display_id": display_id_property(),
+            }),
+            &["key"],
+        ),
+    ]
+}
+
+/// Navigation/activity tools.
+pub(super) fn nav_tool_specs() -> Vec<ToolSpec> {
+    vec![
+        tool(
+            "get_current_activity",
+            "Report the currently resumed/top Android activity (package/component).",
+            json!({}),
+            &[],
+        ),
+        tool(
+            "wait_for_ui",
+            "Poll the UI hierarchy until an element with the given text, content-desc, \
+             resource-id or ref_id appears; returns the matched element line.",
+            json!({
+                "text_or_id": {
+                    "type": "string",
+                    "description": "Label text, resource-id or snapshot ref (e.g. e3) to wait for.",
+                },
+                "timeout_sec": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 30,
+                    "description": "Seconds to keep polling (default 10, clamped 1..=30).",
+                }
+            }),
+            &["text_or_id"],
+        ),
+        tool(
+            "return_to_mesa",
+            "Bring Mesa back to the foreground after controlling another app.",
+            json!({}),
+            &[],
+        ),
+    ]
+}
+
+/// Every first-party tool contract, in registration order.
+pub fn builtin_tool_specs() -> Vec<ToolSpec> {
+    let mut specs = app_tool_specs();
+    specs.extend(vision_tool_specs());
+    specs.extend(input_tool_specs());
+    specs.extend(nav_tool_specs());
+    specs.extend(ci_tools::ci_tool_specs());
+    specs
+}

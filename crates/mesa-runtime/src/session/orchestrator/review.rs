@@ -1,0 +1,389 @@
+//! Sequential stages, review and post-merge review.
+
+use super::*;
+
+impl Session {
+    /// Diff the reviewer audits post-merge: the working tree (merged
+    /// section commits plus any uncommitted Fix edits) against the
+    /// pre-merge checkpoint saved at run start. Falls back to the plain
+    /// working-tree diff when no checkpoint exists (read-only runs).
+    pub(super) async fn post_merge_diff_text(
+        &self,
+        run_id: &str,
+        context: &SectionContext,
+        repo_dir: &std::path::Path,
+    ) -> String {
+        let reference = format!("refs/mesa/pre-merge/{run_id}");
+        let git = context.git.clone();
+        let repo = repo_dir.to_path_buf();
+        let merged = tokio::task::spawn_blocking(move || {
+            git.run_capped(
+                &repo,
+                &["diff", "--no-color", "--unified=3", reference.as_str()],
+                256 * 1024,
+            )
+        })
+        .await;
+        if let Ok(Ok(diff)) = merged {
+            if !diff.trim().is_empty() {
+                return diff;
+            }
+        }
+        let git = context.git.clone();
+        let repo = repo_dir.to_path_buf();
+        tokio::task::spawn_blocking(move || worktree::bounded_diff_text(&git, &repo))
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .unwrap_or_default()
+    }
+
+    /// Advance a sequential run after one stage row reached a terminal state.
+    pub(super) async fn finish_sequential_stage(
+        &mut self,
+        run_id: &str,
+        section_id: &str,
+        status: MessageStatus,
+    ) {
+        let Some(context) = self.section.contexts.get(run_id).cloned() else {
+            return;
+        };
+        let title = self
+            .section
+            .runs
+            .get(run_id)
+            .and_then(|run| run.sections.iter().find(|row| row.id == section_id))
+            .map(|row| row.title.clone())
+            .unwrap_or_default();
+        let stage = stage_of_title(&title);
+        if status == MessageStatus::Cancelled {
+            self.finish_sequential_run(run_id, SectionedRunStatus::Cancelled, None)
+                .await;
+            return;
+        }
+        if status != MessageStatus::Complete {
+            self.finish_sequential_run(run_id, SectionedRunStatus::Failed, None)
+                .await;
+            return;
+        }
+        match stage {
+            pipeline::Stage::Plan
+                if pipeline::pauses_for_approval(context.pipeline, context.auto_run) =>
+            {
+                let updated = {
+                    let Some(run) = self.section.runs.get_mut(run_id) else {
+                        return;
+                    };
+                    run.status = SectionedRunStatus::AwaitingApproval;
+                    run.clone()
+                };
+                self.conv(ConvCmd::UpsertSectionedRun {
+                    run: updated.clone(),
+                });
+                self.emit_run(&updated).await;
+                self.emit_notice(
+                    "sections",
+                    true,
+                    "Plan ready — review it, then Approve to execute",
+                )
+                .await;
+            }
+            pipeline::Stage::Review => self.finish_review_stage(run_id, section_id).await,
+            _ => {
+                if !self.spawn_next_stage(run_id).await {
+                    self.finish_sequential_run(run_id, SectionedRunStatus::Completed, None)
+                        .await;
+                }
+            }
+        }
+    }
+
+    /// Shared inputs for a finished Review row: its output, the fix-cycle
+    /// bookkeeping, the Executor ref roles fall back to, the settings
+    /// snapshot and the read-only flag. Roles without a slug fall back to
+    /// the run's Executor ref (provider + model captured at start), never
+    /// to whichever model the Reviewer itself happened to run on.
+    #[allow(clippy::type_complexity)]
+    pub(super) fn review_inputs(
+        &self,
+        run_id: &str,
+        section_id: &str,
+    ) -> Option<(
+        String,
+        u32,
+        u32,
+        pipeline::ModelRef,
+        mesa_proto::SectionedSettings,
+        String,
+        bool,
+    )> {
+        let context = self.section.contexts.get(run_id)?;
+        let run = self.section.runs.get(run_id)?;
+        let row = run.sections.iter().find(|row| row.id == section_id)?;
+        Some((
+            row.output.clone(),
+            context.fix_cycle,
+            context.max_fix_cycles,
+            pipeline::ModelRef::new(&context.provider_id, &context.model),
+            context.settings.clone(),
+            run.session_id.clone(),
+            context.read_only,
+        ))
+    }
+
+    /// Executor/Fix outputs plus the verdict summary, for `merged_output`.
+    pub(super) fn sequential_summary(&self, run_id: &str, verdict: &autofix::ReviewVerdict) -> String {
+        let mut text = self
+            .section
+            .runs
+            .get(run_id)
+            .map(|run| {
+                run.sections
+                    .iter()
+                    .filter(|row| row.title.starts_with("Execute") || row.title.starts_with("Fix"))
+                    .map(|row| format!("## {}\n\n{}", row.title, row.output))
+                    .collect::<Vec<_>>()
+                    .join("\n\n")
+            })
+            .unwrap_or_default();
+        if !text.is_empty() {
+            text.push_str("\n\n");
+        }
+        text.push_str(&verdict.summary());
+        text
+    }
+
+    /// Terminal transition for a sequential run: persist, emit, clean up.
+    pub(super) async fn finish_sequential_run(
+        &mut self,
+        run_id: &str,
+        status: SectionedRunStatus,
+        merged_output: Option<String>,
+    ) {
+        let final_run = {
+            let Some(run) = self.section.runs.get_mut(run_id) else {
+                return;
+            };
+            run.status = status;
+            match merged_output {
+                Some(text) => run.merged_output = text,
+                None => {
+                    if run.merged_output.is_empty() {
+                        run.merged_output = sectioned::merge_sections(&run.sections);
+                    }
+                }
+            }
+            run.clone()
+        };
+        self.conv(ConvCmd::UpsertSectionedRun {
+            run: final_run.clone(),
+        });
+        self.emit_run(&final_run).await;
+        self.section.runs.remove(run_id);
+        self.forget_run(run_id);
+        let ok = status == SectionedRunStatus::Completed;
+        let text = match status {
+            SectionedRunStatus::Completed => "Orchestrator run finished",
+            SectionedRunStatus::Cancelled => "Orchestrator run cancelled",
+            _ => "Orchestrator run failed",
+        };
+        self.emit_notice("sections", ok, text).await;
+        self.send_app_snapshot().await;
+        self.drain_session(&final_run.session_id).await;
+    }
+
+    /// Whether this row is a post-merge Review/Fix stage of a Sectioned run.
+    pub(super) fn is_post_merge_stage(&self, run_id: &str, section_id: &str) -> bool {
+        let started = self.section.contexts.get(run_id).is_some_and(|ctx| {
+            ctx.pipeline == OrchestratorPipeline::Sectioned && ctx.post_merge_review_started
+        });
+        let stage_row = self
+            .section
+            .runs
+            .get(run_id)
+            .and_then(|run| run.sections.iter().find(|row| row.id == section_id))
+            .is_some_and(|row| row.title.starts_with("Review") || row.title.starts_with("Fix"));
+        started && stage_row
+    }
+
+    /// Advance a post-merge Review/Fix row of a Sectioned run.
+    pub(super) async fn finish_post_merge_stage(
+        &mut self,
+        run_id: &str,
+        section_id: &str,
+        status: MessageStatus,
+    ) {
+        if status == MessageStatus::Cancelled {
+            self.cancel_run(run_id).await;
+            return;
+        }
+        if status != MessageStatus::Complete {
+            self.finish_parallel_run(run_id, SectionedRunStatus::Failed, None)
+                .await;
+            return;
+        }
+        let title = self
+            .section
+            .runs
+            .get(run_id)
+            .and_then(|run| run.sections.iter().find(|row| row.id == section_id))
+            .map(|row| row.title.clone())
+            .unwrap_or_default();
+        match stage_of_title(&title) {
+            pipeline::Stage::Review => self.finish_post_merge_review(run_id, section_id).await,
+            pipeline::Stage::Fix => {
+                if !self.spawn_next_stage(run_id).await {
+                    self.finish_parallel_run(run_id, SectionedRunStatus::Failed, None)
+                        .await;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Post-merge auto-fix decision, sharing `finish_review_stage`'s
+    /// inputs and row appending. Read-only runs keep the review but
+    /// never fix (the cycle cap is forced to zero).
+    pub(super) async fn finish_post_merge_review(&mut self, run_id: &str, section_id: &str) {
+        let Some((output, cycle, max_cycles, active_ref, settings, session_id, read_only)) =
+            self.review_inputs(run_id, section_id)
+        else {
+            return;
+        };
+        let verdict = autofix::parse_verdict(&output);
+        let cap = if read_only { 0 } else { max_cycles };
+        if autofix::next_after_review(&verdict, cycle, cap) != pipeline::Stage::Fix {
+            let status = if verdict.pass && self.all_non_review_completed(run_id) {
+                SectionedRunStatus::Completed
+            } else {
+                SectionedRunStatus::Failed
+            };
+            let merged = self.post_merge_summary(run_id, &verdict);
+            self.finish_parallel_run(run_id, status, Some(merged)).await;
+            return;
+        }
+        let next_cycle = cycle + 1;
+        let issues = verdict.issues.clone();
+        self.append_fix_review_rows(
+            run_id,
+            &session_id,
+            &settings,
+            &active_ref,
+            next_cycle,
+            &issues,
+        )
+        .await;
+        self.spawn_next_stage(run_id).await;
+    }
+
+    /// Whether every non-Review section (executors and fixes) completed.
+    pub(super) fn all_non_review_completed(&self, run_id: &str) -> bool {
+        self.section.runs.get(run_id).is_some_and(|run| {
+            run.sections
+                .iter()
+                .filter(|row| !row.title.starts_with("Review"))
+                .all(|row| row.status == SectionStatus::Completed)
+        })
+    }
+
+    /// Executor/Fix outputs plus the verdict summary, for `merged_output`.
+    pub(super) fn post_merge_summary(&self, run_id: &str, verdict: &autofix::ReviewVerdict) -> String {
+        let sections: Vec<SectionSummary> = self
+            .section
+            .runs
+            .get(run_id)
+            .map(|run| {
+                run.sections
+                    .iter()
+                    .filter(|row| !row.title.starts_with("Review"))
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut text = sectioned::merge_sections(&sections);
+        if !text.is_empty() {
+            text.push_str("\n\n");
+        }
+        text.push_str(&verdict.summary());
+        text
+    }
+
+    /// Append the first post-merge Review row and spawn it on the merged
+    /// target branch (main checkout) through the sequential driver.
+    pub(super) async fn begin_post_merge_review(&mut self, run_id: &str) {
+        let Some(context) = self.section.contexts.get(run_id).cloned() else {
+            return;
+        };
+        if context.post_merge_review_started {
+            return;
+        }
+        let Some(session_id) = self
+            .section
+            .runs
+            .get(run_id)
+            .map(|run| run.session_id.clone())
+        else {
+            return;
+        };
+        if let Some(ctx) = self.section.contexts.get_mut(run_id) {
+            ctx.post_merge_review_started = true;
+        }
+        let active_ref = pipeline::ModelRef::new(&context.provider_id, &context.model);
+        let mut review_row = stage_row(
+            run_id,
+            &session_id,
+            pipeline::Stage::Review,
+            &context.settings,
+            &active_ref,
+        );
+        review_row.title = "Review 1".to_owned();
+        if let Some(run) = self.section.runs.get_mut(run_id) {
+            run.sections.push(review_row.clone());
+        }
+        self.persist_and_emit_section(review_row).await;
+        if let Some(run) = self.section.runs.get(run_id).cloned() {
+            self.emit_run(&run).await;
+        }
+        let notice = if context.read_only {
+            "Reviewer is auditing the finished sections"
+        } else {
+            "Merged — reviewer is auditing the result"
+        };
+        self.emit_notice("sections", true, notice).await;
+        self.spawn_next_stage(run_id).await;
+    }
+
+    /// Merge one finished section and refresh its row from the actor state.
+    pub(super) async fn finalize_if_complete(&mut self, run_id: &str) {
+        // Once post-merge stages exist they finish through
+        // `finish_post_merge_stage`; never re-merge for them.
+        if self
+            .section
+            .contexts
+            .get(run_id)
+            .is_some_and(|ctx| ctx.post_merge_review_started)
+        {
+            return;
+        }
+        let done = self
+            .section
+            .runs
+            .get(run_id)
+            .is_some_and(|run| sectioned::all_terminal(&run.sections));
+        if !done
+            || self
+                .section
+                .runs
+                .get(run_id)
+                .is_some_and(|run| run.status == SectionedRunStatus::Cancelled)
+        {
+            return;
+        }
+        self.merge_completed_sections(run_id).await;
+        if self.has_merge_conflicts(run_id) {
+            self.hold_for_conflict_resolution(run_id).await;
+            return;
+        }
+        self.complete_after_merge(run_id).await;
+    }
+}

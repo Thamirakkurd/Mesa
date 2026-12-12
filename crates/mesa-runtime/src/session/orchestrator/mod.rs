@@ -1,0 +1,294 @@
+//! Actor wiring for parallel sectioned turns with isolated Git worktrees.
+
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::PathBuf;
+
+use mesa_core::{new_id, now_ms};
+use mesa_proto::{
+    ClientBody, DaemonBody, HarnessId, MessageRole, MessageStatus, OrchestratorPipeline,
+    ProjectSummary, SectionStatus, SectionSummary, SectionedRunStatus, SectionedRunSummary,
+    ThinkingLevel,
+};
+use tokio_util::sync::CancellationToken;
+
+use super::harness_gen_ops::selected_harness_model;
+use super::Session;
+use crate::conv_writer::ConvCmd;
+use crate::generation::{
+    collect_workspace_context, render_workspace_block, run_generation, GenEvent, GenEventKind,
+    GenerationJob,
+};
+use crate::git::checkpoint::GitContext;
+use crate::harness::{run as run_harness, HarnessRun};
+use crate::provider::{ChatTurn, GenerationRequest, ToolSet, ToolWorkspace};
+use crate::sectioned::{self, autofix, pipeline, worktree, worktree::MergeOutcome};
+
+mod execute;
+mod failover;
+mod fix_cycle;
+mod merge;
+mod plan;
+mod review;
+
+/// One section plus the isolated worktree it runs in.
+#[derive(Clone)]
+pub(super) struct SectionJob {
+    pub(super) row: SectionSummary,
+    pub(super) prompt: String,
+    pub(super) worktree_dir: PathBuf,
+    /// Row ids that must complete before this job may spawn (Planner
+    /// `depends_on`, translated to section row ids).
+    pub(super) depends_on: Vec<String>,
+    /// Planner-supplied verification command replacing the generic hint.
+    pub(super) verify_cmd: Option<String>,
+    /// Plan/Review-style stages only inspect: they run with plan
+    /// permission / read-only tools even inside the Sectioned pipeline
+    /// (the Planner stage and post-merge Review rows).
+    pub(super) inspect_only: bool,
+}
+
+/// Immutable spawn inputs shared by every section in one run.
+#[derive(Clone)]
+pub(super) struct SectionContext {
+    /// Executor provider id (harness slug or API provider id).
+    pub(super) provider_id: String,
+    pub(super) model: String,
+    pub(super) permission_mode: String,
+    pub(super) read_only: bool,
+    pub(super) launcher: crate::shell::ShellLauncher,
+    pub(super) session_id: String,
+    pub(super) git: GitContext,
+    /// Pipeline selected when the run started (snapshot of the setting).
+    pub(super) pipeline: OrchestratorPipeline,
+    pub(super) auto_run: bool,
+    /// Fix stages appended by the auto-fix loop so far.
+    pub(super) fix_cycle: u32,
+    /// Effective auto-fix cap (`0` = off), snapshotted at run start.
+    pub(super) max_fix_cycles: u32,
+    /// Latest reviewer issues, handed to the Fix stage only.
+    pub(super) pending_issues: Vec<autofix::ReviewIssue>,
+    /// Diff lines captured for the reviewer, handed to the Fix stage.
+    pub(super) pending_hunks: Vec<String>,
+    /// Settings snapshot from run start; waves and later stages must not
+    /// observe edits the user makes to the live settings mid-run.
+    pub(super) settings: mesa_proto::SectionedSettings,
+    /// Deterministic bullet split kept for the Planner-stage fallback.
+    pub(super) fallback_specs: Vec<sectioned::SectionSpec>,
+    /// Client-requested section cap, handed to the Planner stage.
+    pub(super) section_count: u32,
+    /// The merged sections are being reviewed (or auto-fixed) post-merge;
+    /// set once when the first post-merge Review row is appended.
+    pub(super) post_merge_review_started: bool,
+}
+
+/// One planned section awaiting its worktree (approval gate / wave queue).
+#[derive(Clone)]
+pub(super) struct PendingSection {
+    pub(super) row: SectionSummary,
+    pub(super) spec: sectioned::SectionSpec,
+    /// Row ids that must complete before this section may spawn.
+    pub(super) depends_on: Vec<String>,
+    /// Planner-supplied verification command replacing the generic hint.
+    pub(super) verify_cmd: Option<String>,
+}
+
+/// Validated inputs for one orchestrator run, built before dispatch so
+/// `start_run` only routes between the sequential and parallel pipelines.
+struct RunPrep {
+    run_id: String,
+    settings: mesa_proto::SectionedSettings,
+    exec_ref: pipeline::ModelRef,
+    /// Active chat ref: the fallback basis for role resolution.
+    active_ref: pipeline::ModelRef,
+    section_count: u32,
+    context: SectionContext,
+    git: GitContext,
+    repo_dir: PathBuf,
+    specs: Vec<sectioned::SectionSpec>,
+}
+
+/// Environment checks every orchestrator run must pass before planning.
+struct RunPreflight {
+    launcher: crate::shell::ShellLauncher,
+    specs: Vec<sectioned::SectionSpec>,
+    git: GitContext,
+    repo_dir: PathBuf,
+}
+
+/// Build the persisted run row plus its pending plan queue, in spec order.
+fn plan_sections(
+    run_id: &str,
+    session_id: &str,
+    prompt: &str,
+    provider_id: &str,
+    model: &str,
+    specs: Vec<sectioned::SectionSpec>,
+    status: SectionedRunStatus,
+) -> (SectionedRunSummary, VecDeque<PendingSection>) {
+    let (sections, pending) = sections_and_pending(run_id, session_id, provider_id, model, specs);
+    let run = SectionedRunSummary {
+        id: run_id.to_owned(),
+        session_id: session_id.to_owned(),
+        prompt: prompt.to_owned(),
+        status,
+        sections,
+        merged_output: String::new(),
+        created_at_ms: now_ms(),
+    };
+    (run, pending)
+}
+
+/// Section rows plus pending queue for deterministic specs (no
+/// dependencies, generic verification hint).
+fn sections_and_pending(
+    run_id: &str,
+    session_id: &str,
+    provider_id: &str,
+    model: &str,
+    specs: Vec<sectioned::SectionSpec>,
+) -> (Vec<SectionSummary>, VecDeque<PendingSection>) {
+    let mut sections = Vec::new();
+    let mut pending: VecDeque<PendingSection> = VecDeque::new();
+    for spec in specs {
+        let row = section_row(run_id, session_id, &spec.title, provider_id, model);
+        sections.push(row.clone());
+        pending.push_back(PendingSection {
+            row,
+            spec,
+            depends_on: Vec::new(),
+            verify_cmd: None,
+        });
+    }
+    (sections, pending)
+}
+
+/// Section rows plus pending queue for a parsed Planner plan: planner
+/// ids are translated to row ids in `depends_on`, scope files join the
+/// section prompt, and `verify_cmd` rides along to spawn time.
+fn planned_sections_and_pending(
+    run_id: &str,
+    session_id: &str,
+    provider_id: &str,
+    model: &str,
+    planned: &[sectioned::PlannedSection],
+) -> (Vec<SectionSummary>, VecDeque<PendingSection>) {
+    // Order rows by dependency wave so merges also apply prerequisites
+    // first; within a wave the planner's listing order is preserved.
+    let wave_order: Vec<String> = sectioned::dependency_waves(planned)
+        .into_iter()
+        .flatten()
+        .collect();
+    let ordered: Vec<&sectioned::PlannedSection> = wave_order
+        .iter()
+        .filter_map(|id| planned.iter().find(|section| &section.id == id))
+        .collect();
+    let ordered = if ordered.len() == planned.len() {
+        ordered
+    } else {
+        planned.iter().collect()
+    };
+    let mut sections = Vec::new();
+    let mut rows_by_planner: HashMap<String, SectionSummary> = HashMap::new();
+    for planned_section in &ordered {
+        let row = section_row(
+            run_id,
+            session_id,
+            &planned_section.title,
+            provider_id,
+            model,
+        );
+        rows_by_planner.insert(planned_section.id.clone(), row.clone());
+        sections.push(row);
+    }
+    let mut pending: VecDeque<PendingSection> = VecDeque::new();
+    for planned_section in &ordered {
+        let Some(row) = rows_by_planner.get(&planned_section.id).cloned() else {
+            continue;
+        };
+        let depends_on = planned_section
+            .depends_on
+            .iter()
+            .filter_map(|dep| rows_by_planner.get(dep))
+            .map(|dep_row| dep_row.id.clone())
+            .collect();
+        let mut prompt = planned_section.standalone_prompt.clone();
+        if !planned_section.scope_files.is_empty() {
+            prompt.push_str(&format!(
+                "\n\nScope files (stay within these unless essential): {}",
+                planned_section.scope_files.join(", ")
+            ));
+        }
+        pending.push_back(PendingSection {
+            row,
+            spec: sectioned::SectionSpec {
+                title: planned_section.title.clone(),
+                prompt,
+            },
+            depends_on,
+            verify_cmd: planned_section.verify_cmd.clone(),
+        });
+    }
+    (sections, pending)
+}
+
+/// One fresh pending section row for `provider_id`/`model`.
+fn section_row(
+    run_id: &str,
+    session_id: &str,
+    title: &str,
+    provider_id: &str,
+    model: &str,
+) -> SectionSummary {
+    SectionSummary {
+        id: new_id("sec"),
+        run_id: run_id.to_owned(),
+        session_id: session_id.to_owned(),
+        title: title.to_owned(),
+        status: SectionStatus::Pending,
+        output: String::new(),
+        error: String::new(),
+        provider_id: provider_id.to_owned(),
+        model_id: model.to_owned(),
+    }
+}
+
+/// One sequential stage row with its role-resolved model.
+fn stage_row(
+    run_id: &str,
+    session_id: &str,
+    stage: pipeline::Stage,
+    settings: &mesa_proto::SectionedSettings,
+    active: &pipeline::ModelRef,
+) -> SectionSummary {
+    let role = stage.role().unwrap_or(pipeline::Role::Executor);
+    let resolved = pipeline::resolve_role(settings, role, active);
+    SectionSummary {
+        id: new_id("sec"),
+        run_id: run_id.to_owned(),
+        session_id: session_id.to_owned(),
+        title: stage.label().to_owned(),
+        status: SectionStatus::Pending,
+        output: String::new(),
+        error: String::new(),
+        provider_id: resolved.provider_id,
+        model_id: resolved.model,
+    }
+}
+
+/// Stage of a sequential row, recovered from its title prefix.
+fn stage_of_title(title: &str) -> pipeline::Stage {
+    if title.starts_with("Plan") {
+        pipeline::Stage::Plan
+    } else if title.starts_with("Review") {
+        pipeline::Stage::Review
+    } else if title.starts_with("Fix") {
+        pipeline::Stage::Fix
+    } else {
+        pipeline::Stage::Execute
+    }
+}
+
+/// Deterministic verification hint; no model call is involved.
+fn verify_hint(title: &str) -> String {
+    format!("Confirm the changes for '{title}' build and pass their checks.")
+}

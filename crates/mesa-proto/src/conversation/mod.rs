@@ -1,0 +1,33 @@
+//! Conversation, provider, harness, tool-trace and table types shared by the
+//! WebView client and the daemon.
+//!
+//! These are plain serde data carried on the control lane. A provider API key
+//! value is never part of any snapshot: [`ProviderInfo`] reports only the
+//! non-secret `has_api_key` status flag.
+
+mod files;
+mod git;
+mod harness;
+mod mcp;
+mod message;
+mod orchestrator;
+mod permission;
+mod settings;
+mod stream;
+mod system;
+mod table;
+
+#[cfg(test)]
+mod tests;
+
+pub use files::*;
+pub use git::*;
+pub use harness::*;
+pub use mcp::*;
+pub use message::*;
+pub use orchestrator::*;
+pub use permission::*;
+pub use settings::*;
+pub use stream::*;
+pub use system::*;
+pub use table::*;

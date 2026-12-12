@@ -1,0 +1,363 @@
+//! Section merges and conflict resolution.
+
+use super::*;
+
+impl Session {
+    /// Persist the target branch HEAD so a conflict can be rolled back.
+    pub(super) async fn save_merge_ref(
+        &self,
+        git: &GitContext,
+        repo_dir: &std::path::Path,
+        run_id: &str,
+    ) -> bool {
+        let ctx = git.clone();
+        let path = repo_dir.to_path_buf();
+        let id = run_id.to_owned();
+        let saved = tokio::task::spawn_blocking(move || {
+            worktree::save_pre_merge_checkpoint(&ctx, &path, &id)
+        })
+        .await;
+        // The caller reports a failure inline in the chat.
+        matches!(saved, Ok(Ok(_)))
+    }
+
+    /// Terminal transition for a parallel (Sectioned) run: persist, emit,
+    /// clean up. Shared by the plain, conflict-resolved and post-merge
+    /// review finish paths.
+    pub(super) async fn finish_parallel_run(
+        &mut self,
+        run_id: &str,
+        status: SectionedRunStatus,
+        merged_output: Option<String>,
+    ) {
+        let final_run = {
+            let Some(run) = self.section.runs.get_mut(run_id) else {
+                return;
+            };
+            run.status = status;
+            run.merged_output = match merged_output {
+                Some(text) => text,
+                None => sectioned::merge_sections(&run.sections),
+            };
+            run.clone()
+        };
+        self.conv(ConvCmd::UpsertSectionedRun {
+            run: final_run.clone(),
+        });
+        self.emit_run(&final_run).await;
+        self.section.runs.remove(run_id);
+        self.forget_run(run_id);
+        self.emit_notice(
+            "sections",
+            status == SectionedRunStatus::Completed,
+            "Sectioned turn finished",
+        )
+        .await;
+        self.send_app_snapshot().await;
+        self.drain_session(&final_run.session_id).await;
+    }
+
+    /// After a successful merge: run the post-merge Reviewer (and the
+    /// auto-fix loop via `finish_post_merge_stage`) when enabled, else
+    /// finish the run terminally. Read-only runs skip the merge but
+    /// still reach this gate and keep their review.
+    pub(super) async fn complete_after_merge(&mut self, run_id: &str) {
+        let review_enabled = self.section.contexts.get(run_id).is_some_and(|ctx| {
+            autofix::post_merge_review_enabled(&ctx.settings) && !ctx.post_merge_review_started
+        });
+        if review_enabled {
+            self.begin_post_merge_review(run_id).await;
+            return;
+        }
+        let all_ok = self.section.runs.get(run_id).is_some_and(|run| {
+            run.sections
+                .iter()
+                .all(|row| row.status == SectionStatus::Completed)
+        });
+        let status = if all_ok {
+            SectionedRunStatus::Completed
+        } else {
+            SectionedRunStatus::Failed
+        };
+        self.finish_parallel_run(run_id, status, None).await;
+    }
+
+    /// Finish the one-shot AI resolver for one conflicted section.
+    ///
+    /// The stored resolver prompt is consumed either way, so the action
+    /// can never loop: success retries the merge once, failure restores
+    /// the conflict-failed row for manual retry/drop in the sheet.
+    pub(super) async fn finish_resolver(&mut self, run_id: &str, section_id: &str, status: MessageStatus) {
+        if let Some(job) = self.section.jobs.get_mut(section_id) {
+            job.prompt.clear();
+        }
+        if status != MessageStatus::Complete {
+            if let Some(changed) = self.section.runs.get_mut(run_id).and_then(|run| {
+                run.sections
+                    .iter_mut()
+                    .find(|row| row.id == section_id)
+                    .map(|row| {
+                        row.status = SectionStatus::Failed;
+                        row.clone()
+                    })
+            }) {
+                self.persist_and_emit_section(changed).await;
+            }
+            self.emit_notice(
+                "sections",
+                false,
+                "AI conflict resolver could not resolve the merge",
+            )
+            .await;
+            return;
+        }
+        self.emit_notice("sections", true, "Resolver finished — retrying the merge")
+            .await;
+        if let Some(changed) = self.retry_section_merge(run_id, section_id).await {
+            self.persist_and_emit_section(changed).await;
+        }
+        if self.has_merge_conflicts(run_id) {
+            if let Some(run) = self.section.runs.get(run_id).cloned() {
+                self.emit_run(&run).await;
+            }
+            return;
+        }
+        self.finalize_resolved_run(run_id).await;
+    }
+
+    /// Re-commit and re-merge one section branch; returns its updated row.
+    pub(super) async fn retry_section_merge(
+        &mut self,
+        run_id: &str,
+        section_id: &str,
+    ) -> Option<SectionSummary> {
+        let (git, repo_dir) = self.section.git.get(run_id).cloned()?;
+        let (index, title) = self.section.runs.get(run_id).and_then(|run| {
+            run.sections
+                .iter()
+                .position(|row| row.id == section_id)
+                .map(|index| (index as u32 + 1, run.sections[index].title.clone()))
+        })?;
+        let ctx = git.clone();
+        let repo = repo_dir.clone();
+        let dir = worktree::worktree_dir(git.workspace(), run_id, index);
+        let branch = worktree::section_branch(run_id, index);
+        let outcome = tokio::task::spawn_blocking(move || {
+            let _ = worktree::commit_section_changes(&ctx, &dir, &title)?;
+            worktree::merge_section_branch(&ctx, &repo, &dir, &branch, &title)
+        })
+        .await;
+        match self.apply_merge_outcome(run_id, section_id, outcome) {
+            Some(row) => Some(row),
+            None => {
+                // Merged cleanly: the section now counts as completed.
+                let run = self.section.runs.get_mut(run_id)?;
+                let row = run.sections.iter_mut().find(|row| row.id == section_id)?;
+                row.status = SectionStatus::Completed;
+                row.error.clear();
+                Some(row.clone())
+            }
+        }
+    }
+
+    /// Finalize a run whose conflicts were resolved (completed or
+    /// failed), through the same post-merge review gate as a clean merge.
+    pub(super) async fn finalize_resolved_run(&mut self, run_id: &str) {
+        self.complete_after_merge(run_id).await;
+    }
+
+    /// Merge completed section branches one at a time with token-free git.
+    pub(super) async fn merge_completed_sections(&mut self, run_id: &str) {
+        // Read-only runs skip worktrees and merges entirely.
+        if self
+            .section
+            .contexts
+            .get(run_id)
+            .is_some_and(|ctx| ctx.read_only)
+        {
+            return;
+        }
+        let Some((git, repo_dir)) = self.section.git.get(run_id).cloned() else {
+            return;
+        };
+        let ready: Vec<(u32, String, String)> = self
+            .section
+            .runs
+            .get(run_id)
+            .map(|run| {
+                run.sections
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, row)| row.status == SectionStatus::Completed)
+                    .map(|(index, row)| (index as u32 + 1, row.id.clone(), row.title.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        for (index, section_id, title) in ready {
+            let ctx = git.clone();
+            let repo = repo_dir.clone();
+            let dir = worktree::worktree_dir(git.workspace(), run_id, index);
+            let branch = worktree::section_branch(run_id, index);
+            let outcome = tokio::task::spawn_blocking(move || {
+                let _ = worktree::commit_section_changes(&ctx, &dir, &title)?;
+                worktree::merge_section_branch(&ctx, &repo, &dir, &branch, &title)
+            })
+            .await;
+            if let Some(changed) = self.apply_merge_outcome(run_id, &section_id, outcome) {
+                self.persist_and_emit_section(changed).await;
+            }
+        }
+        // `section_git` stays until `forget_run`: a conflicted run is held
+        // in memory so its merge can be retried from the sheet.
+    }
+
+    /// Store the one-shot hunk-only resolver prompt on the section job.
+    pub(super) fn stash_resolver_prompt(
+        &mut self,
+        run_id: &str,
+        section_id: &str,
+        files: &[String],
+        hunks: &[String],
+    ) {
+        let index = self.section.runs.get(run_id).and_then(|run| {
+            run.sections
+                .iter()
+                .position(|row| row.id == section_id)
+                .map(|index| index as u32 + 1)
+        });
+        if let (Some(index), Some(job)) = (index, self.section.jobs.get_mut(section_id)) {
+            job.prompt =
+                autofix::resolver_prompt(&worktree::section_branch(run_id, index), files, hunks);
+        }
+    }
+
+    /// Mark a conflicting section failed with a bounded, secret-free detail.
+    pub(super) fn apply_merge_outcome(
+        &mut self,
+        run_id: &str,
+        section_id: &str,
+        outcome: Result<Result<MergeOutcome, String>, tokio::task::JoinError>,
+    ) -> Option<SectionSummary> {
+        let detail = match outcome {
+            Ok(Ok(MergeOutcome::Merged { .. })) => return None,
+            Ok(Ok(MergeOutcome::Conflict { files, hunks })) => {
+                self.stash_resolver_prompt(run_id, section_id, &files, &hunks);
+                format!("merge conflict in {}", files.join(", "))
+            }
+            Ok(Err(err)) => err.chars().take(240).collect(),
+            Err(_) => "merge task failed".to_owned(),
+        };
+        if let Some(run) = self.section.runs.get_mut(run_id) {
+            if let Some(row) = run.sections.iter_mut().find(|row| row.id == section_id) {
+                row.status = SectionStatus::Failed;
+                row.error = detail;
+                return Some(row.clone());
+            }
+        }
+        None
+    }
+
+    /// Whether any section is failed on a merge conflict awaiting resolution.
+    pub(super) fn has_merge_conflicts(&self, run_id: &str) -> bool {
+        self.section.runs.get(run_id).is_some_and(|run| {
+            run.sections.iter().any(|row| {
+                row.status == SectionStatus::Failed && row.error.starts_with("merge conflict")
+            })
+        })
+    }
+
+    /// Park a conflicted run as Failed (kept in memory) for the sheet controls.
+    pub(super) async fn hold_for_conflict_resolution(&mut self, run_id: &str) {
+        let held = {
+            let Some(run) = self.section.runs.get_mut(run_id) else {
+                return;
+            };
+            run.status = SectionedRunStatus::Failed;
+            run.clone()
+        };
+        self.conv(ConvCmd::UpsertSectionedRun { run: held.clone() });
+        self.emit_run(&held).await;
+        self.emit_notice(
+            "sections",
+            false,
+            "Merge conflict — retry the merge or drop the section in Sectioned Mode",
+        )
+        .await;
+        let session_id = held.session_id.clone();
+        self.send_app_snapshot().await;
+        self.drain_session(&session_id).await;
+    }
+
+    /// Resolve one conflicted section: `retry` re-merges, `drop` discards
+    /// it, `ai` spends the one-shot hunk-only resolver on the Fixer role.
+    pub(super) async fn resolve_section_conflict(&mut self, run_id: &str, section_id: &str, strategy: &str) {
+        if !self.section.git.contains_key(run_id) {
+            self.emit_notice("sections", false, "Run is no longer live")
+                .await;
+            return;
+        }
+        if strategy == "ai" {
+            self.spawn_conflict_resolver(run_id, section_id).await;
+            return;
+        }
+        let changed = match strategy {
+            "drop" => {
+                let Some(run) = self.section.runs.get_mut(run_id) else {
+                    return;
+                };
+                let Some(row) = run.sections.iter_mut().find(|row| row.id == section_id) else {
+                    return;
+                };
+                row.status = SectionStatus::Cancelled;
+                row.error = "dropped after merge conflict".to_owned();
+                row.clone()
+            }
+            "retry" => match self.retry_section_merge(run_id, section_id).await {
+                Some(row) => row,
+                None => return,
+            },
+            _ => {
+                self.emit_notice("sections", false, "Unknown conflict strategy")
+                    .await;
+                return;
+            }
+        };
+        self.persist_and_emit_section(changed).await;
+        if self.has_merge_conflicts(run_id) {
+            if let Some(run) = self.section.runs.get(run_id).cloned() {
+                self.emit_run(&run).await;
+            }
+            return;
+        }
+        self.finalize_resolved_run(run_id).await;
+    }
+
+    /// Spawn the stored one-shot resolver prompt on the Fixer/Executor role.
+    pub(super) async fn spawn_conflict_resolver(&mut self, run_id: &str, section_id: &str) {
+        let Some(job) = self.section.jobs.get(section_id).cloned() else {
+            self.emit_notice(
+                "sections",
+                false,
+                "No conflict hunks stored for this section",
+            )
+            .await;
+            return;
+        };
+        if !job.prompt.starts_with(autofix::RESOLVER_PREFIX) {
+            self.emit_notice(
+                "sections",
+                false,
+                "AI resolver already used — retry the merge or drop the section",
+            )
+            .await;
+            return;
+        }
+        let Some(context) = self.section.contexts.get(run_id).cloned() else {
+            return;
+        };
+        let settings = self.section.settings.clone();
+        let active = pipeline::ModelRef::new(&job.row.provider_id, &job.row.model_id);
+        let fixer = pipeline::resolve_role(&settings, autofix::fix_role(&settings), &active);
+        self.spawn_section(job, &context, Some(fixer)).await;
+    }
+}
