@@ -20,7 +20,7 @@ use crate::generation::{
 };
 use crate::git::checkpoint::GitContext;
 use crate::harness::{run as run_harness, HarnessRun};
-use crate::provider::{ChatTurn, GenerationRequest};
+use crate::provider::{ChatTurn, GenerationRequest, ToolSet, ToolWorkspace};
 use crate::sectioned::{self, autofix, pipeline, worktree, worktree::MergeOutcome};
 
 /// One section plus the isolated worktree it runs in.
@@ -1508,9 +1508,11 @@ impl Session {
             );
             return;
         }
-        // Sections run without workspace tools (blind isolated workers);
-        // output truncation still auto-continues inside the engine.
-        let _ = &job.row.id;
+        // API roles get Mesa's PRoot tool loop scoped to the stage's
+        // checkout/worktree, exactly like a direct-API chat turn: without
+        // tools an Executor/Fixer could only describe changes, never make
+        // them. Plan/Review stages and global Read-only get the read-only set.
+        let (tool_set, tool_workspace) = self.section_api_tools(job, context);
         let mut request = GenerationRequest {
             provider_id,
             base_url: provider.base_url.clone(),
@@ -1524,7 +1526,7 @@ impl Session {
             session_id: context.session_id.clone(),
             extra_headers: Vec::new(),
             attachments: Vec::new(),
-            tool_set: None,
+            tool_set,
             auto_continue_limit: crate::provider::tool_loop::DEFAULT_AUTO_CONTINUE_LIMIT,
             quota: self.quota_settings.clone(),
         };
@@ -1535,11 +1537,45 @@ impl Session {
             client: self.http_client(),
             token,
             events: self.gen_tx.clone(),
-            tool_workspace: None,
+            tool_workspace,
             pilot: None,
             local_llm,
         };
         tokio::spawn(run_generation(generation));
+    }
+
+    /// Builtin tool set + workspace for one API-routed stage, confined to
+    /// the stage's checkout (sequential stages) or section worktree.
+    fn section_api_tools(
+        &self,
+        job: &SectionJob,
+        context: &SectionContext,
+    ) -> (Option<ToolSet>, Option<ToolWorkspace>) {
+        let inspect_only = job.inspect_only
+            || (context.pipeline != OrchestratorPipeline::Sectioned
+                && (job.row.title.starts_with("Plan") || job.row.title.starts_with("Review")));
+        let mut set = if inspect_only || context.read_only {
+            ToolSet::read_only()
+        } else {
+            ToolSet::writable()
+        };
+        set.tool_output_cap_bytes = self.quota_settings.tool_output_cap_bytes as usize;
+        set.gen_tag = Some(job.row.id.clone());
+        let workspace = context.git.workspace().to_path_buf();
+        let root_path = job
+            .worktree_dir
+            .strip_prefix(&workspace)
+            .unwrap_or(&job.worktree_dir)
+            .to_string_lossy()
+            .trim_matches('/')
+            .to_owned();
+        let tool_workspace = ToolWorkspace {
+            workspace,
+            root_path,
+            launcher: Some(context.launcher.clone()),
+            extra_env: crate::git::github_env(self.shared.provider_key("git_pat").as_deref()),
+        };
+        (Some(set), Some(tool_workspace))
     }
 
     /// Fail one section through the ordinary terminal-event path before
