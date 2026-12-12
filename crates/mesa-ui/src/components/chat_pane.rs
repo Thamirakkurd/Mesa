@@ -4,11 +4,12 @@
 //! bridge can mark the parent `data-scrolled-up` and CSS reveals the pill.
 
 use dioxus::prelude::*;
-use mesa_proto::ClientBody;
+use mesa_proto::{ClientBody, SectionedRunSummary, TurnCheckpointSummary};
 
 use crate::app_model::{ActiveStreamState, AppModel, MessageView};
 use crate::bridge;
 use crate::components::message::MessageRow;
+use crate::components::orchestrator_run::OrchestratorRunRow;
 use crate::components::overlay::Overlay;
 
 const SCROLLER_ID: &str = "chat-scroller";
@@ -38,6 +39,13 @@ pub fn ChatPane(
                 .messages
                 .last()
                 .map(|view| (view.msg.content.len(), view.msg.thinking.len()));
+            // Orchestrator runs render inline too: a new step or merged
+            // output re-pins the scroller like a new message would.
+            let _runs: usize = state
+                .sectioned_runs
+                .iter()
+                .map(|run| run.sections.len() + run.merged_output.len())
+                .sum();
             state.scroll_target.clone().map(|(session, id)| {
                 let active = state.active_session_id.as_deref() == Some(session.as_str());
                 let found = state.messages.iter().any(|view| view.msg.id == id);
@@ -76,30 +84,7 @@ pub fn ChatPane(
         || state.harnesses.values().any(|info| info.accepts_turns());
     let session_id = state.active_session_id.clone().unwrap_or_default();
     let first_id = state.messages.first().map(|view| view.msg.id.clone());
-    let last_index = state.messages.len().saturating_sub(1);
-    let rows: Vec<(
-        String,
-        MessageView,
-        Option<mesa_proto::TurnCheckpointSummary>,
-        bool,
-    )> = state
-        .messages
-        .iter()
-        .enumerate()
-        .map(|(index, view)| {
-            let checkpoint = state
-                .checkpoints
-                .iter()
-                .find(|row| row.message_id == view.msg.id)
-                .cloned();
-            (
-                view.msg.id.clone(),
-                view.clone(),
-                checkpoint,
-                index == last_index,
-            )
-        })
-        .collect();
+    let rows = chat_items(&state);
     drop(state);
 
     rsx! {
@@ -123,8 +108,8 @@ pub fn ChatPane(
                 if rows.is_empty() {
                     {empty_state(keyed, overlay)}
                 } else {
-                    for (id, view, checkpoint, is_last) in rows {
-                        MessageRow { key: "{id}", app, stream, view, overlay, checkpoint, is_last }
+                    for (id, item) in rows.into_iter().map(|item| (item.key(), item)) {
+                        ChatItemRow { key: "{id}", app, stream, item, overlay }
                     }
                 }
             }
@@ -136,6 +121,98 @@ pub fn ChatPane(
             onclick: move |_| bridge::scroll_chat_to_bottom(SCROLLER_ID),
             "↓",
         }
+    }
+}
+
+/// One row of the chat column: a persisted message or an inline
+/// Orchestrator run (whose steps never become chat messages).
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ChatItem {
+    Message {
+        view: Box<MessageView>,
+        checkpoint: Option<TurnCheckpointSummary>,
+        is_last: bool,
+    },
+    Run(SectionedRunSummary),
+}
+
+impl ChatItem {
+    /// Stable Dioxus key; run ids and message ids never collide.
+    fn key(&self) -> String {
+        match self {
+            Self::Message { view, .. } => view.msg.id.clone(),
+            Self::Run(run) => format!("run-{}", run.id),
+        }
+    }
+
+    fn created_at_ms(&self) -> u64 {
+        match self {
+            Self::Message { view, .. } => view.msg.created_at_ms,
+            Self::Run(run) => run.created_at_ms,
+        }
+    }
+}
+
+/// Messages of the active session interleaved by time with its
+/// Orchestrator runs. While older message pages are still unloaded, runs
+/// older than the first loaded message are held back so they never
+/// float above the history gap.
+fn chat_items(state: &AppModel) -> Vec<ChatItem> {
+    let active = state.active_session_id.as_deref().unwrap_or_default();
+    let floor = if state.has_more {
+        state.messages.first().map_or(0, |view| view.msg.created_at_ms)
+    } else {
+        0
+    };
+    let mut items: Vec<ChatItem> = state
+        .messages
+        .iter()
+        .map(|view| ChatItem::Message {
+            view: Box::new(view.clone()),
+            checkpoint: state
+                .checkpoints
+                .iter()
+                .find(|row| row.message_id == view.msg.id)
+                .cloned(),
+            is_last: false,
+        })
+        .collect();
+    items.extend(
+        state
+            .sectioned_runs
+            .iter()
+            .filter(|run| !active.is_empty() && run.session_id == active)
+            .filter(|run| run.created_at_ms >= floor)
+            .cloned()
+            .map(ChatItem::Run),
+    );
+    // Stable sort: equal timestamps keep messages before runs.
+    items.sort_by_key(ChatItem::created_at_ms);
+    if let Some(ChatItem::Message { is_last, .. }) = items.last_mut() {
+        *is_last = true;
+    }
+    items
+}
+
+/// Dispatch one chat item to its row component.
+#[component]
+fn ChatItemRow(
+    app: Signal<AppModel>,
+    stream: Signal<ActiveStreamState>,
+    item: ChatItem,
+    overlay: Signal<Overlay>,
+) -> Element {
+    match item {
+        ChatItem::Message {
+            view,
+            checkpoint,
+            is_last,
+        } => rsx! {
+            MessageRow { app, stream, view: *view, overlay, checkpoint, is_last }
+        },
+        ChatItem::Run(run) => rsx! {
+            OrchestratorRunRow { run, stream, overlay }
+        },
     }
 }
 
@@ -155,5 +232,92 @@ fn empty_state(keyed: bool, mut overlay: Signal<Overlay>) -> Element {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use mesa_proto::{ChatMessage, MessageRole, MessageStatus, SectionedRunSummary};
+
+    use super::{chat_items, ChatItem};
+    use crate::app_model::{AppModel, MessageView};
+    use crate::chat::StreamingDoc;
+
+    fn view(id: &str, at: u64) -> MessageView {
+        MessageView {
+            msg: ChatMessage {
+                id: id.to_owned(),
+                session_id: "s1".to_owned(),
+                role: MessageRole::User,
+                content: "hi".to_owned(),
+                thinking: String::new(),
+                status: MessageStatus::Complete,
+                error_text: None,
+                input_tokens: None,
+                output_tokens: None,
+                created_at_ms: at,
+                attachment_names: Vec::new(),
+                tool_trace: Vec::new(),
+                cached_input_tokens: 0,
+                thinking_tokens: 0,
+                vision_images: 0,
+                usage_cost_micro_usd: 0,
+                usage_billing: String::new(),
+            },
+            doc: StreamingDoc::default(),
+            tool_capped: false,
+            tool_marks: Vec::new(),
+        }
+    }
+
+    fn run(id: &str, session: &str, at: u64) -> SectionedRunSummary {
+        SectionedRunSummary {
+            id: id.to_owned(),
+            session_id: session.to_owned(),
+            prompt: "do it".to_owned(),
+            created_at_ms: at,
+            ..SectionedRunSummary::default()
+        }
+    }
+
+    #[test]
+    fn runs_interleave_by_time_for_the_active_session_only() {
+        let model = AppModel {
+            active_session_id: Some("s1".to_owned()),
+            messages: vec![view("m1", 10), view("m2", 30)],
+            sectioned_runs: vec![run("r1", "s1", 20), run("r2", "other", 25)],
+            ..AppModel::default()
+        };
+        let keys: Vec<String> = chat_items(&model).iter().map(ChatItem::key).collect();
+        assert_eq!(keys, ["m1", "run-r1", "m2"]);
+    }
+
+    #[test]
+    fn last_flag_only_on_a_trailing_message() {
+        let model = AppModel {
+            active_session_id: Some("s1".to_owned()),
+            messages: vec![view("m1", 10)],
+            sectioned_runs: vec![run("r1", "s1", 20)],
+            ..AppModel::default()
+        };
+        let items = chat_items(&model);
+        assert!(matches!(
+            items.first(),
+            Some(ChatItem::Message { is_last: false, .. })
+        ));
+        assert!(matches!(items.last(), Some(ChatItem::Run(_))));
+    }
+
+    #[test]
+    fn runs_before_an_unloaded_page_are_held_back() {
+        let model = AppModel {
+            active_session_id: Some("s1".to_owned()),
+            messages: vec![view("m5", 50)],
+            sectioned_runs: vec![run("old", "s1", 5), run("new", "s1", 60)],
+            has_more: true,
+            ..AppModel::default()
+        };
+        let keys: Vec<String> = chat_items(&model).iter().map(ChatItem::key).collect();
+        assert_eq!(keys, ["m5", "run-new"]);
     }
 }

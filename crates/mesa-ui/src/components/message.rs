@@ -449,7 +449,7 @@ fn assistant_content(view: &MessageView, mut overlay: Signal<Overlay>, is_last: 
 }
 
 /// Render the live tail: escaped prose plus a fenced block with a copy button.
-fn render_tail(tail: TailView) -> Element {
+pub(crate) fn render_tail(tail: TailView) -> Element {
     let TailView {
         prose_html,
         open_fence,

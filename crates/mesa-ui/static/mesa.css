@@ -2311,6 +2311,74 @@ pre > code {
   border-color: var(--danger);
 }
 
+/* Orchestrator runs inline in the chat (components/orchestrator_run.rs). */
+.orch-run {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.orch-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.orch-badge {
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: var(--accent-muted);
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.orch-step {
+  min-width: 0;
+  max-width: 100%;
+  border-left: 2px solid var(--line);
+  padding-left: 10px;
+}
+
+.orch-step > summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  list-style: none;
+  padding: 4px 0;
+}
+
+.orch-step > summary::-webkit-details-marker {
+  display: none;
+}
+
+.orch-step[open] {
+  border-left-color: var(--accent-muted);
+}
+
+.orch-step .section-title {
+  color: var(--text);
+  font-size: 13px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.orch-merged {
+  border-top: 1px solid var(--line);
+  padding-top: 8px;
+}
+
+.orch-run .msg-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
 /* Orchestrator runs: bounded per-step output and merged result. */
 .section-sheet,
 .section-run-head,

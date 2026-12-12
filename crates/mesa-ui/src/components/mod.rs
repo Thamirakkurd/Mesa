@@ -18,6 +18,7 @@ pub mod mcp_sheet;
 pub mod message;
 pub mod mod_menu;
 pub mod new_project_sheet;
+pub mod orchestrator_run;
 pub mod overlay;
 pub mod preview_sheet;
 pub mod section_sheet;
