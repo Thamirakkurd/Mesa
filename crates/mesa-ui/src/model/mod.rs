@@ -34,7 +34,9 @@ mod selection;
 mod table;
 mod usage;
 pub use table::{parse_seat_value, seat_value};
-pub use usage::{compact_tokens, usage_bucket_line, usage_footer_text};
+#[cfg(test)]
+use usage::compact_tokens;
+pub use usage::{usage_bucket_line, usage_footer_text};
 
 #[cfg(test)]
 mod tests;
