@@ -11,7 +11,7 @@ use mesa_proto::{AppearanceMode, ClientBody, ProviderInfo, QuotaSettings};
 use crate::bridge;
 use crate::model::AppModel;
 use crate::ui::kit::icons::{Icon, IconName};
-use crate::ui::kit::parts::{FieldLabel, Group, Row};
+use crate::ui::kit::parts::{FieldLabel, Group, Row, RowTone};
 use crate::ui::kit::ListRow;
 use crate::ui::menu::harness::HarnessCard;
 use crate::ui::menu::local_llm_card::LocalLlmCard;
@@ -58,6 +58,7 @@ fn ApprovalsPanel(mut app: Signal<AppModel>) -> Element {
             Row {
                 label: "Reset session approvals".to_owned(),
                 sub: "Ask again before each action that was allowed for this session".to_owned(),
+                tone: RowTone::Danger,
                 on_tap: move |_| app.write().reset_session_approvals(),
             }
         }

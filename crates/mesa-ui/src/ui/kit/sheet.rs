@@ -14,8 +14,6 @@ use crate::ui::kit::icons::{Icon, IconName};
 pub enum SheetSize {
     /// Fits its content, up to 92% of the viewport.
     Auto,
-    /// Fills 92% of the viewport (long editors).
-    Full,
 }
 
 /// A bottom sheet that closes only; the common case.
@@ -45,7 +43,6 @@ pub fn SheetFrame(
 ) -> Element {
     let class = match size {
         SheetSize::Auto => "sheet",
-        SheetSize::Full => "sheet full",
     };
     rsx! {
         div {
