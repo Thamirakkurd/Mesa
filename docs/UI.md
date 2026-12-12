@@ -64,8 +64,19 @@ with Send to chat and Build with Orchestrator.
   each project card. Same seed, same picture.
 - **Colour cards.** `--card-sage/-clay/-sand` (+ `-fg`) back run cards, seat
   cards and project cards; the tone repeats sage, clay, sand.
-- **Motion.** Sheets slide, seat cards are dealt in, press scales, and
+- **Motion.** One paper motion everywhere: a surface slides in with a
+  slight turn that settles flat, and the page under a sheet sinks
+  (`.app.covered`). Tabs slide from the side of the tab they left, Menu
+  pages from the right, pop-ups drop from their button. Closing replays the
+  reverse on a short-lived copy made by the paper exit block in
+  `mesa-bridge.js`. Only transform and opacity animate;
   `prefers-reduced-motion` turns it all off.
+- **Feature icons.** `PaperIcon`: `Paper::Tile` (glyph on a small paper tile
+  over a second sheet) in the tab bar, `Paper::Offset` (ink glyph over a
+  sage copy) in headers and rows.
+- **Back.** Android Back closes layers, pops Menu pages and Files folders,
+  then returns to the previous tab (`Nav::history`), then leaves an open
+  chat for the new-chat home.
 - **Icon.** Adaptive icon in `res/mipmap-anydpi-v26` (sage strip plus paper
   strip with a hard offset shadow); Android 12+ gets the animated splash in
   `res/values-v31`.
