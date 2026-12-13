@@ -59,13 +59,19 @@ pub fn extract_dioxus_version(cargo_toml: &str) -> Option<Option<String>> {
         if trimmed.starts_with('#') {
             continue;
         }
-        let rest = trimmed
+        let Some(rest) = trimmed
             .strip_prefix("dioxus")
-            .filter(|r| r.starts_with([' ', '\t', '=', '.']))?;
+            .filter(|r| r.starts_with([' ', '\t', '=', '.']))
+        else {
+            continue;
+        };
         if rest.starts_with('.') {
             continue;
         }
-        let eq = rest.split_once('=')?.1.trim();
+        let Some((_, rhs)) = rest.split_once('=') else {
+            continue;
+        };
+        let eq = rhs.trim();
         if let Some(v) = quoted_value(eq) {
             return Some(Some(v));
         }
@@ -150,10 +156,15 @@ fn detect_kotlin_views(files: &[(&str, &str)]) -> Option<DetectionResult> {
 fn extract_compile_sdk(gradle: &str) -> Option<String> {
     for line in gradle.lines() {
         let trimmed = line.trim();
-        if let Some(rest) = trimmed
-            .strip_prefix("compileSdk")
-            .or_else(|| trimmed.strip_prefix("compileSdkVersion"))
-        {
+        let after = trimmed
+            .find("compileSdkVersion")
+            .map(|i| &trimmed[i + "compileSdkVersion".len()..])
+            .or_else(|| {
+                trimmed
+                    .find("compileSdk")
+                    .map(|i| &trimmed[i + "compileSdk".len()..])
+            });
+        if let Some(rest) = after {
             let digits: String = rest
                 .trim_start_matches([' ', '=', '('])
                 .chars()
