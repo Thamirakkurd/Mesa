@@ -528,7 +528,7 @@ enum PumpTurnError {
 /// first text chunk only (see `separator_for`).
 async fn pump_turn(
     message_id: &str,
-    adapter: &dyn crate::provider::ChatAdapter,
+    adapter: &dyn crate::provider::ProviderAdapter,
     response: reqwest::Response,
     token: &CancellationToken,
     events: &mpsc::UnboundedSender<GenEvent>,
