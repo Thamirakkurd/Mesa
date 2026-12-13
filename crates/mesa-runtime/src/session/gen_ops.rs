@@ -296,6 +296,13 @@ impl Session {
             .filter(|m| m.status != MessageStatus::Streaming)
             .flat_map(expand_history_message);
         let mut turns = normalize_turns(turns.collect());
+        // Include recent Orchestrator runs in this session so switching from
+        // Orchestrator back to Single API mode retains full context.
+        let runs = self.load_session_runs(session_id).await;
+        let run_handoff = super::harness_gen_ops::format_chat_handoff(&[], &runs, None, None);
+        if !run_handoff.is_empty() {
+            turns.insert(0, ChatTurn::new(MessageRole::System, run_handoff));
+        }
         // Explicitly invoked `/<slug>` skills are injected only into the final
         // user turn of a native API request, never into CLI harness prompts.
         if let Some(last) = turns

@@ -835,10 +835,13 @@
 (function paperExit() {
   'use strict';
   var SEL = '.sheet, .scrim, .popover, .pop-scrim, .action-sheet';
-  var LIFE_MS = 560;
+  var LIFE_MS = 220;
   function ghost(node) {
     if (!(node instanceof Element) || node.classList.contains('leaving')) { return; }
     var copy = node.cloneNode(true);
+    copy.style.animation = '';
+    copy.style.transition = '';
+    copy.style.transform = '';
     copy.classList.add('leaving');
     copy.setAttribute('aria-hidden', 'true');
     copy.style.pointerEvents = 'none';
@@ -860,31 +863,16 @@
   if (document.body) { start(); } else { document.addEventListener('DOMContentLoaded', start); }
 }());
 
-// Touch: a haptic tick and a soft colour wash where the finger lands.
+// Touch haptics helper (avoid appending/removing DOM wash spans on every tap,
+// which triggers MutationObserver and style recalculations during scrolling).
 (function paperTouch() {
   'use strict';
-  var TINTS = ['#D5E3CB', '#F3D5C8', '#F7E3A6', '#CFE0EB'];
-  var next = 0;
   function haptic(kind) {
     try {
       if (window.MesaHaptics) { window.MesaHaptics.tick(kind || 'tap'); }
     } catch (ignored) { /* the host may not expose haptics */ }
   }
   if (window.mesaBridge) { window.mesaBridge.haptic = haptic; }
-  function wash(x, y) {
-    var dot = document.createElement('span');
-    dot.className = 'touch-wash';
-    dot.style.left = x + 'px';
-    dot.style.top = y + 'px';
-    dot.style.setProperty('--wash', TINTS[next % TINTS.length]);
-    next += 1;
-    document.body.appendChild(dot);
-    setTimeout(function () { dot.remove(); }, 600);
-  }
-  document.addEventListener('pointerdown', function (event) {
-    if (document.documentElement.dataset.motion === 'reduced') { return; }
-    wash(event.clientX, event.clientY);
-  }, { capture: true, passive: true });
 }());
 
 /* ---- Phase 53: swipe the page sideways to switch tabs ------------------------ */

@@ -137,7 +137,7 @@ impl Session {
 
     /// Recent Orchestrator runs of one session (empty on a read failure, so
     /// a switch still lands in the conversation).
-    async fn load_session_runs(&self, session_id: &str) -> Vec<SectionedRunSummary> {
+    pub(super) async fn load_session_runs(&self, session_id: &str) -> Vec<SectionedRunSummary> {
         let (reply, receiver) = oneshot::channel();
         self.conv(ConvCmd::LoadSessionRuns {
             session_id: session_id.to_owned(),

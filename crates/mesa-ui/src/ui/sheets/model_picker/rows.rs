@@ -18,8 +18,18 @@ pub struct PickRow {
 /// One provider or harness with its model rows.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PickGroup {
+    pub provider_id: String,
     pub label: String,
     pub rows: Vec<PickRow>,
+}
+
+/// Compact model-count label (`1 model`, `8 models`).
+pub fn model_count_label(count: usize) -> String {
+    if count == 1 {
+        "1 model".to_owned()
+    } else {
+        format!("{count} models")
+    }
 }
 
 fn flat_rows(models: &[String], provider_id: &str, selection: &ModelSelection) -> Vec<PickRow> {
@@ -99,57 +109,23 @@ pub fn pick_groups(app: &AppModel) -> Vec<PickGroup> {
                 Some(tag) => format!("{} ({tag})", group.label),
                 None => group.label.clone(),
             };
-            PickGroup { label, rows }
+            PickGroup {
+                provider_id: group.provider_id,
+                label,
+                rows,
+            }
         })
         .collect()
 }
 
-/// At most `limit` rows across all groups, the selected one first, each
-/// row's sub-line falling back to the name of its provider.
-pub fn short_list(groups: Vec<PickGroup>, limit: usize) -> Vec<PickRow> {
-    let mut flat = Vec::new();
-    for group in groups {
-        for mut row in group.rows {
-            if row.sub.is_empty() {
-                row.sub = group.label.clone();
-            }
-            flat.push(row);
-        }
-    }
-    // Stable: the selected row moves to the front, the rest keep their order.
-    flat.sort_by_key(|row| !row.selected);
-    flat.truncate(limit);
-    flat
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{short_list, PickGroup, PickRow};
-
-    fn row(slug: &str, selected: bool) -> PickRow {
-        PickRow {
-            provider: "p".to_owned(),
-            slug: slug.to_owned(),
-            label: slug.to_owned(),
-            sub: String::new(),
-            selected,
-        }
-    }
+    use super::model_count_label;
 
     #[test]
-    fn short_list_puts_the_selected_row_first_and_caps_the_list() {
-        let groups = vec![PickGroup {
-            label: "Anthropic".to_owned(),
-            rows: vec![
-                row("a", false),
-                row("b", false),
-                row("c", true),
-                row("d", false),
-            ],
-        }];
-        let list = short_list(groups, 3);
-        let slugs: Vec<&str> = list.iter().map(|row| row.slug.as_str()).collect();
-        assert_eq!(slugs, ["c", "a", "b"]);
-        assert!(list.iter().all(|row| row.sub == "Anthropic"));
+    fn model_count_label_pluralizes_cleanly() {
+        assert_eq!(model_count_label(0), "0 models");
+        assert_eq!(model_count_label(1), "1 model");
+        assert_eq!(model_count_label(8), "8 models");
     }
 }

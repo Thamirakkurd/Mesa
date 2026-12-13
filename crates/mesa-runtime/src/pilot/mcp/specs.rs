@@ -160,7 +160,7 @@ pub(super) fn vision_tool_specs() -> Vec<ToolSpec> {
         ),
         tool(
             "capture_burst",
-            "Record the screen for duration_sec at fps (0.5..=4.0), optionally firing \
+            "Record the screen for duration_sec at fps (0.5..=24.0), optionally firing \
              a trigger_action ~150ms in, and attach the result as timestamped 2x2 JPEG \
              contact sheets (layout=grid, default) or individual frames \
              (layout=individual). Near-identical static frames are deduplicated and \
@@ -175,8 +175,8 @@ pub(super) fn vision_tool_specs() -> Vec<ToolSpec> {
                 "fps": {
                     "type": "number",
                     "minimum": 0.5,
-                    "maximum": 4.0,
-                    "description": "Frames per second (default 2.0, clamped 0.5..=4.0).",
+                    "maximum": 24.0,
+                    "description": "Frames per second (default 2.0, clamped 0.5..=24.0).",
                 },
                 "layout": {
                     "type": "string",

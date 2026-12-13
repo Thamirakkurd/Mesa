@@ -173,8 +173,8 @@ class MesaService : Service() {
                 pilotNotifier.clear()
                 PilotOverlay.hide(this)
             }
-            "pilot_overlay_hide" -> PilotOverlay.hide(this)
-            "pilot_overlay_show" -> PilotOverlay.showIfEnabled(this)
+            "pilot_overlay_hide" -> PilotOverlay.suppressForCapture(this)
+            "pilot_overlay_show" -> PilotOverlay.resumeAfterCapture(this)
             "pilot_overlay" -> onPilotOverlayToggle(payload)
             // Full Device Self-Test Keystore probe: handled here (like
             // notify) so it survives a destroyed Activity; the crypto runs

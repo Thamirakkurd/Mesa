@@ -145,6 +145,7 @@ impl Shared {
 
     /// Install (or replace) the shell launcher used by Spike 2 sessions.
     pub fn set_launcher(&self, launcher: ShellLauncher) {
+        self.pilot.set_guest_launcher(launcher.clone());
         *self.launcher.lock().unwrap_or_else(PoisonError::into_inner) = Some(launcher);
     }
 
@@ -172,6 +173,7 @@ impl Shared {
                 ShellLauncher::Proot { rootfs, .. } => {
                     log::info!("activating Ubuntu guest at {}", ubuntu.display());
                     *rootfs = ubuntu;
+                    self.pilot.set_guest_launcher(launcher.clone());
                     true
                 }
                 ShellLauncher::Direct { .. } => false,

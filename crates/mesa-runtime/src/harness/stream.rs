@@ -278,13 +278,19 @@ impl AgyParser {
 }
 
 /// Human-readable label for an `agy` tool/action step: prefers `tool_name`
-/// (+ short `tool_info`) over the raw `step_type`.
+/// (+ short `tool_info`, extracting readable fields from JSON objects) over
+/// the raw `step_type`.
 fn agy_step_label(step: &Value, fallback: &str) -> String {
     let Some(name) = string(step, "tool_name") else {
         return fallback.to_owned();
     };
     let info = match step.get("tool_info") {
         Some(Value::String(text)) => text.trim().to_owned(),
+        Some(Value::Object(map)) => ["toolSummary", "ToolName", "path", "Path", "command", "name"]
+            .iter()
+            .find_map(|key| map.get(*key).and_then(Value::as_str))
+            .map(|text| text.trim().to_owned())
+            .unwrap_or_default(),
         Some(Value::Null) | None => String::new(),
         Some(other) => other.to_string(),
     };

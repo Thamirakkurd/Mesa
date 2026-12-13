@@ -1,23 +1,34 @@
-//! Unified `+ New project` sheet: quick, template, ZIP, clone URL, GitHub.
+//! Unified `+ New project` sheet: compact menu matching the five creation
+//! paths (Quick project, New project, Import ZIP, Clone Git URL, GitHub).
 
 use dioxus::prelude::*;
 use mesa_proto::{ClientBody, GitHubDeviceFlow, GitHubRepo};
 
 use crate::bridge;
 use crate::model::AppModel;
+use crate::ui::kit::parts::{Group, Row, RowEnd};
 use crate::ui::kit::sheet::Sheet;
 use crate::ui::shell::nav::View;
 use crate::ui::shell::overlay::Overlay;
 
 const TEMPLATES: [&str; 4] = ["Blank", "Rust", "Android", "Web"];
 
-/// The five creation paths, with the GitHub connect/clone flow at the foot.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NewProjectPage {
+    Menu,
+    Template,
+    CloneUrl,
+    GitHub,
+}
+
+/// The five creation paths: clean list first, tapping opens the chosen form.
 #[component]
 pub fn NewProjectSheet(
     app: Signal<AppModel>,
     mut overlay: Signal<Overlay>,
     mut view: Signal<View>,
 ) -> Element {
+    let mut page = use_signal(|| NewProjectPage::Menu);
     let name = use_signal(String::new);
     let template = use_signal(|| "Blank".to_owned());
     let url = use_signal(String::new);
@@ -34,50 +45,110 @@ pub fn NewProjectSheet(
             snapshot.github_device_flow_available,
         )
     };
+    let current = page();
+    let title = match current {
+        NewProjectPage::Menu | NewProjectPage::Template => "New project",
+        NewProjectPage::CloneUrl => "Clone Git URL",
+        NewProjectPage::GitHub => "GitHub",
+    };
+    let gh_badge = if connected && !username.is_empty() {
+        format!("@{username}")
+    } else {
+        String::new()
+    };
 
     rsx! {
         Sheet {
-            title: "+ New project".to_owned(),
-            on_close: move |_| overlay.set(Overlay::None),
-            div { class: "menu-group",
-                div { class: "menu-group-title", "Quick" }
-                button {
-                    class: "btn primary",
-                    r#type: "button",
-                    onclick: move |_| {
+            title: title.to_owned(),
+            on_close: move |_| {
+                if page() == NewProjectPage::Menu {
+                    overlay.set(Overlay::None);
+                } else {
+                    page.set(NewProjectPage::Menu);
+                }
+            },
+            match current {
+                NewProjectPage::Menu => rsx! {
+                    NewProjectMenu { page, overlay, view, connected, gh_badge }
+                },
+                NewProjectPage::Template => rsx! {
+                    TemplateSection { name, template, overlay, view }
+                },
+                NewProjectPage::CloneUrl => rsx! {
+                    CloneUrlSection { url, overlay, view }
+                },
+                NewProjectPage::GitHub => rsx! {
+                    GitHubSection {
+                        overlay,
+                        view,
+                        connected,
+                        username,
+                        repos,
+                        error: github_error,
+                        device_flow,
+                        device_flow_available: flow_available,
+                        search,
+                        pat,
+                    }
+                },
+            }
+        }
+    }
+}
+
+#[component]
+fn NewProjectMenu(
+    mut page: Signal<NewProjectPage>,
+    mut overlay: Signal<Overlay>,
+    mut view: Signal<View>,
+    connected: bool,
+    gh_badge: String,
+) -> Element {
+    rsx! {
+        div { class: "kit-page",
+            Group {
+                Row {
+                    label: "Quick project".to_owned(),
+                    sub: "Start a scratch workspace".to_owned(),
+                    end: RowEnd::Chevron,
+                    on_tap: move |_| {
                         bridge::send_body(ClientBody::CreateQuickProject);
                         close_to_chat(&mut overlay, &mut view);
                     },
-                    "Quick project"
                 }
-                p { class: "menu-note", "A fresh /workspace folder, opened in Chat in one tap." }
-            }
-            TemplateSection { name, template, overlay, view }
-            div { class: "menu-group",
-                div { class: "menu-group-title", "Import ZIP" }
-                button {
-                    class: "btn ghost",
-                    r#type: "button",
-                    onclick: move |_| {
+                Row {
+                    label: "New project".to_owned(),
+                    sub: "Blank or starter template".to_owned(),
+                    end: RowEnd::Chevron,
+                    on_tap: move |_| page.set(NewProjectPage::Template),
+                }
+                Row {
+                    label: "Import ZIP".to_owned(),
+                    sub: "Extract a local archive".to_owned(),
+                    end: RowEnd::Chevron,
+                    on_tap: move |_| {
                         bridge::send_body(ClientBody::ImportProjectZip);
                         overlay.set(Overlay::None);
                     },
-                    "Import ZIP…"
                 }
-                p { class: "menu-note", "Extracted in Rust with zip-slip protection." }
-            }
-            CloneUrlSection { url, overlay, view }
-            GitHubSection {
-                overlay,
-                view,
-                connected,
-                username,
-                repos,
-                error: github_error,
-                device_flow,
-                device_flow_available: flow_available,
-                search,
-                pat,
+                Row {
+                    label: "Clone Git URL".to_owned(),
+                    sub: "Clone a public HTTPS repository".to_owned(),
+                    end: RowEnd::Chevron,
+                    on_tap: move |_| page.set(NewProjectPage::CloneUrl),
+                }
+                Row {
+                    label: "GitHub".to_owned(),
+                    sub: "Browse public and private repos".to_owned(),
+                    value: gh_badge,
+                    end: RowEnd::Chevron,
+                    on_tap: move |_| {
+                        if connected {
+                            bridge::send_body(ClientBody::ListGitHubRepos);
+                        }
+                        page.set(NewProjectPage::GitHub);
+                    },
+                }
             }
         }
     }

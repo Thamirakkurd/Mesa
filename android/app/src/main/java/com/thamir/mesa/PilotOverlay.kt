@@ -32,6 +32,9 @@ object PilotOverlay {
     @Volatile
     private var lastStep: String = ""
 
+    @Volatile
+    private var suppressed: Boolean = false
+
     private val mainHandler = Handler(Looper.getMainLooper())
     private var windowManager: WindowManager? = null
     private var pill: LinearLayout? = null
@@ -58,14 +61,27 @@ object PilotOverlay {
         if (step != null) {
             lastStep = step
         }
-        if (!enabled || !Settings.canDrawOverlays(context)) {
+        if (!enabled || suppressed || !Settings.canDrawOverlays(context)) {
             return
         }
         postToMain { showOnMain(context) }
     }
 
+    /** Hide the pill and keep it suppressed until [resumeAfterCapture] runs. */
+    fun suppressForCapture(context: Context) {
+        suppressed = true
+        postToMain { hideOnMain(context) }
+    }
+
+    /** Lift capture suppression and restore the pill if still enabled. */
+    fun resumeAfterCapture(context: Context) {
+        suppressed = false
+        showIfEnabled(context)
+    }
+
     /** Remove the pill if it is up; safe to call from any thread. */
     fun hide(context: Context) {
+        suppressed = false
         postToMain { hideOnMain(context) }
     }
 
@@ -78,7 +94,7 @@ object PilotOverlay {
     }
 
     private fun showOnMain(context: Context) {
-        if (!enabled || !Settings.canDrawOverlays(context)) {
+        if (!enabled || suppressed || !Settings.canDrawOverlays(context)) {
             return
         }
         try {

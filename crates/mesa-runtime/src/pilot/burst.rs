@@ -34,7 +34,7 @@ use crate::provider::tools::{run_guest, ToolWorkspace};
 /// Slowest accepted burst frame rate.
 pub const MIN_FPS: f32 = 0.5;
 /// Fastest accepted burst frame rate.
-pub const MAX_FPS: f32 = 4.0;
+pub const MAX_FPS: f32 = 24.0;
 /// Frame rate used when the caller does not specify one.
 pub const DEFAULT_FPS: f32 = 2.0;
 /// Shortest accepted burst duration in seconds.
@@ -89,7 +89,7 @@ pub struct BurstResult {
     pub images: Vec<(String, String)>,
 }
 
-/// Clamp a frame rate into `0.5..=4.0` (NaN falls back to the default).
+/// Clamp a frame rate into `0.5..=24.0` (NaN falls back to the default).
 pub fn clamp_fps(fps: f32) -> f32 {
     if fps.is_nan() {
         return DEFAULT_FPS;
@@ -121,7 +121,7 @@ pub fn fallback_trigger_index(total_frames: usize) -> Option<usize> {
 pub fn frame_timestamps(fps: f32, duration_sec: f32) -> Vec<f32> {
     let fps = clamp_fps(fps);
     let duration = clamp_duration(duration_sec);
-    let count = ((duration * fps).ceil() as usize).clamp(1, 64);
+    let count = ((duration * fps).ceil() as usize).clamp(1, 144);
     (0..count).map(|index| index as f32 / fps).collect()
 }
 
@@ -584,6 +584,13 @@ async fn recorded_frames(
     size: (u32, u32),
     trigger: &[String],
 ) -> Result<Vec<BurstFrame>, String> {
+    // Check for the guest ffmpeg workspace before recording so we never fire
+    // `trigger_action` here and then fire it a second time in the screencap
+    // fallback. Over the loopback MCP bridge, `workspace` is `None`, so fall
+    // back to the daemon's live PRoot launcher mirrored onto `PilotService`.
+    let Some(workspace) = workspace.cloned().or_else(|| service.guest_workspace()) else {
+        return Err("guest ffmpeg extraction unavailable (no workspace)".to_owned());
+    };
     let marker = new_marker();
     let tmp = format!("/data/local/tmp/mesa_pilot_{marker}.mp4");
     let record = record_video(service, call, params, size, trigger, &tmp).await?;
@@ -606,11 +613,7 @@ async fn recorded_frames(
     if mp4.is_empty() {
         return Err("screenrecord produced no video data".to_owned());
     }
-    let Some(workspace) = workspace else {
-        return Err("guest ffmpeg extraction unavailable (no workspace)".to_owned());
-    };
     let data_dir = service.data_dir().to_path_buf();
-    let workspace = workspace.clone();
     let width = size.0;
     let params = params.clone();
     let joined = tokio::task::spawn_blocking(move || {
@@ -843,8 +846,9 @@ mod tests {
         assert_eq!(clamp_fps(0.49), 0.5);
         assert_eq!(clamp_fps(0.5), 0.5);
         assert_eq!(clamp_fps(4.0), 4.0);
-        assert_eq!(clamp_fps(4.01), 4.0);
-        assert_eq!(clamp_fps(f32::INFINITY), 4.0);
+        assert_eq!(clamp_fps(24.0), 24.0);
+        assert_eq!(clamp_fps(24.01), 24.0);
+        assert_eq!(clamp_fps(f32::INFINITY), 24.0);
         assert_eq!(clamp_fps(f32::NAN), 2.0);
         assert_eq!(clamp_duration(0.0), 0.5);
         assert_eq!(clamp_duration(0.5), 0.5);
@@ -859,7 +863,7 @@ mod tests {
         assert_eq!(frame_timestamps(2.0, 1.5), vec![0.0, 0.5, 1.0]);
         assert_eq!(frame_timestamps(0.5, 0.5), vec![0.0]);
         // Out-of-range inputs clamp before the count is computed.
-        assert_eq!(frame_timestamps(99.0, 99.0).len(), 24);
+        assert_eq!(frame_timestamps(99.0, 99.0).len(), 144);
         assert_eq!(format_ts(0.25), "0.25s");
         assert_eq!(format_ts(5.75), "5.75s");
     }
@@ -987,7 +991,7 @@ mod tests {
         }))
         .expect("clamped");
         assert_eq!(clamped.duration_sec, 6.0);
-        assert_eq!(clamped.fps, 4.0);
+        assert_eq!(clamped.fps, 24.0);
         assert_eq!(clamped.max_width, 1440);
         assert!(!clamped.grid);
 

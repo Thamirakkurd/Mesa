@@ -436,8 +436,16 @@ impl Session {
             .get(run_id)
             .map(|run| run.prompt.clone())
             .unwrap_or_default();
+        let prior = self
+            .prior_chat_context(&context.session_id, &row.provider_id, None, None)
+            .await;
+        let task_prompt = if prior.is_empty() {
+            run_prompt
+        } else {
+            format!("{prior}\n\n[Current task]\n{run_prompt}")
+        };
         match stage_of_title(&row.title) {
-            pipeline::Stage::Plan => pipeline::planner_prompt(&run_prompt),
+            pipeline::Stage::Plan => pipeline::planner_prompt(&task_prompt),
             pipeline::Stage::Execute => {
                 let plan = self.section.runs.get(run_id).and_then(|run| {
                     run.sections
@@ -445,7 +453,7 @@ impl Session {
                         .find(|row| row.title.starts_with("Plan"))
                         .map(|row| row.output.clone())
                 });
-                pipeline::executor_prompt(&run_prompt, plan.as_deref())
+                pipeline::executor_prompt(&task_prompt, plan.as_deref())
             }
             pipeline::Stage::Fix => {
                 autofix::fix_prompt(&context.pending_issues, &context.pending_hunks)
@@ -497,7 +505,7 @@ impl Session {
                 };
                 autofix::review_prompt(&shown, &verification)
             }
-            _ => run_prompt,
+            _ => task_prompt,
         }
     }
 

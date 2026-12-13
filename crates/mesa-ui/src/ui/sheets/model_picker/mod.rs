@@ -41,11 +41,11 @@ impl Role {
 }
 
 /// Which page of the sheet is showing.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Page {
     Root,
+    Provider { provider_id: String, title: String },
     Effort,
-    AllModels,
     Pipeline,
     Role(Role),
     Seats,
@@ -53,19 +53,19 @@ pub enum Page {
 }
 
 impl Page {
-    fn title(self, mode: ComposerMode) -> &'static str {
+    fn title(&self, mode: ComposerMode) -> String {
         match self {
             Self::Root => match mode {
-                ComposerMode::Single => "Select model",
-                ComposerMode::Orchestrator => "Orchestrator",
-                ComposerMode::Table => "Table",
+                ComposerMode::Single => "Select model".to_owned(),
+                ComposerMode::Orchestrator => "Orchestrator".to_owned(),
+                ComposerMode::Table => "Table".to_owned(),
             },
-            Self::Effort => "Effort",
-            Self::AllModels => "More models",
-            Self::Pipeline => "Pipeline",
-            Self::Role(role) => role.title(),
-            Self::Seats => "Seats",
-            Self::Chair => "Chair",
+            Self::Provider { title, .. } => title.clone(),
+            Self::Effort => "Effort".to_owned(),
+            Self::Pipeline => "Pipeline".to_owned(),
+            Self::Role(role) => role.title().to_owned(),
+            Self::Seats => "Seats".to_owned(),
+            Self::Chair => "Chair".to_owned(),
         }
     }
 }
@@ -103,7 +103,7 @@ pub fn ModelPicker(mut overlay: Signal<Overlay>, mut app: Signal<AppModel>) -> E
             span { class: "sheet-edge e2" }
             div { class: "sheet-grab", div { class: "sheet-grabber" } }
             PageHead {
-                title: current.title(mode).to_owned(),
+                title: current.title(mode),
                 back: !root,
                 confirm: false,
                 on_close: move |_| {
@@ -150,8 +150,10 @@ fn body(
             ComposerMode::Orchestrator => rsx! { orchestrator::OrchestratorBody { app, page } },
             ComposerMode::Table => rsx! { table::TableBody { app, page } },
         },
+        Page::Provider { provider_id, .. } => {
+            rsx! { pages::ProviderModelsPage { app, overlay, provider_id } }
+        }
         Page::Effort => rsx! { pages::EffortPage { app } },
-        Page::AllModels => rsx! { pages::AllModelsPage { app, overlay } },
         Page::Pipeline => rsx! { pages::PipelinePage { app, page } },
         Page::Role(role) => rsx! { pages::RolePage { app, page, role } },
         Page::Seats => rsx! { pages::SeatsPage { app } },

@@ -156,6 +156,10 @@ pub struct PilotService {
     rotation_snapshot: Mutex<Option<String>>,
     /// True while a captured rotation value is pending restore.
     rotation_saved: Mutex<bool>,
+    /// Live PRoot shell launcher mirrored from `SharedState` so loopback MCP
+    /// callers (`agy`, `claude`, `dsh`) can extract `capture_burst` MP4 frames
+    /// with guest `ffmpeg` at up to 24 FPS instead of falling back to screencap.
+    guest_launcher: Mutex<Option<crate::shell::ShellLauncher>>,
 }
 
 /// [`PilotService::capture_guard`] handle: dropping it shows the
@@ -245,7 +249,31 @@ impl PilotService {
             left_mesa: Mutex::new(LeftMesaState::default()),
             rotation_snapshot: Mutex::new(None),
             rotation_saved: Mutex::new(false),
+            guest_launcher: Mutex::new(None),
         }
+    }
+
+    /// Mirror the daemon's live PRoot launcher for guest `ffmpeg` extraction.
+    pub fn set_guest_launcher(&self, launcher: crate::shell::ShellLauncher) {
+        *self
+            .guest_launcher
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(launcher);
+    }
+
+    /// Minimal workspace wrapping the live PRoot launcher for `ffmpeg` calls.
+    pub fn guest_workspace(&self) -> Option<crate::provider::tools::ToolWorkspace> {
+        let launcher = self
+            .guest_launcher
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()?;
+        Some(crate::provider::tools::ToolWorkspace {
+            workspace: self.data_dir.join("workspace"),
+            root_path: String::new(),
+            launcher: Some(launcher),
+            extra_env: Vec::new(),
+        })
     }
 
     /// Mirror the latest host lifecycle flags for error diagnostics.

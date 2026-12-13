@@ -225,7 +225,7 @@ fn build_proot_plan(
         c_arg("/sys")?,
     ];
     if let Some(host) = workspace {
-        let bind = format!("{}:/workspace", host.display());
+        let bind = scoped_workspace_bind(host, guest_cwd);
         argv.push(c_arg("-b")?);
         argv.push(c_arg(&bind)?);
     }
@@ -326,6 +326,23 @@ fn valid_env_key(key: &str) -> bool {
         && key
             .bytes()
             .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'_')
+}
+
+/// Bind-mount only the active project folder (`/workspace/<project>`) when
+/// `guest_cwd` names one existing project directory, so a project chat cannot
+/// read or modify sibling projects. Hidden `.mesa-*` paths (Orchestrator
+/// worktrees) keep the full `/workspace` mount so git worktree links resolve.
+fn scoped_workspace_bind(host: &Path, guest_cwd: Option<&str>) -> String {
+    if let Some(rel) = guest_cwd.and_then(|cwd| cwd.strip_prefix("/workspace/")) {
+        let rel = rel.trim_matches('/');
+        if !rel.is_empty() && !rel.contains('/') && !rel.starts_with('.') {
+            let project_dir = host.join(rel);
+            if project_dir.is_dir() {
+                return format!("{}:/workspace/{rel}", project_dir.display());
+            }
+        }
+    }
+    format!("{}:/workspace", host.display())
 }
 
 fn c_arg(value: &str) -> io::Result<CString> {
@@ -507,6 +524,22 @@ mod tests {
         assert!(argv
             .windows(2)
             .any(|pair| pair[0] == "-w" && pair[1] == "/workspace/my-app"));
+    }
+
+    #[test]
+    fn existing_project_dir_is_scoped_so_sibling_projects_stay_hidden() {
+        let dir = tempfile::tempdir().unwrap();
+        let proj = dir.path().join("my-app");
+        fs::create_dir_all(&proj).unwrap();
+        let mut opts = options(false);
+        opts.workspace = Some(dir.path().to_path_buf());
+        opts.guest_cwd = Some("/workspace/my-app".to_owned());
+        let plan = build_exec_plan(&proot(), &opts).expect("scoped plan");
+        let argv = text(&plan.argv);
+        let expected = format!("{}:/workspace/my-app", proj.display());
+        let whole = format!("{}:/workspace", dir.path().display());
+        assert!(argv.iter().any(|arg| arg == &expected), "{argv:?}");
+        assert!(!argv.iter().any(|arg| arg == &whole));
     }
 
     #[test]

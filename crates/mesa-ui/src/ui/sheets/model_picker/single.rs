@@ -1,34 +1,57 @@
-//! Select model: a short list, Effort and More models.
+//! Select model: connected providers/CLIs with model counts, plus separate Effort.
 
 use dioxus::prelude::*;
 
 use super::pages::effort_label;
-use super::rows::{pick_groups, short_list, PickRow};
+use super::rows::{model_count_label, pick_groups, PickRow};
 use super::Page;
 use crate::model::AppModel;
-use crate::ui::kit::parts::{Group, Row, RowEnd};
+use crate::ui::kit::parts::{FieldLabel, Group, Row, RowEnd};
+use crate::ui::shell::nav::{Nav, SettingsPage};
 use crate::ui::shell::overlay::Overlay;
-
-/// Rows shown before "More models".
-const SHORT_LIST: usize = 5;
 
 #[component]
 pub fn SingleBody(
     app: Signal<AppModel>,
-    overlay: Signal<Overlay>,
+    mut overlay: Signal<Overlay>,
     mut page: Signal<Page>,
 ) -> Element {
-    let rows = short_list(pick_groups(&app.read()), SHORT_LIST);
+    let nav = use_context::<Nav>();
+    let groups = pick_groups(&app.read());
     let effort = effort_label(&app.read());
+    let active_provider = app.read().selection.provider_id.clone();
+    let active_label = app.read().selection_label();
     rsx! {
         div { class: "kit-page",
-            if rows.is_empty() {
-                p { class: "kit-note", "No model is ready yet. Add an API key under More models." }
+            if groups.is_empty() {
+                p { class: "kit-note", "No provider or CLI is connected yet. Add a key or install a CLI below." }
             } else {
-                div { class: "kit-spacer" }
+                FieldLabel { text: "Connected".to_owned() }
                 Group {
-                    for row in rows {
-                        {pick_row(app, overlay, row)}
+                    for group in groups {
+                        {
+                            let provider_id = group.provider_id.clone();
+                            let title = group.label.clone();
+                            let count = model_count_label(group.rows.len());
+                            let sub = if provider_id == active_provider {
+                                format!("Active · {active_label}")
+                            } else {
+                                String::new()
+                            };
+                            rsx! {
+                                Row {
+                                    key: "{provider_id}",
+                                    label: title.clone(),
+                                    sub,
+                                    value: count,
+                                    end: RowEnd::Chevron,
+                                    on_tap: move |_| page.set(Page::Provider {
+                                        provider_id: provider_id.clone(),
+                                        title: title.clone(),
+                                    }),
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -37,15 +60,20 @@ pub fn SingleBody(
                 if let Some(level) = effort {
                     Row {
                         label: "Effort".to_owned(),
+                        sub: active_label,
                         value: level,
                         end: RowEnd::Chevron,
                         on_tap: move |_| page.set(Page::Effort),
                     }
                 }
                 Row {
-                    label: "More models".to_owned(),
+                    label: "Manage providers".to_owned(),
+                    sub: "Add API keys or install CLIs".to_owned(),
                     end: RowEnd::Chevron,
-                    on_tap: move |_| page.set(Page::AllModels),
+                    on_tap: move |_| {
+                        overlay.set(Overlay::None);
+                        nav.open_settings(app, SettingsPage::Providers);
+                    },
                 }
             }
         }

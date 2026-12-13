@@ -10,12 +10,11 @@ use mesa_proto::{
 use super::orchestrator::{
     pipeline_label, role_options, save, set_slot, slot_value, split_role_option,
 };
-use super::rows::pick_groups;
+use super::rows::{model_count_label, pick_groups};
 use super::single::pick_row;
 use super::{Page, Role};
-use crate::model::{parse_seat_value, seat_value, AppModel};
+use crate::model::{seat_value, AppModel};
 use crate::ui::kit::parts::{EffortDots, FieldLabel, Group, GroupNote, Row, RowEnd};
-use crate::ui::shell::nav::{Nav, SettingsPage};
 use crate::ui::shell::overlay::Overlay;
 
 /// What picking one effort dot does.
@@ -150,31 +149,28 @@ pub fn EffortPage(app: Signal<AppModel>) -> Element {
     }
 }
 
-/// Every provider and harness with its models, then a way to add more.
+/// Clean base model names for one selected provider or CLI harness.
 #[component]
-pub fn AllModelsPage(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Element {
-    let nav = use_context::<Nav>();
-    let groups = pick_groups(&app.read());
+pub fn ProviderModelsPage(
+    app: Signal<AppModel>,
+    overlay: Signal<Overlay>,
+    provider_id: String,
+) -> Element {
+    let rows = pick_groups(&app.read())
+        .into_iter()
+        .find(|group| group.provider_id == provider_id)
+        .map(|group| group.rows)
+        .unwrap_or_default();
     rsx! {
         div { class: "kit-page",
-            for group in groups {
-                FieldLabel { text: group.label.clone() }
+            if rows.is_empty() {
+                p { class: "kit-note", "No models available for this provider yet." }
+            } else {
+                div { class: "kit-spacer" }
                 Group {
-                    for row in group.rows {
+                    for row in rows {
                         {pick_row(app, overlay, row)}
                     }
-                }
-            }
-            div { class: "kit-spacer" }
-            Group {
-                Row {
-                    label: "Manage providers".to_owned(),
-                    sub: "Add or remove API keys".to_owned(),
-                    end: RowEnd::Chevron,
-                    on_tap: move |_| {
-                        overlay.set(Overlay::None);
-                        nav.open_settings(app, SettingsPage::Providers);
-                    },
                 }
             }
         }
@@ -270,10 +266,10 @@ pub fn RolePage(app: Signal<AppModel>, mut page: Signal<Page>, role: Role) -> El
     }
 }
 
-/// Table seats: tap models to seat or unseat them (2 to 5).
+/// Table seats: tap clean model names grouped by connected provider (2 to 5).
 #[component]
 pub fn SeatsPage(mut app: Signal<AppModel>) -> Element {
-    let options = app.read().table_seat_options();
+    let groups = pick_groups(&app.read());
     let selected = app.read().table_seats.clone();
     let note = format!(
         "{} of {TABLE_MIN_SEATS}–{TABLE_MAX_SEATS} seats filled",
@@ -281,25 +277,30 @@ pub fn SeatsPage(mut app: Signal<AppModel>) -> Element {
     );
     rsx! {
         div { class: "kit-page",
-            if options.is_empty() {
-                p { class: "kit-note", "No usable models yet. Add a key under More models." }
+            if groups.is_empty() {
+                p { class: "kit-note", "No usable models yet. Connect a provider or CLI first." }
             }
-            div { class: "kit-spacer" }
-            Group {
-                for (value, label) in options {
-                    {
-                        let seat = parse_seat_value(&value);
-                        let on = seat.as_ref().is_some_and(|seat| selected.contains(seat));
-                        rsx! {
-                            Row {
-                                key: "{value}",
-                                label,
-                                end: if on { RowEnd::Check } else { RowEnd::None },
-                                on_tap: move |_| {
-                                    if let Some(seat) = seat.clone() {
-                                        app.write().toggle_table_seat(seat);
-                                    }
-                                },
+            for group in groups {
+                FieldLabel { text: format!("{} · {}", group.label, model_count_label(group.rows.len())) }
+                Group {
+                    for row in group.rows {
+                        {
+                            let seat = mesa_proto::TableSeatRef {
+                                provider_id: row.provider.clone(),
+                                model_id: row.slug.clone(),
+                            };
+                            let on = selected.contains(&seat);
+                            let key = format!("{}::{}", row.provider, row.slug);
+                            rsx! {
+                                Row {
+                                    key: "{key}",
+                                    label: row.label,
+                                    sub: row.sub,
+                                    end: if on { RowEnd::Check } else { RowEnd::None },
+                                    on_tap: move |_| {
+                                        app.write().toggle_table_seat(seat.clone());
+                                    },
+                                }
                             }
                         }
                     }
@@ -313,27 +314,32 @@ pub fn SeatsPage(mut app: Signal<AppModel>) -> Element {
 /// The Chair: the model that rules after the rounds.
 #[component]
 pub fn ChairPage(mut app: Signal<AppModel>, mut page: Signal<Page>) -> Element {
-    let mut options = app.read().table_seat_options();
+    let groups = pick_groups(&app.read());
     let current = seat_value(&app.read().table_chair_ref());
-    if !current.is_empty() && !options.iter().any(|(value, _)| value == &current) {
-        options.push((current.clone(), current.clone()));
-    }
     rsx! {
         div { class: "kit-page",
-            div { class: "kit-spacer" }
-            Group {
-                for (value, label) in options {
-                    {
-                        let picked = value.clone();
-                        rsx! {
-                            Row {
-                                key: "{value}",
-                                label,
-                                end: if value == current { RowEnd::Check } else { RowEnd::None },
-                                on_tap: move |_| {
-                                    app.write().table_chair = parse_seat_value(&picked);
-                                    page.set(Page::Root);
-                                },
+            for group in groups {
+                FieldLabel { text: format!("{} · {}", group.label, model_count_label(group.rows.len())) }
+                Group {
+                    for row in group.rows {
+                        {
+                            let chair = mesa_proto::TableSeatRef {
+                                provider_id: row.provider.clone(),
+                                model_id: row.slug.clone(),
+                            };
+                            let key = format!("{}::{}", row.provider, row.slug);
+                            let active = key == current;
+                            rsx! {
+                                Row {
+                                    key: "{key}",
+                                    label: row.label,
+                                    sub: row.sub,
+                                    end: if active { RowEnd::Check } else { RowEnd::None },
+                                    on_tap: move |_| {
+                                        app.write().table_chair = Some(chair.clone());
+                                        page.set(Page::Root);
+                                    },
+                                }
                             }
                         }
                     }
