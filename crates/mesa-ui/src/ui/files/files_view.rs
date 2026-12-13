@@ -12,7 +12,8 @@ use crate::format::format_size;
 use crate::model::AppModel;
 use crate::ui::files::code_view::CodeView;
 use crate::ui::kit::icons::{Icon, IconName};
-use crate::ui::kit::{Chip, ListRow};
+use crate::ui::kit::Chip;
+use crate::ui::menu::menu_home::ProjectCard;
 use crate::ui::shell::nav::{Nav, View};
 use crate::ui::shell::overlay::Overlay;
 
@@ -107,29 +108,29 @@ fn ProjectChooser(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Elemen
             if projects.is_empty() {
                 p { class: "empty-note", "Projects are folders Mesa can read, edit and run in." }
             }
-            for project in projects {
-                {
-                    let id = project.id.clone();
-                    rsx! {
-                        ListRow {
-                            key: "{project.id}",
-                            title: project.name.clone(),
-                            sub: project.root_path.clone(),
-                            trailing: String::new(),
-                            busy: false,
-                            active: false,
-                            on_tap: move |_| app.read().switch_project(&id),
-                            on_long: move |_| {},
+            div { class: "choose-cards",
+                for (index, project) in projects.into_iter().enumerate() {
+                    {
+                        let id = project.id.clone();
+                        rsx! {
+                            ProjectCard {
+                                key: "{project.id}",
+                                name: project.name.clone(),
+                                branch: project.default_branch.clone(),
+                                active: false,
+                                tone: index,
+                                on_open: move |_| app.read().switch_project(&id),
+                                on_long: move |_| {},
+                            }
                         }
                     }
                 }
-            }
-            button {
-                class: "pill-btn primary floating-pill",
-                r#type: "button",
-                onclick: move |_| overlay.set(Overlay::NewProject),
-                Icon { name: IconName::Plus, size: 16 }
-                "New project"
+                button {
+                    class: "project-card project-new",
+                    r#type: "button",
+                    onclick: move |_| overlay.set(Overlay::NewProject),
+                    span { "New project" }
+                }
             }
         }
     }
@@ -223,11 +224,6 @@ fn FileRow(entry: FileEntry, app: Signal<AppModel>) -> Element {
         _ => "file-badge other",
     };
     let is_dir = entry.is_dir;
-    let icon = if is_dir {
-        IconName::Folder
-    } else {
-        IconName::File
-    };
     let size = if is_dir {
         String::new()
     } else {
@@ -245,7 +241,6 @@ fn FileRow(entry: FileEntry, app: Signal<AppModel>) -> Element {
                     app.write().open_file(&path);
                 }
             },
-            span { class: "list-icon", Icon { name: icon, size: 20 } }
             span { class: "list-text",
                 span { class: "list-title", "{entry.name}" }
             }

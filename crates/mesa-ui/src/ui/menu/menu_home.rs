@@ -207,7 +207,6 @@ fn ProjectsGroup(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Element
             class: "project-card project-new",
             r#type: "button",
             onclick: move |_| overlay.set(Overlay::NewProject),
-            Icon { name: IconName::Plus, size: 22 }
             span { "New project" }
         }
         }
@@ -235,7 +234,7 @@ fn project_tone(index: usize) -> &'static str {
 
 /// One project as a colour card with its own pattern, branch tag and Open.
 #[component]
-fn ProjectCard(
+pub(crate) fn ProjectCard(
     name: String,
     branch: String,
     active: bool,
@@ -290,6 +289,7 @@ fn RecentsGroup(app: Signal<AppModel>) -> Element {
         if items.is_empty() {
             p { class: "empty-note", "No chats yet." }
         }
+        div { class: "kit-group recents-paper",
         for item in items {
             {
                 let session = item.session.clone();
@@ -324,6 +324,7 @@ fn RecentsGroup(app: Signal<AppModel>) -> Element {
                     }
                 }
             }
+        }
         }
         if !show_all() && total > RECENT_LIMIT {
             button {
@@ -362,6 +363,15 @@ fn ToolsGroup(overlay: Signal<Overlay>) -> Element {
 /// localStorage key for the developer switch at the end of Settings.
 const DEV_PREF: &str = "mesa.developer";
 
+/// Paper colours the Settings cards cycle through.
+const SETTINGS_TONES: [&str; 5] = [
+    "tone-sage",
+    "tone-butter",
+    "tone-sky",
+    "tone-clay",
+    "tone-lilac",
+];
+
 /// Settings list: one row per page, then the developer switch; Diagnostics
 /// shows only while that switch is on.
 #[component]
@@ -370,10 +380,11 @@ fn SettingsList(mut overlay: Signal<Overlay>) -> Element {
     let mut developer = use_signal(|| bridge::pref(DEV_PREF).as_deref() == Some("1"));
     rsx! {
         div { class: "page",
-            div { class: "group flat",
-                for page in SettingsPage::ALL {
+            for (index, page) in SettingsPage::ALL.into_iter().enumerate() {
+                div {
+                    key: "{page.title()}",
+                    class: "settings-card {SETTINGS_TONES[index % SETTINGS_TONES.len()]}",
                     ListRow {
-                        key: "{page.title()}",
                         title: page.title().to_owned(),
                         sub: page.hint().to_owned(),
                         trailing: String::new(),

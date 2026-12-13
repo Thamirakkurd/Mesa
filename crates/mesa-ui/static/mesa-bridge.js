@@ -369,12 +369,6 @@
       theme: termTheme()
     });
     state.term = term;
-    // Follow the active palette: the root's data-theme flips on Appearance.
-    try {
-      new MutationObserver(function () {
-        if (state.term) state.term.options.theme = termTheme();
-      }).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
-    } catch (ignored) { /* theme follow is best-effort */ }
     state.term.onData(function (s) {
       var mapped = ctrlMapped(s);
       if (mapped !== null) {
@@ -711,17 +705,31 @@
     } catch (ignored) { /* storage unavailable: preference is best-effort */ }
   }
 
+  // The Terminal is white paper whatever the app theme, so the palette is
+  // fixed rather than read from the page's tokens.
   function termTheme() {
-    var css = getComputedStyle(document.documentElement);
-    function token(name, fallback) {
-      var value = css.getPropertyValue(name).trim();
-      return value || fallback;
-    }
     return {
-      background: token('--bg', '#000000'),
-      foreground: token('--text', '#F3F3F1'),
-      cursor: token('--accent', '#8FA88C'),
-      selectionBackground: token('--accent-muted', 'rgba(143,168,140,0.30)')
+      background: '#FFFFFF',
+      foreground: '#1E1F1D',
+      cursor: '#4E7A43',
+      cursorAccent: '#FFFFFF',
+      selectionBackground: 'rgba(168,191,154,0.40)',
+      black: '#1E1F1D',
+      brightBlack: '#8C867A',
+      red: '#B2705A',
+      brightRed: '#C8806A',
+      green: '#4E7A43',
+      brightGreen: '#5E8E52',
+      yellow: '#A87A12',
+      brightYellow: '#C08A1E',
+      blue: '#2F6E96',
+      brightBlue: '#3F80AA',
+      magenta: '#6E58A0',
+      brightMagenta: '#8069B4',
+      cyan: '#3F7F7A',
+      brightCyan: '#4E918B',
+      white: '#C9C3B6',
+      brightWhite: '#F1ECE2'
     };
   }
 

@@ -5851,3 +5851,296 @@ button:not(.kit-row):not(.tab):active {
   color: var(--ink);
   rotate: 0.6deg;
 }
+
+/* ==== Phase 46: cards everywhere ================================================
+   Every group of rows is a paper; nothing sits as loose text on the page.
+   Tilts use the `rotate` property so they compose with the motion keyframes. */
+.kit-group,
+.group:not(.flat) {
+  border-radius: 0;
+  background: var(--sheet);
+  box-shadow: var(--lift-1);
+  overflow: hidden;
+}
+
+.kit-group > * + * {
+  border-top: 1px solid rgba(30, 31, 29, 0.08);
+}
+
+.kit-group:nth-of-type(odd):not(:has(input, textarea, select)) {
+  rotate: -0.3deg;
+}
+
+.kit-group:nth-of-type(even):not(:has(input, textarea, select)) {
+  rotate: 0.3deg;
+}
+
+.kit-label {
+  margin: 14px 4px 6px;
+  color: var(--ink-mute);
+  font-size: 12px;
+}
+
+.recents-paper .recent-item .date-label {
+  margin: 0;
+  padding: 10px 14px 0;
+}
+
+/* Settings: one coloured paper per page. */
+.settings-card {
+  margin: 0 0 12px;
+  background: var(--tone);
+  box-shadow: var(--lift-1);
+}
+
+.settings-card:nth-child(odd) {
+  rotate: -0.3deg;
+}
+
+.settings-card:nth-child(even) {
+  rotate: 0.3deg;
+}
+
+.settings-card .list-row {
+  width: 100%;
+  min-height: 64px;
+  padding: 14px;
+}
+
+.settings-card .list-title {
+  font: 700 15px/20px var(--font-slab);
+}
+
+.settings-card .list-sub {
+  color: var(--ink-soft);
+  font-size: 12px;
+}
+
+/* Menu home: search paper, crooked project cards, dashed New project. */
+.page .search-field,
+.files-pane .search-field {
+  border: 0;
+  border-radius: 0;
+  background: var(--sheet);
+  box-shadow: var(--lift-1);
+}
+
+.project-card {
+  border-radius: 0;
+  background: var(--sage-soft);
+  color: var(--ink);
+  box-shadow: var(--lift-1);
+}
+
+.project-card.tone-clay {
+  background: var(--clay-soft);
+  color: var(--ink);
+}
+
+.project-card.tone-sand {
+  background: var(--butter-soft);
+  color: var(--ink);
+}
+
+.project-card .card-band {
+  background: rgba(30, 31, 29, 0.08);
+}
+
+.project-card .tag {
+  border: 0;
+  border-radius: 0;
+  background: rgba(255, 255, 255, 0.65);
+}
+
+.projects-row > :nth-child(3n + 1),
+.choose-cards > :nth-child(3n + 1) {
+  rotate: -0.8deg;
+}
+
+.projects-row > :nth-child(3n + 2),
+.choose-cards > :nth-child(3n + 2) {
+  rotate: 0.6deg;
+}
+
+.projects-row > :nth-child(3n),
+.choose-cards > :nth-child(3n) {
+  rotate: -0.4deg;
+}
+
+.project-new {
+  border-radius: 0;
+  border: 1.5px dashed rgba(30, 31, 29, 0.3);
+}
+
+.choose-cards {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 4px 16px 16px;
+}
+
+.choose-cards .project-card {
+  margin: 0;
+}
+
+.choose-cards .project-new {
+  flex: 0 0 auto !important;
+  min-height: 64px;
+}
+
+/* Files: one white paper, no icons, breadcrumb slips. */
+.file-list {
+  flex: 1 1 auto;
+  margin: 0 12px 12px;
+  padding: 0;
+  background: var(--sheet);
+  box-shadow: var(--lift-1);
+}
+
+.file-row {
+  border-radius: 0;
+}
+
+.file-row + .file-row {
+  border-top: 1px solid rgba(30, 31, 29, 0.08);
+}
+
+.files-crumbs {
+  padding: 6px 16px 10px;
+}
+
+.files-crumbs .chip {
+  border: 0;
+  border-radius: 0;
+  background: var(--sky-soft);
+  color: var(--sky-deep);
+  font-size: 12px;
+  box-shadow: var(--lift-1);
+  rotate: -1deg;
+}
+
+.files-crumbs .chip.on {
+  font-weight: 700;
+}
+
+/* Legacy Settings pages keep their markup and take the paper look. */
+.menu-group,
+.diag-section,
+.card,
+.provider-block,
+.harness-block {
+  padding: 14px;
+  border: 0;
+  border-radius: 0;
+  background: var(--sheet);
+  box-shadow: var(--lift-1);
+}
+
+.sheet .provider-block,
+.sheet .harness-block,
+.sheet .menu-group,
+.sheet .card {
+  background: var(--sheet);
+}
+
+.pill-row {
+  border-radius: 0;
+  background: var(--base);
+}
+
+.level-pill {
+  border-radius: 0;
+}
+
+.level-pill.on {
+  background: var(--sage-soft);
+  color: var(--sage-deep);
+  box-shadow: var(--lift-1);
+}
+
+.status-badge,
+.sha-badge {
+  border: 0;
+  border-radius: 0;
+  background: var(--base);
+  color: var(--ink-soft);
+}
+
+.btn {
+  border: 0;
+  border-radius: 0;
+  background: var(--sheet);
+  color: var(--ink);
+  box-shadow: var(--lift-1);
+}
+
+.btn.primary {
+  background: var(--sage-soft);
+  color: var(--sage-deep);
+}
+
+.btn.danger {
+  color: var(--danger);
+}
+
+.btn.ghost {
+  background: transparent;
+  box-shadow: none;
+}
+
+.text-input,
+.sheet input[type="text"],
+.sheet input[type="password"],
+.sheet input[type="number"],
+.sheet textarea,
+.page input[type="text"],
+.page input[type="password"],
+.page input[type="number"],
+.page textarea,
+.page select {
+  border: 0;
+  border-bottom: 1px solid rgba(30, 31, 29, 0.2);
+  border-radius: 0;
+  background: var(--base);
+  color: var(--ink);
+}
+
+.page .search-field,
+.files-pane .search-field {
+  border-bottom: 0;
+  background: var(--sheet);
+}
+
+/* ==== Phase 47: white Terminal ==================================================
+   The terminal is white paper whatever the theme; its palette is fixed in
+   mesa-bridge.js. The key bar keys are small papers. */
+.term-pane,
+.term-host {
+  background: #fff;
+}
+
+.term-host {
+  padding: 10px;
+}
+
+.keybar .key {
+  border: 0;
+  border-radius: 0;
+  background: var(--sheet);
+  color: var(--ink);
+  box-shadow: var(--lift-1);
+  font: 12px/1 var(--font-mono);
+}
+
+.keybar .key:nth-child(odd) {
+  rotate: -0.6deg;
+}
+
+.keybar .key:nth-child(even) {
+  rotate: 0.6deg;
+}
+
+.keybar .key.armed {
+  background: var(--sage-soft);
+  color: var(--sage-deep);
+}

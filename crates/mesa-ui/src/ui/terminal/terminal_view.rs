@@ -23,7 +23,8 @@ pub fn stage_label(stage: RootfsStage) -> &'static str {
     }
 }
 
-/// Respawn the shell at the current terminal size and refocus xterm.
+/// Respawn the shell at the current terminal size. The keyboard stays closed
+/// until the person taps the terminal.
 pub fn restart_shell() {
     let (cols, rows) = bridge::term_size();
     bridge::send_body(ClientBody::SpawnShell {
@@ -32,7 +33,6 @@ pub fn restart_shell() {
         rows,
         no_seccomp: false,
     });
-    bridge::focus_terminal();
 }
 
 #[component]
@@ -40,14 +40,13 @@ pub fn TerminalView(health: Signal<Option<ProcHealth>>, app: Signal<AppModel>) -
     let nav = use_context::<Nav>();
     let mut spawned = use_signal(|| false);
 
-    // Attaching is idempotent; fitting and focusing re-run whenever the
+    // Attaching is idempotent; fitting re-runs whenever the
     // Terminal tab becomes visible, including renderer-reattach restores.
     use_effect(move || {
         let show = (nav.view)() == View::Terminal;
         bridge::attach_terminal("term-host");
         if show {
             bridge::fit_terminal();
-            bridge::focus_terminal();
         }
     });
 
