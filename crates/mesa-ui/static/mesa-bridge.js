@@ -882,7 +882,6 @@
     setTimeout(function () { dot.remove(); }, 600);
   }
   document.addEventListener('pointerdown', function (event) {
-    haptic('tap');
     if (document.documentElement.dataset.motion === 'reduced') { return; }
     wash(event.clientX, event.clientY);
   }, { capture: true, passive: true });

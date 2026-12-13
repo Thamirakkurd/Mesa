@@ -87,6 +87,7 @@ fn render_markdown(src: &str) -> String {
     options.insert(Options::ENABLE_TASKLISTS);
     let mut events: Vec<Event> = Vec::new();
     let mut code: Option<(String, String)> = None;
+    let mut link_depth: u32 = 0;
     for event in Parser::new_ext(src, options) {
         let event = match event {
             Event::Html(text) | Event::InlineHtml(text) => Event::Text(text),
@@ -123,19 +124,97 @@ fn render_markdown(src: &str) -> String {
                 dest_url,
                 title,
                 id,
-            }) => events.push(Event::Start(Tag::Link {
-                link_type,
-                dest_url,
-                title,
-                id,
-            })),
-            Event::End(TagEnd::Image) => events.push(Event::End(TagEnd::Link)),
+            }) => {
+                link_depth += 1;
+                events.push(Event::Start(Tag::Link {
+                    link_type,
+                    dest_url,
+                    title,
+                    id,
+                }));
+            }
+            Event::End(TagEnd::Image) => {
+                link_depth = link_depth.saturating_sub(1);
+                events.push(Event::End(TagEnd::Link));
+            }
+            Event::Start(Tag::Link { .. }) => {
+                link_depth += 1;
+                events.push(event);
+            }
+            Event::End(TagEnd::Link) => {
+                link_depth = link_depth.saturating_sub(1);
+                events.push(event);
+            }
+            Event::Text(text) if link_depth == 0 => match autolink(&text) {
+                Some(html) => events.push(Event::Html(html.into())),
+                None => events.push(Event::Text(text)),
+            },
             other => events.push(other),
         }
     }
     let mut html = String::new();
     pulldown_cmark::html::push_html(&mut html, events.into_iter());
     html
+}
+
+/// End of the URL that starts at `rest` (which begins with `http(s)://`):
+/// the first whitespace or `<`, minus trailing punctuation and an unbalanced
+/// closing bracket.
+fn url_end(rest: &str) -> usize {
+    let mut end = rest.find(|c: char| c.is_whitespace() || c == '<').unwrap_or(rest.len());
+    loop {
+        let url = &rest[..end];
+        let Some(last) = url.chars().next_back() else { break };
+        let open = match last {
+            ')' => Some('('),
+            ']' => Some('['),
+            _ => None,
+        };
+        let strip = match open {
+            Some(open) => url.matches(open).count() < url.matches(last).count(),
+            None => matches!(last, '.' | ',' | ';' | ':' | '!' | '?' | '\'' | '"'),
+        };
+        if !strip {
+            break;
+        }
+        end -= last.len_utf8();
+    }
+    end
+}
+
+/// Turn bare `http://` / `https://` URLs in plain text into links. `None`
+/// when the text has none. Only those two schemes are ever linked.
+fn autolink(text: &str) -> Option<String> {
+    if !text.contains("http://") && !text.contains("https://") {
+        return None;
+    }
+    let mut out = String::new();
+    let mut rest = text;
+    let mut linked = false;
+    while !rest.is_empty() {
+        let at = [rest.find("http://"), rest.find("https://")]
+            .into_iter()
+            .flatten()
+            .min();
+        let Some(at) = at else {
+            out.push_str(&escape_html(rest));
+            break;
+        };
+        let end = url_end(&rest[at..]);
+        let scheme = if rest[at..].starts_with("https://") { 8 } else { 7 };
+        if end <= scheme {
+            out.push_str(&escape_html(&rest[..at + scheme]));
+            rest = &rest[at + scheme..];
+            continue;
+        }
+        let url = &rest[at..at + end];
+        out.push_str(&escape_html(&rest[..at]));
+        let safe = escape_html(url);
+        out.push_str(&format!("<a href=\"{safe}\">{safe}</a>"));
+        linked = true;
+        rest = &rest[at + end..];
+    }
+    linked.then_some(out)
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -282,7 +361,34 @@ fn split_open_fence(tail: &str) -> (&str, Option<(String, String)>) {
 
 #[cfg(test)]
 mod tests {
-    use super::StreamingDoc;
+    use super::{render_markdown, StreamingDoc};
+
+    #[test]
+    fn bare_url_becomes_a_link_and_full_stop_stays_outside() {
+        let html = render_markdown("see https://github.com/Thamirakkurd/Mesa.git. ok");
+        assert!(html.contains(
+            "<a href=\"https://github.com/Thamirakkurd/Mesa.git\">https://github.com/Thamirakkurd/Mesa.git</a>. ok"
+        ));
+    }
+
+    #[test]
+    fn explicit_links_are_not_linked_twice() {
+        let html = render_markdown("[x](https://a.example/p)");
+        assert_eq!(html.matches("<a ").count(), 1);
+    }
+
+    #[test]
+    fn urls_in_code_stay_plain() {
+        let html = render_markdown("```\nhttps://a.example\n```");
+        assert!(!html.contains("<a href"));
+    }
+
+    #[test]
+    fn markup_next_to_a_url_is_still_escaped() {
+        let html = render_markdown("<script>x</script> https://a.example/p");
+        assert!(!html.contains("<script>"));
+        assert!(html.contains("<a href=\"https://a.example/p\">"));
+    }
 
     #[test]
     fn blank_line_closes_completed_block() {

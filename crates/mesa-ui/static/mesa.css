@@ -6126,3 +6126,7 @@ button:not(.kit-row):not(.tab):active {
   background: var(--sage-soft);
   color: var(--sage-deep);
 }
+
+/* Phase 49: bubble width, circular percentage fix */
+.msg-user { max-width: 78%; }
+.msg-user-bubble { max-width: 100%; }

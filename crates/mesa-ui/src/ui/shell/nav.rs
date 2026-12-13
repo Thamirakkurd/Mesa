@@ -162,6 +162,10 @@ impl Nav {
         let previous = history.write().pop();
         match previous {
             Some(previous) if previous != *self.view.peek() => {
+                if previous == View::Menu {
+                    let mut route = self.route;
+                    route.set(vec![MenuRoute::Home]);
+                }
                 self.go(app, previous);
                 true
             }
