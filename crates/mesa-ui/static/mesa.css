@@ -2765,16 +2765,6 @@ html[data-ime="open"] .tabbar {
   animation: sheet-up 0.2s cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
-.action-title {
-  padding: 4px 14px;
-  overflow: hidden;
-  color: var(--muted);
-  font-size: var(--t-sub);
-  text-align: center;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .action-cancel {
   min-height: 52px;
   border: 0;
@@ -2823,14 +2813,6 @@ html[data-ime="open"] .tabbar {
 
 .pill-btn:disabled {
   opacity: 0.45;
-}
-
-.floating-pill {
-  position: fixed;
-  right: 16px;
-  bottom: calc(96px + var(--sab));
-  z-index: 5;
-  box-shadow: var(--shadow-float);
 }
 
 .text-btn {

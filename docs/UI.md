@@ -51,10 +51,16 @@ with Send to chat and Build with Orchestrator.
 
 ## Paper and Ink style
 
-- **Themes.** Ink (dark, the default) and Paper (light) are token blocks at
-  the top of `static/mesa.css` (`:root` and `:root[data-theme="light"]`).
-  Sage (`--accent`) leads; red (`--danger`) is only for live, stop and
-  destructive actions. The Terminal is always ink.
+- **Themes.** Paper (light) is the default and the only design target; Ink
+  keeps working through a fallback token map but gets no new design. Paper
+  tokens (`--paper` page `#FBF9F4`, `--sheet` white paper, `--base`,
+  `--ink*`, and sage / clay / butter / sky / lilac in soft, mid and deep
+  steps) live in the "Phase 39" block of `static/mesa.css`, with the lift
+  shadows `--lift-1`, `--lift-2`, `--lift-up` and `--dim`. Sage leads; red
+  (`--danger`) is only for live, stop and destructive actions.
+- **Shape and depth.** Square papers, no outlines, soft lift shadows, slight
+  tilts (0.3 to 1.5 degrees; never on text inputs). Tilts on animated
+  elements use the CSS `rotate` property so they compose with keyframes.
 - **Type.** Headlines use the bundled slab (`static/mesa-slab.woff`, "Mesa
   Slab", a subset of Bitter) through `--font-slab` / `--t-greeting`. Set
   `font: var(--t-greeting)`, never `font-size: var(--t-…)` with a shorthand
@@ -64,16 +70,34 @@ with Send to chat and Build with Orchestrator.
   each project card. Same seed, same picture.
 - **Colour cards.** `--card-sage/-clay/-sand` (+ `-fg`) back run cards, seat
   cards and project cards; the tone repeats sage, clay, sand.
-- **Motion.** One paper motion everywhere: a surface slides in with a
-  slight turn that settles flat, and the page under a sheet sinks
-  (`.app.covered`). Tabs slide from the side of the tab they left, Menu
-  pages from the right, pop-ups drop from their button. Closing replays the
-  reverse on a short-lived copy made by the paper exit block in
-  `mesa-bridge.js`. Only transform and opacity animate;
-  `prefers-reduced-motion` turns it all off.
-- **Feature icons.** `PaperIcon`: `Paper::Tile` (glyph on a small paper tile
-  over a second sheet) in the tab bar, `Paper::Offset` (ink glyph over a
-  sage copy) in headers and rows.
+- **Motion.** 500 ms, `--paper-ease`; only transform and opacity animate. A
+  sheet slides up from `translate3d(0,110%,0) rotate(-4deg)`; a pop-up scales
+  in from its button; the page underneath sinks (`translateY(10px)
+  scale(.93) rotate(-1deg)`) and the scrim dims it. Tabs: the entering pane
+  slides in from its side while the one just left (`leaving` signal in
+  `ui/shell/app.rs`, classes `leave-left/right`) slides the other way. Closing
+  replays the reverse on a short-lived copy made by the paper exit block in
+  `mesa-bridge.js`. Only Mesa's own Settings, Appearance, "Reduce motion" switch
+  (`data-motion="reduced"`) shortens motion; the phone's reduced-motion
+  request is ignored on purpose.
+- **Touch.** Every pointer-down ticks (`MesaHaptics.tick` through
+  `HapticBridge.kt`; `Press` long-press uses a stronger buzz) and leaves a
+  `.touch-wash` colour bloom under the finger. Cards and rows press down.
+- **Icons.** Outline only (stroke, no fill, no tile) and only where there is
+  no text: tab bar (26 px, with a sliding sage strip), header buttons,
+  composer + and mic (24 px). Lists, menus, settings rows and pop-ups have
+  none (`ListRow`, `ActionRow` and `Row` take no icon).
+- **Pop-ups.** `Popover` takes `tone`, `back`, `band` and `title`: a coloured
+  front paper with a patterned title band over a second sheet; action sheets
+  use the same two papers. Sheets (`SheetFrame`) show two coloured edges
+  above a white paper drawn on `::before`. Everything dims and sinks the page.
+- **Bottom paper.** The dock is one white paper (composer plus tab bar) with
+  a sage edge behind it; the composer itself is clean.
+- **Text.** Replies are white papers; headings use the slab, inline code sits
+  on butter, fenced code is tokenised (`chat/blocks.rs` with
+  `ui/files/code_view::tokenize`) and coloured by `tok-*` classes.
+- **Terminal.** White paper always; palette fixed in `termTheme()`; the
+  keyboard opens only when the terminal is tapped.
 - **Back.** Android Back closes layers, pops Menu pages and Files folders,
   then returns to the previous tab (`Nav::history`), then leaves an open
   chat for the new-chat home.
