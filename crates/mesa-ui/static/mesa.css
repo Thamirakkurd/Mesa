@@ -6292,3 +6292,10 @@ button:not(.kit-row):not(.tab):active {
   font-size: 15px;
   font-weight: 600;
 }
+
+/* ==== Phase 53: gestures ======================================================== */
+.sheet-grab {
+  position: relative;
+  z-index: 1;
+  padding: 12px 0 8px;
+}

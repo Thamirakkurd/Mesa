@@ -88,6 +88,7 @@ pub fn App() -> Element {
         from,
     });
     install_back_handler(app, overlay, nav);
+    install_swipe_handler(app, nav);
 
     // One commit per animation frame (250 ms fallback when hidden).
     use_future(move || {
@@ -272,6 +273,34 @@ fn install_back_handler(app: Signal<AppModel>, overlay: Signal<Overlay>, nav: Na
         let _ = Reflect::set(
             &js_sys::global(),
             &JsValue::from_str("onMesaBack"),
+            callback.as_ref().unchecked_ref(),
+        );
+        callback.forget();
+    });
+}
+
+/// A sideways page swipe from the bridge: `+1` opens the tab to the right,
+/// `-1` the one to the left; at either end nothing happens.
+fn install_swipe_handler(app: Signal<AppModel>, nav: Nav) {
+    use_hook(move || {
+        let callback = Closure::wrap(Box::new(move |step: i32| {
+            let order = [View::Chat, View::Files, View::Terminal, View::Menu];
+            let current = *nav.view.peek();
+            let Some(index) = order.iter().position(|view| *view == current) else {
+                return;
+            };
+            let next = if step > 0 {
+                order.get(index + 1)
+            } else {
+                index.checked_sub(1).and_then(|at| order.get(at))
+            };
+            if let Some(view) = next {
+                nav.select(app, *view);
+            }
+        }) as Box<dyn FnMut(i32)>);
+        let _ = Reflect::set(
+            &js_sys::global(),
+            &JsValue::from_str("onMesaSwipe"),
             callback.as_ref().unchecked_ref(),
         );
         callback.forget();

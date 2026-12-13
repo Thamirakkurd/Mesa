@@ -886,3 +886,85 @@
     wash(event.clientX, event.clientY);
   }, { capture: true, passive: true });
 }());
+
+/* ---- Phase 53: swipe the page sideways to switch tabs ------------------------ */
+(function tabSwipe() {
+  'use strict';
+  var BLOCK = 'pre, input, textarea, select, .term-host, .keybar, .projects-row, .media-row, ' +
+    '.attachment-strip, .files-crumbs, .table-wrap';
+  var swipe = null;
+
+  function overlayOpen() {
+    return !!document.querySelector('.scrim, .pop-scrim, .action-scrim, .sheet, .action-sheet');
+  }
+
+  function scrollsSideways(node, stop) {
+    for (var el = node; el && el !== stop; el = el.parentElement) {
+      if (el.scrollWidth > el.clientWidth + 1) {
+        var overflow = getComputedStyle(el).overflowX;
+        if (overflow === 'auto' || overflow === 'scroll') { return true; }
+      }
+    }
+    return false;
+  }
+
+  function pane() {
+    return document.querySelector('.stage > .enter-left, .stage > .enter-right');
+  }
+
+  function reset(el, animate) {
+    if (!el) { return; }
+    if (animate) {
+      el.style.transition = 'translate 260ms var(--paper-ease), rotate 260ms var(--paper-ease)';
+      setTimeout(function () { el.style.transition = ''; }, 300);
+    }
+    el.style.translate = '';
+    el.style.rotate = '';
+  }
+
+  document.addEventListener('touchstart', function (event) {
+    swipe = null;
+    if (event.touches.length !== 1) { return; }
+    var target = event.target;
+    var stage = document.querySelector('.stage');
+    if (!stage || !target || !target.closest || !stage.contains(target)) { return; }
+    if (target.closest(BLOCK) || scrollsSideways(target, stage) || overlayOpen()) { return; }
+    var touch = event.touches[0];
+    swipe = { x0: touch.clientX, y0: touch.clientY, t0: event.timeStamp, dx: 0, live: false, pane: null };
+  }, { passive: true });
+
+  document.addEventListener('touchmove', function (event) {
+    if (!swipe) { return; }
+    var touch = event.touches[0];
+    var dx = touch.clientX - swipe.x0;
+    var dy = touch.clientY - swipe.y0;
+    if (!swipe.live) {
+      if (Math.abs(dy) > 12 && Math.abs(dy) >= Math.abs(dx)) { swipe = null; return; }
+      if (Math.abs(dx) <= 12 || Math.abs(dx) <= 1.5 * Math.abs(dy)) { return; }
+      swipe.live = true;
+      swipe.pane = pane();
+      if (!swipe.pane) { swipe = null; return; }
+    }
+    swipe.dx = dx;
+    if (event.cancelable) { event.preventDefault(); }
+    swipe.pane.style.translate = (dx * 0.6) + 'px 0';
+    swipe.pane.style.rotate = (dx * 0.004) + 'deg';
+  }, { passive: false });
+
+  function finish(event, cancelled) {
+    if (!swipe) { return; }
+    var state = swipe;
+    swipe = null;
+    if (!state.live) { return; }
+    var speed = Math.abs(state.dx) / Math.max(1, event.timeStamp - state.t0);
+    var go = !cancelled && (Math.abs(state.dx) > 80 || speed > 0.5);
+    if (go && typeof window.onMesaSwipe === 'function') {
+      reset(state.pane, false);
+      window.onMesaSwipe(state.dx < 0 ? 1 : -1);
+    } else {
+      reset(state.pane, true);
+    }
+  }
+  document.addEventListener('touchend', function (event) { finish(event, false); }, { passive: true });
+  document.addEventListener('touchcancel', function (event) { finish(event, true); }, { passive: true });
+}());
