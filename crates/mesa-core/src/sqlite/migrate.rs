@@ -476,6 +476,6 @@ mod tests {
         conn.pragma_update(None, "user_version", 14)
             .expect("rewind again");
         migrate(&conn).expect("idempotent replay");
-        assert_eq!(user_version(&conn).expect("version"), 17);
+        assert_eq!(user_version(&conn).expect("version"), SCHEMA_VERSION);
     }
 }
