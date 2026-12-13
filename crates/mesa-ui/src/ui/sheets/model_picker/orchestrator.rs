@@ -359,7 +359,10 @@ mod tests {
         );
         assert_eq!(
             split_role_display("Antigravity CLI (agy) · Gemini 4 Neon · XHigh"),
-            ("Antigravity CLI (agy) · Gemini 4 Neon".into(), "XHigh".into())
+            (
+                "Antigravity CLI (agy) · Gemini 4 Neon".into(),
+                "XHigh".into()
+            )
         );
         assert_eq!(
             split_role_display("OpenCode Go · muse-ember-1.1-free"),
@@ -367,7 +370,11 @@ mod tests {
         );
         assert_eq!(
             split_role_option("Antigravity CLI (agy) · Gemini 4 Neon · High"),
-            ("Gemini 4 Neon".into(), "Antigravity CLI (agy)".into(), "High".into())
+            (
+                "Gemini 4 Neon".into(),
+                "Antigravity CLI (agy)".into(),
+                "High".into()
+            )
         );
         assert_eq!(
             split_role_option("Same as chat"),

@@ -1183,9 +1183,7 @@ impl Session {
                 .runs
                 .get(run_id)
                 .and_then(|run| run.sections.iter().find(|row| row.id == section_id))
-                .is_some_and(|row| {
-                    row.title.starts_with("Plan") || row.title.starts_with("Review")
-                })
+                .is_some_and(|row| row.title.starts_with("Plan") || row.title.starts_with("Review"))
     }
 }
 

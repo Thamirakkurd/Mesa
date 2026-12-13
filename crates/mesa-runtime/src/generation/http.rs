@@ -276,7 +276,9 @@ mod tests {
 
     impl Error for NestedErr {
         fn source(&self) -> Option<&(dyn Error + 'static)> {
-            self.inner.as_deref().map(|err| err as &(dyn Error + 'static))
+            self.inner
+                .as_deref()
+                .map(|err| err as &(dyn Error + 'static))
         }
     }
 
