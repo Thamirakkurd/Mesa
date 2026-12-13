@@ -4689,7 +4689,7 @@ button.kit-row:active {
 @keyframes paper-pop {
   from {
     opacity: 0;
-    transform: scale(0.55) rotate(-8deg);
+    transform: scale(0.55) rotate(var(--pop-from, -8deg));
   }
   to {
     opacity: 1;
@@ -4704,7 +4704,7 @@ button.kit-row:active {
   }
   to {
     opacity: 0;
-    transform: scale(0.8) rotate(-4deg);
+    transform: scale(0.8) rotate(var(--pop-away, -4deg));
   }
 }
 
@@ -6215,4 +6215,25 @@ button:not(.kit-row):not(.tab):active {
 .model-sheet .kit-page .kit-group.pick-extra .kit-row-value,
 .model-sheet .kit-page .kit-group.pick-extra .kit-row-end {
   color: var(--sky-deep);
+}
+
+/* ==== Phase 51: pop-ups mirrored by corner ====================================== */
+.popover.top-left {
+  transform-origin: 0 0;
+}
+
+.popover.top-right {
+  transform-origin: 100% 0;
+  --pop-from: 8deg;
+  --pop-away: 4deg;
+  --tilt: -0.8deg;
+}
+
+.popover.above-dock {
+  transform-origin: 0 100%;
+}
+
+.popover.top-right .pop-back {
+  inset: 6px 6px -6px -6px;
+  transform: rotate(-3deg);
 }
