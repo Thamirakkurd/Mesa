@@ -6237,3 +6237,58 @@ button:not(.kit-row):not(.tab):active {
   inset: 6px 6px -6px -6px;
   transform: rotate(-3deg);
 }
+
+/* ==== Phase 52: big photo row =================================================== */
+.popover:has(.media-row) {
+  left: 12px;
+  right: 12px;
+  width: auto;
+}
+
+.media-row {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+  padding: 4px 0 8px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scroll-snap-type: x proximity;
+  scrollbar-width: none;
+  touch-action: pan-x;
+}
+
+.media-row::-webkit-scrollbar {
+  display: none;
+}
+
+.media-cell {
+  flex: 0 0 calc((100% - 3 * 8px) / 3.5);
+  min-width: 0;
+  aspect-ratio: 1;
+  scroll-snap-align: start;
+  border-radius: 0;
+  box-shadow: var(--lift-1);
+  rotate: -0.8deg;
+}
+
+.media-cell:nth-child(even) {
+  rotate: 0.8deg;
+}
+
+.media-cell:nth-child(n + 5) {
+  animation-delay: 90ms;
+}
+
+.media-all {
+  flex: 0 0 calc((100% - 3 * 8px) / 3.5);
+  aspect-ratio: 1;
+  min-height: 0;
+  justify-content: center;
+  padding: 0;
+  scroll-snap-align: start;
+  background: var(--sheet);
+  box-shadow: var(--lift-1);
+  rotate: 0.6deg;
+  font-size: 15px;
+  font-weight: 600;
+}

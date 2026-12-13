@@ -63,15 +63,11 @@ class MainActivity : ComponentActivity() {
         // (manifest also locks both activities): Pilot app-switches can
         // never rotate Mesa itself.
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-        pickMedia = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-            val id = pendingPickId
-            pendingPickId = null
-            if (uri != null && id != null) IO_EXECUTOR.execute { stagePicked(id, uri) }
+        pickMedia = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+            stagePickedAll(uris)
         }
-        pickFile = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-            val id = pendingPickId
-            pendingPickId = null
-            if (uri != null && id != null) IO_EXECUTOR.execute { stagePicked(id, uri) }
+        pickFile = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+            stagePickedAll(uris)
         }
         pickBackup = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
             if (uri != null) IO_EXECUTOR.execute { stagePicked(PICK_BACKUP_REQUEST_ID, uri) }
@@ -410,6 +406,19 @@ class MainActivity : ComponentActivity() {
     }
 
     /**
+     * Stage a multi-select result in order. Photos and files take up to
+     * [MAX_PICKS]; ZIP, GGUF and Shizuku picks reuse the file picker but
+     * only ever want one document.
+     */
+    private fun stagePickedAll(uris: List<Uri>) {
+        val id = pendingPickId
+        pendingPickId = null
+        if (id == null || uris.isEmpty()) return
+        val limit = if (id.startsWith("media") || id.startsWith("file")) MAX_PICKS else 1
+        for (uri in uris.take(limit)) IO_EXECUTOR.execute { stagePicked(id, uri) }
+    }
+
+    /**
      * Copy a SAF document into app-private storage. Called on IO_EXECUTOR,
      * never on the UI thread; both native bridges are thread-safe.
      */
@@ -681,6 +690,7 @@ class MainActivity : ComponentActivity() {
 
     companion object {
         private const val TAG = "MesaSpike"
+        private const val MAX_PICKS = 10
         private const val CANVAS = 0xFFFBF9F4.toInt()
         private const val ASSET_HOST = "appassets.androidplatform.net"
         private const val APP_URL = "https://appassets.androidplatform.net/assets/index.html"

@@ -291,11 +291,11 @@ fn RecentMediaRow(mut app: Signal<AppModel>, items: Vec<mesa_proto::RecentMediaI
             on_close: move |_| app.write().recent_media = None,
             div { class: "media-row",
                 if loading {
-                    for index in 0..5 {
+                    for index in 0..4 {
                         div { key: "{index}", class: "media-cell loading" }
                     }
                 }
-                for item in items.into_iter().take(8) {
+                for item in items.into_iter().take(12) {
                     button {
                         key: "{item.uri}",
                         class: "media-cell",

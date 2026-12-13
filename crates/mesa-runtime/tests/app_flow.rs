@@ -464,3 +464,65 @@ fn host_key_load_republishes_status_without_re_persisting() {
     assert!(transport.key_events().is_empty());
     daemon.shutdown();
 }
+
+#[test]
+fn multi_pick_stages_every_file_under_one_request_id() {
+    let transport = Arc::new(RecordingTransport::new());
+    let (dir, path) = db("multi_pick.sqlite3");
+    let daemon = MesaDaemon::start(&path, transport.clone()).unwrap();
+    let epoch = daemon.attach_client();
+    wait_for_snapshot(&transport, |_| true, WAIT).expect("an app snapshot on attach");
+
+    send(&daemon, epoch, 1, ClientBody::PickFile);
+    let started = Instant::now();
+    let id = loop {
+        if let Some((_, id)) = transport
+            .host_requests()
+            .into_iter()
+            .find(|(kind, _)| kind == "pick_file")
+        {
+            break id;
+        }
+        assert!(started.elapsed() < WAIT, "the pick request never reached the host");
+        thread::sleep(Duration::from_millis(10));
+    };
+
+    let attachments = |transport: &RecordingTransport| {
+        bodies(transport)
+            .into_iter()
+            .filter_map(|body| match body {
+                DaemonBody::AttachmentsUpdated { items } => Some(items.len()),
+                _ => None,
+            })
+            .max()
+            .unwrap_or(0)
+    };
+    for name in ["one.txt", "two.txt"] {
+        let file = dir.path().join(name);
+        std::fs::write(&file, name).unwrap();
+        daemon.report_file_picked(
+            id.clone(),
+            file.to_string_lossy().into_owned(),
+            name.to_owned(),
+            "text/plain".to_owned(),
+        );
+    }
+    let started = Instant::now();
+    while attachments(&transport) < 2 {
+        assert!(started.elapsed() < WAIT, "both files should be staged");
+        thread::sleep(Duration::from_millis(10));
+    }
+
+    // A reply for some other id stages nothing.
+    let stale = dir.path().join("stale.txt");
+    std::fs::write(&stale, "stale").unwrap();
+    daemon.report_file_picked(
+        "file-stale".to_owned(),
+        stale.to_string_lossy().into_owned(),
+        "stale.txt".to_owned(),
+        "text/plain".to_owned(),
+    );
+    thread::sleep(Duration::from_millis(300));
+    assert_eq!(attachments(&transport), 2);
+    daemon.shutdown();
+}

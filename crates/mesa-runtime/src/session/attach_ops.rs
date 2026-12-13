@@ -73,10 +73,12 @@ impl Session {
         name: &str,
         mime: &str,
     ) {
-        let Some((_, label)) = self.pending_pick.take() else {
+        // The pending pick stays in place, so a multi-select returns every
+        // chosen file under the same id; the next request replaces it.
+        let Some((pending_id, label)) = self.pending_pick.as_ref() else {
             return;
         };
-        if label == "backup" || !request_id.starts_with(&label) {
+        if label == "backup" || request_id != pending_id {
             return;
         }
         let id = new_id("att");
