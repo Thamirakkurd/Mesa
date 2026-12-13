@@ -109,11 +109,17 @@ mod tests {
 
     #[test]
     fn parses_dx_progress_stages() {
-        assert_eq!(parse_dx_stage("Compiling demo v0.1.0"), Some(UiDraftStage::Building));
+        assert_eq!(
+            parse_dx_stage("Compiling demo v0.1.0"),
+            Some(UiDraftStage::Building)
+        );
         assert_eq!(
             parse_dx_stage("Serving at http://127.0.0.1:8123"),
             Some(UiDraftStage::Ready)
         );
-        assert_eq!(parse_dx_stage("error[E0425]: cannot find value"), Some(UiDraftStage::Error));
+        assert_eq!(
+            parse_dx_stage("error[E0425]: cannot find value"),
+            Some(UiDraftStage::Error)
+        );
     }
 }

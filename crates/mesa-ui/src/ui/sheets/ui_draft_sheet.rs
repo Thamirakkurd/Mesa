@@ -16,10 +16,7 @@ pub fn UiDraftSheet(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Elem
     let snap = app.read();
     let project_id = snap.active_project_id.clone();
     let project_name = snap.active_project_name();
-    let notice = snap
-        .notice
-        .clone()
-        .filter(|note| note.scope == "ui_draft");
+    let notice = snap.notice.clone().filter(|note| note.scope == "ui_draft");
     let info = project_id
         .as_deref()
         .and_then(|pid| snap.ui_draft.by_project.get(pid).cloned());
@@ -50,7 +47,9 @@ pub fn UiDraftSheet(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Elem
         .as_ref()
         .map(|d| d.framework)
         .unwrap_or(UiFramework::Unsupported);
-    let is_active = info.as_ref().is_some_and(|d| d.status != UiDraftStatus::Idle);
+    let is_active = info
+        .as_ref()
+        .is_some_and(|d| d.status != UiDraftStatus::Idle);
     let last_error = info
         .as_ref()
         .map(|d| d.last_error.clone())

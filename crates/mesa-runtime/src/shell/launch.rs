@@ -340,10 +340,7 @@ fn scoped_workspace_bind(host: &Path, guest_cwd: Option<&str>) -> String {
             if !draft.is_empty() && !draft.contains('/') && !draft.starts_with('.') {
                 let draft_dir = host.join(".mesa-drafts").join(draft);
                 if draft_dir.is_dir() {
-                    return format!(
-                        "{}:/workspace/.mesa-drafts/{draft}",
-                        draft_dir.display()
-                    );
+                    return format!("{}:/workspace/.mesa-drafts/{draft}", draft_dir.display());
                 }
             }
         } else if !rel.is_empty() && !rel.contains('/') && !rel.starts_with('.') {
@@ -399,7 +396,10 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&draft).unwrap();
         let bind = scoped_workspace_bind(&root, Some("/workspace/.mesa-drafts/demo"));
-        assert_eq!(bind, format!("{}:/workspace/.mesa-drafts/demo", draft.display()));
+        assert_eq!(
+            bind,
+            format!("{}:/workspace/.mesa-drafts/demo", draft.display())
+        );
         let _ = fs::remove_dir_all(&root);
     }
 

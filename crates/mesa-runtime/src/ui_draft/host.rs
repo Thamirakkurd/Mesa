@@ -39,10 +39,7 @@ pub struct DraftHostHandle {
 
 impl DraftHostHandle {
     /// Start the loopback HTTP server on `127.0.0.1:0`.
-    pub async fn start(
-        project_name: String,
-        framework: UiFramework,
-    ) -> std::io::Result<Self> {
+    pub async fn start(project_name: String, framework: UiFramework) -> std::io::Result<Self> {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let port = listener.local_addr()?.port();
         let content = Arc::new(Mutex::new(DraftHostContent {

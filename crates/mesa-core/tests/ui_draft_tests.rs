@@ -42,7 +42,10 @@ android {
 fn detects_kotlin_xml_views() {
     let res = detect_framework(&[
         ("app/build.gradle", "android { compileSdk 34 }"),
-        ("app/src/main/res/layout/activity_main.xml", "<LinearLayout/>"),
+        (
+            "app/src/main/res/layout/activity_main.xml",
+            "<LinearLayout/>",
+        ),
     ]);
     assert_eq!(res.framework, UiFramework::KotlinViews);
     assert_eq!(res.version_hint.as_deref(), Some("34"));

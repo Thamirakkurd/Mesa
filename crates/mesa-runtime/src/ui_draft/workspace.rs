@@ -131,8 +131,8 @@ pub fn commit_draft_revision(
     };
     run_git(draft_dir, &["commit", "-q", "--allow-empty", "-m", &msg])?;
     run_git(draft_dir, &["tag", "-f", &format!("rev-{rev}")])?;
-    let stat = run_git_stdout(draft_dir, &["diff", "--numstat", "HEAD~1", "HEAD"])
-        .unwrap_or_default();
+    let stat =
+        run_git_stdout(draft_dir, &["diff", "--numstat", "HEAD~1", "HEAD"]).unwrap_or_default();
     Ok(parse_numstat(&stat))
 }
 
@@ -244,8 +244,14 @@ fn parse_numstat(out: &str) -> (u32, u32, u32) {
     let (mut files, mut ins, mut del) = (0u32, 0u32, 0u32);
     for line in out.lines() {
         let mut parts = line.split('\t');
-        let a = parts.next().and_then(|s| s.parse::<u32>().ok()).unwrap_or(0);
-        let b = parts.next().and_then(|s| s.parse::<u32>().ok()).unwrap_or(0);
+        let a = parts
+            .next()
+            .and_then(|s| s.parse::<u32>().ok())
+            .unwrap_or(0);
+        let b = parts
+            .next()
+            .and_then(|s| s.parse::<u32>().ok())
+            .unwrap_or(0);
         if parts.next().is_some() {
             files += 1;
             ins += a;

@@ -3,10 +3,7 @@
 /// Return a deterministic sample label when a Compose text expression is dynamic.
 pub fn sample_text(raw: &str) -> String {
     let trimmed = raw.trim();
-    if let Some(lit) = trimmed
-        .strip_prefix('"')
-        .and_then(|s| s.strip_suffix('"'))
-    {
+    if let Some(lit) = trimmed.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
         return lit.to_owned();
     }
     if trimmed.is_empty() {

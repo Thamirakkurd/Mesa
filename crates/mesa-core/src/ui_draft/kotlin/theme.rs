@@ -20,12 +20,28 @@ pub fn extract_theme(
         }
     }
 
-    apply_color(&named, &["primary", "md_theme_dark_primary", "purple80"], &mut tokens.primary);
+    apply_color(
+        &named,
+        &["primary", "md_theme_dark_primary", "purple80"],
+        &mut tokens.primary,
+    );
     apply_color(&named, &["onprimary", "on_primary"], &mut tokens.on_primary);
-    apply_color(&named, &["surface", "md_theme_dark_surface"], &mut tokens.surface);
+    apply_color(
+        &named,
+        &["surface", "md_theme_dark_surface"],
+        &mut tokens.surface,
+    );
     apply_color(&named, &["onsurface", "on_surface"], &mut tokens.on_surface);
-    apply_color(&named, &["background", "md_theme_dark_background"], &mut tokens.background);
-    apply_color(&named, &["onbackground", "on_background"], &mut tokens.on_background);
+    apply_color(
+        &named,
+        &["background", "md_theme_dark_background"],
+        &mut tokens.background,
+    );
+    apply_color(
+        &named,
+        &["onbackground", "on_background"],
+        &mut tokens.on_background,
+    );
     tokens
 }
 

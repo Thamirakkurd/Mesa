@@ -78,13 +78,18 @@ pub fn spawn_toolchain_setup(
         let args: Vec<String> = cstrings_to_args(&plan.argv).into_iter().skip(1).collect();
         let envp = plan.envp;
         let _guard = jobs.lock().await;
-        let res = tokio::task::spawn_blocking(move || {
-            run_guest_script(&program, &args, &envp, &script)
-        })
-        .await;
+        let res =
+            tokio::task::spawn_blocking(move || run_guest_script(&program, &args, &envp, &script))
+                .await;
         match res {
             Ok(Ok((code, out))) if code == 0 && out.contains(sentinel) => {
-                send_progress(&aux_tx, &project_id, UiDraftStage::Ready, 100, "Toolchain ready");
+                send_progress(
+                    &aux_tx,
+                    &project_id,
+                    UiDraftStage::Ready,
+                    100,
+                    "Toolchain ready",
+                );
                 send_notice(&aux_tx, true, "Draft UI toolchain installed.".into());
             }
             Ok(Ok((code, out))) => {
@@ -119,7 +124,13 @@ pub fn spawn_dioxus_serve(
     tokio::spawn(async move {
         let _ = ensure_web_feature(&draft_dir);
         let Some(port) = pick_free_port() else {
-            send_progress(&aux_tx, &project_id, UiDraftStage::Error, 0, "No free loopback port");
+            send_progress(
+                &aux_tx,
+                &project_id,
+                UiDraftStage::Error,
+                0,
+                "No free loopback port",
+            );
             return;
         };
         let options = LaunchOptions {
@@ -142,7 +153,9 @@ pub fn spawn_dioxus_serve(
             }
         };
         let mut cmd = command_from_plan(&plan);
-        cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+        cmd.stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
         let mut child = match cmd.spawn() {
             Ok(c) => c,
             Err(err) => {
@@ -151,13 +164,23 @@ pub fn spawn_dioxus_serve(
                 return;
             }
         };
-        send_progress(&aux_tx, &project_id, UiDraftStage::Building, 35, "Starting dx serve");
+        send_progress(
+            &aux_tx,
+            &project_id,
+            UiDraftStage::Building,
+            35,
+            "Starting dx serve",
+        );
         if let Some(stdout) = child.stdout.take() {
             let mut lines = BufReader::new(stdout).lines();
             let mut ready_sent = false;
             while let Ok(Some(line)) = lines.next_line().await {
                 if let Some(stage) = parse_dx_stage(&line) {
-                    let pct = if stage == UiDraftStage::Ready { 100 } else { 60 };
+                    let pct = if stage == UiDraftStage::Ready {
+                        100
+                    } else {
+                        60
+                    };
                     send_progress(&aux_tx, &project_id, stage, pct, &line);
                     if stage == UiDraftStage::Ready && !ready_sent {
                         ready_sent = true;
@@ -230,7 +253,14 @@ pub fn spawn_kotlin_real_render(
         );
         let pkg = detect_draft_package(&draft_dir);
         match install_and_capture(&pilot, apk_bytes, pkg.as_deref()).await {
-            Ok(jpg) => send_build_done(&aux_tx, &project_id, true, started, String::new(), Some(jpg)),
+            Ok(jpg) => send_build_done(
+                &aux_tx,
+                &project_id,
+                true,
+                started,
+                String::new(),
+                Some(jpg),
+            ),
             Err(err) => send_build_done(&aux_tx, &project_id, false, started, err, None),
         }
     })
@@ -264,8 +294,13 @@ async fn run_gradle_build(
     let plan = build_exec_plan(launcher, &options)?;
     let _guard = jobs.lock().await;
     let mut cmd = command_from_plan(&plan);
-    cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
-    let output = cmd.output().await.map_err(|e| format!("Gradle spawn failed: {e}"))?;
+    cmd.stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    let output = cmd
+        .output()
+        .await
+        .map_err(|e| format!("Gradle spawn failed: {e}"))?;
     if output.status.success() {
         Ok(())
     } else {
@@ -287,7 +322,12 @@ async fn install_and_capture(
 ) -> Result<Vec<u8>, String> {
     let call = pilot.begin_call();
     let out = pilot
-        .run_stdin(&call, install_apk_stdin_command(), apk_bytes, INSTALL_TIMEOUT)
+        .run_stdin(
+            &call,
+            install_apk_stdin_command(),
+            apk_bytes,
+            INSTALL_TIMEOUT,
+        )
         .await?;
     if !out.ok() {
         return Err(format!("pm install failed: {}", out.combined()));

@@ -43,7 +43,10 @@ pub fn emit_html_bundle(
     let route_hint = if routes.is_empty() {
         String::new()
     } else {
-        format!("<div class=\"mesa-routes\">Routes: {}</div>", esc(&routes.join(", ")))
+        format!(
+            "<div class=\"mesa-routes\">Routes: {}</div>",
+            esc(&routes.join(", "))
+        )
     };
 
     let css = build_css(theme);
@@ -164,7 +167,9 @@ fn render_node(node: &UiNode, out: &mut String, warnings: &mut usize) {
         "Text" | "TextView" => ("p", "k-text"),
         _ => ("div", "k-box"),
     };
-    out.push_str(&format!("<{tag} class=\"{class}\" data-src=\"{src}\"{style_attr}>"));
+    out.push_str(&format!(
+        "<{tag} class=\"{class}\" data-src=\"{src}\"{style_attr}>"
+    ));
     if let Some(t) = &node.text {
         out.push_str(&esc(t));
     }

@@ -153,7 +153,10 @@ impl Session {
             return;
         };
         let files = collect_detection_files(&project_dir);
-        let refs: Vec<(&str, &str)> = files.iter().map(|(p, t)| (p.as_str(), t.as_str())).collect();
+        let refs: Vec<(&str, &str)> = files
+            .iter()
+            .map(|(p, t)| (p.as_str(), t.as_str()))
+            .collect();
         let det = detect_framework(&refs);
         let info = UiDraftInfo {
             project_id: project_id.to_owned(),
@@ -193,8 +196,8 @@ impl Session {
         )
         .await;
 
-        if let Err(err) = copy_to_draft(&project_dir, &draft_dir)
-            .and_then(|_| init_draft_git(&draft_dir))
+        if let Err(err) =
+            copy_to_draft(&project_dir, &draft_dir).and_then(|_| init_draft_git(&draft_dir))
         {
             self.emit_notice("ui_draft", false, &format!("Draft copy failed: {err}"))
                 .await;
@@ -396,10 +399,7 @@ impl Session {
             return;
         };
         let url = host.preview_url(engine, viewport);
-        let desktop = matches!(
-            viewport,
-            UiDraftViewport::Desktop | UiDraftViewport::Tablet
-        );
+        let desktop = matches!(viewport, UiDraftViewport::Desktop | UiDraftViewport::Tablet);
         if let Some(info) = self.ui_draft.active.as_mut() {
             if info.project_id == project_id {
                 info.active_engine = engine;
