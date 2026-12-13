@@ -809,6 +809,20 @@ impl Session {
         // Telemetry for every branch (chat finalize replays the returned
         // `(cost, billing)` on the message row and the wire frames).
         let (usage_cost, usage_billing) = self.record_gen_usage(&gen, message_id);
+        // A background turn cannot show its result in the UI until resume.
+        // Only chat turns notify here: sections and seats are part of a run
+        // whose terminal finalizer posts exactly one summary instead.
+        if section_run.is_none()
+            && table_run.is_none()
+            && status != MessageStatus::Cancelled
+            && !self.shared.host_status().ui_foreground
+        {
+            let body = match status {
+                MessageStatus::Complete => "Reply ready",
+                _ => "Generation failed",
+            };
+            self.post_notification("Mesa", body).await;
+        }
         if let Some(run_id) = table_run {
             let run_key = run_id.clone();
             let history = tool_history_lines(&gen);

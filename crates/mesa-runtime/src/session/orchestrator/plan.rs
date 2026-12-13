@@ -18,6 +18,40 @@ impl Session {
         git: GitContext,
         repo_dir: PathBuf,
     ) {
+        // Context collection can take seconds; hold the keep-alive until the
+        // planner stage itself has acquired its generation slot.
+        self.keepalive_begin();
+        let prepared = self.prepare_planner_stage(
+            run_id,
+            session_id,
+            prompt,
+            settings,
+            active_ref,
+            section_count,
+            context,
+            git,
+            repo_dir,
+        )
+        .await;
+        if let Some((job, context)) = prepared {
+            self.spawn_section(job, &context, None).await;
+        }
+        self.keepalive_end();
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn prepare_planner_stage(
+        &mut self,
+        run_id: &str,
+        session_id: &str,
+        prompt: &str,
+        settings: &mesa_proto::SectionedSettings,
+        active_ref: &pipeline::ModelRef,
+        section_count: u32,
+        context: SectionContext,
+        git: GitContext,
+        repo_dir: PathBuf,
+    ) -> Option<(SectionJob, SectionContext)> {
         let row = stage_row(
             run_id,
             session_id,
@@ -64,7 +98,7 @@ impl Session {
             "Planner is splitting the turn into sections",
         )
         .await;
-        self.spawn_section(job, &context, None).await;
+        Some((job, context))
     }
 
     /// Bounded workspace snapshot for the Planner prompt, via the same

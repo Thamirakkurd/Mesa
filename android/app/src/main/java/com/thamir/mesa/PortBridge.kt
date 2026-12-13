@@ -37,6 +37,9 @@ class PortBridge : FrameSink {
 
     fun supported(): Boolean = REQUIRED_FEATURES.all { WebViewFeature.isFeatureSupported(it) }
 
+    /** Whether the React Native JS port is currently attached and usable. */
+    fun isConnected(): Boolean = port != null
+
     fun connect(webView: WebView): Boolean {
         if (!supported()) {
             Log.e(TAG, "array-buffer WebMessagePort is not supported")

@@ -53,6 +53,14 @@ impl Session {
             "Sectioned turn finished",
         )
         .await;
+        if status != SectionedRunStatus::Cancelled && !self.shared.host_status().ui_foreground {
+            let body = if status == SectionedRunStatus::Completed {
+                "Orchestrator finished"
+            } else {
+                "Orchestrator failed"
+            };
+            self.post_notification("Mesa", body).await;
+        }
         self.send_app_snapshot().await;
         self.drain_session(&final_run.session_id).await;
     }

@@ -1,6 +1,6 @@
 //! Single-process daemon lifecycle and epoch-fenced frame pump.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc as std_mpsc;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -243,8 +243,14 @@ impl MesaDaemon {
 
     /// Mirror the latest Kotlin host lifecycle flags into the HUD.
     pub fn report_host_status(&self, status: HostStatus) {
-        self.shared.set_host_status(status);
+        let previous = self.shared.set_host_status(status);
         let _ = self.cmd_tx.send(SessionCmd::HealthNow);
+        // Missed/throttled deltas while backgrounded are reconciled against
+        // SQLite + live gens. `PublishApp` keeps client_epoch unchanged, so
+        // the xterm.js instance is not reset on resume.
+        if Shared::entered_foreground(&previous, &status) {
+            let _ = self.cmd_tx.send(SessionCmd::PublishApp);
+        }
     }
 
     /// Mirror an OS-reported exit reason, persisting only newer observations.
@@ -301,6 +307,51 @@ impl MesaDaemon {
                 log::error!("sqlite writer thread panicked");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn foreground_report_replays_app_snapshot_only_on_resume() {
+        let transport = Arc::new(crate::transport::RecordingTransport::default());
+        let shared = Arc::new(Shared::new(transport, PathBuf::from(".")));
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+        let daemon = MesaDaemon {
+            shared,
+            cmd_tx,
+            inbound_tx: mpsc::channel(INBOUND_CAPACITY).0,
+            writer_tx: std_mpsc::channel().0,
+            last_os_exit_at: AtomicU64::new(0),
+            runtime: Mutex::new(None),
+            session: Mutex::new(None),
+            writer: Mutex::new(None),
+        };
+        let background = HostStatus {
+            ui_foreground: false,
+            fgs_active: true,
+            battery_exempt: true,
+        };
+        let foreground = HostStatus {
+            ui_foreground: true,
+            ..background
+        };
+        daemon.report_host_status(background);
+        assert!(matches!(cmd_rx.try_recv(), Ok(SessionCmd::HealthNow)));
+        assert!(cmd_rx.try_recv().is_err());
+        daemon.report_host_status(foreground);
+        assert!(matches!(cmd_rx.try_recv(), Ok(SessionCmd::HealthNow)));
+        assert!(matches!(cmd_rx.try_recv(), Ok(SessionCmd::PublishApp)));
+        assert!(cmd_rx.try_recv().is_err());
+        daemon.report_host_status(background);
+        assert!(matches!(cmd_rx.try_recv(), Ok(SessionCmd::HealthNow)));
+        assert!(cmd_rx.try_recv().is_err());
+        daemon.report_host_status(foreground);
+        assert!(matches!(cmd_rx.try_recv(), Ok(SessionCmd::HealthNow)));
+        assert!(matches!(cmd_rx.try_recv(), Ok(SessionCmd::PublishApp)));
+        assert!(cmd_rx.try_recv().is_err());
     }
 }
 

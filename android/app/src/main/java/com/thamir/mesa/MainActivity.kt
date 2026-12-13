@@ -587,6 +587,23 @@ class MainActivity : ComponentActivity() {
         view.loadUrl(APP_URL)
     }
 
+    /**
+     * The service can be reclaimed while Mesa is backgrounded; the JS bridge
+     * can also drop its port on a postMessage error. Re-establish both before
+     * reporting foreground so PublishApp can reach a live WebView.
+     */
+    private fun ensureDaemonAndBridge() {
+        val view = webView
+        if (!MesaService.running) {
+            MesaService.sink = portBridge
+            ContextCompat.startForegroundService(this, Intent(this, MesaService::class.java))
+            attach()
+        } else if (!portBridge.isConnected() && view != null) {
+            portBridge.connect(view)
+            attach()
+        }
+    }
+
     private fun attach(attempt: Int = 0) {
         if (MesaNative.nativeAttachClient() == 0L) {
             if (attempt >= MAX_ATTACH_RETRIES) {
@@ -621,6 +638,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        ensureDaemonAndBridge()
         reportHost(true)
     }
 

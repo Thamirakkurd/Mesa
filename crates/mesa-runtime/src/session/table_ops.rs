@@ -714,6 +714,16 @@ impl Session {
             chair_model_id: final_run.chair.model_id.clone(),
         }))
         .await;
+        let background = !self.shared.host_status().ui_foreground
+            && final_run.status != TableRunStatus::Cancelled;
+        if background {
+            let body = if final_run.status == TableRunStatus::Completed {
+                "Table run finished"
+            } else {
+                "Table run failed"
+            };
+            self.post_notification("Mesa", body).await;
+        }
         self.table.forget_context(run_id);
         let text = if ok {
             "Table synthesis finished"

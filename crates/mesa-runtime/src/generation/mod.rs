@@ -21,6 +21,7 @@ mod workspace_ctx;
 pub use http::build_client;
 pub use workspace_ctx::{collect_workspace_context, render_workspace_block, WorkspaceContext};
 
+use std::future::Future;
 use std::sync::Arc;
 
 use mesa_core::{MessageRole, ThinkingLevel};
@@ -426,11 +427,6 @@ fn append_continuation_turns(turns: &mut Vec<ChatTurn>, collected: &CollectedTur
 }
 
 /// Build, send and pump one provider request, collecting its tool calls.
-///
-/// A transient send failure (see [`http::is_transient`]) retries the same
-/// request up to twice with the [`http::RETRY_BACKOFF`] sleeps, each of
-/// which stays cancellable. `text_prefix` is emitted ahead of this
-/// iteration's first text chunk only (see `separator_for`).
 async fn stream_turn(
     message_id: &str,
     request: &GenerationRequest,
@@ -445,19 +441,56 @@ async fn stream_turn(
         .build_request(&routed)
         .map_err(|err| Failure::Error(err.to_string()))?;
     apply_gateway_headers(&mut spec, request);
+    retry_turn(
+        token,
+        &mut || async {
+            let response = tokio::select! {
+                biased;
+                _ = token.cancelled() => return Err(RetryOutcome::Fatal(Failure::Cancelled)),
+                result = http::send(client, &spec) => result,
+            };
+            let response = match response {
+                Ok(response) => response,
+                Err(failure) => return Err(RetryOutcome::from(Failure::Http(failure))),
+            };
+            pump_turn(
+                message_id,
+                adapter.as_ref(),
+                response,
+                token,
+                events,
+                text_prefix,
+            )
+            .await
+            .map_err(|err| match err {
+                PumpTurnError::Failure(failure) => RetryOutcome::Fatal(failure),
+                PumpTurnError::Transient(message) => RetryOutcome::Transient(message),
+            })
+        },
+    )
+    .await
+}
+
+/// Shared retry policy for request sends and pre-output stream drops.
+async fn retry_turn<F, Fut>(
+    token: &CancellationToken,
+    attempt: &mut F,
+) -> Result<CollectedTurn, Failure>
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = Result<CollectedTurn, RetryOutcome>>,
+{
     let mut retries = 0usize;
-    let response = loop {
-        let result = tokio::select! {
-            biased;
-            _ = token.cancelled() => return Err(Failure::Cancelled),
-            result = http::send(client, &spec) => result,
-        };
-        match result {
-            Ok(response) => break response,
-            Err(failure) => {
-                if retries >= http::RETRY_BACKOFF.len() || !http::is_transient(&failure) {
-                    return Err(Failure::Http(failure));
-                }
+    loop {
+        match attempt().await {
+            Ok(collected) => return Ok(collected),
+            Err(RetryOutcome::Fatal(failure)) => return Err(failure),
+            Err(RetryOutcome::Transient(_)) if retries >= http::RETRY_BACKOFF.len() => {
+                return Err(Failure::Error(
+                    "temporary connection failure after retries".to_owned(),
+                ));
+            }
+            Err(RetryOutcome::Transient(_)) => {
                 let delay = http::RETRY_BACKOFF[retries];
                 retries += 1;
                 tokio::select! {
@@ -467,7 +500,43 @@ async fn stream_turn(
                 }
             }
         }
-    };
+    }
+}
+
+/// An attempt failed fatally or with a retryable connection error.
+enum RetryOutcome {
+    Fatal(Failure),
+    Transient(String),
+}
+
+impl From<Failure> for RetryOutcome {
+    fn from(failure: Failure) -> Self {
+        if let Failure::Http(http_failure) = &failure {
+            if http::is_transient(http_failure) {
+                return Self::Transient(http_failure.message.clone());
+            }
+        }
+        Self::Fatal(failure)
+    }
+}
+
+/// Why one streamed response could not be collected.
+enum PumpTurnError {
+    Failure(Failure),
+    /// Safe to retry only before any output has escaped to the UI.
+    Transient(String),
+}
+
+/// Collect one response. The prefix is emitted ahead of this iteration's
+/// first text chunk only (see `separator_for`).
+async fn pump_turn(
+    message_id: &str,
+    adapter: &dyn provider::ChatAdapter,
+    response: reqwest::Response,
+    token: &CancellationToken,
+    events: &mpsc::UnboundedSender<GenEvent>,
+    text_prefix: &'static str,
+) -> Result<CollectedTurn, PumpTurnError> {
     let mut source = http::ResponseSource(response);
     let mut parser = adapter.parser();
     let mut collected = CollectedTurn {
@@ -478,15 +547,22 @@ async fn stream_turn(
         usage: CollectedUsage::default(),
     };
     let mut prefix_pending = !text_prefix.is_empty();
+    let mut emitted = false;
     let outcome = pump_sse(
         &mut source,
         &mut *parser,
         token,
         GEN_IDLE_TIMEOUT,
         |event| match event {
-            StreamEvent::ToolCalls(calls) => collected.tool_calls.extend(calls),
+            StreamEvent::ToolCalls(calls) => {
+                emitted = true;
+                collected.tool_calls.extend(calls);
+            }
             StreamEvent::FinishReason(reason) => collected.finish_reason = Some(reason),
-            StreamEvent::ThinkingBlocks(blocks) => collected.thinking_blocks.extend(blocks),
+            StreamEvent::ThinkingBlocks(blocks) => {
+                emitted = true;
+                collected.thinking_blocks.extend(blocks);
+            }
             StreamEvent::Usage {
                 input_tokens,
                 output_tokens,
@@ -499,6 +575,7 @@ async fn stream_turn(
                 thinking_tokens,
             ),
             StreamEvent::Text(text) => {
+                emitted = true;
                 let text = if prefix_pending {
                     prefix_pending = false;
                     format!("{text_prefix}{text}")
@@ -508,14 +585,30 @@ async fn stream_turn(
                 collected.text.push_str(&text);
                 emit(message_id, events, StreamEvent::Text(text));
             }
+            StreamEvent::Thinking(_) => {
+                emitted = true;
+                emit(message_id, events, event);
+            }
             other => emit(message_id, events, other),
         },
     )
     .await;
     match outcome {
         PumpOutcome::Completed => Ok(collected),
-        PumpOutcome::Cancelled => Err(Failure::Cancelled),
-        PumpOutcome::Failed(text) => Err(Failure::Error(text)),
+        PumpOutcome::Cancelled => Err(PumpTurnError::Failure(Failure::Cancelled)),
+        PumpOutcome::Failed(text) if !emitted => {
+            let failure = http::HttpFailure {
+                status: 0,
+                body: String::new(),
+                message: text.clone(),
+            };
+            if http::is_transient(&failure) {
+                Err(PumpTurnError::Transient(text))
+            } else {
+                Err(PumpTurnError::Failure(Failure::Error(text)))
+            }
+        }
+        PumpOutcome::Failed(text) => Err(PumpTurnError::Failure(Failure::Error(text))),
     }
 }
 
@@ -548,7 +641,114 @@ fn emit(message_id: &str, events: &mpsc::UnboundedSender<GenEvent>, event: Strea
 
 #[cfg(test)]
 mod tests {
-    use super::CollectedUsage;
+    use std::future::Future;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use tokio_util::sync::CancellationToken;
+
+    use super::{retry_turn, CollectedTurn, CollectedUsage, Failure, RetryOutcome};
+    use crate::provider::{
+        pump_sse, ChunkSource, PumpOutcome, SseEvent, StreamEvent, StreamParser,
+    };
+
+    type FnSource = Box<dyn FnMut() -> Result<Option<Vec<u8>>, String> + Send>;
+
+    struct TestSource(FnSource);
+
+    impl ChunkSource for TestSource {
+        fn next_chunk(&mut self) -> impl Future<Output = Result<Option<Vec<u8>>, String>> + Send {
+            let result = (self.0)();
+            async move { result }
+        }
+    }
+
+    struct TestParser {
+        first: Option<String>,
+    }
+
+    impl StreamParser for TestParser {
+        fn on_event(&mut self, _event: &SseEvent) -> Vec<StreamEvent> {
+            match self.first.take() {
+                Some(text) => vec![StreamEvent::Text(text)],
+                None => Vec::new(),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn pre_output_transient_failure_retries_once_and_succeeds() {
+        let token = CancellationToken::new();
+        let mut attempts = 0usize;
+        let result: Result<CollectedTurn, Failure> = retry_turn(&token, &mut || {
+            attempts += 1;
+            let outcome = if attempts == 1 {
+                RetryOutcome::Transient(
+                    "error sending request: connection reset by peer".to_owned(),
+                )
+            } else {
+                Ok(CollectedTurn {
+                    text: "ok".to_owned(),
+                    tool_calls: Vec::new(),
+                    thinking_blocks: Vec::new(),
+                    finish_reason: None,
+                    usage: CollectedUsage::default(),
+                })
+            };
+            std::future::ready(outcome)
+        })
+        .await;
+        assert_eq!(attempts, 2, "transient pre-output failure must retry once");
+        assert_eq!(result.expect("second attempt succeeds").text, "ok");
+    }
+
+    #[tokio::test]
+    async fn fatal_failure_is_not_retried() {
+        let token = CancellationToken::new();
+        let mut attempts = 0usize;
+        let result: Result<CollectedTurn, Failure> = retry_turn(&token, &mut || {
+            attempts += 1;
+            std::future::ready(Err(RetryOutcome::Fatal(Failure::Error(
+                "non-transient".to_owned(),
+            ))))
+        })
+        .await;
+        assert_eq!(attempts, 1);
+        assert!(result.is_err());
+    }
+
+    #[tokio::test]
+    async fn stream_drop_after_output_does_not_retry_or_duplicate_text() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let seen = calls.clone();
+        let mut source = TestSource(Box::new(move || {
+            if seen.fetch_add(1, Ordering::SeqCst) == 0 {
+                Ok(Some(b"data: hello\n\n".to_vec()))
+            } else {
+                Err("error sending request: connection reset by peer".to_owned())
+            }
+        }));
+        let token = CancellationToken::new();
+        let mut texts = Vec::new();
+        let outcome = pump_sse(
+            &mut source,
+            &mut TestParser {
+                first: Some("hello".to_owned()),
+            },
+            &token,
+            Duration::from_millis(10),
+            |event| {
+                if let StreamEvent::Text(text) = event {
+                    texts.push(text);
+                }
+            },
+        )
+        .await;
+        assert!(matches!(outcome, PumpOutcome::Failed(_)));
+        assert_eq!(texts, ["hello"]);
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
 
     #[test]
     fn usage_merge_keeps_the_last_value_per_field_within_an_iteration() {

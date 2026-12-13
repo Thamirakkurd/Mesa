@@ -129,10 +129,16 @@ impl Shared {
     /// reaches it via `Daemon::report_host_status`), so the pilot mirror is
     /// updated here immediately — rendered pilot errors then name the real
     /// fgs/foreground values without waiting for the session health tick.
-    pub fn set_host_status(&self, status: HostStatus) {
-        *self.host.lock().unwrap_or_else(PoisonError::into_inner) = status;
+    /// Returns the previous snapshot so callers can detect a background→
+    /// foreground transition and replay a missed app snapshot.
+    pub fn set_host_status(&self, status: HostStatus) -> HostStatus {
+        let previous = std::mem::replace(
+            &mut *self.host.lock().unwrap_or_else(PoisonError::into_inner),
+            status,
+        );
         self.pilot
             .set_host_state(status.fgs_active, status.ui_foreground);
+        previous
     }
 
     /// Clone of the configured shell launcher, if one has been installed.
@@ -386,5 +392,10 @@ impl Shared {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .contains_key(id)
+    }
+
+    /// Whether a host lifecycle report moved Mesa from background to foreground.
+    pub fn entered_foreground(previous: &HostStatus, current: &HostStatus) -> bool {
+        !previous.ui_foreground && current.ui_foreground
     }
 }

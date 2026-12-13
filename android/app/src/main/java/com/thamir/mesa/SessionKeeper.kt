@@ -4,7 +4,10 @@ import android.app.Notification
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.net.wifi.WifiManager
+import android.os.Build
 import android.os.PowerManager
+import android.util.Log
 import androidx.core.app.NotificationCompat
 
 /**
@@ -19,6 +22,23 @@ class SessionKeeper(private val ctx: Context, private val channelId: String) {
     private val wakeLock = (ctx.getSystemService(PowerManager::class.java) as PowerManager)
         .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, WAKE_LOCK_TAG)
         .apply { setReferenceCounted(false) }
+
+    // Wi-Fi sleep can stall active SSE/CLI sockets even with the CPU awake.
+    // The lock is optional: OEM builds without Wi-Fi or restricted implementations
+    // must never take down the service.
+    private val wifiLock: WifiManager.WifiLock? = try {
+        val manager = ctx.applicationContext.getSystemService(WifiManager::class.java)
+        val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+        } else {
+            @Suppress("DEPRECATION")
+            WifiManager.WIFI_MODE_FULL_HIGH_PERF
+        }
+        manager?.createWifiLock(mode, WIFI_LOCK_TAG)?.apply { setReferenceCounted(false) }
+    } catch (err: Exception) {
+        Log.w(TAG, "Unable to create Wi-Fi lock: ${err.message}")
+        null
+    }
 
     private var held = false
     private var activeCount = 0
@@ -51,9 +71,27 @@ class SessionKeeper(private val ctx: Context, private val channelId: String) {
         if (shouldHold && !held) {
             wakeLock.acquire()
             held = true
+            acquireWifiLock()
         } else if (!shouldHold && held) {
+            releaseWifiLock()
             wakeLock.release()
             held = false
+        }
+    }
+
+    private fun acquireWifiLock() {
+        try {
+            wifiLock?.acquire()
+        } catch (err: Exception) {
+            Log.w(TAG, "Unable to acquire Wi-Fi lock: ${err.message}")
+        }
+    }
+
+    private fun releaseWifiLock() {
+        try {
+            if (wifiLock?.isHeld == true) wifiLock.release()
+        } catch (err: Exception) {
+            Log.w(TAG, "Unable to release Wi-Fi lock: ${err.message}")
         }
     }
 
@@ -61,6 +99,7 @@ class SessionKeeper(private val ctx: Context, private val channelId: String) {
     @Synchronized
     fun release() {
         if (!held) return
+        releaseWifiLock()
         wakeLock.release()
         held = false
     }
@@ -95,7 +134,9 @@ class SessionKeeper(private val ctx: Context, private val channelId: String) {
     }
 
     private companion object {
+        const val TAG = "SessionKeeper"
         const val WAKE_LOCK_TAG = "mesa:pty"
+        const val WIFI_LOCK_TAG = "mesa:socket"
         const val STOP_REQUEST = 1
         const val OPEN_REQUEST = 0
     }

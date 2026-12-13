@@ -407,13 +407,29 @@ mod tests {
 
     use super::{keepalive_transition, should_take_untagged};
     use crate::config::HOST_EVENT_PILOT_ACTIVE;
+    use crate::host::HostStatus;
     use crate::session::Session;
     use crate::shared::Shared;
     use crate::transport::RecordingTransport;
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[test]
+    fn entered_foreground_only_on_background_resume() {
+        let background = HostStatus {
+            ui_foreground: false,
+            ..HostStatus::default()
+        };
+        let foreground = HostStatus {
+            ui_foreground: true,
+            ..HostStatus::default()
+        };
+        assert!(Shared::entered_foreground(&background, &foreground));
+        assert!(!Shared::entered_foreground(&foreground, &foreground));
+        assert!(!Shared::entered_foreground(&foreground, &background));
+        assert!(!Shared::entered_foreground(&background, &background));
+    }
+
+    #[tokio::test]
     async fn host_status_report_mirrors_into_pilot_diagnostics() {
-        use crate::host::HostStatus;
         use crate::pilot::framing::{PilotError, PilotPhase};
 
         let transport = Arc::new(RecordingTransport::new());
@@ -425,13 +441,13 @@ mod tests {
         let session = Session::new(shared.clone(), writer_tx, outbound_tx);
         assert_eq!(shared.pilot().host_state(), (None, None));
 
-        // The report path (`nativeReportHostStatus` -> daemon -> shared)
-        // mirrors immediately; the session tick re-asserts the same values.
-        shared.set_host_status(HostStatus {
+        // The report path mirrors immediately; the session tick re-asserts it.
+        let previous = shared.set_host_status(HostStatus {
             ui_foreground: false,
             battery_exempt: true,
             fgs_active: true,
         });
+        assert!(!previous.ui_foreground);
         assert_eq!(shared.pilot().host_state(), (Some(true), Some(false)));
         let health = session.build_health();
         assert!(health.fgs_active);
@@ -447,6 +463,52 @@ mod tests {
             detail: "command timed out".to_owned(),
         });
         assert!(rendered.contains("(fgs=on, mesa=background)"), "{rendered}");
+    }
+
+    #[tokio::test]
+    async fn background_finalize_posts_notification_except_on_cancel() {
+        let notifications = |transport: &RecordingTransport| {
+            transport
+                .host_requests()
+                .iter()
+                .filter(|(kind, _)| kind == "notify")
+                .count()
+        };
+        for (status, expect_notify) in [
+            (MessageStatus::Complete, true),
+            (MessageStatus::Error, true),
+            (MessageStatus::Cancelled, false),
+        ] {
+            let transport = Arc::new(RecordingTransport::new());
+            let dir = tempfile::tempdir().expect("tempdir");
+            let shared = Arc::new(Shared::new(transport.clone(), dir.path().to_path_buf()));
+            let (writer_tx, writer_rx) = std_mpsc::channel();
+            drop(writer_rx);
+            let (outbound_tx, _outbound_rx) = mpsc::channel(64);
+            let mut session = Session::new(shared, writer_tx, outbound_tx);
+            let _token = session.insert_live_gen("msg-1", "ses-1", "anthropic", "claude-test");
+            session.finalize_gen("msg-1", status, None).await;
+            assert_eq!(notifications(&transport), 0, "foreground must stay silent");
+
+            let transport = Arc::new(RecordingTransport::new());
+            let dir = tempfile::tempdir().expect("tempdir");
+            let shared = Arc::new(Shared::new(transport.clone(), dir.path().to_path_buf()));
+            shared.set_host_status(HostStatus {
+                ui_foreground: false,
+                ..HostStatus::default()
+            });
+            let (writer_tx, writer_rx) = std_mpsc::channel();
+            drop(writer_rx);
+            let (outbound_tx, _outbound_rx) = mpsc::channel(64);
+            let mut session = Session::new(shared, writer_tx, outbound_tx);
+            let _token = session.insert_live_gen("msg-2", "ses-1", "anthropic", "claude-test");
+            session.finalize_gen("msg-2", status, None).await;
+            assert_eq!(
+                notifications(&transport),
+                usize::from(expect_notify),
+                "unexpected notification count for {status:?}"
+            );
+        }
     }
 
     fn pilot_clears(transport: &RecordingTransport) -> usize {

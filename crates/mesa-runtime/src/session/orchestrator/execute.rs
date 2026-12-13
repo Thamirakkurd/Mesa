@@ -580,6 +580,15 @@ impl Session {
     /// Create isolated worktrees for every planned section, then start the
     /// first concurrency wave. Rows keep plan order (`sec-<n>` alignment).
     pub(super) async fn begin_run_worktrees(&mut self, run_id: &str) {
+        // Worktree creation precedes the first section slot, so hold the
+        // keep-alive across setup and hand it to spawn_wave without a gap.
+        self.keepalive_begin();
+        let result = self.begin_run_worktrees_inner(run_id).await;
+        self.keepalive_end();
+        result
+    }
+
+    async fn begin_run_worktrees_inner(&mut self, run_id: &str) {
         let Some((git, repo_dir)) = self.section.git.get(run_id).cloned() else {
             return;
         };
