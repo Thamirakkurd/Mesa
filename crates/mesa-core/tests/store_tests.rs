@@ -841,7 +841,7 @@ fn schema_is_v17_and_search_tracks_updates_and_deletes() {
 
     let mut store = SqliteStore::open_in_memory().unwrap();
     assert_eq!(SCHEMA_VERSION, 18);
-    assert_eq!(store.schema_version().unwrap(), 17);
+    assert_eq!(store.schema_version().unwrap(), 18);
     store
         .create_session(&hist_session("s-search", "Parser work", 10))
         .unwrap();
