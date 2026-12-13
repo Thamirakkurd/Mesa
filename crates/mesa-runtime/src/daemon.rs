@@ -1,6 +1,6 @@
 //! Single-process daemon lifecycle and epoch-fenced frame pump.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc as std_mpsc;
 use std::sync::{Arc, Mutex, PoisonError};
