@@ -351,15 +351,7 @@ impl Session {
             | ClientBody::ClearSessionPermissions { .. }) => {
                 self.on_permission_command(command).await;
             }
-            command @ (ClientBody::DetectUiDraft { .. }
-            | ClientBody::StartUiDraft { .. }
-            | ClientBody::StopUiDraft { .. }
-            | ClientBody::SetupUiDraftToolchain { .. }
-            | ClientBody::OpenUiDraftPreview { .. }
-            | ClientBody::RebuildUiDraft { .. }
-            | ClientBody::RevertUiDraft { .. }
-            | ClientBody::ApplyUiDraft { .. }
-            | ClientBody::DiscardUiDraft { .. }) => {
+            command if super::ui_draft_ops::is_ui_draft_command(&command) => {
                 self.on_ui_draft_command(command).await;
             }
             other => self.on_conversation_command(other).await,

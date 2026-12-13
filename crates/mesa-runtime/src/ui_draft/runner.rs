@@ -31,7 +31,7 @@ use super::gradle::{
 };
 
 /// Spawn an Ubuntu PRoot toolchain installation task for `framework`.
-pub fn spawn_toolchain_setup(
+pub(crate) fn spawn_toolchain_setup(
     project_id: String,
     framework: UiFramework,
     accept_sdk_licenses: bool,
@@ -114,7 +114,7 @@ pub fn spawn_toolchain_setup(
 ///
 /// The child uses `kill_on_drop(true)` so aborting the returned handle stops
 /// `dx serve` immediately.
-pub fn spawn_dioxus_serve(
+pub(crate) fn spawn_dioxus_serve(
     project_id: String,
     draft_dir: PathBuf,
     guest_cwd: String,
@@ -200,7 +200,7 @@ pub fn spawn_dioxus_serve(
 
 /// Spawn a Kotlin Real Render build + `mesa-pilot` install/launch/screenshot pass.
 #[allow(clippy::too_many_arguments)]
-pub fn spawn_kotlin_real_render(
+pub(crate) fn spawn_kotlin_real_render(
     project_id: String,
     draft_dir: PathBuf,
     guest_cwd: String,

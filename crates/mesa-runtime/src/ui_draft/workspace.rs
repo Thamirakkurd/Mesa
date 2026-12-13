@@ -101,8 +101,7 @@ pub fn record_harness_file(draft_dir: &Path, rel_path: &str) -> io::Result<()> {
     if !manifest.files.iter().any(|f| f == &norm) {
         manifest.files.push(norm);
     }
-    let body = serde_json::to_string_pretty(&manifest)
-        .map_err(|e| io::Error::new(io::ErrorKind::Other, e))?;
+    let body = serde_json::to_string_pretty(&manifest).map_err(io::Error::other)?;
     fs::write(draft_dir.join(HARNESS_MANIFEST), body)
 }
 
@@ -221,8 +220,7 @@ fn run_git(dir: &Path, args: &[&str]) -> io::Result<()> {
     if out.status.success() {
         Ok(())
     } else {
-        Err(io::Error::new(
-            io::ErrorKind::Other,
+        Err(io::Error::other(
             String::from_utf8_lossy(&out.stderr).trim().to_owned(),
         ))
     }
@@ -233,8 +231,7 @@ fn run_git_stdout(dir: &Path, args: &[&str]) -> io::Result<String> {
     if out.status.success() {
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     } else {
-        Err(io::Error::new(
-            io::ErrorKind::Other,
+        Err(io::Error::other(
             String::from_utf8_lossy(&out.stderr).trim().to_owned(),
         ))
     }

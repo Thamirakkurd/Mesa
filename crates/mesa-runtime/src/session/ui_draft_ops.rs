@@ -376,7 +376,7 @@ impl Session {
             "Installing Draft UI toolchain inside Ubuntu PRoot",
         )
         .await;
-        let _ = spawn_toolchain_setup(
+        let handle = spawn_toolchain_setup(
             project_id.to_owned(),
             framework,
             accept_sdk_licenses,
@@ -385,6 +385,7 @@ impl Session {
             self.shared.guest_jobs(),
             self.aux_tx.clone(),
         );
+        self.ui_draft.build_task = Some(handle);
     }
 
     async fn open_ui_draft_preview(
@@ -671,6 +672,22 @@ impl Session {
         let dir = ws_root.join(&proj.root_path);
         Some((proj.root_path, dir))
     }
+}
+
+/// Whether `cmd` is a Phase 5 Draft UI command handled by [`Session::on_ui_draft_command`].
+pub(super) fn is_ui_draft_command(cmd: &ClientBody) -> bool {
+    matches!(
+        cmd,
+        ClientBody::DetectUiDraft { .. }
+            | ClientBody::StartUiDraft { .. }
+            | ClientBody::StopUiDraft { .. }
+            | ClientBody::SetupUiDraftToolchain { .. }
+            | ClientBody::OpenUiDraftPreview { .. }
+            | ClientBody::RebuildUiDraft { .. }
+            | ClientBody::RevertUiDraft { .. }
+            | ClientBody::ApplyUiDraft { .. }
+            | ClientBody::DiscardUiDraft { .. }
+    )
 }
 
 fn default_engine_for(framework: UiFramework) -> UiDraftEngine {
