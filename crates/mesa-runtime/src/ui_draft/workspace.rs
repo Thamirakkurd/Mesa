@@ -69,14 +69,12 @@ fn copy_dir_recursive(
                 continue;
             }
             let rel = path.strip_prefix(root).unwrap_or(&path);
-            let target =
-                safe_join(dst_root, &rel.to_string_lossy()).map_err(io::Error::other)?;
+            let target = safe_join(dst_root, &rel.to_string_lossy()).map_err(io::Error::other)?;
             fs::create_dir_all(&target)?;
             copy_dir_recursive(root, &path, dst_root, copied)?;
         } else if meta.is_file() {
             let rel = path.strip_prefix(root).unwrap_or(&path);
-            let target =
-                safe_join(dst_root, &rel.to_string_lossy()).map_err(io::Error::other)?;
+            let target = safe_join(dst_root, &rel.to_string_lossy()).map_err(io::Error::other)?;
             if let Some(parent) = target.parent() {
                 fs::create_dir_all(parent)?;
             }
