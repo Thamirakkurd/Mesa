@@ -21,18 +21,19 @@ impl Session {
         // Context collection can take seconds; hold the keep-alive until the
         // planner stage itself has acquired its generation slot.
         self.keepalive_begin();
-        let prepared = self.prepare_planner_stage(
-            run_id,
-            session_id,
-            prompt,
-            settings,
-            active_ref,
-            section_count,
-            context,
-            git,
-            repo_dir,
-        )
-        .await;
+        let prepared = self
+            .prepare_planner_stage(
+                run_id,
+                session_id,
+                prompt,
+                settings,
+                active_ref,
+                section_count,
+                context,
+                git,
+                repo_dir,
+            )
+            .await;
         if let Some((job, context)) = prepared {
             self.spawn_section(job, &context, None).await;
         }

@@ -441,33 +441,30 @@ async fn stream_turn(
         .build_request(&routed)
         .map_err(|err| Failure::Error(err.to_string()))?;
     apply_gateway_headers(&mut spec, request);
-    retry_turn(
-        token,
-        &mut || async {
-            let response = tokio::select! {
-                biased;
-                _ = token.cancelled() => return Err(RetryOutcome::Fatal(Failure::Cancelled)),
-                result = http::send(client, &spec) => result,
-            };
-            let response = match response {
-                Ok(response) => response,
-                Err(failure) => return Err(RetryOutcome::from(Failure::Http(failure))),
-            };
-            pump_turn(
-                message_id,
-                adapter.as_ref(),
-                response,
-                token,
-                events,
-                text_prefix,
-            )
-            .await
-            .map_err(|err| match err {
-                PumpTurnError::Failure(failure) => RetryOutcome::Fatal(failure),
-                PumpTurnError::Transient(message) => RetryOutcome::Transient(message),
-            })
-        },
-    )
+    retry_turn(token, &mut || async {
+        let response = tokio::select! {
+            biased;
+            _ = token.cancelled() => return Err(RetryOutcome::Fatal(Failure::Cancelled)),
+            result = http::send(client, &spec) => result,
+        };
+        let response = match response {
+            Ok(response) => response,
+            Err(failure) => return Err(RetryOutcome::from(Failure::Http(failure))),
+        };
+        pump_turn(
+            message_id,
+            adapter.as_ref(),
+            response,
+            token,
+            events,
+            text_prefix,
+        )
+        .await
+        .map_err(|err| match err {
+            PumpTurnError::Failure(failure) => RetryOutcome::Fatal(failure),
+            PumpTurnError::Transient(message) => RetryOutcome::Transient(message),
+        })
+    })
     .await
 }
 
