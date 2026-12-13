@@ -483,7 +483,10 @@ fn multi_pick_stages_every_file_under_one_request_id() {
         {
             break id;
         }
-        assert!(started.elapsed() < WAIT, "the pick request never reached the host");
+        assert!(
+            started.elapsed() < WAIT,
+            "the pick request never reached the host"
+        );
         thread::sleep(Duration::from_millis(10));
     };
 

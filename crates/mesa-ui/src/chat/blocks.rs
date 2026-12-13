@@ -161,10 +161,14 @@ fn render_markdown(src: &str) -> String {
 /// the first whitespace or `<`, minus trailing punctuation and an unbalanced
 /// closing bracket.
 fn url_end(rest: &str) -> usize {
-    let mut end = rest.find(|c: char| c.is_whitespace() || c == '<').unwrap_or(rest.len());
+    let mut end = rest
+        .find(|c: char| c.is_whitespace() || c == '<')
+        .unwrap_or(rest.len());
     loop {
         let url = &rest[..end];
-        let Some(last) = url.chars().next_back() else { break };
+        let Some(last) = url.chars().next_back() else {
+            break;
+        };
         let open = match last {
             ')' => Some('('),
             ']' => Some('['),
@@ -201,7 +205,11 @@ fn autolink(text: &str) -> Option<String> {
             break;
         };
         let end = url_end(&rest[at..]);
-        let scheme = if rest[at..].starts_with("https://") { 8 } else { 7 };
+        let scheme = if rest[at..].starts_with("https://") {
+            8
+        } else {
+            7
+        };
         if end <= scheme {
             out.push_str(&escape_html(&rest[..at + scheme]));
             rest = &rest[at + scheme..];
