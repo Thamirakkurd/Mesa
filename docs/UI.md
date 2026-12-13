@@ -80,9 +80,16 @@ with Send to chat and Build with Orchestrator.
   `mesa-bridge.js`. Only Mesa's own Settings, Appearance, "Reduce motion" switch
   (`data-motion="reduced"`) shortens motion; the phone's reduced-motion
   request is ignored on purpose.
-- **Touch.** Every pointer-down ticks (`MesaHaptics.tick` through
-  `HapticBridge.kt`; `Press` long-press uses a stronger buzz) and leaves a
-  `.touch-wash` colour bloom under the finger. Cards and rows press down.
+- **Touch.** Every pointer-down leaves a `.touch-wash` colour bloom under the
+  finger; only a long press buzzes (`Press` calls `MesaHaptics.tick("long")`
+  through `HapticBridge.kt`). Cards and rows press down.
+- **Gestures.** Swiping the page sideways switches tabs (no wrap; the page
+  follows the finger via `translate`/`rotate`, `mesa-bridge.js` calls
+  `window.onMesaSwipe(±1)`). It never starts inside `pre`, inputs,
+  `.term-host`, `.keybar`, `.projects-row`, `.media-row`, `.attachment-strip`,
+  `.files-crumbs`, `.table-wrap`, any sideways scroller, or while a sheet or
+  pop-up is open. Dragging a sheet's handle down closes it. No edge-swipe
+  back, no swipe-to-delete.
 - **Icons.** Outline only (stroke, no fill, no tile) and only where there is
   no text: tab bar (26 px, with a sliding sage strip), header buttons,
   composer + and mic (24 px). Lists, menus, settings rows and pop-ups have
@@ -90,7 +97,17 @@ with Send to chat and Build with Orchestrator.
 - **Pop-ups.** `Popover` takes `tone`, `back`, `band` and `title`: a coloured
   front paper with a patterned title band over a second sheet; action sheets
   use the same two papers. Sheets (`SheetFrame`) show two coloured edges
-  above a white paper drawn on `::before`. Everything dims and sinks the page.
+  above a white paper drawn on `::before`; the model sheet is one too, with
+  coloured mode papers and each model a small paper. Everything dims and sinks
+  the page. Pop-ups grow from the corner nearest their button (`top-left`
+  `0 0`, `top-right` `100% 0` mirrored with its back sheet on the left,
+  `above-dock` `0 100%`).
+- **Photos.** The long-press row is one sideways-scrolling row, about 3½
+  thumbnails wide (12 items, then All). Photos and Files pick several
+  documents at once (up to 10); the daemon keeps the pending pick for the
+  whole selection.
+- **Links.** Bare `http(s)://` URLs in replies become links (`autolink` in
+  `chat/blocks.rs`; code blocks and existing links are left alone).
 - **Bottom paper.** The dock is one white paper (composer plus tab bar) with
   a sage edge behind it; the composer itself is clean.
 - **Text.** Replies are white papers; headings use the slab, inline code sits
