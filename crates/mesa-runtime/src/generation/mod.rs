@@ -100,6 +100,7 @@ pub struct GenerationJob {
 }
 
 /// Non-terminal stream failures, mapped to a final status by [`run_generation`].
+#[derive(Debug)]
 enum Failure {
     Cancelled,
     Error(String),
@@ -503,7 +504,7 @@ where
 /// An attempt failed fatally or with a retryable connection error.
 enum RetryOutcome {
     Fatal(Failure),
-    Transient(String),
+    Transient(#[allow(dead_code)] String),
 }
 
 impl From<Failure> for RetryOutcome {
@@ -521,7 +522,7 @@ impl From<Failure> for RetryOutcome {
 enum PumpTurnError {
     Failure(Failure),
     /// Safe to retry only before any output has escaped to the UI.
-    Transient(String),
+    Transient(#[allow(dead_code)] String),
 }
 
 /// Collect one response. The prefix is emitted ahead of this iteration's
@@ -681,9 +682,9 @@ mod tests {
         let result: Result<CollectedTurn, Failure> = retry_turn(&token, &mut || {
             attempts += 1;
             let outcome = if attempts == 1 {
-                RetryOutcome::Transient(
+                Err(RetryOutcome::Transient(
                     "error sending request: connection reset by peer".to_owned(),
-                )
+                ))
             } else {
                 Ok(CollectedTurn {
                     text: "ok".to_owned(),
