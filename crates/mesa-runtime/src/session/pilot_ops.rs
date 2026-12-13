@@ -482,6 +482,10 @@ mod tests {
             let transport = Arc::new(RecordingTransport::new());
             let dir = tempfile::tempdir().expect("tempdir");
             let shared = Arc::new(Shared::new(transport.clone(), dir.path().to_path_buf()));
+            shared.set_host_status(HostStatus {
+                ui_foreground: true,
+                ..HostStatus::default()
+            });
             let (writer_tx, writer_rx) = std_mpsc::channel();
             drop(writer_rx);
             let (outbound_tx, _outbound_rx) = mpsc::channel(64);
@@ -493,6 +497,10 @@ mod tests {
             let transport = Arc::new(RecordingTransport::new());
             let dir = tempfile::tempdir().expect("tempdir");
             let shared = Arc::new(Shared::new(transport.clone(), dir.path().to_path_buf()));
+            shared.set_host_status(HostStatus {
+                ui_foreground: true,
+                ..HostStatus::default()
+            });
             shared.set_host_status(HostStatus {
                 ui_foreground: false,
                 ..HostStatus::default()
