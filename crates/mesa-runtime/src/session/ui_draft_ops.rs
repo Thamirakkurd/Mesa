@@ -666,8 +666,7 @@ impl Session {
     }
 
     async fn resolve_project_dir(&self, project_id: &str) -> Option<(String, PathBuf)> {
-        let projects = self.conv().list_projects().await.ok()?;
-        let proj = projects.into_iter().find(|p| p.id == project_id)?;
+        let proj = self.get_project(project_id).await?;
         let ws_root = self.shared.workspace_root();
         let dir = ws_root.join(&proj.root_path);
         Some((proj.root_path, dir))
