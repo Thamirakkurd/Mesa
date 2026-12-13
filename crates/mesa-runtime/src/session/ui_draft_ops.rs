@@ -168,7 +168,7 @@ impl Session {
             last_build_ms: 0,
             last_error: String::new(),
             preview_port: None,
-            updated_at_ms: now_ms(),
+            updated_at_ms: now_ms() as i64,
         };
         self.emit(DaemonBody::UiDraftState(info)).await;
         self.emit_notice("ui_draft", true, &det.reason).await;
@@ -244,7 +244,7 @@ impl Session {
             last_build_ms: 0,
             last_error: String::new(),
             preview_port: Some(port),
-            updated_at_ms: now_ms(),
+            updated_at_ms: now_ms() as i64,
         };
         let rev0 = UiDraftRevision {
             project_id: project_id.to_owned(),
@@ -256,7 +256,7 @@ impl Session {
             insertions: 0,
             deletions: 0,
             screenshot_path: String::new(),
-            created_at_ms: now_ms(),
+            created_at_ms: now_ms() as i64,
         };
         self.ui_draft.active = Some(info.clone());
         self.ui_draft.project_root = Some(project_root);
@@ -338,7 +338,7 @@ impl Session {
             if info.project_id == project_id {
                 info.status = UiDraftStatus::Idle;
                 info.preview_port = None;
-                info.updated_at_ms = now_ms();
+                info.updated_at_ms = now_ms() as i64;
                 let clone = info.clone();
                 self.emit(DaemonBody::UiDraftState(clone)).await;
             }
@@ -436,22 +436,29 @@ impl Session {
             return;
         };
         match action {
-            DraftAction::TranslatorRefresh => {
-                if let Some(host) = self.ui_draft.host.as_ref() {
-                    let _ = refresh_translator(&draft_dir, &host.content);
-                }
-                self.record_draft_revision(project_id, "Translator update")
-                    .await;
-            }
-            DraftAction::KotlinRealRender => {
+            DraftAction::TranslateAndBuild => {
                 if let Some(host) = self.ui_draft.host.as_ref() {
                     let _ = refresh_translator(&draft_dir, &host.content);
                 }
                 self.record_draft_revision(project_id, "Kotlin edit").await;
                 self.trigger_kotlin_real_render(project_id);
             }
-            DraftAction::DioxusRebuild => {
-                self.record_draft_revision(project_id, "Dioxus edit").await;
+            DraftAction::FullRealBuild => {
+                if let Some(host) = self.ui_draft.host.as_ref() {
+                    let _ = refresh_translator(&draft_dir, &host.content);
+                }
+                self.record_draft_revision(project_id, "Gradle edit").await;
+                self.trigger_kotlin_real_render(project_id);
+            }
+            DraftAction::RestartDioxus => {
+                if let Some(prev) = self.ui_draft.dioxus_task.take() {
+                    prev.abort();
+                }
+                if let Some(root) = self.ui_draft.project_root.clone() {
+                    self.start_dioxus_for(project_id, &root, draft_dir);
+                }
+                self.record_draft_revision(project_id, "Dioxus restart")
+                    .await;
             }
             DraftAction::Noop => {}
         }
@@ -469,7 +476,7 @@ impl Session {
                 info.status = UiDraftStatus::Ready;
                 info.last_build_ok = true;
                 info.last_error.clear();
-                info.updated_at_ms = now_ms();
+                info.updated_at_ms = now_ms() as i64;
                 let clone = info.clone();
                 self.emit(DaemonBody::UiDraftState(clone)).await;
             }
@@ -500,7 +507,7 @@ impl Session {
                 info.last_build_ok = ok;
                 info.last_build_ms = elapsed_ms;
                 info.last_error = error;
-                info.updated_at_ms = now_ms();
+                info.updated_at_ms = now_ms() as i64;
                 let clone = info.clone();
                 self.emit(DaemonBody::UiDraftState(clone)).await;
             }
@@ -540,10 +547,10 @@ impl Session {
                         insertions: ins,
                         deletions: del,
                         screenshot_path: String::new(),
-                        created_at_ms: now_ms(),
+                        created_at_ms: now_ms() as i64,
                     },
                 );
-                info.updated_at_ms = now_ms();
+                info.updated_at_ms = now_ms() as i64;
                 let clone = info.clone();
                 self.emit(DaemonBody::UiDraftState(clone)).await;
                 self.emit(DaemonBody::UiDraftRevisions {
@@ -570,7 +577,7 @@ impl Session {
         if let Some(info) = self.ui_draft.active.as_mut() {
             if info.project_id == project_id {
                 info.current_rev = rev;
-                info.updated_at_ms = now_ms();
+                info.updated_at_ms = now_ms() as i64;
                 let clone = info.clone();
                 self.emit(DaemonBody::UiDraftState(clone)).await;
             }
@@ -634,7 +641,7 @@ impl Session {
         self.emit(DaemonBody::UiDraftState(UiDraftInfo {
             project_id: project_id.to_owned(),
             status: UiDraftStatus::Idle,
-            updated_at_ms: now_ms(),
+            updated_at_ms: now_ms() as i64,
             ..UiDraftInfo::default()
         }))
         .await;
@@ -659,7 +666,7 @@ impl Session {
     }
 
     async fn resolve_project_dir(&self, project_id: &str) -> Option<(String, PathBuf)> {
-        let projects = self.conv.list_projects().await.ok()?;
+        let projects = self.conv().list_projects().await.ok()?;
         let proj = projects.into_iter().find(|p| p.id == project_id)?;
         let ws_root = self.shared.workspace_root();
         let dir = ws_root.join(&proj.root_path);

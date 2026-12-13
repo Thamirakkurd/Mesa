@@ -38,7 +38,7 @@ pub struct ApplyReport {
 pub fn draft_root(workspace_root: &Path, project_root: &str) -> io::Result<PathBuf> {
     let base = workspace_root.join(DRAFTS_DIR_NAME);
     fs::create_dir_all(&base)?;
-    safe_join(&base, project_root)
+    safe_join(&base, project_root).map_err(io::Error::other)
 }
 
 /// Copy `src_dir` into `dst_dir`, skipping build artifacts and `.git`.
@@ -69,12 +69,14 @@ fn copy_dir_recursive(
                 continue;
             }
             let rel = path.strip_prefix(root).unwrap_or(&path);
-            let target = safe_join(dst_root, &rel.to_string_lossy())?;
+            let target =
+                safe_join(dst_root, &rel.to_string_lossy()).map_err(io::Error::other)?;
             fs::create_dir_all(&target)?;
             copy_dir_recursive(root, &path, dst_root, copied)?;
         } else if meta.is_file() {
             let rel = path.strip_prefix(root).unwrap_or(&path);
-            let target = safe_join(dst_root, &rel.to_string_lossy())?;
+            let target =
+                safe_join(dst_root, &rel.to_string_lossy()).map_err(io::Error::other)?;
             if let Some(parent) = target.parent() {
                 fs::create_dir_all(parent)?;
             }
@@ -154,8 +156,8 @@ pub fn apply_draft_to_project(draft_dir: &Path, project_dir: &Path) -> io::Resul
         if rel == HARNESS_MANIFEST || excluded.contains(rel) {
             continue;
         }
-        let draft_file = safe_join(draft_dir, rel)?;
-        let real_file = safe_join(project_dir, rel)?;
+        let draft_file = safe_join(draft_dir, rel).map_err(io::Error::other)?;
+        let real_file = safe_join(project_dir, rel).map_err(io::Error::other)?;
         if !draft_file.exists() {
             if real_file.exists() {
                 let _ = fs::remove_file(&real_file);

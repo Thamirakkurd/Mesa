@@ -69,8 +69,9 @@ pub fn spawn_toolchain_setup(
         let plan = match build_exec_plan(&launcher, &options) {
             Ok(p) => p,
             Err(err) => {
-                send_progress(&aux_tx, &project_id, UiDraftStage::Error, 0, &err);
-                send_notice(&aux_tx, false, format!("Toolchain setup failed: {err}"));
+                let msg = err.to_string();
+                send_progress(&aux_tx, &project_id, UiDraftStage::Error, 0, &msg);
+                send_notice(&aux_tx, false, format!("Toolchain setup failed: {msg}"));
                 return;
             }
         };
@@ -148,7 +149,8 @@ pub fn spawn_dioxus_serve(
         let plan = match build_exec_plan(&launcher, &options) {
             Ok(p) => p,
             Err(err) => {
-                send_progress(&aux_tx, &project_id, UiDraftStage::Error, 0, &err);
+                let msg = err.to_string();
+                send_progress(&aux_tx, &project_id, UiDraftStage::Error, 0, &msg);
                 return;
             }
         };
@@ -291,7 +293,7 @@ async fn run_gradle_build(
         }),
         extra_env: Vec::new(),
     };
-    let plan = build_exec_plan(launcher, &options)?;
+    let plan = build_exec_plan(launcher, &options).map_err(|e| e.to_string())?;
     let _guard = jobs.lock().await;
     let mut cmd = command_from_plan(&plan);
     cmd.stdout(Stdio::piped())
