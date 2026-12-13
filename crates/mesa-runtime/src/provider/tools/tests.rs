@@ -87,17 +87,17 @@ fn schema_shapes_match_each_dialect_and_include_mcp_tools() {
     set.mcp.push(pilot_def());
     let anthropic = tool_schemas(&set, Dialect::Anthropic);
     assert_eq!(anthropic[0]["input_schema"]["type"], "object");
-    assert_eq!(anthropic[4]["name"], "tap");
+    assert_eq!(anthropic[5]["name"], "tap");
     let openai = tool_schemas(&set, Dialect::OpenAi);
     assert_eq!(openai[0]["type"], "function");
     assert_eq!(openai[0]["function"]["parameters"]["type"], "object");
-    assert_eq!(openai[4]["function"]["name"], "tap");
+    assert_eq!(openai[5]["function"]["name"], "tap");
     let gemini = tool_schemas(&set, Dialect::Gemini);
     assert_eq!(
         gemini[0]["function_declarations"][0]["parameters"]["type"],
         "OBJECT"
     );
-    assert_eq!(gemini[0]["function_declarations"][4]["name"], "tap");
+    assert_eq!(gemini[0]["function_declarations"][5]["name"], "tap");
     // Gemini rejects `additionalProperties` anywhere in parameters.
     assert_no_additional_properties(&gemini);
 }
