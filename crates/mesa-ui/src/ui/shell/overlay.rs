@@ -24,5 +24,6 @@ pub enum Overlay {
     Ci,
     NewProject,
     Preview,
+    UiDraft,
     Steps,
 }

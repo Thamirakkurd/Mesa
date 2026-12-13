@@ -1,0 +1,221 @@
+//! Loopback-only (`127.0.0.1:<ephemeral>`) GET HTTP server for Draft UI.
+//!
+//! Serves the shared preview page shell, `/translator/*`, `/real/latest.jpg`,
+//! `/__mesa/rev` (500 ms HTTP poll) and `/__mesa/src?loc=`.
+//! Opened via the existing `OpenPreview` -> `PreviewActivity` path.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use mesa_proto::{UiDraftEngine, UiDraftViewport, UiFramework};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::oneshot;
+
+use super::page::render_preview_shell;
+
+/// Idle timeout after which the preview server shuts itself down.
+pub const IDLE_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+
+/// In-memory content served by the Draft UI preview server.
+#[derive(Debug, Default)]
+pub struct DraftHostContent {
+    pub project_name: String,
+    pub framework: UiFramework,
+    pub rev: u32,
+    pub dioxus_port: Option<u16>,
+    pub translator_files: HashMap<String, String>,
+    pub real_latest_jpg: Vec<u8>,
+    pub last_access: Option<Instant>,
+}
+
+/// Running loopback Draft UI preview server handle.
+pub struct DraftHostHandle {
+    pub port: u16,
+    pub content: Arc<Mutex<DraftHostContent>>,
+    shutdown: Option<oneshot::Sender<()>>,
+}
+
+impl DraftHostHandle {
+    /// Start the loopback HTTP server on `127.0.0.1:0`.
+    pub async fn start(
+        project_name: String,
+        framework: UiFramework,
+    ) -> std::io::Result<Self> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let port = listener.local_addr()?.port();
+        let content = Arc::new(Mutex::new(DraftHostContent {
+            project_name,
+            framework,
+            rev: 0,
+            dioxus_port: None,
+            translator_files: HashMap::new(),
+            real_latest_jpg: Vec::new(),
+            last_access: Some(Instant::now()),
+        }));
+        let (tx, mut rx) = oneshot::channel();
+        let shared = content.clone();
+        tokio::spawn(async move {
+            let mut idle_tick = tokio::time::interval(Duration::from_secs(30));
+            loop {
+                tokio::select! {
+                    _ = &mut rx => break,
+                    _ = idle_tick.tick() => {
+                        let expired = shared
+                            .lock()
+                            .ok()
+                            .and_then(|c| c.last_access)
+                            .is_some_and(|t| t.elapsed() >= IDLE_TIMEOUT);
+                        if expired {
+                            break;
+                        }
+                    }
+                    accepted = listener.accept() => {
+                        if let Ok((stream, _)) = accepted {
+                            let state = shared.clone();
+                            tokio::spawn(async move {
+                                let _ = handle_conn(stream, state).await;
+                            });
+                        }
+                    }
+                }
+            }
+        });
+        Ok(Self {
+            port,
+            content,
+            shutdown: Some(tx),
+        })
+    }
+
+    /// Build the `http://127.0.0.1:<port>/...` URL for `OpenPreview`.
+    pub fn preview_url(&self, engine: UiDraftEngine, viewport: UiDraftViewport) -> String {
+        format!(
+            "http://127.0.0.1:{}/?engine={}&viewport={}",
+            self.port,
+            engine.as_str(),
+            viewport.as_str()
+        )
+    }
+
+    /// Stop the loopback HTTP server immediately.
+    pub fn stop(&mut self) {
+        if let Some(tx) = self.shutdown.take() {
+            let _ = tx.send(());
+        }
+    }
+}
+
+impl Drop for DraftHostHandle {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+async fn handle_conn(
+    mut stream: TcpStream,
+    content: Arc<Mutex<DraftHostContent>>,
+) -> std::io::Result<()> {
+    let mut buf = [0u8; 4096];
+    let n = stream.read(&mut buf).await?;
+    if n == 0 {
+        return Ok(());
+    }
+    let req = String::from_utf8_lossy(&buf[..n]);
+    let first_line = req.lines().next().unwrap_or("");
+    let mut parts = first_line.split_whitespace();
+    let method = parts.next().unwrap_or("");
+    let target = parts.next().unwrap_or("/");
+    if method != "GET" {
+        return write_response(&mut stream, 405, "text/plain", b"Method Not Allowed").await;
+    }
+
+    let (path, query) = target.split_once('?').unwrap_or((target, ""));
+    let (status, mime, body) = route_get(path, query, &content);
+    write_response(&mut stream, status, mime, &body).await
+}
+
+fn route_get(
+    path: &str,
+    query: &str,
+    content: &Arc<Mutex<DraftHostContent>>,
+) -> (u16, &'static str, Vec<u8>) {
+    let Ok(mut state) = content.lock() else {
+        return (500, "text/plain", b"state lock poisoned".to_vec());
+    };
+    state.last_access = Some(Instant::now());
+
+    if path == "/" || path == "/index.html" {
+        let html = render_preview_shell(
+            &state.project_name,
+            state.framework,
+            state.dioxus_port,
+            state.rev,
+        );
+        return (200, "text/html; charset=utf-8", html.into_bytes());
+    }
+    if path == "/__mesa/rev" {
+        let body = format!("{{\"rev\":{}}}", state.rev);
+        return (200, "application/json", body.into_bytes());
+    }
+    if path == "/__mesa/src" {
+        let loc = query_param(query, "loc").unwrap_or_default();
+        let body = format!("{{\"loc\":\"{}\"}}", loc.replace('"', ""));
+        return (200, "application/json", body.into_bytes());
+    }
+    if path == "/real/latest.jpg" {
+        if state.real_latest_jpg.is_empty() {
+            return (404, "text/plain", b"No real render screenshot yet".to_vec());
+        }
+        return (200, "image/jpeg", state.real_latest_jpg.clone());
+    }
+    if let Some(rel) = path.strip_prefix("/translator/") {
+        let key = if rel.is_empty() { "index.html" } else { rel };
+        if let Some(file) = state.translator_files.get(key) {
+            let mime = mime_for(key);
+            return (200, mime, file.as_bytes().to_vec());
+        }
+        return (404, "text/plain", b"Translator output not ready".to_vec());
+    }
+    (404, "text/plain", b"Not Found".to_vec())
+}
+
+fn query_param<'a>(query: &'a str, name: &str) -> Option<&'a str> {
+    query
+        .split('&')
+        .filter_map(|kv| kv.split_once('='))
+        .find(|(k, _)| *k == name)
+        .map(|(_, v)| v)
+}
+
+fn mime_for(path: &str) -> &'static str {
+    if path.ends_with(".css") {
+        "text/css; charset=utf-8"
+    } else if path.ends_with(".js") {
+        "application/javascript; charset=utf-8"
+    } else {
+        "text/html; charset=utf-8"
+    }
+}
+
+async fn write_response(
+    stream: &mut TcpStream,
+    status: u16,
+    mime: &str,
+    body: &[u8],
+) -> std::io::Result<()> {
+    let reason = match status {
+        200 => "OK",
+        404 => "Not Found",
+        405 => "Method Not Allowed",
+        _ => "Internal Server Error",
+    };
+    let head = format!(
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    stream.write_all(head.as_bytes()).await?;
+    stream.write_all(body).await?;
+    stream.flush().await
+}

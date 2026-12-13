@@ -32,6 +32,7 @@ mod permissions;
 mod pilot;
 mod selection;
 mod table;
+pub mod ui_draft;
 mod usage;
 pub use table::{parse_seat_value, seat_value};
 #[cfg(test)]
@@ -383,6 +384,8 @@ pub struct AppModel {
     pub permission_answers: std::collections::HashMap<String, Vec<String>>,
     /// Deny-note draft for the front prompt.
     pub permission_note: String,
+    /// Phase 5 Draft UI state across projects.
+    pub ui_draft: ui_draft::UiDraftUiState,
     /// Pending jump-to-message target `(session_id, message_id)`; the chat
     /// pane scrolls (paging older messages in) until the row exists.
     pub scroll_target: Option<(String, String)>,
@@ -509,6 +512,7 @@ impl AppModel {
         self.voice_engine = mesa_proto::normalize_voice_engine(&snapshot.voice_engine);
         self.voice_whisper_available = snapshot.voice_whisper_available;
         self.local_llm = snapshot.local_llm;
+        self.ui_draft.apply_snapshot(snapshot.ui_drafts);
         // Keep a still-valid local selection on an unchanged session; on a
         // switch we adopt the session row first, then validate the choice.
         self.ensure_selection();

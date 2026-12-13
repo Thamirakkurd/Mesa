@@ -30,6 +30,7 @@ mod skill_ops;
 mod table_ops;
 mod tools_ops;
 mod ubuntu_ops;
+mod ui_draft_ops;
 mod update_ops;
 mod voice_ops;
 
@@ -191,6 +192,8 @@ pub struct Session {
     github_username: String,
     /// Shizuku/`mesa-pilot` bridge session state (see [`PilotSessionState`]).
     pilot: PilotSessionState,
+    /// Phase 5 Draft UI session state (at most one active draft at a time).
+    ui_draft: ui_draft_ops::UiDraftSessionState,
     /// Full Device Self-Test run state (see `selftest`): the
     /// single-flight flag, live step rows behind the Diagnostics timeline
     /// and the device-info lines folded into the final Markdown report.
@@ -504,6 +507,31 @@ pub(crate) enum AuxEvent {
     DeviceSelfTestComplete,
     /// Background local-port discovery finished (Preview port picker).
     LocalPorts(Vec<u16>),
+    /// Settled file edits detected by the Draft UI mtime watcher.
+    UiDraftWatch {
+        project_id: String,
+        action: mesa_core::ui_draft::DraftAction,
+    },
+    /// Progress update from a background Draft UI toolchain/build task.
+    UiDraftProgress {
+        project_id: String,
+        stage: mesa_proto::UiDraftStage,
+        pct: u8,
+        line: String,
+    },
+    /// `dx serve` reported it is listening on a local loopback port.
+    UiDraftDioxusReady {
+        project_id: String,
+        port: u16,
+    },
+    /// Background Kotlin real-render build + capture finished.
+    UiDraftBuildDone {
+        project_id: String,
+        ok: bool,
+        elapsed_ms: u64,
+        error: String,
+        screenshot_jpg: Option<Vec<u8>>,
+    },
 }
 
 /// Git state captured before one agent turn begins editing files.
@@ -657,6 +685,7 @@ impl Session {
                 active: pilot_active,
                 ..PilotSessionState::default()
             },
+            ui_draft: ui_draft_ops::UiDraftSessionState::default(),
             device_selftest: selftest::DeviceSelfTestState::default(),
             usage_footer: true,
             pricing_overrides: String::new(),
@@ -764,6 +793,7 @@ impl Session {
                         self.table.reset();
                         self.pilot.reset();
                         self.device_selftest.reset();
+                        self.ui_draft.stop_runtime();
                         self.stop_shell("daemon shutdown").await;
                         break;
                     }

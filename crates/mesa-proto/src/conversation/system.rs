@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use super::{
     AppearanceMode, CatalogSkill, ChatMessage, DevToolInfo, HarnessInfo, McpServerConfig,
     PermissionPrompt, ProjectSummary, ProviderInfo, RootfsProgress, SectionedRunSummary,
-    SectionedSettings, SessionSummary, SkillSummary, TableRunSummary,
+    SectionedSettings, SessionSummary, SkillSummary, TableRunSummary, UiDraftInfo,
 };
 use crate::frames::ProcHealth;
 
@@ -346,6 +346,9 @@ pub struct AppSnapshot {
     /// (Settings → Usage & Quota toggle; default on).
     #[serde(default = "default_true")]
     pub usage_footer: bool,
+    /// Non-secret Draft UI state rows for projects with an active or saved draft.
+    #[serde(default)]
+    pub ui_drafts: Vec<UiDraftInfo>,
 }
 
 impl Default for AppSnapshot {
@@ -388,6 +391,7 @@ impl Default for AppSnapshot {
             local_llm: LocalLlmStatus::default(),
             pending_permissions: Vec::new(),
             usage_footer: true,
+            ui_drafts: Vec::new(),
         }
     }
 }

@@ -50,7 +50,13 @@ fn read_only_schema_omits_mutating_tools_in_every_dialect() {
         let read_names = names(&tool_schemas(&read_only, dialect), dialect);
         assert_eq!(
             read_names,
-            vec!["list_dir", "read_file", "grep_search", "video_frames"],
+            vec![
+                "list_dir",
+                "read_file",
+                "grep_search",
+                "video_frames",
+                "draft_status",
+            ],
             "{dialect:?}"
         );
         let full_names = names(&tool_schemas(&writable, dialect), dialect);
@@ -61,6 +67,7 @@ fn read_only_schema_omits_mutating_tools_in_every_dialect() {
                 "read_file",
                 "grep_search",
                 "video_frames",
+                "draft_status",
                 "write_file",
                 "edit_file",
                 "run_command"
@@ -155,6 +162,7 @@ fn mcp_tools_sort_by_name_after_the_builtins() {
             "read_file",
             "grep_search",
             "video_frames",
+            "draft_status",
             "alpha",
             "mid",
             "zeta"

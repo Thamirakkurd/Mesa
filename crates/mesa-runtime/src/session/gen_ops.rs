@@ -339,7 +339,7 @@ impl Session {
             .projects
             .into_iter()
             .find(|project| project.id == project_id)?;
-        let root_path = project.root_path.trim().trim_matches('/').to_owned();
+        let mut root_path = project.root_path.trim().trim_matches('/').to_owned();
         let launcher = self.shared.launcher();
         let ctx =
             collect_workspace_context(launcher.as_ref(), &self.shared.workspace_root(), &project)
@@ -348,8 +348,25 @@ impl Session {
         // contract rides along when pilot is enabled or GitHub connected.
         self.shared.pilot().set_default_repo(&ctx.remote);
         let github_connected = self.shared.has_provider_key("git_pat");
+        let mut block = render_workspace_block(&ctx, pilot_enabled, github_connected);
+        if let Some(draft_root) = self.ui_draft.active_guest_root_for(&project_id) {
+            let fw = self
+                .ui_draft
+                .active
+                .as_ref()
+                .map(|d| d.framework.label())
+                .unwrap_or("UI");
+            root_path = draft_root;
+            block.push_str(&format!(
+                "\n\n[Draft UI mode active]\n\
+                 - You are editing an isolated UI draft in /workspace/{root_path} (framework: {fw}).\n\
+                 - Focus on UI changes only; the preview updates automatically.\n\
+                 - Never edit Mesa's preview harness files listed in .mesa-harness.json.\n\
+                 - Call `draft_status` to check build errors and current revision cheaply."
+            ));
+        }
         Some(WorkspaceTurn {
-            block: render_workspace_block(&ctx, pilot_enabled, github_connected),
+            block,
             root_path,
             pilot_enabled,
         })

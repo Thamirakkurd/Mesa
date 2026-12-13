@@ -1,0 +1,166 @@
+//! Shared HTML/CSS/JS preview shell for all three Draft UI engines.
+//!
+//! Supports Phone, Phone landscape, Foldable, Tablet, Desktop and Fill
+//! viewports via CSS scale-to-fit, engine tabs (Live, Translator, Real render),
+//! and 500 ms HTTP polling of `/__mesa/rev`.
+
+use mesa_proto::UiFramework;
+
+const PREVIEW_CSS: &str = r#"
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, sans-serif; background: #121212; color: #f3f1ed; display: flex; flex-direction: column; height: 100vh; overflow: hidden; }
+  header { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 8px 10px; background: #1b1b1b; border-bottom: 1px solid #2c2c2c; font-size: 13px; }
+  .title { font-weight: 600; margin-right: auto; }
+  .tabs, .vps { display: flex; gap: 4px; flex-wrap: wrap; }
+  button { background: #262626; color: #e5e2dc; border: 1px solid #383838; border-radius: 6px; padding: 4px 8px; font-size: 12px; cursor: pointer; }
+  button.active { background: #d97757; color: #121212; border-color: #d97757; font-weight: 600; }
+  main { flex: 1; display: flex; align-items: center; justify-content: center; overflow: auto; padding: 12px; }
+  #frame-wrap { background: #000; border: 1px solid #333; border-radius: 12px; overflow: hidden; transform-origin: top center; position: relative; }
+  iframe { width: 100%; height: 100%; border: 0; background: #fff; display: block; }
+  #real-wrap { display: none; flex-direction: column; align-items: center; justify-content: center; width: 100%; height: 100%; padding: 12px; color: #bbb; }
+  #real-img { max-width: 100%; max-height: 100%; object-fit: contain; border-radius: 8px; }
+  .badge { font-size: 11px; padding: 2px 6px; border-radius: 4px; background: #2b2b2b; color: #d97757; }
+"#;
+
+const PREVIEW_JS_BODY: &str = r#"
+const VPS = {
+  "phone": [390, 844],
+  "phone-landscape": [844, 390],
+  "foldable": [717, 512],
+  "tablet": [820, 1180],
+  "desktop": [1280, 800],
+  "fill": null
+};
+const params = new URLSearchParams(location.search);
+let engine = params.get("engine") || DEFAULT_ENGINE;
+let vp = params.get("viewport") || "phone";
+let currentRev = INITIAL_REV;
+
+function applyViewport() {
+  const wrap = document.getElementById("frame-wrap");
+  const stage = document.getElementById("stage");
+  const dims = VPS[vp];
+  if (!dims) {
+    wrap.style.width = "100%";
+    wrap.style.height = "100%";
+    wrap.style.transform = "none";
+  } else {
+    const [w, h] = dims;
+    const scale = Math.min((stage.clientWidth - 24) / w, (stage.clientHeight - 24) / h, 1);
+    wrap.style.width = w + "px";
+    wrap.style.height = h + "px";
+    wrap.style.transform = "scale(" + Math.max(scale, 0.2) + ")";
+  }
+  document.querySelectorAll("[data-vp]").forEach(b => b.classList.toggle("active", b.dataset.vp === vp));
+}
+
+function applyEngine() {
+  const frame = document.getElementById("preview-frame");
+  const realWrap = document.getElementById("real-wrap");
+  const realImg = document.getElementById("real-img");
+  const realEmpty = document.getElementById("real-empty");
+  document.querySelectorAll("[data-engine]").forEach(b => b.classList.toggle("active", b.dataset.engine === engine));
+  if (engine === "real") {
+    frame.style.display = "none";
+    realWrap.style.display = "flex";
+    realImg.onload = () => { realImg.style.display = "block"; realEmpty.style.display = "none"; };
+    realImg.onerror = () => { realImg.style.display = "none"; realEmpty.style.display = "block"; };
+    realImg.src = "/real/latest.jpg?rev=" + currentRev;
+  } else {
+    realWrap.style.display = "none";
+    frame.style.display = "block";
+    frame.src = engine === "live" && LIVE_URL ? LIVE_URL : "/translator/index.html?rev=" + currentRev;
+  }
+}
+
+document.querySelectorAll("[data-engine]").forEach(b => b.onclick = () => { engine = b.dataset.engine; applyEngine(); });
+document.querySelectorAll("[data-vp]").forEach(b => b.onclick = () => { vp = b.dataset.vp; applyViewport(); });
+window.addEventListener("resize", applyViewport);
+
+setInterval(async () => {
+  try {
+    const r = await fetch("/__mesa/rev", { cache: "no-store" });
+    if (!r.ok) return;
+    const data = await r.json();
+    if (typeof data.rev === "number" && data.rev !== currentRev) {
+      currentRev = data.rev;
+      document.getElementById("rev-badge").textContent = "rev " + currentRev;
+      applyEngine();
+    }
+  } catch (_) {}
+}, 500);
+
+applyViewport();
+applyEngine();
+"#;
+
+/// Render the self-contained Draft UI preview shell page.
+pub fn render_preview_shell(
+    project_name: &str,
+    framework: UiFramework,
+    dioxus_port: Option<u16>,
+    rev: u32,
+) -> String {
+    let safe_name = html_escape(project_name);
+    let live_src = dioxus_port
+        .map(|p| format!("http://127.0.0.1:{p}/"))
+        .unwrap_or_default();
+    let default_engine = match framework {
+        UiFramework::Dioxus => "live",
+        UiFramework::KotlinCompose | UiFramework::KotlinViews => "translator",
+        UiFramework::Unsupported => "translator",
+    };
+
+    format!(
+        r#"<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Draft UI · {safe_name}</title>
+<style>{PREVIEW_CSS}</style>
+</head>
+<body>
+<header>
+  <span class="title">Draft UI · {safe_name}</span>
+  <span class="badge" id="rev-badge">rev {rev}</span>
+  <div class="tabs">
+    <button data-engine="live">Live</button>
+    <button data-engine="translator">Translator</button>
+    <button data-engine="real">Real render</button>
+  </div>
+  <div class="vps">
+    <button data-vp="phone">Phone</button>
+    <button data-vp="phone-landscape">Land</button>
+    <button data-vp="foldable">Fold</button>
+    <button data-vp="tablet">Tablet</button>
+    <button data-vp="desktop">Desktop</button>
+    <button data-vp="fill">Fill</button>
+  </div>
+</header>
+<main id="stage">
+  <div id="frame-wrap">
+    <iframe id="preview-frame" title="Draft UI Preview"></iframe>
+    <div id="real-wrap">
+      <img id="real-img" alt="Real render screenshot">
+      <p id="real-empty">No real render screenshot yet. Build and run via mesa-pilot.</p>
+    </div>
+  </div>
+</main>
+<script>
+const LIVE_URL = "{live_src}";
+const DEFAULT_ENGINE = "{default_engine}";
+const INITIAL_REV = {rev};
+{PREVIEW_JS_BODY}
+</script>
+</body>
+</html>"#
+    )
+}
+
+fn html_escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}

@@ -319,6 +319,47 @@ flavor APKs signed with `apksigner verify`, `zipalign -c -P 16 -v 4` +
 (including `nativePilotAction` / `nativePreviewConsole` / `nativeSpeechEvent`),
 publishing `mesa-arm64.apk`, `mesa-dev-arm64.apk` and `SHA256SUMS.txt`.
 
+### Phase 5 — user-authorized scope change (Draft UI mode: Dioxus live, Kotlin translator, Kotlin real render)
+
+Phase 5 (see [`docs/PHASE5.md`](docs/PHASE5.md) and `ARCHITECTURE.md` §8;
+current `SCHEMA_VERSION = 18`) adds an opt-in **Draft UI** mode for previewing
+and iterating on user projects (never Mesa itself). All logic stays in Rust;
+no Kotlin files or JNI symbols are added.
+
+1. **On-device builds for previewed user projects**: compiling *user* previewed
+   projects inside Mesa's Ubuntu PRoot environment (`dx serve` for Dioxus,
+   Gradle/JDK 17 + Android `cmdline-tools` + ARM64 `aapt2` for Kotlin) is
+   explicitly allowed. **Mesa's own builds stay on GitHub Actions only.**
+2. **Draft storage & isolation**: each active draft lives in
+   `<workspace_root>/.mesa-drafts/<project_root>/` with a private `.git`
+   history (revision 0 = initial copy; revision N = each AI turn that changes
+   files) and `.mesa-harness.json` listing Mesa-injected preview files so
+   **Apply** never leaks them into the user's repo. No branch or worktree is
+   ever created in the user's repo. At most one active draft runs at a time.
+3. **Loopback draft preview server**: a small Rust HTTP server on
+   `127.0.0.1:<ephemeral>` (GET-only, idle-stopped) serves the shared preview
+   shell (Phone / Phone landscape / Foldable / Tablet / Desktop / Fill
+   viewports; Live / Translator / Real render tabs), `/translator/*`,
+   `/real/latest.jpg`, `/__mesa/rev` (500 ms HTTP poll, not a WebSocket) and
+   `/__mesa/src?loc=`. It is a preview content server opened via the existing
+   `OpenPreview` → `PreviewActivity` path, following the same precedent as the
+   `mesa-pilot` APK staging socket, not a second app transport.
+4. **Three engines on one shared base**:
+   - **Dioxus live**: `dx serve` in Ubuntu PRoot with hot reload/hot-patch.
+   - **Kotlin translator** (`mesa-core/src/ui_draft/kotlin/`, pure sync Rust +
+     `quick-xml`): deterministic zero-token approximate HTML/CSS/JS preview
+     with `data-src="file:line"` source mapping and CSS animation keyframes.
+   - **Kotlin real render**: Gradle `--init-script` (`.mesadraft` app-id
+     suffix, minify off, native-code tasks skipped) + `mesa-pilot` install,
+     launch and screenshot. Android SDK licenses are accepted only after
+     explicit user consent in the UI.
+5. **Change watcher & `draft_status`**: a 750 ms mtime watcher (300 ms
+   debounce) is a deterministic build trigger, not an autonomous AI loop.
+   The read-only `draft_status` tool returns a compact (~100 token) build
+   summary so chat turns can fix build errors cheaply.
+6. **Schema V18**: `ui_drafts` and `ui_draft_revisions` tables in `mesa-core`
+   store non-secret draft metadata and revision history.
+
 ### Still excluded
 
 - Skills Hub (Phase 4 item 8 above) is a permanent first-class feature with

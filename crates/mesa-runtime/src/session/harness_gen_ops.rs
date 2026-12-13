@@ -104,10 +104,17 @@ impl Session {
                 prompt = format!("{handoff}\n\n[Current message]\n{prompt}");
             }
         }
-        let guest_cwd = self
-            .active_project_dir()
-            .await
-            .map(|dir| format!("/workspace/{dir}"));
+        let active_proj = self.active_project_id().await;
+        let guest_cwd = if let Some(draft_root) = active_proj
+            .as_deref()
+            .and_then(|id| self.ui_draft.active_guest_root_for(id))
+        {
+            Some(format!("/workspace/{draft_root}"))
+        } else {
+            self.active_project_dir()
+                .await
+                .map(|dir| format!("/workspace/{dir}"))
+        };
         let Some(launcher) = self.shared.launcher() else {
             self.fail_without_key(
                 assistant_id,

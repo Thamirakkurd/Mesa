@@ -249,6 +249,7 @@ fn sample_snapshot() -> AppSnapshot {
         local_llm: LocalLlmStatus::default(),
         pending_permissions: Vec::new(),
         usage_footer: true,
+        ui_drafts: Vec::new(),
     }
 }
 
@@ -1361,4 +1362,102 @@ fn sectioned_frames_round_trip() {
             model_id: "sonnet".to_owned(),
         },
     });
+}
+
+#[test]
+fn phase5_ui_draft_frames_round_trip() {
+    roundtrip_client(ClientBody::DetectUiDraft {
+        project_id: "proj-1".to_owned(),
+    });
+    for framework in [
+        UiFramework::Dioxus,
+        UiFramework::KotlinCompose,
+        UiFramework::KotlinViews,
+        UiFramework::Unsupported,
+    ] {
+        roundtrip_client(ClientBody::StartUiDraft {
+            project_id: "proj-1".to_owned(),
+            framework,
+        });
+    }
+    roundtrip_client(ClientBody::StopUiDraft {
+        project_id: "proj-1".to_owned(),
+    });
+    roundtrip_client(ClientBody::SetupUiDraftToolchain {
+        project_id: "proj-1".to_owned(),
+        framework: UiFramework::KotlinCompose,
+        accept_sdk_licenses: true,
+    });
+    for engine in [
+        UiDraftEngine::DioxusLive,
+        UiDraftEngine::Translator,
+        UiDraftEngine::RealRender,
+    ] {
+        for viewport in [
+            UiDraftViewport::Phone,
+            UiDraftViewport::PhoneLandscape,
+            UiDraftViewport::Foldable,
+            UiDraftViewport::Tablet,
+            UiDraftViewport::Desktop,
+            UiDraftViewport::Fill,
+        ] {
+            roundtrip_client(ClientBody::OpenUiDraftPreview {
+                project_id: "proj-1".to_owned(),
+                engine,
+                viewport,
+            });
+        }
+    }
+    roundtrip_client(ClientBody::RebuildUiDraft {
+        project_id: "proj-1".to_owned(),
+    });
+    roundtrip_client(ClientBody::RevertUiDraft {
+        project_id: "proj-1".to_owned(),
+        rev: 2,
+    });
+    roundtrip_client(ClientBody::ApplyUiDraft {
+        project_id: "proj-1".to_owned(),
+        message: "Slide sheet from top".to_owned(),
+    });
+    roundtrip_client(ClientBody::DiscardUiDraft {
+        project_id: "proj-1".to_owned(),
+    });
+
+    let info = UiDraftInfo {
+        project_id: "proj-1".to_owned(),
+        framework: UiFramework::KotlinCompose,
+        status: UiDraftStatus::Ready,
+        active_engine: UiDraftEngine::Translator,
+        current_rev: 3,
+        last_build_ok: true,
+        last_build_ms: 420,
+        last_error: String::new(),
+        preview_port: Some(41234),
+        updated_at_ms: 1_704_164_645_000,
+    };
+    roundtrip_daemon(DaemonBody::UiDraftState(info.clone()));
+    roundtrip_daemon(DaemonBody::UiDraftProgress {
+        project_id: "proj-1".to_owned(),
+        stage: UiDraftStage::Building,
+        pct: 55,
+        line: "Compiling :app:assembleDebug".to_owned(),
+    });
+    roundtrip_daemon(DaemonBody::UiDraftRevisions {
+        project_id: "proj-1".to_owned(),
+        revisions: vec![UiDraftRevision {
+            project_id: "proj-1".to_owned(),
+            rev: 1,
+            summary: "Top slide animation".to_owned(),
+            session_id: "session-1".to_owned(),
+            message_id: "m-2".to_owned(),
+            files_changed: 2,
+            insertions: 14,
+            deletions: 6,
+            screenshot_path: "/real/rev-1.jpg".to_owned(),
+            created_at_ms: 1_704_164_645_100,
+        }],
+    });
+    let mut snapshot = sample_snapshot();
+    snapshot.ui_drafts.push(info);
+    roundtrip_daemon(DaemonBody::AppSnapshot(snapshot));
 }

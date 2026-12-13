@@ -247,7 +247,7 @@ impl Session {
 
     /// Validate a loopback preview URL and hand it to the host WebView shim
     /// as `open_preview` with payload `<url>\t<desktop:0|1>`.
-    async fn open_preview(&mut self, url: String, desktop: bool) {
+    pub(super) async fn open_preview(&mut self, url: String, desktop: bool) {
         let Some(normalized) = normalize_preview_url(&url) else {
             self.emit_notice(
                 "preview",

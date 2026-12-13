@@ -3,7 +3,7 @@
 use super::*;
 
 /// Read-only builtin contracts in schema order (always offered).
-pub(super) fn read_only_contracts() -> [ToolContract; 4] {
+pub(super) fn read_only_contracts() -> [ToolContract; 5] {
     [
         ToolContract {
             name: "list_dir",
@@ -67,6 +67,15 @@ pub(super) fn read_only_contracts() -> [ToolContract; 4] {
             name: video_tool::NAME,
             description: video_tool::DESCRIPTION,
             parameters: video_tool::parameters(),
+        },
+        ToolContract {
+            name: "draft_status",
+            description: "Return compact Draft UI build status, first compiler/logcat errors, and current revision.",
+            parameters: json!({
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false,
+            }),
         },
     ]
 }

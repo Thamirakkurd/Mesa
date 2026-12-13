@@ -206,7 +206,13 @@ impl ToolWorkspace {
 ///
 /// `video_frames` only stages scratch JPEGs under the git-excluded `.mesa/tmp/`
 /// and deletes them before returning, so it stays available in read-only mode.
-pub const READ_ONLY_TOOLS: [&str; 4] = ["list_dir", "read_file", "grep_search", video_tool::NAME];
+pub const READ_ONLY_TOOLS: [&str; 5] = [
+    "list_dir",
+    "read_file",
+    "grep_search",
+    video_tool::NAME,
+    "draft_status",
+];
 
 /// Mutating builtin tool names, appended only when not read-only.
 pub const MUTATING_TOOLS: [&str; 3] = ["write_file", "edit_file", "run_command"];
@@ -294,10 +300,26 @@ fn execute_builtin_inner(
         "read_file" => tool_read_file(call, workspace),
         "grep_search" => tool_grep_search(call, workspace),
         video_tool::NAME => video_tool::tool_video_frames(call, workspace),
+        "draft_status" => tool_draft_status(call, workspace),
         "write_file" => tool_write_file(call, workspace),
         "edit_file" => tool_edit_file(call, workspace),
         "run_command" => tool_run_command(call, workspace),
         other => err(call, format!("unknown tool '{other}'")),
+    }
+}
+
+/// Compact (~100 token) Draft UI build status for the current draft workspace.
+fn tool_draft_status(call: &ParsedToolCall, workspace: &ToolWorkspace) -> ToolResultData {
+    let status_file = workspace.host_project_dir().join(".mesa-draft-status.json");
+    match std::fs::read_to_string(&status_file)
+        .ok()
+        .and_then(|s| serde_json::from_str::<crate::ui_draft::DraftStatusSnapshot>(&s).ok())
+    {
+        Some(snap) => ok(call, snap.format_compact()),
+        None => ok(
+            call,
+            "Draft UI: no active draft status recorded in this workspace.".to_owned(),
+        ),
     }
 }
 

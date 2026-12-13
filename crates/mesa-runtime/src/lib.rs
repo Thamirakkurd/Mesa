@@ -40,6 +40,7 @@ pub mod stats;
 pub mod table;
 pub mod transport;
 pub mod ubuntu;
+pub mod ui_draft;
 pub mod update;
 pub mod util;
 pub mod writer;

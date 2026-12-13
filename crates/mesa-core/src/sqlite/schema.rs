@@ -817,3 +817,33 @@ pub const UPSERT_SECTIONED_SETTINGS: &str = concat!(
     "role_quota_fallback=excluded.role_quota_fallback, ",
     "updated_at_ms=excluded.updated_at_ms",
 );
+
+/// Schema V18: Phase 5 Draft UI state and revision history (non-secret only).
+pub const MIGRATION_V18: &str = "
+CREATE TABLE IF NOT EXISTS ui_drafts (
+    project_id TEXT PRIMARY KEY,
+    framework TEXT NOT NULL DEFAULT 'unsupported',
+    status TEXT NOT NULL DEFAULT 'idle',
+    active_engine TEXT NOT NULL DEFAULT 'live',
+    current_rev INTEGER NOT NULL DEFAULT 0,
+    last_build_ok INTEGER NOT NULL DEFAULT 0,
+    last_build_ms INTEGER NOT NULL DEFAULT 0,
+    last_error TEXT NOT NULL DEFAULT '',
+    updated_at_ms INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS ui_draft_revisions (
+    project_id TEXT NOT NULL,
+    rev INTEGER NOT NULL,
+    summary TEXT NOT NULL DEFAULT '',
+    session_id TEXT NOT NULL DEFAULT '',
+    message_id TEXT NOT NULL DEFAULT '',
+    files_changed INTEGER NOT NULL DEFAULT 0,
+    insertions INTEGER NOT NULL DEFAULT 0,
+    deletions INTEGER NOT NULL DEFAULT 0,
+    screenshot_path TEXT NOT NULL DEFAULT '',
+    created_at_ms INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (project_id, rev)
+);
+CREATE INDEX IF NOT EXISTS idx_ui_draft_revisions_project
+    ON ui_draft_revisions(project_id, rev DESC);
+";

@@ -219,6 +219,17 @@ fn FilesMenu(mut app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Element
                     overlay.set(Overlay::Preview);
                 },
             }
+            ActionRow {
+                label: "Draft UI".to_owned(),
+                danger: false,
+                on_tap: move |_| {
+                    if let Some(pid) = app.read().active_project_id.clone() {
+                        bridge::send_body(ClientBody::DetectUiDraft { project_id: pid });
+                    }
+                    close_popup(nav);
+                    overlay.set(Overlay::UiDraft);
+                },
+            }
         }
     }
 }
@@ -444,6 +455,7 @@ fn ProjectActions(
 ) -> Element {
     let nav = use_context::<Nav>();
     let git_id = id.clone();
+    let draft_id = id.clone();
     let files_id = id.clone();
     let remove = (id, name.clone());
     rsx! {
@@ -455,6 +467,18 @@ fn ProjectActions(
                     app.read().switch_project(&files_id);
                     close_action(nav);
                     nav.select(app, View::Files);
+                },
+            }
+            ActionRow {
+                label: "Draft UI".to_owned(),
+                danger: false,
+                on_tap: move |_| {
+                    app.read().switch_project(&draft_id);
+                    bridge::send_body(ClientBody::DetectUiDraft {
+                        project_id: draft_id.clone(),
+                    });
+                    close_action(nav);
+                    overlay.set(Overlay::UiDraft);
                 },
             }
             ActionRow {

@@ -2,7 +2,7 @@
 //! one round button that is mic, send or stop depending on the moment.
 
 use dioxus::prelude::*;
-use mesa_proto::{AttachmentSummary, ClientBody, Notice, QueuedItemSummary};
+use mesa_proto::{AttachmentSummary, ClientBody, Notice, QueuedItemSummary, UiDraftStatus};
 
 use crate::bridge;
 use crate::model::{AppModel, ComposerMode};
@@ -103,9 +103,19 @@ pub fn Composer(mut app: Signal<AppModel>, overlay: Signal<Overlay>) -> Element 
 /// run-mode control.
 #[component]
 fn ModelChips(app: Signal<AppModel>, mut overlay: Signal<Overlay>, mode: ComposerMode) -> Element {
-    let label = match mode {
-        ComposerMode::Single => app.read().selection_label(),
-        other => other.segment().to_owned(),
+    let (label, draft_project) = {
+        let model = app.read();
+        let label = match mode {
+            ComposerMode::Single => model.selection_label(),
+            other => other.segment().to_owned(),
+        };
+        let draft_project = model
+            .active_project_id
+            .as_deref()
+            .and_then(|pid| model.ui_draft.by_project.get(pid))
+            .filter(|info| info.status != UiDraftStatus::Idle)
+            .map(|_| model.active_project_name());
+        (label, draft_project)
     };
     rsx! {
         div { class: "composer-chips",
@@ -121,6 +131,16 @@ fn ModelChips(app: Signal<AppModel>, mut overlay: Signal<Overlay>, mode: Compose
                 }
                 span { class: "chip-label", "{label}" }
                 Icon { name: IconName::ChevronDown, size: 12 }
+            }
+            if let Some(project_name) = draft_project {
+                button {
+                    class: "chip active",
+                    r#type: "button",
+                    title: "Draft UI mode active — chat edits go to the draft",
+                    onclick: move |_| overlay.set(Overlay::UiDraft),
+                    Icon { name: IconName::Phone, size: 13 }
+                    span { class: "chip-label", "Draft UI · {project_name}" }
+                }
             }
         }
     }

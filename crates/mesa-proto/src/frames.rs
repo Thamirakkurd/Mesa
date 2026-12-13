@@ -15,6 +15,7 @@ use crate::conversation::{
     SectionSummary, SectionedRunSummary, SectionedSettings, SessionSummary, ShizukuStatus,
     SkillDetail, SkillSummary, StreamDelta, StreamFinished, TableHandoff, TableRunSummary,
     TableSeatDelta, TableStart, TableSynthesis, ThinkingLevel, TurnCheckpointSummary, TurnDiff,
+    UiDraftEngine, UiDraftInfo, UiDraftRevision, UiDraftStage, UiDraftViewport, UiFramework,
     UpdateStatus, UsageSummary,
 };
 
@@ -583,6 +584,49 @@ pub enum ClientBody {
     ClearSessionPermissions {
         session_id: String,
     },
+    /// Detect the UI framework of a project without starting a draft.
+    DetectUiDraft {
+        project_id: String,
+    },
+    /// Start or resume Draft UI mode for a project.
+    StartUiDraft {
+        project_id: String,
+        framework: UiFramework,
+    },
+    /// Stop the active Draft UI processes without discarding files.
+    StopUiDraft {
+        project_id: String,
+    },
+    /// Install the on-device toolchain for a Draft UI framework inside PRoot.
+    SetupUiDraftToolchain {
+        project_id: String,
+        framework: UiFramework,
+        accept_sdk_licenses: bool,
+    },
+    /// Open the shared Draft UI preview page via `PreviewActivity`.
+    OpenUiDraftPreview {
+        project_id: String,
+        engine: UiDraftEngine,
+        viewport: UiDraftViewport,
+    },
+    /// Trigger an explicit rebuild of the active Draft UI engine.
+    RebuildUiDraft {
+        project_id: String,
+    },
+    /// Revert the active draft workspace to an earlier revision.
+    RevertUiDraft {
+        project_id: String,
+        rev: u32,
+    },
+    /// Apply draft changes back to the user's real project and commit.
+    ApplyUiDraft {
+        project_id: String,
+        message: String,
+    },
+    /// Discard the draft folder and clear draft state for a project.
+    DiscardUiDraft {
+        project_id: String,
+    },
 }
 
 /// Host-side actions that require the Kotlin shell rather than the daemon.
@@ -751,6 +795,20 @@ pub enum DaemonBody {
     /// WebView perf capture, `Report` asks the UI to send its samples back
     /// as [`ClientBody::FramePacingJsSamples`].
     FramePacingProbe(FramePacingPhase),
+    /// Updated Draft UI state for one project.
+    UiDraftState(UiDraftInfo),
+    /// Live progress update during Draft UI setup, build, or capture.
+    UiDraftProgress {
+        project_id: String,
+        stage: UiDraftStage,
+        pct: u8,
+        line: String,
+    },
+    /// Revision history list for a project's Draft UI.
+    UiDraftRevisions {
+        project_id: String,
+        revisions: Vec<UiDraftRevision>,
+    },
 }
 
 /// A targeted delta to the UI's `AppModel`, replacing a full `AppSnapshot`

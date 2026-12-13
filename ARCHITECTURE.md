@@ -785,3 +785,51 @@ hidden `.mesa-text-only` repository (`GitOp::Init`) and forces the run
 read-only. `mesa-proto::GitOp` also carries `CommitAll`, `CommitPush`, `Tag`
 (annotated tag plus push of that tag) and `Tags` (latest tags and commits
 since the newest one); `session/git_ops.rs` rejects invalid tag names.
+
+---
+
+## 8. Phase 5: Draft UI mode (user-authorized scope change)
+
+Draft UI mode lets the user opt into an isolated UI-only iteration loop for a
+project workspace (never Mesa itself). Starting Draft UI is always an explicit
+user button action; adding a repo never starts it.
+
+- **On-device builds for user projects only**: Mesa's own repository remains
+  GitHub Actions-only. User projects opened in Draft UI may be compiled inside
+  Mesa's Ubuntu PRoot environment (`dx serve` for Dioxus; JDK 17 + Android
+  `cmdline-tools` + ARM64 `aapt2` + Gradle for Kotlin).
+- **Storage & Git isolation**: `<workspace_root>/.mesa-drafts/<project_root>/`
+  holds a `.gitignore`-filtered copy of the project with its own private `.git`
+  repository (revision 0 = initial copy, revision N = each AI turn) and
+  `.mesa-harness.json` enumerating Mesa-owned preview files. `Apply` computes
+  the diff from revision 0 excluding harness files, merges per-file with
+  `git merge-file` when the user's repo moved, and commits via `GitOp::CommitAll`
+  as `UI draft: <summary>`. `Discard` deletes the draft directory.
+- **Turn routing**: while a draft is active for a project, both direct-API
+  (`gen_ops.rs`) and CLI harness (`harness_gen_ops.rs`) turns run in
+  `/workspace/.mesa-drafts/<project_root>` with a Draft UI rules prompt block,
+  and `scoped_workspace_bind` mounts only that draft directory. The read-only
+  `draft_status` builtin tool reports the latest build state, first compiler or
+  logcat errors, and current revision in ~100 tokens.
+- **Preview content server**: `mesa-runtime/src/ui_draft/host.rs` serves the
+  shared preview shell, `/translator/*`, `/real/latest.jpg`, `/__mesa/rev` and
+  `/__mesa/src?loc=` over `127.0.0.1:<ephemeral>` (GET-only, idle-stopped). It
+  is opened via the existing `OpenPreview` → `PreviewActivity` path (no Kotlin
+  changes, no new JNI symbols, no WebSocket).
+- **Three engines**:
+  1. **Dioxus live** (`ui_draft/dioxus.rs`): `rustup` + `wasm32-unknown-unknown`
+     + `dx` matching the project's Dioxus version, running `dx serve` with hot
+     reload.
+  2. **Kotlin translator** (`mesa-core/src/ui_draft/kotlin/`): synchronous,
+     FFI-free Rust translator using `quick-xml` for Android resources/layouts
+     plus a Compose lexer/parser emitting approximate HTML/CSS/JS with
+     `data-src="file:line"` and CSS keyframe animations.
+  3. **Kotlin real render** (`ui_draft/gradle.rs`): JDK 17 + pinned
+     `cmdline-tools` + explicit user license consent + ARM64 `aapt2` override +
+     external `--init-script` (`.mesadraft` suffix, minify off, native tasks
+     skipped) + `mesa-pilot` install/launch/screenshot.
+- **Deterministic watcher**: a 750 ms mtime poller with 300 ms debounce feeds
+  `mesa_core::ui_draft::classify` to trigger translator/rebuild actions; it is
+  not an autonomous AI loop.
+- **Schema V18**: `ui_drafts` and `ui_draft_revisions` persist non-secret draft
+  state and revision history in `mesa-core`.

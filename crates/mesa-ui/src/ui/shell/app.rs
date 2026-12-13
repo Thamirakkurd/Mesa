@@ -35,6 +35,7 @@ use crate::ui::sheets::permission::{PermissionModal, PermissionToast};
 use crate::ui::sheets::preview_sheet::PreviewSheet;
 use crate::ui::sheets::repo_sheets::{CommitSheet, GetCodeSheet, ReleaseSheet};
 use crate::ui::sheets::skills_sheet::SkillsHubSheet;
+use crate::ui::sheets::ui_draft_sheet::UiDraftSheet;
 use crate::ui::shell::header::Header;
 use crate::ui::shell::layers::Layers;
 use crate::ui::shell::nav::{MenuRoute, Nav, Popup, View};
@@ -216,6 +217,7 @@ fn sheet_for(
         Overlay::Ci => rsx! { CiSheet { app, overlay } },
         Overlay::NewProject => rsx! { NewProjectSheet { app, overlay, view } },
         Overlay::Preview => rsx! { PreviewSheet { app, overlay } },
+        Overlay::UiDraft => rsx! { UiDraftSheet { app, overlay } },
         Overlay::Steps => rsx! { StepsSheet { app, stream, overlay } },
         Overlay::None => rsx! {},
     }
@@ -525,6 +527,25 @@ fn apply_phase4_frame(body: DaemonBody, stores: &mut Stores) {
             stores.app.write().last_export_markdown = Some(markdown);
         }
         DaemonBody::FramePacingProbe(phase) => on_frame_pacing_probe(phase),
+        DaemonBody::UiDraftState(info) => stores.app.write().ui_draft.apply_state(info),
+        DaemonBody::UiDraftProgress {
+            project_id,
+            stage,
+            pct,
+            line,
+        } => stores
+            .app
+            .write()
+            .ui_draft
+            .apply_progress(project_id, stage, pct, line),
+        DaemonBody::UiDraftRevisions {
+            project_id,
+            revisions,
+        } => stores
+            .app
+            .write()
+            .ui_draft
+            .apply_revisions(project_id, revisions),
         _ => {}
     }
 }

@@ -18,6 +18,7 @@ mod sessions;
 mod skills;
 mod snapshot;
 mod table;
+mod ui_drafts;
 pub mod usage;
 
 use std::path::Path;

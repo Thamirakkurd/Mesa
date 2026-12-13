@@ -16,6 +16,7 @@ mod settings;
 mod stream;
 mod system;
 mod table;
+mod ui_draft;
 
 #[cfg(test)]
 mod tests;
@@ -31,3 +32,4 @@ pub use settings::*;
 pub use stream::*;
 pub use system::*;
 pub use table::*;
+pub use ui_draft::*;

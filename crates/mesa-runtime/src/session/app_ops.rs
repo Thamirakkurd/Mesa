@@ -81,6 +81,7 @@ impl Session {
             voice_engine: self.voice.engine.clone(),
             local_llm,
             voice_whisper_available: self.voice.whisper_available,
+            ui_drafts: self.ui_draft.snapshot_list(),
         };
         self.emit(DaemonBody::AppSnapshot(snapshot)).await;
         // A freshly attached WebView starts with empty composer state: replay
@@ -349,6 +350,17 @@ impl Session {
             command @ (ClientBody::RespondPermission { .. }
             | ClientBody::ClearSessionPermissions { .. }) => {
                 self.on_permission_command(command).await;
+            }
+            command @ (ClientBody::DetectUiDraft { .. }
+            | ClientBody::StartUiDraft { .. }
+            | ClientBody::StopUiDraft { .. }
+            | ClientBody::SetupUiDraftToolchain { .. }
+            | ClientBody::OpenUiDraftPreview { .. }
+            | ClientBody::RebuildUiDraft { .. }
+            | ClientBody::RevertUiDraft { .. }
+            | ClientBody::ApplyUiDraft { .. }
+            | ClientBody::DiscardUiDraft { .. }) => {
+                self.on_ui_draft_command(command).await;
             }
             other => self.on_conversation_command(other).await,
         }
