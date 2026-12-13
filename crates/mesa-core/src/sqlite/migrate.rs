@@ -454,8 +454,8 @@ mod tests {
         .expect("downgrade to v14 shape");
         conn.pragma_update(None, "user_version", 14)
             .expect("rewind");
-        migrate(&conn).expect("replay v15-v17");
-        assert_eq!(user_version(&conn).expect("version"), 17);
+        migrate(&conn).expect("replay v15-v18");
+        assert_eq!(user_version(&conn).expect("version"), SCHEMA_VERSION);
         let hits: i64 = conn
             .query_row(
                 "SELECT count(*) FROM messages_fts WHERE messages_fts MATCH '\"parser\"*'",
