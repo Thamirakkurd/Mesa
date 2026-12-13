@@ -49,8 +49,8 @@ pub fn FieldLabel(text: String) -> Element {
 
 /// A soft grey block that holds rows; rows are not divided by lines.
 #[component]
-pub fn Group(children: Element) -> Element {
-    rsx! { div { class: "kit-group", {children} } }
+pub fn Group(#[props(default)] class: String, children: Element) -> Element {
+    rsx! { div { class: "kit-group {class}", {children} } }
 }
 
 /// A one-line grey explanation under a [`Group`].
@@ -234,7 +234,7 @@ pub fn PageHead(
                 onclick: move |_| on_close.call(()),
                 Icon {
                     name: if back { IconName::Back } else { IconName::Close },
-                    size: 20,
+                    size: 24,
                 }
             }
             span { class: "sheet-title", "{title}" }

@@ -33,7 +33,7 @@ pub fn SingleBody(
                 }
             }
             div { class: "kit-spacer" }
-            Group {
+            Group { class: "pick-extra".to_owned(),
                 if let Some(level) = effort {
                     Row {
                         label: "Effort".to_owned(),

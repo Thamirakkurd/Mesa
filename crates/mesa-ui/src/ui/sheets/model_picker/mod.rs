@@ -91,10 +91,12 @@ pub fn ModelPicker(mut overlay: Signal<Overlay>, mut app: Signal<AppModel>) -> E
     let current = page();
     let root = current == Page::Root;
     let tall = !(root && mode == ComposerMode::Single);
-    let class = if tall { "sheet full" } else { "sheet" };
+    let class = if tall { "sheet full model-sheet" } else { "sheet model-sheet" };
     rsx! {
         div { class: "scrim", onclick: move |_| overlay.set(Overlay::None) }
         section { class: "{class}",
+            span { class: "sheet-edge e1" }
+            span { class: "sheet-edge e2" }
             div { class: "sheet-grab", div { class: "sheet-grabber" } }
             PageHead {
                 title: current.title(mode).to_owned(),

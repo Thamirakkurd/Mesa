@@ -6130,3 +6130,89 @@ button:not(.kit-row):not(.tab):active {
 /* Phase 49: bubble width, circular percentage fix */
 .msg-user { max-width: 78%; }
 .msg-user-bubble { max-width: 100%; }
+
+/* ==== Phase 50: model sheet in paper style ====================================== */
+.sheet .kit-group {
+  animation: none;
+}
+
+.model-sheet .kit-seg {
+  gap: 6px;
+  padding: 0;
+  background: transparent;
+  border-radius: 0;
+}
+
+.model-sheet .kit-seg-btn {
+  border-radius: 0;
+  background: var(--sage-soft);
+  color: var(--ink-soft);
+  box-shadow: none;
+  opacity: 0.8;
+}
+
+.model-sheet .kit-seg-btn:nth-child(2) { background: var(--butter-soft); }
+.model-sheet .kit-seg-btn:nth-child(3) { background: var(--sky-soft); }
+
+.model-sheet .kit-seg-btn.on {
+  opacity: 1;
+  box-shadow: var(--lift-1);
+  rotate: -2deg;
+  color: var(--sage-deep);
+  font-weight: 600;
+}
+
+.model-sheet .kit-seg-btn.on:nth-child(2) { color: var(--butter-deep); }
+.model-sheet .kit-seg-btn.on:nth-child(3) { color: var(--sky-deep); }
+
+.model-sheet .kit-page .kit-group {
+  background: transparent;
+  box-shadow: none;
+  overflow: visible;
+  rotate: 0deg;
+}
+
+.model-sheet .kit-page .kit-group > * + * {
+  border-top: 0;
+}
+
+.model-sheet .kit-page .kit-group > .kit-row {
+  margin: 0 0 6px;
+  border-radius: 0;
+  background: var(--sheet);
+  box-shadow: var(--lift-1);
+}
+
+.model-sheet .kit-page .kit-group > .kit-row:nth-child(3n + 1) { rotate: -0.4deg; }
+.model-sheet .kit-page .kit-group > .kit-row:nth-child(3n + 2) { rotate: 0.3deg; }
+.model-sheet .kit-page .kit-group > .kit-row:nth-child(3n) { rotate: -0.2deg; }
+
+.model-sheet .kit-page .kit-group > .kit-row:has(.kit-row-end.check) {
+  background: var(--sage-soft);
+}
+
+.model-sheet .kit-row:has(.kit-row-end.check) .kit-row-label,
+.model-sheet .kit-row:has(.kit-row-end.check) .kit-row-end {
+  color: var(--sage-deep);
+}
+
+.model-sheet .kit-row .kit-row-sub {
+  display: inline-block;
+  width: fit-content;
+  padding: 0 5px;
+  background: var(--butter-soft);
+  color: #7A5410;
+  font-size: 11px;
+}
+
+.model-sheet .kit-page .kit-group.pick-extra > .kit-row {
+  background: var(--sky-soft);
+  color: var(--sky-deep);
+  rotate: 0.6deg;
+}
+
+.model-sheet .kit-page .kit-group.pick-extra .kit-row-label,
+.model-sheet .kit-page .kit-group.pick-extra .kit-row-value,
+.model-sheet .kit-page .kit-group.pick-extra .kit-row-end {
+  color: var(--sky-deep);
+}
