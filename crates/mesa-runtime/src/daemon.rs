@@ -310,6 +310,33 @@ impl MesaDaemon {
     }
 }
 
+/// Give the session actor a bounded window to finish shell teardown.
+fn await_session(runtime: &Runtime, session: Option<TokioJoinHandle<()>>) {
+    if let Some(session) = session {
+        runtime.block_on(async {
+            let _ = tokio::time::timeout(Duration::from_secs(2), session).await;
+        });
+    }
+}
+
+async fn pump_loop(shared: Arc<Shared>, mut outbound_rx: mpsc::Receiver<Vec<u8>>) {
+    while let Some(bytes) = outbound_rx.recv().await {
+        let current = shared.current_epoch();
+        let fresh = matches!(peek_epoch(&bytes), Some(epoch) if epoch == current && current != 0);
+        if !fresh {
+            shared.stats.note_dropped_outbound();
+            continue;
+        }
+        match shared.transport.send(&bytes) {
+            Ok(()) => shared.stats.note_outbound_frame(),
+            Err(err) => {
+                shared.stats.note_dropped_outbound();
+                log::error!("outbound delivery failed: {err}");
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
@@ -354,32 +381,5 @@ mod tests {
         assert!(matches!(cmd_rx.try_recv(), Ok(SessionCmd::HealthNow)));
         assert!(matches!(cmd_rx.try_recv(), Ok(SessionCmd::PublishApp)));
         assert!(cmd_rx.try_recv().is_err());
-    }
-}
-
-/// Give the session actor a bounded window to finish shell teardown.
-fn await_session(runtime: &Runtime, session: Option<TokioJoinHandle<()>>) {
-    if let Some(session) = session {
-        runtime.block_on(async {
-            let _ = tokio::time::timeout(Duration::from_secs(2), session).await;
-        });
-    }
-}
-
-async fn pump_loop(shared: Arc<Shared>, mut outbound_rx: mpsc::Receiver<Vec<u8>>) {
-    while let Some(bytes) = outbound_rx.recv().await {
-        let current = shared.current_epoch();
-        let fresh = matches!(peek_epoch(&bytes), Some(epoch) if epoch == current && current != 0);
-        if !fresh {
-            shared.stats.note_dropped_outbound();
-            continue;
-        }
-        match shared.transport.send(&bytes) {
-            Ok(()) => shared.stats.note_outbound_frame(),
-            Err(err) => {
-                shared.stats.note_dropped_outbound();
-                log::error!("outbound delivery failed: {err}");
-            }
-        }
     }
 }
