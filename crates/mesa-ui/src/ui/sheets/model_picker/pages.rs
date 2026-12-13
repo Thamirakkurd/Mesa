@@ -7,7 +7,9 @@ use mesa_proto::{
     TABLE_MAX_SEATS, TABLE_MIN_SEATS, THINKING_LEVELS,
 };
 
-use super::orchestrator::{pipeline_label, role_options, save, set_slot, slot_value};
+use super::orchestrator::{
+    pipeline_label, role_options, save, set_slot, slot_value, split_role_option,
+};
 use super::rows::pick_groups;
 use super::single::pick_row;
 use super::{Page, Role};
@@ -33,7 +35,10 @@ struct Level {
 
 /// Current effort as a short label, or `None` when the model has no levels.
 pub fn effort_label(app: &AppModel) -> Option<String> {
-    if HarnessId::parse(&app.selection.provider_id).is_some() {
+    if let Some(id) = HarnessId::parse(&app.selection.provider_id) {
+        if id == HarnessId::Claude {
+            return Some(app.thinking.label().to_owned());
+        }
         let group = app.selected_grouped_model()?;
         let level = group
             .variants
@@ -51,7 +56,7 @@ pub fn effort_label(app: &AppModel) -> Option<String> {
 
 /// The effort levels the selected model offers, in ascending order.
 fn effort_levels(app: &AppModel) -> Vec<Level> {
-    if HarnessId::parse(&app.selection.provider_id).is_some() {
+    if HarnessId::parse(&app.selection.provider_id).is_some_and(|id| id != HarnessId::Claude) {
         let Some(group) = app.selected_grouped_model() else {
             return Vec::new();
         };
@@ -71,8 +76,11 @@ fn effort_levels(app: &AppModel) -> Vec<Level> {
             })
             .collect();
     }
-    // `XHigh` is offered only where the provider accepts it.
-    let xhigh = matches!(app.selection.provider_id.as_str(), "anthropic" | "gemini");
+    // `XHigh` is offered only where the provider or CLI accepts it.
+    let xhigh = matches!(
+        app.selection.provider_id.as_str(),
+        "anthropic" | "gemini" | "cli-claude"
+    );
     [
         ThinkingLevel::Off,
         ThinkingLevel::Low,
@@ -221,6 +229,12 @@ pub fn RolePage(app: Signal<AppModel>, mut page: Signal<Page>, role: Role) -> El
     let settings = app.read().sectioned_settings.clone();
     let options = role_options(&app.read());
     let current = slot_value(&app.read(), &settings, role);
+    let active_chat = if app.read().selection.model_id.trim().is_empty() {
+        String::new()
+    } else {
+        app.read().selection_label()
+    };
+    let active_effort = effort_label(&app.read()).unwrap_or_default();
     rsx! {
         div { class: "kit-page",
             div { class: "kit-spacer" }
@@ -229,10 +243,17 @@ pub fn RolePage(app: Signal<AppModel>, mut page: Signal<Page>, role: Role) -> El
                     {
                         let base = settings.clone();
                         let picked = value.clone();
+                        let (row_label, row_sub, row_effort) = if value.is_empty() {
+                            (label, active_chat.clone(), active_effort.clone())
+                        } else {
+                            split_role_option(&label)
+                        };
                         rsx! {
                             Row {
                                 key: "{value}",
-                                label,
+                                label: row_label,
+                                sub: row_sub,
+                                value: row_effort,
                                 end: if value == current { RowEnd::Check } else { RowEnd::None },
                                 on_tap: move |_| {
                                     let mut next = base.clone();

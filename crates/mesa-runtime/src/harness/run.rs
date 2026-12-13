@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::process::{ExitStatus, Stdio};
 use std::time::Duration;
 
-use mesa_proto::{HarnessId, MessageStatus, AUTH_REQUIRED_PREFIX};
+use mesa_proto::{HarnessId, MessageStatus, ThinkingLevel, AUTH_REQUIRED_PREFIX};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command};
 use tokio::sync::mpsc::UnboundedSender;
@@ -30,6 +30,11 @@ const TAIL_LIMIT: usize = 2048;
 const ERROR_LIMIT: usize = 600;
 const EXEC_SCRIPT: &str = "unset ANTHROPIC_API_KEY; exec \"$@\"";
 
+/// `agy` runs without spawning background auto-updaters inside PRoot and reads
+/// its file-backed OAuth token directly instead of probing an absent D-Bus bus.
+const AGY_EXEC_SCRIPT: &str = "export AGY_CLI_DISABLE_AUTO_UPDATE=1 \
+     AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1; unset ANTHROPIC_API_KEY; exec \"$@\"";
+
 /// `dsh` runs with its home/telemetry pinned; the API key itself comes from
 /// the mode-0600 `.credentials.yaml` written from the vault, never argv/env.
 const DSH_EXEC_SCRIPT: &str = "export DSH_HOME=/root/.dsh DSH_TELEMETRY_DISABLED=1; \
@@ -37,8 +42,9 @@ const DSH_EXEC_SCRIPT: &str = "export DSH_HOME=/root/.dsh DSH_TELEMETRY_DISABLED
 
 fn exec_script(id: HarnessId) -> &'static str {
     match id {
+        HarnessId::Agy => AGY_EXEC_SCRIPT,
+        HarnessId::Claude => EXEC_SCRIPT,
         HarnessId::Deepseek => DSH_EXEC_SCRIPT,
-        HarnessId::Agy | HarnessId::Claude => EXEC_SCRIPT,
     }
 }
 
@@ -74,6 +80,8 @@ pub struct HarnessRun {
     pub source_label: String,
     /// Plan/read-only runs auto-deny `ExitPlanMode` instead of prompting.
     pub plan_mode: bool,
+    /// Optional CLI reasoning effort (`--effort <level>` on Claude Code).
+    pub effort: Option<String>,
 }
 
 /// One pending approval handed from a Claude run to the session actor.
@@ -240,6 +248,24 @@ fn push_model(args: &mut Vec<String>, model: &str) {
     }
 }
 
+/// Map Mesa's thinking level to Claude Code's `--effort` flag value.
+pub fn claude_effort_value(level: ThinkingLevel) -> Option<&'static str> {
+    match level {
+        ThinkingLevel::Off => None,
+        ThinkingLevel::Low => Some("low"),
+        ThinkingLevel::Medium => Some("medium"),
+        ThinkingLevel::High => Some("high"),
+        ThinkingLevel::XHigh => Some("xhigh"),
+    }
+}
+
+fn push_effort(args: &mut Vec<String>, effort: Option<&str>) {
+    if let Some(level) = effort.map(str::trim).filter(|value| !value.is_empty()) {
+        args.push("--effort".to_owned());
+        args.push(level.to_owned());
+    }
+}
+
 /// Run one turn to completion, emitting exactly one `Finished` event.
 pub async fn run(run: HarnessRun) {
     let mut child = match command(&run).and_then(|mut cmd| cmd.spawn().map_err(|e| e.to_string())) {
@@ -281,14 +307,18 @@ fn command(run: &HarnessRun) -> Result<Command, String> {
             run.read_only,
             run.resume.as_deref(),
         ),
-        HarnessId::Claude => claude_args_inner(
-            &run.prompt,
-            &run.model,
-            &run.permission_mode,
-            run.read_only,
-            run.resume.as_deref(),
-            claude_interactive(run),
-        ),
+        HarnessId::Claude => {
+            let mut args = claude_args_inner(
+                &run.prompt,
+                &run.model,
+                &run.permission_mode,
+                run.read_only,
+                run.resume.as_deref(),
+                claude_interactive(run),
+            );
+            push_effort(&mut args, run.effort.as_deref());
+            args
+        }
         HarnessId::Deepseek => dsh_args(
             &run.prompt,
             &run.model,
@@ -801,11 +831,11 @@ mod tests {
     use std::os::unix::process::ExitStatusExt;
     use std::process::ExitStatus;
 
-    use mesa_proto::{HarnessId, MessageStatus, AUTH_REQUIRED_PREFIX};
+    use mesa_proto::{HarnessId, MessageStatus, ThinkingLevel, AUTH_REQUIRED_PREFIX};
 
     use super::{
-        agy_args, classify, claude_args, describe_exit, dsh_args, exec_script, failure_text,
-        mark_clean_exit_done, Outcome, TAIL_LIMIT,
+        agy_args, classify, claude_args, claude_effort_value, describe_exit, dsh_args, exec_script,
+        failure_text, mark_clean_exit_done, push_effort, Outcome, TAIL_LIMIT,
     };
 
     #[test]
@@ -1059,5 +1089,27 @@ mod tests {
             "exit status already reaped"
         );
         assert_eq!(describe_exit(None), "still running after stdout closed");
+    }
+
+    #[test]
+    fn agy_exec_script_disables_auto_update_and_dbus_keyring_probes() {
+        let script = exec_script(HarnessId::Agy);
+        assert!(script.contains("AGY_CLI_DISABLE_AUTO_UPDATE=1"));
+        assert!(script.contains("AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1"));
+        assert!(script.contains("unset ANTHROPIC_API_KEY"));
+    }
+
+    #[test]
+    fn claude_effort_maps_thinking_levels_and_appends_flag() {
+        assert_eq!(claude_effort_value(ThinkingLevel::Off), None);
+        assert_eq!(claude_effort_value(ThinkingLevel::Low), Some("low"));
+        assert_eq!(claude_effort_value(ThinkingLevel::Medium), Some("medium"));
+        assert_eq!(claude_effort_value(ThinkingLevel::High), Some("high"));
+        assert_eq!(claude_effort_value(ThinkingLevel::XHigh), Some("xhigh"));
+        let mut args = vec!["claude".to_owned()];
+        push_effort(&mut args, claude_effort_value(ThinkingLevel::Off));
+        assert_eq!(args, ["claude"]);
+        push_effort(&mut args, claude_effort_value(ThinkingLevel::High));
+        assert_eq!(args, ["claude", "--effort", "high"]);
     }
 }

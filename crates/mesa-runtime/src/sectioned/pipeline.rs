@@ -7,6 +7,8 @@
 
 use mesa_proto::{HarnessId, OrchestratorPipeline, SectionedSettings};
 
+use crate::harness::{effective_perm_mode, PermMode};
+
 /// One stage of an Orchestrator run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stage {
@@ -245,6 +247,33 @@ pub fn resolve_quota_fallback(
     Some(fallback)
 }
 
+/// Permission mode passed to one Orchestrator harness stage.
+///
+/// Global `read_only` always forces `"plan"`. For inspect-only stages (`Plan` /
+/// `Review`), Claude (interactive stdio) and DeepSeek (`read-only` policy) run
+/// in `"plan"`, while headless `agy` has no approval stdin and aborts with
+/// empty output if forced into `--mode=plan`, so an `agy` user who opted into
+/// `"auto"` keeps `"auto"` alongside a read-only prompt guard.
+pub fn stage_harness_permission_mode(
+    harness_id: HarnessId,
+    saved_mode: &str,
+    inspect_only: bool,
+    read_only: bool,
+) -> String {
+    if read_only {
+        return "plan".to_owned();
+    }
+    if inspect_only {
+        if harness_id == HarnessId::Agy
+            && effective_perm_mode(saved_mode, false) == Some(PermMode::Auto)
+        {
+            return "auto".to_owned();
+        }
+        return "plan".to_owned();
+    }
+    saved_mode.trim().to_owned()
+}
+
 /// Prompt for the Planner stage: inspect the repo, propose steps only.
 pub fn planner_prompt(task: &str) -> String {
     format!(
@@ -272,11 +301,11 @@ pub fn executor_prompt(task: &str, plan: Option<&str>) -> String {
 
 #[cfg(test)]
 mod tests {
-    use mesa_proto::{OrchestratorPipeline, SectionedSettings};
+    use mesa_proto::{HarnessId, OrchestratorPipeline, SectionedSettings};
 
     use super::{
         is_quota_error, parallel_limit, pauses_for_approval, resolve_quota_fallback, resolve_role,
-        steps, steps_for, Dispatch, ModelRef, Role, Stage,
+        stage_harness_permission_mode, steps, steps_for, Dispatch, ModelRef, Role, Stage,
     };
 
     fn routed(slug: Option<&str>) -> SectionedSettings {
@@ -468,5 +497,35 @@ mod tests {
             ..SectionedSettings::default()
         };
         assert_eq!(parallel_limit(&settings), 2);
+    }
+
+    #[test]
+    fn stage_permission_mode_unblocks_headless_agy_plan_without_weakening_read_only() {
+        // Global read-only always forces plan on every harness.
+        for id in [HarnessId::Agy, HarnessId::Claude, HarnessId::Deepseek] {
+            assert_eq!(stage_harness_permission_mode(id, "auto", true, true), "plan");
+            assert_eq!(stage_harness_permission_mode(id, "auto", false, true), "plan");
+        }
+        // Inspect stages keep auto for headless agy when the user opted in.
+        assert_eq!(stage_harness_permission_mode(HarnessId::Agy, "auto", true, false), "auto");
+        // Without auto, agy inspect stages stay in plan mode.
+        assert_eq!(
+            stage_harness_permission_mode(HarnessId::Agy, "accept-edits", true, false),
+            "plan"
+        );
+        // Claude and DeepSeek keep plan on inspect stages.
+        assert_eq!(
+            stage_harness_permission_mode(HarnessId::Claude, "bypassPermissions", true, false),
+            "plan"
+        );
+        assert_eq!(
+            stage_harness_permission_mode(HarnessId::Deepseek, "danger-full-access", true, false),
+            "plan"
+        );
+        // Non-inspect stages use each harness's own saved mode.
+        assert_eq!(
+            stage_harness_permission_mode(HarnessId::Claude, "acceptEdits", false, false),
+            "acceptEdits"
+        );
     }
 }

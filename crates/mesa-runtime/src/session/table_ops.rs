@@ -317,6 +317,7 @@ impl Session {
             chat_session_id: session_id.to_owned(),
             source_label: format!("Table · {table_model}"),
             plan_mode: true,
+            effort: None,
         };
         tokio::spawn(harness::run(run));
         Ok(())

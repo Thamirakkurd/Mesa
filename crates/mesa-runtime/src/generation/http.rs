@@ -32,8 +32,9 @@ pub struct HttpFailure {
 /// Backoff before each transient retry of one provider request (`1s`, `2.5s`).
 pub const RETRY_BACKOFF: [Duration; 2] = [Duration::from_secs(1), Duration::from_millis(2500)];
 
-/// Whether `failure` is worth retrying: a transport failure with a connect
-/// or timeout message (status 0), or a gateway status (502/503/504).
+/// Whether `failure` is worth retrying: a gateway status (502/503/504) or a
+/// status-0 transport failure caused by a connect, timeout, or dropped
+/// connection / `SendRequest` error.
 pub fn is_transient(f: &HttpFailure) -> bool {
     if matches!(f.status, 502..=504) {
         return true;
@@ -42,7 +43,21 @@ pub fn is_transient(f: &HttpFailure) -> bool {
         return false;
     }
     let message = f.message.to_ascii_lowercase();
-    message.contains("connect") || message.contains("timeout") || message.contains("timed out")
+    [
+        "connect",
+        "timeout",
+        "timed out",
+        "sendrequest",
+        "closed",
+        "reset",
+        "broken pipe",
+        "eof",
+        "aborted",
+        "http2",
+        "h2",
+    ]
+    .iter()
+    .any(|needle| message.contains(needle))
 }
 
 /// POST one described request, returning the response on any 2xx status.
@@ -122,14 +137,28 @@ fn shorten(text: &str) -> String {
     }
 }
 
-/// Error text without the URL, plus the first source for connection failures.
+/// Error text without the URL, walking the source chain so hyper/IO causes
+/// hidden under `client error (SendRequest)` stay visible and retryable.
 fn describe(err: reqwest::Error) -> String {
     let err = err.without_url();
-    let base = err.to_string();
-    match err.source() {
-        Some(source) => format!("{base}: {source}"),
-        None => base,
+    describe_chain(err.to_string(), err.source())
+}
+
+fn describe_chain(mut out: String, mut source: Option<&(dyn Error + 'static)>) -> String {
+    let mut last = out.clone();
+    for _ in 0..6 {
+        let Some(next) = source else {
+            break;
+        };
+        let text = next.to_string();
+        if !text.is_empty() && text != last {
+            out.push_str(": ");
+            out.push_str(&text);
+            last = text;
+        }
+        source = next.source();
     }
+    out
 }
 
 /// Adapts a reqwest streaming body to the provider-agnostic [`ChunkSource`].
@@ -149,9 +178,14 @@ impl ChunkSource for ResponseSource {
 }
 
 /// Build the shared client once; `Client` is cheap to clone across generations.
+///
+/// Short idle pooling + TCP keep-alives avoid reusing NAT/VPN-dropped sockets
+/// on mobile networks, which otherwise fail immediately with `SendRequest`.
 pub fn build_client() -> Client {
     Client::builder()
         .connect_timeout(GEN_CONNECT_TIMEOUT)
+        .pool_idle_timeout(Duration::from_secs(15))
+        .tcp_keepalive(Duration::from_secs(30))
         .no_proxy()
         .build()
         .unwrap_or_else(|_| Client::new())
@@ -159,9 +193,11 @@ pub fn build_client() -> Client {
 
 #[cfg(test)]
 mod tests {
+    use std::error::Error;
+    use std::fmt;
     use std::time::Duration;
 
-    use super::{is_transient, HttpFailure, RETRY_BACKOFF};
+    use super::{describe_chain, is_transient, HttpFailure, RETRY_BACKOFF};
 
     fn failure(status: u16, message: &str) -> HttpFailure {
         HttpFailure {
@@ -207,6 +243,58 @@ mod tests {
         assert_eq!(
             RETRY_BACKOFF,
             [Duration::from_secs(1), Duration::from_millis(2500)]
+        );
+    }
+
+    #[test]
+    fn send_request_and_socket_drop_errors_are_transient() {
+        for message in [
+            "error sending request: client error (SendRequest)",
+            "error sending request: connection closed before message completed",
+            "error sending request: connection reset by peer",
+            "error sending request: broken pipe",
+            "error sending request: unexpected EOF",
+            "error sending request: software caused connection abort (aborted)",
+            "error sending request: http2 error: stream reset",
+        ] {
+            assert!(is_transient(&failure(0, message)), "{message}");
+        }
+        assert!(!is_transient(&failure(400, "SendRequest invalid")));
+    }
+
+    #[derive(Debug)]
+    struct NestedErr {
+        msg: &'static str,
+        inner: Option<Box<NestedErr>>,
+    }
+
+    impl fmt::Display for NestedErr {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str(self.msg)
+        }
+    }
+
+    impl Error for NestedErr {
+        fn source(&self) -> Option<&(dyn Error + 'static)> {
+            self.inner.as_deref().map(|err| err as &(dyn Error + 'static))
+        }
+    }
+
+    #[test]
+    fn describe_chain_walks_nested_sources_and_deduplicates() {
+        let leaf = NestedErr {
+            msg: "connection closed before message completed",
+            inner: None,
+        };
+        let mid = NestedErr {
+            msg: "client error (SendRequest)",
+            inner: Some(Box::new(leaf)),
+        };
+        let text = describe_chain("error sending request".to_owned(), Some(&mid));
+        assert_eq!(
+            text,
+            "error sending request: client error (SendRequest): \
+             connection closed before message completed"
         );
     }
 }

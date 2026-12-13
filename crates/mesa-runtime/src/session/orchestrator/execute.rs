@@ -124,9 +124,7 @@ impl Session {
         // Every role may execute on a CLI harness or on any configured
         // API provider (including local-gguf): `spawn_section` dispatches
         // on each row's resolved ref, so no harness is required here.
-        let harness = exec_ref.harness();
-        let context =
-            self.section_context(&settings, &exec_ref, harness, launcher, session_id, &git);
+        let context = self.section_context(&settings, &exec_ref, launcher, session_id, &git);
         if settings.pipeline != OrchestratorPipeline::Sectioned {
             self.start_sequential_run(
                 &run_id, session_id, prompt, &active, &settings, context, git, repo_dir,
@@ -312,7 +310,6 @@ impl Session {
         &self,
         settings: &mesa_proto::SectionedSettings,
         exec_ref: &pipeline::ModelRef,
-        harness: Option<HarnessId>,
         launcher: crate::shell::ShellLauncher,
         session_id: &str,
         git: &GitContext,
@@ -320,9 +317,6 @@ impl Session {
         SectionContext {
             provider_id: exec_ref.provider_id.clone(),
             model: exec_ref.model.clone(),
-            permission_mode: harness.map_or_else(String::new, |id| {
-                self.harness_prefs.get(id).permission_mode.clone()
-            }),
             read_only: settings.read_only,
             launcher,
             session_id: session_id.to_owned(),
@@ -823,28 +817,7 @@ impl Session {
         if let Some(changed) = self.mark_section_running(&job.row.run_id, &section_id) {
             self.persist_and_emit_section(changed).await;
         }
-        // Plan/Review stage prompts are self-contained (fresh contexts);
-        // executor sections get the Planner's verify_cmd when present,
-        // else the deterministic verification hint.
-        let prompt = if job.inspect_only
-            || job.row.title.starts_with("Plan")
-            || job.row.title.starts_with("Review")
-        {
-            job.prompt.clone()
-        } else if let Some(cmd) = job
-            .verify_cmd
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-        {
-            format!("{}\n\nVerify with: {cmd}", job.prompt)
-        } else {
-            format!(
-                "{}\n\nVerify with: {}",
-                job.prompt,
-                verify_hint(&job.row.title)
-            )
-        };
+        let inspect_only = is_inspect_job(&job, context);
         let model_ref = model_override.unwrap_or_else(|| {
             pipeline::ModelRef::new(
                 &job.row.provider_id,
@@ -861,21 +834,24 @@ impl Session {
         // either way, so `finish_section` handles both unchanged.
         let harness_id = match model_ref.dispatch() {
             pipeline::Dispatch::Api => {
+                let prompt = section_stage_prompt(&job, inspect_only, false);
                 self.spawn_section_api(&job, context, model_ref, prompt, token)
                     .await;
                 return;
             }
             pipeline::Dispatch::Harness(id) => id,
         };
-        let stage_permission_mode = if job.inspect_only
-            || (context.pipeline != OrchestratorPipeline::Sectioned
-                && (job.row.title.starts_with("Plan") || job.row.title.starts_with("Review")))
-        {
-            "plan".to_owned()
-        } else {
-            context.permission_mode.clone()
-        };
-        let stage_plan = job.inspect_only
+        let saved_mode = self.harness_prefs.get(harness_id).permission_mode.clone();
+        let stage_permission_mode = pipeline::stage_harness_permission_mode(
+            harness_id,
+            &saved_mode,
+            inspect_only,
+            context.read_only,
+        );
+        let agy_auto_inspect =
+            inspect_only && harness_id == HarnessId::Agy && stage_permission_mode == "auto";
+        let prompt = section_stage_prompt(&job, inspect_only, agy_auto_inspect);
+        let stage_plan = inspect_only
             || context.read_only
             || crate::harness::effective_perm_mode(&stage_permission_mode, false)
                 == Some(crate::harness::PermMode::Plan);
@@ -897,12 +873,6 @@ impl Session {
             guest_cwd: Some(context.git.guest_path(&job.worktree_dir)),
             prompt,
             model: model_ref.model.clone(),
-            // Planner/Reviewer stages only inspect: they always run in
-            // plan mode, never with the Executor's write permission. The
-            // explicit `inspect_only` flag covers the Sectioned pipeline's
-            // Planner stage and post-merge Review rows; sequential stages
-            // keep the title-prefix rule. (Parallel executor sections are
-            // work even when a title happens to start with "Plan".)
             permission_mode: stage_permission_mode,
             read_only: context.read_only,
             resume: None,
@@ -911,6 +881,7 @@ impl Session {
             chat_session_id: context.session_id.clone(),
             source_label: format!("Orchestrator · {}", job.row.title),
             plan_mode: stage_plan,
+            effort: None,
         };
         tokio::spawn(run_harness(run));
     }
@@ -1048,12 +1019,24 @@ impl Session {
             self.finish_resolver(run_id, section_id, status).await;
             return;
         }
+        let empty_inspect = status == MessageStatus::Complete
+            && output.trim().is_empty()
+            && self.is_inspect_stage(run_id, section_id);
+        let status = if empty_inspect {
+            MessageStatus::Error
+        } else {
+            status
+        };
         let section_status = match status {
             MessageStatus::Complete => SectionStatus::Completed,
             MessageStatus::Cancelled => SectionStatus::Cancelled,
             _ => SectionStatus::Failed,
         };
-        let error = error_text.unwrap_or_default();
+        let error = if empty_inspect {
+            "Stage finished with no output (check permissions or model response).".to_owned()
+        } else {
+            error_text.unwrap_or_default()
+        };
         let mut row = None;
         if let Some(run) = self.section.runs.get_mut(run_id) {
             if let Some(section) = run.sections.iter_mut().find(|row| row.id == section_id) {
@@ -1182,6 +1165,64 @@ impl Session {
     pub(super) async fn emit_run(&self, run: &SectionedRunSummary) {
         self.emit(DaemonBody::SectionedRunUpdated(run.clone()))
             .await;
+    }
+
+    /// Whether a running/finishing section is a read-only Plan/Review stage.
+    fn is_inspect_stage(&self, run_id: &str, section_id: &str) -> bool {
+        if self
+            .section
+            .jobs
+            .get(section_id)
+            .is_some_and(|job| job.inspect_only)
+        {
+            return true;
+        }
+        self.is_sequential(run_id)
+            && self
+                .section
+                .runs
+                .get(run_id)
+                .and_then(|run| run.sections.iter().find(|row| row.id == section_id))
+                .is_some_and(|row| {
+                    row.title.starts_with("Plan") || row.title.starts_with("Review")
+                })
+    }
+}
+
+/// Whether `job` is an inspect-only Plan/Review stage (never an Executor/Fix).
+fn is_inspect_job(job: &SectionJob, context: &SectionContext) -> bool {
+    job.inspect_only
+        || (context.pipeline != OrchestratorPipeline::Sectioned
+            && (job.row.title.starts_with("Plan") || job.row.title.starts_with("Review")))
+}
+
+/// Build the stage prompt: inspect stages stay self-contained (with an
+/// explicit read-only guard when headless `agy` runs in `auto`), while
+/// Executor/Fix stages carry the Planner's `verify_cmd` or a default hint.
+fn section_stage_prompt(job: &SectionJob, inspect_only: bool, agy_auto_inspect: bool) -> String {
+    if inspect_only || job.row.title.starts_with("Plan") || job.row.title.starts_with("Review") {
+        if agy_auto_inspect {
+            format!(
+                "Read-only stage: inspect files and git status/diff only; \
+                 do not edit, write, delete, or commit any files.\n\n{}",
+                job.prompt
+            )
+        } else {
+            job.prompt.clone()
+        }
+    } else if let Some(cmd) = job
+        .verify_cmd
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        format!("{}\n\nVerify with: {cmd}", job.prompt)
+    } else {
+        format!(
+            "{}\n\nVerify with: {}",
+            job.prompt,
+            verify_hint(&job.row.title)
+        )
     }
 }
 

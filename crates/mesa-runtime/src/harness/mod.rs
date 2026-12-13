@@ -38,7 +38,8 @@ pub(crate) use login::{start_login, LoginCommand};
 pub use models::{agy_models_script, dsh_models_at, parse_agy_models_output, probe_agy_models};
 pub use permissions::{dsh_permission_args, effective_perm_mode, permission_args, PermMode};
 pub use run::{
-    agy_args, claude_args, dsh_args, run, HarnessRun, PermissionReply, PermissionRequestMsg,
+    agy_args, claude_args, claude_effort_value, dsh_args, run, HarnessRun, PermissionReply,
+    PermissionRequestMsg,
 };
 pub use screen::VirtualScreen;
 pub use spec::{

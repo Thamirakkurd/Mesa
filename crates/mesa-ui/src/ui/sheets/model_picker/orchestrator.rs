@@ -8,6 +8,7 @@
 use dioxus::prelude::*;
 use mesa_proto::{ClientBody, OrchestratorPipeline, SectionedSettings};
 
+use super::pages::effort_label;
 use super::{Page, Role};
 use crate::bridge;
 use crate::model::AppModel;
@@ -75,13 +76,48 @@ pub(super) fn role_options(app: &AppModel) -> Vec<(String, String)> {
     options
 }
 
-/// The model name shown on a role row.
-fn role_label(app: &AppModel, settings: &SectionedSettings, role: Role) -> String {
+/// Split a trailing effort level (`· Low`/`· Medium`/`· High`/`· XHigh`) off a
+/// role option label so the model name stays full-width and the effort badge is
+/// never clipped on the right edge.
+pub(super) fn split_role_display(label: &str) -> (String, String) {
+    for (suffix, badge) in [
+        (" · XHigh", "XHigh"),
+        (" · High", "High"),
+        (" · Medium", "Med"),
+        (" · Low", "Low"),
+    ] {
+        if let Some(head) = label.strip_suffix(suffix) {
+            return (head.to_owned(), badge.to_owned());
+        }
+    }
+    (label.to_owned(), String::new())
+}
+
+/// Split `"Provider · Model · Level"` into `(model, provider, effort_badge)`.
+pub(super) fn split_role_option(label: &str) -> (String, String, String) {
+    let (head, effort) = split_role_display(label);
+    match head.split_once(" · ") {
+        Some((provider, model)) => (model.to_owned(), provider.to_owned(), effort),
+        None => (head, String::new(), effort),
+    }
+}
+
+/// `(sub, effort_badge)` shown on one Orchestrator role row.
+fn role_display(app: &AppModel, settings: &SectionedSettings, role: Role) -> (String, String) {
     let value = slot_value(app, settings, role);
-    role_options(app)
+    if value.is_empty() {
+        let sub = if app.selection.model_id.trim().is_empty() {
+            "Same as chat".to_owned()
+        } else {
+            format!("Same as chat · {}", app.selection_label())
+        };
+        return (sub, effort_label(app).unwrap_or_default());
+    }
+    let label = role_options(app)
         .into_iter()
         .find(|(candidate, _)| *candidate == value)
-        .map_or(value, |(_, label)| label)
+        .map_or(value, |(_, label)| label);
+    split_role_display(&label)
 }
 
 fn uses_planner(pipeline: OrchestratorPipeline) -> bool {
@@ -160,16 +196,20 @@ fn role_rows(
     settings: &SectionedSettings,
 ) -> Element {
     let roles = active_roles(settings);
-    let labels: Vec<(Role, String)> = roles
+    let rows: Vec<(Role, String, String)> = roles
         .into_iter()
-        .map(|role| (role, role_label(&app.read(), settings, role)))
+        .map(|role| {
+            let (sub, effort) = role_display(&app.read(), settings, role);
+            (role, sub, effort)
+        })
         .collect();
     rsx! {
-        for (role, value) in labels {
+        for (role, sub, effort) in rows {
             Row {
                 key: "{role.title()}",
                 label: role.title().to_owned(),
-                value,
+                sub,
+                value: effort,
                 end: RowEnd::Chevron,
                 on_tap: move |_| page.set(Page::Role(role)),
             }
@@ -280,7 +320,7 @@ fn parallel_row(settings: &SectionedSettings) -> Element {
 mod tests {
     use mesa_proto::{OrchestratorPipeline, SectionedSettings};
 
-    use super::{active_roles, role_slot, set_slot, Role};
+    use super::{active_roles, role_slot, set_slot, split_role_display, split_role_option, Role};
 
     #[test]
     fn roles_follow_the_pipeline() {
@@ -309,5 +349,29 @@ mod tests {
         assert_eq!(settings.planner.as_deref(), Some("anthropic::opus"));
         set_slot(&mut settings, Role::Planner, String::new());
         assert_eq!(settings.planner, None);
+    }
+
+    #[test]
+    fn role_display_splits_provider_model_and_effort_badge() {
+        assert_eq!(
+            split_role_display("Antigravity CLI (agy) · Gemini 4 Neon · Medium"),
+            ("Antigravity CLI (agy) · Gemini 4 Neon".into(), "Med".into())
+        );
+        assert_eq!(
+            split_role_display("Antigravity CLI (agy) · Gemini 4 Neon · XHigh"),
+            ("Antigravity CLI (agy) · Gemini 4 Neon".into(), "XHigh".into())
+        );
+        assert_eq!(
+            split_role_display("OpenCode Go · muse-ember-1.1-free"),
+            ("OpenCode Go · muse-ember-1.1-free".into(), String::new())
+        );
+        assert_eq!(
+            split_role_option("Antigravity CLI (agy) · Gemini 4 Neon · High"),
+            ("Gemini 4 Neon".into(), "Antigravity CLI (agy)".into(), "High".into())
+        );
+        assert_eq!(
+            split_role_option("Same as chat"),
+            ("Same as chat".into(), String::new(), String::new())
+        );
     }
 }

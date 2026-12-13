@@ -71,6 +71,7 @@ async fn drive(
         chat_session_id: "chat-1".to_owned(),
         source_label: "Claude · opus".to_owned(),
         plan_mode: false,
+        effort: None,
     };
     let runner = tokio::spawn(async move { mesa_daemon::harness::run(run).await });
 

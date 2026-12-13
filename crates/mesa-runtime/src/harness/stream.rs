@@ -3,6 +3,8 @@
 //! Unknown fields and non-JSON lines are ignored: the CLI schemas may change
 //! between versions. No credential or token text is ever parsed or forwarded.
 
+use std::collections::HashSet;
+
 use serde_json::Value;
 
 /// One normalised event from a harness `stream-json` line.
@@ -176,12 +178,13 @@ fn claude_delta(value: &Value) -> Vec<HarnessEvent> {
     }
 }
 
-/// Antigravity CLI (`agy` 1.5.27) `stream-json`, verified on device:
+/// Antigravity CLI (`agy` 1.5.27+) `stream-json`, verified on device:
 /// `{"event":"init"|"step_update"|"result","<event>":{…}}`.
 #[derive(Debug, Default)]
 pub struct AgyParser {
     conversation: Option<String>,
     streamed: bool,
+    announced_steps: HashSet<u64>,
 }
 
 impl HarnessParser for AgyParser {
@@ -215,23 +218,42 @@ impl AgyParser {
     }
 
     fn step(&mut self, step: &Value) -> Vec<HarnessEvent> {
+        let mut out = Vec::new();
+        let thinking = string(step, "thinking_delta").or_else(|| string(step, "thought_delta"));
+        if let Some(thinking) = thinking {
+            out.push(HarnessEvent::Activity(thinking));
+        }
         let step_type = string(step, "step_type").unwrap_or_default();
         let state = string(step, "state").unwrap_or_default();
         match step_type.as_str() {
             "agent_response" => {
                 if let Some(text) = string(step, "text_delta") {
                     self.streamed = true;
-                    vec![HarnessEvent::Text(text)]
-                } else {
-                    Vec::new()
+                    out.push(HarnessEvent::Text(text));
                 }
             }
-            "" | "user_input" | "system_message" => Vec::new(),
-            other if state.eq_ignore_ascii_case("DONE") => {
-                vec![HarnessEvent::Activity(format!("▸ {other}"))]
+            "" | "user_input" | "system_message" => {}
+            other => {
+                let label = agy_step_label(step, other);
+                let step_index = step.get("step_index").and_then(Value::as_u64);
+                if let Some(err) = string(step, "error_message") {
+                    out.push(HarnessEvent::Activity(format!(
+                        "▸ {label}: {}",
+                        short(&err, 120)
+                    )));
+                } else if state.eq_ignore_ascii_case("ACTIVE") {
+                    if step_index.is_some_and(|idx| self.announced_steps.insert(idx)) {
+                        out.push(HarnessEvent::Activity(format!("▸ {label}")));
+                    }
+                } else if state.eq_ignore_ascii_case("DONE") {
+                    let already = step_index.is_some_and(|idx| self.announced_steps.contains(&idx));
+                    if !already {
+                        out.push(HarnessEvent::Activity(format!("▸ {label}")));
+                    }
+                }
             }
-            _ => Vec::new(),
         }
+        out
     }
 
     fn result(&mut self, result: &Value) -> Vec<HarnessEvent> {
@@ -252,6 +274,24 @@ impl AgyParser {
             out.extend(terminal(agy_error_text(result, &status), true, None, None));
         }
         out
+    }
+}
+
+/// Human-readable label for an `agy` tool/action step: prefers `tool_name`
+/// (+ short `tool_info`) over the raw `step_type`.
+fn agy_step_label(step: &Value, fallback: &str) -> String {
+    let Some(name) = string(step, "tool_name") else {
+        return fallback.to_owned();
+    };
+    let info = match step.get("tool_info") {
+        Some(Value::String(text)) => text.trim().to_owned(),
+        Some(Value::Null) | None => String::new(),
+        Some(other) => other.to_string(),
+    };
+    if info.is_empty() {
+        name
+    } else {
+        format!("{name}: {}", short(&info, 60))
     }
 }
 
@@ -522,6 +562,29 @@ mod tests {
         // A JSON-looking line that never parses is still visible text.
         let broken = events(&mut parser, &[r#"{"type":"delta""#]);
         assert_eq!(broken.len(), 1);
+    }
+
+    #[test]
+    fn agy_streams_thinking_active_tools_and_step_errors() {
+        let mut parser = AgyParser::default();
+        let got = events(
+            &mut parser,
+            &[
+                r#"{"event":"step_update","step_update":{"step_index":1,"state":"ACTIVE","step_type":"agent_response","thinking_delta":"Checking files..."}}"#,
+                r#"{"event":"step_update","step_update":{"step_index":2,"state":"ACTIVE","step_type":"tool_call","tool_name":"read_file","tool_info":"Cargo.toml"}}"#,
+                r#"{"event":"step_update","step_update":{"step_index":2,"state":"ACTIVE","step_type":"tool_call","tool_name":"read_file","tool_info":"Cargo.toml"}}"#,
+                r#"{"event":"step_update","step_update":{"step_index":2,"state":"DONE","step_type":"tool_call","tool_name":"read_file","tool_info":"Cargo.toml"}}"#,
+                r#"{"event":"step_update","step_update":{"step_index":3,"state":"ERROR","step_type":"tool_call","tool_name":"run_command","error_message":"user denied permission"}}"#,
+            ],
+        );
+        assert_eq!(
+            got,
+            vec![
+                HarnessEvent::Activity("Checking files...".to_owned()),
+                HarnessEvent::Activity("▸ read_file: Cargo.toml".to_owned()),
+                HarnessEvent::Activity("▸ run_command: user denied permission".to_owned()),
+            ]
+        );
     }
 
     #[test]

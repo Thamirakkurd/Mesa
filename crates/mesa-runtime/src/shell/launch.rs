@@ -91,10 +91,12 @@ fn require_exec(path: &Path, label: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// A guest program run through a login shell without shell-parsing its args.
+/// A guest program run directly through the guest shell without shell-parsing
+/// its args.
 ///
-/// The argv shape is `<shell> -l -c <script> mesa <args...>`: `$@` inside the
-/// script expands to the user-supplied arguments verbatim.
+/// The argv shape is `<shell> -c <script> mesa <args...>`: `$@` inside the
+/// script expands to the user-supplied arguments verbatim. Login-shell `-l`
+/// init is omitted because `envp` already carries `PATH`, `HOME` and `XDG_*`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GuestExec {
     pub script: String,
@@ -232,7 +234,6 @@ fn build_proot_plan(
         crate::ubuntu::ensure_guest_network(rootfs);
     }
     argv.push(c_arg(if ubuntu { "/bin/bash" } else { "/bin/sh" })?);
-    argv.push(c_arg("-l")?);
     if let Some(program) = exec {
         argv.push(c_arg("-c")?);
         argv.push(c_arg(&program.script)?);
@@ -240,6 +241,8 @@ fn build_proot_plan(
         for arg in &program.args {
             argv.push(c_arg(arg)?);
         }
+    } else {
+        argv.push(c_arg("-l")?);
     }
     let mut envp = vec![
         c_arg(GUEST_PATH)?,
@@ -477,6 +480,7 @@ mod tests {
         });
         let plan = build_exec_plan(&launcher, &opts).expect("plan");
         let argv = text(&plan.argv);
+        assert!(!argv.iter().any(|arg| arg == "-l"));
         assert!(argv
             .windows(2)
             .any(|pair| pair[0] == "-c" && pair[1] == "exec \"$@\""));

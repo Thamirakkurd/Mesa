@@ -53,7 +53,6 @@ pub(super) struct SectionContext {
     /// Executor provider id (harness slug or API provider id).
     pub(super) provider_id: String,
     pub(super) model: String,
-    pub(super) permission_mode: String,
     pub(super) read_only: bool,
     pub(super) launcher: crate::shell::ShellLauncher,
     pub(super) session_id: String,

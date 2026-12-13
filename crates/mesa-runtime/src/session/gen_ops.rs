@@ -60,6 +60,7 @@ impl Session {
                 &assistant_id,
                 &provider_id,
                 &model_id,
+                thinking,
                 &text,
             )
             .await;

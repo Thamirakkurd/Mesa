@@ -3,7 +3,7 @@
 //! Both CLIs run as native ARM64 binaries inside the Ubuntu PRoot guest. Mesa
 //! only relays their NDJSON deltas; it implements no tool loop of its own.
 
-use mesa_proto::{HarnessId, HarnessState};
+use mesa_proto::{HarnessId, HarnessState, ThinkingLevel};
 use tokio::sync::oneshot;
 
 use super::Session;
@@ -29,12 +29,14 @@ fn label(id: HarnessId) -> &'static str {
 
 impl Session {
     /// Begin one harness turn after the placeholder row is already inserted.
+    #[allow(clippy::too_many_arguments)]
     pub(super) async fn on_send_harness_message(
         &mut self,
         session_id: &str,
         assistant_id: &str,
         provider_id: &str,
         model_id: &str,
+        thinking: ThinkingLevel,
         text: &str,
     ) {
         let Some(harness) = HarnessId::parse(provider_id) else {
@@ -105,6 +107,16 @@ impl Session {
             None
         };
         let model_label = selected_harness_model(model_id, &prefs.model_override);
+        let source_prefix = match harness {
+            HarnessId::Agy => "Antigravity",
+            HarnessId::Claude => "Claude",
+            HarnessId::Deepseek => "DeepSeek",
+        };
+        let effort = if harness == HarnessId::Claude {
+            harness::claude_effort_value(thinking).map(str::to_owned)
+        } else {
+            None
+        };
         let run = HarnessRun {
             id: harness,
             message_id: assistant_id.to_owned(),
@@ -122,8 +134,9 @@ impl Session {
             extra_env: crate::git::github_env(self.shared.provider_key("git_pat").as_deref()),
             permission_tx,
             chat_session_id: session_id.to_owned(),
-            source_label: format!("Claude · {model_label}"),
+            source_label: format!("{source_prefix} · {model_label}"),
             plan_mode,
+            effort,
         };
         tokio::spawn(harness::run(run));
     }
