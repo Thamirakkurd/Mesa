@@ -261,7 +261,12 @@ pub(crate) fn format_chat_handoff(
     let run_start = runs.len().saturating_sub(MAX_RUNS);
     for run in &runs[run_start..] {
         let prompt: String = run.prompt.trim().chars().take(400).collect();
-        let output: String = run.merged_output.trim().chars().take(MAX_ITEM_CHARS).collect();
+        let output: String = run
+            .merged_output
+            .trim()
+            .chars()
+            .take(MAX_ITEM_CHARS)
+            .collect();
         if prompt.is_empty() && output.is_empty() {
             continue;
         }
