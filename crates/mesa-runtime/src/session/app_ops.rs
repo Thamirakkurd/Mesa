@@ -351,9 +351,7 @@ impl Session {
             | ClientBody::ClearSessionPermissions { .. }) => {
                 self.on_permission_command(command).await;
             }
-            command if super::ui_draft_ops::is_ui_draft_command(&command) => {
-                self.on_ui_draft_command(command).await;
-            }
+            c if super::ui_draft_ops::is_ui_draft_command(&c) => self.on_ui_draft_command(c).await,
             other => self.on_conversation_command(other).await,
         }
     }
