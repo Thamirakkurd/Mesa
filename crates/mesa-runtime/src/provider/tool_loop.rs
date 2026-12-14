@@ -173,7 +173,7 @@ pub fn classify_http_400(
     let lowered = body.to_ascii_lowercase();
     let mentions_thinking = lowered.contains("thinking") || lowered.contains("reasoning");
     let mentions_tools = lowered.contains("tool") || lowered.contains("function");
-    if thinking_on && !already_dropped_thinking && mentions_thinking && mentions_tools {
+    if thinking_on && !already_dropped_thinking && mentions_thinking {
         return Http400Retry::DropThinkingKeepTools;
     }
     if !already_stripped_tools && mentions_tools {
@@ -656,6 +656,23 @@ mod tests {
         );
         assert_eq!(
             classify_http_400(400, body, true, true, true),
+            Http400Retry::GiveUp
+        );
+    }
+
+    #[test]
+    fn thinking_only_rejection_drops_thinking_without_mentioning_tools() {
+        let body = r#"{"error":{"message":"reasoning_effort is not supported by this model"}}"#;
+        assert_eq!(
+            classify_http_400(400, body, true, false, false),
+            Http400Retry::DropThinkingKeepTools
+        );
+        assert_eq!(
+            classify_http_400(400, body, true, true, false),
+            Http400Retry::GiveUp
+        );
+        assert_eq!(
+            classify_http_400(400, body, false, false, false),
             Http400Retry::GiveUp
         );
     }
