@@ -53,7 +53,7 @@ pub struct ToolTraceResult {
 pub struct ToolTraceIteration {
     #[serde(default)]
     pub text: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
+    #[serde(default)]
     pub thinking: String,
     #[serde(default)]
     pub calls: Vec<ToolTraceCall>,
