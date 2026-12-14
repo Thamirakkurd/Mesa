@@ -71,11 +71,61 @@ pub fn StepsSheet(
     }
 }
 
-/// Thinking, then every tool call in order, then the live step.
+/// One item in the Summary timeline: a separate thought card or a tool call.
+#[derive(Clone, PartialEq, Eq)]
+enum TimelineEntry {
+    Thought { key: String, text: String },
+    Tool(ToolCallDelta),
+}
+
+/// Build chronological interleaved thought cards and tool calls.
+fn timeline_entries(view: &MessageView) -> Vec<TimelineEntry> {
+    let mut entries = Vec::new();
+    let total_tools = view.msg.tool_trace.len();
+    let legacy_reasoning = if view.msg.thinking_steps.is_empty() {
+        reasoning_text(&view.msg.thinking)
+    } else {
+        String::new()
+    };
+    for idx in 0..=total_tools {
+        if view.msg.thinking_steps.is_empty() {
+            if idx == 0 && !legacy_reasoning.is_empty() {
+                entries.push(TimelineEntry::Thought {
+                    key: "thought-legacy-0".to_owned(),
+                    text: legacy_reasoning.clone(),
+                });
+            }
+        } else {
+            for (t_idx, step) in view
+                .msg
+                .thinking_steps
+                .iter()
+                .filter(|step| step.before_tool == idx)
+                .enumerate()
+            {
+                let cleaned = reasoning_text(&step.text);
+                if !cleaned.is_empty() {
+                    entries.push(TimelineEntry::Thought {
+                        key: format!("thought-{idx}-{t_idx}"),
+                        text: cleaned,
+                    });
+                }
+            }
+        }
+        if let Some(call) = view.msg.tool_trace.get(idx).cloned() {
+            entries.push(TimelineEntry::Tool(call));
+        }
+    }
+    entries
+}
+
+/// Interleaved thinking steps and tool calls in chronological order, then
+/// the live step when still streaming.
 #[component]
 fn Timeline(view: MessageView, mut detail: Signal<Option<String>>) -> Element {
     let streaming = view.msg.status == MessageStatus::Streaming;
-    let reasoning = reasoning_text(&view.msg.thinking);
+    let entries = timeline_entries(&view);
+    let has_entries = !entries.is_empty();
     let activity = live_activity(&view.msg.thinking, &view.msg.tool_trace);
     let live_text = if activity.is_empty() {
         "Thinking".to_owned()
@@ -84,29 +134,37 @@ fn Timeline(view: MessageView, mut detail: Signal<Option<String>>) -> Element {
     };
     rsx! {
         div { class: "timeline",
-            if !reasoning.is_empty() {
-                div { class: "tl-step",
-                    span { class: "tl-node", span { class: "tl-dot" } }
-                    div { class: "tl-body",
-                        p { class: "tl-prose", "{reasoning}" }
-                    }
-                }
-            }
-            for call in view.msg.tool_trace.iter().cloned() {
-                {
-                    let id = call.id.clone();
-                    let class = if call.failed { "tl-step tool failed" } else { "tl-step tool" };
-                    rsx! {
-                        button {
-                            key: "{call.id}",
-                            class: "{class}",
-                            r#type: "button",
-                            onclick: move |_| detail.set(Some(id.clone())),
-                            span { class: "tl-node", Icon { name: step_icon(&call), size: 16 } }
+            for entry in entries {
+                match entry {
+                    TimelineEntry::Thought { key, text } => rsx! {
+                        div { key: "{key}", class: "tl-step thinking",
+                            span { class: "tl-node", span { class: "tl-dot" } }
                             div { class: "tl-body",
-                                span { class: "tl-title", "{step_title(&call)}" }
+                                div { class: "tl-thought-card",
+                                    p { class: "tl-prose", "{text}" }
+                                }
                             }
-                            Icon { name: IconName::ChevronRight, size: 14 }
+                        }
+                    },
+                    TimelineEntry::Tool(call) => {
+                        let id = call.id.clone();
+                        let class = if call.failed {
+                            "tl-step tool failed"
+                        } else {
+                            "tl-step tool"
+                        };
+                        rsx! {
+                            button {
+                                key: "{call.id}",
+                                class: "{class}",
+                                r#type: "button",
+                                onclick: move |_| detail.set(Some(id.clone())),
+                                span { class: "tl-node", Icon { name: step_icon(&call), size: 16 } }
+                                div { class: "tl-body",
+                                    span { class: "tl-title", "{step_title(&call)}" }
+                                }
+                                Icon { name: IconName::ChevronRight, size: 14 }
+                            }
                         }
                     }
                 }
@@ -119,7 +177,7 @@ fn Timeline(view: MessageView, mut detail: Signal<Option<String>>) -> Element {
                     }
                 }
             }
-            if reasoning.is_empty() && view.msg.tool_trace.is_empty() && !streaming {
+            if !has_entries && !streaming {
                 p { class: "empty-note", "No steps were recorded for this reply." }
             }
         }

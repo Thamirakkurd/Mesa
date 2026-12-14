@@ -26,7 +26,8 @@ pub use conversation::{
     MessagePageData, MessageRole, MessageStatus, MessageUsage, ProjectSummary, ProviderConfig,
     SearchHit, SectionSummary, SectionedRunSummary, SectionedSettings, SessionSummary, SkillRow,
     TableRunStatus, TableRunSummary, TableSeatRef, TableSeatStatus, TableSeatSummary,
-    ThinkingLevel, TurnCheckpointSummary, UsageBucket, UsageEvent, UsageSummary, INTERRUPTED_TEXT,
+    ThinkingLevel, ThinkingStep, TurnCheckpointSummary, UsageBucket, UsageEvent, UsageSummary,
+    INTERRUPTED_TEXT,
 };
 pub use error::StoreError;
 pub use export::{export_markdown, export_slug};

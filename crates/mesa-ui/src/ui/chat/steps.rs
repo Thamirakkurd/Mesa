@@ -60,23 +60,69 @@ fn clip(text: &str, max: usize) -> String {
     }
 }
 
+/// Unwrap a `call_mcp_tool` wrapper into its inner tool name/arguments.
+fn mcp_inner_call(call: &ToolCallDelta) -> Option<ToolCallDelta> {
+    if call.name != "call_mcp_tool" {
+        return None;
+    }
+    let value = serde_json::from_str::<Value>(&call.arguments).ok()?;
+    let name = value
+        .get("ToolName")
+        .or_else(|| value.get("tool_name"))
+        .and_then(Value::as_str)?
+        .trim();
+    if name.is_empty() {
+        return None;
+    }
+    let arguments = value
+        .get("Arguments")
+        .or_else(|| value.get("arguments"))
+        .map(|val| match val {
+            Value::String(text) => text.clone(),
+            other => other.to_string(),
+        })
+        .unwrap_or_else(|| call.arguments.clone());
+    Some(ToolCallDelta {
+        id: call.id.clone(),
+        name: name.to_owned(),
+        arguments,
+        result: call.result.clone(),
+        failed: call.failed,
+    })
+}
+
 /// Human title of one tool call. Never panics on malformed arguments.
 pub fn step_title(call: &ToolCallDelta) -> String {
+    if let Some(inner) = mcp_inner_call(call) {
+        return step_title(&inner);
+    }
     let args = call.arguments.as_str();
-    let path = || arg_text(args, &["path", "file_path", "rel"]);
+    let path = || arg_text(args, &["path", "file_path", "rel", "file", "TargetFile"]);
     match call.name.as_str() {
-        "run_command" => match arg_text(args, &["command", "cmd"]) {
+        "run_command" | "Bash" => match arg_text(args, &["command", "cmd", "CommandLine"]) {
             Some(command) => format!("Ran {}", clip(&command, COMMAND_CHARS)),
             None => "Ran a command".to_owned(),
         },
-        "read_file" => path().map_or_else(|| "Read a file".to_owned(), |p| format!("Read {p}")),
-        "list_dir" => path().map_or_else(|| "Listed files".to_owned(), |p| format!("Listed {p}")),
-        "grep_search" => match arg_text(args, &["pattern", "query"]) {
+        "read_file" | "Read" | "view_file" => {
+            path().map_or_else(|| "Read a file".to_owned(), |p| format!("Read {p}"))
+        }
+        "list_dir" | "LS" => {
+            path().map_or_else(|| "Listed files".to_owned(), |p| format!("Listed {p}"))
+        }
+        "grep_search" | "Grep" => match arg_text(args, &["pattern", "query", "Query"]) {
             Some(pattern) => format!("Searched for “{}”", clip(&pattern, COMMAND_CHARS)),
             None => "Searched files".to_owned(),
         },
-        "write_file" => path().map_or_else(|| "Wrote a file".to_owned(), |p| format!("Wrote {p}")),
-        "edit_file" => path().map_or_else(|| "Edited a file".to_owned(), |p| format!("Edited {p}")),
+        "Glob" | "find_by_name" => match arg_text(args, &["pattern", "Pattern", "glob"]) {
+            Some(pattern) => format!("Found {}", clip(&pattern, COMMAND_CHARS)),
+            None => "Found files".to_owned(),
+        },
+        "write_file" | "Write" | "write_to_file" => {
+            path().map_or_else(|| "Wrote a file".to_owned(), |p| format!("Wrote {p}"))
+        }
+        "edit_file" | "Edit" | "replace_file_content" | "multi_replace_file_content" => {
+            path().map_or_else(|| "Edited a file".to_owned(), |p| format!("Edited {p}"))
+        }
         "video_frames" => "Looked at video frames".to_owned(),
         other => sentence_case(other),
     }
@@ -84,12 +130,21 @@ pub fn step_title(call: &ToolCallDelta) -> String {
 
 /// Glyph that leads a step.
 pub fn step_icon(call: &ToolCallDelta) -> IconName {
+    if let Some(inner) = mcp_inner_call(call) {
+        return step_icon(&inner);
+    }
     match call.name.as_str() {
-        "run_command" => IconName::Prompt,
-        "read_file" => IconName::File,
-        "list_dir" => IconName::Folder,
-        "grep_search" => IconName::Search,
-        "write_file" | "edit_file" => IconName::Edit,
+        "run_command" | "Bash" => IconName::Prompt,
+        "read_file" | "Read" | "view_file" => IconName::File,
+        "list_dir" | "LS" => IconName::Folder,
+        "grep_search" | "Grep" | "Glob" | "find_by_name" => IconName::Search,
+        "write_file"
+        | "Write"
+        | "write_to_file"
+        | "edit_file"
+        | "Edit"
+        | "replace_file_content"
+        | "multi_replace_file_content" => IconName::Edit,
         "video_frames" => IconName::Image,
         name if PILOT_TOOLS.contains(&name) => IconName::Phone,
         _ => IconName::Code,
@@ -110,9 +165,16 @@ pub fn step_summary(calls: &[ToolCallDelta], thinking: bool) -> String {
     let (mut ran, mut read, mut edited, mut other) = (0, 0, 0, 0);
     for call in calls {
         match call.name.as_str() {
-            "run_command" => ran += 1,
-            "read_file" | "list_dir" | "grep_search" | "video_frames" => read += 1,
-            "write_file" | "edit_file" => edited += 1,
+            "run_command" | "Bash" => ran += 1,
+            "read_file" | "Read" | "view_file" | "list_dir" | "LS" | "grep_search" | "Grep"
+            | "Glob" | "find_by_name" | "video_frames" => read += 1,
+            "write_file"
+            | "Write"
+            | "write_to_file"
+            | "edit_file"
+            | "Edit"
+            | "replace_file_content"
+            | "multi_replace_file_content" => edited += 1,
             _ => other += 1,
         }
     }
@@ -143,14 +205,31 @@ pub fn step_summary(calls: &[ToolCallDelta], thinking: bool) -> String {
     sentence_case(&text)
 }
 
-/// What a running turn is doing right now: the newest `▸` line a CLI
-/// harness wrote into its thinking, else the newest API tool call.
+/// What a running turn is doing right now: an in-flight (`result.is_none()`)
+/// tool call first, then the newest meaningful `▸` harness activity line,
+/// else the latest tool call.
 pub fn live_activity(thinking: &str, calls: &[ToolCallDelta]) -> String {
+    if let Some(running) = calls.iter().rev().find(|call| call.result.is_none()) {
+        return step_title(running);
+    }
     let harness_line = thinking
         .lines()
         .rev()
-        .find(|line| line.trim_start().starts_with('▸'))
-        .map(|line| line.trim_start().trim_start_matches('▸').trim().to_owned());
+        .filter_map(|line| {
+            let trimmed = line.trim_start();
+            let rest = trimmed.strip_prefix('▸')?.trim();
+            if rest.is_empty()
+                || rest.starts_with("system_message")
+                || rest.starts_with("error_message")
+                || rest.starts_with('{')
+                || rest.starts_with('[')
+            {
+                None
+            } else {
+                Some(rest.to_owned())
+            }
+        })
+        .next();
     harness_line
         .or_else(|| calls.last().map(step_title))
         .unwrap_or_default()
@@ -190,7 +269,8 @@ pub fn StepLine(
         button {
             class: "{class}",
             r#type: "button",
-            onclick: move |_| {
+            onclick: move |evt| {
+                evt.stop_propagation();
                 let mut steps = nav.steps;
                 steps.set(Some(message_id.clone()));
                 let mut layer = overlay;
@@ -284,6 +364,39 @@ mod tests {
         assert_eq!(live_activity("hmm\n▸ Bash ls\n", &calls), "Bash ls");
         assert_eq!(live_activity("hmm", &calls), "Read a.rs");
         assert_eq!(live_activity("", &[]), "");
+    }
+
+    #[test]
+    fn live_activity_prefers_in_flight_tool_and_ignores_noise() {
+        let mut running = call("Read", r#"{"file_path":"src/lib.rs"}"#);
+        running.result = None;
+        assert_eq!(
+            live_activity("▸ system_message\n▸ {\"raw\":1}\n", &[running]),
+            "Read src/lib.rs"
+        );
+        assert_eq!(
+            live_activity("▸ error_message\n▸ {\"raw\":1}\n▸ system_message", &[]),
+            ""
+        );
+    }
+
+    #[test]
+    fn harness_and_mcp_tool_titles_are_human_readable() {
+        assert_eq!(
+            step_title(&call("Edit", r#"{"file_path":"app.rs"}"#)),
+            "Edited app.rs"
+        );
+        assert_eq!(
+            step_title(&call("Bash", r#"{"command":"ls -la"}"#)),
+            "Ran ls -la"
+        );
+        assert_eq!(
+            step_title(&call(
+                "call_mcp_tool",
+                r#"{"ToolName":"tap","Arguments":{"x":1}}"#
+            )),
+            "Tap"
+        );
     }
 
     #[test]

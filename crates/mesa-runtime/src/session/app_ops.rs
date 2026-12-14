@@ -12,7 +12,7 @@ use mesa_proto::{
 };
 use tokio::sync::oneshot;
 
-use super::{LiveGen, Session};
+use super::{LiveGen, PendingStreamChunk, Session};
 use crate::config::{DAEMON_SHA, MAX_TITLE_CHARS};
 use crate::conv_writer::ConvCmd;
 use crate::provider::catalog_models;
@@ -890,24 +890,48 @@ impl Session {
 /// with its tool pills intact; a generation with no trace yet leaves any
 /// persisted trace untouched.
 fn overlay_live_gen(message: &mut ChatMessage, gen: &LiveGen) {
-    message.content = flushed_prefix(&gen.content, &gen.pending_text).to_owned();
-    message.thinking = flushed_prefix(&gen.thinking, &gen.pending_thinking).to_owned();
+    let (pending_text_len, pending_thinking_len) = pending_delta_lens(&gen.pending_stream);
+    message.content = flushed_prefix_len(&gen.content, pending_text_len).to_owned();
+    message.thinking = flushed_prefix_len(&gen.thinking, pending_thinking_len).to_owned();
     message.status = MessageStatus::Streaming;
     let mut iterations = gen.trace_iterations.clone();
     if let Some(open) = &gen.trace_current {
-        if !open.calls.is_empty() || !open.results.is_empty() {
+        if !open.calls.is_empty() || !open.results.is_empty() || !open.thinking.trim().is_empty() {
             iterations.push(open.clone());
         }
     }
-    let flattened = mesa_proto::flatten_tool_trace(&iterations);
+    if !gen.current_iter_thinking.trim().is_empty() {
+        iterations.push(mesa_proto::ToolTraceIteration {
+            text: String::new(),
+            thinking: gen.current_iter_thinking.clone(),
+            calls: Vec::new(),
+            results: Vec::new(),
+        });
+    }
+    let (flattened, thinking_steps) = mesa_proto::flatten_tool_trace_with_thinking(&iterations);
     if !flattened.is_empty() {
         message.tool_trace = flattened;
     }
+    if !thinking_steps.is_empty() {
+        message.thinking_steps = thinking_steps;
+    }
+}
+
+/// Total unflushed `(text, thinking)` byte lengths queued in `pending_stream`.
+fn pending_delta_lens(pending: &[PendingStreamChunk]) -> (usize, usize) {
+    pending
+        .iter()
+        .fold((0, 0), |(text_len, thinking_len), chunk| match chunk {
+            PendingStreamChunk::Delta { text, thinking } => {
+                (text_len + text.len(), thinking_len + thinking.len())
+            }
+            PendingStreamChunk::Tool(_) => (text_len, thinking_len),
+        })
 }
 
 /// Portion of a live turn already delivered as coalesced deltas.
-fn flushed_prefix<'a>(full: &'a str, pending: &str) -> &'a str {
-    let end = full.len().saturating_sub(pending.len());
+fn flushed_prefix_len(full: &str, pending_len: usize) -> &str {
+    let end = full.len().saturating_sub(pending_len);
     if full.is_char_boundary(end) {
         &full[..end]
     } else {
@@ -945,7 +969,7 @@ mod tests {
         ToolTraceResult,
     };
 
-    use super::{overlay_live_gen, LiveGen};
+    use super::{overlay_live_gen, LiveGen, PendingStreamChunk};
 
     fn live_gen() -> LiveGen {
         LiveGen {
@@ -958,12 +982,15 @@ mod tests {
             table_run_id: None,
             content: "flushed texttail".to_owned(),
             thinking: "flushed thought".to_owned(),
-            pending_text: "tail".to_owned(),
-            pending_thinking: String::new(),
-            pending_tool_calls: Vec::new(),
+            current_iter_thinking: String::new(),
+            pending_stream: vec![PendingStreamChunk::Delta {
+                text: "tail".to_owned(),
+                thinking: String::new(),
+            }],
             completed_tool_calls: Vec::new(),
             trace_iterations: vec![ToolTraceIteration {
                 text: "checking".to_owned(),
+                thinking: String::new(),
                 calls: vec![ToolTraceCall {
                     id: "c1".to_owned(),
                     name: "read_file".to_owned(),
@@ -978,6 +1005,7 @@ mod tests {
             }],
             trace_current: Some(ToolTraceIteration {
                 text: String::new(),
+                thinking: String::new(),
                 calls: vec![ToolTraceCall {
                     id: "c2".to_owned(),
                     name: "grep_search".to_owned(),
@@ -1012,6 +1040,7 @@ mod tests {
             created_at_ms: 1,
             attachment_names: Vec::new(),
             tool_trace: Vec::new(),
+            thinking_steps: Vec::new(),
             cached_input_tokens: 0,
             thinking_tokens: 0,
             vision_images: 0,

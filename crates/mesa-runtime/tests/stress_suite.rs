@@ -405,6 +405,7 @@ fn seed_message(
         created_at_ms: at_ms,
         attachment_names: Vec::new(),
         tool_trace: Vec::new(),
+        thinking_steps: Vec::new(),
         cached_input_tokens: 0,
         thinking_tokens: 0,
         vision_images: 0,

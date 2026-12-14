@@ -14,7 +14,7 @@ use tokio::sync::oneshot;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
-use super::{LiveGen, Session};
+use super::{LiveGen, PendingStreamChunk, Session};
 use crate::config::{GEN_CHECKPOINT, HISTORY_LIMIT, MAX_USER_TEXT_BYTES};
 use crate::conv_writer::{ConvCmd, GenerationContext};
 use crate::generation::{
@@ -242,6 +242,7 @@ impl Session {
                 .map(|row| row.name.clone())
                 .collect(),
             tool_trace: Vec::new(),
+            thinking_steps: Vec::new(),
             cached_input_tokens: 0,
             thinking_tokens: 0,
             vision_images: 0,
@@ -262,6 +263,7 @@ impl Session {
             created_at_ms: at_ms,
             attachment_names: Vec::new(),
             tool_trace: Vec::new(),
+            thinking_steps: Vec::new(),
             cached_input_tokens: 0,
             thinking_tokens: 0,
             vision_images: 0,
@@ -417,9 +419,8 @@ impl Session {
             table_run_id: None,
             content: String::new(),
             thinking: String::new(),
-            pending_text: String::new(),
-            pending_thinking: String::new(),
-            pending_tool_calls: Vec::new(),
+            current_iter_thinking: String::new(),
+            pending_stream: Vec::new(),
             completed_tool_calls: Vec::new(),
             trace_iterations: Vec::new(),
             trace_current: None,
@@ -550,11 +551,13 @@ impl Session {
                 GenEventKind::Delta { text, thinking } => {
                     if !text.is_empty() {
                         gen.content.push_str(&text);
-                        gen.pending_text.push_str(&text);
                     }
                     if !thinking.is_empty() {
                         gen.thinking.push_str(&thinking);
-                        gen.pending_thinking.push_str(&thinking);
+                        gen.current_iter_thinking.push_str(&thinking);
+                    }
+                    if !text.is_empty() || !thinking.is_empty() {
+                        push_pending_delta(&mut gen.pending_stream, text, thinking);
                     }
                     gen.dirty = true;
                     None
@@ -564,7 +567,7 @@ impl Session {
                     if delta.result.is_some() {
                         gen.completed_tool_calls.push(delta.clone());
                     }
-                    gen.pending_tool_calls.push(delta);
+                    gen.pending_stream.push(PendingStreamChunk::Tool(delta));
                     gen.dirty = true;
                     None
                 }
@@ -672,11 +675,20 @@ impl Session {
             if gen.table_run_id.is_some() {
                 // Seat tool calls ride the seat's thinking delta instead
                 // of being silently discarded.
-                for tool_call in std::mem::take(&mut gen.pending_tool_calls) {
-                    gen.pending_thinking.push_str(&tool_call_line(&tool_call));
+                let (mut text_delta, mut thinking_delta) = (String::new(), String::new());
+                for chunk in std::mem::take(&mut gen.pending_stream) {
+                    match chunk {
+                        PendingStreamChunk::Delta { text, thinking } => {
+                            text_delta.push_str(&text);
+                            thinking_delta.push_str(&thinking);
+                        }
+                        PendingStreamChunk::Tool(tool_call) => {
+                            thinking_delta.push_str(&tool_call_line(&tool_call));
+                        }
+                    }
                 }
                 gen.dirty = false;
-                if !gen.pending_text.is_empty() || !gen.pending_thinking.is_empty() {
+                if !text_delta.is_empty() || !thinking_delta.is_empty() {
                     let (run_id, seat_index, label, round) = seat_meta
                         .get(id)
                         .cloned()
@@ -687,29 +699,16 @@ impl Session {
                         seat_index,
                         label,
                         round,
-                        text_delta: std::mem::take(&mut gen.pending_text),
-                        thinking_delta: std::mem::take(&mut gen.pending_thinking),
+                        text_delta,
+                        thinking_delta,
                     }));
                 }
                 continue;
             }
-            if !gen.pending_text.is_empty() || !gen.pending_thinking.is_empty() {
-                frames.push(DaemonBody::StreamDelta(StreamDelta {
-                    session_id: gen.session_id.clone(),
-                    message_id: id.clone(),
-                    text_delta: std::mem::take(&mut gen.pending_text),
-                    thinking_delta: std::mem::take(&mut gen.pending_thinking),
-                    tool_call: None,
-                }));
-            }
-            for tool_call in std::mem::take(&mut gen.pending_tool_calls) {
-                frames.push(DaemonBody::StreamDelta(StreamDelta {
-                    session_id: gen.session_id.clone(),
-                    message_id: id.clone(),
-                    text_delta: String::new(),
-                    thinking_delta: String::new(),
-                    tool_call: Some(tool_call),
-                }));
+            for chunk in std::mem::take(&mut gen.pending_stream) {
+                if let Some(delta) = stream_delta_from_chunk(&gen.session_id, id, chunk) {
+                    frames.push(DaemonBody::StreamDelta(delta));
+                }
             }
             if gen.dirty && gen.last_checkpoint.elapsed() >= GEN_CHECKPOINT {
                 gen.last_checkpoint = Instant::now();
@@ -852,11 +851,12 @@ impl Session {
                 self.auto_return_pilot(None, pilot_left, other_untagged_live)
                     .await;
             }
+            // Release a chat turn queued while the table was running BEFORE
+            // dropping this slot so `insert_live_gen` acquires its slot first.
+            self.drain_session(&session_id).await;
             // Each seat holds its own keep-alive slot, released at its own
             // finalize even while sibling seats keep the host active.
             self.keepalive_end();
-            // Release a chat turn queued while the table was running.
-            self.drain_session(&session_id).await;
             return;
         }
         if let Some(run_id) = section_run {
@@ -871,11 +871,12 @@ impl Session {
                 self.auto_return_pilot(None, pilot_left, other_untagged_live)
                     .await;
             }
+            // Release a chat turn queued while sections were running BEFORE
+            // dropping this slot so `insert_live_gen` acquires its slot first.
+            self.drain_session(&session_id).await;
             // Each section holds its own keep-alive slot, released at its
             // own finalize even while sibling sections keep the host active.
             self.keepalive_end();
-            // Release a chat turn queued while sections were running.
-            self.drain_session(&session_id).await;
             return;
         }
         // Tool calls persist as the structured trace (below), never as
@@ -885,13 +886,8 @@ impl Session {
         let git_token = self.shared.provider_key("git_pat");
         let tool_trace = finish_trace_json(&gen, git_token.as_deref());
         let thinking = gen.thinking;
-        self.flush_pending_stream(
-            &session_id,
-            message_id,
-            (gen.pending_text, gen.pending_thinking),
-            gen.pending_tool_calls,
-        )
-        .await;
+        self.flush_pending_stream(&session_id, message_id, gen.pending_stream)
+            .await;
         self.conv(ConvCmd::FinalizeMessage(MessageFinal {
             id: message_id.to_owned(),
             content: gen.content,
@@ -945,41 +941,24 @@ impl Session {
         // queued turn starts in the foreground.
         self.auto_return_pilot(Some(message_id), pilot_left, other_untagged_live)
             .await;
-        // Release this turn's keep-alive slot after any auto-return, so
-        // the host WakeLock covers the return command itself; a queued
-        // next turn re-takes a slot in `insert_live_gen` during the drain.
-        self.keepalive_end();
+        // Drain before releasing this turn's keep-alive slot so a queued next
+        // turn acquires its slot in `insert_live_gen` without a WakeLock gap.
         self.drain_session(&session_id).await;
+        self.keepalive_end();
     }
 
-    /// Emit the coalescer's unflushed text/thinking tail plus any pending
-    /// tool-call deltas so the UI sees them before `StreamFinished`.
+    /// Emit the coalescer's unflushed text/thinking/tool tail in exact
+    /// chronological order so the UI sees them before `StreamFinished`.
     async fn flush_pending_stream(
         &mut self,
         session_id: &str,
         message_id: &str,
-        (text, thinking): (String, String),
-        tool_calls: Vec<ToolCallDelta>,
+        pending: Vec<PendingStreamChunk>,
     ) {
-        if !text.is_empty() || !thinking.is_empty() {
-            self.emit(DaemonBody::StreamDelta(StreamDelta {
-                session_id: session_id.to_owned(),
-                message_id: message_id.to_owned(),
-                text_delta: text,
-                thinking_delta: thinking,
-                tool_call: None,
-            }))
-            .await;
-        }
-        for tool_call in tool_calls {
-            self.emit(DaemonBody::StreamDelta(StreamDelta {
-                session_id: session_id.to_owned(),
-                message_id: message_id.to_owned(),
-                text_delta: String::new(),
-                thinking_delta: String::new(),
-                tool_call: Some(tool_call),
-            }))
-            .await;
+        for chunk in pending {
+            if let Some(delta) = stream_delta_from_chunk(session_id, message_id, chunk) {
+                self.emit(DaemonBody::StreamDelta(delta)).await;
+            }
         }
     }
 
@@ -1085,13 +1064,15 @@ fn tool_history_lines(gen: &LiveGen) -> String {
     for call in &gen.completed_tool_calls {
         out.push_str(&tool_call_line(call));
     }
-    for call in &gen.pending_tool_calls {
-        let finished = gen
-            .completed_tool_calls
-            .iter()
-            .any(|done| done.id == call.id);
-        if call.result.is_none() && !finished {
-            out.push_str(&tool_call_line(call));
+    for chunk in &gen.pending_stream {
+        if let PendingStreamChunk::Tool(call) = chunk {
+            let finished = gen
+                .completed_tool_calls
+                .iter()
+                .any(|done| done.id == call.id);
+            if call.result.is_none() && !finished {
+                out.push_str(&tool_call_line(call));
+            }
         }
     }
     out
@@ -1187,16 +1168,61 @@ fn accumulate_usage(
     gen.thinking_tokens = gen.thinking_tokens.saturating_add(thinking_tokens);
 }
 
-/// Start a new trace iteration with the text that preceded its tool calls,
-/// closing (and keeping) the iteration collected so far.
+/// Coalesce a text/thinking delta onto the tail of `pending_stream`.
+fn push_pending_delta(pending: &mut Vec<PendingStreamChunk>, text: String, thinking: String) {
+    if let Some(PendingStreamChunk::Delta {
+        text: pending_text,
+        thinking: pending_thinking,
+    }) = pending.last_mut()
+    {
+        pending_text.push_str(&text);
+        pending_thinking.push_str(&thinking);
+    } else {
+        pending.push(PendingStreamChunk::Delta { text, thinking });
+    }
+}
+
+/// Convert one queued chunk into a wire `StreamDelta` (skipping empty deltas).
+fn stream_delta_from_chunk(
+    session_id: &str,
+    message_id: &str,
+    chunk: PendingStreamChunk,
+) -> Option<StreamDelta> {
+    match chunk {
+        PendingStreamChunk::Delta { text, thinking } => {
+            if text.is_empty() && thinking.is_empty() {
+                None
+            } else {
+                Some(StreamDelta {
+                    session_id: session_id.to_owned(),
+                    message_id: message_id.to_owned(),
+                    text_delta: text,
+                    thinking_delta: thinking,
+                    tool_call: None,
+                })
+            }
+        }
+        PendingStreamChunk::Tool(tool_call) => Some(StreamDelta {
+            session_id: session_id.to_owned(),
+            message_id: message_id.to_owned(),
+            text_delta: String::new(),
+            thinking_delta: String::new(),
+            tool_call: Some(tool_call),
+        }),
+    }
+}
+
+/// Start a new trace iteration with the text and thinking that preceded its
+/// tool calls, closing (and keeping) the iteration collected so far.
 fn begin_trace_iteration(gen: &mut LiveGen, text: String) {
     if let Some(done) = gen.trace_current.take() {
-        if !done.calls.is_empty() || !done.results.is_empty() {
+        if !done.calls.is_empty() || !done.results.is_empty() || !done.thinking.trim().is_empty() {
             gen.trace_iterations.push(done);
         }
     }
     gen.trace_current = Some(ToolTraceIteration {
         text,
+        thinking: std::mem::take(&mut gen.current_iter_thinking),
         calls: Vec::new(),
         results: Vec::new(),
     });
@@ -1204,9 +1230,21 @@ fn begin_trace_iteration(gen: &mut LiveGen, text: String) {
 
 /// Upsert one live tool-call delta into the open trace iteration.
 fn record_trace_tool_call(gen: &mut LiveGen, delta: &ToolCallDelta) {
-    let iteration = gen
-        .trace_current
-        .get_or_insert_with(ToolTraceIteration::default);
+    let split_for_new_thought = gen.trace_current.as_ref().is_some_and(|existing| {
+        !gen.current_iter_thinking.trim().is_empty()
+            && !existing.calls.iter().any(|c| c.id == delta.id)
+    });
+    if split_for_new_thought {
+        if let Some(done) = gen.trace_current.take() {
+            gen.trace_iterations.push(done);
+        }
+    }
+    let iteration = gen.trace_current.get_or_insert_with(|| ToolTraceIteration {
+        text: String::new(),
+        thinking: std::mem::take(&mut gen.current_iter_thinking),
+        calls: Vec::new(),
+        results: Vec::new(),
+    });
     let call = ToolTraceCall {
         id: delta.id.clone(),
         name: delta.name.clone(),
@@ -1247,9 +1285,17 @@ fn finish_trace_json(gen: &LiveGen, token: Option<&str>) -> String {
                 });
             }
         }
-        if !open.calls.is_empty() || !open.results.is_empty() {
+        if !open.calls.is_empty() || !open.results.is_empty() || !open.thinking.trim().is_empty() {
             iterations.push(open);
         }
+    }
+    if !gen.current_iter_thinking.trim().is_empty() && !iterations.is_empty() {
+        iterations.push(ToolTraceIteration {
+            text: String::new(),
+            thinking: gen.current_iter_thinking.clone(),
+            calls: Vec::new(),
+            results: Vec::new(),
+        });
     }
     if iterations.is_empty() {
         return String::new();
@@ -1333,6 +1379,7 @@ mod tests {
             created_at_ms: 1,
             attachment_names: Vec::new(),
             tool_trace: trace,
+            thinking_steps: Vec::new(),
             cached_input_tokens: 0,
             thinking_tokens: 0,
             vision_images: 0,
@@ -1352,9 +1399,8 @@ mod tests {
             table_run_id: None,
             content: String::new(),
             thinking: String::new(),
-            pending_text: String::new(),
-            pending_thinking: String::new(),
-            pending_tool_calls: Vec::new(),
+            current_iter_thinking: String::new(),
+            pending_stream: Vec::new(),
             completed_tool_calls: Vec::new(),
             trace_iterations: Vec::new(),
             trace_current: None,

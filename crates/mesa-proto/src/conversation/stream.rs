@@ -46,28 +46,53 @@ pub struct ToolTraceResult {
 /// for that provider response plus every call it issued and their results.
 ///
 /// The SQLite `messages.tool_trace` column stores a compact JSON list of
-/// these iterations; [`ChatMessage::tool_trace`] is the flattened projection
-/// the UI renders as collapsible pills.
+/// these iterations; [`ChatMessage::tool_trace`] and
+/// [`ChatMessage::thinking_steps`] are the flattened projections the UI
+/// renders as collapsible pills and interleaved timeline steps.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolTraceIteration {
     #[serde(default)]
     pub text: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub thinking: String,
     #[serde(default)]
     pub calls: Vec<ToolTraceCall>,
     #[serde(default)]
     pub results: Vec<ToolTraceResult>,
 }
 
-/// Merge persisted trace iterations into one finished delta per call.
+/// One reasoning step anchored before tool call `before_tool` (or after all
+/// tool calls when `before_tool == tool_trace.len()`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThinkingStep {
+    pub before_tool: usize,
+    pub text: String,
+}
+
+/// Merge persisted trace iterations into finished deltas and interleaved
+/// thinking steps.
 ///
 /// Calls keep iteration order; a result with no matching call still becomes
-/// a delta (with empty arguments) so no recorded output is ever dropped.
-pub fn flatten_tool_trace(iterations: &[ToolTraceIteration]) -> Vec<ToolCallDelta> {
-    let mut out = Vec::new();
+/// a delta (with empty arguments) so no recorded output is ever dropped. A
+/// trailing iteration with empty calls/results and non-empty `thinking` emits
+/// zero extra deltas while placing that final [`ThinkingStep`] after the
+/// last tool.
+pub fn flatten_tool_trace_with_thinking(
+    iterations: &[ToolTraceIteration],
+) -> (Vec<ToolCallDelta>, Vec<ThinkingStep>) {
+    let mut deltas = Vec::new();
+    let mut steps = Vec::new();
     for iteration in iterations {
+        let at = deltas.len();
+        if !iteration.thinking.trim().is_empty() {
+            steps.push(ThinkingStep {
+                before_tool: at,
+                text: iteration.thinking.clone(),
+            });
+        }
         for call in &iteration.calls {
             let result = iteration.results.iter().find(|r| r.id == call.id);
-            out.push(ToolCallDelta {
+            deltas.push(ToolCallDelta {
                 id: call.id.clone(),
                 name: call.name.clone(),
                 arguments: call.arguments.clone(),
@@ -77,7 +102,7 @@ pub fn flatten_tool_trace(iterations: &[ToolTraceIteration]) -> Vec<ToolCallDelt
         }
         for result in &iteration.results {
             if !iteration.calls.iter().any(|c| c.id == result.id) {
-                out.push(ToolCallDelta {
+                deltas.push(ToolCallDelta {
                     id: result.id.clone(),
                     name: result.name.clone(),
                     arguments: String::new(),
@@ -87,7 +112,12 @@ pub fn flatten_tool_trace(iterations: &[ToolTraceIteration]) -> Vec<ToolCallDelt
             }
         }
     }
-    out
+    (deltas, steps)
+}
+
+/// Merge persisted trace iterations into one finished delta per call.
+pub fn flatten_tool_trace(iterations: &[ToolTraceIteration]) -> Vec<ToolCallDelta> {
+    flatten_tool_trace_with_thinking(iterations).0
 }
 
 /// Coalesced text/thinking delta for an in-flight assistant turn.

@@ -16,8 +16,8 @@ use mesa_proto::{
     ProjectSummary, ProviderInfo, QueuedItemSummary, QuotaSettings, RestoreReport, RootfsProgress,
     SearchHit, SectionedRunSummary, SectionedSettings, SessionSummary, ShizukuStatus, SkillDetail,
     SkillSummary, StreamDelta, StreamFinished, TableRunStatus, TableRunSummary, TableSeatDelta,
-    TableSeatRef, TableStart, TableSynthesis, ThinkingLevel, ToolCallDelta, TurnCheckpointSummary,
-    TurnDiff, UpdateStatus, UsageBucket, UsageSummary,
+    TableSeatRef, TableStart, TableSynthesis, ThinkingLevel, ThinkingStep, ToolCallDelta,
+    TurnCheckpointSummary, TurnDiff, UpdateStatus, UsageBucket, UsageSummary,
 };
 
 use crate::bridge;
@@ -73,6 +73,7 @@ pub struct StreamingMessage {
     pub content: String,
     pub thinking: String,
     pub tool_trace: Vec<ToolCallDelta>,
+    pub thinking_steps: Vec<ThinkingStep>,
     pub status: MessageStatus,
     pub doc: StreamingDoc,
     pub tool_marks: Vec<(usize, String)>,
@@ -85,6 +86,7 @@ impl StreamingMessage {
             content: String::new(),
             thinking: String::new(),
             tool_trace: Vec::new(),
+            thinking_steps: Vec::new(),
             status: MessageStatus::Streaming,
             doc: StreamingDoc::default(),
             tool_marks: Vec::new(),
@@ -100,6 +102,7 @@ impl StreamingMessage {
             content: view.msg.content.clone(),
             thinking: view.msg.thinking.clone(),
             tool_trace: view.msg.tool_trace.clone(),
+            thinking_steps: view.msg.thinking_steps.clone(),
             status: MessageStatus::Streaming,
             doc: view.doc.clone(),
             tool_marks: view.tool_marks.clone(),
@@ -110,6 +113,21 @@ impl StreamingMessage {
         self.doc.push(&delta.text_delta);
         self.content.push_str(&delta.text_delta);
         self.thinking.push_str(&delta.thinking_delta);
+        if !delta.thinking_delta.is_empty() {
+            let at = self.tool_trace.len();
+            if let Some(last) = self
+                .thinking_steps
+                .last_mut()
+                .filter(|step| step.before_tool == at)
+            {
+                last.text.push_str(&delta.thinking_delta);
+            } else {
+                self.thinking_steps.push(ThinkingStep {
+                    before_tool: at,
+                    text: delta.thinking_delta.clone(),
+                });
+            }
+        }
         if let Some(call) = &delta.tool_call {
             // Live tool activity renders as an inline pill from the trace,
             // never as thinking text. Flush the markdown tail first so the

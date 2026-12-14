@@ -572,6 +572,13 @@ impl QueuedTurn {
     }
 }
 
+/// Chronological pending stream chunk awaiting the next coalesced flush.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum PendingStreamChunk {
+    Delta { text: String, thinking: String },
+    Tool(mesa_proto::ToolCallDelta),
+}
+
 /// Mutable state for one in-flight assistant turn, owned by the actor.
 pub(super) struct LiveGen {
     pub(super) session_id: String,
@@ -586,10 +593,11 @@ pub(super) struct LiveGen {
     pub(super) table_run_id: Option<String>,
     pub(super) content: String,
     pub(super) thinking: String,
-    pub(super) pending_text: String,
-    pub(super) pending_thinking: String,
-    /// Live API tool-call progress awaiting the next coalesced flush.
-    pub(super) pending_tool_calls: Vec<mesa_proto::ToolCallDelta>,
+    /// Thinking accumulated for the current tool-loop iteration before its
+    /// tool calls start (or after the last tool call as a trailing thought).
+    pub(super) current_iter_thinking: String,
+    /// Pending text/thinking deltas and tool calls in exact arrival order.
+    pub(super) pending_stream: Vec<PendingStreamChunk>,
     /// Completed tool calls kept for the compact persisted digest, so every
     /// call survives the coalesced flush in SQLite history.
     pub(super) completed_tool_calls: Vec<mesa_proto::ToolCallDelta>,
