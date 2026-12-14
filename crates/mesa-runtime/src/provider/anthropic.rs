@@ -47,8 +47,38 @@ fn thinking_budget(level: ThinkingLevel) -> Option<u32> {
     }
 }
 
-fn max_tokens(level: ThinkingLevel) -> u32 {
-    thinking_budget(level).map_or(HEADROOM, |budget| budget + HEADROOM)
+/// Documented maximum output tokens for `model`; unknown ids get the modern
+/// 64K ceiling.
+fn model_max_output(model: &str) -> u32 {
+    let lower = model.trim().to_ascii_lowercase();
+    let id = lower.rsplit('/').next().unwrap_or(&lower);
+    if id.contains("claude-3-5") {
+        8192
+    } else if id.contains("claude-3-haiku")
+        || id.contains("claude-3-opus")
+        || id.contains("claude-3-sonnet")
+    {
+        4096
+    } else if id.contains("opus-4") && !id.contains("opus-4-5") {
+        32_000
+    } else {
+        64_000
+    }
+}
+
+/// Keep a thinking budget strictly below the model's output ceiling, leaving
+/// room for the visible answer.
+fn clamp_budget(budget: u32, max_output: u32) -> u32 {
+    budget.min(max_output.saturating_sub(HEADROOM / 2)).max(1024)
+}
+
+/// `max_tokens` for a request: the *gated* thinking budget (`None` when
+/// thinking is off, unsupported or omitted) plus headroom, never above the
+/// model's output ceiling.
+fn max_tokens(sent_budget: Option<u32>, max_output: u32) -> u32 {
+    sent_budget
+        .map_or(HEADROOM, |budget| budget + HEADROOM)
+        .min(max_output)
 }
 
 /// Leading integer of one `-`/`.`-separated model-id segment, if any.
@@ -308,12 +338,15 @@ impl ProviderAdapter for AnthropicAdapter {
             && req.turns[live_start..]
                 .iter()
                 .any(tool_turn_lacks_signed_thinking);
+        let max_output = model_max_output(&req.model);
+        let budget = budget.map(|value| clamp_budget(value, max_output));
         let flatten_unsigned_history = budget.is_some() && !unsigned_live;
+        let sent_budget = budget.filter(|_| !unsigned_live);
         let (system, messages) =
             collect_turns(&req.turns, req, last_real_user, flatten_unsigned_history);
         let mut body = json!({
             "model": req.model,
-            "max_tokens": max_tokens(req.thinking),
+            "max_tokens": max_tokens(sent_budget, max_output),
             "stream": true,
             "messages": messages,
         });
@@ -650,6 +683,32 @@ mod tests {
         assert_eq!(spec.body["thinking"]["budget_tokens"], BUDGET_HIGH);
         assert_eq!(spec.body["max_tokens"], BUDGET_HIGH + HEADROOM);
         assert_eq!(spec.body["messages"].as_array().map(Vec::len), Some(1));
+    }
+
+    #[test]
+    fn max_tokens_uses_the_gated_budget_and_the_model_ceiling() {
+        // Thinking requested on a model that cannot think: plain headroom.
+        let mut req = request(ThinkingLevel::XHigh);
+        req.model = "claude-3-5-sonnet-20241022".to_owned();
+        let spec = AnthropicAdapter
+            .build_request(&req)
+            .expect("request builds");
+        assert!(spec.body.get("thinking").is_none());
+        assert_eq!(spec.body["max_tokens"], HEADROOM);
+        assert!(spec.body["max_tokens"].as_u64() <= Some(8192));
+
+        // Thinking enabled on a 32K-output model clamps budget and max.
+        let mut req = request(ThinkingLevel::XHigh);
+        req.model = "claude-opus-4-20250514".to_owned();
+        let spec = AnthropicAdapter
+            .build_request(&req)
+            .expect("request builds");
+        let max = spec.body["max_tokens"].as_u64().expect("max_tokens");
+        let budget = spec.body["thinking"]["budget_tokens"]
+            .as_u64()
+            .expect("budget");
+        assert!(max <= 32_000, "{max}");
+        assert!(budget < max, "{budget} < {max}");
     }
 
     #[test]

@@ -68,16 +68,15 @@ impl SessionAllowlist {
 /// The rule "Allow for session" on `prompt` would store, or `None` when a
 /// session rule must NOT be offered: `AskUserQuestion` (answers are
 /// per-call), `ExitPlanMode` (a one-way transition), and `Bash` commands
-/// with an uninspectable first token (leading env assignment, path
-/// invocation, or a chained command whose parts don't all start with the
-/// same safe token).
+/// that are chained/redirected/substituted (see [`simple_words`]) or whose
+/// first word is uninspectable (leading env assignment, path invocation).
 pub fn session_rule(prompt: &PermissionPrompt) -> Option<SessionRule> {
     let tool = tool_of(prompt);
     match tool.as_str() {
         "AskUserQuestion" | "ExitPlanMode" => None,
         "Bash" => {
             let command = command_of(prompt)?;
-            let prefix = first_token(&command)?;
+            let prefix = simple_words(&command)?.into_iter().next()?;
             safe_bash_prefix(&prefix).then(|| SessionRule::BashPrefix(prefix.clone()))
         }
         _ => Some(SessionRule::Tool(tool)),
@@ -93,82 +92,102 @@ fn rule_covers(rule: &SessionRule, prompt: &PermissionPrompt) -> bool {
     }
 }
 
-/// A stored `Bash` prefix covers a command only when *every* chained part
-/// starts with that token (never `git status && rm x`) and the command has
-/// no substitution/process-substitution hiding an arbitrary sub-command.
+/// A stored `Bash` prefix covers a command only when it is one *simple*
+/// command (no chaining, redirection, substitution or background) whose first
+/// word is exactly the prefix.
 fn bash_command_allowed(prompt: &PermissionPrompt, prefix: &str) -> bool {
     let Some(command) = command_of(prompt) else {
         return false;
     };
-    if ["$(", "`", "<(", ">("]
-        .iter()
-        .any(|bad| command.contains(bad))
-    {
-        return false;
-    }
-    split_top_level(&command)
-        .iter()
-        .all(|part| part_starts_with(part, prefix))
+    simple_words(&command)
+        .and_then(|words| words.into_iter().next())
+        .is_some_and(|first| first == prefix)
 }
 
-/// Split on top-level `&&`, `||`, `;` and `|` (quote-aware; parentheses are
-/// treated as ordinary characters, so `(rm x)` never matches a prefix).
-fn split_top_level(command: &str) -> Vec<String> {
-    let mut parts = Vec::new();
+/// Tokenise `command` into words following POSIX quoting exactly, or `None`
+/// when it is not a single simple command.
+///
+/// - Unquoted `\x` is a literal `x` (so `\"` never opens a quote).
+/// - Inside `'...'` every character, including `\`, is literal.
+/// - Inside `"..."` a backslash only escapes `"`, `\`, `$`, `` ` `` and newline.
+/// - Any unquoted `;`, `&`, `|`, `` ` ``, `>`, `<`, `$(` or newline makes the
+///   command a chain/redirect/substitution and yields `None`; `` ` `` and `$(`
+///   are also fatal inside double quotes because the shell still expands them.
+/// - An unterminated quote or a trailing backslash yields `None`.
+fn simple_words(command: &str) -> Option<Vec<String>> {
+    #[derive(Clone, Copy, PartialEq)]
+    enum State {
+        Normal,
+        Single,
+        Double,
+    }
+    let mut words = Vec::new();
     let mut current = String::new();
+    let mut in_word = false;
+    let mut state = State::Normal;
     let mut chars = command.chars().peekable();
-    let mut quote: Option<char> = None;
     while let Some(ch) = chars.next() {
-        if let Some(open) = quote {
-            if ch == open {
-                quote = None;
-            } else if ch == '\\' {
-                current.push(ch);
-                if let Some(escaped) = chars.next() {
-                    current.push(escaped);
+        match state {
+            State::Normal => match ch {
+                '\\' => match chars.next() {
+                    None | Some('\n') => return None,
+                    Some(escaped) => {
+                        current.push(escaped);
+                        in_word = true;
+                    }
+                },
+                '\'' => {
+                    state = State::Single;
+                    in_word = true;
                 }
-                continue;
+                '"' => {
+                    state = State::Double;
+                    in_word = true;
+                }
+                ';' | '&' | '|' | '`' | '>' | '<' | '\n' | '\r' => return None,
+                '$' if chars.peek() == Some(&'(') => return None,
+                ch if ch.is_whitespace() => {
+                    if in_word {
+                        words.push(std::mem::take(&mut current));
+                        in_word = false;
+                    }
+                }
+                other => {
+                    current.push(other);
+                    in_word = true;
+                }
+            },
+            State::Single => {
+                if ch == '\'' {
+                    state = State::Normal;
+                } else {
+                    current.push(ch);
+                }
             }
-            current.push(ch);
-            continue;
-        }
-        match ch {
-            '"' | '\'' => {
-                quote = Some(ch);
-                current.push(ch);
-            }
-            '&' if chars.peek() == Some(&'&') => {
-                chars.next();
-                parts.push(std::mem::take(&mut current));
-            }
-            // A lone `&` backgrounds the left command, so it splits too.
-            // Redirections (`2>&1`, `&>file`) keep their `&` inside the part.
-            '&' if !matches!(current.chars().last(), Some('>' | '<'))
-                && chars.peek() != Some(&'>') =>
-            {
-                parts.push(std::mem::take(&mut current));
-            }
-            '|' if chars.peek() == Some(&'|') => {
-                chars.next();
-                parts.push(std::mem::take(&mut current));
-            }
-            ';' | '|' | '\n' => parts.push(std::mem::take(&mut current)),
-            _ => current.push(ch),
+            State::Double => match ch {
+                '"' => state = State::Normal,
+                '`' => return None,
+                '$' if chars.peek() == Some(&'(') => return None,
+                '\\' => match chars.next() {
+                    None => return None,
+                    Some('\n') => {}
+                    Some(escaped @ ('"' | '\\' | '$' | '`')) => current.push(escaped),
+                    Some(other) => {
+                        current.push('\\');
+                        current.push(other);
+                    }
+                },
+                other => current.push(other),
+            },
         }
     }
-    parts.push(current);
-    parts
-}
-
-fn part_starts_with(part: &str, prefix: &str) -> bool {
-    first_token(part).as_deref() == Some(prefix)
-}
-
-/// First whitespace-delimited token of `part`, trimmed.
-fn first_token(part: &str) -> Option<String> {
-    let token = part.split_whitespace().next();
-    let token = token?;
-    (!token.is_empty()).then(|| token.to_owned())
+    if state != State::Normal {
+        return None;
+    }
+    if in_word {
+        words.push(current);
+    }
+    (!words.is_empty()).then_some(words)
 }
 
 /// A token safe to auto-approve as a command name: `[A-Za-z0-9_+.-]+`, no
@@ -230,9 +249,38 @@ mod tests {
         assert!(!allow.allows(&prompt("Bash", "git status &rm -rf build")));
         assert!(!allow.allows(&prompt("Bash", "git diff >(rm -rf build)")));
         assert!(!allow.allows(&prompt("Bash", "git log $(rm -rf build)")));
-        // Redirections keep working under a git prefix.
-        assert!(allow.allows(&prompt("Bash", "git status 2>&1")));
-        assert!(allow.allows(&prompt("Bash", "git status &> /dev/null")));
+        // Redirections are never covered by a prefix rule.
+        assert!(!allow.allows(&prompt("Bash", "git status 2>&1")));
+        assert!(!allow.allows(&prompt("Bash", "git status > /etc/passwd")));
+        assert!(!allow.allows(&prompt("Bash", "git status\nrm -rf build")));
+    }
+
+    #[test]
+    fn single_quoted_backslash_does_not_hide_a_chain() {
+        let mut allow = SessionAllowlist::default();
+        allow.remember(SessionRule::BashPrefix("git".to_owned()));
+        assert!(!allow.allows(&prompt("Bash", "git status '\\'; rm -rf /'")));
+        assert!(!allow.allows(&prompt("Bash", "git status '\\'; rm -rf /")));
+        assert_eq!(session_rule(&prompt("Bash", "git status '\\'; rm -rf /'")), None);
+    }
+
+    #[test]
+    fn unquoted_backslash_quote_does_not_hide_a_chain() {
+        let mut allow = SessionAllowlist::default();
+        allow.remember(SessionRule::BashPrefix("git".to_owned()));
+        assert!(!allow.allows(&prompt("Bash", "git log \\\" && rm -rf /")));
+        assert_eq!(session_rule(&prompt("Bash", "git log \\\" && rm -rf /")), None);
+        // An escaped quote inside a real double-quoted string stays literal.
+        assert!(allow.allows(&prompt("Bash", "git commit -m \"say \\\"hi\\\"\"")));
+        assert!(!allow.allows(&prompt("Bash", "git commit -m \"x $(rm y)\"")));
+        assert!(!allow.allows(&prompt("Bash", "git commit -m \"unterminated")));
+    }
+
+    #[test]
+    fn chained_commands_get_no_session_rule() {
+        for command in ["git status && rm x", "git log | cat", "git a; git b", "git a &"] {
+            assert_eq!(session_rule(&prompt("Bash", command)), None, "{command}");
+        }
     }
 
     #[test]
@@ -242,7 +290,9 @@ mod tests {
         let piped = prompt("Bash", "git log | rm x");
         assert!(!bash_command_allowed(&piped, "git"));
         let same = prompt("Bash", "git add . && git commit -m x");
-        assert!(bash_command_allowed(&same, "git"));
+        assert!(!bash_command_allowed(&same, "git"));
+        let simple = prompt("Bash", "git add .");
+        assert!(bash_command_allowed(&simple, "git"));
     }
 
     #[test]

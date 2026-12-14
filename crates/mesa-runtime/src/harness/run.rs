@@ -12,7 +12,7 @@ use std::time::Duration;
 use mesa_proto::{HarnessId, MessageStatus, ThinkingLevel, AUTH_REQUIRED_PREFIX};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command};
-use tokio::sync::mpsc::UnboundedSender;
+use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 use tokio::time::{sleep_until, timeout, Instant};
 use tokio_util::sync::CancellationToken;
 
@@ -28,6 +28,10 @@ use crate::generation::{GenEvent, GenEventKind};
 use crate::shell::{build_exec_plan, GuestExec, LaunchOptions, ShellLauncher};
 
 const TAIL_LIMIT: usize = 2048;
+
+/// Prompt sent when a transient failure is retried through `--resume`: the
+/// resumed CLI session already holds the original request.
+const RESUME_PROMPT: &str = "Continue from where you left off and finish the previous request.";
 const ERROR_LIMIT: usize = 600;
 const EXEC_SCRIPT: &str = "unset ANTHROPIC_API_KEY; exec \"$@\"";
 
@@ -284,6 +288,10 @@ pub async fn run(mut run: HarnessRun) {
         if let Some(ref session_id) = outcome.cli_session_id {
             run.resume = Some(session_id.clone());
         }
+        if run.resume.as_deref().is_some_and(|id| !id.trim().is_empty()) {
+            // The resumed session already has the request; never resend it.
+            RESUME_PROMPT.clone_into(&mut run.prompt);
+        }
         let delay = RETRY_DELAYS[attempt];
         attempt += 1;
         tokio::select! {
@@ -311,9 +319,14 @@ async fn run_once(run: &HarnessRun) -> (Outcome, String) {
     };
     let pgid = child.id().unwrap_or(0) as libc::pid_t;
     let stdout = child.stdout.take().expect("piped stdout");
-    let stdin = child.stdin.take();
+    let stdin = child.stdin.take().map(StdinWriter::spawn);
     let stderr_task = tokio::spawn(read_stderr(child.stderr.take().expect("piped stderr")));
-    let outcome = pump(run, stdout, stdin, &mut child, pgid).await;
+    // stdout is drained by its own task so a pump blocked on an approval,
+    // a stdin write or a slow consumer can never fill the pipe and wedge
+    // the CLI (which would in turn never read stdin: a classic deadlock).
+    let (lines, stdout_task) = spawn_stdout_reader(stdout);
+    let outcome = pump(run, lines, stdin, &mut child, pgid).await;
+    stdout_task.abort();
     let stderr = timeout(Duration::from_secs(2), stderr_task)
         .await
         .ok()
@@ -391,8 +404,53 @@ fn command(run: &HarnessRun) -> Result<Command, String> {
     Ok(cmd)
 }
 
+/// Writes NDJSON lines to the CLI's stdin from a dedicated task, so the pump
+/// never awaits a pipe write. Dropping the writer closes stdin after every
+/// queued line has been flushed.
+struct StdinWriter {
+    tx: UnboundedSender<Vec<u8>>,
+}
+
+impl StdinWriter {
+    fn spawn(mut stdin: ChildStdin) -> Self {
+        let (tx, mut rx) = unbounded_channel::<Vec<u8>>();
+        tokio::spawn(async move {
+            while let Some(bytes) = rx.recv().await {
+                if stdin.write_all(&bytes).await.is_err() || stdin.flush().await.is_err() {
+                    break;
+                }
+            }
+        });
+        Self { tx }
+    }
+
+    fn send_line(&self, frame: &serde_json::Value) {
+        let mut line = frame.to_string();
+        line.push('\n');
+        let _ = self.tx.send(line.into_bytes());
+    }
+}
+
+/// Read stdout lines on their own task; the channel closes at EOF.
+fn spawn_stdout_reader(
+    stdout: ChildStdout,
+) -> (UnboundedReceiver<String>, tokio::task::JoinHandle<()>) {
+    let (tx, rx) = unbounded_channel();
+    let handle = tokio::spawn(async move {
+        let mut lines = BufReader::new(stdout).lines();
+        while let Ok(Some(line)) = lines.next_line().await {
+            if tx.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    (rx, handle)
+}
+
 #[derive(Default)]
 struct Outcome {
+    /// Claude sent `control_cancel_request`: the run must be torn down.
+    cancel_requested: bool,
     done: bool,
     error: Option<String>,
     auth: Option<String>,
@@ -420,18 +478,17 @@ impl Outcome {
 
 async fn pump(
     run: &HarnessRun,
-    stdout: ChildStdout,
-    mut stdin: Option<ChildStdin>,
+    mut lines: UnboundedReceiver<String>,
+    mut stdin: Option<StdinWriter>,
     child: &mut Child,
     pgid: libc::pid_t,
 ) -> Outcome {
-    send_initial_prompt(run, stdin.as_mut()).await;
+    send_initial_prompt(run, stdin.as_ref());
     let mut parser: Box<dyn HarnessParser + Send> = match run.id {
         HarnessId::Agy => Box::new(AgyParser::default()),
         HarnessId::Claude => Box::new(ClaudeParser::default()),
         HarnessId::Deepseek => Box::new(DshParser::default()),
     };
-    let mut lines = BufReader::new(stdout).lines();
     let mut outcome = Outcome::default();
     let mut background = BackgroundTracker::default();
     loop {
@@ -449,7 +506,7 @@ async fn pump(
             }
             PumpAction::Line(line) => {
                 background.observe(&line);
-                match pump_line(run, &mut *parser, stdin.as_mut(), &mut outcome, &line).await {
+                match pump_line(run, &mut *parser, stdin.as_ref(), &mut outcome, &line).await {
                     LineTerminal::Error => {
                         // Terminal errors always close stdin immediately so Claude
                         // cannot hang waiting for input even with pending tasks.
@@ -466,6 +523,13 @@ async fn pump(
                         }
                     }
                     LineTerminal::None => {}
+                }
+                if outcome.cancel_requested {
+                    // Tear the process group down with the standard helper.
+                    drop(stdin.take());
+                    stop(pgid, child).await;
+                    outcome.cancelled = true;
+                    break;
                 }
             }
         }
@@ -500,16 +564,12 @@ enum PumpAction {
 /// Write the interactive prompt as the first NDJSON line on live stdin;
 /// the pipe stays open for the whole turn (closing it cancels pending
 /// prompts). Flushed now; control replies flush per decision.
-async fn send_initial_prompt(run: &HarnessRun, stdin: Option<&mut ChildStdin>) {
+fn send_initial_prompt(run: &HarnessRun, stdin: Option<&StdinWriter>) {
     if let Some(writer) = stdin {
-        let mut line = serde_json::json!({
+        writer.send_line(&serde_json::json!({
             "type": "user",
             "message": {"role": "user", "content": run.prompt},
-        })
-        .to_string();
-        line.push('\n');
-        let _ = writer.write_all(line.as_bytes()).await;
-        let _ = writer.flush().await;
+        }));
     }
 }
 
@@ -519,8 +579,8 @@ async fn send_initial_prompt(run: &HarnessRun, stdin: Option<&mut ChildStdin>) {
 /// `finalize_gen`).
 async fn pump_next(
     run: &HarnessRun,
-    lines: &mut tokio::io::Lines<BufReader<ChildStdout>>,
-    stdin: &mut Option<ChildStdin>,
+    lines: &mut UnboundedReceiver<String>,
+    stdin: &mut Option<StdinWriter>,
     child: &mut Child,
     pgid: libc::pid_t,
     idle: Option<Instant>,
@@ -538,9 +598,9 @@ async fn pump_next(
             stop(pgid, child).await;
             PumpAction::Cancelled
         }
-        line = lines.next_line() => match line {
-            Ok(Some(line)) => PumpAction::Line(line),
-            Ok(None) | Err(_) => PumpAction::Closed,
+        line = lines.recv() => match line {
+            Some(line) => PumpAction::Line(line),
+            None => PumpAction::Closed,
         },
         _ = idle_wait => PumpAction::Idle,
     }
@@ -552,7 +612,7 @@ async fn pump_next(
 async fn pump_line(
     run: &HarnessRun,
     parser: &mut (dyn HarnessParser + Send),
-    stdin: Option<&mut ChildStdin>,
+    stdin: Option<&StdinWriter>,
     outcome: &mut Outcome,
     line: &str,
 ) -> LineTerminal {
@@ -562,7 +622,7 @@ async fn pump_line(
         push_tail(&mut outcome.stdout_tail, line);
     }
     // Interactive Claude approvals ride the same stdout pipe.
-    if pump_control_line(run, stdin, line).await {
+    if pump_control_line(run, stdin, outcome, line).await {
         return LineTerminal::None;
     }
     let mut terminal = LineTerminal::None;
@@ -676,7 +736,12 @@ fn emit(run: &HarnessRun, kind: GenEventKind) {
 /// Handle one stdout line as a Claude control line. Returns `true` when
 /// the line was consumed (approval handled / error replied / cancel noted)
 /// so the pump skips the ordinary parser for it.
-async fn pump_control_line(run: &HarnessRun, stdin: Option<&mut ChildStdin>, line: &str) -> bool {
+async fn pump_control_line(
+    run: &HarnessRun,
+    stdin: Option<&StdinWriter>,
+    outcome: &mut Outcome,
+    line: &str,
+) -> bool {
     if run.id != HarnessId::Claude {
         return false;
     }
@@ -689,11 +754,11 @@ async fn pump_control_line(run: &HarnessRun, stdin: Option<&mut ChildStdin>, lin
             request_id,
             subtype,
         } => {
-            write_control(stdin, &error_frame(&request_id, &subtype)).await;
+            write_control(stdin, &error_frame(&request_id, &subtype));
             true
         }
-        ControlLine::Cancel { request_id } => {
-            cancel_pending(run, &request_id).await;
+        ControlLine::Cancel { .. } => {
+            cancel_pending(outcome);
             true
         }
         ControlLine::NotControl => false,
@@ -701,12 +766,9 @@ async fn pump_control_line(run: &HarnessRun, stdin: Option<&mut ChildStdin>, lin
 }
 
 /// Write one control frame + newline to Claude's stdin and flush.
-async fn write_control(writer: Option<&mut ChildStdin>, frame: &serde_json::Value) {
+fn write_control(writer: Option<&StdinWriter>, frame: &serde_json::Value) {
     if let Some(writer) = writer {
-        let mut line = frame.to_string();
-        line.push('\n');
-        let _ = writer.write_all(line.as_bytes()).await;
-        let _ = writer.flush().await;
+        writer.send_line(frame);
     }
 }
 
@@ -716,7 +778,7 @@ async fn write_control(writer: Option<&mut ChildStdin>, frame: &serde_json::Valu
 /// as a deny so the pump loop can unwind through its Stop branch.
 async fn handle_can_use_tool(
     run: &HarnessRun,
-    writer: Option<&mut ChildStdin>,
+    writer: Option<&StdinWriter>,
     pending: PendingTool,
 ) {
     if run.plan_mode && pending.tool_name == "ExitPlanMode" {
@@ -728,8 +790,7 @@ async fn handle_can_use_tool(
                 Some("Plan mode: stay in plan mode"),
                 &[],
             ),
-        )
-        .await;
+        );
         return;
     }
     let Some(tx) = run.permission_tx.as_ref() else {
@@ -741,8 +802,7 @@ async fn handle_can_use_tool(
                 Some("Denied by user"),
                 &[],
             ),
-        )
-        .await;
+        );
         return;
     };
     let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
@@ -766,8 +826,7 @@ async fn handle_can_use_tool(
                 Some("Denied by user"),
                 &[],
             ),
-        )
-        .await;
+        );
         return;
     }
     let reply = tokio::select! {
@@ -783,18 +842,14 @@ async fn handle_can_use_tool(
             reply.reason.as_deref(),
             &reply.answers,
         ),
-    )
-    .await;
+    );
 }
 
-/// A `control_cancel_request` from Claude means the prompt is gone; the
-/// session drops its pending entry when it sees the matching resolution.
-/// (Handled by emitting nothing here: `handle_can_use_tool`'s receiver
-/// still blocks until the session answers or the turn is stopped, at
-/// which point the deny default unwinds cleanly.)
-#[allow(clippy::unused_async)]
-async fn cancel_pending(run: &HarnessRun, request_id: &str) {
-    let _ = (run, request_id);
+/// A `control_cancel_request` from Claude means the run is being aborted.
+/// Flag it so the pump closes stdin and kills the process group through
+/// [`stop`] (SIGINT → SIGTERM → SIGKILL on the group) instead of ignoring it.
+fn cancel_pending(outcome: &mut Outcome) {
+    outcome.cancel_requested = true;
 }
 
 async fn stop(pgid: libc::pid_t, child: &mut Child) {
@@ -954,11 +1009,22 @@ fn is_transient_harness_failure(outcome: &Outcome, stderr: &str) -> bool {
         "connection reset",
         "network error",
         "timed out",
-        "terminated",
         "broken pipe",
     ]
     .iter()
     .any(|marker| lower.contains(marker))
+        || contains_word(&lower, "terminated")
+}
+
+/// Whether `word` occurs in `text` delimited by non-alphanumerics on both
+/// sides, so `terminated` never matches `unterminated string`.
+fn contains_word(text: &str, word: &str) -> bool {
+    text.match_indices(word).any(|(start, _)| {
+        let before = text[..start].chars().next_back();
+        let after = text[start + word.len()..].chars().next();
+        !before.is_some_and(|c| c.is_alphanumeric() || c == '_')
+            && !after.is_some_and(|c| c.is_alphanumeric() || c == '_')
+    })
 }
 
 fn finish(run: &HarnessRun, outcome: Outcome, stderr: &str) {
@@ -1295,6 +1361,23 @@ mod tests {
         outcome.cancelled = false;
         outcome.auth = Some("login".to_owned());
         assert!(!is_transient_harness_failure(&outcome, ""));
+    }
+
+    #[test]
+    fn terminated_marker_needs_a_word_boundary() {
+        let mut outcome = Outcome::default();
+        assert!(is_transient_harness_failure(&outcome, "connection terminated"));
+        assert!(is_transient_harness_failure(&outcome, "Process Terminated."));
+        assert!(!is_transient_harness_failure(&outcome, "SyntaxError: unterminated string"));
+        outcome.error = Some("unterminated JSON at line 3".to_owned());
+        assert!(!is_transient_harness_failure(&outcome, ""));
+    }
+
+    #[test]
+    fn control_cancel_request_flags_the_run_for_teardown() {
+        let mut outcome = Outcome::default();
+        cancel_pending(&mut outcome);
+        assert!(outcome.cancel_requested);
     }
 
     #[test]

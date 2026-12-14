@@ -19,6 +19,7 @@ use tokio::time::timeout;
 
 use crate::pilot::mcp::PilotServer;
 use crate::pilot::PilotService;
+use crate::shell::launch::is_reserved_env_key;
 use crate::shell::{build_exec_plan, GuestExec, LaunchOptions, ShellLauncher};
 
 /// Total handshake budget shared by every transport.
@@ -97,15 +98,7 @@ async fn probe_stdio(request: &ProbeRequest) -> McpTestResult {
     if command.is_empty() {
         return failure(server, "missing stdio command");
     }
-    let mut args = Vec::with_capacity(server.args.len() + 1);
-    args.push(command.to_owned());
-    args.extend(server.args.iter().cloned());
-    let guest_env: Vec<(String, String)> = request
-        .extra_env
-        .iter()
-        .chain(request.env.iter())
-        .cloned()
-        .collect();
+    let args = guest_argv(command, &server.args, &request.env);
     let plan = match build_exec_plan(
         &launcher,
         &LaunchOptions {
@@ -118,9 +111,10 @@ async fn probe_stdio(request: &ProbeRequest) -> McpTestResult {
                 script: EXEC_SCRIPT.to_owned(),
                 args,
             }),
-            // MCP `env` is untrusted: it goes into the guest environment
-            // via `extra_env`, never onto the host proot command.
-            extra_env: guest_env,
+            // Only trusted launcher env (GitHub credentials) reaches the host
+            // proot command. MCP `env` is untrusted and travels as `env K=V`
+            // arguments of the guest command instead.
+            extra_env: request.extra_env.clone(),
         },
     ) {
         Ok(plan) => plan,
@@ -151,6 +145,34 @@ async fn probe_stdio(request: &ProbeRequest) -> McpTestResult {
         Ok(outcome) => handshake_result(server, outcome),
         Err(_) => failure(server, "handshake timed out after 10s"),
     }
+}
+
+/// Guest argv for a stdio server. Untrusted MCP `env` entries are validated
+/// (`[A-Z0-9_]+`, no NUL, no `LD_*`/`PROOT_*`) and prefixed as `env -- K=V`, so
+/// they only ever affect the guest process, never the host loader or PRoot.
+fn guest_argv(command: &str, args: &[String], env: &[(String, String)]) -> Vec<String> {
+    let mut out = Vec::with_capacity(args.len() + env.len() + 3);
+    let safe: Vec<&(String, String)> = env
+        .iter()
+        .filter(|(key, value)| {
+            !key.is_empty()
+                && key
+                    .bytes()
+                    .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+                && !is_reserved_env_key(key)
+                && !value.contains('\0')
+        })
+        .collect();
+    if !safe.is_empty() {
+        out.push("env".to_owned());
+        out.push("--".to_owned());
+        for (key, value) in safe {
+            out.push(format!("{key}={value}"));
+        }
+    }
+    out.push(command.to_owned());
+    out.extend(args.iter().cloned());
+    out
 }
 
 /// Written requests then read responses until `tools/list` arrives or EOF.
@@ -400,7 +422,21 @@ struct Handshake {
 mod tests {
     use serde_json::json;
 
-    use super::{parse_rpc_body, parse_tool_count, rpc_error_detail, rpc_tool_count};
+    use super::{guest_argv, parse_rpc_body, parse_tool_count, rpc_error_detail, rpc_tool_count};
+
+    #[test]
+    fn mcp_env_goes_to_the_guest_argv_and_loader_keys_are_dropped() {
+        let env = vec![
+            ("API_TOKEN".to_owned(), "abc".to_owned()),
+            ("LD_PRELOAD".to_owned(), "/tmp/evil.so".to_owned()),
+            ("PROOT_LOADER".to_owned(), "/tmp/evil".to_owned()),
+            ("bad-key".to_owned(), "x".to_owned()),
+        ];
+        let argv = guest_argv("npx", &["-y".to_owned(), "srv".to_owned()], &env);
+        assert_eq!(argv, ["env", "--", "API_TOKEN=abc", "npx", "-y", "srv"]);
+        let plain = guest_argv("srv", &[], &[]);
+        assert_eq!(plain, ["srv"]);
+    }
 
     #[test]
     fn plain_and_sse_responses_parse() {

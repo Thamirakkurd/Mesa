@@ -265,7 +265,23 @@ pub async fn execute_tool_calls(
             result: None,
             failed: false,
         });
-        let mut result = execute_one(call, set, workspace, pilot, token).await;
+        let mut result = if token.is_cancelled() {
+            // Stop was tapped between calls: every call still gets a result
+            // (providers reject orphaned tool_use ids) but none is started.
+            cancelled_result(call)
+        } else if call.name == "run_command"
+            && !set.mcp.iter().any(|tool| tool.name == call.name)
+        {
+            // The guest command path races the token itself and kills its
+            // process group, so it must not be dropped from the outside.
+            execute_one(call, set, workspace, pilot, token).await
+        } else {
+            tokio::select! {
+                biased;
+                () = token.cancelled() => cancelled_result(call),
+                result = execute_one(call, set, workspace, pilot, token) => result,
+            }
+        };
         // A guest command that echoes its environment (`env`, `set -x`
         // traces) would otherwise persist the injected GitHub token into
         // the SQLite tool trace and replay it to the provider. Redact the
@@ -281,6 +297,17 @@ pub async fn execute_tool_calls(
         results.push(result);
     }
     results
+}
+
+/// Result recorded for a call that Stop interrupted or pre-empted.
+fn cancelled_result(call: &ParsedToolCall) -> ToolResultData {
+    ToolResultData {
+        id: call.id.clone(),
+        name: call.name.clone(),
+        content: "Cancelled by user".to_owned(),
+        is_error: true,
+        images: Vec::new(),
+    }
 }
 
 /// Replace any injected GitHub token value echoed into a tool result
@@ -796,6 +823,38 @@ mod tests {
         assert!(deltas[0].result.is_none());
         assert_eq!(deltas[1].result.as_deref(), Some("hi from tools"));
         assert!(!deltas[1].failed);
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_token_skips_remaining_calls_with_cancelled_results() {
+        let calls = vec![
+            ParsedToolCall {
+                id: "c1".to_owned(),
+                name: "read_file".to_owned(),
+                arguments: json!({ "path": "a.txt" }),
+                thought_signature: None,
+            },
+            ParsedToolCall {
+                id: "c2".to_owned(),
+                name: "list_dir".to_owned(),
+                arguments: json!({}),
+                thought_signature: None,
+            },
+        ];
+        let token = CancellationToken::new();
+        token.cancel();
+        let results = execute_tool_calls(
+            &calls,
+            &ToolSet::read_only(),
+            None,
+            None,
+            &token,
+            &mut |_| {},
+        )
+        .await;
+        assert_eq!(results.len(), 2);
+        assert!(results.iter().all(|r| r.is_error && r.content == "Cancelled by user"));
+        assert_eq!(results[1].id, "c2");
     }
 
     #[tokio::test]

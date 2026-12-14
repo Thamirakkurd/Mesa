@@ -399,12 +399,29 @@ impl AgyParser {
         state: &str,
         out: &mut Vec<HarnessEvent>,
     ) {
-        let (name, arguments) = agy_tool_parts(step, fallback);
+        let (mut name, mut arguments) = agy_tool_parts(step, fallback);
+        let err = string(step, "error_message");
+        let finishing = err.is_some()
+            || state.eq_ignore_ascii_case("ERROR")
+            || state.eq_ignore_ascii_case("DONE");
+        if finishing {
+            // DONE/ERROR steps often omit `tool_name`/`tool_info`: reuse what
+            // the ACTIVE update stored so the pill keeps its name and args.
+            if let Some((stored_name, stored_args)) =
+                step_index.and_then(|idx| self.tools.remove(&idx))
+            {
+                if step.get("tool_name").is_none() {
+                    name = stored_name;
+                }
+                if arguments.is_empty() {
+                    arguments = stored_args;
+                }
+            }
+        }
         let id = step_index.map_or_else(
             || format!("agy-step-{name}"),
             |idx| format!("agy-step-{idx}"),
         );
-        let err = string(step, "error_message");
         if err.is_some() || state.eq_ignore_ascii_case("ERROR") {
             let msg = err.unwrap_or_else(|| "Tool failed".to_owned());
             out.push(HarnessEvent::ToolCall(ToolCallDelta {
@@ -513,6 +530,8 @@ fn agy_error_text(result: &Value, status: &str) -> String {
 /// parser never invents a `Done` from a stray filename that looks like JSON.
 #[derive(Debug, Default)]
 pub struct DshParser {
+    /// Inside a plain-text fenced code block: JSON-looking lines are content.
+    in_fence: bool,
     streamed: bool,
     in_think: bool,
     pending_tag: String,
@@ -532,9 +551,14 @@ impl HarnessParser for DshParser {
                 Vec::new()
             };
         }
-        if trimmed.starts_with('{') {
+        let is_fence = trimmed.starts_with("```") || trimmed.starts_with("~~~");
+        if is_fence {
+            self.in_fence = !self.in_fence;
+        } else if !self.in_fence && trimmed.starts_with('{') {
             if let Ok(value) = serde_json::from_str::<Value>(trimmed) {
-                return self.dsh_json_events(&value);
+                if let Some(events) = self.dsh_json_events(&value) {
+                    return events;
+                }
             }
         }
         self.streamed = true;
@@ -545,7 +569,9 @@ impl HarnessParser for DshParser {
 }
 
 impl DshParser {
-    fn dsh_json_events(&mut self, value: &Value) -> Vec<HarnessEvent> {
+    /// Events for a recognised dsh JSON event, or `None` when the object is
+    /// not an event at all (so it is shown as ordinary text).
+    fn dsh_json_events(&mut self, value: &Value) -> Option<Vec<HarnessEvent>> {
         let is_error = value
             .get("is_error")
             .and_then(Value::as_bool)
@@ -559,28 +585,34 @@ impl DshParser {
             .or_else(|| string(value, "response"))
             .or_else(|| string(value, "result"))
             .unwrap_or_default();
+        let kind = string(value, "type").unwrap_or_default();
+        if !value.is_object()
+            || (kind.is_empty() && thinking.is_none() && text.is_empty() && !is_error)
+        {
+            return None;
+        }
         if is_error {
-            return terminal(text, true, None, None);
+            return Some(terminal(text, true, None, None));
         }
         let mut out = Vec::new();
         if let Some(thought) = thinking {
             out.push(HarnessEvent::Thinking(thought));
         }
-        let kind = string(value, "type").unwrap_or_default();
-        let status = string(value, "status").unwrap_or_default();
-        if kind == "result" || status.eq_ignore_ascii_case("success") {
+        // Only the real terminal shape (`"type":"result"`) completes the
+        // turn; a bare `{"status":"success"}` is ordinary output.
+        if kind == "result" {
             if !self.streamed && !text.is_empty() {
                 out.push(HarnessEvent::Text(text));
             }
             let (input, output) = usage(value);
             out.extend(terminal(String::new(), false, input, output));
-            return out;
+            return Some(out);
         }
         if !text.is_empty() {
             self.streamed = true;
             out.push(HarnessEvent::Text(text));
         }
-        out
+        Some(out)
     }
 
     fn push_think_aware(&mut self, chunk: &str, out: &mut Vec<HarnessEvent>) {
@@ -881,6 +913,72 @@ mod tests {
         // A JSON-looking line that never parses is still visible text.
         let broken = events(&mut err_parser, &[r#"{"type":"delta""#]);
         assert_eq!(broken.len(), 1);
+    }
+
+    #[test]
+    fn agy_done_and_error_reuse_the_active_tool_name_and_args() {
+        let mut parser = AgyParser::default();
+        let got = events(
+            &mut parser,
+            &[
+                r#"{"event":"step_update","step_update":{"step_index":7,"state":"ACTIVE","step_type":"tool_call","tool_name":"grep_search","tool_info":"needle"}}"#,
+                r#"{"event":"step_update","step_update":{"step_index":7,"state":"DONE","step_type":"tool_call","output":"3 hits"}}"#,
+                r#"{"event":"step_update","step_update":{"step_index":8,"state":"ACTIVE","step_type":"tool_call","tool_name":"run_command","tool_info":"ls"}}"#,
+                r#"{"event":"step_update","step_update":{"step_index":8,"state":"ERROR","step_type":"tool_call","error_message":"denied"}}"#,
+            ],
+        );
+        let calls: Vec<&ToolCallDelta> = got
+            .iter()
+            .filter_map(|event| match event {
+                HarnessEvent::ToolCall(delta) => Some(delta),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(calls.len(), 4);
+        assert_eq!(calls[1].name, "grep_search");
+        assert_eq!(calls[1].arguments, "needle");
+        assert_eq!(calls[1].result.as_deref(), Some("3 hits"));
+        assert_eq!(calls[3].name, "run_command");
+        assert_eq!(calls[3].arguments, "ls");
+        assert!(calls[3].failed);
+    }
+
+    #[test]
+    fn dsh_json_inside_fenced_code_is_plain_text() {
+        let mut parser = DshParser::default();
+        let got = events(
+            &mut parser,
+            &[
+                "```json",
+                r#"{"type":"result","result":"x"}"#,
+                "```",
+                "after",
+            ],
+        );
+        assert!(!got.contains(&HarnessEvent::Done));
+        let text: String = got
+            .iter()
+            .filter_map(|event| match event {
+                HarnessEvent::Text(text) => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(text.contains(r#"{"type":"result","result":"x"}"#));
+        assert!(text.ends_with("after\n"));
+        // Outside the fence the same line is a real terminal event again.
+        let after = parser.on_line(r#"{"type":"result","result":"x"}"#);
+        assert!(after.contains(&HarnessEvent::Done));
+    }
+
+    #[test]
+    fn dsh_bare_status_success_is_not_a_terminal_event() {
+        let mut parser = DshParser::default();
+        let got = events(&mut parser, &[r#"{"status":"success"}"#]);
+        assert!(!got.contains(&HarnessEvent::Done));
+        assert_eq!(
+            got,
+            vec![HarnessEvent::Text("{\"status\":\"success\"}\n".to_owned())]
+        );
     }
 
     #[test]

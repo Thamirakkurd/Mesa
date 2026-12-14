@@ -24,7 +24,7 @@ impl Session {
         let project_id = self.active_project_id().await?;
         let dir = self.active_project_dir().await?;
         let project_dir = ctx.workspace().join(dir);
-        if !project_dir.join(".git").is_dir() {
+        if !project_dir.join(".git").exists() {
             return None;
         }
         let ref_name = format!("pre-{}", safe_ref_part(message_id));

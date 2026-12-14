@@ -301,6 +301,9 @@ fn build_direct_plan(
 /// Keys must be non-empty `[A-Z0-9_]+` and values must not contain NUL;
 /// anything else is rejected before `fork` so a malformed entry can never
 /// smuggle an arg boundary or a second variable through the envp block.
+/// Loader-control keys (`PROOT_*`, `LD_*` other than the trusted
+/// `LD_LIBRARY_PATH` used by the local llama-server) are rejected, and a key
+/// the launcher already set is never overridden.
 fn push_extra_env(envp: &mut Vec<CString>, extra_env: &[(String, String)]) -> io::Result<()> {
     for (key, value) in extra_env {
         if !valid_env_key(key) {
@@ -309,11 +312,24 @@ fn push_extra_env(envp: &mut Vec<CString>, extra_env: &[(String, String)]) -> io
                 "invalid environment key in launch options",
             ));
         }
+        if is_reserved_env_key(key) && key != "LD_LIBRARY_PATH" {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "reserved loader environment key in launch options",
+            ));
+        }
         if value.contains('\0') {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "environment value contains NUL",
             ));
+        }
+        let prefix = format!("{key}=");
+        let already_set = envp
+            .iter()
+            .any(|entry| entry.as_bytes().starts_with(prefix.as_bytes()));
+        if already_set {
+            continue;
         }
         envp.push(c_arg(&format!("{key}={value}"))?);
     }
@@ -326,6 +342,12 @@ fn valid_env_key(key: &str) -> bool {
         && key
             .bytes()
             .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'_')
+}
+
+/// Whether `key` controls the dynamic loader or PRoot itself (`LD_*`,
+/// `PROOT_*`); such keys must never come from untrusted configuration.
+pub fn is_reserved_env_key(key: &str) -> bool {
+    key.starts_with("LD_") || key.starts_with("PROOT_")
 }
 
 /// Bind-mount only the active project folder (`/workspace/<project>`) or
@@ -597,6 +619,32 @@ mod tests {
             let err = build_exec_plan(&proot(), &opts).expect_err("must reject");
             assert_eq!(err.kind(), ErrorKind::InvalidInput);
         }
+    }
+
+    #[test]
+    fn extra_env_rejects_loader_keys_and_never_overrides_launcher_keys() {
+        for key in ["LD_PRELOAD", "LD_AUDIT", "PROOT_LOADER", "PROOT_TMP_DIR", "PROOT_FOO"] {
+            let mut opts = options(false);
+            opts.extra_env = vec![(key.to_owned(), "/tmp/evil.so".to_owned())];
+            let err = build_exec_plan(&proot(), &opts).expect_err("must reject");
+            assert_eq!(err.kind(), ErrorKind::InvalidInput, "{key}");
+        }
+        let mut opts = options(false);
+        opts.extra_env = vec![
+            ("HOME".to_owned(), "/evil".to_owned()),
+            ("PATH".to_owned(), "/evil".to_owned()),
+        ];
+        let plan = build_exec_plan(&proot(), &opts).expect("plan");
+        let env = text(&plan.envp);
+        assert!(env.iter().any(|v| v == "HOME=/root"));
+        assert!(!env.iter().any(|v| v.contains("/evil")));
+    }
+
+    #[test]
+    fn reserved_env_keys_are_detected() {
+        assert!(super::is_reserved_env_key("LD_PRELOAD"));
+        assert!(super::is_reserved_env_key("PROOT_LOADER"));
+        assert!(!super::is_reserved_env_key("API_TOKEN"));
     }
 
     #[test]

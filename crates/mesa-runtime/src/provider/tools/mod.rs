@@ -58,6 +58,10 @@ const RUN_COMMAND_TIMEOUT: Duration = Duration::from_secs(60);
 /// Per-stream bound on captured `run_command` output (2 × 256 KiB max).
 const RUN_OUTPUT_CAP_BYTES: usize = 256 * 1024;
 
+/// Bytes of a stream's *tail* kept past [`RUN_OUTPUT_CAP_BYTES`], so the
+/// trailing `@@MESA_EXIT <code>` sentinel survives a flood of output.
+const RUN_TAIL_KEEP_BYTES: usize = 8 * 1024;
+
 /// Grace for pipe readers to drain after the main child exits before their
 /// handles are aborted (background grandchildren can hold pipes open).
 const RUN_DRAIN_GRACE: Duration = Duration::from_millis(200);
@@ -430,6 +434,9 @@ async fn run_command_guarded(
         _ = tokio::time::sleep(RUN_COMMAND_TIMEOUT) => RunOutcome::TimedOut,
         waited = child.wait() => match waited {
             Ok(_) => RunOutcome::Completed,
+            // The daemon's `waitpid(-1)` reaper may collect the status first;
+            // the in-band sentinel then supplies the exit code.
+            Err(reason) if reason.raw_os_error() == Some(libc::ECHILD) => RunOutcome::Completed,
             Err(reason) => RunOutcome::Failed(reason.to_string()),
         },
     };
@@ -451,8 +458,28 @@ async fn run_command_guarded(
     }
 }
 
-/// Drain one pipe to EOF into a shared bounded buffer, discarding past the
-/// cap so a chatty child can never block on a full pipe or exhaust memory.
+/// Append `chunk` to a buffer holding the first `cap` bytes followed by a
+/// rolling tail of at most [`RUN_TAIL_KEEP_BYTES`], so the end of the output
+/// (and its exit sentinel) is never lost while memory stays bounded.
+pub(super) fn push_bounded(held: &mut Vec<u8>, chunk: &[u8], cap: usize) {
+    let mut rest = chunk;
+    if held.len() < cap {
+        let take = (cap - held.len()).min(rest.len());
+        held.extend_from_slice(&rest[..take]);
+        rest = &rest[take..];
+    }
+    if rest.is_empty() {
+        return;
+    }
+    held.extend_from_slice(rest);
+    let tail_len = held.len() - cap;
+    if tail_len > RUN_TAIL_KEEP_BYTES {
+        held.drain(cap..cap + (tail_len - RUN_TAIL_KEEP_BYTES));
+    }
+}
+
+/// Drain one pipe to EOF into a shared bounded buffer (head plus rolling
+/// tail), so a chatty child can never block on a full pipe or exhaust memory.
 async fn drain_bounded<R>(mut reader: R, buf: Arc<Mutex<Vec<u8>>>, cap: usize)
 where
     R: tokio::io::AsyncRead + Unpin + Send + 'static,
@@ -463,10 +490,7 @@ where
             Ok(0) => break,
             Ok(count) => {
                 if let Ok(mut held) = buf.lock() {
-                    if held.len() < cap {
-                        let take = (cap - held.len()).min(count);
-                        held.extend_from_slice(&chunk[..take]);
-                    }
+                    push_bounded(&mut held, &chunk[..count], cap);
                 }
             }
             Err(_) => break,

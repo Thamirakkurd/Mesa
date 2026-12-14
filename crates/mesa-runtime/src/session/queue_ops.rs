@@ -180,12 +180,31 @@ impl Session {
 
     /// Interrupt only this session's active turn, then queue the steer for
     /// dispatch as soon as that turn finalizes.
+    ///
+    /// Steering from a queued row consumes that row *with* its attachments,
+    /// and a second steer while one is still pending is merged into it
+    /// (texts and attachments in order) instead of replacing it.
     async fn steer(&mut self, mut turn: QueuedTurn, queue_id: Option<String>) {
         let session_id = turn.session_id.clone();
         if let Some(queue_id) = queue_id {
-            self.cancel_queued(&session_id, &queue_id).await;
+            let taken = self.queued.get_mut(&session_id).and_then(|rows| {
+                let index = rows.iter().position(|row| row.id == queue_id)?;
+                Some(rows.remove(index))
+            });
+            if let Some(row) = taken {
+                let mut attachments = row.attachments;
+                attachments.append(&mut turn.attachments);
+                turn.attachments = attachments;
+            }
+            self.emit_queue(&session_id).await;
         }
-        turn.text = format!("{STEER_PREFIX}{}", turn.text);
+        let turn = match self.pending_steer.remove(&session_id) {
+            Some(first) => merge_steer(first, turn),
+            None => {
+                turn.text = format!("{STEER_PREFIX}{}", turn.text);
+                turn
+            }
+        };
         let busy = self.gens.values().any(|gen| gen.session_id == session_id);
         if busy {
             for gen in self
@@ -270,5 +289,75 @@ impl Session {
             })
             .collect();
         self.emit(DaemonBody::AttachmentsUpdated { items }).await;
+    }
+}
+
+/// Fold a later steer into the one still pending: the first keeps its id and
+/// steering prefix, texts join in order, attachments keep their order and the
+/// newest model selection wins.
+fn merge_steer(mut first: QueuedTurn, next: QueuedTurn) -> QueuedTurn {
+    if !next.text.trim().is_empty() {
+        first.text.push_str("\n\n");
+        first.text.push_str(&next.text);
+    }
+    first.attachments.extend(next.attachments);
+    first.provider_id = next.provider_id;
+    first.model_id = next.model_id;
+    first.thinking_level = next.thinking_level;
+    first
+}
+
+#[cfg(test)]
+mod tests {
+    use mesa_proto::ThinkingLevel;
+
+    use super::{merge_steer, QueuedTurn, STEER_PREFIX};
+    use crate::attachments::{AttachmentKind, StagedAttachment};
+
+    fn attachment(id: &str) -> StagedAttachment {
+        StagedAttachment {
+            id: id.to_owned(),
+            name: format!("{id}.txt"),
+            mime: "text/plain".to_owned(),
+            size_bytes: 1,
+            guest_path: String::new(),
+            local_path: String::new(),
+            thumbnail: String::new(),
+            kind: AttachmentKind::File,
+        }
+    }
+
+    fn turn(id: &str, text: &str, attachments: Vec<StagedAttachment>) -> QueuedTurn {
+        QueuedTurn {
+            id: id.to_owned(),
+            session_id: "s1".to_owned(),
+            text: text.to_owned(),
+            provider_id: "p".to_owned(),
+            model_id: format!("model-{id}"),
+            thinking_level: ThinkingLevel::Off,
+            attachments,
+        }
+    }
+
+    #[test]
+    fn a_second_steer_merges_into_the_pending_one_in_order() {
+        let first = turn("q-1", &format!("{STEER_PREFIX}first"), vec![attachment("a1")]);
+        let second = turn("q-2", "second", vec![attachment("a2"), attachment("a3")]);
+        let merged = merge_steer(first, second);
+        assert_eq!(merged.id, "q-1");
+        assert_eq!(merged.text, format!("{STEER_PREFIX}first\n\nsecond"));
+        let ids: Vec<&str> = merged.attachments.iter().map(|a| a.id.as_str()).collect();
+        assert_eq!(ids, ["a1", "a2", "a3"]);
+        assert_eq!(merged.model_id, "model-q-2");
+    }
+
+    #[test]
+    fn an_empty_follow_up_keeps_the_first_text_and_adds_attachments() {
+        let merged = merge_steer(
+            turn("q-1", "first", Vec::new()),
+            turn("q-2", "  ", vec![attachment("a9")]),
+        );
+        assert_eq!(merged.text, "first");
+        assert_eq!(merged.attachments.len(), 1);
     }
 }
