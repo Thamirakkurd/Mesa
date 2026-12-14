@@ -642,10 +642,7 @@ pub(crate) fn spawn_apply_git_commit(
     });
 }
 
-fn spawn_pipe_reader<R: AsyncRead + Unpin + Send + 'static>(
-    reader: R,
-    tx: mpsc::Sender<String>,
-) {
+fn spawn_pipe_reader<R: AsyncRead + Unpin + Send + 'static>(reader: R, tx: mpsc::Sender<String>) {
     tokio::spawn(async move {
         let mut lines = BufReader::new(reader).lines();
         while let Ok(Some(line)) = lines.next_line().await {

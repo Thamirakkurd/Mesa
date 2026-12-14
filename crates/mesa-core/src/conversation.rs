@@ -450,7 +450,10 @@ pub trait ConversationStore {
     }
 
     /// Persist one Draft UI revision row.
-    fn record_ui_draft_revision(&self, _rev: &mesa_proto::UiDraftRevision) -> Result<(), StoreError> {
+    fn record_ui_draft_revision(
+        &self,
+        _rev: &mesa_proto::UiDraftRevision,
+    ) -> Result<(), StoreError> {
         Ok(())
     }
 

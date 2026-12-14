@@ -105,9 +105,7 @@ impl Session {
                 info.status = UiDraftStatus::Idle;
                 info.preview_port = None;
             }
-            self.ui_draft
-                .detected
-                .insert(info.project_id.clone(), info);
+            self.ui_draft.detected.insert(info.project_id.clone(), info);
         }
     }
 

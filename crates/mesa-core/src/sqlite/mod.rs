@@ -637,7 +637,10 @@ impl ConversationStore for SqliteStore {
         SqliteStore::delete_ui_draft(self, project_id)
     }
 
-    fn record_ui_draft_revision(&self, rev: &mesa_proto::UiDraftRevision) -> Result<(), StoreError> {
+    fn record_ui_draft_revision(
+        &self,
+        rev: &mesa_proto::UiDraftRevision,
+    ) -> Result<(), StoreError> {
         SqliteStore::record_ui_draft_revision(self, rev)
     }
 
