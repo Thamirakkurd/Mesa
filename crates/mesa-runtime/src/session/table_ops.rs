@@ -296,6 +296,7 @@ impl Session {
             None
         };
         let table_model = selected_harness_model(model_id, "");
+        let effort = self.session_harness_effort(harness, session_id).await;
         let run = HarnessRun {
             id: harness,
             message_id: message_id.to_owned(),
@@ -317,7 +318,7 @@ impl Session {
             chat_session_id: session_id.to_owned(),
             source_label: format!("Table · {table_model}"),
             plan_mode: true,
-            effort: None,
+            effort,
         };
         tokio::spawn(harness::run(run));
         Ok(())

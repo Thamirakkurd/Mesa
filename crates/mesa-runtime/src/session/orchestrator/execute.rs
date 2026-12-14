@@ -894,6 +894,7 @@ impl Session {
         } else {
             None
         };
+        let effort = self.session_harness_effort(harness_id, &context.session_id).await;
         let run = HarnessRun {
             id: harness_id,
             message_id: section_id,
@@ -912,7 +913,7 @@ impl Session {
             chat_session_id: context.session_id.clone(),
             source_label: format!("Orchestrator · {}", job.row.title),
             plan_mode: stage_plan,
-            effort: None,
+            effort,
         };
         tokio::spawn(run_harness(run));
     }

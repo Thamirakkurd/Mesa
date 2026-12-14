@@ -253,7 +253,8 @@ pub fn resolve_quota_fallback(
 /// `Review`), Claude (interactive stdio) and DeepSeek (`read-only` policy) run
 /// in `"plan"`, while headless `agy` has no approval stdin and aborts with
 /// empty output if forced into `--mode=plan`, so an `agy` user who opted into
-/// `"auto"` keeps `"auto"` alongside a read-only prompt guard.
+/// `"auto"` keeps `"auto"` alongside a read-only prompt guard. Writable
+/// stages (`Execute` / `Fix`) always run in `"auto"`.
 pub fn stage_harness_permission_mode(
     harness_id: HarnessId,
     saved_mode: &str,
@@ -271,7 +272,9 @@ pub fn stage_harness_permission_mode(
         }
         return "plan".to_owned();
     }
-    saved_mode.trim().to_owned()
+    // Writable stages run unattended inside their own worktree, so they
+    // always auto-approve instead of stalling on a per-command prompt.
+    "auto".to_owned()
 }
 
 /// Prompt for the Planner stage: inspect the repo, propose steps only.
@@ -531,10 +534,10 @@ mod tests {
             stage_harness_permission_mode(HarnessId::Deepseek, "danger-full-access", true, false),
             "plan"
         );
-        // Non-inspect stages use each harness's own saved mode.
+        // Writable stages always auto-approve, whatever the saved mode.
         assert_eq!(
             stage_harness_permission_mode(HarnessId::Claude, "acceptEdits", false, false),
-            "acceptEdits"
+            "auto"
         );
     }
 }

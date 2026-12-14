@@ -530,6 +530,12 @@ class MainActivity : ComponentActivity() {
     private fun buildWebView() {
         val view = WebView(this)
         view.setBackgroundColor(CANVAS)
+        // Keep the renderer at IMPORTANT priority while backgrounded so the OS
+        // does not reclaim it; a reclaimed renderer forces a full WASM reboot
+        // (blank canvas for seconds) when Mesa returns to the foreground.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            view.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
+        }
         view.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true

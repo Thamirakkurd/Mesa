@@ -47,6 +47,20 @@ fn harness_effort(id: HarnessId, thinking: ThinkingLevel) -> Option<String> {
 }
 
 impl Session {
+    /// Effort flag for a harness run outside the composer (Orchestrator
+    /// sections, Table seats): reuse the chat session's persisted level.
+    pub(super) async fn session_harness_effort(
+        &self,
+        id: HarnessId,
+        session_id: &str,
+    ) -> Option<String> {
+        if id != HarnessId::Claude {
+            return None;
+        }
+        let level = self.get_session(session_id).await?.thinking_level;
+        harness_effort(id, level)
+    }
+
     /// Begin one harness turn after the placeholder row is already inserted.
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn on_send_harness_message(
