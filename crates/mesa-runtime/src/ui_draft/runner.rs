@@ -707,10 +707,9 @@ pub(crate) fn detect_draft_package(draft_dir: &Path) -> Option<String> {
             }
             if let Some((key, value)) = code.split_once('=') {
                 let key = key.trim();
-                let quoted = extract_quoted(value);
-                let literal = quoted
-                    .as_deref()
-                    .filter(|id| !id.contains('+') && !id.contains('$'));
+                // Only a whole quoted literal counts: `base + ".suffix"`
+                // has a quoted tail that is not the package id.
+                let literal = whole_quoted_literal(value);
                 if key == "applicationId" {
                     if let Some(id) = literal {
                         return Some(format!("{id}.mesadraft"));
@@ -727,19 +726,20 @@ pub(crate) fn detect_draft_package(draft_dir: &Path) -> Option<String> {
     namespace_fallback
 }
 
-fn extract_quoted(line: &str) -> Option<String> {
-    for quote in ['"', '\''] {
-        if let Some(start) = line.find(quote) {
-            let rest = &line[start + 1..];
-            if let Some(end) = rest.find(quote) {
-                let val = rest[..end].trim();
-                if !val.is_empty() {
-                    return Some(val.to_owned());
-                }
-            }
-        }
+/// The value of a Groovy/Kotlin assignment when it is exactly one quoted
+/// string literal (`"com.example"` / `'com.example'`). Concatenations,
+/// function calls and variables return `None`.
+fn whole_quoted_literal(value: &str) -> Option<&str> {
+    let trimmed = value.trim();
+    let quote = trimmed.chars().next()?;
+    if !matches!(quote, '"' | '\'') || trimmed.len() < 2 || !trimmed.ends_with(quote) {
+        return None;
     }
-    None
+    let inner = &trimmed[1..trimmed.len() - 1];
+    if inner.contains(quote) || inner.contains('+') || inner.contains('$') {
+        return None;
+    }
+    Some(inner.trim()).filter(|id| !id.is_empty())
 }
 
 fn parse_compile_sdk(hint: Option<&str>) -> u32 {
