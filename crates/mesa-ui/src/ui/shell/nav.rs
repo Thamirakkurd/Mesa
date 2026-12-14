@@ -257,18 +257,18 @@ pub fn use_back_layer(active: bool, close: Callback<()>) {
     let layers = nav.layers;
     use_effect(use_reactive!(|active| {
         let mut layers = layers;
-        if let Ok(mut list) = layers.try_write() {
+        let _ = layers.try_write().map(|mut list| {
             list.retain(|layer| layer.id != id);
             if active {
                 list.push(BackLayer { id, close });
             }
-        }
+        });
     }));
     use_drop(move || {
         let mut layers = layers;
-        if let Ok(mut list) = layers.try_write() {
+        let _ = layers.try_write().map(|mut list| {
             list.retain(|layer| layer.id != id);
-        }
+        });
     });
 }
 
