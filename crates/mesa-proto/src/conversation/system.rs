@@ -167,6 +167,17 @@ pub const QUOTA_DEFAULT_PRUNE_KEEP_TURNS: u32 = 2;
 /// Default tool turns kept verbatim before older results become digests.
 pub const QUOTA_DEFAULT_DIGEST_AFTER_TOOL_TURNS: u32 = 6;
 
+/// Default cap on tool-loop turns per reply (Settings → Agent). `0` at the
+/// wire means "no explicit cap" and normalizes to this default; the
+/// effective range after normalization is 10–100.
+pub const QUOTA_DEFAULT_MAX_TOOL_TURNS: u32 = 100;
+
+/// Minimum tool-loop cap the Settings slider allows.
+pub const QUOTA_MIN_MAX_TOOL_TURNS: u32 = 10;
+
+/// Maximum tool-loop cap the Settings slider allows.
+pub const QUOTA_MAX_MAX_TOOL_TURNS: u32 = 100;
+
 fn default_true() -> bool {
     true
 }
@@ -181,6 +192,10 @@ fn default_tool_output_cap_bytes() -> u32 {
 
 fn default_digest_after_tool_turns() -> u32 {
     QUOTA_DEFAULT_DIGEST_AFTER_TOOL_TURNS
+}
+
+fn default_max_tool_turns() -> u32 {
+    QUOTA_DEFAULT_MAX_TOOL_TURNS
 }
 
 /// Non-secret Quota Saver controls (Settings), persisted in `app_meta`
@@ -205,6 +220,11 @@ pub struct QuotaSettings {
     /// stat-only one after a turn (default off: zero extra model calls).
     #[serde(default)]
     pub llm_commit_messages: bool,
+    /// Tool-loop turn cap per reply (Settings → Agent slider, 10–100).
+    /// A persisted `0` (or a missing field) normalizes to the default
+    /// 100; every non-zero value clamps into 10–100.
+    #[serde(default = "default_max_tool_turns")]
+    pub max_tool_turns: u32,
 }
 
 impl Default for QuotaSettings {
@@ -215,17 +235,25 @@ impl Default for QuotaSettings {
             tool_output_cap_bytes: QUOTA_DEFAULT_TOOL_OUTPUT_BYTES,
             digest_after_tool_turns: QUOTA_DEFAULT_DIGEST_AFTER_TOOL_TURNS,
             llm_commit_messages: false,
+            max_tool_turns: QUOTA_DEFAULT_MAX_TOOL_TURNS,
         }
     }
 }
 
 impl QuotaSettings {
     /// Clamp the tool-output cap into its supported range; other fields pass
-    /// through verbatim (zero prune/digest keeps are meaningful).
+    /// through verbatim (zero prune/digest keeps are meaningful). The
+    /// tool-loop cap normalizes `0` to the default and clamps the rest.
     pub fn normalized(mut self) -> Self {
         self.tool_output_cap_bytes = self
             .tool_output_cap_bytes
             .clamp(QUOTA_MIN_TOOL_OUTPUT_BYTES, QUOTA_MAX_TOOL_OUTPUT_BYTES);
+        if self.max_tool_turns == 0 {
+            self.max_tool_turns = QUOTA_DEFAULT_MAX_TOOL_TURNS;
+        }
+        self.max_tool_turns = self
+            .max_tool_turns
+            .clamp(QUOTA_MIN_MAX_TOOL_TURNS, QUOTA_MAX_MAX_TOOL_TURNS);
         self
     }
 }

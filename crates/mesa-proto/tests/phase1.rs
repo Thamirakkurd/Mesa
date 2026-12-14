@@ -244,6 +244,7 @@ fn sample_snapshot() -> AppSnapshot {
             tool_output_cap_bytes: 8192,
             digest_after_tool_turns: 4,
             llm_commit_messages: true,
+            max_tool_turns: 100,
         },
         voice_engine: "whisper".to_owned(),
         voice_whisper_available: true,

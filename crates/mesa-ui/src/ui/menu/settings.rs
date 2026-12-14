@@ -228,6 +228,7 @@ fn quota_values(
     tool_output_cap_bytes: u32,
     digest_after_tool_turns: u32,
     llm_commit_messages: bool,
+    max_tool_turns: u32,
 ) -> QuotaSettings {
     QuotaSettings {
         cache_breakpoints,
@@ -235,6 +236,7 @@ fn quota_values(
         tool_output_cap_bytes,
         digest_after_tool_turns,
         llm_commit_messages,
+        max_tool_turns,
     }
 }
 
@@ -247,6 +249,7 @@ fn QuotaSaverPanel(app: Signal<AppModel>) -> Element {
     let cap = settings.tool_output_cap_bytes;
     let digest = settings.digest_after_tool_turns;
     let llm = settings.llm_commit_messages;
+    let max_tool_turns = settings.max_tool_turns;
     let cap_down = cap.saturating_sub(1024).max(2048);
     let cap_up = cap.saturating_add(1024).min(32_768);
     rsx! {
@@ -258,7 +261,7 @@ fn QuotaSaverPanel(app: Signal<AppModel>) -> Element {
                     class: if cache { "level-pill" } else { "level-pill on" },
                     r#type: "button",
                     onclick: move |_| {
-                        app.write().set_quota_settings(quota_values(false, prune, cap, digest, llm))
+                        app.write().set_quota_settings(quota_values(false, prune, cap, digest, llm, max_tool_turns))
                     },
                     "Off"
                 }
@@ -266,7 +269,7 @@ fn QuotaSaverPanel(app: Signal<AppModel>) -> Element {
                     class: if cache { "level-pill on" } else { "level-pill" },
                     r#type: "button",
                     onclick: move |_| {
-                        app.write().set_quota_settings(quota_values(true, prune, cap, digest, llm))
+                        app.write().set_quota_settings(quota_values(true, prune, cap, digest, llm, max_tool_turns))
                     },
                     "On"
                 }
@@ -281,7 +284,7 @@ fn QuotaSaverPanel(app: Signal<AppModel>) -> Element {
                     r#type: "button",
                     onclick: move |_| {
                         app.write().set_quota_settings(
-                            quota_values(cache, prune.saturating_sub(1), cap, digest, llm),
+                            quota_values(cache, prune.saturating_sub(1), cap, digest, llm, max_tool_turns),
                         )
                     },
                     "-"
@@ -292,7 +295,7 @@ fn QuotaSaverPanel(app: Signal<AppModel>) -> Element {
                     r#type: "button",
                     onclick: move |_| {
                         app.write().set_quota_settings(
-                            quota_values(cache, prune.saturating_add(1).min(10), cap, digest, llm),
+                            quota_values(cache, prune.saturating_add(1).min(10), cap, digest, llm, max_tool_turns),
                         )
                     },
                     "+"
@@ -305,7 +308,7 @@ fn QuotaSaverPanel(app: Signal<AppModel>) -> Element {
                     r#type: "button",
                     onclick: move |_| {
                         app.write().set_quota_settings(
-                            quota_values(cache, prune, cap_down, digest, llm),
+                            quota_values(cache, prune, cap_down, digest, llm, max_tool_turns),
                         )
                     },
                     "-"
@@ -316,7 +319,7 @@ fn QuotaSaverPanel(app: Signal<AppModel>) -> Element {
                     r#type: "button",
                     onclick: move |_| {
                         app.write().set_quota_settings(
-                            quota_values(cache, prune, cap_up, digest, llm),
+                            quota_values(cache, prune, cap_up, digest, llm, max_tool_turns),
                         )
                     },
                     "+"
@@ -335,6 +338,7 @@ fn QuotaHistoryPanel(app: Signal<AppModel>) -> Element {
     let cap = settings.tool_output_cap_bytes;
     let digest = settings.digest_after_tool_turns;
     let llm = settings.llm_commit_messages;
+    let max_tool_turns = settings.max_tool_turns;
     let digest_up = digest.saturating_add(1).min(20);
     rsx! {
         div { class: "menu-group",
@@ -346,7 +350,7 @@ fn QuotaHistoryPanel(app: Signal<AppModel>) -> Element {
                     r#type: "button",
                     onclick: move |_| {
                         app.write().set_quota_settings(
-                            quota_values(cache, prune, cap, digest.saturating_sub(1), llm),
+                            quota_values(cache, prune, cap, digest.saturating_sub(1), llm, max_tool_turns),
                         )
                     },
                     "-"
@@ -357,7 +361,7 @@ fn QuotaHistoryPanel(app: Signal<AppModel>) -> Element {
                     r#type: "button",
                     onclick: move |_| {
                         app.write().set_quota_settings(
-                            quota_values(cache, prune, cap, digest_up, llm),
+                            quota_values(cache, prune, cap, digest_up, llm, max_tool_turns),
                         )
                     },
                     "+"
@@ -370,7 +374,7 @@ fn QuotaHistoryPanel(app: Signal<AppModel>) -> Element {
                     r#type: "button",
                     onclick: move |_| {
                         app.write().set_quota_settings(
-                            quota_values(cache, prune, cap, digest, false),
+                            quota_values(cache, prune, cap, digest, false, max_tool_turns),
                         )
                     },
                     "Off"
@@ -380,7 +384,7 @@ fn QuotaHistoryPanel(app: Signal<AppModel>) -> Element {
                     r#type: "button",
                     onclick: move |_| {
                         app.write().set_quota_settings(
-                            quota_values(cache, prune, cap, digest, true),
+                            quota_values(cache, prune, cap, digest, true, max_tool_turns),
                         )
                     },
                     "On"
@@ -388,6 +392,47 @@ fn QuotaHistoryPanel(app: Signal<AppModel>) -> Element {
             }
             p { class: "menu-note",
                 "Off uses the deterministic stat-only commit message; zero extra model calls."
+            }
+            p { class: "menu-note", "Tool loop cap (tool turns per reply, 10-100)" }
+            div { class: "pill-row",
+                button {
+                    class: "level-pill",
+                    r#type: "button",
+                    onclick: move |_| {
+                        app.write().set_quota_settings(
+                            quota_values(
+                                cache,
+                                prune,
+                                cap,
+                                digest,
+                                llm,
+                                (max_tool_turns.saturating_sub(5)).max(10)
+                            ),
+                        )
+                    },
+                    "-"
+                }
+                span { class: "status-badge", "{max_tool_turns}" }
+                button {
+                    class: "level-pill",
+                    r#type: "button",
+                    onclick: move |_| {
+                        app.write().set_quota_settings(
+                            quota_values(
+                                cache,
+                                prune,
+                                cap,
+                                digest,
+                                llm,
+                                (max_tool_turns.saturating_add(5)).min(100)
+                            ),
+                        )
+                    },
+                    "+"
+                }
+            }
+            p { class: "menu-note",
+                "Pauses with the Continue chip instead of looping forever on a stuck model."
             }
         }
     }

@@ -8,8 +8,10 @@
 //! adds the `xhigh` thinking tier plus persisted sectioned settings, V13
 //! adds the Orchestrator Mode pipeline controls to those settings, V14
 //! adds Table Mode runs and seats, V15 adds the persisted tool trace, V16
-//! adds per-turn usage telemetry and V17 adds the FTS5 message index
-//! (with a recorded `LIKE`-search fallback when FTS5 is unavailable).
+//! adds per-turn usage telemetry, V17 adds the FTS5 message index
+//! (with a recorded `LIKE`-search fallback when FTS5 is unavailable) and
+//! V19 adds `ON DELETE CASCADE` to the sectioned/table run tables and the
+//! Draft UI state table.
 
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 
@@ -17,14 +19,14 @@ use crate::error::StoreError;
 
 use super::schema::{
     MIGRATION_V1, MIGRATION_V10, MIGRATION_V11, MIGRATION_V12, MIGRATION_V13, MIGRATION_V14,
-    MIGRATION_V15, MIGRATION_V16, MIGRATION_V17, MIGRATION_V18, MIGRATION_V2, MIGRATION_V3,
-    MIGRATION_V4, MIGRATION_V5, MIGRATION_V6, MIGRATION_V7, MIGRATION_V8, MIGRATION_V9,
-    UPSERT_META,
+    MIGRATION_V15, MIGRATION_V16, MIGRATION_V17, MIGRATION_V18, MIGRATION_V19, MIGRATION_V2,
+    MIGRATION_V3, MIGRATION_V4, MIGRATION_V5, MIGRATION_V6, MIGRATION_V7, MIGRATION_V8,
+    MIGRATION_V9, UPSERT_META,
 };
 use super::SqliteStore;
 
 /// Current on-disk schema version.
-pub const SCHEMA_VERSION: i64 = 18;
+pub const SCHEMA_VERSION: i64 = 19;
 
 /// `app_meta` key recording whether the V17 FTS5 index was created.
 const FTS_AVAILABLE_KEY: &str = "fts_available";
@@ -63,12 +65,15 @@ pub(super) fn migrate(conn: &Connection) -> Result<(), StoreError> {
         (16_i64, MIGRATION_V16),
         (17_i64, MIGRATION_V17),
         (18_i64, MIGRATION_V18),
+        (19_i64, MIGRATION_V19),
     ] {
         if user_version(conn)? < version {
             // V12 rebuilds `sessions`, which `messages` references: disabling
             // FK enforcement (outside the transaction) stops the drop from
             // cascade-deleting history, and the check verifies the result.
-            if version == 12 {
+            // V19 rebuilds the run tables the same way, so rows are preserved
+            // by the staging-table copy rather than cascade-deleted.
+            if version == 12 || version == 19 {
                 conn.pragma_update(None, "foreign_keys", "OFF")?;
             }
             // V17 needs FTS5 from the bundled SQLite; probe once so a build
@@ -112,7 +117,7 @@ pub(super) fn migrate(conn: &Connection) -> Result<(), StoreError> {
             }
             tx.pragma_update(None, "user_version", version)?;
             tx.commit()?;
-            if version == 12 {
+            if version == 12 || version == 19 {
                 conn.pragma_update(None, "foreign_keys", "ON")?;
                 verify_foreign_keys(conn)?;
             }
@@ -399,7 +404,7 @@ fn backfill_orchestrator_settings(
     Ok(())
 }
 
-/// Fail the migration when the V12 rebuild left any FK violation behind.
+/// Fail the migration when a table rebuild left any FK violation behind.
 fn verify_foreign_keys(conn: &Connection) -> Result<(), StoreError> {
     let violations: i64 =
         conn.query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |row| {
@@ -407,7 +412,7 @@ fn verify_foreign_keys(conn: &Connection) -> Result<(), StoreError> {
         })?;
     if violations != 0 {
         return Err(StoreError::Corrupt(format!(
-            "foreign_key_check reported {violations} violations after V12"
+            "foreign_key_check reported {violations} violations after rebuild"
         )));
     }
     Ok(())
@@ -477,5 +482,113 @@ mod tests {
             .expect("rewind again");
         migrate(&conn).expect("idempotent replay");
         assert_eq!(user_version(&conn).expect("version"), SCHEMA_VERSION);
+    }
+
+    /// V19 rebuilds the run tables with `ON DELETE CASCADE` while
+    /// preserving every row, and deleting a session/project then removes
+    /// its sectioned/table runs and Draft state instead of orphaning them.
+    #[test]
+    fn v19_cascades_run_tables_and_preserves_rows() {
+        let conn = Connection::open_in_memory().expect("conn");
+        conn.pragma_update(None, "foreign_keys", "ON").expect("fk");
+        migrate(&conn).expect("migrate to v19");
+        assert_eq!(user_version(&conn).expect("version"), 19);
+        conn.execute_batch(
+            "INSERT INTO sessions(id,title,provider_id,model_id,thinking_level,\
+             created_at_ms,updated_at_ms) VALUES('s1','T','anthropic','m','off',1,1); \
+             INSERT INTO projects(id,name,root_path,created_at,last_opened_at) \
+             VALUES('p1','Proj','/tmp',1,1); \
+             INSERT INTO sectioned_runs(id,session_id,prompt,status,merged_output,created_at_ms) \
+             VALUES('r1','s1','go','complete','out',2); \
+             INSERT INTO sections(id,run_id,session_id,title,status,output,created_at_ms) \
+             VALUES('sec1','r1','s1','S','complete','done',3); \
+             INSERT INTO table_runs(id,session_id,prompt,chair_provider_id,chair_model_id,\
+             read_only_ctx,cross_critique,status,synthesis,created_at_ms) \
+             VALUES('t1','s1','ask','','',1,0,'complete','synth',2); \
+             INSERT INTO table_seats(id,run_id,session_id,seat_index,provider_id,model_id,round,content,created_at_ms) \
+             VALUES('seat1','t1','s1',1,'anthropic','m',1,'answer',3); \
+             INSERT INTO ui_drafts(project_id,framework,status,active_engine,current_rev,\
+             last_build_ok,last_build_ms,last_error,updated_at_ms) \
+             VALUES('p1','react','ok','live',2,1,10,'',5);",
+        )
+        .expect("seed");
+
+        // Rewind to V18 (which lacks the cascade) and replay: every row
+        // must survive the staging-table rebuild byte-for-byte. Dropping
+        // the parent tables first cascades into their seats when FKs are
+        // on, so rebuild the pre-V19 shapes with enforcement off (the
+        // same staging dance the migrator itself performs for V19).
+        conn.pragma_update(None, "foreign_keys", "OFF")
+            .expect("fk off for rewind");
+        conn.execute_batch(
+            "DROP TABLE ui_drafts; \
+             CREATE TABLE ui_drafts (project_id TEXT PRIMARY KEY, \
+             framework TEXT NOT NULL DEFAULT 'unsupported', \
+             status TEXT NOT NULL DEFAULT 'idle', \
+             active_engine TEXT NOT NULL DEFAULT 'live', \
+             current_rev INTEGER NOT NULL DEFAULT 0, \
+             last_build_ok INTEGER NOT NULL DEFAULT 0, \
+             last_build_ms INTEGER NOT NULL DEFAULT 0, \
+             last_error TEXT NOT NULL DEFAULT '', \
+             updated_at_ms INTEGER NOT NULL DEFAULT 0); \
+             INSERT INTO ui_drafts VALUES('p1','react','ok','live',2,1,10,'',5); \
+             DROP TABLE sectioned_runs; \
+             CREATE TABLE sectioned_runs (id TEXT PRIMARY KEY, \
+             session_id TEXT NOT NULL, prompt TEXT NOT NULL, \
+             status TEXT NOT NULL DEFAULT 'running', \
+             merged_output TEXT NOT NULL DEFAULT '', created_at_ms INTEGER NOT NULL); \
+             INSERT INTO sectioned_runs VALUES('r1','s1','go','complete','out',2); \
+             DROP TABLE table_runs; \
+             CREATE TABLE table_runs (id TEXT PRIMARY KEY, \
+             session_id TEXT NOT NULL, prompt TEXT NOT NULL, \
+             chair_provider_id TEXT NOT NULL DEFAULT '', \
+             chair_model_id TEXT NOT NULL DEFAULT '', \
+             read_only_ctx INTEGER NOT NULL DEFAULT 1, \
+             cross_critique INTEGER NOT NULL DEFAULT 0, \
+             status TEXT NOT NULL DEFAULT 'running', \
+             synthesis TEXT NOT NULL DEFAULT '', created_at_ms INTEGER NOT NULL); \
+             INSERT INTO table_runs VALUES('t1','s1','ask','','',1,0,'complete','synth',2);",
+        )
+        .expect("rewind to pre-V19 shapes");
+        conn.pragma_update(None, "foreign_keys", "ON")
+            .expect("fk on for replay");
+        conn.pragma_update(None, "user_version", 18)
+            .expect("rewind");
+        migrate(&conn).expect("replay v19");
+        assert_eq!(user_version(&conn).expect("version"), 19);
+        let kept: i64 = conn
+            .query_row(
+                "SELECT (SELECT count(*) FROM sectioned_runs) \
+                 + (SELECT count(*) FROM table_runs) \
+                 + (SELECT count(*) FROM ui_drafts) \
+                 + (SELECT count(*) FROM sections) \
+                 + (SELECT count(*) FROM table_seats)",
+                [],
+                |row| row.get(0),
+            )
+            .expect("rows preserved");
+        assert_eq!(kept, 5);
+
+        // Delete the session: runs cascade, and their seats cascade with
+        // them; the project-scoped Draft row is untouched.
+        conn.execute("DELETE FROM sessions WHERE id='s1'", [])
+            .expect("delete session");
+        let left: i64 = conn
+            .query_row(
+                "SELECT (SELECT count(*) FROM sectioned_runs) \
+                 + (SELECT count(*) FROM table_runs) \
+                 + (SELECT count(*) FROM sections) \
+                 + (SELECT count(*) FROM table_seats)",
+                [],
+                |row| row.get(0),
+            )
+            .expect("session children gone");
+        assert_eq!(left, 0);
+        conn.execute("DELETE FROM projects WHERE id='p1'", [])
+            .expect("delete project");
+        let left: i64 = conn
+            .query_row("SELECT count(*) FROM ui_drafts", [], |row| row.get(0))
+            .expect("draft gone");
+        assert_eq!(left, 0);
     }
 }

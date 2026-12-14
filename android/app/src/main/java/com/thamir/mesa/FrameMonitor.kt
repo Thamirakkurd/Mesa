@@ -55,7 +55,19 @@ class FrameMonitor : Choreographer.FrameCallback {
             val hz = display.refreshRate
             if (hz > 0f) periodNs = (1_000_000_000.0 / hz).toLong()
         }
-        Choreographer.getInstance().postFrameCallback(this)
+        val choreographer = Choreographer.getInstance()
+        choreographer.removeFrameCallback(this)
+        choreographer.postFrameCallback(this)
+    }
+
+    /**
+     * Pause sampling without detaching: unregister the frame callback so
+     * vsync ticks (and the 2 s log spam) stop while the activity is in
+     * the background. [start] re-arms on the next foreground.
+     */
+    fun pause() {
+        Choreographer.getInstance().removeFrameCallback(this)
+        lastFrame = 0L
     }
 
     fun stop() {

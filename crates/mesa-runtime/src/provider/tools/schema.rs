@@ -232,6 +232,13 @@ pub fn tool_schemas(set: &ToolSet, dialect: Dialect) -> Value {
 }
 
 /// Uppercase JSON-Schema `type` values for Gemini's OpenAPI subset.
+///
+/// Gemini's OpenAPI 3.0 schema subset rejects union type arrays
+/// (`"type": ["string", "null"]`), which JSON Schema allows and real MCP /
+/// tool schemas commonly emit: the model call then fails server-side with
+/// a 400. Collapse a multi-kind union to its first non-`null` kind (a
+/// nullable single type reads as that type to the model), and uppercase
+/// the scalar form as before.
 pub(super) fn gemini_schema(schema: &Value) -> Value {
     match schema {
         Value::Object(map) => {
@@ -242,19 +249,7 @@ pub(super) fn gemini_schema(schema: &Value) -> Value {
                     continue;
                 }
                 let converted = if key == "type" {
-                    match value {
-                        Value::String(kind) => Value::String(kind.to_ascii_uppercase()),
-                        Value::Array(kinds) => Value::Array(
-                            kinds
-                                .iter()
-                                .map(|kind| match kind {
-                                    Value::String(kind) => Value::String(kind.to_ascii_uppercase()),
-                                    other => other.clone(),
-                                })
-                                .collect(),
-                        ),
-                        other => other.clone(),
-                    }
+                    gemini_type_value(value)
                 } else {
                     gemini_schema(value)
                 };
@@ -263,6 +258,33 @@ pub(super) fn gemini_schema(schema: &Value) -> Value {
             Value::Object(out)
         }
         Value::Array(items) => Value::Array(items.iter().map(gemini_schema).collect()),
+        other => other.clone(),
+    }
+}
+
+/// Convert one JSON-Schema `type` value (scalar or union array) to the
+/// scalar Gemini accepts: every kind uppercased, `null` dropped when a
+/// concrete kind remains, multiple concrete kinds collapsed to the first.
+fn gemini_type_value(value: &Value) -> Value {
+    match value {
+        Value::String(kind) => Value::String(kind.to_ascii_uppercase()),
+        Value::Array(kinds) => {
+            let first_concrete = kinds.iter().find_map(|kind| match kind {
+                Value::String(kind) if !kind.eq_ignore_ascii_case("null") => {
+                    Some(kind.to_ascii_uppercase())
+                }
+                _ => None,
+            });
+            match first_concrete {
+                Some(kind) => Value::String(kind),
+                None => match kinds.first() {
+                    // All-null union: keep the original (still uppercased)
+                    // single kind rather than inventing a type.
+                    Some(Value::String(kind)) => Value::String(kind.to_ascii_uppercase()),
+                    other => other.cloned().unwrap_or(Value::Null),
+                },
+            }
+        }
         other => other.clone(),
     }
 }

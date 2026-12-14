@@ -247,6 +247,11 @@ async fn stream(
     let mut stripped_tools = false;
     let mut auto_continues = 0usize;
     let mut mid_stream_recoveries = 0usize;
+    // Tool-loop budget per reply (Settings → Agent, 10–100). Pauses with
+    // the same Continue chip as the runaway guard instead of looping
+    // forever on a stuck model.
+    let mut tool_turns = 0usize;
+    let max_tool_turns = current.quota.max_tool_turns as usize;
     let mut guard = RunawayGuard::default();
     let mut prior_text_emitted = false;
     let mut prior_thinking_emitted = false;
@@ -336,6 +341,17 @@ async fn stream(
         let Some(set) = current.tool_set.clone() else {
             return Ok(());
         };
+        // Tool-loop cap: pause before spending another iteration once the
+        // configured budget is exhausted. The Continue chip resumes the
+        // same way as the runaway-guard pause.
+        if tool_turns >= max_tool_turns {
+            let note =
+                format!("\n\n[Tool loop paused after {max_tool_turns} tool turns — tap Continue]");
+            emit_note(events, message_id, note);
+            send_capped(events, message_id);
+            return Ok(());
+        }
+        tool_turns += 1;
         if let Some(failure) = run_tool_step(
             message_id,
             &mut current.turns,

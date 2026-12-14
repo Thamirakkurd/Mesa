@@ -76,7 +76,25 @@ impl Session {
         // Chips claimed for this turn must not leak into the next one.
         let attachments = std::mem::take(&mut self.pending_turn_attachments);
         let footer = self.attachment_footer(&attachments).await;
+        let project = self.active_project_dir().await.unwrap_or_default();
         let mut prompt = text.to_owned();
+        // Inline path mentions right after the user text (before the trailing
+        // footer): CLIs like Claude/Gemini open `@<path>` mentions inline, so a
+        // staged image/video chip gets read even when the user sent no text.
+        // Paths are guest-absolute (`/workspace/…`), as the footer lists.
+        let mentions: Vec<String> = attachments
+            .iter()
+            .map(|item| {
+                let relative = crate::attachments::attachment_relative(&item.local_path);
+                format!("@{}", guest_path_for(&project, &relative))
+            })
+            .collect();
+        if !mentions.is_empty() {
+            if !prompt.is_empty() {
+                prompt.push('\n');
+            }
+            prompt.push_str(&mentions.join("\n"));
+        }
         if !footer.is_empty() {
             prompt.push_str("\n\n");
             prompt.push_str(&footer);

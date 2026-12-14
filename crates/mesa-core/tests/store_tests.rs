@@ -172,7 +172,7 @@ fn sample_session() -> SessionSummary {
 fn fresh_store_reaches_current_version() {
     let store = SqliteStore::open_in_memory().unwrap();
     assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
-    assert_eq!(SCHEMA_VERSION, 18);
+    assert_eq!(SCHEMA_VERSION, 19);
 }
 
 #[test]
@@ -263,6 +263,9 @@ fn sectioned_runs_and_sections_round_trip() {
     use mesa_proto::{SectionStatus, SectionSummary, SectionedRunStatus, SectionedRunSummary};
 
     let mut store = SqliteStore::open_in_memory().unwrap();
+    store
+        .create_session(&hist_session("session-1", "Runs", 1))
+        .unwrap();
     let run = SectionedRunSummary {
         id: "run-1".to_owned(),
         session_id: "session-1".to_owned(),
@@ -298,6 +301,9 @@ fn interrupted_sectioned_runs_fail_on_recovery() {
     use mesa_proto::{SectionStatus, SectionSummary, SectionedRunStatus, SectionedRunSummary};
 
     let mut store = SqliteStore::open_in_memory().unwrap();
+    store
+        .create_session(&hist_session("session-1", "Runs", 1))
+        .unwrap();
     for (id, status) in [
         ("run-live", SectionedRunStatus::Running),
         ("run-waiting", SectionedRunStatus::AwaitingApproval),
@@ -387,6 +393,9 @@ fn interrupted_table_runs_fail_on_recovery() {
     };
 
     let mut store = SqliteStore::open_in_memory().unwrap();
+    store
+        .create_session(&hist_session("session-1", "Runs", 1))
+        .unwrap();
     store
         .upsert_table_run(
             &TableRunSummary {
@@ -844,8 +853,8 @@ fn schema_is_v17_and_search_tracks_updates_and_deletes() {
     use mesa_core::MessageRole;
 
     let mut store = SqliteStore::open_in_memory().unwrap();
-    assert_eq!(SCHEMA_VERSION, 18);
-    assert_eq!(store.schema_version().unwrap(), 18);
+    assert_eq!(SCHEMA_VERSION, 19);
+    assert_eq!(store.schema_version().unwrap(), 19);
     store
         .create_session(&hist_session("s-search", "Parser work", 10))
         .unwrap();
@@ -1188,7 +1197,7 @@ CREATE INDEX IF NOT EXISTS proc_events_kind ON proc_events(kind, id);
     }
     let mut store = SqliteStore::open(&path).unwrap();
     assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
-    assert_eq!(SCHEMA_VERSION, 18);
+    assert_eq!(SCHEMA_VERSION, 19);
     // V1 history survives untouched (the tables are never rewritten).
     assert_eq!(
         store.debug_event_kinds(7).unwrap(),

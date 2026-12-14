@@ -542,17 +542,21 @@ mod tests {
         .expect("save after reload lands");
         assert_eq!(saved.content, "third\n");
 
-        // Legacy callers without a hash still get the mtime guard.
+        // Legacy callers without a hash still get the mtime guard. Bump
+        // the on-disk mtime a second past the legacy save so the stale
+        // attempt below is rejected deterministically — relying on the
+        // write itself to move mtime flakes on coarse-clock systems
+        // (the two writes land in the same coarse timestamp tick).
         let legacy_saved = write_file("p1", root, "note.txt", "legacy\n", saved.mtime_ns, "", 0)
             .expect("legacy mtime-matched write lands");
         assert_eq!(legacy_saved.content, "legacy\n");
-        let stale = write_file("p1", root, "note.txt", "stale\n", saved.mtime_ns, "", 0);
-        assert!(
-            stale
-                .expect_err("legacy stale write rejected")
-                .contains("changed on disk"),
-            "mtime moved on the legacy write above"
+        touch_mtime_ns(
+            root.join("note.txt").as_path(),
+            legacy_saved.mtime_ns + 1_000_000_000,
         );
+        let stale = write_file("p1", root, "note.txt", "stale\n", saved.mtime_ns, "", 0);
+        let err = stale.expect_err("legacy stale write rejected");
+        assert!(err.contains("changed on disk"), "{err}");
 
         // Escape attempts never reach the disk.
         assert!(write_file("p1", root, "../escape.txt", "x", 0, "", 0).is_err());

@@ -848,3 +848,74 @@ CREATE TABLE IF NOT EXISTS ui_draft_revisions (
 CREATE INDEX IF NOT EXISTS idx_ui_draft_revisions_project
     ON ui_draft_revisions(project_id, rev DESC);
 ";
+
+/// Idempotent V19 migration: session/project cascades for the run tables.
+///
+/// `sectioned_runs`, `table_runs` and `ui_drafts` were created with a plain
+/// `session_id`/`project_id` column and no `ON DELETE CASCADE`, so deleting
+/// a session or project orphaned their rows forever. SQLite cannot alter a
+/// foreign key, so each table is rebuilt inside the migration transaction
+/// (the migrator disables FK enforcement around this step, exactly like
+/// V12) with a staging-table copy that preserves every non-orphaned row and
+/// prunes pre-existing orphaned rows (plus orphaned `sections`/`table_seats`)
+/// so `pragma_foreign_key_check` passes after the rebuild.
+pub const MIGRATION_V19: &str = r#"
+CREATE TABLE sectioned_runs_v19 (
+  id TEXT PRIMARY KEY,
+  session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+  prompt TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'running',
+  merged_output TEXT NOT NULL DEFAULT '',
+  created_at_ms INTEGER NOT NULL
+);
+INSERT INTO sectioned_runs_v19
+  SELECT id,session_id,prompt,status,merged_output,created_at_ms
+  FROM sectioned_runs
+  WHERE session_id IN (SELECT id FROM sessions);
+DROP TABLE sectioned_runs;
+ALTER TABLE sectioned_runs_v19 RENAME TO sectioned_runs;
+CREATE INDEX IF NOT EXISTS sectioned_runs_session
+  ON sectioned_runs(session_id, created_at_ms);
+DELETE FROM sections WHERE run_id NOT IN (SELECT id FROM sectioned_runs);
+CREATE TABLE table_runs_v19 (
+  id TEXT PRIMARY KEY,
+  session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+  prompt TEXT NOT NULL,
+  chair_provider_id TEXT NOT NULL DEFAULT '',
+  chair_model_id TEXT NOT NULL DEFAULT '',
+  read_only_ctx INTEGER NOT NULL DEFAULT 1,
+  cross_critique INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'running',
+  synthesis TEXT NOT NULL DEFAULT '',
+  created_at_ms INTEGER NOT NULL
+);
+INSERT INTO table_runs_v19
+  SELECT id,session_id,prompt,chair_provider_id,chair_model_id,read_only_ctx,
+         cross_critique,status,synthesis,created_at_ms
+  FROM table_runs
+  WHERE session_id IN (SELECT id FROM sessions);
+DROP TABLE table_runs;
+ALTER TABLE table_runs_v19 RENAME TO table_runs;
+CREATE INDEX IF NOT EXISTS table_runs_session
+  ON table_runs(session_id, created_at_ms);
+DELETE FROM table_seats WHERE run_id NOT IN (SELECT id FROM table_runs);
+CREATE TABLE ui_drafts_v19 (
+  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  framework TEXT NOT NULL DEFAULT 'unsupported',
+  status TEXT NOT NULL DEFAULT 'idle',
+  active_engine TEXT NOT NULL DEFAULT 'live',
+  current_rev INTEGER NOT NULL DEFAULT 0,
+  last_build_ok INTEGER NOT NULL DEFAULT 0,
+  last_build_ms INTEGER NOT NULL DEFAULT 0,
+  last_error TEXT NOT NULL DEFAULT '',
+  updated_at_ms INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (project_id)
+);
+INSERT INTO ui_drafts_v19
+  SELECT project_id,framework,status,active_engine,current_rev,last_build_ok,
+         last_build_ms,last_error,updated_at_ms
+  FROM ui_drafts
+  WHERE project_id IN (SELECT id FROM projects);
+DROP TABLE ui_drafts;
+ALTER TABLE ui_drafts_v19 RENAME TO ui_drafts;
+"#;

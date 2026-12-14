@@ -901,6 +901,13 @@ impl Session {
             .session_harness_effort(harness_id, &context.session_id)
             .await;
         let effort = role_effort.or(session_effort);
+        // Conflict resolvers edit the conflicts left in the **main**
+        // checkout by the merge step: retarget the job's worktree there
+        // so the agent actually edits the conflicted files (spawned in
+        // the section worktree it would edit a different copy and the
+        // conflict would survive — the reason Orchestrator runs left
+        // "nothing to commit" behind).
+        let effective_dir = self.resolver_working_dir(&job);
         let run = HarnessRun {
             id: harness_id,
             message_id: section_id,
@@ -908,7 +915,7 @@ impl Session {
             events: self.gen_tx.clone(),
             launcher: context.launcher.clone(),
             workspace: Some(context.git.workspace().to_path_buf()),
-            guest_cwd: Some(context.git.guest_path(&job.worktree_dir)),
+            guest_cwd: Some(context.git.guest_path(&effective_dir)),
             prompt,
             model,
             permission_mode: stage_permission_mode,
@@ -1009,10 +1016,13 @@ impl Session {
         set.tool_output_cap_bytes = self.quota_settings.tool_output_cap_bytes as usize;
         set.gen_tag = Some(job.row.id.clone());
         let workspace = context.git.workspace().to_path_buf();
-        let root_path = job
-            .worktree_dir
+        // Conflict resolvers must edit the main checkout (where the merge
+        // conflict sits), not the section worktree: `resolver_working_dir`
+        // retargets only resolver prompts, a no-op otherwise.
+        let effective_dir = self.resolver_working_dir(job);
+        let root_path = effective_dir
             .strip_prefix(&workspace)
-            .unwrap_or(&job.worktree_dir)
+            .unwrap_or(&effective_dir)
             .to_string_lossy()
             .trim_matches('/')
             .to_owned();

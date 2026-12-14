@@ -67,19 +67,31 @@ class MesaService : Service() {
         running = true
         // Keys are decrypted by AndroidKeyStore on the host and loaded into the
         // daemon's in-memory vault; they never enter SQLite or a daemon frame.
-        val storedKeys = ProviderKeyStore.loadAll(this)
-        storedKeys.forEach { (id, key) ->
-            MesaNative.nativeSetProviderKey(id, key)
-        }
-        // Best-effort removal of a stale OAuth entry left by an older build.
-        try {
-            if (storedKeys.containsKey("gemini_oauth")) {
-                ProviderKeyStore.put(this, "gemini_oauth", "")
-                MesaNative.nativeSetProviderKey("gemini_oauth", "")
+        // Keystore decryption can block for hundreds of ms (secure-element
+        // round-trip) — doing it here on the main thread during onCreate
+        // risks an ANR on slow devices. Decrypt on a background thread and
+        // push the keys into the daemon as they land; the daemon buffers
+        // key frames until it is up, so ordering is safe.
+        Thread {
+            try {
+                val storedKeys = ProviderKeyStore.loadAll(this)
+                storedKeys.forEach { (id, key) ->
+                    MesaNative.nativeSetProviderKey(id, key)
+                }
+                // Best-effort removal of a stale OAuth entry left by an
+                // older build.
+                try {
+                    if (storedKeys.containsKey("gemini_oauth")) {
+                        ProviderKeyStore.put(this, "gemini_oauth", "")
+                        MesaNative.nativeSetProviderKey("gemini_oauth", "")
+                    }
+                } catch (err: Exception) {
+                    Log.w(TAG, "stale OAuth key cleanup failed: ${err.javaClass.simpleName}")
+                }
+            } catch (err: Exception) {
+                Log.w(TAG, "provider key load failed: ${err.javaClass.simpleName}")
             }
-        } catch (err: Exception) {
-            Log.w(TAG, "stale OAuth key cleanup failed: ${err.javaClass.simpleName}")
-        }
+        }.start()
         // nativeStart creates the daemon; report lifecycle flags now, because
         // the Activity's earlier onStart/onResume reports were dropped while
         // global::current() was still None.

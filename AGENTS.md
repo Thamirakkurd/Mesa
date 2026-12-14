@@ -322,7 +322,7 @@ publishing `mesa-arm64.apk`, `mesa-dev-arm64.apk` and `SHA256SUMS.txt`.
 ### Phase 5 — user-authorized scope change (Draft UI mode: Dioxus live, Kotlin translator, Kotlin real render)
 
 Phase 5 (see [`docs/PHASE5.md`](docs/PHASE5.md) and `ARCHITECTURE.md` §8;
-current `SCHEMA_VERSION = 18`) adds an opt-in **Draft UI** mode for previewing
+current `SCHEMA_VERSION = 19`) adds an opt-in **Draft UI** mode for previewing
 and iterating on user projects (never Mesa itself). All logic stays in Rust;
 no Kotlin files or JNI symbols are added.
 

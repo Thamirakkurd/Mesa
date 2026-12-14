@@ -155,6 +155,10 @@ fn ComposerActions(
     blank: bool,
     listening: bool,
 ) -> Element {
+    // Attachment-only turns send the chips alone ("look at this"): blank
+    // text with staged attachments is a Send, not a voice-input trigger.
+    let has_attachments = !app.read().attachments.is_empty();
+    let sendable = !blank || has_attachments;
     let (class, title, icon) = if generating {
         ("round-btn stop", "Stop", IconName::Stop)
     } else if listening {
@@ -163,7 +167,7 @@ fn ComposerActions(
             "Stop voice input",
             IconName::VoiceWave,
         )
-    } else if blank {
+    } else if blank && !has_attachments {
         ("round-btn ghost", "Voice input", IconName::Mic)
     } else {
         ("round-btn", "Send", IconName::ArrowUp)
@@ -174,7 +178,7 @@ fn ComposerActions(
                 class: "chip",
                 r#type: "button",
                 title: "Queue for after this turn",
-                disabled: blank,
+                disabled: !sendable,
                 onclick: move |_| queue_message(app),
                 "Queue"
             }
@@ -182,7 +186,7 @@ fn ComposerActions(
                 class: "chip",
                 r#type: "button",
                 title: "Send as steering instruction",
-                disabled: blank,
+                disabled: !sendable,
                 onclick: move |_| steer_message(app),
                 "Steer"
             }
@@ -194,7 +198,9 @@ fn ComposerActions(
             onclick: move |_| {
                 if app.read().is_generating() {
                     cancel_generation(app);
-                } else if app.read().voice_listening || app.read().draft.trim().is_empty() {
+                } else if app.read().voice_listening
+                    || (app.read().draft.trim().is_empty() && app.read().attachments.is_empty())
+                {
                     toggle_voice(app);
                 } else {
                     submit_message(app, overlay);
@@ -868,10 +874,13 @@ fn turn_fields(
     mut overlay: Option<&mut Signal<Overlay>>,
 ) -> Option<TurnFields> {
     let text = draft_text.trim().to_owned();
-    if text.is_empty() {
+    let state = app.read();
+    // Attachment-only turns are valid sends: the staged chips themselves
+    // are the message ("look at this screenshot"). Rejecting empty text
+    // unconditionally stranded users whose only content was a file.
+    if text.is_empty() && state.attachments.is_empty() {
         return None;
     }
-    let state = app.read();
     if state.selection.model_id.is_empty() {
         if let Some(overlay) = overlay.as_mut() {
             overlay.set(Overlay::ModelPicker);

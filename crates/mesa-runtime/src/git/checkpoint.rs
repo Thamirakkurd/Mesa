@@ -81,14 +81,18 @@ impl GitContext {
         let names = self.run(
             repo_dir,
             None,
-            &["ls-files", "--others", "--exclude-standard"],
+            &["ls-files", "-z", "--others", "--exclude-standard"],
         )?;
-        let contents = self.run_inner(
-            repo_dir,
-            None,
-            &["ls-files", "--others", "--exclude-standard"],
-            Some(" | git hash-object --stdin-paths"),
-        )?;
+        let contents = if names.is_empty() {
+            String::new()
+        } else {
+            self.run_inner(
+                repo_dir,
+                None,
+                &["ls-files", "-z", "--others", "--exclude-standard"],
+                Some(" | xargs -0 git hash-object --"),
+            )?
+        };
         let mut hasher = Sha256::new();
         for part in [&tracked, &names, &contents] {
             hasher.update(part.trim().as_bytes());
@@ -127,6 +131,9 @@ impl GitContext {
             // commands running from `/workspace/<project>` and commands
             // running from `/workspace/.mesa-worktrees/<run>/sec-<n>` always
             // see the exact same host filesystem; `git_script` runs `cd`.
+            // A linked-worktree checkout (`.git` is a *file* there) also
+            // works under this mount: its `gitdir:` pointer resolves to a
+            // path inside the same `/workspace` mount.
             guest_cwd: Some("/workspace".to_owned()),
             exec: None,
             extra_env: Vec::new(),
@@ -177,18 +184,38 @@ fn decode_git_output(label: &str, output: Output) -> Result<String, String> {
     Err(format!("git {label} failed: {detail}"))
 }
 
-/// Build a unique disposable index path under `<repo>/.git/`.
-fn temp_index_path(repo_dir: &Path) -> PathBuf {
+/// Build a unique disposable index path for `repo_dir`.
+///
+/// A normal checkout has `.git` as a directory, so the index lives at
+/// `<repo>/.git/mesa-index-…`. A linked worktree instead has `.git` as a
+/// *file* (`gitdir: …/main/.git/worktrees/<name>`): joining onto it would
+/// produce `<worktree>/.git/mesa-index-…`, whose parent is a file, so git
+/// fails outright. Resolve the real gitdir first (`--git-dir` prints it
+/// relative to the worktree root for linked worktrees) and fall back to
+/// the plain `.git` directory when that fails.
+fn temp_index_path(ctx: &GitContext, repo_dir: &Path) -> PathBuf {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let counter = COUNTER.fetch_add(1, Ordering::Relaxed);
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos();
-    repo_dir.join(".git").join(format!(
-        "mesa-index-{}-{counter}-{nanos}",
-        std::process::id()
-    ))
+    let name = format!("mesa-index-{}-{counter}-{nanos}", std::process::id());
+    let git_dir = ctx
+        .run(repo_dir, None, &["rev-parse", "--git-dir"])
+        .ok()
+        .map(|raw| {
+            let raw = raw.trim();
+            let path = PathBuf::from(raw);
+            if path.is_absolute() {
+                path
+            } else {
+                repo_dir.join(path)
+            }
+        })
+        .filter(|dir| dir.is_dir())
+        .unwrap_or_else(|| repo_dir.join(".git"));
+    git_dir.join(name)
 }
 
 /// Remove the temporary index on every exit path, including errors and panics.
@@ -239,7 +266,7 @@ pub fn capture_tree_snapshot(
 }
 
 fn capture_tree(ctx: &GitContext, repo_dir: &Path, ref_name: &str) -> Result<String, String> {
-    let index = TempIndex(temp_index_path(repo_dir));
+    let index = TempIndex(temp_index_path(ctx, repo_dir));
     let guest_index = ctx.guest_path(&index.0);
     ctx.run(repo_dir, Some(&guest_index), &["add", "-A"])?;
     let tree = ctx.run(repo_dir, Some(&guest_index), &["write-tree"])?;
@@ -278,6 +305,7 @@ pub fn diff_stats(
             "core.quotePath=false",
             "diff",
             "--numstat",
+            "-z",
             pre_ref,
             post_ref,
         ],
@@ -294,14 +322,21 @@ pub struct DiffStats {
     pub file_paths: Vec<String>,
 }
 
-/// Parse `add\tdelete\tpath` lines; binary lines (`-\t-\t...`) count as zero.
+/// Parse `add<TAB>delete<TAB>path` records from `git diff --numstat -z`:
+/// one record per file, NUL-terminated, so paths containing spaces or
+/// non-ASCII bytes survive without C-quoting (the line-based format
+/// quotes them and the old `.trim()` cropped the quotes). Binary lines
+/// (`-\t-\t...`) count as zero.
 pub fn parse_numstat(raw: &str) -> DiffStats {
     let mut stats = DiffStats::default();
-    for line in raw.lines() {
+    for line in raw.split('\0') {
         let mut fields = line.splitn(3, '\t');
         let added = fields.next().unwrap_or("");
         let deleted = fields.next().unwrap_or("");
-        let path = fields.next().unwrap_or("").trim();
+        // `-z` output is never C-quoted and records never carry leading
+        // or trailing separators, so the path is used verbatim: a file
+        // whose name genuinely starts with a space must survive.
+        let path = fields.next().unwrap_or("");
         if path.is_empty() {
             continue;
         }
@@ -342,7 +377,16 @@ pub fn load_unified_diff(
     validate_ref_name(post_ref)?;
     let raw = ctx.run_capped(
         repo_dir,
-        &["diff", "--unified=3", "--no-color", pre_ref, post_ref],
+        &[
+            "-c",
+            "core.quotePath=false",
+            "diff",
+            "-z",
+            "--unified=3",
+            "--no-color",
+            pre_ref,
+            post_ref,
+        ],
         MAX_BYTES + 1,
     )?;
     let (capped, bounded) = truncate_at_char_boundary(&raw, MAX_BYTES);
@@ -492,7 +536,7 @@ pub fn auto_commit_changes(
     if scoped.is_empty() {
         return Ok(None);
     }
-    let status = scoped_args(&["status", "--porcelain", "--"], &scoped);
+    let status = scoped_args(&["status", "--porcelain", "-z", "--"], &scoped);
     if ctx.run(repo_dir, None, &status)?.trim().is_empty() {
         return Ok(None);
     }
@@ -531,10 +575,19 @@ pub fn revert_to_checkpoint(
     let added = ctx.run(
         repo_dir,
         None,
-        &["diff", "--name-only", "--diff-filter=A", pre_ref, post_ref],
+        &[
+            "-c",
+            "core.quotePath=false",
+            "diff",
+            "--name-only",
+            "-z",
+            "--diff-filter=A",
+            pre_ref,
+            post_ref,
+        ],
     )?;
-    for line in added.lines() {
-        let path = line.trim();
+    for path in added.split('\0') {
+        let path = path.trim();
         if !validate_tracked_path(path) {
             continue;
         }
@@ -572,7 +625,11 @@ mod tests {
 
     #[test]
     fn numstat_parser_sums_files() {
-        let raw = "3\t1\tsrc/main.rs\n0\t0\tassets/logo.png\n-\t-\tbinary.bin\n";
+        let raw = concat!(
+            "3\t1\tsrc/main.rs\0",
+            "0\t0\tassets/logo.png\0",
+            "-\t-\tbinary.bin\0"
+        );
         let stats = parse_numstat(raw);
         assert_eq!(stats.files_changed, 3);
         assert_eq!(stats.insertions, 3);
@@ -580,6 +637,25 @@ mod tests {
         assert_eq!(
             stats.file_paths,
             vec!["src/main.rs", "assets/logo.png", "binary.bin"]
+        );
+    }
+
+    #[test]
+    fn numstat_parser_keeps_spaced_and_non_ascii_paths_intact() {
+        // `git diff --numstat -z` emits NUL-terminated records with the
+        // raw path bytes: spaces and multi-byte UTF-8 reach us verbatim,
+        // where the old line format C-quoted them (`"caf\303\251.txt"`)
+        // and `.trim()` cropped the quotes away.
+        let raw = concat!(
+            "2\t0\tmy folder/café note.txt\0",
+            "1\t1\t leading space.txt\0"
+        );
+        let stats = parse_numstat(raw);
+        assert_eq!(stats.files_changed, 2);
+        assert_eq!(stats.insertions, 3);
+        assert_eq!(
+            stats.file_paths,
+            vec!["my folder/café note.txt", " leading space.txt"]
         );
     }
 

@@ -24,6 +24,7 @@ import androidx.activity.OnBackPressedCallback
 import androidx.activity.enableEdgeToEdge
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 
 /**
  * Thin OS shim: a second WebView for local `http://127.0.0.1:<port>` dev
@@ -43,6 +44,13 @@ class PreviewActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
         enableEdgeToEdge()
+        // The toolbar below is dark (#111315) and sits in the status-bar
+        // inset region, so the status icons must be the light appearance —
+        // otherwise dark icons vanish against the dark toolbar.
+        WindowInsetsControllerCompat(window, window.decorView).apply {
+            isAppearanceLightStatusBars = false
+            isAppearanceLightNavigationBars = false
+        }
         val url = intent.getStringExtra(EXTRA_URL)
         if (url.isNullOrEmpty()) {
             Log.w(TAG, "preview opened without a url")

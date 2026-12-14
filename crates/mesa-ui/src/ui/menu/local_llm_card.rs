@@ -25,12 +25,21 @@ pub fn LocalLlmCard(app: Signal<AppModel>) -> Element {
     use_effect(move || {
         bridge::send_body(ClientBody::LocalLlmRefresh);
     });
-    // Keep the ctx selector in sync with the daemon-reported status
-    // whenever a LocalLlmStatus frame lands (LocalLlmRefresh included),
-    // instead of the value captured when the card first mounted.
+    // Seed the ctx selector from the daemon-reported status **once**: the
+    // first frame after mount (the refresh above) carries the persisted
+    // size, but later frames must not stomp a size the user just picked —
+    // a progress update re-rendering the card would otherwise reset the
+    // selector while the user is trying to change it.
+    let mut seeded = use_signal(|| false);
     use_effect(move || {
+        if *seeded.read() {
+            return;
+        }
         let latest = app.read().local_llm.ctx;
-        ctx.set(latest.max(4096));
+        if latest > 0 {
+            ctx.set(latest.max(4096));
+            seeded.set(true);
+        }
     });
     let running = status.running;
     let busy = !status.message.is_empty() && status.progress < 100;

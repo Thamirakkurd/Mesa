@@ -291,6 +291,37 @@ impl Session {
         })
     }
 
+    /// The directory a section job runs in, with the conflict resolver
+    /// retargeted at the **main** checkout. The merge conflict lives in
+    /// the main tree (that is where `merge_section_branch` left the
+    /// conflicted files), so an agent spawned in the section worktree
+    /// edits a different copy and the conflict survives untouched — the
+    /// exact reason Orchestrator changes looked like they "never
+    /// landed" and a follow-up AI found nothing to commit. Resolver jobs
+    /// never spawn in sequential/read-only pipelines (their
+    /// `worktree_dir` already *is* the main checkout), so retargeting is
+    /// a no-op there.
+    pub(super) fn resolver_working_dir(&self, job: &SectionJob) -> PathBuf {
+        if !job.prompt.starts_with(autofix::RESOLVER_PREFIX) {
+            return job.worktree_dir.clone();
+        }
+        // `section.git` maps **run id** → (GitContext, main-checkout dir)
+        // for every live run; the job's section row names its run. Prefer
+        // that run's repo; never fall back to the section worktree.
+        for (run_id, run) in &self.section.runs {
+            if run.sections.iter().any(|row| row.id == job.row.id) {
+                if let Some((_, repo_dir)) = self.section.git.get(run_id) {
+                    return repo_dir.clone();
+                }
+            }
+        }
+        if let Some((_, repo_dir)) = self.section.git.values().next() {
+            return repo_dir.clone();
+        }
+        // Fall back to the job's own dir rather than guessing a repo.
+        job.worktree_dir.clone()
+    }
+
     /// Park a conflicted run as Failed (kept in memory) for the sheet controls.
     pub(super) async fn hold_for_conflict_resolution(&mut self, run_id: &str) {
         let held = {

@@ -42,8 +42,14 @@ fn layout(seed: &str) -> Layout {
     }
 }
 
-/// The SVG body for one layout.
-fn markup(spec: Layout) -> String {
+/// The SVG body for one layout. Pattern fills (`url(#mp-dots)` /
+/// `url(#mp-stripes)`) are **document-global** in SVG: two `<defs>` blocks
+/// with the same ids anywhere in the page collide, and the browser
+/// resolves every reference to the *first* match. Since `Pattern` renders
+/// in many cards (and is re-rendered on every state change), each instance
+/// gets its own id suffix from the seed hash plus the caller-supplied
+/// `unique` counter, so no two live instances share a def.
+fn markup_for(spec: Layout, unique: &str) -> String {
     let Layout {
         sun_x,
         sun_r,
@@ -54,9 +60,9 @@ fn markup(spec: Layout) -> String {
     let hill_top = H - hill;
     let sun_y = hill_top.saturating_sub(4);
     let fill = if stripes {
-        "url(#mp-stripes)"
+        format!("url(#mp-stripes-{unique})")
     } else {
-        "url(#mp-dots)"
+        format!("url(#mp-dots-{unique})")
     };
     let mut lines = String::new();
     for index in 0..waves {
@@ -67,16 +73,22 @@ fn markup(spec: Layout) -> String {
         ));
     }
     format!(
-        r#"<defs><pattern id="mp-dots" width="6" height="6" patternUnits="userSpaceOnUse"><circle cx="3" cy="3" r="1.1" fill="var(--on-card)"/></pattern><pattern id="mp-stripes" width="5" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="2" height="5" fill="var(--on-card)"/></pattern></defs><circle cx="{sun_x}" cy="{sun_y}" r="{sun_r}" fill="var(--danger)"/><path d="M0 {hill_top} Q60 {peak} 110 {hill_top} T160 {hill_top} V{H} H0 Z" fill="{fill}" opacity="0.55"/>{lines}"#,
+        r#"<defs><pattern id="mp-dots-{unique}" width="6" height="6" patternUnits="userSpaceOnUse"><circle cx="3" cy="3" r="1.1" fill="var(--on-card)"/></pattern><pattern id="mp-stripes-{unique}" width="5" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="2" height="5" fill="var(--on-card)"/></pattern></defs><circle cx="{sun_x}" cy="{sun_y}" r="{sun_r}" fill="var(--danger)"/><path d="M0 {hill_top} Q60 {peak} 110 {hill_top} T160 {hill_top} V{H} H0 Z" fill="{fill}" opacity="0.55"/>{lines}"#,
         peak = hill_top.saturating_sub(10),
     )
 }
 
 /// A pattern drawing that fills its parent card; the card sets the colour
 /// behind it and the drawing uses the on-card colour.
+///
+/// Each instance mounts its own `<defs>` with unique pattern ids
+/// (`mp-dots-<n>` / `mp-stripes-<n>`): SVG fill references are
+/// document-global, so two cards redefining `#mp-dots` collide.
 #[component]
 pub fn Pattern(seed: String, #[props(default)] class: String) -> Element {
-    let body = markup(layout(&seed));
+    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let unique = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let body = markup_for(layout(&seed), &unique.to_string());
     let html = format!(
         r#"<svg viewBox="0 0 {W} {H}" preserveAspectRatio="xMidYMax slice" aria-hidden="true">{body}</svg>"#
     );
@@ -87,17 +99,23 @@ pub fn Pattern(seed: String, #[props(default)] class: String) -> Element {
 
 #[cfg(test)]
 mod tests {
-    use super::{layout, markup};
+    use super::{layout, markup_for};
 
     #[test]
     fn same_seed_draws_the_same_picture() {
-        assert_eq!(markup(layout("mesa")), markup(layout("mesa")));
+        assert_eq!(
+            markup_for(layout("mesa"), "7"),
+            markup_for(layout("mesa"), "7")
+        );
     }
 
     #[test]
     fn different_seeds_draw_different_pictures() {
         let names = ["mesa", "terrasync", "docs", "garden", "notes", "tools"];
-        let mut seen: Vec<String> = names.iter().map(|name| markup(layout(name))).collect();
+        let mut seen: Vec<String> = names
+            .iter()
+            .map(|name| markup_for(layout(name), "7"))
+            .collect();
         seen.sort();
         seen.dedup();
         assert!(seen.len() >= 5);

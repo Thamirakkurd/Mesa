@@ -314,6 +314,15 @@ object SpeechShim {
                     if (read > 0) {
                         raf.write(buffer, 0, read)
                         dataBytes += read.toLong()
+                    } else if (read < 0) {
+                        // AudioRecord error (ERROR_INVALID_OPERATION /
+                        // ERROR_BAD_VALUE): the read will never succeed
+                        // again — bail out instead of spinning hot while
+                        // the user thinks recording is live (and the WAV
+                        // header patch below would publish garbage).
+                        Log.w(TAG, "AudioRecord.read failed: $read")
+                        onEvent("error", "Recording failed")
+                        break
                     }
                 }
                 record.stop()

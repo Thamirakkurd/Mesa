@@ -190,7 +190,34 @@ fn collect_conflict(
 ///
 /// Executor stages edit the main checkout directly, so its uncommitted
 /// diff is the review surface. Output is capped at [`MAX_DIFF_LINES`].
+///
+/// Untracked files are invisible to `git diff HEAD`, so a section that
+/// *created* a file (a new module, a new test) reviewed as an empty diff
+/// even though real work landed. Intent-to-add (`git add -N`) every
+/// untracked path first so new files appear as additions in the diff;
+/// tracked/staged changes are untouched.
 pub fn bounded_diff_text(ctx: &GitContext, repo_dir: &Path) -> Result<String, String> {
+    // Intent-to-add needs guest paths relative to the repo root; the
+    // shell script below runs `cd <guest-repo> && git add -N -- <path>…`.
+    // Intent-to-add failures (e.g. a file that vanished between listing
+    // and adding) must not fail the review — worst case a file is absent
+    // from the diff, which is no worse than today.
+    let untracked = ctx.run(
+        repo_dir,
+        None,
+        &["ls-files", "-z", "--others", "--exclude-standard"],
+    );
+    if let Ok(raw) = untracked {
+        let paths: Vec<&str> = raw
+            .split('\0')
+            .filter(|path| !path.trim().is_empty())
+            .collect();
+        if !paths.is_empty() {
+            let mut args: Vec<&str> = vec!["add", "-N", "--"];
+            args.extend(paths);
+            let _ = ctx.run(repo_dir, None, &args);
+        }
+    }
     let raw = ctx.run(
         repo_dir,
         None,

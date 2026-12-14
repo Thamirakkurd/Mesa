@@ -41,9 +41,14 @@ type CheckpointRow = (
 /// Sanitize free-text `q` into an FTS5 MATCH expression of quoted prefix
 /// terms (`"parser"* "fix"*`): embedded quotes are doubled (FTS5 phrase
 /// escaping), other operators (`*`, `-`, `^`, parentheses) stay inert
-/// inside the quotes, and at most eight terms / 200 chars are kept.
+/// inside quotes, and at most eight whole terms are kept. The 200-char
+/// budget is spent on whole terms only: a term is appended only while it
+/// (plus its separator) still fits, so the expression never ends mid-term
+/// or mid-quote. Long queries therefore degrade to fewer complete terms —
+/// the same terms the `LIKE` fallback scans — instead of a truncated
+/// term that FTS5 would match as a different prefix than the user typed.
 pub fn fts_query(q: &str) -> String {
-    let mut terms: Vec<String> = Vec::new();
+    let mut joined = String::new();
     for raw in q.split_whitespace().take(8) {
         let escaped: String = raw
             .chars()
@@ -59,15 +64,26 @@ pub fn fts_query(q: &str) -> String {
             .trim_matches('*')
             .to_owned();
         let escaped = escaped.trim();
-        if !escaped.is_empty() {
-            terms.push(format!("\"{escaped}\"*"));
+        if escaped.is_empty() {
+            continue;
         }
-        if terms.join(" ").len() >= 200 {
+        // `"<term>"*` plus the separating space when quoted onto a
+        // non-empty expression. Only whole terms are ever appended.
+        let term = format!("\"{escaped}\"*");
+        let extra = if joined.is_empty() {
+            term.len()
+        } else {
+            term.len() + 1
+        };
+        if joined.len() + extra > 200 {
             break;
         }
+        if !joined.is_empty() {
+            joined.push(' ');
+        }
+        joined.push_str(&term);
     }
-    let joined = terms.join(" ");
-    joined.chars().take(200).collect()
+    joined
 }
 
 /// Escape a term for a `LIKE … ESCAPE '\'` pattern.
@@ -415,6 +431,37 @@ mod tests {
         assert_eq!(fts_query("  one   two "), "\"one\"* \"two\"*");
         assert_eq!(fts_query(""), "");
         assert_eq!(fts_query("   "), "");
+    }
+
+    #[test]
+    fn fts_query_never_truncates_mid_term_or_mid_quote() {
+        // A 250-char single term fits whole terms only: it is dropped
+        // rather than cut to a shorter (but different) FTS5 prefix.
+        let lone = "x".repeat(250);
+        assert_eq!(fts_query(&lone), "");
+        // Terms accumulate until the 200-char budget would overflow; the
+        // leftover term contributes nothing (no half-quoted fragment),
+        // and every kept term is complete and balanced.
+        let words: Vec<&str> = (0..8)
+            .map(|_| "abcdefghij") // 10 chars → `"abcdefghij"*` is 13
+            .collect();
+        let expression = fts_query(&words.join(" "));
+        // 15 terms of `"abcdefghij"*` (13) + separators would exceed 200;
+        // capped at 8 by `take(8)`: 8×13 + 7 spaces = 111 ≤ 200.
+        assert_eq!(expression, ["\"abcdefghij\"*"; 8].join(" "));
+        // Many short terms: the budget stops whole terms, never mid-term.
+        let many = "aa ".repeat(120);
+        let expression = fts_query(many.trim_end());
+        assert!(expression.len() <= 200, "{expression}");
+        assert!(expression.ends_with("\"*"), "{expression}");
+        assert_eq!(expression.matches('"').count() % 2, 0, "{expression}");
+        let adaptive = (0..8).map(|_| "a".repeat(30)).collect::<Vec<_>>();
+        let expression = fts_query(&adaptive.join(" "));
+        // `"aaaa…a"*` is 33 chars; five terms + 4 spaces = 169 ≤ 200, a
+        // sixth would reach 203, so exactly five whole terms survive.
+        let kept = expression.split(' ').count();
+        assert_eq!(kept, 5, "{expression}");
+        assert!(expression.ends_with("\"*"), "{expression}");
     }
 
     #[test]

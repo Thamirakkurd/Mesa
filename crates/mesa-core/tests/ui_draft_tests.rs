@@ -2,6 +2,7 @@
 //! and SQLite V18 persistence.
 
 use mesa_core::ui_draft::{classify_changes, detect_framework, DraftAction};
+use mesa_core::ConversationStore;
 use mesa_core::{SqliteStore, SCHEMA_VERSION};
 use mesa_proto::{UiDraftEngine, UiDraftInfo, UiDraftRevision, UiDraftStatus, UiFramework};
 
@@ -79,8 +80,22 @@ fn classifies_dioxus_and_kotlin_changes() {
 
 #[test]
 fn sqlite_v18_ui_draft_crud() {
-    let store = SqliteStore::open_in_memory().expect("open");
+    let mut store = SqliteStore::open_in_memory().expect("open");
     assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
+    // V19 cascades `ui_drafts` from `projects`, so the parent row must
+    // exist before a draft can be upserted.
+    store
+        .create_project(&mesa_proto::ProjectSummary {
+            id: "proj-1".to_owned(),
+            name: "Proj".to_owned(),
+            root_path: "/tmp/proj-1".to_owned(),
+            git_remote: String::new(),
+            default_branch: "main".to_owned(),
+            created_at_ms: 1,
+            last_opened_at_ms: 1,
+            auto_commit: Some(false),
+        })
+        .unwrap();
     let info = UiDraftInfo {
         project_id: "proj-1".to_owned(),
         framework: UiFramework::Dioxus,

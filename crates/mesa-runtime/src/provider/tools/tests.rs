@@ -699,18 +699,56 @@ async fn run_command_cancel_kills_the_whole_process_group() {
     assert!(result.is_error, "{}", result.content);
     assert!(result.content.contains("[cancelled]"), "{}", result.content);
     // The whole group (leader, inner shell and both sleeps) is gone:
-    // a group existence probe fails. Poll briefly for init to reap
-    // orphans before asserting.
+    // no member is in a live state any more. Poll briefly — a killed
+    // member lingers as a zombie until its parent (or init, for orphans)
+    // reaps it, and in a container whose PID 1 does not reap, zombies
+    // would make a bare `kill(-pgid, 0)` probe report "alive" forever
+    // even though SIGKILL landed. A group with only zombies in it holds
+    // no running code, which is what this assertion is really about.
     let mut dead = false;
     for _ in 0..100 {
-        // SAFETY: `kill` with scalar args only; -1/ESRCH means the
-        // process group no longer exists.
-        let probe = unsafe { libc::kill(-pgid, 0) };
-        if probe == -1 {
+        if !process_group_has_live_member(pgid) {
             dead = true;
             break;
         }
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
     assert!(dead, "process group {pgid} still alive after cancel");
+}
+
+/// True while any process in `pgid` is in a non-zombie state (running,
+/// sleeping or stopped). Zombies are dead for membership purposes: they
+/// hold only an exit-status entry until reaped, and in containers whose
+/// PID 1 never reaps they would otherwise look alive forever.
+/// Unix-only, used by the process-group cancel test.
+#[cfg(unix)]
+fn process_group_has_live_member(pgid: i32) -> bool {
+    // Fast path: no group at all → ESRCH → dead.
+    // SAFETY: `kill` with scalar args only; signal 0 probes existence.
+    let probe = unsafe { libc::kill(-pgid, 0) };
+    if probe == -1 {
+        return false;
+    }
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return true; // cannot inspect: conservatively report alive
+    };
+    for entry in entries.flatten() {
+        let Ok(stat) = std::fs::read_to_string(entry.path().join("stat")) else {
+            continue;
+        };
+        // Fields after `comm` (which may contain spaces/parens): parse
+        // from the last ')'. Tokens: state ppid pgrp …
+        let Some(close) = stat.rfind(')') else {
+            continue;
+        };
+        let mut fields = stat[close + 2..].split_whitespace();
+        let (Some(state), Some(_ppid), Some(grp)) = (fields.next(), fields.next(), fields.next())
+        else {
+            continue;
+        };
+        if grp.parse::<i32>().ok() == Some(pgid) && state != "Z" && state != "X" {
+            return true;
+        }
+    }
+    false
 }
