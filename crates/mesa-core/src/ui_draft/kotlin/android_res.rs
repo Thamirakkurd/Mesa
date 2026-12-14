@@ -310,8 +310,12 @@ mod tests {
     #[test]
     fn android_argb_colors_become_css_rgba() {
         let mut res = AndroidResources::default();
-        res.colors.insert("brand".to_owned(), "#FF112233".to_owned());
-        assert_eq!(resolve_color("@color/brand", &res.colors).as_deref(), Some("#112233FF"));
+        res.colors
+            .insert("brand".to_owned(), "#FF112233".to_owned());
+        assert_eq!(
+            resolve_color("@color/brand", &res.colors).as_deref(),
+            Some("#112233FF")
+        );
         assert_eq!(resolve_color("#abc", &res.colors).as_deref(), Some("#abc"));
         assert_eq!(resolve_color("?attr/colorPrimary", &res.colors), None);
     }

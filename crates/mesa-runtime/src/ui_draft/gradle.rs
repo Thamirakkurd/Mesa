@@ -20,8 +20,7 @@ pub const INIT_SCRIPT_GUEST_PATH: &str = "/root/.mesa/draft-init.gradle.kts";
 
 /// Pinned Gradle distribution (same version as CI) used when a previewed
 /// project has no committed `gradlew` wrapper, plus its published SHA-256.
-pub const GRADLE_DIST_URL: &str =
-    "https://services.gradle.org/distributions/gradle-8.14.3-bin.zip";
+pub const GRADLE_DIST_URL: &str = "https://services.gradle.org/distributions/gradle-8.14.3-bin.zip";
 pub const GRADLE_DIST_SHA256: &str =
     "bd71102213493060956ec229d946beee57158dbd89d0e62b91bca0fa2c5f3531";
 

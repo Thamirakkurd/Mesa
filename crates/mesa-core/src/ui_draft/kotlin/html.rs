@@ -184,12 +184,7 @@ const BUTTON_KINDS: &[&str] = &[
     "ExtendedFloatingActionButton",
     "Chip",
 ];
-const TEXT_KINDS: &[&str] = &[
-    "Text",
-    "TextView",
-    "MaterialTextView",
-    "AppCompatTextView",
-];
+const TEXT_KINDS: &[&str] = &["Text", "TextView", "MaterialTextView", "AppCompatTextView"];
 const INPUT_KINDS: &[&str] = &[
     "EditText",
     "TextInputEditText",
@@ -306,10 +301,14 @@ fn render_node(node: &UiNode, out: &mut String, warnings: &mut usize) {
             out.push_str(&format!("<div class='k-image' {attrs}>{label}</div>"));
         }
         Role::Progress => {
-            out.push_str(&format!("<div class='k-progress' {attrs}><span></span></div>"));
+            out.push_str(&format!(
+                "<div class='k-progress' {attrs}><span></span></div>"
+            ));
         }
         Role::Slider => {
-            out.push_str(&format!("<input class='k-slider' type='range' disabled {attrs}>"));
+            out.push_str(&format!(
+                "<input class='k-slider' type='range' disabled {attrs}>"
+            ));
         }
         role => render_container(node, role, &attrs, &label, out, warnings),
     }
