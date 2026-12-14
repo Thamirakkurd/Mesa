@@ -155,6 +155,104 @@ pub fn merge_section_branch(
     Ok(MergeOutcome::Merged { commit_sha: sha })
 }
 
+/// Re-enter a section merge for the AI resolver and leave it in progress.
+///
+/// [`collect_conflict`] aborts the failed merge so the checkout stays clean
+/// for retry/drop. The resolver needs the real conflict markers, so the
+/// merge is replayed with `--no-commit` right before it is spawned. The
+/// caller must finish with [`conclude_resolved_merge`] or [`abort_merge`].
+/// Returns the unmerged paths.
+pub fn begin_resolver_merge(
+    ctx: &GitContext,
+    repo_dir: &Path,
+    branch: &str,
+) -> Result<Vec<String>, String> {
+    validate_ref_name(branch)?;
+    // A stale half-finished merge would make the replay fail outright.
+    let _ = ctx.run(repo_dir, None, &["merge", "--abort"]);
+    let outcome = ctx.run(repo_dir, None, &["merge", "--no-ff", "--no-commit", branch]);
+    let unmerged = unmerged_paths(ctx, repo_dir);
+    if let Err(err) = outcome {
+        if unmerged.is_empty() {
+            let _ = ctx.run(repo_dir, None, &["merge", "--abort"]);
+            return Err(err);
+        }
+    }
+    Ok(unmerged)
+}
+
+/// Abort an in-progress merge, ignoring "no merge to abort".
+pub fn abort_merge(ctx: &GitContext, repo_dir: &Path) {
+    let _ = ctx.run(repo_dir, None, &["merge", "--abort"]);
+}
+
+fn unmerged_paths(ctx: &GitContext, repo_dir: &Path) -> Vec<String> {
+    ctx.run(repo_dir, None, &["diff", "--name-only", "--diff-filter=U"])
+        .unwrap_or_default()
+        .lines()
+        .map(str::trim)
+        .filter(|path| validate_tracked_path(path))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Whether `bytes` still contains a `<<<<<<<` … `>>>>>>>` conflict region.
+fn has_conflict_markers(bytes: &[u8]) -> bool {
+    let mut open = false;
+    for line in bytes.split(|byte| *byte == b'\n') {
+        if line.starts_with(b"<<<<<<<") {
+            open = true;
+        } else if open && line.starts_with(b">>>>>>>") {
+            return true;
+        }
+    }
+    false
+}
+
+/// Conclude the merge the AI resolver just edited, without re-merging.
+///
+/// Verifies no conflict markers remain in the unmerged files, stages them,
+/// requires the index to hold no unmerged entries, then finishes the
+/// in-progress merge with `git commit --no-edit` and cleans up the section
+/// worktree and branch. On `Err` the merge is left in progress so the
+/// caller decides whether to abort.
+pub fn conclude_resolved_merge(
+    ctx: &GitContext,
+    repo_dir: &Path,
+    worktree_dir: &Path,
+    branch: &str,
+) -> Result<MergeOutcome, String> {
+    validate_ref_name(branch)?;
+    ctx.run(repo_dir, None, &["rev-parse", "-q", "--verify", "MERGE_HEAD"])
+        .map_err(|_| "no merge in progress to conclude".to_owned())?;
+    let unmerged = unmerged_paths(ctx, repo_dir);
+    for path in &unmerged {
+        // A resolver may delete a file (modify/delete conflicts): nothing
+        // left on disk means no markers to find.
+        if let Ok(bytes) = std::fs::read(repo_dir.join(path)) {
+            if has_conflict_markers(&bytes) {
+                return Err(format!("conflict markers remain in {path}"));
+            }
+        }
+    }
+    if !unmerged.is_empty() {
+        let mut args: Vec<&str> = vec!["add", "--"];
+        args.extend(unmerged.iter().map(String::as_str));
+        ctx.run(repo_dir, None, &args)?;
+    }
+    if !unmerged_paths(ctx, repo_dir).is_empty() {
+        return Err("unmerged paths remain after staging".to_owned());
+    }
+    ctx.run(repo_dir, None, &["commit", "--no-edit"])?;
+    let sha = ctx
+        .run(repo_dir, None, &["rev-parse", "HEAD"])?
+        .trim()
+        .to_owned();
+    remove_worktree(ctx, repo_dir, worktree_dir)?;
+    ctx.run(repo_dir, None, &["branch", "-d", branch])?;
+    Ok(MergeOutcome::Merged { commit_sha: sha })
+}
+
 /// Capture unmerged paths and hunks, then abort while keeping branch/worktree.
 fn collect_conflict(
     ctx: &GitContext,
@@ -258,7 +356,9 @@ pub fn remove_worktree(
 mod tests {
     use std::path::Path;
 
-    use super::{cap_diff_lines, safe_component, section_branch, worktree_dir};
+    use super::{
+        cap_diff_lines, has_conflict_markers, safe_component, section_branch, worktree_dir,
+    };
 
     #[test]
     fn worktree_layout_is_stable_and_sanitized() {
@@ -282,5 +382,13 @@ mod tests {
         assert_eq!(capped.lines().count(), 513);
         assert!(capped.ends_with("... (diff truncated)"));
         assert_eq!(cap_diff_lines("a\nb"), "a\nb");
+    }
+
+    #[test]
+    fn conflict_marker_scan_needs_an_open_and_close() {
+        assert!(has_conflict_markers(b"a\n<<<<<<< HEAD\nx\n=======\ny\n>>>>>>> br\n"));
+        assert!(!has_conflict_markers(b"Title\n=======\nbody\n"));
+        assert!(!has_conflict_markers(b"<<<<<<< unterminated\n"));
+        assert!(!has_conflict_markers(&[0xff, 0x00, b'\n', 0xfe]));
     }
 }

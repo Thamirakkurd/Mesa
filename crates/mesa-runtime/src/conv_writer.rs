@@ -230,6 +230,10 @@ pub enum ConvCmd {
     UpsertSection {
         section: SectionSummary,
     },
+    /// Delete one section row (a superseded Planner stage row).
+    DeleteSection {
+        id: String,
+    },
     /// Persist the sectioned-mode controls.
     SetSectionedSettings(SectionedSettings),
     /// Read the sectioned-mode controls.
@@ -464,6 +468,9 @@ fn handle_conv_checkpoints<S: ConversationStore>(store: &mut S, cmd: ConvCmd) {
         }
         ConvCmd::UpsertSection { section } => {
             log_err("section save", store.upsert_section(&section));
+        }
+        ConvCmd::DeleteSection { id } => {
+            log_err("section delete", store.delete_section(&id));
         }
         ConvCmd::SetSectionedSettings(settings) => {
             log_err(

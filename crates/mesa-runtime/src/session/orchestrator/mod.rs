@@ -174,6 +174,20 @@ fn planned_sections_and_pending(
     model: &str,
     planned: &[sectioned::PlannedSection],
 ) -> (Vec<SectionSummary>, VecDeque<PendingSection>) {
+    // Strip `depends_on` ids the plan never defined (and self-references):
+    // a dangling id would keep its section out of every dependency wave.
+    let known: HashSet<&str> = planned.iter().map(|section| section.id.as_str()).collect();
+    let sanitized: Vec<sectioned::PlannedSection> = planned
+        .iter()
+        .map(|section| {
+            let mut section = section.clone();
+            section
+                .depends_on
+                .retain(|dep| dep != &section.id && known.contains(dep.as_str()));
+            section
+        })
+        .collect();
+    let planned = sanitized.as_slice();
     // Order rows by dependency wave so merges also apply prerequisites
     // first; within a wave the planner's listing order is preserved.
     let wave_order: Vec<String> = sectioned::dependency_waves(planned)

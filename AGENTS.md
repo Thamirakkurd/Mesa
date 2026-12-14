@@ -322,7 +322,7 @@ publishing `mesa-arm64.apk`, `mesa-dev-arm64.apk` and `SHA256SUMS.txt`.
 ### Phase 5 — user-authorized scope change (Draft UI mode: Dioxus live, Kotlin translator, Kotlin real render)
 
 Phase 5 (see [`docs/PHASE5.md`](docs/PHASE5.md) and `ARCHITECTURE.md` §8;
-current `SCHEMA_VERSION = 19`) adds an opt-in **Draft UI** mode for previewing
+current `SCHEMA_VERSION = 20`) adds an opt-in **Draft UI** mode for previewing
 and iterating on user projects (never Mesa itself). All logic stays in Rust;
 no Kotlin files or JNI symbols are added.
 
@@ -358,7 +358,9 @@ no Kotlin files or JNI symbols are added.
    The read-only `draft_status` tool returns a compact (~100 token) build
    summary so chat turns can fix build errors cheaply.
 6. **Schema V18**: `ui_drafts` and `ui_draft_revisions` tables in `mesa-core`
-   store non-secret draft metadata and revision history.
+   store non-secret draft metadata and revision history. V19 added the
+   `ON DELETE CASCADE` run/draft tables; **V20** rebuilds `ui_draft_revisions`
+   with a cascading foreign key to `ui_drafts` (current `SCHEMA_VERSION = 20`).
 
 ### Still excluded
 

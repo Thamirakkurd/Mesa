@@ -167,7 +167,9 @@ pub fn build_gradle_args(aapt2_override: Option<&str>, offline: bool) -> Vec<Str
         "assembleDebug".to_owned(),
         "--init-script".to_owned(),
         INIT_SCRIPT_GUEST_PATH.to_owned(),
-        "--daemon".to_owned(),
+        // A daemon would outlive the draft (and the PRoot job) and keep
+        // hundreds of MB resident; one-shot builds never need it.
+        "--no-daemon".to_owned(),
     ];
     if offline {
         args.push("--offline".to_owned());
@@ -224,6 +226,8 @@ mod tests {
         assert!(args.contains(&"assembleDebug".to_owned()));
         assert!(args.contains(&INIT_SCRIPT_GUEST_PATH.to_owned()));
         assert!(args.contains(&"--offline".to_owned()));
+        assert!(args.contains(&"--no-daemon".to_owned()));
+        assert!(!args.contains(&"--daemon".to_owned()));
         assert!(args.contains(&"-Pandroid.aapt2FromMavenOverride=/usr/bin/aapt2".to_owned()));
     }
 }

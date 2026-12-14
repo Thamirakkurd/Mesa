@@ -554,6 +554,10 @@ impl ConversationStore for SqliteStore {
         self.upsert_section_impl(section)
     }
 
+    fn delete_section(&mut self, section_id: &str) -> Result<(), StoreError> {
+        self.delete_section_impl(section_id)
+    }
+
     fn list_sectioned_runs(
         &self,
         session_id: &str,

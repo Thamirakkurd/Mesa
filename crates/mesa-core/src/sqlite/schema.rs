@@ -919,3 +919,39 @@ INSERT INTO ui_drafts_v19
 DROP TABLE ui_drafts;
 ALTER TABLE ui_drafts_v19 RENAME TO ui_drafts;
 "#;
+
+/// Atomic V20 migration: `ui_draft_revisions` gains `ON DELETE CASCADE`.
+///
+/// V19 cascaded `ui_drafts` from `projects` but left `ui_draft_revisions`
+/// as a plain table, so deleting a project orphaned its revision history
+/// forever. The table is rebuilt inside the migration transaction (the
+/// migrator disables FK enforcement around the step, re-enables it after
+/// commit and runs `foreign_key_check`): create the new table, copy every
+/// row whose draft still exists, drop the old one, rename and recreate the
+/// index. Revisions already orphaned by the V19 bug have no parent to
+/// cascade from and are the only rows not carried over.
+pub const MIGRATION_V20: &str = r#"
+CREATE TABLE ui_draft_revisions_v20 (
+  project_id TEXT NOT NULL REFERENCES ui_drafts(project_id) ON DELETE CASCADE,
+  rev INTEGER NOT NULL,
+  summary TEXT NOT NULL DEFAULT '',
+  session_id TEXT NOT NULL DEFAULT '',
+  message_id TEXT NOT NULL DEFAULT '',
+  files_changed INTEGER NOT NULL DEFAULT 0,
+  insertions INTEGER NOT NULL DEFAULT 0,
+  deletions INTEGER NOT NULL DEFAULT 0,
+  screenshot_path TEXT NOT NULL DEFAULT '',
+  created_at_ms INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (project_id, rev)
+);
+INSERT INTO ui_draft_revisions_v20
+  SELECT project_id,rev,summary,session_id,message_id,files_changed,insertions,
+         deletions,screenshot_path,created_at_ms
+  FROM ui_draft_revisions
+  WHERE project_id IN (SELECT project_id FROM ui_drafts);
+DROP TABLE ui_draft_revisions;
+ALTER TABLE ui_draft_revisions_v20 RENAME TO ui_draft_revisions;
+DROP INDEX IF EXISTS idx_ui_draft_revisions_project;
+CREATE INDEX idx_ui_draft_revisions_project
+  ON ui_draft_revisions(project_id, rev DESC);
+"#;

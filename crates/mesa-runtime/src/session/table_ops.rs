@@ -17,7 +17,7 @@ use super::Session;
 use crate::conv_writer::ConvCmd;
 use crate::generation::{run_generation, GenerationJob};
 use crate::harness::{self, HarnessRun};
-use crate::provider::{ChatTurn, GenerationRequest};
+use crate::provider::{ChatTurn, GenerationRequest, ToolSet, ToolWorkspace};
 use crate::table::{self, SeatAnswer};
 
 /// Separator between a seat's preserved Round 1 answer and its Round 2
@@ -310,14 +310,16 @@ impl Session {
             permission_mode,
             // Table seats debate, they never write: parallel writable
             // seats in one checkout would race each other, so harness
-            // seats always run in plan mode regardless of the toggle.
+            // seats run read-only (permission args per harness). The
+            // `plan_mode` flag only auto-handles Claude's ExitPlanMode
+            // tool, so it is not forced for every harness (notably agy).
             read_only: true,
             resume: None,
             extra_env: crate::git::github_env(self.shared.provider_key("git_pat").as_deref()),
             permission_tx: table_tx,
             chat_session_id: session_id.to_owned(),
             source_label: format!("Table · {table_model}"),
-            plan_mode: true,
+            plan_mode: harness == HarnessId::Claude,
             effort,
         };
         tokio::spawn(harness::run(run));
@@ -356,9 +358,26 @@ impl Session {
         }
         let api_key = self.shared.provider_key(provider_id).unwrap_or_default();
         let mut turns = Vec::new();
+        let mut tool_set = None;
+        let mut tool_workspace = None;
         if read_only_ctx {
             if let Some(workspace) = self.workspace_turn_context().await {
                 turns.push(ChatTurn::new(MessageRole::System, workspace.block));
+                // Read-only workspace context also offers the read-only
+                // tools (never write/run), so a seat can inspect the repo.
+                let launcher = self.shared.launcher();
+                if launcher.is_some() {
+                    let mut set = ToolSet::read_only();
+                    set.tool_output_cap_bytes = self.quota_settings.tool_output_cap_bytes as usize;
+                    set.gen_tag = Some(message_id.to_owned());
+                    tool_set = Some(set);
+                }
+                tool_workspace = Some(ToolWorkspace {
+                    workspace: self.shared.workspace_root(),
+                    root_path: workspace.root_path,
+                    launcher,
+                    extra_env: Vec::new(),
+                });
             }
         }
         turns.push(ChatTurn::new(MessageRole::User, prompt.to_owned()));
@@ -372,9 +391,9 @@ impl Session {
             session_id: session_id.to_owned(),
             extra_headers: Vec::new(),
             attachments: Vec::new(),
-            // Table seats deliberate without workspace tools; truncation
-            // auto-continue still applies inside the engine.
-            tool_set: None,
+            // Read-only workspace tools when the run's context is on;
+            // truncation auto-continue still applies inside the engine.
+            tool_set,
             auto_continue_limit: crate::provider::tool_loop::DEFAULT_AUTO_CONTINUE_LIMIT,
             quota: self.quota_settings.clone(),
         };
@@ -389,7 +408,7 @@ impl Session {
             client: self.http_client(),
             token,
             events: self.gen_tx.clone(),
-            tool_workspace: None,
+            tool_workspace,
             pilot: None,
             local_llm,
         };
@@ -685,6 +704,16 @@ impl Session {
                     .map(|run| seat_answers(&run.seats))
                     .unwrap_or_default()
             });
+        let cancelled = status == MessageStatus::Cancelled
+            || self
+                .table
+                .runs
+                .get(run_id)
+                .is_some_and(|run| run.status == TableRunStatus::Cancelled);
+        if cancelled {
+            self.finish_cancelled_chair(run_id, &output).await;
+            return;
+        }
         let ok = status == MessageStatus::Complete && !output.trim().is_empty();
         let synthesis = if ok {
             output
@@ -696,10 +725,10 @@ impl Session {
                 return;
             };
             run.synthesis = synthesis.clone();
-            run.status = match (run.status, ok) {
-                (TableRunStatus::Cancelled, _) => TableRunStatus::Cancelled,
-                (_, true) => TableRunStatus::Completed,
-                _ => TableRunStatus::Failed,
+            run.status = if ok {
+                TableRunStatus::Completed
+            } else {
+                TableRunStatus::Failed
             };
             run.clone()
         };
@@ -715,8 +744,7 @@ impl Session {
             chair_model_id: final_run.chair.model_id.clone(),
         }))
         .await;
-        let background = !self.shared.host_status().ui_foreground
-            && final_run.status != TableRunStatus::Cancelled;
+        let background = !self.shared.host_status().ui_foreground;
         if background {
             let body = if final_run.status == TableRunStatus::Completed {
                 "Table run finished"
@@ -733,6 +761,32 @@ impl Session {
         };
         self.emit_notice("table", ok, text).await;
         self.send_app_snapshot().await;
+        self.drain_session(&final_run.session_id).await;
+    }
+
+    /// The Chair (or the whole run) was cancelled: settle as Cancelled
+    /// without fabricating a "Chair failed" verbatim synthesis. Any partial
+    /// Chair output is kept as the run's synthesis; otherwise the previous
+    /// (empty) synthesis stays so a handoff reports "nothing to hand off".
+    async fn finish_cancelled_chair(&mut self, run_id: &str, output: &str) {
+        let final_run = {
+            let Some(run) = self.table.runs.get_mut(run_id) else {
+                return;
+            };
+            run.status = TableRunStatus::Cancelled;
+            if !output.trim().is_empty() {
+                run.synthesis = output.to_owned();
+            }
+            run.clone()
+        };
+        self.conv(ConvCmd::UpsertTableRun {
+            run: final_run.clone(),
+        });
+        self.emit_table_run(&final_run).await;
+        self.table.forget_context(run_id);
+        self.emit_notice("table", false, "Table cancelled").await;
+        self.send_app_snapshot().await;
+        self.drain_session(&final_run.session_id).await;
     }
 
     /// Cancel every live seat/Chair of one run; finalization drains it.
@@ -786,6 +840,7 @@ impl Session {
         self.emit_notice("table", false, "All seats failed — nothing to synthesize")
             .await;
         self.send_app_snapshot().await;
+        self.drain_session(&changed.session_id).await;
     }
 
     /// Clean up a cancelled run once no generation of it is still live.
@@ -797,9 +852,17 @@ impl Session {
         if still_live {
             return;
         }
+        let session_id = self
+            .table
+            .runs
+            .get(run_id)
+            .map(|run| run.session_id.clone());
         self.table.forget_context(run_id);
         self.emit_notice("table", false, "Table cancelled").await;
         self.send_app_snapshot().await;
+        if let Some(session_id) = session_id {
+            self.drain_session(&session_id).await;
+        }
     }
 
     /// Hand a finished synthesis off to Chat or Orchestrator Mode.
@@ -826,15 +889,11 @@ impl Session {
                     "Implement the Table Mode recommendation below, adapting \
                      it to the actual codebase as needed.\n\n{synthesis}"
                 );
-                // Orchestrator stages need a CLI harness: the Chair when
-                // it is one, otherwise the first harness seat.
-                let Some((provider_id, model_id)) = harness_target(&run) else {
-                    self.emit_notice(
-                        "table",
-                        false,
-                        "Send to Orchestrator needs a CLI harness seat (AGY, CLAUDE or DEEPSEEK)",
-                    )
-                    .await;
+                // The Chair leads; any seat (CLI harness, API provider or
+                // Local GGUF) can stand in when the Chair ref is blank.
+                let Some((provider_id, model_id)) = handoff_target(&run) else {
+                    self.emit_notice("table", false, "Send to Orchestrator needs a Chair or seat")
+                        .await;
                     return;
                 };
                 if !self.section.settings.enabled {
@@ -856,7 +915,7 @@ impl Session {
             id: new_id("msg"),
             session_id: run.session_id.clone(),
             role: MessageRole::Assistant,
-            content: synthesis.to_owned(),
+            content: chat_handoff_content(run, synthesis),
             thinking: String::new(),
             status: MessageStatus::Complete,
             error_text: None,
@@ -951,16 +1010,37 @@ impl Session {
     }
 }
 
-/// CLI harness target for a Send-to-Orchestrator handoff: the Chair when it
-/// is a harness, else the first seated harness model.
-fn harness_target(run: &TableRunSummary) -> Option<(String, String)> {
-    if HarnessId::parse(&run.chair.provider_id).is_some() {
+/// Orchestrator target for a Send-to-Orchestrator handoff: the Chair when
+/// it has a provider, else the first seat that does. Every role may run on
+/// a CLI harness, a configured API provider or Local GGUF, so none is
+/// excluded.
+fn handoff_target(run: &TableRunSummary) -> Option<(String, String)> {
+    if !run.chair.provider_id.trim().is_empty() {
         return Some((run.chair.provider_id.clone(), run.chair.model_id.clone()));
     }
     run.seats
         .iter()
-        .find(|seat| HarnessId::parse(&seat.provider_id).is_some())
+        .find(|seat| !seat.provider_id.trim().is_empty())
         .map(|seat| (seat.provider_id.clone(), seat.model_id.clone()))
+}
+
+/// Chat handoff body: a synthesis header (question, Chair, seats) above
+/// the Chair's text, so the assistant message is not a bare answer.
+fn chat_handoff_content(run: &TableRunSummary, synthesis: &str) -> String {
+    let seats = run
+        .seats
+        .iter()
+        .map(|seat| format!("{} ({}/{})", seat.label, seat.provider_id, seat.model_id))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "## Table synthesis\n\n**Question:** {}\n\n**Chair:** {}/{}\n\n**Seats:** {}\n\n---\n\n{}",
+        run.prompt.trim(),
+        run.chair.provider_id,
+        run.chair.model_id,
+        seats,
+        synthesis
+    )
 }
 
 /// Completed, non-empty seat answers in seat order. For Round 2 rows the

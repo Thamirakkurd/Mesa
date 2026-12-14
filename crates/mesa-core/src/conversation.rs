@@ -374,6 +374,9 @@ pub trait ConversationStore {
     /// Insert or update one section row.
     fn upsert_section(&mut self, section: &SectionSummary) -> Result<(), StoreError>;
 
+    /// Delete one section row (for example a superseded Planner stage row).
+    fn delete_section(&mut self, section_id: &str) -> Result<(), StoreError>;
+
     /// Recent sectioned turns for one session, newest first.
     fn list_sectioned_runs(&self, session_id: &str)
         -> Result<Vec<SectionedRunSummary>, StoreError>;

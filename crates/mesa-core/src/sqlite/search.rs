@@ -234,7 +234,8 @@ impl SqliteStore {
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
-    /// `LIKE` fallback: any term may match; snippets are built in Rust.
+    /// `LIKE` fallback: every term must match (AND, parity with FTS5);
+    /// snippets are built in Rust.
     fn search_like(&self, query: &str, limit: i64) -> Result<Vec<SearchHit>, StoreError> {
         let terms: Vec<String> = query
             .split_whitespace()
@@ -258,7 +259,7 @@ impl SqliteStore {
             "SELECT m.session_id,m.id,s.title,m.content FROM messages m \
              JOIN sessions s ON s.id=m.session_id WHERE ({}) \
              ORDER BY m.created_at_ms DESC, m.rowid DESC LIMIT ?{}",
-            clauses.join(" OR "),
+            clauses.join(" AND "),
             terms.len() + 1
         );
         let mut stmt = self.conn.prepare(&sql)?;

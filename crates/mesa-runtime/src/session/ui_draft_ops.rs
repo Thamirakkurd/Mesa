@@ -21,8 +21,8 @@ use crate::ui_draft::runner::{
 use crate::ui_draft::translator::refresh_translator;
 use crate::ui_draft::watcher::spawn_watcher;
 use crate::ui_draft::workspace::{
-    apply_draft_to_project, commit_draft_revision, copy_to_draft, discard_draft, draft_root,
-    init_draft_git, revert_draft_revision, write_draft_status,
+    apply_draft_to_project, commit_draft_revision, discard_draft, draft_root,
+    latest_snapshot_rev, prepare_draft, revert_draft_revision, write_draft_status,
 };
 use crate::ui_draft::DraftStatusSnapshot;
 
@@ -44,9 +44,22 @@ pub(super) struct UiDraftSessionState {
     pub dioxus_task: Option<tokio::task::JoinHandle<()>>,
     pub build_task: Option<tokio::task::JoinHandle<()>>,
     pub revisions: Vec<UiDraftRevision>,
+    /// Watcher events before this wall-clock ms are echoes of a revert's own
+    /// file writes and must not mint a new revision.
+    pub suppress_watch_until_ms: i64,
 }
 
 impl UiDraftSessionState {
+    /// The active draft's directory, only when it belongs to `project_id`
+    /// (Apply/Discard/Revert must never act on another project's draft).
+    pub(super) fn draft_dir_for(&self, project_id: &str) -> Option<PathBuf> {
+        let active = self.active.as_ref()?;
+        if active.project_id != project_id {
+            return None;
+        }
+        self.draft_dir.clone()
+    }
+
     /// Stop any running host/watcher/engine tasks cleanly.
     pub(super) fn stop_runtime(&mut self) {
         if let Some(mut h) = self.host.take() {
@@ -196,7 +209,15 @@ impl Session {
                 .await;
             return;
         };
-        if is_mesa_self_project(&project_dir) {
+        let scan_dir = project_dir.clone();
+        let scanned = tokio::task::spawn_blocking(move || {
+            (is_mesa_self_project(&scan_dir), collect_detection_files(&scan_dir))
+        })
+        .await;
+        let Ok((is_self, files)) = scanned else {
+            return;
+        };
+        if is_self {
             let info = UiDraftInfo {
                 project_id: project_id.to_owned(),
                 framework: UiFramework::Unsupported,
@@ -213,7 +234,6 @@ impl Session {
             return;
         }
 
-        let files = collect_detection_files(&project_dir);
         let refs: Vec<(&str, &str)> = files
             .iter()
             .map(|(p, t)| (p.as_str(), t.as_str()))
@@ -273,7 +293,7 @@ impl Session {
                 .await;
             return;
         };
-        if is_mesa_self_project(&project_dir) {
+        if self.is_self_project_off_actor(&project_dir).await {
             self.emit_notice("ui_draft", false, MESA_SELF_ERR).await;
             return;
         }
@@ -289,19 +309,30 @@ impl Session {
             project_id,
             UiDraftStage::CopyingWorkspace,
             20,
-            "Copying project into isolated draft workspace",
+            "Preparing isolated draft workspace",
         )
         .await;
 
-        if let Err(err) =
-            copy_to_draft(&project_dir, &draft_dir).and_then(|_| init_draft_git(&draft_dir))
-        {
-            let msg = format!("Draft copy failed: {err}");
-            self.emit_draft_progress(project_id, UiDraftStage::Error, 0, &msg)
-                .await;
-            self.emit_notice("ui_draft", false, &msg).await;
-            return;
-        }
+        // Resume reuses an existing draft (edits + revision history intact);
+        // only a missing baseline triggers a fresh copy. The directory walk
+        // runs off the actor.
+        let (src, dst) = (project_dir.clone(), draft_dir.clone());
+        let prepared = tokio::task::spawn_blocking(move || {
+            prepare_draft(&src, &dst).map(|reused| (reused, latest_snapshot_rev(&dst)))
+        })
+        .await
+        .map_err(|err| std::io::Error::other(err.to_string()))
+        .and_then(|result| result);
+        let (reused, latest_rev) = match prepared {
+            Ok(pair) => pair,
+            Err(err) => {
+                let msg = format!("Draft copy failed: {err}");
+                self.emit_draft_progress(project_id, UiDraftStage::Error, 0, &msg)
+                    .await;
+                self.emit_notice("ui_draft", false, &msg).await;
+                return;
+            }
+        };
 
         let host = match DraftHostHandle::start(project_root.clone(), framework).await {
             Ok(h) => h,
@@ -317,16 +348,22 @@ impl Session {
             framework,
             UiFramework::KotlinCompose | UiFramework::KotlinViews
         ) {
-            let _ = refresh_translator(&draft_dir, &host.content);
+            let content = host.content.clone();
+            let dir = draft_dir.clone();
+            let _ =
+                tokio::task::spawn_blocking(move || refresh_translator(&dir, &content)).await;
         }
         self.start_watcher_for(project_id, draft_dir.clone(), framework);
         if framework == UiFramework::Dioxus {
             self.start_dioxus_for(project_id, &project_root, draft_dir.clone());
         }
-        self.finish_start_ui_draft(project_id, project_root, draft_dir, framework, host)
+        let resume = reused.then_some(latest_rev);
+        self.finish_start_ui_draft(project_id, project_root, draft_dir, framework, host, resume)
             .await;
     }
 
+    /// `resume` is `Some(latest snapshot rev)` when an existing draft folder
+    /// was reused: its revision history and current revision carry over.
     async fn finish_start_ui_draft(
         &mut self,
         project_id: &str,
@@ -334,9 +371,18 @@ impl Session {
         draft_dir: PathBuf,
         framework: UiFramework,
         host: DraftHostHandle,
+        resume: Option<u32>,
     ) {
         let port = host.port;
         let prev = self.ui_draft.detected.get(project_id).cloned();
+        let current_rev = match resume {
+            Some(latest) => prev
+                .as_ref()
+                .map(|p| p.current_rev)
+                .filter(|rev| *rev <= latest)
+                .unwrap_or(latest),
+            None => 0,
+        };
         let is_dioxus = framework == UiFramework::Dioxus;
         let info = UiDraftInfo {
             project_id: project_id.to_owned(),
@@ -347,7 +393,7 @@ impl Session {
                 UiDraftStatus::Ready
             },
             active_engine: default_engine_for(framework),
-            current_rev: 0,
+            current_rev,
             last_build_ok: !is_dioxus,
             last_build_ms: 0,
             last_error: String::new(),
@@ -377,7 +423,18 @@ impl Session {
         };
         self.persist_draft_status_file(&draft_dir, &info);
         self.conv(ConvCmd::UpsertUiDraft(info.clone()));
-        self.conv(ConvCmd::RecordUiDraftRevision(rev0.clone()));
+        let revisions = if resume.is_some() {
+            let mut stored = self.fetch_revisions(project_id).await;
+            if stored.is_empty() {
+                // History rows were lost but the snapshots survived.
+                self.conv(ConvCmd::RecordUiDraftRevision(rev0.clone()));
+                stored.push(rev0.clone());
+            }
+            stored
+        } else {
+            self.conv(ConvCmd::RecordUiDraftRevision(rev0.clone()));
+            vec![rev0.clone()]
+        };
 
         self.ui_draft
             .detected
@@ -386,7 +443,7 @@ impl Session {
         self.ui_draft.project_root = Some(project_root);
         self.ui_draft.draft_dir = Some(draft_dir);
         self.ui_draft.host = Some(host);
-        self.ui_draft.revisions = vec![rev0];
+        self.ui_draft.revisions = revisions;
 
         self.emit(DaemonBody::UiDraftState(info)).await;
         self.emit(DaemonBody::UiDraftRevisions {
@@ -513,7 +570,7 @@ impl Session {
             return;
         }
         if let Some((_, project_dir)) = self.resolve_project_dir(project_id).await {
-            if is_mesa_self_project(&project_dir) {
+            if self.is_self_project_off_actor(&project_dir).await {
                 self.emit_notice("ui_draft", false, MESA_SELF_ERR).await;
                 return;
             }
@@ -583,12 +640,10 @@ impl Session {
     }
 
     async fn rebuild_ui_draft(&mut self, project_id: &str) {
-        let Some(draft_dir) = self.ui_draft.draft_dir.clone() else {
+        let Some(draft_dir) = self.ui_draft.draft_dir_for(project_id) else {
             return;
         };
-        if let Some(host) = self.ui_draft.host.as_ref() {
-            let _ = refresh_translator(&draft_dir, &host.content);
-        }
+        self.refresh_translator_off_actor(&draft_dir).await;
         let run_real = self.ui_draft.active.as_ref().is_some_and(|info| {
             info.project_id == project_id
                 && matches!(
@@ -604,14 +659,15 @@ impl Session {
     }
 
     async fn on_draft_watch_event(&mut self, project_id: &str, action: DraftAction) {
-        let Some(draft_dir) = self.ui_draft.draft_dir.clone() else {
+        let Some(draft_dir) = self.ui_draft.draft_dir_for(project_id) else {
             return;
         };
+        // A revert rewrites files itself and already refreshed the preview.
+        let echo = (now_ms() as i64) < self.ui_draft.suppress_watch_until_ms;
         match action {
+            DraftAction::TranslateAndBuild | DraftAction::FullRealBuild if echo => {}
             DraftAction::TranslateAndBuild | DraftAction::FullRealBuild => {
-                if let Some(host) = self.ui_draft.host.as_ref() {
-                    let _ = refresh_translator(&draft_dir, &host.content);
-                }
+                self.refresh_translator_off_actor(&draft_dir).await;
                 let label = if action == DraftAction::FullRealBuild {
                     "Gradle edit"
                 } else {
@@ -634,8 +690,10 @@ impl Session {
                 if let Some(root) = self.ui_draft.project_root.clone() {
                     self.start_dioxus_for(project_id, &root, draft_dir);
                 }
-                self.record_draft_revision(project_id, "Dioxus restart")
-                    .await;
+                if !echo {
+                    self.record_draft_revision(project_id, "Dioxus restart")
+                        .await;
+                }
             }
             DraftAction::Noop => {}
         }
@@ -732,7 +790,7 @@ impl Session {
     }
 
     async fn record_draft_revision(&mut self, project_id: &str, label: &str) {
-        let Some(draft_dir) = self.ui_draft.draft_dir.clone() else {
+        let Some(draft_dir) = self.ui_draft.draft_dir_for(project_id) else {
             return;
         };
         let Some(next_rev) = self
@@ -744,7 +802,14 @@ impl Session {
         else {
             return;
         };
-        let (files, ins, del) = match commit_draft_revision(&draft_dir, next_rev, label) {
+        let (dir, label_owned) = (draft_dir.clone(), label.to_owned());
+        let committed = tokio::task::spawn_blocking(move || {
+            commit_draft_revision(&dir, next_rev, &label_owned)
+        })
+        .await
+        .map_err(|err| std::io::Error::other(err.to_string()))
+        .and_then(|result| result);
+        let (files, ins, del) = match committed {
             Ok(Some(stats)) => stats,
             // No user-file change (e.g. only Mesa metadata or build outputs).
             Ok(None) => return,
@@ -813,17 +878,23 @@ impl Session {
     }
 
     async fn revert_ui_draft(&mut self, project_id: &str, rev: u32) {
-        let Some(draft_dir) = self.ui_draft.draft_dir.clone() else {
+        let Some(draft_dir) = self.ui_draft.draft_dir_for(project_id) else {
             return;
         };
-        if let Err(err) = revert_draft_revision(&draft_dir, rev) {
+        let dir = draft_dir.clone();
+        let reverted = tokio::task::spawn_blocking(move || revert_draft_revision(&dir, rev))
+            .await
+            .map_err(|err| std::io::Error::other(err.to_string()))
+            .and_then(|result| result);
+        if let Err(err) = reverted {
             self.emit_notice("ui_draft", false, &format!("Revert failed: {err}"))
                 .await;
             return;
         }
-        if let Some(host) = self.ui_draft.host.as_ref() {
-            let _ = refresh_translator(&draft_dir, &host.content);
-        }
+        // The watcher will see the files this revert just rewrote; those
+        // echoes must not be recorded as a new revision.
+        self.ui_draft.suppress_watch_until_ms = now_ms() as i64 + 3_000;
+        self.refresh_translator_off_actor(&draft_dir).await;
         if let Some(info) = self.ui_draft.active.as_mut() {
             if info.project_id == project_id {
                 info.current_rev = rev;
@@ -843,12 +914,23 @@ impl Session {
                 .await;
             return;
         };
-        let Some(draft_dir) = self.ui_draft.draft_dir.clone() else {
-            self.emit_notice("ui_draft", false, "No active draft to apply.")
-                .await;
+        // Apply only this project's own draft: never another project's.
+        let Some(draft_dir) = self.ui_draft.draft_dir_for(project_id) else {
+            self.emit_notice(
+                "ui_draft",
+                false,
+                "No active draft for this project to apply.",
+            )
+            .await;
             return;
         };
-        match apply_draft_to_project(&draft_dir, &project_dir) {
+        let applied = tokio::task::spawn_blocking(move || {
+            apply_draft_to_project(&draft_dir, &project_dir)
+        })
+        .await
+        .map_err(|err| std::io::Error::other(err.to_string()))
+        .and_then(|result| result);
+        match applied {
             Ok(report) if !report.conflict_files.is_empty() => {
                 self.emit_notice(
                     "ui_draft",
@@ -896,19 +978,37 @@ impl Session {
     }
 
     async fn discard_ui_draft(&mut self, project_id: &str) {
-        let draft_pkg = self
-            .ui_draft
-            .draft_dir
-            .as_deref()
-            .and_then(detect_draft_package);
-        self.ui_draft.stop_runtime();
-        if let Some(draft_dir) = self.ui_draft.draft_dir.take() {
-            let _ = discard_draft(&draft_dir);
-        }
+        // Discard only this project's draft folder. A different project's
+        // active draft keeps running untouched.
+        let active_here = self.ui_draft.draft_dir_for(project_id).is_some();
+        let target_dir = if active_here {
+            self.ui_draft.stop_runtime();
+            self.ui_draft.draft_dir.take()
+        } else {
+            let Some((project_root, _)) = self.resolve_project_dir(project_id).await else {
+                self.emit_notice("ui_draft", false, "Project not found.")
+                    .await;
+                return;
+            };
+            draft_root(&self.shared.workspace_root(), &project_root).ok()
+        };
+        let draft_pkg = match target_dir {
+            Some(dir) => tokio::task::spawn_blocking(move || {
+                let pkg = detect_draft_package(&dir);
+                let _ = discard_draft(&dir);
+                pkg
+            })
+            .await
+            .ok()
+            .flatten(),
+            None => None,
+        };
         let prev = self.ui_draft.detected.get(project_id).cloned();
-        self.ui_draft.active = None;
-        self.ui_draft.project_root = None;
-        self.ui_draft.revisions.clear();
+        if active_here {
+            self.ui_draft.active = None;
+            self.ui_draft.project_root = None;
+            self.ui_draft.revisions.clear();
+        }
         self.conv(ConvCmd::DeleteUiDraft {
             project_id: project_id.to_owned(),
         });
@@ -949,21 +1049,46 @@ impl Session {
         }
     }
 
-    async fn load_and_emit_revisions(&self, project_id: &str) {
+    async fn fetch_revisions(&self, project_id: &str) -> Vec<UiDraftRevision> {
         let (reply, rx) = oneshot::channel();
         self.conv(ConvCmd::LoadUiDraftRevisions {
             project_id: project_id.to_owned(),
             reply,
         });
-        if let Ok(Ok(revisions)) = rx.await {
-            if !revisions.is_empty() {
-                self.emit(DaemonBody::UiDraftRevisions {
-                    project_id: project_id.to_owned(),
-                    revisions,
-                })
-                .await;
-            }
+        match rx.await {
+            Ok(Ok(revisions)) => revisions,
+            _ => Vec::new(),
         }
+    }
+
+    async fn load_and_emit_revisions(&self, project_id: &str) {
+        let revisions = self.fetch_revisions(project_id).await;
+        if !revisions.is_empty() {
+            self.emit(DaemonBody::UiDraftRevisions {
+                project_id: project_id.to_owned(),
+                revisions,
+            })
+            .await;
+        }
+    }
+
+    /// Re-run the Kotlin translator on a blocking thread (it walks and reads
+    /// the draft tree) and publish into the preview host.
+    async fn refresh_translator_off_actor(&self, draft_dir: &Path) {
+        let Some(host) = self.ui_draft.host.as_ref() else {
+            return;
+        };
+        let content = host.content.clone();
+        let dir = draft_dir.to_path_buf();
+        let _ = tokio::task::spawn_blocking(move || refresh_translator(&dir, &content)).await;
+    }
+
+    /// `is_mesa_self_project` reads manifests: keep it off the actor.
+    async fn is_self_project_off_actor(&self, project_dir: &Path) -> bool {
+        let dir = project_dir.to_path_buf();
+        tokio::task::spawn_blocking(move || is_mesa_self_project(&dir))
+            .await
+            .unwrap_or(false)
     }
 
     fn persist_draft_status_file(&self, draft_dir: &Path, info: &UiDraftInfo) {
