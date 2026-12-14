@@ -138,7 +138,9 @@ pub fn long_press_command(
     duration_ms: Option<u32>,
     display_id: Option<u32>,
 ) -> String {
-    let duration = duration_ms.unwrap_or(DEFAULT_LONG_PRESS_MS).clamp(300, 5_000);
+    let duration = duration_ms
+        .unwrap_or(DEFAULT_LONG_PRESS_MS)
+        .clamp(300, 5_000);
     swipe_command(x, y, x, y, Some(duration), display_id)
 }
 

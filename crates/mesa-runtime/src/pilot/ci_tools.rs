@@ -869,7 +869,9 @@ fn watch_target_from_args(
     let run_id = opt_str(args, "run_id");
     if let Some(id) = run_id.as_deref() {
         if !is_run_id(id) {
-            return Err(format!("invalid run_id '{id}': expected a numeric Actions run id"));
+            return Err(format!(
+                "invalid run_id '{id}': expected a numeric Actions run id"
+            ));
         }
     }
     let head_sha = match opt_str(args, "sha") {
