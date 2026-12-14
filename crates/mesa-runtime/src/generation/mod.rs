@@ -8,9 +8,13 @@
 //! API tool loop: stream one response, execute any calls in the guest,
 //! append the results and repeat until the model stops calling tools, the
 //! user taps Stop, a fatal error occurs, or the runaway guard pauses the
-//! turn. A reply cut off by the output-token limit (`max_tokens`/`length`)
-//! auto-continues seamlessly up to the request's auto-continue budget, then
-//! pauses with the Continue chip. HTTP 400 recovery never silently strips
+//! turn. Chat turns also pause once the configured tool-turn cap is spent
+//! (the Continue chip); unattended turns (Orchestrator stages, Table seats)
+//! have no chip to tap, so they run to a much higher ceiling and fail loudly
+//! instead of stopping silently with nothing written. A reply cut off by the
+//! output-token limit (`max_tokens`/`length`) auto-continues seamlessly up to
+//! the request's auto-continue budget, then pauses with the Continue chip.
+//! HTTP 400 recovery never silently strips
 //! tools: a thinking+tools clash retries with tools intact (thinking
 //! dropped and noted), and a genuine tool-schema rejection retries only
 //! with a visible in-turn banner naming the exact provider error.
@@ -98,6 +102,11 @@ pub struct GenerationJob {
     /// managed `llama-server` is healthy before the first stream and
     /// refreshes its idle timer.
     pub local_llm: Option<LocalLlmEnsure>,
+    /// True for Orchestrator stages and Table seats. Those have no chat
+    /// bubble to tap Continue on, so the tool-loop cap must not silently
+    /// end them: the loop keeps going (the runaway guard still bounds a
+    /// stuck model) instead of pausing into a dead end.
+    pub unattended: bool,
 }
 
 /// Maximum automatic continuations after a mid-stream network drop.
@@ -105,6 +114,19 @@ const MAX_MID_STREAM_RECOVERIES: usize = 2;
 
 /// Cooldown before reconnecting after a mid-stream network drop.
 const MID_STREAM_RECOVERY_DELAY: Duration = Duration::from_millis(1500);
+
+/// Output-token continuations an unattended turn may take on its own: the
+/// chat budget times eight, so a long section is not cut off at max_tokens
+/// with nobody there to tap Continue.
+const UNATTENDED_AUTO_CONTINUES: usize = 24;
+
+/// Hard ceiling for an unattended tool loop: ten times the chat cap, at
+/// least 1000 turns. A stuck section still terminates, but a real one is
+/// never cut off at the chat-sized budget (Orchestrator sections burned
+/// the 100-turn chat cap and ended with nothing written).
+pub fn unattended_turn_ceiling(max_tool_turns: usize) -> usize {
+    max_tool_turns.saturating_mul(10).max(1_000)
+}
 
 /// Non-terminal stream failures, mapped to a final status by [`run_generation`].
 #[derive(Debug)]
@@ -133,6 +155,7 @@ pub async fn run_generation(job: GenerationJob) {
         tool_workspace,
         pilot,
         local_llm,
+        unattended,
     } = job;
     // Local GGUF turns auto-start the managed `llama-server` first; a
     // startup failure finishes the turn with a readable error instead of a
@@ -151,6 +174,7 @@ pub async fn run_generation(job: GenerationJob) {
                 &events,
                 tool_workspace.as_ref(),
                 pilot.as_ref(),
+                unattended,
             )
             .await
         }
@@ -240,6 +264,7 @@ async fn stream(
     events: &mpsc::UnboundedSender<GenEvent>,
     tool_workspace: Option<&ToolWorkspace>,
     pilot: Option<&Arc<PilotService>>,
+    unattended: bool,
 ) -> Result<(), Failure> {
     let mut current = request.clone();
     let mut active_client = client.clone();
@@ -252,6 +277,19 @@ async fn stream(
     // forever on a stuck model.
     let mut tool_turns = 0usize;
     let max_tool_turns = current.quota.max_tool_turns as usize;
+    // Chat pauses at the configured cap (Continue chip). Unattended runs
+    // have no chip, so they get the far higher ceiling and fail loudly if
+    // they ever reach it.
+    let turn_ceiling = if unattended {
+        unattended_turn_ceiling(max_tool_turns)
+    } else {
+        max_tool_turns
+    };
+    let auto_continue_limit = if unattended {
+        UNATTENDED_AUTO_CONTINUES
+    } else {
+        current.auto_continue_limit
+    };
     let mut guard = RunawayGuard::default();
     let mut prior_text_emitted = false;
     let mut prior_thinking_emitted = false;
@@ -321,7 +359,7 @@ async fn stream(
             !calls.is_empty(),
             collected.finish_reason.as_deref(),
             auto_continues,
-            current.auto_continue_limit,
+            auto_continue_limit,
         ) {
             LoopVerdict::Done => return Ok(()),
             LoopVerdict::AutoContinue => {
@@ -331,6 +369,11 @@ async fn stream(
                 continue;
             }
             LoopVerdict::PausedTruncated => {
+                if unattended {
+                    return Err(Failure::Error(
+                        "Output truncated at max tokens and nobody could continue it".to_owned(),
+                    ));
+                }
                 let note = "\n\n[Output truncated at max tokens — tap Continue to resume]";
                 emit_note(events, message_id, note.to_owned());
                 send_capped(events, message_id);
@@ -344,7 +387,12 @@ async fn stream(
         // Tool-loop cap: pause before spending another iteration once the
         // configured budget is exhausted. The Continue chip resumes the
         // same way as the runaway-guard pause.
-        if tool_turns >= max_tool_turns {
+        if tool_turns >= turn_ceiling {
+            if unattended {
+                return Err(Failure::Error(format!(
+                    "Tool loop stopped after {tool_turns} tool turns without finishing"
+                )));
+            }
             let note =
                 format!("\n\n[Tool loop paused after {max_tool_turns} tool turns — tap Continue]");
             emit_note(events, message_id, note);
@@ -363,6 +411,7 @@ async fn stream(
             token,
             events,
             &mut guard,
+            unattended,
         )
         .await
         {
@@ -421,6 +470,7 @@ async fn run_tool_step(
     token: &CancellationToken,
     events: &mpsc::UnboundedSender<GenEvent>,
     guard: &mut RunawayGuard,
+    unattended: bool,
 ) -> Option<Result<(), Failure>> {
     let events_tx = events.clone();
     let mid = message_id.to_owned();
@@ -446,6 +496,11 @@ async fn run_tool_step(
         &collected.thinking_blocks,
     );
     if guard.tripped() {
+        if unattended {
+            return Some(Err(Failure::Error(
+                "Tool loop stopped: repeated identical failing tool calls".to_owned(),
+            )));
+        }
         emit_note(
             events,
             message_id,
@@ -838,8 +893,9 @@ mod tests {
     use tokio_util::sync::CancellationToken;
 
     use super::{
-        append_mid_stream_recovery_turns, classify_pump_outcome, retry_turn, CollectedTurn,
-        CollectedUsage, Failure, PumpTurnError, RetryOutcome,
+        append_mid_stream_recovery_turns, classify_pump_outcome, retry_turn,
+        unattended_turn_ceiling, CollectedTurn, CollectedUsage, Failure, PumpTurnError,
+        RetryOutcome, UNATTENDED_AUTO_CONTINUES,
     };
     use crate::provider::{
         pump_sse, ChunkSource, PumpOutcome, SseEvent, StreamEvent, StreamParser,
@@ -1008,5 +1064,16 @@ mod tests {
         assert_eq!(usage.output_tokens, Some(50));
         assert_eq!(usage.cached_input_tokens, 40);
         assert_eq!(usage.thinking_tokens, 12);
+    }
+
+    #[test]
+    fn unattended_ceiling_is_far_above_the_chat_cap() {
+        // The chat default of 100 used to end every Orchestrator section.
+        assert_eq!(unattended_turn_ceiling(100), 1_000);
+        assert_eq!(unattended_turn_ceiling(250), 2_500);
+        assert_eq!(unattended_turn_ceiling(1), 1_000);
+        assert!(
+            UNATTENDED_AUTO_CONTINUES > crate::provider::tool_loop::DEFAULT_AUTO_CONTINUE_LIMIT
+        );
     }
 }

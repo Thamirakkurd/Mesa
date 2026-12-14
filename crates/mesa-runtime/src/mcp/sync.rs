@@ -137,11 +137,69 @@ pub fn sync_all(
             }
         }
     }
-    if let Some(active) = active_project {
-        let target = workspace.join(&active.root_path).join(".mcp.json");
-        report.add(sync_target(&target, &project, secrets)?, project.len());
+    let active_target =
+        active_project.map(|active| workspace.join(&active.root_path).join(".mcp.json"));
+    if let Some(target) = &active_target {
+        report.add(sync_target(target, &project, secrets)?, project.len());
     }
+    // Projects that are no longer active (closed, deleted, or switched)
+    // would otherwise keep their Mesa-managed entries - including resolved
+    // vault secrets - in `.mcp.json` on disk forever.
+    report.files_written +=
+        prune_inactive_project_configs(workspace, active_target.as_deref(), secrets)?;
     Ok(report)
+}
+
+/// Scrub Mesa-managed entries out of every project `.mcp.json` in the
+/// workspace except the active one. Only files with a Mesa sidecar are
+/// touched, and the user's own entries in them are kept.
+fn prune_inactive_project_configs(
+    workspace: &Path,
+    active_target: Option<&Path>,
+    secrets: &HashMap<String, String>,
+) -> Result<usize, String> {
+    let mut written = 0usize;
+    let mut stack: Vec<(PathBuf, usize)> = vec![(workspace.to_path_buf(), 0)];
+    while let Some((dir, depth)) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
+            if !meta.is_dir() {
+                continue;
+            }
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            // Hidden trees (`.mesa-drafts`, `.git`, ...) never hold projects.
+            if name.starts_with('.') {
+                continue;
+            }
+            let path = entry.path();
+            if path.join(MANAGED_FILE).exists() {
+                let target = path.join(".mcp.json");
+                if active_target != Some(target.as_path()) {
+                    // Only rewrite a file that is actually there: a project
+                    // whose `.mcp.json` was already deleted must not get an
+                    // empty one recreated just to be scrubbed.
+                    if target.exists() {
+                        let before = fs::read_to_string(&target).unwrap_or_default();
+                        sync_target(&target, &[], secrets)?;
+                        if fs::read_to_string(&target).unwrap_or_default() != before {
+                            written += 1;
+                        }
+                    }
+                    let _ = fs::remove_file(path.join(MANAGED_FILE));
+                }
+            }
+            if depth < 3 {
+                stack.push((path, depth + 1));
+            }
+        }
+    }
+    Ok(written)
 }
 
 /// Merge Mesa's servers into one JSON file, preserving everything else.
@@ -259,8 +317,20 @@ fn sync_dsh_yaml(
     Ok(1)
 }
 
+/// Whether `line` is the top-level `mcpServers:` key, in either the block
+/// form (`mcpServers:`) or an inline flow value (`mcpServers: {}`).
+fn is_mcp_key(line: &str) -> bool {
+    let trimmed = line.trim_end();
+    trimmed == "mcpServers:" || trimmed.starts_with("mcpServers: ")
+}
+
 /// Split a YAML document around its `mcpServers:` block, returning the
 /// lines before it, the unmanaged entry lines inside it, and the rest.
+///
+/// A second top-level `mcpServers:` key (left by an older sync, or an
+/// inline `mcpServers: {}` sitting above the block) is dropped from the
+/// suffix: appending another `mcpServers:` below it would produce a
+/// duplicate YAML key.
 fn yaml_mcp_parts(
     existing: &str,
     drop_names: &BTreeSet<String>,
@@ -269,17 +339,39 @@ fn yaml_mcp_parts(
     fn owned_lines(slice: &[&str]) -> Vec<String> {
         slice.iter().map(|line| (*line).to_owned()).collect()
     }
+    // Prefer the block form when both exist: an inline `mcpServers: {}`
+    // left above the real block must not hide the user's entries.
     let Some(start) = lines
         .iter()
         .position(|line| line.trim_end() == "mcpServers:")
+        .or_else(|| lines.iter().position(|line| is_mcp_key(line)))
     else {
         return (owned_lines(&lines), Vec::new(), Vec::new());
     };
-    let mut end = lines.len();
-    for (index, line) in lines.iter().enumerate().skip(start + 1) {
-        if !line.trim().is_empty() && !line.starts_with(' ') && !line.starts_with('\t') {
-            end = index;
-            break;
+    // An inline flow value owns no indented lines below it; a block header
+    // owns everything up to the next top-level key.
+    let block_form = lines[start].trim_end() == "mcpServers:";
+    let mut end = if block_form { lines.len() } else { start + 1 };
+    if block_form {
+        for (index, line) in lines.iter().enumerate().skip(start + 1) {
+            if !line.trim().is_empty() && !line.starts_with(' ') && !line.starts_with('\t') {
+                end = index;
+                break;
+            }
+        }
+    }
+    // Any other top-level `mcpServers:` line before the chosen block (an
+    // inline `mcpServers: {}`, or a stale duplicate) is dropped so the
+    // rewritten document has exactly one key of that name.
+    let mut prefix: Vec<String> = lines[..start]
+        .iter()
+        .filter(|line| !is_mcp_key(line))
+        .map(|line| (*line).to_owned())
+        .collect();
+    // Drop the blank line a removed duplicate left behind.
+    if lines[..start].last().is_some_and(|line| is_mcp_key(line)) {
+        while prefix.last().is_some_and(|line| line.trim().is_empty()) {
+            prefix.pop();
         }
     }
     let entry_indent = lines[start + 1..end]
@@ -313,11 +405,21 @@ fn yaml_mcp_parts(
     if !chunk.is_empty() && !drop_names.contains(&chunk_name) {
         kept.extend(chunk.iter().map(|l| (*l).to_owned()));
     }
-    (
-        owned_lines(&lines[..start]),
-        kept,
-        owned_lines(&lines[end..]),
-    )
+    // Keep the rest of the document, minus any later top-level
+    // `mcpServers:` block: two keys of the same name is not valid YAML.
+    let mut suffix: Vec<String> = Vec::new();
+    let mut skipping = false;
+    for line in &lines[end..] {
+        let top_level =
+            !line.trim().is_empty() && !line.starts_with(' ') && !line.starts_with('\t');
+        if top_level {
+            skipping = is_mcp_key(line);
+        }
+        if !skipping {
+            suffix.push((*line).to_owned());
+        }
+    }
+    (prefix, kept, suffix)
 }
 
 /// Write `<path>.tmp`, flush it, then rename over the target (text body).
@@ -681,6 +783,50 @@ mod tests {
     }
 
     #[test]
+    fn inactive_project_configs_are_scrubbed_on_sync() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let (rootfs, workspace) = roots(temp.path());
+        fs::create_dir_all(workspace.join("mesa")).expect("workspace");
+        fs::create_dir_all(workspace.join("old")).expect("old project");
+        let servers = vec![stdio_server("mesa-project", Some("proj-1"))];
+        let secrets = collect_secrets(&servers, |slot| {
+            (slot == "mcp_secret:fs_token").then(|| "resolved-token".to_owned())
+        });
+        // First sync with `mesa` active writes its project entry.
+        sync_all(&rootfs, &workspace, Some(&project()), &servers, &secrets).expect("first sync");
+        let old_file = workspace.join("old/.mcp.json");
+        fs::write(
+            &old_file,
+            r#"{"mcpServers":{"user":{"command":"/usr/bin/user"},"mesa-project":{"command":"/usr/bin/node","env":{"API_TOKEN":"resolved-token"}}}}"#,
+        )
+        .expect("seed old");
+        fs::write(
+            workspace.join("old").join(".mesa_managed_mcp.json"),
+            r#"{"servers":["mesa-project"]}"#,
+        )
+        .expect("seed sidecar");
+
+        // Now `me` is active and `old` is not: its Mesa entry and the
+        // resolved secret must disappear while the user's own entry stays.
+        let me = ProjectSummary {
+            id: "proj-2".to_owned(),
+            name: "Me".to_owned(),
+            root_path: "me".to_owned(),
+            ..project()
+        };
+        sync_all(&rootfs, &workspace, Some(&me), &servers, &secrets).expect("second sync");
+        let scrubbed = read(&old_file);
+        assert!(scrubbed["mcpServers"].get("mesa-project").is_none());
+        assert_eq!(scrubbed["mcpServers"]["user"]["command"], "/usr/bin/user");
+        let raw = fs::read_to_string(&old_file).expect("old file");
+        assert!(!raw.contains("resolved-token"));
+        assert!(!workspace
+            .join("old")
+            .join(".mesa_managed_mcp.json")
+            .exists());
+    }
+
+    #[test]
     fn dsh_yaml_settings_are_preserved_when_not_json() {
         let temp = tempfile::tempdir().expect("tempdir");
         let (rootfs, workspace) = roots(temp.path());
@@ -700,6 +846,32 @@ mod tests {
         assert!(merged.contains("mcpServers:"), "{merged}");
         assert!(merged.contains("mesa-pilot"), "{merged}");
         assert!(read(&rootfs.join("root/.claude.json"))["mcpServers"]["mesa-pilot"].is_object());
+    }
+
+    #[test]
+    fn dsh_yaml_replaces_a_duplicate_mcp_servers_key() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let (rootfs, workspace) = roots(temp.path());
+        fs::create_dir_all(workspace.join("mesa")).expect("workspace");
+        let dsh_path = rootfs.join("root/.dsh/settings.yaml");
+        fs::create_dir_all(dsh_path.parent().expect("parent")).expect("dsh dir");
+        // A stale inline key above the real block: appending our own
+        // `mcpServers:` would leave two keys of the same name.
+        fs::write(
+            &dsh_path,
+            "model: deepseek-v4-pro\nmcpServers: {}\nother: 1\nmcpServers:\n  keep:\n    command: /usr/bin/keep\n",
+        )
+        .expect("seed yaml");
+        let servers = vec![stdio_server("mesa-global", None)];
+        let secrets = collect_secrets(&servers, |slot| {
+            (slot == "mcp_secret:fs_token").then(|| "resolved-token".to_owned())
+        });
+        sync_all(&rootfs, &workspace, None, &servers, &secrets).expect("sync");
+        let merged = fs::read_to_string(&dsh_path).expect("dsh file");
+        assert_eq!(merged.matches("mcpServers:").count(), 1, "{merged}");
+        assert!(merged.contains("mesa-global"));
+        assert!(merged.contains("keep:"));
+        assert!(merged.contains("other: 1"));
     }
 
     #[test]

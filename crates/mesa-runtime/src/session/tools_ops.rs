@@ -70,6 +70,10 @@ impl Session {
         self.dev_tools = tools;
         self.emit(DaemonBody::DevToolsUpdated(self.dev_tools.clone()))
             .await;
+        // `whisper-cli` may have been installed by hand in the guest since
+        // the last probe; the Whisper voice toggle only appears once the
+        // detection says it is there.
+        self.refresh_whisper_detection();
     }
 
     /// Apply a detached install result on the actor thread.
@@ -78,6 +82,7 @@ impl Session {
             self.emit_notice("devtools", true, format!("{id} installed or updated"))
                 .await;
             self.refresh_dev_tools().await;
+            self.refresh_whisper_detection();
         } else {
             self.emit_notice("devtools", false, format!("{id} install failed"))
                 .await;

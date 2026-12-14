@@ -696,14 +696,27 @@ pub(crate) fn detect_draft_package(draft_dir: &Path) -> Option<String> {
             continue;
         };
         for line in text.lines() {
-            if line.contains("applicationId") {
-                if let Some(id) = extract_quoted(line) {
-                    return Some(format!("{id}.mesadraft"));
-                }
+            // Comments (`// applicationId = "old"`), suffixes
+            // (`applicationIdSuffix = ".debug"`) and concatenations
+            // (`applicationId = base + ".x"`) are not the package id; a wrong
+            // guess made uninstall target another app.
+            let code = line.split("//").next().unwrap_or_default().trim();
+            let code = code.strip_prefix("* ").unwrap_or(code);
+            if code.starts_with('/') || code.starts_with('*') {
+                continue;
             }
-            if namespace_fallback.is_none() && line.contains("namespace") {
-                if let Some(id) = extract_quoted(line) {
-                    namespace_fallback = Some(format!("{id}.mesadraft"));
+            if let Some((key, value)) = code.split_once('=') {
+                let key = key.trim();
+                let quoted = extract_quoted(value);
+                if key == "applicationId" {
+                    if let Some(id) = quoted.filter(|id| !id.contains('+') && !id.contains('$')) {
+                        return Some(format!("{id}.mesadraft"));
+                    }
+                }
+                if namespace_fallback.is_none() && key == "namespace" {
+                    if let Some(id) = quoted.filter(|id| !id.contains('+') && !id.contains('$')) {
+                        namespace_fallback = Some(format!("{id}.mesadraft"));
+                    }
                 }
             }
         }

@@ -151,29 +151,43 @@ fn parse_rule(raw: &str, base: &str) -> Option<Rule> {
 pub fn glob_match(pattern: &str, text: &str) -> bool {
     let pattern: Vec<char> = pattern.chars().collect();
     let text: Vec<char> = text.chars().collect();
-    glob_at(&pattern, &text, 0, 0)
-}
-
-fn glob_at(pattern: &[char], text: &[char], pi: usize, ti: usize) -> bool {
-    if pi == pattern.len() {
-        return ti == text.len();
-    }
-    match pattern[pi] {
-        '*' => {
-            let mut end = ti;
-            loop {
-                if glob_at(pattern, text, pi + 1, end) {
-                    return true;
-                }
-                if end >= text.len() || text[end] == '/' {
-                    return false;
-                }
-                end += 1;
+    // Two-pointer wildcard match: linear in the text, so a pathological
+    // pattern like `a*a*a*…*b` cannot blow up exponentially the way the
+    // recursive matcher did. `*` and `?` still never cross `/`.
+    let (mut pi, mut ti) = (0usize, 0usize);
+    let mut star: Option<usize> = None;
+    let mut star_ti = 0usize;
+    while ti < text.len() {
+        match pattern.get(pi) {
+            Some('*') => {
+                star = Some(pi);
+                star_ti = ti;
+                pi += 1;
             }
+            Some('?') if text[ti] != '/' => {
+                pi += 1;
+                ti += 1;
+            }
+            Some(ch) if *ch == text[ti] => {
+                pi += 1;
+                ti += 1;
+            }
+            _ => match star {
+                // Backtrack to the last `*` and let it swallow one more
+                // character, unless that character is a path separator.
+                Some(star_pi) if text[star_ti] != '/' => {
+                    star_ti += 1;
+                    ti = star_ti;
+                    pi = star_pi + 1;
+                }
+                _ => return false,
+            },
         }
-        '?' => ti < text.len() && text[ti] != '/' && glob_at(pattern, text, pi + 1, ti + 1),
-        ch => ti < text.len() && text[ti] == ch && glob_at(pattern, text, pi + 1, ti + 1),
     }
+    while pattern.get(pi) == Some(&'*') {
+        pi += 1;
+    }
+    pi == pattern.len()
 }
 
 /// Anchored match: the pattern matches `path` or any parent prefix of it, so
@@ -262,5 +276,19 @@ mod tests {
         assert!(!glob_match("a?c", "ac"));
         assert!(!glob_match("a*c", "a/c"));
         assert!(!glob_match("a?c", "a/c"));
+    }
+
+    #[test]
+    fn pathological_glob_finishes_without_exponential_backtracking() {
+        // A recursive matcher takes 2^n steps on this; the two-pointer one
+        // is linear, so a 10-second timeout would have tripped long ago.
+        let pattern = format!("{}b", "a*".repeat(40));
+        let text = "a".repeat(400);
+        let started = std::time::Instant::now();
+        assert!(!glob_match(&pattern, &text));
+        assert!(started.elapsed() < std::time::Duration::from_secs(1));
+        // `*` still cannot cross a path separator.
+        assert!(!glob_match("a*z", "a/b/z"));
+        assert!(glob_match("a*z", "abz"));
     }
 }

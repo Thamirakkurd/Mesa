@@ -344,7 +344,12 @@ impl Session {
             subdir: String::new(),
         };
         let fetch = import::import_request(&target, pat);
-        let mut request = self.http_client().get(&fetch.url);
+        // GitHub's API rejects requests without a User-Agent (HTTP 403);
+        // reqwest sends none by default.
+        let mut request = self
+            .http_client()
+            .get(&fetch.url)
+            .header("user-agent", "Mesa-Android");
         if let Some(value) = &fetch.authorization {
             // Only a strictly validated api.github.com URL carries a token.
             request = request.header("authorization", value.as_str());

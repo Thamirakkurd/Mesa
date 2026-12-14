@@ -97,7 +97,13 @@ fn parse_run(value: &Value) -> Option<CiRun> {
     Some(CiRun {
         id,
         workflow,
-        failed: conclusion == "failure",
+        // GitHub reports a cancelled-in-the-queue or manually-blocked run as
+        // `startup_failure` / `action_required` / `timed_out`; all of them
+        // mean the commit did not pass.
+        failed: matches!(
+            conclusion.as_str(),
+            "failure" | "timed_out" | "startup_failure" | "action_required"
+        ),
         conclusion,
         branch,
         html_url,
@@ -397,6 +403,31 @@ mod tests {
         assert_eq!(runs[1].conclusion, "failure");
         assert!(runs[1].failed);
         assert_eq!(runs[1].created_at_ms, 1_704_164_645_123);
+    }
+
+    #[test]
+    fn non_success_terminals_count_as_failed() {
+        for (id, conclusion, expected) in [
+            (1, "failure", true),
+            (2, "timed_out", true),
+            (3, "startup_failure", true),
+            (4, "action_required", true),
+            (5, "success", false),
+            (6, "cancelled", false),
+            (7, "", false),
+        ] {
+            let json = format!(
+                concat!(
+                    r#"{{"workflow_runs":[{{"id":{id},"name":"CI","conclusion":"{conclusion}","#,
+                    r#""head_branch":"main","html_url":"https://x","#,
+                    r#""created_at":"2024-01-02T03:04:05Z"}}]}}"#
+                ),
+                id = id,
+                conclusion = conclusion
+            );
+            let runs = parse_runs(&json).expect("parses");
+            assert_eq!(runs[0].failed, expected, "{conclusion}");
+        }
     }
 
     #[test]

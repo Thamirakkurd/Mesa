@@ -101,19 +101,32 @@ fn asset_get(client: &Client, url: &str, pat: Option<&str>) -> RequestBuilder {
     request
 }
 
-/// Fetch the checksum manifest from a release asset URL.
+/// Byte cap for the checksum manifest: a few dozen asset lines.
+const MAX_SUMS_BYTES: usize = 256 * 1024;
+
+/// Fetch the checksum manifest from a release asset URL, capped at
+/// [`MAX_SUMS_BYTES`] so a hostile or mis-stated asset cannot exhaust
+/// memory while parsing.
 pub async fn fetch_sums(client: &Client, url: &str, pat: Option<&str>) -> Result<String, String> {
-    let response = asset_get(client, url, pat)
+    let mut response = asset_get(client, url, pat)
         .send()
         .await
         .map_err(|err| err.without_url().to_string())?;
     if !response.status().is_success() {
         return Err(format!("HTTP {}", response.status().as_u16()));
     }
-    response
-        .text()
+    let mut body = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
         .await
-        .map_err(|err| err.without_url().to_string())
+        .map_err(|err| err.without_url().to_string())?
+    {
+        if body.len() + chunk.len() > MAX_SUMS_BYTES {
+            return Err("SHA256SUMS.txt is larger than 256 KiB".to_owned());
+        }
+        body.extend_from_slice(&chunk);
+    }
+    String::from_utf8(body).map_err(|_| "SHA256SUMS.txt is not valid UTF-8".to_owned())
 }
 
 /// Look up the newest published release carrying this flavor's APK.

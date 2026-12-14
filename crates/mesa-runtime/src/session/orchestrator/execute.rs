@@ -464,7 +464,7 @@ impl Session {
                 let plan = self.section.runs.get(run_id).and_then(|run| {
                     run.sections
                         .iter()
-                        .find(|row| row.title.starts_with("Plan"))
+                        .find(|row| stage_of_title(&row.title) == pipeline::Stage::Plan)
                         .map(|row| row.output.clone())
                 });
                 pipeline::executor_prompt(&task_prompt, plan.as_deref())
@@ -994,6 +994,7 @@ impl Session {
             tool_workspace,
             pilot: None,
             local_llm,
+            unattended: true,
         };
         tokio::spawn(run_generation(generation));
     }

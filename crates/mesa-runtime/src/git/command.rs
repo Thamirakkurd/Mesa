@@ -219,16 +219,29 @@ pub fn run_git(
     } else {
         shorten(&error_detail(&clean).unwrap_or_else(|| clean.clone()))
     };
-    let text = match pat.filter(|value| !value.is_empty()) {
-        Some(token) => text.replace(token, "***"),
-        None => text,
-    };
+    let text = redact_secrets(text, pat);
     Ok(GitResult {
         op: op_name,
         ok,
         output: text,
         has_pat: pat.is_some_and(|value| !value.is_empty()),
     })
+}
+
+/// Redact a git result's message: the raw PAT and the base64 `AUTHORIZATION`
+/// header git puts in `http.extraHeader` must both disappear.
+fn redact_secrets(text: String, pat: Option<&str>) -> String {
+    match pat.filter(|value| !value.is_empty()) {
+        Some(token) => {
+            let mut text = text.replace(token, "***");
+            let header = basic_header(token);
+            if !header.is_empty() {
+                text = text.replace(&header, "***");
+            }
+            text
+        }
+        None => text,
+    }
 }
 
 #[cfg(test)]
@@ -238,8 +251,8 @@ mod tests {
     use mesa_proto::GitOp;
 
     use super::{
-        basic_header, git_argv, git_auth_env_value, repo_name_from_url, script_for, valid_tag_name,
-        ENSURE_GIT,
+        basic_header, git_argv, git_auth_env_value, redact_secrets, repo_name_from_url, script_for,
+        valid_tag_name, ENSURE_GIT,
     };
     use crate::util::shell::shell_quote;
 
@@ -330,6 +343,17 @@ mod tests {
         );
         assert_eq!(repo_name_from_url("git@github.com:owner/repo.git"), "repo");
         assert_eq!(repo_name_from_url(""), "repo");
+    }
+
+    #[test]
+    fn redaction_strips_both_the_pat_and_its_basic_header() {
+        let token = "ghp_SENTINELTOKEN123";
+        let header = basic_header(token);
+        let raw = format!("fatal: bad auth for {token} (header {header})");
+        let cleaned = redact_secrets(raw, Some(token));
+        assert!(!cleaned.contains(token), "{cleaned}");
+        assert!(!cleaned.contains(&header), "{cleaned}");
+        assert_eq!(redact_secrets("plain".to_owned(), None), "plain");
     }
 
     #[test]

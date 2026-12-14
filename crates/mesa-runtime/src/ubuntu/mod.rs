@@ -138,6 +138,16 @@ where
         0,
         "unpacking Ubuntu rootfs",
     ));
+    // A forced reinstall must actually re-extract: the extractor's own
+    // up-to-date check would otherwise return `false` and leave the old
+    // tree (and its marker) exactly as it was.
+    if force && rootfs_installed(&rootfs, &version) {
+        if let Err(err) = std::fs::remove_file(rootfs.join(ROOTFS_MARKER)) {
+            if err.kind() != std::io::ErrorKind::NotFound {
+                return Err(format!("cannot reset rootfs marker: {err}"));
+            }
+        }
+    }
     let extracted = tokio::task::spawn_blocking({
         let archive = archive.clone();
         let rootfs = rootfs.clone();

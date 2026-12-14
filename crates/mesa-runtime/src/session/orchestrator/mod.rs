@@ -291,20 +291,57 @@ fn stage_row(
     }
 }
 
-/// Stage of a sequential row, recovered from its title prefix.
+/// Stage of a sequential row, recovered from its title.
+///
+/// Only the deterministic stage titles count: `Plan`, `Review`, `Fix` and the
+/// numbered `Review 1` / `Fix 2` rounds. A work section the planner happened
+/// to title "Review auth" or "Fix login" is an Execute section, not a review
+/// or auto-fix round.
 fn stage_of_title(title: &str) -> pipeline::Stage {
-    if title.starts_with("Plan") {
-        pipeline::Stage::Plan
-    } else if title.starts_with("Review") {
-        pipeline::Stage::Review
-    } else if title.starts_with("Fix") {
-        pipeline::Stage::Fix
-    } else {
-        pipeline::Stage::Execute
+    let title = title.trim();
+    let (head, numbered) = match title.split_once(' ') {
+        Some((head, rest)) => {
+            let rest = rest.trim();
+            (
+                head,
+                !rest.is_empty() && rest.chars().all(|ch| ch.is_ascii_digit()),
+            )
+        }
+        None => (title, true),
+    };
+    if !numbered {
+        return pipeline::Stage::Execute;
+    }
+    match head {
+        "Plan" => pipeline::Stage::Plan,
+        "Review" => pipeline::Stage::Review,
+        "Fix" => pipeline::Stage::Fix,
+        _ => pipeline::Stage::Execute,
     }
 }
 
 /// Deterministic verification hint; no model call is involved.
 fn verify_hint(title: &str) -> String {
     format!("Confirm the changes for '{title}' build and pass their checks.")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::stage_of_title;
+    use crate::sectioned::pipeline::Stage;
+
+    #[test]
+    fn stage_titles_are_classified_only_when_deterministic() {
+        assert_eq!(stage_of_title("Plan"), Stage::Plan);
+        assert_eq!(stage_of_title("Review"), Stage::Review);
+        assert_eq!(stage_of_title("Review 2"), Stage::Review);
+        assert_eq!(stage_of_title("Fix 3"), Stage::Fix);
+        // A work section the planner titled like a stage is still Execute.
+        assert_eq!(stage_of_title("Review auth"), Stage::Execute);
+        assert_eq!(stage_of_title("Fix login"), Stage::Execute);
+        assert_eq!(stage_of_title("Plan the migration"), Stage::Execute);
+        assert_eq!(stage_of_title("Fix 12 bugs"), Stage::Execute);
+        assert_eq!(stage_of_title("Execute"), Stage::Execute);
+        assert_eq!(stage_of_title(""), Stage::Execute);
+    }
 }

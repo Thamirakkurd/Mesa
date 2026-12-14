@@ -297,7 +297,13 @@ impl LocalLlmService {
             state.last_used_ms = now_ms();
             state.stderr_tail.clear();
         }
-        wait_healthy(self).await?;
+        // A server that never answers the health probe must not be left
+        // running: the next start would spawn a second llama-server on the
+        // same port and leak the first one for the life of the app.
+        if let Err(err) = wait_healthy(self).await {
+            self.stop_child().await;
+            return Err(err);
+        }
         self.touch();
         Ok(())
     }

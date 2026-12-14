@@ -17,7 +17,7 @@ use mesa_core::now_ms;
 use mesa_proto::{normalize_voice_engine, ClientBody, DaemonBody, VOICE_ENGINE_WHISPER};
 use tokio::sync::oneshot;
 
-use super::tools_ops::guest_output;
+use super::tools_ops::{guest_output, guest_output_full};
 use super::{AuxEvent, Session};
 use crate::conv_writer::ConvCmd;
 use crate::devtools;
@@ -225,11 +225,16 @@ impl Session {
     }
 
     /// Host WAV path for one Whisper recording (app-private `voice/` dir).
+    /// Unique per recording via a monotonic counter as well as the clock:
+    /// two recordings inside the same millisecond must never share a file,
+    /// or the second one would append onto the first one's bytes.
     fn voice_wav_path(&self) -> PathBuf {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let seq = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.shared
             .data_dir()
             .join("voice")
-            .join(format!("voice-{}.wav", now_ms()))
+            .join(format!("voice-{}-{}.wav", now_ms(), seq))
     }
 
     /// Stage the host WAV at guest `/tmp/mesa-voice.wav` and transcribe it
@@ -276,15 +281,52 @@ async fn transcribe_recording(
         devtools::WHISPER_MODEL_PATH,
         devtools::WHISPER_GUEST_WAV_PATH,
     );
-    let raw = guest_output(launcher, &script, TRANSCRIBE_TIMEOUT, None).await;
-    let text = raw
-        .map(|bytes| String::from_utf8_lossy(&bytes).trim().to_owned())
-        .unwrap_or_default();
+    // Keep stderr: `whisper-cli` explains a failed run there (missing model,
+    // corrupt WAV, bad flag), and reporting "No speech recognized" for those
+    // sent the user hunting for a microphone problem that did not exist.
+    let run = guest_output_full(launcher, &script, TRANSCRIBE_TIMEOUT, None).await;
+    // The staged copy is scratch: drop it whether the run worked or not so
+    // the next recording never transcribes the old audio.
+    remove_guest_wav(launcher, data_dir);
+    let Some((stdout, stderr)) = run else {
+        return Err("Whisper did not finish in time".to_owned());
+    };
+    let text = String::from_utf8_lossy(&stdout).trim().to_owned();
     if text.is_empty() {
-        Err("No speech recognized".to_owned())
-    } else {
-        Ok(text)
+        let detail = String::from_utf8_lossy(&stderr).trim().to_owned();
+        return Err(if detail.is_empty() {
+            "No speech recognized".to_owned()
+        } else {
+            format!("Whisper could not transcribe: {}", first_line(&detail))
+        });
     }
+    Ok(text)
+}
+
+/// First non-empty line of a diagnostic, capped for a toast.
+fn first_line(text: &str) -> String {
+    let line = text
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or_default();
+    line.chars().take(200).collect()
+}
+
+/// Guest `/tmp` on the host (the rootfs's own `tmp` directory).
+fn guest_tmp_dir(launcher: &ShellLauncher, data_dir: &Path) -> PathBuf {
+    match launcher {
+        ShellLauncher::Proot { rootfs, .. } => rootfs.join("tmp"),
+        ShellLauncher::Direct { .. } => data_dir.join("ubuntu").join("tmp"),
+    }
+}
+
+/// Delete the staged guest copy of the recording, ignoring failures.
+fn remove_guest_wav(launcher: &ShellLauncher, data_dir: &Path) {
+    let Some(file_name) = Path::new(devtools::WHISPER_GUEST_WAV_PATH).file_name() else {
+        return;
+    };
+    let _ = std::fs::remove_file(guest_tmp_dir(launcher, data_dir).join(file_name));
 }
 
 /// Copy the host recording to `<rootfs>/tmp/mesa-voice.wav` (guest `/tmp`)
@@ -294,10 +336,7 @@ fn stage_guest_wav(launcher: &ShellLauncher, data_dir: &Path, host_wav: &Path) -
         .file_name()
         .unwrap_or_default()
         .to_owned();
-    let tmp_dir = match launcher {
-        ShellLauncher::Proot { rootfs, .. } => rootfs.join("tmp"),
-        ShellLauncher::Direct { .. } => data_dir.join("ubuntu").join("tmp"),
-    };
+    let tmp_dir = guest_tmp_dir(launcher, data_dir);
     if std::fs::create_dir_all(&tmp_dir).is_err() {
         return false;
     }

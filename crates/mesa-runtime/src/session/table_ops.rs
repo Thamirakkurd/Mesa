@@ -411,6 +411,7 @@ impl Session {
             tool_workspace,
             pilot: None,
             local_llm,
+            unattended: true,
         };
         tokio::spawn(run_generation(job));
         Ok(())

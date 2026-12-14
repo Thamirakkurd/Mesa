@@ -368,7 +368,24 @@ fn restore_skills(
 ) -> Result<Option<(u32, SkillsSwap)>, String> {
     let staged_skills = staging.join("skills");
     if !staged_skills.is_dir() {
-        return Ok(None);
+        // The archive has no skills: anything already on disk is stale and
+        // must go, or restore would silently keep skills from an older
+        // backup. Set it aside first so a later DB failure can roll back.
+        if fs::symlink_metadata(skills_root).is_err() {
+            return Ok(None);
+        }
+        let old = data_dir.join(format!("skills.pre-restore-{now}"));
+        if fs::symlink_metadata(&old).is_ok() {
+            return Err("skills rollback folder already exists".to_owned());
+        }
+        fs::rename(skills_root, &old).map_err(|err| format!("cannot set skills aside: {err}"))?;
+        return Ok(Some((
+            0,
+            SkillsSwap {
+                root: skills_root.to_path_buf(),
+                previous: Some(old),
+            },
+        )));
     }
     let mut count = 0u32;
     for entry in fs::read_dir(&staged_skills)
