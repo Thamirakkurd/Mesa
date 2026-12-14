@@ -1051,9 +1051,9 @@ mod tests {
     use mesa_proto::{HarnessId, MessageStatus, ThinkingLevel, AUTH_REQUIRED_PREFIX};
 
     use super::{
-        agy_args, classify, claude_args, claude_effort_value, describe_exit, dsh_args, exec_script,
-        failure_text, is_transient_harness_failure, mark_clean_exit_done, next_terminal,
-        push_effort, LineTerminal, Outcome, TAIL_LIMIT,
+        agy_args, cancel_pending, classify, claude_args, claude_effort_value, describe_exit,
+        dsh_args, exec_script, failure_text, is_transient_harness_failure, mark_clean_exit_done,
+        next_terminal, push_effort, LineTerminal, Outcome, TAIL_LIMIT,
     };
     use crate::harness::HarnessEvent;
 
