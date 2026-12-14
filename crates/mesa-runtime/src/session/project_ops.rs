@@ -570,10 +570,10 @@ impl Session {
                     }
                     match github::fetch_repos(&client, &token).await {
                         Ok((login, repos)) => {
-                            let _ = writer_tx.send(WriterCmd::Conv(ConvCmd::SetMeta {
+                            let _ = writer_tx.send(WriterCmd::Conv(Box::new(ConvCmd::SetMeta {
                                 key: "github_username".to_owned(),
                                 value: Some(login.clone()),
-                            }));
+                            })));
                             let _ = tx.send(AuxEvent::GitHubReposFetched {
                                 username: login,
                                 result: Ok(repos),

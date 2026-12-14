@@ -719,7 +719,7 @@ impl Session {
     /// Read app data from the writer, falling back to an empty snapshot.
     pub(super) async fn load_app_data(&self) -> Option<AppData> {
         let (reply, receiver) = oneshot::channel();
-        let cmd = WriterCmd::Conv(ConvCmd::LoadApp { reply });
+        let cmd = WriterCmd::Conv(Box::new(ConvCmd::LoadApp { reply }));
         if self.writer_tx.send(cmd).is_err() {
             log::error!("writer is unavailable for an app snapshot");
             return None;
@@ -736,7 +736,7 @@ impl Session {
 
     /// Queue one writer command, logging sender failure without payload data.
     pub(super) fn conv(&self, cmd: ConvCmd) {
-        if self.writer_tx.send(WriterCmd::Conv(cmd)).is_err() {
+        if self.writer_tx.send(WriterCmd::Conv(Box::new(cmd))).is_err() {
             log::error!("writer is unavailable for an app command");
         }
     }

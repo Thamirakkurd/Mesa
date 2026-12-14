@@ -28,7 +28,7 @@ pub enum WriterCmd {
     /// Persist one PPK observation immediately, without touching run deltas.
     ProcEvent(ProcEvent),
     /// Mutate or load Phase 1 conversation state on this same thread.
-    Conv(ConvCmd),
+    Conv(Box<ConvCmd>),
     /// Write a WAL-safe copy of the live database for backup export.
     VacuumTo {
         dest: PathBuf,
@@ -106,7 +106,7 @@ fn handle_command(store: &mut SqliteStore, db_path: &Path, cmd: WriterCmd) {
                 log::error!("writer proc event failed: {err}");
             }
         }
-        WriterCmd::Conv(cmd) => handle_conv(store, cmd),
+        WriterCmd::Conv(cmd) => handle_conv(store, *cmd),
         WriterCmd::VacuumTo { dest, reply } => {
             let result = vacuum_to(store, &dest);
             if reply.send(result).is_err() {

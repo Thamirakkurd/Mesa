@@ -117,7 +117,7 @@ enum Failure {
     /// Transient mid-stream drop after text was already emitted; handled
     /// in [`stream`] up to [`MAX_MID_STREAM_RECOVERIES`].
     MidStreamDrop {
-        partial: CollectedTurn,
+        partial: Box<CollectedTurn>,
         message: String,
     },
 }
@@ -308,21 +308,16 @@ async fn stream(
             }
             Err(other) => return Err(other),
         };
-        if !collected.text.is_empty() {
-            prior_text_emitted = true;
-        }
-        if collected.emitted_thinking {
-            prior_thinking_emitted = true;
-        }
+        prior_text_emitted |= !collected.text.is_empty();
+        prior_thinking_emitted |= collected.emitted_thinking;
         forward_usage(events, message_id, collected.usage);
         let calls = collected.tool_calls.clone();
-        let verdict = loop_verdict(
+        match loop_verdict(
             !calls.is_empty(),
             collected.finish_reason.as_deref(),
             auto_continues,
             current.auto_continue_limit,
-        );
-        match verdict {
+        ) {
             LoopVerdict::Done => return Ok(()),
             LoopVerdict::AutoContinue => {
                 append_continuation_turns(&mut current.turns, &collected);
@@ -331,11 +326,8 @@ async fn stream(
                 continue;
             }
             LoopVerdict::PausedTruncated => {
-                emit_note(
-                    events,
-                    message_id,
-                    "\n\n[Output truncated at max tokens — tap Continue to resume]".to_owned(),
-                );
+                let note = "\n\n[Output truncated at max tokens — tap Continue to resume]";
+                emit_note(events, message_id, note.to_owned());
                 send_capped(events, message_id);
                 return Ok(());
             }
@@ -658,7 +650,7 @@ enum RetryOutcome {
     Fatal(Failure),
     Transient(String),
     MidStreamDrop {
-        partial: CollectedTurn,
+        partial: Box<CollectedTurn>,
         message: String,
     },
 }
@@ -681,7 +673,7 @@ enum PumpTurnError {
     Transient(String),
     /// Stream dropped after answer text was already emitted.
     MidStreamDrop {
-        partial: CollectedTurn,
+        partial: Box<CollectedTurn>,
         message: String,
     },
 }
@@ -782,7 +774,7 @@ fn classify_pump_outcome(
                     Err(PumpTurnError::Transient(text))
                 } else {
                     Err(PumpTurnError::MidStreamDrop {
-                        partial: collected,
+                        partial: Box::new(collected),
                         message: text,
                     })
                 }
