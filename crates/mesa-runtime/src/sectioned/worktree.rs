@@ -223,8 +223,12 @@ pub fn conclude_resolved_merge(
     branch: &str,
 ) -> Result<MergeOutcome, String> {
     validate_ref_name(branch)?;
-    ctx.run(repo_dir, None, &["rev-parse", "-q", "--verify", "MERGE_HEAD"])
-        .map_err(|_| "no merge in progress to conclude".to_owned())?;
+    ctx.run(
+        repo_dir,
+        None,
+        &["rev-parse", "-q", "--verify", "MERGE_HEAD"],
+    )
+    .map_err(|_| "no merge in progress to conclude".to_owned())?;
     let unmerged = unmerged_paths(ctx, repo_dir);
     for path in &unmerged {
         // A resolver may delete a file (modify/delete conflicts): nothing
@@ -386,7 +390,9 @@ mod tests {
 
     #[test]
     fn conflict_marker_scan_needs_an_open_and_close() {
-        assert!(has_conflict_markers(b"a\n<<<<<<< HEAD\nx\n=======\ny\n>>>>>>> br\n"));
+        assert!(has_conflict_markers(
+            b"a\n<<<<<<< HEAD\nx\n=======\ny\n>>>>>>> br\n"
+        ));
         assert!(!has_conflict_markers(b"Title\n=======\nbody\n"));
         assert!(!has_conflict_markers(b"<<<<<<< unterminated\n"));
         assert!(!has_conflict_markers(&[0xff, 0x00, b'\n', 0xfe]));

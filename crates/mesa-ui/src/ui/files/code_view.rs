@@ -429,7 +429,12 @@ pub fn CodeView(app: Signal<AppModel>) -> Element {
     let lines: Rc<Vec<Vec<Tok>>> = if file.binary || editing {
         Rc::new(Vec::new())
     } else {
-        let key = format!("{}|{}|{}", file.rel, file.content_sha256, file.content.len());
+        let key = format!(
+            "{}|{}|{}",
+            file.rel,
+            file.content_sha256,
+            file.content.len()
+        );
         let cached = cache
             .borrow()
             .as_ref()

@@ -5,9 +5,8 @@ use serde_json::{json, Value};
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    confine_path, execute_builtin, is_mutating_tool, push_bounded, run_command_async,
-    tool_schemas, Dialect, McpToolDef, ParsedToolCall, ToolSet, ToolWorkspace,
-    RUN_TAIL_KEEP_BYTES,
+    confine_path, execute_builtin, is_mutating_tool, push_bounded, run_command_async, tool_schemas,
+    Dialect, McpToolDef, ParsedToolCall, ToolSet, ToolWorkspace, RUN_TAIL_KEEP_BYTES,
 };
 use crate::shell::ShellLauncher;
 
@@ -657,7 +656,11 @@ async fn async_run_command_returns_output_and_exit_codes() {
 #[test]
 fn push_bounded_keeps_the_head_and_a_rolling_tail() {
     let mut held = Vec::new();
-    for chunk in [vec![b'a'; 10], vec![b'b'; 10], vec![b'c'; RUN_TAIL_KEEP_BYTES]] {
+    for chunk in [
+        vec![b'a'; 10],
+        vec![b'b'; 10],
+        vec![b'c'; RUN_TAIL_KEEP_BYTES],
+    ] {
         push_bounded(&mut held, &chunk, 16);
     }
     push_bounded(&mut held, b"@@MESA_EXIT 4\n", 16);

@@ -21,8 +21,8 @@ use crate::ui_draft::runner::{
 use crate::ui_draft::translator::refresh_translator;
 use crate::ui_draft::watcher::spawn_watcher;
 use crate::ui_draft::workspace::{
-    apply_draft_to_project, commit_draft_revision, discard_draft, draft_root,
-    latest_snapshot_rev, prepare_draft, revert_draft_revision, write_draft_status,
+    apply_draft_to_project, commit_draft_revision, discard_draft, draft_root, latest_snapshot_rev,
+    prepare_draft, revert_draft_revision, write_draft_status,
 };
 use crate::ui_draft::DraftStatusSnapshot;
 
@@ -211,7 +211,10 @@ impl Session {
         };
         let scan_dir = project_dir.clone();
         let scanned = tokio::task::spawn_blocking(move || {
-            (is_mesa_self_project(&scan_dir), collect_detection_files(&scan_dir))
+            (
+                is_mesa_self_project(&scan_dir),
+                collect_detection_files(&scan_dir),
+            )
         })
         .await;
         let Ok((is_self, files)) = scanned else {
@@ -350,8 +353,7 @@ impl Session {
         ) {
             let content = host.content.clone();
             let dir = draft_dir.clone();
-            let _ =
-                tokio::task::spawn_blocking(move || refresh_translator(&dir, &content)).await;
+            let _ = tokio::task::spawn_blocking(move || refresh_translator(&dir, &content)).await;
         }
         self.start_watcher_for(project_id, draft_dir.clone(), framework);
         if framework == UiFramework::Dioxus {
@@ -924,12 +926,11 @@ impl Session {
             .await;
             return;
         };
-        let applied = tokio::task::spawn_blocking(move || {
-            apply_draft_to_project(&draft_dir, &project_dir)
-        })
-        .await
-        .map_err(|err| std::io::Error::other(err.to_string()))
-        .and_then(|result| result);
+        let applied =
+            tokio::task::spawn_blocking(move || apply_draft_to_project(&draft_dir, &project_dir))
+                .await
+                .map_err(|err| std::io::Error::other(err.to_string()))
+                .and_then(|result| result);
         match applied {
             Ok(report) if !report.conflict_files.is_empty() => {
                 self.emit_notice(

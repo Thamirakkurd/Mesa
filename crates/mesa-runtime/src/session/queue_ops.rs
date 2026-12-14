@@ -341,7 +341,11 @@ mod tests {
 
     #[test]
     fn a_second_steer_merges_into_the_pending_one_in_order() {
-        let first = turn("q-1", &format!("{STEER_PREFIX}first"), vec![attachment("a1")]);
+        let first = turn(
+            "q-1",
+            &format!("{STEER_PREFIX}first"),
+            vec![attachment("a1")],
+        );
         let second = turn("q-2", "second", vec![attachment("a2"), attachment("a3")]);
         let merged = merge_steer(first, second);
         assert_eq!(merged.id, "q-1");

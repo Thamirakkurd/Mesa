@@ -623,7 +623,13 @@ mod tests {
 
     #[test]
     fn extra_env_rejects_loader_keys_and_never_overrides_launcher_keys() {
-        for key in ["LD_PRELOAD", "LD_AUDIT", "PROOT_LOADER", "PROOT_TMP_DIR", "PROOT_FOO"] {
+        for key in [
+            "LD_PRELOAD",
+            "LD_AUDIT",
+            "PROOT_LOADER",
+            "PROOT_TMP_DIR",
+            "PROOT_FOO",
+        ] {
             let mut opts = options(false);
             opts.extra_env = vec![(key.to_owned(), "/tmp/evil.so".to_owned())];
             let err = build_exec_plan(&proot(), &opts).expect_err("must reject");

@@ -69,7 +69,9 @@ fn model_max_output(model: &str) -> u32 {
 /// Keep a thinking budget strictly below the model's output ceiling, leaving
 /// room for the visible answer.
 fn clamp_budget(budget: u32, max_output: u32) -> u32 {
-    budget.min(max_output.saturating_sub(HEADROOM / 2)).max(1024)
+    budget
+        .min(max_output.saturating_sub(HEADROOM / 2))
+        .max(1024)
 }
 
 /// `max_tokens` for a request: the *gated* thinking budget (`None` when

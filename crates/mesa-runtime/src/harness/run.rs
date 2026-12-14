@@ -288,7 +288,11 @@ pub async fn run(mut run: HarnessRun) {
         if let Some(ref session_id) = outcome.cli_session_id {
             run.resume = Some(session_id.clone());
         }
-        if run.resume.as_deref().is_some_and(|id| !id.trim().is_empty()) {
+        if run
+            .resume
+            .as_deref()
+            .is_some_and(|id| !id.trim().is_empty())
+        {
             // The resumed session already has the request; never resend it.
             RESUME_PROMPT.clone_into(&mut run.prompt);
         }
@@ -776,11 +780,7 @@ fn write_control(writer: Option<&StdinWriter>, frame: &serde_json::Value) {
 /// write the exact reply frame. Plan/read-only `ExitPlanMode` is denied
 /// here without ever prompting. Cancellation of the turn token resolves
 /// as a deny so the pump loop can unwind through its Stop branch.
-async fn handle_can_use_tool(
-    run: &HarnessRun,
-    writer: Option<&StdinWriter>,
-    pending: PendingTool,
-) {
+async fn handle_can_use_tool(run: &HarnessRun, writer: Option<&StdinWriter>, pending: PendingTool) {
     if run.plan_mode && pending.tool_name == "ExitPlanMode" {
         write_control(
             writer,
@@ -1366,9 +1366,18 @@ mod tests {
     #[test]
     fn terminated_marker_needs_a_word_boundary() {
         let mut outcome = Outcome::default();
-        assert!(is_transient_harness_failure(&outcome, "connection terminated"));
-        assert!(is_transient_harness_failure(&outcome, "Process Terminated."));
-        assert!(!is_transient_harness_failure(&outcome, "SyntaxError: unterminated string"));
+        assert!(is_transient_harness_failure(
+            &outcome,
+            "connection terminated"
+        ));
+        assert!(is_transient_harness_failure(
+            &outcome,
+            "Process Terminated."
+        ));
+        assert!(!is_transient_harness_failure(
+            &outcome,
+            "SyntaxError: unterminated string"
+        ));
         outcome.error = Some("unterminated JSON at line 3".to_owned());
         assert!(!is_transient_harness_failure(&outcome, ""));
     }

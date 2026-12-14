@@ -247,7 +247,10 @@ fn gitdir_from_dot_git_file(workspace: &Path, repo_dir: &Path) -> Option<PathBuf
         return Some(dot_git);
     }
     let text = fs::read_to_string(&dot_git).ok()?;
-    let target = text.lines().find_map(|line| line.strip_prefix("gitdir:"))?.trim();
+    let target = text
+        .lines()
+        .find_map(|line| line.strip_prefix("gitdir:"))?
+        .trim();
     if target.is_empty() {
         return None;
     }
@@ -695,7 +698,13 @@ mod tests {
         assert_eq!(stats.deletions, 1 + 2);
         assert_eq!(
             stats.file_paths,
-            ["src/main.rs", "new/name.rs", "logo.png", "new.bin", "last.txt"]
+            [
+                "src/main.rs",
+                "new/name.rs",
+                "logo.png",
+                "new.bin",
+                "last.txt"
+            ]
         );
     }
 

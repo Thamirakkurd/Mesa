@@ -166,7 +166,10 @@ async fn initialize_and_tools_list_expose_the_twenty_tools() {
         .find(|tool| tool["name"] == "ci_download_and_install_apk")
         .expect("ci_download_and_install_apk listed");
     let properties = &ci_install["inputSchema"]["properties"];
-    assert_eq!(properties["replace_on_signature_mismatch"]["type"], "boolean");
+    assert_eq!(
+        properties["replace_on_signature_mismatch"]["type"],
+        "boolean"
+    );
     assert_eq!(properties["package"]["type"], "string");
 }
 

@@ -319,7 +319,10 @@ mod tests {
         };
         select(&mut model, "anthropic", "claude-x");
         model.ensure_selection();
-        assert_eq!(model.selection.provider_id, mesa_proto::LOCAL_GGUF_PROVIDER_ID);
+        assert_eq!(
+            model.selection.provider_id,
+            mesa_proto::LOCAL_GGUF_PROVIDER_ID
+        );
         assert_eq!(model.selection.model_id, "local.gguf");
     }
 

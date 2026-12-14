@@ -261,7 +261,10 @@ mod tests {
         allow.remember(SessionRule::BashPrefix("git".to_owned()));
         assert!(!allow.allows(&prompt("Bash", "git status '\\'; rm -rf /'")));
         assert!(!allow.allows(&prompt("Bash", "git status '\\'; rm -rf /")));
-        assert_eq!(session_rule(&prompt("Bash", "git status '\\'; rm -rf /'")), None);
+        assert_eq!(
+            session_rule(&prompt("Bash", "git status '\\'; rm -rf /'")),
+            None
+        );
     }
 
     #[test]
@@ -269,7 +272,10 @@ mod tests {
         let mut allow = SessionAllowlist::default();
         allow.remember(SessionRule::BashPrefix("git".to_owned()));
         assert!(!allow.allows(&prompt("Bash", "git log \\\" && rm -rf /")));
-        assert_eq!(session_rule(&prompt("Bash", "git log \\\" && rm -rf /")), None);
+        assert_eq!(
+            session_rule(&prompt("Bash", "git log \\\" && rm -rf /")),
+            None
+        );
         // An escaped quote inside a real double-quoted string stays literal.
         assert!(allow.allows(&prompt("Bash", "git commit -m \"say \\\"hi\\\"\"")));
         assert!(!allow.allows(&prompt("Bash", "git commit -m \"x $(rm y)\"")));
@@ -278,7 +284,12 @@ mod tests {
 
     #[test]
     fn chained_commands_get_no_session_rule() {
-        for command in ["git status && rm x", "git log | cat", "git a; git b", "git a &"] {
+        for command in [
+            "git status && rm x",
+            "git log | cat",
+            "git a; git b",
+            "git a &",
+        ] {
             assert_eq!(session_rule(&prompt("Bash", command)), None, "{command}");
         }
     }

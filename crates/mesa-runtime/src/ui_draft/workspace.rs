@@ -161,7 +161,9 @@ pub fn record_harness_file(draft_dir: &Path, rel_path: &str) -> io::Result<()> {
     let mut manifest = load_harness_manifest(draft_dir);
     let norm = rel_path.replace('\\', "/");
     if let Ok(bytes) = fs::read(draft_dir.join(&norm)) {
-        manifest.fingerprints.insert(norm.clone(), fingerprint(&bytes));
+        manifest
+            .fingerprints
+            .insert(norm.clone(), fingerprint(&bytes));
     }
     if !manifest.files.iter().any(|f| f == &norm) {
         manifest.files.push(norm);
@@ -508,12 +510,20 @@ mod tests {
         fs::write(project.join("logo.bin"), [0u8, 1, 2, 3]).unwrap();
         prepare_draft(&project, &draft).unwrap();
         // Mesa injects into Cargo.toml: excluded from Apply.
-        fs::write(draft.join("Cargo.toml"), "[package]\n[features]\nweb = []\n").unwrap();
+        fs::write(
+            draft.join("Cargo.toml"),
+            "[package]\n[features]\nweb = []\n",
+        )
+        .unwrap();
         record_harness_file(&draft, "Cargo.toml").unwrap();
         let report = apply_draft_to_project(&draft, &project).unwrap();
         assert!(report.applied_files.is_empty());
         // A later user edit is no longer blacklisted.
-        fs::write(draft.join("Cargo.toml"), "[package]\n[features]\nweb = []\n# mine\n").unwrap();
+        fs::write(
+            draft.join("Cargo.toml"),
+            "[package]\n[features]\nweb = []\n# mine\n",
+        )
+        .unwrap();
         let report = apply_draft_to_project(&draft, &project).unwrap();
         assert_eq!(report.applied_files, vec!["Cargo.toml".to_owned()]);
         // Binary conflict: project untouched, draft bytes copied exactly.

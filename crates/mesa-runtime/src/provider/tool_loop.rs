@@ -269,9 +269,7 @@ pub async fn execute_tool_calls(
             // Stop was tapped between calls: every call still gets a result
             // (providers reject orphaned tool_use ids) but none is started.
             cancelled_result(call)
-        } else if call.name == "run_command"
-            && !set.mcp.iter().any(|tool| tool.name == call.name)
-        {
+        } else if call.name == "run_command" && !set.mcp.iter().any(|tool| tool.name == call.name) {
             // The guest command path races the token itself and kills its
             // process group, so it must not be dropped from the outside.
             execute_one(call, set, workspace, pilot, token).await
@@ -853,7 +851,9 @@ mod tests {
         )
         .await;
         assert_eq!(results.len(), 2);
-        assert!(results.iter().all(|r| r.is_error && r.content == "Cancelled by user"));
+        assert!(results
+            .iter()
+            .all(|r| r.is_error && r.content == "Cancelled by user"));
         assert_eq!(results[1].id, "c2");
     }
 

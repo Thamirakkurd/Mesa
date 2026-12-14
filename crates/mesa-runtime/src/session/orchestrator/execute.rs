@@ -1162,8 +1162,7 @@ impl Session {
             .map(|run| run.session_id.clone());
         // A cancelled AI resolver leaves its merge half-done in the checkout.
         if let Some((git, repo)) = self.section.git.get(run_id).cloned() {
-            let _ =
-                tokio::task::spawn_blocking(move || worktree::abort_merge(&git, &repo)).await;
+            let _ = tokio::task::spawn_blocking(move || worktree::abort_merge(&git, &repo)).await;
         }
         let kept = self.cleanup_run_worktrees(run_id, section_count).await;
         let report = self.change_report(run_id).await;
