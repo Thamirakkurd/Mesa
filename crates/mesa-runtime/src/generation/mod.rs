@@ -23,6 +23,7 @@ pub use workspace_ctx::{collect_workspace_context, render_workspace_block, Works
 
 use std::future::Future;
 use std::sync::Arc;
+use std::time::Duration;
 
 use mesa_core::{MessageRole, ThinkingLevel};
 use mesa_proto::{MessageStatus, ToolCallDelta};
@@ -99,6 +100,12 @@ pub struct GenerationJob {
     pub local_llm: Option<LocalLlmEnsure>,
 }
 
+/// Maximum automatic continuations after a mid-stream network drop.
+const MAX_MID_STREAM_RECOVERIES: usize = 2;
+
+/// Cooldown before reconnecting after a mid-stream network drop.
+const MID_STREAM_RECOVERY_DELAY: Duration = Duration::from_millis(1500);
+
 /// Non-terminal stream failures, mapped to a final status by [`run_generation`].
 #[derive(Debug)]
 enum Failure {
@@ -107,6 +114,12 @@ enum Failure {
     /// Structured HTTP failure kept for the HTTP 400 recovery ladder
     /// (drop thinking / bannered tools strip) in [`stream`].
     Http(http::HttpFailure),
+    /// Transient mid-stream drop after text was already emitted; handled
+    /// in [`stream`] up to [`MAX_MID_STREAM_RECOVERIES`].
+    MidStreamDrop {
+        partial: CollectedTurn,
+        message: String,
+    },
 }
 
 /// Pump one turn to completion, then always emit one terminal event.
@@ -150,6 +163,7 @@ pub async fn run_generation(job: GenerationJob) {
         Err(Failure::Cancelled) => (MessageStatus::Cancelled, None),
         Err(Failure::Error(text)) => (MessageStatus::Error, Some(text)),
         Err(Failure::Http(failure)) => (MessageStatus::Error, Some(failure.message)),
+        Err(Failure::MidStreamDrop { message, .. }) => (MessageStatus::Error, Some(message)),
     };
     let _ = events.send(GenEvent {
         message_id,
@@ -159,12 +173,14 @@ pub async fn run_generation(job: GenerationJob) {
 
 /// One provider response: its streamed text plus any completed tool calls,
 /// signed Anthropic thinking blocks, the stop reason, and usage totals.
+#[derive(Debug)]
 struct CollectedTurn {
     text: String,
     tool_calls: Vec<ParsedToolCall>,
     thinking_blocks: Vec<ThinkingBlock>,
     finish_reason: Option<String>,
     usage: CollectedUsage,
+    emitted_thinking: bool,
 }
 
 /// Token accounting for one streamed iteration. Parsers report a running
@@ -226,17 +242,35 @@ async fn stream(
     pilot: Option<&Arc<PilotService>>,
 ) -> Result<(), Failure> {
     let mut current = request.clone();
+    let mut active_client = client.clone();
     let mut dropped_thinking = false;
     let mut stripped_tools = false;
     let mut auto_continues = 0usize;
+    let mut mid_stream_recoveries = 0usize;
     let mut guard = RunawayGuard::default();
     let mut prior_text_emitted = false;
+    let mut prior_thinking_emitted = false;
+    let mut after_tool_iteration = false;
     let mut iteration = 0usize;
     loop {
         iteration += 1;
         compact_history(&mut current.turns, &current.quota);
-        let prefix = separator_for(iteration, prior_text_emitted);
-        let collected = match stream_turn(message_id, &current, client, token, events, prefix).await
+        let prefix = separator_for(if after_tool_iteration { 2 } else { 1 }, prior_text_emitted);
+        let thinking_prefix = if iteration >= 2 && prior_thinking_emitted {
+            "\n\n"
+        } else {
+            ""
+        };
+        let collected = match stream_turn(
+            message_id,
+            &current,
+            &mut active_client,
+            token,
+            events,
+            prefix,
+            thinking_prefix,
+        )
+        .await
         {
             Ok(collected) => collected,
             Err(Failure::Http(failure)) => {
@@ -255,10 +289,35 @@ async fn stream(
                     Err(message) => return Err(Failure::Error(message)),
                 }
             }
+            Err(Failure::MidStreamDrop { partial, message }) => {
+                if mid_stream_recoveries >= MAX_MID_STREAM_RECOVERIES {
+                    return Err(Failure::Error(message));
+                }
+                mid_stream_recoveries += 1;
+                if !partial.text.is_empty() {
+                    prior_text_emitted = true;
+                }
+                if partial.emitted_thinking {
+                    prior_thinking_emitted = true;
+                }
+                forward_usage(events, message_id, partial.usage);
+                append_mid_stream_recovery_turns(&mut current.turns, &partial);
+                after_tool_iteration = false;
+                active_client = http::build_client();
+                tokio::select! {
+                    biased;
+                    _ = token.cancelled() => return Err(Failure::Cancelled),
+                    _ = tokio::time::sleep(MID_STREAM_RECOVERY_DELAY) => {}
+                }
+                continue;
+            }
             Err(other) => return Err(other),
         };
         if !collected.text.is_empty() {
             prior_text_emitted = true;
+        }
+        if collected.emitted_thinking {
+            prior_thinking_emitted = true;
         }
         forward_usage(events, message_id, collected.usage);
         let calls = collected.tool_calls.clone();
@@ -273,6 +332,7 @@ async fn stream(
             LoopVerdict::AutoContinue => {
                 append_continuation_turns(&mut current.turns, &collected);
                 auto_continues += 1;
+                after_tool_iteration = false;
                 continue;
             }
             LoopVerdict::PausedTruncated => {
@@ -289,44 +349,78 @@ async fn stream(
         let Some(set) = current.tool_set.clone() else {
             return Ok(());
         };
-        let events_tx = events.clone();
-        let mid = message_id.to_owned();
-        let mut on_delta = |delta: ToolCallDelta| {
-            let _ = events_tx.send(GenEvent {
-                message_id: mid.clone(),
-                kind: GenEventKind::ToolCall(delta),
-            });
-        };
-        // Group boundary for the persisted trace: this iteration's text
-        // precedes its tool-call deltas (see `GenEventKind::IterationText`).
-        let _ = events.send(GenEvent {
-            message_id: message_id.to_owned(),
-            kind: GenEventKind::IterationText(collected.text.clone()),
-        });
-        let results =
-            execute_tool_calls(&calls, &set, tool_workspace, pilot, token, &mut on_delta).await;
-        guard.record(&calls, &results);
-        append_tool_turns(
+        if let Some(failure) = run_tool_step(
+            message_id,
             &mut current.turns,
-            &collected.text,
+            &collected,
             &calls,
-            &results,
-            &collected.thinking_blocks,
-        );
-        if guard.tripped() {
-            emit_note(
-                events,
-                message_id,
-                "\n\n[Tool loop paused: repeated identical failing tool calls — tap Continue]"
-                    .to_owned(),
-            );
-            send_capped(events, message_id);
-            return Ok(());
+            &set,
+            tool_workspace,
+            pilot,
+            token,
+            events,
+            &mut guard,
+        )
+        .await
+        {
+            return failure;
         }
-        if token.is_cancelled() {
-            return Err(Failure::Cancelled);
-        }
+        after_tool_iteration = true;
     }
+}
+
+/// Execute one iteration's tool calls, update history/guard, and pause or cancel if needed.
+#[allow(clippy::too_many_arguments)]
+async fn run_tool_step(
+    message_id: &str,
+    turns: &mut Vec<ChatTurn>,
+    collected: &CollectedTurn,
+    calls: &[ParsedToolCall],
+    set: &crate::provider::ToolSet,
+    tool_workspace: Option<&ToolWorkspace>,
+    pilot: Option<&Arc<PilotService>>,
+    token: &CancellationToken,
+    events: &mpsc::UnboundedSender<GenEvent>,
+    guard: &mut RunawayGuard,
+) -> Option<Result<(), Failure>> {
+    let events_tx = events.clone();
+    let mid = message_id.to_owned();
+    let mut on_delta = |delta: ToolCallDelta| {
+        let _ = events_tx.send(GenEvent {
+            message_id: mid.clone(),
+            kind: GenEventKind::ToolCall(delta),
+        });
+    };
+    // Group boundary for the persisted trace: this iteration's text
+    // precedes its tool-call deltas (see `GenEventKind::IterationText`).
+    let _ = events.send(GenEvent {
+        message_id: message_id.to_owned(),
+        kind: GenEventKind::IterationText(collected.text.clone()),
+    });
+    let results =
+        execute_tool_calls(calls, set, tool_workspace, pilot, token, &mut on_delta).await;
+    guard.record(calls, &results);
+    append_tool_turns(
+        turns,
+        &collected.text,
+        calls,
+        &results,
+        &collected.thinking_blocks,
+    );
+    if guard.tripped() {
+        emit_note(
+            events,
+            message_id,
+            "\n\n[Tool loop paused: repeated identical failing tool calls — tap Continue]"
+                .to_owned(),
+        );
+        send_capped(events, message_id);
+        return Some(Ok(()));
+    }
+    if token.is_cancelled() {
+        return Some(Err(Failure::Cancelled));
+    }
+    None
 }
 
 /// Apply one rung of the HTTP 400 recovery ladder to the live request.
@@ -427,14 +521,28 @@ fn append_continuation_turns(turns: &mut Vec<ChatTurn>, collected: &CollectedTur
     turns.push(ChatTurn::new(MessageRole::User, "Continue."));
 }
 
+/// Append the partial assistant turn plus a continuation prompt after a
+/// transient mid-stream network drop.
+fn append_mid_stream_recovery_turns(turns: &mut Vec<ChatTurn>, partial: &CollectedTurn) {
+    let mut assistant = ChatTurn::new(MessageRole::Assistant, partial.text.clone());
+    assistant.thinking_blocks = partial.thinking_blocks.clone();
+    turns.push(assistant);
+    turns.push(ChatTurn::new(
+        MessageRole::User,
+        "Continue from where your response was cut off by a network drop. \
+         Do not repeat already written text.",
+    ));
+}
+
 /// Build, send and pump one provider request, collecting its tool calls.
 async fn stream_turn(
     message_id: &str,
     request: &GenerationRequest,
-    client: &reqwest::Client,
+    client: &mut reqwest::Client,
     token: &CancellationToken,
     events: &mpsc::UnboundedSender<GenEvent>,
     text_prefix: &'static str,
+    thinking_prefix: &'static str,
 ) -> Result<CollectedTurn, Failure> {
     let (adapter, routed) = resolve_adapter(request)
         .ok_or_else(|| Failure::Error(format!("Unknown provider: {}", request.provider_id)))?;
@@ -442,29 +550,38 @@ async fn stream_turn(
         .build_request(&routed)
         .map_err(|err| Failure::Error(err.to_string()))?;
     apply_gateway_headers(&mut spec, request);
-    retry_turn(token, &mut || async {
-        let response = tokio::select! {
-            biased;
-            _ = token.cancelled() => return Err(RetryOutcome::Fatal(Failure::Cancelled)),
-            result = http::send(client, &spec) => result,
-        };
-        let response = match response {
-            Ok(response) => response,
-            Err(failure) => return Err(RetryOutcome::from(Failure::Http(failure))),
-        };
-        pump_turn(
-            message_id,
-            adapter.as_ref(),
-            response,
-            token,
-            events,
-            text_prefix,
-        )
-        .await
-        .map_err(|err| match err {
-            PumpTurnError::Failure(failure) => RetryOutcome::Fatal(failure),
-            PumpTurnError::Transient(message) => RetryOutcome::Transient(message),
-        })
+    retry_turn(token, client, &mut |active_client| {
+        let active_client = active_client.clone();
+        let adapter = adapter.as_ref();
+        let spec = &spec;
+        async move {
+            let response = tokio::select! {
+                biased;
+                _ = token.cancelled() => return Err(RetryOutcome::Fatal(Failure::Cancelled)),
+                result = http::send(&active_client, spec) => result,
+            };
+            let response = match response {
+                Ok(response) => response,
+                Err(failure) => return Err(RetryOutcome::from(Failure::Http(failure))),
+            };
+            pump_turn(
+                message_id,
+                adapter,
+                response,
+                token,
+                events,
+                text_prefix,
+                thinking_prefix,
+            )
+            .await
+            .map_err(|err| match err {
+                PumpTurnError::Failure(failure) => RetryOutcome::Fatal(failure),
+                PumpTurnError::Transient(message) => RetryOutcome::Transient(message),
+                PumpTurnError::MidStreamDrop { partial, message } => {
+                    RetryOutcome::MidStreamDrop { partial, message }
+                }
+            })
+        }
     })
     .await
 }
@@ -472,25 +589,30 @@ async fn stream_turn(
 /// Shared retry policy for request sends and pre-output stream drops.
 async fn retry_turn<F, Fut>(
     token: &CancellationToken,
+    client: &mut reqwest::Client,
     attempt: &mut F,
 ) -> Result<CollectedTurn, Failure>
 where
-    F: FnMut() -> Fut,
+    F: FnMut(&reqwest::Client) -> Fut,
     Fut: Future<Output = Result<CollectedTurn, RetryOutcome>>,
 {
     let mut retries = 0usize;
     loop {
-        match attempt().await {
+        match attempt(client).await {
             Ok(collected) => return Ok(collected),
             Err(RetryOutcome::Fatal(failure)) => return Err(failure),
-            Err(RetryOutcome::Transient(_)) if retries >= http::RETRY_BACKOFF.len() => {
-                return Err(Failure::Error(
-                    "temporary connection failure after retries".to_owned(),
-                ));
+            Err(RetryOutcome::MidStreamDrop { partial, message }) => {
+                return Err(Failure::MidStreamDrop { partial, message });
+            }
+            Err(RetryOutcome::Transient(last_err)) if retries >= http::RETRY_BACKOFF.len() => {
+                return Err(Failure::Error(format!(
+                    "connection lost after retries: {last_err}"
+                )));
             }
             Err(RetryOutcome::Transient(_)) => {
                 let delay = http::RETRY_BACKOFF[retries];
                 retries += 1;
+                *client = http::build_client();
                 tokio::select! {
                     biased;
                     _ = token.cancelled() => return Err(Failure::Cancelled),
@@ -501,10 +623,14 @@ where
     }
 }
 
-/// An attempt failed fatally or with a retryable connection error.
+/// An attempt failed fatally, with a retryable error, or mid-stream after text.
 enum RetryOutcome {
     Fatal(Failure),
-    Transient(#[allow(dead_code)] String),
+    Transient(String),
+    MidStreamDrop {
+        partial: CollectedTurn,
+        message: String,
+    },
 }
 
 impl From<Failure> for RetryOutcome {
@@ -521,12 +647,17 @@ impl From<Failure> for RetryOutcome {
 /// Why one streamed response could not be collected.
 enum PumpTurnError {
     Failure(Failure),
-    /// Safe to retry only before any output has escaped to the UI.
-    Transient(#[allow(dead_code)] String),
+    /// Safe to retry only before any answer text has escaped to the UI.
+    Transient(String),
+    /// Stream dropped after answer text was already emitted.
+    MidStreamDrop {
+        partial: CollectedTurn,
+        message: String,
+    },
 }
 
-/// Collect one response. The prefix is emitted ahead of this iteration's
-/// first text chunk only (see `separator_for`).
+/// Collect one response. The prefixes are emitted ahead of this iteration's
+/// first text/thinking chunk only.
 async fn pump_turn(
     message_id: &str,
     adapter: &dyn crate::provider::ProviderAdapter,
@@ -534,6 +665,7 @@ async fn pump_turn(
     token: &CancellationToken,
     events: &mpsc::UnboundedSender<GenEvent>,
     text_prefix: &'static str,
+    thinking_prefix: &'static str,
 ) -> Result<CollectedTurn, PumpTurnError> {
     let mut source = http::ResponseSource(response);
     let mut parser = adapter.parser();
@@ -543,9 +675,11 @@ async fn pump_turn(
         thinking_blocks: Vec::new(),
         finish_reason: None,
         usage: CollectedUsage::default(),
+        emitted_thinking: false,
     };
-    let mut prefix_pending = !text_prefix.is_empty();
-    let mut emitted = false;
+    let mut text_prefix_pending = !text_prefix.is_empty();
+    let mut thinking_prefix_pending = !thinking_prefix.is_empty();
+    let mut emitted_text = false;
     let outcome = pump_sse(
         &mut source,
         &mut *parser,
@@ -553,12 +687,10 @@ async fn pump_turn(
         GEN_IDLE_TIMEOUT,
         |event| match event {
             StreamEvent::ToolCalls(calls) => {
-                emitted = true;
                 collected.tool_calls.extend(calls);
             }
             StreamEvent::FinishReason(reason) => collected.finish_reason = Some(reason),
             StreamEvent::ThinkingBlocks(blocks) => {
-                emitted = true;
                 collected.thinking_blocks.extend(blocks);
             }
             StreamEvent::Usage {
@@ -573,9 +705,9 @@ async fn pump_turn(
                 thinking_tokens,
             ),
             StreamEvent::Text(text) => {
-                emitted = true;
-                let text = if prefix_pending {
-                    prefix_pending = false;
+                emitted_text = true;
+                let text = if text_prefix_pending {
+                    text_prefix_pending = false;
                     format!("{text_prefix}{text}")
                 } else {
                     text
@@ -583,30 +715,51 @@ async fn pump_turn(
                 collected.text.push_str(&text);
                 emit(message_id, events, StreamEvent::Text(text));
             }
-            StreamEvent::Thinking(_) => {
-                emitted = true;
-                emit(message_id, events, event);
+            StreamEvent::Thinking(thinking) => {
+                collected.emitted_thinking = true;
+                let thinking = if thinking_prefix_pending {
+                    thinking_prefix_pending = false;
+                    format!("{thinking_prefix}{thinking}")
+                } else {
+                    thinking
+                };
+                emit(message_id, events, StreamEvent::Thinking(thinking));
             }
             other => emit(message_id, events, other),
         },
     )
     .await;
+    classify_pump_outcome(outcome, collected, emitted_text)
+}
+
+/// Classify the SSE pump outcome into completion, pre-text retry, or mid-stream drop.
+fn classify_pump_outcome(
+    outcome: PumpOutcome,
+    collected: CollectedTurn,
+    emitted_text: bool,
+) -> Result<CollectedTurn, PumpTurnError> {
     match outcome {
         PumpOutcome::Completed => Ok(collected),
         PumpOutcome::Cancelled => Err(PumpTurnError::Failure(Failure::Cancelled)),
-        PumpOutcome::Failed(text) if !emitted => {
+        PumpOutcome::Failed(text) => {
             let failure = http::HttpFailure {
                 status: 0,
                 body: String::new(),
                 message: text.clone(),
             };
             if http::is_transient(&failure) {
-                Err(PumpTurnError::Transient(text))
+                if !emitted_text {
+                    Err(PumpTurnError::Transient(text))
+                } else {
+                    Err(PumpTurnError::MidStreamDrop {
+                        partial: collected,
+                        message: text,
+                    })
+                }
             } else {
                 Err(PumpTurnError::Failure(Failure::Error(text)))
             }
         }
-        PumpOutcome::Failed(text) => Err(PumpTurnError::Failure(Failure::Error(text))),
     }
 }
 
@@ -646,7 +799,10 @@ mod tests {
 
     use tokio_util::sync::CancellationToken;
 
-    use super::{retry_turn, CollectedTurn, CollectedUsage, Failure, RetryOutcome};
+    use super::{
+        append_mid_stream_recovery_turns, classify_pump_outcome, retry_turn, CollectedTurn,
+        CollectedUsage, Failure, PumpTurnError, RetryOutcome,
+    };
     use crate::provider::{
         pump_sse, ChunkSource, PumpOutcome, SseEvent, StreamEvent, StreamParser,
     };
@@ -678,8 +834,9 @@ mod tests {
     #[tokio::test]
     async fn pre_output_transient_failure_retries_once_and_succeeds() {
         let token = CancellationToken::new();
+        let mut client = super::build_client();
         let mut attempts = 0usize;
-        let result: Result<CollectedTurn, Failure> = retry_turn(&token, &mut || {
+        let result: Result<CollectedTurn, Failure> = retry_turn(&token, &mut client, &mut |_| {
             attempts += 1;
             let outcome = if attempts == 1 {
                 Err(RetryOutcome::Transient(
@@ -692,6 +849,7 @@ mod tests {
                     thinking_blocks: Vec::new(),
                     finish_reason: None,
                     usage: CollectedUsage::default(),
+                    emitted_thinking: false,
                 })
             };
             std::future::ready(outcome)
@@ -704,8 +862,9 @@ mod tests {
     #[tokio::test]
     async fn fatal_failure_is_not_retried() {
         let token = CancellationToken::new();
+        let mut client = super::build_client();
         let mut attempts = 0usize;
-        let result: Result<CollectedTurn, Failure> = retry_turn(&token, &mut || {
+        let result: Result<CollectedTurn, Failure> = retry_turn(&token, &mut client, &mut |_| {
             attempts += 1;
             std::future::ready(Err(RetryOutcome::Fatal(Failure::Error(
                 "non-transient".to_owned(),
@@ -714,6 +873,50 @@ mod tests {
         .await;
         assert_eq!(attempts, 1);
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn pump_outcome_distinguishes_pre_text_retry_from_mid_stream_drop() {
+        let thinking_only = CollectedTurn {
+            text: String::new(),
+            tool_calls: Vec::new(),
+            thinking_blocks: Vec::new(),
+            finish_reason: None,
+            usage: CollectedUsage::default(),
+            emitted_thinking: true,
+        };
+        let res = classify_pump_outcome(
+            PumpOutcome::Failed("connection reset by peer".to_owned()),
+            thinking_only,
+            false,
+        );
+        assert!(matches!(res, Err(PumpTurnError::Transient(_))));
+
+        let partial = CollectedTurn {
+            text: "partial answer".to_owned(),
+            tool_calls: Vec::new(),
+            thinking_blocks: Vec::new(),
+            finish_reason: None,
+            usage: CollectedUsage::default(),
+            emitted_thinking: false,
+        };
+        let res = classify_pump_outcome(
+            PumpOutcome::Failed("connection reset by peer".to_owned()),
+            partial,
+            true,
+        );
+        match res {
+            Err(PumpTurnError::MidStreamDrop { partial, message }) => {
+                assert_eq!(partial.text, "partial answer");
+                assert_eq!(message, "connection reset by peer");
+                let mut turns = Vec::new();
+                append_mid_stream_recovery_turns(&mut turns, &partial);
+                assert_eq!(turns.len(), 2);
+                assert_eq!(turns[0].content, "partial answer");
+                assert!(turns[1].content.contains("cut off by a network drop"));
+            }
+            _ => panic!("expected MidStreamDrop"),
+        }
     }
 
     #[tokio::test]

@@ -15,7 +15,8 @@ use std::sync::Arc;
 use tokio::sync::{Mutex, OwnedMutexGuard};
 
 /// Public resolvers that work from an Android network without a stub listener.
-pub const RESOLV_CONF: &str = "nameserver 8.8.8.8\nnameserver 1.1.1.1\n";
+pub const RESOLV_CONF: &str =
+    "options timeout:2 attempts:3\nnameserver 8.8.8.8\nnameserver 1.1.1.1\n";
 
 /// Minimal loopback map so guest CLI OAuth callbacks resolve locally.
 const HOSTS: &str = "127.0.0.1 localhost\n::1 localhost ip6-localhost ip6-loopback\n";

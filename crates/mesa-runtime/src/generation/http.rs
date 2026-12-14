@@ -15,6 +15,9 @@ use crate::provider::{extract_error_message, ChunkSource, HttpRequestSpec};
 /// Cap on the response body read from a failed provider request.
 const MAX_ERROR_BODY: usize = 8 * 1024;
 
+/// Maximum wait for initial response headers before treating the socket as dead.
+const GEN_RESPONSE_TIMEOUT: Duration = Duration::from_secs(90);
+
 /// A failed provider request with its status and raw (bounded) body.
 ///
 /// The tool loop needs both to make its one-shot HTTP 400 no-tools decision
@@ -29,14 +32,19 @@ pub struct HttpFailure {
     pub message: String,
 }
 
-/// Backoff before each transient retry of one provider request (`1s`, `2.5s`).
-pub const RETRY_BACKOFF: [Duration; 2] = [Duration::from_secs(1), Duration::from_millis(2500)];
+/// Backoff before each transient retry of one provider request (`1s`, `2s`, `4s`, `6s`).
+pub const RETRY_BACKOFF: [Duration; 4] = [
+    Duration::from_secs(1),
+    Duration::from_secs(2),
+    Duration::from_secs(4),
+    Duration::from_secs(6),
+];
 
-/// Whether `failure` is worth retrying: a gateway status (502/503/504) or a
-/// status-0 transport failure caused by a connect, timeout, or dropped
-/// connection / `SendRequest` error.
+/// Whether `failure` is worth retrying: a transient HTTP status (`408`, `500`,
+/// `502..=504`, never `429`) or a status-0 transport failure caused by a
+/// connect, timeout, DNS, TLS, or dropped connection / `SendRequest` error.
 pub fn is_transient(f: &HttpFailure) -> bool {
-    if matches!(f.status, 502..=504) {
+    if matches!(f.status, 408 | 500 | 502..=504) {
         return true;
     }
     if f.status != 0 {
@@ -51,10 +59,25 @@ pub fn is_transient(f: &HttpFailure) -> bool {
         "closed",
         "reset",
         "broken pipe",
+        "epipe",
         "eof",
         "aborted",
         "http2",
         "h2",
+        "dns",
+        "lookup",
+        "resolve",
+        "name or service",
+        "network is unreachable",
+        "enetunreach",
+        "eperm",
+        "eacces",
+        "connection refused",
+        "body error",
+        "error decoding response body",
+        "tls",
+        "ssl",
+        "hyper",
     ]
     .iter()
     .any(|needle| message.contains(needle))
@@ -69,16 +92,31 @@ pub async fn send(
     for (name, value) in &spec.headers {
         request = request.header(name.as_str(), value.as_str());
     }
-    let response = request
-        .header("accept", "text/event-stream")
-        .json(&spec.body)
-        .send()
-        .await
-        .map_err(|err| HttpFailure {
-            status: 0,
-            body: String::new(),
-            message: describe(err),
-        })?;
+    let response = match tokio::time::timeout(
+        GEN_RESPONSE_TIMEOUT,
+        request
+            .header("accept", "text/event-stream")
+            .json(&spec.body)
+            .send(),
+    )
+    .await
+    {
+        Ok(Ok(response)) => response,
+        Ok(Err(err)) => {
+            return Err(HttpFailure {
+                status: 0,
+                body: String::new(),
+                message: describe(err),
+            });
+        }
+        Err(_) => {
+            return Err(HttpFailure {
+                status: 0,
+                body: String::new(),
+                message: "response headers timed out".to_owned(),
+            });
+        }
+    };
     if response.status().is_success() {
         return Ok(response);
     }
@@ -95,25 +133,35 @@ async fn failure(mut response: reqwest::Response) -> HttpFailure {
     } else {
         format!("HTTP {code} {reason}")
     };
-    let body = match response.chunk().await {
-        Ok(Some(bytes)) => bytes,
-        Ok(None) => {
-            return HttpFailure {
-                status: code,
-                body: String::new(),
-                message: head,
-            };
+    let mut body = Vec::new();
+    while body.len() < MAX_ERROR_BODY {
+        match response.chunk().await {
+            Ok(Some(chunk)) => {
+                let remaining = MAX_ERROR_BODY - body.len();
+                let take = chunk.len().min(remaining);
+                body.extend_from_slice(&chunk[..take]);
+            }
+            Ok(None) => break,
+            Err(err) => {
+                if body.is_empty() {
+                    return HttpFailure {
+                        status: code,
+                        body: String::new(),
+                        message: format!("{head}: {}", describe(err)),
+                    };
+                }
+                break;
+            }
         }
-        Err(err) => {
-            return HttpFailure {
-                status: code,
-                body: String::new(),
-                message: format!("{head}: {}", describe(err)),
-            };
-        }
-    };
-    let tail = &body[..body.len().min(MAX_ERROR_BODY)];
-    let text = String::from_utf8_lossy(tail).into_owned();
+    }
+    if body.is_empty() {
+        return HttpFailure {
+            status: code,
+            body: String::new(),
+            message: head,
+        };
+    }
+    let text = String::from_utf8_lossy(&body).into_owned();
     let detail = extract_error_message(&text).unwrap_or_else(|| text.trim().to_owned());
     let detail = shorten(&detail);
     let message = if detail.is_empty() {
@@ -209,13 +257,13 @@ mod tests {
 
     #[test]
     fn gateway_statuses_are_transient() {
-        for status in [502, 503, 504] {
+        for status in [408, 500, 502, 503, 504] {
             assert!(
-                is_transient(&failure(status, "HTTP bad gateway")),
+                is_transient(&failure(status, "HTTP transient error")),
                 "{status}"
             );
         }
-        for status in [400, 401, 403, 404, 429, 500] {
+        for status in [400, 401, 403, 404, 429] {
             assert!(!is_transient(&failure(status, "HTTP error")), "{status}");
         }
     }
@@ -239,11 +287,36 @@ mod tests {
     }
 
     #[test]
-    fn retry_backoff_is_one_then_two_and_a_half_seconds() {
+    fn retry_backoff_covers_android_background_wake() {
         assert_eq!(
             RETRY_BACKOFF,
-            [Duration::from_secs(1), Duration::from_millis(2500)]
+            [
+                Duration::from_secs(1),
+                Duration::from_secs(2),
+                Duration::from_secs(4),
+                Duration::from_secs(6),
+            ]
         );
+    }
+
+    #[test]
+    fn dns_network_and_tls_transport_failures_are_transient() {
+        for message in [
+            "dns error: failed to lookup address information: Name or service not known",
+            "failed to resolve host",
+            "Network is unreachable (os error 101)",
+            "ENETUNREACH while dialing",
+            "Operation not permitted (EPERM)",
+            "Permission denied (EACCES)",
+            "EPIPE broken pipe",
+            "error decoding response body",
+            "body error reading stream",
+            "tls handshake eof",
+            "ssl certificate error",
+            "hyper::Error(IncompleteMessage)",
+        ] {
+            assert!(is_transient(&failure(0, message)), "{message}");
+        }
     }
 
     #[test]

@@ -21,15 +21,9 @@ pub struct ExitRecord {
     pub kind: ExitKind,
 }
 
-/// Default policy: reap all children on Android (PRoot orphans), only tracked
-/// leaders on host, so tests cannot steal each other's exit statuses.
-#[cfg(target_os = "android")]
-pub fn default_reap_mode() -> ReapMode {
-    ReapMode::All
-}
-
-/// Default policy on host: only reap the explicitly tracked session leaders.
-#[cfg(not(target_os = "android"))]
+/// Default policy: only reap the explicitly tracked session leaders on both
+/// Android and host so `waitpid(-1)` never steals exit codes from
+/// `tokio::process::Command` / `std::process::Command` children.
 pub fn default_reap_mode() -> ReapMode {
     ReapMode::TrackedOnly
 }
@@ -91,9 +85,6 @@ mod tests {
 
     #[test]
     fn host_defaults_to_tracked_only() {
-        #[cfg(target_os = "android")]
-        assert_eq!(default_reap_mode(), ReapMode::All);
-        #[cfg(not(target_os = "android"))]
         assert_eq!(default_reap_mode(), ReapMode::TrackedOnly);
     }
 }

@@ -152,10 +152,14 @@ fn replace_database(
     // `db_path` is reopened, the writer holds only an in-memory placeholder;
     // it is never left connected to the safety snapshot.
     let live = std::mem::replace(store, SqliteStore::open_in_memory()?);
-    let swap = replace_offline(&live, db_path, staging_db, safety_backup);
+    let backup_result = live.vacuum_into(safety_backup);
     drop(live);
+    if let Err(err) = backup_result {
+        reopen_database(store, db_path)?;
+        return Err(err);
+    }
 
-    match swap {
+    match replace_offline(db_path, staging_db) {
         Ok(reopened) => {
             *store = reopened;
             Ok(())
@@ -180,13 +184,9 @@ fn replace_database(
 /// Perform the file swap while no connection holds `db_path` open. The flag on
 /// failure says whether `db_path` was replaced and must be rolled back.
 fn replace_offline(
-    live: &SqliteStore,
     db_path: &Path,
     staging_db: &Path,
-    safety_backup: &Path,
 ) -> Result<SqliteStore, (StoreError, bool)> {
-    live.vacuum_into(safety_backup)
-        .map_err(|err| (err, false))?;
     remove_sidecars(db_path).map_err(|err| (err, false))?;
     io_error(std::fs::rename(staging_db, db_path)).map_err(|err| (err, false))?;
     SqliteStore::open(db_path).map_err(|err| (err, true))
@@ -232,6 +232,19 @@ mod tests {
 
     use super::*;
 
+    fn test_session(id: &str, title: &str) -> SessionSummary {
+        SessionSummary {
+            id: id.to_owned(),
+            title: title.to_owned(),
+            provider_id: String::new(),
+            model_id: String::new(),
+            thinking_level: ThinkingLevel::Off,
+            created_at_ms: 1,
+            updated_at_ms: 1,
+            project_id: None,
+        }
+    }
+
     #[test]
     fn failed_replace_reopens_the_live_database() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -240,19 +253,47 @@ mod tests {
         let missing_staging = dir.path().join("missing-staging.db");
         let safety = dir.path().join("backups/pre-restore.db");
         assert!(replace_database(&mut store, &db_path, &missing_staging, &safety).is_err());
-        let session = SessionSummary {
-            id: "after-failure".to_owned(),
-            title: "After failure".to_owned(),
-            provider_id: String::new(),
-            model_id: String::new(),
-            thinking_level: ThinkingLevel::Off,
-            created_at_ms: 1,
-            updated_at_ms: 1,
-            project_id: None,
-        };
+        let session = test_session("after-failure", "After failure");
         store.create_session(&session).expect("write after failure");
         let reader = SqliteStore::open(&db_path).expect("reader");
         let rows = reader.list_sessions(usize::MAX).expect("list sessions");
         assert!(rows.iter().any(|row| row.id == session.id));
+    }
+
+    #[test]
+    fn successful_replace_retains_restored_rows_across_reopen() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db_path = dir.path().join("mesa.db");
+        let staging_path = dir.path().join("staging.db");
+        let safety = dir.path().join("backups/pre-restore.db");
+
+        let mut store = SqliteStore::open(&db_path).expect("live store");
+        store
+            .create_session(&test_session("live-only", "Live only"))
+            .expect("seed live");
+
+        {
+            let mut staging = SqliteStore::open(&staging_path).expect("staging store");
+            staging
+                .create_session(&test_session("restored-1", "Restored 1"))
+                .expect("seed staging 1");
+            staging
+                .create_session(&test_session("restored-2", "Restored 2"))
+                .expect("seed staging 2");
+        }
+
+        replace_database(&mut store, &db_path, &staging_path, &safety).expect("replace database");
+        store
+            .create_session(&test_session("after-restore", "After restore"))
+            .expect("write after restore");
+        drop(store);
+
+        let reader = SqliteStore::open(&db_path).expect("reopen restored");
+        let rows = reader.list_sessions(usize::MAX).expect("list sessions");
+        let ids: Vec<&str> = rows.iter().map(|row| row.id.as_str()).collect();
+        assert!(ids.contains(&"restored-1"), "{ids:?}");
+        assert!(ids.contains(&"restored-2"), "{ids:?}");
+        assert!(ids.contains(&"after-restore"), "{ids:?}");
+        assert!(!ids.contains(&"live-only"), "{ids:?}");
     }
 }
