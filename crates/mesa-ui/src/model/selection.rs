@@ -222,31 +222,142 @@ impl AppModel {
         }
     }
 
-    /// Keep a still-valid preference, else pick the first keyed provider with a
-    /// default model, else fall back to Anthropic's curated default.
+    /// Keep a still-valid preference, else pick the first selectable option:
+    /// a keyed API provider, the keyless Local GGUF provider, or a ready CLI
+    /// harness (all of which [`Self::model_options`] already lists). When
+    /// nothing is selectable yet (snapshot still loading, `has_api_key` not
+    /// yet true) a selection naming a known provider or a harness is left
+    /// alone instead of snapping back to the Anthropic default.
     pub(super) fn ensure_selection(&mut self) {
-        let valid = self.model_options().iter().any(|group| {
+        let groups = self.model_options();
+        let valid = groups.iter().any(|group| {
             group.provider_id == self.selection.provider_id
                 && group.models.contains(&self.selection.model_id)
         });
         if valid {
             return;
         }
-        let keyed = self.providers.iter().find(|provider| {
-            provider.config.enabled
-                && provider.has_api_key
-                && !provider.config.default_model.is_empty()
+        let picked = groups.iter().find_map(|group| {
+            let default = self.providers.iter().find_map(|provider| {
+                (provider.config.provider_id == group.provider_id)
+                    .then(|| provider.config.default_model.clone())
+            });
+            let model = default
+                .filter(|model| group.models.contains(model))
+                .or_else(|| group.models.first().cloned())?;
+            Some((group.provider_id.clone(), model))
         });
-        let (provider_id, model_id) = match keyed {
-            Some(provider) => (
-                provider.config.provider_id.clone(),
-                provider.config.default_model.clone(),
-            ),
-            None => (DEFAULT_PROVIDER.to_owned(), DEFAULT_MODEL.to_owned()),
+        let (provider_id, model_id) = match picked {
+            Some(pair) => pair,
+            None => {
+                let current = &self.selection.provider_id;
+                let known = HarnessId::parse(current).is_some()
+                    || self
+                        .providers
+                        .iter()
+                        .any(|provider| &provider.config.provider_id == current);
+                if known && !self.selection.model_id.is_empty() {
+                    return;
+                }
+                (DEFAULT_PROVIDER.to_owned(), DEFAULT_MODEL.to_owned())
+            }
         };
         self.selection = ModelSelection {
             provider_id,
             model_id,
         };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use mesa_proto::{HarnessInfo, HarnessState, ProviderConfig, ProviderInfo};
+
+    use super::*;
+
+    fn provider(id: &str, model: &str, has_key: bool) -> ProviderInfo {
+        ProviderInfo {
+            config: ProviderConfig {
+                provider_id: id.to_owned(),
+                display_name: id.to_owned(),
+                base_url: String::new(),
+                enabled: true,
+                default_model: model.to_owned(),
+                custom_models: Vec::new(),
+            },
+            catalog_models: Vec::new(),
+            has_api_key: has_key,
+        }
+    }
+
+    fn select(model: &mut AppModel, provider_id: &str, model_id: &str) {
+        model.selection = ModelSelection {
+            provider_id: provider_id.to_owned(),
+            model_id: model_id.to_owned(),
+        };
+    }
+
+    #[test]
+    fn keeps_valid_selection() {
+        let mut model = AppModel {
+            providers: vec![provider("openai", "gpt-x", true)],
+            ..AppModel::default()
+        };
+        select(&mut model, "openai", "gpt-x");
+        model.ensure_selection();
+        assert_eq!(model.selection.provider_id, "openai");
+    }
+
+    #[test]
+    fn falls_back_to_keyless_local_provider() {
+        let mut model = AppModel {
+            providers: vec![
+                provider("anthropic", "claude-x", false),
+                provider(mesa_proto::LOCAL_GGUF_PROVIDER_ID, "local.gguf", false),
+            ],
+            ..AppModel::default()
+        };
+        select(&mut model, "anthropic", "claude-x");
+        model.ensure_selection();
+        assert_eq!(model.selection.provider_id, mesa_proto::LOCAL_GGUF_PROVIDER_ID);
+        assert_eq!(model.selection.model_id, "local.gguf");
+    }
+
+    #[test]
+    fn falls_back_to_ready_harness() {
+        let mut model = AppModel::default();
+        model.harnesses.insert(
+            HarnessId::Claude,
+            HarnessInfo {
+                id: HarnessId::Claude,
+                state: HarnessState::Ready,
+                installed: true,
+                ..HarnessInfo::default()
+            },
+        );
+        select(&mut model, "anthropic", "gone");
+        model.ensure_selection();
+        assert_eq!(model.selection.provider_id, "cli-claude");
+        assert_eq!(model.selection.model_id, "default");
+    }
+
+    #[test]
+    fn keeps_provider_while_key_flag_is_loading() {
+        let mut model = AppModel {
+            providers: vec![provider("openai", "gpt-x", false)],
+            ..AppModel::default()
+        };
+        select(&mut model, "openai", "gpt-x");
+        model.ensure_selection();
+        assert_eq!(model.selection.provider_id, "openai");
+        assert_eq!(model.selection.model_id, "gpt-x");
+    }
+
+    #[test]
+    fn empty_selection_gets_default() {
+        let mut model = AppModel::default();
+        select(&mut model, "", "");
+        model.ensure_selection();
+        assert_eq!(model.selection.provider_id, DEFAULT_PROVIDER);
     }
 }

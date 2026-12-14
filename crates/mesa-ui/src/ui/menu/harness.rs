@@ -197,11 +197,18 @@ fn DeepSeekKeyControls(configured: bool) -> Element {
             button {
                 class: "btn primary",
                 r#type: "button",
+                // An empty key means "clear" on the wire, so an empty Save is a
+                // no-op; removing the key is the explicit Remove button.
+                disabled: key_input.read().trim().is_empty(),
                 onclick: move |_| {
+                    let key = key_input.read().trim().to_owned();
+                    if key.is_empty() {
+                        return;
+                    }
                     send(
                         HarnessId::Deepseek,
                         HarnessOp::SetDeepseekKey {
-                            key: key_input.read().clone(),
+                            key,
                             base_url: base_url.read().clone(),
                         },
                     );
@@ -220,7 +227,7 @@ fn DeepSeekKeyControls(configured: bool) -> Element {
                             base_url: String::new(),
                         },
                     ),
-                    "Clear"
+                    "Remove key"
                 }
             }
         }

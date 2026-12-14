@@ -73,6 +73,13 @@ impl AppModel {
         }
     }
 
+    /// True when the Quick Edit draft differs from the loaded file content.
+    pub fn has_unsaved_edits(&self) -> bool {
+        self.files_file
+            .as_ref()
+            .is_some_and(|file| file.content != self.files_draft)
+    }
+
     /// Close the viewer file and return to the listing.
     pub fn close_file(&mut self) {
         self.files_file = None;

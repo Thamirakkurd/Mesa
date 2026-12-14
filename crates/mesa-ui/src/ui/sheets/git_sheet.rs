@@ -178,7 +178,12 @@ fn GitPatSection(has_pat: bool, mut pat: Signal<String>) -> Element {
                     class: "btn",
                     r#type: "button",
                     onclick: move |_| {
-                        bridge::send_body(ClientBody::SetGitPat { pat: pat.read().clone() });
+                        // An empty field must never erase the vault token; only
+                        // the explicit Remove action clears it.
+                        let token = pat.read().trim().to_owned();
+                        if !token.is_empty() {
+                            bridge::send_body(ClientBody::SetGitPat { pat: token });
+                        }
                         pat.set(String::new());
                     },
                     "Save token"
@@ -189,7 +194,7 @@ fn GitPatSection(has_pat: bool, mut pat: Signal<String>) -> Element {
                     onclick: move |_| bridge::send_body(ClientBody::SetGitPat {
                         pat: String::new(),
                     }),
-                    "Clear"
+                    "Remove token"
                 }
             }
         }

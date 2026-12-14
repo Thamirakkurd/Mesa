@@ -87,7 +87,9 @@ fn markup_for(spec: Layout, unique: &str) -> String {
 #[component]
 pub fn Pattern(seed: String, #[props(default)] class: String) -> Element {
     static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let unique = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    // Allocated once per mounted instance: a render-time `fetch_add` would
+    // change the SVG ids (and so the markup) on every parent re-render.
+    let unique = use_hook(|| COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
     let body = markup_for(layout(&seed), &unique.to_string());
     let html = format!(
         r#"<svg viewBox="0 0 {W} {H}" preserveAspectRatio="xMidYMax slice" aria-hidden="true">{body}</svg>"#
