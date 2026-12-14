@@ -395,7 +395,10 @@ mod tests {
         assert_eq!(rates_for("gpt-5-mini", None).input, 250_000);
         assert_eq!(rates_for("gpt-5", None).input, 1_250_000);
         assert_eq!(rates_for("openai/gpt-5-mini", None).output, 2_000_000);
-        assert_eq!(rates_for("anthropic/claude-opus-4-1", None).output, 75_000_000);
+        assert_eq!(
+            rates_for("anthropic/claude-opus-4-1", None).output,
+            75_000_000
+        );
         assert_eq!(rates_for("deepseek-v4-pro", None).input, 270_000);
         assert_eq!(rates_for("llama-3.2-3b.gguf", None), RateCard::default());
         assert_eq!(rates_for("", None), RateCard::default());

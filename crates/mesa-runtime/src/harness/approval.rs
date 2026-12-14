@@ -95,12 +95,15 @@ fn rule_covers(rule: &SessionRule, prompt: &PermissionPrompt) -> bool {
 
 /// A stored `Bash` prefix covers a command only when *every* chained part
 /// starts with that token (never `git status && rm x`) and the command has
-/// no substitution/proces-substitution hiding an arbitrary sub-command.
+/// no substitution/process-substitution hiding an arbitrary sub-command.
 fn bash_command_allowed(prompt: &PermissionPrompt, prefix: &str) -> bool {
     let Some(command) = command_of(prompt) else {
         return false;
     };
-    if ["$(", "`", "<(", ">("].iter().any(|bad| command.contains(bad)) {
+    if ["$(", "`", "<(", ">("]
+        .iter()
+        .any(|bad| command.contains(bad))
+    {
         return false;
     }
     split_top_level(&command)

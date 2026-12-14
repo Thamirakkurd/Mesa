@@ -342,7 +342,10 @@ fn shown_inline(scope: &str, overlay: Overlay) -> bool {
     matches!(
         (scope, overlay),
         ("table" | "sections", Overlay::ModelPicker)
-            | ("git", Overlay::Git | Overlay::Diff | Overlay::Commit | Overlay::Release)
+            | (
+                "git",
+                Overlay::Git | Overlay::Diff | Overlay::Commit | Overlay::Release
+            )
     )
 }
 

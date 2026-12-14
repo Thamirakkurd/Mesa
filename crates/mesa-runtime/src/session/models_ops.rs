@@ -249,7 +249,9 @@ fn can_generate(entry: &Value) -> bool {
     else {
         return true;
     };
-    methods.iter().any(|m| m.as_str() == Some("generateContent"))
+    methods
+        .iter()
+        .any(|m| m.as_str() == Some("generateContent"))
 }
 
 /// Extract model ids from an OpenAI-style (`data[].id`), Anthropic
