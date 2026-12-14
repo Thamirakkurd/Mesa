@@ -120,11 +120,14 @@ const MID_STREAM_RECOVERY_DELAY: Duration = Duration::from_millis(1500);
 /// with nobody there to tap Continue.
 const UNATTENDED_AUTO_CONTINUES: usize = 24;
 
-/// Hard ceiling for an unattended tool loop: ten times the chat cap, at
-/// least 1000 turns. A stuck section still terminates, but a real one is
-/// never cut off at the chat-sized budget (Orchestrator sections burned
-/// the 100-turn chat cap and ended with nothing written).
-pub fn unattended_turn_ceiling(max_tool_turns: usize) -> usize {
+/// Hard safety ceiling for the tool loop, chat and unattended alike: ten
+/// times the configured cap, at least 1000 turns.
+///
+/// The configured value (Settings → Agent, 10–100) used to *stop* a reply:
+/// single-mode chat paused there and Orchestrator stages ended there with
+/// nothing written. It now scales the ceiling instead — a real long task is
+/// never cut off, and only a genuinely stuck model reaches the wall.
+pub fn tool_loop_ceiling(max_tool_turns: usize) -> usize {
     max_tool_turns.saturating_mul(10).max(1_000)
 }
 
@@ -291,14 +294,10 @@ async fn stream(
     // forever on a stuck model.
     let mut tool_turns = 0usize;
     let max_tool_turns = current.quota.max_tool_turns as usize;
-    // Chat pauses at the configured cap (Continue chip). Unattended runs
-    // have no chip, so they get the far higher ceiling and fail loudly if
-    // they ever reach it.
-    let turn_ceiling = if unattended {
-        unattended_turn_ceiling(max_tool_turns)
-    } else {
-        max_tool_turns
-    };
+    // Both chat and unattended runs scale the configured cap into a high
+    // safety ceiling: chat pauses at it (Continue chip), unattended fails
+    // loudly there since it has no chip to tap.
+    let turn_ceiling = tool_loop_ceiling(max_tool_turns);
     let auto_continue_limit = if unattended {
         UNATTENDED_AUTO_CONTINUES
     } else {
@@ -417,7 +416,7 @@ async fn stream(
                 )));
             }
             let note =
-                format!("\n\n[Tool loop paused after {max_tool_turns} tool turns — tap Continue]");
+                format!("\n\n[Tool loop paused after {tool_turns} tool turns — tap Continue]");
             emit_note(events, message_id, note);
             send_capped(events, message_id);
             return Ok(());
@@ -916,9 +915,9 @@ mod tests {
     use tokio_util::sync::CancellationToken;
 
     use super::{
-        append_mid_stream_recovery_turns, classify_pump_outcome, retry_turn,
-        unattended_turn_ceiling, CollectedTurn, CollectedUsage, Failure, PumpTurnError,
-        RetryOutcome, UNATTENDED_AUTO_CONTINUES,
+        append_mid_stream_recovery_turns, classify_pump_outcome, retry_turn, tool_loop_ceiling,
+        CollectedTurn, CollectedUsage, Failure, PumpTurnError, RetryOutcome,
+        UNATTENDED_AUTO_CONTINUES,
     };
     use crate::provider::{
         pump_sse, ChunkSource, PumpOutcome, SseEvent, StreamEvent, StreamParser,
@@ -1090,11 +1089,12 @@ mod tests {
     }
 
     #[test]
-    fn unattended_ceiling_is_far_above_the_chat_cap() {
-        // The chat default of 100 used to end every Orchestrator section.
-        assert_eq!(unattended_turn_ceiling(100), 1_000);
-        assert_eq!(unattended_turn_ceiling(250), 2_500);
-        assert_eq!(unattended_turn_ceiling(1), 1_000);
+    fn tool_loop_ceiling_is_far_above_the_configured_cap() {
+        // The default of 100 used to end every Orchestrator section, and to
+        // pause ordinary chat replies mid-task.
+        assert_eq!(tool_loop_ceiling(100), 1_000);
+        assert_eq!(tool_loop_ceiling(250), 2_500);
+        assert_eq!(tool_loop_ceiling(1), 1_000);
         let chat_continues = crate::provider::tool_loop::DEFAULT_AUTO_CONTINUE_LIMIT;
         assert!(UNATTENDED_AUTO_CONTINUES > chat_continues);
     }

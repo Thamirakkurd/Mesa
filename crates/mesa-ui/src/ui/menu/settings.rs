@@ -393,7 +393,7 @@ fn QuotaHistoryPanel(app: Signal<AppModel>) -> Element {
             p { class: "menu-note",
                 "Off uses the deterministic stat-only commit message; zero extra model calls."
             }
-            p { class: "menu-note", "Tool loop cap (tool turns per reply, 10-100)" }
+            p { class: "menu-note", "Tool loop ceiling (scales the hard turn limit, 10-100)" }
             div { class: "pill-row",
                 button {
                     class: "level-pill",
@@ -432,7 +432,7 @@ fn QuotaHistoryPanel(app: Signal<AppModel>) -> Element {
                 }
             }
             p { class: "menu-note",
-                "Pauses with the Continue chip instead of looping forever on a stuck model."
+                "The limit is ten times this value (at least 1000 turns): a long task is never cut off, only a stuck model hits the wall."
             }
         }
     }
