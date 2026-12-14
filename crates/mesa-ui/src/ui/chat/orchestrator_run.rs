@@ -440,7 +440,11 @@ fn format_review_output(raw: &str) -> Option<String> {
     if pass {
         return Some("**Review: PASS**".to_owned());
     }
-    let issues = val.get("issues").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+    let issues = val
+        .get("issues")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
     if issues.is_empty() {
         return Some("**Review: FAIL**".to_owned());
     }
