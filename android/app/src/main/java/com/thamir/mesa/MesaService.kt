@@ -7,7 +7,9 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.util.Log
 import androidx.core.app.NotificationChannelCompat
 import androidx.core.app.NotificationCompat
@@ -62,34 +64,54 @@ class MesaService : Service() {
         // the JNI layer buffers it until daemon creation. The call after
         // nativeStart re-applies it once the daemon is live.
         MesaNative.nativeSetAppId(BuildConfig.APPLICATION_ID)
+        // A previous instance's teardown runs off-main (see onDestroy); give
+        // it a bounded moment so the new daemon never races the old one.
+        stopThread?.let {
+            try {
+                it.join(STOP_JOIN_MS)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+            }
+        }
         MesaNative.nativeStart(this, File(filesDir, "mesa.db").absolutePath)
         MesaNative.nativeSetAppId(BuildConfig.APPLICATION_ID)
         running = true
         // Keys are decrypted by AndroidKeyStore on the host and loaded into the
         // daemon's in-memory vault; they never enter SQLite or a daemon frame.
-        // Keystore decryption can block for hundreds of ms (secure-element
-        // round-trip) — doing it here on the main thread during onCreate
-        // risks an ANR on slow devices. Decrypt on a background thread and
-        // push the keys into the daemon as they land; the daemon buffers
-        // key frames until it is up, so ordering is safe.
+        // Decryption can block for hundreds of ms (secure-element round-trip),
+        // so it runs off the main thread. The results are applied in ONE batch
+        // on the main thread, and the Activity does not attach a client until
+        // `keysLoaded` flips (see MainActivity.attach): the first AppSnapshot
+        // therefore already reports has_api_key, early shells get GH_TOKEN, and
+        // no client sees N intermediate publishes.
+        keysLoaded = false
+        persistedDuringLoad.clear()
         Thread {
+            var loaded: Map<String, String> = emptyMap()
             try {
-                val storedKeys = ProviderKeyStore.loadAll(this)
-                storedKeys.forEach { (id, key) ->
-                    MesaNative.nativeSetProviderKey(id, key)
-                }
+                loaded = ProviderKeyStore.loadAll(this)
                 // Best-effort removal of a stale OAuth entry left by an
                 // older build.
-                try {
-                    if (storedKeys.containsKey("gemini_oauth")) {
+                if (loaded.containsKey("gemini_oauth")) {
+                    try {
                         ProviderKeyStore.put(this, "gemini_oauth", "")
-                        MesaNative.nativeSetProviderKey("gemini_oauth", "")
+                    } catch (err: Exception) {
+                        Log.w(TAG, "stale OAuth key cleanup failed: ${err.javaClass.simpleName}")
                     }
-                } catch (err: Exception) {
-                    Log.w(TAG, "stale OAuth key cleanup failed: ${err.javaClass.simpleName}")
                 }
             } catch (err: Exception) {
                 Log.w(TAG, "provider key load failed: ${err.javaClass.simpleName}")
+            }
+            val batch = loaded
+            Handler(Looper.getMainLooper()).post {
+                for ((id, key) in batch) {
+                    // A key the user saved meanwhile (onPersistProviderKey)
+                    // is newer than this decrypted snapshot: never overwrite.
+                    if (id == "gemini_oauth" || persistedDuringLoad.contains(id)) continue
+                    MesaNative.nativeSetProviderKey(id, key)
+                }
+                persistedDuringLoad.clear()
+                keysLoaded = true
             }
         }.start()
         // nativeStart creates the daemon; report lifecycle flags now, because
@@ -155,7 +177,12 @@ class MesaService : Service() {
         keeper.release()
         liveRunActive = false
         running = false
-        MesaNative.nativeStop()
+        keysLoaded = false
+        // nativeStop blocks until the daemon is reaped (2.5 s+); never on main.
+        stopThread = Thread({ MesaNative.nativeStop() }, "mesa-native-stop").also {
+            it.isDaemon = true
+            it.start()
+        }
         super.onDestroy()
     }
 
@@ -286,6 +313,8 @@ class MesaService : Service() {
 
     /** Persist a key change requested by the daemon; never log the value. */
     fun onPersistProviderKey(providerId: String, apiKey: String) {
+        // Mark first: a save during the initial load must beat the stale batch.
+        if (!keysLoaded) persistedDuringLoad.add(providerId)
         try {
             ProviderKeyStore.put(this, providerId, apiKey)
         } catch (err: Exception) {
@@ -385,6 +414,21 @@ class MesaService : Service() {
 
         @Volatile
         var running = false
+
+        /**
+         * True once the initial AndroidKeyStore batch reached the daemon.
+         * [MainActivity] does not attach a client before this.
+         */
+        @Volatile
+        var keysLoaded = false
+
+        /** Ids the daemon asked to persist while the initial load was running. */
+        private val persistedDuringLoad: MutableSet<String> =
+            java.util.concurrent.ConcurrentHashMap.newKeySet()
+
+        @Volatile
+        private var stopThread: Thread? = null
+        private const val STOP_JOIN_MS = 1500L
 
         const val ACTION_STOP = "com.thamir.mesa.STOP_SESSIONS"
         const val ACTION_PILOT_STOP = "com.thamir.mesa.PILOT_STOP"

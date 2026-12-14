@@ -23,6 +23,11 @@ class FrameMonitor : Choreographer.FrameCallback {
     private var periodNs = DEFAULT_PERIOD_NS
     private var lastLogMs = SystemClock.elapsedRealtime()
 
+    // True only while a Diagnostics / self-test capture is running. The
+    // 120 Hz choreographer loop and its 2 s log line exist solely for that
+    // measurement and stay off otherwise. Main-thread confined.
+    private var measuring = false
+
     // Self-test capture window: armed by resetCounters(), disarmed by
     // snapshotDetail(). Written from the UI thread (Choreographer) and the
     // frame-metrics handler thread, hence the lock.
@@ -55,6 +60,8 @@ class FrameMonitor : Choreographer.FrameCallback {
             val hz = display.refreshRate
             if (hz > 0f) periodNs = (1_000_000_000.0 / hz).toLong()
         }
+        // Foreground re-arm: only resumes an in-flight measurement.
+        if (!measuring) return
         val choreographer = Choreographer.getInstance()
         choreographer.removeFrameCallback(this)
         choreographer.postFrameCallback(this)
@@ -119,6 +126,11 @@ class FrameMonitor : Choreographer.FrameCallback {
      * thread.
      */
     fun resetCounters() {
+        measuring = true
+        lastLogMs = SystemClock.elapsedRealtime()
+        frames = 0
+        Choreographer.getInstance().removeFrameCallback(this)
+        Choreographer.getInstance().postFrameCallback(this)
         synchronized(lock) {
             testFrames = 0
             intervalCount = 0
@@ -135,6 +147,8 @@ class FrameMonitor : Choreographer.FrameCallback {
      * Main-thread confined.
      */
     fun snapshotDetail(display: Display?): String {
+        measuring = false
+        Choreographer.getInstance().removeFrameCallback(this)
         synchronized(lock) {
             armed = false
             val hz = display?.refreshRate ?: 0f

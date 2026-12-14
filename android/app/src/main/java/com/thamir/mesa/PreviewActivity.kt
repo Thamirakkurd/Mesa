@@ -13,6 +13,7 @@ import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -25,6 +26,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import java.io.ByteArrayInputStream
 
 /**
  * Thin OS shim: a second WebView for local `http://127.0.0.1:<port>` dev
@@ -39,6 +41,7 @@ class PreviewActivity : ComponentActivity() {
     private lateinit var backButton: Button
     private lateinit var forwardButton: Button
     private lateinit var titleView: TextView
+    private lateinit var backCallback: OnBackPressedCallback
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -69,7 +72,8 @@ class PreviewActivity : ComponentActivity() {
         ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
             val bars = insets.getInsets(
                 WindowInsetsCompat.Type.systemBars() or
-                    WindowInsetsCompat.Type.displayCutout(),
+                    WindowInsetsCompat.Type.displayCutout() or
+                    WindowInsetsCompat.Type.ime(),
             )
             view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
             WindowInsetsCompat.CONSUMED
@@ -130,13 +134,37 @@ class PreviewActivity : ComponentActivity() {
                     request: WebResourceRequest?,
                 ): Boolean {
                     val url = request?.url ?: return true
-                    val allowed = url.scheme == "http" &&
-                        (url.host == "localhost" || url.host == "127.0.0.1")
-                    if (!allowed && request.isForMainFrame) {
+                    // Main frame and sub-frame (<iframe>) navigations alike
+                    // must stay on loopback.
+                    if (!isLoopback(url)) {
                         relayConsole("blocked navigation to $url".take(MAX_CONSOLE_CHARS))
                         return true
                     }
                     return false
+                }
+
+                // Subresources and iframe loads never go through
+                // shouldOverrideUrlLoading for the initial request, so
+                // refuse every non-loopback fetch here.
+                override fun shouldInterceptRequest(
+                    view: WebView?,
+                    request: WebResourceRequest?,
+                ): WebResourceResponse? {
+                    val url = request?.url ?: return null
+                    if (isLoopback(url) || url.scheme == "data" || url.scheme == "blob" ||
+                        url.scheme == "about"
+                    ) {
+                        return null
+                    }
+                    relayConsole("blocked request to $url".take(MAX_CONSOLE_CHARS))
+                    return WebResourceResponse(
+                        "text/plain",
+                        "utf-8",
+                        403,
+                        "Blocked",
+                        emptyMap(),
+                        ByteArrayInputStream(ByteArray(0)),
+                    )
                 }
 
                 // A crashing preview page must not take Mesa's process (and
@@ -182,19 +210,20 @@ class PreviewActivity : ComponentActivity() {
         )
         setContentView(root)
 
-        onBackPressedDispatcher.addCallback(
-            this,
-            object : OnBackPressedCallback(true) {
-                override fun handleOnBackPressed() {
-                    if (webView.canGoBack()) {
-                        webView.goBack()
-                    } else {
-                        isEnabled = false
-                        finish()
-                    }
+        // Enabled only while the WebView has history to pop (see updateNav);
+        // otherwise the system default (predictive back / finish) applies.
+        backCallback = object : OnBackPressedCallback(false) {
+            override fun handleOnBackPressed() {
+                if (isFinishing || isDestroyed) return
+                if (webView.canGoBack()) {
+                    webView.goBack()
+                } else {
+                    isEnabled = false
+                    finish()
                 }
-            },
-        )
+            }
+        }
+        onBackPressedDispatcher.addCallback(this, backCallback)
         titleView.text = url
         webView.loadUrl(url)
         updateNav()
@@ -208,6 +237,9 @@ class PreviewActivity : ComponentActivity() {
         }
         super.onDestroy()
     }
+
+    private fun isLoopback(url: android.net.Uri): Boolean =
+        url.scheme == "http" && (url.host == "localhost" || url.host == "127.0.0.1")
 
     private fun barButton(label: String, onClick: () -> Unit): Button {
         return Button(this).apply {
@@ -226,6 +258,7 @@ class PreviewActivity : ComponentActivity() {
         if (!::webView.isInitialized) return
         backButton.isEnabled = webView.canGoBack()
         forwardButton.isEnabled = webView.canGoForward()
+        if (::backCallback.isInitialized) backCallback.isEnabled = webView.canGoBack()
     }
 
     /** Relay one plain console line to Rust; never lets a dead daemon crash us. */

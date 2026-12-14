@@ -1,5 +1,6 @@
 package com.thamir.mesa
 
+import android.content.ActivityNotFoundException
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -24,7 +25,13 @@ class UpdateStatusReceiver : BroadcastReceiver() {
                     return
                 }
                 confirmation.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                context.startActivity(confirmation)
+                try {
+                    context.startActivity(confirmation)
+                } catch (err: ActivityNotFoundException) {
+                    UpdateInstaller.report(false, "Install confirmation could not be opened")
+                } catch (err: SecurityException) {
+                    UpdateInstaller.report(false, "Install confirmation was blocked")
+                }
             }
             PackageInstaller.STATUS_SUCCESS -> {
                 UpdateInstaller.report(true, "Update installed")

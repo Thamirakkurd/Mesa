@@ -14,6 +14,7 @@ import android.os.Bundle
 import android.provider.OpenableColumns
 import android.provider.Settings
 import android.util.Log
+import android.view.View
 import android.view.ViewGroup
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.WindowManager
@@ -56,6 +57,8 @@ class MainActivity : ComponentActivity() {
     private lateinit var saveMarkdown: ActivityResultLauncher<String>
     private var pendingExportPath: String? = null
     private var pendingPickId: String? = null
+    private lateinit var backCallback: OnBackPressedCallback
+    private var themeMode = THEME_LIGHT
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -94,20 +97,12 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
-        onBackPressedDispatcher.addCallback(
-            this,
-            object : OnBackPressedCallback(true) {
-                override fun handleOnBackPressed() {
-                    webView?.evaluateJavascript("window.mesaBack && window.mesaBack()") { result ->
-                        if (result?.contains("true") != true) {
-                            isEnabled = false
-                            onBackPressedDispatcher.onBackPressed()
-                            isEnabled = true
-                        }
-                    } ?: finish()
-                }
-            },
-        )
+        // Disabled until the web UI is attached, so the system (Android 16
+        // predictive back) owns back whenever there is no live page to ask.
+        backCallback = object : OnBackPressedCallback(false) {
+            override fun handleOnBackPressed() = routeBack()
+        }
+        onBackPressedDispatcher.addCallback(this, backCallback)
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
@@ -221,10 +216,51 @@ class MainActivity : ComponentActivity() {
     }
 
     /**
+     * Ask the page to pop its own UI first. A 400 ms watchdog falls back to
+     * the default back behaviour if the page never answers (hung renderer,
+     * missing `mesaBack`), and nothing runs once the Activity is going away.
+     */
+    private fun routeBack() {
+        if (isFinishing || isDestroyed) return
+        val view = webView
+        if (view == null) {
+            defaultBack()
+            return
+        }
+        val settled = java.util.concurrent.atomic.AtomicBoolean(false)
+        val watchdog = Runnable {
+            if (settled.compareAndSet(false, true)) defaultBack()
+        }
+        view.postDelayed(watchdog, BACK_WATCHDOG_MS)
+        try {
+            view.evaluateJavascript("window.mesaBack && window.mesaBack()") { result ->
+                view.removeCallbacks(watchdog)
+                if (!settled.compareAndSet(false, true)) return@evaluateJavascript
+                if (!isFinishing && !isDestroyed && result?.contains("true") != true) {
+                    defaultBack()
+                }
+            }
+        } catch (err: Exception) {
+            view.removeCallbacks(watchdog)
+            if (settled.compareAndSet(false, true)) defaultBack()
+        }
+    }
+
+    /** Run the next back handler (system default / finish) past our callback. */
+    private fun defaultBack() {
+        if (isFinishing || isDestroyed) return
+        val was = backCallback.isEnabled
+        backCallback.isEnabled = false
+        onBackPressedDispatcher.onBackPressed()
+        backCallback.isEnabled = was
+    }
+
+    /**
      * Flip the system bar icons without touching the transparent edge-to-edge
      * bars: no dim, no scrim and no opaque bar background is ever added.
      */
     private fun applyAppearance(mode: String) {
+        themeMode = mode
         val light = when (mode) {
             THEME_LIGHT -> true
             THEME_SYSTEM -> (resources.configuration.uiMode and
@@ -235,6 +271,12 @@ class MainActivity : ComponentActivity() {
             isAppearanceLightStatusBars = light
             isAppearanceLightNavigationBars = light
         }
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        // Follow the system day/night switch while THEME_SYSTEM is selected.
+        if (themeMode == THEME_SYSTEM) applyAppearance(THEME_SYSTEM)
     }
 
     /** Relay one speech shim callback to Rust; never lets a dead daemon crash us. */
@@ -527,9 +569,24 @@ class MainActivity : ComponentActivity() {
     private fun safeName(raw: String): String =
         raw.replace(Regex("[^A-Za-z0-9._-]"), "_").take(120).ifEmpty { "picked" }
 
+    /** Parse an `intent:` link and strip anything that could target a component. */
+    private fun safeIntent(uri: String): Intent? = try {
+        Intent.parseUri(uri, Intent.URI_INTENT_SCHEME).takeIf {
+            it.action == Intent.ACTION_VIEW && it.data?.scheme == "https"
+        }?.apply {
+            component = null
+            selector = null
+            `package` = null
+            flags = 0
+        }
+    } catch (err: Exception) {
+        null
+    }
+
     private fun buildWebView() {
         val view = WebView(this)
         view.setBackgroundColor(CANVAS)
+        view.overScrollMode = View.OVER_SCROLL_NEVER
         // Keep the renderer at IMPORTANT priority while backgrounded so the OS
         // does not reclaim it; a reclaimed renderer forces a full WASM reboot
         // (blank canvas for seconds) when Mesa returns to the foreground.
@@ -553,14 +610,29 @@ class MainActivity : ComponentActivity() {
                 request: WebResourceRequest,
             ): WebResourceResponse? = assetLoader.shouldInterceptRequest(request.url)
 
-            /** Markdown links open in the browser; asset links stay in this WebView. */
+            /**
+             * Asset links stay in this WebView. Only https, mailto and a
+             * sanitised `intent:` VIEW link may leave it; everything else
+             * (http, file, javascript, content, custom schemes) is blocked.
+             */
             override fun shouldOverrideUrlLoading(
                 view: WebView?,
                 request: WebResourceRequest,
             ): Boolean {
-                if (request.url.host == ASSET_HOST) return false
+                val url = request.url
+                if (url.host == ASSET_HOST) return false
+                val launch = when (url.scheme) {
+                    "https" -> Intent(Intent.ACTION_VIEW, url)
+                    "mailto" -> Intent(Intent.ACTION_SENDTO, url)
+                    "intent" -> safeIntent(url.toString())
+                    else -> null
+                }
+                if (launch == null) {
+                    Log.w(TAG, "link blocked: scheme=${url.scheme}")
+                    return true
+                }
                 try {
-                    startActivity(Intent(Intent.ACTION_VIEW, request.url))
+                    startActivity(launch.addCategory(Intent.CATEGORY_BROWSABLE))
                 } catch (err: Exception) {
                     Log.w(TAG, "external link ignored: ${err.javaClass.simpleName}")
                 }
@@ -570,12 +642,23 @@ class MainActivity : ComponentActivity() {
             override fun onPageFinished(view: WebView?, url: String?) {
                 insets.repush()
                 val ready = view ?: return
+                // about:blank (initial / teardown loads) is not the app page;
+                // attaching there would burn a client_epoch on a dead bridge.
+                if (url == null || !url.startsWith(APP_ORIGIN)) return
                 // A single renderer load can finish twice; attach only once per
                 // WebView so client_epoch advances exactly once per load/recover.
                 if (connectedView !== ready) {
-                    portBridge.connect(ready)
-                    attach()
+                    // Mark first so a re-entrant finish cannot attach twice.
                     connectedView = ready
+                    try {
+                        portBridge.connect(ready)
+                    } catch (err: Exception) {
+                        Log.w(TAG, "port connect failed: ${err.javaClass.simpleName}")
+                        connectedView = null
+                        return
+                    }
+                    backCallback.isEnabled = true
+                    attach()
                 }
             }
 
@@ -611,7 +694,9 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun attach(attempt: Int = 0) {
-        if (MesaNative.nativeAttachClient() == 0L) {
+        if (isDestroyed || isFinishing) return
+        // Hold the first snapshot until the initial KeyStore batch landed.
+        if (!MesaService.keysLoaded || MesaNative.nativeAttachClient() == 0L) {
             if (attempt >= MAX_ATTACH_RETRIES) {
                 Log.e(TAG, "daemon attach never became ready")
                 return
@@ -622,7 +707,9 @@ class MainActivity : ComponentActivity() {
         // The daemon may have started after onStart/onResume's early reports
         // were dropped; mirror current lifecycle flags now that it can accept
         // them so the first HUD frame is not stuck with stale defaults.
-        reportHost(true)
+        // Only claim foreground when actually resumed (a late attach can
+        // land while the Activity is already stopped or paused).
+        reportHost(lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED))
         // Idempotent when the marker matches; re-sends the launcher if the
         // daemon restarted while the service kept running.
         RootfsInstaller.installAsync(applicationContext)
@@ -630,6 +717,7 @@ class MainActivity : ComponentActivity() {
 
     private fun recover(dead: WebView) {
         portBridge.disconnect()
+        backCallback.isEnabled = false
         connectedView = null
         root.removeView(dead)
         dead.destroy()
@@ -699,6 +787,8 @@ class MainActivity : ComponentActivity() {
         if (::monitor.isInitialized) {
             monitor.pause()
         }
+        // Never keep the microphone open while backgrounded.
+        SpeechShim.releaseMicrophone()
         reportHost(false)
         super.onStop()
     }
@@ -730,6 +820,8 @@ class MainActivity : ComponentActivity() {
         private const val MAX_PICKS = 10
         private const val CANVAS = 0xFFFBF9F4.toInt()
         private const val ASSET_HOST = "appassets.androidplatform.net"
+        private const val APP_ORIGIN = "https://appassets.androidplatform.net/"
+        private const val BACK_WATCHDOG_MS = 400L
         private const val APP_URL = "https://appassets.androidplatform.net/assets/index.html"
         private const val REQUEST_NOTIFICATIONS = 1
         private const val THEME_LIGHT = "light"

@@ -105,6 +105,12 @@ pub fn parse_ui_xml(xml: &str) -> Vec<UiElement> {
     let mut elements: Vec<UiElement> = Vec::new();
     let mut text_labels = 0usize;
     for mut element in parsed {
+        // Empty / zero-area bounds and nodes fully outside the screen carry
+        // no tappable coordinates; long chats expose hundreds of them and
+        // they would push the composer and bottom tabs out of the snapshot.
+        if !element.has_valid_bounds() || is_off_screen(element.bounds, screen) {
+            continue;
+        }
         if !element.is_interactive() {
             if text_labels >= MAX_TEXT_LABELS
                 || !is_visible_label(&element, screen, elements.last())
@@ -133,6 +139,15 @@ fn largest_screen_bounds(nodes: &[UiElement]) -> Option<(i32, i32, i32, i32)> {
         }
     }
     best.map(|(bounds, _)| bounds)
+}
+
+/// Whether `bounds` does not intersect the screen rectangle at all.
+fn is_off_screen(bounds: (i32, i32, i32, i32), screen: Option<(i32, i32, i32, i32)>) -> bool {
+    let Some((s_left, s_top, s_right, s_bottom)) = screen else {
+        return false;
+    };
+    let (left, top, right, bottom) = bounds;
+    right <= s_left || left >= s_right || bottom <= s_top || top >= s_bottom
 }
 
 /// Whether a parsed snapshot is just a bare WebView shell whose Chromium
@@ -443,7 +458,8 @@ mod tests {
     #[test]
     fn parses_numbered_interactive_elements_and_entities() {
         let elements = parse_ui_xml(DUMP);
-        assert_eq!(elements.len(), 4);
+        // The zero-width "Zero" button has no coordinates and is dropped.
+        assert_eq!(elements.len(), 3);
         assert_eq!(elements[0].ref_id, "e1");
         assert_eq!(elements[0].text, "Sign in & sync");
         assert_eq!(elements[0].content_desc, "Sign in button");
@@ -459,13 +475,10 @@ mod tests {
         assert!(elements[1].focused);
         assert!(elements[1].long_clickable);
 
-        assert_eq!(elements[2].ref_id, "e3");
-        assert_eq!(elements[2].text, "Zero");
-
         // A labelled on-screen TextView is kept as a plain-text ref.
-        assert_eq!(elements[3].ref_id, "e4");
-        assert_eq!(elements[3].text, "Label only");
-        assert!(!elements[3].is_interactive());
+        assert_eq!(elements[2].ref_id, "e3");
+        assert_eq!(elements[2].text, "Label only");
+        assert!(!elements[2].is_interactive());
     }
 
     #[test]
@@ -473,8 +486,6 @@ mod tests {
         let elements = parse_ui_xml(DUMP);
         assert_eq!(elements[0].center(), Some((540, 360)));
         assert_eq!(elements[1].center(), Some((540, 550)));
-        assert_eq!(elements[2].center(), None);
-        assert!(!elements[2].has_valid_bounds());
 
         let inverted = UiElement {
             bounds: (900, 900, 100, 100),
@@ -486,6 +497,7 @@ mod tests {
             ..UiElement::default()
         };
         assert_eq!(zero.center(), None);
+        assert!(!zero.has_valid_bounds());
     }
 
     #[test]
@@ -506,15 +518,13 @@ mod tests {
         let elements = parse_ui_xml(DUMP);
         let rendered = render_snapshot(&elements);
         let lines: Vec<&str> = rendered.lines().collect();
-        assert_eq!(lines.len(), 4);
+        assert_eq!(lines.len(), 3);
         assert!(lines[0].starts_with("[e1] Button \"Sign in & sync\""));
         assert!(lines[0].contains("(540,360)"), "{}", lines[0]);
         assert!(!lines[0].contains("bounds="), "{}", lines[0]);
         assert!(lines[1].contains("checked"));
         assert!(lines[1].contains("focused"));
-        assert!(lines[2].contains("\"Zero\""));
-        assert!(!lines[2].ends_with(" text"), "{}", lines[2]);
-        assert_eq!(lines[3], "[e4] TextView \"Label only\" (150,730) text");
+        assert_eq!(lines[2], "[e3] TextView \"Label only\" (150,730) text");
         assert!(!rendered.contains("FrameLayout"));
         assert_eq!(
             UI_DUMP_COMMAND,
@@ -623,6 +633,35 @@ mod tests {
         assert_eq!(elements.last().map(UiElement::label), Some("Send"));
         let line = render_element(&elements[0]);
         assert!(line.len() < 100, "{line}");
+    }
+
+    #[test]
+    fn off_screen_and_zero_area_nodes_are_dropped_so_bottom_controls_survive() {
+        let mut xml = String::from(
+            "<hierarchy><node class=\"android.widget.FrameLayout\" bounds=\"[0,0][1080,2400]\">",
+        );
+        for row in 0..250 {
+            // Recycled chat rows: focusable, labelled, zero bounds or far below the screen.
+            let bounds = if row % 2 == 0 {
+                "[0,0][0,0]".to_owned()
+            } else {
+                format!("[0,{}][1080,{}]", 5000 + row * 10, 5008 + row * 10)
+            };
+            xml.push_str(&format!(
+                "<node text=\"row {row}\" class=\"android.view.View\" focusable=\"true\" \
+                 enabled=\"true\" bounds=\"{bounds}\"/>"
+            ));
+        }
+        xml.push_str(
+            "<node text=\"Message\" class=\"android.widget.EditText\" clickable=\"true\" \
+             enabled=\"true\" bounds=\"[40,2100][900,2200]\"/>\
+             <node text=\"Chat\" class=\"android.view.View\" clickable=\"true\" \
+             enabled=\"true\" bounds=\"[0,2250][270,2400]\"/></node></hierarchy>",
+        );
+        let elements = parse_ui_xml(&xml);
+        let labels: Vec<&str> = elements.iter().map(UiElement::label).collect();
+        assert_eq!(labels, vec!["Message", "Chat"]);
+        assert_eq!(elements[0].ref_id, "e1");
     }
 
     #[test]

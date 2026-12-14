@@ -28,7 +28,17 @@ object HostStatusProbe {
             )
         } catch (err: ActivityNotFoundException) {
             Log.i(TAG, "per-package exemption intent unavailable: ${err.message}")
-            activity.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+            try {
+                activity.startActivity(
+                    Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS),
+                )
+            } catch (fallback: ActivityNotFoundException) {
+                Log.w(TAG, "battery settings unavailable")
+            } catch (fallback: SecurityException) {
+                Log.w(TAG, "battery settings blocked")
+            }
+        } catch (err: SecurityException) {
+            Log.w(TAG, "battery exemption request blocked")
         }
     }
 
