@@ -894,7 +894,9 @@ impl Session {
         } else {
             None
         };
-        let effort = self.session_harness_effort(harness_id, &context.session_id).await;
+        let effort = self
+            .session_harness_effort(harness_id, &context.session_id)
+            .await;
         let run = HarnessRun {
             id: harness_id,
             message_id: section_id,
