@@ -121,16 +121,89 @@ fn tool_result_content(result: &super::ToolResultData) -> Value {
     Value::Array(content)
 }
 
-fn collect_turns(turns: &[ChatTurn], request: &GenerationRequest) -> (String, Vec<Value>) {
+fn flatten_tool_calls_text(turn: &ChatTurn) -> String {
+    let mut parts = Vec::new();
+    if !turn.content.is_empty() {
+        parts.push(turn.content.clone());
+    }
+    for call in &turn.tool_calls {
+        parts.push(format!("[tool_call: {}({})]", call.name, call.arguments));
+    }
+    parts.join("\n")
+}
+
+fn flatten_tool_results_text(results: &[super::ToolResultData]) -> String {
+    results
+        .iter()
+        .map(|result| {
+            let status = if result.is_error { "error" } else { "ok" };
+            format!("[tool_result {} ({status}): {}]", result.name, result.content)
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn push_text_message(messages: &mut Vec<Value>, role: &str, text: String) {
+    if let Some(last) = messages.last_mut() {
+        if last.get("role").and_then(Value::as_str) == Some(role) {
+            if let Some(existing) = last.get_mut("content").and_then(Value::as_str) {
+                let mut merged = existing.to_owned();
+                if !text.is_empty() {
+                    if !merged.is_empty() {
+                        merged.push_str("\n\n");
+                    }
+                    merged.push_str(&text);
+                }
+                last["content"] = Value::String(merged);
+                return;
+            }
+        }
+    }
+    messages.push(json!({ "role": role, "content": text }));
+}
+
+fn assistant_tool_message(turn: &ChatTurn) -> Value {
+    let mut content: Vec<Value> = Vec::new();
+    // Signed thinking blocks replay first, unmodified, ahead of the text and
+    // tool_use blocks they preceded (extended-thinking round-trip contract).
+    // Unsigned blocks are dropped here; the request builder omits `thinking`
+    // when a live tool-use turn lacks a complete signed set.
+    for block in &turn.thinking_blocks {
+        if block.signature.is_empty() {
+            continue;
+        }
+        content.push(json!({
+            "type": "thinking",
+            "thinking": block.thinking,
+            "signature": block.signature,
+        }));
+    }
+    if !turn.content.is_empty() {
+        content.push(json!({ "type": "text", "text": turn.content }));
+    }
+    for call in &turn.tool_calls {
+        content.push(json!({
+            "type": "tool_use",
+            "id": call.id,
+            "name": call.name,
+            "input": call.arguments,
+        }));
+    }
+    json!({ "role": "assistant", "content": content })
+}
+
+fn collect_turns(
+    turns: &[ChatTurn],
+    request: &GenerationRequest,
+    last_user: Option<usize>,
+    flatten_unsigned_history: bool,
+) -> (String, Vec<Value>) {
     let parts = multimodal_parts(&request.provider_id, &request.model, &request.attachments);
     let mut system = String::new();
     let mut messages = Vec::new();
-    // Attachments belong to the real prompt turn, never to a later
-    // tool-result turn (also role User) appended by the tool loop.
-    let last_user = turns
-        .iter()
-        .rposition(|turn| turn.role == MessageRole::User && turn.tool_results.is_empty());
+    let mut flatten_next_tool_results = false;
     for (index, turn) in turns.iter().enumerate() {
+        let is_historical = last_user.is_some_and(|last| index < last);
         if turn.role == MessageRole::System {
             if !system.is_empty() {
                 system.push_str("\n\n");
@@ -139,6 +212,16 @@ fn collect_turns(turns: &[ChatTurn], request: &GenerationRequest) -> (String, Ve
             continue;
         }
         if !turn.tool_results.is_empty() {
+            if flatten_unsigned_history && is_historical && flatten_next_tool_results {
+                flatten_next_tool_results = false;
+                push_text_message(
+                    &mut messages,
+                    "user",
+                    flatten_tool_results_text(&turn.tool_results),
+                );
+                continue;
+            }
+            flatten_next_tool_results = false;
             let content: Vec<Value> = turn
                 .tool_results
                 .iter()
@@ -155,36 +238,16 @@ fn collect_turns(turns: &[ChatTurn], request: &GenerationRequest) -> (String, Ve
             continue;
         }
         if !turn.tool_calls.is_empty() {
-            let mut content: Vec<Value> = Vec::new();
-            // Signed thinking blocks replay first, unmodified, ahead of the
-            // text and tool_use blocks they preceded (extended-thinking
-            // round-trip contract). Unsigned blocks are dropped here; the
-            // request builder omits `thinking` entirely when a tool-use
-            // turn lacks a complete signed set.
-            for block in &turn.thinking_blocks {
-                if block.signature.is_empty() {
-                    continue;
-                }
-                content.push(json!({
-                    "type": "thinking",
-                    "thinking": block.thinking,
-                    "signature": block.signature,
-                }));
+            if flatten_unsigned_history && is_historical && tool_turn_lacks_signed_thinking(turn) {
+                flatten_next_tool_results = true;
+                push_text_message(&mut messages, "assistant", flatten_tool_calls_text(turn));
+                continue;
             }
-            if !turn.content.is_empty() {
-                content.push(json!({ "type": "text", "text": turn.content }));
-            }
-            for call in &turn.tool_calls {
-                content.push(json!({
-                    "type": "tool_use",
-                    "id": call.id,
-                    "name": call.name,
-                    "input": call.arguments,
-                }));
-            }
-            messages.push(json!({ "role": "assistant", "content": content }));
+            flatten_next_tool_results = false;
+            messages.push(assistant_tool_message(turn));
             continue;
         }
+        flatten_next_tool_results = false;
         let is_last_user = Some(index) == last_user;
         let text = if is_last_user && !parts.note.is_empty() {
             format!("{}\n\n{}", turn.content, parts.note)
@@ -192,7 +255,18 @@ fn collect_turns(turns: &[ChatTurn], request: &GenerationRequest) -> (String, Ve
             turn.content.clone()
         };
         if is_last_user && parts.has_binary() {
-            let mut content = vec![json!({ "type": "text", "text": text })];
+            let mut merged_text = text;
+            if let Some(last) = messages.last() {
+                if last.get("role").and_then(Value::as_str) == Some("user") {
+                    if let Some(prev) = last.get("content").and_then(Value::as_str) {
+                        if !prev.is_empty() {
+                            merged_text = format!("{prev}\n\n{merged_text}");
+                        }
+                        messages.pop();
+                    }
+                }
+            }
+            let mut content = vec![json!({ "type": "text", "text": merged_text })];
             for (mime, data) in &parts.images {
                 content.push(json!({
                     "type": "image",
@@ -205,10 +279,7 @@ fn collect_turns(turns: &[ChatTurn], request: &GenerationRequest) -> (String, Ve
             }
             messages.push(json!({ "role": turn.role.as_str(), "content": content }));
         } else {
-            messages.push(json!({
-                "role": turn.role.as_str(),
-                "content": text,
-            }));
+            push_text_message(&mut messages, turn.role.as_str(), text);
         }
     }
     (system, messages)
@@ -223,7 +294,20 @@ impl ProviderAdapter for AnthropicAdapter {
         } else {
             join_url(base, "v1/messages")
         };
-        let (system, messages) = collect_turns(&req.turns, req);
+        let budget =
+            thinking_budget(req.thinking).filter(|_| anthropic_model_supports_thinking(&req.model));
+        let last_real_user = req
+            .turns
+            .iter()
+            .rposition(|turn| turn.role == MessageRole::User && turn.tool_results.is_empty());
+        let live_start = last_real_user.map_or(0, |idx| idx + 1);
+        let unsigned_live = req.tool_set.is_some()
+            && req.turns[live_start..]
+                .iter()
+                .any(tool_turn_lacks_signed_thinking);
+        let flatten_unsigned_history = budget.is_some() && !unsigned_live;
+        let (system, messages) =
+            collect_turns(&req.turns, req, last_real_user, flatten_unsigned_history);
         let mut body = json!({
             "model": req.model,
             "max_tokens": max_tokens(req.thinking),
@@ -235,19 +319,14 @@ impl ProviderAdapter for AnthropicAdapter {
         }
         // Extended thinking rides alongside tool use: the parser captures
         // each response's signed thinking blocks and the tool loop replays
-        // them unmodified ahead of the tool calls they preceded. The one
-        // exception is history replayed from SQLite, whose tool-use turns
-        // carry no signatures — with tools on, `thinking` is then omitted
-        // for this request (logged once) rather than sending a turn the
-        // API contract would reject. Models that cannot think at all
-        // never receive the parameter either.
-        let budget =
-            thinking_budget(req.thinking).filter(|_| anthropic_model_supports_thinking(&req.model));
-        let unsigned_history =
-            req.tool_set.is_some() && req.turns.iter().any(tool_turn_lacks_signed_thinking);
-        if unsigned_history && budget.is_some() {
+        // them unmodified ahead of the tool calls they preceded. Historical
+        // tool turns replayed from SQLite carry no signatures and are flattened
+        // into plain text above, keeping extended thinking enabled for all
+        // subsequent turns. Only an unsigned *live* tool turn after the
+        // latest real user message forces omitting `thinking`.
+        if unsigned_live && budget.is_some() {
             log::info!(
-                "Anthropic: omitting extended thinking for model {} — a historical \
+                "Anthropic: omitting extended thinking for model {} — a live \
                  tool-use turn has no signed thinking blocks to replay",
                 req.model
             );
@@ -949,5 +1028,86 @@ mod tests {
                 thinking_tokens: 0,
             }]
         );
+    }
+
+    #[test]
+    fn unsigned_historical_tool_turns_flatten_and_keep_thinking_enabled() {
+        use crate::provider::{tools::ToolSet, ToolResultData};
+        let mut req = request(ThinkingLevel::High);
+        req.model = "claude-sonnet-4-5".to_owned();
+        req.tool_set = Some(ToolSet::read_only());
+
+        let mut old_assistant = ChatTurn::new(MessageRole::Assistant, "checking");
+        old_assistant.tool_calls = vec![ParsedToolCall {
+            id: "toolu_old".to_owned(),
+            name: "list_dir".to_owned(),
+            arguments: serde_json::json!({ "path": "src" }),
+            thought_signature: None,
+        }];
+        let mut old_results = ChatTurn::new(MessageRole::User, "");
+        old_results.tool_results = vec![ToolResultData {
+            id: "toolu_old".to_owned(),
+            name: "list_dir".to_owned(),
+            content: "main.rs".to_owned(),
+            is_error: false,
+            images: Vec::new(),
+        }];
+        req.turns = vec![
+            ChatTurn::new(MessageRole::User, "first question"),
+            old_assistant,
+            old_results,
+            ChatTurn::new(MessageRole::User, "follow-up question"),
+        ];
+        let spec = AnthropicAdapter
+            .build_request(&req)
+            .expect("request builds");
+        assert_eq!(spec.body["thinking"]["type"], "enabled");
+        assert_eq!(spec.body["thinking"]["budget_tokens"], BUDGET_HIGH);
+        let messages = spec.body["messages"].as_array().expect("messages");
+        // Flattened tool_result (user) + follow-up (user) merge cleanly,
+        // keeping strictly alternating user / assistant / user roles.
+        assert_eq!(messages.len(), 3);
+        assert_eq!(messages[0]["role"], "user");
+        assert_eq!(messages[1]["role"], "assistant");
+        assert!(messages[1]["content"]
+            .as_str()
+            .is_some_and(|s| s.contains("[tool_call: list_dir")));
+        assert_eq!(messages[2]["role"], "user");
+        let merged = messages[2]["content"].as_str().expect("merged user text");
+        assert!(merged.contains("[tool_result list_dir (ok): main.rs]"));
+        assert!(merged.contains("follow-up question"));
+    }
+
+    #[test]
+    fn unsigned_live_tool_turn_after_latest_user_still_omits_thinking() {
+        use crate::provider::{tools::ToolSet, ToolResultData};
+        let mut req = request(ThinkingLevel::High);
+        req.model = "claude-sonnet-4-5".to_owned();
+        req.tool_set = Some(ToolSet::read_only());
+
+        let mut live_assistant = ChatTurn::new(MessageRole::Assistant, "");
+        live_assistant.tool_calls = vec![ParsedToolCall {
+            id: "toolu_live".to_owned(),
+            name: "list_dir".to_owned(),
+            arguments: serde_json::json!({ "path": "." }),
+            thought_signature: None,
+        }];
+        let mut live_results = ChatTurn::new(MessageRole::User, "");
+        live_results.tool_results = vec![ToolResultData {
+            id: "toolu_live".to_owned(),
+            name: "list_dir".to_owned(),
+            content: "Cargo.toml".to_owned(),
+            is_error: false,
+            images: Vec::new(),
+        }];
+        req.turns = vec![
+            ChatTurn::new(MessageRole::User, "check root"),
+            live_assistant,
+            live_results,
+        ];
+        let spec = AnthropicAdapter
+            .build_request(&req)
+            .expect("request builds");
+        assert!(spec.body.get("thinking").is_none());
     }
 }

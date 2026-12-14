@@ -25,8 +25,41 @@ const BLOCKED: [&str; 4] = ["SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CON
 pub struct GeminiAdapter;
 
 /// Interprets Gemini's candidate parts, usage metadata and finish reasons.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct GeminiParser;
+#[derive(Debug, Default)]
+pub struct GeminiParser {
+    next_call_id: u32,
+}
+
+fn normalized_gemini_model(model: &str) -> String {
+    let lower = model.trim().to_ascii_lowercase();
+    let id = lower.rsplit('/').next().unwrap_or(&lower);
+    id.strip_prefix("models/").unwrap_or(id).to_owned()
+}
+
+/// Whether `model` belongs to a Gemini family that accepts `thinkingConfig`.
+/// Returns `true` for Gemini 2.5+, Gemini 3+, and `*thinking*` models; returns
+/// `false` for known pre-thinking models so they do not reject the request
+/// with HTTP 400. Unrecognised custom ids keep the historical default (`true`).
+pub(crate) fn gemini_model_supports_thinking(model: &str) -> bool {
+    let id = normalized_gemini_model(model);
+    if id.contains("thinking") || id.starts_with("gemini-2.5") || id.starts_with("gemini-3") {
+        return true;
+    }
+    const NON_THINKING: [&str; 6] = [
+        "gemini-1.0",
+        "gemini-1.5",
+        "gemini-2.0-flash",
+        "gemini-2.0-pro",
+        "gemini-pro",
+        "gemma-",
+    ];
+    !NON_THINKING.iter().any(|prefix| id.starts_with(prefix))
+}
+
+fn gemini_model_always_thinks(model: &str) -> bool {
+    let id = normalized_gemini_model(model);
+    id.starts_with("gemini-2.5-pro") || id.starts_with("gemini-3")
+}
 
 fn is_flash_model(model: &str) -> bool {
     model.to_ascii_lowercase().contains("flash")
@@ -59,11 +92,15 @@ fn tool_result_parts(results: &[super::ToolResultData]) -> Vec<Value> {
         } else {
             json!({ "result": result.content })
         };
+        let mut function_response = json!({
+            "name": result.name,
+            "response": response,
+        });
+        if !result.id.is_empty() {
+            function_response["id"] = json!(result.id);
+        }
         parts.push(json!({
-            "functionResponse": {
-                "name": result.name,
-                "response": response,
-            }
+            "functionResponse": function_response,
         }));
         for (mime, data) in &result.images {
             parts.push(json!({
@@ -176,13 +213,21 @@ impl ProviderAdapter for GeminiAdapter {
         if let Some(set) = &req.tool_set {
             body["tools"] = tool_schemas(set, Dialect::Gemini);
         }
-        if let Some(budget) = thinking_budget(req.thinking, &req.model) {
-            body["generationConfig"] = json!({
-                "thinkingConfig": {
-                    "thinkingBudget": budget,
-                    "includeThoughts": true,
-                },
-            });
+        if gemini_model_supports_thinking(&req.model) {
+            if let Some(budget) = thinking_budget(req.thinking, &req.model) {
+                body["generationConfig"] = json!({
+                    "thinkingConfig": {
+                        "thinkingBudget": budget,
+                        "includeThoughts": true,
+                    },
+                });
+            } else if gemini_model_always_thinks(&req.model) {
+                body["generationConfig"] = json!({
+                    "thinkingConfig": {
+                        "includeThoughts": true,
+                    },
+                });
+            }
         }
         // The key is a header only; it must never appear in a URL or a log.
         let mut headers = Vec::new();
@@ -197,11 +242,11 @@ impl ProviderAdapter for GeminiAdapter {
     }
 
     fn parser(&self) -> Box<dyn StreamParser> {
-        Box::new(GeminiParser)
+        Box::new(GeminiParser::default())
     }
 }
 
-fn part_events(value: &Value) -> Vec<StreamEvent> {
+fn part_events(next_call_id: &mut u32, value: &Value) -> Vec<StreamEvent> {
     let Some(parts) = value
         .get("candidates")
         .and_then(Value::as_array)
@@ -220,12 +265,18 @@ fn part_events(value: &Value) -> Vec<StreamEvent> {
                 .and_then(Value::as_str)
                 .unwrap_or_default()
                 .to_owned();
-            let id = function_call
+            let id = match function_call
                 .get("id")
                 .and_then(Value::as_str)
                 .filter(|id| !id.is_empty())
-                .unwrap_or(&name)
-                .to_owned();
+            {
+                Some(id) => id.to_owned(),
+                None => {
+                    let seq = *next_call_id;
+                    *next_call_id = next_call_id.wrapping_add(1);
+                    format!("call_{seq}_{name}")
+                }
+            };
             let arguments = function_call
                 .get("args")
                 .cloned()
@@ -297,7 +348,7 @@ impl StreamParser for GeminiParser {
                 extract_error_message(&ev.data).unwrap_or_else(|| "Gemini stream error".to_owned()),
             )];
         }
-        let mut out = part_events(&value);
+        let mut out = part_events(&mut self.next_call_id, &value);
         if let Some(usage) = usage_event(&value) {
             out.push(usage);
         }
@@ -322,7 +373,10 @@ impl StreamParser for GeminiParser {
 
 #[cfg(test)]
 mod tests {
-    use super::{GeminiAdapter, GeminiParser, BUDGET_HIGH};
+    use super::{
+        gemini_model_always_thinks, gemini_model_supports_thinking, GeminiAdapter, GeminiParser,
+        BUDGET_HIGH,
+    };
     use crate::provider::{
         ChatTurn, GenerationRequest, ProviderAdapter, SseEvent, StreamEvent, StreamParser,
     };
@@ -439,7 +493,7 @@ mod tests {
 
     #[test]
     fn parses_thoughts_text_and_usage() {
-        let mut parser = GeminiParser;
+        let mut parser = GeminiParser::default();
         let data = r#"{"candidates":[{"content":{"parts":[{"text":"Plan","thought":true},{"text":"Answer"}]}}],"usageMetadata":{"promptTokenCount":5,"candidatesTokenCount":8,"thoughtsTokenCount":2}}"#;
         assert_eq!(
             parser.on_event(&ev(data)),
@@ -459,7 +513,7 @@ mod tests {
     #[test]
     fn parses_function_calls_and_builds_tool_requests() {
         use crate::provider::{tools::ToolSet, ParsedToolCall, ToolResultData};
-        let mut parser = GeminiParser;
+        let mut parser = GeminiParser::default();
         let data = r#"{"candidates":[{"content":{"parts":[{"functionCall":{"name":"grep_search","args":{"pattern":"fn main"}},"thoughtSignature":"sig-9"}]}}]}"#;
         let out = parser.on_event(&ev(data));
         assert_eq!(out.len(), 1);
@@ -536,7 +590,7 @@ mod tests {
 
     #[test]
     fn parses_blocked_error_and_junk() {
-        let mut parser = GeminiParser;
+        let mut parser = GeminiParser::default();
         let data = r#"{"candidates":[{"finishReason":"SAFETY"}]}"#;
         assert_eq!(
             parser.on_event(&ev(data)),
@@ -554,7 +608,7 @@ mod tests {
 
     #[test]
     fn gemini_usage_reads_cached_content_count() {
-        let mut parser = GeminiParser;
+        let mut parser = GeminiParser::default();
         let data = r#"{"candidates":[],"usageMetadata":{"promptTokenCount":11,"candidatesTokenCount":3,"thoughtsTokenCount":2,"cachedContentTokenCount":4}}"#;
         assert_eq!(
             parser.on_event(&ev(data)),
@@ -564,6 +618,91 @@ mod tests {
                 cached_input_tokens: 4,
                 thinking_tokens: 2,
             }]
+        );
+    }
+
+    #[test]
+    fn thinking_model_gates_match_gemini_families() {
+        for model in [
+            "gemini-2.5-pro",
+            "models/gemini-2.5-flash",
+            "google/gemini-3-pro-preview",
+            "gemini-2.0-flash-thinking-exp",
+        ] {
+            assert!(
+                gemini_model_supports_thinking(model),
+                "{model} should support thinking"
+            );
+        }
+        for model in [
+            "gemini-1.5-pro",
+            "models/gemini-2.0-flash",
+            "gemini-2.0-pro-exp",
+            "gemini-pro",
+            "gemma-2-27b-it",
+        ] {
+            assert!(
+                !gemini_model_supports_thinking(model),
+                "{model} must not receive thinkingConfig"
+            );
+        }
+        assert!(gemini_model_always_thinks("models/gemini-2.5-pro"));
+        assert!(gemini_model_always_thinks("gemini-3-flash"));
+        assert!(!gemini_model_always_thinks("gemini-2.5-flash"));
+        assert!(!gemini_model_always_thinks("gemini-2.0-flash"));
+    }
+
+    #[test]
+    fn always_thinks_emits_include_thoughts_when_off_and_non_thinking_omits_config() {
+        let mut req = request(ThinkingLevel::Off);
+        req.model = "gemini-2.5-pro".to_owned();
+        let spec = GeminiAdapter.build_request(&req).expect("request builds");
+        let cfg = &spec.body["generationConfig"]["thinkingConfig"];
+        assert_eq!(cfg["includeThoughts"], true);
+        assert!(cfg.get("thinkingBudget").is_none());
+
+        let mut legacy = request(ThinkingLevel::High);
+        legacy.model = "gemini-2.0-flash".to_owned();
+        let spec = GeminiAdapter
+            .build_request(&legacy)
+            .expect("request builds");
+        assert!(spec.body.get("generationConfig").is_none());
+    }
+
+    #[test]
+    fn duplicate_function_calls_get_distinct_ids_and_responses_carry_id() {
+        use crate::provider::{tools::ToolSet, ToolResultData};
+        let mut parser = GeminiParser::default();
+        let data = r#"{"candidates":[{"content":{"parts":[{"functionCall":{"name":"read_file","args":{"path":"a"}}},{"functionCall":{"name":"read_file","args":{"path":"b"}}}]}}]}"#;
+        let out = parser.on_event(&ev(data));
+        assert_eq!(out.len(), 2);
+        let id0 = match &out[0] {
+            StreamEvent::ToolCalls(calls) => calls[0].id.clone(),
+            other => panic!("expected ToolCalls, got {other:?}"),
+        };
+        let id1 = match &out[1] {
+            StreamEvent::ToolCalls(calls) => calls[0].id.clone(),
+            other => panic!("expected ToolCalls, got {other:?}"),
+        };
+        assert_ne!(id0, id1);
+        assert_eq!(id0, "call_0_read_file");
+        assert_eq!(id1, "call_1_read_file");
+
+        let mut req = request(ThinkingLevel::Off);
+        req.tool_set = Some(ToolSet::read_only());
+        let mut results = ChatTurn::new(MessageRole::User, "");
+        results.tool_results = vec![ToolResultData {
+            id: "call_0_read_file".to_owned(),
+            name: "read_file".to_owned(),
+            content: "ok".to_owned(),
+            is_error: false,
+            images: Vec::new(),
+        }];
+        req.turns = vec![ChatTurn::new(MessageRole::User, "hi"), results];
+        let spec = GeminiAdapter.build_request(&req).expect("request builds");
+        assert_eq!(
+            spec.body["contents"][1]["parts"][0]["functionResponse"]["id"],
+            "call_0_read_file"
         );
     }
 }

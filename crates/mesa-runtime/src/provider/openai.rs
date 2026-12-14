@@ -25,6 +25,33 @@ pub struct OpenAiCompatibleAdapter;
 pub struct OpenAiParser {
     pending: Vec<ParsedToolCall>,
     pending_args: Vec<String>,
+    in_think: bool,
+    think_buf: String,
+}
+
+fn openai_model_known_non_reasoning(model: &str) -> bool {
+    let lower = model.trim().to_ascii_lowercase();
+    let id = lower.rsplit('/').next().unwrap_or(&lower);
+    const LEGACY: [&str; 7] = [
+        "gpt-4o",
+        "gpt-4-turbo",
+        "gpt-4-0",
+        "gpt-3.5",
+        "claude-3-5",
+        "llama-3",
+        "mistral-7b",
+    ];
+    LEGACY.iter().any(|prefix| id.starts_with(prefix))
+}
+
+fn partial_tag_suffix(buf: &str, tag: &str) -> usize {
+    let max = buf.len().min(tag.len().saturating_sub(1));
+    for len in (1..=max).rev() {
+        if buf.as_bytes().ends_with(&tag.as_bytes()[..len]) {
+            return len;
+        }
+    }
+    0
 }
 
 /// Append the results of one iteration: every text-only `tool` message
@@ -137,9 +164,13 @@ impl ProviderAdapter for OpenAiCompatibleAdapter {
             "stream_options": { "include_usage": true },
             "messages": message_values(&req.turns, req),
         });
-        // `llama-server` has no reasoning-effort knob; never send one there.
+        // `llama-server` and legacy non-reasoning models have no reasoning-effort
+        // knob; never send one there.
         let local = req.provider_id == mesa_proto::LOCAL_GGUF_PROVIDER_ID;
-        if !local && req.thinking != ThinkingLevel::Off {
+        if !local
+            && req.thinking != ThinkingLevel::Off
+            && !openai_model_known_non_reasoning(&req.model)
+        {
             // OpenAI-compatible reasoning efforts top out at `high`; the
             // five-tier UI `xhigh` pill clamps down instead of sending a
             // value an upstream may reject with HTTP 400.
@@ -165,31 +196,6 @@ impl ProviderAdapter for OpenAiCompatibleAdapter {
     }
 }
 
-fn delta_events(value: &Value) -> Vec<StreamEvent> {
-    let Some(delta) = value
-        .get("choices")
-        .and_then(Value::as_array)
-        .and_then(|choices| choices.first())
-        .and_then(|choice| choice.get("delta"))
-    else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    if let Some(content) = delta.get("content").and_then(Value::as_str) {
-        if !content.is_empty() {
-            out.push(StreamEvent::Text(content.to_owned()));
-        }
-    }
-    let reasoning = delta
-        .get("reasoning_content")
-        .and_then(Value::as_str)
-        .or_else(|| delta.get("reasoning").and_then(Value::as_str));
-    if let Some(text) = reasoning.filter(|text| !text.is_empty()) {
-        out.push(StreamEvent::Thinking(text.to_owned()));
-    }
-    out
-}
-
 fn usage_event(value: &Value) -> Option<StreamEvent> {
     let usage = value.get("usage").filter(|usage| !usage.is_null())?;
     let input = token_u32(usage, "prompt_tokens");
@@ -208,6 +214,100 @@ fn usage_event(value: &Value) -> Option<StreamEvent> {
 }
 
 impl OpenAiParser {
+    fn process_content_chunk(&mut self, chunk: &str, out: &mut Vec<StreamEvent>) {
+        const OPEN_TAG: &str = "<think>";
+        const CLOSE_TAG: &str = "</think>";
+        self.think_buf.push_str(chunk);
+        while !self.think_buf.is_empty() {
+            if self.in_think {
+                if let Some(idx) = self.think_buf.find(CLOSE_TAG) {
+                    if idx > 0 {
+                        out.push(StreamEvent::Thinking(self.think_buf[..idx].to_owned()));
+                    }
+                    self.think_buf.drain(..idx + CLOSE_TAG.len());
+                    self.in_think = false;
+                    continue;
+                }
+                let hold = partial_tag_suffix(&self.think_buf, CLOSE_TAG);
+                let emit_len = self.think_buf.len() - hold;
+                if emit_len > 0 {
+                    out.push(StreamEvent::Thinking(
+                        self.think_buf[..emit_len].to_owned(),
+                    ));
+                    self.think_buf.drain(..emit_len);
+                }
+                break;
+            }
+            if let Some(idx) = self.think_buf.find(OPEN_TAG) {
+                if idx > 0 {
+                    out.push(StreamEvent::Text(self.think_buf[..idx].to_owned()));
+                }
+                self.think_buf.drain(..idx + OPEN_TAG.len());
+                self.in_think = true;
+                continue;
+            }
+            let hold = partial_tag_suffix(&self.think_buf, OPEN_TAG);
+            let emit_len = self.think_buf.len() - hold;
+            if emit_len > 0 {
+                out.push(StreamEvent::Text(self.think_buf[..emit_len].to_owned()));
+                self.think_buf.drain(..emit_len);
+            }
+            break;
+        }
+    }
+
+    fn flush_think_buf(&mut self, out: &mut Vec<StreamEvent>) {
+        if self.think_buf.is_empty() {
+            return;
+        }
+        let tail = std::mem::take(&mut self.think_buf);
+        if self.in_think {
+            out.push(StreamEvent::Thinking(tail));
+        } else {
+            out.push(StreamEvent::Text(tail));
+        }
+    }
+
+    fn delta_events(&mut self, value: &Value) -> Vec<StreamEvent> {
+        let Some(delta) = value
+            .get("choices")
+            .and_then(Value::as_array)
+            .and_then(|choices| choices.first())
+            .and_then(|choice| choice.get("delta"))
+        else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        if let Some(content) = delta.get("content").and_then(Value::as_str) {
+            if !content.is_empty() {
+                self.process_content_chunk(content, &mut out);
+            }
+        }
+        let direct_reasoning = delta
+            .get("reasoning_content")
+            .and_then(Value::as_str)
+            .or_else(|| delta.get("reasoning").and_then(Value::as_str))
+            .filter(|text| !text.is_empty());
+        if let Some(text) = direct_reasoning {
+            out.push(StreamEvent::Thinking(text.to_owned()));
+        }
+        if let Some(details) = delta.get("reasoning_details").and_then(Value::as_array) {
+            for item in details {
+                let text = match item.get("type").and_then(Value::as_str) {
+                    Some("reasoning.text") => item.get("text").and_then(Value::as_str),
+                    Some("reasoning.summary") => item.get("summary").and_then(Value::as_str),
+                    _ => None,
+                };
+                if let Some(text) = text.filter(|text| !text.is_empty()) {
+                    if direct_reasoning != Some(text) {
+                        out.push(StreamEvent::Thinking(text.to_owned()));
+                    }
+                }
+            }
+        }
+        out
+    }
+
     /// Absorb one chunk's `delta.tool_calls` fragments into the pending set.
     fn absorb_tool_calls(&mut self, value: &Value) {
         let Some(fragments) = value
@@ -284,8 +384,9 @@ impl StreamParser for OpenAiParser {
     fn on_event(&mut self, ev: &SseEvent) -> Vec<StreamEvent> {
         if ev.data.trim() == "[DONE]" {
             // Some compatible gateways close without a finish chunk; surface
-            // any still-pending calls before signalling completion.
+            // any trailing text/calls before signalling completion.
             let mut out: Vec<StreamEvent> = Vec::new();
+            self.flush_think_buf(&mut out);
             if !self.pending.is_empty() {
                 out.push(StreamEvent::ToolCalls(self.take_pending()));
             }
@@ -301,8 +402,11 @@ impl StreamParser for OpenAiParser {
             )];
         }
         self.absorb_tool_calls(&value);
-        let mut out = delta_events(&value);
+        let mut out = self.delta_events(&value);
         let finish = Self::finish_reason(&value);
+        if finish.is_some() {
+            self.flush_think_buf(&mut out);
+        }
         if finish.is_some() && !self.pending.is_empty() {
             out.push(StreamEvent::ToolCalls(self.take_pending()));
         }
@@ -629,5 +733,72 @@ mod tests {
                 thinking_tokens: 4,
             }]
         );
+    }
+
+    #[test]
+    fn parses_openrouter_reasoning_details_and_deduplicates_direct_reasoning() {
+        let mut parser = OpenAiParser::default();
+        let data = r#"{"choices":[{"delta":{"reasoning":"dup","reasoning_details":[{"type":"reasoning.text","text":"dup"},{"type":"reasoning.summary","summary":"sum"},{"type":"reasoning.text","text":"detail"}]}}]}"#;
+        assert_eq!(
+            parser.on_event(&ev(data)),
+            vec![
+                StreamEvent::Thinking("dup".to_owned()),
+                StreamEvent::Thinking("sum".to_owned()),
+                StreamEvent::Thinking("detail".to_owned()),
+            ]
+        );
+    }
+
+    #[test]
+    fn extracts_think_tags_across_chunk_boundaries_and_flushes_tail() {
+        let mut parser = OpenAiParser::default();
+        let mut out = Vec::new();
+        for chunk in [
+            r#"{"choices":[{"delta":{"content":"Hi <th"}}]}"#,
+            r#"{"choices":[{"delta":{"content":"ink>step 1</th"}}]}"#,
+            r#"{"choices":[{"delta":{"content":"ink>ok <"}}]}"#,
+            "[DONE]",
+        ] {
+            out.extend(parser.on_event(&ev(chunk)));
+        }
+        assert_eq!(
+            out,
+            vec![
+                StreamEvent::Text("Hi ".to_owned()),
+                StreamEvent::Thinking("step 1".to_owned()),
+                StreamEvent::Text("ok ".to_owned()),
+                StreamEvent::Text("<".to_owned()),
+                StreamEvent::Done,
+            ]
+        );
+    }
+
+    #[test]
+    fn non_reasoning_models_omit_reasoning_effort() {
+        for model in [
+            "gpt-4o",
+            "openai/gpt-4o-mini",
+            "gpt-4-turbo",
+            "gpt-3.5-turbo",
+            "anthropic/claude-3-5-sonnet",
+            "meta-llama/llama-3-70b",
+            "mistral-7b-instruct",
+        ] {
+            let mut req = request(ThinkingLevel::High);
+            req.model = model.to_owned();
+            let spec = OpenAiCompatibleAdapter
+                .build_request(&req)
+                .expect("request builds");
+            assert!(
+                spec.body.get("reasoning_effort").is_none(),
+                "{model} should omit reasoning_effort"
+            );
+        }
+        let mut reasoning_req = request(ThinkingLevel::High);
+        reasoning_req.model = "o3-mini".to_owned();
+        let spec = OpenAiCompatibleAdapter
+            .build_request(&reasoning_req)
+            .expect("request builds");
+        assert_eq!(spec.body["reasoning_effort"], "high");
     }
 }
