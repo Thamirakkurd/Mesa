@@ -1060,12 +1060,16 @@ impl Session {
         let empty_inspect = status == MessageStatus::Complete
             && output.trim().is_empty()
             && self.is_inspect_stage(run_id, section_id);
-        let no_writes = if status == MessageStatus::Complete && !empty_inspect {
-            self.wrote_nothing(run_id, section_id).await
-        } else {
-            None
-        };
-        let status = if empty_inspect || no_writes.is_some() {
+        // A writable stage that left its checkout untouched is flagged, not
+        // failed: "already done" / answer-only tasks are legitimate, but the
+        // user must see that nothing landed on disk before trying to commit.
+        let mut output = output;
+        if status == MessageStatus::Complete && !empty_inspect {
+            if let Some(warning) = self.wrote_nothing(run_id, section_id).await {
+                output = format!("> ⚠ {warning}\n\n{output}");
+            }
+        }
+        let status = if empty_inspect {
             MessageStatus::Error
         } else {
             status
@@ -1077,8 +1081,6 @@ impl Session {
         };
         let error = if empty_inspect {
             "Stage finished with no output (check permissions or model response).".to_owned()
-        } else if let Some(reason) = no_writes {
-            reason
         } else {
             error_text.unwrap_or_default()
         };
@@ -1316,9 +1318,9 @@ impl Session {
         }
     }
 
-    /// `Some(reason)` when a writable job finished with its checkout
-    /// byte-for-byte unchanged: the agent described work it never wrote
-    /// to disk, which left nothing to merge, review or commit.
+    /// `Some(warning)` when a writable job finished with its checkout
+    /// byte-for-byte unchanged: whatever the agent described was never
+    /// written to disk, so this stage left nothing to merge or commit.
     async fn wrote_nothing(&mut self, run_id: &str, section_id: &str) -> Option<String> {
         let before = self.section.baselines.remove(section_id)?;
         let dir = self.section.jobs.get(section_id)?.worktree_dir.clone();
@@ -1332,9 +1334,9 @@ impl Session {
             return None;
         }
         Some(format!(
-            "This stage reported success but changed no files in {guest}: nothing was written \
-             to disk, so there is nothing to merge or commit. Check the model's permission \
-             mode and its output above."
+            "**No files changed.** This stage finished without writing anything to {guest}, so \
+             it left nothing to merge or commit. If it claims edits below, check the model's \
+             permission mode."
         ))
     }
 
