@@ -6385,3 +6385,395 @@ button:not(.kit-row):not(.tab):active {
   box-shadow: none;
   pointer-events: none;
 }
+
+/* ==== Audit v5.2.47 hardening ====================================================
+   Dark/Ink contrast, composer layout, scroll containment and touch targets.
+   Dark and Ink share one palette: every non-light theme matches
+   :root:not([data-theme="light"]). */
+
+/* ---- Dark: pastel tones become dark tinted surfaces (LIVE-1, LIVE-2) -------- */
+:root:not([data-theme="light"]) .tone-butter {
+  --tone: #4A3F1F;
+  --tone-ink: #5E5028;
+  --tone-body: #3B3320;
+}
+
+:root:not([data-theme="light"]) .tone-sky {
+  --tone: #26394A;
+  --tone-ink: #33495C;
+  --tone-body: #1F303E;
+}
+
+:root:not([data-theme="light"]) .tone-sage {
+  --tone: #2F3F2A;
+  --tone-ink: #3D5035;
+  --tone-body: #263322;
+}
+
+:root:not([data-theme="light"]) .tone-clay {
+  --tone: #4B2F26;
+  --tone-ink: #613D31;
+  --tone-body: #3C2720;
+}
+
+:root:not([data-theme="light"]) .tone-lilac {
+  --tone: #3B3252;
+  --tone-ink: #4B4066;
+  --tone-body: #30293F;
+}
+
+:root:not([data-theme="light"]) .back-butter {
+  --back: #5E5028;
+}
+
+:root:not([data-theme="light"]) .back-sky {
+  --back: #33495C;
+}
+
+:root:not([data-theme="light"]) .back-sage {
+  --back: #3D5035;
+}
+
+:root:not([data-theme="light"]) .back-clay {
+  --back: #613D31;
+}
+
+:root:not([data-theme="light"]) .back-lilac {
+  --back: #4B4066;
+}
+
+/* Light ink on the dark tones: secondary text stays above 4.5:1. */
+:root:not([data-theme="light"]) .settings-card,
+:root:not([data-theme="light"]) .pop-front,
+:root:not([data-theme="light"]) .action-sheet .pop-front {
+  --ink: #F2EEE6;
+  --ink-soft: #D2CBBD;
+  --ink-mute: #BDB6A8;
+  color: var(--ink);
+}
+
+:root:not([data-theme="light"]) .pop-gap {
+  border-top-color: var(--line);
+}
+
+/* ---- Dark: other fixes ----------------------------------------------------- */
+:root:not([data-theme="light"]) .md :not(pre) > code,
+:root:not([data-theme="light"]) .model-sheet .kit-row .kit-row-sub {
+  color: var(--butter-deep);
+}
+
+:root:not([data-theme="light"]) .round-btn {
+  background: var(--primary-btn);
+  color: var(--primary-btn-text);
+}
+
+:root:not([data-theme="light"]) .round-btn.ghost {
+  background: transparent;
+  color: var(--muted);
+}
+
+:root:not([data-theme="light"]) .round-btn.stop {
+  background: var(--surface-3);
+  color: var(--text);
+}
+
+:root:not([data-theme="light"]) .round-btn.listening {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+:root:not([data-theme="light"]) .run-rule,
+:root:not([data-theme="light"]) .project-card .card-band {
+  background: var(--line);
+}
+
+:root:not([data-theme="light"]) .project-card .tag {
+  background: rgba(0, 0, 0, 0.3);
+}
+
+:root:not([data-theme="light"]) .kit-group > * + *,
+:root:not([data-theme="light"]) .file-row + .file-row {
+  border-top-color: var(--line);
+}
+
+:root:not([data-theme="light"]) .md th,
+:root:not([data-theme="light"]) .md td {
+  border-bottom-color: var(--line);
+}
+
+:root:not([data-theme="light"]) .project-new {
+  border-color: var(--line);
+}
+
+:root:not([data-theme="light"]) .tabbar {
+  border-top-color: var(--line);
+}
+
+:root:not([data-theme="light"]) .text-input,
+:root:not([data-theme="light"]) .sheet input[type="text"],
+:root:not([data-theme="light"]) .sheet input[type="password"],
+:root:not([data-theme="light"]) .sheet input[type="number"],
+:root:not([data-theme="light"]) .sheet textarea,
+:root:not([data-theme="light"]) .page input[type="text"],
+:root:not([data-theme="light"]) .page input[type="password"],
+:root:not([data-theme="light"]) .page input[type="number"],
+:root:not([data-theme="light"]) .page textarea,
+:root:not([data-theme="light"]) .page select {
+  border-bottom-color: var(--line);
+}
+
+:root:not([data-theme="light"]) .term-pane,
+:root:not([data-theme="light"]) .term-host {
+  background: #1E1F1D;
+}
+
+/* ---- Menu "Search chats": one coherent field -------------------------------- */
+.page .search-field,
+.files-pane .search-field {
+  padding: 0 14px;
+  border: 0;
+  background: var(--sheet, var(--surface-2));
+}
+
+.page .search-field .search-input,
+.page .search-field input[type="text"],
+.files-pane .search-field .search-input,
+.files-pane .search-field input[type="text"] {
+  padding: 10px 0;
+  border: 0;
+  border-bottom: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  color: var(--text);
+}
+
+/* ---- Menu/Settings pages: one 16px gutter, not two ---------------------------- */
+.menu-page .page {
+  padding-left: 0;
+  padding-right: 0;
+}
+
+/* ---- Composer ---------------------------------------------------------------- */
+.composer {
+  position: relative;
+}
+
+.composer-input {
+  flex: 0 0 auto;
+  min-height: 28px;
+  max-height: 160px;
+  overflow-y: auto;
+}
+
+.composer-row {
+  flex-wrap: nowrap;
+  min-width: 0;
+}
+
+.composer-chips,
+.model-chip {
+  min-width: 0;
+}
+
+.model-chip {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.model-chip .chip-label {
+  min-width: 0;
+}
+
+.chip.active {
+  background: var(--accent-muted);
+  color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+.composer .chip.active {
+  background: var(--accent-muted);
+  color: var(--accent);
+}
+
+.model-chip.orchestrator,
+.composer .model-chip.orchestrator {
+  padding: 0 12px;
+  border-radius: var(--r-pill);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+.composer-mode-badge {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+  max-width: 100%;
+  padding: 1px 8px;
+  border-radius: var(--r-pill);
+  background: var(--surface-3);
+  color: var(--muted);
+  font: var(--t-micro);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+/* ---- Orchestrator steps: long titles wrap ------------------------------------ */
+.orch-step .section-title {
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+}
+
+/* ---- Nested scrollers do not chain into the page ------------------------------ */
+.sheet-body,
+.file-list,
+.code-view,
+.table-wrap,
+.table-content,
+.projects-row,
+.attachment-strip,
+.media-row,
+.slash-picker {
+  overscroll-behavior: contain;
+}
+
+/* ---- Touch targets: 44x44 CSS px ------------------------------------------------ */
+.round-btn,
+.round-btn.ghost {
+  width: 44px;
+  height: 44px;
+}
+
+.scroll-pill {
+  width: 44px;
+  height: 44px;
+}
+
+.text-btn {
+  min-width: 44px;
+  min-height: 44px;
+}
+
+.step-line {
+  min-height: 44px;
+}
+
+.keybar .key,
+.key {
+  min-width: 44px;
+  height: 44px;
+}
+
+.sheet-grab {
+  align-items: center;
+  min-height: 44px;
+  padding: 0;
+}
+
+.chip,
+.pill-btn.small,
+.icon-btn.small,
+.att-remove,
+.code-copy {
+  position: relative;
+}
+
+.chip::after,
+.pill-btn.small::after,
+.icon-btn.small::after {
+  content: "";
+  position: absolute;
+  inset: -6px -2px;
+}
+
+.att-remove::after {
+  content: "";
+  position: absolute;
+  inset: -10px;
+}
+
+.code-copy::after {
+  content: "";
+  position: absolute;
+  inset: -8px;
+}
+
+.icon-btn.small {
+  min-width: 32px;
+}
+
+.icon-btn.small::after {
+  inset: -6px;
+}
+
+.kit-dots {
+  gap: 0;
+}
+
+.kit-dot {
+  position: relative;
+  width: 44px;
+  height: 44px;
+  border: 0;
+  background: transparent;
+}
+
+.kit-dot::before {
+  content: "";
+  position: absolute;
+  inset: 17px;
+  border: 1.5px solid var(--faint);
+  border-radius: 50%;
+  background: transparent;
+}
+
+.kit-dot.on {
+  border: 0;
+  background: transparent;
+}
+
+.kit-dot.on::before {
+  border-color: var(--text);
+  background: var(--text);
+}
+
+.kit-step {
+  gap: 0;
+  align-items: center;
+}
+
+.kit-step-btn {
+  position: relative;
+  isolation: isolate;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  background: transparent;
+  line-height: 1;
+}
+
+.kit-step-btn::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  background: var(--surface-3);
+}
+
+.kit-step-value {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  line-height: 1;
+}
