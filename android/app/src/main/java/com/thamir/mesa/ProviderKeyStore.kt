@@ -50,15 +50,19 @@ object ProviderKeyStore {
         return generator.generateKey()
     }
 
+    private sealed interface LoadOutcome {
+        data class Loaded(val keys: Map<String, String>) : LoadOutcome
+        data object Missing : LoadOutcome
+        data object Failed : LoadOutcome
+    }
+
     private fun delete(file: File) {
         if (file.exists() && !file.delete()) Log.w(TAG, "cannot delete ${file.name}")
     }
 
-    /** Read every stored key; a damaged record is dropped, never surfaced. */
-    @Synchronized
-    fun loadAll(ctx: Context): Map<String, String> {
+    private fun loadOutcome(ctx: Context): LoadOutcome {
         val file = File(ctx.filesDir, FILE_NAME)
-        if (!file.exists()) return emptyMap()
+        if (!file.exists()) return LoadOutcome.Missing
         return try {
             val bytes = file.readBytes()
             require(bytes.size > 1 + IV_BYTES) { "short record" }
@@ -75,13 +79,19 @@ object ProviderKeyStore {
                 val key = json.optString(id, "")
                 if (key.isNotEmpty()) result[id] = key
             }
-            result
+            LoadOutcome.Loaded(result)
         } catch (err: Exception) {
             // Only the failure class is logged; key bytes are never printed.
             Log.w(TAG, "loadAll failed: ${err.javaClass.simpleName}")
-            delete(file)
-            emptyMap()
+            LoadOutcome.Failed
         }
+    }
+
+    /** Read every stored key; transient failures preserve the vault and return empty. */
+    @Synchronized
+    fun loadAll(ctx: Context): Map<String, String> = when (val outcome = loadOutcome(ctx)) {
+        is LoadOutcome.Loaded -> outcome.keys
+        LoadOutcome.Missing, LoadOutcome.Failed -> emptyMap()
     }
 
     /**
@@ -132,13 +142,23 @@ object ProviderKeyStore {
     /** Store or remove one key, swapping a fully written temp file into place. */
     @Synchronized
     fun put(ctx: Context, providerId: String, apiKey: String) {
-        val map = loadAll(ctx).toMutableMap()
+        val file = File(ctx.filesDir, FILE_NAME)
+        val map = when (val outcome = loadOutcome(ctx)) {
+            is LoadOutcome.Loaded -> outcome.keys.toMutableMap()
+            LoadOutcome.Missing -> HashMap()
+            LoadOutcome.Failed -> {
+                if (file.exists()) {
+                    Log.w(TAG, "put aborted: existing vault unreadable")
+                    return
+                }
+                HashMap()
+            }
+        }
         if (apiKey.isEmpty()) {
             map.remove(providerId)
         } else {
             map[providerId] = apiKey
         }
-        val file = File(ctx.filesDir, FILE_NAME)
         if (map.isEmpty()) {
             delete(file)
             return

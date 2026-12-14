@@ -55,12 +55,7 @@ class MesaService : Service() {
         pilotNotifier.ensureChannel()
 
         keeper = SessionKeeper(this, CHANNEL_ID)
-        val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
-        } else {
-            0
-        }
-        ServiceCompat.startForeground(this, NOTIFICATION_ID, keeper.buildNotification(0), type)
+        promoteForeground(0)
 
         // Report the concrete flavor id before the daemon exists so the
         // `.dev` `rish` script is generated correctly from the first boot;
@@ -72,12 +67,13 @@ class MesaService : Service() {
         running = true
         // Keys are decrypted by AndroidKeyStore on the host and loaded into the
         // daemon's in-memory vault; they never enter SQLite or a daemon frame.
-        ProviderKeyStore.loadAll(this).forEach { (id, key) ->
+        val storedKeys = ProviderKeyStore.loadAll(this)
+        storedKeys.forEach { (id, key) ->
             MesaNative.nativeSetProviderKey(id, key)
         }
         // Best-effort removal of a stale OAuth entry left by an older build.
         try {
-            if (ProviderKeyStore.loadAll(this).containsKey("gemini_oauth")) {
+            if (storedKeys.containsKey("gemini_oauth")) {
                 ProviderKeyStore.put(this, "gemini_oauth", "")
                 MesaNative.nativeSetProviderKey("gemini_oauth", "")
             }
@@ -96,7 +92,11 @@ class MesaService : Service() {
         // An explicit start (relaunch / notification action) cancels
         // any pending swipe-away stop.
         taskRemovedPendingStop = false
-        when (intent?.action) {
+        val action = intent?.action
+        if (action != ACTION_STOP) {
+            promoteForeground(activeSessions)
+        }
+        when (action) {
             ACTION_STOP -> {
                 // Teardown blocks until the process group is reaped; never on main.
                 Thread { MesaNative.nativeStopSessions(); stopSelf() }.start()
@@ -138,6 +138,8 @@ class MesaService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        PilotOverlay.hide(this)
+        if (::pilotNotifier.isInitialized) pilotNotifier.clear()
         keeper.release()
         liveRunActive = false
         running = false
@@ -218,20 +220,55 @@ class MesaService : Service() {
      * before `launch_app` can background Mesa — and the idle text again
      * once the run ends, instead of stranding a stale label.
      */
+    private fun foregroundServiceType(): Int =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+        } else {
+            0
+        }
+
+    private fun promoteForeground(sessionCount: Int) {
+        val notification = keeper.buildNotification(sessionCount)
+        try {
+            ServiceCompat.startForeground(
+                this,
+                NOTIFICATION_ID,
+                notification,
+                foregroundServiceType(),
+            )
+        } catch (err: SecurityException) {
+            Log.w(TAG, "cannot promote foreground: ${err.javaClass.simpleName}")
+            postNotificationFallback(notification)
+        } catch (err: IllegalStateException) {
+            // Covers Android 12+/14+ ForegroundServiceStartNotAllowedException.
+            Log.w(TAG, "cannot promote foreground: ${err.javaClass.simpleName}")
+            postNotificationFallback(notification)
+        }
+    }
+
+    private fun postNotificationFallback(notification: android.app.Notification) {
+        try {
+            NotificationManagerCompat.from(this).notify(NOTIFICATION_ID, notification)
+        } catch (err: SecurityException) {
+            // Notifications may be denied; the FGS itself stays alive.
+            Log.w(TAG, "cannot update notification: ${err.message}")
+        }
+    }
+
     private fun onPilotActive(value: Int) {
-        keeper.setPilotActive(value == 1)
+        val wasActive = keeper.pilotActive
+        val isActive = value == 1
+        keeper.setPilotActive(isActive)
         // Mirror the keeper edge for MainActivity: it must not stop this
         // service on destroy while an agent/pilot run is live.
         liveRunActive = keeper.pilotActive
         // A swipe-away during this run stops the service now that the
         // run has ended (the notification re-post below is moot then).
         if (stopIfTaskRemovedAndIdle()) return
-        try {
-            NotificationManagerCompat.from(this)
-                .notify(NOTIFICATION_ID, keeper.buildNotification(activeSessions))
-        } catch (err: SecurityException) {
-            // Notifications may be denied; the FGS itself stays alive.
-            Log.w(TAG, "cannot update notification: ${err.message}")
+        if (isActive && !wasActive) {
+            promoteForeground(activeSessions)
+        } else {
+            postNotificationFallback(keeper.buildNotification(activeSessions))
         }
     }
 
@@ -307,15 +344,14 @@ class MesaService : Service() {
     }
 
     private fun onSessions(count: Int) {
+        val wasIdle = activeSessions == 0
         activeSessions = count
         keeper.update(count)
         if (stopIfTaskRemovedAndIdle()) return
-        try {
-            NotificationManagerCompat.from(this)
-                .notify(NOTIFICATION_ID, keeper.buildNotification(count))
-        } catch (err: SecurityException) {
-            // Notifications may be denied; the FGS itself stays alive.
-            Log.w(TAG, "cannot update notification: ${err.message}")
+        if (wasIdle && count > 0) {
+            promoteForeground(count)
+        } else {
+            postNotificationFallback(keeper.buildNotification(count))
         }
     }
 

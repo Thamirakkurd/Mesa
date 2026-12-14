@@ -28,8 +28,10 @@ class PilotProgressNotifier(private val context: Context) {
 
     fun ensureChannel() {
         val channel = NotificationChannelCompat
-            .Builder(CHANNEL_ID, NotificationManagerCompat.IMPORTANCE_LOW)
+            .Builder(CHANNEL_ID, NotificationManagerCompat.IMPORTANCE_DEFAULT)
             .setName("Mesa Pilot")
+            .setSound(null, null)
+            .setVibrationEnabled(false)
             .build()
         NotificationManagerCompat.from(context).createNotificationChannel(channel)
     }
@@ -121,26 +123,20 @@ class PilotProgressNotifier(private val context: Context) {
         return Notification.Action.Builder(icon, title, pending).build()
     }
 
-    private fun stopPendingIntent(): PendingIntent {
-        val intent = Intent(context, MesaService::class.java)
-            .setAction(MesaService.ACTION_PILOT_STOP)
-        return PendingIntent.getService(
-            context,
-            REQUEST_STOP,
-            intent,
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-        )
-    }
+    private fun stopPendingIntent(): PendingIntent =
+        serviceActionPendingIntent(REQUEST_STOP, MesaService.ACTION_PILOT_STOP)
 
-    private fun backPendingIntent(): PendingIntent {
-        val intent = Intent(context, MesaService::class.java)
-            .setAction(MesaService.ACTION_PILOT_BACK)
-        return PendingIntent.getService(
-            context,
-            REQUEST_BACK,
-            intent,
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-        )
+    private fun backPendingIntent(): PendingIntent =
+        serviceActionPendingIntent(REQUEST_BACK, MesaService.ACTION_PILOT_BACK)
+
+    private fun serviceActionPendingIntent(requestCode: Int, action: String): PendingIntent {
+        val intent = Intent(context, MesaService::class.java).setAction(action)
+        val flags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            PendingIntent.getForegroundService(context, requestCode, intent, flags)
+        } else {
+            PendingIntent.getService(context, requestCode, intent, flags)
+        }
     }
 
     private fun openMesa(): PendingIntent = PendingIntent.getActivity(
@@ -156,7 +152,7 @@ class PilotProgressNotifier(private val context: Context) {
     }
 
     companion object {
-        const val CHANNEL_ID = "mesa_pilot"
+        const val CHANNEL_ID = "mesa_pilot_live"
         private const val TAG = "MesaPilot"
         private const val NOTIFICATION_ID = 3
         private const val REQUEST_STOP = 4101
