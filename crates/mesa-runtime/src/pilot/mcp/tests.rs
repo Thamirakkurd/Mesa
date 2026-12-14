@@ -1,7 +1,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use serde_json::Value;
+use serde_json::{json, Value};
 use tempfile::TempDir;
 use tokio_util::sync::CancellationToken;
 
@@ -100,7 +100,7 @@ async fn response(server: &PilotServer, request: &str) -> Value {
 }
 
 #[tokio::test]
-async fn initialize_and_tools_list_expose_the_twenty_tools() {
+async fn initialize_and_tools_list_expose_every_builtin_tool() {
     let (_dir, _service, server, _runner) = server();
     let init = response(
         &server,
@@ -119,8 +119,8 @@ async fn initialize_and_tools_list_expose_the_twenty_tools() {
 
     let listed = response(&server, r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#).await;
     let tools = listed["result"]["tools"].as_array().expect("tools");
-    assert_eq!(tools.len(), 20);
-    assert_eq!(builtin_tool_specs().len(), 20);
+    assert_eq!(tools.len(), 23);
+    assert_eq!(builtin_tool_specs().len(), 23);
     let names: Vec<&str> = tools
         .iter()
         .filter_map(|tool| tool["name"].as_str())
@@ -135,11 +135,14 @@ async fn initialize_and_tools_list_expose_the_twenty_tools() {
         "ui_snapshot",
         "screenshot",
         "capture_burst",
+        "wait_for_stable",
         "tap",
         "long_press",
         "swipe",
         "type_text",
         "press_key",
+        "draw_path",
+        "run_actions",
         "get_current_activity",
         "wait_for_ui",
         "return_to_mesa",
@@ -450,7 +453,8 @@ async fn launch_app_warms_the_persistent_shell_before_launching() {
             // Rotation snapshot lands after warm-up, before the launch.
             "settings get system accelerometer_rotation; settings get system user_rotation"
                 .to_owned(),
-            "monkey -p 'com.example.app' -c android.intent.category.LAUNCHER 1".to_owned(),
+            crate::pilot::apps::launch_app_command("com.example.app", None, None)
+                .expect("launch command"),
         ]
     );
 }
@@ -970,4 +974,188 @@ async fn stop_active_cancels_an_in_flight_tool_call() {
     assert!(!service.is_active());
     // Nothing was running, so a second stop reports no active work.
     assert!(!service.stop_active());
+}
+
+async fn call_tool(server: &PilotServer, name: &str, arguments: Value) -> Value {
+    let request = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {"name": name, "arguments": arguments},
+    });
+    response(server, &request.to_string()).await
+}
+
+fn result_text(value: &Value) -> String {
+    value["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned()
+}
+
+/// Runner that fails (exit 3, `Error:` on stderr) every command containing
+/// `fail_on`; every other command succeeds with empty output.
+struct FailingRunner {
+    calls: Mutex<Vec<String>>,
+    fail_on: &'static str,
+}
+
+impl FailingRunner {
+    fn input_calls(&self) -> Vec<String> {
+        self.calls
+            .lock()
+            .expect("calls")
+            .iter()
+            .filter(|call| !call.contains("uiautomator") && *call != "id")
+            .cloned()
+            .collect()
+    }
+}
+
+impl RishRunner for FailingRunner {
+    fn run_shell<'a>(&'a self, cmd: &'a str, _cancel: &'a CancellationToken) -> RishFuture<'a> {
+        Box::pin(async move {
+            self.calls.lock().expect("calls").push(cmd.to_owned());
+            let failed = cmd.contains(self.fail_on);
+            Ok(RishOutput {
+                code: if failed { 3 } else { 0 },
+                stdout: Vec::new(),
+                stderr: if failed {
+                    "Error: injected failure".to_owned()
+                } else {
+                    String::new()
+                },
+            })
+        })
+    }
+}
+
+fn failing_server(fail_on: &'static str) -> (TempDir, PilotServer, Arc<FailingRunner>) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let runner = Arc::new(FailingRunner {
+        calls: Mutex::new(Vec::new()),
+        fail_on,
+    });
+    let service = Arc::new(PilotService::with_runner(
+        dir.path(),
+        DEFAULT_APP_ID,
+        runner.clone(),
+    ));
+    (dir, PilotServer::new(service), runner)
+}
+
+#[tokio::test]
+async fn run_actions_runs_in_order_and_stops_at_the_first_failure() {
+    let (_dir, server, runner) = failing_server("keyevent 4");
+    let ok = call_tool(
+        &server,
+        "run_actions",
+        json!({"actions": [
+            {"tap": {"x": 1, "y": 2}},
+            {"wait": 1},
+            {"swipe": {"x1": 0, "y1": 0, "x2": 9, "y2": 9}},
+        ]}),
+    )
+    .await;
+    assert_eq!(ok["result"]["isError"], false, "{ok}");
+    assert!(result_text(&ok).starts_with("ran 3 action(s)"));
+    assert_eq!(
+        runner.input_calls(),
+        vec!["input tap 1 2".to_owned(), "input swipe 0 0 9 9".to_owned()]
+    );
+
+    let failed = call_tool(
+        &server,
+        "run_actions",
+        json!({"actions": [
+            {"tap": {"x": 5, "y": 6}},
+            {"press_key": "BACK"},
+            {"tap": {"x": 7, "y": 8}},
+        ]}),
+    )
+    .await;
+    assert_eq!(failed["result"]["isError"], true);
+    let text = result_text(&failed);
+    assert!(text.contains("2. press_key FAILED"), "{text}");
+    assert!(text.contains("stopped at action 2 of 3"), "{text}");
+    let calls = runner.input_calls();
+    assert!(calls.contains(&"input tap 5 6".to_owned()));
+    assert!(!calls.contains(&"input tap 7 8".to_owned()), "{calls:?}");
+
+    // A malformed batch is rejected before anything runs.
+    let before = runner.input_calls().len();
+    let bad = call_tool(
+        &server,
+        "run_actions",
+        json!({"actions": [{"tap": {"x": 1, "y": 1}}, {"explode": {}}]}),
+    )
+    .await;
+    assert_eq!(bad["result"]["isError"], true);
+    assert_eq!(runner.input_calls().len(), before);
+}
+
+#[tokio::test]
+async fn type_text_never_pastes_when_the_clipboard_write_fails() {
+    let (_dir, server, runner) = failing_server("cmd clipboard");
+    let typed = call_tool(&server, "type_text", json!({"text": "سڵاو"})).await;
+    assert_eq!(typed["result"]["isError"], true);
+    let text = result_text(&typed);
+    assert!(text.contains("type_text failed; 1 later command(s) were not run"), "{text}");
+    let calls = runner.input_calls();
+    assert!(
+        !calls.iter().any(|call| call.contains("keyevent 279")),
+        "PASTE must not run after a failed clipboard write"
+    );
+
+    // Printable ASCII with spaces never touches the clipboard at all.
+    let ascii = call_tool(&server, "type_text", json!({"text": "My cat"})).await;
+    assert_eq!(ascii["result"]["isError"], false);
+    let calls = runner.input_calls();
+    assert!(calls.contains(&"input text 'My%scat'".to_owned()), "{calls:?}");
+}
+
+#[tokio::test]
+async fn draw_path_sends_one_continuous_gesture_per_stroke() {
+    let (_dir, _service, server, runner) = server();
+    let drawn = call_tool(
+        &server,
+        "draw_path",
+        json!({"strokes": [[[10, 20], [30, 40]], [[50, 60]]]}),
+    )
+    .await;
+    assert_eq!(drawn["result"]["isError"], false, "{drawn}");
+    let text = result_text(&drawn);
+    assert!(text.contains("stroke 1 (2 points)"), "{text}");
+    assert!(text.contains("stroke 2 (1 points)"), "{text}");
+    let calls = runner.calls();
+    assert!(calls.contains(
+        &"input motionevent DOWN 10 20; input motionevent MOVE 30 40; \
+          input motionevent UP 30 40"
+            .to_owned()
+    ));
+    assert!(calls.contains(&"input motionevent DOWN 50 60; input motionevent UP 50 60".to_owned()));
+}
+
+#[tokio::test]
+async fn tap_by_text_reads_the_ui_and_snapshot_after_returns_fresh_refs() {
+    let (_dir, _service, server, runner) = server();
+    let tapped = call_tool(
+        &server,
+        "tap",
+        json!({"text": "go", "snapshot_after": true, "settle_ms": 0}),
+    )
+    .await;
+    assert_eq!(tapped["result"]["isError"], false, "{tapped}");
+    let text = result_text(&tapped);
+    assert!(text.contains("input tap 60 40"), "{text}");
+    assert!(text.contains("UI after 0 ms"), "{text}");
+    assert!(text.contains("[e1]"), "{text}");
+    let calls = runner.calls();
+    let dump_index = calls.iter().position(|call| call.contains("uiautomator"));
+    let tap_index = calls.iter().position(|call| call == "input tap 60 40");
+    assert!(dump_index.is_some() && dump_index < tap_index, "{calls:?}");
+
+    let missing = call_tool(&server, "tap", json!({"text": "Nowhere"})).await;
+    assert_eq!(missing["result"]["isError"], true);
+    assert!(result_text(&missing).contains("no on-screen element matches text 'Nowhere'"));
 }

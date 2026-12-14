@@ -44,7 +44,7 @@ pub(super) fn optional_bool(args: &Value, key: &str) -> Option<bool> {
 }
 
 impl PilotServer {
-    /// Server exposing the twenty built-in tools.
+    /// Server exposing every built-in tool.
     pub fn new(service: Arc<PilotService>) -> Self {
         Self {
             service,
@@ -183,9 +183,10 @@ impl PilotServer {
         let result = match name {
             "install_apk" | "launch_app" | "force_stop" | "uninstall_app" | "list_packages"
             | "watch_logs" => self.call_app_tool(name, args, call).await,
-            "ui_snapshot" | "screenshot" | "capture_burst" => {
+            "ui_snapshot" | "screenshot" | "capture_burst" | "wait_for_stable" => {
                 self.call_vision_tool(name, args, call).await
             }
+            "run_actions" => self.run_actions_tool(args, call).await,
             "get_current_activity" | "wait_for_ui" | "return_to_mesa" => {
                 self.call_nav_tool(name, args, call).await
             }
@@ -610,7 +611,8 @@ impl PilotServer {
                 // during the hide delay still restores the pill.
                 let _guard = self.service.capture_guard();
                 self.service.begin_capture().await;
-                let shot = vision::capture_screenshot(
+                let grid = optional_bool(args, "grid").unwrap_or(false);
+                let shot = vision::capture_screenshot_opts(
                     &self.service,
                     call,
                     optional_u32(args, "display_id"),
@@ -619,10 +621,18 @@ impl PilotServer {
                         optional_bool(args, "high_res").unwrap_or(false),
                     )),
                     quality,
+                    grid,
                 )
                 .await?;
                 self.service.remember_screen_geometry(shot.geometry());
-                let text = shot.describe();
+                let mut text = shot.describe();
+                if grid {
+                    text.push_str(&format!(
+                        "\ngrid: a line every {} device px, labelled in device pixels \
+                         (tap those numbers directly, without from_screenshot)",
+                        vision::grid_step(shot.screen_width)
+                    ));
+                }
                 Ok(ToolOutcome::image(shot.mime_type, shot.base64, text))
             }
             "capture_burst" => {
@@ -639,6 +649,7 @@ impl PilotServer {
                 .await?;
                 Ok(ToolOutcome::with_images(result.images, result.text))
             }
+            "wait_for_stable" => self.wait_for_stable_tool(args, call).await,
             other => Err(format!("unknown vision tool: {other}")),
         }
     }
@@ -646,6 +657,12 @@ impl PilotServer {
     /// Dump and parse the current UI hierarchy, retrying once after 250ms
     /// when a bare `WebView` signals Chromium's lazy AXTree is still waking.
     async fn ui_snapshot_tool(&self, call: &PilotCall) -> Result<ToolOutcome, String> {
+        Ok(ToolOutcome::text(self.snapshot_text(call).await?))
+    }
+
+    /// The `ui_snapshot` result text (an unavailable dump is a notice, not
+    /// an error); a successful dump also refreshes the cached refs.
+    async fn snapshot_text(&self, call: &PilotCall) -> Result<String, String> {
         // Bounded host-side at 10s over the device-side `timeout 6` dump: an
         // app whose animations keep `uiautomator` from reaching idle yields
         // exit 124 (or a command-timeout error), which is a non-fatal notice —
@@ -659,20 +676,13 @@ impl PilotServer {
         {
             Ok(output) => output,
             Err(err) if is_pilot_command_timeout(&err) => {
-                return Ok(ToolOutcome::text(ui_dump_unavailable_notice(
-                    124,
-                    elapsed_ms(started),
-                )));
+                return Ok(ui_dump_unavailable_notice(124, elapsed_ms(started)));
             }
             Err(err) => return Err(err),
         };
         let xml = output.stdout_text();
         if ui_dump_unavailable(output.code, &xml) {
-            return Ok(ToolOutcome::text(ui_dump_notice(
-                output.code,
-                elapsed_ms(started),
-                &output.combined(),
-            )));
+            return Ok(ui_dump_notice(output.code, elapsed_ms(started), &output.combined()));
         }
         let mut elements = ui_tree::parse_ui_xml(&xml);
         if ui_tree::is_bare_webview_snapshot(&elements) {
@@ -701,31 +711,31 @@ impl PilotServer {
         }
         if elements.is_empty() {
             let detail = apps::bounded_log(output.combined().trim(), 4000);
-            return Ok(ToolOutcome::text(format!(
-                "no elements (exit {})\n{detail}",
-                output.code
-            )));
+            return Ok(format!("no elements (exit {})\n{detail}", output.code));
         }
         let rendered = ui_tree::render_snapshot(&elements);
         let interactive = elements.iter().filter(|el| el.is_interactive()).count();
+        let screen = match ui_tree::screen_size(&xml) {
+            Some((width, height)) => format!("; screen {width}x{height} device px"),
+            None => String::new(),
+        };
         let text = format!(
-            "{} elements ({interactive} interactive; 'text' = visible label)\n{}",
+            "{} elements ({interactive} interactive; 'text' = visible label{screen})\n{}",
             elements.len(),
             apps::bounded_log(&rendered, MAX_SNAPSHOT_BYTES)
         );
         self.service.cache_snapshot(elements);
-        Ok(ToolOutcome::text(text))
+        Ok(text)
     }
 
-    /// Input tools, with optional act+verify `screenshot_after`.
+    /// Input tools, with optional act+verify `screenshot_after` /
+    /// `snapshot_after`.
     pub(super) async fn call_input_tool(
         &self,
         name: &str,
         args: &Value,
         call: &PilotCall,
     ) -> Result<ToolOutcome, String> {
-        let display_id = optional_u32(args, "display_id");
-        let commands = self.input_commands(name, args, display_id)?;
         let shot_after = optional_bool(args, "screenshot_after").unwrap_or(false);
         // Positional input must never land on the overlay pill (its Stop /
         // Mesa buttons sit over app toolbars): hide it for the injection and
@@ -738,29 +748,237 @@ impl PilotServer {
             self.service.begin_capture().await;
             Some(guard)
         };
-        let mut output: Vec<String> = Vec::new();
-        for command in commands {
-            let result = self.service.run(call, &command).await?;
-            output.push(describe(&command, &result));
+        let lines = self.run_input_action(name, args, call).await?;
+        self.finish_after(lines.join("\n"), args, call, DEFAULT_SETTLE_MS).await
+    }
+
+    /// Run one input action's command sequence, stopping at the first
+    /// failed command (non-zero exit, `Error:` / exception output) so a
+    /// broken step can never be reported as success — e.g. a clipboard
+    /// write that did not stick never reaches the PASTE key.
+    async fn run_input_action(
+        &self,
+        name: &str,
+        args: &Value,
+        call: &PilotCall,
+    ) -> Result<Vec<String>, String> {
+        let display_id = optional_u32(args, "display_id");
+        let args = self.resolve_text_target(name, args, call).await?;
+        let commands = self.input_commands(name, &args, display_id)?;
+        let mut lines: Vec<String> = Vec::new();
+        for (index, command) in commands.iter().enumerate() {
+            let result = self.run_input_command(call, command).await?;
+            let shown = if name == "draw_path" {
+                let points = command.matches("motionevent").count().saturating_sub(1);
+                format!("stroke {} ({points} points)", index + 1)
+            } else {
+                clip_command(command)
+            };
+            lines.push(describe(&shown, &result));
+            if input::input_failed(&result) {
+                let skipped = commands.len() - index - 1;
+                let note = if skipped > 0 {
+                    format!("; {skipped} later command(s) were not run")
+                } else {
+                    String::new()
+                };
+                let hint = input_failure_hint(name, &result);
+                return Err(format!("{name} failed{note}\n{}{hint}", lines.join("\n")));
+            }
         }
-        let text = output.join("\n");
-        if !shot_after {
+        Ok(lines)
+    }
+
+    /// Run one input command, giving long strokes / key runs more time.
+    async fn run_input_command(
+        &self,
+        call: &PilotCall,
+        command: &str,
+    ) -> Result<RishOutput, String> {
+        let timeout = input_timeout(command);
+        if timeout > rish::RISH_TIMEOUT {
+            self.service.run_with_timeout(call, command, timeout).await
+        } else {
+            self.service.run(call, command).await
+        }
+    }
+
+    /// `tap` / `long_press` with `text` (and no `ref_id`): dump the UI now,
+    /// find the element by label / resource-id and target its ref.
+    async fn resolve_text_target(
+        &self,
+        name: &str,
+        args: &Value,
+        call: &PilotCall,
+    ) -> Result<Value, String> {
+        if !matches!(name, "tap" | "long_press") || optional_str(args, "ref_id").is_some() {
+            return Ok(args.clone());
+        }
+        let Some(needle) = optional_str(args, "text") else {
+            return Ok(args.clone());
+        };
+        let started = Instant::now();
+        let output = self
+            .service
+            .run_with_timeout(call, ui_tree::UI_DUMP_COMMAND, UI_SNAPSHOT_TIMEOUT)
+            .await?;
+        let xml = output.stdout_text();
+        if ui_dump_unavailable(output.code, &xml) {
+            let notice = ui_dump_notice(output.code, elapsed_ms(started), &output.combined());
+            return Err(format!("{name} text='{needle}' could not read the UI: {notice}"));
+        }
+        let elements = ui_tree::parse_ui_xml(&xml);
+        let Some(element) = ui_tree::find_element(&elements, &needle) else {
+            return Err(format!(
+                "{name}: no on-screen element matches text '{needle}'; \
+                 call ui_snapshot to see the available labels"
+            ));
+        };
+        let ref_id = element.ref_id.clone();
+        self.service.cache_snapshot(elements);
+        let mut resolved = args.clone();
+        resolved["ref_id"] = json!(ref_id);
+        Ok(resolved)
+    }
+
+    /// Optional settle + `snapshot_after` text + `screenshot_after` image.
+    async fn finish_after(
+        &self,
+        text: String,
+        args: &Value,
+        call: &PilotCall,
+        default_settle_ms: u32,
+    ) -> Result<ToolOutcome, String> {
+        let shot_after = optional_bool(args, "screenshot_after").unwrap_or(false);
+        let snapshot_after = optional_bool(args, "snapshot_after").unwrap_or(false);
+        if !shot_after && !snapshot_after {
             return Ok(ToolOutcome::text(text));
         }
         let settle_ms = optional_u32(args, "settle_ms")
-            .unwrap_or(DEFAULT_SETTLE_MS)
+            .unwrap_or(default_settle_ms)
             .min(MAX_SETTLE_MS);
         tokio::select! {
             biased;
             _ = call.token.cancelled() => return Err(rish::CANCELLED.to_owned()),
             _ = tokio::time::sleep(Duration::from_millis(u64::from(settle_ms))) => {}
         }
+        let mut text = text;
+        if snapshot_after {
+            let snapshot = self.snapshot_text(call).await?;
+            text = format!("{text}\nUI after {settle_ms} ms: {snapshot}");
+        }
+        if !shot_after {
+            return Ok(ToolOutcome::text(text));
+        }
+        let display_id = optional_u32(args, "display_id");
         let width = Some(vision::screenshot_width(None, false));
         let capture = vision::capture_screenshot(&self.service, call, display_id, width, None);
         let shot = capture.await?;
         self.service.remember_screen_geometry(shot.geometry());
         let text = format!("{text}\nafter {settle_ms} ms: {}", shot.describe());
         Ok(ToolOutcome::image(shot.mime_type, shot.base64, text))
+    }
+
+    /// `run_actions`: validate the whole batch, then run it in order with
+    /// the overlay hidden throughout, stopping at the first failed action.
+    async fn run_actions_tool(
+        &self,
+        args: &Value,
+        call: &PilotCall,
+    ) -> Result<ToolOutcome, String> {
+        let parsed = actions::parse_actions(args)?;
+        let total = parsed.len();
+        let _guard = self.service.capture_guard();
+        self.service.begin_capture().await;
+        let mut lines: Vec<String> = Vec::new();
+        for (index, action) in parsed.iter().enumerate() {
+            let step = index + 1;
+            match action {
+                actions::Action::Wait(ms) => {
+                    tokio::select! {
+                        biased;
+                        _ = call.token.cancelled() => return Err(rish::CANCELLED.to_owned()),
+                        _ = tokio::time::sleep(Duration::from_millis(*ms)) => {}
+                    }
+                    lines.push(format!("{step}. wait {ms} ms"));
+                }
+                actions::Action::Input { tool, args: step_args } => {
+                    let label = format!("Pilot: action {step}/{total}");
+                    let current = u32::try_from(step).unwrap_or(u32::MAX);
+                    let count = u32::try_from(total).unwrap_or(u32::MAX);
+                    let status = crate::pilot::PilotStatusUpdate::progress(label, current, count);
+                    self.service.emit_status(status);
+                    match self.run_input_action(tool, step_args, call).await {
+                        Ok(output) => lines.push(format!("{step}. {tool}: {}", output.join("; "))),
+                        Err(err) => {
+                            let done = if lines.is_empty() {
+                                String::new()
+                            } else {
+                                format!("{}\n", lines.join("\n"))
+                            };
+                            return Err(format!(
+                                "{done}{step}. {tool} FAILED: {err}\n\
+                                 stopped at action {step} of {total}; nothing after it ran"
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        let text = format!("ran {total} action(s)\n{}", lines.join("\n"));
+        self.finish_after(text, args, call, DEFAULT_SETTLE_MS).await
+    }
+
+    /// `wait_for_stable`: poll small screen thumbnails until two in a row
+    /// match (animations, syncs and image loads finished) or time runs out.
+    /// Running out of time is reported, not an error.
+    async fn wait_for_stable_tool(
+        &self,
+        args: &Value,
+        call: &PilotCall,
+    ) -> Result<ToolOutcome, String> {
+        let timeout_sec = optional_u32(args, "timeout_sec")
+            .unwrap_or(DEFAULT_STABLE_TIMEOUT_SEC)
+            .clamp(1, 30);
+        let interval = optional_u32(args, "interval_ms")
+            .unwrap_or(DEFAULT_STABLE_INTERVAL_MS)
+            .clamp(100, 2_000);
+        let display_id = optional_u32(args, "display_id");
+        let started = Instant::now();
+        let deadline = started + Duration::from_secs(u64::from(timeout_sec));
+        let _guard = self.service.capture_guard();
+        self.service.begin_capture().await;
+        let mut previous = vision::capture_thumbnail(&self.service, call, display_id).await?;
+        let mut captures = 1u32;
+        let mut last_diff: Option<f32> = None;
+        loop {
+            if Instant::now() >= deadline {
+                let diff =
+                    last_diff.map_or_else(String::new, |diff| format!(", last diff {diff:.1}"));
+                let text = format!(
+                    "screen still changing after {timeout_sec}s ({captures} captures{diff}); \
+                     inspect with screenshot or capture_burst"
+                );
+                return self.finish_after(text, args, call, 0).await;
+            }
+            tokio::select! {
+                biased;
+                _ = call.token.cancelled() => return Err(rish::CANCELLED.to_owned()),
+                _ = tokio::time::sleep(Duration::from_millis(u64::from(interval))) => {}
+            }
+            let current = vision::capture_thumbnail(&self.service, call, display_id).await?;
+            captures += 1;
+            let diff = burst::mean_abs_diff(&previous, &current);
+            if diff <= burst::DEFAULT_DEDUP_THRESHOLD {
+                let text = format!(
+                    "screen stable after {} ms ({captures} captures, diff {diff:.1})",
+                    elapsed_ms(started)
+                );
+                return self.finish_after(text, args, call, 0).await;
+            }
+            last_diff = Some(diff);
+            previous = current;
+        }
     }
 
     /// Resolve a `ref_id` or `x`/`y` target to device pixels; explicit
@@ -809,6 +1027,20 @@ impl PilotServer {
                 let duration = optional_u32(args, "duration_ms");
                 Ok(vec![input::long_press_command(x, y, duration, display_id)])
             }
+            "draw_path" => {
+                let strokes = input::parse_strokes(args)?;
+                strokes
+                    .iter()
+                    .map(|stroke| {
+                        let points = stroke
+                            .iter()
+                            .map(|(x, y)| self.screen_point(args, *x, *y))
+                            .collect::<Result<Vec<_>, String>>()?;
+                        input::draw_stroke_command(&points, display_id)
+                            .ok_or_else(|| "draw_path stroke has no points".to_owned())
+                    })
+                    .collect()
+            }
             "swipe" => {
                 let x1 = required_i32(args, "x1")?;
                 let y1 = required_i32(args, "y1")?;
@@ -827,18 +1059,25 @@ impl PilotServer {
                 Ok(vec![command])
             }
             "type_text" => {
-                let text = required_str(args, "text")?;
+                let text = args.get("text").and_then(Value::as_str).unwrap_or("");
+                let clear = if optional_bool(args, "clear_first").unwrap_or(false) {
+                    Some(optional_u32(args, "clear_chars").unwrap_or(input::DEFAULT_CLEAR_CHARS))
+                } else {
+                    None
+                };
                 let elements = self.service.cached_snapshot().unwrap_or_default();
                 input::type_text_commands(
-                    &text,
+                    text,
                     optional_str(args, "ref_id").as_deref(),
+                    clear,
                     display_id,
                     &elements,
                 )
             }
             "press_key" => {
+                let repeat = optional_u32(args, "repeat").unwrap_or(1);
                 let command = required_str(args, "key")
-                    .and_then(|key| input::press_key_command(&key, display_id))?;
+                    .and_then(|key| input::press_key_repeat_command(&key, repeat, display_id))?;
                 Ok(vec![command])
             }
             other => Err(format!("unknown input tool: {other}")),

@@ -586,11 +586,28 @@ text is historical.
   upload with its `stat` size check. This socket lives only for the
   duration of one on-device pilot install: the app UI transport remains
   `WebMessagePort`-only and no fallback UI transport is introduced.
-- Tool list (20): `install_apk`, `launch_app`, `force_stop`, `uninstall_app`,
+- Tool list (23): `install_apk`, `launch_app`, `force_stop`, `uninstall_app`,
   `list_packages`, `watch_logs`, `ui_snapshot`, `screenshot`, `capture_burst`,
-  `tap`, `long_press`, `swipe`, `type_text`, `press_key`, `get_current_activity`,
-  `wait_for_ui`, `return_to_mesa`, `ci_trigger_or_watch`, `ci_create_release`,
-  `ci_download_and_install_apk`. `ui_snapshot` / `wait_for_ui` keep on-screen
+  `wait_for_stable`, `tap`, `long_press`, `swipe`, `type_text`, `press_key`,
+  `draw_path`, `run_actions`, `get_current_activity`, `wait_for_ui`,
+  `return_to_mesa`, `ci_trigger_or_watch`, `ci_create_release`,
+  `ci_download_and_install_apk`. Input actions stop at the first failed
+  command (non-zero exit or `Error:`/exception output) instead of reporting
+  success. `type_text` types printable ASCII (spaces as `%s`, newlines as
+  ENTER) through `input text`; only non-ASCII text uses the clipboard, and
+  a clipboard write that does not stick exits 3 before `PASTE`, so stale
+  clipboard contents are never pasted (`clear_first` empties the field
+  first). `run_actions` validates a batch of up to 60 input actions /
+  waits up front and runs it in order under one overlay hide, stopping at
+  the first failure; `draw_path` sends each stroke as one continuous
+  `input motionevent` DOWN/MOVE/UP gesture (Android 11+); `tap` /
+  `long_press` accept `text` (fresh dump, first label / resource-id
+  match); every input tool also takes `snapshot_after`; `screenshot
+  grid=true` overlays device-pixel grid lines with labels; `wait_for_stable`
+  polls 32×32 screen thumbnails until two consecutive frames match;
+  `launch_app` resolves the launcher activity and starts it with
+  `am start -W` (honouring `display_id`), falling back to `monkey`.
+  `ui_snapshot` / `wait_for_ui` keep on-screen
   labelled non-clickable nodes (rendered with a trailing `text` flag; a
   child that only repeats its parent's label is skipped) so WebView and
   Compose UIs — Mesa's own Dioxus shell included — expose real refs instead

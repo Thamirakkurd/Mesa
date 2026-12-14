@@ -41,8 +41,10 @@ pub const PILOT_CONTRACT: &str = "Mesa environment contract:\n\
     3. ui_snapshot (static), high_res screenshot (still), capture_burst \
     fps=4/layout=individual (motion), watch_logs; return_to_mesa() when done. \
     Never launch players for video — Mesa extracts keyframes.\n\
-    4. Prefer tap(ref_id) from ui_snapshot; x/y read off a screenshot need \
-    from_screenshot=true. Add screenshot_after=true to tap/swipe/type_text to act+verify.";
+    4. Prefer tap(ref_id or text); screenshot x/y need from_screenshot=true or \
+    grid=true. Batch steps with run_actions, curves via draw_path; verify via \
+    snapshot_after/screenshot_after; wait_for_stable after animations. Close \
+    popovers with press_key BACK, not by tapping content.";
 
 /// How often `ci_trigger_or_watch` polls the runs list.
 pub const WATCH_POLL_INTERVAL: Duration = Duration::from_secs(10);

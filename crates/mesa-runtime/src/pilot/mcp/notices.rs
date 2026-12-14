@@ -76,3 +76,41 @@ pub(super) fn describe(command: &str, output: &RishOutput) -> String {
         apps::bounded_log(trimmed, MAX_COMMAND_BYTES)
     )
 }
+
+/// A command as echoed in an input result: long ones (strokes, field
+/// clears, long typed text) are clipped to [`MAX_ECHO_CHARS`] characters.
+pub(super) fn clip_command(command: &str) -> String {
+    if command.chars().count() <= MAX_ECHO_CHARS {
+        return command.to_owned();
+    }
+    let head: String = command.chars().take(MAX_ECHO_CHARS).collect();
+    format!("{head}…")
+}
+
+/// Host timeout for one input command: the default, plus a budget per
+/// `input motionevent` invocation and per token of a long `keyevent` run,
+/// capped at [`MAX_INPUT_TIMEOUT`].
+pub(super) fn input_timeout(command: &str) -> Duration {
+    let motions = command.matches("motionevent").count() as u64;
+    let tokens = command.split_whitespace().count() as u64;
+    let key_ms = if tokens > 40 { tokens * KEY_TOKEN_MS } else { 0 };
+    let extra = Duration::from_millis(motions * MOTION_EVENT_MS + key_ms);
+    rish::RISH_TIMEOUT.saturating_add(extra).min(MAX_INPUT_TIMEOUT)
+}
+
+/// Extra guidance appended to a failed input action.
+pub(super) fn input_failure_hint(tool: &str, output: &RishOutput) -> String {
+    let combined = output.combined();
+    if tool == "draw_path" && combined.contains("Unknown command") {
+        return "\n`input motionevent` is not available on this Android build (needs \
+                Android 11+); draw with swipe segments instead"
+            .to_owned();
+    }
+    if tool == "type_text" && combined.contains("clipboard write failed") {
+        return "\nnothing was pasted: this text needs the clipboard (non-ASCII) and the \
+                clipboard could not be set; type an ASCII version or use the app's own \
+                paste/IME"
+            .to_owned();
+    }
+    String::new()
+}

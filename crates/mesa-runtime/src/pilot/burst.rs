@@ -224,7 +224,7 @@ pub fn trigger_commands(
 }
 
 /// 32×32 grayscale thumbnail used for dedup comparisons.
-fn thumbnail(image: &DynamicImage) -> Vec<u8> {
+pub(crate) fn thumbnail(image: &DynamicImage) -> Vec<u8> {
     image
         .resize_exact(THUMB_SIZE, THUMB_SIZE, FilterType::Triangle)
         .to_luma8()
@@ -232,7 +232,7 @@ fn thumbnail(image: &DynamicImage) -> Vec<u8> {
 }
 
 /// Mean absolute per-pixel difference of two equal-length buffers.
-fn mean_abs_diff(a: &[u8], b: &[u8]) -> f32 {
+pub(crate) fn mean_abs_diff(a: &[u8], b: &[u8]) -> f32 {
     if a.is_empty() || a.len() != b.len() {
         return f32::MAX;
     }

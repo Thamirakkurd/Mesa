@@ -10,7 +10,9 @@
 use std::path::{Path, PathBuf};
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
-use image::{codecs::jpeg::JpegEncoder, imageops::FilterType, ExtendedColorType, ImageFormat};
+use image::{
+    codecs::jpeg::JpegEncoder, imageops::FilterType, ExtendedColorType, ImageFormat, Rgb, RgbImage,
+};
 use mesa_core::now_ms;
 
 use super::framing::{decode_b64_stdout, new_marker};
@@ -163,6 +165,29 @@ pub async fn capture_screenshot(
     max_width: Option<u32>,
     quality: Option<u8>,
 ) -> Result<Screenshot, String> {
+    capture_screenshot_opts(service, call, display_id, max_width, quality, false).await
+}
+
+/// [`capture_screenshot`] with an optional device-pixel coordinate grid
+/// drawn over the image (see [`draw_grid`]).
+pub async fn capture_screenshot_opts(
+    service: &PilotService,
+    call: &PilotCall,
+    display_id: Option<u32>,
+    max_width: Option<u32>,
+    quality: Option<u8>,
+    grid: bool,
+) -> Result<Screenshot, String> {
+    let png = capture_png(service, call, display_id).await?;
+    encode_screenshot_opts(&png, &service.screenshot_dir(), max_width, quality, grid)
+}
+
+/// Raw PNG bytes of one `screencap`, framed back as base64.
+async fn capture_png(
+    service: &PilotService,
+    call: &PilotCall,
+    display_id: Option<u32>,
+) -> Result<Vec<u8>, String> {
     let marker = new_marker();
     let tmp = format!("/data/local/tmp/mesa_pilot_{marker}.png");
     let command = screencap_command(display_id, &tmp);
@@ -180,7 +205,20 @@ pub async fn capture_screenshot(
     if png.is_empty() {
         return Err("screencap returned no image data".to_owned());
     }
-    encode_screenshot(&png, &service.screenshot_dir(), max_width, quality)
+    Ok(png)
+}
+
+/// 32x32 grayscale thumbnail of the current screen for `wait_for_stable`
+/// (nothing is staged on disk).
+pub async fn capture_thumbnail(
+    service: &PilotService,
+    call: &PilotCall,
+    display_id: Option<u32>,
+) -> Result<Vec<u8>, String> {
+    let png = capture_png(service, call, display_id).await?;
+    let image = image::load_from_memory_with_format(&png, ImageFormat::Png)
+        .map_err(|err| format!("cannot decode screenshot PNG: {err}"))?;
+    Ok(super::burst::thumbnail(&image))
 }
 
 /// Decode a PNG, downscale it and stage a compact JPEG.
@@ -193,6 +231,17 @@ pub fn encode_screenshot(
     max_width: Option<u32>,
     quality: Option<u8>,
 ) -> Result<Screenshot, String> {
+    encode_screenshot_opts(png, screenshots_dir, max_width, quality, false)
+}
+
+/// [`encode_screenshot`] with an optional coordinate grid.
+pub fn encode_screenshot_opts(
+    png: &[u8],
+    screenshots_dir: &Path,
+    max_width: Option<u32>,
+    quality: Option<u8>,
+    grid: bool,
+) -> Result<Screenshot, String> {
     let image = image::load_from_memory_with_format(png, ImageFormat::Png)
         .map_err(|err| format!("cannot decode screenshot PNG: {err}"))?;
     let limit = clamp_max_width(max_width.unwrap_or(DEFAULT_MAX_WIDTH));
@@ -203,7 +252,10 @@ pub fn encode_screenshot(
     } else {
         image.resize_exact(target_width, target_height, FilterType::Triangle)
     };
-    let rgb = scaled.to_rgb8();
+    let mut rgb = scaled.to_rgb8();
+    if grid {
+        draw_grid(&mut rgb, width, height);
+    }
     let mut jpeg: Vec<u8> = Vec::new();
     let quality = clamp_quality(quality.unwrap_or(JPEG_QUALITY));
     let mut encoder = JpegEncoder::new_with_quality(&mut jpeg, quality);
@@ -231,6 +283,109 @@ pub fn encode_screenshot(
     })
 }
 
+/// 3x5 bitmap digits for grid labels (bit 2 = leftmost column).
+const DIGITS: [[u8; 5]; 10] = [
+    [0b111, 0b101, 0b101, 0b101, 0b111],
+    [0b010, 0b110, 0b010, 0b010, 0b111],
+    [0b111, 0b001, 0b111, 0b100, 0b111],
+    [0b111, 0b001, 0b111, 0b001, 0b111],
+    [0b101, 0b101, 0b111, 0b001, 0b001],
+    [0b111, 0b100, 0b111, 0b001, 0b111],
+    [0b111, 0b100, 0b111, 0b101, 0b111],
+    [0b111, 0b001, 0b001, 0b001, 0b001],
+    [0b111, 0b101, 0b111, 0b101, 0b111],
+    [0b111, 0b101, 0b111, 0b001, 0b111],
+];
+/// Grid line colour, blended 50% over the screenshot.
+const GRID_COLOR: [u8; 3] = [255, 0, 200];
+/// Pixel size of one bitmap-font dot.
+const LABEL_SCALE: u32 = 2;
+
+/// Device-pixel spacing of grid lines for a screen this wide.
+pub fn grid_step(screen_width: u32) -> u32 {
+    if screen_width > 1600 {
+        200
+    } else {
+        100
+    }
+}
+
+/// Blend one pixel 50% towards `color`; out-of-range points are ignored.
+fn blend(image: &mut RgbImage, x: u32, y: u32, color: [u8; 3]) {
+    if x >= image.width() || y >= image.height() {
+        return;
+    }
+    let pixel = image.get_pixel_mut(x, y);
+    for (channel, target) in pixel.0.iter_mut().zip(color) {
+        *channel = ((u16::from(*channel) + u16::from(target)) / 2) as u8;
+    }
+}
+
+/// Fill a clipped rectangle with a solid colour.
+fn fill(image: &mut RgbImage, x: u32, y: u32, width: u32, height: u32, color: [u8; 3]) {
+    let right = x.saturating_add(width).min(image.width());
+    let bottom = y.saturating_add(height).min(image.height());
+    for row in y..bottom {
+        for col in x..right {
+            image.put_pixel(col, row, Rgb(color));
+        }
+    }
+}
+
+/// Draw `value` as white digits on a black plate with its top-left at `x,y`.
+fn draw_number(image: &mut RgbImage, x: u32, y: u32, value: u32) {
+    let text = value.to_string();
+    let advance = 4 * LABEL_SCALE;
+    let plate_width = text.len() as u32 * advance + LABEL_SCALE;
+    fill(image, x, y, plate_width, 7 * LABEL_SCALE, [0, 0, 0]);
+    for (index, byte) in text.bytes().enumerate() {
+        let glyph = DIGITS[usize::from(byte - b'0')];
+        let left = x + LABEL_SCALE + index as u32 * advance;
+        for (row, bits) in glyph.iter().enumerate() {
+            for col in 0..3u32 {
+                if bits & (0b100 >> col) != 0 {
+                    let top = y + LABEL_SCALE + row as u32 * LABEL_SCALE;
+                    let dot_left = left + col * LABEL_SCALE;
+                    fill(image, dot_left, top, LABEL_SCALE, LABEL_SCALE, [255, 255, 255]);
+                }
+            }
+        }
+    }
+}
+
+/// Overlay a coordinate grid on a (possibly downscaled) screenshot: one
+/// line every [`grid_step`] *device* pixels, each labelled with its device
+/// coordinate along the top and left edges, so a point read off the grid
+/// can be tapped directly without `from_screenshot`. Returns the step.
+pub fn draw_grid(image: &mut RgbImage, screen_width: u32, screen_height: u32) -> u32 {
+    let step = grid_step(screen_width);
+    let (width, height) = image.dimensions();
+    let scale = |device: u32, screen: u32, image_len: u32| {
+        (u64::from(device) * u64::from(image_len) / u64::from(screen.max(1))) as u32
+    };
+    let columns: Vec<u32> = (1..).map(|n| n * step).take_while(|v| *v < screen_width).collect();
+    let rows: Vec<u32> = (1..).map(|n| n * step).take_while(|v| *v < screen_height).collect();
+    for device in &columns {
+        let x = scale(*device, screen_width, width);
+        for y in 0..height {
+            blend(image, x, y, GRID_COLOR);
+        }
+    }
+    for device in &rows {
+        let y = scale(*device, screen_height, height);
+        for x in 0..width {
+            blend(image, x, y, GRID_COLOR);
+        }
+    }
+    for device in columns {
+        draw_number(image, scale(device, screen_width, width) + 2, 2, device);
+    }
+    for device in rows {
+        draw_number(image, 2, scale(device, screen_height, height) + 2, device);
+    }
+    step
+}
+
 #[cfg(test)]
 mod tests {
     use base64::{engine::general_purpose::STANDARD, Engine as _};
@@ -238,8 +393,8 @@ mod tests {
     use tempfile::tempdir;
 
     use super::{
-        clamp_max_width, clamp_quality, encode_screenshot, scaled_size, screencap_command,
-        screenshot_width, ScreenGeometry, HIGH_RES_MAX_WIDTH, JPEG_QUALITY,
+        clamp_max_width, clamp_quality, draw_grid, encode_screenshot, grid_step, scaled_size,
+        screencap_command, screenshot_width, ScreenGeometry, HIGH_RES_MAX_WIDTH, JPEG_QUALITY,
     };
 
     fn png_bytes(width: u32, height: u32) -> Vec<u8> {
@@ -348,5 +503,20 @@ mod tests {
         assert_eq!((shot.width, shot.height), (320, 200));
         assert!(shot.describe().contains("image pixels = tap pixels"));
         assert!(shot.base64.len() > 16);
+    }
+
+    #[test]
+    fn grid_lines_land_on_device_coordinates() {
+        let mut image = RgbImage::from_pixel(640, 1400, Rgb([0, 0, 0]));
+        assert_eq!(draw_grid(&mut image, 1280, 2800), 100);
+        // 100 device px = 50 image px at this 2x downscale; a pixel on the
+        // vertical line is blended halfway towards the grid colour.
+        assert_eq!(image.get_pixel(50, 725).0, [127, 0, 100]);
+        assert_eq!(image.get_pixel(75, 725).0, [0, 0, 0]);
+        // The "100" label plate starts just right of the line at the top.
+        assert_eq!(image.get_pixel(52, 2).0, [0, 0, 0]);
+        assert_eq!(image.get_pixel(56, 4).0, [255, 255, 255]);
+        assert_eq!(grid_step(1080), 100);
+        assert_eq!(grid_step(2160), 200);
     }
 }

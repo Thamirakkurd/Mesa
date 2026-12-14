@@ -91,16 +91,7 @@ pub const MAX_TEXT_LABELS: usize = 80;
 /// them left a snapshot of one `WebView` line. A label that only repeats
 /// the element it sits inside (a button's own text child) is skipped.
 pub fn parse_ui_xml(xml: &str) -> Vec<UiElement> {
-    let mut parsed: Vec<UiElement> = Vec::new();
-    let mut index = 0usize;
-    while let Some(offset) = xml[index..].find("<node") {
-        let open = index + offset;
-        let Some(end) = tag_end(xml, open) else {
-            break;
-        };
-        parsed.push(parse_node(&xml[open + "<node".len()..end]));
-        index = end + 1;
-    }
+    let parsed = parse_nodes(xml);
     let screen = largest_screen_bounds(&parsed);
     let mut elements: Vec<UiElement> = Vec::new();
     let mut text_labels = 0usize;
@@ -123,6 +114,27 @@ pub fn parse_ui_xml(xml: &str) -> Vec<UiElement> {
         elements.push(element);
     }
     elements
+}
+
+/// Every `<node>` of a dump, unfiltered and unnumbered.
+fn parse_nodes(xml: &str) -> Vec<UiElement> {
+    let mut parsed: Vec<UiElement> = Vec::new();
+    let mut index = 0usize;
+    while let Some(offset) = xml[index..].find("<node") {
+        let open = index + offset;
+        let Some(end) = tag_end(xml, open) else {
+            break;
+        };
+        parsed.push(parse_node(&xml[open + "<node".len()..end]));
+        index = end + 1;
+    }
+    parsed
+}
+
+/// Screen size `(width, height)` in device pixels from a dump's root
+/// node, when one is anchored at `(0, 0)`.
+pub fn screen_size(xml: &str) -> Option<(i32, i32)> {
+    largest_screen_bounds(&parse_nodes(xml)).map(|(_, _, right, bottom)| (right, bottom))
 }
 
 /// Select the largest-area valid bounds rectangle anchored at the display
@@ -447,7 +459,8 @@ pub fn render_element(element: &UiElement) -> String {
 mod tests {
     use super::{
         decode_entities, find_element, is_bare_webview_snapshot, parse_bounds, parse_ui_xml,
-        render_element, render_snapshot, UiElement, MAX_TEXT_LABELS, UI_DUMP_COMMAND,
+        render_element, render_snapshot, screen_size, UiElement, MAX_TEXT_LABELS,
+        UI_DUMP_COMMAND,
     };
 
     const DUMP: &str = r#"<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>
@@ -723,5 +736,11 @@ mod tests {
         assert_eq!(find_element(&elements, "missing"), None);
         assert_eq!(find_element(&elements, "  "), None);
         assert!(render_element(&elements[0]).starts_with("[e1] Button"));
+    }
+
+    #[test]
+    fn screen_size_comes_from_the_origin_anchored_root() {
+        assert_eq!(screen_size(DUMP), Some((1080, 2400)));
+        assert_eq!(screen_size("<hierarchy/>"), None);
     }
 }

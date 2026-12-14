@@ -17,6 +17,7 @@ use super::{
 use crate::provider::tools::ToolWorkspace;
 use crate::util::args::{optional_i32, optional_str, optional_u32, required_str};
 
+mod actions;
 mod notices;
 mod server;
 mod specs;
@@ -54,6 +55,19 @@ const UI_SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(10);
 const DEFAULT_SETTLE_MS: u32 = 800;
 /// Longest accepted `settle_ms`.
 const MAX_SETTLE_MS: u32 = 5_000;
+/// Default `wait_for_stable` timeout in seconds.
+const DEFAULT_STABLE_TIMEOUT_SEC: u32 = 5;
+/// Default pause between `wait_for_stable` captures.
+const DEFAULT_STABLE_INTERVAL_MS: u32 = 400;
+/// Host budget in ms per `input motionevent` invocation (each starts `input`).
+const MOTION_EVENT_MS: u64 = 400;
+/// Host budget in ms per argument token of a long `input keyevent` call.
+const KEY_TOKEN_MS: u64 = 20;
+/// Upper bound for one input command (a long `draw_path` stroke).
+const MAX_INPUT_TIMEOUT: Duration = Duration::from_secs(180);
+/// Longest command echoed verbatim in an input result; longer ones
+/// (strokes, field clears) are clipped.
+const MAX_ECHO_CHARS: usize = 160;
 
 /// One MCP tool contract.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -242,29 +242,35 @@ pub fn return_to_mesa_command(app_id: &str) -> String {
     )
 }
 
-/// `am start` for an explicit activity, else `monkey` for the launcher intent.
+/// `am start -W` (waits until the activity is drawn) for an explicit
+/// activity, else the launcher activity resolved on-device with
+/// `cmd package resolve-activity`, falling back to `monkey` when nothing
+/// resolves. `display_id` applies to both `am start` paths.
 pub fn launch_app_command(
     package: &str,
     activity: Option<&str>,
     display_id: Option<u32>,
 ) -> Result<String, String> {
     let package = require_package(package)?;
+    let display = match display_id {
+        Some(id) => format!(" --display {id}"),
+        None => String::new(),
+    };
     let activity = activity.map(str::trim).filter(|value| !value.is_empty());
     let Some(activity) = activity else {
+        let quoted = shell_quote(package);
         return Ok(format!(
-            "monkey -p {} -c android.intent.category.LAUNCHER 1",
-            shell_quote(package)
+            "c=$(cmd package resolve-activity --brief -a android.intent.action.MAIN \
+             -c android.intent.category.LAUNCHER {quoted} 2>/dev/null | tail -n 1); \
+             case \"$c\" in */*) am start -W{display} -n \"$c\";; \
+             *) monkey -p {quoted} -c android.intent.category.LAUNCHER 1;; esac"
         ));
     };
     let component = activity_component(package, activity);
     if !valid_component(&component) {
         return Err(format!("invalid activity: {activity}"));
     }
-    let display = match display_id {
-        Some(id) => format!(" --display {id}"),
-        None => String::new(),
-    };
-    Ok(format!("am start{display} -n {}", shell_quote(&component)))
+    Ok(format!("am start -W{display} -n {}", shell_quote(&component)))
 }
 
 /// `settings get system accelerometer_rotation; settings get system user_rotation`.
@@ -516,11 +522,18 @@ mod tests {
     fn launch_start_and_monkey_commands() {
         assert_eq!(
             launch_app_command("com.thamir.mesa.dev", Some(".MainActivity"), Some(2)),
-            Ok("am start --display 2 -n 'com.thamir.mesa.dev/.MainActivity'".to_owned())
+            Ok("am start -W --display 2 -n 'com.thamir.mesa.dev/.MainActivity'".to_owned())
         );
+        // No activity: resolve the launcher activity on-device, start it
+        // with `am start -W` (honouring the display) and only fall back to
+        // `monkey` when nothing resolves.
+        let resolved = "c=$(cmd package resolve-activity --brief -a android.intent.action.MAIN \
+             -c android.intent.category.LAUNCHER 'com.thamir.mesa' 2>/dev/null | tail -n 1); \
+             case \"$c\" in */*) am start -W --display 1 -n \"$c\";; \
+             *) monkey -p 'com.thamir.mesa' -c android.intent.category.LAUNCHER 1;; esac";
         assert_eq!(
-            launch_app_command("com.thamir.mesa", None, None),
-            Ok("monkey -p 'com.thamir.mesa' -c android.intent.category.LAUNCHER 1".to_owned())
+            launch_app_command("com.thamir.mesa", None, Some(1)),
+            Ok(resolved.to_owned())
         );
         assert_eq!(
             force_stop_command("com.thamir.mesa.dev"),

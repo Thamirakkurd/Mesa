@@ -99,15 +99,16 @@ fn package_arg(args: &Value) -> Option<&str> {
 /// only counts when its package is not Mesa itself; `install_apk` counts
 /// unless an explicit `package` argument names Mesa (installing a third
 /// party, or an unknown package, must land the user back in Mesa);
-/// `tap`/`long_press`/`swipe`/`press_key` act on whatever app is foreground — in
-/// practice the app the agent is driving — so they always count. The
+/// `tap`/`long_press`/`swipe`/`press_key`/`draw_path`/`run_actions` act on
+/// whatever app is foreground — in practice the app the agent is driving —
+/// so they always count. The
 /// resulting auto-return is a harmless reorder-to-front when Mesa never
 /// actually left.
 pub fn leaves_mesa(tool: &str, args: &Value, app_id: &str) -> bool {
     match tool {
         "launch_app" => package_arg(args).is_some_and(|package| package != app_id.trim()),
         "install_apk" => package_arg(args).is_none_or(|package| package != app_id.trim()),
-        "tap" | "long_press" | "swipe" | "press_key" => true,
+        "tap" | "long_press" | "swipe" | "press_key" | "draw_path" | "run_actions" => true,
         _ => false,
     }
 }
@@ -142,6 +143,12 @@ pub fn step_label(tool: &str, args: &Value) -> String {
         "tap" => "Pilot: Tapping".to_owned(),
         "long_press" => "Pilot: Long-pressing".to_owned(),
         "swipe" => "Pilot: Swiping".to_owned(),
+        "draw_path" => "Pilot: Drawing".to_owned(),
+        "run_actions" => match args.get("actions").and_then(Value::as_array) {
+            Some(actions) => format!("Pilot: Running {} actions", actions.len()),
+            None => "Pilot: Running actions".to_owned(),
+        },
+        "wait_for_stable" => "Pilot: Waiting for the screen to settle".to_owned(),
         "type_text" => "Pilot: Typing text".to_owned(),
         "press_key" => match args.get("key").and_then(Value::as_str) {
             Some(key) if !key.trim().is_empty() => format!("Pilot: Pressing {key}"),
@@ -241,6 +248,11 @@ mod tests {
             "Pilot: Tapping"
         );
         assert_eq!(step_label("swipe", &json!({})), "Pilot: Swiping");
+        assert_eq!(step_label("draw_path", &json!({})), "Pilot: Drawing");
+        assert_eq!(
+            step_label("run_actions", &json!({"actions": [{"wait": 1}, {"wait": 2}]})),
+            "Pilot: Running 2 actions"
+        );
         assert_eq!(step_label("type_text", &json!({})), "Pilot: Typing text");
         assert_eq!(
             step_label("press_key", &json!({"key": "BACK"})),
@@ -322,6 +334,9 @@ mod tests {
         assert!(leaves_mesa("swipe", &json!({}), app_id));
         assert!(leaves_mesa("long_press", &json!({"x": 1, "y": 2}), app_id));
         assert!(leaves_mesa("press_key", &json!({"key": "HOME"}), app_id));
+        assert!(leaves_mesa("draw_path", &json!({"points": [[1, 2]]}), app_id));
+        assert!(leaves_mesa("run_actions", &json!({"actions": []}), app_id));
+        assert!(!leaves_mesa("wait_for_stable", &json!({}), app_id));
         // Read-only inspection never moves the user.
         for tool in [
             "screenshot",

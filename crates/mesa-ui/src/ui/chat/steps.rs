@@ -17,10 +17,13 @@ use crate::ui::shell::overlay::Overlay;
 const COMMAND_CHARS: usize = 40;
 
 /// mesa-pilot tool names, shown with the phone glyph.
-const PILOT_TOOLS: [&str; 11] = [
+const PILOT_TOOLS: [&str; 14] = [
     "tap",
     "long_press",
     "swipe",
+    "draw_path",
+    "run_actions",
+    "wait_for_stable",
     "type_text",
     "press_key",
     "ui_snapshot",

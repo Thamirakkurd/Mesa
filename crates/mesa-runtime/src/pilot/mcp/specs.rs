@@ -158,8 +158,36 @@ pub(super) fn vision_tool_specs() -> Vec<ToolSpec> {
                     "type": "boolean",
                     "description": "Capture at max_width=1440 for finer detail.",
                 },
+                "grid": {
+                    "type": "boolean",
+                    "description": "Overlay a coordinate grid labelled in device pixels \
+                                    (every 100 px, 200 on very wide screens) for precise \
+                                    x/y targeting without from_screenshot.",
+                },
                 "display_id": display_id_property(),
             }),
+            &[],
+        ),
+        tool(
+            "wait_for_stable",
+            "Wait until the screen stops changing (animations, syncs, image loads): \
+             compares small screen captures every interval_ms until two in a row \
+             match, or timeout_sec passes (reported, not an error).",
+            with_screenshot_after(json!({
+                "timeout_sec": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 30,
+                    "description": "Seconds to keep checking (default 5).",
+                },
+                "interval_ms": {
+                    "type": "integer",
+                    "minimum": 100,
+                    "maximum": 2000,
+                    "description": "Pause between captures (default 400).",
+                },
+                "display_id": display_id_property(),
+            })),
             &[],
         ),
         tool(
@@ -213,6 +241,11 @@ fn with_screenshot_after(mut properties: Value) -> Value {
         "description": "Wait settle_ms after the action, then return a screenshot \
                         (saves a separate screenshot call).",
     });
+    properties["snapshot_after"] = json!({
+        "type": "boolean",
+        "description": "Wait settle_ms after the action, then return a fresh ui_snapshot \
+                        (new refs; saves a separate ui_snapshot call).",
+    });
     properties["settle_ms"] = json!({
         "type": "integer",
         "minimum": 0,
@@ -238,6 +271,12 @@ fn point_target_properties() -> Value {
             "type": "string",
             "description": "Element reference from the latest ui_snapshot, for example e3.",
         },
+        "text": {
+            "type": "string",
+            "description": "Visible label, content-desc or resource-id to target; Mesa \
+                            reads the current UI and taps the first match (no prior \
+                            ui_snapshot needed).",
+        },
         "x": {"type": "integer", "description": "X in device pixels (see from_screenshot)."},
         "y": {"type": "integer", "description": "Y in device pixels (see from_screenshot)."},
         "from_screenshot": from_screenshot_property(),
@@ -257,21 +296,24 @@ pub(super) fn input_tool_specs() -> Vec<ToolSpec> {
     vec![
         tool(
             "tap",
-            "Tap by snapshot ref_id (center of its bounds) or by x/y. ui_snapshot refs are \
-             most reliable; x/y read off a screenshot need from_screenshot=true.",
+            "Tap by snapshot ref_id (center of its bounds), by visible text, or by x/y. \
+             ui_snapshot refs and text are most reliable; x/y read off a screenshot need \
+             from_screenshot=true.",
             with_screenshot_after(point_target_properties()),
             &[],
         ),
         tool(
             "long_press",
-            "Long-press (touch and hold) by snapshot ref_id or x/y, e.g. for context \
+            "Long-press (touch and hold) by snapshot ref_id, text or x/y, e.g. for context \
              menus, drag handles or selection.",
             with_screenshot_after(long_press),
             &[],
         ),
         tool(
             "swipe",
-            "Swipe between two points on the screen (scrolls, drawers, dismissals).",
+            "Swipe in a straight line between two points (scrolls, drawers, dismissals). \
+             Start horizontal swipes at least ~60 px from the left/right edge, or \
+             gesture navigation treats them as Back. For curves or drawing use draw_path.",
             with_screenshot_after(json!({
                 "x1": {"type": "integer"},
                 "y1": {"type": "integer"},
@@ -290,12 +332,29 @@ pub(super) fn input_tool_specs() -> Vec<ToolSpec> {
         ),
         tool(
             "type_text",
-            "Type text; optionally focuses a ref_id first. Unicode/Arabic/Kurdish uses clipboard + PASTE.",
+            "Type text; optionally focuses a ref_id first and clears the field. Printable \
+             ASCII (spaces and newlines too) is typed directly; Unicode/Arabic/Kurdish goes \
+             through the clipboard + PASTE and fails loudly if the clipboard cannot be set \
+             (stale clipboard contents are never pasted).",
             with_screenshot_after(json!({
-                "text": {"type": "string", "description": "Exact text to enter."},
+                "text": {
+                    "type": "string",
+                    "description": "Exact text to enter (may be empty with clear_first).",
+                },
                 "ref_id": {
                     "type": "string",
                     "description": "Optional input field reference from ui_snapshot.",
+                },
+                "clear_first": {
+                    "type": "boolean",
+                    "description": "Empty the focused field before typing (MOVE_END, then \
+                                    DEL / FORWARD_DEL clear_chars times).",
+                },
+                "clear_chars": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 1000,
+                    "description": "Characters clear_first removes each way (default 100).",
                 },
                 "display_id": display_id_property(),
             })),
@@ -303,12 +362,78 @@ pub(super) fn input_tool_specs() -> Vec<ToolSpec> {
         ),
         tool(
             "press_key",
-            "Press one Android key: BACK, HOME, ENTER, TAB, DEL, ESCAPE, RECENT or a DPAD key.",
+            "Press an Android key (optionally repeated): navigation, editing \
+             (MOVE_HOME/MOVE_END/DEL/FORWARD_DEL, SELECT_ALL, CUT/COPY/PASTE) or DPAD keys. \
+             To close a popover or palette press BACK (or its toolbar button) instead of \
+             tapping into content.",
             with_screenshot_after(json!({
                 "key": {"type": "string", "description": input::ACCEPTED_KEYS},
+                "repeat": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": input::MAX_KEY_REPEAT,
+                    "description": "Press the key this many times in one call (default 1).",
+                },
                 "display_id": display_id_property(),
             })),
             &["key"],
+        ),
+        tool(
+            "draw_path",
+            "Draw continuous finger strokes through many points (curves, signatures, \
+             canvas drawing): each stroke is one touch (DOWN, MOVE per point, UP) via \
+             `input motionevent` (Android 11+). Up to 20 strokes, 400 points each; \
+             10-40 points per curve is plenty, and each point takes ~0.1-0.3 s.",
+            with_screenshot_after(json!({
+                "strokes": {
+                    "type": "array",
+                    "description": "List of strokes; each stroke is a list of [x, y] points.",
+                    "items": {
+                        "type": "array",
+                        "items": {
+                            "type": "array",
+                            "items": {"type": "number"},
+                            "minItems": 2,
+                            "maxItems": 2,
+                        },
+                    },
+                },
+                "points": {
+                    "type": "array",
+                    "description": "Shorthand for a single stroke: [[x, y], ...].",
+                    "items": {
+                        "type": "array",
+                        "items": {"type": "number"},
+                        "minItems": 2,
+                        "maxItems": 2,
+                    },
+                },
+                "from_screenshot": from_screenshot_property(),
+                "display_id": display_id_property(),
+            })),
+            &[],
+        ),
+        tool(
+            "run_actions",
+            "Run up to 60 input actions in order in one call, stopping at the first \
+             failure: each item is {\"tap\":{...}}, {\"long_press\":{...}}, \
+             {\"swipe\":{...}}, {\"draw_path\":{...} or [[x,y],...]}, \
+             {\"type_text\":{...} or \"text\"}, {\"press_key\":\"BACK\" or {...}} or \
+             {\"wait\":ms}, using the same arguments as the single tools. display_id and \
+             from_screenshot set here apply to every action; screenshot_after / \
+             snapshot_after verify once at the end.",
+            with_screenshot_after(json!({
+                "actions": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 60,
+                    "items": {"type": "object"},
+                    "description": "Ordered one-key action objects.",
+                },
+                "from_screenshot": from_screenshot_property(),
+                "display_id": display_id_property(),
+            })),
+            &["actions"],
         ),
     ]
 }

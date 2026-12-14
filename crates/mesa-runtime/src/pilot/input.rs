@@ -1,20 +1,28 @@
-//! Input commands (`tap`, `swipe`, `type_text`, `press_key`) for `mesa-pilot`.
+//! Input commands (`tap`, `swipe`, `draw_path`, `type_text`, `press_key`)
+//! for `mesa-pilot`.
 //!
-//! `input text` only handles a narrow printable-ASCII subset; anything with a
-//! space, Unicode, Kurdish or Arabic glyphs is routed through the clipboard
-//! and `KEYCODE_PASTE` (279) so the text arrives exactly as written.
+//! Printable ASCII (spaces and newlines included) is typed through
+//! `input text` (`%s` encodes a space, ENTER separates lines). Anything else
+//! (Unicode, Kurdish or Arabic glyphs) is placed on the clipboard and pasted
+//! with `KEYCODE_PASTE` (279), but only after the clipboard write is
+//! confirmed: a failed write aborts the sequence so the previous clipboard
+//! contents are never pasted silently.
 
+use serde_json::Value;
+
+use super::rish::RishOutput;
 use super::ui_tree::UiElement;
 use crate::util::shell::shell_quote;
 
 /// Key names accepted by `press_key` and their Android keycodes.
-const KEY_CODES: [(&str, u32); 15] = [
+const KEY_CODES: [(&str, u32); 26] = [
     ("BACK", 4),
     ("HOME", 3),
     ("ENTER", 66),
     ("TAB", 61),
     ("DEL", 67),
     ("DELETE", 67),
+    ("FORWARD_DEL", 112),
     ("ESCAPE", 111),
     ("ESC", 111),
     ("RECENT", 187),
@@ -24,16 +32,45 @@ const KEY_CODES: [(&str, u32); 15] = [
     ("DPAD_LEFT", 21),
     ("DPAD_RIGHT", 22),
     ("DPAD_CENTER", 23),
+    ("MOVE_HOME", 122),
+    ("MOVE_END", 123),
+    ("SPACE", 62),
+    ("PAGE_UP", 92),
+    ("PAGE_DOWN", 93),
+    ("MENU", 82),
+    ("SEARCH", 84),
+    ("CUT", 277),
+    ("COPY", 278),
+    ("PASTE", 279),
 ];
 
 /// Keys documented in the tool description.
 pub const ACCEPTED_KEYS: &str = concat!(
-    "BACK, HOME, ENTER, TAB, DEL, ESCAPE, RECENT, ",
-    "DPAD_UP, DPAD_DOWN, DPAD_LEFT, DPAD_RIGHT, DPAD_CENTER",
+    "BACK, HOME, ENTER, TAB, DEL, FORWARD_DEL, ESCAPE, RECENT, ",
+    "DPAD_UP, DPAD_DOWN, DPAD_LEFT, DPAD_RIGHT, DPAD_CENTER, ",
+    "MOVE_HOME, MOVE_END, SPACE, PAGE_UP, PAGE_DOWN, MENU, SEARCH, ",
+    "CUT, COPY, PASTE, SELECT_ALL (Ctrl+A, Android 13+)",
 );
 
-/// Characters that `input text` accepts without clipboard help.
-const PLAIN_ASCII_EXTRA: &str = "-_.:/@+=#,";
+/// Most repeats of one `press_key` call.
+pub const MAX_KEY_REPEAT: u32 = 50;
+/// Default characters removed by `type_text(clear_first)`.
+pub const DEFAULT_CLEAR_CHARS: u32 = 100;
+/// Most characters `type_text(clear_first)` removes per direction.
+pub const MAX_CLEAR_CHARS: u32 = 1_000;
+/// Most strokes in one `draw_path` call.
+pub const MAX_STROKES: usize = 20;
+/// Most points in one `draw_path` stroke.
+pub const MAX_STROKE_POINTS: usize = 400;
+/// Most points across all strokes of one `draw_path` call.
+pub const MAX_TOTAL_POINTS: usize = 1_200;
+
+/// Error for a `draw_path` call without usable strokes.
+const STROKES_HINT: &str =
+    "draw_path requires strokes: [[[x,y],[x,y],...], ...] or points: [[x,y],...]";
+
+/// Lines in a clipboard-write result that mean the write did not happen.
+const CLIPBOARD_FAIL: &str = "unknown|no shell command|error|exception|usage|not found";
 
 /// Optional `-d <id>` prefix for input commands on a secondary display.
 pub fn display_arg(display_id: Option<u32>) -> String {
@@ -43,12 +80,15 @@ pub fn display_arg(display_id: Option<u32>) -> String {
     }
 }
 
-/// Could `input text` deliver this exactly, without shell or space trouble?
+/// Could `input text` deliver this exactly? Printable ASCII (space
+/// included) and newlines qualify; a literal `%s` does not, because
+/// `input text` turns it into a space.
 pub fn is_plain_ascii(text: &str) -> bool {
     !text.is_empty()
+        && !text.contains("%s")
         && text
             .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || PLAIN_ASCII_EXTRA.contains(ch))
+            .all(|ch| ch == '\n' || (' '..='~').contains(&ch))
 }
 
 /// Whether `type_text` must go through the clipboard + PASTE fallback.
@@ -59,9 +99,11 @@ pub fn needs_clipboard(text: &str) -> bool {
 /// One typed-text strategy: a direct `input text` or a clipboard paste.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TypePlan {
-    /// Plain ASCII typed directly through `input text`.
+    /// Printable ASCII typed directly through `input text` (one command;
+    /// lines are joined with `ENTER`).
     Input(String),
-    /// Unicode/special text placed on the clipboard, then pasted.
+    /// Unicode/special text placed on the clipboard (the write fails loudly
+    /// with exit 3 when it does not stick), then pasted.
     Clipboard { set: String, paste: String },
 }
 
@@ -73,6 +115,21 @@ impl TypePlan {
             Self::Clipboard { set, paste } => vec![set.as_str(), paste.as_str()],
         }
     }
+}
+
+/// Whether an `input`/`cmd` result is a failure even when it exited 0:
+/// `input` prints `Error: ...` or an exception and still exits 0 on some
+/// builds, and an unknown sub-command prints `Unknown command`.
+pub fn input_failed(output: &RishOutput) -> bool {
+    if !output.ok() {
+        return true;
+    }
+    let combined = output.combined();
+    combined.contains("Unknown command")
+        || combined.contains("Exception")
+        || combined
+            .lines()
+            .any(|line| line.trim_start().starts_with("Error"))
 }
 
 /// Resolve one snapshot ref to its center point.
@@ -99,7 +156,7 @@ pub fn resolve_tap(
     }
     match (x, y) {
         (Some(x), Some(y)) => Ok((x, y)),
-        _ => Err("tap requires ref_id or both x and y".to_owned()),
+        _ => Err("tap requires ref_id, text, or both x and y".to_owned()),
     }
 }
 
@@ -144,29 +201,142 @@ pub fn long_press_command(
     swipe_command(x, y, x, y, Some(duration), display_id)
 }
 
-/// Plan one `type_text` call, mirroring the ASCII/clipboard policy.
-pub fn type_text_plan(text: &str, display_id: Option<u32>) -> TypePlan {
-    if is_plain_ascii(text) {
-        return TypePlan::Input(format!(
-            "input{} text {}",
-            display_arg(display_id),
-            shell_quote(text)
-        ));
-    }
-    let quoted = shell_quote(text);
-    TypePlan::Clipboard {
-        set: format!(
-            "cmd clipboard set {quoted} 2>/dev/null || \
-             cmd clipboard set-text {quoted} 2>/dev/null"
-        ),
-        paste: format!("input{} keyevent 279", display_arg(display_id)),
+/// One `x,y` point of a `draw_path` stroke: `[x, y]` or `{"x":..,"y":..}`.
+fn parse_point(value: &Value) -> Option<(i32, i32)> {
+    let coord = |value: Option<&Value>| {
+        value
+            .and_then(Value::as_f64)
+            .filter(|number| number.is_finite())
+            .map(|number| number.round().clamp(-1.0e6, 1.0e6) as i32)
+    };
+    match value {
+        Value::Array(items) if items.len() == 2 => {
+            Some((coord(items.first())?, coord(items.get(1))?))
+        }
+        Value::Object(map) => Some((coord(map.get("x"))?, coord(map.get("y"))?)),
+        _ => None,
     }
 }
 
-/// Full command sequence for `type_text`, including the optional focus tap.
+/// Parse `draw_path` arguments: `strokes` (list of point lists) or a single
+/// `points` list. Bounded by [`MAX_STROKES`], [`MAX_STROKE_POINTS`] and
+/// [`MAX_TOTAL_POINTS`].
+pub fn parse_strokes(args: &Value) -> Result<Vec<Vec<(i32, i32)>>, String> {
+    let strokes = args.get("strokes").and_then(Value::as_array);
+    let points = args.get("points").filter(|value| value.is_array());
+    let raw: Vec<&Value> = match (strokes, points) {
+        (Some(strokes), _) => strokes.iter().collect(),
+        (None, Some(points)) => vec![points],
+        (None, None) => return Err(STROKES_HINT.to_owned()),
+    };
+    if raw.is_empty() {
+        return Err("draw_path needs at least one stroke".to_owned());
+    }
+    if raw.len() > MAX_STROKES {
+        return Err(format!("draw_path accepts at most {MAX_STROKES} strokes"));
+    }
+    let mut strokes: Vec<Vec<(i32, i32)>> = Vec::with_capacity(raw.len());
+    let mut total = 0usize;
+    for (index, stroke) in raw.into_iter().enumerate() {
+        let Some(points) = stroke.as_array() else {
+            return Err(format!("stroke {} must be a list of [x,y] points", index + 1));
+        };
+        if points.is_empty() {
+            return Err(format!("stroke {} has no points", index + 1));
+        }
+        if points.len() > MAX_STROKE_POINTS {
+            return Err(format!(
+                "stroke {} has {} points; at most {MAX_STROKE_POINTS} per stroke",
+                index + 1,
+                points.len()
+            ));
+        }
+        let parsed = points
+            .iter()
+            .map(parse_point)
+            .collect::<Option<Vec<_>>>()
+            .ok_or_else(|| format!("stroke {} has a point that is not [x,y]", index + 1))?;
+        total += parsed.len();
+        strokes.push(parsed);
+    }
+    if total > MAX_TOTAL_POINTS {
+        return Err(format!(
+            "draw_path has {total} points; at most {MAX_TOTAL_POINTS} per call"
+        ));
+    }
+    Ok(strokes)
+}
+
+/// One continuous finger stroke: `motionevent DOWN`, `MOVE` per point and
+/// `UP`, joined with `;` so the finger is always lifted even when a MOVE
+/// fails (`input motionevent` needs Android 11+).
+pub fn draw_stroke_command(points: &[(i32, i32)], display_id: Option<u32>) -> Option<String> {
+    let (first, rest) = points.split_first()?;
+    let last = points.last().copied().unwrap_or(*first);
+    let prefix = format!("input{} motionevent", display_arg(display_id));
+    let mut parts = vec![format!("{prefix} DOWN {} {}", first.0, first.1)];
+    for (x, y) in rest {
+        parts.push(format!("{prefix} MOVE {x} {y}"));
+    }
+    parts.push(format!("{prefix} UP {} {}", last.0, last.1));
+    Some(parts.join("; "))
+}
+
+/// Plan one `type_text` call, mirroring the ASCII/clipboard policy.
+pub fn type_text_plan(text: &str, display_id: Option<u32>) -> TypePlan {
+    let display = display_arg(display_id);
+    if is_plain_ascii(text) {
+        let mut parts: Vec<String> = Vec::new();
+        for (index, line) in text.split('\n').enumerate() {
+            if index > 0 {
+                parts.push(format!("input{display} keyevent 66"));
+            }
+            if !line.is_empty() {
+                parts.push(format!(
+                    "input{display} text {}",
+                    shell_quote(&line.replace(' ', "%s"))
+                ));
+            }
+        }
+        return TypePlan::Input(parts.join(" && "));
+    }
+    TypePlan::Clipboard {
+        set: clipboard_set_command(text),
+        paste: format!("input{display} keyevent 279"),
+    }
+}
+
+/// Clipboard write that exits 3 unless `cmd clipboard set` (or the older
+/// `set-text`) really succeeded, so PASTE never inserts stale contents.
+pub fn clipboard_set_command(text: &str) -> String {
+    let quoted = shell_quote(text);
+    let check = format!("[ $rc -ne 0 ] || printf '%s' \"$out\" | grep -qiE '{CLIPBOARD_FAIL}'");
+    format!(
+        "out=$(cmd clipboard set {quoted} 2>&1); rc=$?; \
+         if {check}; then out=$(cmd clipboard set-text {quoted} 2>&1); rc=$?; fi; \
+         if {check}; then echo \"clipboard write failed (nothing pasted): $out\" >&2; exit 3; fi"
+    )
+}
+
+/// Empty the focused field: `MOVE_END`, then `chars` × `DEL` and
+/// `chars` × `FORWARD_DEL` (so multi-line text after the cursor goes too),
+/// in one `input keyevent` call.
+pub fn clear_field_command(chars: Option<u32>, display_id: Option<u32>) -> String {
+    let count = chars
+        .unwrap_or(DEFAULT_CLEAR_CHARS)
+        .clamp(1, MAX_CLEAR_CHARS) as usize;
+    let mut codes = vec!["123"];
+    codes.extend(std::iter::repeat_n("67", count));
+    codes.extend(std::iter::repeat_n("112", count));
+    format!("input{} keyevent {}", display_arg(display_id), codes.join(" "))
+}
+
+/// Full command sequence for `type_text`: optional focus tap, optional
+/// field clear, then the typing plan.
 pub fn type_text_commands(
     text: &str,
     ref_id: Option<&str>,
+    clear_chars: Option<u32>,
     display_id: Option<u32>,
     elements: &[UiElement],
 ) -> Result<Vec<String>, String> {
@@ -174,6 +344,15 @@ pub fn type_text_commands(
     if let Some(ref_id) = ref_id.filter(|id| !id.trim().is_empty()) {
         let (x, y) = resolve_ref(ref_id, elements)?;
         commands.push(tap_command(x, y, display_id));
+    }
+    if let Some(chars) = clear_chars {
+        commands.push(clear_field_command(Some(chars), display_id));
+    }
+    if text.is_empty() {
+        if commands.is_empty() {
+            return Err("type_text needs non-empty text (or clear_first=true)".to_owned());
+        }
+        return Ok(commands);
     }
     let plan = type_text_plan(text, display_id);
     commands.extend(plan.commands().into_iter().map(str::to_owned));
@@ -192,17 +371,39 @@ pub fn press_key_code(key: &str) -> Option<u32> {
 
 /// `input [-d <id>] keyevent <code>`.
 pub fn press_key_command(key: &str, display_id: Option<u32>) -> Result<String, String> {
+    press_key_repeat_command(key, 1, display_id)
+}
+
+/// `press_key` pressed `repeat` times (clamped `1..=50`) in one
+/// `input keyevent` call; `SELECT_ALL` is Ctrl+A via `keycombination`.
+pub fn press_key_repeat_command(
+    key: &str,
+    repeat: u32,
+    display_id: Option<u32>,
+) -> Result<String, String> {
+    let repeat = repeat.clamp(1, MAX_KEY_REPEAT) as usize;
+    let display = display_arg(display_id);
+    let normalized = key.trim().to_ascii_uppercase();
+    if normalized == "SELECT_ALL" {
+        return Ok(format!("input{display} keycombination 113 29"));
+    }
     let code = press_key_code(key)
         .ok_or_else(|| format!("unsupported key {key}; use one of {ACCEPTED_KEYS}"))?;
-    Ok(format!("input{} keyevent {code}", display_arg(display_id)))
+    let codes = vec![code.to_string(); repeat].join(" ");
+    Ok(format!("input{display} keyevent {codes}"))
 }
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::{
-        is_plain_ascii, long_press_command, needs_clipboard, press_key_code, press_key_command,
-        resolve_tap, swipe_command, tap_command, type_text_commands, type_text_plan, TypePlan,
+        clear_field_command, clipboard_set_command, draw_stroke_command, input_failed,
+        is_plain_ascii, long_press_command, needs_clipboard, parse_strokes, press_key_code,
+        press_key_command, press_key_repeat_command, resolve_tap, swipe_command, tap_command,
+        type_text_commands, type_text_plan, TypePlan, MAX_STROKE_POINTS,
     };
+    use crate::pilot::rish::RishOutput;
     use crate::pilot::ui_tree::parse_ui_xml;
     use crate::util::shell::shell_quote;
 
@@ -217,9 +418,18 @@ mod tests {
         )
     }
 
+    fn output(code: i32, stdout: &str, stderr: &str) -> RishOutput {
+        RishOutput {
+            code,
+            stdout: stdout.as_bytes().to_vec(),
+            stderr: stderr.to_owned(),
+        }
+    }
+
     #[test]
-    fn plain_ascii_uses_input_text() {
+    fn printable_ascii_uses_input_text_with_encoded_spaces() {
         assert!(is_plain_ascii("mesa-pilot_v1.2@host#tag=ok"));
+        assert!(is_plain_ascii("hello world (it's \"fine\") & more!"));
         assert!(!needs_clipboard("mesa-pilot"));
         let plan = type_text_plan("mesa-pilot_v1", None);
         assert_eq!(
@@ -227,25 +437,52 @@ mod tests {
             TypePlan::Input("input text 'mesa-pilot_v1'".to_owned())
         );
         assert_eq!(plan.commands(), vec!["input text 'mesa-pilot_v1'"]);
+        assert_eq!(
+            type_text_plan("My cat", None),
+            TypePlan::Input("input text 'My%scat'".to_owned())
+        );
+        assert_eq!(
+            type_text_plan("a b\nc", Some(2)),
+            TypePlan::Input(
+                "input -d 2 text 'a%sb' && input -d 2 keyevent 66 && input -d 2 text 'c'"
+                    .to_owned()
+            )
+        );
+        // A literal %s would turn into a space through `input text`.
+        assert!(needs_clipboard("100%sure"));
     }
 
     #[test]
-    fn unicode_kurdish_arabic_and_spaces_use_the_clipboard() {
-        for text in ["سڵاو جیهان", "你好", "שלום", "hello world", "a'b", "café"] {
+    fn unicode_kurdish_and_arabic_use_a_verified_clipboard_write() {
+        for text in ["سڵاو جیهان", "你好", "שלום", "café", "tab\there"] {
             assert!(needs_clipboard(text), "{text} must use the clipboard");
             match type_text_plan(text, None) {
                 TypePlan::Clipboard { set, paste } => {
-                    assert!(set.contains("cmd clipboard set"));
-                    assert!(set.contains("cmd clipboard set-text"));
+                    assert!(set.contains("cmd clipboard set "));
+                    assert!(set.contains("cmd clipboard set-text "));
                     assert!(set.contains(&shell_quote(text)));
+                    // The write must fail loudly instead of letting PASTE
+                    // insert whatever was on the clipboard before.
+                    assert!(set.contains("exit 3"), "{set}");
+                    assert!(!set.contains("2>/dev/null"), "{set}");
                     assert_eq!(paste, "input keyevent 279");
                 }
                 TypePlan::Input(command) => panic!("{text} must not use input text: {command}"),
             }
         }
+        let set = clipboard_set_command("سڵاو");
+        assert!(set.contains("grep -qiE 'unknown|no shell command|error"), "{set}");
         // A single quote survives shell quoting without ending the string.
         let quoted = shell_quote("it's");
         assert_eq!(quoted, "'it'\\''s'");
+    }
+
+    #[test]
+    fn input_failures_are_detected_even_with_exit_zero() {
+        assert!(!input_failed(&output(0, "", "")));
+        assert!(input_failed(&output(3, "", "clipboard write failed")));
+        assert!(input_failed(&output(0, "Error: Unknown command: motionevent", "")));
+        assert!(input_failed(&output(0, "", "java.lang.IllegalArgumentException: bad")));
     }
 
     #[test]
@@ -283,13 +520,13 @@ mod tests {
             TypePlan::Input(command) => panic!("unexpected ASCII plan: {command}"),
         }
         assert_eq!(
-            type_text_commands("ok", None, Some(5), &[]),
+            type_text_commands("ok", None, None, Some(5), &[]),
             Ok(vec!["input -d 5 text 'ok'".to_owned()])
         );
     }
 
     #[test]
-    fn ref_resolution_centers_and_focuses_before_typing() {
+    fn ref_resolution_focuses_clears_and_types() {
         let snapshot = elements();
         assert_eq!(
             resolve_tap(Some("e1"), None, None, &snapshot),
@@ -299,27 +536,80 @@ mod tests {
         assert!(resolve_tap(Some("e9"), None, None, &snapshot).is_err());
         assert!(resolve_tap(None, None, None, &snapshot).is_err());
 
-        let commands =
-            type_text_commands("hello world", Some("e1"), None, &snapshot).expect("commands");
+        let commands = type_text_commands("hello world", Some("e2"), Some(2), None, &snapshot)
+            .expect("commands");
         assert_eq!(
             commands,
             vec![
-                "input tap 120 90".to_owned(),
-                "cmd clipboard set 'hello world' 2>/dev/null || \
-                 cmd clipboard set-text 'hello world' 2>/dev/null"
-                    .to_owned(),
-                "input keyevent 279".to_owned(),
+                "input tap 200 250".to_owned(),
+                "input keyevent 123 67 67 112 112".to_owned(),
+                "input text 'hello%sworld'".to_owned(),
             ]
+        );
+        // Clear-only is allowed; nothing at all is not.
+        assert_eq!(
+            type_text_commands("", None, Some(1), None, &[]),
+            Ok(vec!["input keyevent 123 67 112".to_owned()])
+        );
+        assert!(type_text_commands("", None, None, None, &[]).is_err());
+        assert_eq!(
+            clear_field_command(Some(0), Some(1)),
+            "input -d 1 keyevent 123 67 112"
         );
     }
 
     #[test]
-    fn unknown_keys_are_rejected_and_aliases_map() {
+    fn strokes_parse_both_point_shapes_and_draw_one_continuous_gesture() {
+        let strokes = parse_strokes(&json!({
+            "strokes": [[[10, 20], [30, 40.4], {"x": 50, "y": 60}], [[5, 5]]]
+        }))
+        .expect("strokes");
+        assert_eq!(strokes, vec![vec![(10, 20), (30, 40), (50, 60)], vec![(5, 5)]]);
+        assert_eq!(
+            parse_strokes(&json!({"points": [[1, 2], [3, 4]]})),
+            Ok(vec![vec![(1, 2), (3, 4)]])
+        );
+        assert_eq!(
+            draw_stroke_command(&strokes[0], None).as_deref(),
+            Some(
+                "input motionevent DOWN 10 20; input motionevent MOVE 30 40; \
+                 input motionevent MOVE 50 60; input motionevent UP 50 60"
+            )
+        );
+        assert_eq!(
+            draw_stroke_command(&strokes[1], Some(2)).as_deref(),
+            Some("input -d 2 motionevent DOWN 5 5; input -d 2 motionevent UP 5 5")
+        );
+        assert!(draw_stroke_command(&[], None).is_none());
+        assert!(parse_strokes(&json!({})).is_err());
+        assert!(parse_strokes(&json!({"strokes": []})).is_err());
+        assert!(parse_strokes(&json!({"strokes": [[]]})).is_err());
+        assert!(parse_strokes(&json!({"strokes": [[["a", 1]]]})).is_err());
+        let too_long: Vec<[i32; 2]> = (0..=MAX_STROKE_POINTS as i32).map(|i| [i, i]).collect();
+        assert!(parse_strokes(&json!({ "points": too_long })).is_err());
+    }
+
+    #[test]
+    fn unknown_keys_are_rejected_aliases_map_and_repeats_batch() {
         assert_eq!(press_key_code("ENTER"), Some(66));
         assert_eq!(press_key_code("keycode_tab"), Some(61));
         assert_eq!(press_key_code("recents"), None);
         assert_eq!(press_key_code("RECENT"), Some(187));
         assert_eq!(press_key_code("APP_SWITCH"), Some(187));
+        assert_eq!(press_key_code("MOVE_END"), Some(123));
+        assert_eq!(press_key_code("PASTE"), Some(279));
         assert!(press_key_command("NOPE", None).is_err());
+        assert_eq!(
+            press_key_repeat_command("DEL", 3, None),
+            Ok("input keyevent 67 67 67".to_owned())
+        );
+        assert_eq!(
+            press_key_repeat_command("DEL", 0, None),
+            Ok("input keyevent 67".to_owned())
+        );
+        assert_eq!(
+            press_key_repeat_command("select_all", 4, Some(1)),
+            Ok("input -d 1 keycombination 113 29".to_owned())
+        );
     }
 }
