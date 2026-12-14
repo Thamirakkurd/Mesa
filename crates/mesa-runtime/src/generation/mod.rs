@@ -256,11 +256,7 @@ async fn stream(
         iteration += 1;
         compact_history(&mut current.turns, &current.quota);
         let prefix = separator_for(if after_tool_iteration { 2 } else { 1 }, prior_text_emitted);
-        let thinking_prefix = if iteration >= 2 && prior_thinking_emitted {
-            "\n\n"
-        } else {
-            ""
-        };
+        let thinking_prefix = if iteration >= 2 && prior_thinking_emitted { "\n\n" } else { "" };
         let collected = match stream_turn(
             message_id,
             &current,
@@ -290,25 +286,20 @@ async fn stream(
                 }
             }
             Err(Failure::MidStreamDrop { partial, message }) => {
-                if mid_stream_recoveries >= MAX_MID_STREAM_RECOVERIES {
-                    return Err(Failure::Error(message));
-                }
-                mid_stream_recoveries += 1;
-                if !partial.text.is_empty() {
-                    prior_text_emitted = true;
-                }
-                if partial.emitted_thinking {
-                    prior_thinking_emitted = true;
-                }
-                forward_usage(events, message_id, partial.usage);
-                append_mid_stream_recovery_turns(&mut current.turns, &partial);
-                after_tool_iteration = false;
-                active_client = http::build_client();
-                tokio::select! {
-                    biased;
-                    _ = token.cancelled() => return Err(Failure::Cancelled),
-                    _ = tokio::time::sleep(MID_STREAM_RECOVERY_DELAY) => {}
-                }
+                recover_mid_stream_drop(
+                    message_id,
+                    &partial,
+                    message,
+                    &mut mid_stream_recoveries,
+                    &mut prior_text_emitted,
+                    &mut prior_thinking_emitted,
+                    &mut after_tool_iteration,
+                    &mut current.turns,
+                    &mut active_client,
+                    token,
+                    events,
+                )
+                .await?;
                 continue;
             }
             Err(other) => return Err(other),
@@ -366,6 +357,42 @@ async fn stream(
             return failure;
         }
         after_tool_iteration = true;
+    }
+}
+
+/// Recover from a mid-stream connection drop by recording partial output and backing off.
+#[allow(clippy::too_many_arguments)]
+async fn recover_mid_stream_drop(
+    message_id: &str,
+    partial: &CollectedTurn,
+    message: String,
+    mid_stream_recoveries: &mut usize,
+    prior_text_emitted: &mut bool,
+    prior_thinking_emitted: &mut bool,
+    after_tool_iteration: &mut bool,
+    turns: &mut Vec<ChatTurn>,
+    active_client: &mut reqwest::Client,
+    token: &CancellationToken,
+    events: &mpsc::UnboundedSender<GenEvent>,
+) -> Result<(), Failure> {
+    if *mid_stream_recoveries >= MAX_MID_STREAM_RECOVERIES {
+        return Err(Failure::Error(message));
+    }
+    *mid_stream_recoveries += 1;
+    if !partial.text.is_empty() {
+        *prior_text_emitted = true;
+    }
+    if partial.emitted_thinking {
+        *prior_thinking_emitted = true;
+    }
+    forward_usage(events, message_id, partial.usage);
+    append_mid_stream_recovery_turns(turns, partial);
+    *after_tool_iteration = false;
+    *active_client = http::build_client();
+    tokio::select! {
+        biased;
+        _ = token.cancelled() => Err(Failure::Cancelled),
+        _ = tokio::time::sleep(MID_STREAM_RECOVERY_DELAY) => Ok(()),
     }
 }
 
