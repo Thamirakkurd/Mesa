@@ -81,11 +81,33 @@ impl Session {
     /// finish the run terminally. Read-only runs skip the merge but
     /// still reach this gate and keep their review.
     pub(super) async fn complete_after_merge(&mut self, run_id: &str) {
-        let all_ok = self.section.runs.get(run_id).is_some_and(|run| {
-            run.sections
+        // A section the user dropped after a merge conflict is marked
+        // (`Cancelled` + reason) but must not fail the run or skip review:
+        // the remaining sections are already merged.
+        let (all_ok, dropped) = self.section.runs.get(run_id).map_or((false, 0), |run| {
+            let dropped = run.sections.iter().filter(|row| is_dropped(row)).count();
+            let landed = run
+                .sections
                 .iter()
-                .all(|row| row.status == SectionStatus::Completed)
+                .filter(|row| row.status == SectionStatus::Completed)
+                .count();
+            let rest_ok = run
+                .sections
+                .iter()
+                .all(|row| row.status == SectionStatus::Completed || is_dropped(row));
+            (rest_ok && landed > 0, dropped)
         });
+        if all_ok && dropped > 0 {
+            self.emit_notice(
+                "sections",
+                false,
+                &format!(
+                    "{dropped} section(s) dropped after a merge conflict — \
+                     continuing with the merged sections"
+                ),
+            )
+            .await;
+        }
         let review_enabled = all_ok
             && self.section.contexts.get(run_id).is_some_and(|ctx| {
                 autofix::post_merge_review_enabled(&ctx.settings) && !ctx.post_merge_review_started
@@ -116,7 +138,13 @@ impl Session {
         if let Some(job) = self.section.jobs.get_mut(section_id) {
             job.prompt.clear();
         }
+        let git = self.section.git.get(run_id).cloned();
         if status != MessageStatus::Complete {
+            // Restore the clean checkout the conflict flow started from.
+            if let Some((ctx, repo)) = git {
+                let _ =
+                    tokio::task::spawn_blocking(move || worktree::abort_merge(&ctx, &repo)).await;
+            }
             if let Some(changed) = self.section.runs.get_mut(run_id).and_then(|run| {
                 run.sections
                     .iter_mut()
@@ -136,10 +164,67 @@ impl Session {
             .await;
             return;
         }
-        self.emit_notice("sections", true, "Resolver finished — retrying the merge")
-            .await;
-        if let Some(changed) = self.retry_section_merge(run_id, section_id).await {
+        let Some((ctx, repo)) = git else {
+            return;
+        };
+        let index = self.section.runs.get(run_id).and_then(|run| {
+            run.sections
+                .iter()
+                .position(|row| row.id == section_id)
+                .map(|index| index as u32 + 1)
+        });
+        let Some(index) = index else {
+            return;
+        };
+        let dir = worktree::worktree_dir(ctx.workspace(), run_id, index);
+        let branch = worktree::section_branch(run_id, index);
+        // The resolver edited the in-progress merge: verify, stage and
+        // conclude it. Re-running `git merge` here would re-conflict.
+        let concluded = tokio::task::spawn_blocking(move || {
+            let result = worktree::conclude_resolved_merge(&ctx, &repo, &dir, &branch);
+            if result.is_err() {
+                worktree::abort_merge(&ctx, &repo);
+            }
+            result
+        })
+        .await;
+        let failure = match concluded {
+            Ok(Ok(_)) => None,
+            Ok(Err(err)) => Some(err.chars().take(200).collect::<String>()),
+            Err(_) => Some("resolver conclude task failed".to_owned()),
+        };
+        let changed = self.section.runs.get_mut(run_id).and_then(|run| {
+            run.sections
+                .iter_mut()
+                .find(|row| row.id == section_id)
+                .map(|row| {
+                    match &failure {
+                        None => {
+                            row.status = SectionStatus::Completed;
+                            row.error.clear();
+                        }
+                        Some(detail) => {
+                            row.status = SectionStatus::Failed;
+                            row.error =
+                                format!("merge conflict: resolver result rejected ({detail})");
+                        }
+                    }
+                    row.clone()
+                })
+        });
+        if let Some(changed) = changed {
             self.persist_and_emit_section(changed).await;
+        }
+        if failure.is_some() {
+            self.emit_notice(
+                "sections",
+                false,
+                "AI resolver output rejected — retry the merge or drop the section",
+            )
+            .await;
+        } else {
+            self.emit_notice("sections", true, "Resolver finished — merge concluded")
+                .await;
         }
         if self.has_merge_conflicts(run_id) {
             if let Some(run) = self.section.runs.get(run_id).cloned() {
@@ -416,9 +501,48 @@ impl Session {
         let Some(context) = self.section.contexts.get(run_id).cloned() else {
             return;
         };
-        let settings = self.section.settings.clone();
+        let Some((git, repo_dir)) = self.section.git.get(run_id).cloned() else {
+            return;
+        };
+        let Some(index) = self.section.runs.get(run_id).and_then(|run| {
+            run.sections
+                .iter()
+                .position(|row| row.id == section_id)
+                .map(|index| index as u32 + 1)
+        }) else {
+            return;
+        };
+        // Replay the merge (it was aborted to keep the checkout clean) so
+        // the resolver edits real conflict markers in the main checkout.
+        let branch = worktree::section_branch(run_id, index);
+        let begun = tokio::task::spawn_blocking(move || {
+            worktree::begin_resolver_merge(&git, &repo_dir, &branch)
+        })
+        .await;
+        match begun {
+            Ok(Ok(_)) => {}
+            Ok(Err(err)) => {
+                let detail: String = err.chars().take(160).collect();
+                self.emit_notice(
+                    "sections",
+                    false,
+                    &format!("Could not restart the merge for the resolver: {detail}"),
+                )
+                .await;
+                return;
+            }
+            Err(_) => return,
+        }
+        // The run's own snapshot, not the live settings the user may have
+        // changed since the run started.
+        let settings = context.settings.clone();
         let active = pipeline::ModelRef::new(&job.row.provider_id, &job.row.model_id);
         let fixer = pipeline::resolve_role(&settings, autofix::fix_role(&settings), &active);
         self.spawn_section(job, &context, Some(fixer)).await;
     }
+}
+
+/// A section the user dropped after a merge conflict (not a real cancel).
+fn is_dropped(row: &SectionSummary) -> bool {
+    row.status == SectionStatus::Cancelled && row.error.starts_with("dropped after merge")
 }

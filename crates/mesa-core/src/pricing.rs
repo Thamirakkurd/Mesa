@@ -116,9 +116,17 @@ pub const DEFAULT_RATES: &[(&str, RateCard)] = &[
     (
         "claude-3-5-haiku",
         RateCard {
-            input: 1_000_000,
-            cached_input: 100_000,
-            output: 5_000_000,
+            input: 800_000,
+            cached_input: 80_000,
+            output: 4_000_000,
+        },
+    ),
+    (
+        "claude-3.5-haiku",
+        RateCard {
+            input: 800_000,
+            cached_input: 80_000,
+            output: 4_000_000,
         },
     ),
     (
@@ -163,6 +171,14 @@ pub const DEFAULT_RATES: &[(&str, RateCard)] = &[
         },
     ),
     (
+        "gpt-5-nano",
+        RateCard {
+            input: 50_000,
+            cached_input: 5_000,
+            output: 400_000,
+        },
+    ),
+    (
         "gpt-5",
         RateCard {
             input: 1_250_000,
@@ -176,6 +192,14 @@ pub const DEFAULT_RATES: &[(&str, RateCard)] = &[
             input: 400_000,
             cached_input: 100_000,
             output: 1_600_000,
+        },
+    ),
+    (
+        "gpt-4.1-nano",
+        RateCard {
+            input: 100_000,
+            cached_input: 25_000,
+            output: 400_000,
         },
     ),
     (
@@ -210,7 +234,31 @@ pub const DEFAULT_RATES: &[(&str, RateCard)] = &[
             output: 60_000_000,
         },
     ),
+    (
+        "o3",
+        RateCard {
+            input: 2_000_000,
+            cached_input: 500_000,
+            output: 8_000_000,
+        },
+    ),
+    (
+        "o1",
+        RateCard {
+            input: 15_000_000,
+            cached_input: 7_500_000,
+            output: 60_000_000,
+        },
+    ),
     // Google Gemini
+    (
+        "gemini-3-pro",
+        RateCard {
+            input: 2_000_000,
+            cached_input: 200_000,
+            output: 12_000_000,
+        },
+    ),
     (
         "gemini-2.5-pro",
         RateCard {
@@ -394,6 +442,12 @@ mod tests {
         assert_eq!(rates_for("gemini-2.5-flash", None).input, 300_000);
         assert_eq!(rates_for("gpt-5-mini", None).input, 250_000);
         assert_eq!(rates_for("gpt-5", None).input, 1_250_000);
+        assert_eq!(rates_for("gpt-5-nano", None).input, 50_000);
+        assert_eq!(rates_for("gpt-4.1-nano", None).input, 100_000);
+        assert_eq!(rates_for("claude-3.5-haiku", None).output, 4_000_000);
+        assert_eq!(rates_for("o3", None).input, 2_000_000);
+        assert_eq!(rates_for("o1", None).output, 60_000_000);
+        assert_eq!(rates_for("gemini-3-pro-preview", None).output, 12_000_000);
         assert_eq!(rates_for("openai/gpt-5-mini", None).output, 2_000_000);
         assert_eq!(
             rates_for("anthropic/claude-opus-4-1", None).output,

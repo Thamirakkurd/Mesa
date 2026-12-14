@@ -38,6 +38,13 @@ const META_FILES: &[&str] = DRAFT_META_FILES;
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct HarnessManifest {
     pub files: Vec<String>,
+    /// FNV-1a fingerprint (hex) of each listed file's content when Mesa
+    /// last injected into it. A listed file that also exists in the user's
+    /// project (for example a patched `Cargo.toml`) is excluded from Apply
+    /// only while it still matches this fingerprint; once someone edits it
+    /// further it is a user change again instead of staying blacklisted.
+    #[serde(default)]
+    pub fingerprints: BTreeMap<String, String>,
 }
 
 /// Result of applying a draft back to the user's real project.
@@ -54,7 +61,43 @@ pub fn draft_root(workspace_root: &Path, project_root: &str) -> io::Result<PathB
     safe_join(&base, project_root).map_err(io::Error::other)
 }
 
+/// Make `draft_dir` ready for a (re)started draft of `project_dir`.
+///
+/// A draft folder that already holds its `rev-0` baseline is **reused as
+/// is**: resuming a stopped draft keeps every edit and the full revision
+/// history. Only when no baseline exists is a fresh copy made and snapshotted
+/// as `rev-0`. Returns `true` when an existing draft was reused.
+pub fn prepare_draft(project_dir: &Path, draft_dir: &Path) -> io::Result<bool> {
+    if rev_dir(draft_dir, 0).is_dir() {
+        return Ok(true);
+    }
+    copy_to_draft(project_dir, draft_dir)?;
+    init_draft_git(draft_dir)?;
+    Ok(false)
+}
+
+/// Highest `rev-N` snapshot present in `draft_dir` (0 when none).
+pub fn latest_snapshot_rev(draft_dir: &Path) -> u32 {
+    let Ok(entries) = fs::read_dir(draft_dir.join(REVS_DIR_NAME)) else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .filter_map(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .strip_prefix("rev-")
+                .and_then(|n| n.parse::<u32>().ok())
+        })
+        .max()
+        .unwrap_or(0)
+}
+
 /// Copy `src_dir` into `dst_dir`, skipping build artifacts and `.git`.
+///
+/// Always a **fresh** copy (any existing `dst_dir` is replaced); resume
+/// paths must go through [`prepare_draft`] instead.
 pub fn copy_to_draft(src_dir: &Path, dst_dir: &Path) -> io::Result<usize> {
     if dst_dir.exists() {
         fs::remove_dir_all(dst_dir)?;
@@ -117,6 +160,9 @@ pub fn load_harness_manifest(draft_dir: &Path) -> HarnessManifest {
 pub fn record_harness_file(draft_dir: &Path, rel_path: &str) -> io::Result<()> {
     let mut manifest = load_harness_manifest(draft_dir);
     let norm = rel_path.replace('\\', "/");
+    if let Ok(bytes) = fs::read(draft_dir.join(&norm)) {
+        manifest.fingerprints.insert(norm.clone(), fingerprint(&bytes));
+    }
     if !manifest.files.iter().any(|f| f == &norm) {
         manifest.files.push(norm);
     }
@@ -143,8 +189,15 @@ pub fn commit_draft_revision(
     rev: u32,
     _summary: &str,
 ) -> io::Result<Option<(u32, u32, u32)>> {
-    let prev_map = collect_file_bytes(&rev_dir(draft_dir, rev.saturating_sub(1)));
-    let curr_map = collect_file_bytes(draft_dir);
+    // Mesa's own preview-harness writes (and re-injection after a revert)
+    // are not user changes and must never mint a revision.
+    let manifest = load_harness_manifest(draft_dir);
+    let mut prev_map = collect_file_bytes(&rev_dir(draft_dir, rev.saturating_sub(1)));
+    let mut curr_map = collect_file_bytes(draft_dir);
+    for file in &manifest.files {
+        prev_map.remove(file);
+        curr_map.remove(file);
+    }
     let stats = diff_stats(&prev_map, &curr_map);
     if stats.0 == 0 {
         return Ok(None);
@@ -177,9 +230,25 @@ pub fn revert_draft_revision(draft_dir: &Path, rev: u32) -> io::Result<()> {
 /// Apply draft changes since `rev-0` into `project_dir`, excluding harness files.
 pub fn apply_draft_to_project(draft_dir: &Path, project_dir: &Path) -> io::Result<ApplyReport> {
     let manifest = load_harness_manifest(draft_dir);
-    let excluded: HashSet<&str> = manifest.files.iter().map(String::as_str).collect();
     let base_map = collect_file_bytes(&rev_dir(draft_dir, 0));
     let draft_map = collect_file_bytes(draft_dir);
+    // Only genuinely Mesa-injected files are excluded: files Mesa created,
+    // or user files (e.g. `Cargo.toml`) still byte-identical to Mesa's
+    // injection. A listed user file edited since is applied normally.
+    let excluded: HashSet<&str> = manifest
+        .files
+        .iter()
+        .map(String::as_str)
+        .filter(|rel| {
+            if !base_map.contains_key(*rel) {
+                return true;
+            }
+            match (manifest.fingerprints.get(*rel), draft_map.get(*rel)) {
+                (Some(stored), Some(bytes)) => *stored == fingerprint(bytes),
+                _ => true,
+            }
+        })
+        .collect();
 
     let mut all_paths: HashSet<&String> = HashSet::new();
     all_paths.extend(base_map.keys());
@@ -230,17 +299,41 @@ fn apply_one_file(
     if unchanged_in_real {
         fs::write(&real_file, curr_bytes)?;
         report.applied_files.push(rel.to_owned());
+    } else if is_binary(curr_bytes) || real_bytes.as_deref().is_some_and(is_binary) {
+        // Never splice conflict markers into binary data: keep the project
+        // file and drop the draft's version beside it, byte for byte.
+        let mut sidecar = real_file.clone().into_os_string();
+        sidecar.push(".ui-draft");
+        fs::write(PathBuf::from(sidecar), curr_bytes)?;
+        report.conflict_files.push(rel.to_owned());
     } else {
-        let ours = real_bytes
-            .as_deref()
-            .map(|b| String::from_utf8_lossy(b).into_owned())
-            .unwrap_or_default();
-        let theirs = String::from_utf8_lossy(curr_bytes);
-        let merged = format!("<<<<<<< project\n{ours}\n=======\n{theirs}\n>>>>>>> ui-draft\n");
+        // Build the merged text from raw bytes so non-UTF-8 content in
+        // either side is preserved exactly.
+        let mut merged: Vec<u8> = Vec::new();
+        merged.extend_from_slice(b"<<<<<<< project\n");
+        merged.extend_from_slice(real_bytes.as_deref().unwrap_or_default());
+        merged.extend_from_slice(b"\n=======\n");
+        merged.extend_from_slice(curr_bytes);
+        merged.extend_from_slice(b"\n>>>>>>> ui-draft\n");
         fs::write(&real_file, merged)?;
         report.conflict_files.push(rel.to_owned());
     }
     Ok(())
+}
+
+/// Heuristic binary check: a NUL byte in the first 8 KiB.
+fn is_binary(bytes: &[u8]) -> bool {
+    bytes.iter().take(8192).any(|byte| *byte == 0)
+}
+
+/// Deterministic 64-bit FNV-1a fingerprint, hex encoded.
+fn fingerprint(bytes: &[u8]) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in bytes {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{hash:016x}")
 }
 
 /// Permanently remove a draft folder.
@@ -379,6 +472,60 @@ mod tests {
             "line1\n"
         );
         assert!(!draft.join("Harness.kt").exists());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn prepare_draft_reuses_existing_edits_and_history() {
+        let root = std::env::temp_dir().join(format!("mesa-ws-resume-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let project = root.join("demo");
+        let draft = root.join(".mesa-drafts").join("demo");
+        fs::create_dir_all(&project).unwrap();
+        fs::write(project.join("Main.kt"), "v1\n").unwrap();
+        assert!(!prepare_draft(&project, &draft).unwrap());
+        fs::write(draft.join("Main.kt"), "v1\nedited\n").unwrap();
+        commit_draft_revision(&draft, 1, "edit").unwrap().unwrap();
+        // Resume: nothing is wiped, even if the project moved on.
+        fs::write(project.join("Main.kt"), "changed upstream\n").unwrap();
+        assert!(prepare_draft(&project, &draft).unwrap());
+        assert_eq!(
+            fs::read_to_string(draft.join("Main.kt")).unwrap(),
+            "v1\nedited\n"
+        );
+        assert_eq!(latest_snapshot_rev(&draft), 1);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn injected_manifest_is_excluded_only_until_edited_and_binary_conflicts_are_exact() {
+        let root = std::env::temp_dir().join(format!("mesa-ws-inject-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let project = root.join("demo");
+        let draft = root.join(".mesa-drafts").join("demo");
+        fs::create_dir_all(&project).unwrap();
+        fs::write(project.join("Cargo.toml"), "[package]\n").unwrap();
+        fs::write(project.join("logo.bin"), [0u8, 1, 2, 3]).unwrap();
+        prepare_draft(&project, &draft).unwrap();
+        // Mesa injects into Cargo.toml: excluded from Apply.
+        fs::write(draft.join("Cargo.toml"), "[package]\n[features]\nweb = []\n").unwrap();
+        record_harness_file(&draft, "Cargo.toml").unwrap();
+        let report = apply_draft_to_project(&draft, &project).unwrap();
+        assert!(report.applied_files.is_empty());
+        // A later user edit is no longer blacklisted.
+        fs::write(draft.join("Cargo.toml"), "[package]\n[features]\nweb = []\n# mine\n").unwrap();
+        let report = apply_draft_to_project(&draft, &project).unwrap();
+        assert_eq!(report.applied_files, vec!["Cargo.toml".to_owned()]);
+        // Binary conflict: project untouched, draft bytes copied exactly.
+        fs::write(draft.join("logo.bin"), [9u8, 0, 255, 254]).unwrap();
+        fs::write(project.join("logo.bin"), [7u8, 0, 1]).unwrap();
+        let report = apply_draft_to_project(&draft, &project).unwrap();
+        assert_eq!(report.conflict_files, vec!["logo.bin".to_owned()]);
+        assert_eq!(fs::read(project.join("logo.bin")).unwrap(), vec![7u8, 0, 1]);
+        assert_eq!(
+            fs::read(project.join("logo.bin.ui-draft")).unwrap(),
+            vec![9u8, 0, 255, 254]
+        );
         let _ = fs::remove_dir_all(&root);
     }
 }

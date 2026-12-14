@@ -152,7 +152,7 @@ impl Session {
         if title.is_empty() {
             return;
         }
-        let (changed, run_prompt) = {
+        let changed = {
             let Some(run) = self.section.runs.get_mut(run_id) else {
                 return;
             };
@@ -163,14 +163,19 @@ impl Session {
                 return;
             };
             row.title = title.clone();
-            (row.clone(), run.prompt.clone())
+            row.clone()
         };
         if let Some(queue) = self.section.pending.get_mut(run_id) {
             for pending in queue.iter_mut() {
                 if pending.row.id == section_id {
+                    // Keep the Planner's standalone prompt: only the
+                    // deterministic split embeds the title as a suffix.
+                    let old_suffix = format!("Section: {}", pending.spec.title);
+                    if let Some(head) = pending.spec.prompt.strip_suffix(&old_suffix) {
+                        pending.spec.prompt = format!("{head}Section: {title}");
+                    }
                     pending.row.title.clone_from(&title);
                     pending.spec.title = title.clone();
-                    pending.spec.prompt = format!("{run_prompt}\n\nSection: {title}");
                 }
             }
         }
@@ -188,6 +193,10 @@ impl Session {
         }
         if let Some(queue) = self.section.pending.get_mut(run_id) {
             queue.retain(|pending| pending.row.id != section_id);
+            // A dropped section never completes: nothing may wait on it.
+            for pending in queue.iter_mut() {
+                pending.depends_on.retain(|dep| dep != section_id);
+            }
         }
         let changed = {
             let Some(run) = self.section.runs.get_mut(run_id) else {
@@ -303,6 +312,7 @@ impl Session {
         sections: Vec<SectionSummary>,
         pending: VecDeque<PendingSection>,
     ) {
+        let mut superseded: Vec<String> = Vec::new();
         let updated = {
             let Some(context) = self.section.contexts.get(run_id).cloned() else {
                 return;
@@ -310,6 +320,13 @@ impl Session {
             let Some(run) = self.section.runs.get_mut(run_id) else {
                 return;
             };
+            // The Planner stage row is replaced by the planned rows; delete
+            // it so no orphaned `Plan` row stays in SQLite.
+            for old in &run.sections {
+                if !sections.iter().any(|row| row.id == old.id) {
+                    superseded.push(old.id.clone());
+                }
+            }
             run.sections = sections;
             run.status = if pipeline::pauses_for_approval(context.pipeline, context.auto_run) {
                 SectionedRunStatus::AwaitingApproval
@@ -319,6 +336,9 @@ impl Session {
             run.clone()
         };
         let awaiting = updated.status == SectionedRunStatus::AwaitingApproval;
+        for id in superseded {
+            self.conv(ConvCmd::DeleteSection { id });
+        }
         self.conv(ConvCmd::UpsertSectionedRun {
             run: updated.clone(),
         });

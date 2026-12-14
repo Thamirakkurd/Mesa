@@ -851,4 +851,7 @@ user button action; adding a repo never starts it.
   (`.mesa-revs/`, `.mesa-draft-status.json`, `.mesa-harness.json`, build
   outputs) can never re-trigger a build.
 - **Schema V18**: `ui_drafts` and `ui_draft_revisions` persist non-secret draft
-  state and revision history in `mesa-core`.
+  state and revision history in `mesa-core`. Current `SCHEMA_VERSION = 20`:
+  V19 added the run/draft `ON DELETE CASCADE` rebuilds and **V20** is the
+  `ui_draft_revisions` cascade (rebuilt with a foreign key to `ui_drafts`, all
+  rows preserved).

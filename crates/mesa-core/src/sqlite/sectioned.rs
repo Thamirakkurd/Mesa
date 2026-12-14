@@ -64,6 +64,13 @@ impl SqliteStore {
         Ok(())
     }
 
+    /// Delete one section row; a missing id is not an error.
+    pub(crate) fn delete_section_impl(&mut self, section_id: &str) -> Result<(), StoreError> {
+        self.conn
+            .execute("DELETE FROM sections WHERE id=?1", [section_id])?;
+        Ok(())
+    }
+
     /// Recent sectioned turns for one session, each with its sections.
     pub(crate) fn list_sectioned_runs_impl(
         &self,

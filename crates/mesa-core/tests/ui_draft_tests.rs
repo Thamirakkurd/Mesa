@@ -202,3 +202,45 @@ fn translator_maps_xml_views_to_real_widgets() {
     assert!(html.contains("display:none"));
     assert!(html.contains("activity_main.xml:3"));
 }
+
+#[test]
+fn deleting_project_cascades_to_ui_draft_revisions() {
+    let mut store = SqliteStore::open_in_memory().expect("open");
+    store
+        .create_project(&mesa_proto::ProjectSummary {
+            id: "proj-c".to_owned(),
+            name: "Cascade".to_owned(),
+            root_path: "/tmp/proj-c".to_owned(),
+            git_remote: String::new(),
+            default_branch: "main".to_owned(),
+            created_at_ms: 1,
+            last_opened_at_ms: 1,
+            auto_commit: Some(false),
+        })
+        .unwrap();
+    store
+        .upsert_ui_draft(&UiDraftInfo {
+            project_id: "proj-c".to_owned(),
+            framework: UiFramework::Dioxus,
+            status: UiDraftStatus::Ready,
+            active_engine: UiDraftEngine::DioxusLive,
+            updated_at_ms: 2,
+            ..UiDraftInfo::default()
+        })
+        .unwrap();
+    for rev in 0..3_u32 {
+        store
+            .record_ui_draft_revision(&UiDraftRevision {
+                project_id: "proj-c".to_owned(),
+                rev,
+                summary: format!("rev {rev}"),
+                created_at_ms: 3 + i64::from(rev),
+                ..UiDraftRevision::default()
+            })
+            .unwrap();
+    }
+    assert_eq!(store.list_ui_draft_revisions("proj-c").unwrap().len(), 3);
+    assert!(store.delete_project("proj-c").unwrap());
+    assert!(store.get_ui_draft("proj-c").unwrap().is_none());
+    assert!(store.list_ui_draft_revisions("proj-c").unwrap().is_empty());
+}

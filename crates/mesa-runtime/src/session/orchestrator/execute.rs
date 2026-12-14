@@ -1155,6 +1155,16 @@ impl Session {
             .runs
             .get(run_id)
             .map_or(0, |run| run.sections.len());
+        let session_id = self
+            .section
+            .runs
+            .get(run_id)
+            .map(|run| run.session_id.clone());
+        // A cancelled AI resolver leaves its merge half-done in the checkout.
+        if let Some((git, repo)) = self.section.git.get(run_id).cloned() {
+            let _ =
+                tokio::task::spawn_blocking(move || worktree::abort_merge(&git, &repo)).await;
+        }
         let kept = self.cleanup_run_worktrees(run_id, section_count).await;
         let report = self.change_report(run_id).await;
         let updated = {
@@ -1182,6 +1192,9 @@ impl Session {
         self.section.runs.remove(run_id);
         self.forget_run(run_id);
         self.send_app_snapshot().await;
+        if let Some(session_id) = session_id {
+            self.drain_session(&session_id).await;
+        }
     }
 
     /// Remove a finished run's section worktrees without destroying work.
