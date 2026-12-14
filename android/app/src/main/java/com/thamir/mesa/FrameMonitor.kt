@@ -188,6 +188,9 @@ class FrameMonitor : Choreographer.FrameCallback {
     }
 
     private fun maybeLog() {
+        // Telemetry only exists for a running capture: never log outside the
+        // measurement window, so a foregrounded app produces no 2 s spam.
+        if (!measuring) return
         val now = SystemClock.elapsedRealtime()
         if (now - lastLogMs < LOG_INTERVAL_MS) return
         Log.i(TAG, "choreographer frames=$frames periodNs=$periodNs")
