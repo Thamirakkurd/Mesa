@@ -1237,10 +1237,18 @@ impl Session {
         let reference = format!("refs/mesa/pre-merge/{run_id}");
         let (stat, untracked, dirty) = tokio::task::spawn_blocking(move || {
             let stat = git
-                .run_capped(&repo_dir, &["diff", "--stat=100", reference.as_str()], 16 * 1024)
+                .run_capped(
+                    &repo_dir,
+                    &["diff", "--stat=100", reference.as_str()],
+                    16 * 1024,
+                )
                 .unwrap_or_default();
             let untracked = git
-                .run(&repo_dir, None, &["ls-files", "--others", "--exclude-standard"])
+                .run(
+                    &repo_dir,
+                    None,
+                    &["ls-files", "--others", "--exclude-standard"],
+                )
                 .unwrap_or_default();
             let dirty = git
                 .run(&repo_dir, None, &["status", "--porcelain"])
@@ -1297,8 +1305,7 @@ impl Session {
         }
         let git = context.git.clone();
         let dir = job.worktree_dir.clone();
-        let print = tokio::task::spawn_blocking(move || git.worktree_fingerprint(&dir))
-            .await;
+        let print = tokio::task::spawn_blocking(move || git.worktree_fingerprint(&dir)).await;
         match print {
             Ok(Ok(print)) => {
                 self.section.baselines.insert(section_id, print);
@@ -1517,7 +1524,11 @@ mod tests {
     #[test]
     fn run_footer_appends_report_and_kept_branches_below_a_rule() {
         let mut merged = "## Execute\n\nDone.".to_owned();
-        append_run_footer(&mut merged, "**Files changed**", &["mesa/run_1/sec-2".to_owned()]);
+        append_run_footer(
+            &mut merged,
+            "**Files changed**",
+            &["mesa/run_1/sec-2".to_owned()],
+        );
         assert!(merged.starts_with("## Execute\n\nDone.\n\n---\n\n**Files changed**"));
         assert!(merged.ends_with("\n- `mesa/run_1/sec-2`"));
         let mut empty = String::new();

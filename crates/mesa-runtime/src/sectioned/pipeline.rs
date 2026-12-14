@@ -328,7 +328,10 @@ mod tests {
     fn claude_role_slugs_split_their_effort_suffix() {
         let opus = ModelRef::parse_slug("cli-claude::opus@high", "anthropic");
         assert_eq!(opus.provider_id, "cli-claude");
-        assert_eq!(opus.split_effort(), ("opus".to_owned(), Some("high".to_owned())));
+        assert_eq!(
+            opus.split_effort(),
+            ("opus".to_owned(), Some("high".to_owned()))
+        );
         let plain = ModelRef::parse_slug("cli-claude::opus", "anthropic");
         assert_eq!(plain.split_effort(), ("opus".to_owned(), None));
         // Unknown levels and non-Claude providers pass through untouched.

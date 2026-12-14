@@ -242,7 +242,14 @@ mod tests {
         // SQLite returns runs `ORDER BY created_at_ms DESC`.
         let runs: Vec<SectionedRunSummary> = (0..6u64)
             .rev()
-            .map(|n| run(&format!("r{n}"), &format!("task {n}"), &format!("out {n}"), n))
+            .map(|n| {
+                run(
+                    &format!("r{n}"),
+                    &format!("task {n}"),
+                    &format!("out {n}"),
+                    n,
+                )
+            })
             .collect();
         let handoff = format_chat_handoff(&[], &runs, None, None);
         for n in 2..6 {
@@ -270,7 +277,10 @@ mod tests {
             message("m1", MessageRole::Assistant, "old reply", 50),
             message("m2", MessageRole::Assistant, "", 90),
         ];
-        let runs = vec![run("r1", "before", "seen", 40), run("r2", "after", "new", 60)];
+        let runs = vec![
+            run("r1", "before", "seen", 40),
+            run("r2", "after", "new", 60),
+        ];
         let block = format_unseen_runs(&messages, &runs, Some("m2"));
         assert!(block.contains("new") && !block.contains("seen"));
         assert!(format_unseen_runs(&messages, &runs[..1], Some("m2")).is_empty());

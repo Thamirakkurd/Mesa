@@ -78,7 +78,11 @@ impl GitContext {
             &["diff", "HEAD", "--no-color", "--binary"],
             Some(" | git hash-object --stdin"),
         )?;
-        let names = self.run(repo_dir, None, &["ls-files", "--others", "--exclude-standard"])?;
+        let names = self.run(
+            repo_dir,
+            None,
+            &["ls-files", "--others", "--exclude-standard"],
+        )?;
         let contents = self.run_inner(
             repo_dir,
             None,

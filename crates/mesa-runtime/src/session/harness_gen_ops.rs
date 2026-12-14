@@ -114,7 +114,13 @@ impl Session {
         // transcript of the prior messages and runs so context is preserved.
         let resume = self.cli_session_id(session_id, harness).await;
         let handoff = self
-            .harness_handoff(session_id, provider_id, assistant_id, text, resume.is_some())
+            .harness_handoff(
+                session_id,
+                provider_id,
+                assistant_id,
+                text,
+                resume.is_some(),
+            )
             .await;
         if !handoff.is_empty() {
             prompt = format!("{handoff}\n\n[Current message]\n{prompt}");

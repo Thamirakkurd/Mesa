@@ -1403,8 +1403,8 @@ mod tests {
 
     use super::{
         accumulate_usage, begin_trace_iteration, cap_trace_result, expand_history_message,
-        finish_trace_json, paragraph_break, record_trace_tool_call, section_output,
-        tool_call_line, LiveGen,
+        finish_trace_json, paragraph_break, record_trace_tool_call, section_output, tool_call_line,
+        LiveGen,
     };
     use mesa_proto::{ChatMessage, MessageRole, MessageStatus, ToolCallDelta, ToolTraceIteration};
 
