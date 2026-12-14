@@ -181,7 +181,7 @@ fn route_get(
     }
     if path == "/__mesa/src" {
         let loc = query_param(query, "loc").unwrap_or_default();
-        let body = src_snippet_json(&state.draft_dir, &loc);
+        let body = src_snippet_json(&state.draft_dir, loc);
         return (200, "application/json", body.into_bytes());
     }
     if path == "/real/latest.jpg" {
