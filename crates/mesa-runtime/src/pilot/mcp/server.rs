@@ -606,8 +606,10 @@ impl PilotServer {
                 // The overlay pill must never appear in the captured frame:
                 // hide it and let the hide land before `screencap` runs.
                 // The capture itself rides the serialized service lock.
-                self.service.begin_capture().await;
+                // The guard is created before the await so a future dropped
+                // during the hide delay still restores the pill.
                 let _guard = self.service.capture_guard();
+                self.service.begin_capture().await;
                 let shot = vision::capture_screenshot(
                     &self.service,
                     call,
@@ -732,8 +734,9 @@ impl PilotServer {
         let _guard = if name == "press_key" && !shot_after {
             None
         } else {
+            let guard = self.service.capture_guard();
             self.service.begin_capture().await;
-            Some(self.service.capture_guard())
+            Some(guard)
         };
         let mut output: Vec<String> = Vec::new();
         for command in commands {

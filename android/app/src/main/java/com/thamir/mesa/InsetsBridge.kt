@@ -29,11 +29,16 @@ class InsetsBridge(private val root: View, private val activeWebView: () -> WebV
                     insets: WindowInsetsCompat,
                     runningAnimations: MutableList<WindowInsetsAnimationCompat>,
                 ): WindowInsetsCompat {
-                    push(insets, "progress", includeIme = true)
+                    // Only IME animations drive --ime; status/nav bar animations
+                    // must not reset the composer offset mid-flight.
+                    if (runningAnimations.any { it.typeMask and WindowInsetsCompat.Type.ime() != 0 }) {
+                        push(insets, "progress", includeIme = true)
+                    }
                     return insets
                 }
 
                 override fun onEnd(animation: WindowInsetsAnimationCompat) {
+                    if (animation.typeMask and WindowInsetsCompat.Type.ime() == 0) return
                     imeAnimating = false
                     ViewCompat.getRootWindowInsets(root)?.let { push(it, "end", includeIme = true) }
                 }

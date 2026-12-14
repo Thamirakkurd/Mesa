@@ -147,6 +147,17 @@ object SpeechShim {
         }
     }
 
+    /**
+     * Release the microphone when the Activity stops: end any live WAV
+     * recording (its thread still reports `recorded`) and cancel the
+     * recognizer so nothing keeps listening in the background.
+     */
+    fun releaseMicrophone() {
+        stopRecording()
+        pending = null
+        recognizer?.cancel()
+    }
+
     /** Tear down the recognizer and any live recording (Activity destroy). */
     fun destroy() {
         stopRecording()
@@ -322,7 +333,9 @@ object SpeechShim {
                         // header patch below would publish garbage).
                         Log.w(TAG, "AudioRecord.read failed: $read")
                         onEvent("error", "Recording failed")
-                        break
+                        // No WAV header, no `completed`, no `recorded`: the
+                        // file is garbage. `finally` still closes and releases.
+                        return@Thread
                     }
                 }
                 record.stop()

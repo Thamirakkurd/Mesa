@@ -177,6 +177,13 @@ impl MesaDaemon {
         if !is_vault_id(provider_id) {
             return false;
         }
+        // The host loads every stored key in one startup batch; an unchanged
+        // value must not trigger another full PublishApp broadcast.
+        let unchanged = self.shared.provider_key(provider_id).as_deref() == Some(api_key.trim())
+            || (api_key.trim().is_empty() && self.shared.provider_key(provider_id).is_none());
+        if unchanged {
+            return true;
+        }
         self.shared.set_provider_key(provider_id, api_key);
         let _ = self.cmd_tx.send(SessionCmd::PublishApp);
         if is_mcp_secret_id(provider_id) {

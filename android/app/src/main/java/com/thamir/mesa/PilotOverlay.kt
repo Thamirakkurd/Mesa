@@ -10,6 +10,7 @@ import android.provider.Settings
 import android.util.Log
 import android.view.Gravity
 import android.view.MotionEvent
+import android.view.View
 import android.view.WindowManager
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -33,6 +34,10 @@ object PilotOverlay {
 
     @Volatile
     private var suppressed: Boolean = false
+
+    /** Overlapping captures: the pill returns only when the last one ends. */
+    private var captureDepth: Int = 0
+    private val captureLock = Any()
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private var windowManager: WindowManager? = null
@@ -68,19 +73,32 @@ object PilotOverlay {
 
     /** Hide the pill and keep it suppressed until [resumeAfterCapture] runs. */
     fun suppressForCapture(context: Context) {
-        suppressed = true
+        synchronized(captureLock) {
+            captureDepth += 1
+            suppressed = true
+        }
+        // Drop queued show/refresh work, then hide on the main thread (inline
+        // when already there). Rust waits out the frame commit before capture.
+        mainHandler.removeCallbacksAndMessages(null)
         postToMain { hideOnMain(context) }
     }
 
     /** Lift capture suppression and restore the pill if still enabled. */
     fun resumeAfterCapture(context: Context) {
-        suppressed = false
-        showIfEnabled(context)
+        val stillCapturing = synchronized(captureLock) {
+            if (captureDepth > 0) captureDepth -= 1
+            suppressed = captureDepth > 0
+            suppressed
+        }
+        if (!stillCapturing) showIfEnabled(context)
     }
 
     /** Remove the pill if it is up; safe to call from any thread. */
     fun hide(context: Context) {
-        suppressed = false
+        synchronized(captureLock) {
+            captureDepth = 0
+            suppressed = false
+        }
         postToMain { hideOnMain(context) }
     }
 
@@ -106,6 +124,7 @@ object PilotOverlay {
             label?.text = lastStep.ifEmpty { "Pilot: Working" }
             val layout = params ?: return
             val view = pill ?: return
+            view.visibility = View.VISIBLE
             if (attached) {
                 manager.updateViewLayout(view, layout)
             } else {
@@ -120,6 +139,9 @@ object PilotOverlay {
     private fun hideOnMain(context: Context) {
         try {
             val view = pill ?: return
+            // Synchronous: GONE first, and no animation may bring it back.
+            view.animate().cancel()
+            view.visibility = View.GONE
             if (attached) {
                 val manager = windowManager
                     ?: (context.getSystemService(Context.WINDOW_SERVICE) as WindowManager)

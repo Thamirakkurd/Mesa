@@ -470,6 +470,14 @@ pub fn ci_tool_specs() -> Vec<ToolSpec> {
                     "type": "string",
                     "description": "Optional owner/repo or GitHub URL; defaults to the active project origin.",
                 },
+                "package": {
+                    "type": "string",
+                    "description": "Optional Android package name used to verify the installed version.",
+                },
+                "replace_on_signature_mismatch": {
+                    "type": "boolean",
+                    "description": "When true and the install fails with INSTALL_FAILED_UPDATE_INCOMPATIBLE, uninstall the conflicting package and retry once. Protected packages are refused even when true.",
+                },
             }),
             &["run_id_or_tag"],
         ),
