@@ -124,8 +124,8 @@ fn is_background_tool(block: &Value) -> bool {
         .and_then(|input| input.get("run_in_background"))
         .and_then(Value::as_bool);
     match name {
-        // Subagents and monitors report back asynchronously by default.
-        "Agent" | "Task" => flag != Some(false),
+        // Subagents are synchronous unless `run_in_background` is true.
+        "Agent" | "Task" => flag == Some(true),
         "Monitor" => true,
         _ => flag == Some(true),
     }
@@ -151,9 +151,12 @@ mod tests {
             {"type": "tool_use", "name": "Bash", "input": {"command": "ls"}},
             {"type": "tool_use", "name": "Bash",
              "input": {"command": "sleep 9", "run_in_background": true}},
-            {"type": "tool_use", "name": "Agent", "input": {"prompt": "x"}},
+            {"type": "tool_use", "name": "Agent", "input": {"prompt": "sync"}},
             {"type": "tool_use", "name": "Agent",
-             "input": {"prompt": "y", "run_in_background": false}},
+             "input": {"prompt": "explicit-false", "run_in_background": false}},
+            {"type": "tool_use", "name": "Agent",
+             "input": {"prompt": "async", "run_in_background": true}},
+            {"type": "tool_use", "name": "Task", "input": {"prompt": "sync-task"}},
             {"type": "tool_use", "name": "Monitor", "input": {}},
             {"type": "text", "text": "run_in_background"},
         ]));

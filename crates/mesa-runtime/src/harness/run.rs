@@ -267,30 +267,59 @@ fn push_effort(args: &mut Vec<String>, effort: Option<&str>) {
     }
 }
 
-/// Run one turn to completion, emitting exactly one `Finished` event.
-pub async fn run(run: HarnessRun) {
-    let mut child = match command(&run).and_then(|mut cmd| cmd.spawn().map_err(|e| e.to_string())) {
+/// Run one turn to completion, retrying up to twice on transient network
+/// drops when no text was emitted yet or a CLI session id was captured.
+pub async fn run(mut run: HarnessRun) {
+    const RETRY_DELAYS: [Duration; 2] = [Duration::from_secs(2), Duration::from_secs(4)];
+    let mut attempt = 0;
+    let (outcome, stderr) = loop {
+        let (outcome, stderr) = run_once(&run).await;
+        let can_resume = outcome.cli_session_id.is_some();
+        let should_retry = attempt < RETRY_DELAYS.len()
+            && (!outcome.emitted_text || can_resume)
+            && is_transient_harness_failure(&outcome, &stderr);
+        if !should_retry {
+            break (outcome, stderr);
+        }
+        if let Some(session_id) = outcome.cli_session_id {
+            run.resume = Some(session_id);
+        }
+        let delay = RETRY_DELAYS[attempt];
+        attempt += 1;
+        tokio::select! {
+            biased;
+            _ = run.token.cancelled() => {
+                let mut cancelled = outcome;
+                cancelled.cancelled = true;
+                break (cancelled, stderr);
+            }
+            _ = tokio::time::sleep(delay) => {}
+        }
+    };
+    finish(&run, outcome, &stderr);
+}
+
+async fn run_once(run: &HarnessRun) -> (Outcome, String) {
+    let mut child = match command(run).and_then(|mut cmd| cmd.spawn().map_err(|e| e.to_string())) {
         Ok(child) => child,
         Err(err) => {
-            finish(
-                &run,
+            return (
                 Outcome::failed(format!("CLI start failed: {err}")),
-                "",
+                String::new(),
             );
-            return;
         }
     };
     let pgid = child.id().unwrap_or(0) as libc::pid_t;
     let stdout = child.stdout.take().expect("piped stdout");
     let stdin = child.stdin.take();
     let stderr_task = tokio::spawn(read_stderr(child.stderr.take().expect("piped stderr")));
-    let outcome = pump(&run, stdout, stdin, &mut child, pgid).await;
+    let outcome = pump(run, stdout, stdin, &mut child, pgid).await;
     let stderr = timeout(Duration::from_secs(2), stderr_task)
         .await
         .ok()
         .and_then(|joined| joined.ok())
         .unwrap_or_default();
-    finish(&run, outcome, &stderr);
+    (outcome, stderr)
 }
 
 fn command(run: &HarnessRun) -> Result<Command, String> {
@@ -374,6 +403,10 @@ struct Outcome {
     exit: Option<String>,
     /// Last non-JSON stdout lines, bounded to [`TAIL_LIMIT`] bytes.
     stdout_tail: String,
+    saw_thinking: bool,
+    saw_tool_since_thinking: bool,
+    emitted_text: bool,
+    cli_session_id: Option<String>,
 }
 
 impl Outcome {
@@ -395,8 +428,8 @@ async fn pump(
     send_initial_prompt(run, stdin.as_mut()).await;
     let mut parser: Box<dyn HarnessParser + Send> = match run.id {
         HarnessId::Agy => Box::new(AgyParser::default()),
-        HarnessId::Claude => Box::new(ClaudeParser),
-        HarnessId::Deepseek => Box::new(DshParser),
+        HarnessId::Claude => Box::new(ClaudeParser::default()),
+        HarnessId::Deepseek => Box::new(DshParser::default()),
     };
     let mut lines = BufReader::new(stdout).lines();
     let mut outcome = Outcome::default();
@@ -416,19 +449,44 @@ async fn pump(
             }
             PumpAction::Line(line) => {
                 background.observe(&line);
-                let done = pump_line(run, &mut *parser, stdin.as_mut(), &mut outcome, &line).await;
-                // Claude keeps waiting for more input in stream-json mode;
-                // closing stdin lets it exit instead of hanging — but not
-                // while background work will resume the turn and still
-                // needs stdin for its approvals.
-                if done && background.on_result() {
-                    drop(stdin.take());
+                match pump_line(run, &mut *parser, stdin.as_mut(), &mut outcome, &line).await {
+                    LineTerminal::Error => {
+                        // Terminal errors always close stdin immediately so Claude
+                        // cannot hang waiting for input even with pending tasks.
+                        background.stop_lingering();
+                        drop(stdin.take());
+                    }
+                    LineTerminal::Done => {
+                        // Claude keeps waiting for more input in stream-json mode;
+                        // closing stdin lets it exit instead of hanging — but not
+                        // while background work will resume the turn and still
+                        // needs stdin for its approvals.
+                        if background.on_result() {
+                            drop(stdin.take());
+                        }
+                    }
+                    LineTerminal::None => {}
                 }
             }
         }
     }
-    finish_pump(run, child, &mut outcome).await;
+    finish_pump(run, child, pgid, &mut outcome).await;
     outcome
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LineTerminal {
+    None,
+    Done,
+    Error,
+}
+
+fn next_terminal(current: LineTerminal, event: &HarnessEvent) -> LineTerminal {
+    match event {
+        HarnessEvent::Error(_) | HarnessEvent::AuthRequired(_) => LineTerminal::Error,
+        HarnessEvent::Done if current != LineTerminal::Error => LineTerminal::Done,
+        _ => current,
+    }
 }
 
 enum PumpAction {
@@ -490,14 +548,14 @@ async fn pump_next(
 
 /// Fold one stdout line into `outcome`; interactive Claude approvals
 /// ride the same stdout pipe and are consumed before parsing. Returns
-/// true when the line completed the turn (`HarnessEvent::Done`).
+/// the terminal state observed on this line (`Done`, `Error`, or `None`).
 async fn pump_line(
     run: &HarnessRun,
     parser: &mut (dyn HarnessParser + Send),
     stdin: Option<&mut ChildStdin>,
     outcome: &mut Outcome,
     line: &str,
-) -> bool {
+) -> LineTerminal {
     // Keep CLI diagnostics that were not NDJSON so a failed turn can show
     // the real reason instead of a generic "no result" message.
     if !line.trim_start().starts_with('{') {
@@ -505,23 +563,35 @@ async fn pump_line(
     }
     // Interactive Claude approvals ride the same stdout pipe.
     if pump_control_line(run, stdin, line).await {
-        return false;
+        return LineTerminal::None;
     }
-    let mut saw_done = false;
+    let mut terminal = LineTerminal::None;
     for event in parser.on_line(line) {
-        saw_done |= matches!(event, HarnessEvent::Done);
+        terminal = next_terminal(terminal, &event);
         apply_event(run, outcome, event);
     }
-    saw_done
+    terminal
 }
 
-/// Wait briefly for the child to exit unless cancelled; ECHILD from the
-/// Android reaper is fine — the result event decides success.
-async fn finish_pump(run: &HarnessRun, child: &mut Child, outcome: &mut Outcome) {
+/// Wait briefly for the child to exit unless cancelled; kill and reap the
+/// process group if it does not exit within the grace window. ECHILD from
+/// the Android reaper is fine — the result event decides success.
+async fn finish_pump(
+    run: &HarnessRun,
+    child: &mut Child,
+    pgid: libc::pid_t,
+    outcome: &mut Outcome,
+) {
     if outcome.cancelled {
         return;
     }
-    let waited = timeout(Duration::from_secs(3), child.wait()).await.ok();
+    let waited = match timeout(Duration::from_secs(3), child.wait()).await {
+        Ok(status) => Some(status),
+        Err(_) => {
+            stop(pgid, child).await;
+            None
+        }
+    };
     outcome.exit = Some(describe_exit(waited));
     mark_clean_exit_done(run.id, outcome);
 }
@@ -542,6 +612,9 @@ fn mark_clean_exit_done(id: HarnessId, outcome: &mut Outcome) {
 fn apply_event(run: &HarnessRun, outcome: &mut Outcome, event: HarnessEvent) {
     match event {
         HarnessEvent::Text(text) => {
+            if !text.is_empty() {
+                outcome.emitted_text = true;
+            }
             emit(
                 run,
                 GenEventKind::Delta {
@@ -549,6 +622,26 @@ fn apply_event(run: &HarnessRun, outcome: &mut Outcome, event: HarnessEvent) {
                     thinking: String::new(),
                 },
             );
+        }
+        HarnessEvent::Thinking(text) => {
+            let thinking = if outcome.saw_thinking && outcome.saw_tool_since_thinking {
+                format!("\n\n{text}")
+            } else {
+                text
+            };
+            outcome.saw_thinking = true;
+            outcome.saw_tool_since_thinking = false;
+            emit(
+                run,
+                GenEventKind::Delta {
+                    text: String::new(),
+                    thinking,
+                },
+            );
+        }
+        HarnessEvent::ToolCall(delta) => {
+            outcome.saw_tool_since_thinking = true;
+            emit(run, GenEventKind::ToolCall(delta));
         }
         HarnessEvent::Activity(text) => {
             emit(
@@ -559,7 +652,10 @@ fn apply_event(run: &HarnessRun, outcome: &mut Outcome, event: HarnessEvent) {
                 },
             );
         }
-        HarnessEvent::SessionId(id) => emit(run, GenEventKind::CliSession(id)),
+        HarnessEvent::SessionId(id) => {
+            outcome.cli_session_id = Some(id.clone());
+            emit(run, GenEventKind::CliSession(id));
+        }
         HarnessEvent::Usage { input, output } => {
             outcome.input = input;
             outcome.output = output;
@@ -832,6 +928,39 @@ fn classify(id: HarnessId, outcome: &Outcome, stderr: &str) -> (MessageStatus, O
     (MessageStatus::Complete, None)
 }
 
+/// Whether a failed CLI run looks like a transient network drop that
+/// warrants a short automatic retry.
+fn is_transient_harness_failure(outcome: &Outcome, stderr: &str) -> bool {
+    if outcome.done || outcome.cancelled || outcome.auth.is_some() {
+        return false;
+    }
+    let mut combined = String::new();
+    if let Some(err) = &outcome.error {
+        combined.push_str(err);
+        combined.push('\n');
+    }
+    combined.push_str(stderr);
+    combined.push('\n');
+    combined.push_str(&outcome.stdout_tail);
+    let lower = combined.to_ascii_lowercase();
+    [
+        "econnreset",
+        "econnaborted",
+        "etimedout",
+        "enetunreach",
+        "eai_again",
+        "fetch failed",
+        "socket hang up",
+        "connection reset",
+        "network error",
+        "timed out",
+        "terminated",
+        "broken pipe",
+    ]
+    .iter()
+    .any(|marker| lower.contains(marker))
+}
+
 fn finish(run: &HarnessRun, outcome: Outcome, stderr: &str) {
     let (status, error_text) = classify(run.id, &outcome, stderr);
     if status == MessageStatus::Complete && (outcome.input.is_some() || outcome.output.is_some()) {
@@ -857,8 +986,10 @@ mod tests {
 
     use super::{
         agy_args, classify, claude_args, claude_effort_value, describe_exit, dsh_args, exec_script,
-        failure_text, mark_clean_exit_done, push_effort, Outcome, TAIL_LIMIT,
+        failure_text, is_transient_harness_failure, mark_clean_exit_done, next_terminal,
+        push_effort, LineTerminal, Outcome, TAIL_LIMIT,
     };
+    use crate::harness::HarnessEvent;
 
     #[test]
     fn claude_args_add_model_and_resume_only_when_set() {
@@ -1133,5 +1264,54 @@ mod tests {
         assert_eq!(args, ["claude"]);
         push_effort(&mut args, claude_effort_value(ThinkingLevel::High));
         assert_eq!(args, ["claude", "--effort", "high"]);
+    }
+
+    #[test]
+    fn transient_harness_failure_matches_network_markers_only() {
+        let mut outcome = Outcome {
+            error: Some("TypeError: fetch failed".to_owned()),
+            ..Outcome::default()
+        };
+        assert!(is_transient_harness_failure(&outcome, ""));
+
+        outcome.error = None;
+        assert!(is_transient_harness_failure(
+            &outcome,
+            "Error: read ECONNRESET"
+        ));
+        outcome.stdout_tail = "socket hang up\n".to_owned();
+        assert!(is_transient_harness_failure(&outcome, ""));
+
+        outcome.stdout_tail.clear();
+        assert!(!is_transient_harness_failure(&outcome, "syntax error"));
+
+        // Completed, cancelled, or auth-required runs never retry.
+        outcome.error = Some("ETIMEDOUT".to_owned());
+        outcome.done = true;
+        assert!(!is_transient_harness_failure(&outcome, ""));
+        outcome.done = false;
+        outcome.cancelled = true;
+        assert!(!is_transient_harness_failure(&outcome, ""));
+        outcome.cancelled = false;
+        outcome.auth = Some("login".to_owned());
+        assert!(!is_transient_harness_failure(&outcome, ""));
+    }
+
+    #[test]
+    fn terminal_error_closes_stdin_even_after_done_or_text() {
+        let mut state = LineTerminal::None;
+        state = next_terminal(state, &HarnessEvent::Text("hi".to_owned()));
+        assert_eq!(state, LineTerminal::None);
+        state = next_terminal(state, &HarnessEvent::Done);
+        assert_eq!(state, LineTerminal::Done);
+        state = next_terminal(state, &HarnessEvent::Error("boom".to_owned()));
+        assert_eq!(state, LineTerminal::Error);
+        // Subsequent Done does not downgrade Error.
+        state = next_terminal(state, &HarnessEvent::Done);
+        assert_eq!(state, LineTerminal::Error);
+        assert_eq!(
+            next_terminal(LineTerminal::None, &HarnessEvent::AuthRequired("401".to_owned())),
+            LineTerminal::Error
+        );
     }
 }
