@@ -346,7 +346,14 @@ fn draw_number(image: &mut RgbImage, x: u32, y: u32, value: u32) {
                 if bits & (0b100 >> col) != 0 {
                     let top = y + LABEL_SCALE + row as u32 * LABEL_SCALE;
                     let dot_left = left + col * LABEL_SCALE;
-                    fill(image, dot_left, top, LABEL_SCALE, LABEL_SCALE, [255, 255, 255]);
+                    fill(
+                        image,
+                        dot_left,
+                        top,
+                        LABEL_SCALE,
+                        LABEL_SCALE,
+                        [255, 255, 255],
+                    );
                 }
             }
         }
@@ -363,8 +370,14 @@ pub fn draw_grid(image: &mut RgbImage, screen_width: u32, screen_height: u32) ->
     let scale = |device: u32, screen: u32, image_len: u32| {
         (u64::from(device) * u64::from(image_len) / u64::from(screen.max(1))) as u32
     };
-    let columns: Vec<u32> = (1..).map(|n| n * step).take_while(|v| *v < screen_width).collect();
-    let rows: Vec<u32> = (1..).map(|n| n * step).take_while(|v| *v < screen_height).collect();
+    let columns: Vec<u32> = (1..)
+        .map(|n| n * step)
+        .take_while(|v| *v < screen_width)
+        .collect();
+    let rows: Vec<u32> = (1..)
+        .map(|n| n * step)
+        .take_while(|v| *v < screen_height)
+        .collect();
     for device in &columns {
         let x = scale(*device, screen_width, width);
         for y in 0..height {

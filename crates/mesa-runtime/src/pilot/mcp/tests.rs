@@ -1100,7 +1100,10 @@ async fn type_text_never_pastes_when_the_clipboard_write_fails() {
     let typed = call_tool(&server, "type_text", json!({"text": "سڵاو"})).await;
     assert_eq!(typed["result"]["isError"], true);
     let text = result_text(&typed);
-    assert!(text.contains("type_text failed; 1 later command(s) were not run"), "{text}");
+    assert!(
+        text.contains("type_text failed; 1 later command(s) were not run"),
+        "{text}"
+    );
     let calls = runner.input_calls();
     assert!(
         !calls.iter().any(|call| call.contains("keyevent 279")),
@@ -1111,7 +1114,10 @@ async fn type_text_never_pastes_when_the_clipboard_write_fails() {
     let ascii = call_tool(&server, "type_text", json!({"text": "My cat"})).await;
     assert_eq!(ascii["result"]["isError"], false);
     let calls = runner.input_calls();
-    assert!(calls.contains(&"input text 'My%scat'".to_owned()), "{calls:?}");
+    assert!(
+        calls.contains(&"input text 'My%scat'".to_owned()),
+        "{calls:?}"
+    );
 }
 
 #[tokio::test]

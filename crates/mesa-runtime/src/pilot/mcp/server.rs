@@ -682,7 +682,11 @@ impl PilotServer {
         };
         let xml = output.stdout_text();
         if ui_dump_unavailable(output.code, &xml) {
-            return Ok(ui_dump_notice(output.code, elapsed_ms(started), &output.combined()));
+            return Ok(ui_dump_notice(
+                output.code,
+                elapsed_ms(started),
+                &output.combined(),
+            ));
         }
         let mut elements = ui_tree::parse_ui_xml(&xml);
         if ui_tree::is_bare_webview_snapshot(&elements) {
@@ -749,7 +753,8 @@ impl PilotServer {
             Some(guard)
         };
         let lines = self.run_input_action(name, args, call).await?;
-        self.finish_after(lines.join("\n"), args, call, DEFAULT_SETTLE_MS).await
+        self.finish_after(lines.join("\n"), args, call, DEFAULT_SETTLE_MS)
+            .await
     }
 
     /// Run one input action's command sequence, stopping at the first
@@ -825,7 +830,9 @@ impl PilotServer {
         let xml = output.stdout_text();
         if ui_dump_unavailable(output.code, &xml) {
             let notice = ui_dump_notice(output.code, elapsed_ms(started), &output.combined());
-            return Err(format!("{name} text='{needle}' could not read the UI: {notice}"));
+            return Err(format!(
+                "{name} text='{needle}' could not read the UI: {notice}"
+            ));
         }
         let elements = ui_tree::parse_ui_xml(&xml);
         let Some(element) = ui_tree::find_element(&elements, &needle) else {
@@ -902,7 +909,10 @@ impl PilotServer {
                     }
                     lines.push(format!("{step}. wait {ms} ms"));
                 }
-                actions::Action::Input { tool, args: step_args } => {
+                actions::Action::Input {
+                    tool,
+                    args: step_args,
+                } => {
                     let label = format!("Pilot: action {step}/{total}");
                     let current = u32::try_from(step).unwrap_or(u32::MAX);
                     let count = u32::try_from(total).unwrap_or(u32::MAX);

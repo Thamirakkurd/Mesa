@@ -93,9 +93,15 @@ pub(super) fn clip_command(command: &str) -> String {
 pub(super) fn input_timeout(command: &str) -> Duration {
     let motions = command.matches("motionevent").count() as u64;
     let tokens = command.split_whitespace().count() as u64;
-    let key_ms = if tokens > 40 { tokens * KEY_TOKEN_MS } else { 0 };
+    let key_ms = if tokens > 40 {
+        tokens * KEY_TOKEN_MS
+    } else {
+        0
+    };
     let extra = Duration::from_millis(motions * MOTION_EVENT_MS + key_ms);
-    rish::RISH_TIMEOUT.saturating_add(extra).min(MAX_INPUT_TIMEOUT)
+    rish::RISH_TIMEOUT
+        .saturating_add(extra)
+        .min(MAX_INPUT_TIMEOUT)
 }
 
 /// Extra guidance appended to a failed input action.

@@ -250,7 +250,10 @@ mod tests {
         assert_eq!(step_label("swipe", &json!({})), "Pilot: Swiping");
         assert_eq!(step_label("draw_path", &json!({})), "Pilot: Drawing");
         assert_eq!(
-            step_label("run_actions", &json!({"actions": [{"wait": 1}, {"wait": 2}]})),
+            step_label(
+                "run_actions",
+                &json!({"actions": [{"wait": 1}, {"wait": 2}]})
+            ),
             "Pilot: Running 2 actions"
         );
         assert_eq!(step_label("type_text", &json!({})), "Pilot: Typing text");
@@ -334,7 +337,11 @@ mod tests {
         assert!(leaves_mesa("swipe", &json!({}), app_id));
         assert!(leaves_mesa("long_press", &json!({"x": 1, "y": 2}), app_id));
         assert!(leaves_mesa("press_key", &json!({"key": "HOME"}), app_id));
-        assert!(leaves_mesa("draw_path", &json!({"points": [[1, 2]]}), app_id));
+        assert!(leaves_mesa(
+            "draw_path",
+            &json!({"points": [[1, 2]]}),
+            app_id
+        ));
         assert!(leaves_mesa("run_actions", &json!({"actions": []}), app_id));
         assert!(!leaves_mesa("wait_for_stable", &json!({}), app_id));
         // Read-only inspection never moves the user.

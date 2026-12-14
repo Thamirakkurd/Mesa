@@ -239,7 +239,10 @@ pub fn parse_strokes(args: &Value) -> Result<Vec<Vec<(i32, i32)>>, String> {
     let mut total = 0usize;
     for (index, stroke) in raw.into_iter().enumerate() {
         let Some(points) = stroke.as_array() else {
-            return Err(format!("stroke {} must be a list of [x,y] points", index + 1));
+            return Err(format!(
+                "stroke {} must be a list of [x,y] points",
+                index + 1
+            ));
         };
         if points.is_empty() {
             return Err(format!("stroke {} has no points", index + 1));
@@ -328,7 +331,11 @@ pub fn clear_field_command(chars: Option<u32>, display_id: Option<u32>) -> Strin
     let mut codes = vec!["123"];
     codes.extend(std::iter::repeat_n("67", count));
     codes.extend(std::iter::repeat_n("112", count));
-    format!("input{} keyevent {}", display_arg(display_id), codes.join(" "))
+    format!(
+        "input{} keyevent {}",
+        display_arg(display_id),
+        codes.join(" ")
+    )
 }
 
 /// Full command sequence for `type_text`: optional focus tap, optional
@@ -471,7 +478,10 @@ mod tests {
             }
         }
         let set = clipboard_set_command("سڵاو");
-        assert!(set.contains("grep -qiE 'unknown|no shell command|error"), "{set}");
+        assert!(
+            set.contains("grep -qiE 'unknown|no shell command|error"),
+            "{set}"
+        );
         // A single quote survives shell quoting without ending the string.
         let quoted = shell_quote("it's");
         assert_eq!(quoted, "'it'\\''s'");
@@ -481,8 +491,16 @@ mod tests {
     fn input_failures_are_detected_even_with_exit_zero() {
         assert!(!input_failed(&output(0, "", "")));
         assert!(input_failed(&output(3, "", "clipboard write failed")));
-        assert!(input_failed(&output(0, "Error: Unknown command: motionevent", "")));
-        assert!(input_failed(&output(0, "", "java.lang.IllegalArgumentException: bad")));
+        assert!(input_failed(&output(
+            0,
+            "Error: Unknown command: motionevent",
+            ""
+        )));
+        assert!(input_failed(&output(
+            0,
+            "",
+            "java.lang.IllegalArgumentException: bad"
+        )));
     }
 
     #[test]
@@ -564,7 +582,10 @@ mod tests {
             "strokes": [[[10, 20], [30, 40.4], {"x": 50, "y": 60}], [[5, 5]]]
         }))
         .expect("strokes");
-        assert_eq!(strokes, vec![vec![(10, 20), (30, 40), (50, 60)], vec![(5, 5)]]);
+        assert_eq!(
+            strokes,
+            vec![vec![(10, 20), (30, 40), (50, 60)], vec![(5, 5)]]
+        );
         assert_eq!(
             parse_strokes(&json!({"points": [[1, 2], [3, 4]]})),
             Ok(vec![vec![(1, 2), (3, 4)]])

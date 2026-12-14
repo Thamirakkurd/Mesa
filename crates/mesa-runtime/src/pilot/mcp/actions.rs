@@ -170,7 +170,10 @@ mod tests {
         assert!(parse_actions(&json!({ "actions": too_many })).is_err());
         let unknown = parse_actions(&json!({"actions": [{"wait": 1}, {"install_apk": {}}]}))
             .expect_err("unknown action");
-        assert!(unknown.starts_with("action 2: unknown action install_apk"), "{unknown}");
+        assert!(
+            unknown.starts_with("action 2: unknown action install_apk"),
+            "{unknown}"
+        );
         assert!(parse_actions(&json!({"actions": [{"tap": {}, "swipe": {}}]})).is_err());
         assert!(parse_actions(&json!({"actions": [{"tap": 3}]})).is_err());
         assert!(parse_actions(&json!({"actions": ["tap"]})).is_err());

@@ -459,8 +459,7 @@ pub fn render_element(element: &UiElement) -> String {
 mod tests {
     use super::{
         decode_entities, find_element, is_bare_webview_snapshot, parse_bounds, parse_ui_xml,
-        render_element, render_snapshot, screen_size, UiElement, MAX_TEXT_LABELS,
-        UI_DUMP_COMMAND,
+        render_element, render_snapshot, screen_size, UiElement, MAX_TEXT_LABELS, UI_DUMP_COMMAND,
     };
 
     const DUMP: &str = r#"<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>

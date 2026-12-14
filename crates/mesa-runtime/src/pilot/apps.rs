@@ -270,7 +270,10 @@ pub fn launch_app_command(
     if !valid_component(&component) {
         return Err(format!("invalid activity: {activity}"));
     }
-    Ok(format!("am start -W{display} -n {}", shell_quote(&component)))
+    Ok(format!(
+        "am start -W{display} -n {}",
+        shell_quote(&component)
+    ))
 }
 
 /// `settings get system accelerometer_rotation; settings get system user_rotation`.
