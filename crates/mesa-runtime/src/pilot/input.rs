@@ -127,6 +127,21 @@ pub fn swipe_command(
     )
 }
 
+/// Default `long_press` hold time in milliseconds.
+pub const DEFAULT_LONG_PRESS_MS: u32 = 700;
+
+/// `long_press`: a zero-distance `input swipe` held for `duration_ms`
+/// (clamped `300..=5000`, default 700) — Android's own long-press path.
+pub fn long_press_command(
+    x: i32,
+    y: i32,
+    duration_ms: Option<u32>,
+    display_id: Option<u32>,
+) -> String {
+    let duration = duration_ms.unwrap_or(DEFAULT_LONG_PRESS_MS).clamp(300, 5_000);
+    swipe_command(x, y, x, y, Some(duration), display_id)
+}
+
 /// Plan one `type_text` call, mirroring the ASCII/clipboard policy.
 pub fn type_text_plan(text: &str, display_id: Option<u32>) -> TypePlan {
     if is_plain_ascii(text) {
@@ -183,8 +198,8 @@ pub fn press_key_command(key: &str, display_id: Option<u32>) -> Result<String, S
 #[cfg(test)]
 mod tests {
     use super::{
-        is_plain_ascii, needs_clipboard, press_key_code, press_key_command, resolve_tap,
-        swipe_command, tap_command, type_text_commands, type_text_plan, TypePlan,
+        is_plain_ascii, long_press_command, needs_clipboard, press_key_code, press_key_command,
+        resolve_tap, swipe_command, tap_command, type_text_commands, type_text_plan, TypePlan,
     };
     use crate::pilot::ui_tree::parse_ui_xml;
     use crate::util::shell::shell_quote;
@@ -238,6 +253,18 @@ mod tests {
         assert_eq!(
             swipe_command(0, 10, 20, 30, Some(250), Some(2)),
             "input -d 2 swipe 0 10 20 30 250"
+        );
+        assert_eq!(
+            long_press_command(5, 6, None, None),
+            "input swipe 5 6 5 6 700"
+        );
+        assert_eq!(
+            long_press_command(5, 6, Some(10), Some(1)),
+            "input -d 1 swipe 5 6 5 6 300"
+        );
+        assert_eq!(
+            long_press_command(5, 6, Some(60_000), None),
+            "input swipe 5 6 5 6 5000"
         );
         assert_eq!(
             press_key_command("back", Some(1)),

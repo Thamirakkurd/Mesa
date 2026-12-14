@@ -34,12 +34,15 @@ use crate::provider::tools::ToolWorkspace;
 pub const PILOT_CONTRACT: &str = "Mesa environment contract:\n\
     1. Never install a JDK/Android SDK in PRoot. Commit/push/tag; APKs via \
     GitHub Actions only (git/gh pre-auth if connected).\n\
-    2. ci_trigger_or_watch, ci_create_release, ci_download_and_install_apk/install_apk \
+    2. ci_trigger_or_watch (after a push pass sha=HEAD), ci_create_release, \
+    ci_download_and_install_apk/install_apk \
     (/workspace/... ok). On INSTALL_FAILED_UPDATE_INCOMPATIBLE retry \
     replace_on_signature_mismatch=true or uninstall_app; protected packages are refused.\n\
     3. ui_snapshot (static), high_res screenshot (still), capture_burst \
     fps=4/layout=individual (motion), watch_logs; return_to_mesa() when done. \
-    Never launch players for video — Mesa extracts keyframes.";
+    Never launch players for video — Mesa extracts keyframes.\n\
+    4. Prefer tap(ref_id) from ui_snapshot; x/y read off a screenshot need \
+    from_screenshot=true. Add screenshot_after=true to tap/swipe/type_text to act+verify.";
 
 /// How often `ci_trigger_or_watch` polls the runs list.
 pub const WATCH_POLL_INTERVAL: Duration = Duration::from_secs(10);
@@ -59,6 +62,62 @@ const LOG_STREAM_CAP_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_JSON_BYTES: usize = 4 * 1024 * 1024;
 /// Slack applied when matching a freshly dispatched run by creation time.
 const DISPATCH_SLACK_MS: u64 = 5_000;
+/// How long a SHA-targeted watch waits for GitHub to create the run.
+const RUN_APPEAR_TIMEOUT: Duration = Duration::from_secs(180);
+
+/// Which run `watch_loop` follows.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct WatchTarget {
+    /// Branch/tag filter for the runs list.
+    branch: Option<String>,
+    /// Commit filter (`head_sha=`) for the runs list.
+    head_sha: Option<String>,
+    /// Exact run id, once known.
+    run_id: Option<String>,
+    /// Dispatch time: only runs created at/after it qualify.
+    dispatched_after_ms: Option<u64>,
+}
+
+impl WatchTarget {
+    /// Whether an empty runs list means "not created yet" (keep waiting)
+    /// rather than "nothing to watch" (fail fast).
+    fn expects_new_run(&self) -> bool {
+        self.dispatched_after_ms.is_some() || self.head_sha.is_some() || self.run_id.is_some()
+    }
+}
+
+/// True for a full 40-character hexadecimal commit id (the runs API
+/// `head_sha` filter matches full SHAs only).
+pub fn is_commit_sha(value: &str) -> bool {
+    value.len() == 40 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+/// Resolve `HEAD` of a non-bare git directory to its full commit SHA
+/// (detached HEAD, loose ref, then `packed-refs`).
+pub fn head_sha_from_git_dir(git_dir: &Path) -> Option<String> {
+    let head = fs::read_to_string(git_dir.join("HEAD")).ok()?;
+    let head = head.trim();
+    let Some(reference) = head.strip_prefix("ref:").map(str::trim) else {
+        return is_commit_sha(head).then(|| head.to_owned());
+    };
+    if let Ok(loose) = fs::read_to_string(git_dir.join(reference)) {
+        let loose = loose.trim();
+        if is_commit_sha(loose) {
+            return Some(loose.to_owned());
+        }
+    }
+    let packed = fs::read_to_string(git_dir.join("packed-refs")).ok()?;
+    packed.lines().find_map(|line| {
+        let (sha, name) = line.split_once(' ')?;
+        (name.trim() == reference && is_commit_sha(sha)).then(|| sha.to_owned())
+    })
+}
+
+/// `HEAD` SHA of the active guest workspace project, when readable.
+fn workspace_head_sha(workspace: &ToolWorkspace) -> Option<String> {
+    let root = workspace.root_path.trim().trim_matches('/');
+    head_sha_from_git_dir(&workspace.workspace.join(root).join(".git"))
+}
 
 /// Replace every occurrence of a non-empty token with `***`.
 pub fn redact_token(text: &str, token: &str) -> String {
@@ -345,10 +404,13 @@ pub fn ci_tool_specs() -> Vec<ToolSpec> {
         tool(
             "ci_trigger_or_watch",
             "Dispatch a GitHub Actions workflow (when workflow is given) and watch \
-             the run to completion, or watch the newest existing run for a branch; \
-             on failure it returns the failed job log tail. The repo defaults to the \
-             active project's origin remote. Polls every 10s for up to 25 minutes and \
-             is cancellable with the pilot Stop button.",
+             the run to completion, or watch an existing run. After a push, pass \
+             sha (git rev-parse HEAD) so the run for THAT commit is watched — it \
+             waits up to 3 minutes for the run to appear instead of reporting a \
+             stale older run; without sha it uses the active project's HEAD when \
+             readable. On failure it returns the failed job log tail. The repo \
+             defaults to the active project's origin remote. Polls every 10s for \
+             up to 25 minutes and is cancellable with the pilot Stop button.",
             json!({
                 "repo": {
                     "type": "string",
@@ -361,6 +423,14 @@ pub fn ci_tool_specs() -> Vec<ToolSpec> {
                 "workflow": {
                     "type": "string",
                     "description": "Workflow file name or id, e.g. ci.yml. Omit to only watch.",
+                },
+                "sha": {
+                    "type": "string",
+                    "description": "Full 40-hex commit SHA whose run to watch (git rev-parse HEAD).",
+                },
+                "run_id": {
+                    "type": "string",
+                    "description": "Numeric Actions run id to watch directly.",
                 },
             }),
             &[],
@@ -530,20 +600,21 @@ fn http_error(status: u16, value: &Value) -> String {
     }
 }
 
-/// Fetch the newest runs (optionally filtered to one branch).
-async fn fetch_runs_page(
-    client: &Client,
-    base: &str,
-    owner: &str,
-    repo: &str,
-    token: &str,
-    branch: Option<&str>,
-) -> Result<Vec<CiRun>, String> {
+/// Runs-list URL for one watch target (branch and/or commit filters).
+fn runs_url(base: &str, owner: &str, repo: &str, target: &WatchTarget) -> String {
     let mut url = format!("{base}/repos/{owner}/{repo}/actions/runs?per_page=10");
-    if let Some(branch) = branch {
+    if let Some(branch) = target.branch.as_deref() {
         url.push_str(&format!("&branch={}", path_segment(branch)));
     }
-    let (status, text) = request_text(client, Method::GET, &url, token).await?;
+    if let Some(sha) = target.head_sha.as_deref() {
+        url.push_str(&format!("&head_sha={}", path_segment(sha)));
+    }
+    url
+}
+
+/// Fetch the newest runs matching the target's branch/commit filters.
+async fn fetch_runs_page(client: &Client, url: &str, token: &str) -> Result<Vec<CiRun>, String> {
+    let (status, text) = request_text(client, Method::GET, url, token).await?;
     if !(200..300).contains(&status) {
         let value = serde_json::from_str(&text).unwrap_or(Value::Null);
         return Err(http_error(status, &value));
@@ -553,15 +624,11 @@ async fn fetch_runs_page(
 
 /// Pick the run to watch: by id, else the newest run at/after dispatch time
 /// (with slack for second-precision GitHub timestamps), else the newest run.
-fn pick_target_run(
-    runs: &[CiRun],
-    target_id: Option<&str>,
-    dispatched_after_ms: Option<u64>,
-) -> Option<CiRun> {
-    if let Some(id) = target_id {
+fn pick_target_run(runs: &[CiRun], target: &WatchTarget) -> Option<CiRun> {
+    if let Some(id) = target.run_id.as_deref() {
         return ci::find_run(runs, id).cloned();
     }
-    if let Some(after) = dispatched_after_ms {
+    if let Some(after) = target.dispatched_after_ms {
         let floor = after.saturating_sub(DISPATCH_SLACK_MS);
         return runs
             .iter()
@@ -573,7 +640,8 @@ fn pick_target_run(
 }
 
 /// Poll the runs list until the target run reaches a conclusion, the call is
-/// cancelled, or `timeout` passes.
+/// cancelled, or `timeout` passes. A commit/dispatch target that never
+/// shows up within [`RUN_APPEAR_TIMEOUT`] fails early with a clear error.
 #[allow(clippy::too_many_arguments)]
 async fn watch_loop(
     client: &Client,
@@ -582,23 +650,25 @@ async fn watch_loop(
     repo: &str,
     token: &str,
     call: &PilotCall,
-    branch: Option<&str>,
-    target_id: Option<String>,
-    dispatched_after_ms: Option<u64>,
+    mut target: WatchTarget,
     poll_interval: Duration,
     timeout: Duration,
 ) -> Result<CiRun, String> {
-    let deadline = Instant::now() + timeout;
-    let mut target_id = target_id;
+    let started = Instant::now();
+    let deadline = started + timeout;
+    let appear_deadline = started + RUN_APPEAR_TIMEOUT.min(timeout);
+    let url = runs_url(base, owner, repo, &target);
+    let mut seen = false;
     // Assigned on every loop path below before the deadline check reads it.
     let mut last: String;
     loop {
         if call.is_cancelled() {
             return Err(CANCELLED.to_owned());
         }
-        let runs = fetch_runs_page(client, base, owner, repo, token, branch).await?;
-        if let Some(run) = pick_target_run(&runs, target_id.as_deref(), dispatched_after_ms) {
-            target_id = Some(run.id.clone());
+        let runs = fetch_runs_page(client, &url, token).await?;
+        if let Some(run) = pick_target_run(&runs, &target) {
+            seen = true;
+            target.run_id = Some(run.id.clone());
             last = if run.conclusion.is_empty() {
                 "in progress".to_owned()
             } else {
@@ -607,15 +677,22 @@ async fn watch_loop(
             if ci::is_terminal(&run) {
                 return Ok(run);
             }
-        } else if dispatched_after_ms.is_none() && target_id.is_none() {
+        } else if !target.expects_new_run() {
             // Watch-only mode against a repo/branch with no runs at all:
             // waiting 25 minutes cannot change the answer.
             return Err("no CI runs found to watch".to_owned());
+        } else if Instant::now() >= appear_deadline && !seen {
+            return Err(format!(
+                "no CI run appeared within {}s for {}; check the push reached GitHub \
+                 and that a workflow triggers on it",
+                RUN_APPEAR_TIMEOUT.min(timeout).as_secs(),
+                describe_target(&target)
+            ));
         } else {
             last = "no runs visible yet".to_owned();
         }
         if Instant::now() >= deadline {
-            let watched = target_id.as_deref().unwrap_or("unknown");
+            let watched = target.run_id.as_deref().unwrap_or("unknown");
             return Err(format!(
                 "timed out after {}s waiting for CI run {watched} (last status: {last})",
                 timeout.as_secs()
@@ -626,6 +703,25 @@ async fn watch_loop(
             _ = call.token.cancelled() => return Err(CANCELLED.to_owned()),
             _ = tokio::time::sleep(poll_interval) => {}
         }
+    }
+}
+
+/// Human description of what a watch was waiting for.
+fn describe_target(target: &WatchTarget) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(sha) = target.head_sha.as_deref() {
+        parts.push(format!("commit {}", &sha[..sha.len().min(12)]));
+    }
+    if let Some(branch) = target.branch.as_deref() {
+        parts.push(format!("ref {branch}"));
+    }
+    if let Some(id) = target.run_id.as_deref() {
+        parts.push(format!("run {id}"));
+    }
+    if parts.is_empty() {
+        "the dispatched workflow".to_owned()
+    } else {
+        parts.join(", ")
     }
 }
 
@@ -726,14 +822,11 @@ async fn failed_job_log_tail(
     }
     let job_id = failed_job_id(&value).ok_or_else(|| "no failed job found".to_owned())?;
     let logs_url = format!("{base}/repos/{owner}/{repo}/actions/jobs/{job_id}/logs");
-    let mut request = client
-        .get(&logs_url)
-        .header("accept", "text/plain")
-        .header("user-agent", "Mesa");
-    if !token.is_empty() {
-        request = request.header("authorization", format!("Bearer {token}"));
-    }
-    let mut response = request
+    // The logs endpoint answers 302 to a signed blob URL; it rejects an
+    // `Accept: text/plain` request with HTTP 415, so use the regular API
+    // media type (the redirect target ignores it and the client drops
+    // `Authorization` on the cross-origin hop).
+    let mut response = api_request(client, Method::GET, &logs_url, token)
         .send()
         .await
         .map_err(|err| err.without_url().to_string())?;
@@ -764,6 +857,39 @@ fn redact_result(result: Result<String, String>, token: &str) -> Result<String, 
     }
 }
 
+/// Build the watch target from `branch_or_tag` / `sha` / `run_id`, falling
+/// back to the active workspace `HEAD` so a fresh push never resolves to a
+/// stale older run. An explicit `branch_or_tag` without `sha` keeps the
+/// plain "newest run on that ref" behaviour.
+fn watch_target_from_args(
+    args: &Value,
+    workspace: Option<&ToolWorkspace>,
+) -> Result<WatchTarget, String> {
+    let branch = opt_str(args, "branch_or_tag");
+    let run_id = opt_str(args, "run_id");
+    if let Some(id) = run_id.as_deref() {
+        if !is_run_id(id) {
+            return Err(format!("invalid run_id '{id}': expected a numeric Actions run id"));
+        }
+    }
+    let head_sha = match opt_str(args, "sha") {
+        Some(sha) if is_commit_sha(&sha) => Some(sha.to_ascii_lowercase()),
+        Some(sha) => {
+            return Err(format!(
+                "invalid sha '{sha}': pass the full 40-hex commit (git rev-parse HEAD)"
+            ));
+        }
+        None if branch.is_none() && run_id.is_none() => workspace.and_then(workspace_head_sha),
+        None => None,
+    };
+    Ok(WatchTarget {
+        branch,
+        head_sha,
+        run_id,
+        dispatched_after_ms: None,
+    })
+}
+
 /// `ci_trigger_or_watch` with the token already read once.
 async fn trigger_or_watch_inner(
     service: &PilotService,
@@ -773,26 +899,26 @@ async fn trigger_or_watch_inner(
     token: &str,
 ) -> Result<String, String> {
     let (owner, repo) = resolve_repo(service, workspace, opt_str(args, "repo").as_deref())?;
-    let branch = opt_str(args, "branch_or_tag");
     let client = service.http_client();
-    let (dispatched_after_ms, watched_branch) = match opt_str(args, "workflow") {
-        Some(workflow) => {
-            if token.is_empty() {
-                return Err("connect GitHub (git_pat) before dispatching workflows".to_owned());
-            }
-            let ref_name = match branch.clone() {
-                Some(value) => value,
-                None => repo_default_branch(client, GITHUB_API, &owner, &repo, token).await?,
-            };
-            let dispatched_at = now_ms();
-            dispatch_workflow(
-                client, GITHUB_API, &owner, &repo, token, &workflow, &ref_name,
-            )
-            .await?;
-            (Some(dispatched_at), Some(ref_name))
+    let mut target = watch_target_from_args(args, workspace)?;
+    if let Some(workflow) = opt_str(args, "workflow") {
+        if token.is_empty() {
+            return Err("connect GitHub (git_pat) before dispatching workflows".to_owned());
         }
-        None => (None, branch.clone()),
-    };
+        let ref_name = match target.branch.clone() {
+            Some(value) => value,
+            None => repo_default_branch(client, GITHUB_API, &owner, &repo, token).await?,
+        };
+        let dispatched_at = now_ms();
+        dispatch_workflow(
+            client, GITHUB_API, &owner, &repo, token, &workflow, &ref_name,
+        )
+        .await?;
+        // A dispatch runs on the ref tip, not necessarily the local HEAD.
+        target.head_sha = None;
+        target.dispatched_after_ms = Some(dispatched_at);
+        target.branch = Some(ref_name);
+    }
     let run = watch_loop(
         client,
         GITHUB_API,
@@ -800,9 +926,7 @@ async fn trigger_or_watch_inner(
         &repo,
         token,
         call,
-        watched_branch.as_deref(),
-        None,
-        dispatched_after_ms,
+        target,
         WATCH_POLL_INTERVAL,
         WATCH_TIMEOUT,
     )
@@ -1205,10 +1329,11 @@ mod tests {
     use tokio_util::sync::CancellationToken;
 
     use super::{
-        bounded_log_tail, extract_apk_from_zip, failed_job_id, glob_match, is_run_id,
-        origin_from_git_config, pick_artifact_id, pick_asset, rank_artifact_ids, redact_token,
-        release_action, resolve_repo, watch_loop, ReleaseAction, DEFAULT_ASSET_PATTERN,
-        LOG_TAIL_BYTES, PILOT_CONTRACT,
+        bounded_log_tail, extract_apk_from_zip, failed_job_id, glob_match, head_sha_from_git_dir,
+        is_commit_sha, is_run_id, origin_from_git_config, pick_artifact_id, pick_asset,
+        rank_artifact_ids, redact_token, release_action, resolve_repo, runs_url, watch_loop,
+        watch_target_from_args, ReleaseAction, WatchTarget, DEFAULT_ASSET_PATTERN, LOG_TAIL_BYTES,
+        PILOT_CONTRACT,
     };
     use crate::pilot::rish::{RishFuture, RishOutput, RishRunner, DEFAULT_APP_ID};
     use crate::pilot::PilotService;
@@ -1581,9 +1706,10 @@ mod tests {
             "r",
             "",
             &call,
-            Some("main"),
-            None,
-            None,
+            WatchTarget {
+                branch: Some("main".to_owned()),
+                ..WatchTarget::default()
+            },
             Duration::from_millis(5),
             Duration::from_secs(5),
         )
@@ -1610,9 +1736,7 @@ mod tests {
                 "r",
                 "",
                 &call,
-                None,
-                None,
-                None,
+                WatchTarget::default(),
                 Duration::from_millis(10),
                 Duration::from_secs(30),
             )
@@ -1622,6 +1746,78 @@ mod tests {
         assert!(service2.stop_active());
         let err = task.await.expect("task").expect_err("cancelled watch");
         assert!(err.contains("stopped"), "{err}");
+    }
+
+    const SHA_A: &str = "0123456789abcdef0123456789abcdef01234567";
+    const SHA_B: &str = "fedcba9876543210fedcba9876543210fedcba98";
+
+    #[test]
+    fn head_sha_resolves_detached_loose_and_packed_refs() {
+        let dir = tempdir().expect("tempdir");
+        let git = dir.path().join(".git");
+        std::fs::create_dir_all(git.join("refs/heads")).expect("refs");
+        std::fs::write(git.join("HEAD"), format!("{SHA_A}\n")).expect("head");
+        assert_eq!(head_sha_from_git_dir(&git).as_deref(), Some(SHA_A));
+        std::fs::write(git.join("HEAD"), "ref: refs/heads/main\n").expect("head");
+        std::fs::write(
+            git.join("packed-refs"),
+            format!("# pack-refs with: peeled\n{SHA_B} refs/heads/main\n"),
+        )
+        .expect("packed");
+        assert_eq!(head_sha_from_git_dir(&git).as_deref(), Some(SHA_B));
+        std::fs::write(git.join("refs/heads/main"), format!("{SHA_A}\n")).expect("loose");
+        assert_eq!(head_sha_from_git_dir(&git).as_deref(), Some(SHA_A));
+        assert_eq!(head_sha_from_git_dir(&dir.path().join("missing")), None);
+        assert!(is_commit_sha(SHA_A));
+        assert!(!is_commit_sha("abc1234"));
+        assert!(!is_commit_sha(&"g".repeat(40)));
+    }
+
+    #[test]
+    fn watch_target_prefers_explicit_sha_then_workspace_head() {
+        let dir = tempdir().expect("tempdir");
+        let git = dir.path().join("workspace/demo/.git");
+        std::fs::create_dir_all(&git).expect("git dir");
+        std::fs::write(git.join("HEAD"), SHA_A).expect("head");
+        let workspace = ToolWorkspace {
+            workspace: dir.path().join("workspace"),
+            root_path: "demo".to_owned(),
+            launcher: None,
+            extra_env: Vec::new(),
+        };
+        let target = watch_target_from_args(&json!({}), Some(&workspace)).expect("target");
+        assert_eq!(target.head_sha.as_deref(), Some(SHA_A));
+        let explicit = json!({ "sha": SHA_B.to_uppercase() });
+        let target = watch_target_from_args(&explicit, Some(&workspace)).expect("target");
+        assert_eq!(target.head_sha.as_deref(), Some(SHA_B));
+        // An explicit ref or run id keeps the old "newest on that ref" mode.
+        let branch = json!({ "branch_or_tag": "v1.0.0" });
+        let target = watch_target_from_args(&branch, Some(&workspace)).expect("target");
+        assert_eq!(target.head_sha, None);
+        assert_eq!(target.branch.as_deref(), Some("v1.0.0"));
+        let run = json!({ "run_id": "42" });
+        let target = watch_target_from_args(&run, Some(&workspace)).expect("target");
+        assert_eq!(target.run_id.as_deref(), Some("42"));
+        assert!(watch_target_from_args(&json!({ "sha": "abc1234" }), None).is_err());
+        assert!(watch_target_from_args(&json!({ "run_id": "x1" }), None).is_err());
+    }
+
+    #[test]
+    fn runs_url_carries_branch_and_head_sha_filters() {
+        let target = WatchTarget {
+            branch: Some("feature/x".to_owned()),
+            head_sha: Some(SHA_A.to_owned()),
+            ..WatchTarget::default()
+        };
+        assert_eq!(
+            runs_url("https://api.github.com", "o", "r", &target),
+            format!(
+                "https://api.github.com/repos/o/r/actions/runs?per_page=10\
+                 &branch=feature%2Fx&head_sha={SHA_A}"
+            )
+        );
+        assert!(!WatchTarget::default().expects_new_run());
+        assert!(target.expects_new_run());
     }
 
     #[test]

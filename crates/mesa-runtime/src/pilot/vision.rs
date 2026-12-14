@@ -39,6 +39,74 @@ pub struct Screenshot {
     pub staged_path: PathBuf,
     pub width: u32,
     pub height: u32,
+    /// Full device screen size the image was downscaled from.
+    pub screen_width: u32,
+    pub screen_height: u32,
+}
+
+impl Screenshot {
+    /// Image-to-screen mapping for this capture.
+    pub fn geometry(&self) -> ScreenGeometry {
+        ScreenGeometry {
+            screen_width: self.screen_width,
+            screen_height: self.screen_height,
+            image_width: self.width,
+            image_height: self.height,
+        }
+    }
+
+    /// One-line summary: image size, screen size, tap scale and file.
+    pub fn describe(&self) -> String {
+        format!(
+            "{}x{} JPEG of the {}x{} screen ({}) staged at {}",
+            self.width,
+            self.height,
+            self.screen_width,
+            self.screen_height,
+            self.geometry().scale_hint(),
+            self.staged_path.display()
+        )
+    }
+}
+
+/// How screenshot pixels map onto real (tap/swipe) screen pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScreenGeometry {
+    pub screen_width: u32,
+    pub screen_height: u32,
+    pub image_width: u32,
+    pub image_height: u32,
+}
+
+impl ScreenGeometry {
+    /// Map a point read off the screenshot to device pixels (rounded).
+    pub fn map_point(&self, x: i32, y: i32) -> (i32, i32) {
+        (
+            scale_axis(x, self.screen_width, self.image_width),
+            scale_axis(y, self.screen_height, self.image_height),
+        )
+    }
+
+    /// Agent-facing hint on how to tap a point seen in the image.
+    pub fn scale_hint(&self) -> String {
+        if self.screen_width == self.image_width && self.screen_height == self.image_height {
+            return "image pixels = tap pixels".to_owned();
+        }
+        let factor = f64::from(self.screen_width) / f64::from(self.image_width.max(1));
+        format!(
+            "tap pixels = image pixels x {factor:.3}, or pass from_screenshot=true \
+             to tap/swipe/long_press with image pixels"
+        )
+    }
+}
+
+/// Scale one coordinate from `image` to `screen` units, rounding to nearest.
+fn scale_axis(value: i32, screen: u32, image: u32) -> i32 {
+    if image == 0 || screen == image {
+        return value;
+    }
+    let scaled = (f64::from(value) * f64::from(screen) / f64::from(image)).round();
+    scaled.clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32
 }
 
 /// Clamp a requested width into `240..=1440`.
@@ -158,6 +226,8 @@ pub fn encode_screenshot(
         staged_path,
         width: target_width,
         height: target_height,
+        screen_width: width,
+        screen_height: height,
     })
 }
 
@@ -169,7 +239,7 @@ mod tests {
 
     use super::{
         clamp_max_width, clamp_quality, encode_screenshot, scaled_size, screencap_command,
-        screenshot_width, HIGH_RES_MAX_WIDTH, JPEG_QUALITY,
+        screenshot_width, ScreenGeometry, HIGH_RES_MAX_WIDTH, JPEG_QUALITY,
     };
 
     fn png_bytes(width: u32, height: u32) -> Vec<u8> {
@@ -200,6 +270,11 @@ mod tests {
             .expect("screenshot");
         assert_eq!(shot.mime_type, "image/jpeg");
         assert_eq!((shot.width, shot.height), (400, 200));
+        assert_eq!((shot.screen_width, shot.screen_height), (1000, 500));
+        assert_eq!(shot.geometry().map_point(200, 100), (500, 250));
+        let described = shot.describe();
+        assert!(described.contains("of the 1000x500 screen"), "{described}");
+        assert!(described.contains("x 2.500"), "{described}");
         assert!(shot.staged_path.starts_with(&screenshots));
         assert_eq!(
             shot.staged_path.extension().and_then(|ext| ext.to_str()),
@@ -210,6 +285,20 @@ mod tests {
         assert_eq!(staged.get(1).copied(), Some(0xD8));
         let decoded = STANDARD.decode(&shot.base64).expect("base64");
         assert_eq!(decoded, staged);
+    }
+
+    #[test]
+    fn geometry_maps_screenshot_points_onto_the_device_screen() {
+        let geometry = ScreenGeometry {
+            screen_width: 1280,
+            screen_height: 2800,
+            image_width: 720,
+            image_height: 1575,
+        };
+        assert_eq!(geometry.map_point(360, 1400), (640, 2489));
+        assert_eq!(geometry.map_point(0, 0), (0, 0));
+        let hint = geometry.scale_hint();
+        assert!(hint.contains("x 1.778"), "{hint}");
     }
 
     #[test]
@@ -257,6 +346,7 @@ mod tests {
         let shot = encode_screenshot(&png_bytes(320, 200), dir.path(), None, Some(95))
             .expect("screenshot at clamped quality");
         assert_eq!((shot.width, shot.height), (320, 200));
+        assert!(shot.describe().contains("image pixels = tap pixels"));
         assert!(shot.base64.len() > 16);
     }
 }

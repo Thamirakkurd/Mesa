@@ -75,10 +75,25 @@ pub const UI_DUMP_COMMAND: &str = concat!(
 
 /// Longest label kept in the compact rendered snapshot.
 const MAX_LABEL_CHARS: usize = 120;
+/// Longest label for a plain-text (non-interactive) ref: enough to identify
+/// it, never a whole chat message.
+const MAX_TEXT_LABEL_CHARS: usize = 48;
+/// Most plain-text refs kept per snapshot, so a text-heavy screen (long
+/// chats, articles) cannot blow up the token cost; controls are never capped.
+pub const MAX_TEXT_LABELS: usize = 40;
 
-/// Scan a `uiautomator dump` document into numbered interactive elements.
+/// Scan a `uiautomator dump` document into numbered elements.
+///
+/// Interactive nodes are always kept. A labelled, non-interactive node is
+/// kept too when it lies on screen: WebView / Compose UIs (Mesa's own Dioxus
+/// shell included) expose their buttons and text as plain labelled `View`s
+/// because the click handlers live in JavaScript or a parent, so dropping
+/// them left a snapshot of one `WebView` line. A label that only repeats
+/// the element it sits inside (a button's own text child) is skipped.
 pub fn parse_ui_xml(xml: &str) -> Vec<UiElement> {
     let mut elements: Vec<UiElement> = Vec::new();
+    let mut screen: Option<(i32, i32, i32, i32)> = None;
+    let mut text_labels = 0usize;
     let mut index = 0usize;
     while let Some(offset) = xml[index..].find("<node") {
         let open = index + offset;
@@ -87,13 +102,52 @@ pub fn parse_ui_xml(xml: &str) -> Vec<UiElement> {
         };
         let mut element = parse_node(&xml[open + "<node".len()..end]);
         index = end + 1;
+        if screen.is_none() && element.has_valid_bounds() {
+            screen = Some(element.bounds);
+        }
         if !element.is_interactive() {
-            continue;
+            if text_labels >= MAX_TEXT_LABELS
+                || !is_visible_label(&element, screen, elements.last())
+            {
+                continue;
+            }
+            text_labels += 1;
         }
         element.ref_id = format!("e{}", elements.len() + 1);
         elements.push(element);
     }
     elements
+}
+
+/// Whether a non-interactive node is worth a ref: it has a label, sits on
+/// screen and does not just repeat the previously kept element's label
+/// inside that element's bounds.
+fn is_visible_label(
+    element: &UiElement,
+    screen: Option<(i32, i32, i32, i32)>,
+    previous: Option<&UiElement>,
+) -> bool {
+    if element.label().is_empty() {
+        return false;
+    }
+    let Some((x, y)) = element.center() else {
+        return false;
+    };
+    if let Some((left, top, right, bottom)) = screen {
+        if x < left || x >= right || y < top || y >= bottom {
+            return false;
+        }
+    }
+    match previous {
+        Some(parent) => !(parent.label() == element.label() && contains(parent.bounds, (x, y))),
+        None => true,
+    }
+}
+
+/// Whether `bounds` contains the point.
+fn contains(bounds: (i32, i32, i32, i32), point: (i32, i32)) -> bool {
+    let (left, top, right, bottom) = bounds;
+    point.0 >= left && point.0 < right && point.1 >= top && point.1 < bottom
 }
 
 /// Render a snapshot as one compact line per element.
@@ -313,7 +367,12 @@ pub fn render_element(element: &UiElement) -> String {
     if !class.is_empty() {
         parts.push(class);
     }
-    let label = clean_inline(element.label(), MAX_LABEL_CHARS);
+    let max_chars = if element.is_interactive() {
+        MAX_LABEL_CHARS
+    } else {
+        MAX_TEXT_LABEL_CHARS
+    };
+    let label = clean_inline(element.label(), max_chars);
     if !label.is_empty() {
         parts.push(format!("\"{label}\""));
     }
@@ -329,6 +388,11 @@ pub fn render_element(element: &UiElement) -> String {
     if element.focused {
         parts.push("focused".to_owned());
     }
+    if !element.is_interactive() {
+        // A plain label: tapping its center still reaches whatever handles
+        // clicks there (WebView/Compose), but it is not itself clickable.
+        parts.push("text".to_owned());
+    }
     parts.join(" ")
 }
 
@@ -336,7 +400,7 @@ pub fn render_element(element: &UiElement) -> String {
 mod tests {
     use super::{
         decode_entities, find_element, parse_bounds, parse_ui_xml, render_element, render_snapshot,
-        UiElement, UI_DUMP_COMMAND,
+        UiElement, MAX_TEXT_LABELS, UI_DUMP_COMMAND,
     };
 
     const DUMP: &str = r#"<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>
@@ -352,7 +416,7 @@ mod tests {
     #[test]
     fn parses_numbered_interactive_elements_and_entities() {
         let elements = parse_ui_xml(DUMP);
-        assert_eq!(elements.len(), 3);
+        assert_eq!(elements.len(), 4);
         assert_eq!(elements[0].ref_id, "e1");
         assert_eq!(elements[0].text, "Sign in & sync");
         assert_eq!(elements[0].content_desc, "Sign in button");
@@ -368,9 +432,13 @@ mod tests {
         assert!(elements[1].focused);
         assert!(elements[1].long_clickable);
 
-        // A labelled TextView without an actionable state is not a target.
         assert_eq!(elements[2].ref_id, "e3");
         assert_eq!(elements[2].text, "Zero");
+
+        // A labelled on-screen TextView is kept as a plain-text ref.
+        assert_eq!(elements[3].ref_id, "e4");
+        assert_eq!(elements[3].text, "Label only");
+        assert!(!elements[3].is_interactive());
     }
 
     #[test]
@@ -411,13 +479,15 @@ mod tests {
         let elements = parse_ui_xml(DUMP);
         let rendered = render_snapshot(&elements);
         let lines: Vec<&str> = rendered.lines().collect();
-        assert_eq!(lines.len(), 3);
+        assert_eq!(lines.len(), 4);
         assert!(lines[0].starts_with("[e1] Button \"Sign in & sync\""));
         assert!(lines[0].contains("(540,360)"), "{}", lines[0]);
         assert!(!lines[0].contains("bounds="), "{}", lines[0]);
         assert!(lines[1].contains("checked"));
         assert!(lines[1].contains("focused"));
         assert!(lines[2].contains("\"Zero\""));
+        assert!(!lines[2].ends_with(" text"), "{}", lines[2]);
+        assert_eq!(lines[3], "[e4] TextView \"Label only\" (150,730) text");
         assert!(!rendered.contains("FrameLayout"));
         assert_eq!(
             UI_DUMP_COMMAND,
@@ -475,6 +545,57 @@ mod tests {
         assert!(lines[0].starts_with("[e1] Button \"Export\""));
         assert!(lines[1].contains("\"Title\""), "{rendered}");
         assert!(!rendered.contains("FrameLayout"));
+    }
+
+    #[test]
+    fn webview_labels_are_kept_on_screen_and_not_duplicated() {
+        let xml = r#"<hierarchy rotation="0">
+  <node text="" class="android.widget.FrameLayout" clickable="false" enabled="true" bounds="[0,0][1280,2800]">
+    <node text="" class="android.webkit.WebView" clickable="true" focusable="true" enabled="true" bounds="[0,0][1280,2800]">
+      <node text="Chat" class="android.view.View" clickable="false" enabled="true" bounds="[0,2600][320,2800]" />
+      <node text="Send" class="android.widget.Button" clickable="true" enabled="true" bounds="[1100,2400][1260,2500]">
+        <node text="Send" class="android.widget.TextView" clickable="false" enabled="true" bounds="[1120,2420][1240,2480]" />
+      </node>
+      <node text="Scrolled away" class="android.view.View" clickable="false" enabled="true" bounds="[0,-400][1280,-200]" />
+      <node text="" class="android.view.View" clickable="false" enabled="true" bounds="[0,100][1280,200]" />
+    </node>
+  </node>
+</hierarchy>"#;
+        let elements = parse_ui_xml(xml);
+        let labels: Vec<&str> = elements.iter().map(UiElement::label).collect();
+        assert_eq!(labels, vec!["", "Chat", "Send"]);
+        assert_eq!(elements[1].ref_id, "e2");
+        assert_eq!(elements[1].center(), Some((160, 2700)));
+        assert_eq!(
+            find_element(&elements, "chat").map(|el| el.ref_id.as_str()),
+            Some("e2")
+        );
+    }
+
+    #[test]
+    fn text_refs_are_capped_and_clipped_but_controls_are_not() {
+        let mut xml = String::from(
+            "<hierarchy><node class=\"android.widget.FrameLayout\" bounds=\"[0,0][1000,2000]\">",
+        );
+        for row in 0..60 {
+            let top = row * 30;
+            xml.push_str(&format!(
+                "<node text=\"{} line {row}\" class=\"android.view.View\" \
+                 bounds=\"[0,{top}][900,{}]\"/>",
+                "word ".repeat(30),
+                top + 20
+            ));
+        }
+        xml.push_str(
+            "<node text=\"Send\" class=\"android.widget.Button\" clickable=\"true\" \
+             enabled=\"true\" bounds=\"[900,1900][1000,2000]\"/></node></hierarchy>",
+        );
+        let elements = parse_ui_xml(&xml);
+        let texts = elements.iter().filter(|el| !el.is_interactive()).count();
+        assert_eq!(texts, MAX_TEXT_LABELS);
+        assert_eq!(elements.last().map(UiElement::label), Some("Send"));
+        let line = render_element(&elements[0]);
+        assert!(line.len() < 100, "{line}");
     }
 
     #[test]

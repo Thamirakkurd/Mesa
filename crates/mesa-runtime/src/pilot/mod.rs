@@ -34,6 +34,7 @@ use tokio_util::sync::CancellationToken;
 use self::framing::PilotError;
 use self::rish::{HostRishRunner, RishOutput, RishRunner};
 use self::ui_tree::UiElement;
+use self::vision::ScreenGeometry;
 
 pub use self::rish::{CAPTURE_TIMEOUT, INSTALL_TIMEOUT};
 pub use self::status::{leaves_mesa, step_label, PilotStatusUpdate};
@@ -111,6 +112,9 @@ pub struct PilotService {
     warm_failed_at: Mutex<Option<Instant>>,
     /// Latest parsed `ui_snapshot`, used to resolve `tap(ref_id)`.
     snapshot: Mutex<Option<Vec<UiElement>>>,
+    /// Image→screen mapping of the latest `screenshot`, used to resolve
+    /// `from_screenshot` coordinates.
+    screen_geometry: Mutex<Option<ScreenGeometry>>,
     status: Mutex<ShizukuStatus>,
     /// Vault GitHub token mirrored here for the closed-loop CI tools.
     ///
@@ -238,6 +242,7 @@ impl PilotService {
             warmed_uid: AtomicU32::new(0),
             warm_failed_at: Mutex::new(None),
             snapshot: Mutex::new(None),
+            screen_geometry: Mutex::new(None),
             status: Mutex::new(status),
             github_token: Mutex::new(String::new()),
             http: crate::update::build_update_client(),
@@ -461,6 +466,22 @@ impl PilotService {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
+    }
+
+    /// Remember the latest screenshot's image→screen mapping.
+    pub fn remember_screen_geometry(&self, geometry: ScreenGeometry) {
+        *self
+            .screen_geometry
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(geometry);
+    }
+
+    /// Image→screen mapping of the latest screenshot, if any was taken.
+    pub fn screen_geometry(&self) -> Option<ScreenGeometry> {
+        *self
+            .screen_geometry
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Install the live-progress sink (the session forwards each update to

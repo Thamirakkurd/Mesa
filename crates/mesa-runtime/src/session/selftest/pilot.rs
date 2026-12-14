@@ -170,9 +170,9 @@ pub(super) async fn pilot_ui_snapshot(
             let elements = ui_tree::parse_ui_xml(&xml);
             if !elements.is_empty() {
                 service.cache_snapshot(elements.clone());
-                StepOutcome::Pass(format!("{} interactive elements", elements.len()))
+                StepOutcome::Pass(format!("{} elements", elements.len()))
             } else if xml.contains("<hierarchy") {
-                StepOutcome::Pass("hierarchy dumped (0 interactive elements)".to_owned())
+                StepOutcome::Pass("hierarchy dumped (0 elements)".to_owned())
             } else {
                 StepOutcome::Fail(format!(
                     "ui dump returned no hierarchy (exit {}): {}",

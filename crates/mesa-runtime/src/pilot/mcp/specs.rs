@@ -130,13 +130,17 @@ pub(super) fn vision_tool_specs() -> Vec<ToolSpec> {
     vec![
         tool(
             "ui_snapshot",
-            "Dump the current window hierarchy and return numbered interactive elements [e1], [e2], ...",
+            "Dump the current window hierarchy as numbered elements [e1], [e2], ... with \
+             center coordinates: clickable controls plus visible text labels (marked \
+             'text'; WebView/Compose UIs expose their controls this way). tap(ref_id) \
+             hits the center.",
             json!({}),
             &[],
         ),
         tool(
             "screenshot",
-            "Capture the screen as a compact JPEG (base64 image plus staged file path).",
+            "Capture the screen as a compact JPEG (base64 image plus staged file path). \
+             The result states the real screen size and the image-to-tap scale.",
             json!({
                 "max_width": {
                     "type": "integer",
@@ -202,27 +206,73 @@ pub(super) fn vision_tool_specs() -> Vec<ToolSpec> {
     ]
 }
 
+/// Optional act+verify properties shared by every input tool.
+fn with_screenshot_after(mut properties: Value) -> Value {
+    properties["screenshot_after"] = json!({
+        "type": "boolean",
+        "description": "Wait settle_ms after the action, then return a screenshot \
+                        (saves a separate screenshot call).",
+    });
+    properties["settle_ms"] = json!({
+        "type": "integer",
+        "minimum": 0,
+        "maximum": MAX_SETTLE_MS,
+        "description": "Delay before screenshot_after captures (default 800).",
+    });
+    properties
+}
+
+/// Shared `from_screenshot` flag for coordinate-taking tools.
+fn from_screenshot_property() -> Value {
+    json!({
+        "type": "boolean",
+        "description": "Coordinates are pixels of the latest screenshot image; Mesa \
+                        scales them to device pixels.",
+    })
+}
+
+/// Shared ref/x/y target for `tap` and `long_press`.
+fn point_target_properties() -> Value {
+    json!({
+        "ref_id": {
+            "type": "string",
+            "description": "Element reference from the latest ui_snapshot, for example e3.",
+        },
+        "x": {"type": "integer", "description": "X in device pixels (see from_screenshot)."},
+        "y": {"type": "integer", "description": "Y in device pixels (see from_screenshot)."},
+        "from_screenshot": from_screenshot_property(),
+        "display_id": display_id_property(),
+    })
+}
+
 /// Control (input) tools.
 pub(super) fn input_tool_specs() -> Vec<ToolSpec> {
+    let mut long_press = point_target_properties();
+    long_press["duration_ms"] = json!({
+        "type": "integer",
+        "minimum": 300,
+        "maximum": 5000,
+        "description": "Hold time in milliseconds (default 700).",
+    });
     vec![
         tool(
             "tap",
-            "Tap by snapshot ref_id (center of its bounds) or by explicit x/y coordinates.",
-            json!({
-                "ref_id": {
-                    "type": "string",
-                    "description": "Element reference from the latest ui_snapshot, for example e3.",
-                },
-                "x": {"type": "integer", "description": "X coordinate in display pixels."},
-                "y": {"type": "integer", "description": "Y coordinate in display pixels."},
-                "display_id": display_id_property(),
-            }),
+            "Tap by snapshot ref_id (center of its bounds) or by x/y. ui_snapshot refs are \
+             most reliable; x/y read off a screenshot need from_screenshot=true.",
+            with_screenshot_after(point_target_properties()),
+            &[],
+        ),
+        tool(
+            "long_press",
+            "Long-press (touch and hold) by snapshot ref_id or x/y, e.g. for context \
+             menus, drag handles or selection.",
+            with_screenshot_after(long_press),
             &[],
         ),
         tool(
             "swipe",
-            "Swipe between two points on the screen.",
-            json!({
+            "Swipe between two points on the screen (scrolls, drawers, dismissals).",
+            with_screenshot_after(json!({
                 "x1": {"type": "integer"},
                 "y1": {"type": "integer"},
                 "x2": {"type": "integer"},
@@ -233,30 +283,31 @@ pub(super) fn input_tool_specs() -> Vec<ToolSpec> {
                     "maximum": 10000,
                     "description": "Gesture duration in milliseconds.",
                 },
+                "from_screenshot": from_screenshot_property(),
                 "display_id": display_id_property(),
-            }),
+            })),
             &["x1", "y1", "x2", "y2"],
         ),
         tool(
             "type_text",
             "Type text; optionally focuses a ref_id first. Unicode/Arabic/Kurdish uses clipboard + PASTE.",
-            json!({
+            with_screenshot_after(json!({
                 "text": {"type": "string", "description": "Exact text to enter."},
                 "ref_id": {
                     "type": "string",
                     "description": "Optional input field reference from ui_snapshot.",
                 },
                 "display_id": display_id_property(),
-            }),
+            })),
             &["text"],
         ),
         tool(
             "press_key",
             "Press one Android key: BACK, HOME, ENTER, TAB, DEL, ESCAPE, RECENT or a DPAD key.",
-            json!({
+            with_screenshot_after(json!({
                 "key": {"type": "string", "description": input::ACCEPTED_KEYS},
                 "display_id": display_id_property(),
-            }),
+            })),
             &["key"],
         ),
     ]

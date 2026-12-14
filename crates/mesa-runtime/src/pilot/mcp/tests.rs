@@ -100,7 +100,7 @@ async fn response(server: &PilotServer, request: &str) -> Value {
 }
 
 #[tokio::test]
-async fn initialize_and_tools_list_expose_the_nineteen_tools() {
+async fn initialize_and_tools_list_expose_the_twenty_tools() {
     let (_dir, _service, server, _runner) = server();
     let init = response(
         &server,
@@ -119,8 +119,8 @@ async fn initialize_and_tools_list_expose_the_nineteen_tools() {
 
     let listed = response(&server, r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#).await;
     let tools = listed["result"]["tools"].as_array().expect("tools");
-    assert_eq!(tools.len(), 19);
-    assert_eq!(builtin_tool_specs().len(), 19);
+    assert_eq!(tools.len(), 20);
+    assert_eq!(builtin_tool_specs().len(), 20);
     let names: Vec<&str> = tools
         .iter()
         .filter_map(|tool| tool["name"].as_str())
@@ -136,6 +136,7 @@ async fn initialize_and_tools_list_expose_the_nineteen_tools() {
         "screenshot",
         "capture_burst",
         "tap",
+        "long_press",
         "swipe",
         "type_text",
         "press_key",

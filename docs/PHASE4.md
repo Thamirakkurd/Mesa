@@ -30,7 +30,7 @@ and raising the API tool-loop default cap from 15 to **40**
    a bounded `ui_snapshot` for animated apps, a priority `return_to_mesa`,
    the FGS/WakeLock keep-alive during runs, `uninstall_app` +
    signature-mismatch replace behind the `mesa_core::pilot_safety`
-   protected-package blocklist (19 tools total), and a zero-token
+   protected-package blocklist (19 tools total; `long_press` later made it 20), and a zero-token
    **Test Background Pilot** self-test in Settings.
 3. **Quota efficiency** — deterministic prompt prefixes with up to 4
    ephemeral `cache_control` breakpoints, 720px/JPEG-72 screenshots,

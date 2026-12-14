@@ -44,7 +44,7 @@ pub(super) fn optional_bool(args: &Value, key: &str) -> Option<bool> {
 }
 
 impl PilotServer {
-    /// Server exposing the nineteen built-in tools.
+    /// Server exposing the twenty built-in tools.
     pub fn new(service: Arc<PilotService>) -> Self {
         Self {
             service,
@@ -628,17 +628,18 @@ impl PilotServer {
                 if elements.is_empty() {
                     let detail = apps::bounded_log(output.combined().trim(), 4000);
                     return Ok(ToolOutcome::text(format!(
-                        "no interactive elements (exit {})\n{detail}",
+                        "no elements (exit {})\n{detail}",
                         output.code
                     )));
                 }
                 let rendered = ui_tree::render_snapshot(&elements);
-                self.service.cache_snapshot(elements.clone());
+                let interactive = elements.iter().filter(|el| el.is_interactive()).count();
                 let text = format!(
-                    "{} interactive elements\n{}",
+                    "{} elements ({interactive} interactive; 'text' = visible label)\n{}",
                     elements.len(),
                     apps::bounded_log(&rendered, MAX_SNAPSHOT_BYTES)
                 );
+                self.service.cache_snapshot(elements);
                 Ok(ToolOutcome::text(text))
             }
             "screenshot" => {
@@ -660,12 +661,8 @@ impl PilotServer {
                 .await;
                 self.service.end_capture();
                 let shot = shot?;
-                let text = format!(
-                    "{}x{} JPEG staged at {}",
-                    shot.width,
-                    shot.height,
-                    shot.staged_path.display()
-                );
+                self.service.remember_screen_geometry(shot.geometry());
+                let text = shot.describe();
                 Ok(ToolOutcome::image(shot.mime_type, shot.base64, text))
             }
             "capture_burst" => {
@@ -686,7 +683,7 @@ impl PilotServer {
         }
     }
 
-    /// Input tools.
+    /// Input tools, with optional act+verify `screenshot_after`.
     pub(super) async fn call_input_tool(
         &self,
         name: &str,
@@ -695,10 +692,12 @@ impl PilotServer {
     ) -> Result<ToolOutcome, String> {
         let display_id = optional_u32(args, "display_id");
         let commands = self.input_commands(name, args, display_id)?;
+        let shot_after = optional_bool(args, "screenshot_after").unwrap_or(false);
         // Positional input must never land on the overlay pill (its Stop /
         // Mesa buttons sit over app toolbars): hide it for the injection and
-        // restore it on drop, exactly like a capture.
-        let _guard = if name == "press_key" {
+        // restore it on drop, exactly like a capture. A follow-up screenshot
+        // needs it hidden as well.
+        let _guard = if name == "press_key" && !shot_after {
             None
         } else {
             self.service.begin_capture().await;
@@ -709,7 +708,53 @@ impl PilotServer {
             let result = self.service.run(call, &command).await?;
             output.push(describe(&command, &result));
         }
-        Ok(ToolOutcome::text(output.join("\n")))
+        let text = output.join("\n");
+        if !shot_after {
+            return Ok(ToolOutcome::text(text));
+        }
+        let settle_ms = optional_u32(args, "settle_ms")
+            .unwrap_or(DEFAULT_SETTLE_MS)
+            .min(MAX_SETTLE_MS);
+        tokio::select! {
+            biased;
+            _ = call.token.cancelled() => return Err(rish::CANCELLED.to_owned()),
+            _ = tokio::time::sleep(Duration::from_millis(u64::from(settle_ms))) => {}
+        }
+        let width = Some(vision::screenshot_width(None, false));
+        let capture = vision::capture_screenshot(&self.service, call, display_id, width, None);
+        let shot = capture.await?;
+        self.service.remember_screen_geometry(shot.geometry());
+        let text = format!("{text}\nafter {settle_ms} ms: {}", shot.describe());
+        Ok(ToolOutcome::image(shot.mime_type, shot.base64, text))
+    }
+
+    /// Resolve a `ref_id` or `x`/`y` target to device pixels; explicit
+    /// coordinates are scaled from the latest screenshot when
+    /// `from_screenshot` is set.
+    pub(super) fn target_point(&self, args: &Value) -> Result<(i32, i32), String> {
+        let ref_id = optional_str(args, "ref_id");
+        let elements = self.service.cached_snapshot().unwrap_or_default();
+        let (x, y) = input::resolve_tap(
+            ref_id.as_deref(),
+            optional_i32(args, "x"),
+            optional_i32(args, "y"),
+            &elements,
+        )?;
+        if ref_id.is_some() {
+            return Ok((x, y));
+        }
+        self.screen_point(args, x, y)
+    }
+
+    /// Map one explicit point through `from_screenshot` scaling.
+    pub(super) fn screen_point(&self, args: &Value, x: i32, y: i32) -> Result<(i32, i32), String> {
+        if !optional_bool(args, "from_screenshot").unwrap_or(false) {
+            return Ok((x, y));
+        }
+        let Some(geometry) = self.service.screen_geometry() else {
+            return Err("from_screenshot needs a screenshot first (none taken yet)".to_owned());
+        };
+        Ok(geometry.map_point(x, y))
     }
 
     /// Validate one input tool and build its host command sequence.
@@ -721,20 +766,21 @@ impl PilotServer {
     ) -> Result<Vec<String>, String> {
         match name {
             "tap" => {
-                let elements = self.service.cached_snapshot().unwrap_or_default();
-                let (x, y) = input::resolve_tap(
-                    optional_str(args, "ref_id").as_deref(),
-                    optional_i32(args, "x"),
-                    optional_i32(args, "y"),
-                    &elements,
-                )?;
+                let (x, y) = self.target_point(args)?;
                 Ok(vec![input::tap_command(x, y, display_id)])
+            }
+            "long_press" => {
+                let (x, y) = self.target_point(args)?;
+                let duration = optional_u32(args, "duration_ms");
+                Ok(vec![input::long_press_command(x, y, duration, display_id)])
             }
             "swipe" => {
                 let x1 = required_i32(args, "x1")?;
                 let y1 = required_i32(args, "y1")?;
                 let x2 = required_i32(args, "x2")?;
                 let y2 = required_i32(args, "y2")?;
+                let (x1, y1) = self.screen_point(args, x1, y1)?;
+                let (x2, y2) = self.screen_point(args, x2, y2)?;
                 let command = input::swipe_command(
                     x1,
                     y1,

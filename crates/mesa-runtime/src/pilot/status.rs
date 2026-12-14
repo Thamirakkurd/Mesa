@@ -99,7 +99,7 @@ fn package_arg(args: &Value) -> Option<&str> {
 /// only counts when its package is not Mesa itself; `install_apk` counts
 /// unless an explicit `package` argument names Mesa (installing a third
 /// party, or an unknown package, must land the user back in Mesa);
-/// `tap`/`swipe`/`press_key` act on whatever app is foreground — in
+/// `tap`/`long_press`/`swipe`/`press_key` act on whatever app is foreground — in
 /// practice the app the agent is driving — so they always count. The
 /// resulting auto-return is a harmless reorder-to-front when Mesa never
 /// actually left.
@@ -107,7 +107,7 @@ pub fn leaves_mesa(tool: &str, args: &Value, app_id: &str) -> bool {
     match tool {
         "launch_app" => package_arg(args).is_some_and(|package| package != app_id.trim()),
         "install_apk" => package_arg(args).is_none_or(|package| package != app_id.trim()),
-        "tap" | "swipe" | "press_key" => true,
+        "tap" | "long_press" | "swipe" | "press_key" => true,
         _ => false,
     }
 }
@@ -140,6 +140,7 @@ pub fn step_label(tool: &str, args: &Value) -> String {
             _ => "Pilot: Capturing burst".to_owned(),
         },
         "tap" => "Pilot: Tapping".to_owned(),
+        "long_press" => "Pilot: Long-pressing".to_owned(),
         "swipe" => "Pilot: Swiping".to_owned(),
         "type_text" => "Pilot: Typing text".to_owned(),
         "press_key" => match args.get("key").and_then(Value::as_str) {
@@ -319,6 +320,7 @@ mod tests {
         // Gestures act on the foreground app, whatever it is.
         assert!(leaves_mesa("tap", &json!({"ref_id": "e1"}), app_id));
         assert!(leaves_mesa("swipe", &json!({}), app_id));
+        assert!(leaves_mesa("long_press", &json!({"x": 1, "y": 2}), app_id));
         assert!(leaves_mesa("press_key", &json!({"key": "HOME"}), app_id));
         // Read-only inspection never moves the user.
         for tool in [

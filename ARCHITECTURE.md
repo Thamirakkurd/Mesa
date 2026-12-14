@@ -587,11 +587,23 @@ text is historical.
   upload with its `stat` size check. This socket lives only for the
   duration of one on-device pilot install: the app UI transport remains
   `WebMessagePort`-only and no fallback UI transport is introduced.
-- Tool list (19): `install_apk`, `launch_app`, `force_stop`, `uninstall_app`,
+- Tool list (20): `install_apk`, `launch_app`, `force_stop`, `uninstall_app`,
   `list_packages`, `watch_logs`, `ui_snapshot`, `screenshot`, `capture_burst`,
-  `tap`, `swipe`, `type_text`, `press_key`, `get_current_activity`,
+  `tap`, `long_press`, `swipe`, `type_text`, `press_key`, `get_current_activity`,
   `wait_for_ui`, `return_to_mesa`, `ci_trigger_or_watch`, `ci_create_release`,
-  `ci_download_and_install_apk`. `capture_burst` records via `screenrecord`
+  `ci_download_and_install_apk`. `ui_snapshot` / `wait_for_ui` keep on-screen
+  labelled non-clickable nodes (rendered with a trailing `text` flag; a
+  child that only repeats its parent's label is skipped) so WebView and
+  Compose UIs — Mesa's own Dioxus shell included — expose real refs instead
+  of a single `WebView` line. `screenshot` reports the device screen size
+  and image→tap scale and remembers it, so `tap` / `long_press` / `swipe`
+  accept `from_screenshot=true` image coordinates; every input tool takes
+  an optional `screenshot_after` (+ `settle_ms`, default 800) act+verify
+  capture. `ci_trigger_or_watch` filters runs by commit (`sha`, defaulting
+  to the active project's `HEAD` when no ref/run is given) and waits up to
+  3 minutes for that run to appear instead of reporting an older run; the
+  failed-job log fetch uses the API media type (an `Accept: text/plain`
+  request is rejected with HTTP 415). `capture_burst` records via `screenrecord`
   (SIGINT stop, never SIGKILL; timed-`screencap` fallback) at
   `0.5..=4.0` fps for `0.5..=6.0`s, optionally firing a `trigger_action`
   ~150 ms in, deduplicates near-identical frames in Rust, and stitches

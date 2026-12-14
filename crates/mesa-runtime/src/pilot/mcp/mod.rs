@@ -50,6 +50,10 @@ const DEFAULT_WAIT_TIMEOUT_SEC: u32 = 10;
 const WAIT_POLL_INTERVAL: Duration = Duration::from_millis(700);
 /// Host-side bound for one `ui_snapshot` dump (device `timeout 6` inside).
 const UI_SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(10);
+/// Default settle delay before an input tool's `screenshot_after` capture.
+const DEFAULT_SETTLE_MS: u32 = 800;
+/// Longest accepted `settle_ms`.
+const MAX_SETTLE_MS: u32 = 5_000;
 
 /// One MCP tool contract.
 #[derive(Debug, Clone, PartialEq, Eq)]
