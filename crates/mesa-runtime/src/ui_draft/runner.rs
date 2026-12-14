@@ -708,13 +708,16 @@ pub(crate) fn detect_draft_package(draft_dir: &Path) -> Option<String> {
             if let Some((key, value)) = code.split_once('=') {
                 let key = key.trim();
                 let quoted = extract_quoted(value);
+                let literal = quoted
+                    .as_deref()
+                    .filter(|id| !id.contains('+') && !id.contains('$'));
                 if key == "applicationId" {
-                    if let Some(id) = quoted.filter(|id| !id.contains('+') && !id.contains('$')) {
+                    if let Some(id) = literal {
                         return Some(format!("{id}.mesadraft"));
                     }
                 }
                 if namespace_fallback.is_none() && key == "namespace" {
-                    if let Some(id) = quoted.filter(|id| !id.contains('+') && !id.contains('$')) {
+                    if let Some(id) = literal {
                         namespace_fallback = Some(format!("{id}.mesadraft"));
                     }
                 }
@@ -803,4 +806,43 @@ fn send_notice(tx: &mpsc::UnboundedSender<AuxEvent>, ok: bool, text: String) {
         ok,
         text,
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::detect_draft_package;
+
+    #[test]
+    fn draft_package_ignores_comments_suffixes_and_concatenation() {
+        let dir = std::env::temp_dir().join(format!("mesa-pkg-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("app")).unwrap();
+        std::fs::write(
+            dir.join("app/build.gradle.kts"),
+            r#"
+android {
+    // applicationId = "com.commented.out"
+    /* applicationId = "com.block.out" */
+    applicationIdSuffix = ".debug"
+    applicationId = base + ".suffix"
+    namespace = "com.example.real"
+}
+"#,
+        )
+        .unwrap();
+        assert_eq!(
+            detect_draft_package(&dir).as_deref(),
+            Some("com.example.real.mesadraft")
+        );
+        std::fs::write(
+            dir.join("app/build.gradle.kts"),
+            "android {\n    applicationId = \"com.example.app\"\n}\n",
+        )
+        .unwrap();
+        assert_eq!(
+            detect_draft_package(&dir).as_deref(),
+            Some("com.example.app.mesadraft")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
