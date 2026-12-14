@@ -208,10 +208,13 @@ impl ClaudeParser {
         };
         let mut out = Vec::new();
         for block in blocks {
-            match block.get("type").and_then(Value::as_str).unwrap_or_default() {
+            match block
+                .get("type")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+            {
                 "thinking" if !self.streamed_thinking => {
-                    if let Some(text) =
-                        string(block, "thinking").or_else(|| string(block, "text"))
+                    if let Some(text) = string(block, "thinking").or_else(|| string(block, "text"))
                     {
                         out.push(HarnessEvent::Thinking(text));
                     }
@@ -397,8 +400,10 @@ impl AgyParser {
         out: &mut Vec<HarnessEvent>,
     ) {
         let (name, arguments) = agy_tool_parts(step, fallback);
-        let id = step_index
-            .map_or_else(|| format!("agy-step-{name}"), |idx| format!("agy-step-{idx}"));
+        let id = step_index.map_or_else(
+            || format!("agy-step-{name}"),
+            |idx| format!("agy-step-{idx}"),
+        );
         let err = string(step, "error_message");
         if err.is_some() || state.eq_ignore_ascii_case("ERROR") {
             let msg = err.unwrap_or_else(|| "Tool failed".to_owned());

@@ -183,10 +183,7 @@ fn replace_database(
 
 /// Perform the file swap while no connection holds `db_path` open. The flag on
 /// failure says whether `db_path` was replaced and must be rolled back.
-fn replace_offline(
-    db_path: &Path,
-    staging_db: &Path,
-) -> Result<SqliteStore, (StoreError, bool)> {
+fn replace_offline(db_path: &Path, staging_db: &Path) -> Result<SqliteStore, (StoreError, bool)> {
     remove_sidecars(db_path).map_err(|err| (err, false))?;
     io_error(std::fs::rename(staging_db, db_path)).map_err(|err| (err, false))?;
     SqliteStore::open(db_path).map_err(|err| (err, true))

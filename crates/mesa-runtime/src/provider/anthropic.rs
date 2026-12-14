@@ -137,7 +137,10 @@ fn flatten_tool_results_text(results: &[super::ToolResultData]) -> String {
         .iter()
         .map(|result| {
             let status = if result.is_error { "error" } else { "ok" };
-            format!("[tool_result {} ({status}): {}]", result.name, result.content)
+            format!(
+                "[tool_result {} ({status}): {}]",
+                result.name, result.content
+            )
         })
         .collect::<Vec<_>>()
         .join("\n")

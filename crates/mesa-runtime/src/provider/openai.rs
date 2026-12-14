@@ -231,9 +231,7 @@ impl OpenAiParser {
                 let hold = partial_tag_suffix(&self.think_buf, CLOSE_TAG);
                 let emit_len = self.think_buf.len() - hold;
                 if emit_len > 0 {
-                    out.push(StreamEvent::Thinking(
-                        self.think_buf[..emit_len].to_owned(),
-                    ));
+                    out.push(StreamEvent::Thinking(self.think_buf[..emit_len].to_owned()));
                     self.think_buf.drain(..emit_len);
                 }
                 break;

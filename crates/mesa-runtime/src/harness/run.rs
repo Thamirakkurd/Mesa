@@ -1310,7 +1310,10 @@ mod tests {
         state = next_terminal(state, &HarnessEvent::Done);
         assert_eq!(state, LineTerminal::Error);
         assert_eq!(
-            next_terminal(LineTerminal::None, &HarnessEvent::AuthRequired("401".to_owned())),
+            next_terminal(
+                LineTerminal::None,
+                &HarnessEvent::AuthRequired("401".to_owned())
+            ),
             LineTerminal::Error
         );
     }

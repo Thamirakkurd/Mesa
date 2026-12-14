@@ -256,7 +256,11 @@ async fn stream(
         iteration += 1;
         compact_history(&mut current.turns, &current.quota);
         let prefix = separator_for(if after_tool_iteration { 2 } else { 1 }, prior_text_emitted);
-        let thinking_prefix = if iteration >= 2 && prior_thinking_emitted { "\n\n" } else { "" };
+        let thinking_prefix = if iteration >= 2 && prior_thinking_emitted {
+            "\n\n"
+        } else {
+            ""
+        };
         let collected = match stream_turn(
             message_id,
             &current,
@@ -424,8 +428,7 @@ async fn run_tool_step(
         message_id: message_id.to_owned(),
         kind: GenEventKind::IterationText(collected.text.clone()),
     });
-    let results =
-        execute_tool_calls(calls, set, tool_workspace, pilot, token, &mut on_delta).await;
+    let results = execute_tool_calls(calls, set, tool_workspace, pilot, token, &mut on_delta).await;
     guard.record(calls, &results);
     append_tool_turns(
         turns,
