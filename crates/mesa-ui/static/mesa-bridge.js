@@ -89,6 +89,7 @@
     perf.commitAt = 0;
     perf.lastRaf = 0;
     perf.armed = true;
+    demandSampling();
   }
 
   function perfTake(kind) {
@@ -155,6 +156,7 @@
     state.appearance = next;
     document.documentElement.dataset.theme = resolvedTheme(next);
     document.documentElement.dataset.appearance = next;
+    refreshTermTheme();
   }
 
   function setAppearance(mode) {
@@ -202,7 +204,7 @@
     codeSwipe.pre = null;
     if (!event.touches || event.touches.length !== 1) return;
     var target = event.target && event.target.closest
-      ? event.target.closest('pre') : null;
+      ? event.target.closest('pre, .table-wrap, .code-view') : null;
     if (!target) return;
     codeSwipe.pre = target;
     codeSwipe.x = event.touches[0].clientX;
@@ -220,7 +222,7 @@
     if ((dx < 0 && pre.scrollLeft >= max - 1) ||
         (dx > 0 && pre.scrollLeft <= 0)) return;
     event.stopPropagation();
-  }, { capture: true, passive: false });
+  }, { capture: true, passive: true });
 
   function clearCodeSwipe() { codeSwipe.pre = null; }
   document.addEventListener('touchend', clearCodeSwipe,
@@ -256,6 +258,8 @@
     }
     var dv = new DataView(data);
     var epoch = Number(dv.getBigUint64(1, true));
+    // Never roll the epoch backwards: older frames are dropped, a fresh
+    // higher epoch is accepted below.
     if (epoch < state.epoch) {
       state.droppedStale += 1;
       return;
@@ -306,9 +310,18 @@
   }
 
   function writeTerm(streamId, bytes, epochAtWrite) {
-    state.term.write(bytes, function () {
+    var acked = false;
+    function ack() {
+      if (acked) return;
+      acked = true;
       sendAck(streamId, bytes.length, epochAtWrite);
-    });
+    }
+    state.term.write(bytes, ack);
+    // While backgrounded xterm's render-paced write callback can be delayed
+    // for a long time; return credit now so the daemon is never starved.
+    if (document.hidden) {
+      ack();
+    }
   }
 
   function flushPtyQueue() {
@@ -332,7 +345,25 @@
     dv.setBigUint64(9, BigInt(state.seq++), true);
     dv.setUint32(17, streamId >>> 0, true);
     dv.setUint32(21, byteCount >>> 0, true);
-    state.port.postMessage(buf);
+    postSafe(buf);
+  }
+
+  // A closed or replaced port throws on postMessage; never let that escape
+  // into the xterm write callback or the Rust sender.
+  function postSafe(buffer) {
+    var port = state.port;
+    if (!port) {
+      return false;
+    }
+    try {
+      port.postMessage(buffer);
+      return true;
+    } catch (ignored) {
+      if (state.port === port) {
+        state.port = null;
+      }
+      return false;
+    }
   }
 
   /* The Uint8Array points into WASM memory; copy before transferring. */
@@ -340,7 +371,7 @@
     if (!state.port) {
       return;
     }
-    state.port.postMessage(u8.slice().buffer);
+    postSafe(u8.slice().buffer);
   }
 
   function registerControl(callback) {
@@ -585,10 +616,19 @@
       drag = null;
       if (!cancelled && (dy > 120 || (dy > 40 && speed > 0.6))) {
         var close = sheet.querySelector('.sheet-close');
-        if (close) { close.click(); return; }
+        if (close) {
+          // On sub-pages .sheet-close is a Back button and the sheet stays
+          // mounted: always put it back, or it is left stuck off-screen.
+          sheet.style.transition = 'transform 0.18s ease-out';
+          sheet.style.transform = '';
+          window.setTimeout(function () { sheet.style.transition = ''; }, 220);
+          close.click();
+          return;
+        }
       }
       sheet.style.transition = 'transform 0.18s ease-out';
       sheet.style.transform = '';
+      window.setTimeout(function () { sheet.style.transition = ''; }, 220);
     }
     document.addEventListener('pointerup', function (event) { finish(event, false); });
     document.addEventListener('pointercancel', function (event) { finish(event, true); });
@@ -611,6 +651,10 @@
     if (state.pinned[id] === undefined) state.pinned[id] = true;
     if (!el.dataset.mesaScrollTracked) {
       el.dataset.mesaScrollTracked = '1';
+      // A freshly mounted scroller is a new session view: start pinned to the
+      // bottom with the down-arrow pill hidden, whatever the old one did.
+      state.pinned[id] = true;
+      if (el.parentElement) el.parentElement.dataset.scrolledUp = '0';
       el.addEventListener('scroll', function () {
         state.pinned[id] = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
         if (el.parentElement) {
@@ -626,6 +670,7 @@
   // middle of the commit. Listener setup stays synchronous.
   var pinQueue = {};
   var pinScheduled = false;
+  var lastHeights = {};
 
   function flushPins() {
     pinScheduled = false;
@@ -634,8 +679,18 @@
         continue;
       }
       var el = document.getElementById(id);
-      if (el && state.pinned[id] !== false) {
-        el.scrollTop = el.scrollHeight;
+      if (el) {
+        var height = el.scrollHeight;
+        // Content shrank sharply while unpinned: the session was swapped in
+        // place, so re-pin instead of stranding the view mid-history.
+        if (state.pinned[id] === false && lastHeights[id] - height > 400) {
+          state.pinned[id] = true;
+          if (el.parentElement) el.parentElement.dataset.scrolledUp = '0';
+        }
+        lastHeights[id] = height;
+        if (state.pinned[id] !== false) {
+          el.scrollTop = height;
+        }
       }
     }
     pinQueue = {};
@@ -656,6 +711,14 @@
     if (!el) return;
     if (el.parentElement) el.parentElement.dataset.scrolledUp = '0';
     el.scrollTop = el.scrollHeight;
+    // A fling still in flight can overwrite the first write: set it again on
+    // the next frame, which cancels the momentum.
+    window.requestAnimationFrame(function () {
+      var again = document.getElementById(id);
+      if (again && state.pinned[id] !== false) {
+        again.scrollTop = again.scrollHeight;
+      }
+    });
   }
 
   function scrollToMessage(id) {
@@ -668,7 +731,18 @@
     return true;
   }
 
+  var repinScheduled = false;
+
   function repinChat() {
+    if (repinScheduled) return;
+    repinScheduled = true;
+    window.requestAnimationFrame(function () {
+      repinScheduled = false;
+      repinChatNow();
+    });
+  }
+
+  function repinChatNow() {
     var ids = CHAT_SCROLLERS.slice();
     for (var key in state.pinned) {
       if (Object.prototype.hasOwnProperty.call(state.pinned, key) && ids.indexOf(key) < 0) {
@@ -682,11 +756,16 @@
     }
   }
 
+  // Must equal .composer-input max-height in mesa.css.
+  var COMPOSER_MAX_PX = 160;
+
   function autosizeTextarea(id) {
     var el = document.getElementById(id);
     if (!el) return;
     el.style.height = 'auto';
-    el.style.height = Math.min(el.scrollHeight, 160) + 'px';
+    var h = Math.min(el.scrollHeight, COMPOSER_MAX_PX);
+    el.style.height = h + 'px';
+    el.style.overflowY = el.scrollHeight > COMPOSER_MAX_PX ? 'auto' : 'hidden';
   }
 
   /* ---- view preference (survives a renderer crash/reload) -------------- */
@@ -705,9 +784,34 @@
     } catch (ignored) { /* storage unavailable: preference is best-effort */ }
   }
 
-  // The Terminal is white paper whatever the app theme, so the palette is
-  // fixed rather than read from the page's tokens.
+  // The terminal follows the resolved app theme: Paper for Light, an Ink
+  // palette for Dark/Ink (and System when it resolves dark).
   function termTheme() {
+    if (document.documentElement.dataset.theme !== 'light') {
+      return {
+        background: '#1E1F1D',
+        foreground: '#ECE6DA',
+        cursor: '#8AA27F',
+        cursorAccent: '#1E1F1D',
+        selectionBackground: 'rgba(138,162,127,0.35)',
+        black: '#34352F',
+        brightBlack: '#7A7468',
+        red: '#E0836C',
+        brightRed: '#EE9A84',
+        green: '#8AA27F',
+        brightGreen: '#A8BF9A',
+        yellow: '#E0B84E',
+        brightYellow: '#F2D98B',
+        blue: '#7FA5C8',
+        brightBlue: '#A9C7D9',
+        magenta: '#B29DD6',
+        brightMagenta: '#C9B8DD',
+        cyan: '#7DBDB6',
+        brightCyan: '#9BD3CC',
+        white: '#C9C3B6',
+        brightWhite: '#F1ECE2'
+      };
+    }
     return {
       background: '#FFFFFF',
       foreground: '#1E1F1D',
@@ -733,15 +837,23 @@
     };
   }
 
+  function refreshTermTheme() {
+    if (!state.term) return;
+    try {
+      state.term.options.theme = termTheme();
+    } catch (ignored) { /* term not ready */ }
+  }
+
   function setInsets(sat, sab, ime, phase) {
     var root = document.documentElement;
     root.style.setProperty('--sat', sat + 'px');
     root.style.setProperty('--sab', sab + 'px');
-    root.dataset.ime = ime > 0 ? 'open' : 'closed';
     if (phase === 'bars') {
-      // System bars changed mid-IME-animation: never touch --ime here.
+      // System bars changed mid-IME-animation: never touch --ime or
+      // data-ime here, or the tab bar flickers during the animation.
       return;
     }
+    root.dataset.ime = ime > 0 ? 'open' : 'closed';
     if (phase === 'progress') {
       state.imeAnimating = true;
       root.style.setProperty('--ime', ime + 'px');
@@ -763,6 +875,12 @@
     }
     perf.lastRaf = now;
     rafCount += 1;
+    if (!perf.armed && now - lastDemand > SAMPLE_IDLE_MS) {
+      // Nobody (Diagnostics/HUD) asked for a measurement lately: stop the loop.
+      sampling = false;
+      state.fps = 0;
+      return;
+    }
     if (now - sampleAt >= 1000) {
       var seconds = (now - sampleAt) / 1000;
       state.fps = rafCount / seconds;
@@ -776,10 +894,24 @@
     window.requestAnimationFrame(sampleFrame);
   }
 
-  window.requestAnimationFrame(function (now) {
-    sampleAt = now;
-    window.requestAnimationFrame(sampleFrame);
-  });
+  // The measurement loop runs only while Diagnostics/HUD polls fps() and
+  // friends (or a perf capture is armed); it idles out after a few seconds.
+  var SAMPLE_IDLE_MS = 3000;
+  var sampling = false;
+  var lastDemand = 0;
+
+  function demandSampling() {
+    lastDemand = performance.now();
+    if (sampling) return;
+    sampling = true;
+    rafCount = 0;
+    framesAtSample = state.frames;
+    ptyBytesAtSample = state.ptyBytes;
+    window.requestAnimationFrame(function (now) {
+      sampleAt = now;
+      window.requestAnimationFrame(sampleFrame);
+    });
+  }
 
   /* ---- public API (called from wasm-bindgen and Kotlin) ---------------- */
 
@@ -812,9 +944,9 @@
     savePref: savePref,
     setAppearance: setAppearance,
     setMotion: setMotion,
-    fps: function () { return state.fps; },
-    msgPerSec: function () { return state.msgPerSec; },
-    ptyBytesPerSec: function () { return state.ptyBytesPerSec; },
+    fps: function () { demandSampling(); return state.fps; },
+    msgPerSec: function () { demandSampling(); return state.msgPerSec; },
+    ptyBytesPerSec: function () { demandSampling(); return state.ptyBytesPerSec; },
     droppedStale: function () { return state.droppedStale; },
     onTermInput: function (cb) { state.onTermInput = cb; },
     onTermResize: function (cb) { state.onTermResize = cb; },
@@ -879,7 +1011,10 @@
 (function tabSwipe() {
   'use strict';
   var BLOCK = 'pre, input, textarea, select, .term-host, .keybar, .projects-row, .media-row, ' +
-    '.attachment-strip, .files-crumbs, .table-wrap';
+    '.attachment-strip, .files-crumbs, .table-wrap, .code-view, .table-content, ' +
+    '.perm-command, .diff-pre, .git-output, .draft-log';
+  // Leave the screen edges to the Android back gesture.
+  var EDGE_DEAD_PX = 24;
   var swipe = null;
 
   function overlayOpen() {
@@ -911,6 +1046,12 @@
   }
 
   document.addEventListener('touchstart', function (event) {
+    if (event.touches.length > 1) {
+      // A second finger mid-swipe: settle the pane before dropping the swipe.
+      if (swipe && swipe.pane) { reset(swipe.pane, true); }
+      swipe = null;
+      return;
+    }
     swipe = null;
     if (event.touches.length !== 1) { return; }
     var target = event.target;
@@ -918,11 +1059,18 @@
     if (!stage || !target || !target.closest || !stage.contains(target)) { return; }
     if (target.closest(BLOCK) || scrollsSideways(target, stage) || overlayOpen()) { return; }
     var touch = event.touches[0];
+    var width = window.innerWidth || document.documentElement.clientWidth;
+    if (touch.clientX < EDGE_DEAD_PX || touch.clientX > width - EDGE_DEAD_PX) { return; }
     swipe = { x0: touch.clientX, y0: touch.clientY, t0: event.timeStamp, dx: 0, live: false, pane: null };
   }, { passive: true });
 
   document.addEventListener('touchmove', function (event) {
     if (!swipe) { return; }
+    if (event.touches.length !== 1) {
+      if (swipe.pane) { reset(swipe.pane, true); }
+      swipe = null;
+      return;
+    }
     var touch = event.touches[0];
     var dx = touch.clientX - swipe.x0;
     var dy = touch.clientY - swipe.y0;
@@ -934,7 +1082,10 @@
       if (!swipe.pane) { swipe = null; return; }
     }
     swipe.dx = dx;
+    // The only non-passive document touchmove listener, and it only claims
+    // the gesture once a horizontal swipe is confirmed (swipe.live).
     if (event.cancelable) { event.preventDefault(); }
+    swipe.pane.style.transition = '';
     swipe.pane.style.translate = (dx * 0.6) + 'px 0';
     swipe.pane.style.rotate = (dx * 0.004) + 'deg';
   }, { passive: false });
@@ -947,8 +1098,17 @@
     var speed = Math.abs(state.dx) / Math.max(1, event.timeStamp - state.t0);
     var go = !cancelled && (Math.abs(state.dx) > 80 || speed > 0.5);
     if (go && typeof window.onMesaSwipe === 'function') {
-      reset(state.pane, false);
+      // No reset before the tab change: clearing the offset first would flash
+      // the old pane back to centre before the .leave-* transition starts.
+      // The incoming pane is a new element; the old one is removed by Rust.
+      var leaving = state.pane;
       window.onMesaSwipe(state.dx < 0 ? 1 : -1);
+      window.setTimeout(function () {
+        if (leaving && leaving.isConnected && leaving.classList.contains('leaving') === false &&
+            leaving === pane()) {
+          reset(leaving, true);
+        }
+      }, 60);
     } else {
       reset(state.pane, true);
     }
