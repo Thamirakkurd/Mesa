@@ -645,6 +645,13 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         ensureDaemonAndBridge()
+        // Resume frame sampling on foreground (`onStop` pauses it so no
+        // vsync callbacks or log lines burn battery while backgrounded).
+        if (::monitor.isInitialized) {
+            monitor.start(
+                (getSystemService(Context.WINDOW_SERVICE) as WindowManager).defaultDisplay
+            )
+        }
         reportHost(true)
     }
 
@@ -683,17 +690,6 @@ class MainActivity : ComponentActivity() {
             "high-refresh hint: mode=${best.modeId} ${best.physicalWidth}x${best.physicalHeight}" +
                 "@${best.refreshRate}Hz (was ${current.refreshRate}Hz)",
         )
-    }
-
-    override fun onStart() {
-        super.onStart()
-        // Resume frame sampling on foreground (`onStop` pauses it so no
-        // vsync callbacks or log lines burn battery while backgrounded).
-        if (::monitor.isInitialized) {
-            monitor.start(
-                (getSystemService(Context.WINDOW_SERVICE) as WindowManager).defaultDisplay
-            )
-        }
     }
 
     override fun onStop() {
