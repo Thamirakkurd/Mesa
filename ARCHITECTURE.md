@@ -799,12 +799,14 @@ user button action; adding a repo never starts it.
   Mesa's Ubuntu PRoot environment (`dx serve` for Dioxus; JDK 17 + Android
   `cmdline-tools` + ARM64 `aapt2` + Gradle for Kotlin).
 - **Storage & Git isolation**: `<workspace_root>/.mesa-drafts/<project_root>/`
-  holds a `.gitignore`-filtered copy of the project with its own private `.git`
-  repository (revision 0 = initial copy, revision N = each AI turn) and
-  `.mesa-harness.json` enumerating Mesa-owned preview files. `Apply` computes
-  the diff from revision 0 excluding harness files, merges per-file with
-  `git merge-file` when the user's repo moved, and commits via `GitOp::CommitAll`
-  as `UI draft: <summary>`. `Discard` deletes the draft directory.
+  holds a filtered copy of the project with pure-Rust revision snapshots under
+  `.mesa-revs/rev-N/` (revision 0 = initial copy, revision N = each change to
+  user files; no host `git`, which Android lacks) and `.mesa-harness.json`
+  enumerating Mesa-owned preview files. A revision is recorded only when user
+  files actually changed. `Apply` computes the diff from revision 0 excluding
+  harness files, writes conflict markers when the user's repo moved, and
+  commits in Ubuntu PRoot as `UI draft: <summary>`. `Discard` deletes the
+  draft directory.
 - **Turn routing**: while a draft is active for a project, both direct-API
   (`gen_ops.rs`) and CLI harness (`harness_gen_ops.rs`) turns run in
   `/workspace/.mesa-drafts/<project_root>` with a Draft UI rules prompt block,
@@ -827,9 +829,15 @@ user button action; adding a repo never starts it.
   3. **Kotlin real render** (`ui_draft/gradle.rs`): JDK 17 + pinned
      `cmdline-tools` + explicit user license consent + ARM64 `aapt2` override +
      external `--init-script` (`.mesadraft` suffix, minify off, native tasks
-     skipped) + `mesa-pilot` install/launch/screenshot.
+     skipped) + `mesa-pilot` install/launch/screenshot. Builds use the
+     project's `./gradlew` when committed, otherwise Mesa's pinned,
+     SHA-256-verified Gradle 8.14.3 (`/root/.mesa/gradle-8.14.3`, installed by
+     Setup toolchain).
 - **Deterministic watcher**: a 750 ms mtime poller with 300 ms debounce feeds
   `mesa_core::ui_draft::classify` to trigger translator/rebuild actions; it is
-  not an autonomous AI loop.
+  not an autonomous AI loop. It shares `ui_draft::DRAFT_SKIP_DIRS` /
+  `DRAFT_META_FILES` with the copier and translator, so Mesa's own writes
+  (`.mesa-revs/`, `.mesa-draft-status.json`, `.mesa-harness.json`, build
+  outputs) can never re-trigger a build.
 - **Schema V18**: `ui_drafts` and `ui_draft_revisions` persist non-secret draft
   state and revision history in `mesa-core`.

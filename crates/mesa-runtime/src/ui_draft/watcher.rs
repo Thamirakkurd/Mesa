@@ -12,11 +12,11 @@ use mesa_core::ui_draft::{classify_changes, DraftAction};
 use mesa_proto::UiFramework;
 use tokio::sync::mpsc;
 
+use super::{is_skipped_dir, DRAFT_META_FILES};
+
 /// Polling cadence (750 ms) and debounce window (300 ms) from the Phase 5 plan.
 pub const POLL_INTERVAL: Duration = Duration::from_millis(750);
 pub const DEBOUNCE_WINDOW: Duration = Duration::from_millis(300);
-
-const SKIP_DIRS: &[&str] = &[".git", "target", "build", ".gradle", "node_modules"];
 
 /// Event emitted when settled file edits require a Draft UI action.
 #[derive(Debug, Clone)]
@@ -81,10 +81,10 @@ fn walk_mtimes(root: &Path, dir: &Path, out: &mut HashMap<String, SystemTime>) {
             continue;
         };
         if meta.is_dir() {
-            if !SKIP_DIRS.contains(&name_str.as_ref()) {
+            if !is_skipped_dir(&name_str) {
                 walk_mtimes(root, &path, out);
             }
-        } else if meta.is_file() {
+        } else if meta.is_file() && !DRAFT_META_FILES.contains(&name_str.as_ref()) {
             if let Ok(mtime) = meta.modified() {
                 if let Ok(rel) = path.strip_prefix(root) {
                     out.insert(rel.to_string_lossy().replace('\\', "/"), mtime);
@@ -111,4 +111,28 @@ fn diff_mtimes(
     }
     changed.sort();
     changed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::scan_mtimes;
+    use std::fs;
+
+    #[test]
+    fn mesa_revision_snapshots_and_status_never_trigger_the_watcher() {
+        let root = std::env::temp_dir().join(format!("mesa-watch-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let rev = root.join(".mesa-revs").join("rev-1");
+        fs::create_dir_all(&rev).unwrap();
+        fs::write(root.join("build.gradle.kts"), "plugins {}\n").unwrap();
+        fs::write(rev.join("build.gradle.kts"), "plugins {}\n").unwrap();
+        fs::write(root.join(".mesa-draft-status.json"), "{}").unwrap();
+        fs::write(root.join(".mesa-harness.json"), "{}").unwrap();
+
+        let seen = scan_mtimes(&root);
+        let mut keys: Vec<&String> = seen.keys().collect();
+        keys.sort();
+        assert_eq!(keys, vec!["build.gradle.kts"]);
+        let _ = fs::remove_dir_all(&root);
+    }
 }

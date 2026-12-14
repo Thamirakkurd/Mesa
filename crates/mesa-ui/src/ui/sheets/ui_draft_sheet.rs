@@ -58,6 +58,12 @@ pub fn UiDraftSheet(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Elem
         .as_ref()
         .map(|d| d.last_error.clone())
         .unwrap_or_default();
+    // The daemon reports the same failure as a notice and as `last_error`;
+    // show it once.
+    let notice = notice.filter(|note| note.text != last_error);
+    // A finished (Ready) progress card is stale once the draft is stopped;
+    // in-flight work (e.g. toolchain setup) and errors stay visible.
+    let progress = progress.filter(|p| is_active || p.stage != UiDraftStage::Ready);
 
     rsx! {
         Sheet {
@@ -202,9 +208,12 @@ fn UiDraftSetupControls(
                 button {
                     class: "btn ghost",
                     r#type: "button",
-                    onclick: move |_| bridge::send_body(ClientBody::StopUiDraft {
-                        project_id: pid_stop.clone(),
-                    }),
+                    onclick: move |_| {
+                        app.write().ui_draft.clear_progress(&pid_stop);
+                        bridge::send_body(ClientBody::StopUiDraft {
+                            project_id: pid_stop.clone(),
+                        });
+                    },
                     "Stop draft"
                 }
             } else {
@@ -297,10 +306,10 @@ fn UiDraftActiveControls(
             }
         }
         p { class: "field-label", "Engine" }
-        div { class: "composer-chips",
+        div { class: "draft-chips",
             for e in engines.iter().copied() {
                 button {
-                    class: if e == effective_engine { "chip active" } else { "chip" },
+                    class: if e == effective_engine { "chip on" } else { "chip" },
                     r#type: "button",
                     onclick: {
                         let pid = project_id.clone();
@@ -317,7 +326,7 @@ fn UiDraftActiveControls(
             }
         }
         p { class: "field-label", "Viewport" }
-        div { class: "composer-chips",
+        div { class: "draft-chips",
             for v in [
                 UiDraftViewport::Phone,
                 UiDraftViewport::PhoneLandscape,
@@ -327,7 +336,7 @@ fn UiDraftActiveControls(
                 UiDraftViewport::Fill,
             ] {
                 button {
-                    class: if v == vp { "chip active" } else { "chip" },
+                    class: if v == vp { "chip on" } else { "chip" },
                     r#type: "button",
                     onclick: move |_| app.write().ui_draft.selected_viewport = v,
                     "{v.label()}"

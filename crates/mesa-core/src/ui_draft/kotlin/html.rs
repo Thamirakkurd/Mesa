@@ -114,8 +114,18 @@ body {{ margin: 0; font-family: system-ui, sans-serif; background: var(--bg); co
 .mesa-screen.active {{ display: flex; }}
 .k-card {{ background: var(--surface); border: 1px solid var(--outline); border-radius: 12px; padding: 12px; }}
 .k-topbar {{ background: var(--surface); border-bottom: 1px solid var(--outline); padding: 10px 12px; font-weight: 600; }}
-.k-btn {{ background: var(--primary); color: var(--on-primary); border: 0; border-radius: 999px; padding: 8px 16px; font-weight: 600; }}
+.k-btn {{ align-self: flex-start; background: var(--primary); color: var(--on-primary); border: 0; border-radius: 999px; padding: 8px 16px; font-weight: 600; font-size: 14px; }}
 .k-unknown {{ border: 1px dashed var(--outline); border-radius: 8px; padding: 8px; font-size: 12px; opacity: 0.85; }}
+.k-box {{ display: flex; flex-direction: column; gap: 8px; min-width: 0; }}
+.k-row {{ flex-direction: row; flex-wrap: wrap; align-items: center; }}
+.k-text {{ margin: 0; line-height: 1.35; }}
+.k-input {{ width: 100%; padding: 10px 12px; border: 1px solid var(--outline); border-radius: 8px; background: var(--surface); color: var(--on-surface); font: inherit; }}
+.k-toggle {{ display: flex; align-items: center; gap: 8px; }}
+.k-image {{ min-width: 40px; min-height: 40px; display: flex; align-items: center; justify-content: center; background: var(--surface-variant); border-radius: 8px; font-size: 11px; opacity: 0.8; }}
+.k-progress {{ height: 4px; width: 100%; background: var(--surface-variant); border-radius: 2px; overflow: hidden; }}
+.k-progress span {{ display: block; height: 100%; width: 40%; background: var(--primary); }}
+.k-slider {{ width: 100%; accent-color: var(--primary); }}
+.k-native {{ min-height: 120px; display: flex; align-items: center; justify-content: center; background: repeating-linear-gradient(45deg, var(--surface), var(--surface) 10px, var(--surface-variant) 10px, var(--surface-variant) 20px); border: 1px dashed var(--outline); border-radius: 8px; font-size: 12px; color: var(--on-surface); }}
 {keyframes}"#,
         primary = theme.primary,
         on_primary = theme.on_primary,
@@ -129,7 +139,111 @@ body {{ margin: 0; font-family: system-ui, sans-serif; background: var(--bg); co
     )
 }
 
-fn render_node(node: &UiNode, out: &mut String, warnings: &mut usize) {
+/// HTML rendering role for a Compose composable or Android View kind.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Role {
+    TopBar,
+    Card,
+    Button,
+    Text,
+    Input,
+    Toggle,
+    Image,
+    Progress,
+    Slider,
+    Row,
+    Box,
+}
+
+const TOPBAR_KINDS: &[&str] = &[
+    "TopAppBar",
+    "SmallTopAppBar",
+    "CenterAlignedTopAppBar",
+    "Toolbar",
+    "MaterialToolbar",
+    "AppBarLayout",
+];
+const CARD_KINDS: &[&str] = &[
+    "Card",
+    "ElevatedCard",
+    "OutlinedCard",
+    "Surface",
+    "CardView",
+    "MaterialCardView",
+];
+const BUTTON_KINDS: &[&str] = &[
+    "Button",
+    "OutlinedButton",
+    "TextButton",
+    "FilledTonalButton",
+    "IconButton",
+    "MaterialButton",
+    "AppCompatButton",
+    "ImageButton",
+    "FloatingActionButton",
+    "ExtendedFloatingActionButton",
+    "Chip",
+];
+const TEXT_KINDS: &[&str] = &[
+    "Text",
+    "TextView",
+    "MaterialTextView",
+    "AppCompatTextView",
+];
+const INPUT_KINDS: &[&str] = &[
+    "EditText",
+    "TextInputEditText",
+    "AppCompatEditText",
+    "AutoCompleteTextView",
+    "TextField",
+    "OutlinedTextField",
+];
+const TOGGLE_KINDS: &[&str] = &[
+    "CheckBox",
+    "Checkbox",
+    "MaterialCheckBox",
+    "Switch",
+    "SwitchCompat",
+    "SwitchMaterial",
+    "MaterialSwitch",
+    "RadioButton",
+    "MaterialRadioButton",
+];
+const IMAGE_KINDS: &[&str] = &[
+    "ImageView",
+    "AppCompatImageView",
+    "ShapeableImageView",
+    "Image",
+    "Icon",
+];
+const PROGRESS_KINDS: &[&str] = &[
+    "ProgressBar",
+    "LinearProgressIndicator",
+    "CircularProgressIndicator",
+];
+const SLIDER_KINDS: &[&str] = &["SeekBar", "Slider", "RangeSlider"];
+const ROW_KINDS: &[&str] = &["Row", "LazyRow", "FlowRow"];
+
+fn role_for(kind: &str) -> Role {
+    const TABLE: &[(&[&str], Role)] = &[
+        (TOPBAR_KINDS, Role::TopBar),
+        (CARD_KINDS, Role::Card),
+        (BUTTON_KINDS, Role::Button),
+        (TEXT_KINDS, Role::Text),
+        (INPUT_KINDS, Role::Input),
+        (TOGGLE_KINDS, Role::Toggle),
+        (IMAGE_KINDS, Role::Image),
+        (PROGRESS_KINDS, Role::Progress),
+        (SLIDER_KINDS, Role::Slider),
+        (ROW_KINDS, Role::Row),
+    ];
+    TABLE
+        .iter()
+        .find(|(kinds, _)| kinds.contains(&kind))
+        .map_or(Role::Box, |(_, role)| *role)
+}
+
+fn node_style(node: &UiNode) -> String {
     let mut style = String::new();
     if let Some(px) = node.style.padding_px {
         style.push_str(&format!("padding:{px}px;"));
@@ -138,17 +252,28 @@ fn render_node(node: &UiNode, out: &mut String, warnings: &mut usize) {
         style.push_str(&format!("background:{};", esc(bg)));
     }
     if node.style.fill_max_width {
-        style.push_str("width:100%;");
+        style.push_str("width:100%;align-self:stretch;");
     }
     if let Some(anim) = &node.style.animation {
         style.push_str(&format!("animation:{};", anim_css_value(anim)));
     }
-    let style_attr = if style.is_empty() {
+    style.push_str(&esc(&node.style.extra_css));
+    if style.is_empty() {
         String::new()
     } else {
         format!(" style=\"{style}\"")
-    };
+    }
+}
+
+fn render_node(node: &UiNode, out: &mut String, warnings: &mut usize) {
+    let style_attr = node_style(node);
     let src = esc(&node.source_loc);
+    let label = node
+        .text
+        .as_deref()
+        .or(node.style.hint.as_deref())
+        .map(esc)
+        .unwrap_or_default();
 
     if !node.known {
         *warnings += 1;
@@ -159,19 +284,59 @@ fn render_node(node: &UiNode, out: &mut String, warnings: &mut usize) {
         ));
         return;
     }
+    if node.style.opaque_view && node.children.is_empty() {
+        out.push_str(&format!(
+            "<div class=\"k-native\" data-src=\"{src}\"{style_attr}>{}</div>",
+            esc(&node.kind)
+        ));
+        return;
+    }
 
-    let (tag, class) = match node.kind.as_str() {
-        "TopAppBar" | "SmallTopAppBar" | "CenterAlignedTopAppBar" => ("div", "k-topbar"),
-        "Card" | "ElevatedCard" | "Surface" => ("div", "k-card"),
-        "Button" | "OutlinedButton" | "TextButton" => ("button", "k-btn"),
-        "Text" | "TextView" => ("p", "k-text"),
+    let attrs = format!("data-src=\"{src}\"{style_attr}");
+    match role_for(&node.kind) {
+        Role::Input => {
+            out.push_str(&format!("<input class='k-input' readonly {attrs}"));
+            out.push_str(&format!(" placeholder='{label}'>"));
+        }
+        Role::Toggle => {
+            out.push_str(&format!("<label class='k-toggle' {attrs}>"));
+            out.push_str(&format!("<input type='checkbox' disabled> {label}</label>"));
+        }
+        Role::Image => {
+            out.push_str(&format!("<div class='k-image' {attrs}>{label}</div>"));
+        }
+        Role::Progress => {
+            out.push_str(&format!("<div class='k-progress' {attrs}><span></span></div>"));
+        }
+        Role::Slider => {
+            out.push_str(&format!("<input class='k-slider' type='range' disabled {attrs}>"));
+        }
+        role => render_container(node, role, &attrs, &label, out, warnings),
+    }
+}
+
+fn render_container(
+    node: &UiNode,
+    role: Role,
+    attrs: &str,
+    label: &str,
+    out: &mut String,
+    warnings: &mut usize,
+) {
+    let (tag, class) = match role {
+        Role::TopBar => ("div", "k-topbar"),
+        Role::Card => ("div", "k-card"),
+        Role::Button => ("button", "k-btn"),
+        Role::Text => ("p", "k-text"),
+        Role::Row => ("div", "k-box k-row"),
         _ => ("div", "k-box"),
     };
-    out.push_str(&format!(
-        "<{tag} class=\"{class}\" data-src=\"{src}\"{style_attr}>"
-    ));
-    if let Some(t) = &node.text {
-        out.push_str(&esc(t));
+    out.push_str(&format!("<{tag} class=\"{class}\" {attrs}>"));
+    // Hints/content descriptions label leaf widgets, never layout containers.
+    if matches!(role, Role::Button | Role::Text) {
+        out.push_str(label);
+    } else if let Some(text) = &node.text {
+        out.push_str(&esc(text));
     }
     for child in &node.children {
         render_node(child, out, warnings);
@@ -184,4 +349,5 @@ fn esc(s: &str) -> String {
         .replace('<', "&lt;")
         .replace('>', "&gt;")
         .replace('"', "&quot;")
+        .replace('\'', "&#39;")
 }

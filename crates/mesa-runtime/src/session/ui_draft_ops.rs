@@ -477,6 +477,7 @@ impl Session {
             if info.project_id == project_id {
                 info.status = UiDraftStatus::Idle;
                 info.preview_port = None;
+                info.last_error.clear();
                 info.updated_at_ms = now_ms() as i64;
                 let clone = info.clone();
                 self.conv(ConvCmd::UpsertUiDraft(clone.clone()));
@@ -506,6 +507,17 @@ impl Session {
         framework: UiFramework,
         accept_sdk_licenses: bool,
     ) {
+        if framework == UiFramework::Unsupported {
+            self.emit_notice("ui_draft", false, "Unsupported framework for Draft UI.")
+                .await;
+            return;
+        }
+        if let Some((_, project_dir)) = self.resolve_project_dir(project_id).await {
+            if is_mesa_self_project(&project_dir) {
+                self.emit_notice("ui_draft", false, MESA_SELF_ERR).await;
+                return;
+            }
+        }
         if matches!(
             framework,
             UiFramework::KotlinCompose | UiFramework::KotlinViews
@@ -666,6 +678,7 @@ impl Session {
                 self.emit(DaemonBody::UiDraftState(clone)).await;
             }
         }
+        self.sync_preview_host(project_id, Some("Dioxus live preview ready"));
     }
 
     async fn on_draft_build_done(
@@ -722,11 +735,28 @@ impl Session {
         let Some(draft_dir) = self.ui_draft.draft_dir.clone() else {
             return;
         };
+        let Some(next_rev) = self
+            .ui_draft
+            .active
+            .as_ref()
+            .filter(|i| i.project_id == project_id)
+            .map(|i| i.current_rev.saturating_add(1))
+        else {
+            return;
+        };
+        let (files, ins, del) = match commit_draft_revision(&draft_dir, next_rev, label) {
+            Ok(Some(stats)) => stats,
+            // No user-file change (e.g. only Mesa metadata or build outputs).
+            Ok(None) => return,
+            Err(err) => {
+                let msg = format!("Draft revision snapshot failed: {err}");
+                self.emit_notice("ui_draft", false, &msg).await;
+                return;
+            }
+        };
         if let Some(info) = self.ui_draft.active.as_mut() {
             if info.project_id == project_id {
-                info.current_rev = info.current_rev.saturating_add(1);
-                let (files, ins, del) =
-                    commit_draft_revision(&draft_dir, info.current_rev, label).unwrap_or((0, 0, 0));
+                info.current_rev = next_rev;
                 let row = UiDraftRevision {
                     project_id: project_id.to_owned(),
                     rev: info.current_rev,
@@ -753,6 +783,33 @@ impl Session {
                 .await;
             }
         }
+        self.sync_preview_host(project_id, None);
+    }
+
+    /// Mirror the active draft's revision, status line and last error into
+    /// the loopback preview server so the page badge matches this sheet and
+    /// the Real render / Live waiting views explain failures.
+    fn sync_preview_host(&self, project_id: &str, line: Option<&str>) {
+        let Some(host) = self.ui_draft.host.as_ref() else {
+            return;
+        };
+        let Some(info) = self.ui_draft.active.as_ref() else {
+            return;
+        };
+        if info.project_id != project_id {
+            return;
+        }
+        if let Ok(mut guard) = host.content.lock() {
+            guard.draft_rev = info.current_rev;
+            guard.last_error = if info.status == UiDraftStatus::Error {
+                info.last_error.clone()
+            } else {
+                String::new()
+            };
+            if let Some(l) = line {
+                guard.status_line = l.to_owned();
+            }
+        }
     }
 
     async fn revert_ui_draft(&mut self, project_id: &str, rev: u32) {
@@ -777,6 +834,7 @@ impl Session {
                 self.emit(DaemonBody::UiDraftState(clone)).await;
             }
         }
+        self.sync_preview_host(project_id, None);
     }
 
     async fn apply_ui_draft(&mut self, project_id: &str, message: &str) {
@@ -932,6 +990,7 @@ impl Session {
         pct: u8,
         line: &str,
     ) {
+        self.sync_preview_host(project_id, Some(line));
         self.emit(DaemonBody::UiDraftProgress {
             project_id: project_id.to_owned(),
             stage,

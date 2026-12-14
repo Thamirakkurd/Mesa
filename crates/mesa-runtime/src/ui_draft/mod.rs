@@ -13,6 +13,28 @@ pub mod workspace;
 
 use serde::{Deserialize, Serialize};
 
+/// Directories inside a draft that are never user sources: VCS data, build
+/// outputs and Mesa's own revision snapshots. Shared by the copier, the mtime
+/// watcher and the translator so Mesa's writes can never re-trigger a build.
+pub const DRAFT_SKIP_DIRS: &[&str] = &[
+    ".git",
+    workspace::REVS_DIR_NAME,
+    "target",
+    "build",
+    ".gradle",
+    ".kotlin",
+    ".idea",
+    "node_modules",
+];
+
+/// Mesa-owned metadata files inside a draft (never user sources).
+pub const DRAFT_META_FILES: &[&str] = &[workspace::HARNESS_MANIFEST, workspace::DRAFT_STATUS_FILE];
+
+/// Whether a directory name inside a draft must be skipped.
+pub fn is_skipped_dir(name: &str) -> bool {
+    DRAFT_SKIP_DIRS.contains(&name)
+}
+
 /// Compact (~100 token) status snapshot returned by the `draft_status` tool.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct DraftStatusSnapshot {

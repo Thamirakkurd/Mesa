@@ -31,7 +31,7 @@ pub fn translate_project(files: &[(&str, &str)]) -> TranslatedBundle {
     for (path, text) in files {
         let norm = path.replace('\\', "/");
         if norm.contains("res/layout/") && norm.ends_with(".xml") {
-            if let Some(screen) = android_res::parse_layout_xml(&norm, text, &resources.strings) {
+            if let Some(screen) = android_res::parse_layout_xml(&norm, text, &resources) {
                 screens.push(screen);
             }
         }

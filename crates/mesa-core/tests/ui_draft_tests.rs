@@ -164,3 +164,26 @@ fun HomeScreen() {
     assert!(html.contains("Hello XML"));
     assert!(css.contains("--primary: #D97757;"));
 }
+
+#[test]
+fn translator_maps_xml_views_to_real_widgets() {
+    let layout_xml = r#"<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:orientation="vertical">
+    <com.google.android.material.button.MaterialButton android:text="Mark Sent" />
+    <EditText android:hint="Search places" />
+    <com.google.android.material.switchmaterial.SwitchMaterial android:text="Local only" />
+    <org.osmdroid.views.MapView android:layout_height="240dp" />
+    <TextView android:text="Hidden" android:visibility="gone" />
+</LinearLayout>
+"#;
+    let files = [("app/src/main/res/layout/activity_main.xml", layout_xml)];
+    let bundle = mesa_core::ui_draft::translate_project(&files);
+    let html = bundle.files.get("index.html").expect("index.html");
+    assert!(html.contains("class=\"k-btn\""));
+    assert!(html.contains("placeholder='Search places'"));
+    assert!(html.contains("class='k-toggle'"));
+    assert!(html.contains("class=\"k-native\""));
+    assert!(html.contains("height:240px"));
+    assert!(html.contains("display:none"));
+    assert!(html.contains("activity_main.xml:3"));
+}

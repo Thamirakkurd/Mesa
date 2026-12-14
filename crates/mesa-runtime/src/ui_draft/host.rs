@@ -23,7 +23,14 @@ pub const IDLE_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 pub struct DraftHostContent {
     pub project_name: String,
     pub framework: UiFramework,
+    /// Content refresh token: bumps whenever preview content changes.
     pub rev: u32,
+    /// Draft revision number shown to the user (matches the Draft UI sheet).
+    pub draft_rev: u32,
+    /// Latest progress line (build/compile status) for the waiting views.
+    pub status_line: String,
+    /// Last build error; shown in the Real render / Live waiting views.
+    pub last_error: String,
     pub dioxus_port: Option<u16>,
     pub translator_files: HashMap<String, String>,
     pub real_latest_jpg: Vec<u8>,
@@ -45,11 +52,8 @@ impl DraftHostHandle {
         let content = Arc::new(Mutex::new(DraftHostContent {
             project_name,
             framework,
-            rev: 0,
-            dioxus_port: None,
-            translator_files: HashMap::new(),
-            real_latest_jpg: Vec::new(),
             last_access: Some(Instant::now()),
+            ..DraftHostContent::default()
         }));
         let (tx, mut rx) = oneshot::channel();
         let shared = content.clone();
@@ -149,6 +153,7 @@ fn route_get(
             state.framework,
             state.dioxus_port,
             state.rev,
+            state.draft_rev,
         );
         return (200, "text/html; charset=utf-8", html.into_bytes());
     }
@@ -157,8 +162,14 @@ fn route_get(
             .dioxus_port
             .map(|p| format!("http://127.0.0.1:{p}/"))
             .unwrap_or_default();
-        let body = format!("{{\"rev\":{},\"live_url\":\"{live_url}\"}}", state.rev);
-        return (200, "application/json", body.into_bytes());
+        let body = serde_json::json!({
+            "rev": state.rev,
+            "draft_rev": state.draft_rev,
+            "live_url": live_url,
+            "status": state.status_line,
+            "error": state.last_error,
+        });
+        return (200, "application/json", body.to_string().into_bytes());
     }
     if path == "/__mesa/src" {
         let loc = query_param(query, "loc").unwrap_or_default();

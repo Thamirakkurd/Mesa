@@ -47,6 +47,14 @@ pub struct UiStyle {
     pub fill_max_width: bool,
     pub fill_max_size: bool,
     pub animation: Option<UiAnim>,
+    /// Extra inline CSS derived from Android XML attributes (orientation,
+    /// padding, margin, text size/color, gravity, weight, visibility).
+    pub extra_css: String,
+    /// Placeholder text (`android:hint` / `contentDescription`).
+    pub hint: Option<String>,
+    /// Native view with no HTML equivalent (`MapView`, `SurfaceView`, custom
+    /// views); rendered as a labelled placeholder box.
+    pub opaque_view: bool,
 }
 
 /// One node in the translated UI tree.

@@ -15,12 +15,15 @@ const PREVIEW_CSS: &str = r#"
   .tabs, .vps { display: flex; gap: 4px; flex-wrap: wrap; }
   button { background: #262626; color: #e5e2dc; border: 1px solid #383838; border-radius: 6px; padding: 4px 8px; font-size: 12px; cursor: pointer; }
   button.active { background: #d97757; color: #121212; border-color: #d97757; font-weight: 600; }
-  main { flex: 1; display: flex; align-items: center; justify-content: center; overflow: auto; padding: 12px; }
-  #frame-wrap { background: #000; border: 1px solid #333; border-radius: 12px; overflow: hidden; transform-origin: top center; position: relative; }
+  main { flex: 1; min-height: 0; display: flex; overflow: auto; padding: 12px; }
+  #frame-box { position: relative; flex-shrink: 0; margin: auto; }
+  #frame-wrap { position: absolute; top: 0; left: 0; background: #000; border: 1px solid #333; border-radius: 12px; overflow: hidden; transform-origin: top left; }
   iframe { width: 100%; height: 100%; border: 0; background: #fff; display: block; }
   #real-wrap, #live-wait { display: none; flex-direction: column; align-items: center; justify-content: center; width: 100%; height: 100%; padding: 20px; color: #bbb; text-align: center; gap: 8px; }
   #real-img { max-width: 100%; max-height: 100%; object-fit: contain; border-radius: 8px; }
   .badge { font-size: 11px; padding: 2px 6px; border-radius: 4px; background: #2b2b2b; color: #d97757; }
+  .status { font-size: 12px; color: #9a958e; max-width: 92%; word-break: break-word; }
+  .status.error { color: #f28b82; }
 "#;
 
 const PREVIEW_JS_BODY: &str = r#"
@@ -39,19 +42,27 @@ let currentRev = INITIAL_REV;
 let liveUrl = INITIAL_LIVE_URL;
 
 function applyViewport() {
+  const box = document.getElementById("frame-box");
   const wrap = document.getElementById("frame-wrap");
   const stage = document.getElementById("stage");
   const dims = VPS[vp];
   if (!dims) {
+    box.style.width = "100%";
+    box.style.height = "100%";
     wrap.style.width = "100%";
     wrap.style.height = "100%";
     wrap.style.transform = "none";
   } else {
     const [w, h] = dims;
-    const scale = Math.min((stage.clientWidth - 24) / w, (stage.clientHeight - 24) / h, 1);
+    const fit = Math.min((stage.clientWidth - 24) / w, (stage.clientHeight - 24) / h, 1);
+    const scale = Math.max(fit, 0.2);
+    // The box reserves the *scaled* size so the frame never overflows the
+    // scroll origin (top/left stay reachable) and is never squeezed twice.
+    box.style.width = Math.round(w * scale) + "px";
+    box.style.height = Math.round(h * scale) + "px";
     wrap.style.width = w + "px";
     wrap.style.height = h + "px";
-    wrap.style.transform = "scale(" + Math.max(scale, 0.2) + ")";
+    wrap.style.transform = "scale(" + scale + ")";
   }
   document.querySelectorAll("[data-vp]").forEach(b => b.classList.toggle("active", b.dataset.vp === vp));
 }
@@ -85,6 +96,13 @@ function applyEngine() {
   }
 }
 
+function showStatus(status, error) {
+  document.querySelectorAll(".status").forEach(el => {
+    el.textContent = error ? "Last build failed: " + error : status;
+    el.classList.toggle("error", !!error);
+  });
+}
+
 document.querySelectorAll("[data-engine]").forEach(b => b.onclick = () => { engine = b.dataset.engine; applyEngine(); });
 document.querySelectorAll("[data-vp]").forEach(b => b.onclick = () => { vp = b.dataset.vp; applyViewport(); });
 window.addEventListener("resize", applyViewport);
@@ -98,10 +116,11 @@ setInterval(async () => {
     const liveChanged = nextLive !== liveUrl;
     const revChanged = typeof data.rev === "number" && data.rev !== currentRev;
     if (liveChanged) liveUrl = nextLive;
-    if (revChanged) {
-      currentRev = data.rev;
-      document.getElementById("rev-badge").textContent = "rev " + currentRev;
+    if (typeof data.draft_rev === "number") {
+      document.getElementById("rev-badge").textContent = "rev " + data.draft_rev;
     }
+    showStatus(data.status || "", data.error || "");
+    if (revChanged) currentRev = data.rev;
     if (liveChanged || revChanged) applyEngine();
   } catch (_) {}
 }, 500);
@@ -116,6 +135,7 @@ pub fn render_preview_shell(
     framework: UiFramework,
     dioxus_port: Option<u16>,
     rev: u32,
+    draft_rev: u32,
 ) -> String {
     let safe_name = html_escape(project_name);
     let live_src = dioxus_port
@@ -141,7 +161,7 @@ pub fn render_preview_shell(
 <body>
 <header>
   <span class="title">Draft UI · {safe_name}</span>
-  <span class="badge" id="rev-badge">rev {rev}</span>
+  <span class="badge" id="rev-badge">rev {draft_rev}</span>
   <div class="tabs">{tabs_html}</div>
   <div class="vps">
     <button data-vp="phone">Phone</button>
@@ -153,16 +173,20 @@ pub fn render_preview_shell(
   </div>
 </header>
 <main id="stage">
+  <div id="frame-box">
   <div id="frame-wrap">
     <iframe id="preview-frame" title="Draft UI Preview"></iframe>
     <div id="live-wait">
       <strong>Starting Dioxus live preview…</strong>
       <p>Waiting for <code>dx serve</code> to finish compiling. This page will load automatically once ready.</p>
+      <p class="status"></p>
     </div>
     <div id="real-wrap">
       <img id="real-img" alt="Real render screenshot">
-      <p id="real-empty">No real render screenshot yet. Tap Rebuild in the Draft UI sheet to build and capture via mesa-pilot.</p>
+      <p id="real-empty">No real render screenshot yet. Choose Real render in the Draft UI sheet and tap Rebuild to build and capture via mesa-pilot.</p>
+      <p class="status"></p>
     </div>
+  </div>
   </div>
 </main>
 <script>

@@ -18,6 +18,17 @@ pub const CMDLINE_TOOLS_SHA256: &str =
 /// Guest path where Mesa writes its non-invasive Gradle init script.
 pub const INIT_SCRIPT_GUEST_PATH: &str = "/root/.mesa/draft-init.gradle.kts";
 
+/// Pinned Gradle distribution (same version as CI) used when a previewed
+/// project has no committed `gradlew` wrapper, plus its published SHA-256.
+pub const GRADLE_DIST_URL: &str =
+    "https://services.gradle.org/distributions/gradle-8.14.3-bin.zip";
+pub const GRADLE_DIST_SHA256: &str =
+    "bd71102213493060956ec229d946beee57158dbd89d0e62b91bca0fa2c5f3531";
+
+/// Guest install dir and launcher of Mesa's pinned Gradle.
+pub const GRADLE_GUEST_HOME: &str = "/root/.mesa/gradle-8.14.3";
+pub const GRADLE_GUEST_BIN: &str = "/root/.mesa/gradle-8.14.3/bin/gradle";
+
 /// Fast probe script checking JDK 17, Android SDK `sdkmanager`, `compileSdk`,
 /// and ARM64 `aapt2` inside Ubuntu PRoot.
 pub fn build_probe_script(compile_sdk: u32) -> String {
@@ -27,6 +38,7 @@ pub fn build_probe_script(compile_sdk: u32) -> String {
 if ! command -v java >/dev/null 2>&1; then missing="$missing java"; fi
 if [ ! -x /root/android-sdk/cmdline-tools/latest/bin/sdkmanager ]; then missing="$missing sdkmanager"; fi
 if [ ! -d "/root/android-sdk/platforms/android-{sdk}" ]; then missing="$missing android-{sdk}"; fi
+if [ ! -x {GRADLE_GUEST_BIN} ]; then missing="$missing gradle"; fi
 aapt_note="aapt2-maven"
 if [ -x /usr/bin/aapt2 ]; then aapt_note="arm64-aapt2"; fi
 if [ -z "$missing" ]; then
@@ -66,6 +78,15 @@ if [ ! -x /root/android-sdk/cmdline-tools/latest/bin/sdkmanager ]; then
   rm -rf /root/android-sdk/cmdline-tools/latest
   mv /tmp/cmdline-unpack/cmdline-tools /root/android-sdk/cmdline-tools/latest
   rm -f /tmp/cmdline-tools.zip
+fi
+echo '[mesa-step 55] Installing Gradle 8.14.3 (for projects without gradlew)'
+if [ ! -x {GRADLE_GUEST_BIN} ]; then
+  curl -fsSL '{GRADLE_DIST_URL}' -o /tmp/gradle-dist.zip
+  printf '%s  /tmp/gradle-dist.zip\n' '{GRADLE_DIST_SHA256}' | sha256sum -c -
+  rm -rf /tmp/gradle-unpack {GRADLE_GUEST_HOME} && mkdir -p /tmp/gradle-unpack
+  unzip -q /tmp/gradle-dist.zip -d /tmp/gradle-unpack
+  mv /tmp/gradle-unpack/gradle-8.14.3 {GRADLE_GUEST_HOME}
+  rm -rf /tmp/gradle-dist.zip /tmp/gradle-unpack
 fi
 export ANDROID_HOME=/root/android-sdk
 export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
@@ -121,7 +142,27 @@ pub fn write_init_script(host_path: &Path) -> io::Result<()> {
     fs::write(host_path, render_init_script())
 }
 
-/// Build the `./gradlew` arguments for an incremental Draft UI APK build.
+/// Guest shell script that runs the project's `./gradlew` wrapper when one is
+/// committed, otherwise Mesa's pinned Gradle (installed by Setup toolchain),
+/// otherwise a system `gradle`; fails with an actionable message if none exist.
+pub fn build_gradle_exec_script() -> String {
+    format!(
+        r#"export ANDROID_HOME=/root/android-sdk
+export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
+if [ -f ./gradlew ]; then
+  exec sh ./gradlew "$@"
+elif [ -x {GRADLE_GUEST_BIN} ]; then
+  exec {GRADLE_GUEST_BIN} "$@"
+elif command -v gradle >/dev/null 2>&1; then
+  exec gradle "$@"
+fi
+echo "This project has no Gradle wrapper (gradlew) and Gradle is not installed. Tap Setup toolchain in the Draft UI sheet." >&2
+exit 127
+"#
+    )
+}
+
+/// Build the Gradle arguments for an incremental Draft UI APK build.
 pub fn build_gradle_args(aapt2_override: Option<&str>, offline: bool) -> Vec<String> {
     let mut args = vec![
         "assembleDebug".to_owned(),
@@ -141,9 +182,23 @@ pub fn build_gradle_args(aapt2_override: Option<&str>, offline: bool) -> Vec<Str
 #[cfg(test)]
 mod tests {
     use super::{
-        build_gradle_args, build_probe_script, build_setup_script, render_init_script,
-        CMDLINE_TOOLS_SHA256, GRADLE_SETUP_DONE, INIT_SCRIPT_GUEST_PATH,
+        build_gradle_args, build_gradle_exec_script, build_probe_script, build_setup_script,
+        render_init_script, CMDLINE_TOOLS_SHA256, GRADLE_DIST_SHA256, GRADLE_GUEST_BIN,
+        GRADLE_SETUP_DONE, INIT_SCRIPT_GUEST_PATH,
     };
+
+    #[test]
+    fn gradle_falls_back_from_wrapper_to_pinned_gradle() {
+        let script = build_gradle_exec_script();
+        let wrapper = script.find("./gradlew").expect("wrapper branch");
+        let pinned = script.find(GRADLE_GUEST_BIN).expect("pinned branch");
+        assert!(wrapper < pinned);
+        assert!(script.contains("Tap Setup toolchain"));
+        let setup = build_setup_script(34, true).expect("consented");
+        assert!(setup.contains(GRADLE_DIST_SHA256));
+        assert!(setup.contains(GRADLE_GUEST_BIN));
+        assert!(build_probe_script(34).contains("gradle"));
+    }
 
     #[test]
     fn setup_requires_explicit_license_consent() {

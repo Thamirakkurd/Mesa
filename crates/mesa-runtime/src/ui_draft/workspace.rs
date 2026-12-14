@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::files::safe_join;
 
-use super::DraftStatusSnapshot;
+use super::{DraftStatusSnapshot, DRAFT_META_FILES, DRAFT_SKIP_DIRS};
 
 /// Hidden directory under `<workspace_root>` holding all UI drafts.
 pub const DRAFTS_DIR_NAME: &str = ".mesa-drafts";
@@ -29,17 +29,10 @@ pub const HARNESS_MANIFEST: &str = ".mesa-harness.json";
 pub const DRAFT_STATUS_FILE: &str = ".mesa-draft-status.json";
 
 /// Directories always skipped when copying/snapshotting a project.
-const SKIP_DIRS: &[&str] = &[
-    ".git",
-    REVS_DIR_NAME,
-    "target",
-    "build",
-    ".gradle",
-    "node_modules",
-];
+const SKIP_DIRS: &[&str] = DRAFT_SKIP_DIRS;
 
 /// Internal Mesa metadata files excluded from snapshots and Apply.
-const META_FILES: &[&str] = &[HARNESS_MANIFEST, DRAFT_STATUS_FILE];
+const META_FILES: &[&str] = DRAFT_META_FILES;
 
 /// Manifest of Mesa-owned preview harness files inside a draft.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -142,18 +135,22 @@ pub fn init_draft_git(draft_dir: &Path) -> io::Result<()> {
     snapshot_revision(draft_dir, 0)
 }
 
-/// Snapshot revision `rev` and compute `(files_changed, insertions, deletions)`
-/// compared to the previous revision.
+/// Snapshot revision `rev` and return `(files_changed, insertions, deletions)`
+/// compared to the previous revision, or `None` (and no snapshot) when the
+/// draft's user files are unchanged.
 pub fn commit_draft_revision(
     draft_dir: &Path,
     rev: u32,
     _summary: &str,
-) -> io::Result<(u32, u32, u32)> {
-    let prev_dir = rev_dir(draft_dir, rev.saturating_sub(1));
-    let prev_map = collect_file_bytes(&prev_dir);
+) -> io::Result<Option<(u32, u32, u32)>> {
+    let prev_map = collect_file_bytes(&rev_dir(draft_dir, rev.saturating_sub(1)));
+    let curr_map = collect_file_bytes(draft_dir);
+    let stats = diff_stats(&prev_map, &curr_map);
+    if stats.0 == 0 {
+        return Ok(None);
+    }
     snapshot_revision(draft_dir, rev)?;
-    let curr_map = collect_file_bytes(&rev_dir(draft_dir, rev));
-    Ok(diff_stats(&prev_map, &curr_map))
+    Ok(Some(stats))
 }
 
 /// Restore the draft working tree to saved snapshot `rev`.
@@ -360,9 +357,12 @@ mod tests {
         fs::write(draft.join("Main.kt"), "line1\nline2\n").unwrap();
         fs::write(draft.join("Harness.kt"), "injected\n").unwrap();
         record_harness_file(&draft, "Harness.kt").unwrap();
-        let (files, ins, _del) = commit_draft_revision(&draft, 1, "edit").unwrap();
+        let (files, ins, _del) = commit_draft_revision(&draft, 1, "edit").unwrap().unwrap();
         assert_eq!(files, 2);
         assert!(ins >= 1);
+        // Mesa's own snapshot/status writes are never a user change.
+        assert!(commit_draft_revision(&draft, 2, "noop").unwrap().is_none());
+        assert!(!draft.join(REVS_DIR_NAME).join("rev-2").exists());
 
         let report = apply_draft_to_project(&draft, &project).unwrap();
         assert_eq!(report.applied_files, vec!["Main.kt".to_owned()]);

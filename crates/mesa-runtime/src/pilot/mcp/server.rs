@@ -695,6 +695,15 @@ impl PilotServer {
     ) -> Result<ToolOutcome, String> {
         let display_id = optional_u32(args, "display_id");
         let commands = self.input_commands(name, args, display_id)?;
+        // Positional input must never land on the overlay pill (its Stop /
+        // Mesa buttons sit over app toolbars): hide it for the injection and
+        // restore it on drop, exactly like a capture.
+        let _guard = if name == "press_key" {
+            None
+        } else {
+            self.service.begin_capture().await;
+            Some(self.service.capture_guard())
+        };
         let mut output: Vec<String> = Vec::new();
         for command in commands {
             let result = self.service.run(call, &command).await?;

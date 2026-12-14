@@ -29,7 +29,7 @@ use super::dioxus::{
     parse_dx_stage, DIOXUS_SETUP_DONE,
 };
 use super::gradle::{
-    build_gradle_args, build_probe_script as build_gradle_probe,
+    build_gradle_args, build_gradle_exec_script, build_probe_script as build_gradle_probe,
     build_setup_script as build_gradle_setup, write_init_script, GRADLE_SETUP_DONE,
 };
 
@@ -463,13 +463,7 @@ async fn run_gradle_build(
         workspace: Some(workspace_root.to_path_buf()),
         guest_cwd: Some(guest_cwd.to_owned()),
         exec: Some(GuestExec {
-            script: concat!(
-                "export ANDROID_HOME=/root/android-sdk; ",
-                "export PATH=\"$ANDROID_HOME/cmdline-tools/latest/bin:$PATH\"; ",
-                "chmod +x ./gradlew 2>/dev/null || true; ",
-                "exec ./gradlew \"$@\""
-            )
-            .to_owned(),
+            script: build_gradle_exec_script(),
             args,
         }),
         extra_env: Vec::new(),

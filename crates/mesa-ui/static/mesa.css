@@ -6339,3 +6339,25 @@ button:not(.kit-row):not(.tab):active {
   padding: 6px 0;
   border-bottom: 1px solid var(--surface-3);
 }
+
+/* Keep the sheet height stable between idle/active so Start/Stop never jump. */
+.draft-sheet {
+  min-height: 62vh;
+}
+
+.draft-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.draft-chips .chip.on {
+  box-shadow: inset 0 0 0 1.5px var(--accent);
+  font-weight: 600;
+}
+
+.draft-sheet .btn:disabled {
+  opacity: 0.4;
+  box-shadow: none;
+  pointer-events: none;
+}

@@ -11,8 +11,8 @@ use std::sync::{Arc, Mutex};
 use mesa_core::ui_draft::{translate_project, TranslatedBundle};
 
 use super::host::DraftHostContent;
+use super::is_skipped_dir;
 
-const SKIP_DIRS: &[&str] = &[".git", "target", "build", ".gradle", "node_modules"];
 const MAX_FILES: usize = 250;
 const MAX_FILE_BYTES: u64 = 128 * 1024;
 
@@ -58,7 +58,7 @@ fn walk_sources(root: &Path, dir: &Path, out: &mut Vec<(String, String)>) {
             continue;
         };
         if meta.is_dir() {
-            if !SKIP_DIRS.contains(&name_str.as_ref()) {
+            if !is_skipped_dir(&name_str) {
                 walk_sources(root, &path, out);
             }
         } else if meta.is_file() && meta.len() <= MAX_FILE_BYTES {
