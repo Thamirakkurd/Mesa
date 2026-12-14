@@ -281,8 +281,8 @@ pub async fn run(mut run: HarnessRun) {
         if !should_retry {
             break (outcome, stderr);
         }
-        if let Some(session_id) = outcome.cli_session_id {
-            run.resume = Some(session_id);
+        if let Some(ref session_id) = outcome.cli_session_id {
+            run.resume = Some(session_id.clone());
         }
         let delay = RETRY_DELAYS[attempt];
         attempt += 1;

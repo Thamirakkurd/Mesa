@@ -149,7 +149,7 @@ fn flatten_tool_results_text(results: &[super::ToolResultData]) -> String {
 fn push_text_message(messages: &mut Vec<Value>, role: &str, text: String) {
     if let Some(last) = messages.last_mut() {
         if last.get("role").and_then(Value::as_str) == Some(role) {
-            if let Some(existing) = last.get_mut("content").and_then(Value::as_str) {
+            if let Some(existing) = last.get("content").and_then(Value::as_str) {
                 let mut merged = existing.to_owned();
                 if !text.is_empty() {
                     if !merged.is_empty() {
