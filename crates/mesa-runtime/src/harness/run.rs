@@ -13,10 +13,11 @@ use mesa_proto::{HarnessId, MessageStatus, ThinkingLevel, AUTH_REQUIRED_PREFIX};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command};
 use tokio::sync::mpsc::UnboundedSender;
-use tokio::time::timeout;
+use tokio::time::{sleep_until, timeout, Instant};
 use tokio_util::sync::CancellationToken;
 
 use super::ansi::strip_ansi;
+use super::background::BackgroundTracker;
 use super::control::{decision_frame, error_frame, parse_control_line, ControlLine, PendingTool};
 use super::permissions::{permission_args, PermMode};
 use super::spec::AGY_RESUME_FLAG;
@@ -399,18 +400,28 @@ async fn pump(
     };
     let mut lines = BufReader::new(stdout).lines();
     let mut outcome = Outcome::default();
-    while let Some(action) = pump_next(run, &mut lines, &mut stdin, child, pgid).await {
-        match action {
+    let mut background = BackgroundTracker::default();
+    loop {
+        let idle = background.idle_deadline();
+        match pump_next(run, &mut lines, &mut stdin, child, pgid, idle).await {
             PumpAction::Cancelled => {
                 outcome.cancelled = true;
                 break;
             }
             PumpAction::Closed => break,
+            PumpAction::Idle => {
+                // Outstanding background work went silent for too long.
+                background.stop_lingering();
+                drop(stdin.take());
+            }
             PumpAction::Line(line) => {
+                background.observe(&line);
                 let done = pump_line(run, &mut *parser, stdin.as_mut(), &mut outcome, &line).await;
-                if done {
-                    // Claude keeps waiting for more input in stream-json
-                    // mode; closing stdin lets it exit instead of hanging.
+                // Claude keeps waiting for more input in stream-json mode;
+                // closing stdin lets it exit instead of hanging — but not
+                // while background work will resume the turn and still
+                // needs stdin for its approvals.
+                if done && background.on_result() {
                     drop(stdin.take());
                 }
             }
@@ -423,6 +434,8 @@ async fn pump(
 enum PumpAction {
     Cancelled,
     Closed,
+    /// No output before the background-linger deadline.
+    Idle,
     Line(String),
 }
 
@@ -442,27 +455,36 @@ async fn send_initial_prompt(run: &HarnessRun, stdin: Option<&mut ChildStdin>) {
     }
 }
 
-/// Read the next stdout line, racing cost-cancellation; on cancel, close
-/// stdin cleanly before killing the group (the session clears this
-/// turn's prompts via `finalize_gen`).
+/// Read the next stdout line, racing cost-cancellation and the optional
+/// background-linger deadline; on cancel, close stdin cleanly before
+/// killing the group (the session clears this turn's prompts via
+/// `finalize_gen`).
 async fn pump_next(
     run: &HarnessRun,
     lines: &mut tokio::io::Lines<BufReader<ChildStdout>>,
     stdin: &mut Option<ChildStdin>,
     child: &mut Child,
     pgid: libc::pid_t,
-) -> Option<PumpAction> {
+    idle: Option<Instant>,
+) -> PumpAction {
+    let idle_wait = async {
+        match idle {
+            Some(deadline) => sleep_until(deadline).await,
+            None => std::future::pending::<()>().await,
+        }
+    };
     tokio::select! {
         biased;
         _ = run.token.cancelled() => {
             drop(stdin.take());
             stop(pgid, child).await;
-            Some(PumpAction::Cancelled)
+            PumpAction::Cancelled
         }
         line = lines.next_line() => match line {
-            Ok(Some(line)) => Some(PumpAction::Line(line)),
-            Ok(None) | Err(_) => Some(PumpAction::Closed),
+            Ok(Some(line)) => PumpAction::Line(line),
+            Ok(None) | Err(_) => PumpAction::Closed,
         },
+        _ = idle_wait => PumpAction::Idle,
     }
 }
 

@@ -8,6 +8,7 @@
 mod ansi;
 mod approval;
 mod auth;
+mod background;
 mod control;
 mod guest_path;
 mod install;
