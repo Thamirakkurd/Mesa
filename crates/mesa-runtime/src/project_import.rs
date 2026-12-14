@@ -42,6 +42,11 @@ pub fn extract_dex_from_apk(bytes: &[u8]) -> Result<Vec<u8>, String> {
 ///
 /// Returns the number of files written. Any unsafe name rejects the archive.
 pub fn extract_zip_safely(zip_path: &Path, dest: &Path) -> Result<u32, String> {
+    extract_zip_limited(zip_path, dest, MAX_ZIP_BYTES)
+}
+
+/// [`extract_zip_safely`] with an explicit decompressed-byte budget.
+fn extract_zip_limited(zip_path: &Path, dest: &Path, max_bytes: u64) -> Result<u32, String> {
     let file = fs::File::open(zip_path)
         .map_err(|err| format!("cannot open {}: {err}", zip_path.display()))?;
     let mut archive = ZipArchive::new(file).map_err(|err| format!("invalid ZIP archive: {err}"))?;
@@ -71,10 +76,6 @@ pub fn extract_zip_safely(zip_path: &Path, dest: &Path) -> Result<u32, String> {
         let Some(rel) = safe_relative(entry.name(), strip.as_deref()) else {
             return Err(format!("unsafe ZIP entry path: {}", entry.name()));
         };
-        total = total.saturating_add(entry.size());
-        if total > MAX_ZIP_BYTES {
-            return Err("ZIP decompresses beyond the 512 MiB import limit".to_owned());
-        }
         let target = root.join(&rel);
         if !target.starts_with(&root) {
             return Err(format!("ZIP entry escapes destination: {}", entry.name()));
@@ -90,8 +91,16 @@ pub fn extract_zip_safely(zip_path: &Path, dest: &Path) -> Result<u32, String> {
         }
         let mut out = fs::File::create(&target)
             .map_err(|err| format!("cannot write {}: {err}", target.display()))?;
-        io::copy(&mut entry.by_ref().take(MAX_ZIP_BYTES), &mut out)
+        // Budget on bytes actually decompressed, not on the (forgeable)
+        // declared size. Reading one byte past the remaining budget proves
+        // the limit was exceeded.
+        let budget = max_bytes.saturating_sub(total);
+        let copied = io::copy(&mut entry.by_ref().take(budget.saturating_add(1)), &mut out)
             .map_err(|err| format!("cannot extract {}: {err}", entry.name()))?;
+        total = total.saturating_add(copied);
+        if total > max_bytes {
+            return Err("ZIP decompresses beyond the 512 MiB import limit".to_owned());
+        }
         written += 1;
     }
     Ok(written)
@@ -210,6 +219,21 @@ mod tests {
         extract_zip_safely(&path, &dest).expect("extract");
         assert!(dest.join("index.html").is_file());
         assert!(!dest.join("my-app").exists());
+    }
+
+    #[test]
+    fn byte_budget_counts_decompressed_bytes_not_declared_sizes() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let zip = build_zip(&[("a.bin", &[7_u8; 600]), ("b.bin", &[7_u8; 600])]);
+        let path = write_zip(dir.path(), "big.zip", &zip);
+        // 1200 bytes total against a 1000-byte budget must fail, even though
+        // the first entry alone fits.
+        let over = extract_zip_limited(&path, &dir.path().join("over"), 1000);
+        assert!(over.is_err());
+        assert_eq!(
+            extract_zip_limited(&path, &dir.path().join("ok"), 1200).expect("fits"),
+            2
+        );
     }
 
     #[test]

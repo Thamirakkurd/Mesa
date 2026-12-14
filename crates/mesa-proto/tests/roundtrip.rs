@@ -247,6 +247,19 @@ fn app_patch_variants_round_trip() {
             status: SectionedRunStatus::Failed,
             ..SectionedRunSummary::default()
         }],
+        checkpoints: vec![TurnCheckpointSummary {
+            message_id: "msg-1".to_owned(),
+            session_id: "ses-1".to_owned(),
+            files_changed: 2,
+            insertions: 10,
+            deletions: 3,
+            ..TurnCheckpointSummary::default()
+        }],
+        table_runs: vec![TableRunSummary {
+            id: "table-1".to_owned(),
+            session_id: "ses-1".to_owned(),
+            ..TableRunSummary::default()
+        }],
     }));
     roundtrip_daemon(DaemonBody::AppPatch(AppPatch::ActiveSession {
         active_session_id: None,
@@ -254,6 +267,8 @@ fn app_patch_variants_round_trip() {
         messages: Vec::new(),
         has_more: false,
         sectioned_runs: Vec::new(),
+        checkpoints: Vec::new(),
+        table_runs: Vec::new(),
     }));
     roundtrip_daemon(DaemonBody::AppPatch(AppPatch::ProjectSwitched {
         project: Some(project.clone()),

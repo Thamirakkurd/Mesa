@@ -100,7 +100,7 @@ fn bash_command_allowed(prompt: &PermissionPrompt, prefix: &str) -> bool {
     let Some(command) = command_of(prompt) else {
         return false;
     };
-    if command.contains("$(") || command.contains('`') || command.contains("<(") {
+    if ["$(", "`", "<(", ">("].iter().any(|bad| command.contains(bad)) {
         return false;
     }
     split_top_level(&command)
@@ -136,6 +136,13 @@ fn split_top_level(command: &str) -> Vec<String> {
             }
             '&' if chars.peek() == Some(&'&') => {
                 chars.next();
+                parts.push(std::mem::take(&mut current));
+            }
+            // A lone `&` backgrounds the left command, so it splits too.
+            // Redirections (`2>&1`, `&>file`) keep their `&` inside the part.
+            '&' if !matches!(current.chars().last(), Some('>' | '<'))
+                && chars.peek() != Some(&'>') =>
+            {
                 parts.push(std::mem::take(&mut current));
             }
             '|' if chars.peek() == Some(&'|') => {
@@ -210,6 +217,19 @@ mod tests {
         assert!(!allow.allows(&prompt("Bash", "rm -rf build")));
         assert!(!allow.allows(&prompt("Bash", "curl https://example.test")));
         assert!(!allow.allows(&prompt("Edit", "src/main.rs")));
+    }
+
+    #[test]
+    fn background_and_process_substitution_never_ride_a_prefix() {
+        let mut allow = SessionAllowlist::default();
+        allow.remember(SessionRule::BashPrefix("git".to_owned()));
+        assert!(!allow.allows(&prompt("Bash", "git status & rm -rf build")));
+        assert!(!allow.allows(&prompt("Bash", "git status &rm -rf build")));
+        assert!(!allow.allows(&prompt("Bash", "git diff >(rm -rf build)")));
+        assert!(!allow.allows(&prompt("Bash", "git log $(rm -rf build)")));
+        // Redirections keep working under a git prefix.
+        assert!(allow.allows(&prompt("Bash", "git status 2>&1")));
+        assert!(allow.allows(&prompt("Bash", "git status &> /dev/null")));
     }
 
     #[test]

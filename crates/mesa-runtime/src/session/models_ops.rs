@@ -190,7 +190,14 @@ fn models_url(provider_id: &str, base_url: &str) -> String {
     if provider_id == "opencode" {
         format!("{}/v1/models", opencode_base(base_url))
     } else {
-        format!("{}/models", base_url.trim_end_matches('/'))
+        let base = base_url.trim_end_matches('/');
+        match provider_id {
+            "anthropic" if !base.ends_with("/v1") => format!("{base}/v1/models?limit=100"),
+            "anthropic" => format!("{base}/models?limit=100"),
+            "gemini" if !base.contains("/v1") => format!("{base}/v1beta/models?pageSize=200"),
+            "gemini" => format!("{base}/models?pageSize=200"),
+            _ => format!("{base}/models"),
+        }
     }
 }
 
@@ -203,7 +210,13 @@ async fn fetch_models(
 ) -> Result<Vec<String>, String> {
     let mut request = client.get(url);
     if !key.is_empty() {
-        request = request.header("authorization", format!("Bearer {key}"));
+        request = match provider_id {
+            "anthropic" => request
+                .header("x-api-key", key)
+                .header("anthropic-version", "2023-06-01"),
+            "gemini" => request.header("x-goog-api-key", key),
+            _ => request.header("authorization", format!("Bearer {key}")),
+        };
     }
     if provider_id == "opencode" {
         request = request
@@ -221,18 +234,43 @@ async fn fetch_models(
         .json()
         .await
         .map_err(|err| err.without_url().to_string())?;
-    let mut models: Vec<String> = value
-        .get("data")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|entry| entry.get("id").and_then(Value::as_str))
-        .map(str::to_owned)
-        .collect();
+    let mut models = parse_model_ids(&value);
     models.sort();
     models.dedup();
     models.truncate(MAX_MODELS);
     Ok(models)
+}
+
+/// Whether a Gemini model entry supports `generateContent` (or omits the list).
+fn can_generate(entry: &Value) -> bool {
+    let Some(methods) = entry
+        .get("supportedGenerationMethods")
+        .and_then(Value::as_array)
+    else {
+        return true;
+    };
+    methods.iter().any(|m| m.as_str() == Some("generateContent"))
+}
+
+/// Extract model ids from an OpenAI-style (`data[].id`), Anthropic
+/// (`data[].id`) or Gemini (`models[].name` = `models/<id>`) document.
+fn parse_model_ids(value: &Value) -> Vec<String> {
+    if let Some(data) = value.get("data").and_then(Value::as_array) {
+        return data
+            .iter()
+            .filter_map(|entry| entry.get("id").and_then(Value::as_str))
+            .map(str::to_owned)
+            .collect();
+    }
+    value
+        .get("models")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|entry| can_generate(entry))
+        .filter_map(|entry| entry.get("name").and_then(Value::as_str))
+        .map(|name| name.strip_prefix("models/").unwrap_or(name).to_owned())
+        .collect()
 }
 
 /// Merge a refreshed provider catalog with previously persisted custom
@@ -252,7 +290,28 @@ fn merge_refreshed_models(refreshed: &[String], existing: &[String]) -> Vec<Stri
 
 #[cfg(test)]
 mod tests {
-    use super::{merge_refreshed_models, models_url, opencode_base, MAX_CUSTOM_MODELS};
+    use super::{
+        merge_refreshed_models, models_url, opencode_base, parse_model_ids, MAX_CUSTOM_MODELS,
+    };
+
+    #[test]
+    fn native_providers_use_their_own_catalog_paths_and_shapes() {
+        assert_eq!(
+            models_url("anthropic", "https://api.anthropic.com"),
+            "https://api.anthropic.com/v1/models?limit=100"
+        );
+        assert_eq!(
+            models_url("gemini", "https://generativelanguage.googleapis.com/"),
+            "https://generativelanguage.googleapis.com/v1beta/models?pageSize=200"
+        );
+        let gemini = serde_json::json!({"models": [
+            {"name": "models/gemini-2.5-pro", "supportedGenerationMethods": ["generateContent"]},
+            {"name": "models/embedding-001", "supportedGenerationMethods": ["embedContent"]},
+        ]});
+        assert_eq!(parse_model_ids(&gemini), vec!["gemini-2.5-pro".to_owned()]);
+        let anthropic = serde_json::json!({"data": [{"id": "claude-x"}]});
+        assert_eq!(parse_model_ids(&anthropic), vec!["claude-x".to_owned()]);
+    }
 
     #[test]
     fn builds_endpoint_per_provider() {

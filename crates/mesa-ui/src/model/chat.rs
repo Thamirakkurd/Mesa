@@ -154,6 +154,32 @@ impl AppModel {
         self.messages
             .iter()
             .any(|view| view.msg.status == MessageStatus::Streaming)
+            || self.running_sectioned_run_id().is_some()
+            || self.running_table_run_id().is_some()
+    }
+
+    /// Id of a live Orchestrator run in the active session, if any.
+    pub fn running_sectioned_run_id(&self) -> Option<String> {
+        use mesa_proto::SectionedRunStatus::{AwaitingApproval, Merging, Running};
+        let id = self.active_session_id.as_deref()?;
+        self.sectioned_runs
+            .iter()
+            .find(|run| {
+                run.session_id == id && matches!(run.status, Running | Merging | AwaitingApproval)
+            })
+            .map(|run| run.id.clone())
+    }
+
+    /// Id of a live Table Mode run in the active session, if any.
+    pub fn running_table_run_id(&self) -> Option<String> {
+        use mesa_proto::TableRunStatus::{CrossCritique, Running, Synthesizing};
+        let id = self.active_session_id.as_deref()?;
+        self.table_runs
+            .iter()
+            .find(|run| {
+                run.session_id == id && matches!(run.status, Running | CrossCritique | Synthesizing)
+            })
+            .map(|run| run.id.clone())
     }
 
     pub fn active_session(&self) -> Option<&SessionSummary> {

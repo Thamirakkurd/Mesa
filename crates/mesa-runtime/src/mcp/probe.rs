@@ -100,6 +100,12 @@ async fn probe_stdio(request: &ProbeRequest) -> McpTestResult {
     let mut args = Vec::with_capacity(server.args.len() + 1);
     args.push(command.to_owned());
     args.extend(server.args.iter().cloned());
+    let guest_env: Vec<(String, String)> = request
+        .extra_env
+        .iter()
+        .chain(request.env.iter())
+        .cloned()
+        .collect();
     let plan = match build_exec_plan(
         &launcher,
         &LaunchOptions {
@@ -112,16 +118,15 @@ async fn probe_stdio(request: &ProbeRequest) -> McpTestResult {
                 script: EXEC_SCRIPT.to_owned(),
                 args,
             }),
-            extra_env: request.extra_env.clone(),
+            // MCP `env` is untrusted: it goes into the guest environment
+            // via `extra_env`, never onto the host proot command.
+            extra_env: guest_env,
         },
     ) {
         Ok(plan) => plan,
         Err(err) => return failure(server, format!("launch plan failed: {err}")),
     };
     let mut cmd = plan.into_tokio_command(&[]);
-    for (key, value) in &request.env {
-        cmd.env(key, value);
-    }
     cmd.process_group(0);
     cmd.stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())

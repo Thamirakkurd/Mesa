@@ -546,8 +546,12 @@ impl AppModel {
                 messages,
                 has_more,
                 sectioned_runs,
+                checkpoints,
+                table_runs,
             } => {
                 self.sectioned_runs = sectioned_runs;
+                self.checkpoints = checkpoints;
+                self.table_runs = table_runs;
                 self.apply_active_session_patch(active_session_id, session, messages, has_more);
             }
             AppPatch::ProjectSwitched {

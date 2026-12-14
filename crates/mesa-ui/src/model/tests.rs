@@ -184,7 +184,7 @@ fn stream_deltas_live_outside_app_model_until_finished_merges() {
 fn app_patch_settings_provider_and_sessions_apply() {
     use mesa_proto::{
         AppPatch, ProviderConfig, ProviderInfo, SectionedRunSummary, SessionSummary, SkillSummary,
-        ThinkingLevel,
+        TableRunSummary, ThinkingLevel,
     };
 
     let mut model = AppModel::default();
@@ -224,7 +224,14 @@ fn app_patch_settings_provider_and_sessions_apply() {
             session_id: "s1".to_owned(),
             ..SectionedRunSummary::default()
         }],
+        checkpoints: Vec::new(),
+        table_runs: vec![TableRunSummary {
+            id: "table-1".to_owned(),
+            session_id: "s1".to_owned(),
+            ..TableRunSummary::default()
+        }],
     });
+    assert_eq!(model.table_runs.len(), 1);
     assert_eq!(model.active_session_id.as_deref(), Some("s1"));
     assert_eq!(model.sessions.len(), 1);
     // A session switch replaces the inline Orchestrator runs too.

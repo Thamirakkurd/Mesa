@@ -136,6 +136,23 @@ impl Session {
         Some(page)
     }
 
+    /// Checkpoints and Table Mode runs of one session (empty on a read
+    /// failure, so a switch still lands in the conversation).
+    pub(super) async fn load_session_extras(
+        &self,
+        session_id: &str,
+    ) -> crate::conv_writer::SessionExtras {
+        let (reply, receiver) = oneshot::channel();
+        self.conv(ConvCmd::LoadSessionExtras {
+            session_id: session_id.to_owned(),
+            reply,
+        });
+        match receiver.await {
+            Ok(Ok(extras)) => extras,
+            _ => (Vec::new(), Vec::new()),
+        }
+    }
+
     /// Recent Orchestrator runs of one session (empty on a read failure, so
     /// a switch still lands in the conversation).
     pub(super) async fn load_session_runs(&self, session_id: &str) -> Vec<SectionedRunSummary> {
@@ -173,12 +190,18 @@ impl Session {
             }
             None => (None, Vec::new(), false, Vec::new()),
         };
+        let (checkpoints, table_runs) = match &active {
+            Some(id) => self.load_session_extras(id).await,
+            None => (Vec::new(), Vec::new()),
+        };
         self.emit_patch(AppPatch::ActiveSession {
             active_session_id: active.clone(),
             session,
             messages,
             has_more,
             sectioned_runs,
+            checkpoints,
+            table_runs,
         })
         .await;
         if let Some(id) = active.as_deref() {

@@ -9,6 +9,7 @@ import android.view.Gravity
 import android.view.ViewGroup
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.webkit.ConsoleMessage
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -128,6 +129,18 @@ class PreviewActivity : ComponentActivity() {
                         return true
                     }
                     return false
+                }
+
+                // A crashing preview page must not take Mesa's process (and
+                // its daemon) down with it: close the preview instead.
+                override fun onRenderProcessGone(
+                    view: WebView?,
+                    detail: RenderProcessGoneDetail?,
+                ): Boolean {
+                    Log.w(TAG, "preview renderer gone didCrash=${detail?.didCrash()}")
+                    relayConsole("preview renderer crashed".take(MAX_CONSOLE_CHARS))
+                    finish()
+                    return true
                 }
 
                 override fun onPageStarted(view: WebView?, pageUrl: String?, favicon: Bitmap?) {

@@ -26,6 +26,9 @@ pub struct GenerationContext {
 pub type CheckpointRefs = (String, String, String);
 
 /// Commands drained by the writer thread for the Phase 1 app state.
+/// Checkpoints and Table Mode runs of one session.
+pub type SessionExtras = (Vec<TurnCheckpointSummary>, Vec<TableRunSummary>);
+
 pub enum ConvCmd {
     CreateSession(SessionSummary),
     RenameSession {
@@ -98,6 +101,11 @@ pub enum ConvCmd {
     LoadSessionRuns {
         session_id: String,
         reply: oneshot::Sender<Result<Vec<SectionedRunSummary>, StoreError>>,
+    },
+    /// Checkpoints and Table Mode runs of one session, for `AppPatch::ActiveSession`.
+    LoadSessionExtras {
+        session_id: String,
+        reply: oneshot::Sender<Result<SessionExtras, StoreError>>,
     },
     /// Sessions of one project (`None` = General), newest first, for
     /// `AppPatch::ProjectSwitched`.
@@ -640,6 +648,15 @@ fn handle_conv_load<S: ConversationStore>(store: &mut S, cmd: ConvCmd) {
         ConvCmd::LoadSessionRuns { session_id, reply } => {
             let result = store.list_sectioned_runs(&session_id);
             reply_with("session runs load", result, reply);
+        }
+        ConvCmd::LoadSessionExtras { session_id, reply } => {
+            let result = match store.list_session_checkpoints(&session_id) {
+                Ok(checkpoints) => store
+                    .list_table_runs(&session_id)
+                    .map(|runs| (checkpoints, runs)),
+                Err(err) => Err(err),
+            };
+            reply_with("session extras load", result, reply);
         }
         ConvCmd::LoadProjectSessions { project_id, reply } => {
             let result = store

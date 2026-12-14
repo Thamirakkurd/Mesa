@@ -48,7 +48,7 @@ fn git_argv(op: &GitOp) -> String {
         // Cloned beside Mesa's hidden `.mesa/` folder (attachments may
         // already live there), so the target never has to be empty.
         GitOp::Clone { url } => format!(
-            "git clone --no-checkout {} .mesa-clone && mv .mesa-clone/.git .git && \
+            "git clone --no-checkout -- {} .mesa-clone && mv .mesa-clone/.git .git && \
              rm -rf .mesa-clone && git reset -q --hard",
             shell_quote(url)
         ),
@@ -256,7 +256,7 @@ mod tests {
             git_argv(&GitOp::Clone {
                 url: "https://x/y".into(),
             }),
-            "git clone --no-checkout 'https://x/y' .mesa-clone && mv .mesa-clone/.git .git && \
+            "git clone --no-checkout -- 'https://x/y' .mesa-clone && mv .mesa-clone/.git .git && \
              rm -rf .mesa-clone && git reset -q --hard"
         );
         assert_eq!(
@@ -299,7 +299,7 @@ mod tests {
         assert_eq!(
             script,
             format!(
-                "set +e\n{ENSURE_GIT}\ngit clone --no-checkout \
+                "set +e\n{ENSURE_GIT}\ngit clone --no-checkout -- \
                  'https://github.com/owner/repo.git' .mesa-clone && mv .mesa-clone/.git .git && \
                  rm -rf .mesa-clone && git reset -q --hard\n\
                  code=$?\nprintf '\\n@@MESA_EXIT %d\\n' \"$code\"\n"

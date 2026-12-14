@@ -645,7 +645,22 @@ fn toggle_voice(mut app: Signal<AppModel>) {
 }
 
 fn cancel_generation(app: Signal<AppModel>) {
-    let session_id = app.read().active_session_id.clone().unwrap_or_default();
+    // Stop cancels whichever live work the active session has: a plain
+    // streaming turn, an Orchestrator run or a Table Mode run.
+    let (session_id, sectioned, table) = {
+        let model = app.read();
+        (
+            model.active_session_id.clone().unwrap_or_default(),
+            model.running_sectioned_run_id(),
+            model.running_table_run_id(),
+        )
+    };
+    if let Some(run_id) = sectioned {
+        bridge::send_body(ClientBody::CancelSectionedRun { run_id });
+    }
+    if let Some(run_id) = table {
+        bridge::send_body(ClientBody::CancelTableRun { run_id });
+    }
     bridge::send_body(ClientBody::CancelGeneration { session_id });
 }
 

@@ -834,6 +834,12 @@ pub enum AppPatch {
         has_more: bool,
         #[serde(default)]
         sectioned_runs: Vec<SectionedRunSummary>,
+        /// Turn checkpoints of the session (diff/revert bars), oldest first.
+        #[serde(default)]
+        checkpoints: Vec<TurnCheckpointSummary>,
+        /// Recent Table Mode runs of the session.
+        #[serde(default)]
+        table_runs: Vec<TableRunSummary>,
     },
     /// The active project switched (General when `None`). `sessions` holds
     /// only the newly active project's rows; the UI merges them over the

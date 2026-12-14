@@ -46,6 +46,10 @@ pub fn build_setup_script(version_hint: Option<&str>) -> String {
     let ver = version_hint
         .map(str::trim)
         .filter(|v| !v.is_empty())
+        .filter(|v| {
+            v.chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+' | '^' | '~'))
+        })
         .unwrap_or("0.7");
     format!(
         r#"set -euo pipefail
@@ -186,6 +190,13 @@ mod tests {
         assert!(script.contains("dioxus-cli@0.7.1"));
         assert!(script.contains(DIOXUS_SETUP_DONE));
         assert!(build_probe_script().contains("INSTALLED|"));
+    }
+
+    #[test]
+    fn setup_script_rejects_hostile_version_hint() {
+        let script = build_setup_script(Some("1; rm -rf /"));
+        assert!(script.contains("dioxus-cli@0.7\""));
+        assert!(!script.contains("rm -rf"));
     }
 
     #[test]

@@ -155,6 +155,14 @@ pub const DEFAULT_RATES: &[(&str, RateCard)] = &[
         },
     ),
     (
+        "gpt-5-mini",
+        RateCard {
+            input: 250_000,
+            cached_input: 25_000,
+            output: 2_000_000,
+        },
+    ),
+    (
         "gpt-5",
         RateCard {
             input: 1_250_000,
@@ -209,6 +217,14 @@ pub const DEFAULT_RATES: &[(&str, RateCard)] = &[
             input: 1_250_000,
             cached_input: 315_000,
             output: 10_000_000,
+        },
+    ),
+    (
+        "gemini-2.5-flash-lite",
+        RateCard {
+            input: 100_000,
+            cached_input: 10_000,
+            output: 400_000,
         },
     ),
     (
@@ -295,7 +311,9 @@ fn parse_overrides(overrides_json: &str) -> Vec<(String, RateCard)> {
 /// Rate card for `model_id`: the longest matching override prefix wins,
 /// then the first matching [`DEFAULT_RATES`] prefix, else the zero card.
 pub fn rates_for(model_id: &str, overrides_json: Option<&str>) -> RateCard {
-    let model = model_id.trim().to_ascii_lowercase();
+    // Aggregators (OpenRouter-style `openai/gpt-5-mini`) price by the bare id.
+    let lowered = model_id.trim().to_ascii_lowercase();
+    let model = lowered.rsplit('/').next().unwrap_or_default();
     if let Some(json) = overrides_json.filter(|json| !json.trim().is_empty()) {
         let mut best: Option<(usize, RateCard)> = None;
         for (prefix, card) in parse_overrides(json) {
@@ -372,7 +390,12 @@ mod tests {
         assert_eq!(rates_for("claude-sonnet-5-5", None).input, 3_000_000);
         assert_eq!(rates_for("claude-opus-4-1", None).output, 75_000_000);
         assert_eq!(rates_for("GPT-4O-MINI", None).input, 150_000);
-        assert_eq!(rates_for("gemini-2.5-flash-lite", None).input, 300_000);
+        assert_eq!(rates_for("gemini-2.5-flash-lite", None).input, 100_000);
+        assert_eq!(rates_for("gemini-2.5-flash", None).input, 300_000);
+        assert_eq!(rates_for("gpt-5-mini", None).input, 250_000);
+        assert_eq!(rates_for("gpt-5", None).input, 1_250_000);
+        assert_eq!(rates_for("openai/gpt-5-mini", None).output, 2_000_000);
+        assert_eq!(rates_for("anthropic/claude-opus-4-1", None).output, 75_000_000);
         assert_eq!(rates_for("deepseek-v4-pro", None).input, 270_000);
         assert_eq!(rates_for("llama-3.2-3b.gguf", None), RateCard::default());
         assert_eq!(rates_for("", None), RateCard::default());

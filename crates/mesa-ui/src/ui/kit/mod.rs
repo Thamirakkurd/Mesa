@@ -311,7 +311,20 @@ pub fn ToastBar(
 
 /// Notice scopes that surface as a toast on every tab.
 fn toast_scope(scope: &str) -> bool {
-    matches!(scope, "composer" | "sections" | "table" | "files")
+    matches!(
+        scope,
+        "composer"
+            | "sections"
+            | "table"
+            | "files"
+            | "voice"
+            | "projects"
+            | "sessions"
+            | "export"
+            | "harness"
+            | "local_llm"
+            | "git"
+    )
 }
 
 /// Whether a notice of this scope belongs on the tab the person is on:
@@ -319,7 +332,7 @@ fn toast_scope(scope: &str) -> bool {
 fn belongs_to_tab(scope: &str, view: View) -> bool {
     match scope {
         "files" => view == View::Files,
-        "composer" | "sections" | "table" => view == View::Chat,
+        "composer" | "sections" | "table" | "voice" => view == View::Chat,
         _ => true,
     }
 }
@@ -329,6 +342,7 @@ fn shown_inline(scope: &str, overlay: Overlay) -> bool {
     matches!(
         (scope, overlay),
         ("table" | "sections", Overlay::ModelPicker)
+            | ("git", Overlay::Git | Overlay::Diff | Overlay::Commit | Overlay::Release)
     )
 }
 
@@ -393,10 +407,22 @@ mod tests {
 
     #[test]
     fn only_shell_scopes_become_toasts() {
-        for scope in ["composer", "sections", "table", "files"] {
+        for scope in [
+            "composer",
+            "sections",
+            "table",
+            "files",
+            "voice",
+            "projects",
+            "sessions",
+            "export",
+            "harness",
+            "local_llm",
+            "git",
+        ] {
             assert!(toast_scope(scope), "{scope}");
         }
-        for scope in ["models", "mcp", "git", "ci", "backup"] {
+        for scope in ["models", "mcp", "ci", "backup", "skills"] {
             assert!(!toast_scope(scope), "{scope}");
         }
     }
@@ -407,5 +433,9 @@ mod tests {
         assert!(shown_inline("sections", Overlay::ModelPicker));
         assert!(!shown_inline("table", Overlay::None));
         assert!(!shown_inline("composer", Overlay::ModelPicker));
+        assert!(shown_inline("git", Overlay::Diff));
+        assert!(!shown_inline("git", Overlay::None));
+        assert!(belongs_to_tab("voice", View::Chat));
+        assert!(!belongs_to_tab("voice", View::Terminal));
     }
 }
