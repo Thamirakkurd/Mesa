@@ -9,6 +9,7 @@ pub mod parts;
 pub mod pattern;
 pub mod sheet;
 
+use dioxus::html::InteractionLocation;
 use dioxus::prelude::*;
 use gloo_timers::future::TimeoutFuture;
 
@@ -20,6 +21,8 @@ use crate::ui::shell::overlay::Overlay;
 
 /// Long-press threshold for rows and the Chat tab.
 const LONG_PRESS_MS: u32 = 450;
+/// Pointer travel (CSS px) after which a press counts as a scroll.
+const LONG_PRESS_SLOP_PX: f64 = 10.0;
 /// Scrim taps are ignored this long after a layer opens, so the finger
 /// that triggered a long press cannot dismiss the layer it just opened.
 const ARM_MS: u32 = 350;
@@ -198,13 +201,16 @@ pub fn Press(
 ) -> Element {
     let mut press_id = use_signal(|| 0u64);
     let mut fired = use_signal(|| false);
+    let mut origin = use_signal(|| (0.0_f64, 0.0_f64));
     rsx! {
         div {
             class: "{class} press paper-press",
             role: "button",
             aria_label: "{label}",
             oncontextmenu: move |event| event.prevent_default(),
-            onpointerdown: move |_| {
+            onpointerdown: move |event| {
+                let point = event.client_coordinates();
+                origin.set((point.x, point.y));
                 fired.set(false);
                 let id = press_id() + 1;
                 press_id.set(id);
@@ -216,6 +222,17 @@ pub fn Press(
                         on_long.call(());
                     }
                 });
+            },
+            // A drag past the slop is a scroll, not a long press.
+            onpointermove: move |event| {
+                let point = event.client_coordinates();
+                let (x, y) = origin();
+                if (point.x - x).abs() > LONG_PRESS_SLOP_PX
+                    || (point.y - y).abs() > LONG_PRESS_SLOP_PX
+                {
+                    press_id.set(press_id() + 1);
+                    origin.set((point.x, point.y));
+                }
             },
             onpointerup: move |_| press_id.set(press_id() + 1),
             onpointercancel: move |_| press_id.set(press_id() + 1),
@@ -374,7 +391,9 @@ pub fn NoticeToast(mut app: Signal<AppModel>, overlay: Signal<Overlay>) -> Eleme
     let view = use_context::<Nav>().view;
     if !toast_scope(&notice.scope)
         || shown_inline(&notice.scope, overlay())
-        || !belongs_to_tab(&notice.scope, view())
+        // Tab affinity only quiets success notices; an error is never
+        // dropped just because it was raised under another tab's scope.
+        || (notice.ok && !belongs_to_tab(&notice.scope, view()))
     {
         return rsx! {};
     }

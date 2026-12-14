@@ -3,7 +3,11 @@
 //! comments, numbers). Editing writes straight through the daemon's guarded
 //! `WriteFile`, so a 2-line tweak never needs a terminal editor.
 
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use dioxus::prelude::*;
+use gloo_timers::future::TimeoutFuture;
 
 use crate::format::format_size;
 use crate::model::AppModel;
@@ -366,10 +370,25 @@ pub fn tok_class(kind: TokKind) -> &'static str {
     }
 }
 
+/// Tokenized lines remembered for one `(file, content)` key.
+type LineCache = Rc<RefCell<Option<(String, Rc<Vec<Vec<Tok>>>)>>>;
+
+/// Scroll the current search match into view once the DOM has updated.
+fn scroll_current_match() {
+    spawn(async move {
+        TimeoutFuture::new(30).await;
+        let _ = js_sys::eval(
+            "(function(){var e=document.querySelector('.code-line.current');\
+             if(e){e.scrollIntoView({block:'center'});}})()",
+        );
+    });
+}
+
 #[component]
 pub fn CodeView(app: Signal<AppModel>) -> Element {
     let search = use_signal(String::new);
     let match_idx = use_signal(|| 0usize);
+    let cache: LineCache = use_hook(|| Rc::new(RefCell::new(None)));
     let snapshot = app.read();
     let Some(file) = snapshot.files_file.clone() else {
         return rsx! {
@@ -381,7 +400,7 @@ pub fn CodeView(app: Signal<AppModel>) -> Element {
     drop(snapshot);
 
     let query = search.read().trim().to_lowercase();
-    let match_lines: Vec<usize> = if query.is_empty() || file.binary {
+    let match_lines: Vec<usize> = if editing || query.is_empty() || file.binary {
         Vec::new()
     } else {
         file.content
@@ -404,10 +423,26 @@ pub fn CodeView(app: Signal<AppModel>) -> Element {
     } else {
         format!("{} / {}", position + 1, match_lines.len())
     };
-    let lines = if file.binary {
-        Vec::new()
+    // Highlighting only matters in read mode and only depends on the loaded
+    // content, so Quick Edit keystrokes never re-tokenize and read-mode
+    // re-renders reuse the cached lines.
+    let lines: Rc<Vec<Vec<Tok>>> = if file.binary || editing {
+        Rc::new(Vec::new())
     } else {
-        token_lines(&tokenize(&file.content, lang_for_path(&file.rel)))
+        let key = format!("{}|{}|{}", file.rel, file.content_sha256, file.content.len());
+        let cached = cache
+            .borrow()
+            .as_ref()
+            .filter(|(cached_key, _)| *cached_key == key)
+            .map(|(_, lines)| Rc::clone(lines));
+        cached.unwrap_or_else(|| {
+            let fresh = Rc::new(token_lines(&tokenize(
+                &file.content,
+                lang_for_path(&file.rel),
+            )));
+            *cache.borrow_mut() = Some((key, Rc::clone(&fresh)));
+            fresh
+        })
     };
     let size_label = format_size(file.size_bytes);
     let match_count = match_lines.len();
@@ -475,6 +510,9 @@ fn CodeToolbar(
             span { class: "code-title", "{rel}" }
             span { class: "code-size", "{size_label}" }
             if !binary && editing {
+                if app.read().has_unsaved_edits() {
+                    span { class: "code-size", "Unsaved" }
+                }
                 button {
                     class: "pill-btn ghost small",
                     r#type: "button",
@@ -524,7 +562,7 @@ fn CodeBody(
     prev_matches: Vec<usize>,
     match_lines: Vec<usize>,
     current_line: Option<usize>,
-    lines: Vec<Vec<Tok>>,
+    lines: Rc<Vec<Vec<Tok>>>,
 ) -> Element {
     rsx! {
         div { class: "code-search",
@@ -536,6 +574,7 @@ fn CodeBody(
                 oninput: move |event| {
                     search.set(event.value());
                     match_idx.set(0);
+                    scroll_current_match();
                 },
             }
             span { class: "code-match-count", "{search_label}" }
@@ -548,6 +587,7 @@ fn CodeBody(
                         let len = prev_matches.len();
                         let cur = match_idx() % len;
                         match_idx.set((cur + len - 1) % len);
+                        scroll_current_match();
                     }
                 },
                 "Prev"
@@ -559,6 +599,7 @@ fn CodeBody(
                 onclick: move |_| {
                     if !next_matches.is_empty() {
                         match_idx.set((match_idx() + 1) % next_matches.len());
+                        scroll_current_match();
                     }
                 },
                 "Next"

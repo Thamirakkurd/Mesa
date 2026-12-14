@@ -29,7 +29,7 @@ pub fn SettingsPageBody(
 ) -> Element {
     let auto_commit = app.read().auto_commit_global;
     rsx! {
-        div { class: "page settings-sheet",
+        div { class: "page settings-sheet", style: "padding: 0;",
             match page {
                 SettingsPage::Appearance => rsx! { AppearancePanel { app } },
                 SettingsPage::Providers => rsx! { ProvidersPage { app } },
@@ -579,37 +579,48 @@ fn PilotSelfTestView(app: Signal<AppModel>) -> Element {
     }
 }
 
-/// Local Whisper voice engine toggle. Hidden entirely when the daemon's
-/// guest probe found no `whisper-cli`; the instant `SpeechRecognizer`
-/// shim stays the default either way.
+/// Voice input engine. Always renders: the Android recogniser (the default)
+/// is listed with its status, and the local `whisper-cli` row shows
+/// "Not installed" with the guest install action until the daemon's probe
+/// finds it.
 #[component]
 fn VoicePanel(app: Signal<AppModel>) -> Element {
     let available = app.read().voice_whisper_available;
-    let whisper = app.read().voice_engine_is_whisper();
-    if !available {
-        return rsx! {};
-    }
+    let whisper = available && app.read().voice_engine_is_whisper();
     rsx! {
         div { class: "menu-group",
             div { class: "menu-group-title", "Voice Input" }
-            div { class: "pill-row",
-                button {
-                    class: if whisper { "level-pill on" } else { "level-pill" },
-                    r#type: "button",
-                    onclick: move |_| app.write().set_voice_engine("whisper"),
-                    "Local Whisper"
+            Group {
+                Row {
+                    label: "Android Speech".to_owned(),
+                    sub: if whisper {
+                        "Instant device recognizer".to_owned()
+                    } else {
+                        "Active · instant device recognizer".to_owned()
+                    },
+                    on_tap: move |_| app.write().set_voice_engine("speech"),
                 }
-                button {
-                    class: if !whisper { "level-pill on" } else { "level-pill" },
-                    r#type: "button",
-                    onclick: move |_| app.write().set_voice_engine("speech"),
-                    "Android Speech"
+                Row {
+                    label: "Local Whisper".to_owned(),
+                    sub: if !available {
+                        "Not installed".to_owned()
+                    } else if whisper {
+                        "Active · records on-device, transcribes in the Ubuntu guest".to_owned()
+                    } else {
+                        "Installed · records on-device, transcribes in the Ubuntu guest".to_owned()
+                    },
+                    on_tap: move |_| {
+                        if available {
+                            app.write().set_voice_engine("whisper");
+                        }
+                    },
                 }
             }
-            p { class: "menu-note",
-                "Local Whisper records on-device and transcribes in the \
-                 Ubuntu guest; Android Speech is instant and uses the \
-                 device recognizer."
+            if !available {
+                p { class: "menu-note",
+                    "whisper-cli is not installed in the Ubuntu guest. Android Speech stays \
+                     active; this row switches on once whisper-cli is installed."
+                }
             }
         }
     }
@@ -779,8 +790,9 @@ fn ProviderActions(
     }
 }
 
-/// Password entry plus save/clear actions. The clear button only appears once
-/// a key is configured, and always sends an empty value to erase it.
+/// Password entry plus save/remove actions. Saving an empty field is a no-op
+/// (it never erases the vault key); the Remove button only appears once a key
+/// is configured and is the only action that sends an empty value.
 #[component]
 fn KeyField(provider_id: String, configured: bool, mut key_input: Signal<String>) -> Element {
     let save_id = provider_id.clone();
@@ -799,8 +811,9 @@ fn KeyField(provider_id: String, configured: bool, mut key_input: Signal<String>
                 button {
                     class: "btn primary",
                     r#type: "button",
+                    disabled: key_input.read().trim().is_empty(),
                     onclick: move |_| {
-                        let secret = key_input.read().clone();
+                        let secret = key_input.read().trim().to_owned();
                         if !secret.is_empty() {
                             bridge::send_body(ClientBody::SetProviderApiKey {
                                 provider_id: save_id.clone(),
@@ -819,7 +832,7 @@ fn KeyField(provider_id: String, configured: bool, mut key_input: Signal<String>
                             provider_id: clear_id.clone(),
                             api_key: String::new(),
                         }),
-                        "Clear"
+                        "Remove key"
                     }
                 }
             }

@@ -28,6 +28,14 @@ const DAY_MS: u64 = 86_400_000;
 pub fn MenuTab(app: Signal<AppModel>, overlay: Signal<Overlay>) -> Element {
     let nav = use_context::<Nav>();
     let top = nav.route.read().last().copied().unwrap_or(MenuRoute::Home);
+    // The scroller is the shell's `.menu-pane`, which outlives the keyed page
+    // below: reset it whenever the route stack changes so a sub-page's scroll
+    // offset never bleeds into the Settings home on Back.
+    let route = nav.route;
+    use_effect(move || {
+        let _depth = route.read().len();
+        reset_menu_scroll();
+    });
     let key = match top {
         MenuRoute::Home => "home",
         MenuRoute::Settings => "settings",
@@ -42,6 +50,13 @@ pub fn MenuTab(app: Signal<AppModel>, overlay: Signal<Overlay>) -> Element {
             }
         }
     }
+}
+
+/// Scroll the Menu pane back to the top.
+fn reset_menu_scroll() {
+    let _ = js_sys::eval(
+        "(function(){var e=document.querySelector('.menu-pane');if(e){e.scrollTop=0;}})()",
+    );
 }
 
 /// Date group a chat falls under in Recents.
@@ -140,7 +155,7 @@ fn MenuHome(app: Signal<AppModel>, overlay: Signal<Overlay>) -> Element {
     let version = app.read().update.current_version_name.clone();
     let version = version.split('-').next().unwrap_or("").to_owned();
     rsx! {
-        div { class: "page",
+        div { class: "page", style: "padding: 0;",
             MenuSearch { app }
             ProjectsGroup { app, overlay }
             RecentsGroup { app }
@@ -379,7 +394,7 @@ fn SettingsList(mut overlay: Signal<Overlay>) -> Element {
     let nav = use_context::<Nav>();
     let mut developer = use_signal(|| bridge::pref(DEV_PREF).as_deref() == Some("1"));
     rsx! {
-        div { class: "page",
+        div { class: "page", style: "padding: 0;",
             for (index, page) in SettingsPage::ALL.into_iter().enumerate() {
                 div {
                     key: "{page.title()}",
@@ -446,7 +461,9 @@ fn MenuSearch(mut app: Signal<AppModel>) -> Element {
             Icon { name: IconName::Search, size: 18 }
             input {
                 class: "search-input",
-                r#type: "text",
+                // `search`, not `text`: `.page input[type="text"]` would paint a
+                // second (beige) fill inside the pill.
+                r#type: "search",
                 placeholder: "Search chats",
                 value: "{query}",
                 oninput: move |event| {

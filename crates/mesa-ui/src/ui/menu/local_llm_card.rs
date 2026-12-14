@@ -43,6 +43,9 @@ pub fn LocalLlmCard(app: Signal<AppModel>) -> Element {
     });
     let running = status.running;
     let busy = !status.message.is_empty() && status.progress < 100;
+    // 0 is idle (or a failed attempt) and 100 is done, so only a value in
+    // between means a transfer is running.
+    let downloading = status.progress > 0 && status.progress < 100;
     let badge = if running {
         "Running · Local · $0"
     } else if status.installed {
@@ -115,7 +118,7 @@ pub fn LocalLlmCard(app: Signal<AppModel>) -> Element {
                 }
             }
             LocalLlmModels { status, ctx, pending_delete }
-            LocalLlmDownloads {}
+            LocalLlmDownloads { downloading }
             p { class: "menu-note",
                 "Downloads resume after interruptions. The local provider \
                  appears in Chat, Orchestrator roles and Table seats once a \
@@ -207,10 +210,13 @@ fn LocalLlmModels(
 
 /// Preset download rows plus the editable custom Hugging Face URL field.
 #[component]
-fn LocalLlmDownloads() -> Element {
+fn LocalLlmDownloads(downloading: bool) -> Element {
     let mut custom_url = use_signal(String::new);
     rsx! {
         div { class: "menu-group-title", "Download a model" }
+        if downloading {
+            p { class: "menu-note", "A download is already in progress — wait for it to finish." }
+        }
         for preset in LOCAL_MODEL_PRESETS {
             div { class: "row", key: "{preset.id}",
                 span { class: "mcp-settings-label", "{preset.label}" }
@@ -218,8 +224,11 @@ fn LocalLlmDownloads() -> Element {
                 button {
                     class: "btn ghost",
                     r#type: "button",
+                    disabled: downloading,
                     onclick: move |_| {
-                        bridge::send_body(ClientBody::LocalLlmDownload { url: preset.url() })
+                        if !downloading {
+                            bridge::send_body(ClientBody::LocalLlmDownload { url: preset.url() });
+                        }
                     },
                     "Download"
                 }
@@ -239,11 +248,13 @@ fn LocalLlmDownloads() -> Element {
             button {
                 class: "btn primary",
                 r#type: "button",
-                disabled: custom_url.read().trim().is_empty(),
+                disabled: downloading || custom_url.read().trim().is_empty(),
                 onclick: move |_| {
-                    bridge::send_body(ClientBody::LocalLlmDownload {
-                        url: custom_url.read().trim().to_owned(),
-                    })
+                    if !downloading {
+                        bridge::send_body(ClientBody::LocalLlmDownload {
+                            url: custom_url.read().trim().to_owned(),
+                        });
+                    }
                 },
                 "Download custom URL"
             }

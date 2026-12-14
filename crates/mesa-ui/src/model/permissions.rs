@@ -17,12 +17,20 @@ impl AppModel {
 
     /// Drop one prompt after the daemon resolved/cancelled it.
     pub fn apply_permission_resolved(&mut self, request_id: &str) {
+        // Answers and the note belong to the front prompt: drop them whenever
+        // the front changes so they never leak into the next request.
+        let was_front = self
+            .permission_queue
+            .first()
+            .is_some_and(|queued| queued.request_id == request_id);
         self.permission_queue
             .retain(|queued| queued.request_id != request_id);
-        if self.permission_queue.is_empty() {
-            self.permission_minimized = false;
+        if was_front || self.permission_queue.is_empty() {
             self.permission_answers.clear();
             self.permission_note.clear();
+        }
+        if self.permission_queue.is_empty() {
+            self.permission_minimized = false;
         }
     }
 
