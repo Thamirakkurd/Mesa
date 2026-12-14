@@ -172,9 +172,11 @@ pub async fn run_generation(job: GenerationJob) {
                 &client,
                 &token,
                 &events,
-                tool_workspace.as_ref(),
-                pilot.as_ref(),
-                unattended,
+                TurnEnv {
+                    tool_workspace: tool_workspace.as_ref(),
+                    pilot: pilot.as_ref(),
+                    unattended,
+                },
             )
             .await
         }
@@ -245,6 +247,15 @@ impl CollectedUsage {
     }
 }
 
+/// Ambient runtime resources for one streamed turn.
+struct TurnEnv<'a> {
+    tool_workspace: Option<&'a ToolWorkspace>,
+    pilot: Option<&'a Arc<PilotService>>,
+    /// Orchestrator stages and Table seats: no Continue chip exists, so the
+    /// tool-loop cap and the truncation pause do not apply.
+    unattended: bool,
+}
+
 /// Drive the (optionally tool-using) turn to completion.
 ///
 /// Iterations are provider requests and are **unlimited**: tool calls
@@ -262,10 +273,13 @@ async fn stream(
     client: &reqwest::Client,
     token: &CancellationToken,
     events: &mpsc::UnboundedSender<GenEvent>,
-    tool_workspace: Option<&ToolWorkspace>,
-    pilot: Option<&Arc<PilotService>>,
-    unattended: bool,
+    env: TurnEnv<'_>,
 ) -> Result<(), Failure> {
+    let TurnEnv {
+        tool_workspace,
+        pilot,
+        unattended,
+    } = env;
     let mut current = request.clone();
     let mut active_client = client.clone();
     let mut dropped_thinking = false;
@@ -1072,8 +1086,7 @@ mod tests {
         assert_eq!(unattended_turn_ceiling(100), 1_000);
         assert_eq!(unattended_turn_ceiling(250), 2_500);
         assert_eq!(unattended_turn_ceiling(1), 1_000);
-        assert!(
-            UNATTENDED_AUTO_CONTINUES > crate::provider::tool_loop::DEFAULT_AUTO_CONTINUE_LIMIT
-        );
+        let chat_continues = crate::provider::tool_loop::DEFAULT_AUTO_CONTINUE_LIMIT;
+        assert!(UNATTENDED_AUTO_CONTINUES > chat_continues);
     }
 }
