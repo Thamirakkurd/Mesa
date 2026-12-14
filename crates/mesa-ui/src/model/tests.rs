@@ -570,3 +570,37 @@ fn device_selftest_appliers_upsert_steps_and_store_report() {
         Some("# Mesa Full Device Self-Test\n")
     );
 }
+
+#[test]
+fn table_live_text_streams_in_the_stream_signal_and_drops_when_settled() {
+    use super::{table_status_settled, ActiveStreamState};
+    use mesa_proto::{TableRunStatus, TableSeatDelta};
+
+    let delta = |seat: &str, round: u32, text: &str| TableSeatDelta {
+        run_id: "t1".to_owned(),
+        seat_id: seat.to_owned(),
+        round,
+        text_delta: text.to_owned(),
+        ..TableSeatDelta::default()
+    };
+    let mut stream = ActiveStreamState::default();
+    stream.apply_table_delta(&delta("a", 1, "Hel"));
+    stream.apply_table_delta(&delta("a", 1, "lo"));
+    stream.apply_table_delta(&delta("chair", 3, "Verdict"));
+    stream.apply_table_delta(&delta("a", 1, ""));
+    assert_eq!(stream.table_live_text("t1", "a", 1), "Hello");
+    assert_eq!(stream.table_live_text("t1", "a", 2), "");
+    assert_eq!(stream.table_chair_live("t1"), "Verdict");
+    // Another run is untouched by a settle.
+    let mut other = delta("a", 1, "keep");
+    other.run_id = "t2".to_owned();
+    stream.apply_table_delta(&other);
+    stream.drop_table_run("t1");
+    assert_eq!(stream.table_live_text("t1", "a", 1), "");
+    assert_eq!(stream.table_chair_live("t1"), "");
+    assert_eq!(stream.table_live_text("t2", "a", 1), "keep");
+    assert!(table_status_settled(TableRunStatus::Completed));
+    assert!(!table_status_settled(TableRunStatus::Running));
+    stream.clear();
+    assert!(stream.table_live.is_empty());
+}

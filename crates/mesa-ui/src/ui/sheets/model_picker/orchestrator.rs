@@ -14,9 +14,22 @@ use crate::bridge;
 use crate::model::AppModel;
 use crate::ui::kit::parts::{FieldLabel, Group, GroupNote, Row, RowEnd, StepRow, SwitchRow};
 
-pub(super) fn save(settings: SectionedSettings) {
-    let settings = settings.normalized();
-    bridge::send_body(ClientBody::SetSectionedSettings { settings });
+/// Apply one change to the local settings copy and persist the result.
+///
+/// The change always starts from the latest local value (not from the
+/// settings captured when the row last rendered), so two quick taps — a
+/// double `+` on Fix cycles, or two toggles — accumulate instead of the
+/// second overwriting the first with stale data.
+pub(super) fn update(mut app: Signal<AppModel>, change: impl FnOnce(&mut SectionedSettings)) {
+    let next = {
+        let mut state = app.write();
+        let mut next = state.sectioned_settings.clone();
+        change(&mut next);
+        let next = next.normalized();
+        state.sectioned_settings = next.clone();
+        next
+    };
+    bridge::send_body(ClientBody::SetSectionedSettings { settings: next });
 }
 
 /// Display label for one pipeline. The parallel-worktree variant keeps its
@@ -102,16 +115,32 @@ pub(super) fn split_role_option(label: &str) -> (String, String, String) {
     }
 }
 
+/// The chat model name and its effort badge, with any effort suffix of the
+/// label split off so it is shown once (as the badge), never twice.
+pub(super) fn chat_model_parts(app: &AppModel) -> (String, String) {
+    if app.selection.model_id.trim().is_empty() {
+        return (String::new(), effort_label(app).unwrap_or_default());
+    }
+    let (name, badge) = split_role_display(&app.selection_label());
+    let effort = if badge.is_empty() {
+        effort_label(app).unwrap_or_default()
+    } else {
+        badge
+    };
+    (name, effort)
+}
+
 /// `(sub, effort_badge)` shown on one Orchestrator role row.
 fn role_display(app: &AppModel, settings: &SectionedSettings, role: Role) -> (String, String) {
     let value = slot_value(app, settings, role);
     if value.is_empty() {
-        let sub = if app.selection.model_id.trim().is_empty() {
+        let (name, effort) = chat_model_parts(app);
+        let sub = if name.is_empty() {
             "Same as chat".to_owned()
         } else {
-            format!("Same as chat · {}", app.selection_label())
+            format!("Same as chat · {name}")
         };
-        return (sub, effort_label(app).unwrap_or_default());
+        return (sub, effort);
     }
     let label = role_options(app)
         .into_iter()
@@ -153,7 +182,6 @@ pub fn OrchestratorBody(app: Signal<AppModel>, mut page: Signal<Page>) -> Elemen
         .notice
         .clone()
         .filter(|note| note.scope == "sections");
-    let for_routing = settings.clone();
     rsx! {
         div { class: "kit-page",
             if let Some(note) = notice {
@@ -173,18 +201,14 @@ pub fn OrchestratorBody(app: Signal<AppModel>, mut page: Signal<Page>) -> Elemen
                     label: "Different model per role".to_owned(),
                     sub: "Off uses the chat model for every role".to_owned(),
                     on: settings.role_routing,
-                    on_toggle: move |_| {
-                        let mut next = for_routing.clone();
-                        next.role_routing = !next.role_routing;
-                        save(next);
-                    },
+                    on_toggle: move |_| update(app, |next| next.role_routing = !next.role_routing),
                 }
                 if settings.role_routing {
                     {role_rows(app, page, &settings)}
                 }
             }
             FieldLabel { text: "Behaviour".to_owned() }
-            BehaviourGroup { settings: settings.clone() }
+            BehaviourGroup { app, settings: settings.clone() }
         }
     }
 }
@@ -219,57 +243,40 @@ fn role_rows(
 
 /// Auto-run, auto-fix, fix cycles, read-only and parallel steps.
 #[component]
-fn BehaviourGroup(settings: SectionedSettings) -> Element {
-    let for_auto_run = settings.clone();
-    let for_auto_fix = settings.clone();
-    let for_read_only = settings.clone();
+fn BehaviourGroup(app: Signal<AppModel>, settings: SectionedSettings) -> Element {
     rsx! {
         Group {
             SwitchRow {
                 label: "Run without approval".to_owned(),
                 sub: "Off pauses at the plan for you to approve".to_owned(),
                 on: settings.auto_run,
-                on_toggle: move |_| {
-                    let mut next = for_auto_run.clone();
-                    next.auto_run = !next.auto_run;
-                    save(next);
-                },
+                on_toggle: move |_| update(app, |next| next.auto_run = !next.auto_run),
             }
             SwitchRow {
                 label: "Fix review findings".to_owned(),
                 sub: "Blocking findings go back to a fixer".to_owned(),
                 on: settings.auto_fix,
-                on_toggle: move |_| {
-                    let mut next = for_auto_fix.clone();
-                    next.auto_fix = !next.auto_fix;
-                    save(next);
-                },
+                on_toggle: move |_| update(app, |next| next.auto_fix = !next.auto_fix),
             }
             if settings.auto_fix {
-                {fix_cycles_row(&settings)}
+                {fix_cycles_row(app, &settings)}
             }
             SwitchRow {
                 label: "Read-only".to_owned(),
                 sub: "No file writes and no merges".to_owned(),
                 on: settings.read_only,
-                on_toggle: move |_| {
-                    let mut next = for_read_only.clone();
-                    next.read_only = !next.read_only;
-                    save(next);
-                },
+                on_toggle: move |_| update(app, |next| next.read_only = !next.read_only),
             }
             if settings.pipeline == OrchestratorPipeline::Sectioned {
-                {parallel_row(&settings)}
+                {parallel_row(app, &settings)}
             }
         }
         GroupNote { text: "Changes save as you make them.".to_owned() }
     }
 }
 
-fn fix_cycles_row(settings: &SectionedSettings) -> Element {
+fn fix_cycles_row(app: Signal<AppModel>, settings: &SectionedSettings) -> Element {
     let value = settings.max_fix_cycles;
-    let for_decrease = settings.clone();
-    let for_increase = settings.clone();
     rsx! {
         StepRow {
             label: "Fix cycles".to_owned(),
@@ -277,24 +284,18 @@ fn fix_cycles_row(settings: &SectionedSettings) -> Element {
             value,
             can_decrease: value > 1,
             can_increase: value < 5,
-            on_decrease: move |_| {
-                let mut next = for_decrease.clone();
+            on_decrease: move |_| update(app, |next| {
                 next.max_fix_cycles = next.max_fix_cycles.saturating_sub(1).clamp(1, 5);
-                save(next);
-            },
-            on_increase: move |_| {
-                let mut next = for_increase.clone();
+            }),
+            on_increase: move |_| update(app, |next| {
                 next.max_fix_cycles = (next.max_fix_cycles + 1).clamp(1, 5);
-                save(next);
-            },
+            }),
         }
     }
 }
 
-fn parallel_row(settings: &SectionedSettings) -> Element {
+fn parallel_row(app: Signal<AppModel>, settings: &SectionedSettings) -> Element {
     let value = settings.parallel_concurrency;
-    let for_decrease = settings.clone();
-    let for_increase = settings.clone();
     rsx! {
         StepRow {
             label: "Parallel steps".to_owned(),
@@ -302,16 +303,12 @@ fn parallel_row(settings: &SectionedSettings) -> Element {
             value,
             can_decrease: value > 1,
             can_increase: value < 6,
-            on_decrease: move |_| {
-                let mut next = for_decrease.clone();
+            on_decrease: move |_| update(app, |next| {
                 next.parallel_concurrency = next.parallel_concurrency.saturating_sub(1).clamp(1, 6);
-                save(next);
-            },
-            on_increase: move |_| {
-                let mut next = for_increase.clone();
+            }),
+            on_increase: move |_| update(app, |next| {
                 next.parallel_concurrency = (next.parallel_concurrency + 1).clamp(1, 6);
-                save(next);
-            },
+            }),
         }
     }
 }

@@ -11,7 +11,8 @@ use mesa_proto::{
 };
 
 use crate::bridge;
-use crate::model::AppModel;
+use crate::model::{ActiveStreamState, AppModel};
+use crate::ui::chat::orchestrator_run::MarkdownText;
 use crate::ui::kit::icons::{Icon, IconName};
 use crate::ui::kit::pattern::Pattern;
 
@@ -35,11 +36,14 @@ fn is_live(status: TableRunStatus) -> bool {
 
 /// One Table run as a prompt bubble plus a seats-and-synthesis card.
 #[component]
-pub fn TableRunRow(app: Signal<AppModel>, run: TableRunSummary) -> Element {
+pub fn TableRunRow(
+    app: Signal<AppModel>,
+    run: TableRunSummary,
+    stream: Signal<ActiveStreamState>,
+) -> Element {
     let live = is_live(run.status);
     let status = status_label(run.status);
     let run_id = run.id.clone();
-    let chair_live = app.read().table_chair_live(&run.id);
     let show_synthesis = run.status == TableRunStatus::Synthesizing || !run.synthesis.is_empty();
     let dom_id = format!("table-{}", run.id);
     let seats: Vec<(String, TableSeatSummary)> = run
@@ -68,10 +72,10 @@ pub fn TableRunRow(app: Signal<AppModel>, run: TableRunSummary) -> Element {
                     }
                 }
                 for (index, (id, seat)) in seats.into_iter().enumerate() {
-                    SeatCard { key: "{id}", app, run_id: run.id.clone(), seat, index }
+                    SeatCard { key: "{id}", stream, run_id: run.id.clone(), seat, index }
                 }
                 if show_synthesis {
-                    SynthesisCard { app, run: run.clone(), chair_live }
+                    SynthesisCard { app, stream, run: run.clone(), live }
                 }
                 if live {
                     div { class: "msg-meta",
@@ -93,25 +97,36 @@ pub fn TableRunRow(app: Signal<AppModel>, run: TableRunSummary) -> Element {
 /// One seat's card for its latest round, streaming live while it answers.
 #[component]
 fn SeatCard(
-    app: Signal<AppModel>,
+    stream: Signal<ActiveStreamState>,
     run_id: String,
     seat: TableSeatSummary,
     index: usize,
 ) -> Element {
     let tone = seat_tone(index);
-    let live = app.read().table_live_text(&run_id, &seat.id, seat.round);
+    let running = seat.status.as_str() == "running";
+    // Only a seat that is still answering subscribes to the stream signal.
+    let live = if running {
+        stream.read().table_live_text(&run_id, &seat.id, seat.round)
+    } else {
+        String::new()
+    };
     let content = if live.is_empty() {
         seat.content.clone()
     } else {
         live
     };
-    let open = !seat.error.is_empty() || seat.status.as_str() == "running";
+    // Local open state, seeded once: deltas never snap the user's choice.
+    let mut open = use_signal(|| !seat.error.is_empty() || running);
     rsx! {
         details {
             class: "seat-card {tone}",
             style: "--i: {index}",
-            open,
+            open: open(),
             summary {
+                onclick: move |event| {
+                    event.prevent_default();
+                    open.set(!open());
+                },
                 span { class: "tag", "{seat.label}" }
                 span { class: "tag quiet", "round {seat.round}" }
                 span { class: "seat-model", "{seat.model_id}" }
@@ -122,7 +137,9 @@ fn SeatCard(
             if content.is_empty() {
                 p { class: "menu-note", "Waiting…" }
             } else {
-                div { class: "table-content", "{content}" }
+                div { class: "table-content md",
+                    MarkdownText { content }
+                }
             }
         }
     }
@@ -130,7 +147,18 @@ fn SeatCard(
 
 /// Chair synthesis with the one-tap hand-offs to Chat and Orchestrator.
 #[component]
-fn SynthesisCard(app: Signal<AppModel>, run: TableRunSummary, chair_live: String) -> Element {
+fn SynthesisCard(
+    app: Signal<AppModel>,
+    stream: Signal<ActiveStreamState>,
+    run: TableRunSummary,
+    live: bool,
+) -> Element {
+    // Only a live run subscribes to the stream signal for the Chair's text.
+    let chair_live = if live {
+        stream.read().table_chair_live(&run.id)
+    } else {
+        String::new()
+    };
     let content = if chair_live.is_empty() {
         run.synthesis.clone()
     } else {
@@ -145,7 +173,9 @@ fn SynthesisCard(app: Signal<AppModel>, run: TableRunSummary, chair_live: String
             if content.is_empty() {
                 p { class: "menu-note", "Chair is writing the recommendation…" }
             } else {
-                div { class: "table-content", "{content}" }
+                div { class: "table-content md",
+                    MarkdownText { content }
+                }
             }
             div { class: "msg-meta",
                 button {

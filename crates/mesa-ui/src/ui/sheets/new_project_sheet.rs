@@ -8,7 +8,7 @@ use crate::bridge;
 use crate::model::AppModel;
 use crate::ui::kit::parts::{Group, Row, RowEnd};
 use crate::ui::kit::sheet::Sheet;
-use crate::ui::shell::nav::View;
+use crate::ui::shell::nav::{use_back_layer, View};
 use crate::ui::shell::overlay::Overlay;
 
 const TEMPLATES: [&str; 4] = ["Blank", "Rust", "Android", "Web"];
@@ -29,6 +29,9 @@ pub fn NewProjectSheet(
     mut view: Signal<View>,
 ) -> Element {
     let mut page = use_signal(|| NewProjectPage::Menu);
+    // Android Back from a sub-page returns to the creation menu.
+    let back_to_menu = use_callback(move |()| page.set(NewProjectPage::Menu));
+    use_back_layer(page() != NewProjectPage::Menu, back_to_menu);
     let name = use_signal(String::new);
     let template = use_signal(|| "Blank".to_owned());
     let url = use_signal(String::new);

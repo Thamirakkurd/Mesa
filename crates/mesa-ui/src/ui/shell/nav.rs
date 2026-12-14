@@ -5,6 +5,8 @@
 //! component can switch tab or open a Settings page without threading
 //! signals through every parent.
 
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use dioxus::prelude::*;
 
 use crate::bridge;
@@ -124,6 +126,17 @@ pub enum ActionTarget {
     DeleteProject { id: String, name: String },
 }
 
+/// Source of unique ids for [`BackLayer`]s.
+static NEXT_LAYER_ID: AtomicU64 = AtomicU64::new(1);
+
+/// One open transient UI layer (popover, picker row, sub-page) that Android
+/// Back should close before anything else.
+#[derive(Clone, Copy)]
+pub struct BackLayer {
+    id: u64,
+    close: Callback<()>,
+}
+
 /// Copyable bundle of the shell's navigation signals.
 #[derive(Clone, Copy)]
 pub struct Nav {
@@ -137,9 +150,26 @@ pub struct Nav {
     pub history: Signal<Vec<View>>,
     /// The tab the current one was entered from (slide direction).
     pub from: Signal<View>,
+    /// Open transient layers, innermost last (Android Back pops from the end).
+    pub layers: Signal<Vec<BackLayer>>,
 }
 
 impl Nav {
+    /// Close the innermost registered layer; `false` when none is open.
+    ///
+    /// The close callback is copied out first so it may unregister itself
+    /// (its component unmounting) without a held borrow of the list.
+    pub fn pop_layer(self) -> bool {
+        let top = self.layers.peek().last().copied();
+        match top {
+            Some(layer) => {
+                layer.close.call(());
+                true
+            }
+            None => false,
+        }
+    }
+
     /// Switch tab, remember it, and list the project root the first time
     /// the Files tab opens for the active project.
     pub fn select(self, app: Signal<AppModel>, next: View) {
@@ -214,6 +244,32 @@ impl Nav {
             false
         }
     }
+}
+
+/// Register this component as an Android Back layer while `active`.
+///
+/// `close` must dismiss the layer (it is invoked by the Back handler, and
+/// the layer is dropped from the stack as soon as `active` turns false or
+/// the component unmounts). Layers opened later close first.
+pub fn use_back_layer(active: bool, close: Callback<()>) {
+    let nav = use_context::<Nav>();
+    let id = use_hook(|| NEXT_LAYER_ID.fetch_add(1, Ordering::Relaxed));
+    let layers = nav.layers;
+    use_effect(use_reactive!(|active| {
+        let mut layers = layers;
+        if let Ok(mut list) = layers.try_write() {
+            list.retain(|layer| layer.id != id);
+            if active {
+                list.push(BackLayer { id, close });
+            }
+        }
+    }));
+    use_drop(move || {
+        let mut layers = layers;
+        if let Ok(mut list) = layers.try_write() {
+            list.retain(|layer| layer.id != id);
+        }
+    });
 }
 
 #[cfg(test)]

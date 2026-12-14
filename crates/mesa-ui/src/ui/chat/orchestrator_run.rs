@@ -16,6 +16,7 @@ use mesa_proto::{
 use crate::bridge;
 use crate::chat::StreamingDoc;
 use crate::model::{ActiveStreamState, AppModel};
+use crate::ui::chat::composer::autosize_composer;
 use crate::ui::chat::message::render_tail;
 use crate::ui::kit::icons::{Icon, IconName};
 use crate::ui::kit::pattern::Pattern;
@@ -112,7 +113,7 @@ pub fn OrchestratorRunRow(
                 }
                 if !merged.is_empty() {
                     div { class: "md orch-merged",
-                        {markdown_view(settled_doc(&merged), false)}
+                        MarkdownText { content: merged }
                     }
                 }
                 RunActions { run_id: run.id.clone(), status: run.status }
@@ -197,6 +198,7 @@ fn RunNotStarted(
                             }
                             // Put the prompt back so one tap on Send retries.
                             app.write().draft.clone_from(&prompt);
+                            autosize_composer();
                         },
                         "{label}"
                     }
@@ -209,7 +211,9 @@ fn RunNotStarted(
 /// One pipeline step: status, title and model, then its Markdown output.
 ///
 /// Running, failed and the latest step start expanded; earlier settled
-/// steps collapse to their header so long runs stay readable.
+/// steps collapse to their header so long runs stay readable. The open
+/// state is local and seeded once, so streaming deltas and unrelated
+/// `AppModel` updates never snap the user's expand/collapse.
 #[component]
 fn OrchestratorStep(
     run_id: String,
@@ -219,6 +223,8 @@ fn OrchestratorStep(
     awaiting: bool,
 ) -> Element {
     let running = section.status == SectionStatus::Running;
+    let mut open = use_signal(|| running || is_last || section.status == SectionStatus::Failed);
+    let is_review = section.title.starts_with("Review");
     // Only running steps subscribe to the stream signal, so settled steps
     // never re-render per delta.
     let live = if running {
@@ -231,24 +237,31 @@ fn OrchestratorStep(
         None
     };
     let streaming = live.is_some();
-    let doc = live.unwrap_or_else(|| {
-        if section.title.starts_with("Review") {
-            if let Some(pretty) = format_review_output(&section.output) {
-                return settled_doc(&pretty);
-            }
-        }
-        settled_doc(&section.output)
-    });
-    let empty = doc.completed.is_empty() && !streaming;
+    // A streaming reviewer emits raw JSON; show a placeholder until it settles.
+    let reviewing = running && is_review;
+    let shown_text = if is_review {
+        format_review_output(&section.output).unwrap_or_else(|| section.output.clone())
+    } else {
+        section.output.clone()
+    };
+    let empty = live
+        .as_ref()
+        .map_or(section.output.is_empty(), |doc| doc.completed.is_empty());
     let model = if section.model_id.is_empty() {
         section.provider_id.clone()
     } else {
         section.model_id.clone()
     };
-    let open = running || is_last || section.status == SectionStatus::Failed;
+    let can_copy = !running && !shown_text.trim().is_empty();
+    let copy_text = shown_text.clone();
     rsx! {
-        details { class: "orch-step", open,
+        details { class: "orch-step", open: open(),
             summary {
+                onclick: move |event| {
+                    // Own the toggle so a re-render never resets it.
+                    event.prevent_default();
+                    open.set(!open());
+                },
                 span { class: "orch-state {section.status.as_str()}" }
                 span { class: "section-title", "{section.title}" }
                 if !model.is_empty() {
@@ -259,13 +272,40 @@ fn OrchestratorStep(
                 div { class: "notice err", "{section.error}" }
             }
             div { class: "md",
-                {markdown_view(doc, streaming)}
-                if running && empty {
+                if reviewing {
+                    p { class: "menu-note", "Reviewing…" }
+                } else if let Some(doc) = live {
+                    {markdown_view(doc, streaming)}
+                } else {
+                    MarkdownText { content: shown_text }
+                }
+                if running && empty && !reviewing {
                     span { class: "caret" }
+                }
+            }
+            if can_copy {
+                div { class: "msg-meta",
+                    button {
+                        class: "pill-btn ghost",
+                        r#type: "button",
+                        title: "Copy step output",
+                        onclick: move |_| bridge::copy_text(&copy_text),
+                        "Copy"
+                    }
                 }
             }
             StepActions { run_id, section: section.clone(), awaiting }
         }
+    }
+}
+
+/// Settled Markdown, parsed once per distinct `content` (memoized) so
+/// unrelated re-renders never re-parse long outputs.
+#[component]
+pub(crate) fn MarkdownText(content: String) -> Element {
+    let doc = use_memo(use_reactive!(|content| settled_doc(&content)));
+    rsx! {
+        {markdown_view(doc(), false)}
     }
 }
 
@@ -275,7 +315,9 @@ fn RunActions(run_id: String, status: SectionedRunStatus) -> Element {
     let awaiting = status == SectionedRunStatus::AwaitingApproval;
     let cancellable = matches!(
         status,
-        SectionedRunStatus::Running | SectionedRunStatus::AwaitingApproval
+        SectionedRunStatus::Running
+            | SectionedRunStatus::Merging
+            | SectionedRunStatus::AwaitingApproval
     );
     let approve_id = run_id.clone();
     rsx! {
@@ -310,6 +352,13 @@ fn RunActions(run_id: String, status: SectionedRunStatus) -> Element {
 fn StepActions(run_id: String, section: SectionSummary, awaiting: bool) -> Element {
     let mut editing = use_signal(|| false);
     let mut draft = use_signal(|| section.title.clone());
+    // Re-seed the editor when the title changes from outside (daemon edit).
+    let title = section.title.clone();
+    use_effect(use_reactive!(|title| {
+        if *draft.peek() != title {
+            draft.set(title);
+        }
+    }));
     let conflict =
         section.status == SectionStatus::Failed && section.error.starts_with("merge conflict");
     if !awaiting && !conflict {
@@ -406,7 +455,7 @@ fn conflict_button(
 }
 
 /// A fully rendered document for settled text.
-fn settled_doc(text: &str) -> StreamingDoc {
+pub(crate) fn settled_doc(text: &str) -> StreamingDoc {
     let mut doc = StreamingDoc::default();
     doc.push(&without_tool_lines(text));
     doc.finish();
@@ -423,7 +472,7 @@ fn without_tool_lines(text: &str) -> String {
 }
 
 /// Completed Markdown blocks plus, while streaming, the live tail.
-fn markdown_view(doc: StreamingDoc, streaming: bool) -> Element {
+pub(crate) fn markdown_view(doc: StreamingDoc, streaming: bool) -> Element {
     let tail = streaming.then(|| doc.tail_view());
     rsx! {
         for block in doc.completed {

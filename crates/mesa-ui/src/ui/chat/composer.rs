@@ -2,16 +2,54 @@
 //! one round button that is mic, send or stop depending on the moment.
 
 use dioxus::prelude::*;
-use mesa_proto::{AttachmentSummary, ClientBody, Notice, QueuedItemSummary, UiDraftStatus};
+use mesa_proto::{
+    AttachmentSummary, ClientBody, Notice, OrchestratorPipeline, QueuedItemSummary, UiDraftStatus,
+};
 
 use crate::bridge;
 use crate::model::{AppModel, ComposerMode};
 use crate::ui::kit::icons::{Icon, IconName};
 use crate::ui::kit::{ActionRow, Band, PopAnchor, PopGap, Popover, Press, Tone};
+use crate::ui::shell::nav::use_back_layer;
 use crate::ui::shell::overlay::Overlay;
 
 const INPUT_ID: &str = "composer-input";
 const SCROLLER_ID: &str = "chat-scroller";
+
+/// Attachments cannot ride Orchestrator/Table runs (no wire field for them).
+const NO_RUN_ATTACHMENTS: &str = "Attachments aren't supported in Orchestrator/Table yet";
+
+/// Resize the composer textarea after a programmatic draft change: once now
+/// and once after the next frame, when the new value has reached the DOM.
+pub(crate) fn autosize_composer() {
+    bridge::autosize_textarea(INPUT_ID);
+    spawn(async {
+        bridge::next_frame().await;
+        bridge::autosize_textarea(INPUT_ID);
+    });
+}
+
+/// Compact pill text for a model label: `Provider · Model · High` drops the
+/// provider (the model name is what distinguishes it), so the pill does not
+/// truncate to `Gemini 4 Neon · …` needlessly.
+fn compact_model_label(label: &str) -> String {
+    let parts: Vec<&str> = label.split(" · ").collect();
+    if parts.len() >= 3 {
+        parts[1..].join(" · ")
+    } else {
+        label.to_owned()
+    }
+}
+
+/// `Auto-fix N` / Read-only / pipeline summary for the Orchestrator badge.
+fn pipeline_badge_label(pipeline: OrchestratorPipeline) -> &'static str {
+    match pipeline {
+        OrchestratorPipeline::ExecutorReview => "Executor + Review",
+        OrchestratorPipeline::PlannerExecutor => "Planner + Executor",
+        OrchestratorPipeline::PlannerExecutorReviewer => "Planner + Executor + Reviewer",
+        OrchestratorPipeline::Sectioned => "Parallel worktrees",
+    }
+}
 
 /// Enabled installed skills matching a trailing `/<prefix>` token (max 8).
 fn slash_matches(app: &Signal<AppModel>, token: Option<&str>) -> Vec<mesa_proto::SkillSummary> {
@@ -36,8 +74,9 @@ pub fn Composer(mut app: Signal<AppModel>, overlay: Signal<Overlay>) -> Element 
     let attach_open = use_signal(|| false);
     let mode = app.read().composer_mode();
     let placeholder = match mode {
-        ComposerMode::Table => "Message the table…",
-        _ => "Ask Mesa",
+        ComposerMode::Table => "Ask the table",
+        ComposerMode::Orchestrator => "Ask the orchestrator",
+        ComposerMode::Single => "Ask Mesa",
     };
     let generating = app.read().is_generating();
     // The draft lives on the app model, not in a component-local signal, so
@@ -46,7 +85,14 @@ pub fn Composer(mut app: Signal<AppModel>, overlay: Signal<Overlay>) -> Element 
     let text = app.read().draft.clone();
     let blank = text.trim().is_empty();
     let slash = slash_token(&text);
-    let matches = slash_matches(&app, slash.as_deref());
+    // Android Back dismisses the picker for the current text only; typing
+    // anything changes the text and brings completions back.
+    let slash_dismissed = use_signal(|| None::<String>);
+    let matches = if slash_dismissed().as_deref() == Some(text.as_str()) {
+        Vec::new()
+    } else {
+        slash_matches(&app, slash.as_deref())
+    };
     let queue = app.read().queue.clone();
     let attachments = app.read().attachments.clone();
     let listening = app.read().voice_listening;
@@ -62,7 +108,7 @@ pub fn Composer(mut app: Signal<AppModel>, overlay: Signal<Overlay>) -> Element 
                 AttachmentStrip { items: attachments }
             }
             if !matches.is_empty() {
-                SlashPicker { matches, slash, app }
+                SlashPicker { matches, slash, app, dismissed: slash_dismissed }
             }
             if listening {
                 div { class: "voice-ghost",
@@ -106,7 +152,7 @@ fn ModelChips(app: Signal<AppModel>, mut overlay: Signal<Overlay>, mode: Compose
     let (label, draft_project) = {
         let model = app.read();
         let label = match mode {
-            ComposerMode::Single => model.selection_label(),
+            ComposerMode::Single => compact_model_label(&model.selection_label()),
             other => other.segment().to_owned(),
         };
         let draft_project = model
@@ -117,10 +163,23 @@ fn ModelChips(app: Signal<AppModel>, mut overlay: Signal<Overlay>, mode: Compose
             .map(|_| model.active_project_name());
         (label, draft_project)
     };
+    let chip_class = if mode == ComposerMode::Orchestrator {
+        "chip model-chip orchestrator"
+    } else {
+        "chip model-chip"
+    };
+    let badge = (mode == ComposerMode::Orchestrator).then(|| {
+        let settings = app.read().sectioned_settings.clone();
+        (
+            pipeline_badge_label(settings.pipeline),
+            settings.read_only,
+            settings.auto_fix.then_some(settings.max_fix_cycles),
+        )
+    });
     rsx! {
         div { class: "composer-chips",
             button {
-                class: "chip model-chip",
+                class: "{chip_class}",
                 r#type: "button",
                 title: "Choose model and run mode",
                 onclick: move |_| overlay.set(Overlay::ModelPicker),
@@ -131,6 +190,17 @@ fn ModelChips(app: Signal<AppModel>, mut overlay: Signal<Overlay>, mode: Compose
                 }
                 span { class: "chip-label", "{label}" }
                 Icon { name: IconName::ChevronDown, size: 12 }
+            }
+            if let Some((pipeline, read_only, auto_fix)) = badge {
+                span { class: "composer-mode-badge", title: "Orchestrator pipeline",
+                    span { "{pipeline}" }
+                    if read_only {
+                        span { title: "Read-only", "🔒 Read-only" }
+                    }
+                    if let Some(cycles) = auto_fix {
+                        span { "Auto-fix {cycles}" }
+                    }
+                }
             }
             if let Some(project_name) = draft_project {
                 button {
@@ -159,6 +229,12 @@ fn ComposerActions(
     // text with staged attachments is a Send, not a voice-input trigger.
     let has_attachments = !app.read().attachments.is_empty();
     let sendable = !blank || has_attachments;
+    // Queue and Steer only target a Single-mode generation; a live
+    // Orchestrator or Table run offers just Stop.
+    let run_live = {
+        let model = app.read();
+        model.running_sectioned_run_id().is_some() || model.running_table_run_id().is_some()
+    };
     let (class, title, icon) = if generating {
         ("round-btn stop", "Stop", IconName::Stop)
     } else if listening {
@@ -173,7 +249,7 @@ fn ComposerActions(
         ("round-btn", "Send", IconName::ArrowUp)
     };
     rsx! {
-        if generating {
+        if generating && !run_live {
             button {
                 class: "chip",
                 r#type: "button",
@@ -217,7 +293,13 @@ fn SlashPicker(
     matches: Vec<mesa_proto::SkillSummary>,
     slash: Option<String>,
     mut app: Signal<AppModel>,
+    mut dismissed: Signal<Option<String>>,
 ) -> Element {
+    let close = use_callback(move |()| {
+        let current = app.peek().draft.clone();
+        dismissed.set(Some(current));
+    });
+    use_back_layer(true, close);
     rsx! {
         div { class: "slash-picker",
             for skill in matches {
@@ -239,7 +321,7 @@ fn SlashPicker(
                                 current.replace_range(at..end, &format!("/{} ", slug));
                             }
                             app.write().draft = current;
-                            bridge::autosize_textarea(INPUT_ID);
+                            autosize_composer();
                         }
                     },
                     span { class: "slash-name", "/{skill.slug}" }
@@ -307,6 +389,8 @@ fn clock(duration_ms: u64) -> String {
 #[component]
 fn RecentMediaRow(mut app: Signal<AppModel>, items: Vec<mesa_proto::RecentMediaItem>) -> Element {
     let loading = items.is_empty();
+    let close = use_callback(move |()| app.write().recent_media = None);
+    use_back_layer(true, close);
     rsx! {
         Popover {
             anchor: PopAnchor::AboveDock,
@@ -539,6 +623,8 @@ fn AttachmentMenu(
     mut overlay: Signal<Overlay>,
 ) -> Element {
     let recent = app.read().recent_media.clone();
+    let close = use_callback(move |()| open.set(false));
+    use_back_layer(open(), close);
     rsx! {
         Press {
             class: "round-btn ghost attach-btn".to_owned(),
@@ -684,6 +770,15 @@ fn submit_message(mut app: Signal<AppModel>, mut overlay: Signal<Overlay>) {
     // selection (e.g. Muse Ember) runs the API tool loop, a harness
     // selection spawns the harness. Role-routed models therefore win
     // over the top picker here.
+    if mode != ComposerMode::Single && !app.read().attachments.is_empty() {
+        // Keep the chips staged: dropping them silently would lose them.
+        app.write().notice = Some(Notice {
+            scope: "composer".to_owned(),
+            ok: false,
+            text: NO_RUN_ATTACHMENTS.to_owned(),
+        });
+        return;
+    }
     match mode {
         ComposerMode::Table => {
             start_table_run(app, overlay);
@@ -717,7 +812,7 @@ fn submit_message(mut app: Signal<AppModel>, mut overlay: Signal<Overlay>) {
     state.clear_submitted_attachments(&submitted);
     state.clear_draft();
     drop(state);
-    bridge::autosize_textarea(INPUT_ID);
+    autosize_composer();
     bridge::scroll_chat_to_bottom(SCROLLER_ID);
 }
 
@@ -740,7 +835,7 @@ fn queue_message(mut app: Signal<AppModel>) {
     state.clear_submitted_attachments(&submitted);
     state.clear_draft();
     drop(state);
-    bridge::autosize_textarea(INPUT_ID);
+    autosize_composer();
 }
 
 /// Send the draft as an Orchestrator Mode run. Provider/model ride along
@@ -749,6 +844,10 @@ fn queue_message(mut app: Signal<AppModel>) {
 /// send of the current draft, so it clears it like the other submit paths.
 fn start_orchestrator_run(mut app: Signal<AppModel>) {
     let draft_text = app.read().draft.clone();
+    if draft_text.trim().is_empty() {
+        write_first_notice(app);
+        return;
+    }
     // Never drop a send silently: when no model is selected, pick the first
     // usable model automatically (skipping the "Default" placeholder at
     // index 0), and say so in place. Role pickers encode
@@ -788,11 +887,7 @@ fn start_orchestrator_run(mut app: Signal<AppModel>) {
         }
     }
     let Some(fields) = turn_fields(&app, &draft_text, None) else {
-        app.write().notice = Some(Notice {
-            scope: "composer".to_owned(),
-            ok: false,
-            text: "Write a message first".to_owned(),
-        });
+        write_first_notice(app);
         return;
     };
     bridge::send_body(ClientBody::StartSectionedTurn {
@@ -805,6 +900,16 @@ fn start_orchestrator_run(mut app: Signal<AppModel>) {
         section_count: 6,
     });
     app.write().clear_draft();
+    autosize_composer();
+}
+
+/// Say why an empty Orchestrator/Table send did nothing.
+fn write_first_notice(mut app: Signal<AppModel>) {
+    app.write().notice = Some(Notice {
+        scope: "composer".to_owned(),
+        ok: false,
+        text: "Write a message first".to_owned(),
+    });
 }
 
 /// Send the draft as a Table Mode run with the seats/Chair/toggles configured
@@ -812,6 +917,10 @@ fn start_orchestrator_run(mut app: Signal<AppModel>) {
 /// exact validation message) instead of dropping the draft.
 fn start_table_run(mut app: Signal<AppModel>, mut overlay: Signal<Overlay>) {
     let draft_text = app.read().draft.clone();
+    if draft_text.trim().is_empty() {
+        write_first_notice(app);
+        return;
+    }
     let (session_id, start) = {
         let state = app.read();
         (
@@ -834,6 +943,7 @@ fn start_table_run(mut app: Signal<AppModel>, mut overlay: Signal<Overlay>) {
     }
     bridge::send_body(ClientBody::StartTableTurn { session_id, start });
     app.write().clear_draft();
+    autosize_composer();
 }
 
 fn steer_message(mut app: Signal<AppModel>) {
@@ -855,7 +965,7 @@ fn steer_message(mut app: Signal<AppModel>) {
     state.clear_submitted_attachments(&submitted);
     state.clear_draft();
     drop(state);
-    bridge::autosize_textarea(INPUT_ID);
+    autosize_composer();
 }
 
 /// Common draft/model/attachment fields, or `None` when the model is unset.

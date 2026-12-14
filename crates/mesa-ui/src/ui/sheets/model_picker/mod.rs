@@ -16,6 +16,7 @@ use dioxus::prelude::*;
 
 use crate::model::{AppModel, ComposerMode};
 use crate::ui::kit::parts::{PageHead, Segmented};
+use crate::ui::shell::nav::use_back_layer;
 use crate::ui::shell::overlay::Overlay;
 
 /// A role the Orchestrator can route to its own model.
@@ -87,9 +88,17 @@ fn mode_index(mode: ComposerMode) -> usize {
 #[component]
 pub fn ModelPicker(mut overlay: Signal<Overlay>, mut app: Signal<AppModel>) -> Element {
     let mut page = use_signal(|| Page::Root);
-    let mode = app.read().composer_mode();
+    // The segmented control only chooses which tab to *browse*: the chat's
+    // run mode changes solely through "Use <mode>" below.
+    let active = app.read().composer_mode();
+    let mut browse = use_signal(|| active);
+    let mode = browse();
     let current = page();
     let root = current == Page::Root;
+    // Android Back from a sub-page returns to the parent page (a role page
+    // goes back to the Orchestrator root, not out of the sheet).
+    let back = use_callback(move |()| page.set(Page::Root));
+    use_back_layer(page() != Page::Root, back);
     let tall = !(root && mode == ComposerMode::Single);
     let class = if tall {
         "sheet full model-sheet"
@@ -124,9 +133,19 @@ pub fn ModelPicker(mut overlay: Signal<Overlay>, mut app: Signal<AppModel>) -> E
                             label: "Run mode".to_owned(),
                             on_select: move |index: usize| {
                                 if let Some(next) = ComposerMode::ALL.get(index) {
-                                    app.write().set_composer_mode(*next);
+                                    browse.set(*next);
                                 }
                             },
+                        }
+                    }
+                    if mode != active {
+                        div { class: "kit-pad",
+                            button {
+                                class: "pill-btn primary",
+                                r#type: "button",
+                                onclick: move |_| app.write().set_composer_mode(mode),
+                                "Use {mode.segment()}"
+                            }
                         }
                     }
                 }
