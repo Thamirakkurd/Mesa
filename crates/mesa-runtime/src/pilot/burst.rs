@@ -574,6 +574,28 @@ fn frames_from_mp4(
     }
 }
 
+/// Whether `screenrecord` exited cleanly (`0`) or was stopped via
+/// `SIGINT` (`130`) / `SIGTERM` (`143`) after writing the MP4.
+pub fn is_record_exit_ok(code: i32) -> bool {
+    matches!(code, 0 | 130 | 143)
+}
+
+/// Trigger commands for the `screencap` fallback: empty once `record_video`
+/// has already run (and fired the gesture inside `burst_script`).
+pub fn fallback_trigger(trigger: &[String], record_ran: bool) -> &[String] {
+    if record_ran {
+        &[]
+    } else {
+        trigger
+    }
+}
+
+/// Best-effort removal of a host-side staging file on error paths.
+async fn cleanup_remote_tmp(service: &PilotService, call: &PilotCall, tmp: &str) {
+    let cmd = format!("rm -f {tmp}");
+    let _ = service.run_with_timeout(call, &cmd, CAPTURE_TIMEOUT).await;
+}
+
 /// Pull the recorded MP4 back base64-framed over the persistent shell and
 /// extract its frames.
 async fn recorded_frames(
@@ -583,6 +605,7 @@ async fn recorded_frames(
     params: &BurstParams,
     size: (u32, u32),
     trigger: &[String],
+    record_ran: &mut bool,
 ) -> Result<Vec<BurstFrame>, String> {
     // Check for the guest ffmpeg workspace before recording so we never fire
     // `trigger_action` here and then fire it a second time in the screencap
@@ -593,16 +616,31 @@ async fn recorded_frames(
     };
     let marker = new_marker();
     let tmp = format!("/data/local/tmp/mesa_pilot_{marker}.mp4");
-    let record = record_video(service, call, params, size, trigger, &tmp).await?;
-    if !record.ok() {
+    *record_ran = true;
+    let record = match record_video(service, call, params, size, trigger, &tmp).await {
+        Ok(output) => output,
+        Err(err) => {
+            cleanup_remote_tmp(service, call, &tmp).await;
+            return Err(err);
+        }
+    };
+    if !is_record_exit_ok(record.code) {
+        cleanup_remote_tmp(service, call, &tmp).await;
         return Err(format!(
             "screenrecord failed (exit {}): {}",
             record.code,
             record.combined().trim()
         ));
     }
-    let fetch = service.run(call, &burst_fetch_command(&tmp)).await?;
+    let fetch = match service.run(call, &burst_fetch_command(&tmp)).await {
+        Ok(output) => output,
+        Err(err) => {
+            cleanup_remote_tmp(service, call, &tmp).await;
+            return Err(err);
+        }
+    };
     if !fetch.ok() {
+        cleanup_remote_tmp(service, call, &tmp).await;
         return Err(format!(
             "screenrecord fetch failed (exit {}): {}",
             fetch.code,
@@ -738,9 +776,9 @@ fn burst_progress(service: &PilotService, params: &BurstParams, current: u32, to
 
 /// Capture one burst and shape it for the MCP tool result.
 ///
-/// Hides the pilot overlay for the whole capture through the
-/// `begin_capture`/`end_capture` hooks (the hide is given 120ms to land
-/// before recording starts) and publishes per-frame burst progress.
+/// Hides the pilot overlay for the whole capture through the RAII
+/// `begin_capture`/`capture_guard` hooks and publishes per-frame burst
+/// progress.
 pub async fn capture_burst(
     service: &PilotService,
     call: &PilotCall,
@@ -751,9 +789,8 @@ pub async fn capture_burst(
     let total = frame_timestamps(params.fps, params.duration_sec).len() as u32;
     burst_progress(service, params, 0, total);
     service.begin_capture().await;
-    let result = capture_burst_run(service, call, workspace, params, trigger).await;
-    service.end_capture();
-    result
+    let _guard = service.capture_guard();
+    capture_burst_run(service, call, workspace, params, trigger).await
 }
 
 /// Capture, dedup and stage one burst (see [`capture_burst`]).
@@ -765,13 +802,27 @@ async fn capture_burst_run(
     trigger: &[String],
 ) -> Result<BurstResult, String> {
     let size = scaled_display_size(service, call, params.max_width).await;
-    let frames = match recorded_frames(service, call, workspace, params, size, trigger).await {
+    let mut record_ran = false;
+    let frames = match recorded_frames(
+        service,
+        call,
+        workspace,
+        params,
+        size,
+        trigger,
+        &mut record_ran,
+    )
+    .await
+    {
         Ok(frames) => {
             let total = frame_timestamps(params.fps, params.duration_sec).len() as u32;
             burst_progress(service, params, (frames.len() as u32).min(total), total);
             frames
         }
-        Err(_) => screencap_frames(service, call, params, trigger).await?,
+        Err(_) => {
+            let fallback = fallback_trigger(trigger, record_ran);
+            screencap_frames(service, call, params, fallback).await?
+        }
     };
     let (kept, skipped) = dedup_frames(&frames, DEFAULT_DEDUP_THRESHOLD);
     let (images, paths) = stage_images(&kept, params, &service.screenshot_dir())?;
@@ -812,9 +863,9 @@ mod tests {
 
     use super::{
         burst_fetch_command, burst_params, burst_script, clamp_duration, clamp_fps, contact_sheets,
-        dedup_frames, fallback_trigger_index, ffmpeg_command, format_ts, frame_jpegs,
-        frame_timestamps, parse_display_size, record_command, trigger_commands, BurstFrame,
-        BurstParams, HOST_BURST_PATH, SIGINT_COMMAND,
+        dedup_frames, fallback_trigger, fallback_trigger_index, ffmpeg_command, format_ts,
+        frame_jpegs, frame_timestamps, is_record_exit_ok, parse_display_size, record_command,
+        trigger_commands, BurstFrame, BurstParams, HOST_BURST_PATH, SIGINT_COMMAND,
     };
     use crate::pilot::rish::{RishFuture, RishOutput, RishRunner, DEFAULT_APP_ID};
     use crate::pilot::ui_tree::parse_ui_xml;
@@ -1194,5 +1245,23 @@ mod tests {
             screencaps[0] < triggers[0] && triggers[0] < screencaps[1],
             "{recorded:?}"
         );
+    }
+
+    #[test]
+    fn record_exit_accepts_zero_sigint_and_sigterm() {
+        assert!(is_record_exit_ok(0));
+        assert!(is_record_exit_ok(130));
+        assert!(is_record_exit_ok(143));
+        assert!(!is_record_exit_ok(1));
+        assert!(!is_record_exit_ok(127));
+        assert!(!is_record_exit_ok(-1));
+    }
+
+    #[test]
+    fn fallback_trigger_skips_when_record_already_ran() {
+        let trigger = vec!["input tap 10 20".to_owned()];
+        assert_eq!(fallback_trigger(&trigger, false), trigger.as_slice());
+        assert!(fallback_trigger(&trigger, true).is_empty());
+        assert!(fallback_trigger(&[], false).is_empty());
     }
 }

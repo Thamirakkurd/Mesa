@@ -579,7 +579,13 @@ impl PilotServer {
             ));
         // The install leg installs a foreign APK just like a direct call.
         self.service.mark_left_mesa_for(self.gen_tag.as_deref());
-        let install_args = json!({ "path": guest_path });
+        let mut install_args = json!({ "path": guest_path });
+        if let Some(replace) = optional_bool(args, "replace_on_signature_mismatch") {
+            install_args["replace_on_signature_mismatch"] = json!(replace);
+        }
+        if let Some(package) = optional_str(args, "package") {
+            install_args["package"] = json!(package);
+        }
         let install_text = self.install_apk_tool(&install_args, call).await?;
         Ok(ToolOutcome::text(format!(
             "downloaded to {guest_path}\n{install_text}"
@@ -594,60 +600,14 @@ impl PilotServer {
         call: &PilotCall,
     ) -> Result<ToolOutcome, String> {
         match name {
-            "ui_snapshot" => {
-                // Bounded host-side at 10s over the device-side
-                // `timeout 6` dump: an app whose animations keep
-                // `uiautomator` from reaching idle yields exit 124 (or a
-                // command-timeout error), which is a non-fatal notice —
-                // the cached snapshot is kept and inspection continues
-                // via screenshot/capture_burst.
-                let started = Instant::now();
-                let output = match self
-                    .service
-                    .run_with_timeout(call, ui_tree::UI_DUMP_COMMAND, UI_SNAPSHOT_TIMEOUT)
-                    .await
-                {
-                    Ok(output) => output,
-                    Err(err) if is_pilot_command_timeout(&err) => {
-                        return Ok(ToolOutcome::text(ui_dump_unavailable_notice(
-                            124,
-                            elapsed_ms(started),
-                        )));
-                    }
-                    Err(err) => return Err(err),
-                };
-                let xml = output.stdout_text();
-                if ui_dump_unavailable(output.code, &xml) {
-                    return Ok(ToolOutcome::text(ui_dump_notice(
-                        output.code,
-                        elapsed_ms(started),
-                        &output.combined(),
-                    )));
-                }
-                let elements = ui_tree::parse_ui_xml(&xml);
-                if elements.is_empty() {
-                    let detail = apps::bounded_log(output.combined().trim(), 4000);
-                    return Ok(ToolOutcome::text(format!(
-                        "no elements (exit {})\n{detail}",
-                        output.code
-                    )));
-                }
-                let rendered = ui_tree::render_snapshot(&elements);
-                let interactive = elements.iter().filter(|el| el.is_interactive()).count();
-                let text = format!(
-                    "{} elements ({interactive} interactive; 'text' = visible label)\n{}",
-                    elements.len(),
-                    apps::bounded_log(&rendered, MAX_SNAPSHOT_BYTES)
-                );
-                self.service.cache_snapshot(elements);
-                Ok(ToolOutcome::text(text))
-            }
+            "ui_snapshot" => self.ui_snapshot_tool(call).await,
             "screenshot" => {
                 let quality = optional_u32(args, "quality").map(|value| value.clamp(40, 90) as u8);
                 // The overlay pill must never appear in the captured frame:
                 // hide it and let the hide land before `screencap` runs.
                 // The capture itself rides the serialized service lock.
                 self.service.begin_capture().await;
+                let _guard = self.service.capture_guard();
                 let shot = vision::capture_screenshot(
                     &self.service,
                     call,
@@ -658,9 +618,7 @@ impl PilotServer {
                     )),
                     quality,
                 )
-                .await;
-                self.service.end_capture();
-                let shot = shot?;
+                .await?;
                 self.service.remember_screen_geometry(shot.geometry());
                 let text = shot.describe();
                 Ok(ToolOutcome::image(shot.mime_type, shot.base64, text))
@@ -681,6 +639,80 @@ impl PilotServer {
             }
             other => Err(format!("unknown vision tool: {other}")),
         }
+    }
+
+    /// Dump and parse the current UI hierarchy, retrying once after 250ms
+    /// when a bare `WebView` signals Chromium's lazy AXTree is still waking.
+    async fn ui_snapshot_tool(&self, call: &PilotCall) -> Result<ToolOutcome, String> {
+        // Bounded host-side at 10s over the device-side `timeout 6` dump: an
+        // app whose animations keep `uiautomator` from reaching idle yields
+        // exit 124 (or a command-timeout error), which is a non-fatal notice —
+        // the cached snapshot is kept and inspection continues via
+        // screenshot/capture_burst.
+        let started = Instant::now();
+        let output = match self
+            .service
+            .run_with_timeout(call, ui_tree::UI_DUMP_COMMAND, UI_SNAPSHOT_TIMEOUT)
+            .await
+        {
+            Ok(output) => output,
+            Err(err) if is_pilot_command_timeout(&err) => {
+                return Ok(ToolOutcome::text(ui_dump_unavailable_notice(
+                    124,
+                    elapsed_ms(started),
+                )));
+            }
+            Err(err) => return Err(err),
+        };
+        let xml = output.stdout_text();
+        if ui_dump_unavailable(output.code, &xml) {
+            return Ok(ToolOutcome::text(ui_dump_notice(
+                output.code,
+                elapsed_ms(started),
+                &output.combined(),
+            )));
+        }
+        let mut elements = ui_tree::parse_ui_xml(&xml);
+        if ui_tree::is_bare_webview_snapshot(&elements) {
+            tokio::select! {
+                biased;
+                _ = call.token.cancelled() => return Err(rish::CANCELLED.to_owned()),
+                _ = tokio::time::sleep(Duration::from_millis(250)) => {}
+            }
+            match self
+                .service
+                .run_with_timeout(call, ui_tree::UI_DUMP_COMMAND, UI_SNAPSHOT_TIMEOUT)
+                .await
+            {
+                Ok(retry_output) => {
+                    let retry_xml = retry_output.stdout_text();
+                    if !ui_dump_unavailable(retry_output.code, &retry_xml) {
+                        let retried = ui_tree::parse_ui_xml(&retry_xml);
+                        if !retried.is_empty() {
+                            elements = retried;
+                        }
+                    }
+                }
+                Err(err) if call.token.is_cancelled() => return Err(err),
+                Err(_) => {}
+            }
+        }
+        if elements.is_empty() {
+            let detail = apps::bounded_log(output.combined().trim(), 4000);
+            return Ok(ToolOutcome::text(format!(
+                "no elements (exit {})\n{detail}",
+                output.code
+            )));
+        }
+        let rendered = ui_tree::render_snapshot(&elements);
+        let interactive = elements.iter().filter(|el| el.is_interactive()).count();
+        let text = format!(
+            "{} elements ({interactive} interactive; 'text' = visible label)\n{}",
+            elements.len(),
+            apps::bounded_log(&rendered, MAX_SNAPSHOT_BYTES)
+        );
+        self.service.cache_snapshot(elements);
+        Ok(ToolOutcome::text(text))
     }
 
     /// Input tools, with optional act+verify `screenshot_after`.
