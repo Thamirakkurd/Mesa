@@ -1,5 +1,7 @@
 //! Google Gemini `streamGenerateContent` adapter and SSE parser.
 
+use std::sync::atomic::{AtomicU32, Ordering};
+
 use mesa_core::{MessageRole, ThinkingLevel};
 use serde_json::{json, Value};
 
@@ -28,6 +30,23 @@ pub struct GeminiAdapter;
 #[derive(Debug, Default)]
 pub struct GeminiParser {
     next_call_id: u32,
+    /// Distinguishes this response (one tool-loop iteration) from every other
+    /// parser in the process; `0` keeps the legacy `call_<seq>_<name>` ids.
+    generation: u32,
+}
+
+/// Source of per-response generations: every `parser()` call is one tool-loop
+/// iteration, so synthesised call ids never collide across iterations.
+static PARSER_GENERATION: AtomicU32 = AtomicU32::new(1);
+
+impl GeminiParser {
+    /// A parser whose synthesised call ids carry `generation`.
+    pub fn with_generation(generation: u32) -> Self {
+        Self {
+            next_call_id: 0,
+            generation,
+        }
+    }
 }
 
 fn normalized_gemini_model(model: &str) -> String {
@@ -242,11 +261,12 @@ impl ProviderAdapter for GeminiAdapter {
     }
 
     fn parser(&self) -> Box<dyn StreamParser> {
-        Box::new(GeminiParser::default())
+        let generation = PARSER_GENERATION.fetch_add(1, Ordering::Relaxed).max(1);
+        Box::new(GeminiParser::with_generation(generation))
     }
 }
 
-fn part_events(next_call_id: &mut u32, value: &Value) -> Vec<StreamEvent> {
+fn part_events(next_call_id: &mut u32, generation: u32, value: &Value) -> Vec<StreamEvent> {
     let Some(parts) = value
         .get("candidates")
         .and_then(Value::as_array)
@@ -274,7 +294,11 @@ fn part_events(next_call_id: &mut u32, value: &Value) -> Vec<StreamEvent> {
                 None => {
                     let seq = *next_call_id;
                     *next_call_id = next_call_id.wrapping_add(1);
-                    format!("call_{seq}_{name}")
+                    if generation == 0 {
+                        format!("call_{seq}_{name}")
+                    } else {
+                        format!("call_{generation}_{seq}_{name}")
+                    }
                 }
             };
             let arguments = function_call
@@ -348,7 +372,7 @@ impl StreamParser for GeminiParser {
                 extract_error_message(&ev.data).unwrap_or_else(|| "Gemini stream error".to_owned()),
             )];
         }
-        let mut out = part_events(&mut self.next_call_id, &value);
+        let mut out = part_events(&mut self.next_call_id, self.generation, &value);
         if let Some(usage) = usage_event(&value) {
             out.push(usage);
         }
@@ -704,5 +728,20 @@ mod tests {
             spec.body["contents"][1]["parts"][0]["functionResponse"]["id"],
             "call_0_read_file"
         );
+    }
+
+    #[test]
+    fn call_ids_are_unique_across_tool_loop_iterations() {
+        let data = r#"{"candidates":[{"content":{"parts":[{"functionCall":{"name":"read_file","args":{"path":"a"}}}]}}]}"#;
+        let mut first = GeminiAdapter.parser();
+        let mut second = GeminiAdapter.parser();
+        let id = |out: Vec<StreamEvent>| match &out[0] {
+            StreamEvent::ToolCalls(calls) => calls[0].id.clone(),
+            other => panic!("expected ToolCalls, got {other:?}"),
+        };
+        let a = id(first.on_event(&ev(data)));
+        let b = id(second.on_event(&ev(data)));
+        assert_ne!(a, b);
+        assert!(a.ends_with("_0_read_file") && b.ends_with("_0_read_file"));
     }
 }

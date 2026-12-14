@@ -70,8 +70,15 @@ impl GitContext {
 
     /// Content fingerprint of all uncommitted work in `repo_dir`: the
     /// tracked diff against `HEAD` plus every untracked, non-ignored file
-    /// (name and content). Equal fingerprints mean nothing was written.
+    /// (name and content). The `HEAD` SHA is included, so a commit also changes it.
+    /// Equal fingerprints mean nothing was written.
     pub(crate) fn worktree_fingerprint(&self, repo_dir: &Path) -> Result<String, String> {
+        // The HEAD SHA is part of the fingerprint so a stage that commits its
+        // own edits (clean tree, new HEAD) still counts as having written.
+        // An unborn branch has no HEAD; that simply hashes as empty.
+        let head = self
+            .run(repo_dir, None, &["rev-parse", "--verify", "-q", "HEAD"])
+            .unwrap_or_default();
         let tracked = self.run_inner(
             repo_dir,
             None,
@@ -94,7 +101,7 @@ impl GitContext {
             )?
         };
         let mut hasher = Sha256::new();
-        for part in [&tracked, &names, &contents] {
+        for part in [&head, &tracked, &names, &contents] {
             hasher.update(part.trim().as_bytes());
             hasher.update([0u8]);
         }
@@ -204,18 +211,54 @@ fn temp_index_path(ctx: &GitContext, repo_dir: &Path) -> PathBuf {
     let git_dir = ctx
         .run(repo_dir, None, &["rev-parse", "--git-dir"])
         .ok()
-        .map(|raw| {
-            let raw = raw.trim();
-            let path = PathBuf::from(raw);
-            if path.is_absolute() {
-                path
-            } else {
-                repo_dir.join(path)
-            }
-        })
-        .filter(|dir| dir.is_dir())
+        .and_then(|raw| resolve_git_dir(ctx.workspace(), repo_dir, raw.trim()))
+        .or_else(|| gitdir_from_dot_git_file(ctx.workspace(), repo_dir))
         .unwrap_or_else(|| repo_dir.join(".git"));
     git_dir.join(name)
+}
+
+/// Map a guest path (`/workspace/...`) onto the host workspace root.
+fn guest_to_host(workspace: &Path, guest: &Path) -> Option<PathBuf> {
+    let rest = guest.strip_prefix("/workspace").ok()?;
+    Some(workspace.join(rest))
+}
+
+/// Turn the guest-side output of `git rev-parse --git-dir` into an existing
+/// *host* directory: relative paths hang off `repo_dir`, absolute guest paths
+/// are translated through the workspace bind, and plain host paths are kept.
+fn resolve_git_dir(workspace: &Path, repo_dir: &Path, raw: &str) -> Option<PathBuf> {
+    if raw.is_empty() {
+        return None;
+    }
+    let path = PathBuf::from(raw);
+    if !path.is_absolute() {
+        return Some(repo_dir.join(path)).filter(|dir| dir.is_dir());
+    }
+    guest_to_host(workspace, &path)
+        .filter(|dir| dir.is_dir())
+        .or_else(|| Some(path).filter(|dir| dir.is_dir()))
+}
+
+/// Fallback when git cannot be asked: read `<repo>/.git` as a `gitdir:` file
+/// (linked worktrees) or accept it when it is already a directory.
+fn gitdir_from_dot_git_file(workspace: &Path, repo_dir: &Path) -> Option<PathBuf> {
+    let dot_git = repo_dir.join(".git");
+    if dot_git.is_dir() {
+        return Some(dot_git);
+    }
+    let text = fs::read_to_string(&dot_git).ok()?;
+    let target = text.lines().find_map(|line| line.strip_prefix("gitdir:"))?.trim();
+    if target.is_empty() {
+        return None;
+    }
+    let path = PathBuf::from(target);
+    if path.is_absolute() {
+        guest_to_host(workspace, &path)
+            .filter(|dir| dir.is_dir())
+            .or_else(|| Some(path).filter(|dir| dir.is_dir()))
+    } else {
+        Some(repo_dir.join(path)).filter(|dir| dir.is_dir())
+    }
 }
 
 /// Remove the temporary index on every exit path, including errors and panics.
@@ -329,23 +372,36 @@ pub struct DiffStats {
 /// (`-\t-\t...`) count as zero.
 pub fn parse_numstat(raw: &str) -> DiffStats {
     let mut stats = DiffStats::default();
-    for line in raw.split('\0') {
-        let mut fields = line.splitn(3, '\t');
+    let mut tokens = raw.split('\0');
+    while let Some(record) = tokens.next() {
+        let mut fields = record.splitn(3, '\t');
         let added = fields.next().unwrap_or("");
         let deleted = fields.next().unwrap_or("");
+        let inline_path = fields.next();
         // `-z` output is never C-quoted and records never carry leading
         // or trailing separators, so the path is used verbatim: a file
         // whose name genuinely starts with a space must survive.
-        let path = fields.next().unwrap_or("");
-        if path.is_empty() {
-            continue;
-        }
+        let path = match inline_path {
+            Some("") => {
+                // Rename/copy under `-z`: `add\tdel\t\0old\0new\0`. The
+                // stat record has an empty path and the two paths follow as
+                // their own NUL-terminated tokens; the new path is the one
+                // git add/commit needs.
+                let _old = tokens.next();
+                match tokens.next() {
+                    Some(new) if !new.is_empty() => new.to_owned(),
+                    _ => continue,
+                }
+            }
+            Some(path) => normalize_numstat_path(path),
+            None => continue,
+        };
         let added = added.parse::<u32>().unwrap_or(0);
         let deleted = deleted.parse::<u32>().unwrap_or(0);
         stats.files_changed = stats.files_changed.saturating_add(1);
         stats.insertions = stats.insertions.saturating_add(added);
         stats.deletions = stats.deletions.saturating_add(deleted);
-        stats.file_paths.push(normalize_numstat_path(path));
+        stats.file_paths.push(path);
     }
     stats
 }
@@ -609,7 +665,8 @@ mod tests {
 
     use super::{
         auto_commit_changes, capture_tree_snapshot, deterministic_commit_message, diff_stats,
-        load_unified_diff, parse_numstat, parse_unified_diff, revert_to_checkpoint, GitContext,
+        gitdir_from_dot_git_file, load_unified_diff, parse_numstat, parse_unified_diff,
+        resolve_git_dir, revert_to_checkpoint, GitContext,
     };
     use crate::shell::ShellLauncher;
 
@@ -621,6 +678,41 @@ mod tests {
             },
             workspace.to_path_buf(),
         )
+    }
+
+    #[test]
+    fn numstat_parser_handles_z_renames_and_binary_stats() {
+        let raw = concat!(
+            "3\t1\tsrc/main.rs\0",
+            "5\t2\t\0old/name.rs\0new/name.rs\0",
+            "-\t-\tlogo.png\0",
+            "-\t-\t\0old.bin\0new.bin\0",
+            "1\t0\tlast.txt\0",
+        );
+        let stats = parse_numstat(raw);
+        assert_eq!(stats.files_changed, 5);
+        assert_eq!(stats.insertions, 3 + 5 + 1);
+        assert_eq!(stats.deletions, 1 + 2);
+        assert_eq!(
+            stats.file_paths,
+            ["src/main.rs", "new/name.rs", "logo.png", "new.bin", "last.txt"]
+        );
+    }
+
+    #[test]
+    fn git_dir_resolution_translates_guest_paths_and_dot_git_files() {
+        let dir = tempdir().expect("tempdir");
+        let ws = dir.path();
+        let gitdir = ws.join("main/.git/worktrees/sec-1");
+        fs::create_dir_all(&gitdir).expect("gitdir");
+        let repo = ws.join(".mesa-worktrees/run/sec-1");
+        fs::create_dir_all(&repo).expect("repo");
+        let guest = "/workspace/main/.git/worktrees/sec-1";
+        assert_eq!(resolve_git_dir(ws, &repo, guest), Some(gitdir.clone()));
+        assert_eq!(resolve_git_dir(ws, &repo, "/workspace/missing"), None);
+        // `.git` is a FILE in a linked worktree.
+        fs::write(repo.join(".git"), format!("gitdir: {guest}\n")).expect("dot git");
+        assert_eq!(gitdir_from_dot_git_file(ws, &repo), Some(gitdir));
     }
 
     #[test]

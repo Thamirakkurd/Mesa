@@ -136,18 +136,28 @@ fn run_item(run: &SectionedRunSummary) -> Option<(u64, String)> {
     ))
 }
 
-/// Keep the newest items that fit [`MAX_TOTAL_CHARS`], in chronological order.
+/// Keep the newest items that fit [`MAX_TOTAL_CHARS`] (counted in chars, not
+/// bytes, so Kurdish/Arabic/CJK history is not penalised 2-3x), in
+/// chronological order. If even the newest item alone is too big it is cut to
+/// its tail on a char boundary rather than dropping the whole block.
 fn assemble(header: &str, items: Vec<(u64, String)>) -> String {
     if items.is_empty() {
         return String::new();
     }
     let mut kept: Vec<String> = Vec::new();
-    let mut used = header.len();
+    let mut used = header.chars().count();
     for (_, part) in items.into_iter().rev() {
-        if used + part.len() + 2 > MAX_TOTAL_CHARS {
+        let len = part.chars().count();
+        if used + len + 2 > MAX_TOTAL_CHARS {
+            if kept.is_empty() {
+                let room = MAX_TOTAL_CHARS.saturating_sub(used + 2);
+                if room > 0 {
+                    kept.push(part.chars().skip(len - room).collect());
+                }
+            }
             break;
         }
-        used += part.len() + 2;
+        used += len + 2;
         kept.push(part);
     }
     if kept.is_empty() {
@@ -292,6 +302,25 @@ mod tests {
         live.status = SectionedRunStatus::Running;
         let handoff = format_chat_handoff(&[], &[live, run("r1", "old", "done", 10)], None, None);
         assert!(handoff.contains("done") && !handoff.contains("current task"));
+    }
+
+    #[test]
+    fn non_ascii_history_is_budgeted_in_chars_not_bytes() {
+        // 3-byte chars: 12 x 1,500 chars is ~54 KB of bytes but only the
+        // newest ~10 fit the 16,000-char budget; it must never come back empty.
+        let messages: Vec<ChatMessage> = (0..12u64)
+            .map(|n| message(&format!("m{n}"), MessageRole::User, &"漢".repeat(1_400), n))
+            .collect();
+        let handoff = format_chat_handoff(&messages, &[], None, None);
+        assert!(!handoff.is_empty());
+        assert!(handoff.chars().count() <= 16_000);
+        assert!(handoff.matches("User: ").count() >= 8);
+
+        // A single oversized item is cut on a char boundary, not dropped.
+        let big = run("r1", "ئەمە", &"ك".repeat(3_900), 1);
+        let handoff = format_chat_handoff(&[], &[big], None, None);
+        assert!(handoff.starts_with("[Previous conversation"));
+        assert!(handoff.contains("Orchestrator run"));
     }
 
     #[test]

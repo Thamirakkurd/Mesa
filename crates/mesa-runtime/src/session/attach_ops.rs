@@ -7,7 +7,7 @@ use mesa_core::new_id;
 use mesa_proto::ClientBody;
 
 use super::tools_ops::guest_output;
-use super::Session;
+use super::{AuxEvent, Session};
 use crate::attachments::{self, guest_path_for, AttachmentKind, StagedAttachment};
 use crate::pilot::vision;
 use crate::shell::ShellLauncher;
@@ -99,35 +99,25 @@ impl Session {
                 self.emit_attachments().await;
                 self.emit_notice("files", true, "Attachment staged").await;
                 if is_video {
-                    // Extract keyframes NOW (synchronously, bounded) instead
-                    // of a detached task: the user may hit Send a second
-                    // later, and a detached prep that loses the race left
-                    // the model blind to the video with no error anywhere.
+                    // Probe/ffmpeg install/keyframe extraction can take minutes,
+                    // so it runs detached and posts `AuxEvent::VideoPrepared`
+                    // back to the actor; the chip is already visible and keeps
+                    // its id and position, with frames inserted right after it.
                     if let Some(launcher) = self.shared.launcher() {
                         let workspace = self.shared.workspace_root();
                         let project = self.active_project_dir().await.unwrap_or_default();
-                        let (name, frames) =
-                            prepare_video(&launcher, &workspace, &project, &attachment).await;
-                        if let Some(row) = self
-                            .attachments
-                            .iter_mut()
-                            .find(|row| row.id == attachment.id)
-                        {
-                            row.name = name;
-                        }
-                        let no_frames = frames.is_empty();
-                        self.attachments.extend(frames);
-                        self.emit_attachments().await;
-                        if no_frames {
-                            // Never fail silently: without frames, models
-                            // other than native-video Gemini see only a path.
-                            self.emit_notice(
-                                "files",
-                                false,
-                                "No video frames extracted — only Gemini can see this video",
-                            )
+                        let tx = self.aux_tx.clone();
+                        self.emit_notice("files", true, "Extracting video frames…")
                             .await;
-                        }
+                        tokio::spawn(async move {
+                            let (name, frames) =
+                                prepare_video(&launcher, &workspace, &project, &attachment).await;
+                            let _ = tx.send(AuxEvent::VideoPrepared {
+                                id: attachment.id,
+                                name,
+                                frames,
+                            });
+                        });
                     } else {
                         self.emit_notice(
                             "files",
@@ -231,7 +221,7 @@ impl Session {
 
 /// Probe a staged video and extract keyframes as image chips.
 ///
-/// Runs detached from the session actor. Returns the display name (with
+/// Runs detached from the session actor (spawned by `on_media_picked`). Returns the display name (with
 /// metadata/frame suffixes) and any staged frame attachments; every failure
 /// is non-fatal and simply yields the original name with no frames.
 async fn prepare_video(
@@ -293,7 +283,10 @@ async fn prepare_video(
                 String::from_utf8_lossy(&raw).contains(crate::attachments::video::SENTINEL)
             });
         if extracted {
-            let frames = stage_video_frames(attachment);
+            let staged = attachment.clone();
+            let frames = tokio::task::spawn_blocking(move || stage_video_frames(&staged))
+                .await
+                .unwrap_or_default();
             if !frames.is_empty() {
                 name = format!("{} · {} frames", attachment.name, frames.len());
             }

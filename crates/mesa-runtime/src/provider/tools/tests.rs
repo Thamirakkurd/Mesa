@@ -5,8 +5,9 @@ use serde_json::{json, Value};
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    confine_path, execute_builtin, is_mutating_tool, run_command_async, tool_schemas, Dialect,
-    McpToolDef, ParsedToolCall, ToolSet, ToolWorkspace,
+    confine_path, execute_builtin, is_mutating_tool, push_bounded, run_command_async,
+    tool_schemas, Dialect, McpToolDef, ParsedToolCall, ToolSet, ToolWorkspace,
+    RUN_TAIL_KEEP_BYTES,
 };
 use crate::shell::ShellLauncher;
 
@@ -651,6 +652,37 @@ async fn async_run_command_returns_output_and_exit_codes() {
     assert!(failed.is_error, "{}", failed.content);
     assert!(failed.content.contains("exit 3"), "{}", failed.content);
     assert!(failed.content.contains("oops"), "{}", failed.content);
+}
+
+#[test]
+fn push_bounded_keeps_the_head_and_a_rolling_tail() {
+    let mut held = Vec::new();
+    for chunk in [vec![b'a'; 10], vec![b'b'; 10], vec![b'c'; RUN_TAIL_KEEP_BYTES]] {
+        push_bounded(&mut held, &chunk, 16);
+    }
+    push_bounded(&mut held, b"@@MESA_EXIT 4\n", 16);
+    assert_eq!(held.len(), 16 + RUN_TAIL_KEEP_BYTES);
+    assert!(held.starts_with(b"aaaaaaaaaabbbbbb"));
+    assert!(held.ends_with(b"@@MESA_EXIT 4\n"));
+}
+
+#[tokio::test]
+async fn huge_output_still_reports_the_exit_code() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    fs::create_dir_all(dir.path().join("proj")).expect("project");
+    let workspace = direct_workspace(dir.path());
+    let failed = run_command_async(
+        &call(
+            "run_command",
+            json!({ "command": "yes xxxxxxxxxxxxxxxxxxxxxxxx | head -c 600000; exit 7" }),
+        ),
+        &ToolSet::writable(),
+        Some(&workspace),
+        &CancellationToken::new(),
+    )
+    .await;
+    assert!(failed.is_error, "{}", failed.content);
+    assert!(failed.content.contains("exit 7"), "{}", failed.content);
 }
 
 #[cfg(unix)]

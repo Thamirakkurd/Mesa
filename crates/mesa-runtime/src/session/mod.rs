@@ -473,9 +473,8 @@ pub(crate) enum AuxEvent {
         id: String,
         ok: bool,
     },
-    /// Detached video preparation finished: renamed chip plus staged frames.
-    /// (Kept for the synchronous attach path's handler; currently unused.)
-    #[allow(dead_code)]
+    /// Detached video preparation finished: renamed chip plus staged frames,
+    /// inserted directly after the video chip so order stays stable.
     VideoPrepared {
         id: String,
         name: String,

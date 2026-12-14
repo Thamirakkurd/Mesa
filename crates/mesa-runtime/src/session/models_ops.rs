@@ -98,9 +98,22 @@ impl Session {
             AuxEvent::VideoPrepared { id, name, frames } => {
                 let index = self.attachments.iter().position(|row| row.id == id);
                 if let Some(index) = index {
+                    let no_frames = frames.is_empty();
                     self.attachments[index].name = name;
-                    self.attachments.extend(frames);
+                    for (offset, frame) in frames.into_iter().enumerate() {
+                        self.attachments.insert(index + 1 + offset, frame);
+                    }
                     self.emit_attachments().await;
+                    if no_frames {
+                        // Never fail silently: without frames, models other
+                        // than native-video Gemini see only a path.
+                        self.emit_notice(
+                            "files",
+                            false,
+                            "No video frames extracted — only Gemini can see this video",
+                        )
+                        .await;
+                    }
                 }
             }
             AuxEvent::CiFetched {
@@ -279,14 +292,23 @@ fn parse_model_ids(value: &Value) -> Vec<String> {
 /// models: refreshed order first, manual extras appended, deduped and
 /// bounded so a refresh never drops a hand-added model.
 fn merge_refreshed_models(refreshed: &[String], existing: &[String]) -> Vec<String> {
-    let mut merged = refreshed.to_vec();
-    for model in refreshed.iter().chain(existing.iter()) {
+    let mut merged: Vec<String> = Vec::with_capacity(refreshed.len());
+    for model in refreshed {
         if !merged.contains(model) {
             merged.push(model.clone());
         }
     }
-    merged.dedup();
-    merged.truncate(MAX_CUSTOM_MODELS);
+    let mut extras: Vec<String> = Vec::new();
+    for model in existing {
+        if !merged.contains(model) && !extras.contains(model) {
+            extras.push(model.clone());
+        }
+    }
+    // The bound trims the refreshed catalog first; hand-added models only
+    // give way when they alone exceed it.
+    extras.truncate(MAX_CUSTOM_MODELS);
+    merged.truncate(MAX_CUSTOM_MODELS - extras.len());
+    merged.extend(extras);
     merged
 }
 
@@ -345,5 +367,14 @@ mod tests {
             .map(|i| format!("m{i}"))
             .collect();
         assert_eq!(merge_refreshed_models(&many, &[]).len(), MAX_CUSTOM_MODELS);
+        // A large refresh never evicts hand-added models.
+        let merged = merge_refreshed_models(&many, &["mine-1".into(), "mine-2".into()]);
+        assert_eq!(merged.len(), MAX_CUSTOM_MODELS);
+        assert!(merged.ends_with(&["mine-1".to_owned(), "mine-2".to_owned()]));
+        // A full-size (200 id) refresh fits alongside custom models untruncated.
+        let full: Vec<String> = (0..200).map(|i| format!("r{i}")).collect();
+        let merged = merge_refreshed_models(&full, &["mine".into()]);
+        assert_eq!(merged.len(), 201);
+        assert_eq!(merged[0], "r0");
     }
 }
