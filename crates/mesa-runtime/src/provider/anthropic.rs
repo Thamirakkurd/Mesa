@@ -1076,7 +1076,10 @@ mod tests {
             .as_str()
             .is_some_and(|s| s.contains("[tool_call: list_dir")));
         assert_eq!(messages[2]["role"], "user");
-        let merged = messages[2]["content"].as_str().expect("merged user text");
+        let merged = messages[2]["content"]
+            .as_str()
+            .or_else(|| messages[2]["content"][0]["text"].as_str())
+            .expect("merged user text");
         assert!(merged.contains("[tool_result list_dir (ok): main.rs]"));
         assert!(merged.contains("follow-up question"));
     }
