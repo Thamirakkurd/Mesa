@@ -80,7 +80,7 @@ const MAX_LABEL_CHARS: usize = 120;
 const MAX_TEXT_LABEL_CHARS: usize = 48;
 /// Most plain-text refs kept per snapshot, so a text-heavy screen (long
 /// chats, articles) cannot blow up the token cost; controls are never capped.
-pub const MAX_TEXT_LABELS: usize = 40;
+pub const MAX_TEXT_LABELS: usize = 80;
 
 /// Scan a `uiautomator dump` document into numbered elements.
 ///
@@ -91,20 +91,20 @@ pub const MAX_TEXT_LABELS: usize = 40;
 /// them left a snapshot of one `WebView` line. A label that only repeats
 /// the element it sits inside (a button's own text child) is skipped.
 pub fn parse_ui_xml(xml: &str) -> Vec<UiElement> {
-    let mut elements: Vec<UiElement> = Vec::new();
-    let mut screen: Option<(i32, i32, i32, i32)> = None;
-    let mut text_labels = 0usize;
+    let mut parsed: Vec<UiElement> = Vec::new();
     let mut index = 0usize;
     while let Some(offset) = xml[index..].find("<node") {
         let open = index + offset;
         let Some(end) = tag_end(xml, open) else {
             break;
         };
-        let mut element = parse_node(&xml[open + "<node".len()..end]);
+        parsed.push(parse_node(&xml[open + "<node".len()..end]));
         index = end + 1;
-        if screen.is_none() && element.has_valid_bounds() {
-            screen = Some(element.bounds);
-        }
+    }
+    let screen = largest_screen_bounds(&parsed);
+    let mut elements: Vec<UiElement> = Vec::new();
+    let mut text_labels = 0usize;
+    for mut element in parsed {
         if !element.is_interactive() {
             if text_labels >= MAX_TEXT_LABELS
                 || !is_visible_label(&element, screen, elements.last())
@@ -117,6 +117,33 @@ pub fn parse_ui_xml(xml: &str) -> Vec<UiElement> {
         elements.push(element);
     }
     elements
+}
+
+/// Select the largest-area valid bounds rectangle across all parsed nodes.
+fn largest_screen_bounds(nodes: &[UiElement]) -> Option<(i32, i32, i32, i32)> {
+    let mut best: Option<((i32, i32, i32, i32), i64)> = None;
+    for node in nodes {
+        if !node.has_valid_bounds() {
+            continue;
+        }
+        let (left, top, right, bottom) = node.bounds;
+        let area = (i64::from(right) - i64::from(left)) * (i64::from(bottom) - i64::from(top));
+        if best.is_none_or(|(_, best_area)| area > best_area) {
+            best = Some((node.bounds, area));
+        }
+    }
+    best.map(|(bounds, _)| bounds)
+}
+
+/// Whether a parsed snapshot is just a bare WebView shell whose Chromium
+/// AXTree has not yet woken up (at most 2 nodes, at least one `WebView`,
+/// and no labelled elements).
+pub fn is_bare_webview_snapshot(elements: &[UiElement]) -> bool {
+    elements.len() <= 2
+        && elements
+            .iter()
+            .any(|element| element.class_name.contains("WebView"))
+        && elements.iter().all(|element| element.label().is_empty())
 }
 
 /// Whether a non-interactive node is worth a ref: it has a label, sits on
@@ -399,8 +426,8 @@ pub fn render_element(element: &UiElement) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        decode_entities, find_element, parse_bounds, parse_ui_xml, render_element, render_snapshot,
-        UiElement, MAX_TEXT_LABELS, UI_DUMP_COMMAND,
+        decode_entities, find_element, is_bare_webview_snapshot, parse_bounds, parse_ui_xml,
+        render_element, render_snapshot, UiElement, MAX_TEXT_LABELS, UI_DUMP_COMMAND,
     };
 
     const DUMP: &str = r#"<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>
@@ -575,9 +602,9 @@ mod tests {
     #[test]
     fn text_refs_are_capped_and_clipped_but_controls_are_not() {
         let mut xml = String::from(
-            "<hierarchy><node class=\"android.widget.FrameLayout\" bounds=\"[0,0][1000,2000]\">",
+            "<hierarchy><node class=\"android.widget.FrameLayout\" bounds=\"[0,0][1000,4000]\">",
         );
-        for row in 0..60 {
+        for row in 0..100 {
             let top = row * 30;
             xml.push_str(&format!(
                 "<node text=\"{} line {row}\" class=\"android.view.View\" \
@@ -588,7 +615,7 @@ mod tests {
         }
         xml.push_str(
             "<node text=\"Send\" class=\"android.widget.Button\" clickable=\"true\" \
-             enabled=\"true\" bounds=\"[900,1900][1000,2000]\"/></node></hierarchy>",
+             enabled=\"true\" bounds=\"[900,3900][1000,4000]\"/></node></hierarchy>",
         );
         let elements = parse_ui_xml(&xml);
         let texts = elements.iter().filter(|el| !el.is_interactive()).count();
@@ -596,6 +623,38 @@ mod tests {
         assert_eq!(elements.last().map(UiElement::label), Some("Send"));
         let line = render_element(&elements[0]);
         assert!(line.len() < 100, "{line}");
+    }
+
+    #[test]
+    fn small_first_node_does_not_clip_later_fullscreen_nodes() {
+        let xml = r#"<hierarchy rotation="0">
+  <node text="" class="android.view.View" clickable="false" enabled="true" bounds="[0,0][1080,80]" />
+  <node text="" class="android.widget.FrameLayout" clickable="false" enabled="true" bounds="[0,0][1080,2400]">
+    <node text="Bottom Action" class="android.widget.TextView" clickable="false" enabled="true" bounds="[40,2200][500,2300]" />
+  </node>
+</hierarchy>"#;
+        let elements = parse_ui_xml(xml);
+        assert_eq!(elements.len(), 1);
+        assert_eq!(elements[0].label(), "Bottom Action");
+        assert_eq!(elements[0].center(), Some((270, 2250)));
+    }
+
+    #[test]
+    fn bare_webview_snapshot_detects_lazy_axtree() {
+        let bare_xml = r#"<hierarchy rotation="0">
+  <node text="" class="android.webkit.WebView" clickable="true" focusable="true" enabled="true" bounds="[0,0][1080,2400]" />
+</hierarchy>"#;
+        let bare = parse_ui_xml(bare_xml);
+        assert!(is_bare_webview_snapshot(&bare));
+
+        let loaded_xml = r#"<hierarchy rotation="0">
+  <node text="" class="android.webkit.WebView" clickable="true" focusable="true" enabled="true" bounds="[0,0][1080,2400]">
+    <node text="Chat" class="android.view.View" clickable="false" enabled="true" bounds="[0,2200][300,2350]" />
+  </node>
+</hierarchy>"#;
+        let loaded = parse_ui_xml(loaded_xml);
+        assert!(!is_bare_webview_snapshot(&loaded));
+        assert!(!is_bare_webview_snapshot(&[]));
     }
 
     #[test]

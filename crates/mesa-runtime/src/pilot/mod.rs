@@ -48,7 +48,7 @@ pub type StatusSink = Arc<dyn Fn(PilotStatusUpdate) + Send + Sync>;
 pub type HostRequestSink = Arc<dyn Fn(&str, &str) + Send + Sync>;
 /// How long `begin_capture` waits after asking the host to hide the pill,
 /// so the hide lands before `screencap`/`screenrecord` starts.
-pub const CAPTURE_HIDE_DELAY: Duration = Duration::from_millis(120);
+pub const CAPTURE_HIDE_DELAY: Duration = Duration::from_millis(220);
 /// Timeout for the best-effort automatic return-to-Mesa command.
 pub const AUTO_RETURN_TIMEOUT: Duration = Duration::from_secs(5);
 /// `return_to_mesa` fast path: how long it waits for a free `rish_lock`
