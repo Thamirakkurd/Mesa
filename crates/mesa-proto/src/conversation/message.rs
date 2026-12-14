@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::{ThinkingLevel, ToolCallDelta};
+use super::{ThinkingLevel, ThinkingStep, ToolCallDelta};
 
 /// Author of a chat message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -117,6 +117,10 @@ pub struct ChatMessage {
     /// never carries image base64, only bounded text results.
     #[serde(default)]
     pub tool_trace: Vec<ToolCallDelta>,
+    /// Per-step thinking segments interleaved with [`Self::tool_trace`],
+    /// decoded from `messages.tool_trace`. Empty for legacy or toolless turns.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub thinking_steps: Vec<ThinkingStep>,
     /// Prompt-cache read tokens for this turn (subset of `input_tokens`
     /// for OpenAI/Gemini; Anthropic totals include the cache reads).
     #[serde(default)]

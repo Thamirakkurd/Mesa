@@ -448,19 +448,30 @@ pub fn format_harness_model_label(entries: &[HarnessModelEntry], slug: &str) -> 
     slug.to_owned()
 }
 
-/// Real reasoning text only: blank lines and legacy `▸ system_message`
-/// markers are dropped, and no real reasoning collapses to an empty string.
+/// Real reasoning text only: legacy `system_message`/`error_message` noise
+/// lines and leading/trailing blank lines are dropped, 2+ consecutive blank
+/// lines collapse to a single paragraph break, and line indentation is kept.
 pub fn clean_thinking_text(raw: &str) -> String {
     let mut kept: Vec<&str> = Vec::new();
     for line in raw.lines() {
         let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with("▸ system_message") {
+        if trimmed.starts_with("▸ system_message")
+            || trimmed == "system_message"
+            || trimmed.starts_with("▸ error_message")
+            || trimmed == "error_message"
+        {
             continue;
         }
-        if trimmed == "system_message" {
+        if trimmed.is_empty() {
+            if !kept.is_empty() && !kept.last().is_some_and(|prev| prev.is_empty()) {
+                kept.push("");
+            }
             continue;
         }
-        kept.push(trimmed);
+        kept.push(line.trim_end());
+    }
+    while kept.last().is_some_and(|line| line.is_empty()) {
+        kept.pop();
     }
     kept.join("\n")
 }

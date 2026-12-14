@@ -3666,17 +3666,23 @@ html[data-ime="open"] .tabbar {
   padding-top: 4px;
 }
 
+.tl-thought-card {
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-row);
+  background: var(--surface-2);
+}
+
 .tl-prose {
   margin: 0;
-  font-family: var(--font-serif);
-  font-size: var(--t-prose);
-  line-height: 1.55;
+  font: var(--t-prose);
   white-space: pre-wrap;
+  overflow-wrap: break-word;
 }
 
 .tl-title {
   overflow: hidden;
-  font-size: var(--t-body);
+  font: var(--t-body);
   text-overflow: ellipsis;
   white-space: nowrap;
 }

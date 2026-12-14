@@ -148,6 +148,7 @@ pub(crate) fn live_view(mut view: MessageView, stream: Signal<ActiveStreamState>
             view.msg.content.clone_from(&entry.content);
             view.msg.thinking.clone_from(&entry.thinking);
             view.msg.tool_trace.clone_from(&entry.tool_trace);
+            view.msg.thinking_steps.clone_from(&entry.thinking_steps);
             view.doc = entry.doc.clone();
             view.tool_marks.clone_from(&entry.tool_marks);
         }
@@ -369,7 +370,8 @@ fn AssistantBody(
     let msg = &view.msg;
     let streaming = msg.status == MessageStatus::Streaming;
     let empty = msg.content.is_empty();
-    let thinking = !visible_thinking_text(&msg.thinking).is_empty();
+    let thinking =
+        !msg.thinking_steps.is_empty() || !visible_thinking_text(&msg.thinking).is_empty();
     let tail = streaming.then(|| view.doc.tail_view());
     let buckets = tool_pill_buckets(&view);
     let message_id = msg.id.clone();

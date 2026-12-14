@@ -1,11 +1,11 @@
 //! Message rows: insertion, stream progress, finalization and replay paging.
 
-use mesa_proto::flatten_tool_trace;
+use mesa_proto::flatten_tool_trace_with_thinking;
 use rusqlite::{params, OptionalExtension, Row, TransactionBehavior};
 
 use crate::conversation::{
-    ChatMessage, MessageFinal, MessagePageData, MessageRole, MessageStatus, ToolCallDelta,
-    ToolTraceIteration, INTERRUPTED_TEXT,
+    ChatMessage, MessageFinal, MessagePageData, MessageRole, MessageStatus, ThinkingStep,
+    ToolCallDelta, ToolTraceIteration, INTERRUPTED_TEXT,
 };
 use crate::error::StoreError;
 
@@ -60,20 +60,21 @@ pub(super) fn message_row(row: &Row<'_>) -> Result<RawMessage, rusqlite::Error> 
     ))
 }
 
-/// Flatten one persisted iteration-trace JSON value into finished deltas.
+/// Flatten one persisted iteration-trace JSON value into finished deltas
+/// and interleaved thinking steps.
 ///
-/// Blank or malformed values decode to no calls: a damaged trace must never
+/// Blank or malformed values decode to empty vectors: a damaged trace must never
 /// brick history replay (the message text itself still loads).
-fn decode_tool_trace(raw: &str) -> Vec<ToolCallDelta> {
+fn decode_tool_trace(raw: &str) -> (Vec<ToolCallDelta>, Vec<ThinkingStep>) {
     let raw = raw.trim();
     if raw.is_empty() {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     }
     let iterations: Vec<ToolTraceIteration> = match serde_json::from_str(raw) {
         Ok(iterations) => iterations,
-        Err(_) => return Vec::new(),
+        Err(_) => return (Vec::new(), Vec::new()),
     };
-    flatten_tool_trace(&iterations)
+    flatten_tool_trace_with_thinking(&iterations)
 }
 
 /// Decode a raw row, rejecting unknown role/status strings as corruption.
@@ -105,6 +106,7 @@ pub(super) fn decode_message(raw: RawMessage) -> Result<ChatMessage, StoreError>
         Some(status) => status,
         None => return Err(StoreError::Corrupt(status)),
     };
+    let (tool_trace, thinking_steps) = decode_tool_trace(&tool_trace);
     Ok(ChatMessage {
         id,
         session_id,
@@ -121,7 +123,8 @@ pub(super) fn decode_message(raw: RawMessage) -> Result<ChatMessage, StoreError>
             .filter(|name| !name.is_empty())
             .map(str::to_owned)
             .collect(),
-        tool_trace: decode_tool_trace(&tool_trace),
+        tool_trace,
+        thinking_steps,
         cached_input_tokens: cached.max(0) as u32,
         thinking_tokens: thinking_tokens.max(0) as u32,
         vision_images: vision.max(0) as u32,

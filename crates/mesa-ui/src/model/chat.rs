@@ -83,6 +83,7 @@ impl AppModel {
                     view.msg.content.clone_from(&entry.content);
                     view.msg.thinking.clone_from(&entry.thinking);
                     view.msg.tool_trace.clone_from(&entry.tool_trace);
+                    view.msg.thinking_steps.clone_from(&entry.thinking_steps);
                     view.tool_marks.clone_from(&entry.tool_marks);
                     view.doc = entry.doc.clone();
                 }

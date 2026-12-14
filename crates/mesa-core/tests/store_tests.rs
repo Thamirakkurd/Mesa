@@ -608,6 +608,7 @@ fn v12_database_migrates_to_v13_and_preserves_settings() {
 fn sample_trace() -> (String, Vec<mesa_proto::ToolTraceIteration>) {
     let iterations = vec![mesa_proto::ToolTraceIteration {
         text: "checking".to_owned(),
+        thinking: String::new(),
         calls: vec![mesa_proto::ToolTraceCall {
             id: "c1".to_owned(),
             name: "read_file".to_owned(),
@@ -641,6 +642,7 @@ fn insert_streaming_assistant(store: &mut SqliteStore) {
             created_at_ms: now_ms(),
             attachment_names: Vec::new(),
             tool_trace: Vec::new(),
+            thinking_steps: Vec::new(),
             cached_input_tokens: 0,
             thinking_tokens: 0,
             vision_images: 0,
@@ -768,6 +770,7 @@ fn tool_trace_json_round_trip_and_legacy_message_default() {
     // A result without a call still flattens instead of being dropped.
     let orphan = vec![ToolTraceIteration {
         text: String::new(),
+        thinking: String::new(),
         calls: Vec::new(),
         results: vec![mesa_proto::ToolTraceResult {
             id: "c9".to_owned(),
@@ -827,6 +830,7 @@ fn hist_message(
         created_at_ms: at_ms,
         attachment_names: Vec::new(),
         tool_trace: Vec::new(),
+        thinking_steps: Vec::new(),
         cached_input_tokens: 0,
         thinking_tokens: 0,
         vision_images: 0,

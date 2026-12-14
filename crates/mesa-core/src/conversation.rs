@@ -12,8 +12,8 @@ pub use mesa_proto::{
     McpTransport, MessageRole, MessageStatus, MessageUsage, ProjectSummary, ProviderConfig,
     SearchHit, SectionSummary, SectionedRunSummary, SectionedSettings, SessionSummary,
     TableRunStatus, TableRunSummary, TableSeatRef, TableSeatStatus, TableSeatSummary,
-    ThinkingLevel, ToolCallDelta, ToolTraceIteration, TurnCheckpointSummary, UsageBucket,
-    UsageSummary,
+    ThinkingLevel, ThinkingStep, ToolCallDelta, ToolTraceIteration, TurnCheckpointSummary,
+    UsageBucket, UsageSummary,
 };
 
 use crate::error::StoreError;

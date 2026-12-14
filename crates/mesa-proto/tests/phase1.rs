@@ -67,6 +67,7 @@ fn sample_message(id: &str, role: MessageRole) -> ChatMessage {
         created_at_ms: 1_700_000_001_000,
         attachment_names: Vec::new(),
         tool_trace: Vec::new(),
+        thinking_steps: Vec::new(),
         cached_input_tokens: 0,
         thinking_tokens: 0,
         vision_images: 0,
@@ -880,10 +881,63 @@ fn clean_thinking_text_suppresses_empty_and_legacy_markers() {
     assert_eq!(clean_thinking_text("  \n\t\n"), "");
     assert_eq!(clean_thinking_text("▸ system_message"), "");
     assert_eq!(clean_thinking_text("system_message"), "");
-    let mixed = clean_thinking_text("\n  \nWeighing options\n▸ system_message\nSecond line\n");
+    assert_eq!(clean_thinking_text("▸ error_message"), "");
+    assert_eq!(clean_thinking_text("error_message"), "");
+    let mixed = clean_thinking_text(
+        "\n  \nWeighing options\n▸ system_message\n▸ error_message\nSecond line\n\n",
+    );
     assert_eq!(mixed, "Weighing options\nSecond line");
     let padded = clean_thinking_text("  indented reasoning  ");
-    assert_eq!(padded, "indented reasoning");
+    assert_eq!(padded, "  indented reasoning");
+    let paragraphs = clean_thinking_text("\n\nFirst para\n\n\n\nSecond para\n  - item\n\n");
+    assert_eq!(paragraphs, "First para\n\nSecond para\n  - item");
+}
+
+#[test]
+fn flatten_tool_trace_with_thinking_interleaves_and_places_trailing_thought() {
+    use mesa_proto::{
+        flatten_tool_trace_with_thinking, ThinkingStep, ToolTraceCall, ToolTraceIteration,
+        ToolTraceResult,
+    };
+    let iterations = vec![
+        ToolTraceIteration {
+            text: String::new(),
+            thinking: "Step 1 thought".to_owned(),
+            calls: vec![ToolTraceCall {
+                id: "c1".to_owned(),
+                name: "read_file".to_owned(),
+                arguments: "{}".to_owned(),
+            }],
+            results: vec![ToolTraceResult {
+                id: "c1".to_owned(),
+                name: "read_file".to_owned(),
+                content: "ok".to_owned(),
+                is_error: false,
+            }],
+        },
+        ToolTraceIteration {
+            text: String::new(),
+            thinking: "Final thought".to_owned(),
+            calls: Vec::new(),
+            results: Vec::new(),
+        },
+    ];
+    let (deltas, steps) = flatten_tool_trace_with_thinking(&iterations);
+    assert_eq!(deltas.len(), 1);
+    assert_eq!(deltas[0].id, "c1");
+    assert_eq!(
+        steps,
+        vec![
+            ThinkingStep {
+                before_tool: 0,
+                text: "Step 1 thought".to_owned(),
+            },
+            ThinkingStep {
+                before_tool: 1,
+                text: "Final thought".to_owned(),
+            },
+        ]
+    );
 }
 
 #[test]
