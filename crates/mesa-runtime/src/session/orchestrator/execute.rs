@@ -849,6 +849,8 @@ impl Session {
             self.persist_and_emit_section(changed).await;
         }
         let inspect_only = is_inspect_job(&job, context);
+        self.record_write_baseline(&job, context, inspect_only)
+            .await;
         let model_ref = model_override.unwrap_or_else(|| {
             pipeline::ModelRef::new(
                 &job.row.provider_id,
@@ -894,9 +896,11 @@ impl Session {
         } else {
             None
         };
-        let effort = self
+        let (model, role_effort) = model_ref.split_effort();
+        let session_effort = self
             .session_harness_effort(harness_id, &context.session_id)
             .await;
+        let effort = role_effort.or(session_effort);
         let run = HarnessRun {
             id: harness_id,
             message_id: section_id,
@@ -906,7 +910,7 @@ impl Session {
             workspace: Some(context.git.workspace().to_path_buf()),
             guest_cwd: Some(context.git.guest_path(&job.worktree_dir)),
             prompt,
-            model: model_ref.model.clone(),
+            model,
             permission_mode: stage_permission_mode,
             read_only: context.read_only,
             resume: None,
@@ -1056,7 +1060,12 @@ impl Session {
         let empty_inspect = status == MessageStatus::Complete
             && output.trim().is_empty()
             && self.is_inspect_stage(run_id, section_id);
-        let status = if empty_inspect {
+        let no_writes = if status == MessageStatus::Complete && !empty_inspect {
+            self.wrote_nothing(run_id, section_id).await
+        } else {
+            None
+        };
+        let status = if empty_inspect || no_writes.is_some() {
             MessageStatus::Error
         } else {
             status
@@ -1068,6 +1077,8 @@ impl Session {
         };
         let error = if empty_inspect {
             "Stage finished with no output (check permissions or model response).".to_owned()
+        } else if let Some(reason) = no_writes {
+            reason
         } else {
             error_text.unwrap_or_default()
         };
@@ -1127,6 +1138,13 @@ impl Session {
                 gen.token.cancel();
             }
         }
+        let section_count = self
+            .section
+            .runs
+            .get(run_id)
+            .map_or(0, |run| run.sections.len());
+        let kept = self.cleanup_run_worktrees(run_id, section_count).await;
+        let report = self.change_report(run_id).await;
         let updated = {
             let Some(run) = self.section.runs.get_mut(run_id) else {
                 return;
@@ -1137,6 +1155,7 @@ impl Session {
                     row.status = SectionStatus::Cancelled;
                 }
             }
+            append_run_footer(&mut run.merged_output, &report, &kept);
             run.clone()
         };
         self.conv(ConvCmd::UpsertSectionedRun {
@@ -1148,28 +1167,90 @@ impl Session {
             });
         }
         self.emit_run(&updated).await;
-        self.cleanup_run_worktrees(run_id, updated.sections.len())
-            .await;
         self.section.runs.remove(run_id);
         self.forget_run(run_id);
         self.send_app_snapshot().await;
     }
 
-    /// Best-effort removal of a cancelled run's worktrees and branches.
-    pub(super) async fn cleanup_run_worktrees(&mut self, run_id: &str, section_count: usize) {
+    /// Remove a finished run's section worktrees without destroying work.
+    ///
+    /// Any uncommitted edits left in a section worktree (a failed, timed
+    /// out or cancelled section, or one whose merge failed) are committed
+    /// onto its `mesa/<run>/sec-<n>` branch first. Branches that still hold
+    /// commits not on the target branch are kept and returned so the run
+    /// summary can name them; only fully merged/empty branches are deleted.
+    pub(super) async fn cleanup_run_worktrees(
+        &mut self,
+        run_id: &str,
+        section_count: usize,
+    ) -> Vec<String> {
         let Some((git, repo_dir)) = self.section.git.get(run_id).cloned() else {
-            return;
+            return Vec::new();
         };
         let run_id = run_id.to_owned();
-        let _ = tokio::task::spawn_blocking(move || {
+        tokio::task::spawn_blocking(move || {
+            let mut kept = Vec::new();
             for index in 1..=section_count as u32 {
                 let dir = worktree::worktree_dir(git.workspace(), &run_id, index);
-                let _ = worktree::remove_worktree(&git, &repo_dir, &dir);
                 let branch = worktree::section_branch(&run_id, index);
-                let _ = git.run(&repo_dir, None, &["branch", "-D", branch.as_str()]);
+                if dir.is_dir() {
+                    let title = format!("unmerged work from section {index}");
+                    let _ = worktree::commit_section_changes(&git, &dir, &title);
+                }
+                let range = format!("HEAD..{branch}");
+                let ahead = git
+                    .run(&repo_dir, None, &["rev-list", "--count", range.as_str()])
+                    .ok()
+                    .and_then(|count| count.trim().parse::<u32>().ok())
+                    .unwrap_or(0);
+                let _ = worktree::remove_worktree(&git, &repo_dir, &dir);
+                if ahead > 0 {
+                    kept.push(branch);
+                } else {
+                    let _ = git.run(&repo_dir, None, &["branch", "-D", branch.as_str()]);
+                }
             }
+            kept
         })
-        .await;
+        .await
+        .unwrap_or_default()
+    }
+
+    /// Markdown record of what this run actually left on disk, compared
+    /// with the commit it started from (`refs/mesa/pre-merge/<run>`). It is
+    /// appended to the run summary, so the chat, later turns and whoever
+    /// commits next can see whether anything landed. Empty for read-only
+    /// runs, which never write.
+    pub(super) async fn change_report(&self, run_id: &str) -> String {
+        if self
+            .section
+            .contexts
+            .get(run_id)
+            .is_some_and(|ctx| ctx.read_only)
+        {
+            return String::new();
+        }
+        let Some((git, repo_dir)) = self.section.git.get(run_id).cloned() else {
+            return String::new();
+        };
+        let guest = git.guest_path(&repo_dir);
+        let reference = format!("refs/mesa/pre-merge/{run_id}");
+        let (stat, untracked, dirty) = tokio::task::spawn_blocking(move || {
+            let stat = git
+                .run_capped(&repo_dir, &["diff", "--stat=100", reference.as_str()], 16 * 1024)
+                .unwrap_or_default();
+            let untracked = git
+                .run(&repo_dir, None, &["ls-files", "--others", "--exclude-standard"])
+                .unwrap_or_default();
+            let dirty = git
+                .run(&repo_dir, None, &["status", "--porcelain"])
+                .map(|out| !out.trim().is_empty())
+                .unwrap_or(false);
+            (stat, untracked, dirty)
+        })
+        .await
+        .unwrap_or_default();
+        format_change_report(&guest, &stat, &untracked, dirty)
     }
 
     /// Flip one section to running and return its updated wire row.
@@ -1199,6 +1280,55 @@ impl Session {
     pub(super) async fn emit_run(&self, run: &SectionedRunSummary) {
         self.emit(DaemonBody::SectionedRunUpdated(run.clone()))
             .await;
+    }
+
+    /// Fingerprint a writable job's checkout before it runs, so a stage
+    /// that "completes" without touching any file can be caught.
+    async fn record_write_baseline(
+        &mut self,
+        job: &SectionJob,
+        context: &SectionContext,
+        inspect_only: bool,
+    ) {
+        let section_id = job.row.id.clone();
+        if inspect_only || context.read_only || job.prompt.starts_with(autofix::RESOLVER_PREFIX) {
+            self.section.baselines.remove(&section_id);
+            return;
+        }
+        let git = context.git.clone();
+        let dir = job.worktree_dir.clone();
+        let print = tokio::task::spawn_blocking(move || git.worktree_fingerprint(&dir))
+            .await;
+        match print {
+            Ok(Ok(print)) => {
+                self.section.baselines.insert(section_id, print);
+            }
+            _ => {
+                self.section.baselines.remove(&section_id);
+            }
+        }
+    }
+
+    /// `Some(reason)` when a writable job finished with its checkout
+    /// byte-for-byte unchanged: the agent described work it never wrote
+    /// to disk, which left nothing to merge, review or commit.
+    async fn wrote_nothing(&mut self, run_id: &str, section_id: &str) -> Option<String> {
+        let before = self.section.baselines.remove(section_id)?;
+        let dir = self.section.jobs.get(section_id)?.worktree_dir.clone();
+        let git = self.section.contexts.get(run_id)?.git.clone();
+        let guest = git.guest_path(&dir);
+        let after = tokio::task::spawn_blocking(move || git.worktree_fingerprint(&dir))
+            .await
+            .ok()?
+            .ok()?;
+        if after != before {
+            return None;
+        }
+        Some(format!(
+            "This stage reported success but changed no files in {guest}: nothing was written \
+             to disk, so there is nothing to merge or commit. Check the model's permission \
+             mode and its output above."
+        ))
     }
 
     /// Whether a running/finishing section is a read-only Plan/Review stage.
@@ -1267,6 +1397,64 @@ pub(crate) const NOT_A_REPO: &str =
     "This project isn't a Git repository yet. Making it one lets every step be undone.";
 
 /// True when `dir` holds anything besides Mesa's own hidden `.mesa` folder.
+/// Render [`Session::change_report`]: diff stat, new untracked files and
+/// whether the result is still uncommitted.
+fn format_change_report(guest: &str, stat: &str, untracked: &str, dirty: bool) -> String {
+    let stat = stat.trim_end();
+    let new_files: Vec<&str> = untracked
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    if stat.trim().is_empty() && new_files.is_empty() {
+        return format!(
+            "**No file changes on disk** in `{guest}` since this run started — \
+             there is nothing to commit from it."
+        );
+    }
+    let mut out = format!("**Files changed by this run** in `{guest}`:\n\n```text\n");
+    if !stat.trim().is_empty() {
+        out.push_str(stat);
+        out.push('\n');
+    }
+    for file in new_files.iter().take(30) {
+        out.push_str(&format!(" {file} (new, untracked)\n"));
+    }
+    if new_files.len() > 30 {
+        out.push_str(&format!(" … and {} more new files\n", new_files.len() - 30));
+    }
+    out.push_str("```");
+    if dirty {
+        out.push_str("\n\nThese changes are **not committed yet**.");
+    }
+    out
+}
+
+/// Append the change report and any kept section branches to a run's
+/// summary, below a rule so it never mixes with the agents' own text.
+pub(super) fn append_run_footer(merged: &mut String, report: &str, kept: &[String]) {
+    let mut footer = report.trim().to_owned();
+    if !kept.is_empty() {
+        if !footer.is_empty() {
+            footer.push_str("\n\n");
+        }
+        footer.push_str(
+            "**Unmerged section work was kept on these branches** \
+             (merge or cherry-pick them to use it):",
+        );
+        for branch in kept {
+            footer.push_str(&format!("\n- `{branch}`"));
+        }
+    }
+    if footer.is_empty() {
+        return;
+    }
+    if !merged.trim().is_empty() {
+        merged.push_str("\n\n---\n\n");
+    }
+    merged.push_str(&footer);
+}
+
 fn has_project_files(dir: &std::path::Path) -> bool {
     std::fs::read_dir(dir)
         .is_ok_and(|entries| entries.flatten().any(|entry| entry.file_name() != ".mesa"))
@@ -1301,5 +1489,39 @@ async fn ensure_scratch_repo(
     match result {
         Ok(Ok(git)) if git.ok => Ok(dir),
         _ => Err(FAILED),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{append_run_footer, format_change_report};
+
+    #[test]
+    fn change_report_says_plainly_when_nothing_landed() {
+        let report = format_change_report("/workspace/mesa", "", "\n", false);
+        assert!(report.starts_with("**No file changes on disk** in `/workspace/mesa`"));
+        assert!(report.contains("nothing to commit"));
+    }
+
+    #[test]
+    fn change_report_lists_stat_new_files_and_commit_state() {
+        let stat = " src/a.rs | 3 ++-\n 1 file changed, 2 insertions(+), 1 deletion(-)\n";
+        let report = format_change_report("/workspace/mesa", stat, "notes.md\n", true);
+        assert!(report.contains(" src/a.rs | 3 ++-"));
+        assert!(report.contains(" notes.md (new, untracked)"));
+        assert!(report.ends_with("These changes are **not committed yet**."));
+        let committed = format_change_report("/workspace/mesa", stat, "", false);
+        assert!(!committed.contains("not committed"));
+    }
+
+    #[test]
+    fn run_footer_appends_report_and_kept_branches_below_a_rule() {
+        let mut merged = "## Execute\n\nDone.".to_owned();
+        append_run_footer(&mut merged, "**Files changed**", &["mesa/run_1/sec-2".to_owned()]);
+        assert!(merged.starts_with("## Execute\n\nDone.\n\n---\n\n**Files changed**"));
+        assert!(merged.ends_with("\n- `mesa/run_1/sec-2`"));
+        let mut empty = String::new();
+        append_run_footer(&mut empty, "", &[]);
+        assert!(empty.is_empty());
     }
 }

@@ -2,6 +2,14 @@
 
 use super::*;
 
+/// Effort variants offered for Claude Code Orchestrator roles.
+const CLAUDE_ROLE_EFFORTS: [(&str, &str); 4] = [
+    ("low", "Low"),
+    ("medium", "Medium"),
+    ("high", "High"),
+    ("xhigh", "XHigh"),
+];
+
 impl AppModel {
     /// API providers first, then every installed hosted CLI harness.
     pub fn model_options(&self) -> Vec<ModelGroup> {
@@ -86,7 +94,18 @@ impl AppModel {
                 };
                 let value = format!("{}::{model}", group.provider_id);
                 if !options.iter().any(|(existing, _)| existing == &value) {
-                    options.push((value, format!("{} · {label}", group.label)));
+                    options.push((value.clone(), format!("{} · {label}", group.label)));
+                }
+                // Claude Code takes effort as a flag, not a model variant:
+                // offer `<model>@<level>` slugs the runtime splits into
+                // `--effort <level>`.
+                if HarnessId::parse(&group.provider_id) == Some(HarnessId::Claude) {
+                    for (level, name) in CLAUDE_ROLE_EFFORTS {
+                        options.push((
+                            format!("{value}@{level}"),
+                            format!("{} · {label} · {name}", group.label),
+                        ));
+                    }
                 }
             }
         }

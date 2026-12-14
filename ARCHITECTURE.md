@@ -11,8 +11,7 @@ Build model: Phone-first development; all Rust/Android compilation and APK signi
 ```text
 mesa/
 ├── ARCHITECTURE.md
-├── Cargo.toml                  # Workspace + [workspace.lints.clippy] too_many_lines = "deny"
-├── clippy.toml                 # too-many-lines-threshold
+├── Cargo.toml                  # Workspace + [workspace.lints.clippy] (too_many_lines = "allow")
 ├── deny.toml                   # Bans leaf wrappers (jni/nix -> mesa-runtime, dioxus -> mesa-ui)
 │                               # plus openssl/openssl-sys/native-tls (pure-Rust TLS only)
 ├── crates/

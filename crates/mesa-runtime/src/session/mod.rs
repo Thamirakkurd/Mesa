@@ -10,6 +10,7 @@ mod frame_stats;
 mod gen_ops;
 mod git_ops;
 mod handlers;
+mod handoff;
 mod harness_gen_ops;
 mod harness_ops;
 mod harness_status;
@@ -315,6 +316,10 @@ struct SectionState {
     jobs: HashMap<String, orchestrator::SectionJob>,
     /// Section ids whose quota-fallback attempt was already spent.
     fallback_used: HashSet<String>,
+    /// Working-tree fingerprint taken when a writable (Execute/Fix/section)
+    /// job spawned, keyed by section id: a job that "completes" without
+    /// changing it wrote nothing to disk and is failed instead.
+    baselines: HashMap<String, String>,
     /// Persisted sectioned-mode controls mirrored into every snapshot.
     settings: SectionedSettings,
 }
@@ -335,6 +340,7 @@ impl SectionState {
             .collect();
         for section_id in spent {
             self.fallback_used.remove(&section_id);
+            self.baselines.remove(&section_id);
         }
         self.jobs.retain(|_, job| job.row.run_id != run_id);
     }
@@ -348,6 +354,7 @@ impl SectionState {
         self.ready.clear();
         self.jobs.clear();
         self.fallback_used.clear();
+        self.baselines.clear();
     }
 }
 
@@ -596,6 +603,9 @@ pub(super) struct LiveGen {
     /// Thinking accumulated for the current tool-loop iteration before its
     /// tool calls start (or after the last tool call as a trailing thought).
     pub(super) current_iter_thinking: String,
+    /// A tool call arrived since the last answer text: the next text chunk
+    /// starts a new paragraph instead of gluing onto the previous sentence.
+    pub(super) tool_since_text: bool,
     /// Pending text/thinking deltas and tool calls in exact arrival order.
     pub(super) pending_stream: Vec<PendingStreamChunk>,
     /// Completed tool calls kept for the compact persisted digest, so every

@@ -408,9 +408,18 @@ fn conflict_button(
 /// A fully rendered document for settled text.
 fn settled_doc(text: &str) -> StreamingDoc {
     let mut doc = StreamingDoc::default();
-    doc.push(text);
+    doc.push(&without_tool_lines(text));
     doc.finish();
     doc
+}
+
+/// Step output without raw `▸ tool {json} → result` lines: runs stored
+/// before the runtime stopped persisting them still render readably.
+fn without_tool_lines(text: &str) -> String {
+    text.lines()
+        .filter(|line| !line.trim_start().starts_with('▸'))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// Completed Markdown blocks plus, while streaming, the live tail.
@@ -485,8 +494,15 @@ mod tests {
     use mesa_proto::SectionedRunStatus;
 
     use super::{
-        format_review_output, percent_done, run_status_label, start_fix, start_reason, StartFix,
+        format_review_output, percent_done, run_status_label, start_fix, start_reason,
+        without_tool_lines, StartFix,
     };
+
+    #[test]
+    fn step_output_hides_raw_tool_lines() {
+        let raw = "Done.\n▸ Bash {\"command\":\"ls\"} → ok\n  ▸ Edit {}\nNext.";
+        assert_eq!(without_tool_lines(raw), "Done.\nNext.");
+    }
 
     #[test]
     fn review_json_formats_as_markdown() {

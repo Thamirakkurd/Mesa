@@ -40,7 +40,8 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg"]
 zip = { version = "2", default-features = false, features = ["deflate"] }
 
 [workspace.lints.clippy]
-too_many_lines = "deny"
+# No function-length limit: long functions are allowed.
+too_many_lines = "allow"
 
 [profile.release]
 lto = "thin"

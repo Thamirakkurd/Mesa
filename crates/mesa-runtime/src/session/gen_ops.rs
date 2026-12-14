@@ -301,7 +301,7 @@ impl Session {
         // Include recent Orchestrator runs in this session so switching from
         // Orchestrator back to Single API mode retains full context.
         let runs = self.load_session_runs(session_id).await;
-        let run_handoff = super::harness_gen_ops::format_chat_handoff(&[], &runs, None, None);
+        let run_handoff = super::handoff::format_chat_handoff(&[], &runs, None, None);
         if !run_handoff.is_empty() {
             turns.insert(0, ChatTurn::new(MessageRole::System, run_handoff));
         }
@@ -420,6 +420,7 @@ impl Session {
             content: String::new(),
             thinking: String::new(),
             current_iter_thinking: String::new(),
+            tool_since_text: false,
             pending_stream: Vec::new(),
             completed_tool_calls: Vec::new(),
             trace_iterations: Vec::new(),
@@ -548,8 +549,11 @@ impl Session {
         let finished = match self.gens.get_mut(&message_id) {
             None => return,
             Some(gen) => match kind {
-                GenEventKind::Delta { text, thinking } => {
+                GenEventKind::Delta { mut text, thinking } => {
                     if !text.is_empty() {
+                        if std::mem::take(&mut gen.tool_since_text) {
+                            text = paragraph_break(&gen.content, text);
+                        }
                         gen.content.push_str(&text);
                     }
                     if !thinking.is_empty() {
@@ -563,6 +567,7 @@ impl Session {
                     None
                 }
                 GenEventKind::ToolCall(delta) => {
+                    gen.tool_since_text = true;
                     record_trace_tool_call(gen, &delta);
                     if delta.result.is_some() {
                         gen.completed_tool_calls.push(delta.clone());
@@ -841,9 +846,7 @@ impl Session {
         }
         if let Some(run_id) = table_run {
             let run_key = run_id.clone();
-            let history = tool_history_lines(&gen);
-            let mut output = gen.content;
-            output.push_str(&history);
+            let output = section_output(&gen);
             self.finish_table_seat(&run_id, message_id, status, error_text, output)
                 .await;
             // Only the last finishing seat brings the user back.
@@ -861,9 +864,7 @@ impl Session {
         }
         if let Some(run_id) = section_run {
             let run_key = run_id.clone();
-            let history = tool_history_lines(&gen);
-            let mut output = gen.content;
-            output.push_str(&history);
+            let output = section_output(&gen);
             self.finish_section(&run_id, message_id, status, error_text, output)
                 .await;
             // Only the last finishing section brings the user back.
@@ -1040,16 +1041,62 @@ fn valid_send(text: &str, provider_id: &str) -> bool {
     true
 }
 
-/// One display line for a finished tool call (`▸ name args → result`).
-///
-/// The same rendering feeds live deltas, persisted thinking and seat
-/// output so a call looks identical before and after a restart.
-fn tool_call_line(call: &mesa_proto::ToolCallDelta) -> String {
-    let mut line = format!("\n▸ {} {}", call.name, call.arguments);
-    if let Some(result) = &call.result {
-        let first = result.lines().next().unwrap_or_default();
-        line.push_str(&format!(" → {first}"));
+/// Prefix `text` with the separator that starts a new paragraph after a
+/// tool call, so answer text from consecutive assistant messages never
+/// glues into one sentence ("…the plan.Step 0's…").
+fn paragraph_break(content: &str, text: String) -> String {
+    if content.trim().is_empty() || content.ends_with("\n\n") || text.starts_with("\n\n") {
+        return text;
     }
+    if content.ends_with('\n') && text.starts_with('\n') {
+        return text;
+    }
+    let sep = if content.ends_with('\n') || text.starts_with('\n') {
+        "\n"
+    } else {
+        "\n\n"
+    };
+    format!("{sep}{text}")
+}
+
+/// Short human label for one tool call's arguments: the first descriptive
+/// field (description, command, path, pattern, url, query), capped at 80
+/// chars. Never the raw JSON object.
+fn tool_args_label(arguments: &str) -> String {
+    const KEYS: [&str; 8] = [
+        "description",
+        "command",
+        "file_path",
+        "path",
+        "pattern",
+        "url",
+        "query",
+        "prompt",
+    ];
+    let value: serde_json::Value = serde_json::from_str(arguments).unwrap_or_default();
+    let picked = KEYS
+        .iter()
+        .find_map(|key| value.get(key).and_then(serde_json::Value::as_str))
+        .unwrap_or_default();
+    let line = picked.lines().next().unwrap_or_default().trim();
+    let mut label: String = line.chars().take(80).collect();
+    if line.chars().count() > 80 {
+        label.push('…');
+    }
+    label
+}
+
+/// One compact activity line for a tool call (`▸ Bash: List files`).
+///
+/// Live Table seat thinking shows these; the UI's step lines and filters
+/// key on the `▸` prefix. Raw argument JSON and results are never shown.
+fn tool_call_line(call: &mesa_proto::ToolCallDelta) -> String {
+    let label = tool_args_label(&call.arguments);
+    let mut line = if label.is_empty() {
+        format!("\n▸ {}", call.name)
+    } else {
+        format!("\n▸ {}: {label}", call.name)
+    };
     if call.failed {
         line.push_str(" (failed)");
     }
@@ -1057,25 +1104,30 @@ fn tool_call_line(call: &mesa_proto::ToolCallDelta) -> String {
     line
 }
 
-/// Every completed tool call of a turn as persisted display lines, plus any
-/// still-running call that never completed (cancellation mid-tool).
-fn tool_history_lines(gen: &LiveGen) -> String {
-    let mut out = String::new();
-    for call in &gen.completed_tool_calls {
-        out.push_str(&tool_call_line(call));
+/// Final output of an Orchestrator section or Table seat: the agent's own
+/// answer text. Tool calls are not appended (they made outputs unreadable
+/// and flooded review/handoff prompts); a turn that ended without text
+/// gets a one-line count of the tools it used instead.
+fn section_output(gen: &LiveGen) -> String {
+    if !gen.content.trim().is_empty() {
+        return gen.content.clone();
     }
-    for chunk in &gen.pending_stream {
-        if let PendingStreamChunk::Tool(call) = chunk {
-            let finished = gen
-                .completed_tool_calls
-                .iter()
-                .any(|done| done.id == call.id);
-            if call.result.is_none() && !finished {
-                out.push_str(&tool_call_line(call));
-            }
+    let mut counts: Vec<(String, usize)> = Vec::new();
+    for call in &gen.completed_tool_calls {
+        match counts.iter_mut().find(|(name, _)| *name == call.name) {
+            Some((_, count)) => *count += 1,
+            None => counts.push((call.name.clone(), 1)),
         }
     }
-    out
+    if counts.is_empty() {
+        return String::new();
+    }
+    let used = counts
+        .iter()
+        .map(|(name, count)| format!("{name} ×{count}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("_No final summary was written. Tools used: {used}._")
 }
 
 /// Replay one persisted message as provider turns.
@@ -1351,7 +1403,8 @@ mod tests {
 
     use super::{
         accumulate_usage, begin_trace_iteration, cap_trace_result, expand_history_message,
-        finish_trace_json, record_trace_tool_call, LiveGen,
+        finish_trace_json, paragraph_break, record_trace_tool_call, section_output,
+        tool_call_line, LiveGen,
     };
     use mesa_proto::{ChatMessage, MessageRole, MessageStatus, ToolCallDelta, ToolTraceIteration};
 
@@ -1388,6 +1441,44 @@ mod tests {
         }
     }
 
+    #[test]
+    fn text_after_a_tool_call_starts_a_new_paragraph() {
+        let br = |content: &str, text: &str| paragraph_break(content, text.to_owned());
+        assert_eq!(br("in the plan.", "Step 0"), "\n\nStep 0");
+        assert_eq!(br("", "Step 0"), "Step 0");
+        assert_eq!(br("done.\n\n", "Next"), "Next");
+        assert_eq!(br("done.\n", "Next"), "\nNext");
+        assert_eq!(br("done.", "\n\nNext"), "\n\nNext");
+        assert_eq!(br("done.\n", "\nNext"), "\nNext");
+    }
+
+    #[test]
+    fn tool_lines_are_compact_labels_not_raw_json() {
+        let mut call = delta("t1", Some("line one\nline two"), false);
+        call.name = "Bash".to_owned();
+        call.arguments = json!({"command": "ls -la", "description": "List files"}).to_string();
+        assert_eq!(tool_call_line(&call), "\n▸ Bash: List files\n");
+        call.arguments = "{}".to_owned();
+        call.failed = true;
+        assert_eq!(tool_call_line(&call), "\n▸ Bash (failed)\n");
+        call.arguments = json!({"command": "x".repeat(100)}).to_string();
+        assert!(tool_call_line(&call).contains(&format!("{}…", "x".repeat(80))));
+    }
+
+    #[test]
+    fn section_output_is_the_answer_text_or_a_tool_count() {
+        let mut gen = live_gen();
+        gen.completed_tool_calls =
+            vec![delta("a", Some("ok"), false), delta("b", Some("ok"), false)];
+        assert_eq!(
+            section_output(&gen),
+            "_No final summary was written. Tools used: read_file ×2._"
+        );
+        gen.content = "Edited mesa.css.".to_owned();
+        assert_eq!(section_output(&gen), "Edited mesa.css.");
+        assert_eq!(section_output(&live_gen()), "");
+    }
+
     fn live_gen() -> LiveGen {
         LiveGen {
             session_id: "s1".to_owned(),
@@ -1400,6 +1491,7 @@ mod tests {
             content: String::new(),
             thinking: String::new(),
             current_iter_thinking: String::new(),
+            tool_since_text: false,
             pending_stream: Vec::new(),
             completed_tool_calls: Vec::new(),
             trace_iterations: Vec::new(),

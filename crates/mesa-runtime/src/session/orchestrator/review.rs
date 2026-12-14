@@ -164,6 +164,7 @@ impl Session {
         status: SectionedRunStatus,
         merged_output: Option<String>,
     ) {
+        let report = self.change_report(run_id).await;
         let final_run = {
             let Some(run) = self.section.runs.get_mut(run_id) else {
                 return;
@@ -177,6 +178,7 @@ impl Session {
                     }
                 }
             }
+            super::execute::append_run_footer(&mut run.merged_output, &report, &[]);
             run.clone()
         };
         self.conv(ConvCmd::UpsertSectionedRun {

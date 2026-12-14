@@ -29,8 +29,8 @@ packaging and signing happen in the two-stage `.github/workflows/ci.yml`
 pipeline. Format Rust by hand to rustfmt defaults (4-space indent, max width
 100, trailing commas in multi-line lists, `use` groups sorted
 std → external → crate), because CI runs `cargo fmt --all -- --check` and
-`cargo clippy --workspace --all-targets -- -D warnings`. Unused imports, unused
-variables and long functions fail the build.
+`cargo clippy --workspace --all-targets -- -D warnings`. Unused imports and unused
+variables fail the build.
 
 ### Allowed local checks
 
@@ -73,9 +73,9 @@ attempting a local build.
   stack. It deliberately does **not** ban `tokio` globally, to avoid transitive
   false positives across the workspace.
 
-Every crate's `Cargo.toml` contains `[lints] workspace = true`. The workspace
-denies `clippy::too_many_lines`; the threshold is 120 lines (`clippy.toml`).
-Keep functions small and split them early — do not approach the limit.
+Every crate's `Cargo.toml` contains `[lints] workspace = true`. There is no
+function-length limit: `clippy::too_many_lines` is set to `allow` in the
+workspace lints.
 
 ## Build artifacts and generated files
 

@@ -1006,6 +1006,7 @@ mod tests {
             content: "flushed texttail".to_owned(),
             thinking: "flushed thought".to_owned(),
             current_iter_thinking: String::new(),
+            tool_since_text: false,
             pending_stream: vec![PendingStreamChunk::Delta {
                 text: "tail".to_owned(),
                 thinking: String::new(),

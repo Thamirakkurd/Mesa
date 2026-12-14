@@ -11,6 +11,8 @@ use std::process::Output;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use sha2::{Digest, Sha256};
+
 use super::{error_detail, strip_exit_marker};
 use crate::shell::{build_exec_plan, LaunchOptions, ShellLauncher};
 use crate::util::shell::shell_quote;
@@ -64,6 +66,31 @@ impl GitContext {
         args: &[&str],
     ) -> Result<String, String> {
         self.run_inner(repo_dir, index, args, None)
+    }
+
+    /// Content fingerprint of all uncommitted work in `repo_dir`: the
+    /// tracked diff against `HEAD` plus every untracked, non-ignored file
+    /// (name and content). Equal fingerprints mean nothing was written.
+    pub(crate) fn worktree_fingerprint(&self, repo_dir: &Path) -> Result<String, String> {
+        let tracked = self.run_inner(
+            repo_dir,
+            None,
+            &["diff", "HEAD", "--no-color", "--binary"],
+            Some(" | git hash-object --stdin"),
+        )?;
+        let names = self.run(repo_dir, None, &["ls-files", "--others", "--exclude-standard"])?;
+        let contents = self.run_inner(
+            repo_dir,
+            None,
+            &["ls-files", "--others", "--exclude-standard"],
+            Some(" | git hash-object --stdin-paths"),
+        )?;
+        let mut hasher = Sha256::new();
+        for part in [&tracked, &names, &contents] {
+            hasher.update(part.trim().as_bytes());
+            hasher.update([0u8]);
+        }
+        Ok(format!("{:x}", hasher.finalize()))
     }
 
     /// Like [`Self::run`], but the guest truncates stdout to `max_bytes`

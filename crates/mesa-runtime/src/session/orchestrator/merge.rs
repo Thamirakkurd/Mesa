@@ -30,6 +30,15 @@ impl Session {
         status: SectionedRunStatus,
         merged_output: Option<String>,
     ) {
+        let section_count = self
+            .section
+            .runs
+            .get(run_id)
+            .map_or(0, |run| run.sections.len());
+        // Clean up first: leftover section edits are committed onto kept
+        // branches, and the summary records what actually landed on disk.
+        let kept = self.cleanup_run_worktrees(run_id, section_count).await;
+        let report = self.change_report(run_id).await;
         let final_run = {
             let Some(run) = self.section.runs.get_mut(run_id) else {
                 return;
@@ -39,14 +48,13 @@ impl Session {
                 Some(text) => text,
                 None => sectioned::merge_sections(&run.sections),
             };
+            super::execute::append_run_footer(&mut run.merged_output, &report, &kept);
             run.clone()
         };
         self.conv(ConvCmd::UpsertSectionedRun {
             run: final_run.clone(),
         });
         self.emit_run(&final_run).await;
-        self.cleanup_run_worktrees(run_id, final_run.sections.len())
-            .await;
         self.section.runs.remove(run_id);
         self.forget_run(run_id);
         let notice = match status {

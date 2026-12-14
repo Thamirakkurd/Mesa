@@ -153,6 +153,19 @@ impl ModelRef {
         Self::new(active_provider, slug)
     }
 
+    /// Claude Code role slugs may carry an effort suffix (`opus@high`):
+    /// returns the bare model plus the `--effort` level when present.
+    pub fn split_effort(&self) -> (String, Option<String>) {
+        if self.harness() == Some(HarnessId::Claude) {
+            if let Some((model, level)) = self.model.rsplit_once('@') {
+                if mesa_proto::THINKING_LEVELS.contains(&level) && !model.is_empty() {
+                    return (model.to_owned(), Some(level.to_owned()));
+                }
+            }
+        }
+        (self.model.clone(), None)
+    }
+
     /// Whether this ref names a hosted CLI harness.
     pub fn harness(&self) -> Option<HarnessId> {
         HarnessId::parse(&self.provider_id)
@@ -310,6 +323,20 @@ mod tests {
         is_quota_error, parallel_limit, pauses_for_approval, resolve_quota_fallback, resolve_role,
         stage_harness_permission_mode, steps, steps_for, Dispatch, ModelRef, Role, Stage,
     };
+
+    #[test]
+    fn claude_role_slugs_split_their_effort_suffix() {
+        let opus = ModelRef::parse_slug("cli-claude::opus@high", "anthropic");
+        assert_eq!(opus.provider_id, "cli-claude");
+        assert_eq!(opus.split_effort(), ("opus".to_owned(), Some("high".to_owned())));
+        let plain = ModelRef::parse_slug("cli-claude::opus", "anthropic");
+        assert_eq!(plain.split_effort(), ("opus".to_owned(), None));
+        // Unknown levels and non-Claude providers pass through untouched.
+        let odd = ModelRef::parse_slug("cli-claude::opus@turbo", "anthropic");
+        assert_eq!(odd.split_effort(), ("opus@turbo".to_owned(), None));
+        let api = ModelRef::parse_slug("openai::vendor/model@high", "anthropic");
+        assert_eq!(api.split_effort(), ("vendor/model@high".to_owned(), None));
+    }
 
     fn routed(slug: Option<&str>) -> SectionedSettings {
         SectionedSettings {

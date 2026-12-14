@@ -99,11 +99,13 @@ impl AppModel {
     }
 
     /// Seat/Chair options: the Section 7 role list without the Default row,
-    /// since a seat must name a concrete provider and model.
+    /// since a seat must name a concrete provider and model, and without the
+    /// Orchestrator-only Claude Code effort variants (`<model>@<level>`):
+    /// seats take the chat's effort level.
     pub fn table_seat_options(&self) -> Vec<(String, String)> {
         self.role_model_options()
             .into_iter()
-            .filter(|(value, _)| !value.is_empty())
+            .filter(|(value, _)| !value.is_empty() && !value.contains('@'))
             .collect()
     }
 
