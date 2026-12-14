@@ -106,12 +106,13 @@ class SessionKeeper(private val ctx: Context, private val channelId: String) {
 
     /** Rebuilt on every session change so the count and Stop action stay live. */
     fun buildNotification(count: Int): Notification {
-        val stop = PendingIntent.getService(
-            ctx,
-            STOP_REQUEST,
-            Intent(ctx, MesaService::class.java).setAction(MesaService.ACTION_STOP),
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-        )
+        val stopIntent = Intent(ctx, MesaService::class.java).setAction(MesaService.ACTION_STOP)
+        val stopFlags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        val stop = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            PendingIntent.getForegroundService(ctx, STOP_REQUEST, stopIntent, stopFlags)
+        } else {
+            PendingIntent.getService(ctx, STOP_REQUEST, stopIntent, stopFlags)
+        }
         val open = PendingIntent.getActivity(
             ctx,
             OPEN_REQUEST,
@@ -129,6 +130,8 @@ class SessionKeeper(private val ctx: Context, private val channelId: String) {
             .setContentText(text)
             .setContentIntent(open)
             .setOngoing(true)
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Stop", stop)
             .build()
     }

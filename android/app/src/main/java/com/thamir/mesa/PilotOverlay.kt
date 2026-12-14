@@ -1,7 +1,6 @@
 package com.thamir.mesa
 
 import android.content.Context
-import android.content.Intent
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
@@ -122,10 +121,14 @@ object PilotOverlay {
         try {
             val view = pill ?: return
             if (attached) {
-                windowManager
+                val manager = windowManager
                     ?: (context.getSystemService(Context.WINDOW_SERVICE) as WindowManager)
                         .also { windowManager = it }
-                windowManager?.removeView(view)
+                try {
+                    manager.removeViewImmediate(view)
+                } catch (_: Exception) {
+                    manager.removeView(view)
+                }
                 attached = false
             }
         } catch (err: Exception) {
@@ -192,7 +195,12 @@ object PilotOverlay {
             )
             setOnClickListener {
                 try {
-                    context.startService(Intent(context, MesaService::class.java).setAction(action))
+                    val nativeAction = if (action == MesaService.ACTION_PILOT_STOP) {
+                        "stop"
+                    } else {
+                        "back_to_mesa"
+                    }
+                    MesaNative.nativePilotAction(nativeAction)
                 } catch (err: Exception) {
                     Log.w(TAG, "pilot pill action failed: ${err.javaClass.simpleName}")
                 }
