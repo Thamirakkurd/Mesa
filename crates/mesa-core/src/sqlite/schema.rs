@@ -527,7 +527,8 @@ pub const UPSERT_SECTION: &str = concat!(
     "INSERT INTO sections(id,run_id,session_id,title,status,output,error,",
     "provider_id,model_id,created_at_ms) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10) ",
     "ON CONFLICT(id) DO UPDATE SET status=excluded.status, output=excluded.output, ",
-    "error=excluded.error, title=excluded.title",
+    "error=excluded.error, title=excluded.title, provider_id=excluded.provider_id, ",
+    "model_id=excluded.model_id",
 );
 
 pub const SELECT_SECTIONED_RUNS: &str = concat!(

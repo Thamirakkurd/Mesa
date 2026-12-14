@@ -54,13 +54,14 @@ impl Session {
 
     /// Apply the auto-fix loop decision after a Review stage finishes.
     pub(super) async fn finish_review_stage(&mut self, run_id: &str, section_id: &str) {
-        let Some((output, cycle, max_cycles, active_ref, settings, session_id, _)) =
+        let Some((output, cycle, max_cycles, active_ref, settings, session_id, read_only)) =
             self.review_inputs(run_id, section_id)
         else {
             return;
         };
         let verdict = autofix::parse_verdict(&output);
-        if autofix::next_after_review(&verdict, cycle, max_cycles) != pipeline::Stage::Fix {
+        let cap = if read_only { 0 } else { max_cycles };
+        if autofix::next_after_review(&verdict, cycle, cap) != pipeline::Stage::Fix {
             let status = if verdict.pass {
                 SectionedRunStatus::Completed
             } else {

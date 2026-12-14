@@ -59,6 +59,11 @@ pub fn OrchestratorRunRow(
     let merged = run.merged_output.clone();
     let waiting = total == 0 && run.status == SectionedRunStatus::Running;
     let awaiting = run.status == SectionedRunStatus::AwaitingApproval;
+    let rule_class = if run.status == SectionedRunStatus::Failed {
+        "run-rule-fill failed"
+    } else {
+        "run-rule-fill"
+    };
     let steps: Vec<(String, bool, SectionSummary)> = run
         .sections
         .iter()
@@ -89,7 +94,7 @@ pub fn OrchestratorRunRow(
                         span { class: "run-count-of", "/{total} steps" }
                     }
                     div { class: "run-rule",
-                        div { class: "run-rule-fill", style: "width: {percent}%" }
+                        div { class: "{rule_class}", style: "width: {percent}%" }
                     }
                 }
                 if waiting {
@@ -226,7 +231,14 @@ fn OrchestratorStep(
         None
     };
     let streaming = live.is_some();
-    let doc = live.unwrap_or_else(|| settled_doc(&section.output));
+    let doc = live.unwrap_or_else(|| {
+        if section.title.starts_with("Review") {
+            if let Some(pretty) = format_review_output(&section.output) {
+                return settled_doc(&pretty);
+            }
+        }
+        settled_doc(&section.output)
+    });
     let empty = doc.completed.is_empty() && !streaming;
     let model = if section.model_id.is_empty() {
         section.provider_id.clone()
@@ -414,11 +426,78 @@ fn markdown_view(doc: StreamingDoc, streaming: bool) -> Element {
     }
 }
 
+/// Format a JSON reviewer verdict (`{"pass": ..., "issues": [...]}`) into
+/// readable Markdown so review steps never dump raw JSON into the chat.
+fn format_review_output(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    let start = trimmed.find('{')?;
+    let end = trimmed.rfind('}')?;
+    if end <= start {
+        return None;
+    }
+    let val: serde_json::Value = serde_json::from_str(&trimmed[start..=end]).ok()?;
+    let pass = val.get("pass")?.as_bool()?;
+    if pass {
+        return Some("**Review: PASS**".to_owned());
+    }
+    let issues = val.get("issues").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+    if issues.is_empty() {
+        return Some("**Review: FAIL**".to_owned());
+    }
+    let mut out = format!("**Review: FAIL ({} issue(s))**", issues.len());
+    for item in issues {
+        let detail = item
+            .get("detail")
+            .or_else(|| item.get("message"))
+            .and_then(|v| v.as_str())
+            .or_else(|| item.as_str())
+            .unwrap_or("")
+            .trim();
+        if detail.is_empty() {
+            continue;
+        }
+        let file = item
+            .get("file")
+            .or_else(|| item.get("path"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim();
+        let line = item.get("line").and_then(|v| v.as_u64()).filter(|n| *n > 0);
+        match (file, line) {
+            (f, Some(l)) if !f.is_empty() && f != "." => {
+                out.push_str(&format!("\n- `{f}:{l}` — {detail}"));
+            }
+            (f, None) if !f.is_empty() && f != "." => {
+                out.push_str(&format!("\n- `{f}` — {detail}"));
+            }
+            _ => out.push_str(&format!("\n- {detail}")),
+        }
+    }
+    Some(out)
+}
+
 #[cfg(test)]
 mod tests {
     use mesa_proto::SectionedRunStatus;
 
-    use super::{percent_done, run_status_label};
+    use super::{
+        format_review_output, percent_done, run_status_label, start_fix, start_reason, StartFix,
+    };
+
+    #[test]
+    fn review_json_formats_as_markdown() {
+        let pass = format_review_output(r#"{"pass": true, "issues": []}"#);
+        assert_eq!(pass.as_deref(), Some("**Review: PASS**"));
+        let raw = concat!(
+            r#"{"pass": false, "issues": [{"#,
+            r#""file": "src/a.rs", "line": 12, "detail": "missing check"}]}"#,
+        );
+        let fail = format_review_output(raw);
+        assert_eq!(
+            fail.as_deref(),
+            Some("**Review: FAIL (1 issue(s))**\n- `src/a.rs:12` — missing check")
+        );
+    }
 
     #[test]
     fn start_failures_pick_their_fix() {

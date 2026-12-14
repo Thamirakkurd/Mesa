@@ -92,7 +92,11 @@ impl GitContext {
             cols: 80,
             rows: 24,
             workspace: Some(self.workspace.clone()),
-            guest_cwd: Some(guest.clone()),
+            // Mount the full workspace root (`/workspace`) so git worktree
+            // commands running from `/workspace/<project>` and commands
+            // running from `/workspace/.mesa-worktrees/<run>/sec-<n>` always
+            // see the exact same host filesystem; `git_script` runs `cd`.
+            guest_cwd: Some("/workspace".to_owned()),
             exec: None,
             extra_env: Vec::new(),
         };

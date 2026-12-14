@@ -101,7 +101,8 @@ pub fn parse_verdict(text: &str) -> ReviewVerdict {
     ]
     .iter()
     .any(|needle| lower.contains(needle));
-    if approved && !rejected && !lower.contains("issue") {
+    let explicit_clean = lower.contains("no blocking issues") || lower.contains("no issues");
+    if approved && !rejected && (explicit_clean || !lower.contains("issue")) {
         return ReviewVerdict {
             pass: true,
             issues: Vec::new(),

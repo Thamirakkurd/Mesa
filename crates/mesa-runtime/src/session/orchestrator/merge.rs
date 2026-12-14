@@ -45,14 +45,17 @@ impl Session {
             run: final_run.clone(),
         });
         self.emit_run(&final_run).await;
+        self.cleanup_run_worktrees(run_id, final_run.sections.len())
+            .await;
         self.section.runs.remove(run_id);
         self.forget_run(run_id);
-        self.emit_notice(
-            "sections",
-            status == SectionedRunStatus::Completed,
-            "Sectioned turn finished",
-        )
-        .await;
+        let notice = match status {
+            SectionedRunStatus::Completed => "Orchestrator run finished",
+            SectionedRunStatus::Cancelled => "Orchestrator run cancelled",
+            _ => "Orchestrator run failed",
+        };
+        self.emit_notice("sections", status == SectionedRunStatus::Completed, notice)
+            .await;
         if status != SectionedRunStatus::Cancelled && !self.shared.host_status().ui_foreground {
             let body = if status == SectionedRunStatus::Completed {
                 "Orchestrator finished"
@@ -70,18 +73,19 @@ impl Session {
     /// finish the run terminally. Read-only runs skip the merge but
     /// still reach this gate and keep their review.
     pub(super) async fn complete_after_merge(&mut self, run_id: &str) {
-        let review_enabled = self.section.contexts.get(run_id).is_some_and(|ctx| {
-            autofix::post_merge_review_enabled(&ctx.settings) && !ctx.post_merge_review_started
-        });
-        if review_enabled {
-            self.begin_post_merge_review(run_id).await;
-            return;
-        }
         let all_ok = self.section.runs.get(run_id).is_some_and(|run| {
             run.sections
                 .iter()
                 .all(|row| row.status == SectionStatus::Completed)
         });
+        let review_enabled = all_ok
+            && self.section.contexts.get(run_id).is_some_and(|ctx| {
+                autofix::post_merge_review_enabled(&ctx.settings) && !ctx.post_merge_review_started
+            });
+        if review_enabled {
+            self.begin_post_merge_review(run_id).await;
+            return;
+        }
         let status = if all_ok {
             SectionedRunStatus::Completed
         } else {

@@ -9,11 +9,14 @@ impl AppModel {
         self.sectioned_runs.insert(0, run);
     }
 
-    /// Apply one changed section to its run.
+    /// Apply one changed section to its run without changing step order.
     pub fn apply_section_update(&mut self, run_id: &str, section: mesa_proto::SectionSummary) {
         if let Some(run) = self.sectioned_runs.iter_mut().find(|row| row.id == run_id) {
-            run.sections.retain(|row| row.id != section.id);
-            run.sections.push(section);
+            if let Some(existing) = run.sections.iter_mut().find(|row| row.id == section.id) {
+                *existing = section;
+            } else {
+                run.sections.push(section);
+            }
         }
     }
 

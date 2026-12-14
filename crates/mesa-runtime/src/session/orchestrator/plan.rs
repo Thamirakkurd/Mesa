@@ -70,7 +70,15 @@ impl Session {
             created_at_ms: now_ms(),
         };
         let summary = self.planner_workspace_summary(&context, &repo_dir).await;
-        let planner_prompt = sectioned::planner_prompt(prompt, section_count, &summary);
+        let prior = self
+            .prior_chat_context(session_id, &row.provider_id, None, None)
+            .await;
+        let task_prompt = if prior.is_empty() {
+            prompt.to_owned()
+        } else {
+            format!("{prior}\n\n[Current task]\n{prompt}")
+        };
+        let planner_prompt = sectioned::planner_prompt(&task_prompt, section_count, &summary);
         self.conv(ConvCmd::UpsertSectionedRun { run: run.clone() });
         self.persist_and_emit_section(row.clone()).await;
         self.emit_run(&run).await;

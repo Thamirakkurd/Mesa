@@ -4294,6 +4294,21 @@ button.kit-row:active {
   transition: width var(--t-slow) var(--ease);
 }
 
+.run-rule-fill.failed {
+  background: var(--danger);
+}
+
+.notice.err {
+  margin: 6px 0;
+  padding: 8px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--danger);
+  color: var(--danger);
+  font-size: 13px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
 .seat-card {
   display: flex;
   flex-direction: column;

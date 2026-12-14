@@ -268,6 +268,20 @@ impl Session {
         repo_dir: PathBuf,
         specs: Vec<sectioned::SectionSpec>,
     ) {
+        let prior = self
+            .prior_chat_context(session_id, &exec_ref.provider_id, None, None)
+            .await;
+        let specs = if prior.is_empty() {
+            specs
+        } else {
+            specs
+                .into_iter()
+                .map(|mut spec| {
+                    spec.prompt = format!("{prior}\n\n[Current task]\n{}", spec.prompt);
+                    spec
+                })
+                .collect()
+        };
         let status = if pipeline::pauses_for_approval(settings.pipeline, settings.auto_run) {
             SectionedRunStatus::AwaitingApproval
         } else {
