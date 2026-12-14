@@ -308,11 +308,18 @@ async fn stream(
     let mut prior_text_emitted = false;
     let mut prior_thinking_emitted = false;
     let mut after_tool_iteration = false;
+    // A `max_tokens` continuation stitches onto the partial text: injecting
+    // a `\n\n` separator could split a sentence or a code fence in half.
+    let mut auto_continuing = false;
     let mut iteration = 0usize;
     loop {
         iteration += 1;
         compact_history(&mut current.turns, &current.quota);
-        let prefix = separator_for(if after_tool_iteration { 2 } else { 1 }, prior_text_emitted);
+        let prefix = if auto_continuing {
+            ""
+        } else {
+            separator_for(if after_tool_iteration { 2 } else { 1 }, prior_text_emitted)
+        };
         let thinking_prefix = if iteration >= 2 && prior_thinking_emitted {
             "\n\n"
         } else {
@@ -380,6 +387,7 @@ async fn stream(
                 append_continuation_turns(&mut current.turns, &collected);
                 auto_continues += 1;
                 after_tool_iteration = false;
+                auto_continuing = true;
                 continue;
             }
             LoopVerdict::PausedTruncated => {
@@ -395,6 +403,7 @@ async fn stream(
             }
             LoopVerdict::Continue => {}
         }
+        auto_continuing = false;
         let Some(set) = current.tool_set.clone() else {
             return Ok(());
         };

@@ -5,6 +5,7 @@
 //! Opened via the existing `OpenPreview` -> `PreviewActivity` path.
 
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -35,6 +36,8 @@ pub struct DraftHostContent {
     pub translator_files: HashMap<String, String>,
     pub real_latest_jpg: Vec<u8>,
     pub last_access: Option<Instant>,
+    /// Draft checkout the `/__mesa/src?loc=` snippet endpoint reads from.
+    pub draft_dir: PathBuf,
 }
 
 /// Running loopback Draft UI preview server handle.
@@ -46,12 +49,17 @@ pub struct DraftHostHandle {
 
 impl DraftHostHandle {
     /// Start the loopback HTTP server on `127.0.0.1:0`.
-    pub async fn start(project_name: String, framework: UiFramework) -> std::io::Result<Self> {
+    pub async fn start(
+        project_name: String,
+        framework: UiFramework,
+        draft_dir: PathBuf,
+    ) -> std::io::Result<Self> {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let port = listener.local_addr()?.port();
         let content = Arc::new(Mutex::new(DraftHostContent {
             project_name,
             framework,
+            draft_dir,
             last_access: Some(Instant::now()),
             ..DraftHostContent::default()
         }));
@@ -173,7 +181,7 @@ fn route_get(
     }
     if path == "/__mesa/src" {
         let loc = query_param(query, "loc").unwrap_or_default();
-        let body = format!("{{\"loc\":\"{}\"}}", loc.replace('"', ""));
+        let body = src_snippet_json(&state.draft_dir, &loc);
         return (200, "application/json", body.into_bytes());
     }
     if path == "/real/latest.jpg" {
@@ -191,6 +199,55 @@ fn route_get(
         return (404, "text/plain", b"Translator output not ready".to_vec());
     }
     (404, "text/plain", b"Not Found".to_vec())
+}
+
+/// Source snippet for a preview `loc` (`<relative path>:<line>`).
+///
+/// The path goes through `safe_join`, so `..`, absolute paths and symlink
+/// escapes are refused. The reply carries at most ±5 lines around the
+/// reported line, capped at 4 KiB, plus `file`/`line` for the UI.
+fn src_snippet_json(draft_dir: &Path, loc: &str) -> String {
+    let mut out = serde_json::Map::new();
+    out.insert("loc".to_owned(), serde_json::Value::String(loc.to_owned()));
+    let empty = || serde_json::Value::Object(out.clone()).to_string();
+    if loc.is_empty() || draft_dir.as_os_str().is_empty() {
+        return empty();
+    }
+    let (rel, line) = match loc.rsplit_once(':') {
+        Some((rel, num)) if !num.is_empty() && num.chars().all(|c| c.is_ascii_digit()) => {
+            (rel, num.parse::<usize>().unwrap_or(1))
+        }
+        _ => (loc, 1),
+    };
+    let Ok(path) = crate::files::safe_join(draft_dir, rel) else {
+        return empty();
+    };
+    let Ok(meta) = std::fs::metadata(&path) else {
+        return empty();
+    };
+    if meta.len() > 1024 * 1024 {
+        return empty();
+    }
+    let Ok(bytes) = std::fs::read(&path) else {
+        return empty();
+    };
+    let text = String::from_utf8_lossy(&bytes);
+    let lines: Vec<&str> = text.lines().collect();
+    if lines.is_empty() {
+        return empty();
+    }
+    let line = line.clamp(1, lines.len());
+    let start = line.saturating_sub(5).max(1);
+    let end = (line + 5).min(lines.len());
+    let mut snippet = String::new();
+    for (offset, text) in lines[start - 1..end].iter().enumerate() {
+        snippet.push_str(&format!("{}: {text}\n", start + offset));
+    }
+    snippet.truncate(4096);
+    out.insert("file".to_owned(), serde_json::Value::String(rel.to_owned()));
+    out.insert("line".to_owned(), serde_json::Value::from(line));
+    out.insert("snippet".to_owned(), serde_json::Value::String(snippet));
+    serde_json::Value::Object(out).to_string()
 }
 
 fn query_param<'a>(query: &'a str, name: &str) -> Option<&'a str> {

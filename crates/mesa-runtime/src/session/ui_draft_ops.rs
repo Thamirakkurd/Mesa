@@ -337,7 +337,9 @@ impl Session {
             }
         };
 
-        let host = match DraftHostHandle::start(project_root.clone(), framework).await {
+        let host = match DraftHostHandle::start(project_root.clone(), framework, draft_dir.clone())
+            .await
+        {
             Ok(h) => h,
             Err(err) => {
                 let msg = format!("Preview server failed to bind: {err}");
