@@ -136,7 +136,8 @@ impl Session {
             event @ (AuxEvent::UiDraftWatch { .. }
             | AuxEvent::UiDraftProgress { .. }
             | AuxEvent::UiDraftDioxusReady { .. }
-            | AuxEvent::UiDraftBuildDone { .. }) => {
+            | AuxEvent::UiDraftBuildDone { .. }
+            | AuxEvent::UiDraftToolchainProbed { .. }) => {
                 self.on_ui_draft_aux(event).await;
             }
             event @ (AuxEvent::HarnessLoginUrl { .. }

@@ -155,5 +155,8 @@ fn row_to_draft_info(row: &rusqlite::Row<'_>) -> rusqlite::Result<UiDraftInfo> {
         last_error: row.get(7)?,
         preview_port: None,
         updated_at_ms: row.get(8)?,
+        version_hint: String::new(),
+        toolchain_installed: None,
+        toolchain_detail: String::new(),
     })
 }

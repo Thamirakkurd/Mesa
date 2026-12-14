@@ -1419,6 +1419,10 @@ fn phase5_ui_draft_frames_round_trip() {
         project_id: "proj-1".to_owned(),
         message: "Slide sheet from top".to_owned(),
     });
+    roundtrip_client(ClientBody::SetUiDraftEngine {
+        project_id: "proj-1".to_owned(),
+        engine: UiDraftEngine::RealRender,
+    });
     roundtrip_client(ClientBody::DiscardUiDraft {
         project_id: "proj-1".to_owned(),
     });
@@ -1434,6 +1438,9 @@ fn phase5_ui_draft_frames_round_trip() {
         last_error: String::new(),
         preview_port: Some(41234),
         updated_at_ms: 1_704_164_645_000,
+        version_hint: "35".to_owned(),
+        toolchain_installed: Some(true),
+        toolchain_detail: "JDK 17 · Android SDK 35".to_owned(),
     };
     roundtrip_daemon(DaemonBody::UiDraftState(info.clone()));
     roundtrip_daemon(DaemonBody::UiDraftProgress {

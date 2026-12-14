@@ -119,39 +119,115 @@ fn parse_calls(
     body: &[SourceLine<'_>],
     strings: &HashMap<String, String>,
 ) -> Vec<UiNode> {
-    let mut nodes = Vec::new();
-    for line in body {
-        if let Some(call_name) = leading_composable_call(line.text) {
+    let mut stack: Vec<(i32, UiNode)> = Vec::new();
+    let mut roots: Vec<UiNode> = Vec::new();
+    let mut depth: i32 = 0;
+    let mut i = 0;
+
+    while i < body.len() {
+        let start_line = body[i].line_no;
+        if let Some(call_name) = leading_composable_call(body[i].text) {
+            let (header, next_i) = collect_call_header(body, i);
             let known = KNOWN_COMPOSABLES.contains(&call_name.as_str());
-            let mut style = parse_modifier(line.text);
+            let mut style = parse_modifier(&header);
             if style.animation.is_none() {
-                style.animation = detect_animation(line.text);
+                style.animation = detect_animation(&header);
             }
-            let text = extract_text_arg(line.text, strings);
+            let text = extract_text_arg(&header, strings);
             let mut children = Vec::new();
             if call_name == "LazyColumn" || call_name == "LazyRow" {
                 for item in SAMPLE_LIST_ITEMS {
                     children.push(UiNode {
                         kind: "Card".to_owned(),
                         text: Some(item.to_owned()),
-                        source_loc: format!("{path}:{}", line.line_no),
+                        source_loc: format!("{path}:{start_line}"),
                         style: UiStyle::default(),
                         children: Vec::new(),
                         known: true,
                     });
                 }
             }
-            nodes.push(UiNode {
+            let node = UiNode {
                 kind: call_name,
                 text,
-                source_loc: format!("{path}:{}", line.line_no),
+                source_loc: format!("{path}:{start_line}"),
                 style,
                 children,
                 known,
-            });
+            };
+            let delta = brace_delta(&header);
+            let parent_depth = depth;
+            depth += delta;
+            if delta > 0 {
+                stack.push((parent_depth, node));
+            } else {
+                attach_node(&mut stack, &mut roots, node);
+            }
+            pop_closed(&mut stack, &mut roots, depth);
+            i = next_i;
+            continue;
+        }
+        depth += brace_delta(body[i].text);
+        pop_closed(&mut stack, &mut roots, depth);
+        i += 1;
+    }
+    while let Some((_, node)) = stack.pop() {
+        attach_node(&mut stack, &mut roots, node);
+    }
+    roots
+}
+
+fn collect_call_header(body: &[SourceLine<'_>], start: usize) -> (String, usize) {
+    let mut joined = body[start].text.to_owned();
+    let mut parens = paren_delta(body[start].text);
+    let mut idx = start + 1;
+    while parens > 0 && idx < body.len() {
+        joined.push(' ');
+        joined.push_str(body[idx].text);
+        parens += paren_delta(body[idx].text);
+        idx += 1;
+    }
+    (joined, idx)
+}
+
+fn paren_delta(s: &str) -> i32 {
+    let mut d = 0i32;
+    for ch in s.chars() {
+        if ch == '(' {
+            d += 1;
+        } else if ch == ')' {
+            d -= 1;
         }
     }
-    nodes
+    d
+}
+
+fn brace_delta(s: &str) -> i32 {
+    let mut d = 0i32;
+    for ch in s.chars() {
+        if ch == '{' {
+            d += 1;
+        } else if ch == '}' {
+            d -= 1;
+        }
+    }
+    d
+}
+
+fn attach_node(stack: &mut [(i32, UiNode)], roots: &mut Vec<UiNode>, node: UiNode) {
+    if let Some((_, parent)) = stack.last_mut() {
+        parent.children.push(node);
+    } else {
+        roots.push(node);
+    }
+}
+
+fn pop_closed(stack: &mut Vec<(i32, UiNode)>, roots: &mut Vec<UiNode>, depth: i32) {
+    while stack.last().is_some_and(|(open_d, _)| depth <= *open_d) {
+        if let Some((_, finished)) = stack.pop() {
+            attach_node(stack, roots, finished);
+        }
+    }
 }
 
 fn leading_composable_call(line: &str) -> Option<String> {

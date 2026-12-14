@@ -1,4 +1,4 @@
-//! UI-side Phase 5 Draft UI state reducer.
+//! UI-side Phase 5 Draft UI state reducer (scoped per project).
 
 use std::collections::HashMap;
 
@@ -6,15 +6,23 @@ use mesa_proto::{
     UiDraftEngine, UiDraftInfo, UiDraftRevision, UiDraftStage, UiDraftStatus, UiDraftViewport,
 };
 
+const MAX_LOG_LINES: usize = 12;
+
+/// Per-project live progress and recent log tail for Draft UI operations.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DraftProgressState {
+    pub stage: UiDraftStage,
+    pub pct: u8,
+    pub line: String,
+    pub logs: Vec<String>,
+}
+
 /// Client-side state for Draft UI across projects.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct UiDraftUiState {
     pub by_project: HashMap<String, UiDraftInfo>,
     pub revisions_by_project: HashMap<String, Vec<UiDraftRevision>>,
-    pub progress_project_id: Option<String>,
-    pub progress_stage: UiDraftStage,
-    pub progress_pct: u8,
-    pub progress_line: String,
+    pub progress_by_project: HashMap<String, DraftProgressState>,
     pub selected_viewport: UiDraftViewport,
     pub selected_engine: UiDraftEngine,
     pub sdk_licenses_accepted: bool,
@@ -35,7 +43,7 @@ impl UiDraftUiState {
         self.by_project.insert(info.project_id.clone(), info);
     }
 
-    /// Apply one `DaemonBody::UiDraftProgress` update.
+    /// Apply one `DaemonBody::UiDraftProgress` update for `project_id`.
     pub fn apply_progress(
         &mut self,
         project_id: String,
@@ -43,10 +51,22 @@ impl UiDraftUiState {
         pct: u8,
         line: String,
     ) {
-        self.progress_project_id = Some(project_id);
-        self.progress_stage = stage;
-        self.progress_pct = pct.min(100);
-        self.progress_line = line;
+        let entry = self.progress_by_project.entry(project_id).or_default();
+        entry.stage = stage;
+        entry.pct = pct.min(100);
+        entry.line = line.clone();
+        if !line.trim().is_empty() && entry.logs.last().map(String::as_str) != Some(line.as_str()) {
+            entry.logs.push(line);
+            if entry.logs.len() > MAX_LOG_LINES {
+                let extra = entry.logs.len() - MAX_LOG_LINES;
+                entry.logs.drain(0..extra);
+            }
+        }
+    }
+
+    /// Clear progress/logs for one project when starting a fresh action.
+    pub fn clear_progress(&mut self, project_id: &str) {
+        self.progress_by_project.remove(project_id);
     }
 
     /// Apply one `DaemonBody::UiDraftRevisions` update.
@@ -84,6 +104,7 @@ mod tests {
             last_error: String::new(),
             preview_port: Some(40123),
             updated_at_ms: 99,
+            ..UiDraftInfo::default()
         };
         st.apply_state(info.clone());
         assert_eq!(st.active_for("p1"), Some(&info));
@@ -93,7 +114,10 @@ mod tests {
             60,
             "Building...".to_owned(),
         );
-        assert_eq!(st.progress_pct, 60);
+        let prog = st.progress_by_project.get("p1").expect("progress");
+        assert_eq!(prog.pct, 60);
+        assert_eq!(prog.logs.len(), 1);
+        assert!(st.progress_by_project.get("p2").is_none());
         st.apply_revisions(
             "p1".to_owned(),
             vec![UiDraftRevision {

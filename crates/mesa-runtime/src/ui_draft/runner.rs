@@ -1,5 +1,6 @@
-//! Background runners for Draft UI: toolchain setup, Dioxus live (`dx serve`),
-//! and Kotlin real render (Gradle + `mesa-pilot` install/launch/capture).
+//! Background runners for Draft UI: toolchain probe, streaming toolchain setup,
+//! Dioxus live (`dx serve`), Kotlin real render (Gradle + `mesa-pilot`),
+//! draft APK uninstall, and guest git commit after Apply.
 
 use std::ffi::CString;
 use std::fs;
@@ -9,31 +10,84 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use mesa_core::pilot_safety::is_protected_package;
 use mesa_proto::{UiDraftStage, UiFramework};
-use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
 use tokio::process::Command;
 use tokio::sync::mpsc;
 
-use crate::pilot::apps::{install_apk_stdin_command, launch_app_command};
+use crate::pilot::apps::{install_apk_stdin_command, launch_app_command, uninstall_command};
 use crate::pilot::vision::capture_screenshot;
 use crate::pilot::{PilotService, AUTO_RETURN_TIMEOUT, INSTALL_TIMEOUT};
 use crate::session::AuxEvent;
 use crate::shell::{build_exec_plan, GuestExec, LaunchOptions, ShellLauncher};
-use crate::ubuntu::{cstrings_to_args, run_guest_script, GuestJobs};
+use crate::ubuntu::{cstrings_to_args, GuestJobs};
 
 use super::dioxus::{
-    build_serve_args, build_setup_script as build_dioxus_setup, ensure_web_feature, parse_dx_stage,
-    DIOXUS_SETUP_DONE,
+    build_probe_script as build_dioxus_probe, build_serve_args,
+    build_setup_script as build_dioxus_setup, ensure_web_feature, find_dioxus_crate_dir,
+    parse_dx_stage, DIOXUS_SETUP_DONE,
 };
 use super::gradle::{
-    build_gradle_args, build_setup_script as build_gradle_setup, write_init_script,
-    GRADLE_SETUP_DONE,
+    build_gradle_args, build_probe_script as build_gradle_probe,
+    build_setup_script as build_gradle_setup, write_init_script, GRADLE_SETUP_DONE,
 };
 
-/// Spawn an Ubuntu PRoot toolchain installation task for `framework`.
+/// Fast probe checking whether the framework's toolchain is installed in PRoot.
+pub(crate) fn spawn_toolchain_probe(
+    project_id: String,
+    framework: UiFramework,
+    version_hint: Option<String>,
+    launcher: ShellLauncher,
+    workspace_root: PathBuf,
+    aux_tx: mpsc::UnboundedSender<AuxEvent>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let script = match framework {
+            UiFramework::Dioxus => build_dioxus_probe().to_owned(),
+            UiFramework::KotlinCompose | UiFramework::KotlinViews => {
+                build_gradle_probe(parse_compile_sdk(version_hint.as_deref()))
+            }
+            UiFramework::Unsupported => return,
+        };
+        let options = LaunchOptions {
+            no_seccomp: false,
+            cols: 80,
+            rows: 24,
+            workspace: Some(workspace_root),
+            guest_cwd: Some("/workspace".to_owned()),
+            exec: Some(GuestExec {
+                script,
+                args: Vec::new(),
+            }),
+            extra_env: Vec::new(),
+        };
+        let Ok(plan) = build_exec_plan(&launcher, &options) else {
+            return;
+        };
+        let mut cmd = command_from_plan(&plan);
+        cmd.stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+        let Ok(out) = cmd.output().await else {
+            return;
+        };
+        let text = String::from_utf8_lossy(&out.stdout);
+        let (installed, detail) = parse_probe_output(&text);
+        let _ = aux_tx.send(AuxEvent::UiDraftToolchainProbed {
+            project_id,
+            installed,
+            detail,
+        });
+    })
+}
+
+/// Spawn a streaming Ubuntu PRoot toolchain installation task for `framework`.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn spawn_toolchain_setup(
     project_id: String,
     framework: UiFramework,
+    version_hint: Option<String>,
     accept_sdk_licenses: bool,
     launcher: ShellLauncher,
     workspace_root: PathBuf,
@@ -42,9 +96,13 @@ pub(crate) fn spawn_toolchain_setup(
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let (script, sentinel) = match framework {
-            UiFramework::Dioxus => (build_dioxus_setup(None), DIOXUS_SETUP_DONE),
+            UiFramework::Dioxus => (
+                build_dioxus_setup(version_hint.as_deref()),
+                DIOXUS_SETUP_DONE,
+            ),
             UiFramework::KotlinCompose | UiFramework::KotlinViews => {
-                match build_gradle_setup(35, accept_sdk_licenses) {
+                let sdk = parse_compile_sdk(version_hint.as_deref());
+                match build_gradle_setup(sdk, accept_sdk_licenses) {
                     Ok(s) => (s, GRADLE_SETUP_DONE),
                     Err(err) => {
                         send_notice(&aux_tx, false, err);
@@ -59,11 +117,14 @@ pub(crate) fn spawn_toolchain_setup(
         };
         let options = LaunchOptions {
             no_seccomp: false,
-            cols: 80,
-            rows: 24,
-            workspace: Some(workspace_root),
+            cols: 120,
+            rows: 30,
+            workspace: Some(workspace_root.clone()),
             guest_cwd: Some("/workspace".to_owned()),
-            exec: None,
+            exec: Some(GuestExec {
+                script,
+                args: Vec::new(),
+            }),
             extra_env: Vec::new(),
         };
         let plan = match build_exec_plan(&launcher, &options) {
@@ -75,45 +136,106 @@ pub(crate) fn spawn_toolchain_setup(
                 return;
             }
         };
-        let program = PathBuf::from(plan.program.to_string_lossy().into_owned());
-        let args: Vec<String> = cstrings_to_args(&plan.argv).into_iter().skip(1).collect();
-        let envp = plan.envp;
         let _guard = jobs.lock().await;
-        let res =
-            tokio::task::spawn_blocking(move || run_guest_script(&program, &args, &envp, &script))
-                .await;
+        let res = run_streaming_setup(&plan, &project_id, sentinel, &aux_tx).await;
         match res {
-            Ok(Ok((code, out))) if code == 0 && out.contains(sentinel) => {
+            Ok(()) => {
                 send_progress(
                     &aux_tx,
                     &project_id,
                     UiDraftStage::Ready,
                     100,
-                    "Toolchain ready",
+                    "Toolchain installed",
                 );
                 send_notice(&aux_tx, true, "Draft UI toolchain installed.".into());
+                let _ = spawn_toolchain_probe(
+                    project_id,
+                    framework,
+                    version_hint,
+                    launcher,
+                    workspace_root,
+                    aux_tx,
+                )
+                .await;
             }
-            Ok(Ok((code, out))) => {
-                let tail = tail_line(&out);
-                let msg = format!("Toolchain setup exited {code}: {tail}");
+            Err(msg) => {
                 send_progress(&aux_tx, &project_id, UiDraftStage::Error, 0, &msg);
                 send_notice(&aux_tx, false, msg);
-            }
-            Ok(Err(err)) => {
-                send_progress(&aux_tx, &project_id, UiDraftStage::Error, 0, &err);
-                send_notice(&aux_tx, false, format!("Toolchain setup failed: {err}"));
-            }
-            Err(err) => {
-                send_notice(&aux_tx, false, format!("Toolchain task failed: {err}"));
             }
         }
     })
 }
 
+async fn run_streaming_setup(
+    plan: &crate::shell::ExecPlan,
+    project_id: &str,
+    sentinel: &str,
+    aux_tx: &mpsc::UnboundedSender<AuxEvent>,
+) -> Result<(), String> {
+    let mut cmd = command_from_plan(plan);
+    cmd.stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("Toolchain spawn failed: {e}"))?;
+    let (line_tx, mut line_rx) = mpsc::channel::<String>(64);
+    if let Some(out) = child.stdout.take() {
+        spawn_pipe_reader(out, line_tx.clone());
+    }
+    if let Some(err) = child.stderr.take() {
+        spawn_pipe_reader(err, line_tx.clone());
+    }
+    drop(line_tx);
+
+    let mut pct: u8 = 12;
+    let mut saw_sentinel = false;
+    let mut last_non_empty = String::new();
+    while let Some(line) = line_rx.recv().await {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if trimmed.contains(sentinel) {
+            saw_sentinel = true;
+            continue;
+        }
+        last_non_empty = trimmed.chars().take(220).collect();
+        if let Some((step_pct, label)) = parse_step_marker(trimmed) {
+            pct = step_pct;
+            send_progress(
+                aux_tx,
+                project_id,
+                UiDraftStage::InstallingToolchain,
+                pct,
+                label,
+            );
+        } else {
+            send_progress(
+                aux_tx,
+                project_id,
+                UiDraftStage::InstallingToolchain,
+                pct,
+                &last_non_empty,
+            );
+        }
+    }
+    let status = child
+        .wait()
+        .await
+        .map_err(|e| format!("Toolchain wait failed: {e}"))?;
+    if status.success() && saw_sentinel {
+        Ok(())
+    } else {
+        let code = status.code().unwrap_or(-1);
+        Err(format!("Toolchain setup exited {code}: {last_non_empty}"))
+    }
+}
+
 /// Spawn `dx serve` inside Ubuntu PRoot for a Dioxus draft workspace.
 ///
-/// The child uses `kill_on_drop(true)` so aborting the returned handle stops
-/// `dx serve` immediately.
+/// Drains both `stdout` and `stderr` concurrently so `dx` can never deadlock,
+/// and uses `kill_on_drop(true)` so aborting the handle stops `dx serve`.
 pub(crate) fn spawn_dioxus_serve(
     project_id: String,
     draft_dir: PathBuf,
@@ -123,7 +245,14 @@ pub(crate) fn spawn_dioxus_serve(
     aux_tx: mpsc::UnboundedSender<AuxEvent>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
-        let _ = ensure_web_feature(&draft_dir);
+        let crate_dir = find_dioxus_crate_dir(&draft_dir);
+        let _ = ensure_web_feature(&draft_dir, &crate_dir);
+        let effective_cwd = crate_dir
+            .strip_prefix(&draft_dir)
+            .ok()
+            .filter(|r| !r.as_os_str().is_empty())
+            .map(|r| format!("{guest_cwd}/{}", r.to_string_lossy().replace('\\', "/")))
+            .unwrap_or(guest_cwd);
         let Some(port) = pick_free_port() else {
             send_progress(
                 &aux_tx,
@@ -139,7 +268,7 @@ pub(crate) fn spawn_dioxus_serve(
             cols: 120,
             rows: 30,
             workspace: Some(workspace_root),
-            guest_cwd: Some(guest_cwd),
+            guest_cwd: Some(effective_cwd),
             exec: Some(GuestExec {
                 script: "export PATH=\"$HOME/.cargo/bin:$PATH\"; exec dx \"$@\"".to_owned(),
                 args: build_serve_args(port),
@@ -154,48 +283,81 @@ pub(crate) fn spawn_dioxus_serve(
                 return;
             }
         };
-        let mut cmd = command_from_plan(&plan);
-        cmd.stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
-        let mut child = match cmd.spawn() {
-            Ok(c) => c,
-            Err(err) => {
-                let msg = format!("Failed to start dx serve: {err}");
-                send_progress(&aux_tx, &project_id, UiDraftStage::Error, 0, &msg);
-                return;
-            }
-        };
-        send_progress(
-            &aux_tx,
-            &project_id,
-            UiDraftStage::Building,
-            35,
-            "Starting dx serve",
-        );
-        if let Some(stdout) = child.stdout.take() {
-            let mut lines = BufReader::new(stdout).lines();
-            let mut ready_sent = false;
-            while let Ok(Some(line)) = lines.next_line().await {
-                if let Some(stage) = parse_dx_stage(&line) {
-                    let pct = if stage == UiDraftStage::Ready {
-                        100
-                    } else {
-                        60
-                    };
-                    send_progress(&aux_tx, &project_id, stage, pct, &line);
-                    if stage == UiDraftStage::Ready && !ready_sent {
-                        ready_sent = true;
-                        let _ = aux_tx.send(AuxEvent::UiDraftDioxusReady {
-                            project_id: project_id.clone(),
-                            port,
-                        });
-                    }
-                }
-            }
-        }
-        let _ = child.wait().await;
+        run_dioxus_process(&plan, &project_id, port, &aux_tx).await;
     })
+}
+
+async fn run_dioxus_process(
+    plan: &crate::shell::ExecPlan,
+    project_id: &str,
+    port: u16,
+    aux_tx: &mpsc::UnboundedSender<AuxEvent>,
+) {
+    let mut cmd = command_from_plan(plan);
+    cmd.stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(err) => {
+            let msg = format!("Failed to start dx serve: {err}");
+            send_progress(aux_tx, project_id, UiDraftStage::Error, 0, &msg);
+            return;
+        }
+    };
+    send_progress(
+        aux_tx,
+        project_id,
+        UiDraftStage::Building,
+        35,
+        "Starting dx serve",
+    );
+    let (line_tx, mut line_rx) = mpsc::channel::<String>(64);
+    if let Some(out) = child.stdout.take() {
+        spawn_pipe_reader(out, line_tx.clone());
+    }
+    if let Some(err) = child.stderr.take() {
+        spawn_pipe_reader(err, line_tx.clone());
+    }
+    drop(line_tx);
+
+    let mut ready_sent = false;
+    let mut last_line = String::new();
+    while let Some(line) = line_rx.recv().await {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        last_line = trimmed.chars().take(220).collect();
+        if let Some(stage) = parse_dx_stage(trimmed) {
+            let pct = match stage {
+                UiDraftStage::Ready => 100,
+                UiDraftStage::Error => 0,
+                _ => 65,
+            };
+            send_progress(aux_tx, project_id, stage, pct, &last_line);
+            if stage == UiDraftStage::Ready && !ready_sent {
+                ready_sent = true;
+                let _ = aux_tx.send(AuxEvent::UiDraftDioxusReady {
+                    project_id: project_id.to_owned(),
+                    port,
+                });
+            }
+        } else if !ready_sent {
+            send_progress(aux_tx, project_id, UiDraftStage::Building, 50, &last_line);
+        }
+    }
+    if let Ok(status) = child.wait().await {
+        if !status.success() {
+            let msg = if last_line.is_empty() {
+                format!("dx serve exited ({})", status.code().unwrap_or(-1))
+            } else {
+                format!("dx serve failed: {last_line}")
+            };
+            send_progress(aux_tx, project_id, UiDraftStage::Error, 0, &msg);
+            send_build_done(aux_tx, project_id, false, Instant::now(), msg, None);
+        }
+    }
 }
 
 /// Spawn a Kotlin Real Render build + `mesa-pilot` install/launch/screenshot pass.
@@ -212,18 +374,34 @@ pub(crate) fn spawn_kotlin_real_render(
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let started = Instant::now();
-        if let ShellLauncher::Proot { ref rootfs, .. } = launcher {
-            let init_host = rootfs.join("root/.mesa/draft-init.gradle.kts");
-            let _ = write_init_script(&init_host);
-        }
+        let aapt2_override = match &launcher {
+            ShellLauncher::Proot { rootfs, .. } => {
+                let init_host = rootfs.join("root/.mesa/draft-init.gradle.kts");
+                let _ = write_init_script(&init_host);
+                rootfs
+                    .join("usr/bin/aapt2")
+                    .is_file()
+                    .then_some("/usr/bin/aapt2")
+            }
+            ShellLauncher::Direct { .. } => None,
+        };
         send_progress(
             &aux_tx,
             &project_id,
             UiDraftStage::Building,
-            25,
+            20,
             "Building Kotlin draft APK with Gradle",
         );
-        let gradle_res = run_gradle_build(&launcher, &workspace_root, &guest_cwd, &jobs).await;
+        let gradle_res = run_gradle_build(
+            &launcher,
+            &workspace_root,
+            &guest_cwd,
+            &jobs,
+            aapt2_override,
+            &project_id,
+            &aux_tx,
+        )
+        .await;
         if let Err(err) = gradle_res {
             send_build_done(&aux_tx, &project_id, false, started, err, None);
             return;
@@ -242,19 +420,19 @@ pub(crate) fn spawn_kotlin_real_render(
         let apk_bytes = match fs::read(&apk_path) {
             Ok(b) => b,
             Err(err) => {
-                send_build_done(&aux_tx, &project_id, false, started, format!("{err}"), None);
+                send_build_done(&aux_tx, &project_id, false, started, err.to_string(), None);
                 return;
             }
         };
         send_progress(
             &aux_tx,
             &project_id,
-            UiDraftStage::Capturing,
-            75,
-            "Installing draft APK and capturing screenshot via mesa-pilot",
+            UiDraftStage::InstallingApk,
+            72,
+            "Installing draft APK via mesa-pilot",
         );
         let pkg = detect_draft_package(&draft_dir);
-        match install_and_capture(&pilot, apk_bytes, pkg.as_deref()).await {
+        match install_and_capture(&pilot, apk_bytes, pkg.as_deref(), &project_id, &aux_tx).await {
             Ok(jpg) => send_build_done(
                 &aux_tx,
                 &project_id,
@@ -273,8 +451,11 @@ async fn run_gradle_build(
     workspace_root: &Path,
     guest_cwd: &str,
     jobs: &GuestJobs,
+    aapt2_override: Option<&str>,
+    project_id: &str,
+    aux_tx: &mpsc::UnboundedSender<AuxEvent>,
 ) -> Result<(), String> {
-    let args = build_gradle_args(Some("/usr/bin/aapt2"), false);
+    let args = build_gradle_args(aapt2_override, false);
     let options = LaunchOptions {
         no_seccomp: false,
         cols: 120,
@@ -299,21 +480,39 @@ async fn run_gradle_build(
     cmd.stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    let output = cmd
-        .output()
-        .await
+    let mut child = cmd
+        .spawn()
         .map_err(|e| format!("Gradle spawn failed: {e}"))?;
-    if output.status.success() {
+    let (line_tx, mut line_rx) = mpsc::channel::<String>(64);
+    if let Some(out) = child.stdout.take() {
+        spawn_pipe_reader(out, line_tx.clone());
+    }
+    if let Some(err) = child.stderr.take() {
+        spawn_pipe_reader(err, line_tx.clone());
+    }
+    drop(line_tx);
+
+    let mut pct: u8 = 25;
+    let mut last_line = String::new();
+    while let Some(line) = line_rx.recv().await {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        last_line = trimmed.chars().take(220).collect();
+        if trimmed.starts_with("> Task :") {
+            pct = (pct + 4).min(68);
+        }
+        send_progress(aux_tx, project_id, UiDraftStage::Building, pct, &last_line);
+    }
+    let status = child
+        .wait()
+        .await
+        .map_err(|e| format!("Gradle wait failed: {e}"))?;
+    if status.success() {
         Ok(())
     } else {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let msg = if !stderr.trim().is_empty() {
-            tail_line(&stderr)
-        } else {
-            tail_line(&stdout)
-        };
-        Err(format!("Gradle failed: {msg}"))
+        Err(format!("Gradle failed: {last_line}"))
     }
 }
 
@@ -321,6 +520,8 @@ async fn install_and_capture(
     pilot: &Arc<PilotService>,
     apk_bytes: Vec<u8>,
     package: Option<&str>,
+    project_id: &str,
+    aux_tx: &mpsc::UnboundedSender<AuxEvent>,
 ) -> Result<Vec<u8>, String> {
     let call = pilot.begin_call();
     let out = pilot
@@ -334,6 +535,13 @@ async fn install_and_capture(
     if !out.ok() {
         return Err(format!("pm install failed: {}", out.combined()));
     }
+    send_progress(
+        aux_tx,
+        project_id,
+        UiDraftStage::Capturing,
+        85,
+        "Launching draft APK and capturing screenshot",
+    );
     if let Some(pkg) = package {
         let launch_cmd = launch_app_command(pkg, None, None)?;
         let _ = pilot.run(&call, &launch_cmd).await?;
@@ -343,6 +551,109 @@ async fn install_and_capture(
     let _ = pilot.return_to_mesa(AUTO_RETURN_TIMEOUT).await;
     let shot = shot?;
     fs::read(&shot.staged_path).map_err(|e| format!("Failed reading screenshot: {e}"))
+}
+
+/// Uninstall `<appId>.mesadraft` via `mesa-pilot` on Discard, reporting clearly
+/// whether the draft APK was uninstalled or was not installed.
+pub(crate) fn spawn_uninstall_draft_apk(
+    package: String,
+    pilot: Arc<PilotService>,
+    aux_tx: mpsc::UnboundedSender<AuxEvent>,
+) {
+    tokio::spawn(async move {
+        if is_protected_package(&package) {
+            return;
+        }
+        let Ok(cmd) = uninstall_command(&package) else {
+            return;
+        };
+        let call = pilot.begin_call();
+        match pilot.run(&call, &cmd).await {
+            Ok(out) if out.ok() => {
+                send_notice(
+                    &aux_tx,
+                    true,
+                    format!("Draft discarded · uninstalled {package}."),
+                );
+            }
+            Ok(out) if out.combined().contains("DELETE_FAILED_INTERNAL_ERROR") => {
+                send_notice(
+                    &aux_tx,
+                    true,
+                    format!("Draft discarded ({package} was not installed)."),
+                );
+            }
+            Ok(out) => {
+                send_notice(
+                    &aux_tx,
+                    false,
+                    format!(
+                        "Draft discarded, but uninstall of {package} failed: {}",
+                        out.combined().trim()
+                    ),
+                );
+            }
+            Err(_) => {
+                send_notice(
+                    &aux_tx,
+                    true,
+                    format!("Draft discarded (Shizuku offline — {package} not uninstalled)."),
+                );
+            }
+        }
+    });
+}
+
+/// Best-effort single git commit inside Ubuntu PRoot after Apply succeeds.
+pub(crate) fn spawn_apply_git_commit(
+    guest_cwd: String,
+    commit_message: String,
+    launcher: ShellLauncher,
+    workspace_root: PathBuf,
+    jobs: GuestJobs,
+    aux_tx: mpsc::UnboundedSender<AuxEvent>,
+) {
+    tokio::spawn(async move {
+        let options = LaunchOptions {
+            no_seccomp: false,
+            cols: 80,
+            rows: 24,
+            workspace: Some(workspace_root),
+            guest_cwd: Some(guest_cwd),
+            exec: Some(GuestExec {
+                script: r#"if [ -d .git ]; then git add -A && git commit -m "$1"; fi"#.to_owned(),
+                args: vec![commit_message.clone()],
+            }),
+            extra_env: Vec::new(),
+        };
+        let Ok(plan) = build_exec_plan(&launcher, &options) else {
+            return;
+        };
+        let _guard = jobs.lock().await;
+        let mut cmd = command_from_plan(&plan);
+        cmd.stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        if let Ok(out) = cmd.output().await {
+            if out.status.success() {
+                send_notice(&aux_tx, true, format!("Committed: {commit_message}"));
+            }
+        }
+    });
+}
+
+fn spawn_pipe_reader<R: AsyncRead + Unpin + Send + 'static>(
+    reader: R,
+    tx: mpsc::Sender<String>,
+) {
+    tokio::spawn(async move {
+        let mut lines = BufReader::new(reader).lines();
+        while let Ok(Some(line)) = lines.next_line().await {
+            if tx.send(line).await.is_err() {
+                break;
+            }
+        }
+    });
 }
 
 fn command_from_plan(plan: &crate::shell::ExecPlan) -> Command {
@@ -386,7 +697,9 @@ fn find_debug_apk(draft_dir: &Path) -> Option<PathBuf> {
     None
 }
 
-fn detect_draft_package(draft_dir: &Path) -> Option<String> {
+/// Detect the `.mesadraft` package name from `app/build.gradle(.kts)`.
+pub(crate) fn detect_draft_package(draft_dir: &Path) -> Option<String> {
+    let mut namespace_fallback = None;
     for rel in ["app/build.gradle.kts", "app/build.gradle"] {
         let Ok(text) = fs::read_to_string(draft_dir.join(rel)) else {
             continue;
@@ -397,28 +710,55 @@ fn detect_draft_package(draft_dir: &Path) -> Option<String> {
                     return Some(format!("{id}.mesadraft"));
                 }
             }
+            if namespace_fallback.is_none() && line.contains("namespace") {
+                if let Some(id) = extract_quoted(line) {
+                    namespace_fallback = Some(format!("{id}.mesadraft"));
+                }
+            }
+        }
+    }
+    namespace_fallback
+}
+
+fn extract_quoted(line: &str) -> Option<String> {
+    for quote in ['"', '\''] {
+        if let Some(start) = line.find(quote) {
+            let rest = &line[start + 1..];
+            if let Some(end) = rest.find(quote) {
+                let val = rest[..end].trim();
+                if !val.is_empty() {
+                    return Some(val.to_owned());
+                }
+            }
         }
     }
     None
 }
 
-fn extract_quoted(line: &str) -> Option<String> {
-    let start = line.find('"')? + 1;
-    let rest = &line[start..];
-    let end = rest.find('"')?;
-    let val = rest[..end].trim();
-    (!val.is_empty()).then(|| val.to_owned())
+fn parse_compile_sdk(hint: Option<&str>) -> u32 {
+    hint.and_then(|s| s.trim().parse::<u32>().ok())
+        .unwrap_or(35)
+        .clamp(29, 36)
 }
 
-fn tail_line(text: &str) -> String {
-    text.lines()
-        .rev()
-        .find(|l| !l.trim().is_empty())
-        .unwrap_or("unknown error")
-        .trim()
-        .chars()
-        .take(240)
-        .collect()
+fn parse_probe_output(text: &str) -> (bool, String) {
+    for line in text.lines().rev() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("INSTALLED|") {
+            return (true, rest.trim().to_owned());
+        }
+        if let Some(rest) = trimmed.strip_prefix("MISSING|") {
+            return (false, rest.trim().to_owned());
+        }
+    }
+    (false, "Toolchain status unknown".to_owned())
+}
+
+fn parse_step_marker(line: &str) -> Option<(u8, &str)> {
+    let rest = line.strip_prefix("[mesa-step ")?;
+    let (num, label) = rest.split_once(']')?;
+    let pct = num.trim().parse::<u8>().ok()?.min(99);
+    Some((pct, label.trim()))
 }
 
 fn send_progress(

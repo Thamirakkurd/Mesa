@@ -92,6 +92,7 @@ fn sqlite_v18_ui_draft_crud() {
         last_error: String::new(),
         preview_port: None,
         updated_at_ms: 1234,
+        ..UiDraftInfo::default()
     };
     store.upsert_ui_draft(&info).unwrap();
     assert_eq!(store.get_ui_draft("proj-1").unwrap(), Some(info.clone()));

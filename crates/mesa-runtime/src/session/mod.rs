@@ -532,6 +532,12 @@ pub(crate) enum AuxEvent {
         error: String,
         screenshot_jpg: Option<Vec<u8>>,
     },
+    /// Fast PRoot probe reporting whether the Draft UI toolchain is installed.
+    UiDraftToolchainProbed {
+        project_id: String,
+        installed: bool,
+        detail: String,
+    },
 }
 
 /// Git state captured before one agent turn begins editing files.
@@ -872,6 +878,8 @@ impl Session {
         self.sync_skill_configs().await;
         // Populate the developer-tools panel from the guest on cold start.
         self.refresh_dev_tools().await;
+        // Restore persisted Draft UI metadata from Schema V18.
+        self.restore_persisted_ui_draft().await;
         // The Whisper toggle exists only when the guest has `whisper-cli`.
         self.refresh_whisper_detection();
         // Shizuku may already be connected on a cold start; one background

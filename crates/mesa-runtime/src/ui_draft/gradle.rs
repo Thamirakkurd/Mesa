@@ -18,6 +18,26 @@ pub const CMDLINE_TOOLS_SHA256: &str =
 /// Guest path where Mesa writes its non-invasive Gradle init script.
 pub const INIT_SCRIPT_GUEST_PATH: &str = "/root/.mesa/draft-init.gradle.kts";
 
+/// Fast probe script checking JDK 17, Android SDK `sdkmanager`, `compileSdk`,
+/// and ARM64 `aapt2` inside Ubuntu PRoot.
+pub fn build_probe_script(compile_sdk: u32) -> String {
+    let sdk = compile_sdk.clamp(29, 36);
+    format!(
+        r#"missing=""
+if ! command -v java >/dev/null 2>&1; then missing="$missing java"; fi
+if [ ! -x /root/android-sdk/cmdline-tools/latest/bin/sdkmanager ]; then missing="$missing sdkmanager"; fi
+if [ ! -d "/root/android-sdk/platforms/android-{sdk}" ]; then missing="$missing android-{sdk}"; fi
+aapt_note="aapt2-maven"
+if [ -x /usr/bin/aapt2 ]; then aapt_note="arm64-aapt2"; fi
+if [ -z "$missing" ]; then
+  printf 'INSTALLED|JDK · Android SDK {sdk} · %s\n' "$aapt_note"
+else
+  printf 'MISSING|Missing:%s\n' "$missing"
+fi
+"#
+    )
+}
+
 /// Build the Ubuntu PRoot setup script for JDK 17, Android `cmdline-tools`,
 /// `compileSdk` platform/build-tools, and ARM64 `aapt2`.
 ///
@@ -33,9 +53,11 @@ pub fn build_setup_script(compile_sdk: u32, accept_sdk_licenses: bool) -> Result
     Ok(format!(
         r#"set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
+echo '[mesa-step 20] Installing JDK 17, unzip, curl and aapt2'
 apt-get update -qq
 apt-get install -y -qq openjdk-17-jdk-headless unzip curl aapt2 || apt-get install -y -qq openjdk-17-jdk-headless unzip curl
 mkdir -p /root/android-sdk/cmdline-tools /root/.mesa
+echo '[mesa-step 45] Downloading Android command-line tools'
 if [ ! -x /root/android-sdk/cmdline-tools/latest/bin/sdkmanager ]; then
   curl -fsSL '{CMDLINE_TOOLS_URL}' -o /tmp/cmdline-tools.zip
   printf '%s  /tmp/cmdline-tools.zip\n' '{CMDLINE_TOOLS_SHA256}' | sha256sum -c -
@@ -47,7 +69,9 @@ if [ ! -x /root/android-sdk/cmdline-tools/latest/bin/sdkmanager ]; then
 fi
 export ANDROID_HOME=/root/android-sdk
 export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
+echo '[mesa-step 70] Accepting Android SDK licenses'
 yes | sdkmanager --licenses >/dev/null || true
+echo '[mesa-step 85] Installing Android SDK {sdk} platform and build-tools'
 sdkmanager "platforms;android-{sdk}" "build-tools;{sdk}.0.0"
 printf '%s\n' '{GRADLE_SETUP_DONE}'
 "#
@@ -117,8 +141,8 @@ pub fn build_gradle_args(aapt2_override: Option<&str>, offline: bool) -> Vec<Str
 #[cfg(test)]
 mod tests {
     use super::{
-        build_gradle_args, build_setup_script, render_init_script, CMDLINE_TOOLS_SHA256,
-        GRADLE_SETUP_DONE, INIT_SCRIPT_GUEST_PATH,
+        build_gradle_args, build_probe_script, build_setup_script, render_init_script,
+        CMDLINE_TOOLS_SHA256, GRADLE_SETUP_DONE, INIT_SCRIPT_GUEST_PATH,
     };
 
     #[test]
@@ -128,6 +152,7 @@ mod tests {
         assert!(script.contains(CMDLINE_TOOLS_SHA256));
         assert!(script.contains("platforms;android-35"));
         assert!(script.contains(GRADLE_SETUP_DONE));
+        assert!(build_probe_script(35).contains("android-35"));
     }
 
     #[test]

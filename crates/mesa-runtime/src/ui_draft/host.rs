@@ -153,7 +153,11 @@ fn route_get(
         return (200, "text/html; charset=utf-8", html.into_bytes());
     }
     if path == "/__mesa/rev" {
-        let body = format!("{{\"rev\":{}}}", state.rev);
+        let live_url = state
+            .dioxus_port
+            .map(|p| format!("http://127.0.0.1:{p}/"))
+            .unwrap_or_default();
+        let body = format!("{{\"rev\":{},\"live_url\":\"{live_url}\"}}", state.rev);
         return (200, "application/json", body.into_bytes());
     }
     if path == "/__mesa/src" {

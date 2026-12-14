@@ -1,8 +1,9 @@
 //! Shared HTML/CSS/JS preview shell for all three Draft UI engines.
 //!
 //! Supports Phone, Phone landscape, Foldable, Tablet, Desktop and Fill
-//! viewports via CSS scale-to-fit, engine tabs (Live, Translator, Real render),
-//! and 500 ms HTTP polling of `/__mesa/rev`.
+//! viewports via CSS scale-to-fit, framework-appropriate engine tabs
+//! (Live for Dioxus; Translator + Real render for Kotlin), a clean waiting
+//! view while `dx serve` compiles, and 500 ms HTTP polling of `/__mesa/rev`.
 
 use mesa_proto::UiFramework;
 
@@ -17,7 +18,7 @@ const PREVIEW_CSS: &str = r#"
   main { flex: 1; display: flex; align-items: center; justify-content: center; overflow: auto; padding: 12px; }
   #frame-wrap { background: #000; border: 1px solid #333; border-radius: 12px; overflow: hidden; transform-origin: top center; position: relative; }
   iframe { width: 100%; height: 100%; border: 0; background: #fff; display: block; }
-  #real-wrap { display: none; flex-direction: column; align-items: center; justify-content: center; width: 100%; height: 100%; padding: 12px; color: #bbb; }
+  #real-wrap, #live-wait { display: none; flex-direction: column; align-items: center; justify-content: center; width: 100%; height: 100%; padding: 20px; color: #bbb; text-align: center; gap: 8px; }
   #real-img { max-width: 100%; max-height: 100%; object-fit: contain; border-radius: 8px; }
   .badge { font-size: 11px; padding: 2px 6px; border-radius: 4px; background: #2b2b2b; color: #d97757; }
 "#;
@@ -35,6 +36,7 @@ const params = new URLSearchParams(location.search);
 let engine = params.get("engine") || DEFAULT_ENGINE;
 let vp = params.get("viewport") || "phone";
 let currentRev = INITIAL_REV;
+let liveUrl = INITIAL_LIVE_URL;
 
 function applyViewport() {
   const wrap = document.getElementById("frame-wrap");
@@ -57,19 +59,29 @@ function applyViewport() {
 function applyEngine() {
   const frame = document.getElementById("preview-frame");
   const realWrap = document.getElementById("real-wrap");
+  const liveWait = document.getElementById("live-wait");
   const realImg = document.getElementById("real-img");
   const realEmpty = document.getElementById("real-empty");
   document.querySelectorAll("[data-engine]").forEach(b => b.classList.toggle("active", b.dataset.engine === engine));
+  liveWait.style.display = "none";
+  realWrap.style.display = "none";
   if (engine === "real") {
     frame.style.display = "none";
     realWrap.style.display = "flex";
     realImg.onload = () => { realImg.style.display = "block"; realEmpty.style.display = "none"; };
     realImg.onerror = () => { realImg.style.display = "none"; realEmpty.style.display = "block"; };
     realImg.src = "/real/latest.jpg?rev=" + currentRev;
+  } else if (engine === "live") {
+    if (!liveUrl) {
+      frame.style.display = "none";
+      liveWait.style.display = "flex";
+    } else {
+      frame.style.display = "block";
+      if (frame.src !== liveUrl) frame.src = liveUrl;
+    }
   } else {
-    realWrap.style.display = "none";
     frame.style.display = "block";
-    frame.src = engine === "live" && LIVE_URL ? LIVE_URL : "/translator/index.html?rev=" + currentRev;
+    frame.src = "/translator/index.html?rev=" + currentRev;
   }
 }
 
@@ -82,11 +94,15 @@ setInterval(async () => {
     const r = await fetch("/__mesa/rev", { cache: "no-store" });
     if (!r.ok) return;
     const data = await r.json();
-    if (typeof data.rev === "number" && data.rev !== currentRev) {
+    const nextLive = typeof data.live_url === "string" ? data.live_url : "";
+    const liveChanged = nextLive !== liveUrl;
+    const revChanged = typeof data.rev === "number" && data.rev !== currentRev;
+    if (liveChanged) liveUrl = nextLive;
+    if (revChanged) {
       currentRev = data.rev;
       document.getElementById("rev-badge").textContent = "rev " + currentRev;
-      applyEngine();
     }
+    if (liveChanged || revChanged) applyEngine();
   } catch (_) {}
 }, 500);
 
@@ -105,10 +121,12 @@ pub fn render_preview_shell(
     let live_src = dioxus_port
         .map(|p| format!("http://127.0.0.1:{p}/"))
         .unwrap_or_default();
-    let default_engine = match framework {
-        UiFramework::Dioxus => "live",
-        UiFramework::KotlinCompose | UiFramework::KotlinViews => "translator",
-        UiFramework::Unsupported => "translator",
+    let (default_engine, tabs_html) = match framework {
+        UiFramework::Dioxus => ("live", r#"<button data-engine="live">Live</button>"#),
+        UiFramework::KotlinCompose | UiFramework::KotlinViews | UiFramework::Unsupported => (
+            "translator",
+            r#"<button data-engine="translator">Translator</button><button data-engine="real">Real render</button>"#,
+        ),
     };
 
     format!(
@@ -124,11 +142,7 @@ pub fn render_preview_shell(
 <header>
   <span class="title">Draft UI · {safe_name}</span>
   <span class="badge" id="rev-badge">rev {rev}</span>
-  <div class="tabs">
-    <button data-engine="live">Live</button>
-    <button data-engine="translator">Translator</button>
-    <button data-engine="real">Real render</button>
-  </div>
+  <div class="tabs">{tabs_html}</div>
   <div class="vps">
     <button data-vp="phone">Phone</button>
     <button data-vp="phone-landscape">Land</button>
@@ -141,14 +155,18 @@ pub fn render_preview_shell(
 <main id="stage">
   <div id="frame-wrap">
     <iframe id="preview-frame" title="Draft UI Preview"></iframe>
+    <div id="live-wait">
+      <strong>Starting Dioxus live preview…</strong>
+      <p>Waiting for <code>dx serve</code> to finish compiling. This page will load automatically once ready.</p>
+    </div>
     <div id="real-wrap">
       <img id="real-img" alt="Real render screenshot">
-      <p id="real-empty">No real render screenshot yet. Build and run via mesa-pilot.</p>
+      <p id="real-empty">No real render screenshot yet. Tap Rebuild in the Draft UI sheet to build and capture via mesa-pilot.</p>
     </div>
   </div>
 </main>
 <script>
-const LIVE_URL = "{live_src}";
+const INITIAL_LIVE_URL = "{live_src}";
 const DEFAULT_ENGINE = "{default_engine}";
 const INITIAL_REV = {rev};
 {PREVIEW_JS_BODY}

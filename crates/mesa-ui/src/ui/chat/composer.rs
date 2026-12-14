@@ -597,6 +597,19 @@ fn AttachmentMenu(
                         overlay.set(Overlay::McpServers);
                     },
                 }
+                if let Some(pid) = app.read().active_project_id.clone() {
+                    ActionRow {
+                        label: "Draft UI".to_owned(),
+                        danger: false,
+                        on_tap: move |_| {
+                            open.set(false);
+                            bridge::send_body(ClientBody::DetectUiDraft {
+                                project_id: pid.clone(),
+                            });
+                            overlay.set(Overlay::UiDraft);
+                        },
+                    }
+                }
                 PopGap {}
                 ActionRow {
                     label: "More".to_owned(),

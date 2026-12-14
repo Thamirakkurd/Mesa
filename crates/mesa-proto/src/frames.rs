@@ -609,6 +609,11 @@ pub enum ClientBody {
         engine: UiDraftEngine,
         viewport: UiDraftViewport,
     },
+    /// Switch the active Draft UI engine (Live / Translator / Real render).
+    SetUiDraftEngine {
+        project_id: String,
+        engine: UiDraftEngine,
+    },
     /// Trigger an explicit rebuild of the active Draft UI engine.
     RebuildUiDraft {
         project_id: String,

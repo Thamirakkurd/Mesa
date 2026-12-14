@@ -1,5 +1,6 @@
 //! Phase 5 Draft UI session handlers (at most one active draft at a time).
 
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -9,25 +10,32 @@ use mesa_proto::{
     ClientBody, DaemonBody, UiDraftEngine, UiDraftInfo, UiDraftRevision, UiDraftStage,
     UiDraftStatus, UiDraftViewport, UiFramework,
 };
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 
+use crate::conv_writer::ConvCmd;
 use crate::ui_draft::host::DraftHostHandle;
 use crate::ui_draft::runner::{
-    spawn_dioxus_serve, spawn_kotlin_real_render, spawn_toolchain_setup,
+    detect_draft_package, spawn_apply_git_commit, spawn_dioxus_serve, spawn_kotlin_real_render,
+    spawn_toolchain_probe, spawn_toolchain_setup, spawn_uninstall_draft_apk,
 };
 use crate::ui_draft::translator::refresh_translator;
 use crate::ui_draft::watcher::spawn_watcher;
 use crate::ui_draft::workspace::{
     apply_draft_to_project, commit_draft_revision, copy_to_draft, discard_draft, draft_root,
-    init_draft_git, revert_draft_revision,
+    init_draft_git, revert_draft_revision, write_draft_status,
 };
+use crate::ui_draft::DraftStatusSnapshot;
 
 use super::{AuxEvent, Session};
+
+const MESA_SELF_ERR: &str =
+    "Mesa's own repository builds on GitHub Actions only — Draft UI is for user projects.";
 
 /// Active Draft UI runtime state owned by [`Session`].
 #[derive(Default)]
 pub(super) struct UiDraftSessionState {
     pub active: Option<UiDraftInfo>,
+    pub detected: HashMap<String, UiDraftInfo>,
     pub project_root: Option<String>,
     pub draft_dir: Option<PathBuf>,
     pub host: Option<DraftHostHandle>,
@@ -62,7 +70,7 @@ impl UiDraftSessionState {
     /// when `project_id` matches the active draft.
     pub(super) fn active_guest_root_for(&self, project_id: &str) -> Option<String> {
         let info = self.active.as_ref()?;
-        if info.project_id != project_id {
+        if info.project_id != project_id || info.status == UiDraftStatus::Idle {
             return None;
         }
         let root = self.project_root.as_deref()?;
@@ -71,11 +79,38 @@ impl UiDraftSessionState {
 
     /// Return a snapshot list for `AppSnapshot::ui_drafts`.
     pub(super) fn snapshot_list(&self) -> Vec<UiDraftInfo> {
-        self.active.iter().cloned().collect()
+        let mut out: Vec<UiDraftInfo> = self.detected.values().cloned().collect();
+        if let Some(active) = &self.active {
+            if let Some(slot) = out.iter_mut().find(|d| d.project_id == active.project_id) {
+                *slot = active.clone();
+            } else {
+                out.push(active.clone());
+            }
+        }
+        out
     }
 }
 
 impl Session {
+    /// Restore persisted Schema V18 Draft UI metadata on cold start.
+    pub(super) async fn restore_persisted_ui_draft(&mut self) {
+        let (reply, rx) = oneshot::channel();
+        self.conv(ConvCmd::LoadUiDrafts { reply });
+        let Ok(Ok(rows)) = rx.await else {
+            return;
+        };
+        for mut info in rows {
+            // Processes do not survive a daemon restart; mark idle until resumed.
+            if info.status != UiDraftStatus::Idle {
+                info.status = UiDraftStatus::Idle;
+                info.preview_port = None;
+            }
+            self.ui_draft
+                .detected
+                .insert(info.project_id.clone(), info);
+        }
+    }
+
     /// Dispatch all Phase 5 Draft UI client commands.
     pub(super) async fn on_ui_draft_command(&mut self, command: ClientBody) {
         match command {
@@ -100,6 +135,9 @@ impl Session {
             } => {
                 self.open_ui_draft_preview(&project_id, engine, viewport)
                     .await;
+            }
+            ClientBody::SetUiDraftEngine { project_id, engine } => {
+                self.set_ui_draft_engine(&project_id, engine).await;
             }
             ClientBody::RebuildUiDraft { project_id } => self.rebuild_ui_draft(&project_id).await,
             ClientBody::RevertUiDraft { project_id, rev } => {
@@ -142,6 +180,14 @@ impl Session {
             AuxEvent::UiDraftWatch { project_id, action } => {
                 self.on_draft_watch_event(&project_id, action).await;
             }
+            AuxEvent::UiDraftToolchainProbed {
+                project_id,
+                installed,
+                detail,
+            } => {
+                self.on_toolchain_probed(&project_id, installed, detail)
+                    .await;
+            }
             _ => {}
         }
     }
@@ -152,34 +198,87 @@ impl Session {
                 .await;
             return;
         };
+        if is_mesa_self_project(&project_dir) {
+            let info = UiDraftInfo {
+                project_id: project_id.to_owned(),
+                framework: UiFramework::Unsupported,
+                status: UiDraftStatus::Idle,
+                last_error: MESA_SELF_ERR.to_owned(),
+                updated_at_ms: now_ms() as i64,
+                ..UiDraftInfo::default()
+            };
+            self.ui_draft
+                .detected
+                .insert(project_id.to_owned(), info.clone());
+            self.emit(DaemonBody::UiDraftState(info)).await;
+            self.emit_notice("ui_draft", false, MESA_SELF_ERR).await;
+            return;
+        }
+
         let files = collect_detection_files(&project_dir);
         let refs: Vec<(&str, &str)> = files
             .iter()
             .map(|(p, t)| (p.as_str(), t.as_str()))
             .collect();
         let det = detect_framework(&refs);
-        let info = UiDraftInfo {
+        let prev_active = self
+            .ui_draft
+            .active
+            .as_ref()
+            .filter(|a| a.project_id == project_id)
+            .cloned();
+        let mut info = prev_active.unwrap_or(UiDraftInfo {
             project_id: project_id.to_owned(),
             framework: det.framework,
             status: UiDraftStatus::Idle,
             active_engine: default_engine_for(det.framework),
-            current_rev: 0,
-            last_build_ok: false,
-            last_build_ms: 0,
-            last_error: String::new(),
-            preview_port: None,
             updated_at_ms: now_ms() as i64,
-        };
+            ..UiDraftInfo::default()
+        });
+        info.framework = det.framework;
+        info.version_hint = det.version_hint.clone().unwrap_or_default();
+        info.last_error.clear();
+        info.updated_at_ms = now_ms() as i64;
+        self.ui_draft
+            .detected
+            .insert(project_id.to_owned(), info.clone());
         self.emit(DaemonBody::UiDraftState(info)).await;
         self.emit_notice("ui_draft", true, &det.reason).await;
+
+        self.load_and_emit_revisions(project_id).await;
+        if det.framework != UiFramework::Unsupported {
+            if let Some(launcher) = self.shared.launcher() {
+                let _handle = spawn_toolchain_probe(
+                    project_id.to_owned(),
+                    det.framework,
+                    det.version_hint,
+                    launcher,
+                    self.shared.workspace_root(),
+                    self.aux_tx.clone(),
+                );
+            }
+        }
     }
 
     async fn start_ui_draft(&mut self, project_id: &str, framework: UiFramework) {
+        if framework == UiFramework::Unsupported {
+            self.emit_notice(
+                "ui_draft",
+                false,
+                "Unsupported project framework — run Detect on a Dioxus or Kotlin project.",
+            )
+            .await;
+            return;
+        }
         let Some((project_root, project_dir)) = self.resolve_project_dir(project_id).await else {
             self.emit_notice("ui_draft", false, "Project not found.")
                 .await;
             return;
         };
+        if is_mesa_self_project(&project_dir) {
+            self.emit_notice("ui_draft", false, MESA_SELF_ERR).await;
+            return;
+        }
         self.ui_draft.stop_runtime();
         let ws_root = self.shared.workspace_root();
         let Ok(draft_dir) = draft_root(&ws_root, &project_root) else {
@@ -199,52 +298,72 @@ impl Session {
         if let Err(err) =
             copy_to_draft(&project_dir, &draft_dir).and_then(|_| init_draft_git(&draft_dir))
         {
-            self.emit_notice("ui_draft", false, &format!("Draft copy failed: {err}"))
+            let msg = format!("Draft copy failed: {err}");
+            self.emit_draft_progress(project_id, UiDraftStage::Error, 0, &msg)
                 .await;
+            self.emit_notice("ui_draft", false, &msg).await;
             return;
         }
 
         let host = match DraftHostHandle::start(project_root.clone(), framework).await {
             Ok(h) => h,
             Err(err) => {
-                self.emit_notice(
-                    "ui_draft",
-                    false,
-                    &format!("Preview server failed to bind: {err}"),
-                )
-                .await;
+                let msg = format!("Preview server failed to bind: {err}");
+                self.emit_draft_progress(project_id, UiDraftStage::Error, 0, &msg)
+                    .await;
+                self.emit_notice("ui_draft", false, &msg).await;
                 return;
             }
         };
-        let port = host.port;
         if matches!(
             framework,
             UiFramework::KotlinCompose | UiFramework::KotlinViews
         ) {
             let _ = refresh_translator(&draft_dir, &host.content);
         }
-
         self.start_watcher_for(project_id, draft_dir.clone(), framework);
         if framework == UiFramework::Dioxus {
             self.start_dioxus_for(project_id, &project_root, draft_dir.clone());
         }
+        self.finish_start_ui_draft(project_id, project_root, draft_dir, framework, host)
+            .await;
+    }
 
-        let status = if framework == UiFramework::Dioxus {
-            UiDraftStatus::Building
-        } else {
-            UiDraftStatus::Ready
-        };
+    async fn finish_start_ui_draft(
+        &mut self,
+        project_id: &str,
+        project_root: String,
+        draft_dir: PathBuf,
+        framework: UiFramework,
+        host: DraftHostHandle,
+    ) {
+        let port = host.port;
+        let prev = self.ui_draft.detected.get(project_id).cloned();
+        let is_dioxus = framework == UiFramework::Dioxus;
         let info = UiDraftInfo {
             project_id: project_id.to_owned(),
             framework,
-            status,
+            status: if is_dioxus {
+                UiDraftStatus::Building
+            } else {
+                UiDraftStatus::Ready
+            },
             active_engine: default_engine_for(framework),
             current_rev: 0,
-            last_build_ok: framework != UiFramework::Dioxus,
+            last_build_ok: !is_dioxus,
             last_build_ms: 0,
             last_error: String::new(),
             preview_port: Some(port),
             updated_at_ms: now_ms() as i64,
+            version_hint: prev
+                .as_ref()
+                .map(|p| p.version_hint.clone())
+                .unwrap_or_default(),
+            toolchain_installed: prev.as_ref().and_then(|p| p.toolchain_installed),
+            toolchain_detail: prev
+                .as_ref()
+                .map(|p| p.toolchain_detail.clone())
+                .unwrap_or_default(),
         };
         let rev0 = UiDraftRevision {
             project_id: project_id.to_owned(),
@@ -258,6 +377,13 @@ impl Session {
             screenshot_path: String::new(),
             created_at_ms: now_ms() as i64,
         };
+        self.persist_draft_status_file(&draft_dir, &info);
+        self.conv(ConvCmd::UpsertUiDraft(info.clone()));
+        self.conv(ConvCmd::RecordUiDraftRevision(rev0.clone()));
+
+        self.ui_draft
+            .detected
+            .insert(project_id.to_owned(), info.clone());
         self.ui_draft.active = Some(info.clone());
         self.ui_draft.project_root = Some(project_root);
         self.ui_draft.draft_dir = Some(draft_dir);
@@ -270,8 +396,23 @@ impl Session {
             revisions: self.ui_draft.revisions.clone(),
         })
         .await;
-        self.emit_draft_progress(project_id, UiDraftStage::Ready, 100, "Draft UI ready")
+        if is_dioxus {
+            self.emit_draft_progress(
+                project_id,
+                UiDraftStage::Building,
+                30,
+                "Draft ready — starting dx serve…",
+            )
             .await;
+        } else {
+            self.emit_draft_progress(
+                project_id,
+                UiDraftStage::Ready,
+                100,
+                "Draft UI ready (Translator active)",
+            )
+            .await;
+        }
     }
 
     fn start_watcher_for(&mut self, project_id: &str, draft_dir: PathBuf, framework: UiFramework) {
@@ -340,6 +481,22 @@ impl Session {
                 info.preview_port = None;
                 info.updated_at_ms = now_ms() as i64;
                 let clone = info.clone();
+                self.conv(ConvCmd::UpsertUiDraft(clone.clone()));
+                self.ui_draft
+                    .detected
+                    .insert(project_id.to_owned(), clone.clone());
+                self.emit(DaemonBody::UiDraftState(clone)).await;
+            }
+        }
+    }
+
+    async fn set_ui_draft_engine(&mut self, project_id: &str, engine: UiDraftEngine) {
+        if let Some(info) = self.ui_draft.active.as_mut() {
+            if info.project_id == project_id {
+                info.active_engine = engine;
+                info.updated_at_ms = now_ms() as i64;
+                let clone = info.clone();
+                self.conv(ConvCmd::UpsertUiDraft(clone.clone()));
                 self.emit(DaemonBody::UiDraftState(clone)).await;
             }
         }
@@ -369,16 +526,26 @@ impl Session {
                 .await;
             return;
         };
+        let version_hint = self
+            .ui_draft
+            .detected
+            .get(project_id)
+            .map(|d| d.version_hint.clone())
+            .filter(|s| !s.is_empty());
         self.emit_draft_progress(
             project_id,
             UiDraftStage::InstallingToolchain,
             10,
-            "Installing Draft UI toolchain inside Ubuntu PRoot",
+            "Starting toolchain setup inside Ubuntu PRoot",
         )
         .await;
+        if let Some(prev) = self.ui_draft.build_task.take() {
+            prev.abort();
+        }
         let handle = spawn_toolchain_setup(
             project_id.to_owned(),
             framework,
+            version_hint,
             accept_sdk_licenses,
             launcher,
             self.shared.workspace_root(),
@@ -401,13 +568,7 @@ impl Session {
         };
         let url = host.preview_url(engine, viewport);
         let desktop = matches!(viewport, UiDraftViewport::Desktop | UiDraftViewport::Tablet);
-        if let Some(info) = self.ui_draft.active.as_mut() {
-            if info.project_id == project_id {
-                info.active_engine = engine;
-                let clone = info.clone();
-                self.emit(DaemonBody::UiDraftState(clone)).await;
-            }
-        }
+        self.set_ui_draft_engine(project_id, engine).await;
         self.open_preview(url, desktop).await;
     }
 
@@ -437,19 +598,24 @@ impl Session {
             return;
         };
         match action {
-            DraftAction::TranslateAndBuild => {
+            DraftAction::TranslateAndBuild | DraftAction::FullRealBuild => {
                 if let Some(host) = self.ui_draft.host.as_ref() {
                     let _ = refresh_translator(&draft_dir, &host.content);
                 }
-                self.record_draft_revision(project_id, "Kotlin edit").await;
-                self.trigger_kotlin_real_render(project_id);
-            }
-            DraftAction::FullRealBuild => {
-                if let Some(host) = self.ui_draft.host.as_ref() {
-                    let _ = refresh_translator(&draft_dir, &host.content);
+                let label = if action == DraftAction::FullRealBuild {
+                    "Gradle edit"
+                } else {
+                    "Kotlin edit"
+                };
+                self.record_draft_revision(project_id, label).await;
+                if self
+                    .ui_draft
+                    .active
+                    .as_ref()
+                    .is_some_and(|i| i.toolchain_installed == Some(true))
+                {
+                    self.trigger_kotlin_real_render(project_id);
                 }
-                self.record_draft_revision(project_id, "Gradle edit").await;
-                self.trigger_kotlin_real_render(project_id);
             }
             DraftAction::RestartDioxus => {
                 if let Some(prev) = self.ui_draft.dioxus_task.take() {
@@ -465,6 +631,21 @@ impl Session {
         }
     }
 
+    async fn on_toolchain_probed(&mut self, project_id: &str, installed: bool, detail: String) {
+        if let Some(info) = self.ui_draft.active.as_mut() {
+            if info.project_id == project_id {
+                info.toolchain_installed = Some(installed);
+                info.toolchain_detail = detail.clone();
+            }
+        }
+        if let Some(info) = self.ui_draft.detected.get_mut(project_id) {
+            info.toolchain_installed = Some(installed);
+            info.toolchain_detail = detail;
+            let clone = info.clone();
+            self.emit(DaemonBody::UiDraftState(clone)).await;
+        }
+    }
+
     async fn on_dioxus_ready(&mut self, project_id: &str, port: u16) {
         if let Some(host) = self.ui_draft.host.as_ref() {
             if let Ok(mut guard) = host.content.lock() {
@@ -472,6 +653,7 @@ impl Session {
                 guard.rev = guard.rev.saturating_add(1);
             }
         }
+        let draft_dir = self.ui_draft.draft_dir.clone();
         if let Some(info) = self.ui_draft.active.as_mut() {
             if info.project_id == project_id {
                 info.status = UiDraftStatus::Ready;
@@ -479,6 +661,10 @@ impl Session {
                 info.last_error.clear();
                 info.updated_at_ms = now_ms() as i64;
                 let clone = info.clone();
+                if let Some(dir) = draft_dir.as_deref() {
+                    self.persist_draft_status_file(dir, &clone);
+                }
+                self.conv(ConvCmd::UpsertUiDraft(clone.clone()));
                 self.emit(DaemonBody::UiDraftState(clone)).await;
             }
         }
@@ -498,6 +684,7 @@ impl Session {
                 guard.rev = guard.rev.saturating_add(1);
             }
         }
+        let draft_dir = self.ui_draft.draft_dir.clone();
         if let Some(info) = self.ui_draft.active.as_mut() {
             if info.project_id == project_id {
                 info.status = if ok {
@@ -507,9 +694,13 @@ impl Session {
                 };
                 info.last_build_ok = ok;
                 info.last_build_ms = elapsed_ms;
-                info.last_error = error;
+                info.last_error = error.clone();
                 info.updated_at_ms = now_ms() as i64;
                 let clone = info.clone();
+                if let Some(dir) = draft_dir.as_deref() {
+                    self.persist_draft_status_file(dir, &clone);
+                }
+                self.conv(ConvCmd::UpsertUiDraft(clone.clone()));
                 self.emit(DaemonBody::UiDraftState(clone)).await;
             }
         }
@@ -519,9 +710,11 @@ impl Session {
             UiDraftStage::Error
         };
         let line = if ok {
-            format!("Real render ready ({elapsed_ms} ms)")
+            format!("Build ready ({elapsed_ms} ms)")
+        } else if error.is_empty() {
+            "Build failed".to_owned()
         } else {
-            "Real render failed".to_owned()
+            error
         };
         self.emit_draft_progress(project_id, stage, if ok { 100 } else { 0 }, &line)
             .await;
@@ -536,23 +729,24 @@ impl Session {
                 info.current_rev = info.current_rev.saturating_add(1);
                 let (files, ins, del) =
                     commit_draft_revision(&draft_dir, info.current_rev, label).unwrap_or((0, 0, 0));
-                self.ui_draft.revisions.insert(
-                    0,
-                    UiDraftRevision {
-                        project_id: project_id.to_owned(),
-                        rev: info.current_rev,
-                        summary: format!("{label} (rev {})", info.current_rev),
-                        session_id: String::new(),
-                        message_id: String::new(),
-                        files_changed: files,
-                        insertions: ins,
-                        deletions: del,
-                        screenshot_path: String::new(),
-                        created_at_ms: now_ms() as i64,
-                    },
-                );
+                let row = UiDraftRevision {
+                    project_id: project_id.to_owned(),
+                    rev: info.current_rev,
+                    summary: format!("{label} (rev {})", info.current_rev),
+                    session_id: String::new(),
+                    message_id: String::new(),
+                    files_changed: files,
+                    insertions: ins,
+                    deletions: del,
+                    screenshot_path: String::new(),
+                    created_at_ms: now_ms() as i64,
+                };
+                self.ui_draft.revisions.insert(0, row.clone());
                 info.updated_at_ms = now_ms() as i64;
                 let clone = info.clone();
+                self.persist_draft_status_file(&draft_dir, &clone);
+                self.conv(ConvCmd::RecordUiDraftRevision(row));
+                self.conv(ConvCmd::UpsertUiDraft(clone.clone()));
                 self.emit(DaemonBody::UiDraftState(clone)).await;
                 self.emit(DaemonBody::UiDraftRevisions {
                     project_id: project_id.to_owned(),
@@ -580,13 +774,15 @@ impl Session {
                 info.current_rev = rev;
                 info.updated_at_ms = now_ms() as i64;
                 let clone = info.clone();
+                self.persist_draft_status_file(&draft_dir, &clone);
+                self.conv(ConvCmd::UpsertUiDraft(clone.clone()));
                 self.emit(DaemonBody::UiDraftState(clone)).await;
             }
         }
     }
 
     async fn apply_ui_draft(&mut self, project_id: &str, message: &str) {
-        let Some((_, project_dir)) = self.resolve_project_dir(project_id).await else {
+        let Some((project_root, project_dir)) = self.resolve_project_dir(project_id).await else {
             self.emit_notice("ui_draft", false, "Project not found.")
                 .await;
             return;
@@ -623,6 +819,18 @@ impl Session {
                     ),
                 )
                 .await;
+                if !report.applied_files.is_empty() {
+                    if let Some(launcher) = self.shared.launcher() {
+                        spawn_apply_git_commit(
+                            format!("/workspace/{project_root}"),
+                            summary,
+                            launcher,
+                            self.shared.workspace_root(),
+                            self.shared.guest_jobs(),
+                            self.aux_tx.clone(),
+                        );
+                    }
+                }
             }
             Err(err) => {
                 self.emit_notice("ui_draft", false, &format!("Apply failed: {err}"))
@@ -632,22 +840,91 @@ impl Session {
     }
 
     async fn discard_ui_draft(&mut self, project_id: &str) {
+        let draft_pkg = self
+            .ui_draft
+            .draft_dir
+            .as_deref()
+            .and_then(detect_draft_package);
         self.ui_draft.stop_runtime();
         if let Some(draft_dir) = self.ui_draft.draft_dir.take() {
             let _ = discard_draft(&draft_dir);
         }
+        let prev = self.ui_draft.detected.get(project_id).cloned();
         self.ui_draft.active = None;
         self.ui_draft.project_root = None;
         self.ui_draft.revisions.clear();
-        self.emit(DaemonBody::UiDraftState(UiDraftInfo {
+        self.conv(ConvCmd::DeleteUiDraft {
             project_id: project_id.to_owned(),
+        });
+        let reset = UiDraftInfo {
+            project_id: project_id.to_owned(),
+            framework: prev.as_ref().map(|p| p.framework).unwrap_or_default(),
             status: UiDraftStatus::Idle,
             updated_at_ms: now_ms() as i64,
+            version_hint: prev
+                .as_ref()
+                .map(|p| p.version_hint.clone())
+                .unwrap_or_default(),
+            toolchain_installed: prev.as_ref().and_then(|p| p.toolchain_installed),
+            toolchain_detail: prev
+                .as_ref()
+                .map(|p| p.toolchain_detail.clone())
+                .unwrap_or_default(),
             ..UiDraftInfo::default()
-        }))
+        };
+        self.ui_draft
+            .detected
+            .insert(project_id.to_owned(), reset.clone());
+        self.emit(DaemonBody::UiDraftState(reset)).await;
+        self.emit(DaemonBody::UiDraftRevisions {
+            project_id: project_id.to_owned(),
+            revisions: Vec::new(),
+        })
         .await;
-        self.emit_notice("ui_draft", true, "Draft UI discarded.")
+        if let Some(pkg) = draft_pkg {
+            spawn_uninstall_draft_apk(pkg, self.shared.pilot(), self.aux_tx.clone());
+        } else {
+            self.emit_notice(
+                "ui_draft",
+                true,
+                "Draft UI workspace discarded (no draft APK installed).",
+            )
             .await;
+        }
+    }
+
+    async fn load_and_emit_revisions(&self, project_id: &str) {
+        let (reply, rx) = oneshot::channel();
+        self.conv(ConvCmd::LoadUiDraftRevisions {
+            project_id: project_id.to_owned(),
+            reply,
+        });
+        if let Ok(Ok(revisions)) = rx.await {
+            if !revisions.is_empty() {
+                self.emit(DaemonBody::UiDraftRevisions {
+                    project_id: project_id.to_owned(),
+                    revisions,
+                })
+                .await;
+            }
+        }
+    }
+
+    fn persist_draft_status_file(&self, draft_dir: &Path, info: &UiDraftInfo) {
+        let snap = DraftStatusSnapshot {
+            project_id: info.project_id.clone(),
+            framework: info.framework.as_str().to_owned(),
+            status: info.status.as_str().to_owned(),
+            current_rev: info.current_rev,
+            last_build_ok: info.last_build_ok,
+            last_build_ms: info.last_build_ms,
+            errors: if info.last_error.is_empty() {
+                Vec::new()
+            } else {
+                vec![info.last_error.clone()]
+            },
+        };
+        let _ = write_draft_status(draft_dir, &snap);
     }
 
     async fn emit_draft_progress(
@@ -683,11 +960,28 @@ pub(super) fn is_ui_draft_command(cmd: &ClientBody) -> bool {
             | ClientBody::StopUiDraft { .. }
             | ClientBody::SetupUiDraftToolchain { .. }
             | ClientBody::OpenUiDraftPreview { .. }
+            | ClientBody::SetUiDraftEngine { .. }
             | ClientBody::RebuildUiDraft { .. }
             | ClientBody::RevertUiDraft { .. }
             | ClientBody::ApplyUiDraft { .. }
             | ClientBody::DiscardUiDraft { .. }
     )
+}
+
+fn is_mesa_self_project(project_dir: &Path) -> bool {
+    if project_dir.join("crates/mesa-ui").is_dir()
+        && project_dir.join("crates/mesa-runtime").is_dir()
+    {
+        return true;
+    }
+    for rel in ["android/app/build.gradle.kts", "android/app/build.gradle"] {
+        if let Ok(text) = fs::read_to_string(project_dir.join(rel)) {
+            if text.contains("com.thamir.mesa") {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn default_engine_for(framework: UiFramework) -> UiDraftEngine {
@@ -711,6 +1005,27 @@ fn collect_detection_files(project_dir: &Path) -> Vec<(String, String)> {
         let p = project_dir.join(rel);
         if let Ok(text) = fs::read_to_string(&p) {
             out.push((rel.to_owned(), text));
+        }
+    }
+    for sub in ["crates", "."] {
+        let dir = if sub == "." {
+            project_dir.to_path_buf()
+        } else {
+            project_dir.join(sub)
+        };
+        if let Ok(entries) = fs::read_dir(&dir) {
+            for entry in entries.flatten().take(16) {
+                let p = entry.path();
+                if !p.is_dir() {
+                    continue;
+                }
+                let manifest = p.join("Cargo.toml");
+                if let Ok(text) = fs::read_to_string(&manifest) {
+                    if let Ok(rel) = manifest.strip_prefix(project_dir) {
+                        out.push((rel.to_string_lossy().replace('\\', "/"), text));
+                    }
+                }
+            }
         }
     }
     let layout_dir = project_dir.join("app/src/main/res/layout");

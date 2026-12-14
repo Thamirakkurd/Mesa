@@ -273,6 +273,18 @@ pub enum ConvCmd {
         at_ms: u64,
         reply: oneshot::Sender<Result<UsageSummary, StoreError>>,
     },
+    UpsertUiDraft(mesa_proto::UiDraftInfo),
+    DeleteUiDraft {
+        project_id: String,
+    },
+    RecordUiDraftRevision(mesa_proto::UiDraftRevision),
+    LoadUiDrafts {
+        reply: oneshot::Sender<Result<Vec<mesa_proto::UiDraftInfo>, StoreError>>,
+    },
+    LoadUiDraftRevisions {
+        project_id: String,
+        reply: oneshot::Sender<Result<Vec<mesa_proto::UiDraftRevision>, StoreError>>,
+    },
 }
 
 /// Apply one conversation command. Errors are logged without message content.
@@ -634,6 +646,32 @@ fn handle_conv_load<S: ConversationStore>(store: &mut S, cmd: ConvCmd) {
                 .list_sessions(APP_SESSION_LIMIT)
                 .map(|rows| filter_project_sessions(rows, project_id.as_deref()));
             reply_with("project sessions load", result, reply);
+        }
+        other => handle_conv_ui_draft(store, other),
+    }
+}
+
+fn handle_conv_ui_draft<S: ConversationStore>(store: &S, cmd: ConvCmd) {
+    match cmd {
+        ConvCmd::UpsertUiDraft(info) => log_err("upsert ui draft", store.upsert_ui_draft(&info)),
+        ConvCmd::DeleteUiDraft { project_id } => {
+            log_err("delete ui draft", store.delete_ui_draft(&project_id));
+        }
+        ConvCmd::RecordUiDraftRevision(rev) => {
+            log_err(
+                "record ui draft revision",
+                store.record_ui_draft_revision(&rev),
+            );
+        }
+        ConvCmd::LoadUiDrafts { reply } => {
+            reply_with("ui drafts load", store.list_ui_drafts(), reply);
+        }
+        ConvCmd::LoadUiDraftRevisions { project_id, reply } => {
+            reply_with(
+                "ui draft revisions load",
+                store.list_ui_draft_revisions(&project_id),
+                reply,
+            );
         }
         _ => log::warn!("read handler received a mutating conversation command"),
     }

@@ -28,8 +28,8 @@ otherwise exit.
 | `model/` | `AppModel` (one struct) and its feature `impl` blocks: chat, composer, selection, files, orchestrator, table, permissions, pilot, integrations, usage, `ui_draft`. Tests in `model/tests.rs` and `model/ui_draft.rs`. |
 | `ui/shell/` | `app`, `tab_bar`, `header`, `nav`, `layers` (popovers and action sheets), `overlay` |
 | `ui/kit/` | `mod.rs` (popover, action sheet, rows, chips, long press, toasts), `parts` (field labels, soft groups, rows, switches, steppers, segmented control, effort dots), `icons`, `sheet` |
-| `ui/chat/` | chat pane, message, step lines and Summary sheet, composer (including the active `Draft UI · <project>` chip), orchestrator run rows, table run rows |
-| `ui/files/` | file browser and code viewer (header has the **Draft UI** button) |
+| `ui/chat/` | chat pane, message, step lines and Summary sheet, composer (including the `+` menu **Draft UI** row and active `Draft UI · <project>` chip), orchestrator run rows, table run rows |
+| `ui/files/` | file browser and code viewer (`⋯` menu includes **Draft UI** and **Local preview**) |
 | `ui/terminal/` | terminal view and key bar |
 | `ui/menu/` | Menu home (project action sheet includes **Draft UI**), Settings pages, updates, diagnostics and the Spike 1/2 views |
 | `ui/sheets/` | `model_picker/` (Single, Orchestrator and Table in one sheet with pushed pages), Add to chat, Git, Diff, Preview, Draft UI (`ui_draft_sheet.rs`), New project, Skills, MCP, Dev tools, CI, Backup and the permission approval sheet |

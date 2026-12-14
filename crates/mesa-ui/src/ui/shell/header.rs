@@ -157,16 +157,6 @@ fn FilesHeader(
             if has_project && !file_open {
                 div { class: "head-actions",
                     HeadButton {
-                        icon: IconName::Phone,
-                        title: "Draft UI".to_owned(),
-                        on_tap: move |_| {
-                            if let Some(pid) = app.read().active_project_id.clone() {
-                                bridge::send_body(ClientBody::DetectUiDraft { project_id: pid });
-                            }
-                            overlay.set(Overlay::UiDraft);
-                        },
-                    }
-                    HeadButton {
                         icon: IconName::Commit,
                         title: "Commit and push".to_owned(),
                         on_tap: move |_| overlay.set(Overlay::Commit),

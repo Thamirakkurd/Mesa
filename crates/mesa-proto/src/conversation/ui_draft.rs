@@ -99,6 +99,17 @@ impl UiDraftStatus {
         }
     }
 
+    /// Short human-readable label for status pills.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Idle => "Idle",
+            Self::SettingUp => "Setting up",
+            Self::Building => "Building",
+            Self::Ready => "Ready",
+            Self::Error => "Error",
+        }
+    }
+
     /// Parse a persisted SQLite status identifier.
     pub fn parse(raw: &str) -> Self {
         match raw {
@@ -194,6 +205,12 @@ pub struct UiDraftInfo {
     pub last_error: String,
     pub preview_port: Option<u16>,
     pub updated_at_ms: i64,
+    #[serde(default)]
+    pub version_hint: String,
+    #[serde(default)]
+    pub toolchain_installed: Option<bool>,
+    #[serde(default)]
+    pub toolchain_detail: String,
 }
 
 /// One revision recorded in a draft's private git history.
