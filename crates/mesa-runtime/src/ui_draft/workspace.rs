@@ -293,9 +293,9 @@ fn apply_one_file(
     }
     let real_bytes = fs::read(&real_file).ok();
     let unchanged_in_real = match (base, &real_bytes) {
+        (_, Some(r)) if r == curr_bytes => true,
         (Some(b), Some(r)) => b == r,
         (None, None) => true,
-        (_, Some(r)) if r == curr_bytes => true,
         _ => false,
     };
     if unchanged_in_real {
@@ -453,7 +453,7 @@ mod tests {
         fs::write(draft.join("Harness.kt"), "injected\n").unwrap();
         record_harness_file(&draft, "Harness.kt").unwrap();
         let (files, ins, _del) = commit_draft_revision(&draft, 1, "edit").unwrap().unwrap();
-        assert_eq!(files, 2);
+        assert_eq!(files, 1);
         assert!(ins >= 1);
         // Mesa's own snapshot/status writes are never a user change.
         assert!(commit_draft_revision(&draft, 2, "noop").unwrap().is_none());

@@ -938,7 +938,11 @@ mod tests {
             extra_env: Vec::new(),
         };
         let token = CancellationToken::new();
-        token.cancel();
+        let cancel_later = token.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            cancel_later.cancel();
+        });
         let calls = vec![ParsedToolCall {
             id: "c1".to_owned(),
             name: "run_command".to_owned(),

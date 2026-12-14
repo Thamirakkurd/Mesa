@@ -125,7 +125,9 @@ pub fn parse_ui_xml(xml: &str) -> Vec<UiElement> {
     elements
 }
 
-/// Select the largest-area valid bounds rectangle across all parsed nodes.
+/// Select the largest-area valid bounds rectangle anchored at the display
+/// origin `(0, 0)` across all parsed nodes. Partial fragments without a
+/// top-left root return `None` so sibling widgets do not clip each other.
 fn largest_screen_bounds(nodes: &[UiElement]) -> Option<(i32, i32, i32, i32)> {
     let mut best: Option<((i32, i32, i32, i32), i64)> = None;
     for node in nodes {
@@ -133,6 +135,9 @@ fn largest_screen_bounds(nodes: &[UiElement]) -> Option<(i32, i32, i32, i32)> {
             continue;
         }
         let (left, top, right, bottom) = node.bounds;
+        if left != 0 || top != 0 {
+            continue;
+        }
         let area = (i64::from(right) - i64::from(left)) * (i64::from(bottom) - i64::from(top));
         if best.is_none_or(|(_, best_area)| area > best_area) {
             best = Some((node.bounds, area));
