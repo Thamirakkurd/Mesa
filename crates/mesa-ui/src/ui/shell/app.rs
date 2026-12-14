@@ -13,10 +13,10 @@ use wasm_bindgen::{prelude::Closure, JsCast, JsValue};
 
 use crate::bridge::{self, Inbox};
 use crate::chat::ChatModel;
-use crate::model::{ActiveStreamState, AppModel};
+use crate::model::{table_status_settled, ActiveStreamState, AppModel};
 use crate::state::Telemetry as TelemetryState;
 use crate::ui::chat::chat_pane::ChatPane;
-use crate::ui::chat::composer::Composer;
+use crate::ui::chat::composer::{autosize_composer, Composer};
 use crate::ui::chat::steps_sheet::StepsSheet;
 use crate::ui::files::files_view::{parent_rel, FilesView};
 use crate::ui::kit::NoticeToast;
@@ -79,6 +79,7 @@ pub fn App() -> Element {
     let steps = use_signal(|| None);
     let history = use_signal(Vec::new);
     let from = use_signal(|| View::Chat);
+    let layers = use_signal(Vec::new);
     let nav = use_context_provider(|| Nav {
         view,
         route,
@@ -87,6 +88,7 @@ pub fn App() -> Element {
         steps,
         history,
         from,
+        layers,
     });
     install_back_handler(app, overlay, nav);
     install_swipe_handler(app, nav);
@@ -228,6 +230,9 @@ fn sheet_for(
 /// sheet, pop a Menu sub-page, go up one folder (or close the open file)
 /// in Files; otherwise let the host exit the Activity.
 fn install_back_handler(app: Signal<AppModel>, overlay: Signal<Overlay>, nav: Nav) {
+    // The unsaved Quick Edit draft a first Back warned about; a second Back
+    // with the same draft discards it.
+    let discard_armed = use_signal(|| None::<String>);
     use_hook(move || {
         let mut back_app = app;
         let mut back_overlay = overlay;
@@ -249,6 +254,11 @@ fn install_back_handler(app: Signal<AppModel>, overlay: Signal<Overlay>, nav: Na
                 back_popup.set(Popup::None);
                 return true;
             }
+            // Open transient layers (the + popover, pickers, sub-pages) close
+            // before any sheet or tab navigation.
+            if nav.pop_layer() {
+                return true;
+            }
             if *back_overlay.peek() != Overlay::None {
                 back_overlay.set(Overlay::None);
                 return true;
@@ -257,7 +267,7 @@ fn install_back_handler(app: Signal<AppModel>, overlay: Signal<Overlay>, nav: Na
             if current == View::Menu && nav.pop_route() {
                 return true;
             }
-            if current == View::Files && files_back(back_app) {
+            if current == View::Files && files_back(back_app, discard_armed) {
                 return true;
             }
             if nav.back_tab(back_app) {
@@ -320,7 +330,29 @@ fn tab_order(view: View) -> u8 {
 }
 
 /// Close the open file, else go up one folder; `false` at the project root.
-fn files_back(mut app: Signal<AppModel>) -> bool {
+/// Unsaved Quick Edit changes are never dropped silently: the first Back
+/// warns, a second Back with the same draft discards.
+fn files_back(mut app: Signal<AppModel>, mut armed: Signal<Option<String>>) -> bool {
+    let unsaved = {
+        let model = app.peek();
+        model
+            .files_file
+            .as_ref()
+            .filter(|file| model.files_editing && model.files_draft != file.content)
+            .map(|_| model.files_draft.clone())
+    };
+    if let Some(draft) = unsaved {
+        if armed.peek().as_deref() != Some(draft.as_str()) {
+            armed.set(Some(draft));
+            app.write().notice = Some(mesa_proto::Notice {
+                scope: "files".to_owned(),
+                ok: true,
+                text: "Unsaved edits — press Back again to discard".to_owned(),
+            });
+            return true;
+        }
+    }
+    armed.set(None);
     if app.peek().files_file.is_some() {
         app.write().close_file();
         return true;
@@ -481,8 +513,16 @@ fn apply_frame(frame: DaemonFrame, stores: &mut Stores) {
         DaemonBody::SectionUpdated { run_id, section } => {
             stores.app.write().apply_section_update(&run_id, section);
         }
-        DaemonBody::TableRunUpdated(run) => stores.app.write().apply_table_run(run),
-        DaemonBody::TableSeatDelta(delta) => stores.app.write().apply_table_delta(delta),
+        DaemonBody::TableRunUpdated(run) => {
+            let settled = table_status_settled(run.status);
+            let run_id = run.id.clone();
+            stores.app.write().apply_table_run(run);
+            if settled {
+                stores.stream.write().drop_table_run(&run_id);
+            }
+        }
+        // Per-token seat text writes only the stream signal.
+        DaemonBody::TableSeatDelta(delta) => stores.stream.write().apply_table_delta(&delta),
         DaemonBody::TableSynthesis(synthesis) => {
             stores.app.write().apply_table_synthesis(synthesis);
         }
@@ -504,10 +544,15 @@ fn apply_phase4_frame(body: DaemonBody, stores: &mut Stores) {
             text,
             error,
         } => {
+            let appended = !partial && error.is_empty() && !text.trim().is_empty();
             stores
                 .app
                 .write()
                 .apply_voice_transcript(partial, text, error);
+            if appended {
+                // A dictated final grows the draft; resize the textarea.
+                autosize_composer();
+            }
         }
         DaemonBody::LocalLlmStatus(status) => stores.app.write().apply_local_llm(status),
         DaemonBody::SearchResults {

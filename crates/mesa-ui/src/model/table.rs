@@ -4,7 +4,7 @@ use super::*;
 
 /// Composite key of one seat's live stream (unit separator cannot appear in
 /// the generated ids, so prefix scans stay unambiguous).
-pub(super) fn table_live_key(run_id: &str, seat_id: &str, round: u32) -> String {
+fn table_live_key(run_id: &str, seat_id: &str, round: u32) -> String {
     format!("{run_id}\u{1f}{seat_id}\u{1f}{round}")
 }
 
@@ -12,40 +12,17 @@ pub fn seat_value(seat: &TableSeatRef) -> String {
     format!("{}::{}", seat.provider_id, seat.model_id)
 }
 
-/// Parse a picker value back into a seat reference.
-pub fn parse_seat_value(value: &str) -> Option<TableSeatRef> {
-    let (provider_id, model_id) = value.trim().split_once("::")?;
-    let seat = TableSeatRef {
-        provider_id: provider_id.trim().to_owned(),
-        model_id: model_id.trim().to_owned(),
-    };
-    if seat.provider_id.is_empty() || seat.model_id.is_empty() {
-        None
-    } else {
-        Some(seat)
-    }
+/// Whether a table run has settled (its streamed copies can be dropped).
+pub fn table_status_settled(status: TableRunStatus) -> bool {
+    matches!(
+        status,
+        TableRunStatus::Completed | TableRunStatus::Failed | TableRunStatus::Cancelled
+    )
 }
 
-impl AppModel {
-    /// Apply one changed table run without a full snapshot.
-    pub fn apply_table_run(&mut self, run: TableRunSummary) {
-        let terminal = matches!(
-            run.status,
-            TableRunStatus::Completed | TableRunStatus::Failed | TableRunStatus::Cancelled
-        );
-        let run_id = run.id.clone();
-        self.table_runs.retain(|row| row.id != run.id);
-        self.table_runs.insert(0, run);
-        if terminal {
-            // Settled rows carry the final seat/synthesis text; drop the
-            // streamed copies so the map stays bounded to live runs.
-            let prefix = format!("{run_id}\u{1f}");
-            self.table_live.retain(|key, _| !key.starts_with(&prefix));
-        }
-    }
-
+impl ActiveStreamState {
     /// Append one streamed chunk to its seat (or Chair) live card.
-    pub fn apply_table_delta(&mut self, delta: TableSeatDelta) {
+    pub fn apply_table_delta(&mut self, delta: &TableSeatDelta) {
         if delta.text_delta.is_empty() {
             return;
         }
@@ -56,15 +33,11 @@ impl AppModel {
             .push_str(&delta.text_delta);
     }
 
-    /// Apply the terminal Chair synthesis onto its run card.
-    pub fn apply_table_synthesis(&mut self, synthesis: TableSynthesis) {
-        if let Some(run) = self
-            .table_runs
-            .iter_mut()
-            .find(|row| row.id == synthesis.run_id)
-        {
-            run.synthesis = synthesis.content;
-        }
+    /// Drop every streamed copy of a settled run: its rows carry the final
+    /// seat/synthesis text, so the map stays bounded to live runs.
+    pub fn drop_table_run(&mut self, run_id: &str) {
+        let prefix = format!("{run_id}\u{1f}");
+        self.table_live.retain(|key, _| !key.starts_with(&prefix));
     }
 
     /// Live streamed text of one seat in one round, empty when not streaming.
@@ -85,6 +58,25 @@ impl AppModel {
         }
         String::new()
     }
+}
+
+impl AppModel {
+    /// Apply one changed table run without a full snapshot.
+    pub fn apply_table_run(&mut self, run: TableRunSummary) {
+        self.table_runs.retain(|row| row.id != run.id);
+        self.table_runs.insert(0, run);
+    }
+
+    /// Apply the terminal Chair synthesis onto its run card.
+    pub fn apply_table_synthesis(&mut self, synthesis: TableSynthesis) {
+        if let Some(run) = self
+            .table_runs
+            .iter_mut()
+            .find(|row| row.id == synthesis.run_id)
+        {
+            run.synthesis = synthesis.content;
+        }
+    }
 
     /// Whether a table run is live in the current session.
     pub fn table_running(&self) -> bool {
@@ -96,17 +88,6 @@ impl AppModel {
                     | TableRunStatus::Synthesizing
             )
         })
-    }
-
-    /// Seat/Chair options: the Section 7 role list without the Default row,
-    /// since a seat must name a concrete provider and model, and without the
-    /// Orchestrator-only Claude Code effort variants (`<model>@<level>`):
-    /// seats take the chat's effort level.
-    pub fn table_seat_options(&self) -> Vec<(String, String)> {
-        self.role_model_options()
-            .into_iter()
-            .filter(|(value, _)| !value.is_empty() && !value.contains('@'))
-            .collect()
     }
 
     /// Toggle one seat in the picker, enforcing the 2..=5 seat bounds.

@@ -8,10 +8,11 @@ use mesa_proto::{
 };
 
 use super::orchestrator::{
-    pipeline_label, role_options, save, set_slot, slot_value, split_role_option,
+    chat_model_parts, pipeline_label, role_options, set_slot, slot_value, split_role_option, update,
 };
 use super::rows::{model_count_label, pick_groups};
 use super::single::pick_row;
+use super::table::prune_stale_seats;
 use super::{Page, Role};
 use crate::model::{seat_value, AppModel};
 use crate::ui::kit::parts::{EffortDots, FieldLabel, Group, GroupNote, Row, RowEnd};
@@ -196,7 +197,6 @@ pub fn PipelinePage(app: Signal<AppModel>, mut page: Signal<Page>) -> Element {
             Group {
                 for pipe in OrchestratorPipeline::ALL {
                     {
-                        let base = settings.clone();
                         let key = pipe.as_str();
                         rsx! {
                             Row {
@@ -205,9 +205,7 @@ pub fn PipelinePage(app: Signal<AppModel>, mut page: Signal<Page>) -> Element {
                                 sub: pipeline_sub(pipe).to_owned(),
                                 end: if pipe == settings.pipeline { RowEnd::Check } else { RowEnd::None },
                                 on_tap: move |_| {
-                                    let mut next = base.clone();
-                                    next.pipeline = pipe;
-                                    save(next);
+                                    update(app, |next| next.pipeline = pipe);
                                     page.set(Page::Root);
                                 },
                             }
@@ -225,19 +223,14 @@ pub fn RolePage(app: Signal<AppModel>, mut page: Signal<Page>, role: Role) -> El
     let settings = app.read().sectioned_settings.clone();
     let options = role_options(&app.read());
     let current = slot_value(&app.read(), &settings, role);
-    let active_chat = if app.read().selection.model_id.trim().is_empty() {
-        String::new()
-    } else {
-        app.read().selection_label()
-    };
-    let active_effort = effort_label(&app.read()).unwrap_or_default();
+    // Effort is shown once, as the badge, not also inside the name.
+    let (active_chat, active_effort) = chat_model_parts(&app.read());
     rsx! {
         div { class: "kit-page",
             div { class: "kit-spacer" }
             Group {
                 for (value, label) in options {
                     {
-                        let base = settings.clone();
                         let picked = value.clone();
                         let (row_label, row_sub, row_effort) = if value.is_empty() {
                             (label, active_chat.clone(), active_effort.clone())
@@ -252,9 +245,7 @@ pub fn RolePage(app: Signal<AppModel>, mut page: Signal<Page>, role: Role) -> El
                                 value: row_effort,
                                 end: if value == current { RowEnd::Check } else { RowEnd::None },
                                 on_tap: move |_| {
-                                    let mut next = base.clone();
-                                    set_slot(&mut next, role, picked.clone());
-                                    save(next);
+                                    update(app, |next| set_slot(next, role, picked.clone()));
                                     page.set(Page::Root);
                                 },
                             }
@@ -269,6 +260,7 @@ pub fn RolePage(app: Signal<AppModel>, mut page: Signal<Page>, role: Role) -> El
 /// Table seats: tap clean model names grouped by connected provider (2 to 5).
 #[component]
 pub fn SeatsPage(mut app: Signal<AppModel>) -> Element {
+    use_effect(move || prune_stale_seats(app));
     let groups = pick_groups(&app.read());
     let selected = app.read().table_seats.clone();
     let note = format!(

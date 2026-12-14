@@ -240,7 +240,7 @@ fn ChatItemRow(
             OrchestratorRunRow { app, run, stream, overlay }
         },
         ChatItem::Table(run) => rsx! {
-            TableRunRow { app, run }
+            TableRunRow { app, run, stream }
         },
     }
 }

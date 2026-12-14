@@ -10,7 +10,7 @@ use crate::ui::chat::message::live_view;
 use crate::ui::chat::steps::{first_lines, live_activity, step_icon, step_title, RESULT_LINES};
 use crate::ui::kit::icons::{Icon, IconName};
 use crate::ui::kit::sheet::Sheet;
-use crate::ui::shell::nav::Nav;
+use crate::ui::shell::nav::{use_back_layer, Nav};
 use crate::ui::shell::overlay::Overlay;
 
 /// Arguments pretty-printed when they parse as JSON, verbatim otherwise.
@@ -44,7 +44,10 @@ pub fn StepsSheet(
             .find(|view| view.msg.id == id)
             .cloned()
     });
-    let detail = use_signal(|| None::<String>);
+    let mut detail = use_signal(|| None::<String>);
+    // Android Back closes an open tool-call detail before the sheet.
+    let close_detail = use_callback(move |()| detail.set(None));
+    use_back_layer(detail().is_some(), close_detail);
     let on_close = move |_| overlay.set(Overlay::None);
     let Some(view) = found.map(|row| live_view(row, stream)) else {
         return rsx! {

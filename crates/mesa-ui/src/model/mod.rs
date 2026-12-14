@@ -34,7 +34,7 @@ mod selection;
 mod table;
 pub mod ui_draft;
 mod usage;
-pub use table::{parse_seat_value, seat_value};
+pub use table::{seat_value, table_status_settled};
 #[cfg(test)]
 use usage::compact_tokens;
 pub use usage::{usage_bucket_line, usage_footer_text};
@@ -144,6 +144,11 @@ impl StreamingMessage {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ActiveStreamState {
     pub by_id: HashMap<String, StreamingMessage>,
+    /// Live streamed text per table seat/Chair, keyed run⇢seat⇢round.
+    /// `TableRunUpdated` rows carry only settled seat content, so the live
+    /// cards render this until the seat persists its final answer. It lives
+    /// here (not on `AppModel`) so per-token deltas never re-render the app.
+    pub table_live: HashMap<String, String>,
 }
 
 impl ActiveStreamState {
@@ -171,6 +176,7 @@ impl ActiveStreamState {
 
     pub fn clear(&mut self) {
         self.by_id.clear();
+        self.table_live.clear();
     }
 }
 
@@ -326,10 +332,6 @@ pub struct AppModel {
     pub sectioned_runs: Vec<SectionedRunSummary>,
     /// Recent Table Mode runs for the current session.
     pub table_runs: Vec<TableRunSummary>,
-    /// Live streamed text per table seat/Chair, keyed run⇢seat⇢round.
-    /// `TableRunUpdated` rows carry only settled seat content, so the live
-    /// cards render this until the seat persists its final answer.
-    pub table_live: HashMap<String, String>,
     /// Whether the composer is in Table Mode (mutually exclusive with the
     /// persisted Orchestrator Mode switch; see [`AppModel::composer_mode`]).
     pub table_mode: bool,
