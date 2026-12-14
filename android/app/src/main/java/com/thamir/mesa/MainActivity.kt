@@ -62,6 +62,11 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // A picker result can arrive after the process was killed and the
+        // activity rebuilt: without the saved request id the staged file
+        // would be delivered to nobody.
+        pendingPickId = savedInstanceState?.getString(KEY_PENDING_PICK_ID)
+        pendingExportPath = savedInstanceState?.getString(KEY_PENDING_EXPORT_PATH)
         // Pin to portrait regardless of the system auto-rotate setting
         // (manifest also locks both activities): Pilot app-switches can
         // never rotate Mesa itself.
@@ -780,6 +785,12 @@ class MainActivity : ComponentActivity() {
         )
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        pendingPickId?.let { outState.putString(KEY_PENDING_PICK_ID, it) }
+        pendingExportPath?.let { outState.putString(KEY_PENDING_EXPORT_PATH, it) }
+    }
+
     override fun onStop() {
         // Pause frame sampling while backgrounded: the callback would
         // otherwise tick (and log) for hours with the app in the
@@ -817,6 +828,8 @@ class MainActivity : ComponentActivity() {
 
     companion object {
         private const val TAG = "MesaSpike"
+        private const val KEY_PENDING_PICK_ID = "mesa.pendingPickId"
+        private const val KEY_PENDING_EXPORT_PATH = "mesa.pendingExportPath"
         private const val MAX_PICKS = 10
         private const val CANVAS = 0xFFFBF9F4.toInt()
         private const val ASSET_HOST = "appassets.androidplatform.net"
