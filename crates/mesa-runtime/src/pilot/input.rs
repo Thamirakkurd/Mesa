@@ -66,8 +66,12 @@ pub const MAX_STROKE_POINTS: usize = 400;
 pub const MAX_TOTAL_POINTS: usize = 1_200;
 
 /// Error for a `draw_path` call without usable strokes.
-const STROKES_HINT: &str =
-    "draw_path requires strokes: [[[x,y],[x,y],...], ...] or points: [[x,y],...]";
+const STROKES_HINT: &str = "draw_path requires strokes: [[[x,y],...], {\"circle\":{\"cx\":..,\"cy\":..,\"r\":..}}, ...] or points: [[x,y],...]";
+
+/// Points sampled per full circle/ellipse when `steps` is not given.
+const SHAPE_STEPS: usize = 36;
+/// Points sampled per arc/bezier stroke when `steps` is not given.
+const CURVE_STEPS: usize = 24;
 
 /// Lines in a clipboard-write result that mean the write did not happen.
 const CLIPBOARD_FAIL: &str = "unknown|no shell command|error|exception|usage|not found";
@@ -218,9 +222,244 @@ fn parse_point(value: &Value) -> Option<(i32, i32)> {
     }
 }
 
-/// Parse `draw_path` arguments: `strokes` (list of point lists) or a single
-/// `points` list. Bounded by [`MAX_STROKES`], [`MAX_STROKE_POINTS`] and
-/// [`MAX_TOTAL_POINTS`].
+/// One named numeric field of a shape object, rounded to `i32`.
+fn shape_i32(shape: &Value, key: &str) -> Option<i32> {
+    shape
+        .get(key)
+        .and_then(Value::as_f64)
+        .filter(|number| number.is_finite())
+        .map(|number| number.round().clamp(-1.0e6, 1.0e6) as i32)
+}
+
+/// One named float field of a shape object.
+fn shape_f64(shape: &Value, key: &str, default: f64) -> f64 {
+    shape
+        .get(key)
+        .and_then(Value::as_f64)
+        .filter(|number| number.is_finite())
+        .unwrap_or(default)
+}
+
+/// Explicit `steps` of a shape object, clamped to `1..=MAX_STROKE_POINTS`.
+fn shape_steps(shape: &Value, default: usize) -> usize {
+    shape
+        .get("steps")
+        .and_then(Value::as_u64)
+        .map(|steps| (steps as usize).clamp(1, MAX_STROKE_POINTS))
+        .unwrap_or(default)
+}
+
+/// Axis-aligned ellipse through `steps` points, closed back onto its start.
+fn ellipse_points(cx: f64, cy: f64, rx: f64, ry: f64, steps: usize) -> Vec<(i32, i32)> {
+    let round = |x: f64, y: f64| {
+        (
+            x.round().clamp(-1.0e6, 1.0e6) as i32,
+            y.round().clamp(-1.0e6, 1.0e6) as i32,
+        )
+    };
+    let mut points = Vec::with_capacity(steps.min(MAX_STROKE_POINTS) + 1);
+    for index in 0..=steps {
+        let angle = std::f64::consts::TAU * index as f64 / steps.max(1) as f64;
+        points.push(round(cx + rx * angle.cos(), cy + ry * angle.sin()));
+    }
+    points
+}
+
+/// Arc of a circle from `start` to `end` degrees (inclusive).
+fn arc_points(
+    cx: f64,
+    cy: f64,
+    r: f64,
+    start: f64,
+    end: f64,
+    steps: usize,
+) -> Vec<(i32, i32)> {
+    let mut points = Vec::with_capacity(steps.min(MAX_STROKE_POINTS) + 1);
+    for index in 0..=steps {
+        let t = index as f64 / steps.max(1) as f64;
+        let angle = (start + (end - start) * t).to_radians();
+        points.push((
+            (cx + r * angle.cos()).round().clamp(-1.0e6, 1.0e6) as i32,
+            (cy + r * angle.sin()).round().clamp(-1.0e6, 1.0e6) as i32,
+        ));
+    }
+    points
+}
+
+/// Closed rectangle outline: four corners plus the starting corner.
+fn rect_points(x: i32, y: i32, w: i32, h: i32) -> Vec<(i32, i32)> {
+    vec![(x, y), (x + w, y), (x + w, y + h), (x, y + h), (x, y)]
+}
+
+/// Bezier curve through `controls` sampled at `steps` intervals
+/// (2 controls = straight line, 3 = quadratic, 4 = cubic, …).
+fn bezier_points(controls: &[(f64, f64)], steps: usize) -> Vec<(i32, i32)> {
+    let order = controls.len().saturating_sub(1);
+    let mut points = Vec::with_capacity(steps.min(MAX_STROKE_POINTS) + 1);
+    for index in 0..=steps {
+        let t = index as f64 / steps.max(1) as f64;
+        let (mut x, mut y) = (0.0, 0.0);
+        for (k, (px, py)) in controls.iter().enumerate() {
+            // Binomial coefficient order-choose-k for the Bernstein basis.
+            let mut coefficient = 1.0f64;
+            for j in 0..k {
+                coefficient *= (order - j) as f64 / (j + 1) as f64;
+            }
+            let weight = coefficient * (1.0 - t).powi((order - k) as i32) * t.powi(k as i32);
+            x += weight * px;
+            y += weight * py;
+        }
+        points.push((
+            x.round().clamp(-1.0e6, 1.0e6) as i32,
+            y.round().clamp(-1.0e6, 1.0e6) as i32,
+        ));
+    }
+    points
+}
+
+/// Sample one named shape object (`circle`, `ellipse`, `arc`, `rect`,
+/// `line`, `bezier`, `polyline`) into a point list.
+fn parse_shape(name: &str, shape: &Value) -> Result<Vec<(i32, i32)>, String> {
+    let missing = |key: &str| format!("shape {name} needs a numeric `{key}`");
+    let points = match name {
+        "circle" => {
+            let cx = shape_i32(shape, "cx").ok_or_else(|| missing("cx"))?;
+            let cy = shape_i32(shape, "cy").ok_or_else(|| missing("cy"))?;
+            let r = shape_i32(shape, "r")
+                .filter(|r| *r > 0)
+                .ok_or_else(|| missing("r"))?;
+            ellipse_points(
+                f64::from(cx),
+                f64::from(cy),
+                f64::from(r),
+                f64::from(r),
+                shape_steps(shape, SHAPE_STEPS),
+            )
+        }
+        "ellipse" => {
+            let cx = shape_i32(shape, "cx").ok_or_else(|| missing("cx"))?;
+            let cy = shape_i32(shape, "cy").ok_or_else(|| missing("cy"))?;
+            let rx = shape_i32(shape, "rx")
+                .filter(|r| *r > 0)
+                .ok_or_else(|| missing("rx"))?;
+            let ry = shape_i32(shape, "ry")
+                .filter(|r| *r > 0)
+                .ok_or_else(|| missing("ry"))?;
+            ellipse_points(
+                f64::from(cx),
+                f64::from(cy),
+                f64::from(rx),
+                f64::from(ry),
+                shape_steps(shape, SHAPE_STEPS),
+            )
+        }
+        "arc" => {
+            let cx = shape_i32(shape, "cx").ok_or_else(|| missing("cx"))?;
+            let cy = shape_i32(shape, "cy").ok_or_else(|| missing("cy"))?;
+            let r = shape_i32(shape, "r")
+                .filter(|r| *r > 0)
+                .ok_or_else(|| missing("r"))?;
+            let start = shape_f64(shape, "start", 0.0);
+            let end = shape_f64(shape, "end", 90.0);
+            arc_points(
+                f64::from(cx),
+                f64::from(cy),
+                f64::from(r),
+                start,
+                end,
+                shape_steps(shape, CURVE_STEPS),
+            )
+        }
+        "rect" => {
+            let x = shape_i32(shape, "x").ok_or_else(|| missing("x"))?;
+            let y = shape_i32(shape, "y").ok_or_else(|| missing("y"))?;
+            let w = shape_i32(shape, "w").ok_or_else(|| missing("w"))?;
+            let h = shape_i32(shape, "h").ok_or_else(|| missing("h"))?;
+            if w <= 0 || h <= 0 {
+                return Err("shape rect needs positive `w` and `h`".to_owned());
+            }
+            rect_points(x, y, w, h)
+        }
+        "line" => {
+            let x1 = shape_i32(shape, "x1").ok_or_else(|| missing("x1"))?;
+            let y1 = shape_i32(shape, "y1").ok_or_else(|| missing("y1"))?;
+            let x2 = shape_i32(shape, "x2").ok_or_else(|| missing("x2"))?;
+            let y2 = shape_i32(shape, "y2").ok_or_else(|| missing("y2"))?;
+            vec![(x1, y1), (x2, y2)]
+        }
+        "polyline" => shape
+            .get("points")
+            .or_else(|| shape.get("stroke"))
+            .and_then(Value::as_array)
+            .ok_or_else(|| "shape polyline needs a `points` list".to_owned())?
+            .iter()
+            .map(parse_point)
+            .collect::<Option<Vec<_>>>()
+            .filter(|points| !points.is_empty())
+            .ok_or_else(|| "shape polyline points must be [x,y] pairs".to_owned())?,
+        "bezier" => {
+            let raw = shape
+                .as_array()
+                .or_else(|| shape.get("points").and_then(Value::as_array))
+                .or_else(|| shape.get("controls").and_then(Value::as_array))
+                .ok_or_else(|| "shape bezier needs a list of control points".to_owned())?;
+            let controls: Vec<(f64, f64)> = raw
+                .iter()
+                .map(|point| {
+                    let parsed = parse_point(point)?;
+                    Some((f64::from(parsed.0), f64::from(parsed.1)))
+                })
+                .collect::<Option<Vec<_>>>()
+                .filter(|controls| controls.len() >= 2)
+                .ok_or_else(|| "shape bezier needs at least 2 [x,y] control points".to_owned())?;
+            let steps = shape_steps(shape, CURVE_STEPS.max(controls.len() * 8));
+            bezier_points(&controls, steps)
+        }
+        other => return Err(format!("unknown shape {other}")),
+    };
+    if points.is_empty() {
+        return Err(format!("shape {name} produced no points"));
+    }
+    Ok(points)
+}
+
+/// Parse one `strokes` entry: a list of `[x,y]` points, or a single-key
+/// shape object (`{"circle":{"cx":..,"cy":..,"r":..}}`, `ellipse`, `arc`,
+/// `rect`, `line`, `polyline`, `bezier`).
+fn parse_stroke_entry(stroke: &Value, index: usize) -> Result<Vec<(i32, i32)>, String> {
+    if let Some(points) = stroke.as_array() {
+        if points.is_empty() {
+            return Err(format!("stroke {} has no points", index + 1));
+        }
+        if points.len() > MAX_STROKE_POINTS {
+            return Err(format!(
+                "stroke {} has {} points; at most {MAX_STROKE_POINTS} per stroke",
+                index + 1,
+                points.len()
+            ));
+        }
+        return points
+            .iter()
+            .map(parse_point)
+            .collect::<Option<Vec<_>>>()
+            .ok_or_else(|| format!("stroke {} has a point that is not [x,y]", index + 1));
+    }
+    if let Some(object) = stroke.as_object() {
+        let mut entries = object.iter();
+        if let (Some((name, shape)), None) = (entries.next(), entries.next()) {
+            return parse_shape(name, shape).map_err(|err| format!("stroke {}: {err}", index + 1));
+        }
+    }
+    Err(format!(
+        "stroke {} must be a list of [x,y] points or a shape object such as \
+         {{\"circle\":{{\"cx\":1,\"cy\":2,\"r\":3}}}}",
+        index + 1
+    ))
+}
+
+/// Parse `draw_path` arguments: `strokes` (list of point lists or shape
+/// objects) or a single `points` list. Bounded by [`MAX_STROKES`],
+/// [`MAX_STROKE_POINTS`] and [`MAX_TOTAL_POINTS`].
 pub fn parse_strokes(args: &Value) -> Result<Vec<Vec<(i32, i32)>>, String> {
     let strokes = args.get("strokes").and_then(Value::as_array);
     let points = args.get("points").filter(|value| value.is_array());
@@ -235,18 +474,10 @@ pub fn parse_strokes(args: &Value) -> Result<Vec<Vec<(i32, i32)>>, String> {
     if raw.len() > MAX_STROKES {
         return Err(format!("draw_path accepts at most {MAX_STROKES} strokes"));
     }
-    let mut strokes: Vec<Vec<(i32, i32)>> = Vec::with_capacity(raw.len());
+    let mut parsed_strokes: Vec<Vec<(i32, i32)>> = Vec::with_capacity(raw.len());
     let mut total = 0usize;
     for (index, stroke) in raw.into_iter().enumerate() {
-        let Some(points) = stroke.as_array() else {
-            return Err(format!(
-                "stroke {} must be a list of [x,y] points",
-                index + 1
-            ));
-        };
-        if points.is_empty() {
-            return Err(format!("stroke {} has no points", index + 1));
-        }
+        let points = parse_stroke_entry(stroke, index)?;
         if points.len() > MAX_STROKE_POINTS {
             return Err(format!(
                 "stroke {} has {} points; at most {MAX_STROKE_POINTS} per stroke",
@@ -254,20 +485,15 @@ pub fn parse_strokes(args: &Value) -> Result<Vec<Vec<(i32, i32)>>, String> {
                 points.len()
             ));
         }
-        let parsed = points
-            .iter()
-            .map(parse_point)
-            .collect::<Option<Vec<_>>>()
-            .ok_or_else(|| format!("stroke {} has a point that is not [x,y]", index + 1))?;
-        total += parsed.len();
-        strokes.push(parsed);
+        total += points.len();
+        parsed_strokes.push(points);
     }
     if total > MAX_TOTAL_POINTS {
         return Err(format!(
             "draw_path has {total} points; at most {MAX_TOTAL_POINTS} per call"
         ));
     }
-    Ok(strokes)
+    Ok(parsed_strokes)
 }
 
 /// One continuous finger stroke: `motionevent DOWN`, `MOVE` per point and
@@ -608,6 +834,88 @@ mod tests {
         assert!(parse_strokes(&json!({"strokes": [[["a", 1]]]})).is_err());
         let too_long: Vec<[i32; 2]> = (0..=MAX_STROKE_POINTS as i32).map(|i| [i, i]).collect();
         assert!(parse_strokes(&json!({ "points": too_long })).is_err());
+    }
+
+    #[test]
+    fn shape_strokes_sample_points_the_model_does_not_have_to_write() {
+        // A circle is a closed loop: steps + 1 points, first == last.
+        let circle = parse_strokes(&json!({
+            "strokes": [{"circle": {"cx": 100, "cy": 100, "r": 50, "steps": 4}}]
+        }))
+        .expect("circle");
+        assert_eq!(
+            circle,
+            vec![vec![(150, 100), (100, 150), (50, 100), (100, 50), (150, 100)]]
+        );
+
+        // Ellipse honours rx / ry separately.
+        let ellipse = parse_strokes(&json!({
+            "strokes": [{"ellipse": {"cx": 0, "cy": 0, "rx": 10, "ry": 20, "steps": 4}}]
+        }))
+        .expect("ellipse");
+        assert_eq!(
+            ellipse,
+            vec![vec![(10, 0), (0, 20), (-10, 0), (0, -20), (10, 0)]]
+        );
+
+        // Rect closes back on its start corner.
+        let rect = parse_strokes(&json!({
+            "strokes": [{"rect": {"x": 10, "y": 20, "w": 30, "h": 40}}]
+        }))
+        .expect("rect");
+        assert_eq!(rect, vec![vec![(10, 20), (40, 20), (40, 60), (10, 60), (10, 20)]]);
+
+        // Line and polyline pass raw coordinates through.
+        assert_eq!(
+            parse_strokes(&json!({"strokes": [{"line": {"x1": 1, "y1": 2, "x2": 3, "y2": 4}}]})),
+            Ok(vec![vec![(1, 2), (3, 4)]])
+        );
+        assert_eq!(
+            parse_strokes(&json!({
+                "strokes": [{"polyline": {"points": [[1, 2], [3, 4], [5, 6]]}}]
+            })),
+            Ok(vec![vec![(1, 2), (3, 4), (5, 6)]])
+        );
+
+        // Arc from 0 to 180 degrees samples the right half circle.
+        let arc = parse_strokes(&json!({
+            "strokes": [{"arc": {"cx": 0, "cy": 0, "r": 10, "start": 0, "end": 180, "steps": 2}}]
+        }))
+        .expect("arc");
+        assert_eq!(arc, vec![vec![(10, 0), (0, 10), (-10, 0)]]);
+
+        // Bezier starts at the first control point and ends at the last.
+        let bezier = parse_strokes(&json!({
+            "strokes": [{"bezier": {"points": [[0, 0], [50, 100], [100, 0]], "steps": 4}}]
+        }))
+        .expect("bezier");
+        assert_eq!(bezier[0].first(), Some(&(0, 0)));
+        assert_eq!(bezier[0].last(), Some(&(100, 0)));
+        assert_eq!(bezier[0].len(), 5);
+        // Midpoint of the quadratic at t=0.5 is (50, 50).
+        assert_eq!(bezier[0][2], (50, 50));
+
+        // Mixed shapes and point lists in one call.
+        let mixed = parse_strokes(&json!({
+            "strokes": [
+                [[1, 2], [3, 4]],
+                {"line": {"x1": 5, "y1": 6, "x2": 7, "y2": 8}}
+            ]
+        }))
+        .expect("mixed");
+        assert_eq!(mixed.len(), 2);
+
+        // Bad shapes are rejected with actionable errors.
+        assert!(parse_strokes(&json!({"strokes": [{"circle": {"cx": 1, "cy": 2}}]})).is_err());
+        assert!(parse_strokes(&json!({"strokes": [{"circle": {"cx": 1, "cy": 2, "r": 0}}]})).is_err());
+        assert!(parse_strokes(&json!({"strokes": [{"rect": {"x": 0, "y": 0, "w": 0, "h": 5}}]})).is_err());
+        assert!(parse_strokes(&json!({"strokes": [{"nope": {"cx": 1}}]})).is_err());
+        assert!(parse_strokes(&json!({"strokes": [{"circle": {"cx": 1, "cy": 2, "r": 3}, "rect": {}}]})).is_err());
+        // A shape cannot blow past the per-stroke point cap.
+        assert!(parse_strokes(&json!({
+            "strokes": [{"circle": {"cx": 1, "cy": 2, "r": 3, "steps": 2000}}]
+        }))
+        .is_err());
     }
 
     #[test]

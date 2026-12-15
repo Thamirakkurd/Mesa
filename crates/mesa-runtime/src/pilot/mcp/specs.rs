@@ -64,15 +64,16 @@ pub(super) fn app_tool_specs() -> Vec<ToolSpec> {
         ),
         tool(
             "launch_app",
-            "Launch an app by package (optionally a specific activity) on an optional display.",
-            json!({
+            "Launch an app by package (optionally a specific activity) on an optional display. \
+             Optional snapshot_after / screenshot_after / verify_after verify once it settles.",
+            with_screenshot_after(json!({
                 "package": {"type": "string", "description": "Android package name."},
                 "activity": {
                     "type": "string",
                     "description": "Optional activity; .MainActivity and full components are accepted.",
                 },
                 "display_id": display_id_property(),
-            }),
+            })),
             &["package"],
         ),
         tool(
@@ -239,12 +240,35 @@ fn with_screenshot_after(mut properties: Value) -> Value {
     properties["screenshot_after"] = json!({
         "type": "boolean",
         "description": "Wait settle_ms after the action, then return a screenshot \
-                        (saves a separate screenshot call).",
+                        (honours max_width / quality / grid; saves a separate \
+                        screenshot call).",
     });
     properties["snapshot_after"] = json!({
         "type": "boolean",
         "description": "Wait settle_ms after the action, then return a fresh ui_snapshot \
                         (new refs; saves a separate ui_snapshot call).",
+    });
+    properties["verify_after"] = json!({
+        "type": "string",
+        "enum": ["diff"],
+        "description": "\"diff\": compare a small before/after capture and report the \
+                        percentage the screen changed as text (no image attached).",
+    });
+    properties["max_width"] = json!({
+        "type": "integer",
+        "minimum": 240,
+        "maximum": 1440,
+        "description": "Downscale width for the screenshot_after image (default 720).",
+    });
+    properties["quality"] = json!({
+        "type": "integer",
+        "minimum": 40,
+        "maximum": 90,
+        "description": "JPEG quality for the screenshot_after image (default 72, clamped).",
+    });
+    properties["grid"] = json!({
+        "type": "boolean",
+        "description": "Overlay a device-pixel coordinate grid on the screenshot_after image.",
     });
     properties["settle_ms"] = json!({
         "type": "integer",
@@ -383,19 +407,25 @@ pub(super) fn input_tool_specs() -> Vec<ToolSpec> {
             "Draw continuous finger strokes through many points (curves, signatures, \
              canvas drawing): each stroke is one touch (DOWN, MOVE per point, UP) via \
              `input motionevent` (Android 11+). Up to 20 strokes, 400 points each; \
-             10-40 points per curve is plenty, and each point takes ~0.1-0.3 s.",
+             10-40 points per curve is plenty, and each point takes ~0.1-0.3 s. \
+             A stroke may also be a shape object the server samples into points: \
+             {\"circle\":{\"cx\":..,\"cy\":..,\"r\":..}}, \
+             {\"ellipse\":{\"cx\":..,\"cy\":..,\"rx\":..,\"ry\":..}}, \
+             {\"arc\":{\"cx\":..,\"cy\":..,\"r\":..,\"start\":0,\"end\":90}}, \
+             {\"rect\":{\"x\":..,\"y\":..,\"w\":..,\"h\":..}}, \
+             {\"line\":{\"x1\":..,\"y1\":..,\"x2\":..,\"y2\":..}}, \
+             {\"polyline\":{\"points\":[[x,y],...]}} or \
+             {\"bezier\":{\"points\":[[x,y],[x,y],[x,y]]}} (optional \"steps\").",
             with_screenshot_after(json!({
                 "strokes": {
                     "type": "array",
-                    "description": "List of strokes; each stroke is a list of [x, y] points.",
+                    "description": "List of strokes; each stroke is a list of [x, y] points \
+                                    or one shape object (circle, ellipse, arc, rect, line, \
+                                    polyline, bezier).",
                     "items": {
-                        "type": "array",
-                        "items": {
-                            "type": "array",
-                            "items": {"type": "number"},
-                            "minItems": 2,
-                            "maxItems": 2,
-                        },
+                        "type": ["array", "object"],
+                        "description": "One stroke: [[x, y], ...] or \
+                                        {\"circle\":{\"cx\":..,\"cy\":..,\"r\":..}} etc.",
                     },
                 },
                 "points": {

@@ -33,6 +33,23 @@ pub(super) fn invalid_request(id: Value) -> Value {
     error_response(id, INVALID_REQUEST, "Invalid Request")
 }
 
+/// Settle delay before `launch_app`'s optional after-verify capture: a cold
+/// launch needs a moment to draw its first frame.
+const LAUNCH_SETTLE_MS: u32 = 1_500;
+
+/// One-line before/after verdict for `verify_after: "diff"`.
+fn screen_diff_verdict(before: &[u8], after: &[u8]) -> String {
+    if before.is_empty() || after.is_empty() || before.len() != after.len() {
+        return "screen diff unavailable".to_owned();
+    }
+    let mean = burst::mean_abs_diff(before, after);
+    if mean < burst::DEFAULT_DEDUP_THRESHOLD {
+        "screen changed 0% (nothing visibly changed; the action had no effect)".to_owned()
+    } else {
+        format!("screen changed ({mean:.1} of 255 average pixel difference)")
+    }
+}
+
 /// Required signed integer argument.
 pub(super) fn required_i32(args: &Value, key: &str) -> Result<i32, String> {
     optional_i32(args, key).ok_or_else(|| format!("missing required integer argument: {key}"))
@@ -226,10 +243,28 @@ impl PilotServer {
                 if let Err(err) = self.service.warm_up().await {
                     log::warn!("mesa-pilot warm-up before launch_app failed: {err}");
                 }
+                // Optional after-verify (snapshot/screenshot/diff) happens with
+                // the pill hidden, exactly like a standalone capture; a cold
+                // launch needs longer to draw its first frame.
+                let after_verify = optional_bool(args, "screenshot_after").unwrap_or(false)
+                    || optional_bool(args, "snapshot_after").unwrap_or(false)
+                    || optional_str(args, "verify_after").as_deref() == Some("diff");
+                let guard = if after_verify {
+                    let guard = self.service.capture_guard();
+                    self.service.begin_capture().await;
+                    Some(guard)
+                } else {
+                    None
+                };
                 // Preserve the user's pre-Pilot rotation lock: snapshot
                 // now (while still foregrounded), restore on return.
                 self.service.capture_rotation().await;
-                self.command_text(call, Ok(command)).await?
+                let text = self.command_text(call, Ok(command)).await?;
+                let outcome = self
+                    .finish_after(text, args, call, LAUNCH_SETTLE_MS, None)
+                    .await;
+                drop(guard);
+                return outcome;
             }
             "force_stop" => {
                 let command = required_str(args, "package")
@@ -741,20 +776,33 @@ impl PilotServer {
         call: &PilotCall,
     ) -> Result<ToolOutcome, String> {
         let shot_after = optional_bool(args, "screenshot_after").unwrap_or(false);
+        let verify_diff = optional_str(args, "verify_after").as_deref() == Some("diff");
         // Positional input must never land on the overlay pill (its Stop /
         // Mesa buttons sit over app toolbars): hide it for the injection and
         // restore it on drop, exactly like a capture. A follow-up screenshot
-        // needs it hidden as well.
-        let _guard = if name == "press_key" && !shot_after {
+        // or diff capture needs it hidden as well.
+        let _guard = if name == "press_key" && !shot_after && !verify_diff {
             None
         } else {
             let guard = self.service.capture_guard();
             self.service.begin_capture().await;
             Some(guard)
         };
+        let display_id = optional_u32(args, "display_id");
+        let before = if verify_diff {
+            Some(vision::capture_thumbnail(&self.service, call, display_id).await?)
+        } else {
+            None
+        };
         let lines = self.run_input_action(name, args, call).await?;
-        self.finish_after(lines.join("\n"), args, call, DEFAULT_SETTLE_MS)
-            .await
+        self.finish_after(
+            lines.join("\n"),
+            args,
+            call,
+            DEFAULT_SETTLE_MS,
+            before.as_deref(),
+        )
+        .await
     }
 
     /// Run one input action's command sequence, stopping at the first
@@ -848,17 +896,22 @@ impl PilotServer {
         Ok(resolved)
     }
 
-    /// Optional settle + `snapshot_after` text + `screenshot_after` image.
+    /// Optional settle + `verify_after: "diff"` text + `snapshot_after`
+    /// text + `screenshot_after` image (honouring `max_width`, `quality`
+    /// and `grid`). `before_diff` is the pre-action thumbnail for
+    /// `verify_after: "diff"`.
     async fn finish_after(
         &self,
         text: String,
         args: &Value,
         call: &PilotCall,
         default_settle_ms: u32,
+        before_diff: Option<&[u8]>,
     ) -> Result<ToolOutcome, String> {
         let shot_after = optional_bool(args, "screenshot_after").unwrap_or(false);
         let snapshot_after = optional_bool(args, "snapshot_after").unwrap_or(false);
-        if !shot_after && !snapshot_after {
+        let verify_diff = optional_str(args, "verify_after").as_deref() == Some("diff");
+        if !shot_after && !snapshot_after && !verify_diff {
             return Ok(ToolOutcome::text(text));
         }
         let settle_ms = optional_u32(args, "settle_ms")
@@ -870,6 +923,16 @@ impl PilotServer {
             _ = tokio::time::sleep(Duration::from_millis(u64::from(settle_ms))) => {}
         }
         let mut text = text;
+        let display_id = optional_u32(args, "display_id");
+        if verify_diff {
+            match before_diff {
+                Some(before) => {
+                    let after = vision::capture_thumbnail(&self.service, call, display_id).await?;
+                    text = format!("{text}\n{}", screen_diff_verdict(before, &after));
+                }
+                None => text = format!("{text}\nverify_after diff has no before capture"),
+            }
+        }
         if snapshot_after {
             let snapshot = self.snapshot_text(call).await?;
             text = format!("{text}\nUI after {settle_ms} ms: {snapshot}");
@@ -877,9 +940,17 @@ impl PilotServer {
         if !shot_after {
             return Ok(ToolOutcome::text(text));
         }
-        let display_id = optional_u32(args, "display_id");
-        let width = Some(vision::screenshot_width(None, false));
-        let capture = vision::capture_screenshot(&self.service, call, display_id, width, None);
+        let width = optional_u32(args, "max_width");
+        let quality = optional_u32(args, "quality").map(|quality| quality.clamp(40, 90) as u8);
+        let grid = optional_bool(args, "grid").unwrap_or(false);
+        let capture = vision::capture_screenshot_opts(
+            &self.service,
+            call,
+            display_id,
+            width,
+            quality,
+            grid,
+        );
         let shot = capture.await?;
         self.service.remember_screen_geometry(shot.geometry());
         let text = format!("{text}\nafter {settle_ms} ms: {}", shot.describe());
@@ -897,6 +968,12 @@ impl PilotServer {
         let total = parsed.len();
         let _guard = self.service.capture_guard();
         self.service.begin_capture().await;
+        let display_id = optional_u32(args, "display_id");
+        let before = if optional_str(args, "verify_after").as_deref() == Some("diff") {
+            Some(vision::capture_thumbnail(&self.service, call, display_id).await?)
+        } else {
+            None
+        };
         let mut lines: Vec<String> = Vec::new();
         for (index, action) in parsed.iter().enumerate() {
             let step = index + 1;
@@ -936,7 +1013,8 @@ impl PilotServer {
             }
         }
         let text = format!("ran {total} action(s)\n{}", lines.join("\n"));
-        self.finish_after(text, args, call, DEFAULT_SETTLE_MS).await
+        self.finish_after(text, args, call, DEFAULT_SETTLE_MS, before.as_deref())
+            .await
     }
 
     /// `wait_for_stable`: poll small screen thumbnails until two in a row
@@ -969,7 +1047,7 @@ impl PilotServer {
                     "screen still changing after {timeout_sec}s ({captures} captures{diff}); \
                      inspect with screenshot or capture_burst"
                 );
-                return self.finish_after(text, args, call, 0).await;
+                return self.finish_after(text, args, call, 0, None).await;
             }
             tokio::select! {
                 biased;
@@ -984,7 +1062,7 @@ impl PilotServer {
                     "screen stable after {} ms ({captures} captures, diff {diff:.1})",
                     elapsed_ms(started)
                 );
-                return self.finish_after(text, args, call, 0).await;
+                return self.finish_after(text, args, call, 0, None).await;
             }
             last_diff = Some(diff);
             previous = current;

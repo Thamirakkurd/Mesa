@@ -1165,3 +1165,70 @@ async fn tap_by_text_reads_the_ui_and_snapshot_after_returns_fresh_refs() {
     assert_eq!(missing["result"]["isError"], true);
     assert!(result_text(&missing).contains("no on-screen element matches text 'Nowhere'"));
 }
+
+#[tokio::test]
+async fn launch_app_can_verify_the_opened_screen_in_the_same_turn() {
+    let (_dir, _service, server, runner) = server();
+
+    // Without after-verify, launching costs exactly the launch command: no
+    // snapshot dump the caller has to pay a second turn for.
+    let plain = call_tool(&server, "launch_app", json!({"package": "com.example.app"})).await;
+    assert_eq!(plain["result"]["isError"], false, "{plain}");
+    let calls = runner.calls();
+    assert!(
+        calls.iter().any(|call| call.contains("com.example.app")),
+        "{calls:?}"
+    );
+    assert!(
+        !calls.iter().any(|call| call.contains("uiautomator dump")),
+        "a plain launch_app must not dump the UI: {calls:?}"
+    );
+
+    // snapshot_after folds the post-launch hierarchy into the same result.
+    let verified = call_tool(
+        &server,
+        "launch_app",
+        json!({"package": "com.example.app", "snapshot_after": true, "settle_ms": 0}),
+    )
+    .await;
+    assert_eq!(verified["result"]["isError"], false, "{verified}");
+    let text = result_text(&verified);
+    assert!(text.contains("UI after 0 ms:"), "{text}");
+    assert!(text.contains("Go"), "{text}");
+}
+
+#[tokio::test]
+async fn after_verify_options_are_advertised_on_launch_app_and_draw_path() {
+    let (_dir, _service, server, _runner) = server();
+    let listed = response(&server, r#"{"jsonrpc":"2.0","id":9,"method":"tools/list"}"#).await;
+    let tools = listed["result"]["tools"].as_array().expect("tools");
+    let properties = |name: &str| {
+        tools
+            .iter()
+            .find(|tool| tool["name"] == name)
+            .unwrap_or_else(|| panic!("{name} listed"))["inputSchema"]["properties"]
+            .clone()
+    };
+
+    let launch = properties("launch_app");
+    for key in [
+        "snapshot_after",
+        "screenshot_after",
+        "verify_after",
+        "max_width",
+        "quality",
+        "grid",
+        "settle_ms",
+    ] {
+        assert!(launch.get(key).is_some(), "launch_app lacks {key}");
+    }
+    assert_eq!(launch["verify_after"]["enum"], json!(["diff"]));
+
+    // draw_path accepts shape objects as well as raw point lists.
+    let draw = properties("draw_path");
+    assert_eq!(draw["strokes"]["items"]["type"], json!(["array", "object"]));
+    let description = draw["strokes"]["items"]["description"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(description.contains("circle"), "{description}");
+}

@@ -42,8 +42,10 @@ pub const PILOT_CONTRACT: &str = "Mesa environment contract:\n\
     fps=4/layout=individual (motion), watch_logs; return_to_mesa() when done. \
     Never launch players for video — Mesa extracts keyframes.\n\
     4. Prefer tap(ref_id or text); screenshot x/y need from_screenshot=true or \
-    grid=true. Batch steps with run_actions, curves via draw_path; verify via \
-    snapshot_after/screenshot_after; wait_for_stable after animations. Close \
+    grid=true. Batch steps with run_actions, curves via draw_path (shape \
+    objects like {\"circle\":{\"cx\":..,\"cy\":..,\"r\":..}} avoid typing points); \
+    verify via snapshot_after/screenshot_after (and verify_after=\"diff\" for a \
+    text-only did-it-change check); wait_for_stable after animations. Close \
     popovers with press_key BACK, not by tapping content.";
 
 /// How often `ci_trigger_or_watch` polls the runs list.

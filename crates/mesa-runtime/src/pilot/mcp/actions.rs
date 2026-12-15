@@ -25,7 +25,12 @@ const ACTION_TOOLS: [&str; 6] = [
 ];
 
 /// Per-action keys that only make sense once, at batch level.
-const BATCH_ONLY_KEYS: [&str; 3] = ["screenshot_after", "snapshot_after", "settle_ms"];
+const BATCH_ONLY_KEYS: [&str; 4] = [
+    "screenshot_after",
+    "snapshot_after",
+    "settle_ms",
+    "verify_after",
+];
 
 /// One parsed batch step.
 #[derive(Debug, Clone, PartialEq, Eq)]
