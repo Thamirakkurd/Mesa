@@ -783,7 +783,10 @@ fn burst_progress(
         "Pilot: {}fps burst ({current}/{total})",
         super::status::format_fps(clamp_fps(params.fps))
     );
-    service.emit_call_status(call, super::PilotStatusUpdate::progress(step, current, total));
+    service.emit_call_status(
+        call,
+        super::PilotStatusUpdate::progress(step, current, total),
+    );
 }
 
 /// Capture one burst and shape it for the MCP tool result.
@@ -828,7 +831,13 @@ async fn capture_burst_run(
     {
         Ok(frames) => {
             let total = frame_timestamps(params.fps, params.duration_sec).len() as u32;
-            burst_progress(service, call, params, (frames.len() as u32).min(total), total);
+            burst_progress(
+                service,
+                call,
+                params,
+                (frames.len() as u32).min(total),
+                total,
+            );
             frames
         }
         Err(err) => {

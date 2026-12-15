@@ -18,7 +18,10 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    apps, bridge::start_pilot_bridge, input, mcp::PilotServer,
+    apps,
+    bridge::start_pilot_bridge,
+    input,
+    mcp::PilotServer,
     rish::{self, RishFuture, RishOutput, RishRunner, DEFAULT_APP_ID},
     stop::{BRIDGE_BLOCKED, STOPPED_BY_USER},
     CallScope, HostRequestSink, PilotOwner, PilotService, PilotStatusUpdate, StatusSink,
@@ -322,7 +325,10 @@ async fn stop_during_a_batch_wait_never_sends_the_remaining_actions() {
     let result = join(batch).await;
     assert!(is_error(&result));
     assert!(text(&result).contains("stopped"), "{result}");
-    assert!(started.elapsed() < Duration::from_millis(1800), "wait cut short");
+    assert!(
+        started.elapsed() < Duration::from_millis(1800),
+        "wait cut short"
+    );
     assert_eq!(rig.runner.commands(), vec![key_command("BACK")]);
 }
 
@@ -354,7 +360,9 @@ async fn a_new_request_works_after_stop_and_an_idle_request_is_untouched() {
     let (stopped_owner, stopped_token) = owner("msg-1", 1);
     let (idle_owner, idle_token) = owner("msg-idle", 1);
     let stopped_server = request_server(&rig.service, &stopped_owner);
-    assert!(!is_error(&call(&stopped_server, "press_key", key("BACK")).await));
+    assert!(!is_error(
+        &call(&stopped_server, "press_key", key("BACK")).await
+    ));
     assert!(rig.service.user_stop());
     assert!(stopped_token.is_cancelled());
     assert!(
@@ -363,15 +371,23 @@ async fn a_new_request_works_after_stop_and_an_idle_request_is_untouched() {
     );
 
     let idle_server = request_server(&rig.service, &idle_owner);
-    assert!(!is_error(&call(&idle_server, "press_key", key("HOME")).await));
+    assert!(!is_error(
+        &call(&idle_server, "press_key", key("HOME")).await
+    ));
 
     // A fresh user-authorized run (new generation) is a new request.
     let (fresh_owner, _fresh_token) = owner("msg-2", 2);
     let fresh_server = request_server(&rig.service, &fresh_owner);
-    assert!(!is_error(&call(&fresh_server, "press_key", key("MENU")).await));
+    assert!(!is_error(
+        &call(&fresh_server, "press_key", key("MENU")).await
+    ));
     assert_eq!(
         rig.runner.commands(),
-        vec![key_command("BACK"), key_command("HOME"), key_command("MENU")]
+        vec![
+            key_command("BACK"),
+            key_command("HOME"),
+            key_command("MENU")
+        ]
     );
 }
 
@@ -412,7 +428,10 @@ async fn repeated_stop_is_harmless() {
     assert!(rig.service.user_stop(), "still pending finalization");
     assert!(token.is_cancelled());
     assert!(rig.service.release_owner("msg-1", 1));
-    assert!(!rig.service.user_stop(), "finished requests are not re-stopped");
+    assert!(
+        !rig.service.user_stop(),
+        "finished requests are not re-stopped"
+    );
     assert_eq!(rig.runner.commands(), vec![key_command("BACK")]);
 }
 
@@ -516,8 +535,8 @@ async fn bridge_stop_without_bridge_use_blocks_nothing() {
 async fn bridge_stop_clears_the_untagged_return_record_but_not_other_owners() {
     let rig = rig();
     rig.service.mark_left_mesa_for(Some("other-turn"));
-    let server = PilotServer::new(Arc::clone(&rig.service))
-        .with_bridge_lease(rig.service.bridge_lease());
+    let server =
+        PilotServer::new(Arc::clone(&rig.service)).with_bridge_lease(rig.service.bridge_lease());
     let launch = call(&server, "launch_app", json!({"package": "com.example.app"})).await;
     assert!(!is_error(&launch), "{launch}");
     assert!(rig.service.pilot_left_mesa_for(None));
@@ -561,7 +580,10 @@ async fn cleanup_still_runs_for_a_stopped_call() {
     assert!(!is_error(&call(&server, "press_key", key("BACK")).await));
     assert!(rig.service.user_stop());
     rig.service
-        .run_cleanup("rm -f /data/local/tmp/mesa_pilot_x.mp4", Duration::from_secs(5))
+        .run_cleanup(
+            "rm -f /data/local/tmp/mesa_pilot_x.mp4",
+            Duration::from_secs(5),
+        )
         .await;
     assert_eq!(
         rig.runner.commands(),

@@ -991,8 +991,13 @@ impl Session {
         // Complete, Error and Cancelled all land here: when the turn left
         // Mesa for another app, bring the user back before the next
         // queued turn starts in the foreground.
-        self.auto_return_pilot(Some(message_id), pilot_left, other_untagged_live, user_stopped)
-            .await;
+        self.auto_return_pilot(
+            Some(message_id),
+            pilot_left,
+            other_untagged_live,
+            user_stopped,
+        )
+        .await;
         // Drain before releasing this turn's keep-alive slot so a queued next
         // turn acquires its slot in `insert_live_gen` without a WakeLock gap.
         self.drain_session(&session_id).await;

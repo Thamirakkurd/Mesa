@@ -1122,21 +1122,15 @@ mod tests {
         ];
         let stopper = Arc::clone(&service);
         let mut stopped = false;
-        let results = execute_tool_calls(
-            &calls,
-            &set,
-            None,
-            Some(&service),
-            &token,
-            &mut |delta| {
+        let results =
+            execute_tool_calls(&calls, &set, None, Some(&service), &token, &mut |delta| {
                 // The first call has just reported its result: Stop now.
                 if delta.result.is_some() && !stopped {
                     stopped = true;
                     assert!(stopper.user_stop());
                 }
-            },
-        )
-        .await;
+            })
+            .await;
         let ids: Vec<&str> = results.iter().map(|r| r.id.as_str()).collect();
         assert_eq!(ids, ["c1", "c2", "c3"], "results stay paired in order");
         assert!(!results[0].is_error, "{}", results[0].content);

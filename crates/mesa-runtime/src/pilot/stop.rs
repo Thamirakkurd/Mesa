@@ -177,11 +177,9 @@ impl PilotService {
     pub fn admit(self: &Arc<Self>, scope: &CallScope) -> Result<PilotCall, String> {
         let mut state = self.stop_state();
         match scope {
-            CallScope::Direct => Ok(self.register_call(
-                &mut state,
-                CallKind::Direct,
-                CancellationToken::new(),
-            )),
+            CallScope::Direct => {
+                Ok(self.register_call(&mut state, CallKind::Direct, CancellationToken::new()))
+            }
             CallScope::Bridge(lease) => {
                 if state.bridge_blocked || lease.epoch != state.bridge_epoch {
                     return Err(BRIDGE_BLOCKED.to_owned());

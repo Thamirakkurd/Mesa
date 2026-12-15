@@ -879,7 +879,10 @@ mod tests {
         let second = session.insert_live_gen("msg-1", "ses-1", "anthropic", "claude-test");
         assert!(first.token.is_cancelled());
         assert!(!second.token.is_cancelled());
-        assert_eq!(session.pilot.keepalive_count, 1, "replacement keeps one slot");
+        assert_eq!(
+            session.pilot.keepalive_count, 1,
+            "replacement keeps one slot"
+        );
 
         let stale = PilotOwner::new("msg-1", first.generation_id, first.token.clone());
         assert!(pilot.admit(&CallScope::Request(stale)).is_err());
