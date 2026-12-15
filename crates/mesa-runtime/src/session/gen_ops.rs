@@ -416,6 +416,7 @@ impl Session {
             prompt_hint: String::new(),
             checkpoint: None,
             section_run_id: None,
+            section_attempt: 0,
             table_run_id: None,
             content: String::new(),
             thinking: String::new(),
@@ -866,7 +867,15 @@ impl Session {
         if let Some(run_id) = section_run {
             let run_key = run_id.clone();
             let output = section_output(&gen);
-            self.finish_section(&run_id, message_id, status, error_text, output)
+            let finish = super::orchestrator::SectionFinish {
+                raw: gen.content.clone(),
+                tools_used: gen.completed_tool_calls.len(),
+                attempt: gen.section_attempt,
+                cancelled: gen.token.is_cancelled(),
+                provider_id: gen.provider_id.clone(),
+                model_id: gen.model_id.clone(),
+            };
+            self.finish_section(&run_id, message_id, status, error_text, output, finish)
                 .await;
             // Only the last finishing section brings the user back.
             if !self.group_run_open(&run_key, false) {
@@ -1109,6 +1118,11 @@ fn tool_call_line(call: &mesa_proto::ToolCallDelta) -> String {
 /// answer text. Tool calls are not appended (they made outputs unreadable
 /// and flooded review/handoff prompts); a turn that ended without text
 /// gets a one-line count of the tools it used instead.
+///
+/// That count is **display text only**. Routing decisions (the Reviewer's
+/// verdict above all) read the separate raw answer in
+/// `orchestrator::SectionFinish`, so this placeholder can never be mistaken
+/// for a finding.
 fn section_output(gen: &LiveGen) -> String {
     if !gen.content.trim().is_empty() {
         return gen.content.clone();
@@ -1488,6 +1502,7 @@ mod tests {
             prompt_hint: String::new(),
             checkpoint: None,
             section_run_id: None,
+            section_attempt: 0,
             table_run_id: None,
             content: String::new(),
             thinking: String::new(),

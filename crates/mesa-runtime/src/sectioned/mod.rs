@@ -18,8 +18,8 @@ use mesa_proto::{SectionStatus, SectionSummary};
 
 pub use autofix::{
     effective_max_cycles, fix_prompt, fix_role, next_after_review, parse_verdict,
-    post_merge_review_enabled, resolver_prompt, review_prompt, ReviewIssue, ReviewVerdict,
-    RESOLVER_PREFIX,
+    post_merge_review_enabled, resolver_prompt, review_prompt, review_retry_prompt,
+    IncompleteReason, ReviewIssue, ReviewOutcome, ReviewVerdict, RESOLVER_PREFIX,
 };
 pub use pipeline::{
     executor_prompt, is_quota_error, parallel_limit, pauses_for_approval, resolve_quota_fallback,

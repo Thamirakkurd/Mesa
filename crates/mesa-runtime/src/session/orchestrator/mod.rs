@@ -6,8 +6,8 @@ use std::path::PathBuf;
 use mesa_core::{new_id, now_ms};
 use mesa_proto::{
     ClientBody, DaemonBody, HarnessId, MessageRole, MessageStatus, OrchestratorPipeline,
-    ProjectSummary, SectionStatus, SectionSummary, SectionedRunStatus, SectionedRunSummary,
-    ThinkingLevel,
+    ProjectSummary, ReviewOutcome, SectionStatus, SectionSummary, SectionedRunStatus,
+    SectionedRunSummary, ThinkingLevel,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -29,6 +29,8 @@ mod fix_cycle;
 mod merge;
 mod plan;
 mod review;
+#[cfg(test)]
+mod review_flow_tests;
 
 /// One section plus the isolated worktree it runs in.
 #[derive(Clone)]
@@ -78,6 +80,35 @@ pub(super) struct SectionContext {
     /// The merged sections are being reviewed (or auto-fixed) post-merge;
     /// set once when the first post-merge Review row is appended.
     pub(super) post_merge_review_started: bool,
+}
+
+/// Completion facts of one finished stage generation, gathered from the
+/// live turn before it is dropped.
+pub(in crate::session) struct SectionFinish {
+    /// The agent's own answer text. Never the display fallback passed
+    /// alongside it: a Reviewer's routing reads only this.
+    pub(in crate::session) raw: String,
+    /// Completed tool calls (diagnostics and tools-only detection).
+    pub(in crate::session) tools_used: usize,
+    /// Attempt that produced this completion (`0` = first, `1` = retry).
+    pub(in crate::session) attempt: u32,
+    /// The generation's cancellation token had fired.
+    pub(in crate::session) cancelled: bool,
+    /// Route (harness slug or API provider id), for diagnostics.
+    pub(in crate::session) provider_id: String,
+    /// Model id, for diagnostics.
+    pub(in crate::session) model_id: String,
+}
+
+/// What a finished stage means for the review state machine.
+pub(super) enum ReviewStep {
+    /// Not a Reviewer stage (or it did not complete): the ordinary path.
+    NotReview,
+    /// The answer was unusable and the single fresh retry was launched;
+    /// the row stays running and nothing else may advance.
+    Retrying,
+    /// The review is decided (possibly incomplete) and may route onward.
+    Settled(ReviewOutcome),
 }
 
 /// One planned section awaiting its worktree (approval gate / wave queue).

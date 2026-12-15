@@ -2030,9 +2030,12 @@ fn assert_autofix_and_planner() {
 
     // Auto-fix cycle arithmetic stops at the cap.
     let pass = parse_verdict(r#"{"pass":true,"issues":[]}"#);
-    assert!(pass.pass);
+    assert!(pass.is_pass());
     let fail = parse_verdict("Verdict: FAIL — broken auth");
-    assert!(!fail.pass && !fail.issues.is_empty());
+    assert!(!fail.is_pass() && !fail.issues().is_empty());
+    // An empty reviewer answer is incomplete: it never reaches the Fixer.
+    let silent = parse_verdict("");
+    assert_eq!(next_after_review(&silent, 0, 2), Stage::Done);
     assert_eq!(next_after_review(&pass, 0, 2), Stage::Done);
     assert_eq!(next_after_review(&fail, 0, 2), Stage::Fix);
     assert_eq!(next_after_review(&fail, 1, 2), Stage::Fix);

@@ -6,7 +6,6 @@
 //! HTML, which keeps the 30 Hz coalescing loop cheap.
 
 use dioxus::prelude::*;
-use gloo_timers::future::TimeoutFuture;
 use mesa_proto::{
     auth_required_harness, ClientBody, HarnessOp, MessageRole, MessageStatus, ToolCallDelta,
     TurnCheckpointSummary, AUTH_REQUIRED_PREFIX,
@@ -15,13 +14,11 @@ use mesa_proto::{
 use crate::bridge;
 use crate::chat::{Block, TailView};
 use crate::model::{ActiveStreamState, AppModel, MessageView};
+use crate::ui::chat::copy::{open_source_select, CopyButton, CopySource, SelectTextButton};
 use crate::ui::chat::steps::{live_activity, step_icon, step_summary, StepLine};
 use crate::ui::kit::icons::{Icon, IconName};
 use crate::ui::shell::nav::{Nav, SettingsPage};
 use crate::ui::shell::overlay::Overlay;
-
-/// How long the copy button shows its check mark.
-const COPIED_MS: u32 = 1200;
 
 /// Checkpoint card file count with correct singular/plural (`1 file`).
 pub fn files_label(n: u32) -> String {
@@ -84,11 +81,13 @@ pub fn MessageRow(
         div { key: "{key}", id: "{dom_id}", class: "{class}",
             if is_user {
                 UserBubble {
+                    app,
+                    stream,
                     thumbs: sent_tiles(&app.read().sent_thumbs, &view.msg.attachment_names),
                     view: view.clone(),
                 }
             } else {
-                AssistantBody { app, overlay, view: view.clone(), is_last, footer }
+                AssistantBody { app, stream, overlay, view: view.clone(), is_last, footer }
             }
             if let Some(pill) = pill {
                 CheckpointPill { app, overlay, pill }
@@ -97,10 +96,19 @@ pub fn MessageRow(
     }
 }
 
-/// The right-aligned soft bubble, with attachment names above it.
+/// The right-aligned soft bubble, with attachment names above it and the
+/// always-visible Copy message / Select text row below.
 #[component]
-fn UserBubble(view: MessageView, thumbs: Vec<(String, String)>) -> Element {
+fn UserBubble(
+    app: Signal<AppModel>,
+    stream: Signal<ActiveStreamState>,
+    view: MessageView,
+    thumbs: Vec<(String, String)>,
+) -> Element {
     let count = thumbs.len().min(4);
+    let source = CopySource::Message(view.msg.id.clone());
+    let has_text = !view.msg.content.trim().is_empty();
+    let press_source = source.clone();
     rsx! {
         div { class: "msg-user",
             if !thumbs.is_empty() {
@@ -122,7 +130,27 @@ fn UserBubble(view: MessageView, thumbs: Vec<(String, String)>) -> Element {
                     }
                 }
             }
-            div { class: "msg-user-bubble", "{view.msg.content}" }
+            div {
+                class: "msg-user-bubble",
+                oncontextmenu: move |event| {
+                    // Long press: isolated selection of this message only.
+                    event.prevent_default();
+                    open_source_select(app, stream, &press_source, "message");
+                },
+                "{view.msg.content}"
+            }
+            if has_text {
+                div { class: "msg-actions",
+                    CopyButton {
+                        app,
+                        stream,
+                        source: source.clone(),
+                        label: "Copy message".to_owned(),
+                        what: "message".to_owned(),
+                    }
+                    SelectTextButton { app, stream, source, what: "message".to_owned() }
+                }
+            }
         }
     }
 }
@@ -156,56 +184,51 @@ pub(crate) fn live_view(mut view: MessageView, stream: Signal<ActiveStreamState>
     view
 }
 
-/// Icon row under a reply: copy, fork, export, and the usage footer.
+/// Icon row under a reply. Copy message and Select text are always shown
+/// for a reply with text; Fork, Export and the usage footer appear with
+/// `extras` (last turn, or after a tap on the reply).
 #[component]
 fn ReplyActions(
-    content: String,
+    app: Signal<AppModel>,
+    stream: Signal<ActiveStreamState>,
     message_id: String,
     session_id: String,
     footer: Option<String>,
+    extras: bool,
 ) -> Element {
-    let mut copied = use_signal(|| false);
-    let copy_icon = if copied() {
-        IconName::Check
-    } else {
-        IconName::Copy
-    };
+    let source = CopySource::Message(message_id.clone());
     rsx! {
-        div { class: "reply-actions",
-            button {
-                class: "icon-btn small",
-                r#type: "button",
-                title: "Copy",
-                onclick: move |_| {
-                    bridge::copy_text(&content);
-                    copied.set(true);
-                    spawn(async move {
-                        TimeoutFuture::new(COPIED_MS).await;
-                        copied.set(false);
-                    });
-                },
-                Icon { name: copy_icon, size: 18 }
+        div { class: "reply-actions msg-actions",
+            CopyButton {
+                app,
+                stream,
+                source: source.clone(),
+                label: "Copy message".to_owned(),
+                what: "message".to_owned(),
             }
-            button {
-                class: "icon-btn small",
-                r#type: "button",
-                title: "Fork from here",
-                onclick: move |_| bridge::send_body(ClientBody::ForkSession {
-                    message_id: message_id.clone(),
-                }),
-                Icon { name: IconName::GitMerge, size: 18 }
-            }
-            button {
-                class: "icon-btn small",
-                r#type: "button",
-                title: "Export .md",
-                onclick: move |_| bridge::send_body(ClientBody::ExportSession {
-                    session_id: session_id.clone(),
-                }),
-                Icon { name: IconName::Share, size: 18 }
-            }
-            if let Some(text) = footer {
-                span { class: "msg-usage", "{text}" }
+            SelectTextButton { app, stream, source, what: "message".to_owned() }
+            if extras {
+                button {
+                    class: "icon-btn small",
+                    r#type: "button",
+                    title: "Fork from here",
+                    onclick: move |_| bridge::send_body(ClientBody::ForkSession {
+                        message_id: message_id.clone(),
+                    }),
+                    Icon { name: IconName::GitMerge, size: 18 }
+                }
+                button {
+                    class: "icon-btn small",
+                    r#type: "button",
+                    title: "Export .md",
+                    onclick: move |_| bridge::send_body(ClientBody::ExportSession {
+                        session_id: session_id.clone(),
+                    }),
+                    Icon { name: IconName::Share, size: 18 }
+                }
+                if let Some(text) = footer {
+                    span { class: "msg-usage", "{text}" }
+                }
             }
         }
     }
@@ -362,6 +385,7 @@ fn show_continue_chip(tool_capped: bool, is_last: bool, status: MessageStatus) -
 #[component]
 fn AssistantBody(
     app: Signal<AppModel>,
+    stream: Signal<ActiveStreamState>,
     overlay: Signal<Overlay>,
     view: MessageView,
     is_last: bool,
@@ -379,7 +403,9 @@ fn AssistantBody(
     let last_calls = buckets.last().cloned().unwrap_or_default();
     let show_live = streaming && !activity.is_empty();
     let mut pinned = use_signal(|| false);
-    let show_actions = !streaming && !empty && (is_last || pinned());
+    let has_text = !msg.content.trim().is_empty();
+    let extras = !streaming && !empty && (is_last || pinned());
+    let press_source = CopySource::Message(msg.id.clone());
     rsx! {
         div { class: "msg-assistant",
             if thinking {
@@ -395,6 +421,11 @@ fn AssistantBody(
             div {
                 class: "md",
                 onclick: move |_| pinned.set(!pinned()),
+                oncontextmenu: move |event| {
+                    // Long press: isolated selection of this message only.
+                    event.prevent_default();
+                    open_source_select(app, stream, &press_source, "message");
+                },
                 for (index, block) in view.doc.completed.iter().enumerate() {
                     CompletedBlock {
                         key: "{block.id}",
@@ -424,12 +455,14 @@ fn AssistantBody(
                 }
             }
             ReplyNotes { app, view: view.clone(), is_last }
-            if show_actions {
+            if has_text {
                 ReplyActions {
-                    content: view.msg.content.clone(),
+                    app,
+                    stream,
                     message_id: view.msg.id.clone(),
                     session_id: view.msg.session_id.clone(),
                     footer,
+                    extras,
                 }
             }
         }

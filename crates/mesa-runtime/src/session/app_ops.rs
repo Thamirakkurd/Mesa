@@ -1002,6 +1002,7 @@ mod tests {
             prompt_hint: String::new(),
             checkpoint: None,
             section_run_id: None,
+            section_attempt: 0,
             table_run_id: None,
             content: "flushed texttail".to_owned(),
             thinking: "flushed thought".to_owned(),

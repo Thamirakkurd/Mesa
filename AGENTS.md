@@ -21,9 +21,6 @@ run any of these locally, on this device or any host:
 - `./gradlew` or `gradle`
 - `cmake`
 
-Never run `git commit` or `git push` from inside a work section; the harness
-creates the checkpoint commit.
-
 All compilation, lints, tests, NDK cross-compilation, WASM bundling, APK
 packaging and signing happen in the two-stage `.github/workflows/ci.yml`
 pipeline. Format Rust by hand to rustfmt defaults (4-space indent, max width
@@ -185,8 +182,9 @@ parser — only thin OS primitives (e.g. the `PackageInstaller` install intent).
    provider/model ids are stored.
 5. **In-app updater hardening** (`mesa-runtime` + minimal Android
    `PackageInstaller` shim): authenticated GitHub Releases queries with the
-   `/releases/latest` → `/releases?per_page=10` fallback, flavor-matched APK
-   selection (`mesa-arm64.apk` / `mesa-dev-arm64.apk`), private-repo asset
+   `/releases/latest` → `/releases?per_page=10` fallback, package-matched APK
+   selection (`mesa-arm64.apk`; the retired `mesa-dev-arm64.apk` is read only
+   so a legacy `.dev` install never gets the production package), private-repo asset
    download via the API `asset.url` with cross-origin `Authorization`
    stripping on redirect, SHA-256 verification against `SHA256SUMS.txt`,
    and staged progress / exact-error reporting.
@@ -207,8 +205,8 @@ CI must pass the full Phase 3B verification matrix in
 [`docs/PHASE3B.md`](docs/PHASE3B.md) (workspace `cargo test` coverage for the
 tool loop, AGY parser, pipelines/Auto-fix/Read-only, Table Mode, updater and
 CLI-update/`dsh` builders; fmt/clippy `-D warnings`; the `mesa-core` purity
-gate; `cargo deny`; 16 KB alignment; signed `mesa-arm64.apk` /
-`mesa-dev-arm64.apk` + `SHA256SUMS.txt` publication).
+gate; `cargo deny`; 16 KB alignment; signed `mesa-arm64.apk` +
+`SHA256SUMS.txt` publication).
 
 ### Phase 4 — user-authorized scope change (tool-loop hardening, `mesa-pilot`, quota engine, Files/Preview, voice, local GGUF, search/fork/telemetry)
 
@@ -313,11 +311,11 @@ workspace `cargo test` (pilot path/install/burst/return builders, quota
 cache/prune/truncate/digest, tool-loop persistence/cap/retry/formatting,
 Files containment, `llama-server` args/idle, FTS5/fork/export/USD maths);
 fmt/clippy `-D warnings`; the unchanged `mesa-core` purity gate (`cargo tree`
-zero `tokio`/`reqwest`/`jni`); the Kotlin audit (thin shims only); both
-flavor APKs signed with `apksigner verify`, `zipalign -c -P 16 -v 4` +
+zero `tokio`/`reqwest`/`jni`); the Kotlin audit (thin shims only); the
+production APK signed with `apksigner verify`, `zipalign -c -P 16 -v 4` +
 `llvm-readelf -l` (via `scripts/check-16kb.sh`), the JNI symbol check
 (including `nativePilotAction` / `nativePreviewConsole` / `nativeSpeechEvent`),
-publishing `mesa-arm64.apk`, `mesa-dev-arm64.apk` and `SHA256SUMS.txt`.
+publishing `mesa-arm64.apk` and a single-entry `SHA256SUMS.txt`.
 
 ### Phase 5 — user-authorized scope change (Draft UI mode: Dioxus live, Kotlin translator, Kotlin real render)
 
@@ -361,6 +359,36 @@ no Kotlin files or JNI symbols are added.
    store non-secret draft metadata and revision history. V19 added the
    `ON DELETE CASCADE` run/draft tables; **V20** rebuilds `ui_draft_revisions`
    with a cascading foreign key to `ui_drafts` (current `SCHEMA_VERSION = 20`).
+
+### Build 00 — one production ARM64 APK, faster CI, Orchestrator review and Copy message
+
+User-authorized maintenance pass (no new product scope; Draft Apply untouched):
+
+1. **Review decisions are never display-driven.** `mesa_proto::parse_review` /
+   `review_outcome` is the single normalised decision (`Pass`,
+   `NeedsChanges`, `Incomplete`) used by the runtime and the UI. A reviewer
+   that ends with no answer, tools only, malformed or contradictory output is
+   `Incomplete`: it never starts a Fixer, gets exactly one fresh read-only
+   retry per logical review, and is reported as "Review incomplete".
+2. **Copy exactly one message.** Every nonempty user/assistant message has a
+   48dp Copy message action (by message id) and an isolated Select text
+   sheet; orchestrator runs have Copy report / Copy step, Table runs copy the
+   prompt, a seat answer and the synthesis. The chat itself never starts a
+   native selection. "Copied" shows only after the JS clipboard bridge reports
+   success; a failure opens the isolated selection, never the whole chat.
+3. **One production APK.** The `.dev` flavor, `mesa-dev-arm64.apk`,
+   `build_dev_flavor` and every dev checksum/verification/upload path are
+   gone. CI runs only `:app:assembleProdRelease`, fails closed when signing is
+   required and unavailable, asserts the APK contains only `lib/arm64-v8a/`
+   and publishes `mesa-arm64.apk` plus a one-line `SHA256SUMS.txt`. The updater
+   keeps read compatibility for historical dev assets but never installs the
+   production package over a `.dev` install.
+4. **CI lanes.** `quick-checks`, `clippy`, `tests`, `ndk-checks`,
+   `web-bundle` and `native-payload` run concurrently; one `package` job
+   needs all of them and assembles manifest-verified payloads from the same
+   run and SHA (direct rebuild on an artifact-service failure). mesa-ui unit
+   tests and the JS clipboard tests now run in CI. Local builds remain
+   forbidden; timings are recorded in each job summary.
 
 ### Still excluded
 

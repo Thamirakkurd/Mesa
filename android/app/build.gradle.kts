@@ -25,23 +25,16 @@ android {
         }
     }
 
+    // One production channel: com.thamir.mesa, arm64-v8a only. The flavor is
+    // kept so the single release task stays `:app:assembleProdRelease`; the
+    // former side-by-side `.dev` flavor is gone (a legacy install of it is
+    // still recognised by the in-app updater, which never installs this
+    // package over it).
     flavorDimensions += "channel"
     productFlavors {
-        // Stable install: com.thamir.mesa
         create("prod") {
             dimension = "channel"
             resValue("string", "app_name", "Mesa")
-            buildConfigField("Boolean", "IS_DEV_FLAVOR", "false")
-        }
-        // Side-by-side debug install: com.thamir.mesa.dev. The stable build can
-        // inspect, launch and control it through Shizuku without Android
-        // killing Mesa mid-session.
-        create("dev") {
-            dimension = "channel"
-            applicationIdSuffix = ".dev"
-            versionNameSuffix = "-dev"
-            resValue("string", "app_name", "Mesa Dev")
-            buildConfigField("Boolean", "IS_DEV_FLAVOR", "true")
         }
     }
 
@@ -62,7 +55,19 @@ android {
     buildTypes {
         release {
             isMinifyEnabled = false
-            signingConfig = signingConfigs.findByName("release")
+            val releaseSigning = signingConfigs.findByName("release")
+            // Fail closed: a build that must be release-signed (MESA_REQUIRE_SIGNING)
+            // never falls back to another key. Debug signing is an explicit CI
+            // opt-in for unsigned verification builds only (MESA_ALLOW_DEBUG_SIGNING).
+            if (releaseSigning == null && System.getenv("MESA_REQUIRE_SIGNING") == "true") {
+                throw GradleException("MESA_REQUIRE_SIGNING is set but no release keystore is available")
+            }
+            signingConfig = when {
+                releaseSigning != null -> releaseSigning
+                System.getenv("MESA_ALLOW_DEBUG_SIGNING") == "true" ->
+                    signingConfigs.getByName("debug")
+                else -> null
+            }
         }
     }
 

@@ -62,6 +62,19 @@ pub struct MessageView {
     pub tool_marks: Vec<(usize, String)>,
 }
 
+/// One item's text opened in the isolated Select text sheet: a snapshot
+/// taken when the sheet opened, so it never changes under the selection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SelectTextTarget {
+    /// What is shown (`message`, `report`, ...), for the accessible label.
+    pub label: String,
+    /// Source text of that one item.
+    pub text: String,
+    /// Why the sheet opened when it did not come from a direct tap
+    /// (a clipboard failure), else `None`.
+    pub note: Option<String>,
+}
+
 /// Live tail of one in-flight assistant turn, kept outside `AppModel` so a
 /// coalesced delta never re-renders settled rows or chrome (`Header`,
 /// `Drawer`, `Composer`). Only the streaming row subscribes to the owning
@@ -252,6 +265,8 @@ pub struct AppModel {
     pub thinking: ThinkingLevel,
     /// Latest transient non-secret notice (models, rootfs, git).
     pub notice: Option<Notice>,
+    /// Item whose text is open in the isolated Select text sheet.
+    pub select_text: Option<SelectTextTarget>,
     pub projects: Vec<ProjectSummary>,
     pub active_project_id: Option<String>,
     pub rootfs: RootfsProgress,

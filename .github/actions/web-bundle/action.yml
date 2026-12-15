@@ -1,0 +1,61 @@
+name: Web bundle payload
+description: >-
+  Build the Dioxus WASM UI, stage the web assets and then the Alpine rootfs
+  into android/app/src/main/assets, and stamp a provenance-checked copy under
+  payload/web. Runs in the web-bundle lane and, on an artifact-service
+  failure, directly inside the package job.
+inputs:
+  rust-version:
+    description: Pinned Rust toolchain
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Install Rust toolchain
+      uses: dtolnay/rust-toolchain@master
+      with:
+        toolchain: ${{ inputs.rust-version }}
+        targets: wasm32-unknown-unknown
+
+    - name: Cache Rust artifacts (web)
+      uses: Swatinem/rust-cache@v2
+      with:
+        shared-key: web-wasm
+        key: wasm32-unknown-unknown
+
+    - name: Set up Node 20
+      uses: actions/setup-node@v4
+      with:
+        node-version: "20"
+
+    - name: Set up cargo-binstall
+      uses: cargo-bins/cargo-binstall@main
+
+    - name: Install dioxus-cli
+      shell: bash
+      run: cargo binstall --no-confirm dioxus-cli@^0.7
+
+    - name: Bundle Dioxus WASM UI
+      shell: bash
+      working-directory: crates/mesa-ui
+      run: |
+        bash ../../scripts/ci-timing.sh mark "web: toolchain and tools"
+        MESA_GIT_SHA="$(git rev-parse --short HEAD)" dx bundle --platform web --release
+        bash ../../scripts/ci-timing.sh mark "web: dx bundle"
+
+    - name: Stage web assets, then rootfs
+      shell: bash
+      run: |
+        bash scripts/stage-web-assets.sh
+        # stage-web-assets.sh wipes assets/, so the rootfs must land after it.
+        bash scripts/fetch-rootfs.sh android/app/src/main/assets
+        bash scripts/ci-timing.sh mark "web: stage assets and rootfs"
+
+    - name: Stamp web payload
+      shell: bash
+      run: |
+        rm -rf payload/web
+        mkdir -p payload/web
+        cp -R android/app/src/main/assets/. payload/web/
+        bash scripts/payload-manifest.sh write payload/web web

@@ -153,7 +153,7 @@ impl Session {
         if !text.is_empty() {
             text.push_str("\n\n");
         }
-        text.push_str(&verdict.summary());
+        text.push_str(&review_footer(verdict));
         text
     }
 
@@ -163,6 +163,19 @@ impl Session {
         run_id: &str,
         status: SectionedRunStatus,
         merged_output: Option<String>,
+    ) {
+        self.finish_sequential_run_noted(run_id, status, merged_output, None)
+            .await;
+    }
+
+    /// [`Self::finish_sequential_run`] with a precise banner text, so an
+    /// approval, a code rejection and an incomplete review read differently.
+    pub(super) async fn finish_sequential_run_noted(
+        &mut self,
+        run_id: &str,
+        status: SectionedRunStatus,
+        merged_output: Option<String>,
+        banner: Option<String>,
     ) {
         let report = self.change_report(run_id).await;
         let final_run = {
@@ -188,11 +201,12 @@ impl Session {
         self.section.runs.remove(run_id);
         self.forget_run(run_id);
         let ok = status == SectionedRunStatus::Completed;
-        let text = match status {
+        let default = match status {
             SectionedRunStatus::Completed => "Orchestrator run finished",
             SectionedRunStatus::Cancelled => "Orchestrator run cancelled",
             _ => "Orchestrator run failed",
         };
+        let text = banner.unwrap_or_else(|| default.to_owned());
         self.emit_notice("sections", ok, text).await;
         self.send_app_snapshot().await;
         self.drain_session(&final_run.session_id).await;
@@ -256,20 +270,22 @@ impl Session {
         else {
             return;
         };
-        let verdict = autofix::parse_verdict(&output);
+        let verdict = self.take_review_outcome(section_id, &output);
         let cap = if read_only { 0 } else { max_cycles };
         if autofix::next_after_review(&verdict, cycle, cap) != pipeline::Stage::Fix {
-            let status = if verdict.pass && self.all_non_review_completed(run_id) {
+            let status = if verdict.is_pass() && self.all_non_review_completed(run_id) {
                 SectionedRunStatus::Completed
             } else {
                 SectionedRunStatus::Failed
             };
             let merged = self.post_merge_summary(run_id, &verdict);
-            self.finish_parallel_run(run_id, status, Some(merged)).await;
+            let banner = review_banner(&verdict, cap, cycle);
+            self.finish_parallel_run_noted(run_id, status, Some(merged), banner)
+                .await;
             return;
         }
         let next_cycle = cycle + 1;
-        let issues = verdict.issues.clone();
+        let issues = verdict.issues().to_vec();
         self.append_fix_review_rows(
             run_id,
             &session_id,
@@ -280,6 +296,109 @@ impl Session {
         )
         .await;
         self.spawn_next_stage(run_id).await;
+    }
+
+    /// Whether this row is a Reviewer stage whose answer decides routing:
+    /// a sequential `Review n` row or a Sectioned post-merge review row.
+    pub(super) fn is_review_row(&self, run_id: &str, section_id: &str) -> bool {
+        let titled = self
+            .section
+            .runs
+            .get(run_id)
+            .and_then(|run| run.sections.iter().find(|row| row.id == section_id))
+            .is_some_and(|row| stage_of_title(&row.title) == pipeline::Stage::Review);
+        titled && (self.is_sequential(run_id) || self.is_post_merge_stage(run_id, section_id))
+    }
+
+    /// Decide a finished Reviewer stage from its raw answer, before the row
+    /// is persisted. An unusable answer launches the single fresh retry for
+    /// this logical review; a second one settles as incomplete.
+    pub(super) async fn settle_review(
+        &mut self,
+        run_id: &str,
+        section_id: &str,
+        status: MessageStatus,
+        finish: &SectionFinish,
+    ) -> ReviewStep {
+        if status != MessageStatus::Complete || !self.is_review_row(run_id, section_id) {
+            return ReviewStep::NotReview;
+        }
+        let outcome = mesa_proto::review_outcome(&finish.raw, finish.tools_used);
+        let Some(reason) = outcome.incomplete_reason() else {
+            return ReviewStep::Settled(outcome);
+        };
+        // Non-sensitive stage diagnostics only: never the prompt, the
+        // transcript, tool arguments or any secret.
+        log::warn!(
+            "orchestrator review incomplete: reason={reason:?} route={} model={} \
+             tools={} text_len={} attempt={}",
+            finish.provider_id,
+            finish.model_id,
+            finish.tools_used,
+            finish.raw.trim().len(),
+            finish.attempt,
+        );
+        if self.retry_review(run_id, section_id, finish).await {
+            return ReviewStep::Retrying;
+        }
+        ReviewStep::Settled(outcome)
+    }
+
+    /// Launch the one fresh, read-only Reviewer retry of this logical
+    /// review on the original bounded diff and verification context. No
+    /// Executor rerun, merge or Fixer, and the fix count is untouched.
+    /// Refused after cancellation or once a retry was already spent
+    /// (fallback and reattach cannot buy a second one).
+    async fn retry_review(
+        &mut self,
+        run_id: &str,
+        section_id: &str,
+        finish: &SectionFinish,
+    ) -> bool {
+        if finish.cancelled || self.section.review_retried.contains(section_id) {
+            return false;
+        }
+        let Some(context) = self.section.contexts.get(run_id).cloned() else {
+            return false;
+        };
+        let Some(run) = self.section.runs.get(run_id) else {
+            return false;
+        };
+        if run.status == SectionedRunStatus::Cancelled {
+            return false;
+        }
+        let Some(row) = run.sections.iter().find(|row| row.id == section_id) else {
+            return false;
+        };
+        let row = row.clone();
+        let Some(mut job) = self.section.jobs.get(section_id).cloned() else {
+            return false;
+        };
+        // The row may carry the quota-fallback model by now.
+        job.row = row;
+        job.prompt = autofix::review_retry_prompt(&job.prompt);
+        self.section.review_retried.insert(section_id.to_owned());
+        self.section
+            .review_attempts
+            .insert(section_id.to_owned(), finish.attempt + 1);
+        self.section.jobs.insert(section_id.to_owned(), job.clone());
+        self.emit_notice(
+            "sections",
+            false,
+            "Reviewer gave no usable verdict — retrying once",
+        )
+        .await;
+        self.spawn_section(job, &context, None).await;
+        true
+    }
+
+    /// The settled decision of a finished review row (the raw-answer
+    /// decision made in `settle_review`), never re-derived from display text.
+    pub(super) fn take_review_outcome(&mut self, section_id: &str, output: &str) -> ReviewOutcome {
+        self.section
+            .review_outcomes
+            .remove(section_id)
+            .unwrap_or_else(|| mesa_proto::review_outcome(output, 0))
     }
 
     /// Whether every non-Review section (executors and fixes) completed.
@@ -314,7 +433,7 @@ impl Session {
         if !text.is_empty() {
             text.push_str("\n\n");
         }
-        text.push_str(&verdict.summary());
+        text.push_str(&review_footer(verdict));
         text
     }
 
@@ -396,4 +515,32 @@ impl Session {
         }
         self.complete_after_merge(run_id).await;
     }
+}
+
+/// Verdict summary plus, for an incomplete review, what was not done.
+fn review_footer(verdict: &autofix::ReviewVerdict) -> String {
+    let mut text = verdict.summary();
+    if verdict.incomplete_reason().is_some() {
+        text.push_str("\n\nNothing was approved and no fix was started.");
+        text.push_str(" The changes are left as they are; review them manually.");
+    }
+    text
+}
+
+/// Banner when a review rejects the changes and no fix cycle can follow.
+const REJECTED_NO_FIX: &str = "Review rejected the changes — auto-fix is off or read-only";
+/// Banner prefix when the fix cycles ran out with issues remaining.
+const REJECTED_AFTER_FIX: &str = "Review still rejects the changes after";
+
+/// Banner for a review that ends the run without approval, so rejection
+/// and an incomplete review read differently from success. `None` for a
+/// pass (the default banner applies).
+pub(super) fn review_banner(verdict: &ReviewOutcome, cap: u32, cycle: u32) -> Option<String> {
+    let text = match verdict {
+        ReviewOutcome::Pass => return None,
+        ReviewOutcome::NeedsChanges(_) if cap == 0 => REJECTED_NO_FIX.to_owned(),
+        ReviewOutcome::NeedsChanges(_) => format!("{REJECTED_AFTER_FIX} {cycle} fix cycle(s)"),
+        ReviewOutcome::Incomplete(reason) => format!("Review incomplete — {reason}"),
+    };
+    Some(text)
 }

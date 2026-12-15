@@ -1,7 +1,9 @@
 pub mod chat_pane;
 pub mod composer;
+pub mod copy;
 pub mod message;
 pub mod orchestrator_run;
+pub mod select_text;
 pub mod steps;
 pub mod steps_sheet;
 pub mod table_run;

@@ -23,8 +23,8 @@ mesa/
 │   └── mesa-ui/                # Dioxus 0.7 WASM: Phase 1 Chat/Terminal + Diagnostics, xterm.js
 ├── android/                    # Minimal Kotlin shell: WebView, WebMessagePort, AndroidKeyStore, FGS,
 │                               # asset staging, Custom Tab, PackageInstaller
-└── .github/workflows/ci.yml    # 2-stage CI: Linux gates -> 16 KB-aligned signed arm64-v8a APK,
-                                # published in the build job from staged dist/ (artifacts best-effort)
+└── .github/                    # workflows/ci.yml: parallel lanes -> one `package` job (see "Build 00");
+                                # actions/{android-sdk,web-bundle,native-payload}: shared composite steps
 ```
 
 Transport is `WebMessagePort` `TYPE_ARRAY_BUFFER` only — no WebSocket fallback.
@@ -91,7 +91,8 @@ before the first quiet probe returns; the Dark/Light/System palette is one
 CI builds versioned, signed APKs from `MESA_KEYSTORE_B64` /
 `MESA_KEYSTORE_PASS` / `MESA_KEY_ALIAS` / `MESA_KEY_PASS`, verifies the signature
 with `apksigner verify --print-certs`, re-runs the 16 KB alignment gates and
-publishes `v*` releases with `mesa-arm64.apk` plus `SHA256SUMS.txt`.
+publishes `v*` releases with `mesa-arm64.apk` plus a single-entry
+`SHA256SUMS.txt` (the former `mesa-dev-arm64.apk` is retired; see "Build 00").
 
 ---
 
@@ -452,9 +453,10 @@ dropdown, Orchestrator Mode and Table Mode (`HarnessId::Deepseek`,
 - Discovery queries `GET /repos/Thamirakkurd/Mesa/releases/latest`; on `404`
   (prerelease-only / private-repo edge cases) it falls back to
   `GET /repos/Thamirakkurd/Mesa/releases?per_page=10` and selects the newest
-  non-draft release carrying an ARM64 APK matching the running flavor
-  (`mesa-arm64.apk` for `com.thamir.mesa`, `mesa-dev-arm64.apk` for
-  `com.thamir.mesa.dev`). (The §3 hotfix text recording `per_page=1` is
+  non-draft release carrying an ARM64 APK matching the running package
+  (`mesa-arm64.apk` for `com.thamir.mesa`; `mesa-dev-arm64.apk` is a legacy
+  asset read only so a retired `com.thamir.mesa.dev` install never gets the
+  production package, and current releases do not publish it). (The §3 hotfix text recording `per_page=1` is
   historical; `per_page=10` + flavor selection is current.)
 - **Private-repo asset download:** the APK is fetched from the GitHub API
   asset URL (`asset.url`, never `browser_download_url`) with
@@ -879,3 +881,73 @@ user button action; adding a repo never starts it.
   V19 added the run/draft `ON DELETE CASCADE` rebuilds and **V20** is the
   `ui_draft_revisions` cascade (rebuilt with a foreign key to `ui_drafts`, all
   rows preserved).
+
+---
+
+## 9. Build 00: Orchestrator review reliability, Copy message, one production APK
+
+### A. Review decision (`mesa-proto`, `mesa-runtime`, `mesa-ui`)
+
+`mesa_proto::review` owns one normalised decision, `ReviewOutcome::{Pass,
+NeedsChanges(issues), Incomplete(reason)}`, produced by `parse_review(raw)` /
+`review_outcome(raw, tools_used)`. The runtime routes on it and the UI renders
+it (`format_review_output`, the run tag), so the two can never disagree; display
+text (including the `_No final summary was written. Tools used: …_` fallback of
+`section_output`) never controls routing.
+
+| Reviewer result | Decision | Routing |
+| --- | --- | --- |
+| Clear pass, no blocking issues | `Pass` | run completes |
+| Valid blocking issues (override a pass flag) | `NeedsChanges` | one Fixer cycle while `cycle < max` and Auto-fix is on and not Read-only |
+| Empty, tools only, malformed/contradictory/invalid JSON, `fail` without issues, ambiguous prose | `Incomplete` | one fresh read-only retry, then "Review incomplete"; **never** a Fixer |
+| Cancelled | none | stops; never retried |
+| Provider error / quota | none | existing quota failover; a failed review is never promoted to a pass |
+
+The retry (`review::retry_review`) is exactly once per logical review
+(`SectionState.review_retried`), stamps an attempt number on the live
+generation (`LiveGen.section_attempt`, `SectionState.review_attempts`) so a late
+completion of a superseded attempt is ignored, is bounded across quota
+fallback and renderer reattach, and applies identically to the sequential
+(`finish_review_stage`) and post-merge (`finish_post_merge_review`) pipelines.
+Diagnostics log only the reason, route, model, tool count, text length and
+attempt, never prompts or tool arguments. Limitation: `GenEvent` carries no
+attempt id, so attempt identity lives on the live generation rather than the
+event.
+
+### B. Copy exactly one message (`mesa-proto::copy`, `mesa-ui`)
+
+`message_copy_text` selects by message id (live text only while streaming) and
+`run_report_text` builds the Orchestrator report (`merged_output` once, else a
+step-by-step fallback). `CopyButton` (`ui/chat/copy.rs`) resolves the source at
+tap time, calls the JS bridge `copyText`, which returns a `Promise<boolean>`
+(Clipboard API, then a `execCommand` fallback), and shows "Copied" only on
+`true`. A failure opens `SelectTextSheet` (`select_text.rs`) with that one item
+and a hint — it never copies the conversation. The chat column is
+`user-select: none`; free selection exists only in the isolated sheet. A
+per-button ticket makes only the latest tap report, a per-source marker stops a
+reused row showing another item's check, and writes tolerate an unmounted row.
+Export (`ExportSession`) is unchanged and distinct. Tests: `mesa-proto` copy
+tests, `mesa-ui` `copy::tests`, and `crates/mesa-ui/tests/js/clipboard.test.js`
+(mocked clipboard, run with `node --test`).
+
+### C. One production ARM64 APK and CI lanes
+
+- Gradle keeps one flavor, `prod` (`com.thamir.mesa`, `arm64-v8a` only), so the
+  sole task is `:app:assembleProdRelease`. `MESA_REQUIRE_SIGNING` makes a build
+  without the release keystore fail; `MESA_ALLOW_DEBUG_SIGNING` is the explicit
+  opt-in for keystore-less verification builds that publish nothing.
+- `check-apk-contents.sh` also asserts there is no native code outside
+  `lib/arm64-v8a/`. CI additionally checks `aapt2 dump badging` (package name,
+  version code), `apksigner`, 16 KB alignment, and a one-entry
+  `SHA256SUMS.txt`.
+- Lanes: `quick-checks` (fmt, per-script `bash -n`, `node --check`, JS tests,
+  purity) → concurrently `clippy`, `tests` (including `cargo test -p mesa-ui
+  --bins`), `ndk-checks`, `web-bundle`, `native-payload` → `package`.
+  Payloads travel as `mesa-web-payload` / `mesa-native-payload` with a
+  `PAYLOAD.manifest` (kind, commit SHA, run id, per-file SHA-256) that
+  `scripts/payload-manifest.sh verify` checks; if the artifact service fails
+  the package job runs the same composite action directly.
+- Caches: Rust (`Swatinem/rust-cache`, keyed per lane and toolchain/flags),
+  Gradle (`setup-gradle`), PRoot (keyed by scripts and NDK) and the SDK/NDK
+  components. Signing material is never cached. `scripts/ci-timing.sh` writes
+  per-job timing tables to the job summary; no target time has been measured.

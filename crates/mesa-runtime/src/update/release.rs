@@ -8,7 +8,10 @@ use serde_json::Value;
 
 /// APK asset for the stable flavor (`com.thamir.mesa`).
 pub const PROD_APK_NAME: &str = "mesa-arm64.apk";
-/// APK asset for the side-by-side flavor (`com.thamir.mesa.dev`).
+/// Legacy APK asset of the retired side-by-side flavor (`com.thamir.mesa.dev`).
+/// New releases publish only [`PROD_APK_NAME`]; this name is still read so an
+/// old `.dev` install can recognise historical releases and is never offered
+/// the production package.
 pub const DEV_APK_NAME: &str = "mesa-dev-arm64.apk";
 /// Checksum manifest asset published alongside the APKs.
 pub const SUMS_NAME: &str = "SHA256SUMS.txt";
@@ -34,9 +37,9 @@ pub struct ReleaseInfo {
     /// API asset URLs; only these are used when a PAT is available.
     pub apk_api_url: String,
     pub sums_api_url: String,
-    /// Optional side-by-side `mesa-dev-arm64.apk` browser URL.
+    /// Legacy `mesa-dev-arm64.apk` browser URL (historical releases only).
     pub dev_apk_url: String,
-    /// Optional side-by-side `mesa-dev-arm64.apk` API asset URL.
+    /// Legacy `mesa-dev-arm64.apk` API asset URL (historical releases only).
     pub dev_apk_api_url: String,
     pub draft: bool,
 }
@@ -375,6 +378,36 @@ mod tests {
         assert!(prod_only.has_apk(false));
         assert!(!is_newer_for(0, &prod_only, true));
         assert!(is_newer_for(0, &prod_only, false));
+    }
+
+    #[test]
+    fn a_prod_only_release_is_never_offered_to_a_legacy_dev_install() {
+        // Releases now carry only mesa-arm64.apk. A legacy `.dev` install must
+        // not be moved onto the production package by the updater.
+        let value = json!({
+            "tag_name": "v6.0.0",
+            "draft": false,
+            "body": "mesa-version-code: 2000",
+            "assets": [
+                {
+                    "name": "mesa-arm64.apk",
+                    "browser_download_url": "https://x/mesa-arm64.apk",
+                    "url": "https://api.github.com/assets/1"
+                },
+                {
+                    "name": "SHA256SUMS.txt",
+                    "browser_download_url": "https://x/SHA256SUMS.txt",
+                    "url": "https://api.github.com/assets/2"
+                }
+            ]
+        });
+        let info = parse_release(&value).expect("release");
+        assert!(info.has_apk(false));
+        assert!(!info.has_apk(true));
+        assert!(is_newer_for(1, &info, false));
+        assert!(!is_newer_for(1, &info, true));
+        assert!(info.apk_browser_url(true).is_empty());
+        assert!(parse_release_list_for(&json!([value]), true).is_none());
     }
 
     #[test]

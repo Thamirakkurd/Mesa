@@ -843,6 +843,12 @@ impl Session {
         );
         if let Some(gen) = self.gens.get_mut(&section_id) {
             gen.section_run_id = Some(job.row.run_id.clone());
+            gen.section_attempt = self
+                .section
+                .review_attempts
+                .get(&section_id)
+                .copied()
+                .unwrap_or(0);
             gen.prompt_hint = job.row.title.clone();
         }
         if let Some(changed) = self.mark_section_running(&job.row.run_id, &section_id) {
@@ -1056,6 +1062,7 @@ impl Session {
         status: MessageStatus,
         error_text: Option<String>,
         output: String,
+        finish: SectionFinish,
     ) {
         // One-shot AI conflict resolver: its output is not section output;
         // success re-runs the merge, failure restores the conflict state.
@@ -1068,7 +1075,41 @@ impl Session {
             self.finish_resolver(run_id, section_id, status).await;
             return;
         }
+        // A completion from an attempt that was already replaced (or whose
+        // run was cleaned up) must not touch the live stage.
+        let current_attempt = self
+            .section
+            .review_attempts
+            .get(section_id)
+            .copied()
+            .unwrap_or(0);
+        if finish.attempt != current_attempt {
+            log::debug!("ignoring stale stage completion: stage={section_id}");
+            return;
+        }
+        // A Reviewer's routing reads its raw answer, never the display
+        // fallback; an unusable answer gets one fresh retry before the
+        // generic empty-inspection error path below can end the run.
+        let step = self
+            .settle_review(run_id, section_id, status, &finish)
+            .await;
+        let review = match step {
+            ReviewStep::Retrying => return,
+            ReviewStep::Settled(outcome) => Some(outcome),
+            ReviewStep::NotReview => None,
+        };
+        let review_incomplete = review
+            .as_ref()
+            .filter(|outcome| outcome.incomplete_reason().is_some())
+            .map(ReviewOutcome::summary);
+        let review_settled = review.is_some();
+        if let Some(outcome) = review {
+            self.section
+                .review_outcomes
+                .insert(section_id.to_owned(), outcome);
+        }
         let empty_inspect = status == MessageStatus::Complete
+            && !review_settled
             && output.trim().is_empty()
             && self.is_inspect_stage(run_id, section_id);
         // A writable stage that left its checkout untouched is flagged, not
@@ -1085,12 +1126,20 @@ impl Session {
         } else {
             status
         };
-        let section_status = match status {
-            MessageStatus::Complete => SectionStatus::Completed,
-            MessageStatus::Cancelled => SectionStatus::Cancelled,
-            _ => SectionStatus::Failed,
+        // An incomplete review is a non-success row with a precise reason,
+        // but it still routes as a finished review (see `settle_review`).
+        let section_status = if review_incomplete.is_some() {
+            SectionStatus::Failed
+        } else {
+            match status {
+                MessageStatus::Complete => SectionStatus::Completed,
+                MessageStatus::Cancelled => SectionStatus::Cancelled,
+                _ => SectionStatus::Failed,
+            }
         };
-        let error = if empty_inspect {
+        let error = if let Some(summary) = review_incomplete {
+            summary
+        } else if empty_inspect {
             "Stage finished with no output (check permissions or model response).".to_owned()
         } else {
             error_text.unwrap_or_default()
@@ -1108,6 +1157,7 @@ impl Session {
             self.persist_and_emit_section(row).await;
         }
         if section_status == SectionStatus::Failed
+            && !review_settled
             && self.try_section_fallback(run_id, section_id, &error).await
         {
             return;

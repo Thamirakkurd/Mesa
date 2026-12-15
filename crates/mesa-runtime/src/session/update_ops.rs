@@ -62,7 +62,8 @@ fn release_status(base: &UpdateStatus, rel: &ReleaseInfo, dev_flavor: bool) -> U
 }
 
 /// Prefer authenticated API asset URLs when a PAT is available; the APK is
-/// the running flavor's (`mesa-arm64.apk` or `mesa-dev-arm64.apk`).
+/// the running package's: `mesa-arm64.apk`, or the legacy `mesa-dev-arm64.apk`
+/// that only a retired `.dev` install and historical releases still use.
 fn asset_urls(rel: &ReleaseInfo, use_api: bool, dev_flavor: bool) -> (String, String) {
     let sums = if use_api && !rel.sums_api_url.is_empty() {
         &rel.sums_api_url

@@ -217,7 +217,8 @@ impl Shared {
         true
     }
 
-    /// True for the side-by-side `com.thamir.mesa.dev` debug flavor.
+    /// True for a legacy install of the retired side-by-side
+    /// `com.thamir.mesa.dev` flavor (new builds are production only).
     pub fn is_dev_flavor(&self) -> bool {
         self.app_id().ends_with(".dev")
     }

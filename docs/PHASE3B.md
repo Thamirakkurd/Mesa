@@ -210,8 +210,9 @@ All in `mesa-runtime` (`update/`); Kotlin contributes only the
 and `User-Agent: Mesa-Android`. Discovery tries
 `GET /repos/Thamirakkurd/Mesa/releases/latest` and, on `404`, falls back to
 `GET /repos/Thamirakkurd/Mesa/releases?per_page=10`, selecting the newest
-non-draft release with the running flavor's APK (`mesa-arm64.apk` for
-`com.thamir.mesa`, `mesa-dev-arm64.apk` for `com.thamir.mesa.dev`).
+non-draft release with the running package's APK (`mesa-arm64.apk` for
+`com.thamir.mesa`; the retired `mesa-dev-arm64.apk` is only read for legacy
+`.dev` installs and is no longer published).
 Private-repo downloads use the API asset URL (`asset.url`, never
 `browser_download_url`) with `Accept: application/octet-stream` and a custom
 redirect policy that strips `Authorization` on cross-origin redirects.
@@ -236,9 +237,9 @@ run locally (phone-first rule); Section 12 verifies docs statically only.
 | 5 | Unit tests | `cargo test --workspace --exclude mesa-ui` | Areas 6a–6f below |
 | 6 | Supply chain | `cargo deny check bans` | No `openssl`/`native-tls`; leaf-wrapper bans intact |
 | 7 | Core purity | `bash scripts/check-core-purity.sh` (`cargo tree -p mesa-core`) | Zero `tokio` / `reqwest` / `jni` / `mesa-runtime` in `mesa-core` |
-| 8 | ELF alignment | `scripts/check-elf-align.sh` + `scripts/check-16kb.sh` | 16 KB page alignment (daemon, PRoot, both APKs) |
-| 9 | Signing | `apksigner verify --print-certs` (both flavors) | Persistent release signing secrets |
-| 10 | Publish | Release assets `mesa-arm64.apk`, `mesa-dev-arm64.apk`, `SHA256SUMS.txt`; non-draft/`--latest` verification | Flavor APKs the updater fallback selects |
+| 8 | ELF alignment | `scripts/check-elf-align.sh` + `scripts/check-16kb.sh` | 16 KB page alignment (daemon, PRoot, the APK) |
+| 9 | Signing | `apksigner verify --print-certs` (production APK) | Persistent release signing secrets |
+| 10 | Publish | Release assets `mesa-arm64.apk`, `SHA256SUMS.txt` (single entry); non-draft/`--latest` verification | The production APK the updater fallback selects |
 
 Unit-test coverage CI must keep green (`cargo test`, gate 5):
 

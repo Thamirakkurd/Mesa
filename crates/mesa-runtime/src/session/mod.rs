@@ -316,6 +316,14 @@ struct SectionState {
     jobs: HashMap<String, orchestrator::SectionJob>,
     /// Section ids whose quota-fallback attempt was already spent.
     fallback_used: HashSet<String>,
+    /// Review rows whose single fresh Reviewer retry was already spent
+    /// (one per logical review, shared across fallback and reattach).
+    review_retried: HashSet<String>,
+    /// Current attempt number per review row (absent = first attempt).
+    review_attempts: HashMap<String, u32>,
+    /// Settled review decision per review row, consumed by the stage
+    /// finisher; display text never decides routing.
+    review_outcomes: HashMap<String, mesa_proto::ReviewOutcome>,
     /// Working-tree fingerprint taken when a writable (Execute/Fix/section)
     /// job spawned, keyed by section id: a job that "completes" without
     /// changing it wrote nothing to disk and is failed instead.
@@ -341,6 +349,9 @@ impl SectionState {
         for section_id in spent {
             self.fallback_used.remove(&section_id);
             self.baselines.remove(&section_id);
+            self.review_retried.remove(&section_id);
+            self.review_attempts.remove(&section_id);
+            self.review_outcomes.remove(&section_id);
         }
         self.jobs.retain(|_, job| job.row.run_id != run_id);
     }
@@ -354,6 +365,9 @@ impl SectionState {
         self.ready.clear();
         self.jobs.clear();
         self.fallback_used.clear();
+        self.review_retried.clear();
+        self.review_attempts.clear();
+        self.review_outcomes.clear();
         self.baselines.clear();
     }
 }
@@ -595,6 +609,10 @@ pub(super) struct LiveGen {
     pub(super) checkpoint: Option<PendingCheckpoint>,
     /// Set when this generation belongs to a parallel sectioned turn.
     pub(super) section_run_id: Option<String>,
+    /// Attempt number of this stage generation (`0` = first run; `1` = the
+    /// single Reviewer retry), so a completion from a replaced attempt is
+    /// recognised and ignored.
+    pub(super) section_attempt: u32,
     /// Set when this generation is one seat (or the Chair) of a table run.
     pub(super) table_run_id: Option<String>,
     pub(super) content: String,

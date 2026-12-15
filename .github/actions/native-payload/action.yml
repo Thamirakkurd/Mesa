@@ -1,0 +1,88 @@
+name: Native ARM64 payload
+description: >-
+  Build libmesa_daemon.so (arm64-v8a, 16 KB pages) and the PRoot libraries,
+  gate their ELF alignment and JNI symbols, stage them into
+  android/app/src/main/jniLibs and stamp a provenance-checked copy under
+  payload/native. Runs in the native-payload lane and, on an artifact-service
+  failure, directly inside the package job.
+inputs:
+  rust-version:
+    description: Pinned Rust toolchain
+    required: true
+  ndk-version:
+    description: Pinned NDK version
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Install Rust toolchain
+      uses: dtolnay/rust-toolchain@master
+      with:
+        toolchain: ${{ inputs.rust-version }}
+        targets: aarch64-linux-android
+
+    - name: Cache Rust artifacts (native)
+      uses: Swatinem/rust-cache@v2
+      with:
+        shared-key: native-ndk
+        key: aarch64-linux-android-pages16k
+
+    - name: Android SDK and NDK
+      uses: ./.github/actions/android-sdk
+      with:
+        ndk-version: ${{ inputs.ndk-version }}
+
+    - name: Cache PRoot build
+      id: proot-cache
+      uses: actions/cache@v4
+      with:
+        path: .proot-cache
+        key: proot-${{ hashFiles('scripts/build-proot.sh', 'scripts/audit-proot-pagesize.sh', 'scripts/proot-pins.env') }}-ndk-${{ inputs.ndk-version }}
+
+    - name: Build PRoot (16 KB)
+      if: steps.proot-cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: bash scripts/build-proot.sh .proot-cache
+
+    - name: Set up cargo-binstall
+      uses: cargo-bins/cargo-binstall@main
+
+    - name: Install cargo-ndk
+      shell: bash
+      run: |
+        cargo binstall --no-confirm cargo-ndk@^3
+        bash scripts/ci-timing.sh mark "native: toolchain, NDK, PRoot, cargo-ndk"
+
+    - name: Build native daemon (arm64-v8a, 16 KB pages)
+      shell: bash
+      env:
+        MESA_GIT_SHA: ${{ github.sha }}
+        RUSTFLAGS: "-C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,-z,common-page-size=16384"
+        CFLAGS_aarch64_linux_android: "-Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384"
+        CXXFLAGS_aarch64_linux_android: "-Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384"
+      run: |
+        cargo ndk --target arm64-v8a --platform 29 \
+          --output-dir android/app/src/main/jniLibs \
+          build --release -p mesa-runtime --lib
+        bash scripts/ci-timing.sh mark "native: cargo ndk build"
+
+    - name: Stage PRoot binaries and gate the native payload
+      shell: bash
+      run: |
+        cp .proot-cache/libproot.so .proot-cache/libproot_loader.so \
+          android/app/src/main/jniLibs/arm64-v8a/
+        bash scripts/check-elf-align.sh \
+          android/app/src/main/jniLibs/arm64-v8a/libmesa_daemon.so \
+          android/app/src/main/jniLibs/arm64-v8a/libproot.so \
+          android/app/src/main/jniLibs/arm64-v8a/libproot_loader.so
+        bash scripts/check-jni-symbols.sh \
+          android/app/src/main/jniLibs/arm64-v8a/libmesa_daemon.so
+        rm -rf payload/native
+        mkdir -p payload/native/arm64-v8a
+        cp android/app/src/main/jniLibs/arm64-v8a/libmesa_daemon.so \
+          android/app/src/main/jniLibs/arm64-v8a/libproot.so \
+          android/app/src/main/jniLibs/arm64-v8a/libproot_loader.so \
+          payload/native/arm64-v8a/
+        bash scripts/payload-manifest.sh write payload/native native
+        bash scripts/ci-timing.sh mark "native: stage and gate"

@@ -95,7 +95,7 @@ remains pure synchronous Rust (zero `tokio`/`reqwest`/`jni`).
   packages (Mesa, Shizuku/Shevery, `com.android.*`, `android`) are refused
   by `mesa_core::pilot_safety` in Rust, non-overridably.
 - **Return to Mesa.** The component is `<app_id>/com.thamir.mesa.MainActivity`
-  (fully qualified — the dev flavor `com.thamir.mesa.dev` has no
+  (fully qualified — a legacy `com.thamir.mesa.dev` install has no
   `.MainActivity` of its own). The priority path waits briefly for the
   lock, cancels a stuck holder (shell recycle), then falls back once to a
   fresh per-call runner; failures carry structured diagnostics, not a
@@ -134,6 +134,6 @@ Static gates in CI: `cargo fmt --check`, clippy `-D warnings` (native +
 WASM + NDK), `cargo deny check bans`, `scripts/check-core-purity.sh`
 (`mesa-core` zero `tokio`/`reqwest`/`jni`), JNI symbol check (including
 `nativePilotAction`, `nativePreviewConsole`, `nativeSpeechEvent`), signed
-`mesa-arm64.apk` + `mesa-dev-arm64.apk` with `apksigner verify`,
+`mesa-arm64.apk` with `apksigner verify`,
 `scripts/check-16kb.sh` (`llvm-readelf`/`zipalign -P 16`) and
 `scripts/check-apk-contents.sh`, publishing `SHA256SUMS.txt`.

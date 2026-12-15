@@ -550,43 +550,106 @@
     }
   }
 
-  /* ---- clipboard and fenced-code copy button --------------------------- */
+  /* ---- clipboard, isolated selection and fenced-code copy button ------- */
 
+  /* clipboard:begin */
+  // Last-resort copy through a hidden read-only textarea. Returns whether
+  // the browser reported success, and puts focus back where it was so a
+  // copy never closes the keyboard or moves the caret of the composer.
   function legacyCopy(text) {
+    var previous = document.activeElement;
     var area = document.createElement('textarea');
     area.value = text;
     area.setAttribute('readonly', '');
+    area.setAttribute('aria-hidden', 'true');
     area.style.position = 'fixed';
     area.style.top = '-1000px';
     area.style.opacity = '0';
     document.body.appendChild(area);
-    area.select();
-    if (area.setSelectionRange) area.setSelectionRange(0, area.value.length);
-    try { document.execCommand('copy'); } catch (ignored) { /* best effort */ }
-    document.body.removeChild(area);
-  }
-
-  function copyText(text) {
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      try {
-        navigator.clipboard.writeText(text).catch(function () { legacyCopy(text); });
-        return;
-      } catch (ignored) { /* fall through to the textarea fallback */ }
+    var ok = false;
+    try {
+      area.select();
+      if (area.setSelectionRange) area.setSelectionRange(0, area.value.length);
+      ok = document.execCommand('copy') === true;
+    } catch (ignored) {
+      ok = false;
     }
-    legacyCopy(text);
+    document.body.removeChild(area);
+    if (previous && previous !== document.body && previous.focus) {
+      try { previous.focus({ preventScroll: true }); } catch (ignored) { /* best effort */ }
+    }
+    return ok;
   }
 
+  // One clipboard write per call. Resolves to true only when the text really
+  // reached the clipboard; permission denial, rejection and a failed
+  // fallback all resolve to false. Never throws and never copies anything
+  // but the text it was given.
+  function copyText(text) {
+    var value = typeof text === 'string' ? text : '';
+    return new Promise(function (resolve) {
+      if (value.length === 0) {
+        resolve(false);
+        return;
+      }
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        try {
+          navigator.clipboard.writeText(value).then(
+            function () { resolve(true); },
+            function () { resolve(legacyCopy(value)); }
+          );
+          return;
+        } catch (ignored) { /* fall through to the textarea fallback */ }
+      }
+      resolve(legacyCopy(value));
+    });
+  }
+  /* clipboard:end */
+
+  // Native Android selection lives inside the isolated Select text control:
+  // focus it (read-only, so no keyboard opens) and select within it only.
+  function focusSelectable(id) {
+    var el = document.getElementById(id);
+    if (!el || !el.focus) return false;
+    try { el.focus({ preventScroll: true }); } catch (ignored) { return false; }
+    return document.activeElement === el;
+  }
+
+  function selectAllIn(id) {
+    var el = document.getElementById(id);
+    if (!el || !el.select || !el.focus) return false;
+    try {
+      el.focus({ preventScroll: true });
+      el.select();
+      if (el.setSelectionRange) el.setSelectionRange(0, el.value.length);
+    } catch (ignored) {
+      return false;
+    }
+    return true;
+  }
+
+  // Capture phase: the tap belongs to the code block's own Copy button, so
+  // it must not reach the message's click handler (no second action).
   document.addEventListener('click', function (event) {
     var target = event.target;
     var button = target && target.closest ? target.closest('.code-copy') : null;
     if (!button) return;
     event.preventDefault();
+    event.stopPropagation();
     var block = button.closest('.code-block');
     var code = block ? block.querySelector('pre code') : null;
-    copyText(code ? code.textContent : '');
-    button.classList.add('done');
-    window.setTimeout(function () { button.classList.remove('done'); }, 1200);
-  });
+    var turn = String((Number(button.dataset.copyTurn) || 0) + 1);
+    button.dataset.copyTurn = turn;
+    copyText(code ? code.textContent : '').then(function (ok) {
+      // A newer tap on the same button owns the feedback now.
+      if (button.dataset.copyTurn !== turn) return;
+      button.classList.remove('done', 'failed');
+      button.classList.add(ok ? 'done' : 'failed');
+      window.setTimeout(function () {
+        if (button.dataset.copyTurn === turn) button.classList.remove('done', 'failed');
+      }, 1200);
+    });
+  }, true);
 
   /* ---- bottom sheets: drag the grabber down to dismiss ------------------ */
   // Generic for every sheet: clicks the sheet's own close button so every
@@ -935,6 +998,8 @@
     scrollChatToBottom: scrollChatToBottom,
     scrollToMessage: scrollToMessage,
     copyText: copyText,
+    focusSelectable: focusSelectable,
+    selectAllIn: selectAllIn,
     termKey: termKey,
     toggleCtrl: toggleCtrl,
     focusTerminal: focusTerminal,

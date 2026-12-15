@@ -4,10 +4,12 @@
 //! verification output — never the executor's chat history. It answers with
 //! a JSON verdict; [`parse_verdict`] tolerates prose around the JSON and
 //! common spelling variants. [`next_after_review`] is the pure loop
-//! decision: pass or hitting the cycle cap ends the run, otherwise the
-//! Fix stage runs with only the issues and their hunks.
+//! decision: only concrete blocking issues can start the Fix stage, and
+//! only below the cycle cap; a pass, an incomplete review or the cap ends
+//! the run.
 
 use mesa_proto::SectionedSettings;
+pub use mesa_proto::{IncompleteReason, ReviewIssue, ReviewOutcome};
 
 use super::pipeline::{Role, Stage};
 
@@ -18,227 +20,35 @@ const MAX_HUNK_LINES: usize = 256;
 /// Prefix marking a one-shot conflict-resolver prompt in a section job.
 pub const RESOLVER_PREFIX: &str = "[mesa-resolver]";
 
-/// One blocking finding from a reviewer verdict.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ReviewIssue {
-    pub file: String,
-    pub line: Option<u32>,
-    pub detail: String,
-}
-
-impl ReviewIssue {
-    /// Single-line rendering for prompts and run summaries.
-    pub fn render(&self) -> String {
-        let location = match (&self.file, self.line) {
-            (file, Some(line)) if !file.is_empty() => format!("{file}:{line}"),
-            (file, None) if !file.is_empty() => file.clone(),
-            _ => "review".to_owned(),
-        };
-        format!("- {location}: {}", self.detail.trim())
-    }
-}
-
-/// Structured reviewer outcome: pass, or the issues that block merging.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ReviewVerdict {
-    pub pass: bool,
-    pub issues: Vec<ReviewIssue>,
-}
-
-impl ReviewVerdict {
-    /// One-line summary persisted into the run's merged output.
-    pub fn summary(&self) -> String {
-        if self.pass {
-            "Review: PASS".to_owned()
-        } else if self.issues.is_empty() {
-            "Review: FAIL (no issues listed)".to_owned()
-        } else {
-            let mut text = format!("Review: FAIL ({} issue(s))", self.issues.len());
-            for issue in &self.issues {
-                text.push('\n');
-                text.push_str(&issue.render());
-            }
-            text
-        }
-    }
-}
-
-/// Parse a reviewer verdict tolerantly.
+/// Structured reviewer outcome, kept under its historical name.
 ///
-/// Accepts strict JSON, JSON fenced/wrapped in prose, `pass` booleans or
-/// `verdict: "pass"|"fail"` spellings, and `issues` items written as
-/// objects (`file`/`path`, optional `line`, `detail`/`message`) or plain
-/// strings. Without any JSON, an explicit approval phrase passes and
-/// anything else fails with the (bounded) reply quoted as the issue, so a
-/// silent or confused reviewer can never wave changes through.
+/// The decision itself lives in `mesa-proto` so the UI renders exactly the
+/// value the runtime routes on: pass, concrete blocking issues, or an
+/// incomplete review that never starts a Fixer.
+pub type ReviewVerdict = ReviewOutcome;
+
+/// Parse a reviewer answer into the one normalised decision.
+///
+/// Delegates to [`mesa_proto::parse_review`]: JSON (bare, fenced or wrapped
+/// in prose, with the `pass` / `verdict` aliases) or an unambiguous leading
+/// verdict. Empty, tools-only, malformed or contradictory answers are
+/// [`ReviewOutcome::Incomplete`], never a pass and never a fix request.
 pub fn parse_verdict(text: &str) -> ReviewVerdict {
-    if let Some(json) = extract_json_object(text) {
-        if let Ok(verdict) = serde_json::from_str::<serde_json::Value>(&json) {
-            return verdict_from_value(&verdict, text);
-        }
-    }
-    let lower = text.to_ascii_lowercase();
-    let rejected = [
-        "not approved",
-        "not pass",
-        "do not approve",
-        "don't approve",
-        "verdict: fail",
-        "verdict:fail",
-        "review failed",
-        "rejected",
-    ]
-    .iter()
-    .any(|needle| lower.contains(needle));
-    let approved = [
-        "verdict: pass",
-        "verdict:pass",
-        "\"pass\": true",
-        "\"pass\":true",
-        "review passed",
-        "approved",
-        "no blocking issues",
-    ]
-    .iter()
-    .any(|needle| lower.contains(needle));
-    let explicit_clean = lower.contains("no blocking issues") || lower.contains("no issues");
-    if approved && !rejected && (explicit_clean || !lower.contains("issue")) {
-        return ReviewVerdict {
-            pass: true,
-            issues: Vec::new(),
-        };
-    }
-    let detail: String = text.trim().chars().take(240).collect();
-    ReviewVerdict {
-        pass: false,
-        issues: vec![ReviewIssue {
-            file: String::new(),
-            line: None,
-            detail: if detail.is_empty() {
-                "reviewer returned no verdict".to_owned()
-            } else {
-                detail
-            },
-        }],
-    }
-}
-
-/// First balanced `{...}` span of `text`, honouring nested objects/strings.
-fn extract_json_object(text: &str) -> Option<String> {
-    let start = text.find('{')?;
-    let mut depth = 0i32;
-    let mut in_string = false;
-    let mut escaped = false;
-    for (index, ch) in text[start..].char_indices() {
-        if in_string {
-            match ch {
-                '\\' => escaped = !escaped,
-                '"' if !escaped => in_string = false,
-                _ => escaped = false,
-            }
-            continue;
-        }
-        match ch {
-            '"' => in_string = true,
-            '{' => depth += 1,
-            '}' => {
-                depth -= 1;
-                if depth == 0 {
-                    return Some(text[start..start + index + ch.len_utf8()].to_owned());
-                }
-            }
-            _ => {}
-        }
-    }
-    None
-}
-
-/// Build a verdict from a parsed JSON value, tolerating key variants.
-fn verdict_from_value(value: &serde_json::Value, raw: &str) -> ReviewVerdict {
-    let object = value.as_object();
-    let pass_flag = object
-        .and_then(|map| map.get("pass"))
-        .and_then(|v| v.as_bool());
-    let verdict_word = object
-        .and_then(|map| map.get("verdict"))
-        .and_then(|v| v.as_str())
-        .map(|word| word.trim().eq_ignore_ascii_case("pass"));
-    let mut issues: Vec<ReviewIssue> = object
-        .and_then(|map| map.get("issues"))
-        .and_then(|v| v.as_array())
-        .map(|items| items.iter().filter_map(issue_from_value).collect())
-        .unwrap_or_default();
-    let pass = match (pass_flag, verdict_word) {
-        (Some(flag), _) => flag,
-        (None, Some(word)) => word,
-        _ => {
-            raw.to_ascii_lowercase().contains("\"pass\":true")
-                || raw.to_ascii_lowercase().contains("\"pass\": true")
-        }
-    };
-    // A pass flag never waves listed issues through: any blocking issue
-    // keeps the verdict a fail so Auto-fix can hand them to the Fixer.
-    let pass = pass && issues.is_empty();
-    if pass {
-        issues.clear();
-        return ReviewVerdict { pass: true, issues };
-    }
-    if issues.is_empty() {
-        issues.push(ReviewIssue {
-            file: String::new(),
-            line: None,
-            detail: "reviewer failed without listing issues".to_owned(),
-        });
-    }
-    ReviewVerdict {
-        pass: false,
-        issues,
-    }
-}
-
-/// One issue object/string from a verdict's `issues` array.
-fn issue_from_value(value: &serde_json::Value) -> Option<ReviewIssue> {
-    if let Some(text) = value.as_str() {
-        let detail = text.trim();
-        if detail.is_empty() {
-            return None;
-        }
-        return Some(ReviewIssue {
-            file: String::new(),
-            line: None,
-            detail: detail.to_owned(),
-        });
-    }
-    let object = value.as_object()?;
-    let text_of = |keys: &[&str]| {
-        keys.iter()
-            .find_map(|key| object.get(*key))
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|text| !text.is_empty())
-    };
-    let detail = text_of(&["detail", "message", "issue", "description"])?;
-    Some(ReviewIssue {
-        file: text_of(&["file", "path"]).unwrap_or_default().to_owned(),
-        line: object
-            .get("line")
-            .and_then(|v| v.as_u64())
-            .and_then(|n| u32::try_from(n).ok()),
-        detail: detail.to_owned(),
-    })
+    mesa_proto::parse_review(text)
 }
 
 /// Pure loop decision after a review.
 ///
 /// `cycle` is the number of Fix stages already run; `max_cycles` is the
-/// configured cap (`0` when Auto-fix is off). Pass, or reaching the cap,
-/// ends the run as [`Stage::Done`]; otherwise the loop continues at
-/// [`Stage::Fix`].
+/// configured cap (`0` when Auto-fix is off or the run is read-only). Only
+/// [`ReviewOutcome::NeedsChanges`] below the cap continues at
+/// [`Stage::Fix`]; a pass, an incomplete review or the cap ends the run as
+/// [`Stage::Done`].
 pub fn next_after_review(verdict: &ReviewVerdict, cycle: u32, max_cycles: u32) -> Stage {
-    if verdict.pass || cycle >= max_cycles {
-        Stage::Done
-    } else {
+    if matches!(verdict, ReviewOutcome::NeedsChanges(_)) && cycle < max_cycles {
         Stage::Fix
+    } else {
+        Stage::Done
     }
 }
 
@@ -292,6 +102,21 @@ pub fn review_prompt(diff: &str, verification: &str) -> String {
          \"detail\": \"blocking problem\"}}]}}\n\
          Flag only blocking correctness, safety or test issues.\n\n\
          Diff:\n{diff}\n\nVerification output:\n{verification}"
+    )
+}
+
+/// Prompt for the single fresh Reviewer retry of one logical review.
+///
+/// Reuses the original bounded diff and verification context and asks for
+/// the JSON verdict again, explicitly.
+pub fn review_retry_prompt(original: &str) -> String {
+    format!(
+        "{original}\n\nYour previous reply for this review contained no usable \
+         verdict. Answer again now. Reply with ONLY the JSON verdict \
+         {{\"pass\": true, \"issues\": []}} or \
+         {{\"pass\": false, \"issues\": [{{\"file\": \"path\", \"line\": 12, \
+         \"detail\": \"blocking problem\"}}]}}. Do not answer with prose or tool \
+         calls alone."
     )
 }
 
@@ -374,84 +199,68 @@ mod tests {
 
     use super::{
         effective_max_cycles, fix_prompt, fix_role, next_after_review, parse_verdict,
-        post_merge_review_enabled, relevant_hunks, resolver_prompt, review_prompt, ReviewIssue,
-        ReviewVerdict, RESOLVER_PREFIX,
+        post_merge_review_enabled, relevant_hunks, resolver_prompt, review_prompt,
+        review_retry_prompt, IncompleteReason, ReviewIssue, ReviewOutcome, ReviewVerdict,
+        RESOLVER_PREFIX,
     };
     use crate::sectioned::pipeline::{Role, Stage};
 
     fn fail_verdict() -> ReviewVerdict {
-        ReviewVerdict {
-            pass: false,
-            issues: vec![ReviewIssue {
-                file: "src/lib.rs".to_owned(),
-                line: Some(12),
-                detail: "off-by-one".to_owned(),
-            }],
+        ReviewOutcome::NeedsChanges(vec![ReviewIssue {
+            file: "src/lib.rs".to_owned(),
+            line: Some(12),
+            detail: "off-by-one".to_owned(),
+        }])
+    }
+
+    #[test]
+    fn parse_verdict_delegates_to_the_shared_decision() {
+        let pass = parse_verdict(r#"{"pass":true,"issues":[]}"#);
+        assert!(pass.is_pass());
+        let raw = r#"{"pass":false,"issues":[{"file":"src/lib.rs","line":12,"detail":"bad"}]}"#;
+        let fail = parse_verdict(raw);
+        assert_eq!(fail.issues().len(), 1);
+        assert_eq!(fail.issues()[0].file, "src/lib.rs");
+        let empty = parse_verdict("   ");
+        assert_eq!(empty, ReviewOutcome::Incomplete(IncompleteReason::Empty));
+    }
+
+    #[test]
+    fn loop_continues_only_for_blocking_issues_below_the_cap() {
+        let fail = fail_verdict();
+        assert_eq!(next_after_review(&fail, 0, 2), Stage::Fix);
+        assert_eq!(next_after_review(&fail, 1, 2), Stage::Fix);
+        assert_eq!(next_after_review(&ReviewOutcome::Pass, 1, 2), Stage::Done);
+        assert_eq!(next_after_review(&fail, 2, 2), Stage::Done);
+        assert_eq!(next_after_review(&fail, 5, 2), Stage::Done);
+        assert_eq!(next_after_review(&fail, 0, 0), Stage::Done);
+    }
+
+    #[test]
+    fn incomplete_reviews_never_reach_the_fixer() {
+        for reason in [
+            IncompleteReason::Empty,
+            IncompleteReason::ToolsOnly,
+            IncompleteReason::MissingVerdict,
+            IncompleteReason::MalformedJson,
+            IncompleteReason::Contradictory,
+            IncompleteReason::InvalidFields,
+            IncompleteReason::InvalidIssues,
+            IncompleteReason::NoDetails,
+        ] {
+            let outcome = ReviewOutcome::Incomplete(reason);
+            assert_eq!(next_after_review(&outcome, 0, 5), Stage::Done);
         }
     }
 
     #[test]
-    fn parses_strict_pass_and_fail_verdicts() {
-        let pass = parse_verdict(r#"{"pass":true,"issues":[]}"#);
-        assert!(pass.pass);
-        assert!(pass.issues.is_empty());
-        let fail = parse_verdict(
-            r#"{"pass":false,"issues":[{"file":"src/lib.rs","line":12,"detail":"off-by-one"}]}"#,
-        );
-        assert!(!fail.pass);
-        assert_eq!(fail.issues.len(), 1);
-        assert_eq!(fail.issues[0].file, "src/lib.rs");
-        assert_eq!(fail.issues[0].line, Some(12));
-        assert_eq!(fail.issues[0].detail, "off-by-one");
-    }
-
-    #[test]
-    fn parses_prose_wrapped_and_variant_verdicts() {
-        let fenced = "Here is my verdict:\n```json\n\
-            {\"verdict\":\"fail\",\"issues\":[\"broken\"]}\n```";
-        let verdict = parse_verdict(fenced);
-        assert!(!verdict.pass);
-        assert_eq!(verdict.issues[0].detail, "broken");
-        let passed = parse_verdict(r#"prefix {"verdict":"PASS"} suffix"#);
-        assert!(passed.pass);
-        let spaced =
-            parse_verdict(r#"noise {"pass" : false, "issues":[{"path":"a.rs","message":"bad"}]}"#);
-        assert!(!spaced.pass);
-        assert_eq!(spaced.issues[0].file, "a.rs");
-    }
-
-    #[test]
-    fn prose_only_verdicts_are_conservative() {
-        assert!(parse_verdict("Verdict: PASS — looks good").pass);
-        // Negated approvals must never read as a pass.
-        assert!(!parse_verdict("This change is not approved").pass);
-        assert!(!parse_verdict("I do not approve this diff").pass);
-        assert!(!parse_verdict("Verdict: FAIL — broken auth").pass);
-        // A pass flag carrying listed issues is still a fail.
-        let flagged =
-            parse_verdict(r#"{"pass":true,"issues":[{"file":"a.rs","detail":"still broken"}]}"#);
-        assert!(!flagged.pass);
-        assert_eq!(flagged.issues.len(), 1);
-        let rejected = parse_verdict("This fails: the parser drops input");
-        assert!(!rejected.pass);
-        assert_eq!(rejected.issues.len(), 1);
-        let empty = parse_verdict("   ");
-        assert!(!empty.pass);
-        assert!(empty.issues[0].detail.contains("no verdict"));
-    }
-
-    #[test]
-    fn loop_passes_on_retry_and_stops_at_max_cycles() {
-        let fail = fail_verdict();
-        assert_eq!(next_after_review(&fail, 0, 2), Stage::Fix);
-        let pass = ReviewVerdict {
-            pass: true,
-            issues: Vec::new(),
-        };
-        assert_eq!(next_after_review(&pass, 1, 2), Stage::Done);
-        assert_eq!(next_after_review(&fail, 2, 2), Stage::Done);
-        assert_eq!(next_after_review(&fail, 5, 2), Stage::Done);
-        assert_eq!(next_after_review(&fail, 0, 0), Stage::Done);
+    fn retry_prompt_keeps_the_original_context_and_asks_for_json() {
+        let original = review_prompt("+bad line", "cargo test: 1 failed");
+        let retry = review_retry_prompt(&original);
+        assert!(retry.starts_with(&original));
+        assert!(retry.contains("+bad line"));
+        assert!(retry.contains("ONLY the JSON verdict"));
+        assert!(retry.contains("\"pass\": false"));
     }
 
     #[test]

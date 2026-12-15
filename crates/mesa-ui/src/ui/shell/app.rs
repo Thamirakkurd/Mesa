@@ -17,6 +17,7 @@ use crate::model::{table_status_settled, ActiveStreamState, AppModel};
 use crate::state::Telemetry as TelemetryState;
 use crate::ui::chat::chat_pane::ChatPane;
 use crate::ui::chat::composer::{autosize_composer, Composer};
+use crate::ui::chat::select_text::SelectTextHost;
 use crate::ui::chat::steps_sheet::StepsSheet;
 use crate::ui::files::files_view::{parent_rel, FilesView};
 use crate::ui::kit::NoticeToast;
@@ -163,6 +164,7 @@ pub fn App() -> Element {
             Dock { app, overlay, current }
             Layers { app, overlay }
             {sheet_for(overlay(), app, stream, overlay, chat, stats, health, nav)}
+            SelectTextHost { app }
             PermissionModal { app }
         }
     }

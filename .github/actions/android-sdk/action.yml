@@ -1,0 +1,46 @@
+name: Android SDK and NDK
+description: >-
+  Provision the Android command-line SDK with the pinned NDK, platform and
+  build-tools, restoring the large components from the Actions cache.
+inputs:
+  ndk-version:
+    description: Pinned NDK version (must match android/app/build.gradle.kts)
+    required: true
+  platform:
+    description: Android platform API level
+    default: "36"
+  build-tools:
+    description: Android build-tools version
+    default: "36.0.0"
+
+runs:
+  using: composite
+  steps:
+    - name: Set up Android command-line tools
+      uses: android-actions/setup-android@v3
+      with:
+        packages: ""
+
+    - name: Restore Android SDK components
+      id: sdk-cache
+      uses: actions/cache@v4
+      with:
+        path: |
+          ${{ env.ANDROID_HOME }}/ndk/${{ inputs.ndk-version }}
+          ${{ env.ANDROID_HOME }}/platforms/android-${{ inputs.platform }}
+          ${{ env.ANDROID_HOME }}/build-tools/${{ inputs.build-tools }}
+        key: android-sdk-${{ runner.os }}-ndk${{ inputs.ndk-version }}-p${{ inputs.platform }}-bt${{ inputs.build-tools }}
+
+    - name: Install missing SDK components
+      shell: bash
+      env:
+        NDK_VERSION: ${{ inputs.ndk-version }}
+        PLATFORM: ${{ inputs.platform }}
+        BUILD_TOOLS: ${{ inputs.build-tools }}
+      run: |
+        # Present after a cache hit; sdkmanager only downloads what is missing.
+        sdkmanager --install "ndk;$NDK_VERSION" "platforms;android-$PLATFORM" \
+          "build-tools;$BUILD_TOOLS"
+        echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
+        echo "ANDROID_NDK_ROOT=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
+        echo "sdk cache hit: ${{ steps.sdk-cache.outputs.cache-hit }}"

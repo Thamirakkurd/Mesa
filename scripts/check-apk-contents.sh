@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Hard gate: the final APK must carry the PRoot libs and the gzip-compressed
-# Alpine minirootfs under the exact asset path RootfsInstaller reads at runtime.
+# Alpine minirootfs under the exact asset path RootfsInstaller reads at runtime,
+# and nothing but arm64-v8a native code.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -43,6 +44,14 @@ for entry in "${required[@]}"; do
         missing=1
     fi
 done
+
+# One production ARM64 APK: native code may only live under lib/arm64-v8a/.
+other_abi="$(grep -E '^lib/.' <<<"$entries" | grep -Ev '^lib/arm64-v8a/' || true)"
+if [[ -n "$other_abi" ]]; then
+    echo "ERROR: APK carries native code outside lib/arm64-v8a/:" >&2
+    printf '%s\n' "$other_abi" >&2
+    missing=1
+fi
 
 # The freshly built Dioxus/WASM bundle must be packaged, not just the static
 # bridge/xterm assets. dx emits at least one .wasm under assets/.

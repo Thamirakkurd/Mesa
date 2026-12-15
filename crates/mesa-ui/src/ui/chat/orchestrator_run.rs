@@ -10,13 +10,15 @@
 
 use dioxus::prelude::*;
 use mesa_proto::{
-    ClientBody, SectionStatus, SectionSummary, SectionedRunStatus, SectionedRunSummary,
+    run_report_text, ClientBody, SectionStatus, SectionSummary, SectionedRunStatus,
+    SectionedRunSummary,
 };
 
 use crate::bridge;
 use crate::chat::StreamingDoc;
 use crate::model::{ActiveStreamState, AppModel};
 use crate::ui::chat::composer::autosize_composer;
+use crate::ui::chat::copy::{CopyButton, CopySource, SelectTextButton};
 use crate::ui::chat::message::render_tail;
 use crate::ui::kit::icons::{Icon, IconName};
 use crate::ui::kit::pattern::Pattern;
@@ -25,6 +27,20 @@ use crate::ui::shell::overlay::Overlay;
 /// Human label for a run status (`awaiting_approval` → `awaiting approval`).
 fn run_status_label(status: SectionedRunStatus) -> String {
     status.as_str().replace('_', " ")
+}
+
+/// Run tag: an incomplete review reads differently from a rejected one.
+fn run_tag(run: &SectionedRunSummary) -> String {
+    let incomplete = run.status == SectionedRunStatus::Failed
+        && run
+            .merged_output
+            .lines()
+            .any(|line| line.starts_with(mesa_proto::REVIEW_INCOMPLETE_LABEL));
+    if incomplete {
+        "review incomplete".to_owned()
+    } else {
+        run_status_label(run.status)
+    }
 }
 
 /// Share of finished steps as a whole percentage (0 with no steps).
@@ -45,7 +61,7 @@ pub fn OrchestratorRunRow(
     overlay: Signal<Overlay>,
 ) -> Element {
     if run.status == SectionedRunStatus::Failed && run.sections.is_empty() {
-        return rsx! { RunNotStarted { app, run, overlay } };
+        return rsx! { RunNotStarted { app, stream, run, overlay } };
     }
     let done = run
         .sections
@@ -54,10 +70,11 @@ pub fn OrchestratorRunRow(
         .count();
     let total = run.sections.len();
     let last = total.saturating_sub(1);
-    let status = run_status_label(run.status);
+    let status = run_tag(&run);
     let percent = percent_done(done, total);
     let dom_id = format!("run-{}", run.id);
     let merged = run.merged_output.clone();
+    let report = run_report_text(&run);
     let waiting = total == 0 && run.status == SectionedRunStatus::Running;
     let awaiting = run.status == SectionedRunStatus::AwaitingApproval;
     let rule_class = if run.status == SectionedRunStatus::Failed {
@@ -75,6 +92,7 @@ pub fn OrchestratorRunRow(
         div { id: "{dom_id}", class: "msg-row user",
             div { class: "msg-user",
                 div { class: "msg-user-bubble", "{run.prompt}" }
+                PromptCopy { app, stream, prompt: run.prompt.clone() }
             }
         }
         div { class: "msg-row assistant",
@@ -104,6 +122,7 @@ pub fn OrchestratorRunRow(
                 for (id, is_last, section) in steps {
                     OrchestratorStep {
                         key: "{id}",
+                        app,
                         run_id: run.id.clone(),
                         section,
                         stream,
@@ -114,6 +133,24 @@ pub fn OrchestratorRunRow(
                 if !merged.is_empty() {
                     div { class: "md orch-merged",
                         MarkdownText { content: merged }
+                    }
+                }
+                if let Some(report) = report {
+                    div { class: "msg-actions",
+                        CopyButton {
+                            app,
+                            stream,
+                            source: CopySource::Text(report.clone()),
+                            label: "Copy report".to_owned(),
+                            what: "report".to_owned(),
+                            pill: true,
+                        }
+                        SelectTextButton {
+                            app,
+                            stream,
+                            source: CopySource::Text(report),
+                            what: "report".to_owned(),
+                        }
                     }
                 }
                 RunActions { run_id: run.id.clone(), status: run.status }
@@ -153,6 +190,7 @@ fn start_reason(merged: &str) -> String {
 #[component]
 fn RunNotStarted(
     mut app: Signal<AppModel>,
+    stream: Signal<ActiveStreamState>,
     run: SectionedRunSummary,
     mut overlay: Signal<Overlay>,
 ) -> Element {
@@ -168,6 +206,7 @@ fn RunNotStarted(
         div { class: "msg-row user",
             div { class: "msg-user",
                 div { class: "msg-user-bubble", "{run.prompt}" }
+                PromptCopy { app, stream, prompt: run.prompt.clone() }
             }
         }
         div { class: "msg-row assistant",
@@ -208,6 +247,28 @@ fn RunNotStarted(
     }
 }
 
+/// Copy / select row under a prompt bubble (run prompts and Table prompts).
+#[component]
+pub(crate) fn PromptCopy(
+    app: Signal<AppModel>,
+    stream: Signal<ActiveStreamState>,
+    prompt: String,
+) -> Element {
+    let source = CopySource::Text(prompt);
+    rsx! {
+        div { class: "msg-actions",
+            CopyButton {
+                app,
+                stream,
+                source: source.clone(),
+                label: "Copy prompt".to_owned(),
+                what: "prompt".to_owned(),
+            }
+            SelectTextButton { app, stream, source, what: "prompt".to_owned() }
+        }
+    }
+}
+
 /// One pipeline step: status, title and model, then its Markdown output.
 ///
 /// Running, failed and the latest step start expanded; earlier settled
@@ -216,6 +277,7 @@ fn RunNotStarted(
 /// `AppModel` updates never snap the user's expand/collapse.
 #[component]
 fn OrchestratorStep(
+    app: Signal<AppModel>,
     run_id: String,
     section: SectionSummary,
     stream: Signal<ActiveStreamState>,
@@ -253,7 +315,7 @@ fn OrchestratorStep(
         section.model_id.clone()
     };
     let can_copy = !running && !shown_text.trim().is_empty();
-    let copy_text = shown_text.clone();
+    let copy_source = CopySource::Text(shown_text.clone());
     rsx! {
         details { class: "orch-step", open: open(),
             summary {
@@ -284,14 +346,16 @@ fn OrchestratorStep(
                 }
             }
             if can_copy {
-                div { class: "msg-meta",
-                    button {
-                        class: "pill-btn ghost",
-                        r#type: "button",
-                        title: "Copy step output",
-                        onclick: move |_| bridge::copy_text(&copy_text),
-                        "Copy"
+                div { class: "msg-actions",
+                    CopyButton {
+                        app,
+                        stream,
+                        source: copy_source.clone(),
+                        label: "Copy step".to_owned(),
+                        what: "step".to_owned(),
+                        pill: true,
                     }
+                    SelectTextButton { app, stream, source: copy_source, what: "step".to_owned() }
                 }
             }
             StepActions { run_id, section: section.clone(), awaiting }
@@ -484,66 +548,23 @@ pub(crate) fn markdown_view(doc: StreamingDoc, streaming: bool) -> Element {
     }
 }
 
-/// Format a JSON reviewer verdict (`{"pass": ..., "issues": [...]}`) into
-/// readable Markdown so review steps never dump raw JSON into the chat.
+/// Markdown for a settled Review step, from the same normalised decision
+/// the runtime routes on ([`mesa_proto::parse_review`]). `None` for an
+/// incomplete review: its row already carries the precise reason, and the
+/// reviewer's raw reply stays visible as context.
 fn format_review_output(raw: &str) -> Option<String> {
-    let trimmed = raw.trim();
-    let start = trimmed.find('{')?;
-    let end = trimmed.rfind('}')?;
-    if end <= start {
-        return None;
+    match mesa_proto::parse_review(raw) {
+        mesa_proto::ReviewOutcome::Incomplete(_) => None,
+        decided => Some(decided.markdown()),
     }
-    let val: serde_json::Value = serde_json::from_str(&trimmed[start..=end]).ok()?;
-    let pass = val.get("pass")?.as_bool()?;
-    if pass {
-        return Some("**Review: PASS**".to_owned());
-    }
-    let issues = val
-        .get("issues")
-        .and_then(|v| v.as_array())
-        .cloned()
-        .unwrap_or_default();
-    if issues.is_empty() {
-        return Some("**Review: FAIL**".to_owned());
-    }
-    let mut out = format!("**Review: FAIL ({} issue(s))**", issues.len());
-    for item in issues {
-        let detail = item
-            .get("detail")
-            .or_else(|| item.get("message"))
-            .and_then(|v| v.as_str())
-            .or_else(|| item.as_str())
-            .unwrap_or("")
-            .trim();
-        if detail.is_empty() {
-            continue;
-        }
-        let file = item
-            .get("file")
-            .or_else(|| item.get("path"))
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .trim();
-        let line = item.get("line").and_then(|v| v.as_u64()).filter(|n| *n > 0);
-        match (file, line) {
-            (f, Some(l)) if !f.is_empty() && f != "." => {
-                out.push_str(&format!("\n- `{f}:{l}` — {detail}"));
-            }
-            (f, None) if !f.is_empty() && f != "." => {
-                out.push_str(&format!("\n- `{f}` — {detail}"));
-            }
-            _ => out.push_str(&format!("\n- {detail}")),
-        }
-    }
-    Some(out)
 }
 
 #[cfg(test)]
 mod tests {
-    use mesa_proto::SectionedRunStatus;
+    use mesa_proto::{SectionedRunStatus, SectionedRunSummary};
 
     use super::{
-        format_review_output, percent_done, run_status_label, start_fix, start_reason,
+        format_review_output, percent_done, run_status_label, run_tag, start_fix, start_reason,
         without_tool_lines, StartFix,
     };
 
@@ -566,6 +587,25 @@ mod tests {
             fail.as_deref(),
             Some("**Review: FAIL (1 issue(s))**\n- `src/a.rs:12` — missing check")
         );
+    }
+
+    #[test]
+    fn display_follows_the_runtime_decision() {
+        // A pass flag with a real issue is a FAIL, exactly as the runtime
+        // routes it; the UI never shows PASS first.
+        let flagged = r#"{"pass": true, "issues": [{"file": "a.rs", "detail": "bug"}]}"#;
+        let shown = format_review_output(flagged).unwrap_or_default();
+        let head = "**Review: FAIL (1 issue(s))**";
+        assert!(shown.starts_with(head), "{shown}");
+        // Unusable answers are never shown as PASS or FAIL.
+        for raw in [
+            "",
+            r#"{"pass": true, "issues": [""]}"#,
+            r#"{"pass": false}"#,
+            r#"{"pass": true, "issues": ["#,
+        ] {
+            assert_eq!(format_review_output(raw), None, "{raw}");
+        }
     }
 
     #[test]
@@ -593,6 +633,20 @@ mod tests {
         assert_eq!(percent_done(0, 0), 0);
         assert_eq!(percent_done(2, 5), 40);
         assert_eq!(percent_done(5, 5), 100);
+    }
+
+    #[test]
+    fn incomplete_review_has_its_own_run_tag() {
+        let mut run = SectionedRunSummary {
+            status: SectionedRunStatus::Failed,
+            merged_output: "Done.\n\nReview incomplete: no verdict".to_owned(),
+            ..SectionedRunSummary::default()
+        };
+        assert_eq!(run_tag(&run), "review incomplete");
+        run.merged_output = "Review: FAIL (1 issue(s))".to_owned();
+        assert_eq!(run_tag(&run), "failed");
+        run.status = SectionedRunStatus::Completed;
+        assert_eq!(run_tag(&run), "completed");
     }
 
     #[test]

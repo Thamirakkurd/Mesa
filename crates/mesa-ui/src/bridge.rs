@@ -31,7 +31,11 @@ extern "C" {
     #[wasm_bindgen(js_namespace = mesaBridge, js_name = resetTerminal)]
     fn js_reset_terminal();
     #[wasm_bindgen(js_namespace = mesaBridge, js_name = copyText)]
-    fn js_copy_text(text: &str);
+    fn js_copy_text(text: &str) -> Promise;
+    #[wasm_bindgen(js_namespace = mesaBridge, js_name = focusSelectable)]
+    fn js_focus_selectable(id: &str) -> bool;
+    #[wasm_bindgen(js_namespace = mesaBridge, js_name = selectAllIn)]
+    fn js_select_all_in(id: &str) -> bool;
     #[wasm_bindgen(js_namespace = mesaBridge, js_name = haptic)]
     fn js_haptic(kind: &str);
     #[wasm_bindgen(js_namespace = mesaBridge, js_name = chatAfterRender)]
@@ -202,9 +206,35 @@ pub fn haptic(kind: &str) {
     js_haptic(kind);
 }
 
-/// Copy plain text through the browser clipboard bridge.
+/// Copy plain text through the browser clipboard bridge and report whether
+/// it really reached the clipboard (`false` on denial, rejection or a
+/// failed fallback). One clipboard write per call.
+pub async fn copy_text_checked(text: &str) -> bool {
+    let promise = js_copy_text(text);
+    wasm_bindgen_futures::JsFuture::from(promise)
+        .await
+        .ok()
+        .and_then(|value| value.as_bool())
+        .unwrap_or(false)
+}
+
+/// Copy plain text for callers that have no feedback surface of their own.
 pub fn copy_text(text: &str) {
-    js_copy_text(text);
+    let text = text.to_owned();
+    wasm_bindgen_futures::spawn_local(async move {
+        let _ = copy_text_checked(&text).await;
+    });
+}
+
+/// Focus the isolated Select text control so Android's native selection
+/// handles act on it (it is read-only, so no keyboard opens).
+pub fn focus_selectable(id: &str) -> bool {
+    js_focus_selectable(id)
+}
+
+/// Select all text inside one read-only control, and nowhere else.
+pub fn select_all_in(id: &str) -> bool {
+    js_select_all_in(id)
 }
 
 /// Install/refresh the chat scroller listener and pin it when appropriate.

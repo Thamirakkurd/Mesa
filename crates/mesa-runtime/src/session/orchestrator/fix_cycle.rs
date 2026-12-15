@@ -59,21 +59,22 @@ impl Session {
         else {
             return;
         };
-        let verdict = autofix::parse_verdict(&output);
+        let verdict = self.take_review_outcome(section_id, &output);
         let cap = if read_only { 0 } else { max_cycles };
         if autofix::next_after_review(&verdict, cycle, cap) != pipeline::Stage::Fix {
-            let status = if verdict.pass {
+            let status = if verdict.is_pass() {
                 SectionedRunStatus::Completed
             } else {
                 SectionedRunStatus::Failed
             };
             let merged = self.sequential_summary(run_id, &verdict);
-            self.finish_sequential_run(run_id, status, Some(merged))
+            let banner = super::review::review_banner(&verdict, cap, cycle);
+            self.finish_sequential_run_noted(run_id, status, Some(merged), banner)
                 .await;
             return;
         }
         let next_cycle = cycle + 1;
-        let issues = verdict.issues.clone();
+        let issues = verdict.issues().to_vec();
         self.append_fix_review_rows(
             run_id,
             &session_id,

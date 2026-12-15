@@ -30,6 +30,19 @@ impl Session {
         status: SectionedRunStatus,
         merged_output: Option<String>,
     ) {
+        self.finish_parallel_run_noted(run_id, status, merged_output, None)
+            .await;
+    }
+
+    /// [`Self::finish_parallel_run`] with a precise banner text for a
+    /// review that ends the run without approval.
+    pub(super) async fn finish_parallel_run_noted(
+        &mut self,
+        run_id: &str,
+        status: SectionedRunStatus,
+        merged_output: Option<String>,
+        banner: Option<String>,
+    ) {
         let section_count = self
             .section
             .runs
@@ -57,11 +70,12 @@ impl Session {
         self.emit_run(&final_run).await;
         self.section.runs.remove(run_id);
         self.forget_run(run_id);
-        let notice = match status {
+        let default = match status {
             SectionedRunStatus::Completed => "Orchestrator run finished",
             SectionedRunStatus::Cancelled => "Orchestrator run cancelled",
             _ => "Orchestrator run failed",
         };
+        let notice = banner.unwrap_or_else(|| default.to_owned());
         self.emit_notice("sections", status == SectionedRunStatus::Completed, notice)
             .await;
         if status != SectionedRunStatus::Cancelled && !self.shared.host_status().ui_foreground {

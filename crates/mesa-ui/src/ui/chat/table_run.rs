@@ -12,7 +12,8 @@ use mesa_proto::{
 
 use crate::bridge;
 use crate::model::{ActiveStreamState, AppModel};
-use crate::ui::chat::orchestrator_run::MarkdownText;
+use crate::ui::chat::copy::{CopyButton, CopySource, SelectTextButton};
+use crate::ui::chat::orchestrator_run::{MarkdownText, PromptCopy};
 use crate::ui::kit::icons::{Icon, IconName};
 use crate::ui::kit::pattern::Pattern;
 
@@ -55,6 +56,7 @@ pub fn TableRunRow(
         div { id: "{dom_id}", class: "msg-row user",
             div { class: "msg-user",
                 div { class: "msg-user-bubble", "{run.prompt}" }
+                PromptCopy { app, stream, prompt: run.prompt.clone() }
             }
         }
         div { class: "msg-row assistant",
@@ -72,7 +74,7 @@ pub fn TableRunRow(
                     }
                 }
                 for (index, (id, seat)) in seats.into_iter().enumerate() {
-                    SeatCard { key: "{id}", stream, run_id: run.id.clone(), seat, index }
+                    SeatCard { key: "{id}", app, stream, run_id: run.id.clone(), seat, index }
                 }
                 if show_synthesis {
                     SynthesisCard { app, stream, run: run.clone(), live }
@@ -97,6 +99,7 @@ pub fn TableRunRow(
 /// One seat's card for its latest round, streaming live while it answers.
 #[component]
 fn SeatCard(
+    app: Signal<AppModel>,
     stream: Signal<ActiveStreamState>,
     run_id: String,
     seat: TableSeatSummary,
@@ -115,6 +118,9 @@ fn SeatCard(
     } else {
         live
     };
+    // A seat's answer is copyable once it has stopped answering.
+    let settled = !running && !content.trim().is_empty();
+    let answer = settled.then(|| content.clone());
     // Local open state, seeded once: deltas never snap the user's choice.
     let mut open = use_signal(|| !seat.error.is_empty() || running);
     rsx! {
@@ -139,6 +145,24 @@ fn SeatCard(
             } else {
                 div { class: "table-content md",
                     MarkdownText { content }
+                }
+            }
+            if let Some(answer) = answer {
+                div { class: "msg-actions",
+                    CopyButton {
+                        app,
+                        stream,
+                        source: CopySource::Text(answer.clone()),
+                        label: "Copy answer".to_owned(),
+                        what: "answer".to_owned(),
+                        pill: true,
+                    }
+                    SelectTextButton {
+                        app,
+                        stream,
+                        source: CopySource::Text(answer),
+                        what: "answer".to_owned(),
+                    }
                 }
             }
         }
@@ -175,6 +199,24 @@ fn SynthesisCard(
             } else {
                 div { class: "table-content md",
                     MarkdownText { content }
+                }
+            }
+            if ready && !live {
+                div { class: "msg-actions",
+                    CopyButton {
+                        app,
+                        stream,
+                        source: CopySource::Text(run.synthesis.clone()),
+                        label: "Copy synthesis".to_owned(),
+                        what: "synthesis".to_owned(),
+                        pill: true,
+                    }
+                    SelectTextButton {
+                        app,
+                        stream,
+                        source: CopySource::Text(run.synthesis.clone()),
+                        what: "synthesis".to_owned(),
+                    }
                 }
             }
             div { class: "msg-meta",
