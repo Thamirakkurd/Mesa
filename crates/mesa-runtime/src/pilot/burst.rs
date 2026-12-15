@@ -591,9 +591,12 @@ pub fn fallback_trigger(trigger: &[String], record_ran: bool) -> &[String] {
 }
 
 /// Best-effort removal of a host-side staging file on error paths.
-async fn cleanup_remote_tmp(service: &PilotService, call: &PilotCall, tmp: &str) {
+///
+/// Runs on its own token (see [`PilotService::run_cleanup`]): a stopped
+/// call's token is cancelled, yet the recording it left behind must still go.
+async fn cleanup_remote_tmp(service: &PilotService, tmp: &str) {
     let cmd = format!("rm -f {tmp}");
-    let _ = service.run_with_timeout(call, &cmd, CAPTURE_TIMEOUT).await;
+    service.run_cleanup(&cmd, CAPTURE_TIMEOUT).await;
 }
 
 /// Pull the recorded MP4 back base64-framed over the persistent shell and
@@ -620,12 +623,15 @@ async fn recorded_frames(
     let record = match record_video(service, call, params, size, trigger, &tmp).await {
         Ok(output) => output,
         Err(err) => {
-            cleanup_remote_tmp(service, call, &tmp).await;
+            // A recording Stop reached before it was sent created no file.
+            if !rish::is_not_sent(&err) {
+                cleanup_remote_tmp(service, &tmp).await;
+            }
             return Err(err);
         }
     };
     if !is_record_exit_ok(record.code) {
-        cleanup_remote_tmp(service, call, &tmp).await;
+        cleanup_remote_tmp(service, &tmp).await;
         return Err(format!(
             "screenrecord failed (exit {}): {}",
             record.code,
@@ -635,12 +641,12 @@ async fn recorded_frames(
     let fetch = match service.run(call, &burst_fetch_command(&tmp)).await {
         Ok(output) => output,
         Err(err) => {
-            cleanup_remote_tmp(service, call, &tmp).await;
+            cleanup_remote_tmp(service, &tmp).await;
             return Err(err);
         }
     };
     if !fetch.ok() {
-        cleanup_remote_tmp(service, call, &tmp).await;
+        cleanup_remote_tmp(service, &tmp).await;
         return Err(format!(
             "screenrecord fetch failed (exit {}): {}",
             fetch.code,
@@ -700,7 +706,7 @@ async fn screencap_frames(
                 }
             }
         }
-        burst_progress(service, params, index as u32 + 1, total);
+        burst_progress(service, call, params, index as u32 + 1, total);
         if fallback_trigger_index(timestamps.len()) == Some(index) && !trigger.is_empty() {
             tokio::select! {
                 biased;
@@ -766,12 +772,18 @@ fn stage_images(
 }
 
 /// Live progress update for one burst: `Pilot: 4fps burst (2/4)`.
-fn burst_progress(service: &PilotService, params: &BurstParams, current: u32, total: u32) {
+fn burst_progress(
+    service: &PilotService,
+    call: &PilotCall,
+    params: &BurstParams,
+    current: u32,
+    total: u32,
+) {
     let step = format!(
         "Pilot: {}fps burst ({current}/{total})",
         super::status::format_fps(clamp_fps(params.fps))
     );
-    service.emit_status(super::PilotStatusUpdate::progress(step, current, total));
+    service.emit_call_status(call, super::PilotStatusUpdate::progress(step, current, total));
 }
 
 /// Capture one burst and shape it for the MCP tool result.
@@ -787,7 +799,7 @@ pub async fn capture_burst(
     trigger: &[String],
 ) -> Result<BurstResult, String> {
     let total = frame_timestamps(params.fps, params.duration_sec).len() as u32;
-    burst_progress(service, params, 0, total);
+    burst_progress(service, call, params, 0, total);
     service.begin_capture().await;
     let _guard = service.capture_guard();
     capture_burst_run(service, call, workspace, params, trigger).await
@@ -816,10 +828,14 @@ async fn capture_burst_run(
     {
         Ok(frames) => {
             let total = frame_timestamps(params.fps, params.duration_sec).len() as u32;
-            burst_progress(service, params, (frames.len() as u32).min(total), total);
+            burst_progress(service, call, params, (frames.len() as u32).min(total), total);
             frames
         }
-        Err(_) => {
+        Err(err) => {
+            // Stop is not a recording failure: never retry through screencap.
+            if call.is_cancelled() {
+                return Err(err);
+            }
             let fallback = fallback_trigger(trigger, record_ran);
             screencap_frames(service, call, params, fallback).await?
         }

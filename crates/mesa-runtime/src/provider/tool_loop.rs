@@ -27,7 +27,7 @@ use super::tools::{
     ToolWorkspace,
 };
 use crate::pilot::mcp::PilotServer;
-use crate::pilot::PilotService;
+use crate::pilot::{PilotOwner, PilotService};
 
 /// Default automatic continuations after an output-token truncation
 /// (`max_tokens` / `length` / `MAX_TOKENS`) before the turn pauses for the
@@ -265,14 +265,20 @@ pub async fn execute_tool_calls(
             result: None,
             failed: false,
         });
+        let is_mcp = set.mcp.iter().any(|tool| tool.name == call.name);
         let mut result = if token.is_cancelled() {
             // Stop was tapped between calls: every call still gets a result
             // (providers reject orphaned tool_use ids) but none is started.
             cancelled_result(call)
-        } else if call.name == "run_command" && !set.mcp.iter().any(|tool| tool.name == call.name) {
+        } else if call.name == "run_command" && !is_mcp {
             // The guest command path races the token itself and kills its
             // process group, so it must not be dropped from the outside.
             execute_one(call, set, workspace, pilot, token).await
+        } else if is_mcp {
+            // A pilot call's runner kills its own `rish` process group when
+            // the owner's token fires, so it is given a short grace to wind
+            // down and report instead of being dropped with a child alive.
+            execute_mcp_cancellable(call, set, workspace, pilot, token).await
         } else {
             tokio::select! {
                 biased;
@@ -295,6 +301,30 @@ pub async fn execute_tool_calls(
         results.push(result);
     }
     results
+}
+
+/// How long a cancelled `mesa-pilot` call may take to unwind on its own
+/// before it is abandoned (the runner normally returns within milliseconds).
+const MCP_CANCEL_GRACE: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Run one pilot call, letting the runner handle a cancellation itself.
+async fn execute_mcp_cancellable(
+    call: &ParsedToolCall,
+    set: &ToolSet,
+    workspace: Option<&ToolWorkspace>,
+    pilot: Option<&Arc<PilotService>>,
+    token: &CancellationToken,
+) -> ToolResultData {
+    let work = execute_one(call, set, workspace, pilot, token);
+    tokio::pin!(work);
+    tokio::select! {
+        biased;
+        () = token.cancelled() => match tokio::time::timeout(MCP_CANCEL_GRACE, &mut work).await {
+            Ok(result) => result,
+            Err(_) => cancelled_result(call),
+        },
+        result = &mut work => result,
+    }
 }
 
 /// Result recorded for a call that Stop interrupted or pre-empted.
@@ -339,6 +369,7 @@ async fn execute_one(
             workspace,
             set.tool_output_cap_bytes,
             set.gen_tag.as_deref(),
+            set.pilot_owner.as_ref(),
         )
         .await;
     }
@@ -396,6 +427,7 @@ async fn execute_mcp(
     workspace: Option<&ToolWorkspace>,
     cap: usize,
     gen_tag: Option<&str>,
+    owner: Option<&PilotOwner>,
 ) -> ToolResultData {
     let Some(pilot) = pilot else {
         return ToolResultData {
@@ -415,9 +447,12 @@ async fn execute_mcp(
         "method": "tools/call",
         "params": { "name": call.name, "arguments": call.arguments },
     });
-    let server = PilotServer::new(Arc::clone(pilot))
+    let mut server = PilotServer::new(Arc::clone(pilot))
         .with_guest_workspace(workspace.cloned())
         .with_gen_tag(gen_tag);
+    if let Some(owner) = owner {
+        server = server.with_owner(owner.clone());
+    }
     let Some(line) = server.handle_line(&request.to_string()).await else {
         return ToolResultData {
             id: call.id.clone(),
@@ -512,6 +547,8 @@ fn mcp_result_text(result: &Value) -> String {
 mod tests {
     use std::fs;
     use std::path::PathBuf;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
 
     use mesa_core::MessageRole;
     use serde_json::json;
@@ -522,7 +559,11 @@ mod tests {
         tools_disabled_notice, CancellationToken, Http400Retry, LoopVerdict, RunawayGuard,
         DEFAULT_AUTO_CONTINUE_LIMIT, RUNAWAY_FAILURE_THRESHOLD,
     };
-    use crate::provider::tools::{ParsedToolCall, ToolResultData, ToolSet, ToolWorkspace};
+    use crate::pilot::rish::{RishFuture, RishOutput, RishRunner, DEFAULT_APP_ID};
+    use crate::pilot::{PilotOwner, PilotService};
+    use crate::provider::tools::{
+        McpToolDef, ParsedToolCall, ToolResultData, ToolSet, ToolWorkspace,
+    };
     use crate::shell::ShellLauncher;
 
     #[test]
@@ -969,5 +1010,181 @@ mod tests {
             "{}",
             results[0].content
         );
+    }
+    /// Fake `rish`: records commands; optionally blocks until cancelled.
+    #[derive(Default)]
+    struct PilotRunner {
+        commands: Mutex<Vec<String>>,
+        hold: AtomicBool,
+        saw_cancel: AtomicBool,
+    }
+
+    impl RishRunner for PilotRunner {
+        fn run_shell<'a>(&'a self, cmd: &'a str, cancel: &'a CancellationToken) -> RishFuture<'a> {
+            Box::pin(async move {
+                self.commands.lock().expect("commands").push(cmd.to_owned());
+                if self.hold.load(Ordering::SeqCst) {
+                    cancel.cancelled().await;
+                    self.saw_cancel.store(true, Ordering::SeqCst);
+                    return Err(crate::pilot::rish::CANCELLED.to_owned());
+                }
+                Ok(RishOutput {
+                    code: 0,
+                    stdout: b"ok".to_vec(),
+                    stderr: String::new(),
+                })
+            })
+        }
+    }
+
+    /// A pilot-enabled tool set whose calls are owned by `token`'s generation.
+    fn owned_pilot_set(token: &CancellationToken) -> ToolSet {
+        let mut set = ToolSet::writable();
+        set.mcp.push(McpToolDef {
+            server_id: "builtin-mesa-pilot".to_owned(),
+            name: "press_key".to_owned(),
+            description: "Press a key.".to_owned(),
+            input_schema: json!({ "type": "object" }),
+        });
+        set.gen_tag = Some("msg-1".to_owned());
+        set.pilot_owner = Some(PilotOwner::new("msg-1", 1, token.clone()));
+        set
+    }
+
+    fn key_call(id: &str, key: &str) -> ParsedToolCall {
+        ParsedToolCall {
+            id: id.to_owned(),
+            name: "press_key".to_owned(),
+            arguments: json!({ "key": key }),
+            thought_signature: None,
+        }
+    }
+
+    fn pilot_service(runner: &Arc<PilotRunner>) -> (tempfile::TempDir, Arc<PilotService>) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let service = Arc::new(PilotService::with_runner(
+            dir.path(),
+            DEFAULT_APP_ID,
+            runner.clone(),
+        ));
+        (dir, service)
+    }
+
+    #[tokio::test]
+    async fn a_late_model_reply_after_stop_cannot_start_pilot_calls() {
+        // Stop landed while the model was still answering: the reply's tool
+        // calls arrive on a cancelled turn. Every call still gets a paired
+        // result, and nothing reaches Android.
+        let runner = Arc::new(PilotRunner::default());
+        let (_dir, service) = pilot_service(&runner);
+        let token = CancellationToken::new();
+        let set = owned_pilot_set(&token);
+        let first = key_call("c1", "BACK");
+        let first_results = execute_tool_calls(
+            std::slice::from_ref(&first),
+            &set,
+            None,
+            Some(&service),
+            &token,
+            &mut |_| {},
+        )
+        .await;
+        assert!(!first_results[0].is_error, "{}", first_results[0].content);
+        assert_eq!(runner.commands.lock().expect("commands").len(), 1);
+
+        assert!(service.user_stop());
+        let calls = vec![key_call("c2", "HOME"), key_call("c3", "MENU")];
+        let results =
+            execute_tool_calls(&calls, &set, None, Some(&service), &token, &mut |_| {}).await;
+        assert_eq!(results.len(), 2);
+        assert_eq!(results[0].id, "c2");
+        assert_eq!(results[1].id, "c3");
+        assert!(results
+            .iter()
+            .all(|r| r.is_error && r.content == "Cancelled by user"));
+        assert_eq!(
+            runner.commands.lock().expect("commands").len(),
+            1,
+            "no later action from the stopped request reaches the runner"
+        );
+    }
+
+    #[tokio::test]
+    async fn stop_between_calls_of_one_batch_pairs_every_result_and_sends_nothing_more() {
+        let runner = Arc::new(PilotRunner::default());
+        let (_dir, service) = pilot_service(&runner);
+        let token = CancellationToken::new();
+        let set = owned_pilot_set(&token);
+        let calls = vec![
+            key_call("c1", "BACK"),
+            key_call("c2", "HOME"),
+            key_call("c3", "MENU"),
+        ];
+        let stopper = Arc::clone(&service);
+        let mut stopped = false;
+        let results = execute_tool_calls(
+            &calls,
+            &set,
+            None,
+            Some(&service),
+            &token,
+            &mut |delta| {
+                // The first call has just reported its result: Stop now.
+                if delta.result.is_some() && !stopped {
+                    stopped = true;
+                    assert!(stopper.user_stop());
+                }
+            },
+        )
+        .await;
+        let ids: Vec<&str> = results.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(ids, ["c1", "c2", "c3"], "results stay paired in order");
+        assert!(!results[0].is_error, "{}", results[0].content);
+        assert!(results[1].is_error && results[2].is_error);
+        assert_eq!(results[1].content, "Cancelled by user");
+        assert_eq!(runner.commands.lock().expect("commands").len(), 1);
+    }
+
+    #[tokio::test]
+    async fn stop_during_a_pilot_call_is_handled_by_the_runner_not_by_dropping_it() {
+        let runner = Arc::new(PilotRunner::default());
+        runner.hold.store(true, Ordering::SeqCst);
+        let (_dir, service) = pilot_service(&runner);
+        let token = CancellationToken::new();
+        let set = owned_pilot_set(&token);
+        let worker_service = Arc::clone(&service);
+        let worker_token = token.clone();
+        let task = tokio::spawn(async move {
+            let calls = vec![key_call("c1", "BACK"), key_call("c2", "HOME")];
+            execute_tool_calls(
+                &calls,
+                &set,
+                None,
+                Some(&worker_service),
+                &worker_token,
+                &mut |_| {},
+            )
+            .await
+        });
+        let started = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while runner.commands.lock().expect("commands").is_empty() {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await;
+        assert!(started.is_ok(), "the call reached the runner");
+        assert!(service.user_stop());
+        let results = tokio::time::timeout(std::time::Duration::from_secs(5), task)
+            .await
+            .expect("the batch ends promptly")
+            .expect("task");
+        assert!(
+            runner.saw_cancel.load(Ordering::SeqCst),
+            "the runner itself observed the cancellation"
+        );
+        assert_eq!(results.len(), 2);
+        assert!(results[0].is_error);
+        assert_eq!(results[1].content, "Cancelled by user");
+        assert_eq!(runner.commands.lock().expect("commands").len(), 1);
     }
 }

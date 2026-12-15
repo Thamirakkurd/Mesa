@@ -3,9 +3,10 @@
 //! Every command runs on the **Android host side** through `rish`. The guest
 //! Ubuntu PRoot never touches raw Binder: it speaks newline-delimited JSON-RPC
 //! to [`bridge`], which calls back into this module. [`PilotService`] also owns
-//! the foreground-stop safeguard: one rotated [`CancellationToken`] plus a
-//! live in-flight counter, so Mesa's Stop button (or the notification Stop
-//! action) kills the running `rish` process group immediately.
+//! the foreground-stop safeguard (see [`stop`]): a per-call token registry plus
+//! a sticky per-request stop, so Mesa's Stop button (or the notification / pill
+//! Stop action) kills the running `rish` process group immediately and the
+//! stopped request can never start another device action.
 
 pub mod apps;
 pub mod bridge;
@@ -20,11 +21,12 @@ pub mod rish;
 pub mod selftest;
 pub mod stage_server;
 pub mod status;
+pub mod stop;
 pub mod ui_tree;
 pub mod vision;
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -38,6 +40,7 @@ use self::vision::ScreenGeometry;
 
 pub use self::rish::{CAPTURE_TIMEOUT, INSTALL_TIMEOUT};
 pub use self::status::{leaves_mesa, step_label, PilotStatusUpdate};
+pub use self::stop::{BridgeLease, CallScope, PilotOwner};
 
 /// Callback the session installs so MCP dispatches can publish live pilot
 /// progress to the Android host shims without the pilot plane knowing
@@ -65,6 +68,8 @@ const RETURN_FALLBACK_RESERVE_CAP: Duration = Duration::from_secs(4);
 /// timeouts, so retries wait out this window. Explicit `warm_up`
 /// calls (Check Shizuku, the self-test) always retry immediately.
 const WARM_FAILURE_BACKOFF: Duration = Duration::from_secs(30);
+/// Upper bound for one best-effort host cleanup command ([`PilotService::run_cleanup`]).
+const CLEANUP_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Phase budgets for one priority `return_to_mesa` call, scaled to the
 /// caller's whole timeout so the phases always fit inside it: the two
@@ -95,10 +100,10 @@ pub struct PilotService {
     /// burst capture plus a UI dump) can never collide on the host side.
     /// Provisioning/status probes bypass it on purpose.
     rish_lock: tokio::sync::Mutex<()>,
-    /// Cancelled by [`PilotService::stop_active`] and rotated afterwards.
-    cancel: Mutex<CancellationToken>,
-    /// Number of MCP tool calls currently executing.
-    active_calls: AtomicU32,
+    /// Live calls, stopped requests and the CLI-bridge latch (see [`stop`]).
+    stop: Mutex<stop::StopState>,
+    /// Bumped by every user Stop; overlay guards compare it to stay hidden.
+    stop_epoch: AtomicU64,
     /// Whether the persistent shell has been warmed (`uid` verified).
     ///
     /// Set only by a successful warm-up; the first tool call retries
@@ -170,11 +175,16 @@ pub struct PilotService {
 /// overlay pill again, even on future-drop paths.
 pub struct CaptureGuard<'a> {
     service: &'a PilotService,
+    /// User-stop counter when the capture began: a Stop in between keeps
+    /// the pill hidden instead of redisplaying it for a stopped run.
+    stop_epoch: u64,
 }
 
 impl Drop for CaptureGuard<'_> {
     fn drop(&mut self) {
-        self.service.end_capture();
+        if self.service.stop_epoch() == self.stop_epoch {
+            self.service.end_capture();
+        }
     }
 }
 
@@ -236,8 +246,8 @@ impl PilotService {
             app_id: Mutex::new(app_id.to_owned()),
             runner,
             rish_lock: tokio::sync::Mutex::new(()),
-            cancel: Mutex::new(CancellationToken::new()),
-            active_calls: AtomicU32::new(0),
+            stop: Mutex::new(stop::StopState::default()),
+            stop_epoch: AtomicU64::new(0),
             warmed: AtomicBool::new(false),
             warmed_uid: AtomicU32::new(0),
             warm_failed_at: Mutex::new(None),
@@ -417,11 +427,6 @@ impl PilotService {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
-    }
-
-    /// Whether at least one tool call is running right now.
-    pub fn is_active(&self) -> bool {
-        self.active_calls.load(Ordering::SeqCst) > 0
     }
 
     /// Rewrite the generated `rish` script for a new application id.
@@ -930,33 +935,10 @@ impl PilotService {
     /// the capture future mid-flight, where an explicit
     /// [`Self::end_capture`] call would never run.
     pub fn capture_guard(&self) -> CaptureGuard<'_> {
-        CaptureGuard { service: self }
-    }
-
-    /// Begin one cancellable tool call.
-    pub fn begin_call(self: &Arc<Self>) -> PilotCall {
-        self.active_calls.fetch_add(1, Ordering::SeqCst);
-        let token = self
-            .cancel
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
-        PilotCall {
-            service: Arc::clone(self),
-            token,
+        CaptureGuard {
+            service: self,
+            stop_epoch: self.stop_epoch(),
         }
-    }
-
-    /// Cancel every in-flight call and rotate the token for the next one.
-    ///
-    /// Returns whether anything was actually running, so the UI can decide
-    /// between "stopped" and "nothing to stop".
-    pub fn stop_active(&self) -> bool {
-        let active = self.is_active();
-        let mut guard = self.cancel.lock().unwrap_or_else(PoisonError::into_inner);
-        guard.cancel();
-        *guard = CancellationToken::new();
-        active
     }
 
     /// Run one command through the host runner with the call's token.
@@ -969,8 +951,9 @@ impl PilotService {
     /// Runner failures map through [`Self::map_runner_error`] so tool
     /// results carry the structured `PilotError::render()` text unchanged.
     pub async fn run(&self, call: &PilotCall, command: &str) -> Result<RishOutput, String> {
-        let _guard = self.rish_lock.lock().await;
+        let _guard = self.lock_shell(call).await?;
         self.ensure_warmed(call).await;
+        call.ensure_live()?;
         self.runner
             .run_shell(command, &call.token)
             .await
@@ -984,8 +967,9 @@ impl PilotService {
         command: &str,
         timeout: Duration,
     ) -> Result<RishOutput, String> {
-        let _guard = self.rish_lock.lock().await;
+        let _guard = self.lock_shell(call).await?;
         self.ensure_warmed(call).await;
+        call.ensure_live()?;
         self.runner
             .run_shell_timeout(command, timeout, &call.token)
             .await
@@ -1000,12 +984,41 @@ impl PilotService {
         stdin: Vec<u8>,
         timeout: Duration,
     ) -> Result<RishOutput, String> {
-        let _guard = self.rish_lock.lock().await;
+        let _guard = self.lock_shell(call).await?;
         self.ensure_warmed(call).await;
+        call.ensure_live()?;
         self.runner
             .run_shell_stdin(command, stdin, timeout, &call.token)
             .await
             .map_err(|err| self.map_runner_error(err))
+    }
+
+    /// Wait for the serialized shell slot, or give up the moment `call` is
+    /// cancelled: a queued call that Stop reached never gets the slot.
+    async fn lock_shell(
+        &self,
+        call: &PilotCall,
+    ) -> Result<tokio::sync::MutexGuard<'_, ()>, String> {
+        call.ensure_live()?;
+        let guard = tokio::select! {
+            biased;
+            () = call.token.cancelled() => return Err(rish::NOT_SENT.to_owned()),
+            guard = self.rish_lock.lock() => guard,
+        };
+        call.ensure_live()?;
+        Ok(guard)
+    }
+
+    /// Best-effort cleanup of a host-side temp file, run on its own token.
+    ///
+    /// A stopped call's token is cancelled, which would silently skip the
+    /// `rm`; cleanup of what a call already created must still run. It is
+    /// serialized like every command and bounded, and it is never an action.
+    pub async fn run_cleanup(&self, command: &str, timeout: Duration) {
+        let fresh = CancellationToken::new();
+        let _guard = self.rish_lock.lock().await;
+        let budget = timeout.min(CLEANUP_TIMEOUT);
+        let _ = self.runner.run_shell_timeout(command, budget, &fresh).await;
     }
 
     /// Provision the DEX in Rust (download when absent), then probe `uid`.
@@ -1077,22 +1090,36 @@ impl PilotService {
     }
 }
 
-/// One in-flight MCP tool call; dropping it decrements the live counter.
+/// One in-flight MCP tool call; dropping it unregisters it from the service.
 pub struct PilotCall {
     service: Arc<PilotService>,
+    id: u64,
     pub token: CancellationToken,
 }
 
 impl PilotCall {
-    /// Whether a foreground Stop already cancelled this call.
+    fn new(service: Arc<PilotService>, id: u64, token: CancellationToken) -> Self {
+        Self { service, id, token }
+    }
+
+    /// Whether Stop already cancelled this call.
     pub fn is_cancelled(&self) -> bool {
         self.token.is_cancelled()
+    }
+
+    /// `Err` when this call was cancelled, so nothing may be sent for it.
+    pub fn ensure_live(&self) -> Result<(), String> {
+        if self.is_cancelled() {
+            Err(rish::NOT_SENT.to_owned())
+        } else {
+            Ok(())
+        }
     }
 }
 
 impl Drop for PilotCall {
     fn drop(&mut self) {
-        self.service.active_calls.fetch_sub(1, Ordering::SeqCst);
+        self.service.unregister_call(self.id);
     }
 }
 
@@ -1107,6 +1134,9 @@ fn render_return_output(output: &RishOutput) -> String {
         trimmed.to_owned()
     }
 }
+
+#[cfg(test)]
+mod stop_tests;
 
 #[cfg(test)]
 mod tests {

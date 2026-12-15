@@ -68,6 +68,7 @@ impl PilotServer {
             tools: builtin_tool_specs(),
             guest_workspace: None,
             gen_tag: None,
+            scope: CallScope::Direct,
         }
     }
 
@@ -78,6 +79,7 @@ impl PilotServer {
             tools,
             guest_workspace: None,
             gen_tag: None,
+            scope: CallScope::Direct,
         }
     }
 
@@ -91,6 +93,22 @@ impl PilotServer {
     /// turn's finalize auto-returns (harness turns).
     pub fn with_gen_tag(mut self, tag: Option<&str>) -> Self {
         self.gen_tag = tag.map(str::to_owned);
+        self
+    }
+
+    /// Bind this server to the API request that owns its calls. The request
+    /// is stopped for good by a user Stop, and its left-Mesa records use the
+    /// owner's tag.
+    pub fn with_owner(mut self, owner: PilotOwner) -> Self {
+        self.gen_tag = Some(owner.tag().to_owned());
+        self.scope = CallScope::Request(owner);
+        self
+    }
+
+    /// Bind this server to one loopback bridge connection. A user Stop kills
+    /// every lease minted before it; the bridge stays blocked until re-armed.
+    pub fn with_bridge_lease(mut self, lease: BridgeLease) -> Self {
+        self.scope = CallScope::Bridge(lease);
         self
     }
 
@@ -173,19 +191,25 @@ impl PilotServer {
             .get("arguments")
             .cloned()
             .unwrap_or_else(|| json!({}));
-        let call = self.service.begin_call();
+        // Admission comes first: a stopped request is refused before this
+        // call is marked as leaving Mesa, announced, or sent anywhere.
+        let call = match self.service.admit(&self.scope) {
+            Ok(call) => call,
+            Err(text) => return success_response(id, ToolOutcome::error(text).to_json()),
+        };
         // Live user progress: the session forwards this to the Android 16
         // Live Update notification (and the optional overlay pill), and
         // records whether this tool leaves Mesa so the finished turn can
         // bring the user back automatically.
         let app_id = self.service.app_id();
         if crate::pilot::leaves_mesa(name, &arguments, &app_id) {
-            self.service.mark_left_mesa_for(self.gen_tag.as_deref());
+            self.service
+                .mark_left_mesa_for_call(&call, self.gen_tag.as_deref());
         }
-        self.service
-            .emit_status(crate::pilot::PilotStatusUpdate::active(
-                crate::pilot::step_label(name, &arguments),
-            ));
+        self.service.emit_call_status(
+            &call,
+            crate::pilot::PilotStatusUpdate::active(crate::pilot::step_label(name, &arguments)),
+        );
         let outcome = self.dispatch(name, &arguments, &call).await;
         if name == "return_to_mesa" && !outcome.is_error {
             // The agent already came back; the turn finalize must not
@@ -609,12 +633,18 @@ impl PilotServer {
             .and_then(|name| name.to_str())
             .ok_or_else(|| "downloaded APK has no file name".to_owned())?;
         let guest_path = format!("/workspace/.mesa/apks/{file_name}");
-        self.service
-            .emit_status(crate::pilot::PilotStatusUpdate::active(
-                crate::pilot::step_label("install_apk", &json!({})),
-            ));
+        // The download can outlast a Stop: the install leg must not start.
+        call.ensure_live()?;
+        self.service.emit_call_status(
+            call,
+            crate::pilot::PilotStatusUpdate::active(crate::pilot::step_label(
+                "install_apk",
+                &json!({}),
+            )),
+        );
         // The install leg installs a foreign APK just like a direct call.
-        self.service.mark_left_mesa_for(self.gen_tag.as_deref());
+        self.service
+            .mark_left_mesa_for_call(call, self.gen_tag.as_deref());
         let mut install_args = json!({ "path": guest_path });
         if let Some(replace) = optional_bool(args, "replace_on_signature_mismatch") {
             install_args["replace_on_signature_mismatch"] = json!(replace);
@@ -971,6 +1001,18 @@ impl PilotServer {
         let mut lines: Vec<String> = Vec::new();
         for (index, action) in parsed.iter().enumerate() {
             let step = index + 1;
+            // Stop between steps: nothing after it may reach the runner.
+            if call.is_cancelled() {
+                let done = if lines.is_empty() {
+                    String::new()
+                } else {
+                    format!("{}\n", lines.join("\n"))
+                };
+                return Err(format!(
+                    "{done}stopped by the user before action {step} of {total}; \
+                     nothing after it ran"
+                ));
+            }
             match action {
                 actions::Action::Wait(ms) => {
                     tokio::select! {
@@ -988,7 +1030,7 @@ impl PilotServer {
                     let current = u32::try_from(step).unwrap_or(u32::MAX);
                     let count = u32::try_from(total).unwrap_or(u32::MAX);
                     let status = crate::pilot::PilotStatusUpdate::progress(label, current, count);
-                    self.service.emit_status(status);
+                    self.service.emit_call_status(call, status);
                     match self.run_input_action(tool, step_args, call).await {
                         Ok(output) => lines.push(format!("{step}. {tool}: {}", output.join("; "))),
                         Err(err) => {

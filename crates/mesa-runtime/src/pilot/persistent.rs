@@ -116,6 +116,19 @@ fn pilot_error(
     }
 }
 
+/// Error for a call Stop reached before anything was written to the shell.
+///
+/// Returned *before* the shell is touched, so unlike a mid-command
+/// cancellation it does not recycle a healthy shell.
+fn not_sent_error() -> PilotError {
+    pilot_error(
+        PilotPhase::Cancelled,
+        Instant::now(),
+        super::rish::NOT_SENT.to_owned(),
+        String::new(),
+    )
+}
+
 /// Publish one staged-upload progress tick (`0%`, mid-transfer, `100%`)
 /// to the shared sink, mirroring the `burst_progress` pattern: percent
 /// rides both the step label and the `(current, total)` progress pair.
@@ -570,6 +583,9 @@ impl PersistentRishRunner {
         // `tokio::sync::Mutex` cannot be poisoned, and the guard drops on
         // every return path below (including `?` early returns).
         let mut slot = self.inner.lock().await;
+        if cancel.is_cancelled() {
+            return Err(not_sent_error());
+        }
         let result = self.warm_locked(&mut slot, cancel).await;
         match result {
             Err(err) => {
@@ -619,6 +635,9 @@ impl PersistentRishRunner {
             if let Some(uid) = proc.uid {
                 return Ok(uid);
             }
+        }
+        if cancel.is_cancelled() {
+            return Err(not_sent_error());
         }
         if slot.is_none() {
             *slot = Some(self.spawn_proc()?);
@@ -683,6 +702,11 @@ impl PersistentRishRunner {
         // `tokio::sync::Mutex` cannot be poisoned, and the guard drops on
         // every return path below.
         let mut slot = self.inner.lock().await;
+        // Waiting for the slot may have outlived the caller: a stopped call
+        // never writes a frame, and the healthy shell is left alone.
+        if cancel.is_cancelled() {
+            return Err(not_sent_error());
+        }
         let result = self.exec_locked(&mut slot, cmd, timeout, cancel).await;
         match result {
             Err(err) => {
@@ -710,6 +734,10 @@ impl PersistentRishRunner {
         self.recycle_if_stale(slot).await;
         if slot.is_none() {
             self.warm_locked(slot, cancel).await?;
+        }
+        // Warming can take seconds; recheck before the frame is written.
+        if cancel.is_cancelled() {
+            return Err(not_sent_error());
         }
         let proc = slot.as_mut().expect("warm shell present");
         proc.in_flight = true;
@@ -758,6 +786,10 @@ impl PersistentRishRunner {
         timeout: Duration,
         cancel: &CancellationToken,
     ) -> Result<RishOutput, PilotError> {
+        // Nothing is staged yet, so a stopped install has nothing to clean up.
+        if cancel.is_cancelled() {
+            return Err(not_sent_error());
+        }
         match self.try_fast_stage(bytes, timeout, cancel).await {
             Ok(Some(output)) => return Ok(output),
             Ok(None) => {
@@ -1253,6 +1285,51 @@ mod tests {
         assert!(rendered.contains("(fgs=on, mesa=background)"), "{rendered}");
         let recorded = runner.last_error().expect("recorded after annotate");
         assert!(recorded.contains("(fgs=on, mesa=background)"), "{recorded}");
+    }
+
+    #[tokio::test]
+    async fn a_call_cancelled_before_it_starts_writes_no_frame_and_keeps_the_shell() {
+        let (runner, dir) = test_runner();
+        let live = CancellationToken::new();
+        runner.warm(&live).await.expect("warm");
+        let pid = shell_pid(&runner).await;
+        let marker = dir.path().join("ran");
+        let stopped = CancellationToken::new();
+        stopped.cancel();
+        let command = format!("touch {}", marker.display());
+        let err = runner
+            .exec(&command, Duration::from_secs(5), &stopped)
+            .await
+            .expect_err("a pre-cancelled call is refused");
+        assert_eq!(err.phase, PilotPhase::Cancelled, "{err:?}");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(!marker.exists(), "no frame may reach the shell");
+        assert_eq!(
+            shell_pid(&runner).await,
+            pid,
+            "a call that never wrote must not recycle a healthy shell"
+        );
+        let out = runner
+            .exec("echo ok", Duration::from_secs(5), &live)
+            .await
+            .expect("the shell is still reusable");
+        assert_eq!(out.stdout_text(), "ok\n");
+    }
+
+    #[tokio::test]
+    async fn a_pre_cancelled_staged_install_stages_nothing() {
+        let (runner, _dir) = test_runner();
+        let stopped = CancellationToken::new();
+        stopped.cancel();
+        let err = runner
+            .staged_install(b"apk-bytes", Duration::from_secs(5), &stopped)
+            .await
+            .expect_err("stopped install is refused");
+        assert_eq!(err.phase, PilotPhase::Cancelled, "{err:?}");
+        assert!(
+            shell_pid(&runner).await.is_none(),
+            "no shell was spawned just to clean up nothing"
+        );
     }
 
     #[tokio::test]

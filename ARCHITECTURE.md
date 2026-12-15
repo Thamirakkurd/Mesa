@@ -677,6 +677,41 @@ text is historical.
   bare `bool`; `mesa-runtime` tracks `pilot_left_mesa` per turn and
   auto-invokes it (clearing the live notification/overlay) whenever a turn
   that controlled another package completes, errors or is cancelled.
+- **User Stop is per request, not per call** (`pilot/stop.rs`; root cause:
+  the service rotated one cancel token on Stop, every MCP call took a fresh
+  token, and the API loop checked a separate generation token, so a stopped
+  request could start its next action — between calls, from a queued call
+  once the shell slot freed, or after a late model reply). One Rust policy,
+  `PilotService::user_stop`, serves the foreground **Stop** frame and the
+  notification / overlay `nativePilotAction("stop")` (both reach
+  `Session::apply_user_stop`); the separate Android stop-all-sessions action
+  (`SessionCmd::StopSessions`) is unchanged. API tool-loop calls carry a
+  `PilotOwner` (message id + generation id + the generation's own token,
+  bound in `generation::stream`); every call is admitted
+  (`PilotService::admit`) under the Stop lock before anything is marked,
+  announced or sent, as a child of the owner token, so a user Stop cancels
+  the owning generation for good and no fresh call token, model reply, retry
+  or auto-continuation can re-authorize it. A request becomes stoppable at
+  its first admitted call; an idle chat is not automation and keeps running.
+  Replaced generations are keyed by generation id (stale admits, releases and
+  events are ignored). Dispatch rechecks cancellation while waiting for the
+  shell lock and warm-up, between `run_actions` steps and before retries;
+  the persistent and fallback runners refuse an already-cancelled call before
+  writing a frame or spawning (a refused call does not recycle a healthy
+  shell). Cleanup of what a call created (`rm -f` of a burst recording)
+  still runs on its own token (`run_cleanup`); a pilot call in the API loop
+  is cancelled by its runner with a short grace, never dropped with a child
+  alive. The CLI loopback bridge has no per-request identity: each
+  connection holds a lease, a Stop after bridge use latches the bridge, every
+  lease minted before is dead, and only an explicit user-authorized run
+  (`starts_user_run`: send, continue, steer, sectioned/table start) re-arms it
+  for connections accepted afterwards; initialize and tools/list stay
+  available. The priority `return_to_mesa` path keeps using low-level
+  `stop_active` (cancel the stuck holder, never mark a request stopped), and
+  Back to Mesa stays a separate user action. A stopped run clears only its
+  own left-Mesa records, never redisplays the pill (`CaptureGuard` compares
+  the stop epoch), and finalizes without an automatic return; keep-alive
+  slots still balance through finalize, error, cancellation and replacement.
 
 ### Quota efficiency defaults (`QuotaSettings`, `mesa-proto` defaults)
 

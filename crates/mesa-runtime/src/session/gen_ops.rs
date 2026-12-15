@@ -451,6 +451,11 @@ impl Session {
         let already_live = self.gens.contains_key(message_id);
         if let Some(prev) = self.gens.insert(message_id.to_owned(), gen) {
             prev.token.cancel();
+            // The replaced generation can never act again; only its own
+            // generation id is forgotten, so the replacement is untouched.
+            self.shared
+                .pilot()
+                .release_owner(message_id, prev.generation_id);
         }
         if !already_live {
             self.keepalive_begin();
@@ -554,6 +559,7 @@ impl Session {
         for id in ids {
             if let Some(gen) = self.gens.remove(&id) {
                 gen.token.cancel();
+                self.shared.pilot().release_owner(&id, gen.generation_id);
                 // Dropped turns never reach `finalize_gen`; release their
                 // keep-alive slot here so the count cannot leak.
                 self.keepalive_end();
@@ -841,6 +847,12 @@ impl Session {
         let Some(gen) = self.gens.remove(message_id) else {
             return;
         };
+        // The request is over: forget its pilot ownership. A request the
+        // user stopped must not bring the user back automatically.
+        let user_stopped = self
+            .shared
+            .pilot()
+            .release_owner(message_id, gen.generation_id);
         // Every ending path (complete / error / Stop) drops this turn's
         // pending prompts; the blocked run already unwound by now.
         self.clear_permissions_for_message(message_id).await;
@@ -882,7 +894,7 @@ impl Session {
                 .await;
             // Only the last finishing seat brings the user back.
             if !self.group_run_open(&run_key, true) {
-                self.auto_return_pilot(None, pilot_left, other_untagged_live)
+                self.auto_return_pilot(None, pilot_left, other_untagged_live, user_stopped)
                     .await;
             }
             // Release a chat turn queued while the table was running BEFORE
@@ -908,7 +920,7 @@ impl Session {
                 .await;
             // Only the last finishing section brings the user back.
             if !self.group_run_open(&run_key, false) {
-                self.auto_return_pilot(None, pilot_left, other_untagged_live)
+                self.auto_return_pilot(None, pilot_left, other_untagged_live, user_stopped)
                     .await;
             }
             // Release a chat turn queued while sections were running BEFORE
@@ -979,7 +991,7 @@ impl Session {
         // Complete, Error and Cancelled all land here: when the turn left
         // Mesa for another app, bring the user back before the next
         // queued turn starts in the foreground.
-        self.auto_return_pilot(Some(message_id), pilot_left, other_untagged_live)
+        self.auto_return_pilot(Some(message_id), pilot_left, other_untagged_live, user_stopped)
             .await;
         // Drain before releasing this turn's keep-alive slot so a queued next
         // turn acquires its slot in `insert_live_gen` without a WakeLock gap.

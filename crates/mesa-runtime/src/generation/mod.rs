@@ -36,7 +36,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::config::GEN_IDLE_TIMEOUT;
 use crate::local_llm::LocalLlmEnsure;
-use crate::pilot::PilotService;
+use crate::pilot::{PilotOwner, PilotService};
 use crate::provider::tool_loop::{
     append_tool_turns, classify_http_400, execute_tool_calls, loop_verdict, separator_for,
     thinking_disabled_notice, tools_disabled_notice, Http400Retry, LoopVerdict, RunawayGuard,
@@ -423,9 +423,17 @@ async fn stream(
             LoopVerdict::Continue => {}
         }
         auto_continuing = false;
-        let Some(set) = current.tool_set.clone() else {
+        let Some(mut set) = current.tool_set.clone() else {
             return Ok(());
         };
+        // Bind pilot calls to this generation before its first possible
+        // action: the generation's own token is the request identity, so a
+        // user Stop outlives every individual call, reply and retry.
+        set.pilot_owner = Some(PilotOwner::new(
+            set.gen_tag.as_deref().unwrap_or(sink.message_id),
+            sink.generation_id,
+            token.clone(),
+        ));
         // Tool-loop cap: pause before spending another iteration once the
         // configured budget is exhausted. The Continue chip resumes the
         // same way as the runaway-guard pause.

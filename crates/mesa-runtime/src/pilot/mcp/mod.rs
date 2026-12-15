@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 use super::{
     apps, burst, ci_tools, input, paths,
     rish::{self, RishOutput},
-    ui_tree, vision, PilotCall, PilotService,
+    ui_tree, vision, BridgeLease, CallScope, PilotCall, PilotOwner, PilotService,
 };
 use crate::provider::tools::ToolWorkspace;
 use crate::util::args::{optional_i32, optional_str, optional_u32, required_str};
@@ -133,6 +133,7 @@ impl ToolOutcome {
 }
 
 /// JSON-RPC server over the daemon's loopback bridge.
+#[derive(Clone)]
 pub struct PilotServer {
     service: Arc<PilotService>,
     tools: Vec<ToolSpec>,
@@ -145,4 +146,7 @@ pub struct PilotServer {
     /// Owning generation tag for left-Mesa attribution (`None` on the
     /// loopback bridge, whose harness turn consumes the untagged slot).
     gen_tag: Option<String>,
+    /// Who this server acts for; decides whether a user Stop already
+    /// refuses its calls (see [`super::stop`]).
+    scope: CallScope,
 }

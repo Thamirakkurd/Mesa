@@ -47,6 +47,15 @@ const MAX_DEX_BYTES: usize = 16 * 1024 * 1024;
 
 /// Error text returned when a foreground Stop cancels an in-flight command.
 pub const CANCELLED: &str = "mesa-pilot automation was stopped";
+/// Error for a command that Stop reached before it was sent: nothing ran on
+/// the device and nothing was spawned or written, so there is nothing to
+/// clean up either (see [`is_not_sent`]).
+pub const NOT_SENT: &str = "mesa-pilot automation was stopped; the command was not sent";
+
+/// Whether `err` says the command never reached the device.
+pub fn is_not_sent(err: &str) -> bool {
+    err.starts_with(NOT_SENT)
+}
 
 /// App-private directory holding `rish` and its DEX.
 pub fn shizuku_dir(data_dir: &Path) -> PathBuf {
@@ -293,6 +302,10 @@ impl HostRishRunner {
         timeout: Duration,
         cancel: &CancellationToken,
     ) -> Result<RishOutput, String> {
+        // Already stopped: never spawn a process for it.
+        if cancel.is_cancelled() {
+            return Err(NOT_SENT.to_owned());
+        }
         let mut command = Command::new(&self.shell);
         command
             .arg(&self.rish_path)
@@ -1019,6 +1032,39 @@ mod tests {
             .await
             .expect("timeout delegates to run_shell");
         assert_eq!(output.stdout_text(), "uid=2000(shell) gid=2000(shell)\n");
+    }
+
+    #[tokio::test]
+    async fn host_runner_never_spawns_for_an_already_cancelled_call() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let marker = dir.path().join("spawned");
+        let script = dir.path().join("rish");
+        std::fs::write(&script, format!("#!/bin/sh\ntouch {}\n", marker.display()))
+            .expect("fake rish");
+        let runner = HostRishRunner {
+            rish_path: script,
+            shell: std::path::PathBuf::from("/bin/sh"),
+            timeout: std::time::Duration::from_secs(5),
+        };
+        let cancel = CancellationToken::new();
+        cancel.cancel();
+        let err = runner
+            .run_shell("id", &cancel)
+            .await
+            .expect_err("pre-cancelled");
+        assert!(super::is_not_sent(&err), "{err}");
+        let err = runner
+            .run_shell_stdin(
+                "cat",
+                b"bytes".to_vec(),
+                std::time::Duration::from_secs(5),
+                &cancel,
+            )
+            .await
+            .expect_err("pre-cancelled stdin");
+        assert!(super::is_not_sent(&err), "{err}");
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        assert!(!marker.exists(), "no process may be spawned");
     }
 
     #[tokio::test]

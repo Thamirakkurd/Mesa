@@ -100,6 +100,11 @@ pub struct ToolSet {
     /// Owning generation (assistant message id) for `mesa-pilot`
     /// left-Mesa attribution; `None` outside the API chat path.
     pub gen_tag: Option<String>,
+    /// The generation that owns this turn's `mesa-pilot` calls, bound by the
+    /// generation task (it alone knows its generation id and token). A user
+    /// Stop cancels the owner's token, so the stopped request can never act
+    /// again however it asks (new call, model reply, retry, continuation).
+    pub pilot_owner: Option<crate::pilot::PilotOwner>,
 }
 
 impl ToolSet {
@@ -110,6 +115,7 @@ impl ToolSet {
             mcp: Vec::new(),
             tool_output_cap_bytes: default_tool_output_cap(),
             gen_tag: None,
+            pilot_owner: None,
         }
     }
 
@@ -120,6 +126,7 @@ impl ToolSet {
             mcp: Vec::new(),
             tool_output_cap_bytes: default_tool_output_cap(),
             gen_tag: None,
+            pilot_owner: None,
         }
     }
 }

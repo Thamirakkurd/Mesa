@@ -33,11 +33,8 @@ impl Session {
     pub(super) async fn on_pilot_action(&mut self, action: String) {
         match action.as_str() {
             "stop" => {
-                let pilot = self.shared.pilot();
-                pilot.stop_active();
-                pilot.clear_left_mesa();
-                let _ = self.shared.transport.host_request("pilot_clear", "");
-                self.emit_pilot_status().await;
+                // Same policy as the foreground button (see `apply_user_stop`).
+                self.apply_user_stop().await;
             }
             "back_to_mesa" => {
                 // Best-effort and off the actor: the 5s bound lives in the
@@ -114,15 +111,28 @@ impl Session {
     /// taken when this turn is untagged itself or no other harness turn
     /// is live (see [`should_take_untagged`]) — the untagged slot belongs
     /// to the concurrently running harness turn, so a finishing API turn
-    /// must never steal its return. The command itself is best-effort
+    /// must never steal its return. A turn the user stopped (`user_stopped`)
+    /// never returns automatically. The command itself is best-effort
     /// with a 5s bound and a no-op when Shizuku is down.
     pub(super) async fn auto_return_pilot(
         &self,
         gen_tag: Option<&str>,
         own_left: bool,
         other_untagged_live: bool,
+        user_stopped: bool,
     ) {
         let pilot = self.shared.pilot();
+        if user_stopped {
+            // The user took manual control: no delayed return, and nothing
+            // of this turn's records survives to trigger one later.
+            // The untagged slot is never touched here: it may belong to a
+            // concurrently running harness turn.
+            if let Some(tag) = gen_tag {
+                let _ = pilot.take_left_mesa_for(Some(tag));
+            }
+            let _ = self.shared.transport.host_request("pilot_clear", "");
+            return;
+        }
         let tagged = match gen_tag {
             Some(tag) => pilot.take_left_mesa_for(Some(tag)),
             None => false,
@@ -254,15 +264,25 @@ impl Session {
         });
     }
 
-    /// Foreground Stop: cancel in-flight tool calls and kill their children.
-    async fn stop_pilot(&mut self) {
-        let pilot = self.shared.pilot();
-        let stopped = pilot.stop_active();
-        // The user took manual control: drop the pending auto-return and
-        // clear the live notification/pill right away.
-        pilot.clear_left_mesa();
+    /// The one user-Stop policy, shared by the foreground button and the
+    /// host notification / overlay action (both land here).
+    ///
+    /// Stops the requests that own pilot automation for good (not just their
+    /// in-flight call), latches the CLI bridge when it was in use, drops the
+    /// pending auto-return of what was stopped (other owners' records stay),
+    /// and clears the live notification / pill. Safe to repeat; it never
+    /// depends on a call being in flight. The separate Android stop-all-sessions
+    /// action (`SessionCmd::StopSessions`) is intentionally not this.
+    async fn apply_user_stop(&mut self) -> bool {
+        let stopped = self.shared.pilot().user_stop();
         let _ = self.shared.transport.host_request("pilot_clear", "");
         self.emit_pilot_status().await;
+        stopped
+    }
+
+    /// Foreground Stop: stop the automation and tell the user what happened.
+    async fn stop_pilot(&mut self) {
+        let stopped = self.apply_user_stop().await;
         if stopped {
             self.emit_notice("pilot", true, "Pilot automation stopped")
                 .await;
@@ -376,6 +396,23 @@ impl Drop for SelfTestReporter {
     }
 }
 
+/// Whether `body` is the user explicitly starting (or resuming) a run.
+///
+/// Only these re-arm the CLI pilot bridge after a Stop: a retry, quota
+/// fallback or queue drain happens inside a run the user already stopped
+/// and must never grant it new permission.
+pub(super) fn starts_user_run(body: &ClientBody) -> bool {
+    matches!(
+        body,
+        ClientBody::SendUserMessage { .. }
+            | ClientBody::SendTurn { .. }
+            | ClientBody::StartSectionedTurn { .. }
+            | ClientBody::StartTableTurn { .. }
+            | ClientBody::ContinueTurn { .. }
+            | ClientBody::SteerGeneration { .. }
+    )
+}
+
 /// Whether a finishing turn may consume the shared untagged left-Mesa
 /// slot. The slot belongs to CLI-harness MCP bridge calls (untagged at
 /// dispatch), so only an untagged turn itself — or a tagged turn when no
@@ -402,12 +439,14 @@ pub(super) fn keepalive_transition(prev: u32, next: u32) -> Option<i32> {
 mod tests {
     use std::sync::{mpsc as std_mpsc, Arc};
 
-    use mesa_proto::MessageStatus;
+    use mesa_proto::{ClientBody, MessageStatus};
     use tokio::sync::mpsc;
 
-    use super::{keepalive_transition, should_take_untagged};
+    use super::{keepalive_transition, should_take_untagged, starts_user_run};
     use crate::config::HOST_EVENT_PILOT_ACTIVE;
+    use crate::generation::{GenEvent, GenEventKind};
     use crate::host::HostStatus;
+    use crate::pilot::{CallScope, PilotOwner};
     use crate::session::Session;
     use crate::shared::Shared;
     use crate::transport::RecordingTransport;
@@ -729,5 +768,144 @@ mod tests {
             pilot_active_events(&transport),
             vec![(active, 1), (active, 0)]
         );
+    }
+    #[test]
+    fn only_explicit_user_runs_rearm_the_pilot_bridge() {
+        assert!(starts_user_run(&ClientBody::ContinueTurn {
+            session_id: "ses-1".to_owned()
+        }));
+        assert!(!starts_user_run(&ClientBody::StopPilot));
+        assert!(!starts_user_run(&ClientBody::CheckShizuku));
+        assert!(!starts_user_run(&ClientBody::TestBackgroundPilot));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn every_user_stop_entry_point_stops_only_the_owning_generation() {
+        let transport = Arc::new(RecordingTransport::new());
+        let dir = tempfile::tempdir().expect("tempdir");
+        let shared = Arc::new(Shared::new(transport.clone(), dir.path().to_path_buf()));
+        let (writer_tx, writer_rx) = std_mpsc::channel();
+        drop(writer_rx);
+        let (outbound_tx, _outbound_rx) = mpsc::channel(64);
+        let mut session = Session::new(shared, writer_tx, outbound_tx);
+        let pilot = session.shared.pilot();
+
+        let owned = session.insert_live_gen("msg-1", "ses-1", "anthropic", "claude-test");
+        let unrelated = session.insert_live_gen("msg-2", "ses-2", "anthropic", "claude-test");
+        assert_eq!(session.pilot.keepalive_count, 2);
+        let owner = PilotOwner::new("msg-1", owned.generation_id, owned.token.clone());
+        let _call = pilot
+            .admit(&CallScope::Request(owner))
+            .expect("the request acts before Stop");
+        pilot.mark_left_mesa_for(Some("msg-1"));
+        pilot.mark_left_mesa_for(Some("msg-other"));
+
+        // Host entry point (notification and overlay both forward "stop").
+        session.on_pilot_action("stop".to_owned()).await;
+        assert!(owned.token.is_cancelled(), "the owning generation stops");
+        assert!(!unrelated.token.is_cancelled(), "an unrelated chat goes on");
+        assert!(!pilot.pilot_left_mesa_for(Some("msg-1")));
+        assert!(pilot.pilot_left_mesa_for(Some("msg-other")));
+        assert_eq!(pilot_clears(&transport), 1);
+
+        // Foreground entry point: same rule, and repeating it is harmless.
+        session.on_app_command(ClientBody::StopPilot).await;
+        session.on_pilot_action("stop".to_owned()).await;
+        assert_eq!(pilot_clears(&transport), 3);
+        assert!(!unrelated.token.is_cancelled());
+
+        // Finalizing the stopped run releases exactly its own keep-alive
+        // slot and its ownership; the unrelated run keeps its slot.
+        session
+            .finalize_gen("msg-1", MessageStatus::Cancelled, None)
+            .await;
+        assert_eq!(session.pilot.keepalive_count, 1);
+        assert!(!pilot.release_owner("msg-1", owned.generation_id));
+        assert!(!unrelated.token.is_cancelled());
+        session
+            .finalize_gen("msg-2", MessageStatus::Complete, None)
+            .await;
+        assert_eq!(session.pilot.keepalive_count, 0);
+
+        // A fresh user-authorized run is a new request and works.
+        let fresh = session.insert_live_gen("msg-3", "ses-1", "anthropic", "claude-test");
+        let owner = PilotOwner::new("msg-3", fresh.generation_id, fresh.token.clone());
+        assert!(pilot.admit(&CallScope::Request(owner)).is_ok());
+        session
+            .finalize_gen("msg-3", MessageStatus::Complete, None)
+            .await;
+        assert_eq!(session.pilot.keepalive_count, 0);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn host_stop_latches_the_cli_bridge_for_old_connections() {
+        let transport = Arc::new(RecordingTransport::new());
+        let dir = tempfile::tempdir().expect("tempdir");
+        let shared = Arc::new(Shared::new(transport.clone(), dir.path().to_path_buf()));
+        let (writer_tx, writer_rx) = std_mpsc::channel();
+        drop(writer_rx);
+        let (outbound_tx, _outbound_rx) = mpsc::channel(64);
+        let mut session = Session::new(shared, writer_tx, outbound_tx);
+        let pilot = session.shared.pilot();
+
+        let lease = pilot.bridge_lease();
+        let _call = pilot
+            .admit(&CallScope::Bridge(lease))
+            .expect("the bridge acts before Stop");
+        session.on_pilot_action("stop".to_owned()).await;
+        assert!(pilot.admit(&CallScope::Bridge(lease)).is_err());
+        assert!(pilot
+            .admit(&CallScope::Bridge(pilot.bridge_lease()))
+            .is_err());
+        pilot.arm_bridge();
+        assert!(pilot.admit(&CallScope::Bridge(lease)).is_err());
+        assert!(pilot
+            .admit(&CallScope::Bridge(pilot.bridge_lease()))
+            .is_ok());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_replaced_generation_keeps_one_slot_and_its_stale_events_are_ignored() {
+        let transport = Arc::new(RecordingTransport::new());
+        let dir = tempfile::tempdir().expect("tempdir");
+        let shared = Arc::new(Shared::new(transport.clone(), dir.path().to_path_buf()));
+        let (writer_tx, writer_rx) = std_mpsc::channel();
+        drop(writer_rx);
+        let (outbound_tx, _outbound_rx) = mpsc::channel(64);
+        let mut session = Session::new(shared, writer_tx, outbound_tx);
+        let pilot = session.shared.pilot();
+
+        let first = session.insert_live_gen("msg-1", "ses-1", "anthropic", "claude-test");
+        let second = session.insert_live_gen("msg-1", "ses-1", "anthropic", "claude-test");
+        assert!(first.token.is_cancelled());
+        assert!(!second.token.is_cancelled());
+        assert_eq!(session.pilot.keepalive_count, 1, "replacement keeps one slot");
+
+        let stale = PilotOwner::new("msg-1", first.generation_id, first.token.clone());
+        assert!(pilot.admit(&CallScope::Request(stale)).is_err());
+        let current = PilotOwner::new("msg-1", second.generation_id, second.token.clone());
+        let _call = pilot
+            .admit(&CallScope::Request(current))
+            .expect("the current generation acts");
+
+        // The replaced task's late `Finished` must not end the replacement.
+        session
+            .on_gen_event(GenEvent {
+                message_id: "msg-1".to_owned(),
+                generation_id: first.generation_id,
+                kind: GenEventKind::Finished {
+                    status: MessageStatus::Cancelled,
+                    error_text: None,
+                },
+            })
+            .await;
+        assert!(session.gens.contains_key("msg-1"));
+        assert_eq!(session.pilot.keepalive_count, 1);
+
+        session
+            .finalize_gen("msg-1", MessageStatus::Cancelled, None)
+            .await;
+        assert_eq!(session.pilot.keepalive_count, 0, "slots balance exactly");
+        assert!(!pilot.release_owner("msg-1", second.generation_id));
     }
 }

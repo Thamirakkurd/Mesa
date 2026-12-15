@@ -259,6 +259,10 @@ impl Session {
 
     /// Dispatch a Phase 1 control body; Spike 1/2 bodies are handled elsewhere.
     pub(super) async fn on_app_command(&mut self, body: ClientBody) {
+        // A user-authorized run re-arms the CLI pilot bridge a Stop latched.
+        if super::pilot_ops::starts_user_run(&body) {
+            self.shared.pilot().arm_bridge();
+        }
         // Phase 4 groups first; `Err(body)` hands the command back untouched.
         let body = match self.try_phase4_command(body).await {
             Ok(()) => return,

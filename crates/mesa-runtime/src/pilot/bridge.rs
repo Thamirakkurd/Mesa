@@ -32,12 +32,15 @@ pub async fn start_pilot_bridge(pilot: Arc<PilotService>) -> Result<u16, String>
         .local_addr()
         .map_err(|err| format!("cannot read the mesa-pilot bridge port: {err}"))?
         .port();
-    let server = Arc::new(PilotServer::new(pilot));
+    let base = PilotServer::new(Arc::clone(&pilot));
     tokio::spawn(async move {
         loop {
             match listener.accept().await {
                 Ok((stream, _peer)) => {
-                    let server = Arc::clone(&server);
+                    // Each connection carries the lease of the moment it was
+                    // accepted: a user Stop kills every earlier lease for good,
+                    // so an old connection can never resume on a new run.
+                    let server = Arc::new(base.clone().with_bridge_lease(pilot.bridge_lease()));
                     tokio::spawn(async move {
                         serve_connection(stream, server).await;
                     });

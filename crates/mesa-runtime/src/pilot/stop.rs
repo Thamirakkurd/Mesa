@@ -1,0 +1,359 @@
+//! User Stop policy for the pilot plane.
+//!
+//! Two different cancellations live here and must stay apart:
+//!
+//! * **User Stop** ([`PilotService::user_stop`]): the user pressed Pilot Stop
+//!   (foreground button, notification or overlay). The request that owned the
+//!   automation is stopped for good: its cancellation token is cancelled, so no
+//!   later call, fresh call token, model response, retry or automatic
+//!   continuation can start another device action for it. Cancelling the token
+//!   is sticky, which is what makes the stop outlive the individual calls.
+//! * **Low-level recovery** ([`PilotService::stop_active`]): the priority
+//!   `return_to_mesa` path cancels whichever call holds the serialized shell
+//!   slot so a stuck shell can be recycled. It never marks a request stopped.
+//!
+//! Ownership is reliable only where the caller knows its request. API tool-loop
+//! calls carry a [`PilotOwner`] (message id + generation id + the generation's
+//! own token). The loopback CLI bridge is shared by every connection and has no
+//! owner, so a user Stop latches it: every connection that existed at that
+//! point is dead forever and new connections stay blocked until an explicit
+//! user-authorized run re-arms the bridge ([`PilotService::arm_bridge`]).
+
+use std::collections::HashMap;
+use std::fmt;
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, MutexGuard, PoisonError};
+
+use tokio_util::sync::CancellationToken;
+
+use super::{PilotCall, PilotService};
+
+/// Tool-result text for a call refused because its request was stopped.
+pub const STOPPED_BY_USER: &str = "mesa-pilot automation was stopped by the user; no device \
+     action was sent. Do not retry this action; wait for the user's next instruction.";
+
+/// Tool-result text for a bridge call refused until the user starts a new run.
+pub const BRIDGE_BLOCKED: &str = "mesa-pilot automation was stopped by the user and stays \
+     blocked for this connection; no device action was sent. Wait for the user to start a \
+     new request.";
+
+/// The request (API generation) that owns a stream of pilot calls.
+///
+/// `token` is the generation's own cancellation token, so Stop, a chat Stop
+/// and a replaced generation all stop the same way and never un-stop.
+#[derive(Clone)]
+pub struct PilotOwner {
+    tag: String,
+    generation_id: u64,
+    token: CancellationToken,
+}
+
+impl PilotOwner {
+    /// Owner for generation `generation_id` of message `tag`.
+    pub fn new(tag: &str, generation_id: u64, token: CancellationToken) -> Self {
+        Self {
+            tag: tag.to_owned(),
+            generation_id,
+            token,
+        }
+    }
+
+    /// Owning message id (also the left-Mesa attribution tag).
+    pub fn tag(&self) -> &str {
+        &self.tag
+    }
+
+    /// Whether the owning request was cancelled (Stop, replaced or finished).
+    pub fn is_stopped(&self) -> bool {
+        self.token.is_cancelled()
+    }
+}
+
+impl fmt::Debug for PilotOwner {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PilotOwner")
+            .field("tag", &self.tag)
+            .field("generation_id", &self.generation_id)
+            .finish()
+    }
+}
+
+impl PartialEq for PilotOwner {
+    fn eq(&self, other: &Self) -> bool {
+        self.tag == other.tag && self.generation_id == other.generation_id
+    }
+}
+
+/// One loopback bridge connection's right to act, minted at accept time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BridgeLease {
+    epoch: u64,
+}
+
+/// Who a [`super::mcp::PilotServer`] acts for.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub enum CallScope {
+    /// No stop memory beyond the per-call token (standalone binary, probes).
+    #[default]
+    Direct,
+    /// One loopback bridge connection (CLI harnesses; ownership unknown).
+    Bridge(BridgeLease),
+    /// One API request that owns its calls.
+    Request(PilotOwner),
+}
+
+/// What kind of caller a live call belongs to (decides who a Stop reaches).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum CallKind {
+    Direct,
+    Bridge,
+    Request,
+}
+
+/// One registered in-flight call.
+pub(super) struct LiveCall {
+    token: CancellationToken,
+    kind: CallKind,
+}
+
+/// A request that has issued pilot calls and so can be user-stopped.
+struct OwnerEntry {
+    generation_id: u64,
+    token: CancellationToken,
+    user_stopped: bool,
+}
+
+/// Everything the Stop policy needs, behind one lock so admission and Stop
+/// are atomic with respect to each other.
+#[derive(Default)]
+pub(super) struct StopState {
+    next_call: u64,
+    live: HashMap<u64, LiveCall>,
+    owners: HashMap<String, OwnerEntry>,
+    bridge_epoch: u64,
+    bridge_blocked: bool,
+    /// A bridge call was admitted since the last re-arm / latch.
+    bridge_engaged: bool,
+}
+
+impl PilotService {
+    fn stop_state(&self) -> MutexGuard<'_, StopState> {
+        self.stop.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Begin one cancellable, ownerless call (status probes, self-tests,
+    /// priority return). User Stop and low-level recovery both reach it.
+    pub fn begin_call(self: &Arc<Self>) -> PilotCall {
+        let mut state = self.stop_state();
+        self.register_call(&mut state, CallKind::Direct, CancellationToken::new())
+    }
+
+    fn register_call(
+        self: &Arc<Self>,
+        state: &mut StopState,
+        kind: CallKind,
+        token: CancellationToken,
+    ) -> PilotCall {
+        state.next_call = state.next_call.wrapping_add(1);
+        let id = state.next_call;
+        state.live.insert(
+            id,
+            LiveCall {
+                token: token.clone(),
+                kind,
+            },
+        );
+        PilotCall::new(Arc::clone(self), id, token)
+    }
+
+    pub(super) fn unregister_call(&self, id: u64) {
+        self.stop_state().live.remove(&id);
+    }
+
+    /// Admit one tool call for `scope`, or refuse it because its request was
+    /// stopped. Runs before anything is marked, announced or sent, and under
+    /// the same lock [`Self::user_stop`] takes, so a call is either admitted
+    /// (and then reached by a later Stop) or refused.
+    pub fn admit(self: &Arc<Self>, scope: &CallScope) -> Result<PilotCall, String> {
+        let mut state = self.stop_state();
+        match scope {
+            CallScope::Direct => Ok(self.register_call(
+                &mut state,
+                CallKind::Direct,
+                CancellationToken::new(),
+            )),
+            CallScope::Bridge(lease) => {
+                if state.bridge_blocked || lease.epoch != state.bridge_epoch {
+                    return Err(BRIDGE_BLOCKED.to_owned());
+                }
+                state.bridge_engaged = true;
+                Ok(self.register_call(&mut state, CallKind::Bridge, CancellationToken::new()))
+            }
+            CallScope::Request(owner) => {
+                if owner.token.is_cancelled() {
+                    return Err(STOPPED_BY_USER.to_owned());
+                }
+                let held = state
+                    .owners
+                    .get(&owner.tag)
+                    .map(|entry| entry.generation_id);
+                match held {
+                    // A newer generation already owns this message id: this
+                    // one was replaced and must not act.
+                    Some(held) if held > owner.generation_id => {
+                        return Err(STOPPED_BY_USER.to_owned());
+                    }
+                    Some(held) if held == owner.generation_id => {}
+                    _ => {
+                        state.owners.insert(
+                            owner.tag.clone(),
+                            OwnerEntry {
+                                generation_id: owner.generation_id,
+                                token: owner.token.clone(),
+                                user_stopped: false,
+                            },
+                        );
+                    }
+                }
+                // A child of the request token: cancelling the request
+                // cancels the call, and `stop_active` can still cancel it
+                // alone for recovery.
+                let token = owner.token.child_token();
+                Ok(self.register_call(&mut state, CallKind::Request, token))
+            }
+        }
+    }
+
+    /// Mint a lease for a newly accepted bridge connection.
+    pub fn bridge_lease(&self) -> BridgeLease {
+        BridgeLease {
+            epoch: self.stop_state().bridge_epoch,
+        }
+    }
+
+    /// Re-arm the CLI bridge after an explicit user-authorized run starts.
+    ///
+    /// Every connection that existed while the bridge was blocked stays dead
+    /// (a reconnect made after the Stop could still be the stopped run's
+    /// client); only connections accepted from now on may act. Arming an
+    /// unblocked bridge changes nothing, so a second user message cannot
+    /// kill the connection of the run the first one just started.
+    pub fn arm_bridge(&self) {
+        let mut state = self.stop_state();
+        if state.bridge_blocked {
+            state.bridge_blocked = false;
+            state.bridge_epoch = state.bridge_epoch.wrapping_add(1);
+        }
+    }
+
+    /// Forget a finished request. Returns whether the user stopped it, so the
+    /// finalizer can skip the automatic return to Mesa. Only the matching
+    /// generation releases its entry: a replaced generation's late cleanup
+    /// never clears its replacement.
+    pub fn release_owner(&self, tag: &str, generation_id: u64) -> bool {
+        let mut state = self.stop_state();
+        match state.owners.get(tag) {
+            Some(entry) if entry.generation_id == generation_id => {
+                let stopped = entry.user_stopped;
+                state.owners.remove(tag);
+                stopped
+            }
+            _ => false,
+        }
+    }
+
+    /// The user pressed Pilot Stop (foreground, notification or overlay).
+    ///
+    /// Stops every request that has issued pilot calls, latches the CLI
+    /// bridge when it was in use, cancels ownerless live calls, and forgets
+    /// the left-Mesa records of what was stopped (other owners' records are
+    /// kept). Safe to repeat. Returns whether anything was running or armed.
+    pub fn user_stop(&self) -> bool {
+        let mut stopped = false;
+        let mut owner_tags: Vec<String> = Vec::new();
+        let bridge_latched;
+        {
+            let mut state = self.stop_state();
+            for (tag, entry) in &mut state.owners {
+                entry.user_stopped = true;
+                entry.token.cancel();
+                owner_tags.push(tag.clone());
+                stopped = true;
+            }
+            bridge_latched = state.bridge_engaged;
+            if bridge_latched {
+                state.bridge_blocked = true;
+                state.bridge_epoch = state.bridge_epoch.wrapping_add(1);
+                state.bridge_engaged = false;
+                stopped = true;
+            }
+            for call in state.live.values() {
+                if call.kind != CallKind::Request && !call.token.is_cancelled() {
+                    call.token.cancel();
+                    stopped = true;
+                }
+            }
+        }
+        if stopped {
+            self.stop_epoch.fetch_add(1, Ordering::SeqCst);
+        }
+        let mut left = self
+            .left_mesa
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        left.tagged.retain(|tag| !owner_tags.contains(tag));
+        if bridge_latched {
+            left.untagged = false;
+        }
+        stopped
+    }
+
+    /// Record a left-Mesa dispatch for `call`, unless Stop already reached it.
+    ///
+    /// Checked and written under the Stop lock, so a Stop can never be
+    /// followed by a record it did not clear.
+    pub fn mark_left_mesa_for_call(&self, call: &PilotCall, tag: Option<&str>) {
+        let _state = self.stop_state();
+        if call.is_cancelled() {
+            return;
+        }
+        self.mark_left_mesa_for(tag);
+    }
+
+    /// Publish a live-progress update for `call`, unless Stop already reached
+    /// it (a stopped run must not redisplay the notification or pill).
+    pub fn emit_call_status(&self, call: &PilotCall, update: super::PilotStatusUpdate) {
+        if call.is_cancelled() {
+            return;
+        }
+        self.emit_status(update);
+    }
+
+    /// Counter bumped by every user Stop; overlay guards compare it.
+    pub(super) fn stop_epoch(&self) -> u64 {
+        self.stop_epoch.load(Ordering::SeqCst)
+    }
+
+    /// Cancel every live call for low-level recovery. Does not stop any
+    /// request and does not latch anything (see the module docs).
+    ///
+    /// Returns whether anything was actually running.
+    pub fn stop_active(&self) -> bool {
+        let state = self.stop_state();
+        for call in state.live.values() {
+            call.token.cancel();
+        }
+        !state.live.is_empty()
+    }
+
+    /// Whether at least one tool call is running right now.
+    pub fn is_active(&self) -> bool {
+        !self.stop_state().live.is_empty()
+    }
+
+    /// Number of registered live calls (tests wait on it, never on sleeps).
+    #[cfg(test)]
+    pub(super) fn live_call_count(&self) -> usize {
+        self.stop_state().live.len()
+    }
+}
