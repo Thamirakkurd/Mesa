@@ -937,7 +937,10 @@ mod tests {
     fn truncated_mixed_and_placeholder_verdicts_are_incomplete() {
         use IncompleteReason as R;
         // Truncated second object cannot be dropped in favour of the first.
-        assert_reason(r#"{"pass":true} {"pass":false,"issues":["#, R::MalformedJson);
+        assert_reason(
+            r#"{"pass":true} {"pass":false,"issues":["#,
+            R::MalformedJson,
+        );
         assert_reason(r#"{"pass":true} {"pass": tru}"#, R::MalformedJson);
         // Embedded example cannot override an explicit prose rejection.
         assert_reason(
@@ -967,7 +970,10 @@ mod tests {
             r#""detail":"_No final summary was written. Tools used: read_file ×4._"}]}"#,
         );
         assert_reason(diag_issue, R::InvalidIssues);
-        assert_reason("Verdict: FAIL — No final summary was written.", R::NoDetails);
+        assert_reason(
+            "Verdict: FAIL — No final summary was written.",
+            R::NoDetails,
+        );
         // Clean wrapped/fenced verdicts and neutral prose remain accepted.
         assert!(parse_review("PASS — all tests passed and diff is clean.").is_pass());
         assert!(parse_review("Checked error handling.\n{\"pass\":true}").is_pass());
