@@ -960,7 +960,7 @@ android {
                 assert!(!ok);
                 assert!(!text.starts_with("Committed "));
             }
-            other => panic!("expected Notice, got {other:?}"),
+            _ => panic!("expected AuxEvent::Notice"),
         }
     }
 }

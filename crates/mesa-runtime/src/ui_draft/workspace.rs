@@ -1448,7 +1448,10 @@ mod tests {
 
     #[test]
     fn symlink_target_or_ancestor_is_treated_as_conflict_and_untouched() {
-        let fx = fixture(&[("a.txt", b"a\n"), ("keep.txt", b"keep\n")]);
+        let fx = fixture(&[
+            ("a.txt", b"a\n".as_slice()),
+            ("keep.txt", b"keep\n".as_slice()),
+        ]);
         fs::write(fx.draft.join("a.txt"), b"draft\n").unwrap();
         fs::remove_file(fx.project.join("a.txt")).unwrap();
         std::os::unix::fs::symlink("keep.txt", fx.project.join("a.txt")).unwrap();
