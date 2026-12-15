@@ -1744,19 +1744,15 @@ fn required_reference_locks(
                 true,
             )
             .map_err(map_git_err)?;
-        let common_dir = match resolve_admin_dir(
-            ctx.workspace(),
-            project_dir,
-            &raw,
-            ctx.maps_guest_paths(),
-        ) {
-            Ok(dir) => dir,
-            Err(detail) => {
-                return Err(ApplyCommitOutcome::PublicationUnsupported {
-                    reason: format!("cannot locate the reference directory: {detail}"),
-                });
-            }
-        };
+        let common_dir =
+            match resolve_admin_dir(ctx.workspace(), project_dir, &raw, ctx.maps_guest_paths()) {
+                Ok(dir) => dir,
+                Err(detail) => {
+                    return Err(ApplyCommitOutcome::PublicationUnsupported {
+                        reason: format!("cannot locate the reference directory: {detail}"),
+                    });
+                }
+            };
         locks.push(RequiredLock {
             label: "branch",
             path: common_dir.join(format!("{branch_ref}.lock")),
