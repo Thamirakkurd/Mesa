@@ -56,9 +56,11 @@ pub fn suggest_message(changes: &[String]) -> String {
 
 /// Newest tag and the commit subjects since it, from the `Tags` output.
 pub fn parse_tags(output: &str) -> (String, Vec<String>) {
-    let mut parts = output.splitn(2, "\n--\n");
-    let tags = parts.next().unwrap_or("");
-    let commits = parts.next().unwrap_or("");
+    // No tags at all leaves the separator as the very first line.
+    let (tags, commits) = match output.strip_prefix("--\n") {
+        Some(rest) => ("", rest),
+        None => output.split_once("\n--\n").unwrap_or((output, "")),
+    };
     let latest = tags.lines().next().unwrap_or("").trim().to_owned();
     let subjects = commits
         .lines()

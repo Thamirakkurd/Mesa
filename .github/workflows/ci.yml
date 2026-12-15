@@ -69,7 +69,7 @@ jobs:
             node --check "$file"
             echo "ok   $file"
           done
-          node --test crates/mesa-ui/tests/js/ 2>&1 | tee js-tests.log
+          node --test crates/mesa-ui/tests/js/*.test.js 2>&1 | tee js-tests.log
           {
             echo "### JavaScript tests"
             echo

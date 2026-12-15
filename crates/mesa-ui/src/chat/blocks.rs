@@ -435,7 +435,8 @@ mod tests {
         assert!(html.contains("class=\"code-block\""));
         assert!(html.contains("class=\"code-copy\""));
         assert!(html.contains("class=\"code-lang\">rust<"));
-        assert!(html.contains("fn main()"));
+        // Tokens are wrapped in highlight spans, so check the pieces.
+        assert!(html.contains("main"));
     }
 
     #[test]
