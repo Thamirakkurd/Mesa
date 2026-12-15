@@ -5,13 +5,13 @@ use std::process::Command;
 
 use tempfile::tempdir;
 
-use crate::git::checkpoint::GitContext;
+use crate::git::checkpoint::{resolve_admin_dir, GitContext};
 use crate::shell::ShellLauncher;
 use crate::ui_draft::workspace::{apply_draft_to_project, prepare_draft, AppliedChange, FileState};
 
 use super::{
-    commit_applied_changes, commit_applied_changes_with_hook, commit_applied_changes_with_seams,
-    validate_change_set, ApplyCommitOutcome,
+    active_operation_marker, commit_applied_changes, commit_applied_changes_with_hook,
+    commit_applied_changes_with_seams, validate_change_set, ApplyCommitOutcome, CommitSeams,
 };
 
 fn direct_ctx(workspace: &Path) -> GitContext {
@@ -812,6 +812,7 @@ fn apply_notices_distinguish_verified_commit_id_from_all_skips_and_failures() {
         files_committed: 2,
         summary: "UI draft: polish".to_owned(),
         index_note: None,
+        index_incomplete: false,
     };
     let (ok, text) = committed.to_notice();
     assert!(ok);
@@ -843,6 +844,23 @@ fn apply_notices_distinguish_verified_commit_id_from_all_skips_and_failures() {
         assert!(!msg.starts_with("Committed "), "misleading notice: {msg}");
         assert!(!msg.contains("0123456789abcdef"));
     }
+
+    // An incomplete index reconciliation is a warning, never an ordinary success.
+    let incomplete = ApplyCommitOutcome::Committed {
+        commit_id: "0123456789abcdef0123456789abcdef01234567".to_owned(),
+        files_committed: 1,
+        summary: "UI draft: polish".to_owned(),
+        index_note: Some(
+            "commit 0123456789abcdef0123456789abcdef01234567 was created, but the real Git index was not fully reconciled"
+                .to_owned(),
+        ),
+        index_incomplete: true,
+    };
+    let (ok, text) = incomplete.to_notice();
+    assert!(!ok);
+    assert!(!text.starts_with("Committed "), "{text}");
+    assert!(text.contains("NOT fully reconciled"));
+    assert!(text.contains("0123456789abcdef0123456789abcdef01234567"));
 }
 
 fn init_repo(repo: &Path) -> GitContext {
@@ -980,6 +998,53 @@ fn respects_gitattributes_clean_filter_on_applied_bytes() {
     );
 }
 
+fn install_hook(hooks_dir: &Path, name: &str, body: &str) {
+    fs::create_dir_all(hooks_dir).unwrap();
+    let path = hooks_dir.join(name);
+    fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+fn target_change() -> Vec<AppliedChange> {
+    vec![AppliedChange {
+        path: "target.txt".to_owned(),
+        pre: FileState::from_bytes(b"v1\n", false),
+        post: FileState::from_bytes(b"v2\n", false),
+    }]
+}
+
+/// Repo with a committed `target.txt` (v1), an unrelated file staged with
+/// newer bytes, and the applied `target.txt` (v2) on disk.
+fn repo_with_pending_target(repo: &Path) -> (GitContext, String) {
+    let ctx = init_repo(repo);
+    fs::write(repo.join("target.txt"), "v1\n").unwrap();
+    fs::write(repo.join("unrelated.txt"), "u0\n").unwrap();
+    git(repo, &["add", "target.txt", "unrelated.txt"]);
+    git(repo, &["commit", "-m", "init"]);
+    let head = git(repo, &["rev-parse", "HEAD"]);
+    fs::write(repo.join("unrelated.txt"), "u1-staged\n").unwrap();
+    git(repo, &["add", "unrelated.txt"]);
+    fs::write(repo.join("target.txt"), "v2\n").unwrap();
+    (ctx, head)
+}
+
+/// A refusal must preserve the branch, the real index and the applied files.
+fn assert_refusal_preserved(repo: &Path, head: &str) {
+    assert_eq!(git(repo, &["rev-parse", "main"]), head);
+    assert_eq!(staged_paths(repo), vec!["unrelated.txt"]);
+    assert_eq!(git(repo, &["show", ":unrelated.txt"]), "u1-staged");
+    assert_eq!(git(repo, &["show", ":target.txt"]), "v1");
+    assert_eq!(fs::read_to_string(repo.join("target.txt")).unwrap(), "v2\n");
+}
+
+fn refusal_reason(outcome: ApplyCommitOutcome) -> String {
+    match outcome {
+        ApplyCommitOutcome::StaleOrOverlapping { reason }
+        | ApplyCommitOutcome::GitFailure { reason } => reason,
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+}
+
 #[test]
 fn refuses_active_merge_and_unrelated_unmerged_conflict_including_worktree() {
     let dir = tempdir().unwrap();
@@ -989,6 +1054,7 @@ fn refuses_active_merge_and_unrelated_unmerged_conflict_including_worktree() {
     fs::write(repo.join("target.txt"), "v1\n").unwrap();
     git(&repo, &["add", "base.txt", "target.txt"]);
     git(&repo, &["commit", "-m", "init"]);
+    let init_sha = git(&repo, &["rev-parse", "HEAD"]);
 
     git(&repo, &["checkout", "-b", "side"]);
     fs::write(repo.join("side.txt"), "side\n").unwrap();
@@ -1004,20 +1070,16 @@ fn refuses_active_merge_and_unrelated_unmerged_conflict_including_worktree() {
     git(&repo, &["merge", "--no-commit", "--no-ff", "side"]);
     let head_before = git(&repo, &["rev-parse", "HEAD"]);
     fs::write(repo.join("target.txt"), "v2\n").unwrap();
-    let changes = vec![AppliedChange {
-        path: "target.txt".to_owned(),
-        pre: FileState::from_bytes(b"v1\n", false),
-        post: FileState::from_bytes(b"v2\n", false),
-    }];
+    let changes = target_change();
     let outcome = commit_applied_changes(&ctx, &repo, "UI draft: during merge", &changes);
-    assert!(
-        matches!(outcome, ApplyCommitOutcome::StaleOrOverlapping { .. }),
-        "expected skip during active merge, got {outcome:?}"
-    );
+    let reason = refusal_reason(outcome);
+    assert!(reason.contains("active Git merge operation"), "{reason}");
     assert_eq!(git(&repo, &["rev-parse", "HEAD"]), head_before);
     assert!(repo.join(".git/MERGE_HEAD").exists());
     assert_eq!(fs::read_to_string(repo.join("target.txt")).unwrap(), "v2\n");
+    fs::write(repo.join("target.txt"), "v1\n").unwrap();
     git(&repo, &["merge", "--abort"]);
+    let main_tip = git(&repo, &["rev-parse", "main"]);
 
     // Linked worktree with its own pending merge must also refuse without touching main.
     let wt = dir.path().join("wt");
@@ -1033,68 +1095,109 @@ fn refuses_active_merge_and_unrelated_unmerged_conflict_including_worktree() {
         ],
     );
     git(&wt, &["merge", "--no-commit", "--no-ff", "side"]);
+    let wt_tip = git(&wt, &["rev-parse", "wt-branch"]);
+    let wt_staged_before = staged_paths(&wt);
+    assert_eq!(wt_staged_before, vec!["side.txt"]);
+    let admin = PathBuf::from(git(&wt, &["rev-parse", "--absolute-git-dir"]));
+    assert!(admin.ends_with(".git/worktrees/wt"), "{}", admin.display());
+    assert!(admin.join("MERGE_HEAD").exists());
+    assert!(!repo.join(".git/MERGE_HEAD").exists());
+
+    // Matching bytes: the on-disk file is exactly the expected post-state.
     fs::write(wt.join("target.txt"), "v2-wt\n").unwrap();
-    let wt_outcome = commit_applied_changes(&ctx, &wt, "UI draft: wt merge", &changes);
-    assert!(matches!(
-        wt_outcome,
-        ApplyCommitOutcome::StaleOrOverlapping { .. }
+    let wt_changes = vec![AppliedChange {
+        path: "target.txt".to_owned(),
+        pre: FileState::from_bytes(b"v1\n", false),
+        post: FileState::from_bytes(b"v2-wt\n", false),
+    }];
+    let reason = refusal_reason(commit_applied_changes(
+        &ctx,
+        &wt,
+        "UI draft: wt merge",
+        &wt_changes,
     ));
+    assert!(reason.contains("active Git merge operation"), "{reason}");
+    assert_eq!(git(&wt, &["rev-parse", "wt-branch"]), wt_tip);
+    assert_eq!(git(&repo, &["rev-parse", "main"]), main_tip);
+    assert!(admin.join("MERGE_HEAD").exists());
+    assert_eq!(staged_paths(&wt), wt_staged_before);
     assert_eq!(
         fs::read_to_string(wt.join("target.txt")).unwrap(),
         "v2-wt\n"
     );
+    fs::write(wt.join("target.txt"), "v1\n").unwrap();
     git(&wt, &["merge", "--abort"]);
+
+    // A real unrelated unmerged index entry (base.txt) must survive refusals.
+    git(&wt, &["checkout", "-b", "theirs", &init_sha]);
+    fs::write(wt.join("base.txt"), "theirs\n").unwrap();
+    git(&wt, &["add", "base.txt"]);
+    git(&wt, &["commit", "-m", "theirs"]);
+    git(&wt, &["checkout", "wt-branch"]);
+    fs::write(wt.join("base.txt"), "ours\n").unwrap();
+    git(&wt, &["add", "base.txt"]);
+    git(&wt, &["commit", "-m", "ours"]);
+    let conflicted = Command::new("git")
+        .current_dir(&wt)
+        .args(["merge", "theirs"])
+        .output()
+        .unwrap();
+    assert!(!conflicted.status.success());
+    let unmerged_before = git(&wt, &["ls-files", "--unmerged"]);
+    assert!(unmerged_before.contains("base.txt"));
+    let conflict_tip = git(&wt, &["rev-parse", "wt-branch"]);
+    fs::write(wt.join("target.txt"), "v2-wt\n").unwrap();
+
+    let reason = refusal_reason(commit_applied_changes(
+        &ctx,
+        &wt,
+        "UI draft: wt conflict",
+        &wt_changes,
+    ));
+    assert!(reason.contains("active Git merge operation"), "{reason}");
+    assert_eq!(git(&wt, &["ls-files", "--unmerged"]), unmerged_before);
+    assert_eq!(git(&wt, &["rev-parse", "wt-branch"]), conflict_tip);
+
+    // With the operation marker gone the unmerged entries alone still refuse.
+    git(&wt, &["merge", "--quit"]);
+    assert!(!admin.join("MERGE_HEAD").exists());
+    let reason = refusal_reason(commit_applied_changes(
+        &ctx,
+        &wt,
+        "UI draft: wt unmerged",
+        &wt_changes,
+    ));
+    assert!(reason.contains("unmerged"), "{reason}");
+    assert_eq!(git(&wt, &["ls-files", "--unmerged"]), unmerged_before);
+    assert_eq!(git(&wt, &["rev-parse", "wt-branch"]), conflict_tip);
+    assert_eq!(
+        fs::read_to_string(wt.join("target.txt")).unwrap(),
+        "v2-wt\n"
+    );
 }
 
 #[test]
-fn rejects_pre_commit_hook_that_stages_unrelated_or_replacement_bytes() {
-    let dir = tempdir().unwrap();
-    let repo = dir.path().join("repo");
-    let ctx = init_repo(&repo);
-    fs::write(repo.join("target.txt"), "v1\n").unwrap();
-    git(&repo, &["add", "target.txt"]);
-    git(&repo, &["commit", "-m", "init"]);
-    let head_before = git(&repo, &["rev-parse", "HEAD"]);
+fn operation_markers_are_read_from_the_translated_admin_dir() {
+    let host = tempdir().unwrap();
+    let ws = host.path();
+    let admin = ws.join("main/.git/worktrees/wt");
+    fs::create_dir_all(&admin).unwrap();
+    let repo = ws.join("wt");
+    fs::create_dir_all(&repo).unwrap();
 
-    // Hook 1: stages an unrelated synthetic file.
-    let hook_path = repo.join(".git/hooks/pre-commit");
-    fs::write(
-        &hook_path,
-        "#!/bin/sh\necho extra > extra.txt\ngit add extra.txt\nexit 0\n",
-    )
-    .unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&hook_path, fs::Permissions::from_mode(0o755)).unwrap();
-    }
-
-    fs::write(repo.join("target.txt"), "v2\n").unwrap();
-    let changes = vec![AppliedChange {
-        path: "target.txt".to_owned(),
-        pre: FileState::from_bytes(b"v1\n", false),
-        post: FileState::from_bytes(b"v2\n", false),
-    }];
-    let outcome1 = commit_applied_changes(&ctx, &repo, "UI draft: hook extra", &changes);
-    assert!(
-        matches!(outcome1, ApplyCommitOutcome::GitFailure { .. }),
-        "expected rejection when hook stages extra file, got {outcome1:?}"
+    // Guest root `/workspace` and host root differ; the translated directory is
+    // the one that is checked, locked and replaced.
+    let guest_raw = "/workspace/main/.git/worktrees/wt";
+    let resolved = resolve_admin_dir(ws, &repo, guest_raw, true).unwrap();
+    assert_eq!(resolved, admin);
+    assert_eq!(active_operation_marker(&resolved).unwrap(), None);
+    fs::write(admin.join("MERGE_HEAD"), "0000\n").unwrap();
+    assert_eq!(
+        active_operation_marker(&resolved).unwrap(),
+        Some(("MERGE_HEAD", "merge"))
     );
-    assert_eq!(git(&repo, &["rev-parse", "HEAD"]), head_before);
-
-    // Hook 2: stages replacement bytes for the target itself.
-    fs::write(
-        &hook_path,
-        "#!/bin/sh\necho hijacked > target.txt\ngit add target.txt\nexit 0\n",
-    )
-    .unwrap();
-    fs::write(repo.join("target.txt"), "v2\n").unwrap();
-    let outcome2 = commit_applied_changes(&ctx, &repo, "UI draft: hook replace", &changes);
-    assert!(
-        matches!(outcome2, ApplyCommitOutcome::GitFailure { .. }),
-        "expected rejection when hook replaces target bytes, got {outcome2:?}"
-    );
-    assert_eq!(git(&repo, &["rev-parse", "HEAD"]), head_before);
+    // The guest path is not a host path: it fails closed instead of being used verbatim.
+    assert!(resolve_admin_dir(ws, &repo, "/workspace/other/.git", true).is_err());
 }
 
 #[test]
@@ -1109,21 +1212,264 @@ fn refuses_same_sha_branch_switch_while_waiting() {
     let head_before = git(&repo, &["rev-parse", "HEAD"]);
 
     fs::write(repo.join("target.txt"), "v2\n").unwrap();
-    let changes = vec![AppliedChange {
-        path: "target.txt".to_owned(),
-        pre: FileState::from_bytes(b"v1\n", false),
-        post: FileState::from_bytes(b"v2\n", false),
-    }];
+    let changes = target_change();
     let outcome =
         commit_applied_changes_with_hook(&ctx, &repo, "UI draft: switch", &changes, || {
             git(&repo, &["checkout", "other"]);
         });
-    assert!(
-        matches!(outcome, ApplyCommitOutcome::StaleOrOverlapping { .. }),
-        "expected skip on same-SHA branch switch, got {outcome:?}"
-    );
+    let reason = refusal_reason(outcome);
+    assert!(reason.contains("branch"), "{reason}");
     assert_eq!(git(&repo, &["rev-parse", "main"]), head_before);
     assert_eq!(git(&repo, &["rev-parse", "other"]), head_before);
+}
+
+#[test]
+fn refuses_equal_sha_switch_from_detached_head_and_commits_when_unchanged() {
+    let dir = tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    let (ctx, head) = repo_with_pending_target(&repo);
+    git(&repo, &["branch", "other"]);
+    git(&repo, &["checkout", "--detach"]);
+
+    let changes = target_change();
+    let outcome =
+        commit_applied_changes_with_hook(&ctx, &repo, "UI draft: detached switch", &changes, || {
+            git(&repo, &["checkout", "other"]);
+        });
+    let reason = refusal_reason(outcome);
+    assert!(reason.contains("branch"), "{reason}");
+    assert_eq!(git(&repo, &["rev-parse", "main"]), head);
+    assert_eq!(git(&repo, &["rev-parse", "other"]), head);
+    assert_eq!(staged_paths(&repo), vec!["unrelated.txt"]);
+    assert_eq!(fs::read_to_string(repo.join("target.txt")).unwrap(), "v2\n");
+
+    // Still detached and untouched: the commit lands on the detached HEAD only.
+    git(&repo, &["checkout", "--detach", "main"]);
+    let outcome = commit_applied_changes(&ctx, &repo, "UI draft: detached", &changes);
+    let ApplyCommitOutcome::Committed {
+        commit_id,
+        index_incomplete,
+        ..
+    } = outcome
+    else {
+        panic!("expected a detached commit, got {outcome:?}");
+    };
+    assert!(!index_incomplete);
+    assert_eq!(git(&repo, &["rev-parse", "HEAD"]), commit_id);
+    assert_eq!(git(&repo, &["rev-parse", &format!("{commit_id}^")]), head);
+    assert!(!Command::new("git")
+        .current_dir(&repo)
+        .args(["symbolic-ref", "-q", "HEAD"])
+        .status()
+        .unwrap()
+        .success());
+    assert_eq!(git(&repo, &["rev-parse", "main"]), head);
+    assert_eq!(git(&repo, &["rev-parse", "other"]), head);
+    assert_eq!(staged_paths(&repo), vec!["unrelated.txt"]);
+}
+
+#[test]
+fn refuses_branch_retarget_on_an_unborn_initial_commit() {
+    let dir = tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    let ctx = init_repo(&repo);
+    fs::write(repo.join("new.txt"), "n\n").unwrap();
+    let changes = vec![AppliedChange {
+        path: "new.txt".to_owned(),
+        pre: FileState::Absent,
+        post: FileState::from_bytes(b"n\n", false),
+    }];
+    let outcome =
+        commit_applied_changes_with_hook(&ctx, &repo, "UI draft: unborn switch", &changes, || {
+            git(&repo, &["symbolic-ref", "HEAD", "refs/heads/other"]);
+        });
+    let reason = refusal_reason(outcome);
+    assert!(reason.contains("branch"), "{reason}");
+    for branch in ["refs/heads/main", "refs/heads/other"] {
+        assert!(!Command::new("git")
+            .current_dir(&repo)
+            .args(["rev-parse", "--verify", "-q", branch])
+            .status()
+            .unwrap()
+            .success());
+    }
+    assert_eq!(fs::read_to_string(repo.join("new.txt")).unwrap(), "n\n");
+}
+
+#[test]
+fn refuses_branch_switch_during_a_hook() {
+    let dir = tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    let (ctx, head) = repo_with_pending_target(&repo);
+    git(&repo, &["branch", "other"]);
+    install_hook(
+        &repo.join(".git/hooks"),
+        "pre-commit",
+        "git symbolic-ref HEAD refs/heads/other",
+    );
+
+    let reason = refusal_reason(commit_applied_changes(
+        &ctx,
+        &repo,
+        "UI draft: hook switch",
+        &target_change(),
+    ));
+    assert!(reason.contains("branch"), "{reason}");
+    assert!(reason.contains("after repository hooks"), "{reason}");
+    assert_eq!(git(&repo, &["rev-parse", "main"]), head);
+    assert_eq!(git(&repo, &["rev-parse", "other"]), head);
+    assert_eq!(staged_paths(&repo), vec!["unrelated.txt"]);
+    assert_eq!(git(&repo, &["show", ":target.txt"]), "v1");
+    assert_eq!(fs::read_to_string(repo.join("target.txt")).unwrap(), "v2\n");
+}
+
+#[test]
+fn rejecting_message_hooks_stop_publication_and_preserve_state() {
+    let dir = tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    let (ctx, head) = repo_with_pending_target(&repo);
+    let hooks = repo.join(".git/hooks");
+    let counter = repo.join(".git/post-commit-count");
+    install_hook(
+        &hooks,
+        "post-commit",
+        "echo run >> \"$(git rev-parse --git-dir)/post-commit-count\"",
+    );
+
+    // commit-msg refusal.
+    install_hook(
+        &hooks,
+        "commit-msg",
+        "echo 'message rejected by test hook' >&2\nexit 1",
+    );
+    let reason = refusal_reason(commit_applied_changes(
+        &ctx,
+        &repo,
+        "UI draft: reject message",
+        &target_change(),
+    ));
+    assert!(reason.contains("commit-msg hook rejected"), "{reason}");
+    assert_refusal_preserved(&repo, &head);
+    fs::remove_file(hooks.join("commit-msg")).unwrap();
+
+    // prepare-commit-msg refusal.
+    install_hook(&hooks, "prepare-commit-msg", "exit 1");
+    let reason = refusal_reason(commit_applied_changes(
+        &ctx,
+        &repo,
+        "UI draft: reject prepare",
+        &target_change(),
+    ));
+    assert!(reason.contains("prepare-commit-msg hook rejected"), "{reason}");
+    assert_refusal_preserved(&repo, &head);
+    fs::remove_file(hooks.join("prepare-commit-msg")).unwrap();
+
+    // A hook that empties the message aborts like `git commit` does.
+    install_hook(&hooks, "commit-msg", ": > \"$1\"");
+    let reason = refusal_reason(commit_applied_changes(
+        &ctx,
+        &repo,
+        "UI draft: empty message",
+        &target_change(),
+    ));
+    assert!(reason.contains("empty"), "{reason}");
+    assert_refusal_preserved(&repo, &head);
+
+    // post-commit never ran for any refusal.
+    assert!(!counter.exists());
+}
+
+#[test]
+fn message_hooks_may_edit_the_message_and_post_commit_runs_once() {
+    let dir = tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    let (ctx, head) = repo_with_pending_target(&repo);
+    let hooks = repo.join(".git/hooks");
+    install_hook(
+        &hooks,
+        "prepare-commit-msg",
+        "[ \"$2\" = message ] || exit 1\necho 'Prepared-By: hook' >> \"$1\"",
+    );
+    install_hook(
+        &hooks,
+        "commit-msg",
+        "grep -q 'Prepared-By: hook' \"$1\" || exit 1\necho 'Signed-off-by: Hook <hook@example.test>' >> \"$1\"",
+    );
+    install_hook(
+        &hooks,
+        "post-commit",
+        "echo run >> \"$(git rev-parse --git-dir)/post-commit-count\"",
+    );
+
+    let outcome = commit_applied_changes(&ctx, &repo, "UI draft: edit message", &target_change());
+    let ApplyCommitOutcome::Committed {
+        commit_id,
+        index_incomplete,
+        ..
+    } = outcome
+    else {
+        panic!("expected Committed, got {outcome:?}");
+    };
+    assert!(!index_incomplete);
+    let body = git(&repo, &["log", "-1", "--format=%B"]);
+    assert!(body.starts_with("UI draft: edit message"), "{body}");
+    assert!(body.contains("Prepared-By: hook"), "{body}");
+    assert!(body.contains("Signed-off-by: Hook <hook@example.test>"), "{body}");
+    assert_eq!(committed_paths(&repo, &head, &commit_id), vec!["target.txt"]);
+    assert_eq!(
+        fs::read_to_string(repo.join(".git/post-commit-count"))
+            .unwrap()
+            .lines()
+            .count(),
+        1
+    );
+    assert_eq!(staged_paths(&repo), vec!["unrelated.txt"]);
+}
+
+#[test]
+fn honors_configured_hooks_path_for_message_hooks() {
+    let dir = tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    let (ctx, head) = repo_with_pending_target(&repo);
+    let custom = dir.path().join("custom-hooks");
+    install_hook(&custom, "commit-msg", "echo 'custom path' >&2\nexit 1");
+    git(&repo, &["config", "core.hooksPath", custom.to_str().unwrap()]);
+    let reason = refusal_reason(commit_applied_changes(
+        &ctx,
+        &repo,
+        "UI draft: hooks path",
+        &target_change(),
+    ));
+    assert!(reason.contains("commit-msg hook rejected"), "{reason}");
+    assert_refusal_preserved(&repo, &head);
+}
+
+#[test]
+fn rejects_late_staged_tree_change_from_message_hook() {
+    let dir = tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    let (ctx, head) = repo_with_pending_target(&repo);
+    let hooks = repo.join(".git/hooks");
+    install_hook(
+        &hooks,
+        "commit-msg",
+        "echo extra > extra.txt\ngit add extra.txt",
+    );
+    install_hook(
+        &hooks,
+        "post-commit",
+        "echo run >> \"$(git rev-parse --git-dir)/post-commit-count\"",
+    );
+    let reason = refusal_reason(commit_applied_changes(
+        &ctx,
+        &repo,
+        "UI draft: late stage",
+        &target_change(),
+    ));
+    assert!(reason.contains("modified the staged tree"), "{reason}");
+    assert_refusal_preserved(&repo, &head);
+    assert!(!git(&repo, &["ls-files"]).contains("extra.txt"));
+    assert!(!repo.join(".git/post-commit-count").exists());
 }
 
 #[test]
@@ -1136,7 +1482,8 @@ fn reconcile_protects_concurrent_stage_lock_contention_and_atomic_failure() {
     git(&repo, &["add", "a.txt", "del.txt"]);
     git(&repo, &["commit", "-m", "init"]);
 
-    // 1. Lock contention during reconciliation: commit succeeds, distinct warning includes commit ID.
+    // 1. Lock contention during reconciliation: commit succeeds, distinct warning includes
+    // the commit ID, the competing lock is left exactly as found.
     fs::write(repo.join("a.txt"), "v2\n").unwrap();
     let c1 = vec![AppliedChange {
         path: "a.txt".to_owned(),
@@ -1149,23 +1496,34 @@ fn reconcile_protects_concurrent_stage_lock_contention_and_atomic_failure() {
         &repo,
         "UI draft: lock",
         &c1,
-        || {},
-        || {
-            fs::write(&lock_path, "held").unwrap();
+        CommitSeams {
+            before_commit: || {},
+            before_reconcile: || {
+                fs::write(&lock_path, "held").unwrap();
+            },
+            inject_reconcile_upsert_failure: false,
         },
-        false,
     );
+    assert_eq!(fs::read_to_string(&lock_path).unwrap(), "held");
     let _ = fs::remove_file(&lock_path);
+    let (ok, notice) = out1.to_notice();
     match out1 {
         ApplyCommitOutcome::Committed {
             commit_id,
             index_note: Some(note),
+            index_incomplete: true,
             ..
         } => {
+            assert_eq!(commit_id, git(&repo, &["rev-parse", "HEAD"]));
             assert!(note.contains(&commit_id));
             assert!(note.contains("index.lock"));
+            assert!(note.contains("a.txt"));
+            assert!(note.contains("git status") && note.contains("git diff --cached"));
+            assert!(!note.contains("git reset"), "unsafe recovery advice: {note}");
+            assert!(!ok);
+            assert!(notice.contains("NOT fully reconciled"), "{notice}");
         }
-        other => panic!("expected Committed with lock note, got {other:?}"),
+        other => panic!("expected incomplete Committed with lock note, got {other:?}"),
     }
 
     // 2. Injected upsert failure on mixed deletion + addition: no partial update to real index.
@@ -1189,19 +1547,97 @@ fn reconcile_protects_concurrent_stage_lock_contention_and_atomic_failure() {
         &repo,
         "UI draft: atomic fail",
         &c2,
-        || {},
-        || {},
-        true,
+        CommitSeams {
+            before_commit: || {},
+            before_reconcile: || {},
+            inject_reconcile_upsert_failure: true,
+        },
     );
-    assert!(matches!(
-        out2,
+    match out2 {
         ApplyCommitOutcome::Committed {
-            index_note: Some(_),
+            commit_id,
+            index_note: Some(note),
+            index_incomplete: true,
             ..
+        } => {
+            assert!(note.contains(&commit_id));
+            assert!(note.contains("del.txt") && note.contains("add.txt"));
+            assert!(!note.contains("git reset"), "unsafe recovery advice: {note}");
         }
-    ));
+        other => panic!("expected incomplete Committed, got {other:?}"),
+    }
     // Real index must still have del.txt and must NOT have add.txt (no partial update).
     let staged_files = git(&repo, &["ls-files"]);
     assert!(staged_files.contains("del.txt"));
     assert!(!staged_files.contains("add.txt"));
+    assert!(!repo.join(".git/index.lock").exists());
+}
+
+#[test]
+fn reconcile_preserves_concurrent_staging_of_newer_bytes_and_partial_edits() {
+    let dir = tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    let ctx = init_repo(&repo);
+    fs::write(repo.join("target.txt"), "v1\n").unwrap();
+    fs::write(repo.join("partial.txt"), "p1\np2\n").unwrap();
+    git(&repo, &["add", "target.txt", "partial.txt"]);
+    git(&repo, &["commit", "-m", "init"]);
+    let base = git(&repo, &["rev-parse", "HEAD"]);
+    fs::write(repo.join("target.txt"), "v2\n").unwrap();
+
+    let outcome = commit_applied_changes_with_seams(
+        &ctx,
+        &repo,
+        "UI draft: concurrent staging",
+        &target_change(),
+        CommitSeams {
+            before_commit: || {},
+            // During the reconcile seam the user stages newer target bytes and a
+            // partially staged unrelated file.
+            before_reconcile: || {
+                fs::write(repo.join("target.txt"), "v3-newer\n").unwrap();
+                git(&repo, &["add", "target.txt"]);
+                fs::write(repo.join("partial.txt"), "p1-staged\np2\n").unwrap();
+                git(&repo, &["add", "partial.txt"]);
+                fs::write(repo.join("partial.txt"), "p1-staged\np2-worktree\n").unwrap();
+            },
+            inject_reconcile_upsert_failure: false,
+        },
+    );
+    let ApplyCommitOutcome::Committed {
+        commit_id,
+        index_note: Some(note),
+        index_incomplete,
+        ..
+    } = outcome
+    else {
+        panic!("expected Committed with a preservation note, got {outcome:?}");
+    };
+    // Preserving the user's staging is not an incomplete reconciliation.
+    assert!(!index_incomplete);
+    assert_eq!(commit_id, git(&repo, &["rev-parse", "HEAD"]));
+    assert_ne!(commit_id, base);
+    assert!(note.contains(&commit_id) && note.contains("target.txt"), "{note}");
+    assert!(!note.contains("git reset"), "unsafe recovery advice: {note}");
+    assert!(note.contains("git status") && note.contains("git diff --cached"));
+
+    // Exact staged and worktree bytes.
+    assert_eq!(
+        run_git_ok(&repo, &["show", &format!("{commit_id}:target.txt")]),
+        b"v2\n"
+    );
+    assert_eq!(run_git_ok(&repo, &["show", ":target.txt"]), b"v3-newer\n");
+    assert_eq!(
+        run_git_ok(&repo, &["show", ":partial.txt"]),
+        b"p1-staged\np2\n"
+    );
+    assert_eq!(fs::read(repo.join("target.txt")).unwrap(), b"v3-newer\n");
+    assert_eq!(
+        fs::read(repo.join("partial.txt")).unwrap(),
+        b"p1-staged\np2-worktree\n"
+    );
+    let mut staged = staged_paths(&repo);
+    staged.sort();
+    assert_eq!(staged, vec!["partial.txt", "target.txt"]);
+    assert!(!repo.join(".git/index.lock").exists());
 }

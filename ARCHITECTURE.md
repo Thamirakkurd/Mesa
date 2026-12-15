@@ -866,6 +866,39 @@ user button action; adding a repo never starts it.
   with atomic rename (leaving unrelated staged, unstaged, and untracked work
   untouched), and reports typed Git outcomes separately from file application. `Discard` deletes the draft
   directory.
+
+  Git publication is bound to the checkout that received Apply (Task 02.2):
+  - `session/ui_draft_ops.rs` captures a `CheckoutSnapshot` (per-worktree Git
+    directory, symbolic branch or detached state, `HEAD`) in the same blocking
+    task that runs Apply, strictly before the first project write, and hands it
+    to the queued job. If no reliable snapshot exists (no repository, launcher
+    unavailable, branch moved while reading) Git publication is skipped and the
+    separate file outcome stands. The baseline is never re-read after the
+    `GuestJobs` wait.
+  - The snapshot is revalidated after the queue, immediately before hooks and
+    publication, after all hooks, immediately before `update-ref`, and again
+    under `index.lock` before the real index is read. A named branch is moved by
+    its full ref with a compare-and-swap (never through `HEAD`); a post-update
+    check reports (never resets) a checkout that changed mid-publication.
+    Git has no portable atomic "`HEAD` still names this branch" check, so that
+    final window is narrowed rather than eliminated.
+  - Administrative paths printed by Git inside PRoot are guest paths:
+    `checkpoint::resolve_admin_dir` translates them through the `/workspace`
+    bind (rejecting `..` and paths outside it), requires an existing directory
+    and fails closed. The same resolved directory is used for operation
+    markers, the temporary index, `index.lock` and the index rename.
+  - Repository hooks follow normal `git commit` semantics against the temporary
+    index: `pre-commit`, `prepare-commit-msg <file> message`, `commit-msg
+    <file>` (honouring `core.hooksPath`, edits and refusals), a tree re-check
+    after all of them, then the message (cleaned as `--cleanup=whitespace`) is
+    given to `commit-tree`. `post-commit` runs once after publication and index
+    reconciliation. The message file is a unique scratch file, never
+    `COMMIT_EDITMSG`.
+  - An incomplete real-index reconciliation (`Committed { index_incomplete:
+    true }`) is reported as a warning (`ok = false`) naming the commit and the
+    affected paths and suggesting only `git status` / `git diff --cached`.
+    Mesa never runs a repository-wide reset and never removes a lock it did not
+    create.
 - **Turn routing**: while a draft is active for a project, both direct-API
   (`gen_ops.rs`) and CLI harness (`harness_gen_ops.rs`) turns run in
   `/workspace/.mesa-drafts/<project_root>` with a Draft UI rules prompt block,

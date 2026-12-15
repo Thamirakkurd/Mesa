@@ -6,7 +6,7 @@
 
 use std::fs;
 use std::io::{self, Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::{Output, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -53,6 +53,12 @@ impl GitContext {
     /// Host workspace root that is bind-mounted at `/workspace` in the guest.
     pub fn workspace(&self) -> &Path {
         &self.workspace
+    }
+
+    /// `true` when git runs inside the PRoot guest, so absolute paths it prints
+    /// (`/workspace/...`) are guest paths that must be translated to host paths.
+    pub(crate) fn maps_guest_paths(&self) -> bool {
+        matches!(self.launcher, ShellLauncher::Proot { .. })
     }
 
     /// Path of `path` as seen by the guest shell.
@@ -449,20 +455,25 @@ fn decode_git_result(label: &str, stdout: &[u8], stderr: &[u8]) -> Result<String
 /// relative to the worktree root for linked worktrees) and fall back to
 /// the plain `.git` directory when that fails.
 pub(crate) fn temp_index_path(ctx: &GitContext, repo_dir: &Path) -> PathBuf {
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-    let counter = COUNTER.fetch_add(1, Ordering::Relaxed);
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let name = format!("mesa-index-{}-{counter}-{nanos}", std::process::id());
     let git_dir = ctx
         .run(repo_dir, None, &["rev-parse", "--git-dir"])
         .ok()
         .and_then(|raw| resolve_git_dir(ctx.workspace(), repo_dir, raw.trim()))
         .or_else(|| gitdir_from_dot_git_file(ctx.workspace(), repo_dir))
         .unwrap_or_else(|| repo_dir.join(".git"));
-    git_dir.join(name)
+    temp_admin_path(&git_dir, "mesa-index")
+}
+
+/// Build a unique disposable path `<prefix>-<pid>-<n>-<nanos>` inside an
+/// already resolved Git administrative directory.
+pub(crate) fn temp_admin_path(git_dir: &Path, prefix: &str) -> PathBuf {
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let counter = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    git_dir.join(format!("{prefix}-{}-{counter}-{nanos}", std::process::id()))
 }
 
 /// Map a guest path (`/workspace/...`) onto the host workspace root.
@@ -485,6 +496,44 @@ pub(crate) fn resolve_git_dir(workspace: &Path, repo_dir: &Path, raw: &str) -> O
     guest_to_host(workspace, &path)
         .filter(|dir| dir.is_dir())
         .or_else(|| Some(path).filter(|dir| dir.is_dir()))
+}
+
+/// Resolve the path printed by `git rev-parse --git-dir` into an existing host
+/// directory, failing closed (an `Err` with the reason) instead of guessing.
+///
+/// Relative paths hang off `repo_dir`. When git ran inside PRoot
+/// (`guest_mapped`), an absolute path is a *guest* path: it must live under
+/// `/workspace`, may not contain `..`, and is translated through the workspace
+/// bind. Otherwise (host git) an absolute path is already a host path. The
+/// result must exist and be a directory; an unreadable entry is an error, never
+/// treated as absent.
+pub(crate) fn resolve_admin_dir(
+    workspace: &Path,
+    repo_dir: &Path,
+    raw: &str,
+    guest_mapped: bool,
+) -> Result<PathBuf, String> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return Err("git reported an empty administrative directory".to_owned());
+    }
+    let path = Path::new(raw);
+    let host = if !path.is_absolute() {
+        repo_dir.join(path)
+    } else if guest_mapped {
+        if path.components().any(|c| matches!(c, Component::ParentDir)) {
+            return Err(format!("guest path '{raw}' contains '..'"));
+        }
+        guest_to_host(workspace, path)
+            .ok_or_else(|| format!("guest path '{raw}' is outside /workspace"))?
+    } else {
+        path.to_path_buf()
+    };
+    match fs::metadata(&host) {
+        Ok(meta) if meta.is_dir() => Ok(host),
+        Ok(_) => Err(format!("'{}' is not a directory", host.display())),
+        Err(err) => Err(format!("cannot access '{}': {err}", host.display())),
+    }
 }
 
 /// Fallback when git cannot be asked: read `<repo>/.git` as a `gitdir:` file
@@ -917,7 +966,7 @@ mod tests {
     use super::{
         auto_commit_changes, capture_tree_snapshot, deterministic_commit_message, diff_stats,
         gitdir_from_dot_git_file, load_unified_diff, parse_numstat, parse_unified_diff,
-        resolve_git_dir, revert_to_checkpoint, GitContext,
+        resolve_admin_dir, resolve_git_dir, revert_to_checkpoint, GitContext,
     };
     use crate::shell::ShellLauncher;
 
@@ -929,6 +978,41 @@ mod tests {
             },
             workspace.to_path_buf(),
         )
+    }
+
+    #[test]
+    fn admin_dir_resolution_maps_guest_roots_and_fails_closed() {
+        let host = tempdir().unwrap();
+        let ws = host.path();
+        let admin = ws.join("main/.git/worktrees/wt");
+        fs::create_dir_all(&admin).unwrap();
+        let repo = ws.join("wt");
+        fs::create_dir_all(&repo).unwrap();
+
+        // Guest root (/workspace) and host root differ: translate through the bind.
+        assert_eq!(
+            resolve_admin_dir(ws, &repo, "/workspace/main/.git/worktrees/wt\n", true).unwrap(),
+            admin
+        );
+        // Host git: an absolute path is already a host path.
+        assert_eq!(
+            resolve_admin_dir(ws, &repo, admin.to_str().unwrap(), false).unwrap(),
+            admin
+        );
+        // Relative paths hang off the checkout.
+        fs::create_dir_all(repo.join(".git")).unwrap();
+        assert_eq!(
+            resolve_admin_dir(ws, &repo, ".git", true).unwrap(),
+            repo.join(".git")
+        );
+        // A guest path is never treated as a host path, and escapes fail closed.
+        assert!(resolve_admin_dir(ws, &repo, admin.to_str().unwrap(), true).is_err());
+        assert!(resolve_admin_dir(ws, &repo, "/workspace/../etc", true).is_err());
+        assert!(resolve_admin_dir(ws, &repo, "/workspace/missing/.git", true).is_err());
+        assert!(resolve_admin_dir(ws, &repo, "", true).is_err());
+        let file = ws.join("plain-file");
+        fs::write(&file, "x").unwrap();
+        assert!(resolve_admin_dir(ws, &repo, file.to_str().unwrap(), false).is_err());
     }
 
     #[test]

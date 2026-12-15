@@ -29,7 +29,7 @@ use super::dioxus::{
     build_setup_script as build_dioxus_setup, ensure_web_feature, find_dioxus_crate_dir,
     parse_dx_stage, DIOXUS_SETUP_DONE,
 };
-use super::git_apply::{commit_applied_changes, ApplyCommitOutcome};
+use super::git_apply::{commit_applied_changes_for_checkout, ApplyCommitOutcome, CheckoutSnapshot};
 use super::gradle::{
     build_gradle_args, build_gradle_exec_script, build_probe_script as build_gradle_probe,
     build_setup_script as build_gradle_setup, write_init_script, GRADLE_SETUP_DONE,
@@ -603,15 +603,17 @@ pub(crate) fn spawn_uninstall_draft_apk(
 
 /// Best-effort scoped git commit inside Ubuntu PRoot after Apply succeeds.
 ///
-/// Acquires [`GuestJobs`] first and then re-verifies the repository state,
-/// index, and exact applied file contents on disk before staging into a
-/// temporary index built from `HEAD`.
+/// `snapshot` is the checkout identity captured *before* Apply's first write
+/// (or the reason none could be captured, in which case Git publication is
+/// skipped and the separate file outcome stands). The job then waits for
+/// [`GuestJobs`] and revalidates against that snapshot, never against whatever
+/// is checked out after the wait.
 pub(crate) fn spawn_apply_git_commit(
     project_dir: PathBuf,
     commit_message: String,
     changes: Vec<AppliedChange>,
-    launcher: ShellLauncher,
-    workspace_root: PathBuf,
+    snapshot: Result<CheckoutSnapshot, ApplyCommitOutcome>,
+    ctx: GitContext,
     jobs: GuestJobs,
     aux_tx: mpsc::UnboundedSender<AuxEvent>,
 ) -> tokio::task::JoinHandle<ApplyCommitOutcome> {
@@ -624,10 +626,23 @@ pub(crate) fn spawn_apply_git_commit(
             send_notice(&aux_tx, ok, text);
             return outcome;
         }
+        let snapshot = match snapshot {
+            Ok(snapshot) => snapshot,
+            Err(outcome) => {
+                let (ok, text) = outcome.to_notice();
+                send_notice(&aux_tx, ok, text);
+                return outcome;
+            }
+        };
         let _guard = jobs.lock().await;
-        let ctx = GitContext::new(launcher, workspace_root);
         let outcome = tokio::task::spawn_blocking(move || {
-            commit_applied_changes(&ctx, &project_dir, &commit_message, &changes)
+            commit_applied_changes_for_checkout(
+                &ctx,
+                &project_dir,
+                &commit_message,
+                &changes,
+                &snapshot,
+            )
         })
         .await
         .unwrap_or_else(|err| ApplyCommitOutcome::GitFailure {
@@ -814,17 +829,39 @@ fn send_notice(tx: &mpsc::UnboundedSender<AuxEvent>, ok: bool, text: String) {
 #[cfg(test)]
 mod tests {
     use std::fs;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use std::process::Command;
 
     use tokio::sync::mpsc;
 
+    use crate::git::checkpoint::GitContext;
     use crate::session::AuxEvent;
     use crate::shell::ShellLauncher;
     use crate::ubuntu::GuestJobs;
     use crate::ui_draft::workspace::{apply_draft_to_project, prepare_draft};
 
     use super::{detect_draft_package, spawn_apply_git_commit, ApplyCommitOutcome};
+    use crate::ui_draft::git_apply::capture_checkout_snapshot;
+
+    fn direct_git_ctx(workspace: &Path) -> GitContext {
+        GitContext::new(
+            ShellLauncher::Direct {
+                program: PathBuf::from("/bin/sh"),
+                args: Vec::new(),
+            },
+            workspace.to_path_buf(),
+        )
+    }
+
+    fn git_out(repo: &Path, args: &[&str]) -> String {
+        let out = Command::new("git")
+            .current_dir(repo)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?} failed");
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    }
 
     #[test]
     fn draft_package_ignores_comments_suffixes_and_concatenation() {
@@ -911,6 +948,10 @@ android {
 
         assert!(!prepare_draft(&repo, &draft).unwrap());
         fs::write(draft.join("a.txt"), "v2\n").unwrap();
+        let ctx = direct_git_ctx(ws);
+        // The checkout identity is captured before Apply's first write.
+        let snapshot = capture_checkout_snapshot(&ctx, &repo);
+        assert!(snapshot.is_ok());
         let report = apply_draft_to_project(&draft, &repo).unwrap();
         assert!(report.is_clean());
 
@@ -921,11 +962,8 @@ android {
             repo.clone(),
             "UI draft: update".to_owned(),
             report.applied_changes,
-            ShellLauncher::Direct {
-                program: PathBuf::from("/bin/sh"),
-                args: Vec::new(),
-            },
-            ws.to_path_buf(),
+            snapshot,
+            ctx,
             jobs.clone(),
             aux_tx,
         );
@@ -962,5 +1000,101 @@ android {
             }
             _ => panic!("expected AuxEvent::Notice"),
         }
+    }
+
+    #[tokio::test]
+    async fn spawn_apply_git_commit_refuses_equal_sha_branch_switch_during_queue_wait() {
+        if !Command::new("git")
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.status.success())
+        {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let ws = dir.path();
+        let repo = ws.join("proj");
+        let draft = ws.join(".mesa-drafts").join("proj");
+        fs::create_dir_all(&repo).unwrap();
+        git_out(&repo, &["init", "-q", "-b", "main"]);
+        git_out(&repo, &["config", "user.name", "Local Author"]);
+        git_out(&repo, &["config", "user.email", "local@example.test"]);
+        fs::write(repo.join("a.txt"), "v1\n").unwrap();
+        git_out(&repo, &["add", "-A"]);
+        git_out(&repo, &["commit", "-q", "-m", "init"]);
+        git_out(&repo, &["branch", "other"]);
+        let base_head = git_out(&repo, &["rev-parse", "HEAD"]);
+
+        assert!(!prepare_draft(&repo, &draft).unwrap());
+        fs::write(draft.join("a.txt"), "v2\n").unwrap();
+        let ctx = direct_git_ctx(ws);
+        let snapshot = capture_checkout_snapshot(&ctx, &repo);
+        let report = apply_draft_to_project(&draft, &repo).unwrap();
+        assert!(report.is_clean());
+
+        // Hold the job lock, start Apply's commit job, then switch to an
+        // equal-SHA branch without touching the target bytes.
+        let jobs = GuestJobs::default();
+        let guard = jobs.lock().await;
+        let (aux_tx, mut aux_rx) = mpsc::unbounded_channel();
+        let handle = spawn_apply_git_commit(
+            repo.clone(),
+            "UI draft: update".to_owned(),
+            report.applied_changes,
+            snapshot,
+            ctx,
+            jobs.clone(),
+            aux_tx,
+        );
+        tokio::task::yield_now().await;
+        git_out(&repo, &["checkout", "-q", "other"]);
+        assert_eq!(fs::read_to_string(repo.join("a.txt")).unwrap(), "v2\n");
+        drop(guard);
+
+        let outcome = handle.await.unwrap();
+        assert!(
+            matches!(outcome, ApplyCommitOutcome::StaleOrOverlapping { .. }),
+            "unexpected outcome {outcome:?}"
+        );
+        assert_eq!(git_out(&repo, &["rev-parse", "main"]), base_head);
+        assert_eq!(git_out(&repo, &["rev-parse", "other"]), base_head);
+        assert_eq!(fs::read_to_string(repo.join("a.txt")).unwrap(), "v2\n");
+        match aux_rx.recv().await {
+            Some(AuxEvent::Notice { ok, text, .. }) => {
+                assert!(!ok);
+                assert!(!text.starts_with("Committed "));
+            }
+            _ => panic!("expected AuxEvent::Notice"),
+        }
+    }
+
+    #[tokio::test]
+    async fn spawn_apply_git_commit_skips_publication_without_a_checkout_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = dir.path();
+        let repo = ws.join("plain");
+        fs::create_dir_all(&repo).unwrap();
+        let ctx = direct_git_ctx(ws);
+        let snapshot = capture_checkout_snapshot(&ctx, &repo);
+        assert!(matches!(snapshot, Err(ApplyCommitOutcome::NoGitCheckout { .. })));
+        let (aux_tx, mut aux_rx) = mpsc::unbounded_channel();
+        let change = crate::ui_draft::workspace::AppliedChange {
+            path: "x.txt".to_owned(),
+            pre: crate::ui_draft::workspace::FileState::Absent,
+            post: crate::ui_draft::workspace::FileState::from_bytes(b"x\n", false),
+        };
+        let outcome = spawn_apply_git_commit(
+            repo,
+            "UI draft: x".to_owned(),
+            vec![change],
+            snapshot,
+            ctx,
+            GuestJobs::default(),
+            aux_tx,
+        )
+        .await
+        .unwrap();
+        assert!(matches!(outcome, ApplyCommitOutcome::NoGitCheckout { .. }));
+        assert!(matches!(aux_rx.recv().await, Some(AuxEvent::Notice { .. })));
     }
 }

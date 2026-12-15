@@ -13,7 +13,8 @@ use mesa_proto::{
 use tokio::sync::{mpsc, oneshot};
 
 use crate::conv_writer::ConvCmd;
-use crate::ui_draft::git_apply::ApplyCommitOutcome;
+use crate::git::checkpoint::GitContext;
+use crate::ui_draft::git_apply::{capture_checkout_snapshot, ApplyCommitOutcome};
 use crate::ui_draft::host::DraftHostHandle;
 use crate::ui_draft::runner::{
     detect_draft_package, spawn_apply_git_commit, spawn_dioxus_serve, spawn_kotlin_real_render,
@@ -929,12 +930,25 @@ impl Session {
             .await;
             return;
         };
+        let git_ctx = self
+            .shared
+            .launcher()
+            .map(|launcher| GitContext::new(launcher, self.shared.workspace_root()));
         let apply_dir = project_dir.clone();
-        let applied =
-            tokio::task::spawn_blocking(move || apply_draft_to_project(&draft_dir, &apply_dir))
-                .await
-                .map_err(|err| std::io::Error::other(err.to_string()))
-                .and_then(|result| result);
+        let snapshot_ctx = git_ctx.clone();
+        // Bind the eventual commit to the checkout that receives Apply: the
+        // snapshot is taken off the session actor and strictly before the
+        // first project write, then travels with the queued job.
+        let joined = tokio::task::spawn_blocking(move || {
+            let snapshot = snapshot_ctx.map(|ctx| capture_checkout_snapshot(&ctx, &apply_dir));
+            (snapshot, apply_draft_to_project(&draft_dir, &apply_dir))
+        })
+        .await
+        .map_err(|err| std::io::Error::other(err.to_string()));
+        let (snapshot, applied) = match joined {
+            Ok((snapshot, applied)) => (snapshot, applied),
+            Err(err) => (None, Err(err)),
+        };
         match applied {
             // Conflicts, kept files and I/O failures never auto-commit.
             Ok(report) if !report.is_clean() => {
@@ -963,13 +977,13 @@ impl Session {
                 )
                 .await;
                 if !report.applied_changes.is_empty() {
-                    if let Some(launcher) = self.shared.launcher() {
+                    if let (Some(ctx), Some(snapshot)) = (git_ctx, snapshot) {
                         spawn_apply_git_commit(
                             project_dir,
                             summary,
                             report.applied_changes,
-                            launcher,
-                            self.shared.workspace_root(),
+                            snapshot,
+                            ctx,
                             self.shared.guest_jobs(),
                             self.aux_tx.clone(),
                         );
