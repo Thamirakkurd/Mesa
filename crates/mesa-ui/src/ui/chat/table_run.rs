@@ -7,7 +7,8 @@
 
 use dioxus::prelude::*;
 use mesa_proto::{
-    ClientBody, TableHandoff, TableHandoffTarget, TableRunStatus, TableRunSummary, TableSeatSummary,
+    non_blank, visible_run_text, ClientBody, TableHandoff, TableHandoffTarget, TableRunStatus,
+    TableRunSummary, TableSeatSummary,
 };
 
 use crate::bridge;
@@ -118,9 +119,9 @@ fn SeatCard(
     } else {
         live
     };
-    // A seat's answer is copyable once it has stopped answering.
-    let settled = !running && !content.trim().is_empty();
-    let answer = settled.then(|| content.clone());
+    // A seat's answer is copyable once it has stopped answering, with any
+    // persisted legacy tool lines stripped identically to rendering.
+    let answer = seat_visible_answer(running, &content);
     // Local open state, seeded once: deltas never snap the user's choice.
     let mut open = use_signal(|| !seat.error.is_empty() || running);
     rsx! {
@@ -189,6 +190,7 @@ fn SynthesisCard(
         chair_live
     };
     let ready = !run.synthesis.is_empty();
+    let copy_synthesis = synthesis_visible_text(live, &run.synthesis);
     let run_for_chat = run.id.clone();
     let run_for_orch = run.id.clone();
     rsx! {
@@ -201,12 +203,12 @@ fn SynthesisCard(
                     MarkdownText { content }
                 }
             }
-            if ready && !live {
+            if let Some(copy_text) = copy_synthesis {
                 div { class: "msg-actions",
                     CopyButton {
                         app,
                         stream,
-                        source: CopySource::Text(run.synthesis.clone()),
+                        source: CopySource::Text(copy_text.clone()),
                         label: "Copy synthesis".to_owned(),
                         what: "synthesis".to_owned(),
                         pill: true,
@@ -214,7 +216,7 @@ fn SynthesisCard(
                     SelectTextButton {
                         app,
                         stream,
-                        source: CopySource::Text(run.synthesis.clone()),
+                        source: CopySource::Text(copy_text),
                         what: "synthesis".to_owned(),
                     }
                 }
@@ -241,6 +243,20 @@ fn SynthesisCard(
     }
 }
 
+fn seat_visible_answer(running: bool, content: &str) -> Option<String> {
+    if running {
+        return None;
+    }
+    non_blank(&visible_run_text(content))
+}
+
+fn synthesis_visible_text(live: bool, synthesis: &str) -> Option<String> {
+    if live {
+        return None;
+    }
+    non_blank(&visible_run_text(synthesis))
+}
+
 /// Dispatch one synthesis hand-off; Orchestrator also flips the run mode so
 /// the chat shows the run the daemon starts from the synthesis.
 fn send_handoff(run_id: &str, target: TableHandoffTarget, mut app: Signal<AppModel>) {
@@ -262,7 +278,10 @@ fn send_handoff(run_id: &str, target: TableHandoffTarget, mut app: Signal<AppMod
 mod tests {
     use mesa_proto::TableRunStatus;
 
-    use super::{is_live, seat_tone, status_label};
+    use super::{is_live, seat_tone, seat_visible_answer, status_label, synthesis_visible_text};
+    use crate::model::AppModel;
+    use crate::ui::chat::copy::{resolve_copy, CopySource};
+    use crate::ui::chat::orchestrator_run::settled_doc;
 
     #[test]
     fn seat_colours_repeat_after_three() {
@@ -286,5 +305,29 @@ mod tests {
         assert!(is_live(TableRunStatus::Synthesizing));
         assert!(!is_live(TableRunStatus::Completed));
         assert!(!is_live(TableRunStatus::Cancelled));
+    }
+
+    #[test]
+    fn legacy_table_seat_and_synthesis_strip_hidden_tool_args() {
+        let hidden = "SYNTHETIC_TABLE_ARG_842";
+        let raw_seat = format!("Seat opinion.\n▸ read_file {{\"path\":\"{hidden}\"}} → secret");
+        let answer = seat_visible_answer(false, &raw_seat).expect("visible answer");
+        assert!(!answer.contains(hidden), "{answer}");
+        assert_eq!(answer, "Seat opinion.");
+
+        let doc = settled_doc(&raw_seat);
+        let html: String = doc.completed.iter().map(|b| b.html.as_str()).collect();
+        assert!(!html.contains(hidden), "{html}");
+
+        let copied =
+            resolve_copy(&AppModel::default(), None, &CopySource::Text(answer)).unwrap_or_default();
+        assert!(!copied.contains(hidden), "{copied}");
+
+        let raw_synth = format!(
+            "Chair synthesis.\n▸ Bash {{\"cmd\":\"{hidden}\"}} → ok\n```sh\n▸ kept code\n```"
+        );
+        let synth = synthesis_visible_text(false, &raw_synth).expect("visible synthesis");
+        assert!(!synth.contains(hidden), "{synth}");
+        assert!(synth.contains("▸ kept code"), "{synth}");
     }
 }

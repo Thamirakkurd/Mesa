@@ -289,7 +289,7 @@ impl Session {
         } else {
             None
         };
-        let token = self.tag_table_gen(message_id, session_id, harness.as_str(), model_id, run_id);
+        let handle = self.tag_table_gen(message_id, session_id, harness.as_str(), model_id, run_id);
         let table_tx = if harness == HarnessId::Claude {
             Some(self.permission_tx())
         } else {
@@ -300,7 +300,8 @@ impl Session {
         let run = HarnessRun {
             id: harness,
             message_id: message_id.to_owned(),
-            token,
+            generation_id: handle.generation_id,
+            token: handle.token,
             events: self.gen_tx.clone(),
             launcher,
             workspace: Some(self.shared.workspace_root()),
@@ -397,16 +398,18 @@ impl Session {
             auto_continue_limit: crate::provider::tool_loop::DEFAULT_AUTO_CONTINUE_LIMIT,
             quota: self.quota_settings.clone(),
         };
-        let token = self.tag_table_gen(message_id, session_id, provider_id, &request.model, run_id);
+        let handle =
+            self.tag_table_gen(message_id, session_id, provider_id, &request.model, run_id);
         // Local seats pin the loopback base, load the resolved model file
         // and auto-start `llama-server` like single-agent chat turns.
         let mut request = request;
         let local_llm = self.prepare_local_llm(&mut request);
         let job = GenerationJob {
             message_id: message_id.to_owned(),
+            generation_id: handle.generation_id,
             request,
             client: self.http_client(),
-            token,
+            token: handle.token,
             events: self.gen_tx.clone(),
             tool_workspace,
             pilot: None,
@@ -425,12 +428,12 @@ impl Session {
         provider_id: &str,
         model_id: &str,
         run_id: &str,
-    ) -> tokio_util::sync::CancellationToken {
-        let token = self.insert_live_gen(message_id, session_id, provider_id, model_id);
+    ) -> crate::session::gen_ops::LiveGenHandle {
+        let handle = self.insert_live_gen(message_id, session_id, provider_id, model_id);
         if let Some(gen) = self.gens.get_mut(message_id) {
             gen.table_run_id = Some(run_id.to_owned());
         }
-        token
+        handle
     }
 
     /// Mark one seat failed before its generation could start.

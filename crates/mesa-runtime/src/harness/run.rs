@@ -57,6 +57,8 @@ fn exec_script(id: HarnessId) -> &'static str {
 pub struct HarnessRun {
     pub id: HarnessId,
     pub message_id: String,
+    /// Immutable generation id bound by the session actor before spawn.
+    pub generation_id: u64,
     pub token: CancellationToken,
     pub events: UnboundedSender<GenEvent>,
     pub launcher: ShellLauncher,
@@ -94,6 +96,8 @@ pub struct PermissionRequestMsg {
     pub pending: PendingTool,
     /// Turn id; becomes the prompt's `session_id` (UI queue key).
     pub message_id: String,
+    /// Immutable generation id of the task that emitted this request.
+    pub generation_id: u64,
     /// Owning chat session id; scopes the allowlist.
     pub chat_session_id: String,
     /// Modal header, e.g. `"Claude · opus"` / `"Orchestrator · Executor"`.
@@ -733,6 +737,7 @@ fn apply_event(run: &HarnessRun, outcome: &mut Outcome, event: HarnessEvent) {
 fn emit(run: &HarnessRun, kind: GenEventKind) {
     let _ = run.events.send(GenEvent {
         message_id: run.message_id.clone(),
+        generation_id: run.generation_id,
         kind,
     });
 }
@@ -810,6 +815,7 @@ async fn handle_can_use_tool(run: &HarnessRun, writer: Option<&StdinWriter>, pen
         .send(PermissionRequestMsg {
             pending: pending.clone(),
             message_id: run.message_id.clone(),
+            generation_id: run.generation_id,
             chat_session_id: run.chat_session_id.clone(),
             source_label: run.source_label.clone(),
             stage_label: (!run.source_label.starts_with("Claude"))

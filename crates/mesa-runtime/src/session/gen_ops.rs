@@ -27,6 +27,12 @@ use crate::provider::{
     ToolResultData, ToolSet, ToolWorkspace,
 };
 
+/// Identity and cancellation handle returned when inserting a live turn.
+pub(super) struct LiveGenHandle {
+    pub(super) generation_id: u64,
+    pub(super) token: CancellationToken,
+}
+
 impl Session {
     /// Begin one assistant turn, auto-creating a session when needed.
     pub(super) async fn on_send_user_message(
@@ -394,22 +400,27 @@ impl Session {
         set
     }
 
-    /// Insert live state and return the token shared with the spawned task.
+    /// Insert live state and return the generation id + cancellation token
+    /// shared with the spawned task.
     ///
     /// This is the one insertion point for API generations, harness runs,
     /// section jobs and table seats, so a fresh id also takes the host
     /// foreground keep-alive here; `finalize_gen` (or
     /// `drop_session_generations`) releases it exactly once. Re-inserting
-    /// an already-live id replaces the state without taking a second slot.
+    /// an already-live id replaces the state, cancels the replaced token,
+    /// allocates a fresh `generation_id`, and keeps the single slot.
     pub(super) fn insert_live_gen(
         &mut self,
         message_id: &str,
         session_id: &str,
         provider_id: &str,
         model_id: &str,
-    ) -> CancellationToken {
+    ) -> LiveGenHandle {
+        self.next_gen_id = self.next_gen_id.wrapping_add(1).max(1);
+        let generation_id = self.next_gen_id;
         let token = CancellationToken::new();
         let gen = LiveGen {
+            generation_id,
             session_id: session_id.to_owned(),
             provider_id: provider_id.to_owned(),
             model_id: model_id.to_owned(),
@@ -438,11 +449,16 @@ impl Session {
             dirty: false,
         };
         let already_live = self.gens.contains_key(message_id);
-        self.gens.insert(message_id.to_owned(), gen);
+        if let Some(prev) = self.gens.insert(message_id.to_owned(), gen) {
+            prev.token.cancel();
+        }
         if !already_live {
             self.keepalive_begin();
         }
-        token
+        LiveGenHandle {
+            generation_id,
+            token,
+        }
     }
 
     /// Pin a local-GGUF request to the loopback `llama-server`: load the
@@ -491,7 +507,7 @@ impl Session {
                     || item.kind == crate::attachments::AttachmentKind::Screenshot
             })
             .count() as u32;
-        let token =
+        let handle =
             self.insert_live_gen(message_id, session_id, &request.provider_id, &request.model);
         if let Some(gen) = self.gens.get_mut(message_id) {
             gen.prompt_hint = hint;
@@ -503,9 +519,10 @@ impl Session {
         let pilot = tool_workspace.as_ref().map(|_| self.shared.pilot());
         let job = GenerationJob {
             message_id: message_id.to_owned(),
+            generation_id: handle.generation_id,
             request,
             client: self.http_client(),
-            token,
+            token: handle.token,
             events: self.gen_tx.clone(),
             tool_workspace,
             pilot,
@@ -546,10 +563,22 @@ impl Session {
 
     /// Apply one generation task event to live state and finalize on `Finished`.
     pub(super) async fn on_gen_event(&mut self, ev: GenEvent) {
-        let GenEvent { message_id, kind } = ev;
+        let GenEvent {
+            message_id,
+            generation_id,
+            kind,
+        } = ev;
         let mut cli_session = None;
         let finished = match self.gens.get_mut(&message_id) {
             None => return,
+            Some(gen) if gen.generation_id != generation_id => {
+                log::debug!(
+                    "ignoring stale generation event: id={message_id} \
+                     event_gen={generation_id} live_gen={}",
+                    gen.generation_id
+                );
+                return;
+            }
             Some(gen) => match kind {
                 GenEventKind::Delta { mut text, thinking } => {
                     if !text.is_empty() {
@@ -1496,6 +1525,7 @@ mod tests {
 
     fn live_gen() -> LiveGen {
         LiveGen {
+            generation_id: 0,
             session_id: "s1".to_owned(),
             provider_id: "anthropic".to_owned(),
             model_id: "claude-test".to_owned(),

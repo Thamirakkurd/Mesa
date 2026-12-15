@@ -126,6 +126,8 @@ pub struct Session {
     chat: Option<ChatFlood>,
     /// In-flight assistant turns keyed by message id.
     gens: HashMap<String, LiveGen>,
+    /// Monotonic id stamped on every spawned generation before it starts.
+    next_gen_id: u64,
     /// Producer half cloned into every spawned generation task.
     gen_tx: UnboundedSender<GenEvent>,
     /// Receiver half taken once by `run` to avoid a second `self` borrow.
@@ -601,6 +603,8 @@ pub(super) enum PendingStreamChunk {
 
 /// Mutable state for one in-flight assistant turn, owned by the actor.
 pub(super) struct LiveGen {
+    /// Immutable identity allocated when this live generation is inserted.
+    pub(super) generation_id: u64,
     pub(super) session_id: String,
     pub(super) provider_id: String,
     /// Model id the turn runs on (rate-card + billing classification).
@@ -689,6 +693,7 @@ impl Session {
             outbound_tx,
             chat: None,
             gens: HashMap::new(),
+            next_gen_id: 0,
             gen_tx,
             gen_rx: Some(gen_rx),
             permission_tx,

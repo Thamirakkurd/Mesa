@@ -996,6 +996,7 @@ mod tests {
 
     fn live_gen() -> LiveGen {
         LiveGen {
+            generation_id: 0,
             session_id: "s1".to_owned(),
             provider_id: "anthropic".to_owned(),
             model_id: "claude-test".to_owned(),

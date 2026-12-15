@@ -10,8 +10,8 @@
 
 use dioxus::prelude::*;
 use mesa_proto::{
-    run_report_text, ClientBody, SectionStatus, SectionSummary, SectionedRunStatus,
-    SectionedRunSummary,
+    run_report_text, visible_run_text, ClientBody, SectionStatus, SectionSummary,
+    SectionedRunStatus, SectionedRunSummary,
 };
 
 use crate::bridge;
@@ -301,11 +301,7 @@ fn OrchestratorStep(
     let streaming = live.is_some();
     // A streaming reviewer emits raw JSON; show a placeholder until it settles.
     let reviewing = running && is_review;
-    let shown_text = if is_review {
-        format_review_output(&section.output).unwrap_or_else(|| section.output.clone())
-    } else {
-        section.output.clone()
-    };
+    let shown_text = step_visible_text(&section);
     let empty = live
         .as_ref()
         .map_or(section.output.is_empty(), |doc| doc.completed.is_empty());
@@ -518,21 +514,23 @@ fn conflict_button(
     }
 }
 
+/// Visible, copyable text for one Orchestrator step using the same
+/// legacy tool-line visibility rule as rendering and reports.
+pub(crate) fn step_visible_text(section: &SectionSummary) -> String {
+    if section.title.starts_with("Review") {
+        if let Some(formatted) = format_review_output(&section.output) {
+            return formatted;
+        }
+    }
+    visible_run_text(&section.output)
+}
+
 /// A fully rendered document for settled text.
 pub(crate) fn settled_doc(text: &str) -> StreamingDoc {
     let mut doc = StreamingDoc::default();
-    doc.push(&without_tool_lines(text));
+    doc.push(&visible_run_text(text));
     doc.finish();
     doc
-}
-
-/// Step output without raw `▸ tool {json} → result` lines: runs stored
-/// before the runtime stopped persisting them still render readably.
-fn without_tool_lines(text: &str) -> String {
-    text.lines()
-        .filter(|line| !line.trim_start().starts_with('▸'))
-        .collect::<Vec<_>>()
-        .join("\n")
 }
 
 /// Completed Markdown blocks plus, while streaming, the live tail.
@@ -561,17 +559,81 @@ fn format_review_output(raw: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use mesa_proto::{SectionedRunStatus, SectionedRunSummary};
+    use mesa_proto::{
+        run_report_text, visible_run_text, SectionStatus, SectionSummary, SectionedRunStatus,
+        SectionedRunSummary,
+    };
 
     use super::{
-        format_review_output, percent_done, run_status_label, run_tag, start_fix, start_reason,
-        without_tool_lines, StartFix,
+        format_review_output, percent_done, run_status_label, run_tag, settled_doc, start_fix,
+        start_reason, step_visible_text, StartFix,
     };
+    use crate::model::{AppModel, SelectTextTarget};
+    use crate::ui::chat::copy::{resolve_copy, CopySource};
 
     #[test]
     fn step_output_hides_raw_tool_lines() {
         let raw = "Done.\n▸ Bash {\"command\":\"ls\"} → ok\n  ▸ Edit {}\nNext.";
-        assert_eq!(without_tool_lines(raw), "Done.\nNext.");
+        assert_eq!(visible_run_text(raw), "Done.\nNext.");
+    }
+
+    #[test]
+    fn legacy_step_and_report_strip_hidden_tool_args_across_render_copy_and_select() {
+        let hidden = "SYNTHETIC_ORCH_ARG_731";
+        let step = SectionSummary {
+            id: "sec-1".to_owned(),
+            run_id: "run-1".to_owned(),
+            session_id: "ses-1".to_owned(),
+            title: "Execute".to_owned(),
+            status: SectionStatus::Completed,
+            output: format!(
+                "Summary line.\n▸ Bash {{\"cmd\":\"{hidden}\"}} → ok\n```text\n▸ literal code\n```"
+            ),
+            error: String::new(),
+            provider_id: String::new(),
+            model_id: String::new(),
+        };
+        let shown = step_visible_text(&step);
+        assert!(!shown.contains(hidden), "{shown}");
+        assert!(shown.contains("Summary line."));
+        assert!(shown.contains("▸ literal code"));
+
+        // Rendered HTML omits the hidden tool argument.
+        let doc = settled_doc(&shown);
+        let html: String = doc.completed.iter().map(|b| b.html.as_str()).collect();
+        assert!(!html.contains(hidden), "{html}");
+        assert!(html.contains("literal code"), "{html}");
+
+        // Copy step and Select text both resolve the stripped text.
+        let source = CopySource::Text(shown);
+        let copied = resolve_copy(&AppModel::default(), None, &source).unwrap_or_default();
+        assert!(!copied.contains(hidden), "{copied}");
+        let selected = SelectTextTarget {
+            label: "step".to_owned(),
+            text: copied,
+            note: None,
+        };
+        assert!(!selected.text.contains(hidden));
+
+        // Merged and fallback Copy report omit the hidden argument with no duplicates.
+        let merged = SectionedRunSummary {
+            status: SectionedRunStatus::Completed,
+            merged_output: format!("## Execute\n\nDone.\n▸ read_file {{\"p\":\"{hidden}\"}}"),
+            sections: vec![step.clone()],
+            ..SectionedRunSummary::default()
+        };
+        let merged_report = run_report_text(&merged).unwrap_or_default();
+        assert!(!merged_report.contains(hidden), "{merged_report}");
+        assert_eq!(merged_report.matches("## Execute").count(), 1);
+
+        let fallback = SectionedRunSummary {
+            status: SectionedRunStatus::Failed,
+            sections: vec![step],
+            ..SectionedRunSummary::default()
+        };
+        let fallback_report = run_report_text(&fallback).unwrap_or_default();
+        assert!(!fallback_report.contains(hidden), "{fallback_report}");
+        assert!(fallback_report.contains("Summary line."));
     }
 
     #[test]

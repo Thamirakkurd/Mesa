@@ -32,6 +32,80 @@ pub fn non_blank(text: &str) -> Option<String> {
     (!text.trim().is_empty()).then(|| text.to_owned())
 }
 
+/// Remove persisted legacy `▸` tool-activity lines outside Markdown code
+/// fences while keeping clean text, line endings, whitespace and code
+/// examples intact. Shared by the UI renderer, Copy and Select text so
+/// legacy runs never leak hidden tool arguments onto the clipboard.
+pub fn visible_run_text(text: &str) -> String {
+    if !text.contains('▸') {
+        return text.to_owned();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut fence: Option<(char, usize)> = None;
+    let mut dropped_any = false;
+    for segment in text.split_inclusive('\n') {
+        let body = segment.strip_suffix('\n').unwrap_or(segment);
+        let body = body.strip_suffix('\r').unwrap_or(body);
+        if let Some((fc, flen)) = fence {
+            out.push_str(segment);
+            if is_closing_fence(body, fc, flen) {
+                fence = None;
+            }
+            continue;
+        }
+        if let Some(opened) = opening_fence(body) {
+            fence = Some(opened);
+            out.push_str(segment);
+            continue;
+        }
+        if body.trim_start().starts_with('▸') {
+            dropped_any = true;
+            continue;
+        }
+        out.push_str(segment);
+    }
+    if !dropped_any {
+        return text.to_owned();
+    }
+    if !text.ends_with('\n') && out.ends_with('\n') {
+        out.pop();
+        if out.ends_with('\r') && !text.ends_with("\r\n") {
+            out.pop();
+        }
+    }
+    out
+}
+
+/// Opening Markdown code fence (` ``` ` or `~~~`, up to 3 leading spaces).
+fn opening_fence(line: &str) -> Option<(char, usize)> {
+    let trimmed = strip_up_to_three_spaces(line);
+    let ch = trimmed.chars().next()?;
+    if ch != '`' && ch != '~' {
+        return None;
+    }
+    let count = trimmed.chars().take_while(|&c| c == ch).count();
+    if count < 3 {
+        return None;
+    }
+    let rest = &trimmed[count..];
+    if ch == '`' && rest.contains('`') {
+        return None;
+    }
+    Some((ch, count))
+}
+
+/// Whether `line` closes an open fence of `(fence_char, fence_len)`.
+fn is_closing_fence(line: &str, fence_char: char, fence_len: usize) -> bool {
+    let trimmed = strip_up_to_three_spaces(line);
+    let count = trimmed.chars().take_while(|&c| c == fence_char).count();
+    count >= fence_len && trimmed[count..].trim().is_empty()
+}
+
+fn strip_up_to_three_spaces(line: &str) -> &str {
+    let spaces = line.bytes().take(3).take_while(|&b| b == b' ').count();
+    &line[spaces..]
+}
+
 /// Whether a run has stopped, so its report is complete.
 pub fn run_is_settled(status: SectionedRunStatus) -> bool {
     matches!(
@@ -53,7 +127,10 @@ pub fn run_report_text(run: &SectionedRunSummary) -> Option<String> {
         return None;
     }
     if !run.merged_output.trim().is_empty() {
-        return Some(run.merged_output.clone());
+        let visible = visible_run_text(&run.merged_output);
+        if !visible.trim().is_empty() {
+            return Some(visible);
+        }
     }
     let mut parts: Vec<String> = Vec::new();
     for step in &run.sections {
@@ -75,7 +152,7 @@ pub fn run_report_text(run: &SectionedRunSummary) -> Option<String> {
 }
 
 /// Report body of one step: a Review step reads as its normalised verdict
-/// when it has one, every other step as its own output.
+/// when it has one, every other step as its visible output.
 fn step_report_body(title: &str, output: &str) -> String {
     if title.starts_with("Review") {
         let outcome = crate::parse_review(output);
@@ -83,7 +160,7 @@ fn step_report_body(title: &str, output: &str) -> String {
             return outcome.summary();
         }
     }
-    output.trim().to_owned()
+    visible_run_text(output).trim().to_owned()
 }
 
 /// Message shown when the clipboard refused a copy. It points at the
@@ -94,7 +171,10 @@ pub fn copy_failure_note(what: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{copy_failure_note, message_copy_text, non_blank, run_is_settled, run_report_text};
+    use super::{
+        copy_failure_note, message_copy_text, non_blank, run_is_settled, run_report_text,
+        visible_run_text,
+    };
     use crate::{
         ChatMessage, MessageRole, MessageStatus, SectionStatus, SectionSummary, SectionedRunStatus,
         SectionedRunSummary,
@@ -246,5 +326,80 @@ mod tests {
         assert!(note.contains("Select the text"));
         assert!(!note.to_lowercase().contains("export"));
         assert!(!note.to_lowercase().contains("chat"));
+    }
+
+    #[test]
+    fn visible_run_text_strips_legacy_tool_lines_and_keeps_clean_reports_intact() {
+        // Clean report with CRLF, trailing newline, fenced code `▸`, and inline `▸`
+        // must remain byte-for-byte identical.
+        let clean = "## Execute\r\n\r\n```text\r\n▸ prompt in user code\r\n```\r\n\
+                     Inline arrow a ▸ b\r\n";
+        assert_eq!(visible_run_text(clean), clean);
+
+        // Legacy output with hidden synthetic tool argument drops only tool lines.
+        let arg = "SYNTHETIC_TOOL_ARG_42";
+        let legacy = format!(
+            "Done.\n▸ Bash {{\"command\":\"echo {arg}\"}} → ok\n  \
+             ▸ Edit {{\"arg\":\"{arg}\"}}\nNext."
+        );
+        let cleaned = visible_run_text(&legacy);
+        assert_eq!(cleaned, "Done.\nNext.");
+        assert!(!cleaned.contains(arg));
+
+        // Trailing legacy tool line does not introduce an extra newline.
+        let trailing = format!("Done.\n▸ read_file {{\"path\":\"{arg}\"}} → data");
+        assert_eq!(visible_run_text(&trailing), "Done.");
+
+        // Normal user messages with `▸` are never touched by message_copy_text.
+        let user_msg = format!("User literal\n▸ Bash {arg}");
+        let list = [ChatMessage {
+            role: MessageRole::User,
+            ..message("u1", &user_msg, MessageStatus::Complete)
+        }];
+        assert_eq!(
+            message_copy_text(&list, "u1", None).as_deref(),
+            Some(user_msg.as_str())
+        );
+    }
+
+    #[test]
+    fn report_strips_legacy_tool_lines_in_both_merged_and_fallback_paths() {
+        let arg = "SYNTHETIC_LEGACY_ARG_9001";
+        let merged = format!(
+            "## Execute\n\nImplemented.\n▸ Bash {{\"cmd\":\"{arg}\"}} → ok\n\nReview: PASS"
+        );
+        let merged_run = SectionedRunSummary {
+            status: SectionedRunStatus::Completed,
+            merged_output: merged,
+            sections: vec![step("Execute", "Implemented.", "")],
+            ..SectionedRunSummary::default()
+        };
+        let report = run_report_text(&merged_run).unwrap_or_default();
+        assert!(!report.contains(arg), "{report}");
+        assert!(report.contains("Implemented."));
+        assert_eq!(report.matches("## Execute").count(), 1);
+
+        // Fallback path (failed run with no merged_output).
+        let fallback_run = SectionedRunSummary {
+            status: SectionedRunStatus::Failed,
+            sections: vec![
+                step(
+                    "Execute",
+                    &format!("Partial.\n▸ grep_search {{\"q\":\"{arg}\"}} → hit"),
+                    "",
+                ),
+                step(
+                    "Review",
+                    &format!("No verdict yet.\n▸ read_file {{\"p\":\"{arg}\"}} → src"),
+                    "Review incomplete",
+                ),
+            ],
+            ..SectionedRunSummary::default()
+        };
+        let fallback_report = run_report_text(&fallback_run).unwrap_or_default();
+        assert!(!fallback_report.contains(arg), "{fallback_report}");
+        assert!(fallback_report.contains("Partial."));
+        assert!(fallback_report.contains("No verdict yet."));
+        assert!(fallback_report.contains("Error: Review incomplete"));
     }
 }

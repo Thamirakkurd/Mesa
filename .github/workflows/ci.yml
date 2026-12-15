@@ -235,6 +235,8 @@ jobs:
         uses: ./.github/actions/android-sdk
         with:
           ndk-version: ${{ env.NDK_VERSION }}
+          need-platform: "false"
+          need-build-tools: "false"
 
       - name: Set up cargo-binstall
         uses: cargo-bins/cargo-binstall@main
@@ -485,6 +487,8 @@ jobs:
         uses: ./.github/actions/android-sdk
         with:
           ndk-version: ${{ env.NDK_VERSION }}
+          need-platform: "false"
+          need-build-tools: "false"
 
       - name: Set up Gradle 8.14.3
         uses: gradle/actions/setup-gradle@v4
@@ -543,10 +547,21 @@ jobs:
 
       - name: Verify signatures
         if: env.HAS_KEYSTORE == 'true'
+        env:
+          # Pinned production release signing certificate SHA-256 fingerprint
+          # (recorded in docs/reports/PHASE3A_REPORT.md).
+          EXPECTED_CERT_SHA256: "fd22ebc23159ddae3260aab16c5c780fe7bf36ac2f635d06ef5e4273f0e1ce8e"
         run: |
           set -o pipefail
-          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs \
-            dist/mesa-arm64.apk | grep -E 'SHA-256 digest'
+          certs="$("$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs \
+            dist/mesa-arm64.apk)"
+          digest_line="$(grep -E 'SHA-256 digest:' <<<"$certs" | head -n1)"
+          echo "$digest_line"
+          actual="$(awk '{print tolower($NF)}' <<<"$digest_line" | tr -d ':')"
+          if [[ -z "$actual" || "$actual" != "$EXPECTED_CERT_SHA256" ]]; then
+            echo "::error::Signing certificate SHA-256 mismatch: expected $EXPECTED_CERT_SHA256, got ${actual:-<none>}" >&2
+            exit 1
+          fi
 
       - name: Verify APK contents (arm64 only, PRoot libs, rootfs asset)
         run: bash scripts/check-apk-contents.sh dist/mesa-arm64.apk

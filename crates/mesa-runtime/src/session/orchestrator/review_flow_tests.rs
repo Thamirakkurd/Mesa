@@ -129,6 +129,20 @@ impl Rig {
         (run_id, review.id)
     }
 
+    /// Seed a sequential run with a live generation inserted for the Review row.
+    /// Returns `(run_id, review_id, generation_id)`.
+    fn seed_live(&mut self, settings: &mesa_proto::SectionedSettings) -> (String, String, u64) {
+        let (run_id, review_id) = self.seed_sequential(settings);
+        let handle = self
+            .session
+            .insert_live_gen(&review_id, "chat-t", "anthropic", "claude-test");
+        if let Some(gen) = self.session.gens.get_mut(&review_id) {
+            gen.section_run_id = Some(run_id.clone());
+            gen.section_attempt = 0;
+        }
+        (run_id, review_id, handle.generation_id)
+    }
+
     fn seed_sequential(&mut self, settings: &mesa_proto::SectionedSettings) -> (String, String) {
         self.seed(settings, "Execute", "Review")
     }
@@ -304,6 +318,11 @@ async fn first_answers_route_by_the_normalised_decision() {
         (r#"{"pass":false,"issues":[]}"#, Route::Retry),
         (r#"{"pass":true,"issues":[""]}"#, Route::Retry),
         (r#"{"pass":true,"verdict":"fail"}"#, Route::Retry),
+        (r#"{"pass":true} {"pass":false,"issues":["#, Route::Retry),
+        (r#"Verdict: FAIL — data loss. Example: {"pass":true}"#, Route::Retry),
+        ("PASS only if the data loss is fixed.", Route::Retry),
+        (r#"{"pass":false,"issues":["N/A"]}"#, Route::Retry),
+        (r#"{"pass":false,"issues":["No final summary was written."]}"#, Route::Retry),
         ("The change looks reasonable.", Route::Retry),
         (FLAGGED_PASS, Route::Fix),
         (r#"{"pass":false,"issues":["real problem"]}"#, Route::Fix),
@@ -440,4 +459,418 @@ async fn post_merge_review_follows_the_same_rules() {
     rig.complete(&run_id, &review_id, FAIL, 0).await;
     let titles = rig.live_titles(&run_id);
     assert_eq!(titles, ["Parser section", "Review 1", "Fix 1", "Review 2"]);
+}
+
+#[tokio::test]
+async fn second_incomplete_answer_ends_with_zero_fixers_and_zero_spent_cycles() {
+    for raw in [
+        r#"{"pass":true} {"pass":false,"issues":["#,
+        r#"Verdict: FAIL — data loss. Example: {"pass":true}"#,
+        "PASS only if the data loss is fixed.",
+        r#"{"pass":false,"issues":["N/A"]}"#,
+        r#"{"pass":false,"issues":["No final summary was written."]}"#,
+    ] {
+        let mut rig = Rig::new();
+        let (run_id, review_id) = rig.seed_sequential(&settings(true, false));
+        rig.complete(&run_id, &review_id, raw, 0).await;
+        assert_eq!(rig.session.gens[&review_id].section_attempt, 1, "{raw}");
+        rig.complete(&run_id, &review_id, raw, 1).await;
+        assert!(rig.session.gens.is_empty(), "{raw}");
+        rig.assert_clean();
+        let run = rig.last_run();
+        assert_eq!(run.status, SectionedRunStatus::Failed, "{raw}");
+        assert_eq!(run.sections.len(), 2, "{raw}");
+        assert!(run.merged_output.contains("Review incomplete"), "{raw}");
+        assert!(!run.merged_output.contains("Review: PASS"), "{raw}");
+        assert!(!run.merged_output.contains("Review: FAIL"), "{raw}");
+        assert!(rig.has_banner("Review incomplete"), "{raw}");
+    }
+}
+
+#[tokio::test]
+async fn stale_events_from_replaced_attempt_are_rejected_at_gen_event_entry() {
+    let mut rig = Rig::new();
+    let (run_id, review_id, gen1) = rig.seed_live(&settings(true, false));
+    assert_eq!(rig.session.pilot.keepalive_count, 1);
+
+    // Attempt 0 finishes empty -> retry spawns gen2 with the same section id.
+    rig.session
+        .on_gen_event(GenEvent {
+            message_id: review_id.clone(),
+            generation_id: gen1,
+            kind: GenEventKind::Finished {
+                status: MessageStatus::Complete,
+                error_text: None,
+            },
+        })
+        .await;
+    let gen2 = rig
+        .session
+        .gens
+        .get(&review_id)
+        .expect("retry generation is live")
+        .generation_id;
+    assert_ne!(gen2, gen1);
+    assert_eq!(rig.session.gens[&review_id].section_attempt, 1);
+    assert_eq!(rig.session.pilot.keepalive_count, 1);
+
+    // Inject late events from the replaced gen1 through the real entry points.
+    rig.session
+        .on_gen_event(GenEvent {
+            message_id: review_id.clone(),
+            generation_id: gen1,
+            kind: GenEventKind::Delta {
+                text: "STALE-DELTA".to_owned(),
+                thinking: "STALE-THINK".to_owned(),
+            },
+        })
+        .await;
+    rig.session
+        .on_gen_event(GenEvent {
+            message_id: review_id.clone(),
+            generation_id: gen1,
+            kind: GenEventKind::ToolCall(mesa_proto::ToolCallDelta {
+                id: "tc-stale".to_owned(),
+                name: "read_file".to_owned(),
+                arguments: "{}".to_owned(),
+                result: Some("ok".to_owned()),
+                failed: false,
+            }),
+        })
+        .await;
+    rig.session
+        .on_gen_event(GenEvent {
+            message_id: review_id.clone(),
+            generation_id: gen1,
+            kind: GenEventKind::Usage {
+                input_tokens: Some(500),
+                output_tokens: Some(200),
+                cached_input_tokens: 10,
+                thinking_tokens: 20,
+            },
+        })
+        .await;
+    rig.session
+        .on_gen_event(GenEvent {
+            message_id: review_id.clone(),
+            generation_id: gen1,
+            kind: GenEventKind::CliSession("stale-cli".to_owned()),
+        })
+        .await;
+    let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
+    rig.session
+        .on_permission_request(crate::harness::PermissionRequestMsg {
+            pending: crate::harness::PendingTool {
+                request_id: "req-stale".to_owned(),
+                tool_name: "Bash".to_owned(),
+                tool_use_id: "tu-1".to_owned(),
+                input: serde_json::json!({"command": "ls"}),
+                description: String::new(),
+            },
+            message_id: review_id.clone(),
+            generation_id: gen1,
+            chat_session_id: "chat-t".to_owned(),
+            source_label: "Orchestrator · Review".to_owned(),
+            stage_label: Some("Orchestrator · Review".to_owned()),
+            reply: reply_tx,
+        })
+        .await;
+    let reply = reply_rx.await.expect("stale permission denied");
+    assert_eq!(reply.decision, mesa_proto::PermissionDecision::Deny);
+    assert!(rig.session.pending_permissions.is_empty());
+
+    rig.session
+        .on_gen_event(GenEvent {
+            message_id: review_id.clone(),
+            generation_id: gen1,
+            kind: GenEventKind::Finished {
+                status: MessageStatus::Complete,
+                error_text: None,
+            },
+        })
+        .await;
+
+    // Live retry gen2 must remain untouched.
+    let live = rig
+        .session
+        .gens
+        .get(&review_id)
+        .expect("gen2 still running");
+    assert_eq!(live.generation_id, gen2);
+    assert_eq!(live.section_attempt, 1);
+    assert!(live.content.is_empty());
+    assert!(live.thinking.is_empty());
+    assert!(live.completed_tool_calls.is_empty());
+    assert_eq!(live.input_tokens, None);
+    assert_eq!(rig.session.gens.len(), 1);
+    assert_eq!(rig.session.pilot.keepalive_count, 1);
+    assert_eq!(rig.live_titles(&run_id), ["Execute", "Review"]);
+
+    // Now gen2 finishes with its own verdict via on_gen_event.
+    rig.session
+        .on_gen_event(GenEvent {
+            message_id: review_id.clone(),
+            generation_id: gen2,
+            kind: GenEventKind::Delta {
+                text: PASS.to_owned(),
+                thinking: String::new(),
+            },
+        })
+        .await;
+    rig.session
+        .on_gen_event(GenEvent {
+            message_id: review_id.clone(),
+            generation_id: gen2,
+            kind: GenEventKind::Finished {
+                status: MessageStatus::Complete,
+                error_text: None,
+            },
+        })
+        .await;
+    assert!(rig.session.gens.is_empty());
+    assert_eq!(rig.session.pilot.keepalive_count, 0);
+    rig.assert_clean();
+    let run = rig.last_run();
+    assert_eq!(run.status, SectionedRunStatus::Completed);
+    assert!(run.merged_output.contains("Review: PASS"));
+    assert!(!run.merged_output.contains("STALE-DELTA"));
+}
+
+#[tokio::test]
+async fn stale_events_are_rejected_after_quota_fallback_replacement() {
+    let mut cfg = settings(true, false);
+    cfg.quota_fallback = Some("openai::gpt-fallback".to_owned());
+    let mut rig = Rig::new();
+    let (run_id, review_id, gen1) = rig.seed_live(&cfg);
+
+    rig.session
+        .on_gen_event(GenEvent {
+            message_id: review_id.clone(),
+            generation_id: gen1,
+            kind: GenEventKind::Finished {
+                status: MessageStatus::Error,
+                error_text: Some("429 quota exceeded".to_owned()),
+            },
+        })
+        .await;
+    let gen2 = rig
+        .session
+        .gens
+        .get(&review_id)
+        .expect("fallback generation is live")
+        .generation_id;
+    assert_ne!(gen2, gen1);
+    assert_eq!(rig.session.pilot.keepalive_count, 1);
+
+    // Late delta and Finished from gen1 must not affect the fallback gen2.
+    rig.session
+        .on_gen_event(GenEvent {
+            message_id: review_id.clone(),
+            generation_id: gen1,
+            kind: GenEventKind::Delta {
+                text: FAIL.to_owned(),
+                thinking: String::new(),
+            },
+        })
+        .await;
+    rig.session
+        .on_gen_event(GenEvent {
+            message_id: review_id.clone(),
+            generation_id: gen1,
+            kind: GenEventKind::Finished {
+                status: MessageStatus::Complete,
+                error_text: None,
+            },
+        })
+        .await;
+    assert_eq!(rig.session.gens[&review_id].generation_id, gen2);
+    assert!(rig.session.gens[&review_id].content.is_empty());
+    assert_eq!(rig.live_titles(&run_id), ["Execute", "Review"]);
+
+    // Fallback gen2 completes cleanly.
+    rig.session
+        .on_gen_event(GenEvent {
+            message_id: review_id.clone(),
+            generation_id: gen2,
+            kind: GenEventKind::Delta {
+                text: PASS.to_owned(),
+                thinking: String::new(),
+            },
+        })
+        .await;
+    rig.session
+        .on_gen_event(GenEvent {
+            message_id: review_id.clone(),
+            generation_id: gen2,
+            kind: GenEventKind::Finished {
+                status: MessageStatus::Complete,
+                error_text: None,
+            },
+        })
+        .await;
+    assert!(rig.session.gens.is_empty());
+    assert_eq!(rig.session.pilot.keepalive_count, 0);
+    rig.assert_clean();
+    assert_eq!(rig.last_run().status, SectionedRunStatus::Completed);
+}
+
+#[tokio::test]
+async fn stale_events_during_cancelled_retry_leak_no_generation_or_keepalive() {
+    let mut rig = Rig::new();
+    let (run_id, review_id, gen1) = rig.seed_live(&settings(true, false));
+
+    rig.session
+        .on_gen_event(GenEvent {
+            message_id: review_id.clone(),
+            generation_id: gen1,
+            kind: GenEventKind::Finished {
+                status: MessageStatus::Complete,
+                error_text: None,
+            },
+        })
+        .await;
+    let gen2 = rig.session.gens[&review_id].generation_id;
+    assert_ne!(gen2, gen1);
+
+    rig.session.cancel_run(&run_id).await;
+    assert!(rig.retry_cancelled(&review_id));
+    rig.assert_clean();
+
+    // Old gen1 events cannot finalize or alter the cancelled retry.
+    rig.session
+        .on_gen_event(GenEvent {
+            message_id: review_id.clone(),
+            generation_id: gen1,
+            kind: GenEventKind::Finished {
+                status: MessageStatus::Complete,
+                error_text: None,
+            },
+        })
+        .await;
+    assert_eq!(rig.session.gens[&review_id].generation_id, gen2);
+    assert_eq!(rig.session.pilot.keepalive_count, 1);
+
+    // gen2 cancellation event removes the live gen and releases keep-alive.
+    rig.session
+        .on_gen_event(GenEvent {
+            message_id: review_id.clone(),
+            generation_id: gen2,
+            kind: GenEventKind::Finished {
+                status: MessageStatus::Cancelled,
+                error_text: None,
+            },
+        })
+        .await;
+    assert!(rig.session.gens.is_empty());
+    assert_eq!(rig.session.pilot.keepalive_count, 0);
+    rig.assert_clean();
+    assert_eq!(rig.last_run().status, SectionedRunStatus::Cancelled);
+}
+
+#[tokio::test]
+async fn api_and_cli_tasks_stamp_their_bound_generation_id_on_every_event() {
+    // API path: pre-cancelled GenerationJob emits Finished with its bound id.
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let token = CancellationToken::new();
+    token.cancel();
+    let job = GenerationJob {
+        message_id: "api-msg".to_owned(),
+        generation_id: 42,
+        request: GenerationRequest {
+            provider_id: "anthropic".to_owned(),
+            base_url: String::new(),
+            api_key: "test".to_owned(),
+            model: "claude-test".to_owned(),
+            thinking: ThinkingLevel::Off,
+            turns: vec![ChatTurn::new(MessageRole::User, "hi")],
+            session_id: "s1".to_owned(),
+            extra_headers: Vec::new(),
+            attachments: Vec::new(),
+            tool_set: None,
+            auto_continue_limit: 0,
+            quota: mesa_proto::QuotaSettings::default(),
+        },
+        client: reqwest::Client::new(),
+        token,
+        events: tx,
+        tool_workspace: None,
+        pilot: None,
+        local_llm: None,
+        unattended: true,
+    };
+    run_generation(job).await;
+    let api_event = rx.recv().await.expect("api finished event");
+    assert_eq!(api_event.generation_id, 42);
+    assert!(matches!(
+        api_event.kind,
+        GenEventKind::Finished {
+            status: MessageStatus::Cancelled,
+            ..
+        }
+    ));
+
+    // CLI path: fake claude script emits Delta, PermissionRequestMsg, and Finished with id 77.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let script = dir.path().join("fake-claude");
+        std::fs::write(
+            &script,
+            concat!(
+                "#!/bin/sh\n",
+                "IFS= read -r _prompt\n",
+                "printf '%s\\n' '{\"type\":\"control_request\",\"request_id\":\"r1\",",
+                "\"request\":{\"subtype\":\"can_use_tool\",\"tool_name\":\"Bash\",",
+                "\"tool_use_id\":\"t1\",\"input\":{\"command\":\"echo hi\"}}}'\n",
+                "IFS= read -r _reply\n",
+                "printf '%s\\n' ",
+                "'{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"ok\"}'\n",
+            ),
+        )
+        .expect("write script");
+        let mut perms = std::fs::metadata(&script).expect("meta").permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&script, perms).expect("chmod");
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let (ptx, mut prx) = mpsc::unbounded_channel();
+        let run = HarnessRun {
+            id: HarnessId::Claude,
+            message_id: "cli-msg".to_owned(),
+            generation_id: 77,
+            token: CancellationToken::new(),
+            events: tx,
+            launcher: ShellLauncher::Direct {
+                program: PathBuf::from("/bin/sh"),
+                args: vec![script.to_string_lossy().into_owned()],
+            },
+            workspace: None,
+            guest_cwd: None,
+            prompt: "review".to_owned(),
+            model: "default".to_owned(),
+            permission_mode: "plan".to_owned(),
+            read_only: false,
+            resume: None,
+            extra_env: Vec::new(),
+            permission_tx: Some(ptx),
+            chat_session_id: "s1".to_owned(),
+            source_label: "Claude · opus".to_owned(),
+            plan_mode: false,
+            effort: None,
+        };
+        let handle = tokio::spawn(run_harness(run));
+        let req = tokio::time::timeout(std::time::Duration::from_secs(10), prx.recv())
+            .await
+            .expect("perm timeout")
+            .expect("perm msg");
+        assert_eq!(req.generation_id, 77);
+        let _ = req.reply.send(crate::harness::PermissionReply::default());
+        handle.await.expect("harness task");
+        let mut count = 0usize;
+        while let Ok(ev) = rx.try_recv() {
+            assert_eq!(ev.generation_id, 77);
+            count += 1;
+        }
+        assert!(count >= 1);
+    }
 }

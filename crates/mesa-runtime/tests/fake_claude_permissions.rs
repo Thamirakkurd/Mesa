@@ -50,6 +50,7 @@ async fn drive(
     let run = HarnessRun {
         id: HarnessId::Claude,
         message_id: "msg-fake".to_owned(),
+        generation_id: 1,
         token,
         events: tx,
         launcher: ShellLauncher::Direct {

@@ -50,6 +50,8 @@ use crate::provider::{
 #[derive(Debug, Clone, PartialEq)]
 pub struct GenEvent {
     pub message_id: String,
+    /// Immutable generation id allocated by the session actor before spawn.
+    pub generation_id: u64,
     pub kind: GenEventKind,
 }
 
@@ -90,6 +92,8 @@ pub enum GenEventKind {
 /// Deliberately has no `Debug` implementation: the request carries an API key.
 pub struct GenerationJob {
     pub message_id: String,
+    /// Immutable generation id bound by the session actor before spawn.
+    pub generation_id: u64,
     pub request: GenerationRequest,
     pub client: reqwest::Client,
     pub token: CancellationToken,
@@ -151,6 +155,7 @@ enum Failure {
 pub async fn run_generation(job: GenerationJob) {
     let GenerationJob {
         message_id,
+        generation_id,
         request,
         client,
         token,
@@ -160,6 +165,11 @@ pub async fn run_generation(job: GenerationJob) {
         local_llm,
         unattended,
     } = job;
+    let sink = EventSink {
+        message_id: &message_id,
+        generation_id,
+        tx: &events,
+    };
     // Local GGUF turns auto-start the managed `llama-server` first; a
     // startup failure finishes the turn with a readable error instead of a
     // bare connection-refused from the first provider request.
@@ -170,11 +180,10 @@ pub async fn run_generation(job: GenerationJob) {
     let result = match local_ready {
         Ok(()) => {
             stream(
-                &message_id,
+                &sink,
                 &request,
                 &client,
                 &token,
-                &events,
                 TurnEnv {
                     tool_workspace: tool_workspace.as_ref(),
                     pilot: pilot.as_ref(),
@@ -194,10 +203,25 @@ pub async fn run_generation(job: GenerationJob) {
         Err(Failure::Http(failure)) => (MessageStatus::Error, Some(failure.message)),
         Err(Failure::MidStreamDrop { message, .. }) => (MessageStatus::Error, Some(message)),
     };
-    let _ = events.send(GenEvent {
-        message_id,
-        kind: GenEventKind::Finished { status, error_text },
-    });
+    sink.send(GenEventKind::Finished { status, error_text });
+}
+
+/// Event sender bound to one immutable `(message_id, generation_id)` pair.
+#[derive(Clone, Copy)]
+struct EventSink<'a> {
+    message_id: &'a str,
+    generation_id: u64,
+    tx: &'a mpsc::UnboundedSender<GenEvent>,
+}
+
+impl EventSink<'_> {
+    fn send(&self, kind: GenEventKind) {
+        let _ = self.tx.send(GenEvent {
+            message_id: self.message_id.to_owned(),
+            generation_id: self.generation_id,
+            kind,
+        });
+    }
 }
 
 /// One provider response: its streamed text plus any completed tool calls,
@@ -271,11 +295,10 @@ struct TurnEnv<'a> {
 /// truncation stitches via a synthetic Continue turn until the
 /// auto-continue budget is spent, then pauses for the manual chip.
 async fn stream(
-    message_id: &str,
+    sink: &EventSink<'_>,
     request: &GenerationRequest,
     client: &reqwest::Client,
     token: &CancellationToken,
-    events: &mpsc::UnboundedSender<GenEvent>,
     env: TurnEnv<'_>,
 ) -> Result<(), Failure> {
     let TurnEnv {
@@ -325,11 +348,10 @@ async fn stream(
             ""
         };
         let collected = match stream_turn(
-            message_id,
+            sink,
             &current,
             &mut active_client,
             token,
-            events,
             prefix,
             thinking_prefix,
         )
@@ -342,8 +364,7 @@ async fn stream(
                     &mut current,
                     &mut dropped_thinking,
                     &mut stripped_tools,
-                    events,
-                    message_id,
+                    sink,
                 ) {
                     Ok(()) => {
                         iteration -= 1;
@@ -354,7 +375,7 @@ async fn stream(
             }
             Err(Failure::MidStreamDrop { partial, message }) => {
                 recover_mid_stream_drop(
-                    message_id,
+                    sink,
                     &partial,
                     message,
                     &mut mid_stream_recoveries,
@@ -364,7 +385,6 @@ async fn stream(
                     &mut current.turns,
                     &mut active_client,
                     token,
-                    events,
                 )
                 .await?;
                 continue;
@@ -373,7 +393,7 @@ async fn stream(
         };
         prior_text_emitted |= !collected.text.is_empty();
         prior_thinking_emitted |= collected.emitted_thinking;
-        forward_usage(events, message_id, collected.usage);
+        forward_usage(sink, collected.usage);
         let calls = collected.tool_calls.clone();
         match loop_verdict(
             !calls.is_empty(),
@@ -396,8 +416,8 @@ async fn stream(
                     ));
                 }
                 let note = "\n\n[Output truncated at max tokens — tap Continue to resume]";
-                emit_note(events, message_id, note.to_owned());
-                send_capped(events, message_id);
+                emit_note(sink, note.to_owned());
+                send_capped(sink);
                 return Ok(());
             }
             LoopVerdict::Continue => {}
@@ -417,13 +437,13 @@ async fn stream(
             }
             let note =
                 format!("\n\n[Tool loop paused after {tool_turns} tool turns — tap Continue]");
-            emit_note(events, message_id, note);
-            send_capped(events, message_id);
+            emit_note(sink, note);
+            send_capped(sink);
             return Ok(());
         }
         tool_turns += 1;
         if let Some(failure) = run_tool_step(
-            message_id,
+            sink,
             &mut current.turns,
             &collected,
             &calls,
@@ -431,7 +451,6 @@ async fn stream(
             tool_workspace,
             pilot,
             token,
-            events,
             &mut guard,
             unattended,
         )
@@ -446,7 +465,7 @@ async fn stream(
 /// Recover from a mid-stream connection drop by recording partial output and backing off.
 #[allow(clippy::too_many_arguments)]
 async fn recover_mid_stream_drop(
-    message_id: &str,
+    sink: &EventSink<'_>,
     partial: &CollectedTurn,
     message: String,
     mid_stream_recoveries: &mut usize,
@@ -456,7 +475,6 @@ async fn recover_mid_stream_drop(
     turns: &mut Vec<ChatTurn>,
     active_client: &mut reqwest::Client,
     token: &CancellationToken,
-    events: &mpsc::UnboundedSender<GenEvent>,
 ) -> Result<(), Failure> {
     if *mid_stream_recoveries >= MAX_MID_STREAM_RECOVERIES {
         return Err(Failure::Error(message));
@@ -468,7 +486,7 @@ async fn recover_mid_stream_drop(
     if partial.emitted_thinking {
         *prior_thinking_emitted = true;
     }
-    forward_usage(events, message_id, partial.usage);
+    forward_usage(sink, partial.usage);
     append_mid_stream_recovery_turns(turns, partial);
     *after_tool_iteration = false;
     *active_client = http::build_client();
@@ -482,7 +500,7 @@ async fn recover_mid_stream_drop(
 /// Execute one iteration's tool calls, update history/guard, and pause or cancel if needed.
 #[allow(clippy::too_many_arguments)]
 async fn run_tool_step(
-    message_id: &str,
+    sink: &EventSink<'_>,
     turns: &mut Vec<ChatTurn>,
     collected: &CollectedTurn,
     calls: &[ParsedToolCall],
@@ -490,24 +508,22 @@ async fn run_tool_step(
     tool_workspace: Option<&ToolWorkspace>,
     pilot: Option<&Arc<PilotService>>,
     token: &CancellationToken,
-    events: &mpsc::UnboundedSender<GenEvent>,
     guard: &mut RunawayGuard,
     unattended: bool,
 ) -> Option<Result<(), Failure>> {
-    let events_tx = events.clone();
-    let mid = message_id.to_owned();
+    let events_tx = sink.tx.clone();
+    let mid = sink.message_id.to_owned();
+    let gid = sink.generation_id;
     let mut on_delta = |delta: ToolCallDelta| {
         let _ = events_tx.send(GenEvent {
             message_id: mid.clone(),
+            generation_id: gid,
             kind: GenEventKind::ToolCall(delta),
         });
     };
     // Group boundary for the persisted trace: this iteration's text
     // precedes its tool-call deltas (see `GenEventKind::IterationText`).
-    let _ = events.send(GenEvent {
-        message_id: message_id.to_owned(),
-        kind: GenEventKind::IterationText(collected.text.clone()),
-    });
+    sink.send(GenEventKind::IterationText(collected.text.clone()));
     let results = execute_tool_calls(calls, set, tool_workspace, pilot, token, &mut on_delta).await;
     guard.record(calls, &results);
     append_tool_turns(
@@ -524,12 +540,11 @@ async fn run_tool_step(
             )));
         }
         emit_note(
-            events,
-            message_id,
+            sink,
             "\n\n[Tool loop paused: repeated identical failing tool calls — tap Continue]"
                 .to_owned(),
         );
-        send_capped(events, message_id);
+        send_capped(sink);
         return Some(Ok(()));
     }
     if token.is_cancelled() {
@@ -549,8 +564,7 @@ fn apply_http_retry(
     current: &mut GenerationRequest,
     dropped_thinking: &mut bool,
     stripped_tools: &mut bool,
-    events: &mpsc::UnboundedSender<GenEvent>,
-    message_id: &str,
+    sink: &EventSink<'_>,
 ) -> Result<(), String> {
     let thinking_on = current.thinking != ThinkingLevel::Off;
     let retry = classify_http_400(
@@ -565,8 +579,7 @@ fn apply_http_retry(
             *dropped_thinking = true;
             current.thinking = ThinkingLevel::Off;
             emit_note(
-                events,
-                message_id,
+                sink,
                 thinking_disabled_notice(failure.status, &failure.body, &failure.message),
             );
             Ok(())
@@ -577,8 +590,7 @@ fn apply_http_retry(
             *stripped_tools = true;
             current.tool_set = None;
             emit_note(
-                events,
-                message_id,
+                sink,
                 tools_disabled_notice(failure.status, &failure.body, &failure.message),
             );
             Ok(())
@@ -588,43 +600,30 @@ fn apply_http_retry(
 }
 
 /// Forward one iteration's usage totals; the actor sums across iterations.
-fn forward_usage(
-    events: &mpsc::UnboundedSender<GenEvent>,
-    message_id: &str,
-    usage: CollectedUsage,
-) {
+fn forward_usage(sink: &EventSink<'_>, usage: CollectedUsage) {
     if usage.has_any() {
-        let _ = events.send(GenEvent {
-            message_id: message_id.to_owned(),
-            kind: GenEventKind::Usage {
-                input_tokens: usage.input_tokens,
-                output_tokens: usage.output_tokens,
-                cached_input_tokens: usage.cached_input_tokens,
-                thinking_tokens: usage.thinking_tokens,
-            },
+        sink.send(GenEventKind::Usage {
+            input_tokens: usage.input_tokens,
+            output_tokens: usage.output_tokens,
+            cached_input_tokens: usage.cached_input_tokens,
+            thinking_tokens: usage.thinking_tokens,
         });
     }
 }
 
 /// Append a visible bracket note to the in-flight turn (recovery banners,
 /// pause markers) so nothing about a degraded turn is ever silent.
-fn emit_note(events: &mpsc::UnboundedSender<GenEvent>, message_id: &str, text: String) {
-    let _ = events.send(GenEvent {
-        message_id: message_id.to_owned(),
-        kind: GenEventKind::Delta {
-            text,
-            thinking: String::new(),
-        },
+fn emit_note(sink: &EventSink<'_>, text: String) {
+    sink.send(GenEventKind::Delta {
+        text,
+        thinking: String::new(),
     });
 }
 
 /// Mark the turn paused-but-resumable (the Continue chip) without ending it
 /// as an error.
-fn send_capped(events: &mpsc::UnboundedSender<GenEvent>, message_id: &str) {
-    let _ = events.send(GenEvent {
-        message_id: message_id.to_owned(),
-        kind: GenEventKind::Capped,
-    });
+fn send_capped(sink: &EventSink<'_>) {
+    sink.send(GenEventKind::Capped);
 }
 
 /// Append the partial assistant turn plus a synthetic Continue user turn so
@@ -651,11 +650,10 @@ fn append_mid_stream_recovery_turns(turns: &mut Vec<ChatTurn>, partial: &Collect
 
 /// Build, send and pump one provider request, collecting its tool calls.
 async fn stream_turn(
-    message_id: &str,
+    sink: &EventSink<'_>,
     request: &GenerationRequest,
     client: &mut reqwest::Client,
     token: &CancellationToken,
-    events: &mpsc::UnboundedSender<GenEvent>,
     text_prefix: &'static str,
     thinking_prefix: &'static str,
 ) -> Result<CollectedTurn, Failure> {
@@ -680,11 +678,10 @@ async fn stream_turn(
                 Err(failure) => return Err(RetryOutcome::from(Failure::Http(failure))),
             };
             pump_turn(
-                message_id,
+                sink,
                 adapter,
                 response,
                 token,
-                events,
                 text_prefix,
                 thinking_prefix,
             )
@@ -774,11 +771,10 @@ enum PumpTurnError {
 /// Collect one response. The prefixes are emitted ahead of this iteration's
 /// first text/thinking chunk only.
 async fn pump_turn(
-    message_id: &str,
+    sink: &EventSink<'_>,
     adapter: &dyn crate::provider::ProviderAdapter,
     response: reqwest::Response,
     token: &CancellationToken,
-    events: &mpsc::UnboundedSender<GenEvent>,
     text_prefix: &'static str,
     thinking_prefix: &'static str,
 ) -> Result<CollectedTurn, PumpTurnError> {
@@ -828,7 +824,7 @@ async fn pump_turn(
                     text
                 };
                 collected.text.push_str(&text);
-                emit(message_id, events, StreamEvent::Text(text));
+                emit(sink, StreamEvent::Text(text));
             }
             StreamEvent::Thinking(thinking) => {
                 collected.emitted_thinking = true;
@@ -838,9 +834,9 @@ async fn pump_turn(
                 } else {
                     thinking
                 };
-                emit(message_id, events, StreamEvent::Thinking(thinking));
+                emit(sink, StreamEvent::Thinking(thinking));
             }
-            other => emit(message_id, events, other),
+            other => emit(sink, other),
         },
     )
     .await;
@@ -879,7 +875,7 @@ fn classify_pump_outcome(
 }
 
 /// Turn one parser event into an actor event; Done/Error end up in `Finished`.
-fn emit(message_id: &str, events: &mpsc::UnboundedSender<GenEvent>, event: StreamEvent) {
+fn emit(sink: &EventSink<'_>, event: StreamEvent) {
     let kind = match event {
         StreamEvent::Text(text) => GenEventKind::Delta {
             text,
@@ -899,10 +895,7 @@ fn emit(message_id: &str, events: &mpsc::UnboundedSender<GenEvent>, event: Strea
         | StreamEvent::Done
         | StreamEvent::Error(_) => return,
     };
-    let _ = events.send(GenEvent {
-        message_id: message_id.to_owned(),
-        kind,
-    });
+    sink.send(kind);
 }
 
 #[cfg(test)]

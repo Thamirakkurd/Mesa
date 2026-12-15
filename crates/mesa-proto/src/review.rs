@@ -189,22 +189,38 @@ pub fn parse_review(raw: &str) -> ReviewOutcome {
     if text.starts_with(TOOLS_ONLY_PLACEHOLDER) {
         return ReviewOutcome::Incomplete(IncompleteReason::ToolsOnly);
     }
-    let mut decisive: Vec<ReviewOutcome> = Vec::new();
+    let (spans, mut malformed) = json_object_spans(text);
+    let mut parsed_spans: Vec<(usize, usize)> = Vec::new();
+    let mut decisive: Vec<((usize, usize), ReviewOutcome)> = Vec::new();
     let mut parsed_any = false;
-    for span in json_object_spans(text) {
-        let Ok(value) = serde_json::from_str::<Value>(span) else {
+    for span in spans {
+        let Ok(value) = serde_json::from_str::<Value>(span.raw) else {
+            if looks_like_json(span.raw) || span.raw.to_ascii_lowercase().contains("\"issues\"") {
+                malformed = true;
+            }
             continue;
         };
         parsed_any = true;
+        parsed_spans.push((span.start, span.end));
         if let Some(outcome) = outcome_from_object(&value) {
-            decisive.push(outcome);
+            decisive.push(((span.start, span.end), outcome));
         }
     }
-    if let Some(first) = decisive.first() {
-        if decisive.iter().all(|other| same_kind(other, first)) {
-            return first.clone();
+    if malformed {
+        return ReviewOutcome::Incomplete(IncompleteReason::MalformedJson);
+    }
+    if let Some((first_range, first)) = decisive.first() {
+        let all_match = decisive.iter().all(|(_, other)| match (first, other) {
+            (ReviewOutcome::NeedsChanges(a), ReviewOutcome::NeedsChanges(b)) => a == b,
+            _ => same_kind(other, first),
+        });
+        if !all_match {
+            return ReviewOutcome::Incomplete(IncompleteReason::Contradictory);
         }
-        return ReviewOutcome::Incomplete(IncompleteReason::Contradictory);
+        if has_competing_prose(text, &parsed_spans, first_range.0, first) {
+            return ReviewOutcome::Incomplete(IncompleteReason::Contradictory);
+        }
+        return first.clone();
     }
     if parsed_any {
         return ReviewOutcome::Incomplete(IncompleteReason::MissingVerdict);
@@ -213,6 +229,109 @@ pub fn parse_review(raw: &str) -> ReviewOutcome {
         return ReviewOutcome::Incomplete(IncompleteReason::MalformedJson);
     }
     prose_outcome(text)
+}
+
+struct JsonSpan<'a> {
+    start: usize,
+    end: usize,
+    raw: &'a str,
+}
+
+/// Whether `text` (outside parsed JSON spans) has a competing verdict or
+/// introduces the JSON object as an embedded example alongside prose text.
+fn has_competing_prose(
+    text: &str,
+    parsed_spans: &[(usize, usize)],
+    first_start: usize,
+    json_outcome: &ReviewOutcome,
+) -> bool {
+    let prefix = strip_fence_markers(&text[..first_start]);
+    if is_example_lead_in(&prefix) {
+        return true;
+    }
+    let outside = text_outside_spans(text, parsed_spans);
+    let outside_clean = strip_fence_markers(&outside);
+    if outside_clean.trim().is_empty() {
+        return false;
+    }
+    const PROSE_REJECTS: &[&str] = &[
+        "not approved",
+        "not pass",
+        "do not approve",
+        "don't approve",
+    ];
+    let lower_outside = outside_clean.to_ascii_lowercase();
+    if json_outcome.is_pass()
+        && PROSE_REJECTS
+            .iter()
+            .any(|phrase| lower_outside.contains(phrase))
+    {
+        return true;
+    }
+    for line in outside_clean.lines() {
+        let plain: String = line.chars().filter(|ch| !matches!(ch, '*' | '`')).collect();
+        let plain = plain.trim_matches(|ch: char| ch.is_whitespace() || matches!(ch, '#' | '>'));
+        if plain.is_empty() {
+            continue;
+        }
+        let lower = plain.to_ascii_lowercase();
+        let Some((prose_passed, rest_start)) = leading_verdict(&lower) else {
+            continue;
+        };
+        match json_outcome {
+            ReviewOutcome::Pass => {
+                if !prose_passed {
+                    return true;
+                }
+                let scan = lower[rest_start..]
+                    .replace("no blocking issues", "")
+                    .replace("no issues", "");
+                if has_doubt(&scan) {
+                    return true;
+                }
+            }
+            ReviewOutcome::NeedsChanges(_) => {
+                if prose_passed {
+                    return true;
+                }
+            }
+            ReviewOutcome::Incomplete(_) => return true,
+        }
+    }
+    false
+}
+
+/// Whether the text right before a JSON object introduces it as an example
+/// (e.g. `Example:`, `For example:`, `e.g.:`).
+fn is_example_lead_in(prefix: &str) -> bool {
+    let trimmed = prefix
+        .trim_end_matches(|ch: char| ch.is_whitespace() || matches!(ch, ':' | '-' | '—' | '–'))
+        .to_ascii_lowercase();
+    trimmed.ends_with("example") || trimmed.ends_with("e.g.") || trimmed.ends_with("e.g")
+}
+
+/// Copy `text` omitting byte ranges in `spans` (assumed sorted, non-overlapping).
+fn text_outside_spans(text: &str, spans: &[(usize, usize)]) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut cursor = 0;
+    for &(start, end) in spans {
+        if start > cursor && start <= text.len() {
+            out.push_str(&text[cursor..start]);
+        }
+        cursor = end.min(text.len());
+    }
+    if cursor < text.len() {
+        out.push_str(&text[cursor..]);
+    }
+    out
+}
+
+/// Remove markdown code fence delimiter lines (e.g. ```` ```json ```` / ```` ``` ````).
+fn strip_fence_markers(text: &str) -> String {
+    text.lines()
+        .filter(|line| !line.trim_start().starts_with("```"))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// Whether two outcomes are the same kind of decision.
@@ -230,7 +349,9 @@ fn looks_like_json(text: &str) -> bool {
 }
 
 /// Top-level balanced `{...}` spans of `text`, honouring strings.
-fn json_object_spans(text: &str) -> Vec<&str> {
+/// Returns `(spans, malformed)` where `malformed` is `true` if an unclosed
+/// `{` looks like a truncated JSON object.
+fn json_object_spans(text: &str) -> (Vec<JsonSpan<'_>>, bool) {
     let mut end = text.len().min(MAX_SCAN_BYTES);
     while !text.is_char_boundary(end) {
         end -= 1;
@@ -238,17 +359,34 @@ fn json_object_spans(text: &str) -> Vec<&str> {
     let text = &text[..end];
     let mut spans = Vec::new();
     let mut from = 0;
+    let mut malformed = false;
     while let Some(offset) = text[from..].find('{') {
         let start = from + offset;
         match balanced_end(&text[start..]) {
             Some(len) => {
-                spans.push(&text[start..start + len]);
+                spans.push(JsonSpan {
+                    start,
+                    end: start + len,
+                    raw: &text[start..start + len],
+                });
                 from = start + len;
             }
-            None => from = start + 1,
+            None => {
+                let tail = &text[start..];
+                let after_brace = tail[1..].trim_start();
+                if after_brace.is_empty()
+                    || after_brace.starts_with('"')
+                    || looks_like_json(tail)
+                    || tail.to_ascii_lowercase().contains("\"issues\"")
+                {
+                    malformed = true;
+                    break;
+                }
+                from = start + 1;
+            }
         }
     }
-    spans
+    (spans, malformed)
 }
 
 /// Byte length of the balanced object starting at `text[0] == '{'`.
@@ -380,7 +518,7 @@ fn collect_issues(value: Option<&Value>) -> IssueList {
 fn issue_from_value(value: &Value) -> Option<ReviewIssue> {
     if let Some(text) = value.as_str() {
         let detail = text.trim();
-        if detail.is_empty() {
+        if detail.is_empty() || is_unusable_issue_detail(detail) {
             return None;
         }
         return Some(ReviewIssue {
@@ -398,6 +536,9 @@ fn issue_from_value(value: &Value) -> Option<ReviewIssue> {
             .filter(|text| !text.is_empty())
     };
     let detail = text_of(&["detail", "message", "issue", "description"])?;
+    if is_unusable_issue_detail(detail) {
+        return None;
+    }
     Some(ReviewIssue {
         file: text_of(&["file", "path"]).unwrap_or_default().to_owned(),
         line: object
@@ -408,27 +549,95 @@ fn issue_from_value(value: &Value) -> Option<ReviewIssue> {
     })
 }
 
-/// Words that make a prose "pass" ambiguous.
-const DOUBT_WORDS: &[&str] = &[
+/// Multi-word phrases that make a prose "pass" ambiguous or conditional.
+const DOUBT_PHRASES: &[&str] = &[
     "not approved",
     "not pass",
     "do not approve",
     "don't approve",
+    "only if",
+    "provided that",
+    "as long as",
+    "on condition",
+    "need to",
+    "needs to",
+    "data loss",
+    "unable to",
+];
+
+/// Single words (checked on word boundaries) that make a prose "pass"
+/// ambiguous or conditional.
+const DOUBT_WORDS: &[&str] = &[
     "reject",
+    "rejected",
+    "rejects",
     "fail",
+    "failed",
+    "fails",
+    "failing",
     "issue",
+    "issues",
     "problem",
+    "problems",
     "bug",
+    "bugs",
     "error",
+    "errors",
     "however",
-    "but ",
+    "but",
+    "although",
+    "though",
+    "yet",
+    "unless",
+    "if",
+    "assuming",
+    "conditional",
+    "conditionally",
+    "except",
+    "caveat",
     "concern",
+    "concerns",
     "blocker",
+    "blockers",
     "incorrect",
     "broken",
     "missing",
-    "must ",
+    "must",
+    "should",
+    "needs",
+    "need",
+    "pending",
+    "until",
+    "still",
+    "wrong",
+    "flaw",
+    "flaws",
+    "defect",
+    "defects",
+    "incomplete",
+    "partial",
+    "partially",
+    "untested",
+    "warning",
+    "warnings",
+    "regression",
+    "cannot",
+    "can't",
 ];
+
+fn has_doubt(scan: &str) -> bool {
+    DOUBT_PHRASES.iter().any(|phrase| scan.contains(phrase))
+        || DOUBT_WORDS.iter().any(|word| contains_word(scan, word))
+}
+
+fn contains_word(text: &str, word: &str) -> bool {
+    text.match_indices(word).any(|(start, _)| {
+        let before = text[..start].chars().next_back();
+        let after = text[start + word.len()..].chars().next();
+        !before.is_some_and(|ch| ch.is_alphanumeric() || ch == '_')
+            && !after.is_some_and(|ch| ch.is_alphanumeric() || ch == '_')
+    })
+}
 
 /// Decision for a reply without JSON: only an unambiguous leading verdict.
 fn prose_outcome(text: &str) -> ReviewOutcome {
@@ -442,13 +651,13 @@ fn prose_outcome(text: &str) -> ReviewOutcome {
         let scan = lower[rest_start..]
             .replace("no blocking issues", "")
             .replace("no issues", "");
-        if DOUBT_WORDS.iter().any(|word| scan.contains(word)) {
+        if has_doubt(&scan) {
             return ReviewOutcome::Incomplete(IncompleteReason::MissingVerdict);
         }
         return ReviewOutcome::Pass;
     }
     let rest = plain[rest_start..].trim_matches(is_separator);
-    if rest.chars().count() < 8 || is_placeholder_detail(rest) {
+    if rest.chars().count() < 8 || is_unusable_issue_detail(rest) {
         return ReviewOutcome::Incomplete(IncompleteReason::NoDetails);
     }
     let detail: String = rest.chars().take(MAX_PROSE_DETAIL).collect();
@@ -469,10 +678,76 @@ fn is_separator(ch: char) -> bool {
     ch.is_whitespace() || matches!(ch, '.' | '!' | ':' | '-' | '—' | '–' | '=')
 }
 
-fn is_placeholder_detail(detail: &str) -> bool {
+/// Whether an issue detail is a placeholder or Mesa's own diagnostic note
+/// rather than a real code finding.
+fn is_unusable_issue_detail(detail: &str) -> bool {
+    let trimmed = detail
+        .trim_matches(|ch: char| ch.is_whitespace() || matches!(ch, '*' | '_' | '`'))
+        .trim_end_matches(|ch: char| {
+            ch.is_whitespace() || matches!(ch, '.' | '!' | '?' | ':' | ';' | ',')
+        });
+    if !trimmed.chars().any(char::is_alphanumeric) {
+        return true;
+    }
+    let normal = trimmed
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_ascii_lowercase();
+    if normal.starts_with("no final summary was written")
+        || normal.starts_with("review incomplete")
+        || normal.starts_with("stage finished with no output")
+    {
+        return true;
+    }
     matches!(
-        detail.to_ascii_lowercase().as_str(),
-        "no details" | "no details given" | "none" | "n/a" | "no issues listed"
+        normal.as_str(),
+        "na" | "n/a"
+            | "n a"
+            | "none"
+            | "nil"
+            | "null"
+            | "nothing"
+            | "empty"
+            | "tbd"
+            | "todo"
+            | "placeholder"
+            | "unknown"
+            | "unspecified"
+            | "no details"
+            | "no details given"
+            | "no details provided"
+            | "no issue"
+            | "no issues"
+            | "no issues found"
+            | "no issues listed"
+            | "no blocking issues"
+            | "no blocking issues found"
+            | "no findings"
+            | "no errors"
+            | "no problems"
+            | "none found"
+            | "none listed"
+            | "nothing found"
+            | "nothing to fix"
+            | "all good"
+            | "looks good"
+            | "lgtm"
+            | "pass"
+            | "passed"
+            | "approved"
+            | "no final summary"
+            | "no summary"
+            | "no verdict"
+            | "no output"
+            | "the reviewer returned no answer"
+            | "the reviewer used tools but wrote no verdict"
+            | "the reply had no pass/fail verdict"
+            | "the verdict json could not be read"
+            | "the verdict contradicted itself"
+            | "the verdict fields were invalid"
+            | "the issue list had no usable entry"
+            | "the reviewer failed the change without a usable issue"
     )
 }
 
@@ -656,5 +931,47 @@ mod tests {
         assert!(incomplete.summary().starts_with(REVIEW_INCOMPLETE_LABEL));
         assert!(!incomplete.summary().contains("FAIL"));
         assert!(!incomplete.markdown().contains("PASS"));
+    }
+
+    #[test]
+    fn truncated_mixed_and_placeholder_verdicts_are_incomplete() {
+        use IncompleteReason as R;
+        // Truncated second object cannot be dropped in favour of the first.
+        assert_reason(r#"{"pass":true} {"pass":false,"issues":["#, R::MalformedJson);
+        assert_reason(r#"{"pass":true} {"pass": tru}"#, R::MalformedJson);
+        // Embedded example cannot override an explicit prose rejection.
+        assert_reason(
+            r#"Verdict: FAIL — data loss. Example: {"pass":true}"#,
+            R::Contradictory,
+        );
+        assert_reason(
+            "Verdict: PASS only if the data loss is fixed.\n```json\n{\"pass\":true}\n```",
+            R::Contradictory,
+        );
+        // Conditional prose approvals are never passes.
+        assert_reason("PASS only if the data loss is fixed.", R::MissingVerdict);
+        assert_reason("Approved unless the migration fails.", R::MissingVerdict);
+        assert_reason("PASS if tests are added.", R::MissingVerdict);
+        // Placeholders and diagnostic notes are never actionable findings.
+        assert_reason(r#"{"pass":false,"issues":["N/A"]}"#, R::InvalidIssues);
+        assert_reason(
+            r#"{"pass":false,"issues":["No final summary was written."]}"#,
+            R::InvalidIssues,
+        );
+        assert_reason(
+            r#"{"pass":false,"issues":[{"file":"a.rs","detail":"N/A"}]}"#,
+            R::InvalidIssues,
+        );
+        let diag_issue = concat!(
+            r#"{"pass":false,"issues":[{"file":"a.rs","#,
+            r#""detail":"_No final summary was written. Tools used: read_file ×4._"}]}"#,
+        );
+        assert_reason(diag_issue, R::InvalidIssues);
+        assert_reason("Verdict: FAIL — No final summary was written.", R::NoDetails);
+        // Clean wrapped/fenced verdicts and neutral prose remain accepted.
+        assert!(parse_review("PASS — all tests passed and diff is clean.").is_pass());
+        assert!(parse_review("Checked error handling.\n{\"pass\":true}").is_pass());
+        let valid_fail = "Verdict: FAIL\n```json\n{\"pass\":false,\"issues\":[\"broken\"]}\n```";
+        assert_eq!(parse_review(valid_fail).issues().len(), 1);
     }
 }

@@ -197,6 +197,19 @@ impl Session {
         &mut self,
         req: crate::harness::PermissionRequestMsg,
     ) {
+        let live_matches = self
+            .gens
+            .get(&req.message_id)
+            .is_some_and(|gen| gen.generation_id == req.generation_id);
+        if !live_matches {
+            log::debug!(
+                "ignoring stale permission request: id={} req_gen={}",
+                req.message_id,
+                req.generation_id
+            );
+            let _ = req.reply.send(crate::harness::PermissionReply::default());
+            return;
+        }
         let pending = req.pending;
         let mut prompt = crate::harness::prompt_for(&pending, &req.message_id, &req.source_label);
         if self.permission_allowed(&req.chat_session_id, &prompt) {

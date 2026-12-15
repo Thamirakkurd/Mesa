@@ -835,7 +835,10 @@ impl Session {
         model_override: Option<pipeline::ModelRef>,
     ) {
         let section_id = job.row.id.clone();
-        let token = self.insert_live_gen(
+        if self.gens.contains_key(&section_id) {
+            self.clear_permissions_for_message(&section_id).await;
+        }
+        let handle = self.insert_live_gen(
             &section_id,
             &context.session_id,
             &job.row.provider_id,
@@ -874,7 +877,7 @@ impl Session {
         let harness_id = match model_ref.dispatch() {
             pipeline::Dispatch::Api => {
                 let prompt = section_stage_prompt(&job, inspect_only, false);
-                self.spawn_section_api(&job, context, model_ref, prompt, token)
+                self.spawn_section_api(&job, context, model_ref, prompt, handle)
                     .await;
                 return;
             }
@@ -917,7 +920,8 @@ impl Session {
         let run = HarnessRun {
             id: harness_id,
             message_id: section_id,
-            token,
+            generation_id: handle.generation_id,
+            token: handle.token,
             events: self.gen_tx.clone(),
             launcher: context.launcher.clone(),
             workspace: Some(context.git.workspace().to_path_buf()),
@@ -947,7 +951,7 @@ impl Session {
         context: &SectionContext,
         model_ref: pipeline::ModelRef,
         prompt: String,
-        token: CancellationToken,
+        handle: crate::session::gen_ops::LiveGenHandle,
     ) {
         let provider_id = model_ref.provider_id.clone();
         let ctx = self
@@ -964,6 +968,7 @@ impl Session {
             };
             self.fail_section_event(
                 &job.row.id,
+                handle.generation_id,
                 format!("No API key set for {display}. Open Providers & Models to add a key."),
             );
             return;
@@ -993,9 +998,10 @@ impl Session {
         let local_llm = self.prepare_local_llm(&mut request);
         let generation = GenerationJob {
             message_id: job.row.id.clone(),
+            generation_id: handle.generation_id,
             request,
             client: self.http_client(),
-            token,
+            token: handle.token,
             events: self.gen_tx.clone(),
             tool_workspace,
             pilot: None,
@@ -1044,9 +1050,10 @@ impl Session {
 
     /// Fail one section through the ordinary terminal-event path before
     /// any task was spawned (missing provider key).
-    pub(super) fn fail_section_event(&self, section_id: &str, error: String) {
+    pub(super) fn fail_section_event(&self, section_id: &str, generation_id: u64, error: String) {
         let _ = self.gen_tx.send(GenEvent {
             message_id: section_id.to_owned(),
+            generation_id,
             kind: GenEventKind::Finished {
                 status: MessageStatus::Error,
                 error_text: Some(error),

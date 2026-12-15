@@ -32,6 +32,8 @@ runs:
       uses: ./.github/actions/android-sdk
       with:
         ndk-version: ${{ inputs.ndk-version }}
+        need-platform: "false"
+        need-build-tools: "false"
 
     - name: Cache PRoot build
       id: proot-cache
