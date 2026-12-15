@@ -1022,7 +1022,8 @@ fn check_ignored_additions(
 ) -> Result<(), ApplyCommitOutcome> {
     let mut stdin_bytes = Vec::new();
     for change in changes {
-        if matches!(change.pre, FileState::Absent) && matches!(change.post, FileState::File { .. }) {
+        if matches!(change.pre, FileState::Absent) && matches!(change.post, FileState::File { .. })
+        {
             stdin_bytes.extend_from_slice(change.path.as_bytes());
             stdin_bytes.push(0);
         }
@@ -1065,10 +1066,17 @@ fn query_git_dir(ctx: &GitContext, project_dir: &Path) -> Result<PathBuf, ApplyC
     let raw = ctx
         .run_with_options(project_dir, None, &["rev-parse", "--git-dir"], None, true)
         .map_err(map_git_err)?;
-    resolve_git_dir(&ctx.workspace_root, project_dir, raw.trim()).ok_or_else(|| {
-        ApplyCommitOutcome::NoGitCheckout {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(ApplyCommitOutcome::NoGitCheckout {
             reason: "could not resolve repository .git directory".to_owned(),
-        }
+        });
+    }
+    let path = Path::new(trimmed);
+    Ok(if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        project_dir.join(path)
     })
 }
 
@@ -1353,7 +1361,11 @@ where
     };
     let real_index_path = git_dir.join("index");
     let lock_path = git_dir.join("index.lock");
-    let lock_file = match OpenOptions::new().write(true).create_new(true).open(&lock_path) {
+    let lock_file = match OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&lock_path)
+    {
         Ok(file) => file,
         Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
             return Some(format!(

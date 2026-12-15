@@ -10,7 +10,8 @@ use crate::shell::ShellLauncher;
 use crate::ui_draft::workspace::{apply_draft_to_project, prepare_draft, AppliedChange, FileState};
 
 use super::{
-    commit_applied_changes, commit_applied_changes_with_hook, validate_change_set,
+    commit_applied_changes, commit_applied_changes_with_hook, commit_applied_changes_with_seams,
+    validate_change_set,
     ApplyCommitOutcome,
 };
 
