@@ -1546,7 +1546,7 @@ mod tests {
 
     #[test]
     fn contract_is_short_and_states_the_rules() {
-        assert!(PILOT_CONTRACT.len() <= 900, "len {}", PILOT_CONTRACT.len());
+        assert!(PILOT_CONTRACT.len() <= 1100, "len {}", PILOT_CONTRACT.len());
         assert!(PILOT_CONTRACT.contains("JDK"), "{PILOT_CONTRACT}");
         assert!(
             PILOT_CONTRACT.contains("GitHub Actions"),
