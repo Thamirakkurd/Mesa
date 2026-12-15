@@ -1076,7 +1076,10 @@ android {
         fs::create_dir_all(&repo).unwrap();
         let ctx = direct_git_ctx(ws);
         let snapshot = capture_checkout_snapshot(&ctx, &repo);
-        assert!(matches!(snapshot, Err(ApplyCommitOutcome::NoGitCheckout { .. })));
+        assert!(matches!(
+            snapshot,
+            Err(ApplyCommitOutcome::NoGitCheckout { .. })
+        ));
         let (aux_tx, mut aux_rx) = mpsc::unbounded_channel();
         let change = crate::ui_draft::workspace::AppliedChange {
             path: "x.txt".to_owned(),

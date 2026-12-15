@@ -1232,10 +1232,15 @@ fn refuses_equal_sha_switch_from_detached_head_and_commits_when_unchanged() {
     git(&repo, &["checkout", "--detach"]);
 
     let changes = target_change();
-    let outcome =
-        commit_applied_changes_with_hook(&ctx, &repo, "UI draft: detached switch", &changes, || {
+    let outcome = commit_applied_changes_with_hook(
+        &ctx,
+        &repo,
+        "UI draft: detached switch",
+        &changes,
+        || {
             git(&repo, &["checkout", "other"]);
-        });
+        },
+    );
     let reason = refusal_reason(outcome);
     assert!(reason.contains("branch"), "{reason}");
     assert_eq!(git(&repo, &["rev-parse", "main"]), head);
@@ -1360,7 +1365,10 @@ fn rejecting_message_hooks_stop_publication_and_preserve_state() {
         "UI draft: reject prepare",
         &target_change(),
     ));
-    assert!(reason.contains("prepare-commit-msg hook rejected"), "{reason}");
+    assert!(
+        reason.contains("prepare-commit-msg hook rejected"),
+        "{reason}"
+    );
     assert_refusal_preserved(&repo, &head);
     fs::remove_file(hooks.join("prepare-commit-msg")).unwrap();
 
@@ -1414,8 +1422,14 @@ fn message_hooks_may_edit_the_message_and_post_commit_runs_once() {
     let body = git(&repo, &["log", "-1", "--format=%B"]);
     assert!(body.starts_with("UI draft: edit message"), "{body}");
     assert!(body.contains("Prepared-By: hook"), "{body}");
-    assert!(body.contains("Signed-off-by: Hook <hook@example.test>"), "{body}");
-    assert_eq!(committed_paths(&repo, &head, &commit_id), vec!["target.txt"]);
+    assert!(
+        body.contains("Signed-off-by: Hook <hook@example.test>"),
+        "{body}"
+    );
+    assert_eq!(
+        committed_paths(&repo, &head, &commit_id),
+        vec!["target.txt"]
+    );
     assert_eq!(
         fs::read_to_string(repo.join(".git/post-commit-count"))
             .unwrap()
@@ -1433,7 +1447,10 @@ fn honors_configured_hooks_path_for_message_hooks() {
     let (ctx, head) = repo_with_pending_target(&repo);
     let custom = dir.path().join("custom-hooks");
     install_hook(&custom, "commit-msg", "echo 'custom path' >&2\nexit 1");
-    git(&repo, &["config", "core.hooksPath", custom.to_str().unwrap()]);
+    git(
+        &repo,
+        &["config", "core.hooksPath", custom.to_str().unwrap()],
+    );
     let reason = refusal_reason(commit_applied_changes(
         &ctx,
         &repo,
@@ -1519,7 +1536,10 @@ fn reconcile_protects_concurrent_stage_lock_contention_and_atomic_failure() {
             assert!(note.contains("index.lock"));
             assert!(note.contains("a.txt"));
             assert!(note.contains("git status") && note.contains("git diff --cached"));
-            assert!(!note.contains("git reset"), "unsafe recovery advice: {note}");
+            assert!(
+                !note.contains("git reset"),
+                "unsafe recovery advice: {note}"
+            );
             assert!(!ok);
             assert!(notice.contains("NOT fully reconciled"), "{notice}");
         }
@@ -1562,7 +1582,10 @@ fn reconcile_protects_concurrent_stage_lock_contention_and_atomic_failure() {
         } => {
             assert!(note.contains(&commit_id));
             assert!(note.contains("del.txt") && note.contains("add.txt"));
-            assert!(!note.contains("git reset"), "unsafe recovery advice: {note}");
+            assert!(
+                !note.contains("git reset"),
+                "unsafe recovery advice: {note}"
+            );
         }
         other => panic!("expected incomplete Committed, got {other:?}"),
     }
@@ -1617,8 +1640,14 @@ fn reconcile_preserves_concurrent_staging_of_newer_bytes_and_partial_edits() {
     assert!(!index_incomplete);
     assert_eq!(commit_id, git(&repo, &["rev-parse", "HEAD"]));
     assert_ne!(commit_id, base);
-    assert!(note.contains(&commit_id) && note.contains("target.txt"), "{note}");
-    assert!(!note.contains("git reset"), "unsafe recovery advice: {note}");
+    assert!(
+        note.contains(&commit_id) && note.contains("target.txt"),
+        "{note}"
+    );
+    assert!(
+        !note.contains("git reset"),
+        "unsafe recovery advice: {note}"
+    );
     assert!(note.contains("git status") && note.contains("git diff --cached"));
 
     // Exact staged and worktree bytes.

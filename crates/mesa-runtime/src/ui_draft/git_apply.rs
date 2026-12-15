@@ -1266,9 +1266,7 @@ const OPERATION_MARKERS: &[(&str, &str)] = &[
 
 /// First active operation marker inside `git_dir`. An unreadable entry is an
 /// error (fail closed), never "absent".
-fn active_operation_marker(
-    git_dir: &Path,
-) -> Result<Option<(&'static str, &'static str)>, String> {
+fn active_operation_marker(git_dir: &Path) -> Result<Option<(&'static str, &'static str)>, String> {
     for &(marker, label) in OPERATION_MARKERS {
         match fs::symlink_metadata(git_dir.join(marker)) {
             Ok(_) => return Ok(Some((marker, label))),
@@ -1463,7 +1461,12 @@ fn run_pre_publication_hooks(
     let guest_msg = run.ctx.guest_path(&msg_file.0);
     // `git commit -m` passes the source `message`.
     let guest_msg = guest_msg.as_str();
-    run_hook(run, guest_temp_index, "prepare-commit-msg", &[guest_msg, "message"])?;
+    run_hook(
+        run,
+        guest_temp_index,
+        "prepare-commit-msg",
+        &[guest_msg, "message"],
+    )?;
     run_hook(run, guest_temp_index, "commit-msg", &[guest_msg])?;
 
     let edited = fs::read(&msg_file.0).map_err(|err| ApplyCommitOutcome::GitFailure {
@@ -1771,8 +1774,7 @@ where
             return Some(incomplete_index(post_head, targets, &err.to_notice().1));
         }
     };
-    let now_index = match query_index_entries(ctx, project_dir, Some(&guest_recon_index), targets)
-    {
+    let now_index = match query_index_entries(ctx, project_dir, Some(&guest_recon_index), targets) {
         Ok(idx) => idx,
         Err(err) => {
             return Some(incomplete_index(post_head, targets, &err.to_notice().1));
@@ -1812,7 +1814,11 @@ where
         }
     }
     if inject_upsert_failure {
-        return Some(incomplete_index(post_head, targets, "injected upsert failure"));
+        return Some(incomplete_index(
+            post_head,
+            targets,
+            "injected upsert failure",
+        ));
     }
     if !upserts.is_empty() {
         if let Err(err) = ctx.run_with_options(
