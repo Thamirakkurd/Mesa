@@ -121,7 +121,10 @@ impl Rig {
             inspect_only: true,
         };
         self.session.section.runs.insert(run_id.clone(), run);
-        self.session.section.contexts.insert(run_id.clone(), context);
+        self.session
+            .section
+            .contexts
+            .insert(run_id.clone(), context);
         self.session.section.jobs.insert(review.id.clone(), job);
         (run_id, review.id)
     }
