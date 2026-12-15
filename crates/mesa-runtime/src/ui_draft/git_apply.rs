@@ -1061,11 +1061,22 @@ fn check_ignored_additions(
     }
 }
 
+fn query_git_dir(ctx: &GitContext, project_dir: &Path) -> Result<PathBuf, ApplyCommitOutcome> {
+    let raw = ctx
+        .run_with_options(project_dir, None, &["rev-parse", "--git-dir"], None, true)
+        .map_err(map_git_err)?;
+    resolve_git_dir(&ctx.workspace_root, project_dir, raw.trim()).ok_or_else(|| {
+        ApplyCommitOutcome::NoGitCheckout {
+            reason: "could not resolve repository .git directory".to_owned(),
+        }
+    })
+}
+
 fn check_no_active_git_operation(
     ctx: &GitContext,
     project_dir: &Path,
 ) -> Result<(), ApplyCommitOutcome> {
-    let git_dir = resolve_git_dir(ctx, project_dir).map_err(map_git_err)?;
+    let git_dir = query_git_dir(ctx, project_dir)?;
     const OPERATION_MARKERS: &[(&str, &str)] = &[
         ("MERGE_HEAD", "merge"),
         ("REBASE_HEAD", "rebase"),
@@ -1331,11 +1342,12 @@ where
 {
     before_reconcile();
 
-    let git_dir = match resolve_git_dir(ctx, project_dir) {
+    let git_dir = match query_git_dir(ctx, project_dir) {
         Ok(dir) => dir,
         Err(err) => {
             return Some(format!(
-                "commit {post_head} succeeded, but real index reconciliation failed ({err}); run `git reset --mixed HEAD` to resync"
+                "commit {post_head} succeeded, but real index reconciliation failed ({}); run `git reset --mixed HEAD` to resync",
+                err.to_notice().1
             ));
         }
     };
