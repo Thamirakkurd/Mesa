@@ -12,7 +12,9 @@ use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
-use crate::git::checkpoint::{temp_index_path, GitContext, GitRunError, TempIndex};
+use crate::git::checkpoint::{
+    resolve_git_dir, temp_index_path, GitContext, GitRunError, TempIndex,
+};
 
 use super::workspace::{AppliedChange, FileState};
 

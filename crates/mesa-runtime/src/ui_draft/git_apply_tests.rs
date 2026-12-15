@@ -1023,7 +1023,14 @@ fn refuses_active_merge_and_unrelated_unmerged_conflict_including_worktree() {
     let wt = dir.path().join("wt");
     git(
         &repo,
-        &["worktree", "add", "-b", "wt-branch", wt.to_str().unwrap(), "main"],
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "wt-branch",
+            wt.to_str().unwrap(),
+            "main",
+        ],
     );
     git(&wt, &["merge", "--no-commit", "--no-ff", "side"]);
     fs::write(wt.join("target.txt"), "v2-wt\n").unwrap();
