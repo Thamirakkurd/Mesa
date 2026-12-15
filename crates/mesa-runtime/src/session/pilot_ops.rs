@@ -1116,10 +1116,7 @@ mod tests {
         // Old socket A is blocked immediately; init/tools/list stay functional.
         let blocked_old = client_a.press("HOME").await;
         assert_eq!(blocked_old["result"]["isError"], true);
-        assert_eq!(
-            blocked_old["result"]["content"][0]["text"],
-            BRIDGE_BLOCKED
-        );
+        assert_eq!(blocked_old["result"]["content"][0]["text"], BRIDGE_BLOCKED);
         let listed_after_stop = client_a.rpc("tools/list", serde_json::json!({})).await;
         assert!(!listed_after_stop["result"]["tools"]
             .as_array()
@@ -1139,7 +1136,10 @@ mod tests {
             .await;
         let mut early_client = LoopbackClient::connect(port).await;
         let blocked_early = early_client.press("HOME").await;
-        assert_eq!(blocked_early["result"]["content"][0]["text"], BRIDGE_BLOCKED);
+        assert_eq!(
+            blocked_early["result"]["content"][0]["text"],
+            BRIDGE_BLOCKED
+        );
         if let Some(early_id) = session
             .gens
             .iter()
@@ -1394,8 +1394,16 @@ mod tests {
 
         let owner1 = PilotOwner::new("msg-1", chat1.generation_id, chat1.token.clone());
         let owner2 = PilotOwner::new("msg-2", chat2.generation_id, chat2.token.clone());
-        drop(pilot.admit(&CallScope::Request(owner1)).expect("chat1 pilot"));
-        drop(pilot.admit(&CallScope::Request(owner2)).expect("chat2 pilot"));
+        drop(
+            pilot
+                .admit(&CallScope::Request(owner1))
+                .expect("chat1 pilot"),
+        );
+        drop(
+            pilot
+                .admit(&CallScope::Request(owner2))
+                .expect("chat2 pilot"),
+        );
 
         // Global Stop cancels both Pilot-using runs conservatively and preserves plain text.
         session.on_app_command(ClientBody::StopPilot).await;

@@ -258,7 +258,7 @@ impl Session {
     }
 
     /// Dispatch a Phase 1 control body; Spike 1/2 bodies are handled elsewhere.
-    pub(super) async fn on_app_command(&mut self, body: ClientBody) {
+    pub(crate) async fn on_app_command(&mut self, body: ClientBody) {
         // Phase 4 groups first; `Err(body)` hands the command back untouched.
         let body = match self.try_phase4_command(body).await {
             Ok(()) => return,

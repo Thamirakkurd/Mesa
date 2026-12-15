@@ -458,7 +458,9 @@ mod tests {
         assert!(result.is_err(), "cancelled transfer must error: {result:?}");
         let ticks = ticks.lock().expect("ticks").clone();
         assert!(
-            !ticks.iter().any(|(sent, total)| *sent == *total && *total > 0),
+            !ticks
+                .iter()
+                .any(|(sent, total)| *sent == *total && *total > 0),
             "cancelled transfer must not emit final 100% tick: {ticks:?}"
         );
     }

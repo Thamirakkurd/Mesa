@@ -834,10 +834,7 @@ async fn paused_progress_update_after_stop_is_suppressed_and_new_run_reports() {
 
     let pilot_bg = Arc::clone(&pilot);
     let paused_task = tokio::task::spawn_blocking(move || {
-        pilot_bg.emit_call_status(
-            &call1,
-            PilotStatusUpdate::active("Pilot: Tapping (stale)"),
-        );
+        pilot_bg.emit_call_status(&call1, PilotStatusUpdate::active("Pilot: Tapping (stale)"));
         drop(call1);
     });
     entered_rx

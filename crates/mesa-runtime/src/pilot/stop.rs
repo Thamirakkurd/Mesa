@@ -437,7 +437,10 @@ impl PilotService {
     pub fn emit_call_status(&self, call: &PilotCall, update: super::PilotStatusUpdate) {
         #[cfg(test)]
         self.run_pre_status_hook();
-        let _gate = self.status_gate.lock().unwrap_or_else(PoisonError::into_inner);
+        let _gate = self
+            .status_gate
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         if call.is_cancelled() || call.stop_epoch != self.stop_epoch() {
             return;
         }
@@ -445,7 +448,7 @@ impl PilotService {
     }
 
     /// Counter bumped by every user Stop; overlay guards compare it.
-    pub(super) fn stop_epoch(&self) -> u64 {
+    pub(crate) fn stop_epoch(&self) -> u64 {
         self.stop_epoch.load(Ordering::SeqCst)
     }
 

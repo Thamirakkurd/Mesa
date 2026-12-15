@@ -531,7 +531,9 @@ impl PilotService {
             #[cfg(test)]
             let hook_cell = Arc::clone(&self.pre_status_hook);
             let wrapped: persistent::StageProgressSink = Arc::new(
-                move |cancel: &CancellationToken, expected_epoch: u64, update: PilotStatusUpdate| {
+                move |cancel: &CancellationToken,
+                      expected_epoch: u64,
+                      update: PilotStatusUpdate| {
                     #[cfg(test)]
                     run_hook(&hook_cell);
                     let _gate = gate.lock().unwrap_or_else(PoisonError::into_inner);
@@ -556,7 +558,10 @@ impl PilotService {
     /// Publish one live-progress update to the installed sink under
     /// `status_gate`.
     pub fn emit_status(&self, update: PilotStatusUpdate) {
-        let _gate = self.status_gate.lock().unwrap_or_else(PoisonError::into_inner);
+        let _gate = self
+            .status_gate
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         self.emit_status_locked(update);
     }
 
@@ -602,7 +607,10 @@ impl PilotService {
     /// Forward one host request (`kind`, `payload`) to the installed sink
     /// under `status_gate`.
     pub fn emit_host_request(&self, kind: &str, payload: &str) {
-        let _gate = self.status_gate.lock().unwrap_or_else(PoisonError::into_inner);
+        let _gate = self
+            .status_gate
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         self.emit_host_request_locked(kind, payload);
     }
 
@@ -1108,7 +1116,10 @@ impl PilotService {
     pub async fn begin_capture_for(&self, call: &PilotCall) -> Result<CaptureGuard<'_>, String> {
         call.ensure_live()?;
         {
-            let _gate = self.status_gate.lock().unwrap_or_else(PoisonError::into_inner);
+            let _gate = self
+                .status_gate
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
             if call.is_cancelled() || call.stop_epoch != self.stop_epoch() {
                 return Err(rish::NOT_SENT.to_owned());
             }
@@ -1138,7 +1149,10 @@ impl PilotService {
     pub(super) fn end_capture_if_epoch(&self, expected_stop_epoch: u64) {
         #[cfg(test)]
         self.run_pre_status_hook();
-        let _gate = self.status_gate.lock().unwrap_or_else(PoisonError::into_inner);
+        let _gate = self
+            .status_gate
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         if self.stop_epoch() == expected_stop_epoch {
             self.emit_host_request_locked("pilot_overlay_show", "");
         }
@@ -1314,12 +1328,7 @@ pub struct PilotCall {
 }
 
 impl PilotCall {
-    fn new(
-        service: Arc<PilotService>,
-        id: u64,
-        token: CancellationToken,
-        stop_epoch: u64,
-    ) -> Self {
+    fn new(service: Arc<PilotService>, id: u64, token: CancellationToken, stop_epoch: u64) -> Self {
         Self {
             service,
             id,
