@@ -1024,6 +1024,9 @@ fn check_ignored_additions(
     for change in changes {
         if matches!(change.pre, FileState::Absent) && matches!(change.post, FileState::File { .. })
         {
+            if change.path.starts_with(':') {
+                stdin_bytes.extend_from_slice(b":(literal)");
+            }
             stdin_bytes.extend_from_slice(change.path.as_bytes());
             stdin_bytes.push(0);
         }
