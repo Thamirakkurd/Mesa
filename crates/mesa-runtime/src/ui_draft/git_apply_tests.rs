@@ -11,8 +11,7 @@ use crate::ui_draft::workspace::{apply_draft_to_project, prepare_draft, AppliedC
 
 use super::{
     commit_applied_changes, commit_applied_changes_with_hook, commit_applied_changes_with_seams,
-    validate_change_set,
-    ApplyCommitOutcome,
+    validate_change_set, ApplyCommitOutcome,
 };
 
 fn direct_ctx(workspace: &Path) -> GitContext {
@@ -844,6 +843,18 @@ fn apply_notices_distinguish_verified_commit_id_from_all_skips_and_failures() {
         assert!(!msg.starts_with("Committed "), "misleading notice: {msg}");
         assert!(!msg.contains("0123456789abcdef"));
     }
+}
+
+fn init_repo(repo: &Path) -> GitContext {
+    fs::create_dir_all(repo).unwrap();
+    init_repo_with_identity(repo);
+    direct_ctx(repo)
+}
+
+fn git(repo: &Path, args: &[&str]) -> String {
+    String::from_utf8_lossy(&run_git_ok(repo, args))
+        .trim()
+        .to_owned()
 }
 
 #[test]
