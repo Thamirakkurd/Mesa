@@ -9,12 +9,14 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use sha2::{Digest, Sha256};
 
 use crate::git::checkpoint::{
     resolve_admin_dir, resolve_git_dir, temp_admin_path, GitContext, GitRunError, TempIndex,
 };
+use crate::git::ref_session::{RefSession, RefSessionError};
 
 use super::workspace::{AppliedChange, FileState};
 
@@ -48,6 +50,10 @@ pub enum ApplyCommitOutcome {
     StaleOrOverlapping { reason: String },
     /// `git` or a repository hook rejected/failed, or post-commit verification failed.
     GitFailure { reason: String },
+    /// The active Git installation cannot guarantee a publication that is bound to
+    /// the checkout that received Apply (for example it does not take the expected
+    /// reference locks). The commit is skipped; the applied files stay as they are.
+    PublicationUnsupported { reason: String },
 }
 
 impl ApplyCommitOutcome {
@@ -98,6 +104,13 @@ impl ApplyCommitOutcome {
                 format!("Git commit skipped (stale or overlapping user work): {reason}"),
             ),
             Self::GitFailure { reason } => (false, format!("Git commit failed: {reason}")),
+            Self::PublicationUnsupported { reason } => (
+                false,
+                format!(
+                    "Git commit skipped (cannot be published safely with this Git): {reason}. \
+                     The applied files are untouched; review and commit them manually"
+                ),
+            ),
         }
     }
 }
@@ -205,6 +218,21 @@ pub(crate) struct CommitSeams<B, R> {
     pub inject_reconcile_upsert_failure: bool,
 }
 
+/// Deterministic test seams inside the publication step. Production code uses
+/// `PublishSeams::default()`.
+#[derive(Default)]
+pub(crate) struct PublishSeams<'a> {
+    /// Runs after the last ordinary pre-publication check and before Git
+    /// acquires any reference lock.
+    pub before_locks: Option<Box<dyn FnOnce() + 'a>>,
+    /// Runs while the guarded transaction is prepared (Git holds the locks),
+    /// before the checkout is verified and `commit` is sent.
+    pub while_prepared: Option<Box<dyn FnOnce() + 'a>>,
+    /// Behave as if Git's `commit: ok` acknowledgement never arrived, so the
+    /// uncertain-outcome inspection runs.
+    pub lose_commit_ack: bool,
+}
+
 /// Capture the intended checkout identity. Any failure means no reliable
 /// snapshot exists, and the caller must skip automatic Git publication while
 /// keeping the separate file outcome.
@@ -306,6 +334,7 @@ pub(crate) fn commit_applied_changes_for_checkout(
             before_reconcile: || {},
             inject_reconcile_upsert_failure: false,
         },
+        PublishSeams::default(),
     )
 }
 
@@ -377,6 +406,44 @@ where
         changes,
         &snapshot,
         seams,
+        PublishSeams::default(),
+    )
+}
+
+/// Test helper: capture the checkout right now, then commit with seams inside
+/// the publication step.
+#[cfg(test)]
+pub(crate) fn commit_applied_changes_with_publish_seams(
+    ctx: &GitContext,
+    project_dir: &Path,
+    commit_message: &str,
+    changes: &[AppliedChange],
+    publish_seams: PublishSeams<'_>,
+) -> ApplyCommitOutcome {
+    if changes.is_empty() {
+        return ApplyCommitOutcome::NoOp {
+            reason: "no applied file changes to commit".to_owned(),
+        };
+    }
+    if let Err(reason) = validate_change_set(changes, commit_message) {
+        return ApplyCommitOutcome::InvalidChangeSet { reason };
+    }
+    let snapshot = match capture_checkout_snapshot(ctx, project_dir) {
+        Ok(snapshot) => snapshot,
+        Err(outcome) => return outcome,
+    };
+    commit_applied_changes_with_snapshot(
+        ctx,
+        project_dir,
+        commit_message,
+        changes,
+        &snapshot,
+        CommitSeams {
+            before_commit: || {},
+            before_reconcile: || {},
+            inject_reconcile_upsert_failure: false,
+        },
+        publish_seams,
     )
 }
 
@@ -389,6 +456,7 @@ pub(crate) fn commit_applied_changes_with_snapshot<F, R>(
     changes: &[AppliedChange],
     snapshot: &CheckoutSnapshot,
     seams: CommitSeams<F, R>,
+    mut publish_seams: PublishSeams<'_>,
 ) -> ApplyCommitOutcome
 where
     F: FnOnce(),
@@ -505,6 +573,7 @@ where
         &guest_temp_index,
         commit_message,
         &expected_tree,
+        &mut publish_seams,
     ) {
         Ok(sha) => sha,
         Err(outcome) => return outcome,
@@ -1493,11 +1562,11 @@ fn create_verified_candidate_and_publish(
     guest_temp_index: &str,
     commit_message: &str,
     expected_tree: &str,
+    seams: &mut PublishSeams<'_>,
 ) -> Result<String, ApplyCommitOutcome> {
     let ctx = run.ctx;
     let project_dir = run.project_dir;
     let pre_head = run.snapshot.head.as_deref();
-    let pre_branch_ref = run.snapshot.branch_ref.as_deref();
 
     // Repository hooks run against the temporary index before any commit
     // object exists or any reference moves.
@@ -1590,45 +1659,22 @@ fn create_verified_candidate_and_publish(
         });
     }
 
-    // Last check before the reference moves: still the intended checkout.
+    // Last ordinary check before Git takes the reference locks.
     run.revalidate("immediately before publication")?;
+    if let Some(before_locks) = seams.before_locks.take() {
+        before_locks();
+    }
 
-    let old_oid = pre_head.unwrap_or("0000000000000000000000000000000000000000");
     let subject = final_message
         .split(|b| *b == b'\n')
         .next()
         .map(|line| String::from_utf8_lossy(line).into_owned())
         .unwrap_or_default();
     let reflog = format!("commit: {subject}");
-    // Compare-and-swap on the exact old value. A named branch is updated by
-    // its own full ref, never through `HEAD`, so a switch to another branch
-    // can only make this fail, never advance the wrong branch.
-    let update_args: Vec<&str> = match pre_branch_ref {
-        Some(branch_ref) => vec![
-            "update-ref",
-            "-m",
-            &reflog,
-            branch_ref,
-            &candidate_oid,
-            old_oid,
-        ],
-        None => vec![
-            "update-ref",
-            "--no-deref",
-            "-m",
-            &reflog,
-            "HEAD",
-            &candidate_oid,
-            old_oid,
-        ],
-    };
-    ctx.run_with_options(project_dir, None, &update_args, None, true)
-        .map_err(|err| ApplyCommitOutcome::StaleOrOverlapping {
-            reason: format!("branch reference changed concurrently before publication: {err}"),
-        })?;
+    publish_under_reference_locks(run, &candidate_oid, &reflog, seams)?;
 
-    // Git offers no portable atomic "HEAD still names this branch" check, so
-    // confirm afterwards. Never reset a reference that moved: report instead.
+    // The locks were released by the commit; confirm the checkout still shows
+    // the published candidate. Never reset a reference that moved: report.
     if let Err(outcome) = verify_checkout(
         ctx,
         project_dir,
@@ -1645,6 +1691,233 @@ fn create_verified_candidate_and_publish(
     }
 
     Ok(candidate_oid)
+}
+
+/// Longest wait for Git to take the reference locks and acknowledge `prepare`.
+const PREPARE_ACK_TIMEOUT: Duration = Duration::from_secs(15);
+/// Longest wait for Git's `commit: ok` acknowledgement.
+const COMMIT_ACK_TIMEOUT: Duration = Duration::from_secs(15);
+/// Longest wait for Git to exit after an `abort` request.
+const ABORT_EXIT_WAIT: Duration = Duration::from_secs(5);
+/// Longest wait for Git to exit after `commit`.
+const COMMIT_EXIT_WAIT: Duration = Duration::from_secs(10);
+
+fn is_hex_oid(value: &str) -> bool {
+    matches!(value.len(), 40 | 64) && value.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// A lock file Git must hold while the guarded transaction is prepared.
+struct RequiredLock {
+    label: &'static str,
+    path: PathBuf,
+}
+
+/// The lock files that prove Git pinned the checkout: the per-worktree
+/// `HEAD.lock`, plus the full branch ref's lock (in the common directory) for a
+/// named branch.
+fn required_reference_locks(
+    ctx: &GitContext,
+    project_dir: &Path,
+    snapshot: &CheckoutSnapshot,
+) -> Result<Vec<RequiredLock>, ApplyCommitOutcome> {
+    let mut locks = vec![RequiredLock {
+        label: "HEAD",
+        path: snapshot.git_dir.join("HEAD.lock"),
+    }];
+    if let Some(branch_ref) = &snapshot.branch_ref {
+        let plausible = branch_ref.starts_with("refs/")
+            && !branch_ref.chars().any(char::is_control)
+            && branch_ref
+                .split('/')
+                .all(|segment| !segment.is_empty() && segment != "." && segment != "..");
+        if !plausible {
+            return Err(ApplyCommitOutcome::PublicationUnsupported {
+                reason: format!("unexpected branch reference name '{branch_ref}'"),
+            });
+        }
+        let raw = ctx
+            .run_with_options(
+                project_dir,
+                None,
+                &["rev-parse", "--git-common-dir"],
+                None,
+                true,
+            )
+            .map_err(map_git_err)?;
+        let common_dir = match resolve_admin_dir(
+            ctx.workspace(),
+            project_dir,
+            &raw,
+            ctx.maps_guest_paths(),
+        ) {
+            Ok(dir) => dir,
+            Err(detail) => {
+                return Err(ApplyCommitOutcome::PublicationUnsupported {
+                    reason: format!("cannot locate the reference directory: {detail}"),
+                });
+            }
+        };
+        locks.push(RequiredLock {
+            label: "branch",
+            path: common_dir.join(format!("{branch_ref}.lock")),
+        });
+    }
+    Ok(locks)
+}
+
+/// While the transaction is prepared every required lock file must exist. A
+/// Git that does not take them (another reference backend, an unexpected
+/// version) cannot pin the checkout, so publication is skipped.
+fn ensure_locks_held(locks: &[RequiredLock]) -> Result<(), ApplyCommitOutcome> {
+    for lock in locks {
+        let label = lock.label;
+        let path = lock.path.display();
+        match fs::symlink_metadata(&lock.path) {
+            Ok(_) => {}
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                return Err(ApplyCommitOutcome::PublicationUnsupported {
+                    reason: format!(
+                        "Git did not take the {label} reference lock ('{path}'), so the checkout cannot be pinned during publication"
+                    ),
+                });
+            }
+            Err(err) => {
+                return Err(ApplyCommitOutcome::PublicationUnsupported {
+                    reason: format!("cannot inspect the {label} reference lock: {err}"),
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Abort the prepared transaction (Git releases the locks it created; a lock
+/// that belongs to someone else is never touched) and return `outcome`.
+fn abort_publication(tx: &mut RefSession, outcome: ApplyCommitOutcome) -> ApplyCommitOutcome {
+    if tx.abort(ABORT_EXIT_WAIT) {
+        return outcome;
+    }
+    let (_, detail) = outcome.to_notice();
+    ApplyCommitOutcome::GitFailure {
+        reason: format!(
+            "{detail}; Git did not exit after the abort request, so a reference lock it created may remain (Mesa never removes locks it cannot prove it owns). Look for `*.lock` files in the repository before running Git commands"
+        ),
+    }
+}
+
+/// Move `HEAD` (and the branch it names) to `candidate_oid` in one guarded
+/// `git update-ref --stdin` transaction.
+///
+/// `HEAD` is updated *through* `HEAD` (symbolic: dereferenced to the branch;
+/// detached: `option no-deref`), so Git takes `HEAD.lock` (per worktree) as well
+/// as the branch's lock, and holds them from `prepare` until `commit`. Nothing
+/// can switch the checkout in that window, because switching needs `HEAD.lock`.
+/// The checkout is verified while the locks are held and only then is `commit`
+/// sent, so an equal-ID branch switch can never be mistaken for the original
+/// checkout. A mismatch aborts the transaction; the user's checkout is never
+/// reset or switched back.
+fn publish_under_reference_locks(
+    run: &CommitRun<'_>,
+    candidate_oid: &str,
+    reflog: &str,
+    seams: &mut PublishSeams<'_>,
+) -> Result<(), ApplyCommitOutcome> {
+    let ctx = run.ctx;
+    let project_dir = run.project_dir;
+    let snapshot = run.snapshot;
+    let old_oid = match snapshot.head.as_deref() {
+        Some(head) => head.to_owned(),
+        None => "0".repeat(candidate_oid.len()),
+    };
+    if !is_hex_oid(candidate_oid) || !is_hex_oid(&old_oid) {
+        return Err(ApplyCommitOutcome::GitFailure {
+            reason: "refusing to publish: unexpected object id format".to_owned(),
+        });
+    }
+    let locks = required_reference_locks(ctx, project_dir, snapshot)?;
+
+    let child = ctx
+        .spawn_update_ref_stdin(project_dir, reflog)
+        .map_err(map_git_err)?;
+    let mut session = RefSession::new(child);
+
+    // `start` makes Git abort if its input ends without an explicit `commit`.
+    let mut request = String::from("start\n");
+    if snapshot.branch_ref.is_none() {
+        request.push_str("option no-deref\n");
+    }
+    let update = format!("update HEAD {candidate_oid} {old_oid}\n");
+    request.push_str(&update);
+    request.push_str("prepare\n");
+    if let Err(err) = session
+        .send(&request)
+        .and_then(|()| session.expect("prepare: ok", PREPARE_ACK_TIMEOUT))
+    {
+        let reason = format!("reference update refused or changed concurrently: {err}");
+        let outcome = ApplyCommitOutcome::StaleOrOverlapping { reason };
+        return Err(abort_publication(&mut session, outcome));
+    }
+
+    // Git now holds the reference locks. Nothing below may move the checkout.
+    if let Some(while_prepared) = seams.while_prepared.take() {
+        while_prepared();
+    }
+    let pinned = verify_checkout(
+        ctx,
+        project_dir,
+        snapshot,
+        snapshot.head.as_deref(),
+        "while the reference locks were held",
+    )
+    .and_then(|()| ensure_locks_held(&locks));
+    if let Err(outcome) = pinned {
+        return Err(abort_publication(&mut session, outcome));
+    }
+
+    let acknowledged = match session.send_commit() {
+        Ok(()) if seams.lose_commit_ack => Err(RefSessionError::TimedOut),
+        Ok(()) => session.expect("commit: ok", COMMIT_ACK_TIMEOUT),
+        Err(err) => Err(err),
+    };
+    let exited = session.close(COMMIT_EXIT_WAIT);
+    match acknowledged {
+        Ok(()) => Ok(()),
+        Err(err) => inspect_unconfirmed_publication(run, candidate_oid, &err, exited),
+    }
+}
+
+/// `commit` was requested but Git's acknowledgement is missing: look at the
+/// refs instead of guessing. If the checkout names the candidate, publication
+/// happened; otherwise report the candidate and leave everything as it is.
+fn inspect_unconfirmed_publication(
+    run: &CommitRun<'_>,
+    candidate_oid: &str,
+    err: &RefSessionError,
+    exited: bool,
+) -> Result<(), ApplyCommitOutcome> {
+    let (ctx, project_dir, snapshot) = (run.ctx, run.project_dir, run.snapshot);
+    let stage = "after the commit request";
+    let published = verify_checkout(ctx, project_dir, snapshot, Some(candidate_oid), stage);
+    if published.is_ok() {
+        return Ok(());
+    }
+    let unchanged =
+        verify_checkout(ctx, project_dir, snapshot, snapshot.head.as_deref(), stage).is_ok();
+    let state = if unchanged {
+        "the checkout still shows its original commit"
+    } else {
+        "the checkout state could not be confirmed"
+    };
+    let pending = if exited {
+        ""
+    } else {
+        " Git did not exit and may still complete the update."
+    };
+    Err(ApplyCommitOutcome::GitFailure {
+        reason: format!(
+            "publication of commit {candidate_oid} was not confirmed ({err}); {state}.{pending} Nothing was reset and the real index was not touched. Inspect `git log` and `git status`"
+        ),
+    })
 }
 
 struct IndexLockGuard {

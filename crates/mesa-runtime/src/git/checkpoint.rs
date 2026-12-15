@@ -270,6 +270,32 @@ impl GitContext {
         decode_git_result(label, &stdout, &stderr)
     }
 
+    /// Spawn `git update-ref -m <reflog> --stdin` with piped stdin, stdout and
+    /// stderr so the caller can drive a live transaction (`start`, `prepare`,
+    /// `commit`/`abort`) with a two-way handshake. The caller owns the child and
+    /// must wrap it in [`super::ref_session::RefSession`], which bounds every wait
+    /// and cleans the child up on every exit path.
+    pub(crate) fn spawn_update_ref_stdin(
+        &self,
+        repo_dir: &Path,
+        reflog: &str,
+    ) -> Result<std::process::Child, GitRunError> {
+        crate::shell::launch::prepare_launch(&self.launcher)
+            .map_err(GitRunError::LauncherUnavailable)?;
+        let guest = self.guest_path(repo_dir);
+        let script = git_script(&guest, &["update-ref", "-m", reflog, "--stdin"], None);
+        let mut command = self
+            .build_git_command(&script, None, true)
+            .map_err(GitRunError::LauncherUnavailable)?;
+        command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        command
+            .spawn()
+            .map_err(|err| GitRunError::LauncherUnavailable(err.to_string()))
+    }
+
     /// Stream `git cat-file blob <oid>` without holding the blob in memory
     /// and return its exact byte length and SHA-256 digest.
     pub(crate) fn read_blob_sha256(

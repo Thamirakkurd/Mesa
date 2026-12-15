@@ -861,8 +861,8 @@ user button action; adding a repo never starts it.
   unmerged index entries, runs `git hook run --ignore-missing pre-commit`
   against the temporary index, verifies the exact expected tree (`write-tree`),
   parent list (`commit-tree` + `rev-list --parents`), and branch identity
-  before atomically publishing via `git update-ref` compare-and-swap,
-  reconciles only the applied entries into the real index under `index.lock`
+  before publishing through one guarded `git update-ref --stdin` transaction
+  (Task 02.3, below), reconciles only the applied entries into the real index under `index.lock`
   with atomic rename (leaving unrelated staged, unstaged, and untracked work
   untouched), and reports typed Git outcomes separately from file application. `Discard` deletes the draft
   directory.
@@ -876,12 +876,38 @@ user button action; adding a repo never starts it.
     separate file outcome stands. The baseline is never re-read after the
     `GuestJobs` wait.
   - The snapshot is revalidated after the queue, immediately before hooks and
-    publication, after all hooks, immediately before `update-ref`, and again
-    under `index.lock` before the real index is read. A named branch is moved by
-    its full ref with a compare-and-swap (never through `HEAD`); a post-update
-    check reports (never resets) a checkout that changed mid-publication.
-    Git has no portable atomic "`HEAD` still names this branch" check, so that
-    final window is narrowed rather than eliminated.
+    publication, after all hooks, immediately before publication, while Git
+    holds the reference locks, and again under `index.lock` before the real
+    index is read. A checkout that changed is reported, never reset or switched
+    back.
+  - **Publication is conditional on the checkout identity under Git's reference
+    locks (Task 02.3).** Checking the branch and `HEAD` in separate commands and
+    then running `update-ref` leaves a window (a detached `HEAD` switched to an
+    equal-ID branch would be re-detached by `update-ref --no-deref HEAD <new>
+    <old>`, because the old-ID check compares only the resolved commit).
+    `git/ref_session.rs` therefore keeps one live `git update-ref --stdin`
+    child: `start`, `update HEAD <candidate> <old>` (symbolic `HEAD`:
+    dereferenced to the branch; detached: `option no-deref`) and `prepare`,
+    then waits (bounded) for `prepare: ok`. Updating *through* `HEAD` makes Git
+    take the per-worktree `HEAD.lock` and the branch's lock and hold them until
+    `commit`/`abort`; switching a checkout needs `HEAD.lock`, so nothing can
+    switch it in that window. While the locks are held Mesa verifies the Git
+    directory, symbolic branch (or detached state) and `HEAD`, and that
+    `HEAD.lock` (plus `<common dir>/<branch ref>.lock`) really exist. Only then
+    is `commit` sent. A mismatch sends `abort` (Git releases only the locks it
+    created; a competing lock is never removed) and nothing moves. A Git that
+    does not take those locks (another reference backend, an unexpected
+    version) yields `PublicationUnsupported`: the automatic commit is skipped
+    with a clear notice, the applied files stay available for manual review and
+    the unsafe path is never retried. `start` guarantees that Git aborts when
+    its input ends without `commit`; the session sends `abort`, closes stdin,
+    waits briefly and only then kills the child. If `commit` was requested but
+    not acknowledged, the refs are inspected: a checkout naming the candidate
+    counts as published, anything else is reported with the candidate ID and
+    left untouched. `post-commit` runs exactly once after a verified
+    publication and never after a refusal. The Linux unit tests cover the Git
+    behaviour; Android PRoot behaviour of the live session needs a device
+    check.
   - Administrative paths printed by Git inside PRoot are guest paths:
     `checkpoint::resolve_admin_dir` translates them through the `/workspace`
     bind (rejecting `..` and paths outside it), requires an existing directory

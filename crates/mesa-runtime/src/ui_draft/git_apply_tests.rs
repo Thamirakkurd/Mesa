@@ -11,7 +11,8 @@ use crate::ui_draft::workspace::{apply_draft_to_project, prepare_draft, AppliedC
 
 use super::{
     active_operation_marker, commit_applied_changes, commit_applied_changes_with_hook,
-    commit_applied_changes_with_seams, validate_change_set, ApplyCommitOutcome, CommitSeams,
+    commit_applied_changes_with_publish_seams, commit_applied_changes_with_seams,
+    validate_change_set, ApplyCommitOutcome, CommitSeams, PublishSeams,
 };
 
 fn direct_ctx(workspace: &Path) -> GitContext {
@@ -837,6 +838,9 @@ fn apply_notices_distinguish_verified_commit_id_from_all_skips_and_failures() {
         },
         ApplyCommitOutcome::GitFailure {
             reason: "hook failed".to_owned(),
+        },
+        ApplyCommitOutcome::PublicationUnsupported {
+            reason: "no reference locks".to_owned(),
         },
     ];
     for other in others {
@@ -1669,4 +1673,362 @@ fn reconcile_preserves_concurrent_staging_of_newer_bytes_and_partial_edits() {
     staged.sort();
     assert_eq!(staged, vec!["partial.txt", "target.txt"]);
     assert!(!repo.join(".git/index.lock").exists());
+}
+
+// ---------------------------------------------------------------------------
+// Task 02.3: publication is conditional on the checkout identity under Git's
+// reference locks.
+// ---------------------------------------------------------------------------
+
+fn try_git(repo: &Path, args: &[&str]) -> std::process::Output {
+    Command::new("git")
+        .current_dir(repo)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .args(args)
+        .output()
+        .expect("spawn git")
+}
+
+/// `git symbolic-ref -q HEAD`: the branch `HEAD` names, `None` when detached.
+fn head_symref(repo: &Path) -> Option<String> {
+    let out = try_git(repo, &["symbolic-ref", "-q", "HEAD"]);
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
+}
+
+fn install_post_commit_counter(repo: &Path) {
+    install_hook(
+        &repo.join(".git/hooks"),
+        "post-commit",
+        "echo run >> \"$(git rev-parse --git-dir)/post-commit-count\"",
+    );
+}
+
+fn post_commit_count(repo: &Path) -> usize {
+    fs::read_to_string(repo.join(".git/post-commit-count"))
+        .map(|text| text.lines().count())
+        .unwrap_or(0)
+}
+
+fn assert_no_ref_locks(repo: &Path) {
+    for name in ["HEAD", "refs/heads/main", "refs/heads/other"] {
+        let path = repo.join(".git").join(format!("{name}.lock"));
+        assert!(!path.exists(), "leftover Mesa lock for {name}");
+    }
+}
+
+/// Like `repo_with_pending_target`, plus a partially staged unrelated file:
+/// the index holds `p1-staged` while the worktree holds `p2-worktree` too.
+fn repo_with_partial_work(repo: &Path) -> (GitContext, String) {
+    let ctx = init_repo(repo);
+    fs::write(repo.join("target.txt"), "v1\n").unwrap();
+    fs::write(repo.join("unrelated.txt"), "u0\n").unwrap();
+    fs::write(repo.join("partial.txt"), "p1\np2\n").unwrap();
+    git(repo, &["add", "target.txt", "unrelated.txt", "partial.txt"]);
+    git(repo, &["commit", "-m", "init"]);
+    let head = git(repo, &["rev-parse", "HEAD"]);
+    fs::write(repo.join("unrelated.txt"), "u1-staged\n").unwrap();
+    git(repo, &["add", "unrelated.txt"]);
+    fs::write(repo.join("partial.txt"), "p1-staged\np2\n").unwrap();
+    git(repo, &["add", "partial.txt"]);
+    fs::write(repo.join("partial.txt"), "p1-staged\np2-worktree\n").unwrap();
+    fs::write(repo.join("target.txt"), "v2\n").unwrap();
+    (ctx, head)
+}
+
+/// Exact staged and worktree bytes of everything except the committed target.
+fn assert_unrelated_work_preserved(repo: &Path) {
+    assert_eq!(
+        run_git_ok(repo, &["show", ":unrelated.txt"]),
+        b"u1-staged\n"
+    );
+    assert_eq!(
+        run_git_ok(repo, &["show", ":partial.txt"]),
+        b"p1-staged\np2\n"
+    );
+    assert_eq!(
+        fs::read(repo.join("unrelated.txt")).unwrap(),
+        b"u1-staged\n"
+    );
+    assert_eq!(
+        fs::read(repo.join("partial.txt")).unwrap(),
+        b"p1-staged\np2-worktree\n"
+    );
+    assert_eq!(fs::read(repo.join("target.txt")).unwrap(), b"v2\n");
+}
+
+/// A refusal leaves the real index exactly as the user had it.
+fn assert_refusal_leaves_index_alone(repo: &Path) {
+    assert_eq!(run_git_ok(repo, &["show", ":target.txt"]), b"v1\n");
+    assert_eq!(staged_paths(repo), vec!["partial.txt", "unrelated.txt"]);
+    assert_unrelated_work_preserved(repo);
+}
+
+#[test]
+fn publication_refuses_detached_head_switched_to_an_equal_id_branch_before_locks() {
+    let dir = tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    let (ctx, head) = repo_with_partial_work(&repo);
+    git(&repo, &["branch", "other"]);
+    git(&repo, &["checkout", "--detach"]);
+    install_post_commit_counter(&repo);
+    assert_eq!(head_symref(&repo), None);
+
+    let outcome = commit_applied_changes_with_publish_seams(
+        &ctx,
+        &repo,
+        "UI draft: detached race",
+        &target_change(),
+        PublishSeams {
+            before_locks: Some(Box::new(|| {
+                git(&repo, &["checkout", "other"]);
+            })),
+            ..PublishSeams::default()
+        },
+    );
+    let reason = refusal_reason(outcome);
+    assert!(reason.contains("branch"), "{reason}");
+
+    // Checking only the branch tips would miss the bug: HEAD must still name
+    // the branch the user selected, not be detached again.
+    assert_eq!(head_symref(&repo).as_deref(), Some("refs/heads/other"));
+    assert_eq!(git(&repo, &["rev-parse", "main"]), head);
+    assert_eq!(git(&repo, &["rev-parse", "other"]), head);
+    assert_eq!(git(&repo, &["rev-parse", "HEAD"]), head);
+    assert_eq!(post_commit_count(&repo), 0);
+    assert_no_ref_locks(&repo);
+    assert_refusal_leaves_index_alone(&repo);
+}
+
+#[test]
+fn publication_refuses_named_branch_switched_to_an_equal_id_branch_before_locks() {
+    let dir = tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    let (ctx, head) = repo_with_partial_work(&repo);
+    git(&repo, &["branch", "other"]);
+    install_post_commit_counter(&repo);
+    assert_eq!(head_symref(&repo).as_deref(), Some("refs/heads/main"));
+
+    let outcome = commit_applied_changes_with_publish_seams(
+        &ctx,
+        &repo,
+        "UI draft: branch race",
+        &target_change(),
+        PublishSeams {
+            before_locks: Some(Box::new(|| {
+                git(&repo, &["checkout", "other"]);
+            })),
+            ..PublishSeams::default()
+        },
+    );
+    let reason = refusal_reason(outcome);
+    assert!(reason.contains("branch"), "{reason}");
+
+    assert_eq!(head_symref(&repo).as_deref(), Some("refs/heads/other"));
+    assert_eq!(git(&repo, &["rev-parse", "main"]), head);
+    assert_eq!(git(&repo, &["rev-parse", "other"]), head);
+    assert_eq!(post_commit_count(&repo), 0);
+    assert_no_ref_locks(&repo);
+    assert_refusal_leaves_index_alone(&repo);
+}
+
+#[test]
+fn publication_refuses_unborn_branch_retargeted_before_locks() {
+    let dir = tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    let ctx = init_repo(&repo);
+    fs::write(repo.join("new.txt"), "n\n").unwrap();
+    let changes = vec![AppliedChange {
+        path: "new.txt".to_owned(),
+        pre: FileState::Absent,
+        post: FileState::from_bytes(b"n\n", false),
+    }];
+    install_post_commit_counter(&repo);
+
+    let outcome = commit_applied_changes_with_publish_seams(
+        &ctx,
+        &repo,
+        "UI draft: unborn race",
+        &changes,
+        PublishSeams {
+            before_locks: Some(Box::new(|| {
+                git(&repo, &["symbolic-ref", "HEAD", "refs/heads/other"]);
+            })),
+            ..PublishSeams::default()
+        },
+    );
+    let reason = refusal_reason(outcome);
+    assert!(reason.contains("branch"), "{reason}");
+    assert_eq!(head_symref(&repo).as_deref(), Some("refs/heads/other"));
+    for branch in ["refs/heads/main", "refs/heads/other"] {
+        assert!(!try_git(&repo, &["rev-parse", "--verify", "-q", branch])
+            .status
+            .success());
+    }
+    assert_eq!(post_commit_count(&repo), 0);
+    assert_no_ref_locks(&repo);
+    assert_eq!(fs::read(repo.join("new.txt")).unwrap(), b"n\n");
+    assert!(staged_paths(&repo).is_empty());
+}
+
+#[test]
+fn prepared_transaction_blocks_a_switch_and_named_branch_still_commits_once() {
+    let dir = tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    let (ctx, head) = repo_with_partial_work(&repo);
+    git(&repo, &["branch", "other"]);
+    install_post_commit_counter(&repo);
+
+    let outcome = commit_applied_changes_with_publish_seams(
+        &ctx,
+        &repo,
+        "UI draft: prepared named",
+        &target_change(),
+        PublishSeams {
+            while_prepared: Some(Box::new(|| {
+                // Git holds the checkout and the branch while the transaction
+                // is prepared, so selecting another branch cannot succeed.
+                assert!(repo.join(".git/HEAD.lock").exists());
+                assert!(repo.join(".git/refs/heads/main.lock").exists());
+                let switched = try_git(&repo, &["symbolic-ref", "HEAD", "refs/heads/other"]);
+                assert!(!switched.status.success(), "switch must be blocked");
+            })),
+            ..PublishSeams::default()
+        },
+    );
+    let ApplyCommitOutcome::Committed {
+        commit_id,
+        index_incomplete,
+        ..
+    } = outcome
+    else {
+        panic!("expected Committed, got {outcome:?}");
+    };
+    assert!(!index_incomplete);
+    assert_eq!(head_symref(&repo).as_deref(), Some("refs/heads/main"));
+    assert_eq!(git(&repo, &["rev-parse", "main"]), commit_id);
+    assert_eq!(git(&repo, &["rev-parse", "other"]), head);
+    assert_eq!(git(&repo, &["rev-parse", &format!("{commit_id}^")]), head);
+    assert_eq!(
+        committed_paths(&repo, &head, &commit_id),
+        vec!["target.txt"]
+    );
+    assert_eq!(post_commit_count(&repo), 1);
+    assert_no_ref_locks(&repo);
+    assert_eq!(run_git_ok(&repo, &["show", ":target.txt"]), b"v2\n");
+    assert_eq!(staged_paths(&repo), vec!["partial.txt", "unrelated.txt"]);
+    assert_unrelated_work_preserved(&repo);
+}
+
+#[test]
+fn prepared_transaction_blocks_a_switch_and_detached_head_still_commits_once() {
+    let dir = tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    let (ctx, head) = repo_with_partial_work(&repo);
+    git(&repo, &["branch", "other"]);
+    git(&repo, &["checkout", "--detach"]);
+    install_post_commit_counter(&repo);
+
+    let outcome = commit_applied_changes_with_publish_seams(
+        &ctx,
+        &repo,
+        "UI draft: prepared detached",
+        &target_change(),
+        PublishSeams {
+            while_prepared: Some(Box::new(|| {
+                assert!(repo.join(".git/HEAD.lock").exists());
+                let switched = try_git(&repo, &["symbolic-ref", "HEAD", "refs/heads/other"]);
+                assert!(!switched.status.success(), "switch must be blocked");
+            })),
+            ..PublishSeams::default()
+        },
+    );
+    let ApplyCommitOutcome::Committed {
+        commit_id,
+        index_incomplete,
+        ..
+    } = outcome
+    else {
+        panic!("expected Committed, got {outcome:?}");
+    };
+    assert!(!index_incomplete);
+    assert_eq!(head_symref(&repo), None);
+    assert_eq!(git(&repo, &["rev-parse", "HEAD"]), commit_id);
+    assert_eq!(git(&repo, &["rev-parse", &format!("{commit_id}^")]), head);
+    assert_eq!(git(&repo, &["rev-parse", "main"]), head);
+    assert_eq!(git(&repo, &["rev-parse", "other"]), head);
+    assert_eq!(post_commit_count(&repo), 1);
+    assert_no_ref_locks(&repo);
+    assert_eq!(staged_paths(&repo), vec!["partial.txt", "unrelated.txt"]);
+    assert_unrelated_work_preserved(&repo);
+}
+
+#[test]
+fn competing_reference_locks_are_preserved_and_mesa_locks_are_released() {
+    for foreign in ["refs/heads/main.lock", "HEAD.lock"] {
+        let dir = tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        let (ctx, head) = repo_with_partial_work(&repo);
+        install_post_commit_counter(&repo);
+        let foreign_path = repo.join(".git").join(foreign);
+        fs::write(&foreign_path, "held by someone else\n").unwrap();
+
+        let outcome = commit_applied_changes_with_publish_seams(
+            &ctx,
+            &repo,
+            "UI draft: contended",
+            &target_change(),
+            PublishSeams::default(),
+        );
+        let reason = refusal_reason(outcome);
+        assert!(!reason.is_empty());
+
+        // The competing lock is exactly as it was; no lock of Mesa's remains.
+        assert_eq!(
+            fs::read_to_string(&foreign_path).unwrap(),
+            "held by someone else\n",
+            "{foreign}"
+        );
+        for lock in ["HEAD.lock", "refs/heads/main.lock"] {
+            if lock != foreign {
+                assert!(!repo.join(".git").join(lock).exists(), "{lock}");
+            }
+        }
+        assert_eq!(git(&repo, &["rev-parse", "main"]), head);
+        assert_eq!(post_commit_count(&repo), 0);
+        assert_refusal_leaves_index_alone(&repo);
+    }
+}
+
+#[test]
+fn unconfirmed_commit_is_inspected_and_reported_as_published_exactly_once() {
+    let dir = tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    let (ctx, head) = repo_with_partial_work(&repo);
+    install_post_commit_counter(&repo);
+
+    let outcome = commit_applied_changes_with_publish_seams(
+        &ctx,
+        &repo,
+        "UI draft: lost ack",
+        &target_change(),
+        PublishSeams {
+            lose_commit_ack: true,
+            ..PublishSeams::default()
+        },
+    );
+    let ApplyCommitOutcome::Committed {
+        commit_id,
+        index_incomplete,
+        ..
+    } = outcome
+    else {
+        panic!("expected Committed, got {outcome:?}");
+    };
+    assert!(!index_incomplete);
+    assert_eq!(git(&repo, &["rev-parse", "main"]), commit_id);
+    assert_eq!(git(&repo, &["rev-parse", &format!("{commit_id}^")]), head);
+    assert_eq!(post_commit_count(&repo), 1);
+    assert_no_ref_locks(&repo);
 }
