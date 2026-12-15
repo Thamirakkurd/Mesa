@@ -9,6 +9,7 @@ use std::sync::{mpsc as std_mpsc, Arc};
 
 use mesa_proto::decode_daemon_frame;
 use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
 
 use super::*;
 use crate::shared::Shared;
@@ -319,10 +320,16 @@ async fn first_answers_route_by_the_normalised_decision() {
         (r#"{"pass":true,"issues":[""]}"#, Route::Retry),
         (r#"{"pass":true,"verdict":"fail"}"#, Route::Retry),
         (r#"{"pass":true} {"pass":false,"issues":["#, Route::Retry),
-        (r#"Verdict: FAIL — data loss. Example: {"pass":true}"#, Route::Retry),
+        (
+            r#"Verdict: FAIL — data loss. Example: {"pass":true}"#,
+            Route::Retry,
+        ),
         ("PASS only if the data loss is fixed.", Route::Retry),
         (r#"{"pass":false,"issues":["N/A"]}"#, Route::Retry),
-        (r#"{"pass":false,"issues":["No final summary was written."]}"#, Route::Retry),
+        (
+            r#"{"pass":false,"issues":["No final summary was written."]}"#,
+            Route::Retry,
+        ),
         ("The change looks reasonable.", Route::Retry),
         (FLAGGED_PASS, Route::Fix),
         (r#"{"pass":false,"issues":["real problem"]}"#, Route::Fix),
@@ -778,7 +785,7 @@ async fn api_and_cli_tasks_stamp_their_bound_generation_id_on_every_event() {
         generation_id: 42,
         request: GenerationRequest {
             provider_id: "anthropic".to_owned(),
-            base_url: String::new(),
+            base_url: "https://api.anthropic.com".to_owned(),
             api_key: "test".to_owned(),
             model: "claude-test".to_owned(),
             thinking: ThinkingLevel::Off,

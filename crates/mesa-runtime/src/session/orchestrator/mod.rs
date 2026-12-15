@@ -9,7 +9,6 @@ use mesa_proto::{
     ProjectSummary, ReviewOutcome, SectionStatus, SectionSummary, SectionedRunStatus,
     SectionedRunSummary, ThinkingLevel,
 };
-use tokio_util::sync::CancellationToken;
 
 use super::harness_gen_ops::selected_harness_model;
 use super::Session;

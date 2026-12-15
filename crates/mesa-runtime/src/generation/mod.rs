@@ -677,22 +677,15 @@ async fn stream_turn(
                 Ok(response) => response,
                 Err(failure) => return Err(RetryOutcome::from(Failure::Http(failure))),
             };
-            pump_turn(
-                sink,
-                adapter,
-                response,
-                token,
-                text_prefix,
-                thinking_prefix,
-            )
-            .await
-            .map_err(|err| match err {
-                PumpTurnError::Failure(failure) => RetryOutcome::Fatal(failure),
-                PumpTurnError::Transient(message) => RetryOutcome::Transient(message),
-                PumpTurnError::MidStreamDrop { partial, message } => {
-                    RetryOutcome::MidStreamDrop { partial, message }
-                }
-            })
+            pump_turn(sink, adapter, response, token, text_prefix, thinking_prefix)
+                .await
+                .map_err(|err| match err {
+                    PumpTurnError::Failure(failure) => RetryOutcome::Fatal(failure),
+                    PumpTurnError::Transient(message) => RetryOutcome::Transient(message),
+                    PumpTurnError::MidStreamDrop { partial, message } => {
+                        RetryOutcome::MidStreamDrop { partial, message }
+                    }
+                })
         }
     })
     .await
