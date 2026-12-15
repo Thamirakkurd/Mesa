@@ -3,6 +3,7 @@
 //! and Kotlin real-render Gradle/pilot runner.
 
 pub mod dioxus;
+pub mod git_apply;
 pub mod gradle;
 pub mod host;
 pub mod page;

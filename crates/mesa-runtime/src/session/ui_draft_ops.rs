@@ -13,6 +13,7 @@ use mesa_proto::{
 use tokio::sync::{mpsc, oneshot};
 
 use crate::conv_writer::ConvCmd;
+use crate::ui_draft::git_apply::ApplyCommitOutcome;
 use crate::ui_draft::host::DraftHostHandle;
 use crate::ui_draft::runner::{
     detect_draft_package, spawn_apply_git_commit, spawn_dioxus_serve, spawn_kotlin_real_render,
@@ -913,7 +914,7 @@ impl Session {
     }
 
     async fn apply_ui_draft(&mut self, project_id: &str, message: &str) {
-        let Some((project_root, project_dir)) = self.resolve_project_dir(project_id).await else {
+        let Some((_, project_dir)) = self.resolve_project_dir(project_id).await else {
             self.emit_notice("ui_draft", false, "Project not found.")
                 .await;
             return;
@@ -928,8 +929,9 @@ impl Session {
             .await;
             return;
         };
+        let apply_dir = project_dir.clone();
         let applied =
-            tokio::task::spawn_blocking(move || apply_draft_to_project(&draft_dir, &project_dir))
+            tokio::task::spawn_blocking(move || apply_draft_to_project(&draft_dir, &apply_dir))
                 .await
                 .map_err(|err| std::io::Error::other(err.to_string()))
                 .and_then(|result| result);
@@ -960,16 +962,23 @@ impl Session {
                     ),
                 )
                 .await;
-                if !report.applied_files.is_empty() {
+                if !report.applied_changes.is_empty() {
                     if let Some(launcher) = self.shared.launcher() {
                         spawn_apply_git_commit(
-                            format!("/workspace/{project_root}"),
+                            project_dir,
                             summary,
+                            report.applied_changes,
                             launcher,
                             self.shared.workspace_root(),
                             self.shared.guest_jobs(),
                             self.aux_tx.clone(),
                         );
+                    } else {
+                        let (ok, text) = ApplyCommitOutcome::UnavailableLauncher {
+                            reason: "shell launcher is not configured".to_owned(),
+                        }
+                        .to_notice();
+                        self.emit_notice("ui_draft", ok, &text).await;
                     }
                 }
             }

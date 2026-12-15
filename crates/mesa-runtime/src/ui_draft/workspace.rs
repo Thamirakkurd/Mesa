@@ -10,6 +10,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use crate::files::safe_join;
 
@@ -54,11 +55,45 @@ pub struct ApplyFailure {
     pub error: String,
 }
 
+/// File state observed at the Apply execution boundary, distinguishing an
+/// absent path from an empty regular file without duplicating project bytes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FileState {
+    Absent,
+    File {
+        sha256: [u8; 32],
+        len: u64,
+        executable: bool,
+    },
+}
+
+impl FileState {
+    /// Build a [`FileState::File`] digest from raw bytes and its POSIX exec bit.
+    pub(crate) fn from_bytes(bytes: &[u8], executable: bool) -> Self {
+        Self::File {
+            sha256: Sha256::digest(bytes).into(),
+            len: bytes.len() as u64,
+            executable,
+        }
+    }
+}
+
+/// One confirmed file write, creation, or deletion collected at the Apply
+/// execution boundary.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppliedChange {
+    pub path: String,
+    pub pre: FileState,
+    pub post: FileState,
+}
+
 /// Result of applying a draft back to the user's real project.
 #[derive(Debug, Clone, Default)]
 pub struct ApplyReport {
     /// Files actually written to / removed from the project.
     pub applied_files: Vec<String>,
+    /// Confirmed changes (`pre -> post`) collected at the execution boundary.
+    pub applied_changes: Vec<AppliedChange>,
     /// Edits that collided with independent project changes (conflict markers
     /// or a `.ui-draft` sidecar were written instead of overwriting).
     pub conflict_files: Vec<String>,
@@ -284,6 +319,14 @@ pub fn revert_draft_revision(draft_dir: &Path, rev: u32) -> io::Result<()> {
     Ok(())
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PathKind {
+    Missing,
+    File { executable: bool },
+    Dir,
+    Symlink,
+}
+
 /// Filesystem operations Apply performs on the user's real project and on the
 /// draft/baseline scans. A seam so tests can inject deterministic I/O errors.
 trait ApplyFs {
@@ -291,6 +334,7 @@ trait ApplyFs {
     fn write(&self, path: &Path, bytes: &[u8]) -> io::Result<()>;
     fn remove_file(&self, path: &Path) -> io::Result<()>;
     fn create_dir_all(&self, path: &Path) -> io::Result<()>;
+    fn path_kind(&self, path: &Path) -> io::Result<PathKind>;
 }
 
 struct RealFs;
@@ -310,6 +354,31 @@ impl ApplyFs for RealFs {
 
     fn create_dir_all(&self, path: &Path) -> io::Result<()> {
         fs::create_dir_all(path)
+    }
+
+    fn path_kind(&self, path: &Path) -> io::Result<PathKind> {
+        match fs::symlink_metadata(path) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() {
+                    Ok(PathKind::Symlink)
+                } else if meta.is_dir() {
+                    Ok(PathKind::Dir)
+                } else if meta.is_file() {
+                    #[cfg(unix)]
+                    let executable = {
+                        use std::os::unix::fs::PermissionsExt;
+                        meta.permissions().mode() & 0o100 != 0
+                    };
+                    #[cfg(not(unix))]
+                    let executable = false;
+                    Ok(PathKind::File { executable })
+                } else {
+                    Ok(PathKind::Symlink)
+                }
+            }
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(PathKind::Missing),
+            Err(err) => Err(scan_error(path, &err)),
+        }
     }
 }
 
@@ -338,7 +407,64 @@ struct Step<'a> {
     real_file: PathBuf,
     /// Project bytes the decision was based on (`None` = file must be absent).
     expect: Option<Vec<u8>>,
+    /// POSIX executable bit observed during planning when `expect` is `Some`.
+    expect_exec: bool,
     kind: StepKind<'a>,
+}
+
+enum TargetCheck {
+    Ready { path: PathBuf, executable: bool },
+    Conflict,
+}
+
+fn inspect_project_target(
+    fs_ops: &dyn ApplyFs,
+    project_dir: &Path,
+    rel: &str,
+) -> io::Result<TargetCheck> {
+    if rel.is_empty() || rel.contains('\0') || rel.starts_with('/') || rel.starts_with('\\') {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("unsafe relative path '{rel}'"),
+        ));
+    }
+    let segments: Vec<&str> = rel.split('/').collect();
+    if segments
+        .iter()
+        .any(|seg| seg.is_empty() || *seg == "." || *seg == ".." || *seg == ".git")
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("unsafe relative path '{rel}'"),
+        ));
+    }
+    let mut cur = project_dir.to_path_buf();
+    for seg in &segments[..segments.len() - 1] {
+        cur.push(seg);
+        match fs_ops.path_kind(&cur)? {
+            PathKind::Missing => break,
+            PathKind::Dir => {}
+            PathKind::Symlink | PathKind::File { .. } => return Ok(TargetCheck::Conflict),
+        }
+    }
+    let candidate = project_dir.join(rel);
+    match fs_ops.path_kind(&candidate)? {
+        PathKind::Dir | PathKind::Symlink => Ok(TargetCheck::Conflict),
+        PathKind::Missing => {
+            let confined = safe_join(project_dir, rel).map_err(io::Error::other)?;
+            Ok(TargetCheck::Ready {
+                path: confined,
+                executable: false,
+            })
+        }
+        PathKind::File { executable } => {
+            let confined = safe_join(project_dir, rel).map_err(io::Error::other)?;
+            Ok(TargetCheck::Ready {
+                path: confined,
+                executable,
+            })
+        }
+    }
 }
 
 fn scan_error(path: &Path, err: &io::Error) -> io::Error {
@@ -454,7 +580,7 @@ fn apply_draft_with(
 
     // Phase 2: execute, re-verifying each project file right before touching it.
     for step in steps {
-        execute_step(fs_ops, step, &mut report);
+        execute_step(fs_ops, project_dir, step, &mut report);
     }
     Ok(report)
 }
@@ -468,16 +594,18 @@ fn plan_one_file<'a>(
     report: &mut ApplyReport,
     steps: &mut Vec<Step<'a>>,
 ) -> io::Result<()> {
-    let real_file = safe_join(project_dir, rel).map_err(io::Error::other)?;
-    if real_file.is_dir() {
-        // The project replaced this path with a directory: never touch it.
-        if curr.is_some() {
-            report.conflict_files.push(rel.to_owned());
-        } else {
-            report.delete_conflicts.push(rel.to_owned());
+    let (real_file, expect_exec) = match inspect_project_target(fs_ops, project_dir, rel)? {
+        TargetCheck::Ready { path, executable } => (path, executable),
+        TargetCheck::Conflict => {
+            // The project replaced this path (or an ancestor) with a directory or symlink.
+            if curr.is_some() {
+                report.conflict_files.push(rel.to_owned());
+            } else {
+                report.delete_conflicts.push(rel.to_owned());
+            }
+            return Ok(());
         }
-        return Ok(());
-    }
+    };
     let real_bytes = read_real(fs_ops, &real_file)?;
     let Some(curr_bytes) = curr else {
         // Draft deleted a file that existed at the baseline: remove it only
@@ -490,6 +618,7 @@ fn plan_one_file<'a>(
                 rel,
                 real_file,
                 expect: real_bytes,
+                expect_exec,
                 kind: StepKind::Delete,
             });
         } else {
@@ -524,6 +653,7 @@ fn plan_one_file<'a>(
         rel,
         real_file,
         expect: real_bytes,
+        expect_exec,
         kind,
     });
     Ok(())
@@ -556,13 +686,42 @@ fn fail(report: &mut ApplyReport, rel: &str, err: &io::Error) {
     });
 }
 
-fn execute_step(fs_ops: &dyn ApplyFs, step: Step<'_>, report: &mut ApplyReport) {
+fn execute_step(
+    fs_ops: &dyn ApplyFs,
+    project_dir: &Path,
+    step: Step<'_>,
+    report: &mut ApplyReport,
+) {
     let Step {
         rel,
         real_file,
         expect,
+        expect_exec,
         kind,
     } = step;
+    let pre_exec = match inspect_project_target(fs_ops, project_dir, rel) {
+        Ok(TargetCheck::Ready { executable, .. }) => {
+            if expect.is_some() && executable != expect_exec {
+                match kind {
+                    StepKind::Delete => report.delete_conflicts.push(rel.to_owned()),
+                    _ => report.conflict_files.push(rel.to_owned()),
+                }
+                return;
+            }
+            executable
+        }
+        Ok(TargetCheck::Conflict) => {
+            match kind {
+                StepKind::Delete => report.delete_conflicts.push(rel.to_owned()),
+                _ => report.conflict_files.push(rel.to_owned()),
+            }
+            return;
+        }
+        Err(err) => {
+            fail(report, rel, &err);
+            return;
+        }
+    };
     // Re-verify: the project file must still be what the plan decided on.
     match read_real(fs_ops, &real_file) {
         Ok(now) if now == expect => {}
@@ -578,6 +737,10 @@ fn execute_step(fs_ops: &dyn ApplyFs, step: Step<'_>, report: &mut ApplyReport) 
             return;
         }
     }
+    let pre = match &expect {
+        None => FileState::Absent,
+        Some(bytes) => FileState::from_bytes(bytes, pre_exec),
+    };
     let outcome = match kind {
         StepKind::Delete => fs_ops.remove_file(&real_file),
         StepKind::Write(bytes) => write_with_parents(fs_ops, &real_file, bytes),
@@ -596,7 +759,27 @@ fn execute_step(fs_ops: &dyn ApplyFs, step: Step<'_>, report: &mut ApplyReport) 
     };
     match (outcome, &kind) {
         (Ok(()), StepKind::Merge(_)) => report.conflict_files.push(rel.to_owned()),
-        (Ok(()), _) => report.applied_files.push(rel.to_owned()),
+        (Ok(()), StepKind::Delete) => {
+            report.applied_files.push(rel.to_owned());
+            report.applied_changes.push(AppliedChange {
+                path: rel.to_owned(),
+                pre,
+                post: FileState::Absent,
+            });
+        }
+        (Ok(()), StepKind::Write(bytes)) => {
+            let post_exec = match fs_ops.path_kind(&real_file) {
+                Ok(PathKind::File { executable }) => executable,
+                _ => pre_exec,
+            };
+            report.applied_files.push(rel.to_owned());
+            report.applied_changes.push(AppliedChange {
+                path: rel.to_owned(),
+                pre,
+                post: FileState::from_bytes(bytes, post_exec),
+            });
+        }
+        (Ok(()), StepKind::Sidecar(_)) => {}
         (Err(err), _) => fail(report, rel, &err),
     }
 }
@@ -897,6 +1080,10 @@ mod tests {
         fn create_dir_all(&self, path: &Path) -> io::Result<()> {
             fs::create_dir_all(path)
         }
+
+        fn path_kind(&self, path: &Path) -> io::Result<PathKind> {
+            RealFs.path_kind(path)
+        }
     }
 
     struct Fixture {
@@ -1114,5 +1301,166 @@ mod tests {
         assert_eq!(fs::read(fx.project.join("c.txt")).unwrap(), conflicted);
         assert_eq!(fs::read(fx.project.join("a.txt")).unwrap(), b"a2\n");
         assert!(!fx.project.join("b.txt").exists());
+    }
+
+    #[test]
+    fn applied_changes_distinguishes_absent_empty_and_excludes_conflicts() {
+        let fx = fixture(&[
+            ("empty_to_full.txt", b"".as_slice()),
+            ("full_to_empty.txt", b"data".as_slice()),
+            ("conflict.txt", b"base".as_slice()),
+            ("same.txt", b"same".as_slice()),
+        ]);
+        fs::write(fx.draft.join("empty_to_full.txt"), b"filled").unwrap();
+        fs::write(fx.draft.join("full_to_empty.txt"), b"").unwrap();
+        fs::write(fx.draft.join("new_empty.txt"), b"").unwrap();
+        fs::write(fx.draft.join("conflict.txt"), b"draft").unwrap();
+        fs::write(fx.project.join("conflict.txt"), b"real").unwrap();
+
+        let report = apply_draft_to_project(&fx.draft, &fx.project).unwrap();
+        assert!(!report.is_clean());
+        assert_eq!(report.conflict_files, vec!["conflict.txt".to_owned()]);
+        assert_eq!(
+            report.applied_files,
+            vec![
+                "empty_to_full.txt".to_owned(),
+                "full_to_empty.txt".to_owned(),
+                "new_empty.txt".to_owned(),
+            ]
+        );
+        assert_eq!(report.applied_changes.len(), 3);
+        assert_eq!(
+            report.applied_changes[0],
+            AppliedChange {
+                path: "empty_to_full.txt".to_owned(),
+                pre: FileState::from_bytes(b"", false),
+                post: FileState::from_bytes(b"filled", false),
+            }
+        );
+        assert_eq!(
+            report.applied_changes[1],
+            AppliedChange {
+                path: "full_to_empty.txt".to_owned(),
+                pre: FileState::from_bytes(b"data", false),
+                post: FileState::from_bytes(b"", false),
+            }
+        );
+        assert_eq!(
+            report.applied_changes[2],
+            AppliedChange {
+                path: "new_empty.txt".to_owned(),
+                pre: FileState::Absent,
+                post: FileState::from_bytes(b"", false),
+            }
+        );
+        assert_ne!(FileState::Absent, FileState::from_bytes(b"", false));
+    }
+
+    #[test]
+    fn partial_failure_then_retry_never_broadens_retry_commit_scope() {
+        let ok_git = std::process::Command::new("git")
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.status.success());
+        if !ok_git {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let ws = dir.path();
+        let project = ws.join("proj");
+        let draft = ws.join(".mesa-drafts").join("proj");
+        fs::create_dir_all(&project).unwrap();
+
+        let run_git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .current_dir(&project)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{args:?}");
+            String::from_utf8_lossy(&out.stdout).into_owned()
+        };
+        run_git(&["init", "-q", "-b", "main"]);
+        run_git(&["config", "user.name", "Local Author"]);
+        run_git(&["config", "user.email", "local@example.test"]);
+        fs::write(project.join("a.txt"), b"a0\n").unwrap();
+        fs::write(project.join("b.txt"), b"b0\n").unwrap();
+        run_git(&["add", "-A"]);
+        run_git(&["commit", "-q", "-m", "init"]);
+        let base_head = run_git(&["rev-parse", "HEAD"]).trim().to_owned();
+
+        assert!(!prepare_draft(&project, &draft).unwrap());
+        fs::remove_file(draft.join("a.txt")).unwrap();
+        fs::write(draft.join("b.txt"), b"b1\n").unwrap();
+
+        // First Apply: b.txt succeeds, a.txt delete fails -> unclean, no commit.
+        let faults = FaultFs {
+            fail_remove: vec!["proj/a.txt"],
+            ..FaultFs::default()
+        };
+        let first = apply_draft_with(&faults, &draft, &project).unwrap();
+        assert!(!first.is_clean());
+        assert_eq!(first.applied_files, vec!["b.txt".to_owned()]);
+        assert_eq!(first.applied_changes.len(), 1);
+        assert_eq!(first.failed_files.len(), 1);
+        assert_eq!(run_git(&["rev-parse", "HEAD"]).trim(), base_head);
+
+        // Retry Apply: b.txt is unchanged so it must NOT enter retry.applied_changes.
+        let retry = apply_draft_to_project(&draft, &project).unwrap();
+        assert!(retry.is_clean());
+        assert_eq!(retry.unchanged_files, vec!["b.txt".to_owned()]);
+        assert_eq!(retry.applied_files, vec!["a.txt".to_owned()]);
+        assert_eq!(retry.applied_changes.len(), 1);
+        assert_eq!(retry.applied_changes[0].path, "a.txt");
+
+        let ctx = crate::git::checkpoint::GitContext::new(
+            crate::shell::ShellLauncher::Direct {
+                program: PathBuf::from("/bin/sh"),
+                args: Vec::new(),
+            },
+            ws.to_path_buf(),
+        );
+        let outcome = crate::ui_draft::git_apply::commit_applied_changes(
+            &ctx,
+            &project,
+            "UI draft: retry a only",
+            &retry.applied_changes,
+        );
+        let crate::ui_draft::git_apply::ApplyCommitOutcome::Committed { commit_id, .. } = outcome
+        else {
+            panic!("expected Committed, got {outcome:?}");
+        };
+        let committed = run_git(&[
+            "-c",
+            "core.quotePath=false",
+            "diff-tree",
+            "--no-commit-id",
+            "--name-only",
+            "-r",
+            &base_head,
+            &commit_id,
+        ]);
+        // Only a.txt was committed by the retry; b.txt stays unstaged in worktree.
+        assert_eq!(committed.trim(), "a.txt");
+        assert_eq!(run_git(&["diff", "--name-only"]).trim(), "b.txt");
+        assert_eq!(fs::read(project.join("b.txt")).unwrap(), b"b1\n");
+    }
+
+    #[test]
+    fn symlink_target_or_ancestor_is_treated_as_conflict_and_untouched() {
+        let fx = fixture(&[("a.txt", b"a\n"), ("keep.txt", b"keep\n")]);
+        fs::write(fx.draft.join("a.txt"), b"draft\n").unwrap();
+        fs::remove_file(fx.project.join("a.txt")).unwrap();
+        std::os::unix::fs::symlink("keep.txt", fx.project.join("a.txt")).unwrap();
+
+        let report = apply_draft_to_project(&fx.draft, &fx.project).unwrap();
+        assert!(!report.is_clean());
+        assert!(report.applied_changes.is_empty());
+        assert_eq!(report.conflict_files, vec!["a.txt".to_owned()]);
+        assert_eq!(fs::read(fx.project.join("keep.txt")).unwrap(), b"keep\n");
+        assert!(fs::symlink_metadata(fx.project.join("a.txt"))
+            .unwrap()
+            .file_type()
+            .is_symlink());
     }
 }

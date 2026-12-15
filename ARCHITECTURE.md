@@ -835,15 +835,32 @@ user button action; adding a repo never starts it.
   enumerating Mesa-owned preview files. A revision is recorded only when user
   files actually changed. `Apply` computes the diff from revision 0 excluding
   harness files, writes conflict markers when the user's repo moved, and
-  commits in Ubuntu PRoot as `UI draft: <summary>`. `Apply` scans the baseline
-  and draft fallibly (any unreadable entry aborts before the first write) and
-  plans before writing: a draft deletion removes the project file only while
-  it still equals its baseline (already absent = no-op; modified/replaced =
-  kept and reported as a delete conflict), every file is re-verified right
-  before it is touched, I/O failures are reported per file and never counted
-  as applied, repeating Apply is a no-op, and an unrelated `.ui-draft`
-  sidecar is never overwritten. Conflicts and failures never auto-commit.
-  `Discard` deletes the draft directory.
+  collects confirmed `AppliedChange` records (`path`, `pre`, `post`
+  `FileState` hashes distinguishing absent paths from empty files without
+  duplicating project bodies) at the execution boundary (`execute_step`),
+  never including conflicts, sidecars, failed operations, or unchanged entries.
+  `Apply` scans the baseline and draft fallibly (any unreadable entry aborts
+  before the first write) and plans before writing: a draft deletion removes
+  the project file only while it still equals its baseline (already absent =
+  no-op; modified/replaced = kept and reported as a delete conflict), every
+  file and symlink/directory check is re-verified right before it is touched,
+  I/O failures are reported per file and never counted as applied, repeating
+  Apply is a no-op, and an unrelated `.ui-draft` sidecar is never overwritten.
+  Conflicts and failures never auto-commit. On a clean non-empty Apply,
+  `ui_draft/git_apply.rs` (via `runner.rs::spawn_apply_git_commit`) validates
+  literal paths (`GIT_LITERAL_PATHSPECS=1` / `--literal-pathspecs`), verifies
+  the project directory is the repository root (supporting linked worktrees
+  whose `.git` is a file while refusing enclosing unrelated repos), rejects
+  targets with existing staged changes or pre-Apply unstaged edits relative
+  to the index, re-verifies post-Apply worktree state after `GuestJobs`,
+  hashes verified bytes via `git hash-object -w --stdin` into a temporary
+  `GIT_INDEX_FILE` built from `HEAD` (never `git add -A`, never rereading
+  modified worktree bytes), runs `git commit` preserving repository hooks and
+  author configuration, verifies the new `HEAD` commit ID, reconciles only
+  the applied entries into the real index on success (leaving unrelated
+  staged, unstaged, and untracked work untouched), and reports typed Git
+  outcomes separately from file application. `Discard` deletes the draft
+  directory.
 - **Turn routing**: while a draft is active for a project, both direct-API
   (`gen_ops.rs`) and CLI harness (`harness_gen_ops.rs`) turns run in
   `/workspace/.mesa-drafts/<project_root>` with a Draft UI rules prompt block,

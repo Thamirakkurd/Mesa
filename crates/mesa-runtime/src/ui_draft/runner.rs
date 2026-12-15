@@ -16,6 +16,7 @@ use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
 use tokio::process::Command;
 use tokio::sync::mpsc;
 
+use crate::git::checkpoint::GitContext;
 use crate::pilot::apps::{install_apk_stdin_command, launch_app_command, uninstall_command};
 use crate::pilot::vision::capture_screenshot;
 use crate::pilot::{PilotService, AUTO_RETURN_TIMEOUT, INSTALL_TIMEOUT};
@@ -28,10 +29,12 @@ use super::dioxus::{
     build_setup_script as build_dioxus_setup, ensure_web_feature, find_dioxus_crate_dir,
     parse_dx_stage, DIOXUS_SETUP_DONE,
 };
+use super::git_apply::{commit_applied_changes, ApplyCommitOutcome};
 use super::gradle::{
     build_gradle_args, build_gradle_exec_script, build_probe_script as build_gradle_probe,
     build_setup_script as build_gradle_setup, write_init_script, GRADLE_SETUP_DONE,
 };
+use super::workspace::AppliedChange;
 
 /// Fast probe checking whether the framework's toolchain is installed in PRoot.
 pub(crate) fn spawn_toolchain_probe(
@@ -598,42 +601,42 @@ pub(crate) fn spawn_uninstall_draft_apk(
     });
 }
 
-/// Best-effort single git commit inside Ubuntu PRoot after Apply succeeds.
+/// Best-effort scoped git commit inside Ubuntu PRoot after Apply succeeds.
+///
+/// Acquires [`GuestJobs`] first and then re-verifies the repository state,
+/// index, and exact applied file contents on disk before staging into a
+/// temporary index built from `HEAD`.
 pub(crate) fn spawn_apply_git_commit(
-    guest_cwd: String,
+    project_dir: PathBuf,
     commit_message: String,
+    changes: Vec<AppliedChange>,
     launcher: ShellLauncher,
     workspace_root: PathBuf,
     jobs: GuestJobs,
     aux_tx: mpsc::UnboundedSender<AuxEvent>,
-) {
+) -> tokio::task::JoinHandle<ApplyCommitOutcome> {
     tokio::spawn(async move {
-        let options = LaunchOptions {
-            no_seccomp: false,
-            cols: 80,
-            rows: 24,
-            workspace: Some(workspace_root),
-            guest_cwd: Some(guest_cwd),
-            exec: Some(GuestExec {
-                script: r#"if [ -d .git ]; then git add -A && git commit -m "$1"; fi"#.to_owned(),
-                args: vec![commit_message.clone()],
-            }),
-            extra_env: Vec::new(),
-        };
-        let Ok(plan) = build_exec_plan(&launcher, &options) else {
-            return;
-        };
-        let _guard = jobs.lock().await;
-        let mut cmd = command_from_plan(&plan);
-        cmd.stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
-        if let Ok(out) = cmd.output().await {
-            if out.status.success() {
-                send_notice(&aux_tx, true, format!("Committed: {commit_message}"));
-            }
+        if changes.is_empty() {
+            let outcome = ApplyCommitOutcome::NoOp {
+                reason: "no applied file changes to commit".to_owned(),
+            };
+            let (ok, text) = outcome.to_notice();
+            send_notice(&aux_tx, ok, text);
+            return outcome;
         }
-    });
+        let _guard = jobs.lock().await;
+        let ctx = GitContext::new(launcher, workspace_root);
+        let outcome = tokio::task::spawn_blocking(move || {
+            commit_applied_changes(&ctx, &project_dir, &commit_message, &changes)
+        })
+        .await
+        .unwrap_or_else(|err| ApplyCommitOutcome::GitFailure {
+            reason: format!("commit task failed: {err}"),
+        });
+        let (ok, text) = outcome.to_notice();
+        send_notice(&aux_tx, ok, text);
+        outcome
+    })
 }
 
 fn spawn_pipe_reader<R: AsyncRead + Unpin + Send + 'static>(reader: R, tx: mpsc::Sender<String>) {
@@ -810,7 +813,18 @@ fn send_notice(tx: &mpsc::UnboundedSender<AuxEvent>, ok: bool, text: String) {
 
 #[cfg(test)]
 mod tests {
-    use super::detect_draft_package;
+    use std::fs;
+    use std::path::PathBuf;
+    use std::process::Command;
+
+    use tokio::sync::mpsc;
+
+    use crate::session::AuxEvent;
+    use crate::shell::ShellLauncher;
+    use crate::ubuntu::GuestJobs;
+    use crate::ui_draft::workspace::{apply_draft_to_project, prepare_draft};
+
+    use super::{detect_draft_package, spawn_apply_git_commit, ApplyCommitOutcome};
 
     #[test]
     fn draft_package_ignores_comments_suffixes_and_concatenation() {
@@ -844,5 +858,109 @@ android {
             Some("com.example.app.mesadraft")
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn spawn_apply_git_commit_rechecks_after_guest_jobs_wait() {
+        if !Command::new("git")
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.status.success())
+        {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let ws = dir.path();
+        let repo = ws.join("proj");
+        let draft = ws.join(".mesa-drafts").join("proj");
+        fs::create_dir_all(&repo).unwrap();
+        for args in [
+            ["init", "-q", "-b", "main"].as_slice(),
+            ["config", "user.name", "Local Author"].as_slice(),
+            ["config", "user.email", "local@example.test"].as_slice(),
+        ] {
+            assert!(Command::new("git")
+                .current_dir(&repo)
+                .args(args)
+                .status()
+                .unwrap()
+                .success());
+        }
+        fs::write(repo.join("a.txt"), "v1\n").unwrap();
+        assert!(Command::new("git")
+            .current_dir(&repo)
+            .args(["add", "-A"])
+            .status()
+            .unwrap()
+            .success());
+        assert!(Command::new("git")
+            .current_dir(&repo)
+            .args(["commit", "-q", "-m", "init"])
+            .status()
+            .unwrap()
+            .success());
+        let base_head = String::from_utf8(
+            Command::new("git")
+                .current_dir(&repo)
+                .args(["rev-parse", "HEAD"])
+                .output()
+                .unwrap()
+                .stdout,
+        )
+        .unwrap();
+
+        assert!(!prepare_draft(&repo, &draft).unwrap());
+        fs::write(draft.join("a.txt"), "v2\n").unwrap();
+        let report = apply_draft_to_project(&draft, &repo).unwrap();
+        assert!(report.is_clean());
+
+        let jobs = GuestJobs::default();
+        let guard = jobs.lock().await;
+        let (aux_tx, mut aux_rx) = mpsc::unbounded_channel();
+        let handle = spawn_apply_git_commit(
+            repo.clone(),
+            "UI draft: update".to_owned(),
+            report.applied_changes,
+            ShellLauncher::Direct {
+                program: PathBuf::from("/bin/sh"),
+                args: Vec::new(),
+            },
+            ws.to_path_buf(),
+            jobs.clone(),
+            aux_tx,
+        );
+
+        // Yield so the spawned task blocks on `jobs.lock()`, then edit the file.
+        tokio::task::yield_now().await;
+        fs::write(repo.join("a.txt"), "user-edit-during-wait\n").unwrap();
+        drop(guard);
+
+        let outcome = handle.await.unwrap();
+        assert!(matches!(
+            outcome,
+            ApplyCommitOutcome::StaleOrOverlapping { .. }
+        ));
+        let now_head = String::from_utf8(
+            Command::new("git")
+                .current_dir(&repo)
+                .args(["rev-parse", "HEAD"])
+                .output()
+                .unwrap()
+                .stdout,
+        )
+        .unwrap();
+        assert_eq!(now_head, base_head);
+        assert_eq!(
+            fs::read_to_string(repo.join("a.txt")).unwrap(),
+            "user-edit-during-wait\n"
+        );
+        match aux_rx.recv().await {
+            Some(AuxEvent::Notice { scope, ok, text }) => {
+                assert_eq!(scope, "ui_draft");
+                assert!(!ok);
+                assert!(!text.starts_with("Committed "));
+            }
+            other => panic!("expected Notice, got {other:?}"),
+        }
     }
 }
