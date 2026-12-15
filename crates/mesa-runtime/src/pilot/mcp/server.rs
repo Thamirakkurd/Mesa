@@ -263,10 +263,16 @@ impl PilotServer {
                 // foregrounded: launching backgrounds Mesa, and every later
                 // command must reuse the already-connected shell (zero new
                 // Binder handshakes in the background). Best-effort — the
-                // launch command itself still runs when warming fails.
-                if let Err(err) = self.service.warm_up().await {
-                    log::warn!("mesa-pilot warm-up before launch_app failed: {err}");
+                // launch command itself still runs when warming fails, unless
+                // user Stop cancelled the call during warm-up.
+                match self.service.warm_up_for(call).await {
+                    Ok(_) => {}
+                    Err(_) if call.is_cancelled() => return Err(rish::CANCELLED.to_owned()),
+                    Err(err) => {
+                        log::warn!("mesa-pilot warm-up before launch_app failed: {err}");
+                    }
                 }
+                call.ensure_live()?;
                 // Optional after-verify (snapshot/screenshot/diff) happens with
                 // the pill hidden, exactly like a standalone capture; a cold
                 // launch needs longer to draw its first frame.
@@ -274,15 +280,13 @@ impl PilotServer {
                     || optional_bool(args, "snapshot_after").unwrap_or(false)
                     || optional_str(args, "verify_after").as_deref() == Some("diff");
                 let guard = if after_verify {
-                    let guard = self.service.capture_guard();
-                    self.service.begin_capture().await;
-                    Some(guard)
+                    Some(self.service.begin_capture_for(call).await?)
                 } else {
                     None
                 };
                 // Preserve the user's pre-Pilot rotation lock: snapshot
                 // now (while still foregrounded), restore on return.
-                self.service.capture_rotation().await;
+                self.service.capture_rotation_for(call).await?;
                 let text = self.command_text(call, Ok(command)).await?;
                 let outcome = self
                     .finish_after(text, args, call, LAUNCH_SETTLE_MS, None)
@@ -409,6 +413,7 @@ impl PilotServer {
                 ));
             }
             let uninstall = apps::uninstall_command(&pkg)?;
+            call.ensure_live()?;
             let uninstall_output = self.service.run(call, &uninstall).await?;
             if !uninstall_output.ok() {
                 return Err(format!(
@@ -416,6 +421,7 @@ impl PilotServer {
                     render_output(&uninstall_output)
                 ));
             }
+            call.ensure_live()?;
             match retry_bytes {
                 Some(retry) => {
                     output = self
@@ -525,8 +531,11 @@ impl PilotServer {
             "return_to_mesa" => {
                 // Priority path: even with a stuck call holding the
                 // serialized slot, this cancels the holder and still gets
-                // Mesa back (see PilotService::return_to_mesa).
-                let text = self.service.return_to_mesa(rish::CAPTURE_TIMEOUT).await?;
+                // Mesa back, while honoring this request's own Stop token.
+                let text = self
+                    .service
+                    .return_to_mesa_for_call(call, rish::CAPTURE_TIMEOUT)
+                    .await?;
                 Ok(ToolOutcome::text(text))
             }
             "wait_for_ui" => {
@@ -672,10 +681,9 @@ impl PilotServer {
                 // The overlay pill must never appear in the captured frame:
                 // hide it and let the hide land before `screencap` runs.
                 // The capture itself rides the serialized service lock.
-                // The guard is created before the await so a future dropped
-                // during the hide delay still restores the pill.
-                let _guard = self.service.capture_guard();
-                self.service.begin_capture().await;
+                // The guard is created inside `begin_capture_for` so a
+                // cancelled or timed-out capture stays safe.
+                let _guard = self.service.begin_capture_for(call).await?;
                 let grid = optional_bool(args, "grid").unwrap_or(false);
                 let shot = vision::capture_screenshot_opts(
                     &self.service,
@@ -814,9 +822,7 @@ impl PilotServer {
         let _guard = if name == "press_key" && !shot_after && !verify_diff {
             None
         } else {
-            let guard = self.service.capture_guard();
-            self.service.begin_capture().await;
-            Some(guard)
+            Some(self.service.begin_capture_for(call).await?)
         };
         let display_id = optional_u32(args, "display_id");
         let before = if verify_diff {
@@ -990,8 +996,7 @@ impl PilotServer {
     ) -> Result<ToolOutcome, String> {
         let parsed = actions::parse_actions(args)?;
         let total = parsed.len();
-        let _guard = self.service.capture_guard();
-        self.service.begin_capture().await;
+        let _guard = self.service.begin_capture_for(call).await?;
         let display_id = optional_u32(args, "display_id");
         let before = if optional_str(args, "verify_after").as_deref() == Some("diff") {
             Some(vision::capture_thumbnail(&self.service, call, display_id).await?)
@@ -1070,8 +1075,7 @@ impl PilotServer {
         let display_id = optional_u32(args, "display_id");
         let started = Instant::now();
         let deadline = started + Duration::from_secs(u64::from(timeout_sec));
-        let _guard = self.service.capture_guard();
-        self.service.begin_capture().await;
+        let _guard = self.service.begin_capture_for(call).await?;
         let mut previous = vision::capture_thumbnail(&self.service, call, display_id).await?;
         let mut captures = 1u32;
         let mut last_diff: Option<f32> = None;

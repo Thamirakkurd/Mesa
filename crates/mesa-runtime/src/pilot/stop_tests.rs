@@ -6,7 +6,7 @@
 //! instead of hanging.
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
@@ -637,4 +637,263 @@ impl BridgeClient {
         )
         .await
     }
+}
+
+/// Fake `rish` with an explicit `warm_up` barrier for testing cancellation
+/// during launch warm-up.
+struct WarmupBarrierRunner {
+    commands: Mutex<Vec<String>>,
+    warm_entered: mpsc::UnboundedSender<()>,
+    release_warm: Arc<(Mutex<bool>, Condvar)>,
+}
+
+impl RishRunner for WarmupBarrierRunner {
+    fn run_shell<'a>(&'a self, cmd: &'a str, _cancel: &'a CancellationToken) -> RishFuture<'a> {
+        Box::pin(async move {
+            self.commands.lock().expect("commands").push(cmd.to_owned());
+            Ok(RishOutput {
+                code: 0,
+                stdout: b"ok".to_vec(),
+                stderr: String::new(),
+            })
+        })
+    }
+
+    fn warm_up<'a>(
+        &'a self,
+        cancel: &'a CancellationToken,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<u32, String>> + Send + 'a>> {
+        Box::pin(async move {
+            let _ = self.warm_entered.send(());
+            tokio::select! {
+                biased;
+                _ = cancel.cancelled() => Err(rish::CANCELLED.to_owned()),
+                _ = tokio::task::spawn_blocking({
+                    let gate = Arc::clone(&self.release_warm);
+                    move || {
+                        let (lock, cvar) = &*gate;
+                        let mut ready = lock.lock().expect("warm lock");
+                        while !*ready {
+                            ready = cvar.wait(ready).expect("warm wait");
+                        }
+                    }
+                }) => Ok(2000),
+            }
+        })
+    }
+}
+
+fn connected_status() -> mesa_proto::ShizukuStatus {
+    mesa_proto::ShizukuStatus {
+        state: mesa_proto::ShizukuState::Connected,
+        uid: 2000,
+        message: String::new(),
+        rish_path: String::new(),
+        dex_path: String::new(),
+    }
+}
+
+#[tokio::test]
+async fn agent_return_cancelled_while_waiting_never_runs_either_runner_and_manual_back_succeeds() {
+    let rig = rig();
+    rig.service.set_status(connected_status());
+    let (owner, _token) = owner("msg-ret", 1);
+    let server = request_server(&rig.service, &owner);
+
+    // Hold the shell lock, admit an agent `return_to_mesa`, wait for the
+    // deterministic lock-wait signal, Stop, then unlock.
+    let held = rig.service.rish_lock.lock().await;
+    let agent_return = spawn_call(&server, "return_to_mesa", json!({}));
+    wait_for(|| rig.service.is_waiting_for_return_lock()).await;
+    assert!(rig.service.user_stop());
+    drop(held);
+
+    let result = join(agent_return).await;
+    assert!(is_error(&result), "{result}");
+    assert!(
+        !text(&result).contains("fallback"),
+        "fallback runner must not run after Stop: {}",
+        text(&result)
+    );
+    assert!(
+        rig.runner.commands().is_empty(),
+        "stopped agent return must not reach either runner: {:?}",
+        rig.runner.commands()
+    );
+
+    // An explicit manual Back to Mesa action remains independent and succeeds once.
+    let manual = rig
+        .service
+        .return_to_mesa(Duration::from_secs(5))
+        .await
+        .expect("manual return succeeds");
+    assert_eq!(manual, "ok");
+    assert_eq!(
+        rig.runner.commands(),
+        vec![apps::return_to_mesa_command(DEFAULT_APP_ID)]
+    );
+}
+
+#[tokio::test]
+async fn stop_during_launch_warmup_skips_rotation_read_and_launch() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (warm_tx, mut warm_rx) = mpsc::unbounded_channel();
+    let release_warm = Arc::new((Mutex::new(false), Condvar::new()));
+    let runner = Arc::new(WarmupBarrierRunner {
+        commands: Mutex::new(Vec::new()),
+        warm_entered: warm_tx,
+        release_warm: Arc::clone(&release_warm),
+    });
+    let service = Arc::new(PilotService::with_runner(
+        dir.path(),
+        DEFAULT_APP_ID,
+        runner.clone(),
+    ));
+    service.set_status(connected_status());
+    let (owner, _token) = owner("msg-launch", 1);
+    let server = request_server(&service, &owner);
+
+    let launch = spawn_call(
+        &server,
+        "launch_app",
+        json!({"package": "com.example.target"}),
+    );
+    tokio::time::timeout(WAIT, warm_rx.recv())
+        .await
+        .expect("warm_up entered in time")
+        .expect("channel open");
+
+    assert!(service.user_stop());
+    {
+        let (lock, cvar) = &*release_warm;
+        *lock.lock().expect("warm lock") = true;
+        cvar.notify_all();
+    }
+
+    let result = join(launch).await;
+    assert!(is_error(&result), "{result}");
+    assert!(
+        runner.commands.lock().expect("commands").is_empty(),
+        "no rotation read or launch command may run after warm-up Stop: {:?}",
+        runner.commands.lock().expect("commands")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn paused_progress_update_after_stop_is_suppressed_and_new_run_reports() {
+    use std::sync::mpsc as std_mpsc;
+
+    use mesa_proto::ClientBody;
+    use tokio::sync::mpsc;
+
+    use crate::session::Session;
+    use crate::shared::Shared;
+    use crate::transport::RecordingTransport;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let transport = Arc::new(RecordingTransport::new());
+    let runner = Arc::new(RecordingRunner {
+        commands: Mutex::new(Vec::new()),
+        entered: mpsc::unbounded_channel().0,
+        hold: AtomicBool::new(false),
+        cancelled_in_flight: AtomicUsize::new(0),
+    });
+    let pilot = Arc::new(PilotService::with_runner(
+        dir.path(),
+        DEFAULT_APP_ID,
+        runner,
+    ));
+    let shared = Arc::new(Shared::with_pilot(
+        transport.clone(),
+        dir.path().to_path_buf(),
+        Arc::clone(&pilot),
+    ));
+    let (writer_tx, writer_rx) = std_mpsc::channel();
+    drop(writer_rx);
+    let (outbound_tx, _outbound_rx) = mpsc::channel(64);
+    let mut session = Session::new(shared, writer_tx, outbound_tx);
+
+    // Run 1 starts and enters a progress update paused right before delivery.
+    let (owner1, _tok1) = owner("msg-1", 1);
+    let call1 = pilot
+        .admit(&CallScope::Request(owner1))
+        .expect("run 1 admitted");
+    let guard1 = pilot.capture_guard();
+
+    let (entered_tx, entered_rx) = std_mpsc::channel();
+    let gate = Arc::new((Mutex::new(false), Condvar::new()));
+    let hook_gate = Arc::clone(&gate);
+    pilot.set_pre_status_hook(Some(Arc::new(move || {
+        let _ = entered_tx.send(());
+        let (lock, cvar) = &*hook_gate;
+        let mut released = lock.lock().expect("hook lock");
+        while !*released {
+            released = cvar.wait(released).expect("hook wait");
+        }
+    })));
+
+    let pilot_bg = Arc::clone(&pilot);
+    let paused_task = tokio::task::spawn_blocking(move || {
+        pilot_bg.emit_call_status(
+            &call1,
+            PilotStatusUpdate::active("Pilot: Tapping (stale)"),
+        );
+        drop(call1);
+    });
+    entered_rx
+        .recv_timeout(WAIT)
+        .expect("stale progress paused before delivery");
+
+    // Clear the pause hook so Stop and the new run proceed normally, then Stop.
+    pilot.set_pre_status_hook(None);
+    session.on_app_command(ClientBody::StopPilot).await;
+
+    // Release the paused stale update AND drop the stale capture guard.
+    {
+        let (lock, cvar) = &*gate;
+        *lock.lock().expect("hook lock") = true;
+        cvar.notify_all();
+    }
+    tokio::time::timeout(WAIT, paused_task)
+        .await
+        .expect("paused task finishes")
+        .expect("no panic");
+    drop(guard1);
+
+    // Start Run 2 and verify normal progress + overlay restore work.
+    let (owner2, _tok2) = owner("msg-2", 2);
+    let call2 = pilot
+        .admit(&CallScope::Request(owner2))
+        .expect("run 2 admitted");
+    let guard2 = pilot.capture_guard();
+    pilot.emit_call_status(&call2, PilotStatusUpdate::active("Pilot: Swiping (fresh)"));
+    drop(guard2);
+    drop(call2);
+
+    let requests = transport.host_requests();
+    let clear_pos = requests
+        .iter()
+        .position(|(kind, _)| kind == "pilot_clear")
+        .expect("Stop sent pilot_clear");
+    let after_clear = &requests[clear_pos + 1..];
+    assert!(
+        !after_clear
+            .iter()
+            .any(|(kind, payload)| kind == "pilot_status" && payload.contains("stale")),
+        "stale active update appeared after clear: {requests:?}"
+    );
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|(kind, _)| kind == "pilot_overlay_show")
+            .count(),
+        1,
+        "only Run 2's capture guard may show the overlay: {requests:?}"
+    );
+    assert!(
+        after_clear
+            .iter()
+            .any(|(kind, payload)| kind == "pilot_status" && payload.contains("Swiping (fresh)")),
+        "Run 2 progress must be delivered normally: {requests:?}"
+    );
 }

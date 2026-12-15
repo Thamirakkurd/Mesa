@@ -35,8 +35,15 @@ impl Session {
                 attachment_ids,
             } => {
                 self.attachments_for(&attachment_ids).await;
-                self.on_send_user_message(session_id, text, provider_id, model_id, thinking_level)
-                    .await;
+                self.on_send_user_message_with_arm(
+                    session_id,
+                    text,
+                    provider_id,
+                    model_id,
+                    thinking_level,
+                    false,
+                )
+                .await;
             }
             ClientBody::EditQueuedMessage {
                 session_id,
@@ -80,6 +87,7 @@ impl Session {
                     model_id,
                     thinking_level,
                     attachments,
+                    pilot_arm_stop_epoch: Some(self.shared.pilot().stop_epoch()),
                 };
                 self.steer(turn, queue_id).await;
             }
@@ -121,6 +129,7 @@ impl Session {
             model_id,
             thinking_level,
             attachments,
+            pilot_arm_stop_epoch: None,
         })
         .await;
     }
@@ -216,22 +225,23 @@ impl Session {
             }
             self.pending_steer.insert(session_id, turn);
         } else {
-            self.dispatch_turn(turn).await;
+            self.dispatch_turn(turn, true).await;
         }
     }
 
     /// Start one queued turn through the normal generation path.
-    async fn dispatch_turn(&mut self, turn: QueuedTurn) {
+    async fn dispatch_turn(&mut self, turn: QueuedTurn, allow_pilot_arm: bool) {
         self.pending_turn_attachments = turn.attachments;
         // Boxed: the send path can fail back into `drain_session` (via
         // `fail_without_key`), which dispatches the next turn - an async
         // recursion cycle that needs indirection.
-        let send = Box::pin(self.on_send_user_message(
+        let send = Box::pin(self.on_send_user_message_with_arm(
             turn.session_id,
             turn.text,
             turn.provider_id,
             turn.model_id,
             turn.thinking_level,
+            allow_pilot_arm,
         ));
         send.await;
         self.pending_turn_attachments.clear();
@@ -245,7 +255,8 @@ impl Session {
             return;
         }
         if let Some(steer) = self.pending_steer.remove(session_id) {
-            self.dispatch_turn(steer).await;
+            let allow_arm = steer.pilot_arm_stop_epoch == Some(self.shared.pilot().stop_epoch());
+            self.dispatch_turn(steer, allow_arm).await;
             return;
         }
         let next = self.queued.get_mut(session_id).and_then(|rows| {
@@ -257,7 +268,7 @@ impl Session {
         });
         if let Some(turn) = next {
             self.emit_queue(session_id).await;
-            self.dispatch_turn(turn).await;
+            self.dispatch_turn(turn, false).await;
         }
     }
 
@@ -304,6 +315,7 @@ fn merge_steer(mut first: QueuedTurn, next: QueuedTurn) -> QueuedTurn {
     first.provider_id = next.provider_id;
     first.model_id = next.model_id;
     first.thinking_level = next.thinking_level;
+    first.pilot_arm_stop_epoch = next.pilot_arm_stop_epoch;
     first
 }
 
@@ -336,6 +348,7 @@ mod tests {
             model_id: format!("model-{id}"),
             thinking_level: ThinkingLevel::Off,
             attachments,
+            pilot_arm_stop_epoch: None,
         }
     }
 

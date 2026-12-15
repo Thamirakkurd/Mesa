@@ -112,6 +112,9 @@ impl Session {
 
     /// Emit one coalesced token batch and finish the run when it is complete.
     pub async fn on_chat_tick(&mut self) {
+        if self.shared.pilot().is_stoppable() != self.pilot.active {
+            self.sync_pilot_status().await;
+        }
         let elapsed = self.chat_at.elapsed();
         self.chat_at = Instant::now();
         let Some(chat) = self.chat.as_mut() else {

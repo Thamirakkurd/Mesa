@@ -123,6 +123,19 @@ struct OwnerEntry {
     user_stopped: bool,
 }
 
+/// An accepted, Pilot-capable CLI harness run (single chat or writable
+/// orchestrator stage).
+///
+/// The loopback bridge has no per-request identity, so tracking active and
+/// stopped-but-unretired harness runs keeps Stop reachable between tool calls
+/// and prevents a fresh run from unblocking the bridge while a stopped CLI
+/// client is still alive.
+struct HarnessEntry {
+    generation_id: u64,
+    token: CancellationToken,
+    user_stopped: bool,
+}
+
 /// Everything the Stop policy needs, behind one lock so admission and Stop
 /// are atomic with respect to each other.
 #[derive(Default)]
@@ -130,6 +143,7 @@ pub(super) struct StopState {
     next_call: u64,
     live: HashMap<u64, LiveCall>,
     owners: HashMap<String, OwnerEntry>,
+    harnesses: HashMap<String, HarnessEntry>,
     bridge_epoch: u64,
     bridge_blocked: bool,
     /// A bridge call was admitted since the last re-arm / latch.
@@ -148,6 +162,13 @@ impl PilotService {
         self.register_call(&mut state, CallKind::Direct, CancellationToken::new())
     }
 
+    /// Begin one direct call bound as a child of `parent` (nested operations
+    /// such as agent `return_to_mesa` primary/fallback execution).
+    pub(super) fn begin_child_call(self: &Arc<Self>, parent: &CancellationToken) -> PilotCall {
+        let mut state = self.stop_state();
+        self.register_call(&mut state, CallKind::Direct, parent.child_token())
+    }
+
     fn register_call(
         self: &Arc<Self>,
         state: &mut StopState,
@@ -156,6 +177,7 @@ impl PilotService {
     ) -> PilotCall {
         state.next_call = state.next_call.wrapping_add(1);
         let id = state.next_call;
+        let stop_epoch = self.stop_epoch();
         state.live.insert(
             id,
             LiveCall {
@@ -163,7 +185,7 @@ impl PilotService {
                 kind,
             },
         );
-        PilotCall::new(Arc::clone(self), id, token)
+        PilotCall::new(Arc::clone(self), id, token, stop_epoch)
     }
 
     pub(super) fn unregister_call(&self, id: u64) {
@@ -229,19 +251,96 @@ impl PilotService {
         }
     }
 
-    /// Re-arm the CLI bridge after an explicit user-authorized run starts.
+    /// Re-arm the CLI bridge after an explicit user-authorized run starts
+    /// (or Pilot is explicitly re-enabled).
     ///
     /// Every connection that existed while the bridge was blocked stays dead
     /// (a reconnect made after the Stop could still be the stopped run's
     /// client); only connections accepted from now on may act. Arming an
     /// unblocked bridge changes nothing, so a second user message cannot
-    /// kill the connection of the run the first one just started.
+    /// kill the connection of the run the first one just started. While any
+    /// stopped CLI harness run is still live/unretired, the bridge stays
+    /// blocked so a still-running old client can never regain access.
     pub fn arm_bridge(&self) {
         let mut state = self.stop_state();
-        if state.bridge_blocked {
+        if state.bridge_blocked && !state.harnesses.values().any(|entry| entry.user_stopped) {
             state.bridge_blocked = false;
             state.bridge_epoch = state.bridge_epoch.wrapping_add(1);
         }
+    }
+
+    /// Latch the CLI bridge if it was engaged (used when `mesa-pilot` is
+    /// explicitly disabled in MCP settings).
+    pub fn latch_bridge_if_engaged(&self) {
+        let mut state = self.stop_state();
+        if state.bridge_engaged {
+            state.bridge_blocked = true;
+            state.bridge_epoch = state.bridge_epoch.wrapping_add(1);
+            state.bridge_engaged = false;
+        }
+    }
+
+    /// Register an accepted Pilot-capable CLI harness run and optionally
+    /// re-arm the loopback bridge when `allow_arm` is true and no stopped
+    /// harness remains unretired.
+    pub fn register_harness(
+        &self,
+        tag: &str,
+        generation_id: u64,
+        token: CancellationToken,
+        allow_arm: bool,
+    ) {
+        let mut state = self.stop_state();
+        if state
+            .harnesses
+            .get(tag)
+            .is_some_and(|entry| entry.generation_id >= generation_id)
+        {
+            return;
+        }
+        state.harnesses.insert(
+            tag.to_owned(),
+            HarnessEntry {
+                generation_id,
+                token,
+                user_stopped: false,
+            },
+        );
+        if allow_arm
+            && state.bridge_blocked
+            && !state.harnesses.values().any(|entry| entry.user_stopped)
+        {
+            state.bridge_blocked = false;
+            state.bridge_epoch = state.bridge_epoch.wrapping_add(1);
+        }
+    }
+
+    /// Retire a finished or replaced CLI harness run, returning whether the
+    /// user stopped it via Pilot Stop.
+    ///
+    /// When the last live harness finishes, any bridge engagement it held is
+    /// cleared and the bridge epoch rotates so idle or leftover sockets from
+    /// that run cannot act after finalization.
+    pub fn release_harness(&self, tag: &str, generation_id: u64) -> bool {
+        let mut state = self.stop_state();
+        let stopped = match state.harnesses.get(tag) {
+            Some(entry) if entry.generation_id == generation_id => {
+                let stopped = entry.user_stopped;
+                state.harnesses.remove(tag);
+                stopped
+            }
+            _ => return false,
+        };
+        if !state
+            .harnesses
+            .values()
+            .any(|entry| !entry.user_stopped && !entry.token.is_cancelled())
+            && state.bridge_engaged
+        {
+            state.bridge_engaged = false;
+            state.bridge_epoch = state.bridge_epoch.wrapping_add(1);
+        }
+        stopped
     }
 
     /// Forget a finished request. Returns whether the user stopped it, so the
@@ -262,10 +361,13 @@ impl PilotService {
 
     /// The user pressed Pilot Stop (foreground, notification or overlay).
     ///
-    /// Stops every request that has issued pilot calls, latches the CLI
-    /// bridge when it was in use, cancels ownerless live calls, and forgets
-    /// the left-Mesa records of what was stopped (other owners' records are
-    /// kept). Safe to repeat. Returns whether anything was running or armed.
+    /// Global Pilot Stop carries no per-chat owner id, so when multiple chats
+    /// have used Pilot, it stops device activity conservatively across every
+    /// Pilot-using request and engaged CLI harness while leaving unrelated
+    /// plain-text generations untouched. Latches the CLI bridge when it was
+    /// in use, cancels ownerless live calls, bumps [`Self::stop_epoch`] under
+    /// the Stop lock, and forgets the left-Mesa records of what was stopped.
+    /// Safe to repeat. Returns whether anything was running or armed.
     pub fn user_stop(&self) -> bool {
         let mut stopped = false;
         let mut owner_tags: Vec<String> = Vec::new();
@@ -278,11 +380,19 @@ impl PilotService {
                 owner_tags.push(tag.clone());
                 stopped = true;
             }
-            bridge_latched = state.bridge_engaged;
+            let live_bridge = state
+                .live
+                .values()
+                .any(|call| call.kind == CallKind::Bridge && !call.token.is_cancelled());
+            bridge_latched = state.bridge_engaged || live_bridge;
             if bridge_latched {
                 state.bridge_blocked = true;
                 state.bridge_epoch = state.bridge_epoch.wrapping_add(1);
                 state.bridge_engaged = false;
+                for entry in state.harnesses.values_mut() {
+                    entry.user_stopped = true;
+                    entry.token.cancel();
+                }
                 stopped = true;
             }
             for call in state.live.values() {
@@ -291,9 +401,9 @@ impl PilotService {
                     stopped = true;
                 }
             }
-        }
-        if stopped {
-            self.stop_epoch.fetch_add(1, Ordering::SeqCst);
+            if stopped {
+                self.stop_epoch.fetch_add(1, Ordering::SeqCst);
+            }
         }
         let mut left = self
             .left_mesa
@@ -312,19 +422,26 @@ impl PilotService {
     /// followed by a record it did not clear.
     pub fn mark_left_mesa_for_call(&self, call: &PilotCall, tag: Option<&str>) {
         let _state = self.stop_state();
-        if call.is_cancelled() {
+        if call.is_cancelled() || call.stop_epoch != self.stop_epoch() {
             return;
         }
         self.mark_left_mesa_for(tag);
     }
 
     /// Publish a live-progress update for `call`, unless Stop already reached
-    /// it (a stopped run must not redisplay the notification or pill).
+    /// it or a newer Stop epoch superseded it.
+    ///
+    /// Acquires `status_gate` (never `self.stop`) so status delivery and
+    /// `pilot_clear` are strictly ordered without holding the Stop mutex
+    /// across host callbacks.
     pub fn emit_call_status(&self, call: &PilotCall, update: super::PilotStatusUpdate) {
-        if call.is_cancelled() {
+        #[cfg(test)]
+        self.run_pre_status_hook();
+        let _gate = self.status_gate.lock().unwrap_or_else(PoisonError::into_inner);
+        if call.is_cancelled() || call.stop_epoch != self.stop_epoch() {
             return;
         }
-        self.emit_status(update);
+        self.emit_status_locked(update);
     }
 
     /// Counter bumped by every user Stop; overlay guards compare it.
@@ -344,9 +461,32 @@ impl PilotService {
         !state.live.is_empty()
     }
 
-    /// Whether at least one tool call is running right now.
+    /// Whether at least one tool call is running right now (internal live-call
+    /// count). For UI Stop availability across model pauses, see
+    /// [`Self::is_stoppable`].
     pub fn is_active(&self) -> bool {
         !self.stop_state().live.is_empty()
+    }
+
+    /// Whether a stoppable Pilot run or call is currently live.
+    ///
+    /// True from the first Pilot action across model pauses until user Stop,
+    /// generation cancellation/replacement, or finalization. Idle sockets,
+    /// stale bridge leases, and plain chats never make this true.
+    pub fn is_stoppable(&self) -> bool {
+        let state = self.stop_state();
+        let live_call = state.live.values().any(|call| !call.token.is_cancelled());
+        let active_owner = state
+            .owners
+            .values()
+            .any(|entry| !entry.user_stopped && !entry.token.is_cancelled());
+        let active_bridge = state.bridge_engaged
+            && (state.harnesses.is_empty()
+                || state
+                    .harnesses
+                    .values()
+                    .any(|entry| !entry.user_stopped && !entry.token.is_cancelled()));
+        live_call || active_owner || active_bridge
     }
 
     /// Number of registered live calls (tests wait on it, never on sleeps).

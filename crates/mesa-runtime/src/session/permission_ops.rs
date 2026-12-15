@@ -164,10 +164,7 @@ impl Session {
             return;
         }
         let update = PilotStatusUpdate::active("Waiting for permission approval");
-        let _ = self
-            .shared
-            .transport
-            .host_request("pilot_status", &update.encode());
+        self.shared.pilot().emit_status(update);
         let _ = self.shared.transport.host_request(
             "notify",
             "Permission approval needed\nClaude is waiting for your decision",
@@ -175,7 +172,10 @@ impl Session {
     }
 
     fn clear_waiting_permission_status(&self) {
-        let _ = self.shared.transport.host_request("pilot_clear", "");
+        let pilot = self.shared.pilot();
+        if !pilot.is_stoppable() {
+            pilot.emit_status(PilotStatusUpdate::cleared());
+        }
     }
 }
 

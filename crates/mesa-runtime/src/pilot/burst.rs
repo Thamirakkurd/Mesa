@@ -801,10 +801,10 @@ pub async fn capture_burst(
     params: &BurstParams,
     trigger: &[String],
 ) -> Result<BurstResult, String> {
+    call.ensure_live()?;
     let total = frame_timestamps(params.fps, params.duration_sec).len() as u32;
     burst_progress(service, call, params, 0, total);
-    service.begin_capture().await;
-    let _guard = service.capture_guard();
+    let _guard = service.begin_capture_for(call).await?;
     capture_burst_run(service, call, workspace, params, trigger).await
 }
 

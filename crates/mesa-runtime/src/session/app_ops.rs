@@ -61,7 +61,7 @@ impl Session {
             harnesses: self.harnesses.to_vec(),
             appearance: self.appearance,
             shizuku: pilot.status(),
-            pilot_active: pilot.is_active(),
+            pilot_active: pilot.is_stoppable(),
             is_dev_flavor: self.shared.is_dev_flavor(),
             mcp_servers: self.mark_mcp_secrets(data.mcp_servers),
             skills,
@@ -259,10 +259,6 @@ impl Session {
 
     /// Dispatch a Phase 1 control body; Spike 1/2 bodies are handled elsewhere.
     pub(super) async fn on_app_command(&mut self, body: ClientBody) {
-        // A user-authorized run re-arms the CLI pilot bridge a Stop latched.
-        if super::pilot_ops::starts_user_run(&body) {
-            self.shared.pilot().arm_bridge();
-        }
         // Phase 4 groups first; `Err(body)` hands the command back untouched.
         let body = match self.try_phase4_command(body).await {
             Ok(()) => return,
@@ -506,6 +502,7 @@ impl Session {
             ClientBody::DeleteSession { session_id } => {
                 // Cancel the stream first; the writer cascades the rows.
                 self.drop_session_generations(&session_id);
+                self.sync_pilot_status().await;
                 self.clear_permissions_for_session(&session_id).await;
                 self.clear_session_permissions(&session_id);
                 let removed = session_id.clone();
@@ -537,6 +534,7 @@ impl Session {
             }
             ClientBody::CancelGeneration { session_id } => {
                 self.on_cancel_generation(&session_id);
+                self.sync_pilot_status().await;
             }
             ClientBody::SetQuotaSettings { settings } => self.set_quota_settings(settings).await,
             ClientBody::ContinueTurn { session_id } => self.continue_turn(session_id).await,

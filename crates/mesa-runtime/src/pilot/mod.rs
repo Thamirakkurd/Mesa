@@ -49,6 +49,10 @@ pub type StatusSink = Arc<dyn Fn(PilotStatusUpdate) + Send + Sync>;
 /// Callback the session installs for direct host requests (`pilot_overlay_hide`
 /// / `pilot_overlay_show`), forwarded verbatim to the transport.
 pub type HostRequestSink = Arc<dyn Fn(&str, &str) + Send + Sync>;
+/// Test-only hook invoked right before acquiring `status_gate` on progress
+/// and overlay restore paths.
+#[cfg(test)]
+pub(crate) type PreStatusHook = Arc<dyn Fn() + Send + Sync>;
 /// How long `begin_capture` waits after asking the host to hide the pill,
 /// so the hide lands before `screencap`/`screenrecord` starts.
 pub const CAPTURE_HIDE_DELAY: Duration = Duration::from_millis(220);
@@ -102,8 +106,17 @@ pub struct PilotService {
     rish_lock: tokio::sync::Mutex<()>,
     /// Live calls, stopped requests and the CLI-bridge latch (see [`stop`]).
     stop: Mutex<stop::StopState>,
-    /// Bumped by every user Stop; overlay guards compare it to stay hidden.
-    stop_epoch: AtomicU64,
+    /// Bumped by every user Stop; overlay guards and progress ticks compare it.
+    stop_epoch: Arc<AtomicU64>,
+    /// Serializes live progress delivery, `pilot_clear`, and overlay hide/show
+    /// without holding `self.stop` across host callbacks or async waits.
+    status_gate: Arc<Mutex<()>>,
+    /// Test-only pause hook run before `status_gate` (never while holding locks).
+    #[cfg(test)]
+    pre_status_hook: Arc<Mutex<Option<PreStatusHook>>>,
+    /// Test-only deterministic signal set while `return_priority` awaits `rish_lock`.
+    #[cfg(test)]
+    return_lock_waiting: AtomicBool,
     /// Whether the persistent shell has been warmed (`uid` verified).
     ///
     /// Set only by a successful warm-up; the first tool call retries
@@ -140,7 +153,7 @@ pub struct PilotService {
     status_sink: Mutex<Option<StatusSink>>,
     /// Mirror of the installed sink shared with the persistent runner's
     /// staged-APK upload progress cell (`set_status_sink` writes both).
-    stage_progress: Arc<Mutex<Option<StatusSink>>>,
+    stage_progress: Arc<Mutex<Option<persistent::StageProgressSink>>>,
     /// Direct host-request sink used for overlay hide/show around captures.
     host_sink: Mutex<Option<HostRequestSink>>,
     /// Mirrored host lifecycle flags `(fgs_active, ui_foreground)`, each
@@ -182,9 +195,7 @@ pub struct CaptureGuard<'a> {
 
 impl Drop for CaptureGuard<'_> {
     fn drop(&mut self) {
-        if self.service.stop_epoch() == self.stop_epoch {
-            self.service.end_capture();
-        }
+        self.service.end_capture_if_epoch(self.stop_epoch);
     }
 }
 
@@ -205,6 +216,7 @@ impl PilotService {
     /// (including after Mesa backgrounds) reuses the connected shell.
     pub fn new(data_dir: &Path, app_id: &str) -> Self {
         let host_state = Arc::new(Mutex::new((None, None)));
+        let stop_epoch = Arc::new(AtomicU64::new(0));
         let runner = Arc::new(persistent::PersistentRishRunner::new(rish::rish_path(
             data_dir,
         )));
@@ -214,8 +226,16 @@ impl PilotService {
                 *cell.lock().unwrap_or_else(PoisonError::into_inner)
             }));
         }
+        runner.set_stop_epoch_source(Arc::clone(&stop_epoch));
         let stage_progress = runner.stage_progress_cell();
-        Self::build(data_dir, app_id, runner, host_state, stage_progress)
+        Self::build(
+            data_dir,
+            app_id,
+            runner,
+            host_state,
+            stage_progress,
+            stop_epoch,
+        )
     }
 
     /// Service with an injected runner (host tests use a mock).
@@ -226,6 +246,7 @@ impl PilotService {
             runner,
             Arc::new(Mutex::new((None, None))),
             Arc::new(Mutex::new(None)),
+            Arc::new(AtomicU64::new(0)),
         )
     }
 
@@ -235,7 +256,8 @@ impl PilotService {
         app_id: &str,
         runner: Arc<dyn RishRunner>,
         host_state: Arc<Mutex<(Option<bool>, Option<bool>)>>,
-        stage_progress: Arc<Mutex<Option<StatusSink>>>,
+        stage_progress: Arc<Mutex<Option<persistent::StageProgressSink>>>,
+        stop_epoch: Arc<AtomicU64>,
     ) -> Self {
         if let Err(err) = rish::ensure_shizuku_files(data_dir, app_id) {
             log::warn!("could not prepare the Shizuku bridge: {err}");
@@ -247,7 +269,12 @@ impl PilotService {
             runner,
             rish_lock: tokio::sync::Mutex::new(()),
             stop: Mutex::new(stop::StopState::default()),
-            stop_epoch: AtomicU64::new(0),
+            stop_epoch,
+            status_gate: Arc::new(Mutex::new(())),
+            #[cfg(test)]
+            pre_status_hook: Arc::new(Mutex::new(None)),
+            #[cfg(test)]
+            return_lock_waiting: AtomicBool::new(false),
             warmed: AtomicBool::new(false),
             warmed_uid: AtomicU32::new(0),
             warm_failed_at: Mutex::new(None),
@@ -494,20 +521,47 @@ impl PilotService {
     ///
     /// The sink is also mirrored into the persistent runner's staged-APK
     /// progress cell, so fast/fallback upload ticks (0%, mid, 100%) reach
-    /// the host through this same hook.
+    /// the host under the same `status_gate` ordering and cancellation/epoch
+    /// check as tool calls.
     pub fn set_status_sink(&self, sink: Option<StatusSink>) {
+        let stage_sink = sink.as_ref().map(|inner| {
+            let inner = Arc::clone(inner);
+            let epoch = Arc::clone(&self.stop_epoch);
+            let gate = Arc::clone(&self.status_gate);
+            #[cfg(test)]
+            let hook_cell = Arc::clone(&self.pre_status_hook);
+            let wrapped: persistent::StageProgressSink = Arc::new(
+                move |cancel: &CancellationToken, expected_epoch: u64, update: PilotStatusUpdate| {
+                    #[cfg(test)]
+                    run_hook(&hook_cell);
+                    let _gate = gate.lock().unwrap_or_else(PoisonError::into_inner);
+                    if cancel.is_cancelled() || epoch.load(Ordering::SeqCst) != expected_epoch {
+                        return;
+                    }
+                    inner(update);
+                },
+            );
+            wrapped
+        });
         *self
             .stage_progress
             .lock()
-            .unwrap_or_else(PoisonError::into_inner) = sink.clone();
+            .unwrap_or_else(PoisonError::into_inner) = stage_sink;
         *self
             .status_sink
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = sink;
     }
 
-    /// Publish one live-progress update to the installed sink, if any.
+    /// Publish one live-progress update to the installed sink under
+    /// `status_gate`.
     pub fn emit_status(&self, update: PilotStatusUpdate) {
+        let _gate = self.status_gate.lock().unwrap_or_else(PoisonError::into_inner);
+        self.emit_status_locked(update);
+    }
+
+    /// Publish while `status_gate` is already held (never holds `self.stop`).
+    pub(super) fn emit_status_locked(&self, update: PilotStatusUpdate) {
         let sink = self
             .status_sink
             .lock()
@@ -516,6 +570,24 @@ impl PilotService {
         if let Some(sink) = sink {
             sink(update);
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_pre_status_hook(&self, hook: Option<PreStatusHook>) {
+        *self
+            .pre_status_hook
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = hook;
+    }
+
+    #[cfg(test)]
+    pub(super) fn run_pre_status_hook(&self) {
+        run_hook(&self.pre_status_hook);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_waiting_for_return_lock(&self) -> bool {
+        self.return_lock_waiting.load(Ordering::SeqCst)
     }
 
     /// Install the direct host-request sink (overlay hide/show). Passing
@@ -527,8 +599,14 @@ impl PilotService {
             .unwrap_or_else(PoisonError::into_inner) = sink;
     }
 
-    /// Forward one host request (`kind`, `payload`) to the installed sink.
+    /// Forward one host request (`kind`, `payload`) to the installed sink
+    /// under `status_gate`.
     pub fn emit_host_request(&self, kind: &str, payload: &str) {
+        let _gate = self.status_gate.lock().unwrap_or_else(PoisonError::into_inner);
+        self.emit_host_request_locked(kind, payload);
+    }
+
+    fn emit_host_request_locked(&self, kind: &str, payload: &str) {
         let sink = self
             .host_sink
             .lock()
@@ -639,15 +717,38 @@ impl PilotService {
     /// A still-failing persistent exec — or a lock that never frees —
     /// falls back once to a fresh per-call [`HostRishRunner`], which needs
     /// no slot at all. On success returns the command's rendered output;
-    /// failures are the caller's to log, never a reason to fail a turn
-    /// (except the explicit `return_to_mesa` tool call, which surfaces
-    /// the same text as its tool error).
+    /// failures are the caller's to log, never a reason to fail a turn.
+    ///
+    /// Used by the manual Back to Mesa button and finalize auto-return;
+    /// agent tool calls go through [`Self::return_to_mesa_for_call`].
     pub async fn return_to_mesa(self: &Arc<Self>, timeout: Duration) -> Result<String, String> {
+        self.return_to_mesa_inner(timeout, None).await
+    }
+
+    /// Agent `return_to_mesa` tool path: carries `call`'s cancellation state
+    /// through the lock wait, stuck-holder recovery wait, primary attempt,
+    /// fresh fallback, and rotation restore so a Stop prevents any new action.
+    pub async fn return_to_mesa_for_call(
+        self: &Arc<Self>,
+        call: &PilotCall,
+        timeout: Duration,
+    ) -> Result<String, String> {
+        self.return_to_mesa_inner(timeout, Some(&call.token)).await
+    }
+
+    async fn return_to_mesa_inner(
+        self: &Arc<Self>,
+        timeout: Duration,
+        request_cancel: Option<&CancellationToken>,
+    ) -> Result<String, String> {
+        if request_cancel.is_some_and(CancellationToken::is_cancelled) {
+            return Err(rish::NOT_SENT.to_owned());
+        }
         if !self.status().state.connected() {
             return Err("mesa-pilot return_to_mesa skipped: Shizuku is not connected".to_owned());
         }
         let command = apps::return_to_mesa_command(&self.app_id());
-        let priority = self.return_priority(&command, timeout, Instant::now());
+        let priority = self.return_priority(&command, timeout, Instant::now(), request_cancel);
         let out = tokio::time::timeout(timeout, priority)
             .await
             .map_err(|_| {
@@ -656,8 +757,9 @@ impl PilotService {
                     timeout.as_millis()
                 )
             })??;
-        // Back in Mesa: put back the user's pre-Pilot auto-rotate lock.
-        self.restore_rotation().await;
+        // Back in Mesa: put back the user's pre-Pilot auto-rotate lock
+        // (unless Stop arrived right after the return command).
+        self.restore_rotation_with_cancel(request_cancel).await;
         Ok(out)
     }
 
@@ -676,22 +778,58 @@ impl PilotService {
         command: &str,
         timeout: Duration,
         started: Instant,
+        request_cancel: Option<&CancellationToken>,
     ) -> Result<String, String> {
         let budgets = return_budgets(timeout);
-        let held = match tokio::time::timeout(budgets.lock_wait, self.rish_lock.lock()).await {
+        let lock_res = {
+            #[cfg(test)]
+            let _waiting = ResetFlag::set(&self.return_lock_waiting);
+            match request_cancel {
+                Some(cancel) => tokio::select! {
+                    biased;
+                    () = cancel.cancelled() => return Err(rish::NOT_SENT.to_owned()),
+                    res = tokio::time::timeout(budgets.lock_wait, self.rish_lock.lock()) => res,
+                },
+                None => tokio::time::timeout(budgets.lock_wait, self.rish_lock.lock()).await,
+            }
+        };
+        let held = match lock_res {
             Ok(guard) => Some(guard),
             Err(_) => {
+                if request_cancel.is_some_and(CancellationToken::is_cancelled) {
+                    return Err(rish::NOT_SENT.to_owned());
+                }
                 // Priority: cancel the stuck holder so its runner kills
                 // and respawns the shell and releases `rish_lock`.
                 self.stop_active();
-                tokio::time::timeout(budgets.lock_wait_after_stop, self.rish_lock.lock())
-                    .await
-                    .ok()
+                match request_cancel {
+                    Some(cancel) => tokio::select! {
+                        biased;
+                        () = cancel.cancelled() => return Err(rish::NOT_SENT.to_owned()),
+                        res = tokio::time::timeout(
+                            budgets.lock_wait_after_stop,
+                            self.rish_lock.lock(),
+                        ) => res.ok(),
+                    },
+                    None => {
+                        tokio::time::timeout(budgets.lock_wait_after_stop, self.rish_lock.lock())
+                            .await
+                            .ok()
+                    }
+                }
             }
         };
-        // Begun only after any stop, so this call never inherits the
-        // just-cancelled holder token.
-        let call = self.begin_call();
+        if request_cancel.is_some_and(CancellationToken::is_cancelled) {
+            return Err(rish::NOT_SENT.to_owned());
+        }
+        // Begun only after any stop, so this call never inherits a
+        // just-cancelled holder token, yet still inherits the agent request's
+        // own cancellation token when invoked from an MCP tool call.
+        let call = match request_cancel {
+            Some(cancel) => self.begin_child_call(cancel),
+            None => self.begin_call(),
+        };
+        call.ensure_live()?;
         if let Some(guard) = held {
             // The primary attempt runs on the remaining budget minus
             // the fallback reserve; the guard drops at the block end
@@ -713,6 +851,9 @@ impl PilotService {
             return match primary {
                 Ok(output) => Ok(render_return_output(&output)),
                 Err(err) => {
+                    if call.is_cancelled() {
+                        return Err(rish::NOT_SENT.to_owned());
+                    }
                     let mapped = self.map_runner_error(err);
                     self.return_within(command, timeout, started, &call.token, mapped)
                         .await
@@ -741,6 +882,9 @@ impl PilotService {
         token: &CancellationToken,
         primary_err: String,
     ) -> Result<String, String> {
+        if token.is_cancelled() {
+            return Err(rish::NOT_SENT.to_owned());
+        }
         let remaining = timeout.saturating_sub(started.elapsed());
         if remaining.is_zero() {
             return Err(format!(
@@ -760,6 +904,9 @@ impl PilotService {
         token: &CancellationToken,
         primary_err: String,
     ) -> Result<String, String> {
+        if token.is_cancelled() {
+            return Err(rish::NOT_SENT.to_owned());
+        }
         let fallback = HostRishRunner::new(rish::rish_path(&self.data_dir));
         match fallback.run_shell_timeout(command, timeout, token).await {
             Ok(output) => Ok(render_return_output(&output)),
@@ -782,36 +929,55 @@ impl PilotService {
         true
     }
 
+    /// Snapshot the system's auto-rotate values before Pilot leaves Mesa,
+    /// bound to `call`'s cancellation token.
+    pub async fn capture_rotation_for(self: &Arc<Self>, call: &PilotCall) -> Result<(), String> {
+        call.ensure_live()?;
+        if *self.rotation_saved.lock().unwrap() {
+            return Ok(());
+        }
+        if !self.status().state.connected() {
+            return Ok(());
+        }
+        let out = match self
+            .run_with_timeout(call, apps::ROTATION_GET_COMMAND, Duration::from_secs(8))
+            .await
+        {
+            Ok(out) => out,
+            Err(_) if call.is_cancelled() => return Err(rish::CANCELLED.to_owned()),
+            Err(_) => return Ok(()),
+        };
+        if let Some((accel, rotation)) = apps::parse_rotation_snapshot(&out.stdout_text()) {
+            *self.rotation_snapshot.lock().unwrap() = Some(format!("{accel}:{rotation}"));
+            *self.rotation_saved.lock().unwrap() = true;
+        }
+        Ok(())
+    }
+
     /// Snapshot the system's auto-rotate values before Pilot leaves Mesa.
     ///
     /// Best-effort: only a clean `0|1` / `0..3` pair is kept, and only once
     /// until restored — a later capture never overwrites the user's
     /// pre-Pilot setting with whatever a launched app left behind.
     pub async fn capture_rotation(self: &std::sync::Arc<Self>) {
-        if *self.rotation_saved.lock().unwrap() {
-            return;
-        }
-        if !self.status().state.connected() {
-            return;
-        }
         let call = self.begin_call();
-        let out = match self
-            .run_with_timeout(&call, apps::ROTATION_GET_COMMAND, Duration::from_secs(8))
-            .await
-        {
-            Ok(out) => out,
-            Err(_) => return,
-        };
-        if let Some((accel, rotation)) = apps::parse_rotation_snapshot(&out.stdout_text()) {
-            *self.rotation_snapshot.lock().unwrap() = Some(format!("{accel}:{rotation}"));
-            *self.rotation_saved.lock().unwrap() = true;
-        }
+        let _ = self.capture_rotation_for(&call).await;
     }
 
     /// Restore the captured auto-rotate values verbatim after the user is
     /// back in Mesa. Clears the snapshot either way so a failed restore
     /// never loops on the next return.
     pub async fn restore_rotation(self: &std::sync::Arc<Self>) {
+        self.restore_rotation_with_cancel(None).await;
+    }
+
+    async fn restore_rotation_with_cancel(
+        self: &Arc<Self>,
+        request_cancel: Option<&CancellationToken>,
+    ) {
+        if request_cancel.is_some_and(CancellationToken::is_cancelled) {
+            return;
+        }
         let snapshot = self.rotation_snapshot.lock().unwrap().take();
         *self.rotation_saved.lock().unwrap() = false;
         let Some(snapshot) = snapshot else { return };
@@ -821,7 +987,13 @@ impl PilotService {
         if !self.status().state.connected() {
             return;
         }
-        let call = self.begin_call();
+        let call = match request_cancel {
+            Some(cancel) => self.begin_child_call(cancel),
+            None => self.begin_call(),
+        };
+        if call.is_cancelled() {
+            return;
+        }
         let _ = self
             .run_with_timeout(&call, &command, Duration::from_secs(8))
             .await;
@@ -836,8 +1008,14 @@ impl PilotService {
     /// callers treat that as best-effort and run their command anyway.
     pub async fn warm_up(self: &Arc<Self>) -> Result<u32, String> {
         let call = self.begin_call();
-        let _guard = self.rish_lock.lock().await;
-        self.warm_locked(&call).await
+        self.warm_up_for(&call).await
+    }
+
+    /// [`Self::warm_up`] bound to an existing `PilotCall` so Stop cancels
+    /// both waiting for `rish_lock` and the warm-up handshake itself.
+    pub async fn warm_up_for(self: &Arc<Self>, call: &PilotCall) -> Result<u32, String> {
+        let _guard = self.lock_shell(call).await?;
+        self.warm_locked(call).await
     }
 
     /// [`Self::warm_up`] with `rish_lock` already held by the caller.
@@ -845,6 +1023,7 @@ impl PilotService {
     /// Records the failure time so [`Self::ensure_warmed`] can back
     /// off; an explicit [`Self::warm_up`] always attempts immediately.
     async fn warm_locked(&self, call: &PilotCall) -> Result<u32, String> {
+        call.ensure_live()?;
         if self.warmed.load(Ordering::SeqCst) {
             return Ok(self.warmed_uid.load(Ordering::SeqCst));
         }
@@ -924,9 +1103,45 @@ impl PilotService {
         tokio::time::sleep(CAPTURE_HIDE_DELAY).await;
     }
 
+    /// Hide the overlay for `call` and return an RAII restore guard, aborting
+    /// immediately without hiding/showing if Stop reached `call`.
+    pub async fn begin_capture_for(&self, call: &PilotCall) -> Result<CaptureGuard<'_>, String> {
+        call.ensure_live()?;
+        {
+            let _gate = self.status_gate.lock().unwrap_or_else(PoisonError::into_inner);
+            if call.is_cancelled() || call.stop_epoch != self.stop_epoch() {
+                return Err(rish::NOT_SENT.to_owned());
+            }
+            self.emit_host_request_locked("pilot_overlay_hide", "");
+        }
+        let guard = CaptureGuard {
+            service: self,
+            stop_epoch: call.stop_epoch,
+        };
+        tokio::select! {
+            biased;
+            () = call.token.cancelled() => return Err(rish::CANCELLED.to_owned()),
+            () = tokio::time::sleep(CAPTURE_HIDE_DELAY) => {}
+        }
+        call.ensure_live()?;
+        Ok(guard)
+    }
+
     /// Show the pilot progress overlay again after a capture.
     pub fn end_capture(&self) {
         self.emit_host_request("pilot_overlay_show", "");
+    }
+
+    /// Restore the overlay on [`CaptureGuard`] drop only if no user Stop
+    /// bumped `stop_epoch` since the capture began (serialized under
+    /// `status_gate`, never `self.stop`).
+    pub(super) fn end_capture_if_epoch(&self, expected_stop_epoch: u64) {
+        #[cfg(test)]
+        self.run_pre_status_hook();
+        let _gate = self.status_gate.lock().unwrap_or_else(PoisonError::into_inner);
+        if self.stop_epoch() == expected_stop_epoch {
+            self.emit_host_request_locked("pilot_overlay_show", "");
+        }
     }
 
     /// RAII pair for [`Self::begin_capture`]: pair the awaited begin
@@ -1095,11 +1310,22 @@ pub struct PilotCall {
     service: Arc<PilotService>,
     id: u64,
     pub token: CancellationToken,
+    pub(super) stop_epoch: u64,
 }
 
 impl PilotCall {
-    fn new(service: Arc<PilotService>, id: u64, token: CancellationToken) -> Self {
-        Self { service, id, token }
+    fn new(
+        service: Arc<PilotService>,
+        id: u64,
+        token: CancellationToken,
+        stop_epoch: u64,
+    ) -> Self {
+        Self {
+            service,
+            id,
+            token,
+            stop_epoch,
+        }
     }
 
     /// Whether Stop already cancelled this call.
@@ -1120,6 +1346,32 @@ impl PilotCall {
 impl Drop for PilotCall {
     fn drop(&mut self) {
         self.service.unregister_call(self.id);
+    }
+}
+
+#[cfg(test)]
+fn run_hook(cell: &Arc<Mutex<Option<PreStatusHook>>>) {
+    let hook = cell.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    if let Some(hook) = hook {
+        hook();
+    }
+}
+
+#[cfg(test)]
+struct ResetFlag<'a>(&'a AtomicBool);
+
+#[cfg(test)]
+impl<'a> ResetFlag<'a> {
+    fn set(flag: &'a AtomicBool) -> Self {
+        flag.store(true, Ordering::SeqCst);
+        Self(flag)
+    }
+}
+
+#[cfg(test)]
+impl Drop for ResetFlag<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
     }
 }
 

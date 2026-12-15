@@ -27,7 +27,7 @@ use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::process::Stdio;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -84,7 +84,10 @@ const DEVICE_KILL_EXIT: i32 = 137;
 pub(crate) type HostStateSource = Arc<dyn Fn() -> (Option<bool>, Option<bool>) + Send + Sync>;
 /// Live staged-upload progress sink, mirrored from the `PilotService`
 /// status sink by `PilotService::set_status_sink` (see `pilot/mod.rs`).
-pub(crate) type StageProgressSink = Arc<dyn Fn(PilotStatusUpdate) + Send + Sync>;
+/// Carries the caller's cancellation token and starting stop epoch so
+/// stale upload ticks cannot land after Stop.
+pub(crate) type StageProgressSink =
+    Arc<dyn Fn(&CancellationToken, u64, PilotStatusUpdate) + Send + Sync>;
 /// Shared cell holding the optional [`StageProgressSink`].
 type StageProgressCell = Arc<Mutex<Option<StageProgressSink>>>;
 /// Staging path on the Android host for chunk-uploaded APK installs.
@@ -132,7 +135,16 @@ fn not_sent_error() -> PilotError {
 /// Publish one staged-upload progress tick (`0%`, mid-transfer, `100%`)
 /// to the shared sink, mirroring the `burst_progress` pattern: percent
 /// rides both the step label and the `(current, total)` progress pair.
-fn emit_stage_tick(cell: &StageProgressCell, sent: u64, total: u64) {
+fn emit_stage_tick(
+    cell: &StageProgressCell,
+    cancel: &CancellationToken,
+    expected_epoch: u64,
+    sent: u64,
+    total: u64,
+) {
+    if cancel.is_cancelled() {
+        return;
+    }
     let pct = if total == 0 {
         100
     } else {
@@ -145,11 +157,11 @@ fn emit_stage_tick(cell: &StageProgressCell, sent: u64, total: u64) {
         guard.clone()
     };
     if let Some(sink) = sink {
-        sink(PilotStatusUpdate::progress(
-            format!("Pilot: Installing APK ({pct}%)"),
-            pct,
-            100,
-        ));
+        sink(
+            cancel,
+            expected_epoch,
+            PilotStatusUpdate::progress(format!("Pilot: Installing APK ({pct}%)"), pct, 100),
+        );
     }
 }
 
@@ -419,6 +431,9 @@ pub struct PersistentRishRunner {
     /// Shared staged-upload progress cell; `PilotService` mirrors its
     /// status sink into this cell (see [`Self::stage_progress_cell`]).
     stage_progress: StageProgressCell,
+    /// Shared user-stop counter from `PilotService`, bound into upload ticks
+    /// so a stale staging callback can never land after Stop.
+    stop_epoch_source: Mutex<Arc<AtomicU64>>,
     /// Set by [`RishRunner::reset`] when the slot was busy: the next
     /// warm/exec recycles the shell via `clear_slot` before any reuse.
     recycle_pending: AtomicBool,
@@ -442,6 +457,7 @@ impl PersistentRishRunner {
             warm_failure: std::sync::Mutex::new(None),
             host_state_source: std::sync::Mutex::new(None),
             stage_progress: Arc::new(Mutex::new(None)),
+            stop_epoch_source: Mutex::new(Arc::new(AtomicU64::new(0))),
             recycle_pending: AtomicBool::new(false),
         }
     }
@@ -458,6 +474,21 @@ impl PersistentRishRunner {
             .unwrap_or_else(PoisonError::into_inner) = Some(source);
     }
 
+    /// Share `PilotService`'s `stop_epoch` counter with upload progress ticks.
+    pub(crate) fn set_stop_epoch_source(&self, source: Arc<AtomicU64>) {
+        *self
+            .stop_epoch_source
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = source;
+    }
+
+    fn current_stop_epoch(&self) -> u64 {
+        self.stop_epoch_source
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .load(Ordering::SeqCst)
+    }
+
     /// Shared staged-upload progress cell, handed to `PilotService` at
     /// construction so its status sink can be mirrored into this runner.
     pub(crate) fn stage_progress_cell(&self) -> StageProgressCell {
@@ -465,8 +496,14 @@ impl PersistentRishRunner {
     }
 
     /// Publish one staged-upload tick through the shared progress cell.
-    fn emit_stage_progress(&self, sent: u64, total: u64) {
-        emit_stage_tick(&self.stage_progress, sent, total);
+    fn emit_stage_progress(
+        &self,
+        cancel: &CancellationToken,
+        expected_epoch: u64,
+        sent: u64,
+        total: u64,
+    ) {
+        emit_stage_tick(&self.stage_progress, cancel, expected_epoch, sent, total);
     }
 
     /// Current `(fgs_active, ui_foreground)` from the installed source.
@@ -793,6 +830,9 @@ impl PersistentRishRunner {
         match self.try_fast_stage(bytes, timeout, cancel).await {
             Ok(Some(output)) => return Ok(output),
             Ok(None) => {
+                if cancel.is_cancelled() {
+                    return Err(not_sent_error());
+                }
                 log::debug!("mesa-pilot fast APK staging missed; using the chunk upload");
             }
             Err(err) => {
@@ -827,8 +867,11 @@ impl PersistentRishRunner {
         let expected_hash = sha256_hex(bytes);
         let command = stage_download_command(server.token(), server.port(), STAGING_PATH);
         let cell = Arc::clone(&self.stage_progress);
-        let progress: Arc<dyn Fn(u64, u64) + Send + Sync> =
-            Arc::new(move |sent, total| emit_stage_tick(&cell, sent, total));
+        let progress_cancel = cancel.clone();
+        let expected_epoch = self.current_stop_epoch();
+        let progress: Arc<dyn Fn(u64, u64) + Send + Sync> = Arc::new(move |sent, total| {
+            emit_stage_tick(&cell, &progress_cancel, expected_epoch, sent, total)
+        });
         let owned = bytes.to_vec();
         let stage_cancel = cancel.clone();
         let served = tokio::spawn(async move {
@@ -879,8 +922,12 @@ impl PersistentRishRunner {
         timeout: Duration,
         cancel: &CancellationToken,
     ) -> Result<RishOutput, PilotError> {
+        if cancel.is_cancelled() {
+            return Err(not_sent_error());
+        }
+        let expected_epoch = self.current_stop_epoch();
         let total = bytes.len() as u64;
-        self.emit_stage_progress(0, total);
+        self.emit_stage_progress(cancel, expected_epoch, 0, total);
         let commands = install_chunk_commands(bytes, STAGING_PATH);
         let last = commands.len() - 1;
         let mut mid_emitted = false;
@@ -903,7 +950,7 @@ impl PersistentRishRunner {
                 let sent = uploaded_bytes(index, total);
                 if sent > 0 && sent < total && sent.saturating_mul(2) >= total {
                     mid_emitted = true;
-                    self.emit_stage_progress(sent, total);
+                    self.emit_stage_progress(cancel, expected_epoch, sent, total);
                 }
             }
         }
@@ -928,7 +975,7 @@ impl PersistentRishRunner {
                 ),
             });
         }
-        self.emit_stage_progress(total, total);
+        self.emit_stage_progress(cancel, expected_epoch, total, total);
         match self.exec(&commands[last], timeout, cancel).await {
             Ok(output) => Ok(output),
             Err(err) => {
@@ -944,7 +991,7 @@ impl RishRunner for PersistentRishRunner {
         Box::pin(async move {
             match self.exec(cmd, CAPTURE_TIMEOUT, cancel).await {
                 Ok(output) => Ok(output),
-                Err(err) if is_warm_failure(&err) => self
+                Err(err) if is_warm_failure(&err) && !cancel.is_cancelled() => self
                     .fallback
                     .run_shell(cmd, cancel)
                     .await
@@ -963,7 +1010,7 @@ impl RishRunner for PersistentRishRunner {
         Box::pin(async move {
             match self.exec(cmd, timeout, cancel).await {
                 Ok(output) => Ok(output),
-                Err(err) if is_warm_failure(&err) => self
+                Err(err) if is_warm_failure(&err) && !cancel.is_cancelled() => self
                     .fallback
                     .run_shell_timeout(cmd, timeout, cancel)
                     .await
@@ -989,7 +1036,7 @@ impl RishRunner for PersistentRishRunner {
             }
             match self.staged_install(&stdin, timeout, cancel).await {
                 Ok(output) => Ok(output),
-                Err(err) if is_warm_failure(&err) => self
+                Err(err) if is_warm_failure(&err) && !cancel.is_cancelled() => self
                     .fallback
                     .run_shell_stdin(cmd, stdin, timeout, cancel)
                     .await
@@ -1006,7 +1053,7 @@ impl RishRunner for PersistentRishRunner {
         Box::pin(async move {
             match self.warm(cancel).await {
                 Ok(uid) => Ok(uid),
-                Err(err) if is_warm_failure(&err) => {
+                Err(err) if is_warm_failure(&err) && !cancel.is_cancelled() => {
                     match self.fallback.run_shell("id", cancel).await {
                         Ok(output) if output.code == 0 => match parse_uid(&output.combined()) {
                             Some(uid) => Ok(uid),

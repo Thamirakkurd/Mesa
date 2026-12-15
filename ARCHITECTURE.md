@@ -702,16 +702,36 @@ text is historical.
   still runs on its own token (`run_cleanup`); a pilot call in the API loop
   is cancelled by its runner with a short grace, never dropped with a child
   alive. The CLI loopback bridge has no per-request identity: each
-  connection holds a lease, a Stop after bridge use latches the bridge, every
-  lease minted before is dead, and only an explicit user-authorized run
-  (`starts_user_run`: send, continue, steer, sectioned/table start) re-arms it
-  for connections accepted afterwards; initialize and tools/list stay
-  available. The priority `return_to_mesa` path keeps using low-level
-  `stop_active` (cancel the stuck holder, never mark a request stopped), and
-  Back to Mesa stays a separate user action. A stopped run clears only its
-  own left-Mesa records, never redisplays the pill (`CaptureGuard` compares
-  the stop epoch), and finalizes without an automatic return; keep-alive
-  slots still balance through finalize, error, cancellation and replacement.
+  connection holds a lease, a Stop after bridge use latches the bridge and
+  cancels engaged CLI harness runs (`register_harness`/`release_harness`),
+  every lease minted before is dead, and blanket message-receipt re-arming
+  is removed — blank/rejected sends, queued messages, unrelated API chats,
+  failed launches, automatic retries, model continuations and reconnects
+  never re-arm it. Unowned bridge actions stay blocked until every stopped
+  harness has retired (`release_harness`) and an accepted, user-initiated
+  Pilot-capable harness run starts (or `builtin-mesa-pilot` is explicitly
+  re-enabled); `initialize` and `tools/list` stay available. Nested agent
+  operations (`return_to_mesa_for_call`, `warm_up_for`, `capture_rotation_for`,
+  `begin_capture_for`) carry the request's cancellation token across lock
+  waits, fallback runners and rotation/hide steps, while the manual Back to
+  Mesa button (`return_to_mesa`) stays independent and preserves stuck-shell
+  `stop_active` recovery. `PilotService::is_active` keeps its internal
+  live-call count meaning, while `PilotService::is_stoppable` drives both
+  `AppSnapshot.pilot_active` and `DaemonBody::PilotStatus` so Stop stays
+  reachable from the first Pilot action across model pauses until Stop,
+  cancellation, replacement or finalization (never from idle sockets,
+  stale leases or plain chats). Because global Pilot Stop carries no per-chat
+  owner id, when multiple chats have used Pilot it stops device activity
+  conservatively across every Pilot-using request/harness while preserving
+  unrelated plain-text generations; stale finalizers never emit `pilot_clear`
+  while another stoppable Pilot run remains live. Progress delivery
+  (`emit_call_status`, `StageProgressSink`, `stage_server::stream_apk`) and
+  `CaptureGuard` overlay restore are bound to the originating call/epoch and
+  ordered with `pilot_clear` under a dedicated `status_gate` mutex (never
+  holding `self.stop` across host callbacks or async waits), so late
+  callbacks never restore the notification or pill after Stop or overwrite a
+  newer run; keep-alive slots still balance through finalize, error,
+  cancellation and replacement.
 
 ### Quota efficiency defaults (`QuotaSettings`, `mesa-proto` defaults)
 

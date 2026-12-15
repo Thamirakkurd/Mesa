@@ -67,10 +67,16 @@ impl Session {
         let builtin = server.is_pilot();
         self.conv(ConvCmd::ToggleMcpServer { id, enabled });
         if builtin {
+            self.pilot.mcp_enabled = Some(enabled);
             self.conv(ConvCmd::SetMeta {
                 key: PILOT_DISABLED_META_KEY.to_owned(),
                 value: if enabled { None } else { Some("1".to_owned()) },
             });
+            if enabled {
+                self.shared.pilot().arm_bridge();
+            } else {
+                self.shared.pilot().latch_bridge_if_engaged();
+            }
         }
         self.sync_mcp_configs().await;
         self.send_app_snapshot().await;
@@ -227,8 +233,10 @@ impl Session {
             return false;
         };
         if server.enabled {
+            self.pilot.mcp_enabled = Some(true);
             return false;
         }
+        self.pilot.mcp_enabled = Some(true);
         self.conv(ConvCmd::ToggleMcpServer {
             id: PILOT_SERVER_ID.to_owned(),
             enabled: true,

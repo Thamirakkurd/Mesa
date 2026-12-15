@@ -130,7 +130,9 @@ impl Session {
             if let Some(tag) = gen_tag {
                 let _ = pilot.take_left_mesa_for(Some(tag));
             }
-            let _ = self.shared.transport.host_request("pilot_clear", "");
+            if !pilot.is_stoppable() {
+                pilot.emit_status(crate::pilot::PilotStatusUpdate::cleared());
+            }
             return;
         }
         let tagged = match gen_tag {
@@ -147,7 +149,9 @@ impl Session {
                 log::warn!("auto return_to_mesa at finalize failed: {err}");
             }
         }
-        let _ = self.shared.transport.host_request("pilot_clear", "");
+        if !pilot.is_stoppable() {
+            pilot.emit_status(crate::pilot::PilotStatusUpdate::cleared());
+        }
     }
 
     /// Take one host foreground keep-alive slot for a starting run.
@@ -274,8 +278,9 @@ impl Session {
     /// depends on a call being in flight. The separate Android stop-all-sessions
     /// action (`SessionCmd::StopSessions`) is intentionally not this.
     async fn apply_user_stop(&mut self) -> bool {
-        let stopped = self.shared.pilot().user_stop();
-        let _ = self.shared.transport.host_request("pilot_clear", "");
+        let pilot = self.shared.pilot();
+        let stopped = pilot.user_stop();
+        pilot.emit_status(crate::pilot::PilotStatusUpdate::cleared());
         self.emit_pilot_status().await;
         stopped
     }
@@ -306,9 +311,9 @@ impl Session {
         self.send_app_snapshot().await;
     }
 
-    /// Publish the cached bridge status plus the live in-flight flag.
+    /// Publish the cached bridge status plus the live stoppable-run flag.
     pub(super) async fn emit_pilot_status(&mut self) {
-        let active = self.shared.pilot().is_active();
+        let active = self.shared.pilot().is_stoppable();
         self.pilot.active = active;
         let status = PilotStatus {
             shizuku: self.pilot.shizuku.clone(),
@@ -317,10 +322,10 @@ impl Session {
         self.emit(DaemonBody::PilotStatus(status)).await;
     }
 
-    /// Cheap diff beat: publish only when the bridge or active flag changed.
+    /// Cheap diff beat: publish only when the bridge or stoppable flag changed.
     pub(super) async fn sync_pilot_status(&mut self) {
         let pilot = self.shared.pilot();
-        let active = pilot.is_active();
+        let active = pilot.is_stoppable();
         let status = pilot.status();
         if active == self.pilot.active && status == self.pilot.shizuku {
             return;
@@ -335,6 +340,21 @@ impl Session {
                 self.send_app_snapshot().await;
             }
         }
+    }
+
+    /// Whether `builtin-mesa-pilot` is enabled for newly spawned CLI harnesses.
+    pub(super) async fn is_pilot_capable_harness(&mut self) -> bool {
+        if let Some(data) = self.load_app_data().await {
+            let enabled = data
+                .mcp_servers
+                .iter()
+                .any(|server| server.is_pilot() && server.enabled);
+            self.pilot.mcp_enabled = Some(enabled);
+            return enabled;
+        }
+        self.pilot
+            .mcp_enabled
+            .unwrap_or_else(|| self.shared.pilot().status().state.connected())
     }
 
     /// Shared connect hook: auto-enable the built-in server and rewrite configs.
@@ -396,23 +416,6 @@ impl Drop for SelfTestReporter {
     }
 }
 
-/// Whether `body` is the user explicitly starting (or resuming) a run.
-///
-/// Only these re-arm the CLI pilot bridge after a Stop: a retry, quota
-/// fallback or queue drain happens inside a run the user already stopped
-/// and must never grant it new permission.
-pub(super) fn starts_user_run(body: &ClientBody) -> bool {
-    matches!(
-        body,
-        ClientBody::SendUserMessage { .. }
-            | ClientBody::SendTurn { .. }
-            | ClientBody::StartSectionedTurn { .. }
-            | ClientBody::StartTableTurn { .. }
-            | ClientBody::ContinueTurn { .. }
-            | ClientBody::SteerGeneration { .. }
-    )
-}
-
 /// Whether a finishing turn may consume the shared untagged left-Mesa
 /// slot. The slot belongs to CLI-harness MCP bridge calls (untagged at
 /// dispatch), so only an untagged turn itself — or a tagged turn when no
@@ -442,7 +445,7 @@ mod tests {
     use mesa_proto::{ClientBody, MessageStatus};
     use tokio::sync::mpsc;
 
-    use super::{keepalive_transition, should_take_untagged, starts_user_run};
+    use super::{keepalive_transition, should_take_untagged};
     use crate::config::HOST_EVENT_PILOT_ACTIVE;
     use crate::generation::{GenEvent, GenEventKind};
     use crate::host::HostStatus;
@@ -769,15 +772,6 @@ mod tests {
             vec![(active, 1), (active, 0)]
         );
     }
-    #[test]
-    fn only_explicit_user_runs_rearm_the_pilot_bridge() {
-        assert!(starts_user_run(&ClientBody::ContinueTurn {
-            session_id: "ses-1".to_owned()
-        }));
-        assert!(!starts_user_run(&ClientBody::StopPilot));
-        assert!(!starts_user_run(&ClientBody::CheckShizuku));
-        assert!(!starts_user_run(&ClientBody::TestBackgroundPilot));
-    }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn every_user_stop_entry_point_stops_only_the_owning_generation() {
@@ -910,5 +904,539 @@ mod tests {
             .await;
         assert_eq!(session.pilot.keepalive_count, 0, "slots balance exactly");
         assert!(!pilot.release_owner("msg-1", second.generation_id));
+    }
+
+    struct SessionRunner {
+        commands: std::sync::Mutex<Vec<String>>,
+    }
+
+    impl crate::pilot::rish::RishRunner for SessionRunner {
+        fn run_shell<'a>(
+            &'a self,
+            cmd: &'a str,
+            _cancel: &'a tokio_util::sync::CancellationToken,
+        ) -> crate::pilot::rish::RishFuture<'a> {
+            Box::pin(async move {
+                self.commands.lock().expect("commands").push(cmd.to_owned());
+                Ok(crate::pilot::rish::RishOutput {
+                    code: 0,
+                    stdout: b"ok".to_vec(),
+                    stderr: String::new(),
+                })
+            })
+        }
+    }
+
+    struct LoopbackClient {
+        reader: tokio::io::BufReader<tokio::net::TcpStream>,
+    }
+
+    impl LoopbackClient {
+        async fn connect(port: u16) -> Self {
+            let stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
+                .await
+                .expect("connect");
+            let mut client = Self {
+                reader: tokio::io::BufReader::new(stream),
+            };
+            let init = client.rpc("initialize", serde_json::json!({})).await;
+            assert_eq!(init["result"]["serverInfo"]["name"], "mesa-pilot");
+            client
+        }
+
+        async fn rpc(&mut self, method: &str, params: serde_json::Value) -> serde_json::Value {
+            use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+            let line = format!(
+                "{}\n",
+                serde_json::json!({"jsonrpc": "2.0", "id": 7, "method": method, "params": params})
+            );
+            self.reader
+                .get_mut()
+                .write_all(line.as_bytes())
+                .await
+                .expect("write");
+            let mut reply = String::new();
+            tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                self.reader.read_line(&mut reply),
+            )
+            .await
+            .expect("reply in time")
+            .expect("read");
+            serde_json::from_str(&reply).expect("json reply")
+        }
+
+        async fn press(&mut self, key: &str) -> serde_json::Value {
+            self.rpc(
+                "tools/call",
+                serde_json::json!({"name": "press_key", "arguments": {"key": key}}),
+            )
+            .await
+        }
+    }
+
+    fn drain_daemon_bodies(rx: &mut mpsc::Receiver<Vec<u8>>) -> Vec<mesa_proto::DaemonBody> {
+        let mut out = Vec::new();
+        while let Ok(bytes) = rx.try_recv() {
+            if let Ok(frame) = mesa_proto::decode_daemon_frame(&bytes) {
+                out.push(frame.body);
+            }
+        }
+        out
+    }
+
+    fn latest_pilot_active_from_frames(bodies: &[mesa_proto::DaemonBody]) -> Option<bool> {
+        bodies.iter().rev().find_map(|body| match body {
+            mesa_proto::DaemonBody::PilotStatus(status) => Some(status.active),
+            mesa_proto::DaemonBody::AppSnapshot(snap) => Some(snap.pilot_active),
+            _ => None,
+        })
+    }
+
+    fn latest_snapshot_pilot_active(bodies: &[mesa_proto::DaemonBody]) -> Option<bool> {
+        bodies.iter().rev().find_map(|body| match body {
+            mesa_proto::DaemonBody::AppSnapshot(snap) => Some(snap.pilot_active),
+            _ => None,
+        })
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn stopped_cli_stays_blocked_until_retired_and_new_cli_starts() {
+        use std::sync::Mutex;
+
+        use mesa_core::SqliteStore;
+        use mesa_proto::{HarnessState, ThinkingLevel};
+
+        use crate::pilot::bridge::start_pilot_bridge;
+        use crate::pilot::input::press_key_repeat_command;
+        use crate::pilot::rish::DEFAULT_APP_ID;
+        use crate::pilot::stop::BRIDGE_BLOCKED;
+        use crate::pilot::PilotService;
+        use crate::shell::ShellLauncher;
+        use crate::writer::{spawn_writer, WriterCmd};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db_path = dir.path().join("mesa.db");
+        let store = SqliteStore::open(&db_path).expect("sqlite open");
+        let (writer_tx, writer_handle) = spawn_writer(store, db_path).expect("spawn writer");
+        let transport = Arc::new(RecordingTransport::new());
+        let runner = Arc::new(SessionRunner {
+            commands: Mutex::new(Vec::new()),
+        });
+        let pilot = Arc::new(PilotService::with_runner(
+            dir.path(),
+            DEFAULT_APP_ID,
+            runner.clone(),
+        ));
+        let shared = Arc::new(Shared::with_pilot(
+            transport,
+            dir.path().to_path_buf(),
+            Arc::clone(&pilot),
+        ));
+        shared.set_provider_key("anthropic", "sk-test");
+        shared.set_launcher(ShellLauncher::Direct {
+            program: std::path::PathBuf::from("/bin/sh"),
+            args: vec!["-c".to_owned(), "sleep 30".to_owned()],
+        });
+        let (outbound_tx, mut outbound_rx) = mpsc::channel(256);
+        let mut session = Session::new(shared, writer_tx.clone(), outbound_tx);
+        session.harnesses[0].installed = true;
+        session.harnesses[0].state = HarnessState::Ready;
+        session
+            .on_app_command(ClientBody::ToggleMcpServer {
+                id: "builtin-mesa-pilot".to_owned(),
+                enabled: true,
+            })
+            .await;
+
+        let port = start_pilot_bridge(Arc::clone(&pilot))
+            .await
+            .expect("bridge port");
+
+        // An idle socket (initialize + tools/list only) must never light up Stop.
+        let mut idle_client = LoopbackClient::connect(port).await;
+        let listed = idle_client.rpc("tools/list", serde_json::json!({})).await;
+        assert!(!listed["result"]["tools"].as_array().unwrap().is_empty());
+        session.sync_pilot_status().await;
+        session.send_app_snapshot().await;
+        let bodies = drain_daemon_bodies(&mut outbound_rx);
+        assert_eq!(latest_snapshot_pilot_active(&bodies), Some(false));
+
+        // Start CLI A through the real session command handler.
+        session
+            .on_app_command(ClientBody::SendUserMessage {
+                session_id: String::new(),
+                text: "Start CLI A".to_owned(),
+                provider_id: "cli-agy".to_owned(),
+                model_id: "default".to_owned(),
+                thinking_level: ThinkingLevel::Off,
+            })
+            .await;
+        let (cli_a_msg, cli_a_session) = session
+            .gens
+            .iter()
+            .find(|(_, g)| g.provider_id == "cli-agy")
+            .map(|(id, g)| (id.clone(), g.session_id.clone()))
+            .expect("CLI A live gen");
+
+        let mut client_a = LoopbackClient::connect(port).await;
+        let first = client_a.press("BACK").await;
+        assert_eq!(first["result"]["isError"], false, "{first}");
+        assert_eq!(
+            runner.commands.lock().unwrap().clone(),
+            vec![press_key_repeat_command("BACK", 1, None).unwrap()]
+        );
+
+        // Between calls, Stop must stay reachable in both live status and snapshot.
+        session.sync_pilot_status().await;
+        session.send_app_snapshot().await;
+        let bodies = drain_daemon_bodies(&mut outbound_rx);
+        assert_eq!(latest_pilot_active_from_frames(&bodies), Some(true));
+        assert_eq!(latest_snapshot_pilot_active(&bodies), Some(true));
+
+        // Queue a follow-up message while CLI A runs; it must NOT re-arm on Stop/drain.
+        session
+            .on_app_command(ClientBody::QueueUserMessage {
+                session_id: cli_a_session.clone(),
+                text: "Queued turn".to_owned(),
+                provider_id: "cli-agy".to_owned(),
+                model_id: "default".to_owned(),
+                thinking_level: ThinkingLevel::Off,
+                attachment_ids: Vec::new(),
+            })
+            .await;
+
+        // Stop Pilot via the foreground command handler.
+        session.on_app_command(ClientBody::StopPilot).await;
+        assert!(
+            session.gens.get(&cli_a_msg).unwrap().token.is_cancelled(),
+            "Pilot Stop cancels the engaged CLI A run"
+        );
+
+        // Old socket A is blocked immediately; init/tools/list stay functional.
+        let blocked_old = client_a.press("HOME").await;
+        assert_eq!(blocked_old["result"]["isError"], true);
+        assert_eq!(
+            blocked_old["result"]["content"][0]["text"],
+            BRIDGE_BLOCKED
+        );
+        let listed_after_stop = client_a.rpc("tools/list", serde_json::json!({})).await;
+        assert!(!listed_after_stop["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .is_empty());
+
+        // While stopped CLI A is still unretired, even starting CLI B in another
+        // session must not unblock the shared bridge for still-running A.
+        session
+            .on_app_command(ClientBody::SendUserMessage {
+                session_id: String::new(),
+                text: "Too early".to_owned(),
+                provider_id: "cli-agy".to_owned(),
+                model_id: "default".to_owned(),
+                thinking_level: ThinkingLevel::Off,
+            })
+            .await;
+        let mut early_client = LoopbackClient::connect(port).await;
+        let blocked_early = early_client.press("HOME").await;
+        assert_eq!(blocked_early["result"]["content"][0]["text"], BRIDGE_BLOCKED);
+        if let Some(early_id) = session
+            .gens
+            .iter()
+            .find(|(id, g)| *id != &cli_a_msg && g.provider_id == "cli-agy")
+            .map(|(id, _)| id.clone())
+        {
+            session
+                .finalize_gen(&early_id, MessageStatus::Cancelled, None)
+                .await;
+        }
+
+        // Retire stopped CLI A cleanly (simulating the cancelled process finishing).
+        session
+            .finalize_gen(&cli_a_msg, MessageStatus::Cancelled, None)
+            .await;
+        // Drain may have started the queued message on cli_a_session; finalize it if present.
+        if let Some(queued_id) = session
+            .gens
+            .iter()
+            .find(|(_, g)| g.session_id == cli_a_session)
+            .map(|(id, _)| id.clone())
+        {
+            // Queued message drained after Stop must NOT re-arm the bridge.
+            let mut after_queue = LoopbackClient::connect(port).await;
+            assert_eq!(
+                after_queue.press("HOME").await["result"]["content"][0]["text"],
+                BRIDGE_BLOCKED
+            );
+            session
+                .finalize_gen(&queued_id, MessageStatus::Complete, None)
+                .await;
+        }
+
+        // Send an invalid (blank) turn, a failed harness launch (claude not installed),
+        // an explicit QueueUserMessage, and an unrelated API turn, then reconnect A:
+        // nothing reaches the runner.
+        session
+            .on_app_command(ClientBody::SendUserMessage {
+                session_id: cli_a_session.clone(),
+                text: "   ".to_owned(),
+                provider_id: "cli-agy".to_owned(),
+                model_id: "default".to_owned(),
+                thinking_level: ThinkingLevel::Off,
+            })
+            .await;
+        session
+            .on_app_command(ClientBody::SendUserMessage {
+                session_id: cli_a_session.clone(),
+                text: "Fails install check".to_owned(),
+                provider_id: "cli-claude".to_owned(),
+                model_id: "default".to_owned(),
+                thinking_level: ThinkingLevel::Off,
+            })
+            .await;
+        session
+            .on_app_command(ClientBody::QueueUserMessage {
+                session_id: cli_a_session.clone(),
+                text: "Queued while idle".to_owned(),
+                provider_id: "cli-agy".to_owned(),
+                model_id: "default".to_owned(),
+                thinking_level: ThinkingLevel::Off,
+                attachment_ids: Vec::new(),
+            })
+            .await;
+        if let Some(idle_q_id) = session
+            .gens
+            .iter()
+            .find(|(_, g)| g.session_id == cli_a_session)
+            .map(|(id, _)| id.clone())
+        {
+            session
+                .finalize_gen(&idle_q_id, MessageStatus::Complete, None)
+                .await;
+        }
+        session
+            .on_app_command(ClientBody::SendUserMessage {
+                session_id: String::new(),
+                text: "Plain API chat".to_owned(),
+                provider_id: "anthropic".to_owned(),
+                model_id: "claude-test".to_owned(),
+                thinking_level: ThinkingLevel::Off,
+            })
+            .await;
+
+        let mut reconnect_a = LoopbackClient::connect(port).await;
+        let blocked_reconnect = reconnect_a.press("HOME").await;
+        assert_eq!(blocked_reconnect["result"]["isError"], true);
+        assert_eq!(
+            blocked_reconnect["result"]["content"][0]["text"],
+            BRIDGE_BLOCKED
+        );
+        assert_eq!(runner.commands.lock().unwrap().len(), 1);
+
+        // Now start an authorized CLI B run: B acts, and old/blocked-window A stays blocked.
+        session
+            .on_app_command(ClientBody::SendUserMessage {
+                session_id: String::new(),
+                text: "Authorized CLI B".to_owned(),
+                provider_id: "cli-agy".to_owned(),
+                model_id: "default".to_owned(),
+                thinking_level: ThinkingLevel::Off,
+            })
+            .await;
+        let mut client_b = LoopbackClient::connect(port).await;
+        let b_res = client_b.press("MENU").await;
+        assert_eq!(b_res["result"]["isError"], false, "{b_res}");
+        assert_eq!(
+            client_a.press("HOME").await["result"]["content"][0]["text"],
+            BRIDGE_BLOCKED
+        );
+        assert_eq!(
+            reconnect_a.press("HOME").await["result"]["content"][0]["text"],
+            BRIDGE_BLOCKED
+        );
+        assert_eq!(
+            early_client.press("HOME").await["result"]["content"][0]["text"],
+            BRIDGE_BLOCKED
+        );
+        assert_eq!(
+            runner.commands.lock().unwrap().clone(),
+            vec![
+                press_key_repeat_command("BACK", 1, None).unwrap(),
+                press_key_repeat_command("MENU", 1, None).unwrap(),
+            ]
+        );
+
+        session.finalize_all_generations_cancelled().await;
+        let _ = writer_tx.send(WriterCmd::Shutdown);
+        let _ = writer_handle.join();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn stop_stays_available_across_model_pause_and_clears_after_stop_or_finalize() {
+        use std::sync::Mutex;
+
+        use crate::pilot::input::press_key_repeat_command;
+        use crate::pilot::rish::DEFAULT_APP_ID;
+        use crate::pilot::stop::STOPPED_BY_USER;
+        use crate::pilot::PilotService;
+
+        for use_notification_stop in [false, true] {
+            let transport = Arc::new(RecordingTransport::new());
+            let dir = tempfile::tempdir().expect("tempdir");
+            let runner = Arc::new(SessionRunner {
+                commands: Mutex::new(Vec::new()),
+            });
+            let pilot = Arc::new(PilotService::with_runner(
+                dir.path(),
+                DEFAULT_APP_ID,
+                runner.clone(),
+            ));
+            let shared = Arc::new(Shared::with_pilot(
+                transport.clone(),
+                dir.path().to_path_buf(),
+                Arc::clone(&pilot),
+            ));
+            let (writer_tx, writer_rx) = std_mpsc::channel();
+            drop(writer_rx);
+            let (outbound_tx, mut outbound_rx) = mpsc::channel(64);
+            let mut session = Session::new(shared, writer_tx, outbound_tx);
+
+            // Ordinary chat never lights up Pilot Stop.
+            let _idle = session.insert_live_gen("msg-idle", "ses-idle", "anthropic", "claude-test");
+            session.sync_pilot_status().await;
+            session.send_app_snapshot().await;
+            let bodies = drain_daemon_bodies(&mut outbound_rx);
+            assert_eq!(latest_snapshot_pilot_active(&bodies), Some(false));
+
+            // Request 1 completes its first call (zero live calls while model thinks).
+            let gen1 = session.insert_live_gen("msg-1", "ses-1", "anthropic", "claude-test");
+            let owner1 = PilotOwner::new("msg-1", gen1.generation_id, gen1.token.clone());
+            let call1 = pilot
+                .admit(&CallScope::Request(owner1.clone()))
+                .expect("first call admitted");
+            assert!(pilot
+                .run(&call1, &press_key_repeat_command("BACK", 1, None).unwrap())
+                .await
+                .is_ok());
+            drop(call1);
+            assert!(!pilot.is_active(), "live call count is zero during pause");
+
+            // UI status and snapshot both keep Stop reachable during the gap.
+            session.sync_pilot_status().await;
+            session.send_app_snapshot().await;
+            let bodies = drain_daemon_bodies(&mut outbound_rx);
+            assert_eq!(latest_pilot_active_from_frames(&bodies), Some(true));
+            assert_eq!(latest_snapshot_pilot_active(&bodies), Some(true));
+
+            // Trigger Stop (foreground or notification) during the gap.
+            if use_notification_stop {
+                session.on_pilot_action("stop".to_owned()).await;
+            } else {
+                session.on_app_command(ClientBody::StopPilot).await;
+            }
+            assert!(gen1.token.is_cancelled());
+            let bodies = drain_daemon_bodies(&mut outbound_rx);
+            assert_eq!(latest_pilot_active_from_frames(&bodies), Some(false));
+            session.send_app_snapshot().await;
+            let bodies = drain_daemon_bodies(&mut outbound_rx);
+            assert_eq!(latest_snapshot_pilot_active(&bodies), Some(false));
+
+            // Second dispatch on the stopped request is refused.
+            let refused = pilot.admit(&CallScope::Request(owner1));
+            assert_eq!(refused.err().as_deref(), Some(STOPPED_BY_USER));
+            assert_eq!(runner.commands.lock().unwrap().len(), 1);
+
+            session
+                .finalize_gen("msg-1", MessageStatus::Cancelled, None)
+                .await;
+
+            // Fresh run works and clears cleanly on normal finalization.
+            let gen2 = session.insert_live_gen("msg-2", "ses-1", "anthropic", "claude-test");
+            let owner2 = PilotOwner::new("msg-2", gen2.generation_id, gen2.token.clone());
+            let call2 = pilot
+                .admit(&CallScope::Request(owner2))
+                .expect("fresh run acts");
+            assert!(pilot
+                .run(&call2, &press_key_repeat_command("HOME", 1, None).unwrap())
+                .await
+                .is_ok());
+            drop(call2);
+            session.sync_pilot_status().await;
+            let bodies = drain_daemon_bodies(&mut outbound_rx);
+            assert_eq!(latest_pilot_active_from_frames(&bodies), Some(true));
+
+            session
+                .finalize_gen("msg-2", MessageStatus::Complete, None)
+                .await;
+            let bodies = drain_daemon_bodies(&mut outbound_rx);
+            assert_eq!(latest_pilot_active_from_frames(&bodies), Some(false));
+            session.send_app_snapshot().await;
+            let bodies = drain_daemon_bodies(&mut outbound_rx);
+            assert_eq!(latest_snapshot_pilot_active(&bodies), Some(false));
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn two_pilot_chats_stop_conservatively_preserving_text_chat_and_stale_finalizers() {
+        let transport = Arc::new(RecordingTransport::new());
+        let dir = tempfile::tempdir().expect("tempdir");
+        let shared = Arc::new(Shared::new(transport.clone(), dir.path().to_path_buf()));
+        let (writer_tx, writer_rx) = std_mpsc::channel();
+        drop(writer_rx);
+        let (outbound_tx, mut outbound_rx) = mpsc::channel(64);
+        let mut session = Session::new(shared, writer_tx, outbound_tx);
+        let pilot = session.shared.pilot();
+
+        // Two chats have both used Pilot; a third chat is plain text.
+        let chat1 = session.insert_live_gen("msg-1", "ses-1", "anthropic", "claude-test");
+        let chat2 = session.insert_live_gen("msg-2", "ses-2", "anthropic", "claude-test");
+        let text_chat = session.insert_live_gen("msg-text", "ses-3", "anthropic", "claude-test");
+
+        let owner1 = PilotOwner::new("msg-1", chat1.generation_id, chat1.token.clone());
+        let owner2 = PilotOwner::new("msg-2", chat2.generation_id, chat2.token.clone());
+        drop(pilot.admit(&CallScope::Request(owner1)).expect("chat1 pilot"));
+        drop(pilot.admit(&CallScope::Request(owner2)).expect("chat2 pilot"));
+
+        // Global Stop cancels both Pilot-using runs conservatively and preserves plain text.
+        session.on_app_command(ClientBody::StopPilot).await;
+        assert!(chat1.token.is_cancelled());
+        assert!(chat2.token.is_cancelled());
+        assert!(!text_chat.token.is_cancelled());
+
+        // Start a newer Pilot run (`msg-new`) BEFORE the stopped older runs finalize:
+        // stale finalizers for `msg-1` / `msg-2` must NOT clear `msg-new`'s controls.
+        let newer = session.insert_live_gen("msg-new", "ses-1", "anthropic", "claude-test");
+        let owner_new = PilotOwner::new("msg-new", newer.generation_id, newer.token.clone());
+        drop(
+            pilot
+                .admit(&CallScope::Request(owner_new))
+                .expect("newer pilot"),
+        );
+        session.sync_pilot_status().await;
+        let _ = drain_daemon_bodies(&mut outbound_rx);
+        let clears_before = pilot_clears(&transport);
+
+        session
+            .finalize_gen("msg-1", MessageStatus::Cancelled, None)
+            .await;
+        session
+            .finalize_gen("msg-2", MessageStatus::Cancelled, None)
+            .await;
+        assert_eq!(
+            pilot_clears(&transport),
+            clears_before,
+            "stale finalizers must not send pilot_clear while a newer Pilot run is active"
+        );
+        session.send_app_snapshot().await;
+        let bodies = drain_daemon_bodies(&mut outbound_rx);
+        assert_eq!(latest_snapshot_pilot_active(&bodies), Some(true));
+
+        session
+            .finalize_gen("msg-new", MessageStatus::Complete, None)
+            .await;
+        assert_eq!(pilot_clears(&transport), clears_before + 1);
+        session.send_app_snapshot().await;
+        let bodies = drain_daemon_bodies(&mut outbound_rx);
+        assert_eq!(latest_snapshot_pilot_active(&bodies), Some(false));
     }
 }

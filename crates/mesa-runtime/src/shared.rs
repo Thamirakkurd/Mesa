@@ -52,6 +52,25 @@ impl Shared {
     pub fn new(transport: Arc<dyn Transport>, data_dir: PathBuf) -> Self {
         let app_id = crate::pilot::rish::DEFAULT_APP_ID.to_owned();
         let pilot = Arc::new(crate::pilot::PilotService::new(&data_dir, &app_id));
+        Self::build(transport, data_dir, app_id, pilot)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_pilot(
+        transport: Arc<dyn Transport>,
+        data_dir: PathBuf,
+        pilot: Arc<crate::pilot::PilotService>,
+    ) -> Self {
+        let app_id = pilot.app_id();
+        Self::build(transport, data_dir, app_id, pilot)
+    }
+
+    fn build(
+        transport: Arc<dyn Transport>,
+        data_dir: PathBuf,
+        app_id: String,
+        pilot: Arc<crate::pilot::PilotService>,
+    ) -> Self {
         Self {
             epoch: AtomicU64::new(0),
             seq: AtomicU64::new(0),

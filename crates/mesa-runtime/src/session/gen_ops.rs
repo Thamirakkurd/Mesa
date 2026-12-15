@@ -43,6 +43,22 @@ impl Session {
         model_id: String,
         thinking: ThinkingLevel,
     ) {
+        self.on_send_user_message_with_arm(session_id, text, provider_id, model_id, thinking, true)
+            .await;
+    }
+
+    /// Begin one assistant turn, only re-arming a stopped CLI pilot bridge
+    /// when `allow_pilot_arm` is true (direct user-initiated sends, never
+    /// queued drains or `QueueUserMessage`).
+    pub(super) async fn on_send_user_message_with_arm(
+        &mut self,
+        session_id: String,
+        text: String,
+        provider_id: String,
+        model_id: String,
+        thinking: ThinkingLevel,
+        allow_pilot_arm: bool,
+    ) {
         if !valid_send(&text, &provider_id) {
             self.pending_turn_attachments.clear();
             return;
@@ -68,6 +84,7 @@ impl Session {
                 &model_id,
                 thinking,
                 &text,
+                allow_pilot_arm,
             )
             .await;
             return;
@@ -453,9 +470,9 @@ impl Session {
             prev.token.cancel();
             // The replaced generation can never act again; only its own
             // generation id is forgotten, so the replacement is untouched.
-            self.shared
-                .pilot()
-                .release_owner(message_id, prev.generation_id);
+            let pilot = self.shared.pilot();
+            pilot.release_owner(message_id, prev.generation_id);
+            pilot.release_harness(message_id, prev.generation_id);
         }
         if !already_live {
             self.keepalive_begin();
@@ -559,7 +576,9 @@ impl Session {
         for id in ids {
             if let Some(gen) = self.gens.remove(&id) {
                 gen.token.cancel();
-                self.shared.pilot().release_owner(&id, gen.generation_id);
+                let pilot = self.shared.pilot();
+                pilot.release_owner(&id, gen.generation_id);
+                pilot.release_harness(&id, gen.generation_id);
                 // Dropped turns never reach `finalize_gen`; release their
                 // keep-alive slot here so the count cannot leak.
                 self.keepalive_end();
@@ -575,6 +594,7 @@ impl Session {
             kind,
         } = ev;
         let mut cli_session = None;
+        let mut tool_call_event = false;
         let finished = match self.gens.get_mut(&message_id) {
             None => return,
             Some(gen) if gen.generation_id != generation_id => {
@@ -604,6 +624,7 @@ impl Session {
                     None
                 }
                 GenEventKind::ToolCall(delta) => {
+                    tool_call_event = true;
                     gen.tool_since_text = true;
                     record_trace_tool_call(gen, &delta);
                     if delta.result.is_some() {
@@ -662,6 +683,9 @@ impl Session {
                     });
                 }
             }
+        }
+        if tool_call_event {
+            self.sync_pilot_status().await;
         }
         if let Some((status, error_text, provider_id)) = finished {
             if let Some(harness) = error_text
@@ -849,10 +873,10 @@ impl Session {
         };
         // The request is over: forget its pilot ownership. A request the
         // user stopped must not bring the user back automatically.
-        let user_stopped = self
-            .shared
-            .pilot()
-            .release_owner(message_id, gen.generation_id);
+        let pilot = self.shared.pilot();
+        let owner_stopped = pilot.release_owner(message_id, gen.generation_id);
+        let harness_stopped = pilot.release_harness(message_id, gen.generation_id);
+        let user_stopped = owner_stopped || harness_stopped;
         // Every ending path (complete / error / Stop) drops this turn's
         // pending prompts; the blocked run already unwound by now.
         self.clear_permissions_for_message(message_id).await;
@@ -900,6 +924,7 @@ impl Session {
             // Release a chat turn queued while the table was running BEFORE
             // dropping this slot so `insert_live_gen` acquires its slot first.
             self.drain_session(&session_id).await;
+            self.sync_pilot_status().await;
             // Each seat holds its own keep-alive slot, released at its own
             // finalize even while sibling seats keep the host active.
             self.keepalive_end();
@@ -926,6 +951,7 @@ impl Session {
             // Release a chat turn queued while sections were running BEFORE
             // dropping this slot so `insert_live_gen` acquires its slot first.
             self.drain_session(&session_id).await;
+            self.sync_pilot_status().await;
             // Each section holds its own keep-alive slot, released at its
             // own finalize even while sibling sections keep the host active.
             self.keepalive_end();
@@ -1001,6 +1027,7 @@ impl Session {
         // Drain before releasing this turn's keep-alive slot so a queued next
         // turn acquires its slot in `insert_live_gen` without a WakeLock gap.
         self.drain_session(&session_id).await;
+        self.sync_pilot_status().await;
         self.keepalive_end();
     }
 

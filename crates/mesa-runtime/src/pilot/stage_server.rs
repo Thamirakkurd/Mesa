@@ -149,6 +149,9 @@ async fn stream_apk(
     cancel: &CancellationToken,
     progress: &Arc<dyn Fn(u64, u64) + Send + Sync>,
 ) -> Result<u64, String> {
+    if cancel.is_cancelled() {
+        return Err("mesa-pilot APK staging was cancelled".to_owned());
+    }
     let total = bytes.len() as u64;
     progress(0, total);
     let mut sent: u64 = 0;
@@ -162,7 +165,12 @@ async fn stream_apk(
             .await
             .map_err(|err| format!("cannot stream the staged APK: {err}"))?;
         sent += chunk.len() as u64;
-        if !mid_reported && total > 0 && sent < total && sent.saturating_mul(2) >= total {
+        if !mid_reported
+            && total > 0
+            && sent < total
+            && sent.saturating_mul(2) >= total
+            && !cancel.is_cancelled()
+        {
             mid_reported = true;
             progress(sent, total);
         }
@@ -175,6 +183,9 @@ async fn stream_apk(
         .shutdown()
         .await
         .map_err(|err| format!("cannot close the staged APK stream: {err}"))?;
+    if cancel.is_cancelled() {
+        return Err("mesa-pilot APK staging was cancelled".to_owned());
+    }
     progress(total, total);
     Ok(sent)
 }
@@ -409,5 +420,46 @@ mod tests {
     #[test]
     fn accept_timeout_is_the_documented_thirty_seconds() {
         assert_eq!(STAGE_ACCEPT_TIMEOUT, Duration::from_secs(30));
+    }
+
+    #[tokio::test]
+    async fn cancelled_stage_server_suppresses_final_progress_after_shutdown() {
+        let server = StageServer::bind().await.expect("bind");
+        let port = server.port();
+        let token = server.token().to_owned();
+        let bytes = vec![7_u8; 32];
+        let cancel = CancellationToken::new();
+        let cancel_on_mid = cancel.clone();
+        let ticks: Arc<Mutex<Vec<(u64, u64)>>> = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&ticks);
+        let progress: Arc<dyn Fn(u64, u64) + Send + Sync> = Arc::new(move |sent, total| {
+            recorded.lock().expect("ticks").push((sent, total));
+            if sent == 0 {
+                // Cancel as soon as the transfer begins so `stream_apk`
+                // cannot emit a final `100%` tick after flushing/closing.
+                cancel_on_mid.cancel();
+            }
+        });
+        let served = tokio::spawn(async move {
+            server
+                .serve_once(bytes, Duration::from_secs(5), &cancel, &progress)
+                .await
+        });
+        let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .expect("connect");
+        stream
+            .write_all(format!("{token}\n").as_bytes())
+            .await
+            .expect("token");
+        let mut received = Vec::new();
+        let _ = stream.read_to_end(&mut received).await;
+        let result = served.await.expect("task");
+        assert!(result.is_err(), "cancelled transfer must error: {result:?}");
+        let ticks = ticks.lock().expect("ticks").clone();
+        assert!(
+            !ticks.iter().any(|(sent, total)| *sent == *total && *total > 0),
+            "cancelled transfer must not emit final 100% tick: {ticks:?}"
+        );
     }
 }

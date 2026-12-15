@@ -69,6 +69,7 @@ impl Session {
         model_id: &str,
         thinking: ThinkingLevel,
         text: &str,
+        allow_pilot_arm: bool,
     ) {
         let Some(harness) = HarnessId::parse(provider_id) else {
             return;
@@ -164,8 +165,17 @@ impl Session {
             return;
         };
         let model = selected_harness_model(model_id, &prefs.model_override);
+        let pilot_capable = self.is_pilot_capable_harness().await;
         let checkpoint = self.begin_checkpoint(assistant_id).await;
         let handle = self.insert_live_gen(assistant_id, session_id, provider_id, &model);
+        if pilot_capable {
+            self.shared.pilot().register_harness(
+                assistant_id,
+                handle.generation_id,
+                handle.token.clone(),
+                allow_pilot_arm,
+            );
+        }
         if let Some(gen) = self.gens.get_mut(assistant_id) {
             gen.prompt_hint = text.to_owned();
             gen.checkpoint = checkpoint;

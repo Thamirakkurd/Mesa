@@ -396,11 +396,17 @@ impl Session {
             format!("Orchestrator run started ({})", settings.pipeline.label()),
         )
         .await;
-        self.spawn_next_stage(run_id).await;
+        self.spawn_next_stage_with_arm(run_id, true).await;
     }
 
     /// Spawn the first pending stage row of a sequential run, if any.
     pub(super) async fn spawn_next_stage(&mut self, run_id: &str) -> bool {
+        self.spawn_next_stage_with_arm(run_id, false).await
+    }
+
+    /// [`Self::spawn_next_stage`], allowing bridge re-arming only for an
+    /// explicit user-initiated start or approval.
+    async fn spawn_next_stage_with_arm(&mut self, run_id: &str, allow_pilot_arm: bool) -> bool {
         let Some(context) = self.section.contexts.get(run_id).cloned() else {
             return false;
         };
@@ -432,7 +438,8 @@ impl Session {
             inspect_only,
         };
         self.section.jobs.insert(row.id.clone(), job.clone());
-        self.spawn_section(job, &context, None).await;
+        self.spawn_section_with_arm(job, &context, None, allow_pilot_arm)
+            .await;
         true
     }
 
@@ -543,7 +550,7 @@ impl Session {
                 self.conv(ConvCmd::UpsertSectionedRun { run: run.clone() });
                 self.emit_run(&run).await;
             }
-            self.spawn_next_stage(run_id).await;
+            self.spawn_next_stage_with_arm(run_id, true).await;
             return;
         }
         if status != Some(SectionedRunStatus::AwaitingApproval) {
@@ -580,7 +587,7 @@ impl Session {
             self.conv(ConvCmd::UpsertSectionedRun { run: run.clone() });
             self.emit_run(&run).await;
         }
-        self.begin_run_worktrees(run_id).await;
+        self.begin_run_worktrees_with_arm(run_id, true).await;
     }
 
     /// Whether a live run follows a sequential (non-Sectioned) pipeline.
@@ -594,15 +601,21 @@ impl Session {
     /// Create isolated worktrees for every planned section, then start the
     /// first concurrency wave. Rows keep plan order (`sec-<n>` alignment).
     pub(super) async fn begin_run_worktrees(&mut self, run_id: &str) {
+        self.begin_run_worktrees_with_arm(run_id, false).await;
+    }
+
+    async fn begin_run_worktrees_with_arm(&mut self, run_id: &str, allow_pilot_arm: bool) {
         // Worktree creation precedes the first section slot, so hold the
         // keep-alive across setup and hand it to spawn_wave without a gap.
         self.keepalive_begin();
-        let result = self.begin_run_worktrees_inner(run_id).await;
+        let result = self
+            .begin_run_worktrees_inner(run_id, allow_pilot_arm)
+            .await;
         self.keepalive_end();
         result
     }
 
-    async fn begin_run_worktrees_inner(&mut self, run_id: &str) {
+    async fn begin_run_worktrees_inner(&mut self, run_id: &str, allow_pilot_arm: bool) {
         let Some((git, repo_dir)) = self.section.git.get(run_id).cloned() else {
             return;
         };
@@ -681,7 +694,7 @@ impl Session {
             return;
         }
         self.section.ready.insert(run_id.to_owned(), jobs);
-        self.spawn_wave(run_id).await;
+        self.spawn_wave_with_arm(run_id, allow_pilot_arm).await;
     }
 
     /// Fail a run whose worktrees could not be created (never leave it live).
@@ -706,11 +719,16 @@ impl Session {
     /// reached a non-completed terminal state is failed without spawning
     /// (cascading through `finalize_if_complete`).
     pub(super) async fn spawn_wave(&mut self, run_id: &str) {
+        self.spawn_wave_with_arm(run_id, false).await;
+    }
+
+    async fn spawn_wave_with_arm(&mut self, run_id: &str, allow_pilot_arm: bool) {
         let Some(context) = self.section.contexts.get(run_id).cloned() else {
             return;
         };
         self.fail_dependency_blocked(run_id).await;
         let limit = pipeline::parallel_limit(&context.settings) as usize;
+        let mut first = true;
         loop {
             let running = self
                 .section
@@ -731,7 +749,9 @@ impl Session {
             };
             let job = self.with_dependency_context(run_id, job);
             self.section.jobs.insert(job.row.id.clone(), job.clone());
-            self.spawn_section(job, &context, None).await;
+            self.spawn_section_with_arm(job, &context, None, allow_pilot_arm && first)
+                .await;
+            first = false;
         }
     }
 
@@ -834,6 +854,17 @@ impl Session {
         context: &SectionContext,
         model_override: Option<pipeline::ModelRef>,
     ) {
+        self.spawn_section_with_arm(job, context, model_override, false)
+            .await;
+    }
+
+    async fn spawn_section_with_arm(
+        &mut self,
+        job: SectionJob,
+        context: &SectionContext,
+        model_override: Option<pipeline::ModelRef>,
+        allow_pilot_arm: bool,
+    ) {
         let section_id = job.row.id.clone();
         if self.gens.contains_key(&section_id) {
             self.clear_permissions_for_message(&section_id).await;
@@ -917,6 +948,14 @@ impl Session {
         // conflict would survive — the reason Orchestrator runs left
         // "nothing to commit" behind).
         let effective_dir = self.resolver_working_dir(&job);
+        if !context.read_only && !inspect_only && self.is_pilot_capable_harness().await {
+            self.shared.pilot().register_harness(
+                &section_id,
+                handle.generation_id,
+                handle.token.clone(),
+                allow_pilot_arm,
+            );
+        }
         let run = HarnessRun {
             id: harness_id,
             message_id: section_id,

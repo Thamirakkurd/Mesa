@@ -402,8 +402,10 @@ impl TableState {
 struct PilotSessionState {
     /// Latest Shizuku/`mesa-pilot` bridge status.
     shizuku: ShizukuStatus,
-    /// Whether a `mesa-pilot` tool call was running at the last poll.
+    /// Whether a stoppable `mesa-pilot` run or call was active at the last poll.
     active: bool,
+    /// Cached `builtin-mesa-pilot` enabled state (`None` before first load).
+    mcp_enabled: Option<bool>,
     /// Live agent runs holding the host foreground keep-alive: one per
     /// inserted live generation (API, harness, section and table seats
     /// alike), plus the background self-test while it runs. The host is
@@ -580,6 +582,10 @@ pub(super) struct QueuedTurn {
     pub(super) model_id: String,
     pub(super) thinking_level: ThinkingLevel,
     pub(super) attachments: Vec<StagedAttachment>,
+    /// Set only for a buffered `SteerGeneration` to the `stop_epoch` when it
+    /// arrived: if no user Stop ran before dispatch, steering a fresh harness
+    /// run keeps user-initiated arming; queued items (`None`) never re-arm.
+    pub(super) pilot_arm_stop_epoch: Option<u64>,
 }
 
 impl QueuedTurn {
@@ -669,7 +675,7 @@ impl Session {
         let harness_prefs = harness_ops::HarnessPrefs::load(shared.data_dir());
         let pilot = shared.pilot();
         let shizuku = pilot.status();
-        let pilot_active = pilot.is_active();
+        let pilot_active = pilot.is_stoppable();
         // Forward live pilot progress to the host shims (Android 16 Live
         // Update notification + optional pill) and overlay hide/show around
         // captures. The pilot plane stays transport-agnostic.
