@@ -441,7 +441,15 @@ fn apply_draft_with(
         if base == curr {
             continue;
         }
-        plan_one_file(fs_ops, project_dir, rel, base, curr, &mut report, &mut steps)?;
+        plan_one_file(
+            fs_ops,
+            project_dir,
+            rel,
+            base,
+            curr,
+            &mut report,
+            &mut steps,
+        )?;
     }
 
     // Phase 2: execute, re-verifying each project file right before touching it.
