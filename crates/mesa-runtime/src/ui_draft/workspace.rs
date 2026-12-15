@@ -47,11 +47,66 @@ pub struct HarnessManifest {
     pub fingerprints: BTreeMap<String, String>,
 }
 
+/// One file Apply could not process because of an I/O error.
+#[derive(Debug, Clone)]
+pub struct ApplyFailure {
+    pub path: String,
+    pub error: String,
+}
+
 /// Result of applying a draft back to the user's real project.
 #[derive(Debug, Clone, Default)]
 pub struct ApplyReport {
+    /// Files actually written to / removed from the project.
     pub applied_files: Vec<String>,
+    /// Edits that collided with independent project changes (conflict markers
+    /// or a `.ui-draft` sidecar were written instead of overwriting).
     pub conflict_files: Vec<String>,
+    /// Draft deletions whose project file was modified or replaced after the
+    /// baseline; the project file was kept untouched.
+    pub delete_conflicts: Vec<String>,
+    /// Paths that already matched the draft (or were already absent): no-ops.
+    pub unchanged_files: Vec<String>,
+    /// Operations that failed. Never also listed in `applied_files`.
+    pub failed_files: Vec<ApplyFailure>,
+}
+
+impl ApplyReport {
+    /// `true` only when every planned change landed with no conflict or error.
+    pub fn is_clean(&self) -> bool {
+        self.conflict_files.is_empty()
+            && self.delete_conflicts.is_empty()
+            && self.failed_files.is_empty()
+    }
+
+    /// Human-readable description of conflicts/failures, or `None` when clean.
+    pub fn problem_summary(&self) -> Option<String> {
+        if self.is_clean() {
+            return None;
+        }
+        let mut parts: Vec<String> = Vec::new();
+        if let Some(first) = self.failed_files.first() {
+            parts.push(format!(
+                "{} file(s) failed (first: {}: {}); run Apply again to retry",
+                self.failed_files.len(),
+                first.path,
+                first.error
+            ));
+        }
+        if !self.conflict_files.is_empty() {
+            parts.push(format!(
+                "merge conflicts in: {}",
+                self.conflict_files.join(", ")
+            ));
+        }
+        if !self.delete_conflicts.is_empty() {
+            parts.push(format!(
+                "kept project files you changed that the draft deleted: {}",
+                self.delete_conflicts.join(", ")
+            ));
+        }
+        Some(parts.join("; "))
+    }
 }
 
 /// Resolve `<workspace_root>/.mesa-drafts/<project_root>`.
@@ -229,11 +284,127 @@ pub fn revert_draft_revision(draft_dir: &Path, rev: u32) -> io::Result<()> {
     Ok(())
 }
 
+/// Filesystem operations Apply performs on the user's real project and on the
+/// draft/baseline scans. A seam so tests can inject deterministic I/O errors.
+trait ApplyFs {
+    fn read(&self, path: &Path) -> io::Result<Vec<u8>>;
+    fn write(&self, path: &Path, bytes: &[u8]) -> io::Result<()>;
+    fn remove_file(&self, path: &Path) -> io::Result<()>;
+    fn create_dir_all(&self, path: &Path) -> io::Result<()>;
+}
+
+struct RealFs;
+
+impl ApplyFs for RealFs {
+    fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
+        fs::read(path)
+    }
+
+    fn write(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
+        fs::write(path, bytes)
+    }
+
+    fn remove_file(&self, path: &Path) -> io::Result<()> {
+        fs::remove_file(path)
+    }
+
+    fn create_dir_all(&self, path: &Path) -> io::Result<()> {
+        fs::create_dir_all(path)
+    }
+}
+
 /// Apply draft changes since `rev-0` into `project_dir`, excluding harness files.
+///
+/// Fails (writing nothing) when the baseline or draft cannot be scanned
+/// completely, or a project file needed for a decision cannot be read.
 pub fn apply_draft_to_project(draft_dir: &Path, project_dir: &Path) -> io::Result<ApplyReport> {
+    apply_draft_with(&RealFs, draft_dir, project_dir)
+}
+
+/// What Apply intends to do to one project file.
+enum StepKind<'a> {
+    /// Replace/create with the draft's bytes (project unchanged since baseline).
+    Write(&'a [u8]),
+    /// Remove a project file that still equals its baseline.
+    Delete,
+    /// Text conflict: write conflict markers around both versions.
+    Merge(&'a [u8]),
+    /// Binary conflict: keep the project file, drop the draft beside it.
+    Sidecar(&'a [u8]),
+}
+
+struct Step<'a> {
+    rel: &'a str,
+    real_file: PathBuf,
+    /// Project bytes the decision was based on (`None` = file must be absent).
+    expect: Option<Vec<u8>>,
+    kind: StepKind<'a>,
+}
+
+fn scan_error(path: &Path, err: &io::Error) -> io::Error {
+    io::Error::new(err.kind(), format!("{}: {err}", path.display()))
+}
+
+/// Complete, fallible scan of `root`: any unreadable directory, entry or file
+/// aborts, so an incomplete view can never pass for a deletion.
+fn scan_files(fs_ops: &dyn ApplyFs, root: &Path) -> io::Result<BTreeMap<String, Vec<u8>>> {
+    if !root.is_dir() {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            format!("{} is missing", root.display()),
+        ));
+    }
+    let mut out = BTreeMap::new();
+    scan_dir(fs_ops, root, root, &mut out)?;
+    Ok(out)
+}
+
+fn scan_dir(
+    fs_ops: &dyn ApplyFs,
+    root: &Path,
+    dir: &Path,
+    out: &mut BTreeMap<String, Vec<u8>>,
+) -> io::Result<()> {
+    for entry in fs::read_dir(dir).map_err(|err| scan_error(dir, &err))? {
+        let entry = entry.map_err(|err| scan_error(dir, &err))?;
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        let path = entry.path();
+        let meta = fs::symlink_metadata(&path).map_err(|err| scan_error(&path, &err))?;
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        if meta.is_dir() {
+            if !SKIP_DIRS.contains(&name_str.as_ref()) {
+                scan_dir(fs_ops, root, &path, out)?;
+            }
+        } else if meta.is_file() && !META_FILES.contains(&name_str.as_ref()) {
+            let bytes = fs_ops.read(&path).map_err(|err| scan_error(&path, &err))?;
+            if let Ok(rel) = path.strip_prefix(root) {
+                out.insert(rel.to_string_lossy().replace('\\', "/"), bytes);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Read a project file: `Ok(None)` only when it does not exist.
+fn read_real(fs_ops: &dyn ApplyFs, path: &Path) -> io::Result<Option<Vec<u8>>> {
+    match fs_ops.read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(scan_error(path, &err)),
+    }
+}
+
+fn apply_draft_with(
+    fs_ops: &dyn ApplyFs,
+    draft_dir: &Path,
+    project_dir: &Path,
+) -> io::Result<ApplyReport> {
     let manifest = load_harness_manifest(draft_dir);
-    let base_map = collect_file_bytes(&rev_dir(draft_dir, 0));
-    let draft_map = collect_file_bytes(draft_dir);
+    let base_map = scan_files(fs_ops, &rev_dir(draft_dir, 0))?;
+    let draft_map = scan_files(fs_ops, draft_dir)?;
     // Only genuinely Mesa-injected files are excluded: files Mesa created,
     // or user files (e.g. `Cargo.toml`) still byte-identical to Mesa's
     // injection. A listed user file edited since is applied normally.
@@ -258,7 +429,9 @@ pub fn apply_draft_to_project(draft_dir: &Path, project_dir: &Path) -> io::Resul
     let mut sorted: Vec<&String> = all_paths.into_iter().collect();
     sorted.sort();
 
+    // Phase 1: plan. Reads only; any error aborts before the first write.
     let mut report = ApplyReport::default();
+    let mut steps: Vec<Step<'_>> = Vec::new();
     for rel in sorted {
         if META_FILES.contains(&rel.as_str()) || excluded.contains(rel.as_str()) {
             continue;
@@ -268,59 +441,182 @@ pub fn apply_draft_to_project(draft_dir: &Path, project_dir: &Path) -> io::Resul
         if base == curr {
             continue;
         }
-        apply_one_file(project_dir, rel, base, curr, &mut report)?;
+        plan_one_file(fs_ops, project_dir, rel, base, curr, &mut report, &mut steps)?;
+    }
+
+    // Phase 2: execute, re-verifying each project file right before touching it.
+    for step in steps {
+        execute_step(fs_ops, step, &mut report);
     }
     Ok(report)
 }
 
-fn apply_one_file(
+fn plan_one_file<'a>(
+    fs_ops: &dyn ApplyFs,
     project_dir: &Path,
-    rel: &str,
+    rel: &'a str,
     base: Option<&Vec<u8>>,
-    curr: Option<&Vec<u8>>,
+    curr: Option<&'a Vec<u8>>,
     report: &mut ApplyReport,
+    steps: &mut Vec<Step<'a>>,
 ) -> io::Result<()> {
     let real_file = safe_join(project_dir, rel).map_err(io::Error::other)?;
-    let Some(curr_bytes) = curr else {
-        if real_file.exists() {
-            let _ = fs::remove_file(&real_file);
+    if real_file.is_dir() {
+        // The project replaced this path with a directory: never touch it.
+        if curr.is_some() {
+            report.conflict_files.push(rel.to_owned());
+        } else {
+            report.delete_conflicts.push(rel.to_owned());
         }
-        report.applied_files.push(rel.to_owned());
+        return Ok(());
+    }
+    let real_bytes = read_real(fs_ops, &real_file)?;
+    let Some(curr_bytes) = curr else {
+        // Draft deleted a file that existed at the baseline: remove it only
+        // while the project copy is still byte-identical to that baseline.
+        let still_baseline = matches!((&real_bytes, base), (Some(r), Some(b)) if r == b);
+        if real_bytes.is_none() {
+            report.unchanged_files.push(rel.to_owned());
+        } else if still_baseline {
+            steps.push(Step {
+                rel,
+                real_file,
+                expect: real_bytes,
+                kind: StepKind::Delete,
+            });
+        } else {
+            report.delete_conflicts.push(rel.to_owned());
+        }
         return Ok(());
     };
-    if let Some(parent) = real_file.parent() {
-        fs::create_dir_all(parent)?;
+    if real_bytes.as_deref() == Some(curr_bytes.as_slice()) {
+        report.unchanged_files.push(rel.to_owned());
+        return Ok(());
     }
-    let real_bytes = fs::read(&real_file).ok();
     let unchanged_in_real = match (base, &real_bytes) {
-        (_, Some(r)) if r == curr_bytes => true,
         (Some(b), Some(r)) => b == r,
         (None, None) => true,
         _ => false,
     };
-    if unchanged_in_real {
-        fs::write(&real_file, curr_bytes)?;
-        report.applied_files.push(rel.to_owned());
+    let kind = if unchanged_in_real {
+        StepKind::Write(curr_bytes)
     } else if is_binary(curr_bytes) || real_bytes.as_deref().is_some_and(is_binary) {
-        // Never splice conflict markers into binary data: keep the project
-        // file and drop the draft's version beside it, byte for byte.
-        let mut sidecar = real_file.clone().into_os_string();
-        sidecar.push(".ui-draft");
-        fs::write(PathBuf::from(sidecar), curr_bytes)?;
+        StepKind::Sidecar(curr_bytes)
+    } else if real_bytes
+        .as_deref()
+        .is_some_and(|real| is_pending_merge(real, curr_bytes))
+    {
+        // A previous Apply already left this exact conflict in the project.
         report.conflict_files.push(rel.to_owned());
+        return Ok(());
     } else {
-        // Build the merged text from raw bytes so non-UTF-8 content in
-        // either side is preserved exactly.
-        let mut merged: Vec<u8> = Vec::new();
-        merged.extend_from_slice(b"<<<<<<< project\n");
-        merged.extend_from_slice(real_bytes.as_deref().unwrap_or_default());
-        merged.extend_from_slice(b"\n=======\n");
-        merged.extend_from_slice(curr_bytes);
-        merged.extend_from_slice(b"\n>>>>>>> ui-draft\n");
-        fs::write(&real_file, merged)?;
-        report.conflict_files.push(rel.to_owned());
-    }
+        StepKind::Merge(curr_bytes)
+    };
+    steps.push(Step {
+        rel,
+        real_file,
+        expect: real_bytes,
+        kind,
+    });
     Ok(())
+}
+
+/// Conflict-marker text Apply writes for a text conflict.
+fn merge_markers(real: &[u8], draft: &[u8]) -> Vec<u8> {
+    // Built from raw bytes so non-UTF-8 content in either side is preserved.
+    let mut merged: Vec<u8> = Vec::new();
+    merged.extend_from_slice(b"<<<<<<< project\n");
+    merged.extend_from_slice(real);
+    merged.extend_from_slice(b"\n=======\n");
+    merged.extend_from_slice(draft);
+    merged.extend_from_slice(b"\n>>>>>>> ui-draft\n");
+    merged
+}
+
+/// Whether `real` already is an unresolved Apply conflict for `draft`.
+fn is_pending_merge(real: &[u8], draft: &[u8]) -> bool {
+    let mut tail = b"\n=======\n".to_vec();
+    tail.extend_from_slice(draft);
+    tail.extend_from_slice(b"\n>>>>>>> ui-draft\n");
+    real.starts_with(b"<<<<<<< project\n") && real.ends_with(&tail)
+}
+
+fn fail(report: &mut ApplyReport, rel: &str, err: &io::Error) {
+    report.failed_files.push(ApplyFailure {
+        path: rel.to_owned(),
+        error: err.to_string(),
+    });
+}
+
+fn execute_step(fs_ops: &dyn ApplyFs, step: Step<'_>, report: &mut ApplyReport) {
+    let Step {
+        rel,
+        real_file,
+        expect,
+        kind,
+    } = step;
+    // Re-verify: the project file must still be what the plan decided on.
+    match read_real(fs_ops, &real_file) {
+        Ok(now) if now == expect => {}
+        Ok(_) => {
+            match kind {
+                StepKind::Delete => report.delete_conflicts.push(rel.to_owned()),
+                _ => report.conflict_files.push(rel.to_owned()),
+            }
+            return;
+        }
+        Err(err) => {
+            fail(report, rel, &err);
+            return;
+        }
+    }
+    let outcome = match kind {
+        StepKind::Delete => fs_ops.remove_file(&real_file),
+        StepKind::Write(bytes) => write_with_parents(fs_ops, &real_file, bytes),
+        StepKind::Merge(draft) => write_with_parents(
+            fs_ops,
+            &real_file,
+            &merge_markers(expect.as_deref().unwrap_or_default(), draft),
+        ),
+        StepKind::Sidecar(draft) => match write_sidecar(fs_ops, &real_file, draft) {
+            Ok(()) => {
+                report.conflict_files.push(rel.to_owned());
+                return;
+            }
+            Err(err) => Err(err),
+        },
+    };
+    match (outcome, &kind) {
+        (Ok(()), StepKind::Merge(_)) => report.conflict_files.push(rel.to_owned()),
+        (Ok(()), _) => report.applied_files.push(rel.to_owned()),
+        (Err(err), _) => fail(report, rel, &err),
+    }
+}
+
+fn write_with_parents(fs_ops: &dyn ApplyFs, path: &Path, bytes: &[u8]) -> io::Result<()> {
+    if let Some(parent) = path.parent() {
+        fs_ops.create_dir_all(parent)?;
+    }
+    fs_ops.write(path, bytes)
+}
+
+/// Drop the draft's bytes beside the project file as `<name>.ui-draft`,
+/// never overwriting an unrelated pre-existing sidecar (`.ui-draft.1`, ...).
+fn write_sidecar(fs_ops: &dyn ApplyFs, real_file: &Path, draft: &[u8]) -> io::Result<()> {
+    for attempt in 0..100u32 {
+        let mut name = real_file.as_os_str().to_owned();
+        name.push(".ui-draft");
+        if attempt > 0 {
+            name.push(format!(".{attempt}"));
+        }
+        let candidate = PathBuf::from(name);
+        match read_real(fs_ops, &candidate)? {
+            None => return fs_ops.write(&candidate, draft),
+            Some(existing) if existing == draft => return Ok(()),
+            Some(_) => {}
+        }
+    }
+    Err(io::Error::other("too many existing .ui-draft sidecars"))
 }
 
 /// Heuristic binary check: a NUL byte in the first 8 KiB.
@@ -537,5 +833,278 @@ mod tests {
             vec![9u8, 0, 255, 254]
         );
         let _ = fs::remove_dir_all(&root);
+    }
+
+    // ---- Apply data-protection regressions (deterministic fault injection) ----
+
+    /// Real filesystem plus path-suffix matched failures and a "concurrent
+    /// edit" hook, so tests never depend on OS permissions or timing.
+    #[derive(Default)]
+    struct FaultFs {
+        fail_read: Vec<&'static str>,
+        fail_remove: Vec<&'static str>,
+        /// `(path suffix, reads allowed first, replacement bytes)`: once that
+        /// many reads happened the file is replaced, as if edited concurrently.
+        swap_after: std::sync::Mutex<Vec<(&'static str, usize, Vec<u8>)>>,
+    }
+
+    fn hit(list: &[&str], path: &Path) -> bool {
+        list.iter().any(|suffix| path.ends_with(suffix))
+    }
+
+    fn injected() -> io::Error {
+        io::Error::new(io::ErrorKind::PermissionDenied, "injected")
+    }
+
+    impl ApplyFs for FaultFs {
+        fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
+            if hit(&self.fail_read, path) {
+                return Err(injected());
+            }
+            {
+                let mut swaps = self.swap_after.lock().unwrap();
+                if let Some(i) = swaps.iter().position(|(s, _, _)| path.ends_with(s)) {
+                    if swaps[i].1 == 0 {
+                        let (_, _, bytes) = swaps.remove(i);
+                        fs::write(path, bytes)?;
+                    } else {
+                        swaps[i].1 -= 1;
+                    }
+                }
+            }
+            fs::read(path)
+        }
+
+        fn write(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
+            fs::write(path, bytes)
+        }
+
+        fn remove_file(&self, path: &Path) -> io::Result<()> {
+            if hit(&self.fail_remove, path) {
+                return Err(injected());
+            }
+            fs::remove_file(path)
+        }
+
+        fn create_dir_all(&self, path: &Path) -> io::Result<()> {
+            fs::create_dir_all(path)
+        }
+    }
+
+    struct Fixture {
+        _dir: tempfile::TempDir,
+        project: PathBuf,
+        draft: PathBuf,
+    }
+
+    fn put(root: &Path, rel: &str, bytes: &[u8]) {
+        let path = root.join(rel);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, bytes).unwrap();
+    }
+
+    /// Project seeded with `files`, then a draft (rev-0 baseline) copied from it.
+    fn fixture<B: AsRef<[u8]>>(files: &[(&str, B)]) -> Fixture {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("real");
+        let draft = dir.path().join(".mesa-drafts").join("draft");
+        fs::create_dir_all(&project).unwrap();
+        for (rel, bytes) in files {
+            put(&project, rel, bytes.as_ref());
+        }
+        assert!(!prepare_draft(&project, &draft).unwrap());
+        Fixture {
+            _dir: dir,
+            project,
+            draft,
+        }
+    }
+
+    #[test]
+    fn clean_draft_deletion_removes_unmodified_project_file() {
+        let fx = fixture(&[("my file.txt", b"a\n"), ("keep.txt", b"k\n")]);
+        fs::remove_file(fx.draft.join("my file.txt")).unwrap();
+        let report = apply_draft_to_project(&fx.draft, &fx.project).unwrap();
+        assert_eq!(report.applied_files, vec!["my file.txt".to_owned()]);
+        assert!(report.is_clean());
+        assert!(!fx.project.join("my file.txt").exists());
+        assert_eq!(fs::read(fx.project.join("keep.txt")).unwrap(), b"k\n");
+    }
+
+    #[test]
+    fn draft_deletion_keeps_independently_edited_project_file() {
+        let fx = fixture(&[("a.txt", b"a\n")]);
+        fs::remove_file(fx.draft.join("a.txt")).unwrap();
+        fs::write(fx.project.join("a.txt"), b"mine\n").unwrap();
+        let report = apply_draft_to_project(&fx.draft, &fx.project).unwrap();
+        assert!(report.applied_files.is_empty());
+        assert_eq!(report.delete_conflicts, vec!["a.txt".to_owned()]);
+        assert!(!report.is_clean());
+        assert!(report.problem_summary().unwrap().contains("a.txt"));
+        assert_eq!(fs::read(fx.project.join("a.txt")).unwrap(), b"mine\n");
+    }
+
+    #[test]
+    fn draft_deletion_of_already_absent_project_file_is_a_noop() {
+        let fx = fixture(&[("a.txt", b"a\n")]);
+        fs::remove_file(fx.draft.join("a.txt")).unwrap();
+        fs::remove_file(fx.project.join("a.txt")).unwrap();
+        let report = apply_draft_to_project(&fx.draft, &fx.project).unwrap();
+        assert!(report.applied_files.is_empty());
+        assert_eq!(report.unchanged_files, vec!["a.txt".to_owned()]);
+        assert!(report.is_clean());
+    }
+
+    #[test]
+    fn deletion_over_a_replaced_directory_is_kept_not_removed() {
+        let fx = fixture(&[("a", b"a\n")]);
+        fs::remove_file(fx.draft.join("a")).unwrap();
+        fs::remove_file(fx.project.join("a")).unwrap();
+        put(&fx.project, "a/inner.txt", b"x");
+        let report = apply_draft_to_project(&fx.draft, &fx.project).unwrap();
+        assert_eq!(report.delete_conflicts, vec!["a".to_owned()]);
+        assert!(fx.project.join("a/inner.txt").exists());
+    }
+
+    #[test]
+    fn unreadable_project_file_aborts_before_any_write() {
+        let fx = fixture(&[("a.txt", b"a\n"), ("b.txt", b"b\n")]);
+        fs::remove_file(fx.draft.join("a.txt")).unwrap();
+        fs::write(fx.draft.join("b.txt"), b"b2\n").unwrap();
+        let faults = FaultFs {
+            fail_read: vec!["real/a.txt"],
+            ..FaultFs::default()
+        };
+        let err = apply_draft_with(&faults, &fx.draft, &fx.project).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+        assert!(err.to_string().contains("a.txt"));
+        // Nothing was written or removed, even for the readable file.
+        assert_eq!(fs::read(fx.project.join("a.txt")).unwrap(), b"a\n");
+        assert_eq!(fs::read(fx.project.join("b.txt")).unwrap(), b"b\n");
+    }
+
+    #[test]
+    fn unreadable_draft_or_baseline_file_is_an_error_not_a_deletion() {
+        let fx = fixture(&[("a.txt", b"a\n"), ("b.txt", b"b\n")]);
+        for suffix in ["draft/b.txt", ".mesa-revs/rev-0/a.txt"] {
+            let faults = FaultFs {
+                fail_read: vec![suffix],
+                ..FaultFs::default()
+            };
+            let err = apply_draft_with(&faults, &fx.draft, &fx.project).unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::PermissionDenied, "{suffix}");
+            assert_eq!(fs::read(fx.project.join("a.txt")).unwrap(), b"a\n");
+            assert_eq!(fs::read(fx.project.join("b.txt")).unwrap(), b"b\n");
+        }
+    }
+
+    #[test]
+    fn missing_baseline_is_an_error_and_leaves_the_project_untouched() {
+        let fx = fixture(&[("a.txt", b"a\n")]);
+        fs::remove_file(fx.draft.join("a.txt")).unwrap();
+        fs::remove_dir_all(fx.draft.join(REVS_DIR_NAME).join("rev-0")).unwrap();
+        let err = apply_draft_to_project(&fx.draft, &fx.project).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::NotFound);
+        assert_eq!(fs::read(fx.project.join("a.txt")).unwrap(), b"a\n");
+    }
+
+    #[test]
+    fn failed_delete_is_reported_not_applied_and_a_retry_recovers() {
+        let fx = fixture(&[("a.txt", b"a\n"), ("b.txt", b"b\n")]);
+        fs::remove_file(fx.draft.join("a.txt")).unwrap();
+        fs::write(fx.draft.join("b.txt"), b"b2\n").unwrap();
+        let faults = FaultFs {
+            fail_remove: vec!["real/a.txt"],
+            ..FaultFs::default()
+        };
+        let report = apply_draft_with(&faults, &fx.draft, &fx.project).unwrap();
+        assert_eq!(report.applied_files, vec!["b.txt".to_owned()]);
+        assert_eq!(report.failed_files.len(), 1);
+        assert_eq!(report.failed_files[0].path, "a.txt");
+        assert!(!report.is_clean());
+        assert!(fx.project.join("a.txt").exists());
+        // The draft is intact, so Apply again finishes the job.
+        let retry = apply_draft_to_project(&fx.draft, &fx.project).unwrap();
+        assert_eq!(retry.applied_files, vec!["a.txt".to_owned()]);
+        assert!(retry.is_clean());
+        assert!(!fx.project.join("a.txt").exists());
+        assert_eq!(fs::read(fx.project.join("b.txt")).unwrap(), b"b2\n");
+    }
+
+    #[test]
+    fn project_edit_between_plan_and_delete_is_rechecked_and_kept() {
+        let fx = fixture(&[("a.txt", b"a\n")]);
+        fs::remove_file(fx.draft.join("a.txt")).unwrap();
+        let faults = FaultFs::default();
+        // Planning reads once; the re-check read sees the concurrent edit.
+        faults
+            .swap_after
+            .lock()
+            .unwrap()
+            .push(("real/a.txt", 1, b"late\n".to_vec()));
+        let report = apply_draft_with(&faults, &fx.draft, &fx.project).unwrap();
+        assert!(report.applied_files.is_empty());
+        assert_eq!(report.delete_conflicts, vec!["a.txt".to_owned()]);
+        assert_eq!(fs::read(fx.project.join("a.txt")).unwrap(), b"late\n");
+    }
+
+    #[test]
+    fn binary_conflict_never_overwrites_an_unrelated_sidecar() {
+        let fx = fixture(&[("logo.bin", [0u8, 1])]);
+        fs::write(fx.draft.join("logo.bin"), [9u8, 0, 255]).unwrap();
+        fs::write(fx.project.join("logo.bin"), [7u8, 0, 1]).unwrap();
+        fs::write(fx.project.join("logo.bin.ui-draft"), b"unrelated").unwrap();
+        let report = apply_draft_to_project(&fx.draft, &fx.project).unwrap();
+        assert_eq!(report.conflict_files, vec!["logo.bin".to_owned()]);
+        assert_eq!(fs::read(fx.project.join("logo.bin")).unwrap(), [7u8, 0, 1]);
+        assert_eq!(
+            fs::read(fx.project.join("logo.bin.ui-draft")).unwrap(),
+            b"unrelated"
+        );
+        assert_eq!(
+            fs::read(fx.project.join("logo.bin.ui-draft.1")).unwrap(),
+            [9u8, 0, 255]
+        );
+        // Repeating Apply reuses the identical sidecar instead of piling up more.
+        let again = apply_draft_to_project(&fx.draft, &fx.project).unwrap();
+        assert_eq!(again.conflict_files, vec!["logo.bin".to_owned()]);
+        assert!(!fx.project.join("logo.bin.ui-draft.2").exists());
+    }
+
+    #[test]
+    fn repeated_apply_is_a_noop_and_does_not_nest_conflict_markers() {
+        let fx = fixture(&[("a.txt", b"a\n"), ("b.txt", b"b\n"), ("c.txt", b"c\n")]);
+        fs::write(fx.draft.join("a.txt"), b"a2\n").unwrap();
+        fs::remove_file(fx.draft.join("b.txt")).unwrap();
+        put(&fx.draft, "new/d.txt", b"d\n");
+        fs::write(fx.draft.join("c.txt"), b"theirs\n").unwrap();
+        fs::write(fx.project.join("c.txt"), b"mine\n").unwrap();
+
+        let first = apply_draft_to_project(&fx.draft, &fx.project).unwrap();
+        assert_eq!(
+            first.applied_files,
+            vec![
+                "a.txt".to_owned(),
+                "b.txt".to_owned(),
+                "new/d.txt".to_owned(),
+            ]
+        );
+        assert_eq!(first.conflict_files, vec!["c.txt".to_owned()]);
+        let conflicted = fs::read(fx.project.join("c.txt")).unwrap();
+
+        let second = apply_draft_to_project(&fx.draft, &fx.project).unwrap();
+        assert!(second.applied_files.is_empty());
+        assert_eq!(
+            second.unchanged_files,
+            vec![
+                "a.txt".to_owned(),
+                "b.txt".to_owned(),
+                "new/d.txt".to_owned(),
+            ]
+        );
+        assert_eq!(second.conflict_files, vec!["c.txt".to_owned()]);
+        assert_eq!(fs::read(fx.project.join("c.txt")).unwrap(), conflicted);
+        assert_eq!(fs::read(fx.project.join("a.txt")).unwrap(), b"a2\n");
+        assert!(!fx.project.join("b.txt").exists());
     }
 }

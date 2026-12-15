@@ -833,8 +833,15 @@ user button action; adding a repo never starts it.
   enumerating Mesa-owned preview files. A revision is recorded only when user
   files actually changed. `Apply` computes the diff from revision 0 excluding
   harness files, writes conflict markers when the user's repo moved, and
-  commits in Ubuntu PRoot as `UI draft: <summary>`. `Discard` deletes the
-  draft directory.
+  commits in Ubuntu PRoot as `UI draft: <summary>`. `Apply` scans the baseline
+  and draft fallibly (any unreadable entry aborts before the first write) and
+  plans before writing: a draft deletion removes the project file only while
+  it still equals its baseline (already absent = no-op; modified/replaced =
+  kept and reported as a delete conflict), every file is re-verified right
+  before it is touched, I/O failures are reported per file and never counted
+  as applied, repeating Apply is a no-op, and an unrelated `.ui-draft`
+  sidecar is never overwritten. Conflicts and failures never auto-commit.
+  `Discard` deletes the draft directory.
 - **Turn routing**: while a draft is active for a project, both direct-API
   (`gen_ops.rs`) and CLI harness (`harness_gen_ops.rs`) turns run in
   `/workspace/.mesa-drafts/<project_root>` with a Draft UI rules prompt block,

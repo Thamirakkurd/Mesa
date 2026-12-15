@@ -934,14 +934,14 @@ impl Session {
                 .map_err(|err| std::io::Error::other(err.to_string()))
                 .and_then(|result| result);
         match applied {
-            Ok(report) if !report.conflict_files.is_empty() => {
+            // Conflicts, kept files and I/O failures never auto-commit.
+            Ok(report) if !report.is_clean() => {
+                let applied = report.applied_files.len();
+                let detail = report.problem_summary().unwrap_or_default();
                 self.emit_notice(
                     "ui_draft",
                     false,
-                    &format!(
-                        "Draft applied with merge conflicts in: {}",
-                        report.conflict_files.join(", ")
-                    ),
+                    &format!("Draft applied {applied} file(s) with issues: {detail}."),
                 )
                 .await;
             }
