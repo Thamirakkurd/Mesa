@@ -1338,6 +1338,7 @@ impl Drop for IndexLockGuard {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn reconcile_real_index<R>(
     ctx: &GitContext,
     project_dir: &Path,
