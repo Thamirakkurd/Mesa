@@ -275,7 +275,7 @@ fn apply_commits_literal_special_names_without_touching_decoys() {
 
     // Modify decoys in repo (staged + unstaged + untracked) — must stay untouched!
     fs::write(repo.join("decoy.txt"), "decoy-staged\n").unwrap();
-    run_git_ok(&repo, &["add", "--literal-pathspecs", "--", "decoy.txt"]);
+    run_git_ok(&repo, &["--literal-pathspecs", "add", "--", "decoy.txt"]);
     fs::write(repo.join("magic.txt"), "magic-unstaged\n").unwrap();
     fs::write(repo.join("invert.txt"), "invert-unstaged\n").unwrap();
     fs::write(repo.join("untracked decoy.txt"), "keep-untracked\n").unwrap();
