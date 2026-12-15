@@ -7,9 +7,7 @@ use tempfile::tempdir;
 
 use crate::git::checkpoint::GitContext;
 use crate::shell::ShellLauncher;
-use crate::ui_draft::workspace::{
-    apply_draft_to_project, prepare_draft, AppliedChange, FileState,
-};
+use crate::ui_draft::workspace::{apply_draft_to_project, prepare_draft, AppliedChange, FileState};
 
 use super::{
     commit_applied_changes, commit_applied_changes_with_hook, validate_change_set,
@@ -193,7 +191,10 @@ fn apply_commits_only_added_modified_deleted_and_preserves_unrelated_work() {
         &["log", "-1", "--format=%an<%ae>|%cn<%ce>"],
     ))
     .unwrap();
-    assert_eq!(ident.trim(), "Local Author<local@example.test>|Local Author<local@example.test>");
+    assert_eq!(
+        ident.trim(),
+        "Local Author<local@example.test>|Local Author<local@example.test>"
+    );
 
     // Exact committed files and contents.
     let mut committed = committed_paths(&repo, &base_head, &commit_id);
@@ -218,10 +219,7 @@ fn apply_commits_only_added_modified_deleted_and_preserves_unrelated_work() {
     let mut staged = staged_paths(&repo);
     staged.sort();
     assert_eq!(staged, vec!["partial.txt", "staged.txt"]);
-    assert_eq!(
-        run_git_ok(&repo, &["show", ":staged.txt"]),
-        b"s1-staged\n"
-    );
+    assert_eq!(run_git_ok(&repo, &["show", ":staged.txt"]), b"s1-staged\n");
     assert_eq!(
         run_git_ok(&repo, &["show", ":partial.txt"]),
         b"line1-staged\nline2\n"
@@ -230,7 +228,10 @@ fn apply_commits_only_added_modified_deleted_and_preserves_unrelated_work() {
     let mut unstaged = worktree_paths(&repo);
     unstaged.sort();
     assert_eq!(unstaged, vec!["partial.txt", "unstaged.txt"]);
-    assert_eq!(fs::read(repo.join("unstaged.txt")).unwrap(), b"u1-worktree\n");
+    assert_eq!(
+        fs::read(repo.join("unstaged.txt")).unwrap(),
+        b"u1-worktree\n"
+    );
     assert_eq!(
         fs::read(repo.join("partial.txt")).unwrap(),
         b"line1-staged\nline2-worktree\n"
@@ -350,7 +351,10 @@ fn apply_refuses_targeted_staged_hunks_staged_deletion_and_preapply_unstaged_edi
         assert!(report.is_clean());
 
         let outcome = commit_applied_changes(&ctx, &repo, "UI draft: a", &report.applied_changes);
-        assert!(matches!(outcome, ApplyCommitOutcome::StaleOrOverlapping { .. }));
+        assert!(matches!(
+            outcome,
+            ApplyCommitOutcome::StaleOrOverlapping { .. }
+        ));
         assert_eq!(head_sha(&repo), base_head);
         assert_eq!(staged_paths(&repo), vec!["a.txt"]);
         assert_eq!(run_git_ok(&repo, &["show", ":a.txt"]), b"v1\nstaged-hunk\n");
@@ -374,10 +378,16 @@ fn apply_refuses_targeted_staged_hunks_staged_deletion_and_preapply_unstaged_edi
 
         let outcome =
             commit_applied_changes(&ctx, &repo, "UI draft: gone", &report.applied_changes);
-        assert!(matches!(outcome, ApplyCommitOutcome::StaleOrOverlapping { .. }));
+        assert!(matches!(
+            outcome,
+            ApplyCommitOutcome::StaleOrOverlapping { .. }
+        ));
         assert_eq!(head_sha(&repo), base_head);
         assert_eq!(staged_paths(&repo), vec!["gone.txt"]);
-        assert_eq!(fs::read(repo.join("gone.txt")).unwrap(), b"recreated-by-draft\n");
+        assert_eq!(
+            fs::read(repo.join("gone.txt")).unwrap(),
+            b"recreated-by-draft\n"
+        );
     }
 
     // Case C: baseline contained pre-existing unstaged edits relative to the index.
@@ -397,7 +407,10 @@ fn apply_refuses_targeted_staged_hunks_staged_deletion_and_preapply_unstaged_edi
         assert!(report.is_clean());
 
         let outcome = commit_applied_changes(&ctx, &repo, "UI draft: b", &report.applied_changes);
-        assert!(matches!(outcome, ApplyCommitOutcome::StaleOrOverlapping { .. }));
+        assert!(matches!(
+            outcome,
+            ApplyCommitOutcome::StaleOrOverlapping { .. }
+        ));
         assert_eq!(head_sha(&repo), base_head);
         assert!(staged_paths(&repo).is_empty());
         assert_eq!(fs::read(repo.join("b.txt")).unwrap(), b"draft-v2\n");
@@ -429,7 +442,10 @@ fn apply_refuses_late_write_recreated_deletion_and_post_snapshot_change() {
         fs::write(repo.join("a.txt"), "late user edit\n").unwrap();
         let outcome =
             commit_applied_changes(&ctx, &repo, "UI draft: late", &report.applied_changes);
-        assert!(matches!(outcome, ApplyCommitOutcome::StaleOrOverlapping { .. }));
+        assert!(matches!(
+            outcome,
+            ApplyCommitOutcome::StaleOrOverlapping { .. }
+        ));
         assert_eq!(head_sha(&repo), base_head);
         assert_eq!(fs::read(repo.join("a.txt")).unwrap(), b"late user edit\n");
     }
@@ -450,7 +466,10 @@ fn apply_refuses_late_write_recreated_deletion_and_post_snapshot_change() {
 
         fs::write(repo.join("del.txt"), "user recreated\n").unwrap();
         let outcome = commit_applied_changes(&ctx, &repo, "UI draft: del", &report.applied_changes);
-        assert!(matches!(outcome, ApplyCommitOutcome::StaleOrOverlapping { .. }));
+        assert!(matches!(
+            outcome,
+            ApplyCommitOutcome::StaleOrOverlapping { .. }
+        ));
         assert_eq!(head_sha(&repo), base_head);
         assert_eq!(fs::read(repo.join("del.txt")).unwrap(), b"user recreated\n");
     }
@@ -479,7 +498,10 @@ fn apply_refuses_late_write_recreated_deletion_and_post_snapshot_change() {
                 fs::write(repo_clone.join("c.txt"), "post-snapshot bytes\n").unwrap();
             },
         );
-        assert!(matches!(outcome, ApplyCommitOutcome::StaleOrOverlapping { .. }));
+        assert!(matches!(
+            outcome,
+            ApplyCommitOutcome::StaleOrOverlapping { .. }
+        ));
         assert_eq!(head_sha(&repo), base_head);
         assert_eq!(
             fs::read(repo.join("c.txt")).unwrap(),
@@ -510,12 +532,8 @@ fn apply_refuses_late_write_recreated_deletion_and_post_snapshot_change() {
         let report = apply_draft_to_project(&draft, &repo).unwrap();
         assert!(report.is_clean());
 
-        let outcome = commit_applied_changes(
-            &ctx,
-            &repo,
-            "UI draft: hook edit",
-            &report.applied_changes,
-        );
+        let outcome =
+            commit_applied_changes(&ctx, &repo, "UI draft: hook edit", &report.applied_changes);
         let ApplyCommitOutcome::Committed { commit_id, .. } = outcome else {
             panic!("expected Committed, got {outcome:?}");
         };
@@ -552,7 +570,13 @@ fn apply_supports_linked_worktree_and_refuses_enclosing_or_missing_git() {
 
     run_git_ok(
         &main_repo,
-        &["worktree", "add", "-b", "wt-branch", wt_repo.to_str().unwrap()],
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "wt-branch",
+            wt_repo.to_str().unwrap(),
+        ],
     );
     assert!(wt_repo.join(".git").is_file());
     let wt_base = head_sha(&wt_repo);
@@ -571,7 +595,10 @@ fn apply_supports_linked_worktree_and_refuses_enclosing_or_missing_git() {
     let ApplyCommitOutcome::Committed { commit_id, .. } = outcome else {
         panic!("expected Committed in linked worktree, got {outcome:?}");
     };
-    assert_eq!(committed_paths(&wt_repo, &wt_base, &commit_id), vec!["file.txt"]);
+    assert_eq!(
+        committed_paths(&wt_repo, &wt_base, &commit_id),
+        vec!["file.txt"]
+    );
     assert_eq!(staged_paths(&wt_repo), vec!["other.txt"]);
     assert_eq!(untracked_paths(&wt_repo), vec!["wt-untracked.txt"]);
 
@@ -696,7 +723,11 @@ fn apply_handles_empty_invalid_launcher_hook_mode_symlink_and_unborn_repo() {
     run_git_ok(&repo, &["add", "--", "unrelated.txt"]);
 
     let hook_path = repo.join(".git/hooks/pre-commit");
-    fs::write(&hook_path, "#!/bin/sh\necho 'rejected by test hook' >&2\nexit 1\n").unwrap();
+    fs::write(
+        &hook_path,
+        "#!/bin/sh\necho 'rejected by test hook' >&2\nexit 1\n",
+    )
+    .unwrap();
     fs::set_permissions(&hook_path, fs::Permissions::from_mode(0o755)).unwrap();
 
     fs::write(repo.join("new.txt"), "applied-content\n").unwrap();
@@ -712,7 +743,10 @@ fn apply_handles_empty_invalid_launcher_hook_mode_symlink_and_unborn_repo() {
     ));
     assert_eq!(head_sha(&repo), before_hook);
     assert_eq!(staged_paths(&repo), vec!["unrelated.txt"]);
-    assert_eq!(fs::read(repo.join("new.txt")).unwrap(), b"applied-content\n");
+    assert_eq!(
+        fs::read(repo.join("new.txt")).unwrap(),
+        b"applied-content\n"
+    );
     fs::remove_file(&hook_path).unwrap();
 
     // Unavailable launcher.

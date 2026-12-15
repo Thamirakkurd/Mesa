@@ -56,9 +56,8 @@ impl ApplyCommitOutcome {
                 summary,
                 index_note,
             } => {
-                let mut text = format!(
-                    "Committed {commit_id} ({files_committed} file(s)): {summary}"
-                );
+                let mut text =
+                    format!("Committed {commit_id} ({files_committed} file(s)): {summary}");
                 if let Some(note) = index_note {
                     text.push_str(&format!(" ({note})"));
                 }
@@ -386,10 +385,7 @@ fn query_core_filemode(ctx: &GitContext, project_dir: &Path) -> Result<bool, App
     }
 }
 
-fn query_head(
-    ctx: &GitContext,
-    project_dir: &Path,
-) -> Result<Option<String>, ApplyCommitOutcome> {
+fn query_head(ctx: &GitContext, project_dir: &Path) -> Result<Option<String>, ApplyCommitOutcome> {
     match ctx.run_with_options(
         project_dir,
         None,
@@ -473,8 +469,7 @@ fn query_index_entries(
                 continue;
             };
             let mut parts = meta.split_whitespace();
-            let (Some(mode), Some(oid), Some(stage)) =
-                (parts.next(), parts.next(), parts.next())
+            let (Some(mode), Some(oid), Some(stage)) = (parts.next(), parts.next(), parts.next())
             else {
                 continue;
             };
@@ -601,7 +596,10 @@ fn verify_pre_apply_ownership(
         };
         if staged_differs {
             return Err(ApplyCommitOutcome::StaleOrOverlapping {
-                reason: format!("'{}' already has staged changes in the Git index", change.path),
+                reason: format!(
+                    "'{}' already has staged changes in the Git index",
+                    change.path
+                ),
             });
         }
         match (&change.pre, idx) {
@@ -663,10 +661,16 @@ fn inspect_worktree_path(project_dir: &Path, rel: &str) -> Result<WorktreeEntry,
         match fs::symlink_metadata(&cur) {
             Ok(meta) => {
                 if meta.file_type().is_symlink() {
-                    return Err(format!("'{rel}' traverses a symlink at '{}'", cur.display()));
+                    return Err(format!(
+                        "'{rel}' traverses a symlink at '{}'",
+                        cur.display()
+                    ));
                 }
                 if !meta.is_dir() {
-                    return Err(format!("'{rel}' parent '{}' is not a directory", cur.display()));
+                    return Err(format!(
+                        "'{rel}' parent '{}' is not a directory",
+                        cur.display()
+                    ));
                 }
             }
             Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(WorktreeEntry::Absent),
@@ -783,9 +787,8 @@ fn verify_worktree_post_state(
     core_filemode: bool,
 ) -> Result<(), ApplyCommitOutcome> {
     for change in changes {
-        let entry = inspect_worktree_path(project_dir, &change.path).map_err(|reason| {
-            ApplyCommitOutcome::StaleOrOverlapping { reason }
-        })?;
+        let entry = inspect_worktree_path(project_dir, &change.path)
+            .map_err(|reason| ApplyCommitOutcome::StaleOrOverlapping { reason })?;
         match (&change.post, entry) {
             (FileState::Absent, WorktreeEntry::Absent) => {}
             (FileState::Absent, WorktreeEntry::File { .. }) => {
@@ -1130,4 +1133,3 @@ fn reconcile_real_index(
 #[cfg(test)]
 #[path = "git_apply_tests.rs"]
 mod tests;
-

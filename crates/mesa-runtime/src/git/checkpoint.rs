@@ -66,7 +66,10 @@ impl GitContext {
                     .or_else(|| {
                         let canon_ws = self.workspace.canonicalize().ok()?;
                         let canon_path = path.canonicalize().ok()?;
-                        canon_path.strip_prefix(&canon_ws).ok().map(Path::to_path_buf)
+                        canon_path
+                            .strip_prefix(&canon_ws)
+                            .ok()
+                            .map(Path::to_path_buf)
                     });
                 let relative = rel_buf
                     .as_deref()
@@ -316,7 +319,10 @@ impl GitContext {
                 Ok(())
             };
             let err_buf = err_handle.join().unwrap_or_default();
-            (read_res.map(|()| (total, hasher.finalize().into())), err_buf)
+            (
+                read_res.map(|()| (total, hasher.finalize().into())),
+                err_buf,
+            )
         });
         let _ = child.wait();
         let stderr = String::from_utf8_lossy(&err_buf).into_owned();
@@ -406,8 +412,8 @@ fn decode_git_result(label: &str, stdout: &[u8], stderr: &[u8]) -> Result<String
             }))
         }
         Some(127) => {
-            let detail = error_detail(&stderr)
-                .unwrap_or_else(|| stderr.trim().chars().take(400).collect());
+            let detail =
+                error_detail(&stderr).unwrap_or_else(|| stderr.trim().chars().take(400).collect());
             Err(GitRunError::LauncherUnavailable(if detail.is_empty() {
                 "git binary is unavailable in guest".to_owned()
             } else {
