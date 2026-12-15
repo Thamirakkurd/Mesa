@@ -850,11 +850,18 @@ fn skips_ignored_addition_while_keeping_tracked_and_negated_rules() {
     let dir = tempdir().unwrap();
     let repo = dir.path().join("repo");
     let ctx = init_repo(&repo);
-    fs::write(repo.join(".gitignore"), "local.properties\n*.log\n!keep.log\n").unwrap();
+    fs::write(
+        repo.join(".gitignore"),
+        "local.properties\n*.log\n!keep.log\n",
+    )
+    .unwrap();
     fs::create_dir_all(repo.join("sub")).unwrap();
     fs::write(repo.join("sub/.gitignore"), "nested.tmp\n").unwrap();
     fs::write(repo.join("tracked.txt"), "v1\n").unwrap();
-    git(&repo, &["add", ".gitignore", "sub/.gitignore", "tracked.txt"]);
+    git(
+        &repo,
+        &["add", ".gitignore", "sub/.gitignore", "tracked.txt"],
+    );
     git(&repo, &["commit", "-m", "init"]);
     let head_before = git(&repo, &["rev-parse", "HEAD"]);
 
@@ -885,7 +892,10 @@ fn skips_ignored_addition_while_keeping_tracked_and_negated_rules() {
         fs::read_to_string(repo.join("local.properties")).unwrap(),
         "secret=synthetic\n"
     );
-    assert_eq!(fs::read_to_string(repo.join("tracked.txt")).unwrap(), "v2\n");
+    assert_eq!(
+        fs::read_to_string(repo.join("tracked.txt")).unwrap(),
+        "v2\n"
+    );
 
     // Nested ignore rule must also skip.
     fs::write(repo.join("sub/nested.tmp"), "tmp\n").unwrap();
@@ -1007,7 +1017,10 @@ fn refuses_active_merge_and_unrelated_unmerged_conflict_including_worktree() {
         wt_outcome,
         ApplyCommitOutcome::StaleOrOverlapping { .. }
     ));
-    assert_eq!(fs::read_to_string(wt.join("target.txt")).unwrap(), "v2-wt\n");
+    assert_eq!(
+        fs::read_to_string(wt.join("target.txt")).unwrap(),
+        "v2-wt\n"
+    );
     git(&wt, &["merge", "--abort"]);
 }
 
@@ -1079,9 +1092,10 @@ fn refuses_same_sha_branch_switch_while_waiting() {
         pre: FileState::from_bytes(b"v1\n", false),
         post: FileState::from_bytes(b"v2\n", false),
     }];
-    let outcome = commit_applied_changes_with_hook(&ctx, &repo, "UI draft: switch", &changes, || {
-        git(&repo, &["checkout", "other"]);
-    });
+    let outcome =
+        commit_applied_changes_with_hook(&ctx, &repo, "UI draft: switch", &changes, || {
+            git(&repo, &["checkout", "other"]);
+        });
     assert!(
         matches!(outcome, ApplyCommitOutcome::StaleOrOverlapping { .. }),
         "expected skip on same-SHA branch switch, got {outcome:?}"
