@@ -209,7 +209,8 @@ impl GitContext {
         stdin: Option<&[u8]>,
         preserve_identity: bool,
     ) -> Result<String, GitRunError> {
-        crate::shell::prepare_launch(&self.launcher).map_err(GitRunError::LauncherUnavailable)?;
+        crate::shell::launch::prepare_launch(&self.launcher)
+            .map_err(GitRunError::LauncherUnavailable)?;
         let label = args.first().copied().unwrap_or("");
         let guest = self.guest_path(repo_dir);
         let script = git_script(&guest, args, None);
@@ -267,7 +268,8 @@ impl GitContext {
         repo_dir: &Path,
         oid: &str,
     ) -> Result<(u64, [u8; 32]), GitRunError> {
-        crate::shell::prepare_launch(&self.launcher).map_err(GitRunError::LauncherUnavailable)?;
+        crate::shell::launch::prepare_launch(&self.launcher)
+            .map_err(GitRunError::LauncherUnavailable)?;
         let guest = self.guest_path(repo_dir);
         let script = format!(
             "set +e\ncd {repo}\n\
