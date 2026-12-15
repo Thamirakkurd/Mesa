@@ -266,14 +266,7 @@ fn ellipse_points(cx: f64, cy: f64, rx: f64, ry: f64, steps: usize) -> Vec<(i32,
 }
 
 /// Arc of a circle from `start` to `end` degrees (inclusive).
-fn arc_points(
-    cx: f64,
-    cy: f64,
-    r: f64,
-    start: f64,
-    end: f64,
-    steps: usize,
-) -> Vec<(i32, i32)> {
+fn arc_points(cx: f64, cy: f64, r: f64, start: f64, end: f64, steps: usize) -> Vec<(i32, i32)> {
     let mut points = Vec::with_capacity(steps.min(MAX_STROKE_POINTS) + 1);
     for index in 0..=steps {
         let t = index as f64 / steps.max(1) as f64;
@@ -845,7 +838,13 @@ mod tests {
         .expect("circle");
         assert_eq!(
             circle,
-            vec![vec![(150, 100), (100, 150), (50, 100), (100, 50), (150, 100)]]
+            vec![vec![
+                (150, 100),
+                (100, 150),
+                (50, 100),
+                (100, 50),
+                (150, 100)
+            ]]
         );
 
         // Ellipse honours rx / ry separately.
@@ -863,7 +862,10 @@ mod tests {
             "strokes": [{"rect": {"x": 10, "y": 20, "w": 30, "h": 40}}]
         }))
         .expect("rect");
-        assert_eq!(rect, vec![vec![(10, 20), (40, 20), (40, 60), (10, 60), (10, 20)]]);
+        assert_eq!(
+            rect,
+            vec![vec![(10, 20), (40, 20), (40, 60), (10, 60), (10, 20)]]
+        );
 
         // Line and polyline pass raw coordinates through.
         assert_eq!(
@@ -907,10 +909,18 @@ mod tests {
 
         // Bad shapes are rejected with actionable errors.
         assert!(parse_strokes(&json!({"strokes": [{"circle": {"cx": 1, "cy": 2}}]})).is_err());
-        assert!(parse_strokes(&json!({"strokes": [{"circle": {"cx": 1, "cy": 2, "r": 0}}]})).is_err());
-        assert!(parse_strokes(&json!({"strokes": [{"rect": {"x": 0, "y": 0, "w": 0, "h": 5}}]})).is_err());
+        assert!(
+            parse_strokes(&json!({"strokes": [{"circle": {"cx": 1, "cy": 2, "r": 0}}]})).is_err()
+        );
+        assert!(
+            parse_strokes(&json!({"strokes": [{"rect": {"x": 0, "y": 0, "w": 0, "h": 5}}]}))
+                .is_err()
+        );
         assert!(parse_strokes(&json!({"strokes": [{"nope": {"cx": 1}}]})).is_err());
-        assert!(parse_strokes(&json!({"strokes": [{"circle": {"cx": 1, "cy": 2, "r": 3}, "rect": {}}]})).is_err());
+        assert!(parse_strokes(
+            &json!({"strokes": [{"circle": {"cx": 1, "cy": 2, "r": 3}, "rect": {}}]})
+        )
+        .is_err());
         // A shape cannot blow past the per-stroke point cap.
         assert!(parse_strokes(&json!({
             "strokes": [{"circle": {"cx": 1, "cy": 2, "r": 3, "steps": 2000}}]

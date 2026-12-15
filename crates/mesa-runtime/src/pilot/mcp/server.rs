@@ -943,14 +943,8 @@ impl PilotServer {
         let width = optional_u32(args, "max_width");
         let quality = optional_u32(args, "quality").map(|quality| quality.clamp(40, 90) as u8);
         let grid = optional_bool(args, "grid").unwrap_or(false);
-        let capture = vision::capture_screenshot_opts(
-            &self.service,
-            call,
-            display_id,
-            width,
-            quality,
-            grid,
-        );
+        let capture =
+            vision::capture_screenshot_opts(&self.service, call, display_id, width, quality, grid);
         let shot = capture.await?;
         self.service.remember_screen_geometry(shot.geometry());
         let text = format!("{text}\nafter {settle_ms} ms: {}", shot.describe());
