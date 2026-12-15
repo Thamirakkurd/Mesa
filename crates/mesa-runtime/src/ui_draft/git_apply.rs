@@ -1035,6 +1035,7 @@ fn check_ignored_additions(
         project_dir,
         None,
         &[
+            "--no-literal-pathspecs",
             "-c",
             "core.quotePath=false",
             "check-ignore",
