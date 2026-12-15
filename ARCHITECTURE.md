@@ -853,13 +853,18 @@ user button action; adding a repo never starts it.
   whose `.git` is a file while refusing enclosing unrelated repos), rejects
   targets with existing staged changes or pre-Apply unstaged edits relative
   to the index, re-verifies post-Apply worktree state after `GuestJobs`,
-  hashes verified bytes via `git hash-object -w --stdin` into a temporary
-  `GIT_INDEX_FILE` built from `HEAD` (never `git add -A`, never rereading
-  modified worktree bytes), runs `git commit` preserving repository hooks and
-  author configuration, verifies the new `HEAD` commit ID, reconciles only
-  the applied entries into the real index on success (leaving unrelated
-  staged, unstaged, and untracked work untouched), and reports typed Git
-  outcomes separately from file application. `Discard` deletes the draft
+  hashes verified bytes via `git hash-object -w --stdin --path` (respecting
+  `.gitattributes` clean filters) into a temporary `GIT_INDEX_FILE` built
+  from `HEAD` (never `git add -A`, never rereading modified worktree bytes),
+  rejects ignored additions via `git check-ignore --stdin -z --no-index`,
+  refuses active merge/rebase/cherry-pick/revert/am/sequencer operations and
+  unmerged index entries, runs `git hook run --ignore-missing pre-commit`
+  against the temporary index, verifies the exact expected tree (`write-tree`),
+  parent list (`commit-tree` + `rev-list --parents`), and branch identity
+  before atomically publishing via `git update-ref` compare-and-swap,
+  reconciles only the applied entries into the real index under `index.lock`
+  with atomic rename (leaving unrelated staged, unstaged, and untracked work
+  untouched), and reports typed Git outcomes separately from file application. `Discard` deletes the draft
   directory.
 - **Turn routing**: while a draft is active for a project, both direct-API
   (`gen_ops.rs`) and CLI harness (`harness_gen_ops.rs`) turns run in

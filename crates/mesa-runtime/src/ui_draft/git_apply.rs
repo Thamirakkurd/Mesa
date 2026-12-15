@@ -6,9 +6,9 @@
 //! entries are preserved across both success and failure.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
-use std::fs::{self, File};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
@@ -188,6 +188,31 @@ pub(crate) fn commit_applied_changes_with_hook<F>(
 where
     F: FnOnce(),
 {
+    commit_applied_changes_with_seams(
+        ctx,
+        project_dir,
+        commit_message,
+        changes,
+        before_commit,
+        || {},
+        false,
+    )
+}
+
+/// Internal entry point with deterministic pre-commit and pre-reconcile seams for regression tests.
+pub(crate) fn commit_applied_changes_with_seams<F, R>(
+    ctx: &GitContext,
+    project_dir: &Path,
+    commit_message: &str,
+    changes: &[AppliedChange],
+    before_commit: F,
+    before_reconcile: R,
+    inject_reconcile_upsert_failure: bool,
+) -> ApplyCommitOutcome
+where
+    F: FnOnce(),
+    R: FnOnce(),
+{
     if changes.is_empty() {
         return ApplyCommitOutcome::NoOp {
             reason: "no applied file changes to commit".to_owned(),
@@ -199,12 +224,19 @@ where
     if let Err(outcome) = check_repo_root(ctx, project_dir) {
         return outcome;
     }
+    if let Err(outcome) = check_no_active_git_operation(ctx, project_dir) {
+        return outcome;
+    }
     let core_filemode = match query_core_filemode(ctx, project_dir) {
         Ok(mode) => mode,
         Err(outcome) => return outcome,
     };
     let pre_head = match query_head(ctx, project_dir) {
         Ok(head) => head,
+        Err(outcome) => return outcome,
+    };
+    let pre_branch_ref = match query_branch_ref(ctx, project_dir) {
+        Ok(branch) => branch,
         Err(outcome) => return outcome,
     };
     let targets: Vec<String> = changes.iter().map(|c| c.path.clone()).collect();
@@ -227,6 +259,9 @@ where
         &pre_head_tree,
         core_filemode,
     ) {
+        return outcome;
+    }
+    if let Err(outcome) = check_ignored_additions(ctx, project_dir, changes) {
         return outcome;
     }
 
@@ -254,14 +289,28 @@ where
         Err(outcome) => return outcome,
     }
 
+    let expected_tree = match write_temp_index_tree(ctx, project_dir, &guest_temp_index) {
+        Ok(tree) => tree,
+        Err(outcome) => return outcome,
+    };
+
     before_commit();
 
-    // Re-check HEAD, real index, and worktree right before invoking `git commit`.
+    // Re-check HEAD, branch identity, real index, and worktree right before hooks and publication.
     match query_head(ctx, project_dir) {
         Ok(now_head) if now_head == pre_head => {}
         Ok(_) => {
             return ApplyCommitOutcome::StaleOrOverlapping {
                 reason: "repository HEAD changed before commit".to_owned(),
+            };
+        }
+        Err(outcome) => return outcome,
+    }
+    match query_branch_ref(ctx, project_dir) {
+        Ok(now_branch) if now_branch == pre_branch_ref => {}
+        Ok(_) => {
+            return ApplyCommitOutcome::StaleOrOverlapping {
+                reason: "active Git branch changed before commit".to_owned(),
             };
         }
         Err(outcome) => return outcome,
@@ -278,19 +327,33 @@ where
     if let Err(outcome) = verify_worktree_post_state(project_dir, changes, core_filemode) {
         return outcome;
     }
-
-    if let Err(outcome) = run_temp_index_commit(ctx, project_dir, &guest_temp_index, commit_message)
-    {
+    if let Err(outcome) = check_no_active_git_operation(ctx, project_dir) {
         return outcome;
     }
 
-    let post_head = match verify_new_commit(ctx, project_dir, pre_head.as_deref()) {
+    let post_head = match create_verified_candidate_and_publish(
+        ctx,
+        project_dir,
+        &guest_temp_index,
+        commit_message,
+        &expected_tree,
+        pre_head.as_deref(),
+        pre_branch_ref.as_deref(),
+    ) {
         Ok(sha) => sha,
         Err(outcome) => return outcome,
     };
 
-    let index_note =
-        reconcile_real_index(ctx, project_dir, &post_head, changes, &targets, &pre_index);
+    let index_note = reconcile_real_index(
+        ctx,
+        project_dir,
+        &post_head,
+        changes,
+        &targets,
+        &pre_index,
+        before_reconcile,
+        inject_reconcile_upsert_failure,
+    );
 
     ApplyCommitOutcome::Committed {
         commit_id: post_head,
@@ -906,7 +969,14 @@ fn populate_temp_index(
                     .run_with_options(
                         project_dir,
                         None,
-                        &["hash-object", "-w", "--stdin"],
+                        &[
+                            "--literal-pathspecs",
+                            "hash-object",
+                            "-w",
+                            "--stdin",
+                            "--path",
+                            &change.path,
+                        ],
                         Some(&verified_bytes),
                         true,
                     )
@@ -941,6 +1011,97 @@ fn populate_temp_index(
             true,
         )
         .map_err(map_git_err)?;
+    }
+    Ok(())
+}
+
+fn check_ignored_additions(
+    ctx: &GitContext,
+    project_dir: &Path,
+    changes: &[AppliedChange],
+) -> Result<(), ApplyCommitOutcome> {
+    let mut stdin_bytes = Vec::new();
+    for change in changes {
+        if matches!(change.pre, FileState::Absent) && matches!(change.post, FileState::File { .. }) {
+            stdin_bytes.extend_from_slice(change.path.as_bytes());
+            stdin_bytes.push(0);
+        }
+    }
+    if stdin_bytes.is_empty() {
+        return Ok(());
+    }
+    match ctx.run_with_options(
+        project_dir,
+        None,
+        &[
+            "--literal-pathspecs",
+            "-c",
+            "core.quotePath=false",
+            "check-ignore",
+            "--stdin",
+            "-z",
+            "--no-index",
+        ],
+        Some(&stdin_bytes),
+        true,
+    ) {
+        Ok(stdout) => {
+            let ignored: Vec<&str> = stdout.split('\0').filter(|s| !s.is_empty()).collect();
+            let listed = if ignored.is_empty() {
+                "an applied addition".to_owned()
+            } else {
+                ignored.join(", ")
+            };
+            Err(ApplyCommitOutcome::StaleOrOverlapping {
+                reason: format!("applied addition(s) ignored by Git ignore rules: {listed}"),
+            })
+        }
+        Err(GitRunError::CommandFailed { code: 1, .. }) => Ok(()),
+        Err(err) => Err(map_git_err(err)),
+    }
+}
+
+fn check_no_active_git_operation(
+    ctx: &GitContext,
+    project_dir: &Path,
+) -> Result<(), ApplyCommitOutcome> {
+    let git_dir = resolve_git_dir(ctx, project_dir).map_err(map_git_err)?;
+    const OPERATION_MARKERS: &[(&str, &str)] = &[
+        ("MERGE_HEAD", "merge"),
+        ("REBASE_HEAD", "rebase"),
+        ("rebase-merge", "rebase"),
+        ("rebase-apply", "am/rebase"),
+        ("CHERRY_PICK_HEAD", "cherry-pick"),
+        ("REVERT_HEAD", "revert"),
+        ("sequencer", "sequencer"),
+    ];
+    for (marker, label) in OPERATION_MARKERS {
+        if git_dir.join(marker).exists() {
+            return Err(ApplyCommitOutcome::StaleOrOverlapping {
+                reason: format!("repository has an active Git {label} operation ({marker})"),
+            });
+        }
+    }
+    let unmerged = ctx
+        .run_with_options(
+            project_dir,
+            None,
+            &[
+                "--literal-pathspecs",
+                "-c",
+                "core.quotePath=false",
+                "ls-files",
+                "--unmerged",
+                "-z",
+            ],
+            None,
+            true,
+        )
+        .map_err(map_git_err)?;
+    if !unmerged.is_empty() {
+        return Err(ApplyCommitOutcome::StaleOrOverlapping {
+            reason: "Git index has unmerged conflict entries".to_owned(),
+        });
     }
     Ok(())
 }
@@ -990,12 +1151,76 @@ fn git_config_present(
     }
 }
 
-fn run_temp_index_commit(
+fn query_branch_ref(
+    ctx: &GitContext,
+    project_dir: &Path,
+) -> Result<Option<String>, ApplyCommitOutcome> {
+    match ctx.run_with_options(
+        project_dir,
+        None,
+        &["symbolic-ref", "-q", "HEAD"],
+        None,
+        true,
+    ) {
+        Ok(val) => {
+            let trimmed = val.trim();
+            if trimmed.is_empty() {
+                Ok(None)
+            } else {
+                Ok(Some(trimmed.to_owned()))
+            }
+        }
+        Err(GitRunError::CommandFailed { code: 1, .. }) => Ok(None),
+        Err(err) => Err(map_git_err(err)),
+    }
+}
+
+fn write_temp_index_tree(
+    ctx: &GitContext,
+    project_dir: &Path,
+    guest_temp_index: &str,
+) -> Result<String, ApplyCommitOutcome> {
+    let out = ctx
+        .run_with_options(
+            project_dir,
+            Some(guest_temp_index),
+            &["write-tree"],
+            None,
+            true,
+        )
+        .map_err(map_git_err)?;
+    Ok(out.trim().to_owned())
+}
+
+fn create_verified_candidate_and_publish(
     ctx: &GitContext,
     project_dir: &Path,
     guest_temp_index: &str,
     commit_message: &str,
-) -> Result<(), ApplyCommitOutcome> {
+    expected_tree: &str,
+    pre_head: Option<&str>,
+    pre_branch_ref: Option<&str>,
+) -> Result<String, ApplyCommitOutcome> {
+    // Run the repository's normal pre-commit hook against the temporary index
+    // before creating any commit object or touching any branch reference.
+    ctx.run_with_options(
+        project_dir,
+        Some(guest_temp_index),
+        &["hook", "run", "--ignore-missing", "pre-commit"],
+        None,
+        true,
+    )
+    .map_err(map_git_err)?;
+
+    let post_hook_tree = write_temp_index_tree(ctx, project_dir, guest_temp_index)?;
+    if post_hook_tree != expected_tree {
+        return Err(ApplyCommitOutcome::GitFailure {
+            reason: format!(
+                "pre-commit hook modified staged tree (expected {expected_tree}, got {post_hook_tree}); refusing to publish"
+            ),
+        });
+    }
+
     let has_name = git_config_present(ctx, project_dir, "user.name")?;
     let has_email = git_config_present(ctx, project_dir, "user.email")?;
     let mut args: Vec<&str> = Vec::new();
@@ -1005,76 +1230,162 @@ fn run_temp_index_commit(
     if !has_email {
         args.extend_from_slice(&["-c", "user.email=mesa@localhost"]);
     }
-    args.extend_from_slice(&["commit", "-m", commit_message]);
-    ctx.run_with_options(project_dir, Some(guest_temp_index), &args, None, true)
-        .map(|_| ())
-        .map_err(map_git_err)
-}
-
-fn verify_new_commit(
-    ctx: &GitContext,
-    project_dir: &Path,
-    pre_head: Option<&str>,
-) -> Result<String, ApplyCommitOutcome> {
-    let Some(post_head) = query_head(ctx, project_dir)? else {
-        return Err(ApplyCommitOutcome::GitFailure {
-            reason: "HEAD is missing after commit".to_owned(),
-        });
-    };
-    if Some(post_head.as_str()) == pre_head {
-        return Err(ApplyCommitOutcome::GitFailure {
-            reason: "HEAD did not advance after commit".to_owned(),
-        });
+    args.extend_from_slice(&["commit-tree", expected_tree]);
+    if let Some(parent) = pre_head {
+        args.extend_from_slice(&["-p", parent]);
     }
+    args.extend_from_slice(&["-m", commit_message]);
+
+    let candidate_oid = ctx
+        .run_with_options(project_dir, Some(guest_temp_index), &args, None, true)
+        .map_err(map_git_err)?
+        .trim()
+        .to_owned();
+
     let kind = ctx
         .run_with_options(
             project_dir,
             None,
-            &["cat-file", "-t", &post_head],
+            &["cat-file", "-t", &candidate_oid],
             None,
             true,
         )
         .map_err(map_git_err)?;
     if kind.trim() != "commit" {
         return Err(ApplyCommitOutcome::GitFailure {
-            reason: format!("new HEAD '{post_head}' is not a commit object"),
+            reason: format!("candidate '{candidate_oid}' is not a commit object"),
         });
     }
-    let parent_ref = format!("{post_head}^1");
-    let parent = match ctx.run_with_options(
-        project_dir,
-        None,
-        &["rev-parse", "--verify", "-q", &parent_ref],
-        None,
-        true,
-    ) {
-        Ok(sha) => Some(sha.trim().to_owned()),
-        Err(GitRunError::CommandFailed { code: 1, .. }) => None,
-        Err(err) => return Err(map_git_err(err)),
-    };
-    if parent.as_deref() != pre_head {
+
+    let tree_spec = format!("{candidate_oid}^{{tree}}");
+    let actual_tree = ctx
+        .run_with_options(project_dir, None, &["rev-parse", &tree_spec], None, true)
+        .map_err(map_git_err)?;
+    if actual_tree.trim() != expected_tree {
         return Err(ApplyCommitOutcome::GitFailure {
-            reason: "repository HEAD changed concurrently during commit".to_owned(),
+            reason: format!(
+                "candidate commit tree mismatch (expected {expected_tree}, got {})",
+                actual_tree.trim()
+            ),
         });
     }
-    Ok(post_head)
+
+    let parents_raw = ctx
+        .run_with_options(
+            project_dir,
+            None,
+            &["rev-list", "--parents", "-n", "1", &candidate_oid],
+            None,
+            true,
+        )
+        .map_err(map_git_err)?;
+    let mut parts = parents_raw.split_whitespace();
+    let _self_oid = parts.next();
+    let actual_parents: Vec<&str> = parts.collect();
+    let parents_match = match pre_head {
+        Some(expected_parent) => actual_parents == [expected_parent],
+        None => actual_parents.is_empty(),
+    };
+    if !parents_match {
+        return Err(ApplyCommitOutcome::GitFailure {
+            reason: "candidate commit parent list does not match expected baseline".to_owned(),
+        });
+    }
+
+    let old_oid = pre_head.unwrap_or("0000000000000000000000000000000000000000");
+    let update_args: Vec<&str> = match pre_branch_ref {
+        Some(branch_ref) => vec!["update-ref", branch_ref, &candidate_oid, old_oid],
+        None => vec!["update-ref", "--no-deref", "HEAD", &candidate_oid, old_oid],
+    };
+    ctx.run_with_options(project_dir, None, &update_args, None, true)
+        .map_err(|err| ApplyCommitOutcome::StaleOrOverlapping {
+            reason: format!("branch reference changed concurrently before publication: {err}"),
+        })?;
+
+    Ok(candidate_oid)
 }
 
-fn reconcile_real_index(
+struct IndexLockGuard {
+    path: PathBuf,
+    _file: File,
+}
+
+impl Drop for IndexLockGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+fn reconcile_real_index<R>(
     ctx: &GitContext,
     project_dir: &Path,
     post_head: &str,
     changes: &[AppliedChange],
     targets: &[String],
     pre_index: &BTreeMap<String, IndexEntry>,
-) -> Option<String> {
+    before_reconcile: R,
+    inject_upsert_failure: bool,
+) -> Option<String>
+where
+    R: FnOnce(),
+{
+    before_reconcile();
+
+    let git_dir = match resolve_git_dir(ctx, project_dir) {
+        Ok(dir) => dir,
+        Err(err) => {
+            return Some(format!(
+                "commit {post_head} succeeded, but real index reconciliation failed ({err}); run `git reset --mixed HEAD` to resync"
+            ));
+        }
+    };
+    let real_index_path = git_dir.join("index");
+    let lock_path = git_dir.join("index.lock");
+    let lock_file = match OpenOptions::new().write(true).create_new(true).open(&lock_path) {
+        Ok(file) => file,
+        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
+            return Some(format!(
+                "commit {post_head} succeeded, but real index reconciliation was skipped because index.lock is held by another process; run `git reset --mixed HEAD` to resync"
+            ));
+        }
+        Err(err) => {
+            return Some(format!(
+                "commit {post_head} succeeded, but real index reconciliation could not acquire index.lock ({err}); run `git reset --mixed HEAD` to resync"
+            ));
+        }
+    };
+    let _lock_guard = IndexLockGuard {
+        path: lock_path,
+        _file: lock_file,
+    };
+
+    let recon_temp = TempIndex(temp_index_path(ctx, project_dir));
+    if real_index_path.exists() {
+        if let Err(err) = fs::copy(&real_index_path, &recon_temp.0) {
+            return Some(format!(
+                "commit {post_head} succeeded, but real index reconciliation failed to stage index copy ({err}); run `git reset --mixed HEAD` to resync"
+            ));
+        }
+    }
+    let guest_recon_index = ctx.guest_path(&recon_temp.0);
+
     let committed_tree = match query_tree_entries(ctx, project_dir, post_head, targets) {
         Ok(tree) => tree,
-        Err(err) => return Some(format!("real index left unchanged: {}", err.to_notice().1)),
+        Err(err) => {
+            return Some(format!(
+                "commit {post_head} succeeded, but real index reconciliation failed ({}); run `git reset --mixed HEAD` to resync",
+                err.to_notice().1
+            ));
+        }
     };
-    let now_index = match query_index_entries(ctx, project_dir, None, targets) {
+    let now_index = match query_index_entries(ctx, project_dir, Some(&guest_recon_index), targets) {
         Ok(idx) => idx,
-        Err(err) => return Some(format!("real index left unchanged: {}", err.to_notice().1)),
+        Err(err) => {
+            return Some(format!(
+                "commit {post_head} succeeded, but real index reconciliation failed ({}); run `git reset --mixed HEAD` to resync",
+                err.to_notice().1
+            ));
+        }
     };
 
     let mut removals = Vec::new();
@@ -1101,24 +1412,38 @@ fn reconcile_real_index(
     if !removals.is_empty() {
         if let Err(err) = ctx.run_with_options(
             project_dir,
-            None,
+            Some(&guest_recon_index),
             &["update-index", "-z", "--force-remove", "--stdin"],
             Some(&removals),
             true,
         ) {
-            return Some(format!("real index reconciliation failed: {err}"));
+            return Some(format!(
+                "commit {post_head} succeeded, but real index reconciliation failed ({err}); run `git reset --mixed HEAD` to resync"
+            ));
         }
+    }
+    if inject_upsert_failure {
+        return Some(format!(
+            "commit {post_head} succeeded, but real index reconciliation failed (injected upsert failure); run `git reset --mixed HEAD` to resync"
+        ));
     }
     if !upserts.is_empty() {
         if let Err(err) = ctx.run_with_options(
             project_dir,
-            None,
+            Some(&guest_recon_index),
             &["update-index", "-z", "--index-info"],
             Some(&upserts),
             true,
         ) {
-            return Some(format!("real index reconciliation failed: {err}"));
+            return Some(format!(
+                "commit {post_head} succeeded, but real index reconciliation failed ({err}); run `git reset --mixed HEAD` to resync"
+            ));
         }
+    }
+    if let Err(err) = fs::rename(&recon_temp.0, &real_index_path) {
+        return Some(format!(
+            "commit {post_head} succeeded, but real index reconciliation failed to install index ({err}); run `git reset --mixed HEAD` to resync"
+        ));
     }
     if skipped.is_empty() {
         None

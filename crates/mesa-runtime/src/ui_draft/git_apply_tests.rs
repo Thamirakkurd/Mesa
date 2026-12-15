@@ -844,3 +844,328 @@ fn apply_notices_distinguish_verified_commit_id_from_all_skips_and_failures() {
         assert!(!msg.contains("0123456789abcdef"));
     }
 }
+
+#[test]
+fn skips_ignored_addition_while_keeping_tracked_and_negated_rules() {
+    let dir = tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    let ctx = init_repo(&repo);
+    fs::write(repo.join(".gitignore"), "local.properties\n*.log\n!keep.log\n").unwrap();
+    fs::create_dir_all(repo.join("sub")).unwrap();
+    fs::write(repo.join("sub/.gitignore"), "nested.tmp\n").unwrap();
+    fs::write(repo.join("tracked.txt"), "v1\n").unwrap();
+    git(&repo, &["add", ".gitignore", "sub/.gitignore", "tracked.txt"]);
+    git(&repo, &["commit", "-m", "init"]);
+    let head_before = git(&repo, &["rev-parse", "HEAD"]);
+
+    // Ignored addition alongside a tracked edit: entire commit must be skipped, files kept on disk.
+    fs::write(repo.join("local.properties"), "secret=synthetic\n").unwrap();
+    fs::write(repo.join("tracked.txt"), "v2\n").unwrap();
+    let ignored_changes = vec![
+        AppliedChange {
+            path: "local.properties".to_owned(),
+            pre: FileState::Absent,
+            post: FileState::from_bytes(b"secret=synthetic\n", false),
+        },
+        AppliedChange {
+            path: "tracked.txt".to_owned(),
+            pre: FileState::from_bytes(b"v1\n", false),
+            post: FileState::from_bytes(b"v2\n", false),
+        },
+    ];
+    let outcome = commit_applied_changes(&ctx, &repo, "UI draft: ignored", &ignored_changes);
+    assert!(
+        matches!(outcome, ApplyCommitOutcome::StaleOrOverlapping { .. }),
+        "expected skip for ignored addition, got {outcome:?}"
+    );
+    let (_, notice) = outcome.to_notice();
+    assert!(!notice.contains("secret=synthetic"));
+    assert_eq!(git(&repo, &["rev-parse", "HEAD"]), head_before);
+    assert_eq!(
+        fs::read_to_string(repo.join("local.properties")).unwrap(),
+        "secret=synthetic\n"
+    );
+    assert_eq!(fs::read_to_string(repo.join("tracked.txt")).unwrap(), "v2\n");
+
+    // Nested ignore rule must also skip.
+    fs::write(repo.join("sub/nested.tmp"), "tmp\n").unwrap();
+    let nested_changes = vec![AppliedChange {
+        path: "sub/nested.tmp".to_owned(),
+        pre: FileState::Absent,
+        post: FileState::from_bytes(b"tmp\n", false),
+    }];
+    assert!(matches!(
+        commit_applied_changes(&ctx, &repo, "UI draft: nested", &nested_changes),
+        ApplyCommitOutcome::StaleOrOverlapping { .. }
+    ));
+    assert_eq!(git(&repo, &["rev-parse", "HEAD"]), head_before);
+
+    // Negated rule (!keep.log) + tracked edit must succeed.
+    fs::write(repo.join("keep.log"), "kept\n").unwrap();
+    let ok_changes = vec![
+        AppliedChange {
+            path: "keep.log".to_owned(),
+            pre: FileState::Absent,
+            post: FileState::from_bytes(b"kept\n", false),
+        },
+        AppliedChange {
+            path: "tracked.txt".to_owned(),
+            pre: FileState::from_bytes(b"v1\n", false),
+            post: FileState::from_bytes(b"v2\n", false),
+        },
+    ];
+    let ok_outcome = commit_applied_changes(&ctx, &repo, "UI draft: negated", &ok_changes);
+    assert!(
+        matches!(ok_outcome, ApplyCommitOutcome::Committed { .. }),
+        "expected commit for negated rule, got {ok_outcome:?}"
+    );
+}
+
+#[test]
+fn respects_gitattributes_clean_filter_on_applied_bytes() {
+    let dir = tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    let ctx = init_repo(&repo);
+    fs::write(repo.join(".gitattributes"), "*.filt filter=synthclean\n").unwrap();
+    fs::write(repo.join("a.filt"), "raw-init\n").unwrap();
+    git(&repo, &["add", ".gitattributes", "a.filt"]);
+    git(&repo, &["commit", "-m", "init"]);
+    git(
+        &repo,
+        &[
+            "config",
+            "filter.synthclean.clean",
+            "sed 's/RAW_TOKEN/CLEANED_TOKEN/g'",
+        ],
+    );
+    git(&repo, &["config", "filter.synthclean.required", "true"]);
+
+    fs::write(repo.join("a.filt"), "hello RAW_TOKEN\n").unwrap();
+    let changes = vec![AppliedChange {
+        path: "a.filt".to_owned(),
+        pre: FileState::from_bytes(b"raw-init\n", false),
+        post: FileState::from_bytes(b"hello RAW_TOKEN\n", false),
+    }];
+    let outcome = commit_applied_changes(&ctx, &repo, "UI draft: clean filter", &changes);
+    assert!(
+        matches!(outcome, ApplyCommitOutcome::Committed { .. }),
+        "expected commit with clean filter, got {outcome:?}"
+    );
+    assert_eq!(git(&repo, &["show", "HEAD:a.filt"]), "hello CLEANED_TOKEN");
+    assert_eq!(
+        fs::read_to_string(repo.join("a.filt")).unwrap(),
+        "hello RAW_TOKEN\n"
+    );
+}
+
+#[test]
+fn refuses_active_merge_and_unrelated_unmerged_conflict_including_worktree() {
+    let dir = tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    let ctx = init_repo(&repo);
+    fs::write(repo.join("base.txt"), "base\n").unwrap();
+    fs::write(repo.join("target.txt"), "v1\n").unwrap();
+    git(&repo, &["add", "base.txt", "target.txt"]);
+    git(&repo, &["commit", "-m", "init"]);
+
+    git(&repo, &["checkout", "-b", "side"]);
+    fs::write(repo.join("side.txt"), "side\n").unwrap();
+    git(&repo, &["add", "side.txt"]);
+    git(&repo, &["commit", "-m", "side"]);
+
+    git(&repo, &["checkout", "main"]);
+    fs::write(repo.join("main.txt"), "main\n").unwrap();
+    git(&repo, &["add", "main.txt"]);
+    git(&repo, &["commit", "-m", "main"]);
+
+    // Clean pending merge (--no-commit --no-ff) on unrelated files.
+    git(&repo, &["merge", "--no-commit", "--no-ff", "side"]);
+    let head_before = git(&repo, &["rev-parse", "HEAD"]);
+    fs::write(repo.join("target.txt"), "v2\n").unwrap();
+    let changes = vec![AppliedChange {
+        path: "target.txt".to_owned(),
+        pre: FileState::from_bytes(b"v1\n", false),
+        post: FileState::from_bytes(b"v2\n", false),
+    }];
+    let outcome = commit_applied_changes(&ctx, &repo, "UI draft: during merge", &changes);
+    assert!(
+        matches!(outcome, ApplyCommitOutcome::StaleOrOverlapping { .. }),
+        "expected skip during active merge, got {outcome:?}"
+    );
+    assert_eq!(git(&repo, &["rev-parse", "HEAD"]), head_before);
+    assert!(repo.join(".git/MERGE_HEAD").exists());
+    assert_eq!(fs::read_to_string(repo.join("target.txt")).unwrap(), "v2\n");
+    git(&repo, &["merge", "--abort"]);
+
+    // Linked worktree with its own pending merge must also refuse without touching main.
+    let wt = dir.path().join("wt");
+    git(&repo, &["worktree", "add", wt.to_str().unwrap(), "main"]);
+    git(&wt, &["merge", "--no-commit", "--no-ff", "side"]);
+    fs::write(wt.join("target.txt"), "v2-wt\n").unwrap();
+    let wt_outcome = commit_applied_changes(&ctx, &wt, "UI draft: wt merge", &changes);
+    assert!(matches!(
+        wt_outcome,
+        ApplyCommitOutcome::StaleOrOverlapping { .. }
+    ));
+    assert_eq!(fs::read_to_string(wt.join("target.txt")).unwrap(), "v2-wt\n");
+    git(&wt, &["merge", "--abort"]);
+}
+
+#[test]
+fn rejects_pre_commit_hook_that_stages_unrelated_or_replacement_bytes() {
+    let dir = tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    let ctx = init_repo(&repo);
+    fs::write(repo.join("target.txt"), "v1\n").unwrap();
+    git(&repo, &["add", "target.txt"]);
+    git(&repo, &["commit", "-m", "init"]);
+    let head_before = git(&repo, &["rev-parse", "HEAD"]);
+
+    // Hook 1: stages an unrelated synthetic file.
+    let hook_path = repo.join(".git/hooks/pre-commit");
+    fs::write(
+        &hook_path,
+        "#!/bin/sh\necho extra > extra.txt\ngit add extra.txt\nexit 0\n",
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&hook_path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    fs::write(repo.join("target.txt"), "v2\n").unwrap();
+    let changes = vec![AppliedChange {
+        path: "target.txt".to_owned(),
+        pre: FileState::from_bytes(b"v1\n", false),
+        post: FileState::from_bytes(b"v2\n", false),
+    }];
+    let outcome1 = commit_applied_changes(&ctx, &repo, "UI draft: hook extra", &changes);
+    assert!(
+        matches!(outcome1, ApplyCommitOutcome::GitFailure { .. }),
+        "expected rejection when hook stages extra file, got {outcome1:?}"
+    );
+    assert_eq!(git(&repo, &["rev-parse", "HEAD"]), head_before);
+
+    // Hook 2: stages replacement bytes for the target itself.
+    fs::write(
+        &hook_path,
+        "#!/bin/sh\necho hijacked > target.txt\ngit add target.txt\nexit 0\n",
+    )
+    .unwrap();
+    fs::write(repo.join("target.txt"), "v2\n").unwrap();
+    let outcome2 = commit_applied_changes(&ctx, &repo, "UI draft: hook replace", &changes);
+    assert!(
+        matches!(outcome2, ApplyCommitOutcome::GitFailure { .. }),
+        "expected rejection when hook replaces target bytes, got {outcome2:?}"
+    );
+    assert_eq!(git(&repo, &["rev-parse", "HEAD"]), head_before);
+}
+
+#[test]
+fn refuses_same_sha_branch_switch_while_waiting() {
+    let dir = tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    let ctx = init_repo(&repo);
+    fs::write(repo.join("target.txt"), "v1\n").unwrap();
+    git(&repo, &["add", "target.txt"]);
+    git(&repo, &["commit", "-m", "init"]);
+    git(&repo, &["branch", "other"]);
+    let head_before = git(&repo, &["rev-parse", "HEAD"]);
+
+    fs::write(repo.join("target.txt"), "v2\n").unwrap();
+    let changes = vec![AppliedChange {
+        path: "target.txt".to_owned(),
+        pre: FileState::from_bytes(b"v1\n", false),
+        post: FileState::from_bytes(b"v2\n", false),
+    }];
+    let outcome = commit_applied_changes_with_hook(&ctx, &repo, "UI draft: switch", &changes, || {
+        git(&repo, &["checkout", "other"]);
+    });
+    assert!(
+        matches!(outcome, ApplyCommitOutcome::StaleOrOverlapping { .. }),
+        "expected skip on same-SHA branch switch, got {outcome:?}"
+    );
+    assert_eq!(git(&repo, &["rev-parse", "main"]), head_before);
+    assert_eq!(git(&repo, &["rev-parse", "other"]), head_before);
+}
+
+#[test]
+fn reconcile_protects_concurrent_stage_lock_contention_and_atomic_failure() {
+    let dir = tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    let ctx = init_repo(&repo);
+    fs::write(repo.join("a.txt"), "v1\n").unwrap();
+    fs::write(repo.join("del.txt"), "gone\n").unwrap();
+    git(&repo, &["add", "a.txt", "del.txt"]);
+    git(&repo, &["commit", "-m", "init"]);
+
+    // 1. Lock contention during reconciliation: commit succeeds, distinct warning includes commit ID.
+    fs::write(repo.join("a.txt"), "v2\n").unwrap();
+    let c1 = vec![AppliedChange {
+        path: "a.txt".to_owned(),
+        pre: FileState::from_bytes(b"v1\n", false),
+        post: FileState::from_bytes(b"v2\n", false),
+    }];
+    let lock_path = repo.join(".git/index.lock");
+    let out1 = commit_applied_changes_with_seams(
+        &ctx,
+        &repo,
+        "UI draft: lock",
+        &c1,
+        || {},
+        || {
+            fs::write(&lock_path, "held").unwrap();
+        },
+        false,
+    );
+    let _ = fs::remove_file(&lock_path);
+    match out1 {
+        ApplyCommitOutcome::Committed {
+            commit_id,
+            index_note: Some(note),
+            ..
+        } => {
+            assert!(note.contains(&commit_id));
+            assert!(note.contains("index.lock"));
+        }
+        other => panic!("expected Committed with lock note, got {other:?}"),
+    }
+
+    // 2. Injected upsert failure on mixed deletion + addition: no partial update to real index.
+    git(&repo, &["reset", "--hard", "HEAD"]);
+    fs::remove_file(repo.join("del.txt")).unwrap();
+    fs::write(repo.join("add.txt"), "added\n").unwrap();
+    let c2 = vec![
+        AppliedChange {
+            path: "del.txt".to_owned(),
+            pre: FileState::from_bytes(b"gone\n", false),
+            post: FileState::Absent,
+        },
+        AppliedChange {
+            path: "add.txt".to_owned(),
+            pre: FileState::Absent,
+            post: FileState::from_bytes(b"added\n", false),
+        },
+    ];
+    let out2 = commit_applied_changes_with_seams(
+        &ctx,
+        &repo,
+        "UI draft: atomic fail",
+        &c2,
+        || {},
+        || {},
+        true,
+    );
+    assert!(matches!(
+        out2,
+        ApplyCommitOutcome::Committed {
+            index_note: Some(_),
+            ..
+        }
+    ));
+    // Real index must still have del.txt and must NOT have add.txt (no partial update).
+    let staged_files = git(&repo, &["ls-files"]);
+    assert!(staged_files.contains("del.txt"));
+    assert!(!staged_files.contains("add.txt"));
+}
