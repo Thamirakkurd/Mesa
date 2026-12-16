@@ -284,12 +284,21 @@ impl PilotServer {
                 } else {
                     None
                 };
+                // `verify_after: "diff"` needs the pre-launch screen: take it
+                // with the overlay already hidden, or the verdict would
+                // measure the pill disappearing instead of the launch.
+                let before = if optional_str(args, "verify_after").as_deref() == Some("diff") {
+                    let display_id = optional_u32(args, "display_id");
+                    Some(vision::capture_thumbnail(&self.service, call, display_id).await?)
+                } else {
+                    None
+                };
                 // Preserve the user's pre-Pilot rotation lock: snapshot
                 // now (while still foregrounded), restore on return.
                 self.service.capture_rotation_for(call).await?;
                 let text = self.command_text(call, Ok(command)).await?;
                 let outcome = self
-                    .finish_after(text, args, call, LAUNCH_SETTLE_MS, None)
+                    .finish_after(text, args, call, LAUNCH_SETTLE_MS, before.as_deref())
                     .await;
                 drop(guard);
                 return outcome;
