@@ -62,12 +62,6 @@ pub(super) fn message_row(row: &Row<'_>) -> Result<RawMessage, rusqlite::Error> 
     ))
 }
 
-/// Flatten one persisted iteration-trace JSON value into finished deltas
-/// and interleaved thinking steps.
-///
-/// Blank or malformed values decode to empty vectors: a damaged trace must never
-/// brick history replay (the message text itself still loads).
-///
 /// Parse the stored trace JSON once into the flattened UI projection and,
 /// when `keep_iterations` is set, the stored iteration boundaries for
 /// generation replay (reasoning text is dropped, never carried).

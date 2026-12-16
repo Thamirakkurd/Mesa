@@ -19,6 +19,10 @@
 //!
 //! This module is the pure helper; wiring it into a generation is separate.
 
+// Not wired into generation yet (Task 09B), so the non-test build has no
+// callers for the helpers. Remove once gen_ops uses the compactor.
+#![allow(dead_code)]
+
 use std::collections::HashSet;
 
 use mesa_proto::MessageRole;

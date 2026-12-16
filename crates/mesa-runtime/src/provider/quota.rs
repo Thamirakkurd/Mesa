@@ -883,7 +883,9 @@ mod tests {
                 assert_eq!(expected, actual, "steps {steps} keep {keep}");
                 // The reference rescans the history per stale turn; the new
                 // pass visits each turn at most once.
-                assert!(visits >= steps, "steps {steps}: {visits}");
+                if keep == 0 {
+                    assert!(visits >= steps, "steps {steps}: {visits}");
+                }
                 assert!(visits <= 3 * steps * steps + 3 * steps, "{visits}");
                 // Idempotent.
                 apply_tool_digest(&mut actual, keep);

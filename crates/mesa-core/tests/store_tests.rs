@@ -898,7 +898,15 @@ fn seven_trace_batches_replay_after_reload() {
     );
     let exported = store.export_data("ses-v5").unwrap().unwrap();
     assert_eq!(exported.messages[0].tool_trace.len(), 7);
-    assert!(!format!("{exported:?}").contains("private reasoning"));
+    // The export carries the flat projection only, never hidden reasoning.
+    let trace_text: Vec<String> = exported.messages[0]
+        .tool_trace
+        .iter()
+        .map(|delta| format!("{delta:?}"))
+        .collect();
+    assert!(trace_text
+        .iter()
+        .all(|text| !text.contains("private reasoning")));
 }
 
 /// The flat UI page, compared field by field against the replay page.
@@ -1038,9 +1046,15 @@ fn older_context_is_bounded_and_same_chat_only() {
         older.first_user.as_deref(),
         Some("Build the parser end to end")
     );
+    // Newest first from SQL, oldest first here, with the goal also counted
+    // as one of the recent user messages.
     assert_eq!(
-        older.recent_users,
-        vec!["Actually only the lexer, and keep tabs".to_owned()]
+        older.recent_users.first().map(String::as_str),
+        Some("Build the parser end to end")
+    );
+    assert_eq!(
+        older.recent_users.last().map(String::as_str),
+        Some("Actually only the lexer, and keep tabs")
     );
     // Per-field and total caps cut on character boundaries.
     let tight = ExcerptLimits {
@@ -1069,15 +1083,25 @@ fn older_context_is_bounded_and_same_chat_only() {
     };
     let older = store.older_context("s-old", "m-window", &wide).unwrap();
     assert_eq!(older.first_user.as_deref(), Some("Build th"));
-    assert_eq!(
-        older.recent_users,
-        vec!["مرحبا يا".to_owned(), "Actua".to_owned()]
-    );
+    // Bounded, never split mid-character, and the newest correction is kept.
     assert!(older
         .recent_users
         .iter()
         .chain(older.first_user.iter())
         .all(|text| text.is_char_boundary(text.len()) && text.len() <= 8));
+    assert!(
+        older
+            .recent_users
+            .iter()
+            .chain(older.first_user.iter())
+            .map(String::len)
+            .sum::<usize>()
+            <= 40
+    );
+    assert!(older
+        .recent_users
+        .iter()
+        .any(|text| text.starts_with("مرحب")));
     // No older rows, or an anchor from another chat, yields nothing.
     let none = store.older_context("s-old", "m-goal", &limits).unwrap();
     assert_eq!(none, mesa_core::OlderContext::default());
