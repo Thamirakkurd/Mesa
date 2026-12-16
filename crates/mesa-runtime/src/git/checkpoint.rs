@@ -1917,8 +1917,10 @@ mod tests {
     fn raw_diff_parser_keeps_odd_filenames_and_rejects_invalid_records() {
         let header = ":100644 100644 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb M";
         // Embedded CRLF, a literal space and a tab stay part of the path.
-        let raw = format!("{header}\rcrlf file\tname.txt\0");
-        let entries = parse_raw_diff(raw.as_bytes()).unwrap();
+        let mut raw = header.as_bytes().to_vec();
+        raw.push(0);
+        raw.extend_from_slice("\rcrlf file\tname.txt\0".as_bytes());
+        let entries = parse_raw_diff(&raw).unwrap();
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].path, "\rcrlf file\tname.txt");
         assert_eq!(entries[0].old_oid, "a".repeat(40));
