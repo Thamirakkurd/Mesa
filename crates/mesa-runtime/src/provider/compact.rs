@@ -830,7 +830,7 @@ mod tests {
             turns.push(turn(MessageRole::Assistant, &format!("ok {index}")));
         }
         turns.push(turn(MessageRole::User, "Final: only the lexer"));
-        compact(&mut turns, 2, 0, &budget(1_000, 600));
+        let outcome = compact(&mut turns, 2, 0, &budget(1_000, 600));
         let recap = recaps(&turns)[0].content.clone();
         // The newest correction is either the newest one in the recap or
         // still in the protected window; the oldest is gone from both.
@@ -858,14 +858,10 @@ mod tests {
             recap.contains("Final: only the lexer")
                 || turns.last().unwrap().content == "Final: only the lexer"
         );
-        // The recap stays bounded no matter how long the dropped history is.
-        let dropped_bytes: usize = turns
-            .iter()
-            .filter(|turn| !turn.content.starts_with(super::RECAP_PREFIX))
-            .map(|turn| turn.content.len())
-            .sum();
+        // The recap stays bounded no matter how long the dropped history is,
+        // and the request as a whole only ever shrinks.
         assert!(recap.len() <= 6_000, "{}", recap.len());
-        assert!(recap.len() < dropped_bytes);
+        assert!(outcome.after_tokens < outcome.before_tokens);
     }
 
     #[test]
