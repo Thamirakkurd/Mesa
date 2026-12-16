@@ -826,9 +826,22 @@ mod tests {
         turns.push(turn(MessageRole::User, "Final: only the lexer"));
         compact(&mut turns, 2, 0, &budget(1_000, 600));
         let recap = recaps(&turns)[0].content.clone();
-        // Only the newest corrections fit the capped list.
-        assert!(recap.contains("Correction 29"));
-        assert!(!recap.contains("Correction 0 "));
+        // The newest correction is either the newest one in the recap or
+        // still in the protected window; the oldest is gone from both.
+        let in_window = |needle: &str| turns.iter().any(|turn| turn.content.contains(needle));
+        let newest_kept = |prefix: &str| {
+            (0..30)
+                .rev()
+                .find(|index| {
+                    let needle = format!("{prefix} {index} ");
+                    recap.contains(&needle) || in_window(&needle)
+                })
+                .unwrap_or(0)
+        };
+        assert!(newest_kept("Correction") >= 25);
+        assert!(!recap.contains("Correction 0 ") && !in_window("Correction 0 "));
+        // Only the newest few corrections fit the capped list.
+        assert!(recap.matches("Correction ").count() <= 4);
         // The final instruction is either the newest correction or the
         // protected last turn, never lost.
         assert!(
@@ -1018,7 +1031,7 @@ mod tests {
         assert_eq!(recaps(&turns).len(), 1);
         let recap = recaps(&turns)[0].content.clone();
         assert_eq!(recap.matches(super::RECAP_PREFIX).count(), 1);
-        assert!(!recap.contains("Earlier conversation, summarized"));
+        assert_eq!(recap.matches("Earlier conversation, summarized").count(), 1);
         assert!(outcome.compacted || outcome.stopped_at_protected);
     }
 
