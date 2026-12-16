@@ -699,7 +699,9 @@ text is historical.
   the persistent and fallback runners refuse an already-cancelled call before
   writing a frame or spawning (a refused call does not recycle a healthy
   shell). Cleanup of what a call created (`rm -f` of a burst recording)
-  still runs on its own token (`run_cleanup`); a pilot call in the API loop
+  still runs on its own token (`run_cleanup`) and holds the slot as a
+  **non-cancellable** holder with its own capped deadline, so shell recovery
+  waits for it instead of interrupting the removal; a pilot call in the API loop
   is cancelled by its runner with a short grace, never dropped with a child
   alive. The CLI loopback bridge has no per-request identity: each
   connection holds a lease, a Stop after bridge use latches the bridge and
@@ -715,20 +717,41 @@ text is historical.
   unrelated API chat or reconnect); it never opens the bridge, because
   command construction, `spawn` or the guest program can still fail after
   registration. `GenEventKind::Started` means **the CLI itself is running**,
-  not merely that a launcher process exists. A direct launch (host tests,
-  where the spawned program is the intended child) sends it once `spawn`
-  succeeded. A guest (PRoot) launch spawns only the outer launcher, so its
-  guest script first checks that the CLI resolves (`command -v`, otherwise
-  exit 127 with a readable error) and then prints a one-shot per-spawn mark
-  immediately before `exec`ing the CLI; the mark exists only in the script
-  text (never in the CLI's argv or environment, never logged), and the stdout
-  pump consumes exactly that line, never parses it as output, and only then
-  sends `Started`. Because the mark precedes `exec`, MCP `initialize` /
-  `tools/list` and the first tool call need no first-action handshake and no
-  second user message. What it cannot prove is an `exec` that still fails
-  after the program resolved (for example a bad interpreter line): that run
-  reports its error normally, but the bridge was already opened for it. The
-  session actor passes `Started` (stale or replaced generations are dropped
+  not merely that a launcher process exists or that the program was found. A
+  direct launch (host tests, where the spawned program is the intended child)
+  sends it once `spawn` succeeded. A guest (PRoot) launch spawns only the
+  outer launcher, so `Started` needs **evidence only the running CLI can
+  produce**, tied to the spawn attempt (`harness::run::StartGate`):
+  (1) the CLI's own structured initialization record on stdout (Claude
+  Code's `system`/`init`, `agy`'s `init`, each with the id the CLI assigned;
+  `harness::stream::is_init_line`, never a plain-text guess), or (2) the
+  acknowledgement of a child the running CLI started. For (2) each attempt
+  asks `PilotService::begin_launch_attempt` for an unguessable launch token;
+  the guest script exports it (`MESA_PILOT_LAUNCH`) immediately before
+  `exec`ing the CLI, and the generated `/usr/local/bin/mesa-pilot` shim, an
+  MCP child the CLI starts, presents it as the first line of its bridge
+  connection. The bridge consumes that line without answering it and
+  `PilotService::acknowledge_launch` wakes only the run that owns the
+  attempt, which then emits `Started`; plain-text `dsh` therefore needs no
+  JSON. A generic connection, `initialize`, `tools/list`, tool request, an
+  unbound or forged acknowledgement, command lookup (`command -v` only
+  produces a readable exit-127 error), a marker printed before `exec`,
+  elapsed time, arbitrary output and the absence of errors all prove nothing,
+  and nothing is granted provisionally: an `exec` that fails after the
+  program resolved (a bad interpreter line) never produces evidence, so it
+  reports a launch error ("did not start inside the guest", exit 126/127)
+  while the bridge stays blocked. Tokens belong to one attempt: Stop,
+  disabling `builtin-mesa-pilot`, cancellation, replacement, the attempt's
+  end and an automatic retry invalidate them (an attempt that ends unproven
+  also ends its startup window, so its sockets die and the retry starts a
+  clean one), and a delayed success signal after Stop changes nothing because
+  Stop revoked the permission. Because the token is presented as soon as the
+  shim starts and the init record precedes the first model turn, MCP
+  `initialize` / `tools/list` and the first tool call need no first-action
+  handshake and no second user message; a CLI that neither prints a
+  structured init record nor passes its environment to its MCP children stays
+  blocked until a later explicit request (the safe direction). The session
+  actor passes `Started` (stale or replaced generations are dropped
   at `on_gen_event`) to `PilotService::confirm_harness_started`, the only
   thing that reopens a stopped bridge for a run. Under the Stop lock it
   validates together the message/section id, generation id, `launch_pending`
@@ -769,6 +792,19 @@ text is historical.
   (a CI watch polling without the shell) and the waiting agent keep their
   cancellation state, and a late attempt that observed a holder that has
   since changed cancels nothing, so it never hits the call that took over.
+  A holder that is **cleanup** (`run_cleanup`, its own token and capped
+  deadline) is never cancelled by recovery (the removal it exists to finish
+  would be left behind): the return waits for it within its own after-stop
+  wait, the queued input is still cancelled, and nothing extends the
+  cleanup's deadline. The waiter snapshot alone cannot protect input that
+  arrives *after* it while the cancelled holder unwinds, or that a wait or
+  overlay hide delays until the screen changed, so every return (agent or
+  manual Back, success, timeout, failure or cancellation alike) is one
+  `ForegroundChange` guard: while it lives, and for every call admitted
+  before it ended, `lock_shell` refuses shell input with `NOT_SENT` both
+  before queueing and once the slot is in hand (the change's own rotation
+  restore passes); dropping it advances the foreground epoch, so only input
+  admitted afterwards runs on the new screen.
   The state lock is never held across an await. So without a user Stop the
   first wait expiry frees the slot and the agent's return is sent once, while
   a real Stop or request cancellation during recovery still prevents the

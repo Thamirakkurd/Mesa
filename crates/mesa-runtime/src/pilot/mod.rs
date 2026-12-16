@@ -40,7 +40,7 @@ use self::vision::ScreenGeometry;
 
 pub use self::rish::{CAPTURE_TIMEOUT, INSTALL_TIMEOUT};
 pub use self::status::{leaves_mesa, step_label, PilotStatusUpdate};
-pub use self::stop::{BridgeLease, CallScope, PilotOwner};
+pub use self::stop::{BridgeLease, CallScope, LaunchProof, PilotOwner};
 
 /// Callback the session installs so MCP dispatches can publish live pilot
 /// progress to the Android host shims without the pilot plane knowing
@@ -766,6 +766,11 @@ impl PilotService {
             return Err("mesa-pilot return_to_mesa skipped: Shizuku is not connected".to_owned());
         }
         let command = apps::return_to_mesa_command(&self.app_id());
+        // The whole return is one foreground change: first wait, recovery,
+        // primary attempt, fallback and rotation restore. While it lasts no
+        // other shell input may dispatch, and the guard releases that state
+        // on every exit (success, timeout, failure, cancellation).
+        let change = self.begin_foreground_change();
         let priority = self.return_priority(&command, timeout, Instant::now(), request);
         let out = tokio::time::timeout(timeout, priority)
             .await
@@ -777,7 +782,9 @@ impl PilotService {
             })??;
         // Back in Mesa: put back the user's pre-Pilot auto-rotate lock
         // (unless Stop arrived right after the return command).
-        self.restore_rotation_with_cancel(request_cancel).await;
+        self.restore_rotation_with_cancel(request_cancel, Some(&change))
+            .await;
+        drop(change);
         Ok(out)
     }
 
@@ -868,7 +875,7 @@ impl PilotService {
             // The primary attempt runs on the remaining budget minus
             // the fallback reserve; the guard drops at the block end
             // so the fallback never queues other calls behind the lock.
-            let guard = self.hold_shell(slot, &call.token);
+            let guard = self.hold_shell(slot, &call.token, true);
             let remaining = timeout.saturating_sub(started.elapsed());
             let primary_budget = remaining.saturating_sub(budgets.fallback_reserve);
             let primary = if primary_budget.is_zero() {
@@ -1003,12 +1010,15 @@ impl PilotService {
     /// back in Mesa. Clears the snapshot either way so a failed restore
     /// never loops on the next return.
     pub async fn restore_rotation(self: &std::sync::Arc<Self>) {
-        self.restore_rotation_with_cancel(None).await;
+        self.restore_rotation_with_cancel(None, None).await;
     }
 
+    /// `change` is the foreground change this restore belongs to (the end of
+    /// a return); its call is part of that change, not stale input.
     async fn restore_rotation_with_cancel(
         self: &Arc<Self>,
         request_cancel: Option<&CancellationToken>,
+        change: Option<&stop::ForegroundChange<'_>>,
     ) {
         if request_cancel.is_some_and(CancellationToken::is_cancelled) {
             return;
@@ -1022,9 +1032,10 @@ impl PilotService {
         if !self.status().state.connected() {
             return;
         }
-        let call = match request_cancel {
-            Some(cancel) => self.begin_child_call(cancel),
-            None => self.begin_call(),
+        let call = match (request_cancel, change) {
+            (_, Some(change)) => self.begin_change_call(request_cancel, change),
+            (Some(cancel), None) => self.begin_child_call(cancel),
+            (None, None) => self.begin_call(),
         };
         if call.is_cancelled() {
             return;
@@ -1251,8 +1262,13 @@ impl PilotService {
 
     /// Wait for the serialized shell slot, or give up the moment `call` is
     /// cancelled: a queued call that Stop reached never gets the slot.
+    ///
+    /// Input that predates a foreground change is refused both before it
+    /// queues and once the slot is in hand, so a wait that ends late cannot
+    /// run an old action on the screen the change brought to the front.
     async fn lock_shell(&self, call: &PilotCall) -> Result<stop::ShellGuard<'_>, String> {
         call.ensure_live()?;
+        self.ensure_foreground_current(call)?;
         let slot = {
             let _queued = self.wait_for_shell(&call.token);
             tokio::select! {
@@ -1262,8 +1278,9 @@ impl PilotService {
             }
         };
         call.ensure_live()?;
+        self.ensure_foreground_current(call)?;
         // Recorded as the holder until the guard drops, warm-up included.
-        Ok(self.hold_shell(slot, &call.token))
+        Ok(self.hold_shell(slot, &call.token, true))
     }
 
     /// Best-effort cleanup of a host-side temp file, run on its own token.
@@ -1271,10 +1288,16 @@ impl PilotService {
     /// A stopped call's token is cancelled, which would silently skip the
     /// `rm`; cleanup of what a call already created must still run. It is
     /// serialized like every command and bounded, and it is never an action.
+    ///
+    /// Cleanup is not cancellable user work: it holds the slot as a
+    /// non-cancellable holder, so shell recovery (an agent `return_to_mesa`)
+    /// waits for it instead of interrupting the removal and leaving the
+    /// temporary file behind. It keeps its own deadline (`timeout` capped at
+    /// [`CLEANUP_TIMEOUT`]); nothing extends it.
     pub async fn run_cleanup(&self, command: &str, timeout: Duration) {
         let fresh = CancellationToken::new();
         let slot = self.rish_lock.lock().await;
-        let _guard = self.hold_shell(slot, &fresh);
+        let _guard = self.hold_shell(slot, &fresh, false);
         let budget = timeout.min(CLEANUP_TIMEOUT);
         let _ = self.runner.run_shell_timeout(command, budget, &fresh).await;
     }
@@ -1354,15 +1377,28 @@ pub struct PilotCall {
     id: u64,
     pub token: CancellationToken,
     pub(super) stop_epoch: u64,
+    /// Foreground epoch when the call was admitted (see
+    /// [`PilotService::ensure_foreground_current`]).
+    pub(super) foreground_epoch: u64,
+    /// The foreground change this call is part of, if any.
+    pub(super) change: Option<u64>,
 }
 
 impl PilotCall {
-    fn new(service: Arc<PilotService>, id: u64, token: CancellationToken, stop_epoch: u64) -> Self {
+    fn new(
+        service: Arc<PilotService>,
+        id: u64,
+        token: CancellationToken,
+        stop_epoch: u64,
+        foreground_epoch: u64,
+    ) -> Self {
         Self {
             service,
             id,
             token,
             stop_epoch,
+            foreground_epoch,
+            change: None,
         }
     }
 

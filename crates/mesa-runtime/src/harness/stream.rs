@@ -5,8 +5,40 @@
 
 use std::collections::HashMap;
 
-use mesa_proto::ToolCallDelta;
+use mesa_proto::{HarnessId, ToolCallDelta};
 use serde_json::Value;
+
+/// Whether `line` is the structured initialization record the running CLI
+/// itself prints at startup, which only a CLI that really executed can emit:
+/// Claude Code's `{"type":"system","subtype":"init","session_id":"…"}` and
+/// `agy`'s `{"event":"init","conversation_id":"…"}`. Both require the id the
+/// CLI assigned, so a stray JSON line is never mistaken for it. DeepSeek's
+/// headless profile streams plain text with no such record: it never matches,
+/// and its start is proven through the bridge acknowledgement instead.
+///
+/// This is deliberately separate from the parsers (it never changes what they
+/// emit) and it only inspects shape: no text is forwarded or logged.
+pub fn is_init_line(id: HarnessId, line: &str) -> bool {
+    let trimmed = line.trim();
+    if !trimmed.starts_with('{') {
+        return false;
+    }
+    let Ok(value) = serde_json::from_str::<Value>(trimmed) else {
+        return false;
+    };
+    match id {
+        HarnessId::Claude => {
+            value.get("type").and_then(Value::as_str) == Some("system")
+                && value.get("subtype").and_then(Value::as_str) == Some("init")
+                && string(&value, "session_id").is_some()
+        }
+        HarnessId::Agy => {
+            value.get("event").and_then(Value::as_str) == Some("init")
+                && string(&value, "conversation_id").is_some()
+        }
+        HarnessId::Deepseek => false,
+    }
+}
 
 /// One normalised event from a harness `stream-json` line.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -747,6 +779,40 @@ mod tests {
 {"event":"step_update","step_update":{"conversation_id":"aac7e570-a9e3-4ff4-a2cd-758f788660db","step_index":1,"state":"DONE","step_type":"agent_response","text_delta":"\n","duration_seconds":2.92034078,"usage":{"input_tokens":9827,"output_tokens":26,"thinking_tokens":16,"cache_read_tokens":0,"total_tokens":9853}}}
 {"event":"result","result":{"conversation_id":"aac7e570-a9e3-4ff4-a2cd-758f788660db","status":"SUCCESS","response":"Hi! How can I help you today?\n","duration_seconds":2.977732187,"num_turns":1,"usage":{"input_tokens":9827,"output_tokens":26,"thinking_tokens":16,"cache_read_tokens":0,"total_tokens":9853}}}
 "#;
+
+    #[test]
+    fn init_lines_are_recognised_only_in_the_structured_cli_shapes() {
+        use mesa_proto::HarnessId;
+
+        use super::is_init_line;
+
+        let claude = r#"{"type":"system","subtype":"init","session_id":"s-1"}"#;
+        let agy = AGY_1_5_27_FIXTURE.lines().next().expect("init line");
+        assert!(is_init_line(HarnessId::Claude, claude));
+        assert!(is_init_line(HarnessId::Agy, agy));
+        // A shape that belongs to another CLI never counts.
+        assert!(!is_init_line(HarnessId::Agy, claude));
+        assert!(!is_init_line(HarnessId::Claude, agy));
+        // Plain text, other system records, a missing id and an empty id do not.
+        for line in [
+            "",
+            "agy ready",
+            "__MESA_CLI_START_0__",
+            r#"{"type":"system","subtype":"status","session_id":"s-1"}"#,
+            r#"{"type":"system","subtype":"init"}"#,
+            r#"{"type":"system","subtype":"init","session_id":""}"#,
+            r#"{"type":"assistant","message":{}}"#,
+            r#"{"event":"init"}"#,
+            r#"{"event":"result","conversation_id":"c-1"}"#,
+        ] {
+            assert!(!is_init_line(HarnessId::Claude, line), "{line:?}");
+            assert!(!is_init_line(HarnessId::Agy, line), "{line:?}");
+        }
+        // DeepSeek has no structured init record, whatever it prints.
+        assert!(!is_init_line(HarnessId::Deepseek, claude));
+        assert!(!is_init_line(HarnessId::Deepseek, agy));
+        assert!(!is_init_line(HarnessId::Deepseek, "dsh 1.0 ready"));
+    }
 
     #[test]
     fn agy_parser_matches_verified_1_5_27_fixture() {

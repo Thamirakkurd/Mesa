@@ -16,7 +16,12 @@
 //!   [`ShellGuard`]) plus the input still queued behind it; unrelated live
 //!   calls (a CI watch polling without the shell) and the waiting agent keep
 //!   their own cancellation state, so only a real Stop or request cancellation
-//!   can end them.
+//!   can end them. Cleanup of something a call created (`run_cleanup`) holds the
+//!   slot as a non-cancellable holder, so recovery waits for it. Every return to
+//!   Mesa is also one [`ForegroundChange`]: while it lasts, and for everything
+//!   admitted before it ended, shell input is refused at dispatch, so a key
+//!   submitted while the cancelled holder still unwinds can never run on the
+//!   screen the return brought to the front.
 //!
 //! Ownership is reliable only where the caller knows its request. API tool-loop
 //! calls carry a [`PilotOwner`] (message id + generation id + the generation's
@@ -32,12 +37,22 @@
 //! owns its own startup window (a bridge epoch minted at its registration), so
 //! sockets accepted for an earlier request that failed, was cancelled or
 //! overlapped another start are never lent to the request that succeeds.
+//!
+//! "Confirmed started" is evidence from the CLI itself, never a guess. A
+//! guest launch spawns only an outer launcher, so each spawn attempt gets its
+//! own unguessable launch token ([`PilotService::begin_launch_attempt`]); the
+//! CLI inherits it and the MCP shim it starts presents it as its first bridge
+//! line ([`PilotService::acknowledge_launch`]), which wakes the run that owns
+//! the attempt. Stop, disabling `mesa-pilot`, cancellation, replacement, the
+//! attempt's end and a retry all invalidate the token, and an acknowledgement
+//! never opens the bridge by itself: the session's confirmation does.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, MutexGuard, PoisonError};
 
+use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
 use super::{PilotCall, PilotService};
@@ -158,6 +173,83 @@ struct HarnessEntry {
     /// This launch's own startup window on the blocked bridge, minted when
     /// it registered. Present only while the launch is pending.
     launch: Option<LaunchWindow>,
+    /// The spawn attempt that may still prove its CLI started through the
+    /// bridge shim ([`PilotService::begin_launch_attempt`]). At most one
+    /// exists; it is dropped when the attempt ends, is retried, replaced,
+    /// stopped, revoked or confirmed, so a stale acknowledgement finds nothing.
+    attempt: Option<LaunchAttempt>,
+}
+
+impl HarnessEntry {
+    /// Whether `nonce` is this run's current spawn attempt.
+    fn attempt_is(&self, nonce: &str) -> bool {
+        self.attempt
+            .as_ref()
+            .is_some_and(|attempt| attempt.nonce == nonce)
+    }
+}
+
+/// One spawn attempt's acknowledgement slot.
+struct LaunchAttempt {
+    /// Unguessable per-attempt token the CLI's own child presents.
+    nonce: String,
+    /// Wakes the run that owns the attempt (never the bridge itself).
+    acked: oneshot::Sender<()>,
+}
+
+/// What a run holds for one spawn attempt: the token its guest script hands
+/// to the CLI (inherited by the MCP shim the running CLI starts) and the
+/// signal that fires when that shim presents it.
+pub struct LaunchProof {
+    nonce: String,
+    acked: oneshot::Receiver<()>,
+}
+
+impl LaunchProof {
+    /// The per-attempt token. Never log it.
+    pub fn nonce(&self) -> &str {
+        &self.nonce
+    }
+
+    /// Resolves with `true` when the attempt's own shim acknowledged it, and
+    /// with `false` when the attempt was invalidated first (Stop, disable,
+    /// cancellation, replacement or its end).
+    pub async fn acknowledged(&mut self) -> bool {
+        (&mut self.acked).await.is_ok()
+    }
+}
+
+/// Fresh unguessable attempt token: two independently seeded SipHash keys
+/// mixed with the wall clock and a process-wide counter (no `rand` crate).
+/// It proves one attempt to the bridge, is not a credential for anything else
+/// and is never logged.
+fn new_launch_nonce() -> String {
+    use std::collections::hash_map::RandomState;
+    use std::hash::{BuildHasher, Hasher};
+    use std::sync::atomic::AtomicU64;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let count = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| {
+            u64::try_from(elapsed.as_nanos()).unwrap_or(u64::MAX)
+        });
+    let mut parts = [0_u64; 2];
+    for part in &mut parts {
+        let mut hasher = RandomState::new().build_hasher();
+        hasher.write_u64(count);
+        hasher.write_u64(nanos);
+        *part = hasher.finish();
+    }
+    format!("{:016x}{:016x}", parts[0], parts[1])
+}
+
+/// Whether `text` has the shape of a launch token (so the bridge never
+/// treats arbitrary first lines as acknowledgements).
+pub(crate) fn is_launch_nonce(text: &str) -> bool {
+    text.len() == 32 && text.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 /// The startup window of one pending launch on a blocked bridge.
@@ -180,6 +272,11 @@ struct ShellHolder {
     /// observed one holder can never cancel the next one.
     serial: u64,
     token: CancellationToken,
+    /// Whether recovery may cancel this holder. Cancellable user work (a tool
+    /// command) can be stuck for good; cleanup of something a call created
+    /// (`run_cleanup`) owns its own token and deadline, so recovery waits for
+    /// it instead of interrupting the removal it exists to finish.
+    cancellable: bool,
 }
 
 /// Everything the Stop policy needs, behind one lock so admission and Stop
@@ -200,6 +297,12 @@ pub(super) struct StopState {
     /// Calls queued for the shell slot, by wait id.
     shell_waiters: HashMap<u64, CancellationToken>,
     next_wait: u64,
+    /// Foreground changes (a return to Mesa) running right now, by id.
+    foreground_changes: HashSet<u64>,
+    next_change: u64,
+    /// Bumped whenever a foreground change ends, however it ends. A call
+    /// stamped with an older value was admitted before the screen changed.
+    foreground_epoch: u64,
 }
 
 impl StopState {
@@ -242,6 +345,7 @@ impl StopState {
         let mut had_window = false;
         for entry in self.harnesses.values_mut() {
             entry.launch_pending = false;
+            entry.attempt = None;
             had_window |= entry.launch.take().is_some();
         }
         if had_window {
@@ -288,6 +392,29 @@ impl Drop for ShellWait<'_> {
     }
 }
 
+/// One return to Mesa in progress, from its first wait through the primary
+/// attempt, the fallback and the rotation restore.
+///
+/// Recovery cancels the input queued at one instant, but input can also be
+/// admitted after that instant while the holder still unwinds, or be delayed
+/// by a wait or an overlay hide until the screen already changed. The guard
+/// covers all of it: while it lives no shell input that is not part of the
+/// change itself may dispatch, and dropping it (on success, timeout, failure
+/// or cancellation) advances the foreground epoch, so everything admitted
+/// before that moment stays refused while input admitted afterwards works.
+pub(super) struct ForegroundChange<'a> {
+    service: &'a PilotService,
+    id: u64,
+}
+
+impl Drop for ForegroundChange<'_> {
+    fn drop(&mut self) {
+        let mut state = self.service.stop_state();
+        state.foreground_changes.remove(&self.id);
+        state.foreground_epoch = state.foreground_epoch.wrapping_add(1);
+    }
+}
+
 impl PilotService {
     fn stop_state(&self) -> MutexGuard<'_, StopState> {
         self.stop.lock().unwrap_or_else(PoisonError::into_inner)
@@ -307,6 +434,22 @@ impl PilotService {
         self.register_call(&mut state, CallKind::Direct, parent.child_token())
     }
 
+    /// A child call that belongs to the foreground change `change` (the rest
+    /// of that return: its rotation restore). It is the change's own work, so
+    /// the stale-input check lets it through while the change lasts.
+    pub(super) fn begin_change_call(
+        self: &Arc<Self>,
+        parent: Option<&CancellationToken>,
+        change: &ForegroundChange<'_>,
+    ) -> PilotCall {
+        let mut call = match parent {
+            Some(parent) => self.begin_child_call(parent),
+            None => self.begin_call(),
+        };
+        call.change = Some(change.id);
+        call
+    }
+
     fn register_call(
         self: &Arc<Self>,
         state: &mut StopState,
@@ -316,6 +459,7 @@ impl PilotService {
         state.next_call = state.next_call.wrapping_add(1);
         let id = state.next_call;
         let stop_epoch = self.stop_epoch();
+        let foreground_epoch = state.foreground_epoch;
         state.live.insert(
             id,
             LiveCall {
@@ -323,7 +467,7 @@ impl PilotService {
                 kind,
             },
         );
-        PilotCall::new(Arc::clone(self), id, token, stop_epoch)
+        PilotCall::new(Arc::clone(self), id, token, stop_epoch, foreground_epoch)
     }
 
     pub(super) fn unregister_call(&self, id: u64) {
@@ -488,6 +632,7 @@ impl PilotService {
                 user_stopped: false,
                 launch_pending: allow_arm,
                 launch,
+                attempt: None,
             },
         );
     }
@@ -507,6 +652,7 @@ impl PilotService {
         let (eligible, window) = match state.harnesses.get_mut(tag) {
             Some(entry) if entry.generation_id == generation_id && entry.launch_pending => {
                 entry.launch_pending = false;
+                entry.attempt = None;
                 let eligible = !entry.user_stopped && !entry.token.is_cancelled();
                 (eligible, entry.launch.take())
             }
@@ -708,10 +854,15 @@ impl PilotService {
 
     /// Record `token`'s call as the holder of the shell slot `slot` for as
     /// long as the returned guard lives (warm-up and command included).
+    ///
+    /// `cancellable` says whether recovery may cancel the holder: true for
+    /// user work that can get stuck, false for cleanup, which runs on its own
+    /// token and deadline and must be allowed to finish its removal.
     pub(super) fn hold_shell<'a>(
         &'a self,
         slot: tokio::sync::MutexGuard<'a, ()>,
         token: &CancellationToken,
+        cancellable: bool,
     ) -> ShellGuard<'a> {
         let mut state = self.stop_state();
         state.next_hold = state.next_hold.wrapping_add(1);
@@ -719,6 +870,7 @@ impl PilotService {
         state.shell_holder = Some(ShellHolder {
             serial,
             token: token.clone(),
+            cancellable,
         });
         ShellGuard {
             service: self,
@@ -755,9 +907,16 @@ impl PilotService {
     /// attempt whose holder already changed cancels nothing, so it can never
     /// hit the call that took over, and no other live call is touched: the
     /// waiting agent and unrelated work (a CI watch that never held the
-    /// shell) keep their own cancellation state. The check and the
+    /// shell) keep their own cancellation state. A holder that is cleanup
+    /// (see [`Self::hold_shell`]) is never cancelled: it ends on its own
+    /// deadline, the recovery wait that follows may simply outlast it, and the
+    /// input queued behind it is still cancelled. The check and the
     /// cancellation happen under one lock, which is never held across an
     /// await. Returns whether a holder was cancelled.
+    ///
+    /// Only input queued *now* is reached here. Input that arrives while the
+    /// holder unwinds is refused at dispatch by the enclosing
+    /// [`ForegroundChange`] (see [`Self::ensure_foreground_current`]).
     pub(super) fn recover_shell_holder(&self, observed: Option<u64>) -> bool {
         let state = self.stop_state();
         let Some(holder) = state.shell_holder.as_ref() else {
@@ -766,11 +925,134 @@ impl PilotService {
         if observed != Some(holder.serial) {
             return false;
         }
-        holder.token.cancel();
         for queued in state.shell_waiters.values() {
             queued.cancel();
         }
+        if !holder.cancellable {
+            return false;
+        }
+        holder.token.cancel();
         true
+    }
+
+    /// Open a foreground change: the screen in front is about to be replaced
+    /// by Mesa. Until the returned guard drops (success, timeout, failure and
+    /// cancellation alike) no shell input admitted before the change ended
+    /// may dispatch, and when it drops the epoch advances so input admitted
+    /// during it can never run on the new screen afterwards either.
+    pub(super) fn begin_foreground_change(&self) -> ForegroundChange<'_> {
+        let mut state = self.stop_state();
+        state.next_change = state.next_change.wrapping_add(1);
+        let id = state.next_change;
+        state.foreground_changes.insert(id);
+        ForegroundChange { service: self, id }
+    }
+
+    /// Refuse shell input that predates a foreground change.
+    ///
+    /// Checked on every serialized dispatch, both before queueing and after
+    /// the slot was acquired, so a wait, an overlay delay or a lock
+    /// acquisition that ends late cannot smuggle an old action onto the new
+    /// screen. A call is stale when a change is in progress or ended since
+    /// the call was admitted; the change's own calls pass while it lasts.
+    pub(super) fn ensure_foreground_current(&self, call: &PilotCall) -> Result<(), String> {
+        let state = self.stop_state();
+        let current = match call.change {
+            Some(id) => state.foreground_changes.contains(&id),
+            None => {
+                state.foreground_changes.is_empty()
+                    && call.foreground_epoch == state.foreground_epoch
+            }
+        };
+        if current {
+            Ok(())
+        } else {
+            Err(super::rish::NOT_SENT.to_owned())
+        }
+    }
+
+    /// Foreground changes running right now (tests assert it returns to zero).
+    #[cfg(test)]
+    pub(super) fn foreground_change_count(&self) -> usize {
+        self.stop_state().foreground_changes.len()
+    }
+
+    /// Mint the proof for one spawn attempt of harness run `tag`/`generation_id`.
+    ///
+    /// Only an explicitly requested, still-pending, unstopped, uncancelled
+    /// registered run gets one; each call replaces the previous attempt's token,
+    /// so evidence from an earlier attempt can never authorize a retry.
+    pub fn begin_launch_attempt(&self, tag: &str, generation_id: u64) -> Option<LaunchProof> {
+        let mut state = self.stop_state();
+        let entry = state.harnesses.get_mut(tag)?;
+        if entry.generation_id != generation_id
+            || !entry.launch_pending
+            || entry.user_stopped
+            || entry.token.is_cancelled()
+        {
+            return None;
+        }
+        let nonce = new_launch_nonce();
+        let (acked, receiver) = oneshot::channel();
+        entry.attempt = Some(LaunchAttempt {
+            nonce: nonce.clone(),
+            acked,
+        });
+        Some(LaunchProof {
+            nonce,
+            acked: receiver,
+        })
+    }
+
+    /// End the spawn attempt `nonce` of `tag`/`generation_id` (it exited,
+    /// failed or is being retried). A token that is no longer current is left
+    /// alone, so a late end never clears a newer attempt.
+    ///
+    /// An attempt that ends without having proven its start also ends its
+    /// startup window: while the bridge is blocked the epoch rotates, so every
+    /// socket accepted during that attempt dies (its client was the process
+    /// that just failed) and a retry starts a clean window of its own.
+    pub fn end_launch_attempt(&self, tag: &str, generation_id: u64, nonce: &str) {
+        let mut state = self.stop_state();
+        let Some(entry) = state.harnesses.get_mut(tag) else {
+            return;
+        };
+        if entry.generation_id != generation_id || !entry.attempt_is(nonce) {
+            return;
+        }
+        entry.attempt = None;
+        let unproven = entry.launch_pending && entry.launch.is_some();
+        if unproven {
+            state.retire_launch_window();
+        }
+    }
+
+    /// A child the running CLI started presented `nonce` over the bridge.
+    ///
+    /// Valid only for the one current attempt of a run that is still pending,
+    /// unstopped and uncancelled; the token is spent here. This never opens
+    /// the bridge: it wakes the owning run, which reports the start so the
+    /// session confirms it ([`Self::confirm_harness_started`]). Anything else
+    /// (unknown, stale, spent or revoked token) changes nothing. Returns
+    /// whether the attempt's run was woken.
+    pub fn acknowledge_launch(&self, nonce: &str) -> bool {
+        if !is_launch_nonce(nonce) {
+            return false;
+        }
+        let mut state = self.stop_state();
+        for entry in state.harnesses.values_mut() {
+            if !entry.attempt_is(nonce) {
+                continue;
+            }
+            let Some(attempt) = entry.attempt.take() else {
+                return false;
+            };
+            if !entry.launch_pending || entry.user_stopped || entry.token.is_cancelled() {
+                return false;
+            }
+            return attempt.acked.send(()).is_ok();
+        }
+        false
     }
 
     /// Whether at least one tool call is running right now (internal live-call

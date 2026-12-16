@@ -948,7 +948,9 @@ impl Session {
         // conflict would survive — the reason Orchestrator runs left
         // "nothing to commit" behind).
         let effective_dir = self.resolver_working_dir(&job);
-        if !context.read_only && !inspect_only && self.is_pilot_capable_harness().await {
+        let pilot_registered =
+            !context.read_only && !inspect_only && self.is_pilot_capable_harness().await;
+        if pilot_registered {
             self.shared.pilot().register_harness(
                 &section_id,
                 handle.generation_id,
@@ -976,6 +978,7 @@ impl Session {
             source_label: format!("Orchestrator · {}", job.row.title),
             plan_mode: stage_plan,
             effort,
+            pilot: pilot_registered.then(|| self.shared.pilot()),
         };
         tokio::spawn(run_harness(run));
     }

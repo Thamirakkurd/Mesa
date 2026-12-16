@@ -73,6 +73,7 @@ async fn drive(
         source_label: "Claude · opus".to_owned(),
         plan_mode: false,
         effort: None,
+        pilot: None,
     };
     let runner = tokio::spawn(async move { mesa_daemon::harness::run(run).await });
 

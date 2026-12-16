@@ -1170,25 +1170,65 @@ struct StuckShellRunner {
     release: tokio::sync::Semaphore,
     hold_after_cancel: AtomicBool,
     return_command: String,
+    /// While set, any command that is not the stuck one, the return or a
+    /// cleanup is unexpected: it is recorded and answered at once, so a
+    /// regression shows up as a recorded command instead of a hang.
+    answer_unexpected: AtomicBool,
+    /// Permits that let a paused cleanup (`rm -f ...`) finish.
+    cleanup_release: tokio::sync::Semaphore,
+    /// A cleanup observed its own cancellation (it must never).
+    cleanup_cancelled: AtomicBool,
+    /// Deadline each command was handed, in order.
+    budgets: Mutex<Vec<Duration>>,
 }
 
 impl StuckShellRunner {
     fn commands(&self) -> Vec<String> {
         self.commands.lock().expect("commands").clone()
     }
+
+    fn budgets(&self) -> Vec<Duration> {
+        self.budgets.lock().expect("budgets").clone()
+    }
 }
 
 impl RishRunner for StuckShellRunner {
+    fn run_shell_timeout<'a>(
+        &'a self,
+        cmd: &'a str,
+        timeout: Duration,
+        cancel: &'a CancellationToken,
+    ) -> RishFuture<'a> {
+        self.budgets.lock().expect("budgets").push(timeout);
+        self.run_shell(cmd, cancel)
+    }
+
     fn run_shell<'a>(&'a self, cmd: &'a str, cancel: &'a CancellationToken) -> RishFuture<'a> {
         Box::pin(async move {
             self.commands.lock().expect("commands").push(cmd.to_owned());
             let _ = self.entered.send(cmd.to_owned());
+            let done = || RishOutput {
+                code: 0,
+                stdout: b"ok".to_vec(),
+                stderr: String::new(),
+            };
             if cmd == self.return_command {
-                return Ok(RishOutput {
-                    code: 0,
-                    stdout: b"ok".to_vec(),
-                    stderr: String::new(),
-                });
+                return Ok(done());
+            }
+            if cmd == CLEANUP_COMMAND {
+                // A cleanup pauses until the test lets it finish, and notes
+                // whether anything cancelled it meanwhile.
+                tokio::select! {
+                    biased;
+                    () = cancel.cancelled() => {
+                        self.cleanup_cancelled.store(true, Ordering::SeqCst);
+                        return Err(rish::CANCELLED.to_owned());
+                    }
+                    _permit = self.cleanup_release.acquire() => return Ok(done()),
+                }
+            }
+            if cmd != STUCK_COMMAND && self.answer_unexpected.load(Ordering::SeqCst) {
+                return Ok(done());
             }
             cancel.cancelled().await;
             let _ = self.holder_cancelled.send(());
@@ -1209,6 +1249,7 @@ struct StuckRig {
 }
 
 const STUCK_COMMAND: &str = "stuck shell command";
+const CLEANUP_COMMAND: &str = "rm -f /data/local/tmp/mesa_pilot_recording.mp4";
 
 fn stuck_rig() -> StuckRig {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -1221,6 +1262,10 @@ fn stuck_rig() -> StuckRig {
         release: tokio::sync::Semaphore::new(0),
         hold_after_cancel: AtomicBool::new(false),
         return_command: apps::return_to_mesa_command(DEFAULT_APP_ID),
+        answer_unexpected: AtomicBool::new(false),
+        cleanup_release: tokio::sync::Semaphore::new(0),
+        cleanup_cancelled: AtomicBool::new(false),
+        budgets: Mutex::new(Vec::new()),
     });
     let service = Arc::new(PilotService::with_runner(
         dir.path(),
@@ -1385,7 +1430,7 @@ async fn recovery_cancels_input_queued_behind_the_stuck_holder_so_it_never_runs(
     let mut rig = stuck_rig();
     let (agent_owner, token) = owner("msg-ret", 1);
     let server = request_server(&rig.service, &agent_owner);
-    let (queued_owner, _queued_token) = owner("msg-ret", 1);
+    let (queued_owner, _queued_token) = owner("msg-queued", 2);
     let queued_server = request_server(&rig.service, &queued_owner);
     let holder = occupy_shell(&mut rig).await;
     let watch = spawn_watch(&rig.service);
@@ -1459,4 +1504,455 @@ async fn a_late_recovery_never_cancels_the_call_that_took_over_the_shell() {
         .expect("no panic")
         .expect_err("second cancelled");
     assert_eq!(rig.service.shell_holder_serial(), None, "released on exit");
+}
+
+// ---------------------------------------------------------------------------
+// Input that arrives while a recovered holder unwinds, and cleanup ownership.
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn input_submitted_while_the_cancelled_holder_unwinds_never_runs_and_fresh_input_does() {
+    let mut rig = stuck_rig();
+    rig.runner.hold_after_cancel.store(true, Ordering::SeqCst);
+    rig.runner.answer_unexpected.store(true, Ordering::SeqCst);
+    let (agent_owner, agent_token) = owner("msg-ret", 1);
+    let server = request_server(&rig.service, &agent_owner);
+    let holder = occupy_shell(&mut rig).await;
+
+    // The agent's return recovers the stuck shell: the holder is cancelled and
+    // stays paused, still owning the slot. Everything queued at this instant
+    // was already cancelled.
+    let agent_return = spawn_call(&server, "return_to_mesa", json!({}));
+    tokio::time::timeout(WAIT, rig.holder_cancelled.recv())
+        .await
+        .expect("recovery cancels the holder in time")
+        .expect("the runner channel is open");
+
+    // A different chat submits a key action only now, after that signal and
+    // before the holder is released: a second schedule beyond the snapshot of
+    // waiters. It is refused at once, bounded by the call helper's wait.
+    let (late_owner, late_token) = owner("msg-late", 2);
+    let late_server = request_server(&rig.service, &late_owner);
+    let late = call(&late_server, "press_key", key("BACK")).await;
+    assert!(is_error(&late), "{late}");
+    assert_eq!(text(&late), rish::NOT_SENT);
+    assert_eq!(
+        rig.runner.commands(),
+        vec![STUCK_COMMAND.to_owned()],
+        "no input reached the runner before the holder was released"
+    );
+
+    // Releasing the holder lets the return finish: exactly one return and
+    // still no late input, even though the late call was admitted first.
+    rig.runner.release.add_permits(1);
+    let result = join(agent_return).await;
+    assert!(!is_error(&result), "{result}");
+    assert!(text(&result).contains("ok"), "{}", text(&result));
+    let holder_err = join_holder(holder).await;
+    assert!(holder_err.contains("stopped"), "{holder_err}");
+    assert_eq!(
+        rig.runner.commands(),
+        vec![
+            STUCK_COMMAND.to_owned(),
+            apps::return_to_mesa_command(DEFAULT_APP_ID)
+        ],
+        "one return and zero late input commands"
+    );
+    assert!(!agent_token.is_cancelled(), "recovery is not a user Stop");
+    assert!(!late_token.is_cancelled(), "the late chat was only refused");
+    assert_eq!(rig.service.foreground_change_count(), 0);
+
+    // After recovery a genuinely fresh input from yet another chat works.
+    let (fresh_owner, _fresh_token) = owner("msg-fresh", 3);
+    let fresh_server = request_server(&rig.service, &fresh_owner);
+    let fresh = call(&fresh_server, "press_key", key("HOME")).await;
+    assert!(!is_error(&fresh), "{fresh}");
+    assert_eq!(
+        rig.runner.commands().last(),
+        Some(&key_command("HOME")),
+        "fresh input ran after the return"
+    );
+}
+
+#[tokio::test]
+async fn input_admitted_before_a_return_finished_is_refused_when_its_wait_ends_late() {
+    let rig = rig();
+    rig.service.set_status(connected_status());
+
+    // Admitted while Mesa was still behind another app, but it only reaches
+    // the shell after the return completed (a wait that ended late).
+    let stale = rig.service.begin_call();
+    rig.service
+        .return_to_mesa(Duration::from_secs(5))
+        .await
+        .expect("the return succeeds");
+    let err = rig
+        .service
+        .run(&stale, "input keyevent 4")
+        .await
+        .expect_err("stale input is refused at dispatch");
+    assert_eq!(err, rish::NOT_SENT);
+    assert_eq!(
+        rig.runner.commands(),
+        vec![apps::return_to_mesa_command(DEFAULT_APP_ID)]
+    );
+
+    // Input admitted after the return works.
+    let fresh = rig.service.begin_call();
+    assert!(rig.service.run(&fresh, "input keyevent 3").await.is_ok());
+    assert_eq!(rig.runner.commands().len(), 2);
+}
+
+#[tokio::test]
+async fn an_overlay_delay_that_outlasts_a_return_never_runs_the_old_capture() {
+    let rig = rig();
+    rig.service.set_status(connected_status());
+    let call = rig.service.begin_call();
+    let service = Arc::clone(&rig.service);
+    // The capture hides the overlay first; its dispatch comes after the delay.
+    let delayed = tokio::spawn(async move {
+        let _hidden = service.begin_capture_for(&call).await?;
+        service.run(&call, "screencap -p").await.map(|_| ())
+    });
+    rig.service
+        .return_to_mesa(Duration::from_secs(5))
+        .await
+        .expect("the return succeeds during the overlay delay");
+    let outcome = tokio::time::timeout(WAIT, delayed)
+        .await
+        .expect("the capture finishes in time")
+        .expect("no panic");
+    assert_eq!(outcome, Err(rish::NOT_SENT.to_owned()));
+    assert_eq!(
+        rig.runner.commands(),
+        vec![apps::return_to_mesa_command(DEFAULT_APP_ID)]
+    );
+}
+
+#[tokio::test]
+async fn a_return_releases_its_foreground_state_on_success_timeout_failure_and_cancellation() {
+    // Success.
+    let rig_ok = rig();
+    rig_ok.service.set_status(connected_status());
+    assert!(rig_ok
+        .service
+        .return_to_mesa(Duration::from_secs(5))
+        .await
+        .is_ok());
+    assert_eq!(rig_ok.service.foreground_change_count(), 0);
+
+    // Timeout: the command never finishes and the outer deadline drops it.
+    let rig_slow = rig();
+    rig_slow.service.set_status(connected_status());
+    rig_slow.runner.hold.store(true, Ordering::SeqCst);
+    let timed_out = rig_slow
+        .service
+        .return_to_mesa(Duration::from_millis(300))
+        .await
+        .expect_err("a return that never completes times out");
+    assert!(!timed_out.is_empty());
+    assert_eq!(rig_slow.service.foreground_change_count(), 0);
+
+    // Failure: neither the persistent runner nor the fallback succeeds.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let failing = Arc::new(PilotService::with_runner(
+        dir.path(),
+        DEFAULT_APP_ID,
+        Arc::new(FailingRunner),
+    ));
+    failing.set_status(connected_status());
+    assert!(failing
+        .return_to_mesa(Duration::from_secs(2))
+        .await
+        .is_err());
+    assert_eq!(failing.foreground_change_count(), 0);
+
+    // Cancellation while the return waits for the shell.
+    let rig_wait = rig();
+    rig_wait.service.set_status(connected_status());
+    let held = rig_wait.service.rish_lock.lock().await;
+    let agent_call = rig_wait.service.begin_call();
+    let agent_token = agent_call.token.clone();
+    let service = Arc::clone(&rig_wait.service);
+    let waiting = tokio::spawn(async move {
+        service
+            .return_to_mesa_for_call(&agent_call, Duration::from_secs(5))
+            .await
+    });
+    wait_for(|| rig_wait.service.is_waiting_for_return_lock()).await;
+    assert_eq!(
+        rig_wait.service.foreground_change_count(),
+        1,
+        "the change lasts while the return runs"
+    );
+    agent_token.cancel();
+    drop(held);
+    assert!(tokio::time::timeout(WAIT, waiting)
+        .await
+        .expect("the cancelled return finishes in time")
+        .expect("no panic")
+        .is_err());
+    assert_eq!(rig_wait.service.foreground_change_count(), 0);
+
+    // After every outcome, fresh input works.
+    rig_slow.runner.hold.store(false, Ordering::SeqCst);
+    for fresh_rig in [&rig_ok, &rig_slow, &rig_wait] {
+        let call = fresh_rig.service.begin_call();
+        assert!(fresh_rig
+            .service
+            .run(&call, "input keyevent 3")
+            .await
+            .is_ok());
+    }
+}
+
+/// A runner for which every command fails.
+struct FailingRunner;
+
+impl RishRunner for FailingRunner {
+    fn run_shell<'a>(&'a self, _cmd: &'a str, _cancel: &'a CancellationToken) -> RishFuture<'a> {
+        Box::pin(async { Err("runner failure".to_owned()) })
+    }
+}
+
+#[tokio::test]
+async fn agent_return_waits_for_cleanup_instead_of_cancelling_it_and_stale_input_never_runs() {
+    let mut rig = stuck_rig();
+    let (agent_owner, agent_token) = owner("msg-ret", 1);
+    let server = request_server(&rig.service, &agent_owner);
+    let (queued_owner, _queued_token) = owner("msg-queued", 2);
+    let queued_server = request_server(&rig.service, &queued_owner);
+
+    // A bounded cleanup holds the slot, paused at the runner.
+    let cleanup_service = Arc::clone(&rig.service);
+    let cleanup = tokio::spawn(async move {
+        cleanup_service
+            .run_cleanup(CLEANUP_COMMAND, Duration::from_secs(30))
+            .await;
+    });
+    assert_eq!(next_entered(&mut rig.entered).await, CLEANUP_COMMAND);
+
+    // Input queued behind it, aimed at the screen in front right now.
+    let queued = spawn_call(&queued_server, "press_key", key("BACK"));
+    wait_for(|| rig.service.shell_waiter_count() == 1).await;
+
+    // The agent's return waits; when its first wait expires recovery runs.
+    // That attempt is observable: it cancels the input queued behind the slot.
+    let agent_return = spawn_call(&server, "return_to_mesa", json!({}));
+    let queued_result = join(queued).await;
+    assert!(is_error(&queued_result), "{queued_result}");
+    assert_eq!(text(&queued_result), rish::NOT_SENT);
+
+    // Recovery did not touch the cleanup: it is still paused, uncancelled,
+    // and nothing else ran. It then finishes on its own deadline.
+    assert!(!rig.runner.cleanup_cancelled.load(Ordering::SeqCst));
+    assert!(!cleanup.is_finished(), "the cleanup still owns the slot");
+    assert_eq!(rig.runner.commands(), vec![CLEANUP_COMMAND.to_owned()]);
+    rig.runner.cleanup_release.add_permits(1);
+    tokio::time::timeout(WAIT, cleanup)
+        .await
+        .expect("the cleanup finishes in time")
+        .expect("no panic");
+
+    // The freed slot serves the agent's return exactly once; the stale input
+    // is never released onto the new foreground screen.
+    let result = join(agent_return).await;
+    assert!(!is_error(&result), "{result}");
+    assert!(!text(&result).contains("fallback"), "{}", text(&result));
+    assert!(!rig.runner.cleanup_cancelled.load(Ordering::SeqCst));
+    assert_eq!(
+        rig.runner.commands(),
+        vec![
+            CLEANUP_COMMAND.to_owned(),
+            apps::return_to_mesa_command(DEFAULT_APP_ID)
+        ]
+    );
+    assert!(!agent_token.is_cancelled(), "recovery is not a user Stop");
+
+    // The cleanup kept its own capped deadline (nothing extended it), and the
+    // return stayed inside the budget of the call that asked for it.
+    let budgets = rig.runner.budgets();
+    assert_eq!(budgets.len(), 2, "{budgets:?}");
+    assert_eq!(budgets[0], super::CLEANUP_TIMEOUT);
+    assert!(budgets[1] <= rish::CAPTURE_TIMEOUT, "{budgets:?}");
+    assert_eq!(rig.service.shell_waiter_count(), 0);
+}
+
+#[tokio::test]
+async fn cleanup_still_serializes_and_runs_after_a_user_stop_and_a_manual_back() {
+    let mut rig = stuck_rig();
+    rig.runner.answer_unexpected.store(true, Ordering::SeqCst);
+    let (stopped_owner, _token) = owner("msg-1", 1);
+    let server = request_server(&rig.service, &stopped_owner);
+    assert!(!is_error(&call(&server, "press_key", key("BACK")).await));
+    assert!(rig.service.user_stop());
+
+    // Cleanup of what the stopped call created still runs, and holds the slot
+    // exclusively while it does.
+    let cleanup_service = Arc::clone(&rig.service);
+    let cleanup = tokio::spawn(async move {
+        cleanup_service
+            .run_cleanup(CLEANUP_COMMAND, Duration::from_secs(30))
+            .await;
+    });
+    assert_eq!(next_entered(&mut rig.entered).await, key_command("BACK"));
+    assert_eq!(next_entered(&mut rig.entered).await, CLEANUP_COMMAND);
+    assert!(rig.service.rish_lock.try_lock().is_err(), "serialized");
+
+    // The manual Back stays independent: it cancels live calls, never the
+    // cleanup, and still returns once the slot frees.
+    let manual_service = Arc::clone(&rig.service);
+    let manual =
+        tokio::spawn(async move { manual_service.return_to_mesa(Duration::from_secs(5)).await });
+    wait_for(|| rig.service.is_waiting_for_return_lock()).await;
+    rig.runner.cleanup_release.add_permits(1);
+    tokio::time::timeout(WAIT, cleanup)
+        .await
+        .expect("the cleanup finishes in time")
+        .expect("no panic");
+    let returned = tokio::time::timeout(WAIT, manual)
+        .await
+        .expect("the manual return finishes in time")
+        .expect("no panic")
+        .expect("manual return succeeds");
+    assert_eq!(returned, "ok");
+    assert!(!rig.runner.cleanup_cancelled.load(Ordering::SeqCst));
+}
+
+// ---------------------------------------------------------------------------
+// Launch tokens: per-attempt evidence that only the running CLI's child holds.
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn launch_tokens_belong_to_one_attempt_and_never_open_the_bridge_by_themselves() {
+    let (rig, port, mut client_a) = retired_stopped_bridge().await;
+    let service = &rig.service;
+
+    // No permission, no run and the wrong generation get no token.
+    service.register_harness("cli-q", 2, CancellationToken::new(), false);
+    assert!(service.begin_launch_attempt("cli-q", 2).is_none());
+    assert!(service.begin_launch_attempt("cli-unknown", 1).is_none());
+    service.release_harness("cli-q", 2);
+    service.register_harness("cli-b", 3, CancellationToken::new(), true);
+    assert!(service.begin_launch_attempt("cli-b", 2).is_none());
+
+    // A retry replaces the token: the first attempt's evidence is dead.
+    let mut first = service
+        .begin_launch_attempt("cli-b", 3)
+        .expect("the explicit run gets a token");
+    let first_token = first.nonce().to_owned();
+    let mut second = service
+        .begin_launch_attempt("cli-b", 3)
+        .expect("the retry gets its own token");
+    let second_token = second.nonce().to_owned();
+    assert_ne!(first_token, second_token);
+    assert!(!service.acknowledge_launch(&first_token));
+    assert!(
+        !tokio::time::timeout(WAIT, first.acknowledged())
+            .await
+            .expect("the replaced attempt resolves"),
+        "a replaced attempt is told it was invalidated"
+    );
+    let not_hex = "g".repeat(32);
+    let too_long = "a".repeat(33);
+    for malformed in ["", "short", not_hex.as_str(), too_long.as_str()] {
+        assert!(!service.acknowledge_launch(malformed), "{malformed:?}");
+    }
+
+    // The current token wakes its run once, but opens nothing on its own: only
+    // the session's confirmation does.
+    let mut startup = BridgeClient::connect(port).await;
+    assert_blocked(&mut startup).await;
+    assert!(service.acknowledge_launch(&second_token));
+    assert!(
+        tokio::time::timeout(WAIT, second.acknowledged())
+            .await
+            .expect("the acknowledgement arrives")
+    );
+    assert!(!service.acknowledge_launch(&second_token), "spent");
+    assert_blocked(&mut startup).await;
+    assert!(service.confirm_harness_started("cli-b", 3));
+    assert!(!is_error(&startup.press("MENU").await));
+    assert_blocked(&mut client_a).await;
+}
+
+#[tokio::test]
+async fn launch_tokens_die_with_the_attempt_cancellation_replacement_stop_and_disable() {
+    let (rig, _port, _client_a) = retired_stopped_bridge().await;
+    let service = &rig.service;
+
+    // The attempt ends (it failed or is being retried); a stale end of an
+    // older token never clears the newer attempt.
+    service.register_harness("cli-end", 2, CancellationToken::new(), true);
+    let ended = service.begin_launch_attempt("cli-end", 2).expect("token");
+    let ended_token = ended.nonce().to_owned();
+    service.end_launch_attempt("cli-end", 2, &ended_token);
+    assert!(!service.acknowledge_launch(&ended_token));
+    let newer = service.begin_launch_attempt("cli-end", 2).expect("token");
+    service.end_launch_attempt("cli-end", 2, &ended_token);
+    assert!(service.acknowledge_launch(newer.nonce()), "still current");
+    service.release_harness("cli-end", 2);
+
+    // Cancellation of the run.
+    let cancelled = CancellationToken::new();
+    service.register_harness("cli-cancel", 3, cancelled.clone(), true);
+    let proof = service.begin_launch_attempt("cli-cancel", 3).expect("token");
+    cancelled.cancel();
+    assert!(!service.acknowledge_launch(proof.nonce()));
+    service.release_harness("cli-cancel", 3);
+
+    // Replacement by a newer generation of the same message.
+    service.register_harness("cli-swap", 4, CancellationToken::new(), true);
+    let old = service.begin_launch_attempt("cli-swap", 4).expect("token");
+    service.register_harness("cli-swap", 5, CancellationToken::new(), true);
+    assert!(!service.acknowledge_launch(old.nonce()));
+    let replacement = service.begin_launch_attempt("cli-swap", 5).expect("token");
+    service.release_harness("cli-swap", 5);
+    assert!(!service.acknowledge_launch(replacement.nonce()));
+
+    // User Stop revokes the permission and every token with it.
+    service.register_harness("cli-stop", 6, CancellationToken::new(), true);
+    let before_stop = service.begin_launch_attempt("cli-stop", 6).expect("token");
+    service.user_stop();
+    assert!(!service.acknowledge_launch(before_stop.nonce()));
+    assert!(service.begin_launch_attempt("cli-stop", 6).is_none());
+    service.release_harness("cli-stop", 6);
+
+    // Disabling mesa-pilot does the same.
+    service.register_harness("cli-off", 7, CancellationToken::new(), true);
+    let before_disable = service.begin_launch_attempt("cli-off", 7).expect("token");
+    service.latch_bridge_if_engaged();
+    assert!(!service.acknowledge_launch(before_disable.nonce()));
+    assert!(service.begin_launch_attempt("cli-off", 7).is_none());
+}
+
+#[tokio::test]
+async fn a_failed_attempt_kills_its_startup_sockets_but_a_confirmed_one_keeps_them() {
+    let (rig, port, _client_a) = retired_stopped_bridge().await;
+    let service = &rig.service;
+    service.register_harness("cli-b", 2, CancellationToken::new(), true);
+    let first = service.begin_launch_attempt("cli-b", 2).expect("token");
+    let mut attempt_one = BridgeClient::connect(port).await;
+    assert_blocked(&mut attempt_one).await;
+
+    // Attempt 1 fails before it proved anything: its sockets die, and the
+    // retry gets a clean window of its own.
+    service.end_launch_attempt("cli-b", 2, first.nonce());
+    assert!(!service.acknowledge_launch(first.nonce()));
+    let second = service.begin_launch_attempt("cli-b", 2).expect("retry token");
+    let mut attempt_two = BridgeClient::connect(port).await;
+    assert_blocked(&mut attempt_one).await;
+    assert_blocked(&mut attempt_two).await;
+
+    assert!(service.acknowledge_launch(second.nonce()));
+    assert!(service.confirm_harness_started("cli-b", 2));
+    assert_blocked(&mut attempt_one).await;
+    assert!(
+        !is_error(&attempt_two.press("MENU").await),
+        "the retry's own startup socket keeps its lease"
+    );
+
+    // Ending the confirmed attempt later rotates nothing.
+    service.end_launch_attempt("cli-b", 2, second.nonce());
+    assert!(!is_error(&attempt_two.press("HOME").await));
 }
