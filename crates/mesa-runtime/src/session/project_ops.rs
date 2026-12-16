@@ -76,6 +76,21 @@ impl Session {
         receiver.await.ok().and_then(|result| result.ok()).flatten()
     }
 
+    /// Like [`Self::active_project_id`], but a failed lookup is an `Err`
+    /// instead of looking like "General".
+    pub(super) async fn active_project_lookup(&self) -> Result<Option<String>, ()> {
+        let (reply, receiver) = oneshot::channel();
+        self.conv(ConvCmd::GetActiveProject { reply });
+        match receiver.await {
+            Ok(Ok(id)) => Ok(id),
+            Ok(Err(err)) => {
+                log::error!("active project lookup failed: {err}");
+                Err(())
+            }
+            Err(_) => Err(()),
+        }
+    }
+
     /// Look up one project row without loading the whole app state.
     pub(super) async fn get_project(&self, id: &str) -> Option<ProjectSummary> {
         let (reply, receiver) = oneshot::channel();

@@ -16,6 +16,8 @@ mod harness_ops;
 mod harness_status;
 mod health;
 mod history_ops;
+#[cfg(test)]
+mod isolation_tests;
 mod local_llm_ops;
 mod mcp_ops;
 mod models_ops;

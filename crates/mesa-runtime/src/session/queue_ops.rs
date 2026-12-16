@@ -16,7 +16,8 @@ use std::collections::HashMap;
 
 use mesa_proto::{ClientBody, DaemonBody, ThinkingLevel};
 
-use super::turn_target::{capture, validate, Mismatch, TargetWorld, TurnTarget};
+use super::gen_ops::SessionLookup;
+use super::turn_target::{capture, validate, Mismatch, SessionState, TargetWorld, TurnTarget};
 use super::{QueuedTurn, Session};
 
 const STEER_PREFIX: &str = "Steering instruction (interrupting previous turn): ";
@@ -71,24 +72,36 @@ impl QueueBook {
             .push(turn);
     }
 
+    /// True when `queue_id` is a visible row of this session. Stale ids (a row
+    /// already dispatched, cancelled or never queued) are not.
+    pub(super) fn contains(&self, session_id: &str, queue_id: &str) -> bool {
+        self.items(session_id).iter().any(|row| row.id == queue_id)
+    }
+
     /// Change only the text; id, target, attachments and model stay bound.
-    pub(super) fn edit(&mut self, session_id: &str, queue_id: &str, text: String) {
+    /// Returns false (and changes nothing) for a stale id.
+    pub(super) fn edit(&mut self, session_id: &str, queue_id: &str, text: String) -> bool {
         let row = self
             .queued
             .get_mut(session_id)
             .and_then(|rows| rows.iter_mut().find(|row| row.id == queue_id));
-        if let Some(row) = row {
-            row.text = text;
+        match row {
+            Some(row) => {
+                row.text = text;
+                true
+            }
+            None => false,
         }
     }
 
-    /// Swap one row with its neighbour; rows keep their identity.
-    pub(super) fn reorder(&mut self, session_id: &str, queue_id: &str, up: bool) {
+    /// Swap one row with its neighbour; rows keep their identity. Returns
+    /// false (and changes nothing) for a stale id.
+    pub(super) fn reorder(&mut self, session_id: &str, queue_id: &str, up: bool) -> bool {
         let Some(rows) = self.queued.get_mut(session_id) else {
-            return;
+            return false;
         };
         let Some(index) = rows.iter().position(|row| row.id == queue_id) else {
-            return;
+            return false;
         };
         let target = if up {
             index.saturating_sub(1)
@@ -98,6 +111,7 @@ impl QueueBook {
         if index != target {
             rows.swap(index, target);
         }
+        true
     }
 
     pub(super) fn remove(&mut self, session_id: &str, queue_id: &str) -> Option<QueuedTurn> {
@@ -188,12 +202,24 @@ impl QueueBook {
 
     /// Resume: drop the pause, then check the head again against `world`.
     /// Returns the new reason when it is still blocked.
+    ///
+    /// A successful resume is an explicit user action on an old turn, never a
+    /// fresh send: every waiting turn loses its Pilot re-arm epoch so neither
+    /// this dispatch nor a deferred one can re-arm a stopped Pilot bridge.
     pub(super) fn revalidate(&mut self, session_id: &str, world: &TargetWorld) -> Option<Mismatch> {
         self.paused.remove(session_id);
         let verdict = validate(self.head_target(session_id)?, world);
         if let Err(reason) = verdict {
             self.pause(session_id, reason.clone());
             return Some(reason);
+        }
+        if let Some(steer) = self.steer.get_mut(session_id) {
+            steer.pilot_arm_stop_epoch = None;
+        }
+        if let Some(rows) = self.queued.get_mut(session_id) {
+            for row in rows {
+                row.pilot_arm_stop_epoch = None;
+            }
         }
         None
     }
@@ -284,7 +310,10 @@ impl Session {
                 queue_id,
                 text,
             } => {
-                self.book.edit(&session_id, &queue_id, text);
+                if !self.book.edit(&session_id, &queue_id, text) {
+                    self.reject_stale(&session_id).await;
+                    return;
+                }
                 self.emit_queue(&session_id).await;
             }
             ClientBody::ReorderQueuedMessage {
@@ -292,7 +321,10 @@ impl Session {
                 queue_id,
                 up,
             } => {
-                self.book.reorder(&session_id, &queue_id, up);
+                if !self.book.reorder(&session_id, &queue_id, up) {
+                    self.reject_stale(&session_id).await;
+                    return;
+                }
                 self.emit_queue(&session_id).await;
             }
             ClientBody::CancelQueuedMessage {
@@ -312,6 +344,15 @@ impl Session {
                 thinking_level,
                 attachment_ids,
             } => {
+                // A stale queue id is rejected before anything is consumed,
+                // validated or interrupted.
+                if queue_id
+                    .as_deref()
+                    .is_some_and(|id| !self.book.contains(&session_id, id))
+                {
+                    self.reject_stale(&session_id).await;
+                    return;
+                }
                 let world = self.target_world(&session_id).await;
                 // A steer from a queued row keeps that row's target; it is
                 // validated before anything is consumed or interrupted.
@@ -333,8 +374,8 @@ impl Session {
                     }
                     None => match capture(&session_id, &world) {
                         Ok(target) => target,
-                        Err(_) => {
-                            self.emit_target_gone().await;
+                        Err(reason) => {
+                            self.emit_target_gone(&reason).await;
                             return;
                         }
                     },
@@ -360,22 +401,46 @@ impl Session {
         }
     }
 
-    /// Snapshot of what is live right now, for target validation.
+    /// Snapshot of what is live right now, for target validation. A failed
+    /// database read sets `lookup_failed`; it is never turned into "General",
+    /// "no projects" or "chat deleted".
     pub(super) async fn target_world(&self, session_id: &str) -> TargetWorld {
-        let session_exists = !session_id.is_empty() && self.get_session(session_id).await.is_some();
-        let active_project_id = self.active_project_id().await;
-        let projects = self
-            .load_app_data()
-            .await
-            .map(|data| {
-                data.projects
-                    .into_iter()
-                    .map(|project| (project.id, project.root_path))
-                    .collect()
-            })
-            .unwrap_or_default();
+        let mut lookup_failed = false;
+        let session = if session_id.is_empty() {
+            SessionState::New
+        } else {
+            match self.lookup_session(session_id).await {
+                SessionLookup::Found(found) => SessionState::Exists {
+                    project_id: found.project_id,
+                },
+                SessionLookup::Missing => SessionState::Missing,
+                SessionLookup::Failed => {
+                    lookup_failed = true;
+                    SessionState::Missing
+                }
+            }
+        };
+        let active_project_id = match self.active_project_lookup().await {
+            Ok(id) => id,
+            Err(()) => {
+                lookup_failed = true;
+                None
+            }
+        };
+        let projects = match self.load_app_data().await {
+            Some(data) => data
+                .projects
+                .into_iter()
+                .map(|project| (project.id, project.root_path))
+                .collect(),
+            None => {
+                lookup_failed = true;
+                Vec::new()
+            }
+        };
         TargetWorld {
-            session_exists,
+            session,
+            lookup_failed,
             active_project_id,
             projects,
             draft: self.ui_draft.live_binding(),
@@ -387,20 +452,35 @@ impl Session {
         let world = self.target_world(session_id).await;
         match capture(session_id, &world) {
             Ok(target) => Some(target),
-            Err(_) => {
-                self.emit_target_gone().await;
+            Err(reason) => {
+                self.emit_target_gone(&reason).await;
                 None
             }
         }
     }
 
-    async fn emit_target_gone(&self) {
-        self.emit_notice(
-            "queue",
-            false,
-            "Not sent: the active project no longer exists. Pick a project or General.",
-        )
-        .await;
+    /// Tell the user a new send was refused and why (nothing was queued).
+    pub(super) async fn emit_target_gone(&self, reason: &Mismatch) {
+        self.emit_notice("queue", false, reason.send_message())
+            .await;
+    }
+
+    /// A control frame named a queue row that is no longer waiting. Nothing
+    /// was changed, consumed or cancelled; resync the strip and say so.
+    async fn reject_stale(&self, session_id: &str) {
+        self.emit_queue(session_id).await;
+        let text = "That queued message is no longer waiting.";
+        self.emit_notice("queue", false, text).await;
+    }
+
+    /// Hand chips claimed for a turn that never started back to the composer.
+    pub(super) async fn restore_pending_attachments(&mut self) {
+        let held = std::mem::take(&mut self.pending_turn_attachments);
+        if held.is_empty() {
+            return;
+        }
+        self.attachments.extend(held);
+        self.emit_attachments().await;
     }
 
     /// Move the composer's claimed chips into the next turn's attachment set.
@@ -492,9 +572,11 @@ impl Session {
 
     /// Cancel one queued turn, returning its attachments to the chip strip.
     async fn cancel_queued(&mut self, session_id: &str, queue_id: &str) {
-        if let Some(removed) = self.book.remove(session_id, queue_id) {
-            self.release_attachments(removed).await;
-        }
+        let Some(removed) = self.book.remove(session_id, queue_id) else {
+            self.reject_stale(session_id).await;
+            return;
+        };
+        self.release_attachments(removed).await;
         self.emit_queue(session_id).await;
         self.emit_attachments().await;
     }
@@ -506,8 +588,11 @@ impl Session {
             return;
         }
         let world = self.target_world(session_id).await;
-        self.book.revalidate(session_id, &world);
+        let still_blocked = self.book.revalidate(session_id, &world);
         self.emit_queue(session_id).await;
+        if still_blocked.is_some() {
+            return;
+        }
         self.drain_session(session_id).await;
     }
 
@@ -678,7 +763,9 @@ mod tests {
     use super::{merge_steer, Next, QueueBook, STEER_PREFIX};
     use crate::attachments::{AttachmentKind, StagedAttachment};
     use crate::session::turn_target::tests::{draft, world};
-    use crate::session::turn_target::{capture, DraftBinding, Mismatch, TargetKind, TurnTarget};
+    use crate::session::turn_target::{
+        capture, DraftBinding, Mismatch, SessionState, TargetKind, TurnTarget,
+    };
     use crate::session::QueuedTurn;
 
     fn attachment(id: &str) -> StagedAttachment {
@@ -899,7 +986,7 @@ mod tests {
         let mut book = QueueBook::default();
         book.push(turn("q-1", "go", Vec::new(), project_a()));
         let mut no_chat = world(Some("p-a"), None);
-        no_chat.session_exists = false;
+        no_chat.session = SessionState::Missing;
         let Next::Paused(reason) = book.next("s1", &no_chat) else {
             panic!("expected pause");
         };

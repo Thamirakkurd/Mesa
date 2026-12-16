@@ -14,7 +14,7 @@ use tokio::sync::oneshot;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
-use super::turn_target::{capture, TurnTarget};
+use super::turn_target::{capture, Mismatch, TurnTarget};
 use super::{checkpoint_ops::TurnEnding, LiveGen, PendingStreamChunk, Session};
 use crate::config::{GEN_CHECKPOINT, HISTORY_LIMIT, MAX_USER_TEXT_BYTES};
 use crate::conv_writer::{ConvCmd, GenerationContext};
@@ -27,6 +27,13 @@ use crate::provider::{
     compact_history, normalize_turns, ChatTurn, GenerationRequest, McpToolDef, ParsedToolCall,
     ToolResultData, ToolSet, ToolWorkspace,
 };
+
+/// Result of one session-row lookup; a failed read is not a missing chat.
+pub(super) enum SessionLookup {
+    Found(Box<SessionSummary>),
+    Missing,
+    Failed,
+}
 
 /// Identity and cancellation handle returned when inserting a live turn.
 pub(super) struct LiveGenHandle {
@@ -95,14 +102,22 @@ impl Session {
         mut target: TurnTarget,
     ) {
         if !valid_send(&text, &provider_id) {
-            self.pending_turn_attachments.clear();
+            self.restore_pending_attachments().await;
             return;
         }
         let Some(session_id) = self
-            .resolve_session(&session_id, &text, &provider_id, &model_id, thinking)
+            .resolve_session_in(
+                &session_id,
+                &text,
+                &provider_id,
+                &model_id,
+                thinking,
+                target.project_id.clone(),
+            )
             .await
         else {
-            self.pending_turn_attachments.clear();
+            // Nothing was sent: the claimed chips go back to the composer.
+            self.restore_pending_attachments().await;
             return;
         };
         target.session_id = session_id.clone();
@@ -228,7 +243,8 @@ impl Session {
         self.drain_session(session_id).await;
     }
 
-    /// Find or create the session a user turn belongs to, selecting it.
+    /// Find or create the session for a caller that names no project: only a
+    /// new chat (empty id) in the active project is ever created.
     pub(super) async fn resolve_session(
         &mut self,
         session_id: &str,
@@ -237,10 +253,50 @@ impl Session {
         model_id: &str,
         thinking: ThinkingLevel,
     ) -> Option<String> {
+        let Ok(project_id) = self.active_project_lookup().await else {
+            self.emit_target_gone(&Mismatch::LookupFailed).await;
+            return None;
+        };
+        self.resolve_session_in(
+            session_id,
+            text,
+            provider_id,
+            model_id,
+            thinking,
+            project_id,
+        )
+        .await
+    }
+
+    /// Find or create the session a user turn belongs to, selecting it.
+    ///
+    /// An empty id is an intentional new chat, created in `project_id`. A
+    /// non-empty id must name an existing chat stored with that same project;
+    /// a deleted chat, a chat of another project or a failed lookup yields
+    /// `None` (with a notice) and never creates a replacement chat.
+    pub(super) async fn resolve_session_in(
+        &mut self,
+        session_id: &str,
+        text: &str,
+        provider_id: &str,
+        model_id: &str,
+        thinking: ThinkingLevel,
+        project_id: Option<String>,
+    ) -> Option<String> {
         let existing = if session_id.trim().is_empty() {
             None
         } else {
-            self.get_session(session_id).await
+            match self.lookup_session(session_id).await {
+                SessionLookup::Found(session) => Some(*session),
+                SessionLookup::Missing => {
+                    self.emit_target_gone(&Mismatch::SessionDeleted).await;
+                    return None;
+                }
+                SessionLookup::Failed => {
+                    self.emit_target_gone(&Mismatch::LookupFailed).await;
+                    return None;
+                }
+            }
         };
         let Some(session) = existing else {
             let at_ms = now_ms();
@@ -252,7 +308,7 @@ impl Session {
                 thinking_level: thinking,
                 created_at_ms: at_ms,
                 updated_at_ms: at_ms,
-                project_id: self.active_project_id().await,
+                project_id,
             };
             let id = session.id.clone();
             self.conv(ConvCmd::CreateSession(session));
@@ -260,6 +316,10 @@ impl Session {
             self.send_app_snapshot().await;
             return Some(id);
         };
+        if session.project_id != project_id {
+            self.emit_target_gone(&Mismatch::SessionOtherProject).await;
+            return None;
+        }
         let at_ms = now_ms();
         self.conv(ConvCmd::UpdateSessionModel {
             id: session.id.clone(),
@@ -1125,14 +1185,28 @@ impl Session {
 
     /// Look up one session without blocking any writer mutation.
     pub(super) async fn get_session(&self, id: &str) -> Option<SessionSummary> {
+        match self.lookup_session(id).await {
+            SessionLookup::Found(session) => Some(*session),
+            SessionLookup::Missing | SessionLookup::Failed => None,
+        }
+    }
+
+    /// Like [`Self::get_session`], but a failed database read is `Failed`
+    /// instead of looking like a deleted chat.
+    pub(super) async fn lookup_session(&self, id: &str) -> SessionLookup {
         let (reply, receiver) = oneshot::channel();
         self.conv(ConvCmd::GetSession {
             id: id.to_owned(),
             reply,
         });
         match receiver.await {
-            Ok(Ok(session)) => session,
-            _ => None,
+            Ok(Ok(Some(session))) => SessionLookup::Found(Box::new(session)),
+            Ok(Ok(None)) => SessionLookup::Missing,
+            Ok(Err(err)) => {
+                log::error!("session lookup failed: {err}");
+                SessionLookup::Failed
+            }
+            Err(_) => SessionLookup::Failed,
         }
     }
 

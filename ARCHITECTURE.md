@@ -1307,11 +1307,43 @@ drains".
   re-arm on dispatch), Task 06A, Orchestrator, Table and Draft Apply.
   Table seats still call `workspace_turn_context()`, which captures from the
   live world.
-- **Tests** (pure, in `queue_ops.rs` and `turn_target.rs`): queue an edit with
-  an attachment in A, switch to B, finish the generation → zero dispatches,
-  one intact item in A; no auto-resume; Resume revalidation and duplicate
-  Resume; General / project / draft closed / replaced / started; deleted
-  project and session; steer merge vs different targets; cancel ordering.
-  `mesa-proto` round-trips for the new frames. Session-level API/CLI dispatch
-  has no in-process harness; it is covered by CI `cargo test` only through
-  these pure pieces plus the existing `stress_suite` queue test.
+- **Chat ownership (Task 06B.1).** A named chat is verified against the
+  database, not just "exists". `TargetWorld.session` is a `SessionState`
+  (`New` = intentional new chat with an empty id, `Exists { project_id }`,
+  `Missing`) and `lookup_failed` marks a failed session / active-project /
+  project-list read (`lookup_session` and `active_project_lookup` return
+  `Failed` / `Err` instead of looking like "deleted" or "General").
+  `capture` and `validate` return `LookupFailed` first, then `SessionDeleted`,
+  then the workspace mismatches, then `SessionOtherProject` when the stored
+  `project_id` differs from the bound / active project (a General chat is only
+  valid while General is active). Nothing falls back to another workspace.
+  `resolve_session_in` creates a chat only for an empty id (stored with the
+  target's project); a non-empty id that is missing, owned by another project
+  or unreadable returns `None` with a notice, never a replacement chat. On
+  that failure the claimed chips return to the composer
+  (`restore_pending_attachments`).
+- **Stale queue ids.** Edit, Reorder, Cancel and Steer-from-row reject an id
+  that is no longer waiting: nothing is changed, consumed, cancelled or
+  dispatched, the strip is re-published and a notice is shown.
+- **Resume never re-arms Pilot.** A successful `revalidate` clears
+  `pilot_arm_stop_epoch` on the pending steer and every queued row, so neither
+  the immediate dispatch nor one deferred behind a live generation can re-arm
+  a stopped Pilot bridge. A Resume that is still blocked (or hits a lookup
+  failure) dispatches nothing and keeps the pause.
+- **Tests.** Pure (`queue_ops.rs`, `turn_target.rs`): queue an edit with an
+  attachment in A, switch to B, finish the generation, zero dispatches and one
+  intact item in A; no auto-resume; Resume revalidation and duplicate Resume;
+  General / project / draft closed / replaced / started; deleted project and
+  session; chat stored in another project; failed lookups; steer merge vs
+  different targets; cancel ordering. Session-level
+  (`session/isolation_tests.rs`, the real `Session` actor with a fake in-memory
+  writer thread and `RecordingTransport`, the `checkpoint_ops` pattern):
+  project A's chat while B is active (send / queue / steer), General vs project
+  chats, deleted sessions (no replacement chat), injected session and
+  active-project lookup failures, General / project new chats, API and CLI
+  dispatch (observed through the writer, no network or guest process), blocked
+  queues keeping text / attachments / order / model settings, Resume and
+  duplicate Resume, stale queue ids, a steer from a blocked row, an interrupted
+  steer that survives a switch and is not re-armed on Resume, and cancelling a
+  paused queue without leaking chips. `mesa-proto` round-trips for the new
+  frames.
