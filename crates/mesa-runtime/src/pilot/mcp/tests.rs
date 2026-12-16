@@ -1400,8 +1400,8 @@ fn input_tool_specs_describe_the_diff_verdict_and_settle_defaults() {
     let settle = properties["settle_ms"]["description"]
         .as_str()
         .expect("settle_ms description");
-    assert!(settle.contains("default 800"), "{settle}");
-    assert!(settle.contains("1500"), "{settle}");
+    assert!(settle.contains("1500 ms for launch_app"), "{settle}");
+    assert!(settle.contains("800 ms for input tools"), "{settle}");
 
     let stable = specs
         .iter()
