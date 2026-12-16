@@ -442,12 +442,15 @@ fn build_recap(candidates: &[Candidate], older_rows: usize, detail: usize) -> Op
             errors.push(excerpt(&candidate.text, OUTCOME_BYTES));
             continue;
         }
-        if used >= budget {
+        // Corrections are capped newest-first at the end, so they are
+        // collected past the budget: the newest ones must win.
+        let over_budget = used >= budget;
+        if over_budget && candidate.source != Source::User {
             omitted += 1;
             continue;
         }
         match candidate.source {
-            Source::User if goal.is_none() => {
+            Source::User if goal.is_none() && !candidate.text.is_empty() => {
                 let text = excerpt(&candidate.text, EXCERPT_BYTES);
                 used += text.len();
                 goal = Some(text);
@@ -823,10 +826,13 @@ mod tests {
         turns.push(turn(MessageRole::User, "Final: only the lexer"));
         compact(&mut turns, 2, 0, &budget(1_000, 600));
         let recap = recaps(&turns)[0].content.clone();
+        // Only the newest corrections fit the capped list.
         assert!(recap.contains("Correction 29"));
         assert!(!recap.contains("Correction 0 "));
+        // The final instruction is either the newest correction or the
+        // protected last turn, never lost.
         assert!(
-            recap.contains("latest user note: Final: only the lexer")
+            recap.contains("Final: only the lexer")
                 || turns.last().unwrap().content == "Final: only the lexer"
         );
         // Newer corrections survive a tight budget better than older ones.
@@ -1005,13 +1011,14 @@ mod tests {
     fn earlier_recap_is_folded_in_not_nested() {
         let mut turns = long_history(50, 400);
         compact(&mut turns, 4, 0, &budget(1_500, 900));
-        // Lower the budget again: the second pass replaces the first recap.
+        assert_eq!(recaps(&turns).len(), 1);
+        // Lower the budget again: the second pass replaces the first recap
+        // and folds its content in, so there is still exactly one header.
         let outcome = compact(&mut turns, 4, 0, &budget(400, 200));
         assert_eq!(recaps(&turns).len(), 1);
-        assert!(
-            !recaps(&turns)[0].content.contains("[Mesa recap] Earlier")
-                || recaps(&turns)[0].content.matches(RECAP_PREFIX).count() == 1
-        );
+        let recap = recaps(&turns)[0].content.clone();
+        assert_eq!(recap.matches(super::RECAP_PREFIX).count(), 1);
+        assert!(!recap.contains("Earlier conversation, summarized"));
         assert!(outcome.compacted || outcome.stopped_at_protected);
     }
 
