@@ -1062,7 +1062,10 @@ async fn orchestrator_cli_whose_guest_program_fails_keeps_the_stopped_bridge_blo
         }
         rig.session.on_gen_event(ev).await;
     };
-    assert!(!saw_started, "a failing guest program never reports a start");
+    assert!(
+        !saw_started,
+        "a failing guest program never reports a start"
+    );
     match &finished.kind {
         GenEventKind::Finished { status, error_text } => {
             assert_eq!(*status, MessageStatus::Error);

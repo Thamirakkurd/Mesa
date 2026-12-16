@@ -1623,7 +1623,10 @@ mod tests {
             }
         })
         .await;
-        assert!(!saw_started, "a failing guest program never reports a start");
+        assert!(
+            !saw_started,
+            "a failing guest program never reports a start"
+        );
         let (status, error_text) = failure.expect("B finished");
         assert_eq!(status, MessageStatus::Error);
         let error_text = error_text.unwrap_or_default();

@@ -69,7 +69,9 @@ static START_MARK_COUNTER: AtomicU64 = AtomicU64::new(0);
 fn new_start_mark() -> String {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map_or(0, |elapsed| u64::try_from(elapsed.as_nanos()).unwrap_or(u64::MAX));
+        .map_or(0, |elapsed| {
+            u64::try_from(elapsed.as_nanos()).unwrap_or(u64::MAX)
+        });
     let count = START_MARK_COUNTER.fetch_add(1, Ordering::Relaxed);
     format!("__MESA_CLI_START_{nanos:016x}{count:016x}__")
 }
@@ -1661,8 +1663,6 @@ mod tests {
         let second = new_start_mark();
         assert_ne!(first, second);
         assert!(first.starts_with("__MESA_CLI_START_"));
-        assert!(first
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '_'));
+        assert!(first.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'));
     }
 }
