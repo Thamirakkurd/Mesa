@@ -176,8 +176,7 @@ impl StopState {
     /// Rotate the epoch for sockets accepted during a launch that never
     /// started, once no pending launch remains. The bridge stays blocked.
     fn close_unconfirmed_launch(&mut self) {
-        if self.launch_epoch.is_some()
-            && !self.harnesses.values().any(|entry| entry.launch_pending)
+        if self.launch_epoch.is_some() && !self.harnesses.values().any(|entry| entry.launch_pending)
         {
             self.launch_epoch = None;
             self.bridge_epoch = self.bridge_epoch.wrapping_add(1);

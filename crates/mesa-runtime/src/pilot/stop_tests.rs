@@ -1003,7 +1003,11 @@ async fn stale_cancelled_superseded_and_unrequested_start_signals_never_reopen_t
     assert!(!is_error(&fresh.press("MENU").await));
     assert_eq!(
         rig.runner.commands(),
-        vec![key_command("BACK"), key_command("HOME"), key_command("MENU")]
+        vec![
+            key_command("BACK"),
+            key_command("HOME"),
+            key_command("MENU")
+        ]
     );
 }
 
@@ -1070,6 +1074,12 @@ struct StuckShellRunner {
     release: tokio::sync::Semaphore,
     hold_after_cancel: AtomicBool,
     return_command: String,
+}
+
+impl StuckShellRunner {
+    fn commands(&self) -> Vec<String> {
+        self.commands.lock().expect("commands").clone()
+    }
 }
 
 impl RishRunner for StuckShellRunner {
