@@ -36,6 +36,7 @@ impl MockRunner {
 impl RishRunner for MockRunner {
     fn run_shell<'a>(&'a self, cmd: &'a str, _cancel: &'a CancellationToken) -> RishFuture<'a> {
         Box::pin(async move {
+            self.calls.lock().expect("calls").push(cmd.to_owned());
             let stdout: Vec<u8> = if cmd == "pm list packages" {
                 b"package:com.thamir.mesa\npackage:com.thamir.mesa.dev\n".to_vec()
             } else if cmd.contains("uiautomator dump") {
@@ -512,6 +513,7 @@ struct DumpTimeoutRunner {
 impl RishRunner for DumpTimeoutRunner {
     fn run_shell<'a>(&'a self, cmd: &'a str, _cancel: &'a CancellationToken) -> RishFuture<'a> {
         Box::pin(async move {
+            self.calls.lock().expect("calls").push(cmd.to_owned());
             if cmd.contains("uiautomator dump") {
                 if self.fail_output {
                     return Ok(RishOutput {
@@ -1018,6 +1020,7 @@ impl FailingRunner {
 impl RishRunner for FailingRunner {
     fn run_shell<'a>(&'a self, cmd: &'a str, _cancel: &'a CancellationToken) -> RishFuture<'a> {
         Box::pin(async move {
+            self.calls.lock().expect("calls").push(cmd.to_owned());
             let failed = cmd.contains(self.fail_on);
             Ok(RishOutput {
                 code: if failed { 3 } else { 0 },
