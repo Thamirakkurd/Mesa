@@ -858,7 +858,7 @@ impl Session {
             .await;
     }
 
-    async fn spawn_section_with_arm(
+    pub(super) async fn spawn_section_with_arm(
         &mut self,
         job: SectionJob,
         context: &SectionContext,

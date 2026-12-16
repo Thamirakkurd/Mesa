@@ -177,6 +177,31 @@ impl Rig {
             .await;
     }
 
+    /// A writable Execute job on the `cli-agy` harness for `run_id`, launched
+    /// through `launcher`, with `mesa-pilot` enabled for CLI harnesses.
+    fn cli_stage(&mut self, run_id: &str, launcher: ShellLauncher) -> (SectionJob, SectionContext) {
+        let mut row = self.session.section.runs[run_id].sections[0].clone();
+        row.status = SectionStatus::Pending;
+        row.provider_id = "cli-agy".to_owned();
+        row.model_id = "default".to_owned();
+        let mut context = self.session.section.contexts[run_id].clone();
+        context.launcher = launcher;
+        let job = SectionJob {
+            row,
+            prompt: "write the change".to_owned(),
+            worktree_dir: self._dir.path().join("repo"),
+            depends_on: Vec::new(),
+            verify_cmd: None,
+            inspect_only: false,
+        };
+        self.session
+            .section
+            .jobs
+            .insert(job.row.id.clone(), job.clone());
+        self.session.pilot.mcp_enabled = Some(true);
+        (job, context)
+    }
+
     fn drain(&mut self) {
         while let Ok(bytes) = self.outbound.try_recv() {
             if let Ok(frame) = decode_daemon_frame(&bytes) {
@@ -880,4 +905,174 @@ async fn api_and_cli_tasks_stamp_their_bound_generation_id_on_every_event() {
         }
         assert!(count >= 1);
     }
+}
+
+/// Leave the CLI bridge the way a Stop after one used CLI run does: blocked,
+/// with the stopped run already retired.
+fn stop_and_retire_a_cli_run(pilot: &Arc<crate::pilot::PilotService>) {
+    use crate::pilot::CallScope;
+
+    pilot.register_harness("sec-a", 1, CancellationToken::new(), true);
+    drop(
+        pilot
+            .admit(&CallScope::Bridge(pilot.bridge_lease()))
+            .expect("the bridge acts before Stop"),
+    );
+    assert!(pilot.user_stop());
+    assert!(pilot.release_harness("sec-a", 1), "A was stopped");
+    assert!(pilot
+        .admit(&CallScope::Bridge(pilot.bridge_lease()))
+        .is_err());
+}
+
+/// Feed events to the session until one matches, and return it **unfed**.
+async fn next_gen_event(
+    session: &mut Session,
+    gen_rx: &mut mpsc::UnboundedReceiver<GenEvent>,
+    matches: impl Fn(&GenEvent) -> bool,
+) -> GenEvent {
+    loop {
+        let ev = tokio::time::timeout(std::time::Duration::from_secs(10), gen_rx.recv())
+            .await
+            .expect("a generation event arrives in time")
+            .expect("the generation channel is open");
+        if matches(&ev) {
+            return ev;
+        }
+        session.on_gen_event(ev).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn orchestrator_cli_that_fails_to_spawn_keeps_the_stopped_bridge_blocked() {
+    use crate::harness::spawn_gate::SpawnGate;
+    use crate::pilot::stop::BRIDGE_BLOCKED;
+    use crate::pilot::CallScope;
+
+    let mut rig = Rig::new();
+    let pilot = rig.session.shared.pilot();
+    stop_and_retire_a_cli_run(&pilot);
+    let (run_id, _review_id) = rig.seed_sequential(&settings(false, false));
+    let missing = rig._dir.path().join("missing-cli-shell");
+    let gate = SpawnGate::install(&missing);
+    let (job, context) = rig.cli_stage(
+        &run_id,
+        ShellLauncher::Direct {
+            program: missing,
+            args: Vec::new(),
+        },
+    );
+    let section_id = job.row.id.clone();
+    let mut gen_rx = rig.session.gen_rx.take().expect("generation receiver");
+
+    // An explicit stage launch registers the run and pauses right before spawn.
+    rig.session
+        .spawn_section_with_arm(job, &context, None, true)
+        .await;
+    let generation = rig.session.gens[&section_id].generation_id;
+    tokio::time::timeout(std::time::Duration::from_secs(5), gate.reached())
+        .await
+        .expect("the stage reached the pause right before its spawn");
+    let during = pilot.bridge_lease();
+    assert_eq!(
+        pilot.admit(&CallScope::Bridge(during)).err().as_deref(),
+        Some(BRIDGE_BLOCKED),
+        "a connection during the pending launch acts on nothing"
+    );
+
+    // The real spawn fails: no start signal, bridge still shut until cleanup.
+    gate.release();
+    let finished = next_gen_event(&mut rig.session, &mut gen_rx, |ev| {
+        ev.message_id == section_id
+            && ev.generation_id == generation
+            && matches!(ev.kind, GenEventKind::Finished { .. })
+    })
+    .await;
+    assert!(matches!(
+        &finished.kind,
+        GenEventKind::Finished {
+            status: MessageStatus::Error,
+            ..
+        }
+    ));
+    assert!(pilot
+        .admit(&CallScope::Bridge(pilot.bridge_lease()))
+        .is_err());
+    rig.session.on_gen_event(finished).await;
+    assert!(!rig.session.gens.contains_key(&section_id), "cleaned up");
+
+    // A fresh connection after cleanup and the one from the pause: denied.
+    let after = pilot.bridge_lease();
+    for lease in [during, after] {
+        assert_eq!(
+            pilot.admit(&CallScope::Bridge(lease)).err().as_deref(),
+            Some(BRIDGE_BLOCKED)
+        );
+    }
+    assert!(!pilot.is_stoppable());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn orchestrator_cli_start_reopens_the_stopped_bridge_only_after_its_start_signal() {
+    use crate::pilot::CallScope;
+
+    let mut rig = Rig::new();
+    let pilot = rig.session.shared.pilot();
+    stop_and_retire_a_cli_run(&pilot);
+    let before_request = pilot.bridge_lease();
+    let (run_id, _review_id) = rig.seed_sequential(&settings(false, false));
+    let (job, context) = rig.cli_stage(
+        &run_id,
+        ShellLauncher::Direct {
+            program: PathBuf::from("/bin/sh"),
+            args: vec!["-c".to_owned(), "sleep 30".to_owned()],
+        },
+    );
+    let section_id = job.row.id.clone();
+    let mut gen_rx = rig.session.gen_rx.take().expect("generation receiver");
+
+    rig.session
+        .spawn_section_with_arm(job, &context, None, true)
+        .await;
+    let generation = rig.session.gens[&section_id].generation_id;
+    let startup = pilot.bridge_lease();
+    assert!(pilot.admit(&CallScope::Bridge(startup)).is_err());
+
+    // A start signal from another generation of the section is ignored.
+    rig.session
+        .on_gen_event(GenEvent {
+            message_id: section_id.clone(),
+            generation_id: generation + 1_000,
+            kind: GenEventKind::Started,
+        })
+        .await;
+    assert!(pilot.admit(&CallScope::Bridge(startup)).is_err());
+
+    // The section's own positive start signal reopens it for new sockets.
+    let started = next_gen_event(&mut rig.session, &mut gen_rx, |ev| {
+        ev.message_id == section_id
+            && ev.generation_id == generation
+            && ev.kind == GenEventKind::Started
+    })
+    .await;
+    assert!(
+        pilot.admit(&CallScope::Bridge(startup)).is_err(),
+        "the process existing is not enough until the session accepts the signal"
+    );
+    rig.session.on_gen_event(started).await;
+    drop(
+        pilot
+            .admit(&CallScope::Bridge(startup))
+            .expect("a socket from startup acts"),
+    );
+    drop(
+        pilot
+            .admit(&CallScope::Bridge(pilot.bridge_lease()))
+            .expect("a fresh socket acts"),
+    );
+    assert!(
+        pilot.admit(&CallScope::Bridge(before_request)).is_err(),
+        "sockets older than the request stay blocked"
+    );
+    rig.session.gens[&section_id].token.cancel();
 }

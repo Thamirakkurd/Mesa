@@ -316,6 +316,8 @@ pub async fn run(mut run: HarnessRun) {
 }
 
 async fn run_once(run: &HarnessRun) -> (Outcome, String) {
+    #[cfg(test)]
+    spawn_gate::pause_before_spawn(run).await;
     let mut child = match command(run).and_then(|mut cmd| cmd.spawn().map_err(|e| e.to_string())) {
         Ok(child) => child,
         Err(err) => {
@@ -325,6 +327,9 @@ async fn run_once(run: &HarnessRun) -> (Outcome, String) {
             );
         }
     };
+    // The process exists: the only point where the session may treat this
+    // run as started (and a Pilot-capable run may reopen the bridge).
+    emit(run, GenEventKind::Started);
     let pgid = child.id().unwrap_or(0) as libc::pid_t;
     let stdout = child.stdout.take().expect("piped stdout");
     let stdin = child.stdin.take().map(StdinWriter::spawn);
@@ -1031,6 +1036,78 @@ fn contains_word(text: &str, word: &str) -> bool {
         !before.is_some_and(|c| c.is_alphanumeric() || c == '_')
             && !after.is_some_and(|c| c.is_alphanumeric() || c == '_')
     })
+}
+
+/// Test-only pause right before the child is spawned, keyed by the
+/// launcher's program path (unique per test), so a test can observe the
+/// bridge while a launch is pending and then let the real spawn proceed.
+#[cfg(test)]
+pub(crate) mod spawn_gate {
+    use std::collections::HashMap;
+    use std::path::{Path, PathBuf};
+    use std::sync::{Arc, Mutex, PoisonError};
+
+    use tokio::sync::{watch, Notify};
+
+    use super::HarnessRun;
+    use crate::shell::ShellLauncher;
+
+    type Gates = HashMap<PathBuf, Arc<SpawnGate>>;
+
+    static GATES: Mutex<Option<Gates>> = Mutex::new(None);
+
+    pub(crate) struct SpawnGate {
+        reached: Notify,
+        released: watch::Sender<bool>,
+    }
+
+    impl SpawnGate {
+        /// Pause every run launched through `ShellLauncher::Direct { program }`.
+        pub(crate) fn install(program: &Path) -> Arc<Self> {
+            let (released, _) = watch::channel(false);
+            let gate = Arc::new(Self {
+                reached: Notify::new(),
+                released,
+            });
+            GATES
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get_or_insert_with(HashMap::new)
+                .insert(program.to_path_buf(), Arc::clone(&gate));
+            gate
+        }
+
+        /// Resolves once a run is paused right before its spawn.
+        pub(crate) async fn reached(&self) {
+            self.reached.notified().await;
+        }
+
+        /// Let the paused run (and any later one) spawn for real.
+        pub(crate) fn release(&self) {
+            self.released.send_replace(true);
+        }
+    }
+
+    pub(super) async fn pause_before_spawn(run: &HarnessRun) {
+        let ShellLauncher::Direct { program, .. } = &run.launcher else {
+            return;
+        };
+        let gate = GATES
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .and_then(|gates| gates.get(program).cloned());
+        let Some(gate) = gate else {
+            return;
+        };
+        let mut released = gate.released.subscribe();
+        gate.reached.notify_one();
+        while !*released.borrow_and_update() {
+            if released.changed().await.is_err() {
+                return;
+            }
+        }
+    }
 }
 
 fn finish(run: &HarnessRun, outcome: Outcome, stderr: &str) {

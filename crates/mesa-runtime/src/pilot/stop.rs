@@ -11,13 +11,21 @@
 //! * **Low-level recovery** ([`PilotService::stop_active`]): the priority
 //!   `return_to_mesa` path cancels whichever call holds the serialized shell
 //!   slot so a stuck shell can be recycled. It never marks a request stopped.
+//!   An agent `return_to_mesa` that is itself waiting for the slot is excluded
+//!   (`stop_active_except`): it keeps its own cancellation state, so only a
+//!   real Stop or request cancellation can end it.
 //!
 //! Ownership is reliable only where the caller knows its request. API tool-loop
 //! calls carry a [`PilotOwner`] (message id + generation id + the generation's
 //! own token). The loopback CLI bridge is shared by every connection and has no
 //! owner, so a user Stop latches it: every connection that existed at that
 //! point is dead forever and new connections stay blocked until an explicit
-//! user-authorized run re-arms the bridge ([`PilotService::arm_bridge`]).
+//! user-authorized run is confirmed started
+//! ([`PilotService::confirm_harness_started`]) or Pilot is explicitly
+//! re-enabled ([`PilotService::arm_bridge`]). Registering a run
+//! ([`PilotService::register_harness`]) only tracks its cancellation and
+//! records whether it may reopen the bridge; the child process may still fail
+//! to start, so registration alone never opens anything.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -134,6 +142,13 @@ struct HarnessEntry {
     generation_id: u64,
     token: CancellationToken,
     user_stopped: bool,
+    /// This run was explicitly requested by the user and may reopen a
+    /// stopped bridge, but only once its CLI process is confirmed started
+    /// ([`PilotService::confirm_harness_started`]). Registration alone never
+    /// opens anything, so a launch that fails before the process exists
+    /// leaves the bridge blocked. Consumed by the first start signal and
+    /// revoked by Stop or by disabling `mesa-pilot`.
+    launch_pending: bool,
 }
 
 /// Everything the Stop policy needs, behind one lock so admission and Stop
@@ -148,6 +163,26 @@ pub(super) struct StopState {
     bridge_blocked: bool,
     /// A bridge call was admitted since the last re-arm / latch.
     bridge_engaged: bool,
+    /// The epoch rotated when an eligible launch registered while the bridge
+    /// was blocked. Connections accepted during startup carry it, so a
+    /// legitimate client that connects right away survives the confirmed
+    /// start, while every socket older than the request is already dead.
+    /// Cleared (and the epoch rotated again) when no pending launch is left
+    /// and the bridge never opened, so those startup sockets die with it.
+    launch_epoch: Option<u64>,
+}
+
+impl StopState {
+    /// Rotate the epoch for sockets accepted during a launch that never
+    /// started, once no pending launch remains. The bridge stays blocked.
+    fn close_unconfirmed_launch(&mut self) {
+        if self.launch_epoch.is_some()
+            && !self.harnesses.values().any(|entry| entry.launch_pending)
+        {
+            self.launch_epoch = None;
+            self.bridge_epoch = self.bridge_epoch.wrapping_add(1);
+        }
+    }
 }
 
 impl PilotService {
@@ -251,8 +286,8 @@ impl PilotService {
         }
     }
 
-    /// Re-arm the CLI bridge after an explicit user-authorized run starts
-    /// (or Pilot is explicitly re-enabled).
+    /// Re-arm the CLI bridge when Pilot is explicitly re-enabled. A CLI run
+    /// reopens it only through [`Self::confirm_harness_started`].
     ///
     /// Every connection that existed while the bridge was blocked stays dead
     /// (a reconnect made after the Stop could still be the stopped run's
@@ -266,11 +301,14 @@ impl PilotService {
         if state.bridge_blocked && !state.harnesses.values().any(|entry| entry.user_stopped) {
             state.bridge_blocked = false;
             state.bridge_epoch = state.bridge_epoch.wrapping_add(1);
+            // The rotation above supersedes any pending launch rotation.
+            state.launch_epoch = None;
         }
     }
 
     /// Latch the CLI bridge if it was engaged (used when `mesa-pilot` is
-    /// explicitly disabled in MCP settings).
+    /// explicitly disabled in MCP settings). Disabling it also revokes every
+    /// launch permission that is still waiting for its process to start.
     pub fn latch_bridge_if_engaged(&self) {
         let mut state = self.stop_state();
         if state.bridge_engaged {
@@ -278,11 +316,27 @@ impl PilotService {
             state.bridge_epoch = state.bridge_epoch.wrapping_add(1);
             state.bridge_engaged = false;
         }
+        let mut revoked_launch = false;
+        for entry in state.harnesses.values_mut() {
+            revoked_launch |= std::mem::take(&mut entry.launch_pending);
+        }
+        if revoked_launch {
+            state.close_unconfirmed_launch();
+        }
     }
 
-    /// Register an accepted Pilot-capable CLI harness run and optionally
-    /// re-arm the loopback bridge when `allow_arm` is true and no stopped
-    /// harness remains unretired.
+    /// Register an accepted Pilot-capable CLI harness run for cancellation
+    /// tracking, and record whether it may reopen a stopped bridge.
+    ///
+    /// Registration never opens the bridge: the child process does not exist
+    /// yet, and command construction or spawn can still fail. `allow_arm` is
+    /// only permission, granted to an explicitly requested run (never a
+    /// queue drain, retry or unrelated message); it takes effect through
+    /// [`Self::confirm_harness_started`]. When that permission is pending
+    /// on a blocked bridge and no stopped harness remains unretired, the
+    /// epoch rotates once so every socket that existed before the request is
+    /// dead, and sockets accepted during startup keep working after the
+    /// confirmed start.
     pub fn register_harness(
         &self,
         tag: &str,
@@ -304,15 +358,52 @@ impl PilotService {
                 generation_id,
                 token,
                 user_stopped: false,
+                launch_pending: allow_arm,
             },
         );
         if allow_arm
             && state.bridge_blocked
+            && state.launch_epoch.is_none()
             && !state.harnesses.values().any(|entry| entry.user_stopped)
         {
-            state.bridge_blocked = false;
+            state.bridge_epoch = state.bridge_epoch.wrapping_add(1);
+            state.launch_epoch = Some(state.bridge_epoch);
+        }
+    }
+
+    /// The CLI process of harness run `tag`/`generation_id` was confirmed
+    /// started: the only thing that may reopen a stopped bridge for a run.
+    ///
+    /// Everything is validated together under the Stop lock: the run is the
+    /// registered one for this message/section id and generation, it was
+    /// explicitly requested (`launch_pending`, consumed here so a duplicate
+    /// or retried start signal cannot re-authorize), it is neither stopped
+    /// nor cancelled, and no stopped harness run is still unretired. A
+    /// stale, cancelled, superseded or late signal changes nothing. Returns
+    /// whether the bridge was reopened.
+    pub fn confirm_harness_started(&self, tag: &str, generation_id: u64) -> bool {
+        let mut state = self.stop_state();
+        let eligible = match state.harnesses.get_mut(tag) {
+            Some(entry) if entry.generation_id == generation_id && entry.launch_pending => {
+                entry.launch_pending = false;
+                !entry.user_stopped && !entry.token.is_cancelled()
+            }
+            _ => false,
+        };
+        if !eligible
+            || !state.bridge_blocked
+            || state.harnesses.values().any(|entry| entry.user_stopped)
+        {
+            return false;
+        }
+        state.bridge_blocked = false;
+        // Sockets from startup keep the launch epoch; with no launch epoch
+        // (the rotation was spent elsewhere) rotate now so nothing older acts.
+        if state.launch_epoch != Some(state.bridge_epoch) {
             state.bridge_epoch = state.bridge_epoch.wrapping_add(1);
         }
+        state.launch_epoch = None;
+        true
     }
 
     /// Retire a finished or replaced CLI harness run, returning whether the
@@ -340,6 +431,10 @@ impl PilotService {
             state.bridge_engaged = false;
             state.bridge_epoch = state.bridge_epoch.wrapping_add(1);
         }
+        // The last pending launch ended without ever starting (spawn or
+        // command failure, cancellation, replacement): the bridge stays
+        // blocked and every socket accepted during startup dies.
+        state.close_unconfirmed_launch();
         stopped
     }
 
@@ -379,6 +474,16 @@ impl PilotService {
                 entry.token.cancel();
                 owner_tags.push(tag.clone());
                 stopped = true;
+            }
+            // A Stop after the request but before its process started revokes
+            // the launch permission: the run may still start, but it can no
+            // longer reopen the bridge.
+            let mut revoked_launch = false;
+            for entry in state.harnesses.values_mut() {
+                revoked_launch |= std::mem::take(&mut entry.launch_pending);
+            }
+            if revoked_launch {
+                state.close_unconfirmed_launch();
             }
             let live_bridge = state
                 .live
@@ -457,11 +562,32 @@ impl PilotService {
     ///
     /// Returns whether anything was actually running.
     pub fn stop_active(&self) -> bool {
+        self.stop_active_except(None)
+    }
+
+    /// Low-level recovery on behalf of a waiting priority `return_to_mesa`.
+    ///
+    /// Cancels every live call except `waiter`, the call id of the agent
+    /// `return_to_mesa` that is itself waiting for the shell slot. The waiter
+    /// is not the stuck holder: cancelling it would make its next
+    /// cancellation check return `NOT_SENT` before either runner could send
+    /// the return, even though nobody pressed Stop. Its own token stays
+    /// exactly as it was, so a real user Stop (or a cancelled request) still
+    /// reaches it and prevents every later command, fallback and rotation
+    /// step. `None` is the manual Back to Mesa path and cancels everything.
+    ///
+    /// Returns whether any other call was running.
+    pub(super) fn stop_active_except(&self, waiter: Option<u64>) -> bool {
         let state = self.stop_state();
-        for call in state.live.values() {
+        let mut cancelled = false;
+        for (id, call) in &state.live {
+            if Some(*id) == waiter {
+                continue;
+            }
             call.token.cancel();
+            cancelled = true;
         }
-        !state.live.is_empty()
+        cancelled
     }
 
     /// Whether at least one tool call is running right now (internal live-call

@@ -77,6 +77,11 @@ pub enum GenEventKind {
     },
     /// A CLI session id captured from `stream-json`; persisted for `--resume`.
     CliSession(String),
+    /// The CLI child process was actually spawned (sent once per spawn
+    /// attempt, only after `spawn` succeeded). The sole signal that can
+    /// authorize a Pilot-capable CLI run to reopen a stopped loopback bridge;
+    /// a launch that fails before the process exists never sends it.
+    Started,
     /// The turn paused (runaway guard or spent auto-continue budget); it
     /// can resume from the Continue chip with a synthetic "Continue." turn.
     Capped,

@@ -48,3 +48,6 @@ pub use spec::{
 };
 pub use stream::{is_auth_error, AgyParser, ClaudeParser, DshParser, HarnessEvent, HarnessParser};
 pub use wizard::{WizardAction, WizardAdvancer, WizardStep};
+
+#[cfg(test)]
+pub(crate) use run::spawn_gate;

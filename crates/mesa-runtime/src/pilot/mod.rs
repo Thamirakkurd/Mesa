@@ -736,19 +736,24 @@ impl PilotService {
     /// Agent `return_to_mesa` tool path: carries `call`'s cancellation state
     /// through the lock wait, stuck-holder recovery wait, primary attempt,
     /// fresh fallback, and rotation restore so a Stop prevents any new action.
+    ///
+    /// The recovery step cancels the stuck shell holder but never `call`
+    /// itself: the waiting agent keeps its original cancellation state, so
+    /// only a real user Stop or request cancellation can make it give up.
     pub async fn return_to_mesa_for_call(
         self: &Arc<Self>,
         call: &PilotCall,
         timeout: Duration,
     ) -> Result<String, String> {
-        self.return_to_mesa_inner(timeout, Some(&call.token)).await
+        self.return_to_mesa_inner(timeout, Some(call)).await
     }
 
     async fn return_to_mesa_inner(
         self: &Arc<Self>,
         timeout: Duration,
-        request_cancel: Option<&CancellationToken>,
+        request: Option<&PilotCall>,
     ) -> Result<String, String> {
+        let request_cancel = request.map(|call| &call.token);
         if request_cancel.is_some_and(CancellationToken::is_cancelled) {
             return Err(rish::NOT_SENT.to_owned());
         }
@@ -756,7 +761,7 @@ impl PilotService {
             return Err("mesa-pilot return_to_mesa skipped: Shizuku is not connected".to_owned());
         }
         let command = apps::return_to_mesa_command(&self.app_id());
-        let priority = self.return_priority(&command, timeout, Instant::now(), request_cancel);
+        let priority = self.return_priority(&command, timeout, Instant::now(), request);
         let out = tokio::time::timeout(timeout, priority)
             .await
             .map_err(|_| {
@@ -786,8 +791,9 @@ impl PilotService {
         command: &str,
         timeout: Duration,
         started: Instant,
-        request_cancel: Option<&CancellationToken>,
+        request: Option<&PilotCall>,
     ) -> Result<String, String> {
+        let request_cancel = request.map(|call| &call.token);
         let budgets = return_budgets(timeout);
         let lock_res = {
             #[cfg(test)]
@@ -808,8 +814,11 @@ impl PilotService {
                     return Err(rish::NOT_SENT.to_owned());
                 }
                 // Priority: cancel the stuck holder so its runner kills
-                // and respawns the shell and releases `rish_lock`.
-                self.stop_active();
+                // and respawns the shell and releases `rish_lock`. The
+                // waiting agent call is live too but is not the holder:
+                // it keeps its own cancellation state (only a real Stop
+                // or request cancellation may end it).
+                self.stop_active_except(request.map(|call| call.id));
                 match request_cancel {
                     Some(cancel) => tokio::select! {
                         biased;

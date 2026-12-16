@@ -595,6 +595,7 @@ impl Session {
         } = ev;
         let mut cli_session = None;
         let mut tool_call_event = false;
+        let mut cli_started = false;
         let finished = match self.gens.get_mut(&message_id) {
             None => return,
             Some(gen) if gen.generation_id != generation_id => {
@@ -642,6 +643,12 @@ impl Session {
                     gen.tool_capped = true;
                     None
                 }
+                GenEventKind::Started => {
+                    // Only the live generation reaches here: a stale or
+                    // replaced one was dropped above.
+                    cli_started = true;
+                    None
+                }
                 GenEventKind::Usage {
                     input_tokens,
                     output_tokens,
@@ -683,6 +690,15 @@ impl Session {
                     });
                 }
             }
+        }
+        if cli_started {
+            // The CLI process exists: this explicitly requested, still-live,
+            // unstopped run may reopen a stopped bridge. The service
+            // re-validates id, generation, cancellation, Stop state and
+            // unretired stopped runs under its own lock.
+            self.shared
+                .pilot()
+                .confirm_harness_started(&message_id, generation_id);
         }
         if tool_call_event {
             self.sync_pilot_status().await;

@@ -703,19 +703,47 @@ text is historical.
   is cancelled by its runner with a short grace, never dropped with a child
   alive. The CLI loopback bridge has no per-request identity: each
   connection holds a lease, a Stop after bridge use latches the bridge and
-  cancels engaged CLI harness runs (`register_harness`/`release_harness`),
-  every lease minted before is dead, and blanket message-receipt re-arming
-  is removed — blank/rejected sends, queued messages, unrelated API chats,
-  failed launches, automatic retries, model continuations and reconnects
-  never re-arm it. Unowned bridge actions stay blocked until every stopped
-  harness has retired (`release_harness`) and an accepted, user-initiated
-  Pilot-capable harness run starts (or `builtin-mesa-pilot` is explicitly
-  re-enabled); `initialize` and `tools/list` stay available. Nested agent
+  cancels **every** registered CLI harness run (`register_harness` /
+  `release_harness`), so parallel CLI sessions share one limit: Stop reaches
+  even a second registered CLI chat that never used Pilot, and unrelated CLI
+  work running beside Pilot can be interrupted by it. Every lease minted
+  before the Stop is dead, and blanket message-receipt re-arming is removed.
+  **Launch authorization** is split from registration: `register_harness`
+  only tracks cancellation and records `launch_pending` (permission, granted
+  solely to an explicitly requested, user-initiated Pilot-capable run, never
+  a queue drain, retry, blank/rejected send, unrelated API chat or
+  reconnect); it never opens the bridge, because command construction or
+  `spawn` can still fail after registration. The run task sends
+  `GenEventKind::Started` only after `spawn` succeeded, and the session
+  actor passes it (stale or replaced generations are dropped at
+  `on_gen_event`) to `PilotService::confirm_harness_started`, the only
+  thing that reopens a stopped bridge for a run. Under the Stop lock it
+  validates together the message/section id, generation id, `launch_pending`
+  (spent by the first signal), cancellation, Stop state and that no stopped
+  harness is still unretired; stale, cancelled, superseded, duplicate and
+  late signals change nothing. When an eligible launch registers on a
+  blocked bridge the epoch rotates once (`launch_epoch`): sockets older than
+  the request are dead, a legitimate client that connects during startup
+  keeps its lease through the confirmed start but acts on nothing until the
+  signal, and if the launch ends unconfirmed (`release_harness`: spawn
+  failure, cancellation, replacement) the epoch rotates again and the bridge
+  stays blocked, so a fresh socket during or after the failed launch is
+  denied. A Stop after the request, or disabling `builtin-mesa-pilot`,
+  revokes pending permission; the explicit re-enable path (`arm_bridge`) is
+  unchanged and still refuses while a stopped run is unretired.
+  `initialize` and `tools/list` stay available throughout. Nested agent
   operations (`return_to_mesa_for_call`, `warm_up_for`, `capture_rotation_for`,
   `begin_capture_for`) carry the request's cancellation token across lock
   waits, fallback runners and rotation/hide steps, while the manual Back to
   Mesa button (`return_to_mesa`) stays independent and preserves stuck-shell
-  `stop_active` recovery. `PilotService::is_active` keeps its internal
+  `stop_active` recovery. The agent's own `return_to_mesa` call is a live call
+  while it waits for the shell slot, so its recovery uses
+  `stop_active_except(waiter)`: only the other live calls (the stuck holder)
+  are cancelled, and the waiting agent keeps its original cancellation state,
+  so without a user Stop the first wait expiry cancels the holder, frees the
+  slot and the agent's return is sent once, while a real Stop or request
+  cancellation during recovery still prevents the primary runner, the
+  fallback and the rotation restore. `PilotService::is_active` keeps its internal
   live-call count meaning, while `PilotService::is_stoppable` drives both
   `AppSnapshot.pilot_active` and `DaemonBody::PilotStatus` so Stop stays
   reachable from the first Pilot action across model pauses until Stop,

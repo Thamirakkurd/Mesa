@@ -1233,7 +1233,11 @@ mod tests {
         );
         assert_eq!(runner.commands.lock().unwrap().len(), 1);
 
-        // Now start an authorized CLI B run: B acts, and old/blocked-window A stays blocked.
+        // Now start an authorized CLI B run. Registration alone opens nothing:
+        // a client that connects during startup is denied until B's process
+        // is confirmed started.
+        let mut gen_rx = session.gen_rx.take().expect("generation receiver");
+        let live_before: std::collections::HashSet<String> = session.gens.keys().cloned().collect();
         session
             .on_app_command(ClientBody::SendUserMessage {
                 session_id: String::new(),
@@ -1243,9 +1247,33 @@ mod tests {
                 thinking_level: ThinkingLevel::Off,
             })
             .await;
-        let mut client_b = LoopbackClient::connect(port).await;
-        let b_res = client_b.press("MENU").await;
+        let (cli_b_msg, cli_b_gen) = session
+            .gens
+            .iter()
+            .find(|(id, g)| !live_before.contains(*id) && g.provider_id == "cli-agy")
+            .map(|(id, g)| (id.clone(), g.generation_id))
+            .expect("CLI B live gen");
+        let mut startup_b = LoopbackClient::connect(port).await;
+        assert_eq!(
+            startup_b.press("MENU").await["result"]["content"][0]["text"],
+            BRIDGE_BLOCKED,
+            "a pending launch never opens the bridge"
+        );
+        // Synchronize on the positive start signal for B's own generation.
+        pump_gen_events(&mut session, &mut gen_rx, |ev| {
+            ev.message_id == cli_b_msg
+                && ev.generation_id == cli_b_gen
+                && ev.kind == GenEventKind::Started
+        })
+        .await;
+
+        // B acts: the socket that connected during startup and a fresh one.
+        let b_res = startup_b.press("MENU").await;
         assert_eq!(b_res["result"]["isError"], false, "{b_res}");
+        let mut client_b = LoopbackClient::connect(port).await;
+        let b_fresh = client_b.press("HOME").await;
+        assert_eq!(b_fresh["result"]["isError"], false, "{b_fresh}");
+        // Old/blocked-window sockets stay blocked.
         assert_eq!(
             client_a.press("HOME").await["result"]["content"][0]["text"],
             BRIDGE_BLOCKED
@@ -1263,12 +1291,341 @@ mod tests {
             vec![
                 press_key_repeat_command("BACK", 1, None).unwrap(),
                 press_key_repeat_command("MENU", 1, None).unwrap(),
+                press_key_repeat_command("HOME", 1, None).unwrap(),
             ]
         );
 
         session.finalize_all_generations_cancelled().await;
         let _ = writer_tx.send(WriterCmd::Shutdown);
         let _ = writer_handle.join();
+    }
+
+    /// Feed generation events to the session, in order, until `done` accepts
+    /// one (that event is fed too). Every wait is bounded.
+    async fn pump_gen_events(
+        session: &mut Session,
+        gen_rx: &mut mpsc::UnboundedReceiver<GenEvent>,
+        mut done: impl FnMut(&GenEvent) -> bool,
+    ) {
+        loop {
+            let ev = tokio::time::timeout(std::time::Duration::from_secs(10), gen_rx.recv())
+                .await
+                .expect("a generation event arrives in time")
+                .expect("the generation channel is open");
+            let last = done(&ev);
+            session.on_gen_event(ev).await;
+            if last {
+                return;
+            }
+        }
+    }
+
+    /// Feed events until `matches` accepts one, and return that event
+    /// **unfed**, so a test decides what happens before the session sees it.
+    async fn next_gen_event(
+        session: &mut Session,
+        gen_rx: &mut mpsc::UnboundedReceiver<GenEvent>,
+        matches: impl Fn(&GenEvent) -> bool,
+    ) -> GenEvent {
+        loop {
+            let ev = tokio::time::timeout(std::time::Duration::from_secs(10), gen_rx.recv())
+                .await
+                .expect("a generation event arrives in time")
+                .expect("the generation channel is open");
+            if matches(&ev) {
+                return ev;
+            }
+            session.on_gen_event(ev).await;
+        }
+    }
+
+    /// A real session with a ready `agy` harness, the loopback bridge and a
+    /// recording runner. CLI children are `sleep` processes.
+    struct CliRig {
+        session: Session,
+        pilot: Arc<crate::pilot::PilotService>,
+        runner: Arc<SessionRunner>,
+        port: u16,
+        gen_rx: mpsc::UnboundedReceiver<GenEvent>,
+        dir: tempfile::TempDir,
+        _outbound: mpsc::Receiver<Vec<u8>>,
+        shutdown: Option<Box<dyn FnOnce()>>,
+    }
+
+    impl CliRig {
+        async fn new() -> Self {
+            use mesa_core::SqliteStore;
+            use mesa_proto::HarnessState;
+
+            use crate::pilot::bridge::start_pilot_bridge;
+            use crate::pilot::rish::DEFAULT_APP_ID;
+            use crate::pilot::PilotService;
+            use crate::shell::ShellLauncher;
+            use crate::writer::{spawn_writer, WriterCmd};
+
+            let dir = tempfile::tempdir().expect("tempdir");
+            let db_path = dir.path().join("mesa.db");
+            let store = SqliteStore::open(&db_path).expect("sqlite open");
+            let (writer_tx, writer_handle) = spawn_writer(store, db_path).expect("spawn writer");
+            let runner = Arc::new(SessionRunner {
+                commands: std::sync::Mutex::new(Vec::new()),
+            });
+            let pilot = Arc::new(PilotService::with_runner(
+                dir.path(),
+                DEFAULT_APP_ID,
+                runner.clone(),
+            ));
+            let shared = Arc::new(Shared::with_pilot(
+                Arc::new(RecordingTransport::new()),
+                dir.path().to_path_buf(),
+                Arc::clone(&pilot),
+            ));
+            shared.set_launcher(ShellLauncher::Direct {
+                program: std::path::PathBuf::from("/bin/sh"),
+                args: vec!["-c".to_owned(), "sleep 30".to_owned()],
+            });
+            let (outbound_tx, outbound) = mpsc::channel(4096);
+            let mut session = Session::new(shared, writer_tx.clone(), outbound_tx);
+            session.harnesses[0].installed = true;
+            session.harnesses[0].state = HarnessState::Ready;
+            session
+                .on_app_command(ClientBody::ToggleMcpServer {
+                    id: "builtin-mesa-pilot".to_owned(),
+                    enabled: true,
+                })
+                .await;
+            let port = start_pilot_bridge(Arc::clone(&pilot))
+                .await
+                .expect("bridge port");
+            let gen_rx = session.gen_rx.take().expect("generation receiver");
+            let shutdown: Box<dyn FnOnce()> = Box::new(move || {
+                let _ = writer_tx.send(WriterCmd::Shutdown);
+                let _ = writer_handle.join();
+            });
+            Self {
+                session,
+                pilot,
+                runner,
+                port,
+                gen_rx,
+                dir,
+                _outbound: outbound,
+                shutdown: Some(shutdown),
+            }
+        }
+
+        /// Send one explicit CLI request through the real command handler and
+        /// return the new live run's `(message id, generation id, session id)`.
+        async fn start_cli(&mut self, text: &str) -> (String, u64, String) {
+            let before: std::collections::HashSet<String> =
+                self.session.gens.keys().cloned().collect();
+            self.session
+                .on_app_command(ClientBody::SendUserMessage {
+                    session_id: String::new(),
+                    text: text.to_owned(),
+                    provider_id: "cli-agy".to_owned(),
+                    model_id: "default".to_owned(),
+                    thinking_level: mesa_proto::ThinkingLevel::Off,
+                })
+                .await;
+            self.session
+                .gens
+                .iter()
+                .find(|(id, gen)| !before.contains(*id) && gen.provider_id == "cli-agy")
+                .map(|(id, gen)| (id.clone(), gen.generation_id, gen.session_id.clone()))
+                .expect("the CLI run is live")
+        }
+
+        /// Run CLI A, act once through its socket, Stop, and retire A. The
+        /// bridge ends blocked with no unretired stopped run; A's old socket
+        /// is returned (and stays blocked).
+        async fn stop_and_retire_cli_a(&mut self) -> LoopbackClient {
+            use crate::pilot::stop::BRIDGE_BLOCKED;
+
+            let (a_id, a_gen, _) = self.start_cli("Start CLI A").await;
+            pump_gen_events(&mut self.session, &mut self.gen_rx, |ev| {
+                ev.message_id == a_id
+                    && ev.generation_id == a_gen
+                    && ev.kind == GenEventKind::Started
+            })
+            .await;
+            let mut client_a = LoopbackClient::connect(self.port).await;
+            let first = client_a.press("BACK").await;
+            assert_eq!(first["result"]["isError"], false, "{first}");
+            self.session.on_app_command(ClientBody::StopPilot).await;
+            assert!(self.session.gens[&a_id].token.is_cancelled());
+            self.session
+                .finalize_gen(&a_id, MessageStatus::Cancelled, None)
+                .await;
+            let blocked = client_a.press("HOME").await;
+            assert_eq!(blocked["result"]["content"][0]["text"], BRIDGE_BLOCKED);
+            client_a
+        }
+
+        fn commands(&self) -> Vec<String> {
+            self.runner.commands.lock().unwrap().clone()
+        }
+
+        async fn finish(mut self) {
+            self.session.finalize_all_generations_cancelled().await;
+            if let Some(shutdown) = self.shutdown.take() {
+                shutdown();
+            }
+        }
+    }
+
+    async fn assert_loopback_blocked(client: &mut LoopbackClient) {
+        let blocked = client.press("HOME").await;
+        assert_eq!(blocked["result"]["isError"], true, "{blocked}");
+        assert_eq!(
+            blocked["result"]["content"][0]["text"],
+            crate::pilot::stop::BRIDGE_BLOCKED
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn cli_that_fails_to_spawn_keeps_the_bridge_blocked_through_pause_and_cleanup() {
+        use crate::harness::spawn_gate::SpawnGate;
+        use crate::pilot::input::press_key_repeat_command;
+        use crate::shell::ShellLauncher;
+
+        let mut rig = CliRig::new().await;
+        let mut client_a = rig.stop_and_retire_cli_a().await;
+        assert_eq!(
+            rig.commands(),
+            vec![press_key_repeat_command("BACK", 1, None).unwrap()]
+        );
+
+        // B passes the install and launcher checks, then its executable turns
+        // out to be missing at the real spawn. The launch pauses just before.
+        let missing = rig.dir.path().join("missing-cli-shell");
+        let gate = SpawnGate::install(&missing);
+        rig.session.shared.set_launcher(ShellLauncher::Direct {
+            program: missing,
+            args: Vec::new(),
+        });
+        let (b_id, b_gen, _) = rig.start_cli("Explicit CLI B").await;
+        tokio::time::timeout(std::time::Duration::from_secs(5), gate.reached())
+            .await
+            .expect("B reached the pause right before its spawn");
+
+        // A fresh connection during the pause is denied; init and listing work.
+        let mut during = LoopbackClient::connect(rig.port).await;
+        assert_loopback_blocked(&mut during).await;
+        let listed = during.rpc("tools/list", serde_json::json!({})).await;
+        assert!(!listed["result"]["tools"].as_array().unwrap().is_empty());
+
+        // Release the real spawn: it fails, and the session cleans B up.
+        gate.release();
+        let mut saw_started = false;
+        let mut failure = None;
+        pump_gen_events(&mut rig.session, &mut rig.gen_rx, |ev| {
+            if ev.message_id != b_id || ev.generation_id != b_gen {
+                return false;
+            }
+            match &ev.kind {
+                GenEventKind::Started => {
+                    saw_started = true;
+                    false
+                }
+                GenEventKind::Finished { status, error_text } => {
+                    failure = Some((*status, error_text.clone()));
+                    true
+                }
+                _ => false,
+            }
+        })
+        .await;
+        assert!(!saw_started, "a failed spawn never reports a start");
+        let (status, error_text) = failure.expect("B finished");
+        assert_eq!(status, MessageStatus::Error);
+        assert!(
+            error_text.unwrap_or_default().contains("CLI start failed"),
+            "the real spawn failure is reported"
+        );
+        assert!(!rig.session.gens.contains_key(&b_id), "B was finalized");
+
+        // After cleanup another fresh connection is still denied, and so are
+        // the earlier ones. No new runner command ever ran.
+        let mut after = LoopbackClient::connect(rig.port).await;
+        assert_loopback_blocked(&mut after).await;
+        assert_loopback_blocked(&mut during).await;
+        assert_loopback_blocked(&mut client_a).await;
+        assert!(!rig.pilot.is_stoppable());
+        assert_eq!(
+            rig.commands(),
+            vec![press_key_repeat_command("BACK", 1, None).unwrap()]
+        );
+        rig.finish().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn stale_cancelled_or_replaced_cli_start_signals_cannot_reopen_but_a_live_start_does() {
+        use crate::pilot::input::press_key_repeat_command;
+
+        let mut rig = CliRig::new().await;
+        let mut client_a = rig.stop_and_retire_cli_a().await;
+
+        // C: explicit and eligible, but cancelled before its start signal
+        // reaches the session.
+        let (c_id, c_gen, c_session) = rig.start_cli("Cancelled before start").await;
+        let started_c = next_gen_event(&mut rig.session, &mut rig.gen_rx, |ev| {
+            ev.message_id == c_id && ev.generation_id == c_gen && ev.kind == GenEventKind::Started
+        })
+        .await;
+        rig.session.on_cancel_generation(&c_session);
+        rig.session.on_gen_event(started_c).await;
+        let mut probe_c = LoopbackClient::connect(rig.port).await;
+        assert_loopback_blocked(&mut probe_c).await;
+        rig.session
+            .finalize_gen(&c_id, MessageStatus::Cancelled, None)
+            .await;
+
+        // D: replaced by a newer generation before its start signal arrives.
+        let (d_id, d_gen, d_session) = rig.start_cli("Replaced before start").await;
+        let started_d = next_gen_event(&mut rig.session, &mut rig.gen_rx, |ev| {
+            ev.message_id == d_id && ev.generation_id == d_gen && ev.kind == GenEventKind::Started
+        })
+        .await;
+        let replacement = rig
+            .session
+            .insert_live_gen(&d_id, &d_session, "cli-agy", "default");
+        assert_ne!(replacement.generation_id, d_gen);
+        rig.session.on_gen_event(started_d).await;
+        let mut probe_d = LoopbackClient::connect(rig.port).await;
+        assert_loopback_blocked(&mut probe_d).await;
+        rig.session
+            .finalize_gen(&d_id, MessageStatus::Cancelled, None)
+            .await;
+
+        // E: an eligible new CLI. A socket that connects during startup is
+        // denied until the positive start signal, then one fresh action works.
+        let (e_id, e_gen, _) = rig.start_cli("Eligible CLI E").await;
+        let mut startup_e = LoopbackClient::connect(rig.port).await;
+        assert_loopback_blocked(&mut startup_e).await;
+        pump_gen_events(&mut rig.session, &mut rig.gen_rx, |ev| {
+            ev.message_id == e_id && ev.generation_id == e_gen && ev.kind == GenEventKind::Started
+        })
+        .await;
+        let acted = startup_e.press("MENU").await;
+        assert_eq!(acted["result"]["isError"], false, "{acted}");
+        let mut fresh_e = LoopbackClient::connect(rig.port).await;
+        let fresh = fresh_e.press("HOME").await;
+        assert_eq!(fresh["result"]["isError"], false, "{fresh}");
+
+        // Every earlier socket stays blocked.
+        assert_loopback_blocked(&mut client_a).await;
+        assert_loopback_blocked(&mut probe_c).await;
+        assert_loopback_blocked(&mut probe_d).await;
+        assert_eq!(
+            rig.commands(),
+            vec![
+                press_key_repeat_command("BACK", 1, None).unwrap(),
+                press_key_repeat_command("MENU", 1, None).unwrap(),
+                press_key_repeat_command("HOME", 1, None).unwrap(),
+            ]
+        );
+        rig.finish().await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
