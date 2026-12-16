@@ -1864,11 +1864,9 @@ async fn launch_tokens_belong_to_one_attempt_and_never_open_the_bridge_by_themse
     let mut startup = BridgeClient::connect(port).await;
     assert_blocked(&mut startup).await;
     assert!(service.acknowledge_launch(&second_token));
-    assert!(
-        tokio::time::timeout(WAIT, second.acknowledged())
-            .await
-            .expect("the acknowledgement arrives")
-    );
+    assert!(tokio::time::timeout(WAIT, second.acknowledged())
+        .await
+        .expect("the acknowledgement arrives"));
     assert!(!service.acknowledge_launch(&second_token), "spent");
     assert_blocked(&mut startup).await;
     assert!(service.confirm_harness_started("cli-b", 3));
@@ -1896,7 +1894,9 @@ async fn launch_tokens_die_with_the_attempt_cancellation_replacement_stop_and_di
     // Cancellation of the run.
     let cancelled = CancellationToken::new();
     service.register_harness("cli-cancel", 3, cancelled.clone(), true);
-    let proof = service.begin_launch_attempt("cli-cancel", 3).expect("token");
+    let proof = service
+        .begin_launch_attempt("cli-cancel", 3)
+        .expect("token");
     cancelled.cancel();
     assert!(!service.acknowledge_launch(proof.nonce()));
     service.release_harness("cli-cancel", 3);
@@ -1939,7 +1939,9 @@ async fn a_failed_attempt_kills_its_startup_sockets_but_a_confirmed_one_keeps_th
     // retry gets a clean window of its own.
     service.end_launch_attempt("cli-b", 2, first.nonce());
     assert!(!service.acknowledge_launch(first.nonce()));
-    let second = service.begin_launch_attempt("cli-b", 2).expect("retry token");
+    let second = service
+        .begin_launch_attempt("cli-b", 2)
+        .expect("retry token");
     let mut attempt_two = BridgeClient::connect(port).await;
     assert_blocked(&mut attempt_one).await;
     assert_blocked(&mut attempt_two).await;

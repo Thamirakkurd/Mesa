@@ -1887,7 +1887,9 @@ mod tests {
         let script = guest_start_script(exec_script(HarnessId::Agy), Some(token));
         let resolve = script.find("command -v \"$1\"").expect("resolution check");
         let export = script
-            .find(&format!("{LAUNCH_TOKEN_ENV}='{token}'; export {LAUNCH_TOKEN_ENV};"))
+            .find(&format!(
+                "{LAUNCH_TOKEN_ENV}='{token}'; export {LAUNCH_TOKEN_ENV};"
+            ))
             .expect("token export");
         let exec = script.rfind("exec \"$@\"").expect("exec");
         assert!(resolve < export && export < exec, "{script}");
@@ -1902,11 +1904,21 @@ mod tests {
             unproven_start: true,
             ..Outcome::default()
         };
-        let text = failure_text(HarnessId::Agy, &launch_failure, "sh: 1: exec: agy: not found");
-        assert!(text.contains("agy did not start inside the guest"), "{text}");
+        let text = failure_text(
+            HarnessId::Agy,
+            &launch_failure,
+            "sh: 1: exec: agy: not found",
+        );
+        assert!(
+            text.contains("agy did not start inside the guest"),
+            "{text}"
+        );
         assert!(text.contains("exit code 127"), "{text}");
         assert!(text.contains("Reinstall or update"), "{text}");
-        assert!(text.contains("agy: not found"), "the shell's own error is kept: {text}");
+        assert!(
+            text.contains("agy: not found"),
+            "the shell's own error is kept: {text}"
+        );
         // 126 (cannot execute) reads the same way.
         let cannot_execute = Outcome {
             exit: Some("exit code 126".to_owned()),
