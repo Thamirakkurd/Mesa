@@ -217,6 +217,7 @@ impl Session {
             source_label: format!("{} · {model_label}", harness_source_prefix(harness)),
             plan_mode,
             effort: harness_effort(harness, thinking),
+            pilot: pilot_capable.then(|| self.shared.pilot()),
         };
         tokio::spawn(harness::run(run));
     }

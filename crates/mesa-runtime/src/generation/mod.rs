@@ -77,14 +77,24 @@ pub enum GenEventKind {
     },
     /// A CLI session id captured from `stream-json`; persisted for `--resume`.
     CliSession(String),
-    /// The CLI itself is running (sent once per spawn attempt, bound to the
-    /// run's message/section id and generation id). The sole signal that can
-    /// authorize a Pilot-capable CLI run to reopen a stopped loopback bridge.
+    /// The CLI itself is running (sent at most once per spawn attempt, bound
+    /// to the run's message/section id and generation id). The sole signal
+    /// that can authorize a Pilot-capable CLI run to reopen a stopped
+    /// loopback bridge.
+    ///
     /// A direct launch sends it once `spawn` succeeded, because the spawned
     /// program is the CLI. A guest (PRoot) launch spawns only the outer
-    /// launcher, so it sends it when the guest script's one-shot line proves
-    /// the CLI resolved and is being `exec`ed; a launcher that spawns but
-    /// whose guest program fails to run never sends it.
+    /// launcher, which says nothing about the CLI (it may be missing, or fail
+    /// to execute after being found), so it sends `Started` only on evidence
+    /// the running CLI itself produced: its own structured initialization
+    /// record on stdout (Claude Code, `agy`), or the acknowledgement of the
+    /// MCP child it started presenting this attempt's launch token over the
+    /// bridge (every CLI, including plain-text `dsh`). Command lookup, a
+    /// marker printed before `exec`, elapsed time, arbitrary output and the
+    /// absence of errors are never evidence; a guest program that fails to
+    /// run, or that runs without producing any, never sends it. The token and
+    /// the signal belong to one attempt: Stop, disabling `mesa-pilot`,
+    /// cancellation, replacement, failure and retry invalidate them.
     Started,
     /// The turn paused (runaway guard or spent auto-continue budget); it
     /// can resume from the Continue chip with a synthetic "Continue." turn.

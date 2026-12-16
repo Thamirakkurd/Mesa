@@ -889,6 +889,7 @@ async fn api_and_cli_tasks_stamp_their_bound_generation_id_on_every_event() {
             source_label: "Claude · opus".to_owned(),
             plan_mode: false,
             effort: None,
+            pilot: None,
         };
         let handle = tokio::spawn(run_harness(run));
         let req = tokio::time::timeout(std::time::Duration::from_secs(10), prx.recv())
@@ -1014,6 +1015,33 @@ async fn orchestrator_cli_that_fails_to_spawn_keeps_the_stopped_bridge_blocked()
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn orchestrator_cli_whose_guest_program_fails_keeps_the_stopped_bridge_blocked() {
+    use crate::harness::fake_guest::GuestCli;
+
+    // The outer launcher spawns, but the guest has no `agy` to find.
+    guest_stage_that_never_starts_keeps_the_stopped_bridge_blocked(
+        GuestCli::Missing,
+        "command not found",
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn orchestrator_cli_that_resolves_but_cannot_execute_keeps_the_stopped_bridge_blocked() {
+    use crate::harness::fake_guest::GuestCli;
+
+    // Lookup succeeds (an executable `agy` is on the guest PATH) but its
+    // interpreter line names a missing file, so executing it fails.
+    guest_stage_that_never_starts_keeps_the_stopped_bridge_blocked(
+        GuestCli::BadInterpreter,
+        "did not start inside the guest",
+    )
+    .await;
+}
+
+async fn guest_stage_that_never_starts_keeps_the_stopped_bridge_blocked(
+    cli: crate::harness::fake_guest::GuestCli,
+    expected_error: &str,
+) {
     use crate::harness::fake_guest::FakeGuest;
     use crate::pilot::stop::BRIDGE_BLOCKED;
     use crate::pilot::CallScope;
@@ -1022,8 +1050,7 @@ async fn orchestrator_cli_whose_guest_program_fails_keeps_the_stopped_bridge_blo
     let pilot = rig.session.shared.pilot();
     stop_and_retire_a_cli_run(&pilot);
     let (run_id, _review_id) = rig.seed_sequential(&settings(false, false));
-    // The outer launcher spawns, but the guest has no `agy` to execute.
-    let guest = FakeGuest::new(rig._dir.path(), false);
+    let guest = FakeGuest::new(rig._dir.path(), cli);
     let (job, context) = rig.cli_stage(&run_id, guest.launcher.clone());
     let section_id = job.row.id.clone();
     let mut gen_rx = rig.session.gen_rx.take().expect("generation receiver");
@@ -1073,8 +1100,8 @@ async fn orchestrator_cli_whose_guest_program_fails_keeps_the_stopped_bridge_blo
                 error_text
                     .as_deref()
                     .unwrap_or_default()
-                    .contains("command not found"),
-                "the launch error is visible"
+                    .contains(expected_error),
+                "the launch error is visible: {error_text:?}"
             );
         }
         other => panic!("unexpected event {other:?}"),
