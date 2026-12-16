@@ -240,7 +240,10 @@ enum Unit {
 /// everything from the last user turn on.
 fn units(turns: &[ChatTurn], recent_turns: usize) -> Vec<Unit> {
     let mut cutoff = turns.len().saturating_sub(recent_turns);
-    if let Some(last_user) = turns.iter().rposition(|turn| turn.role == MessageRole::User) {
+    if let Some(last_user) = turns
+        .iter()
+        .rposition(|turn| turn.role == MessageRole::User)
+    {
         cutoff = cutoff.min(last_user);
     }
     let mut units = Vec::with_capacity(turns.len());
@@ -354,7 +357,11 @@ fn candidates(turns: &[ChatTurn], dropped: &HashSet<usize>) -> Vec<Candidate> {
             MessageRole::Assistant => Source::Assistant,
             MessageRole::System => Source::System,
         };
-        let source = if is_recap(turn) { Source::Recap } else { source };
+        let source = if is_recap(turn) {
+            Source::Recap
+        } else {
+            source
+        };
         if !turn.content.trim().is_empty() {
             out.push(Candidate {
                 source,
@@ -518,7 +525,9 @@ fn build_recap(candidates: &[Candidate], older_rows: usize, detail: usize) -> Op
         }
     }
     if omitted > 0 {
-        out.push_str(&format!("- {omitted} further message(s) omitted, low detail\n"));
+        out.push_str(&format!(
+            "- {omitted} further message(s) omitted, low detail\n"
+        ));
     }
     Some(out)
 }
@@ -642,7 +651,10 @@ mod tests {
                     &format!("Correction {index}: keep the tabs, see src/lexer.rs {filler}"),
                 ));
             }
-            turns.push(turn(MessageRole::Assistant, &format!("Done step {index} {filler}")));
+            turns.push(turn(
+                MessageRole::Assistant,
+                &format!("Done step {index} {filler}"),
+            ));
         }
         turns.push(turn(MessageRole::User, "Now do the final thing"));
         turns
@@ -809,8 +821,10 @@ mod tests {
         let recap = recaps(&turns)[0].content.clone();
         assert!(recap.contains("Correction 29"));
         assert!(!recap.contains("Correction 0 "));
-        assert!(recap.contains("latest user note: Final: only the lexer")
-            || turns.last().unwrap().content == "Final: only the lexer");
+        assert!(
+            recap.contains("latest user note: Final: only the lexer")
+                || turns.last().unwrap().content == "Final: only the lexer"
+        );
         // Newer corrections survive a tight budget better than older ones.
         assert!(recap.lines().count() <= 12);
     }
@@ -831,12 +845,17 @@ mod tests {
             assert!(turn.content.is_char_boundary(turn.content.len()));
             assert!(!turn.content.contains('\u{FFFD}'));
         }
-        assert!(recaps(&turns)[0].content.contains("هدف") || recaps(&turns)[0].content.contains('…'));
+        assert!(
+            recaps(&turns)[0].content.contains("هدف") || recaps(&turns)[0].content.contains('…')
+        );
     }
 
     #[test]
     fn large_old_write_arguments_are_summarized_not_replayed() {
-        let payload = format!("{{\"path\":\"src/big.rs\",\"content\":\"{}\"}}", "q".repeat(40_000));
+        let payload = format!(
+            "{{\"path\":\"src/big.rs\",\"content\":\"{}\"}}",
+            "q".repeat(40_000)
+        );
         let mut turns = vec![turn(MessageRole::User, "Write the file")];
         turns.push(ChatTurn {
             tool_calls: vec![ParsedToolCall {
@@ -858,8 +877,14 @@ mod tests {
             ..ChatTurn::new(MessageRole::User, "")
         });
         for index in 0..20 {
-            turns.push(turn(MessageRole::Assistant, &format!("step {index} {}", "s".repeat(300))));
-            turns.push(turn(MessageRole::User, &format!("next {index} {}", "u".repeat(300))));
+            turns.push(turn(
+                MessageRole::Assistant,
+                &format!("step {index} {}", "s".repeat(300)),
+            ));
+            turns.push(turn(
+                MessageRole::User,
+                &format!("next {index} {}", "u".repeat(300)),
+            ));
         }
         turns.push(turn(MessageRole::User, "continue"));
         compact(&mut turns, 2, 0, &budget(2_000, 1_000));
@@ -903,8 +928,14 @@ mod tests {
             });
         }
         for index in 0..30 {
-            turns.push(turn(MessageRole::User, &format!("more {index} {}", "m".repeat(300))));
-            turns.push(turn(MessageRole::Assistant, &format!("ok {index} {}", "o".repeat(300))));
+            turns.push(turn(
+                MessageRole::User,
+                &format!("more {index} {}", "m".repeat(300)),
+            ));
+            turns.push(turn(
+                MessageRole::Assistant,
+                &format!("ok {index} {}", "o".repeat(300)),
+            ));
         }
         turns.push(turn(MessageRole::User, "continue"));
         compact(&mut turns, 2, 0, &budget(2_000, 1_000));
@@ -949,12 +980,13 @@ mod tests {
         let plain = CompactBudget::default();
         let turns = long_history(1, 10);
         assert!(estimate_request(&turns, &budget) > estimate_request(&turns, &plain));
-        assert_eq!(budget.tool_tokens(), super::estimate_value(
-            &crate::provider::tools::tool_schemas(
+        assert_eq!(
+            budget.tool_tokens(),
+            super::estimate_value(&crate::provider::tools::tool_schemas(
                 budget.tool_set.as_ref().unwrap(),
                 budget.dialect
-            )
-        ));
+            ))
+        );
     }
 
     #[test]
@@ -972,8 +1004,10 @@ mod tests {
         // Lower the budget again: the second pass replaces the first recap.
         let outcome = compact(&mut turns, 4, 0, &budget(400, 200));
         assert_eq!(recaps(&turns).len(), 1);
-        assert!(!recaps(&turns)[0].content.contains("[Mesa recap] Earlier")
-            || recaps(&turns)[0].content.matches(RECAP_PREFIX).count() == 1);
+        assert!(
+            !recaps(&turns)[0].content.contains("[Mesa recap] Earlier")
+                || recaps(&turns)[0].content.matches(RECAP_PREFIX).count() == 1
+        );
         assert!(outcome.compacted || outcome.stopped_at_protected);
     }
 

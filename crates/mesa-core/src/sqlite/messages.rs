@@ -12,9 +12,9 @@ use crate::error::StoreError;
 
 use super::schema::{
     FINALIZE_MESSAGE, INSERT_MESSAGE, MARK_STREAMING_INTERRUPTED, SELECT_ALL_MESSAGES,
-    SELECT_LATEST_MESSAGES, SELECT_MESSAGES_BEFORE, SELECT_MESSAGE_ANCHOR,
-    SELECT_OLDER_FIRST_USER, SELECT_OLDER_RECENT_USERS, SELECT_OLDER_ROW_COUNT,
-    TOUCH_SESSION_FOR_MESSAGE, TOUCH_SESSION_UPDATED, UPDATE_MESSAGE_PROGRESS,
+    SELECT_LATEST_MESSAGES, SELECT_MESSAGES_BEFORE, SELECT_MESSAGE_ANCHOR, SELECT_OLDER_FIRST_USER,
+    SELECT_OLDER_RECENT_USERS, SELECT_OLDER_ROW_COUNT, TOUCH_SESSION_FOR_MESSAGE,
+    TOUCH_SESSION_UPDATED, UPDATE_MESSAGE_PROGRESS,
 };
 use super::SqliteStore;
 
@@ -287,11 +287,8 @@ impl SqliteStore {
                 message_row,
             )?
             .collect::<Result<Vec<_>, _>>()?;
-        let (mut rows, has_more) = {
-            let has_more = rows.len() > limit;
-            rows.truncate(limit);
-            (rows, has_more)
-        };
+        let has_more = rows.len() > limit;
+        rows.truncate(limit);
         let messages = rows
             .into_iter()
             .rev()
@@ -340,12 +337,7 @@ impl SqliteStore {
             )
             .optional()?;
         if let Some(text) = first {
-            push_excerpt(
-                &mut first_user,
-                &text,
-                limits.per_field_bytes,
-                &mut budget,
-            );
+            push_excerpt(&mut first_user, &text, limits.per_field_bytes, &mut budget);
         }
         // Newest first from SQL, so cutting mid-list keeps the newest.
         let mut stmt = self.conn.prepare(SELECT_OLDER_RECENT_USERS)?;

@@ -778,11 +778,7 @@ mod tests {
 
     /// The pre-change digest, verbatim: rescans the whole history for every
     /// stale turn. Kept here only as the oracle for the equivalence tests.
-    fn apply_tool_digest_reference(
-        turns: &mut [ChatTurn],
-        keep: usize,
-        visits: &mut usize,
-    ) {
+    fn apply_tool_digest_reference(turns: &mut [ChatTurn], keep: usize, visits: &mut usize) {
         let tool_turns: Vec<usize> = turns
             .iter()
             .enumerate()
@@ -807,12 +803,15 @@ mod tests {
                 if is_digest_line(&result.content, &result.name) {
                     continue;
                 }
-                let call = calls.get(&result.id).cloned().unwrap_or_else(|| ParsedToolCall {
-                    id: result.id.clone(),
-                    name: result.name.clone(),
-                    arguments: serde_json::Value::Null,
-                    thought_signature: None,
-                });
+                let call = calls
+                    .get(&result.id)
+                    .cloned()
+                    .unwrap_or_else(|| ParsedToolCall {
+                        id: result.id.clone(),
+                        name: result.name.clone(),
+                        arguments: serde_json::Value::Null,
+                        thought_signature: None,
+                    });
                 result.content = digest(&call, result);
             }
         }
@@ -837,7 +836,12 @@ mod tests {
             };
             assistant.tool_calls = vec![ParsedToolCall {
                 id: id.clone(),
-                name: if index % 2 == 0 { "read_file" } else { "run_command" }.to_owned(),
+                name: if index % 2 == 0 {
+                    "read_file"
+                } else {
+                    "run_command"
+                }
+                .to_owned(),
                 arguments: json!({ "path": format!("f{index}.txt"), "cmd": format!("ls {index}") }),
                 thought_signature: None,
             }];
@@ -891,7 +895,10 @@ mod tests {
         // Count the turns the new pass touches: with many stale turns it
         // must stay proportional to the history, not quadratic.
         let turns = digest_fixture(500);
-        let tool_turns = turns.iter().filter(|turn| !turn.tool_results.is_empty()).count();
+        let tool_turns = turns
+            .iter()
+            .filter(|turn| !turn.tool_results.is_empty())
+            .count();
         let mut copied = turns.clone();
         let mut visited = 0usize;
         // Mirror the new scan: each turn is visited once across all stale

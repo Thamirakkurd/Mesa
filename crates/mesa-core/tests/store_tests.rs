@@ -892,7 +892,10 @@ fn seven_trace_batches_replay_after_reload() {
     // The flat UI projection, stored reasoning and exports stay unchanged.
     assert_eq!(replay.message.thinking, "outer reasoning");
     assert_eq!(replay.message.tool_trace.len(), 7);
-    assert_eq!(page_flat(&store), store.latest_messages("ses-v5", 10).unwrap());
+    assert_eq!(
+        page_flat(&store),
+        store.latest_messages("ses-v5", 10).unwrap()
+    );
     let exported = store.export_data("ses-v5").unwrap().unwrap();
     assert_eq!(exported.messages[0].tool_trace.len(), 7);
     assert!(!format!("{exported:?}").contains("private reasoning"));
@@ -965,7 +968,11 @@ fn replay_tolerates_blank_and_malformed_traces() {
     let one = store.latest_replay_messages("ses-v5", 1).unwrap();
     assert_eq!(one.messages.len(), 1);
     assert!(one.has_more);
-    assert!(store.latest_replay_messages("ses-missing", 10).unwrap().messages.is_empty());
+    assert!(store
+        .latest_replay_messages("ses-missing", 10)
+        .unwrap()
+        .messages
+        .is_empty());
 }
 
 #[test]
@@ -973,8 +980,12 @@ fn older_context_is_bounded_and_same_chat_only() {
     use mesa_core::{ExcerptLimits, MessageRole};
 
     let mut store = SqliteStore::open_in_memory().unwrap();
-    store.create_session(&hist_session("s-old", "Long chat", 1)).unwrap();
-    store.create_session(&hist_session("s-other", "Other", 1)).unwrap();
+    store
+        .create_session(&hist_session("s-old", "Long chat", 1))
+        .unwrap();
+    store
+        .create_session(&hist_session("s-other", "Other", 1))
+        .unwrap();
     store
         .insert_message(&hist_message(
             "m-goal",
@@ -1012,12 +1023,21 @@ fn older_context_is_bounded_and_same_chat_only() {
         ))
         .unwrap();
     store
-        .insert_message(&hist_message("m-window", "s-old", MessageRole::User, "now", 20))
+        .insert_message(&hist_message(
+            "m-window",
+            "s-old",
+            MessageRole::User,
+            "now",
+            20,
+        ))
         .unwrap();
     let limits = ExcerptLimits::default();
     let older = store.older_context("s-old", "m-window", &limits).unwrap();
     assert_eq!(older.older_rows, 3);
-    assert_eq!(older.first_user.as_deref(), Some("Build the parser end to end"));
+    assert_eq!(
+        older.first_user.as_deref(),
+        Some("Build the parser end to end")
+    );
     assert_eq!(
         older.recent_users,
         vec!["Actually only the lexer, and keep tabs".to_owned()]
@@ -1034,7 +1054,13 @@ fn older_context_is_bounded_and_same_chat_only() {
     assert_eq!(older.recent_users, vec!["Act".to_owned()]);
     // Unicode is never split mid-character.
     store
-        .insert_message(&hist_message("m-ar", "s-old", MessageRole::User, "مرحبا يا Mesa", 14))
+        .insert_message(&hist_message(
+            "m-ar",
+            "s-old",
+            MessageRole::User,
+            "مرحبا يا Mesa",
+            14,
+        ))
         .unwrap();
     let wide = ExcerptLimits {
         max_recent_users: 2,
@@ -1043,7 +1069,10 @@ fn older_context_is_bounded_and_same_chat_only() {
     };
     let older = store.older_context("s-old", "m-window", &wide).unwrap();
     assert_eq!(older.first_user.as_deref(), Some("Build th"));
-    assert_eq!(older.recent_users, vec!["مرحبا يا".to_owned(), "Actua".to_owned()]);
+    assert_eq!(
+        older.recent_users,
+        vec!["مرحبا يا".to_owned(), "Actua".to_owned()]
+    );
     assert!(older
         .recent_users
         .iter()
@@ -1055,7 +1084,10 @@ fn older_context_is_bounded_and_same_chat_only() {
     let wrong = store.older_context("s-old", "m-other", &limits).unwrap();
     assert_eq!(wrong, mesa_core::OlderContext::default());
     assert_eq!(
-        store.older_context("s-other", "m-other", &limits).unwrap().older_rows,
+        store
+            .older_context("s-other", "m-other", &limits)
+            .unwrap()
+            .older_rows,
         0
     );
 }
