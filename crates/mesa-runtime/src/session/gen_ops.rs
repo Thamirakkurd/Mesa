@@ -14,7 +14,7 @@ use tokio::sync::oneshot;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
-use super::{LiveGen, PendingStreamChunk, Session};
+use super::{checkpoint_ops::TurnEnding, LiveGen, PendingStreamChunk, Session};
 use crate::config::{GEN_CHECKPOINT, HISTORY_LIMIT, MAX_USER_TEXT_BYTES};
 use crate::conv_writer::{ConvCmd, GenerationContext};
 use crate::generation::{
@@ -895,6 +895,15 @@ impl Session {
         let owner_stopped = pilot.release_owner(message_id, gen.generation_id);
         let harness_stopped = pilot.release_harness(message_id, gen.generation_id);
         let user_stopped = owner_stopped || harness_stopped;
+        // Captured before the live state is consumed: it alone decides
+        // whether this turn may auto-commit.
+        let ending = TurnEnding {
+            status,
+            errored: error_text.is_some(),
+            cancelled: gen.token.is_cancelled(),
+            stopped: user_stopped,
+            capped: gen.tool_capped,
+        };
         // Every ending path (complete / error / Stop) drops this turn's
         // pending prompts; the blocked run already unwound by now.
         self.clear_permissions_for_message(message_id).await;
@@ -1027,9 +1036,10 @@ impl Session {
             billing: usage_billing,
         }))
         .await;
-        // Even a stopped turn can leave edits worth diffing and reverting.
+        // Even a stopped turn can leave edits worth diffing and reverting;
+        // `ending` keeps an interrupted one from being committed.
         if let Some(pending) = checkpoint {
-            self.finish_checkpoint(pending, message_id, &session_id, &hint)
+            self.finish_checkpoint(pending, message_id, &session_id, &hint, ending)
                 .await;
         }
         // Complete, Error and Cancelled all land here: when the turn left

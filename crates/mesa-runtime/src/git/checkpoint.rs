@@ -714,10 +714,19 @@ fn check_parent_chain(repo_dir: &Path, path: &str) -> Result<(), String> {
 /// relative path and every existing parent on the way must be a real
 /// directory (never a symlink or a file).
 fn validate_revert_path(repo_dir: &Path, path: &str) -> Result<(), String> {
-    if !validate_tracked_path(path) {
+    if !validate_tracked_path(path) || has_forbidden_revert_component(path) {
         return Err(format!("refusing to revert unsafe path {path:?}"));
     }
     check_parent_chain(repo_dir, path)
+}
+
+/// A `.` or `.git` component at any depth. `validate_tracked_path` only
+/// guards a leading `.git/`, so `sub/.git/hooks/x` or `a/./b` would otherwise
+/// reach the working tree. The `.git` comparison ignores ASCII case so a
+/// case-insensitive filesystem cannot alias git's administrative directory.
+fn has_forbidden_revert_component(path: &str) -> bool {
+    path.split('/')
+        .any(|part| part == "." || part.eq_ignore_ascii_case(".git"))
 }
 
 /// Snapshot the working tree into a commit and store it under a checkpoint ref.
@@ -1181,13 +1190,22 @@ fn state_matches(state: &WorktreeState, oid: &str, mode: &str) -> bool {
 /// spaces or any other byte that is valid UTF-8; nothing here splits lines or
 /// substitutes replacement characters. Every record must be a `:<old mode>
 /// <new mode> <old oid> <new oid> <status>` header followed by exactly one
-/// non-empty, valid-UTF-8 path, and trailing garbage is an error.
+/// non-empty, valid-UTF-8 path, and each of the two fields must be terminated
+/// by its own NUL: output cut off mid-record (including a path missing its
+/// terminator) is an error, never a shorter plan. Empty output is the valid
+/// "no changes" answer; a stray empty record is not.
 fn parse_raw_diff(raw: &[u8]) -> Result<Vec<RawDiffEntry>, String> {
-    let mut fields = raw.split(|byte| *byte == 0);
+    if raw.is_empty() {
+        return Ok(Vec::new());
+    }
+    let Some(body) = raw.strip_suffix(&[0]) else {
+        return Err("truncated diff output: final record is not NUL-terminated".to_owned());
+    };
+    let mut fields = body.split(|byte| *byte == 0);
     let mut entries = Vec::new();
     while let Some(header) = fields.next() {
         if header.is_empty() {
-            continue;
+            return Err("diff output contained an empty record".to_owned());
         }
         let header = std::str::from_utf8(header)
             .map_err(|_| "diff header was not valid UTF-8".to_owned())?;
@@ -2074,5 +2092,123 @@ mod tests {
         assert!(validate_revert_path(repo, "/abs.txt").is_err());
         assert!(validate_revert_path(repo, ".git/config").is_err());
         assert!(validate_revert_path(repo, "a//b.txt").is_err());
+    }
+
+    /// A well-formed raw-diff header (`M`odified, full 40-hex object ids).
+    fn raw_header() -> String {
+        format!(":100644 100644 {} {} M", "a".repeat(40), "b".repeat(40))
+    }
+
+    #[test]
+    fn raw_diff_parser_accepts_valid_empty_output() {
+        // No changes between the checkpoints is a legitimate, empty plan.
+        assert!(parse_raw_diff(b"").unwrap().is_empty());
+    }
+
+    #[test]
+    fn raw_diff_parser_requires_every_record_to_be_nul_terminated() {
+        let header = raw_header();
+        // The path field lost its terminator: the output was cut off.
+        let unterminated = format!("{header}\0only/path.txt");
+        let err = parse_raw_diff(unterminated.as_bytes()).unwrap_err();
+        assert!(err.contains("truncated"), "{err}");
+
+        // A header with no path field at all.
+        let header_only = format!("{header}\0");
+        assert!(parse_raw_diff(header_only.as_bytes()).is_err());
+
+        // A complete first record must not hide a cut-off second one.
+        let mut second_cut = format!("{header}\0one.txt\0").into_bytes();
+        second_cut.extend_from_slice(format!("{header}\0two.txt").as_bytes());
+        assert!(parse_raw_diff(&second_cut).is_err());
+
+        // Stray NULs are an empty record, not something to skip.
+        assert!(parse_raw_diff(b"\0").is_err());
+        let mut stray = format!("{header}\0one.txt\0").into_bytes();
+        stray.push(0);
+        assert!(parse_raw_diff(&stray).is_err());
+
+        // The same two records, complete, parse in order.
+        let mut complete = format!("{header}\0one.txt\0").into_bytes();
+        complete.extend_from_slice(format!("{header}\0two.txt\0").as_bytes());
+        let entries = parse_raw_diff(&complete).unwrap();
+        let paths: Vec<&str> = entries.iter().map(|entry| entry.path.as_str()).collect();
+        assert_eq!(paths, ["one.txt", "two.txt"]);
+    }
+
+    #[test]
+    fn raw_diff_parser_preserves_whitespace_and_crlf_in_paths() {
+        let header = raw_header();
+        let odd = " lead and trail \r\nline two\t \r\n";
+        let raw = format!("{header}\0{odd}\0");
+        let entries = parse_raw_diff(raw.as_bytes()).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].path, odd);
+    }
+
+    #[test]
+    fn revert_rejects_nested_dot_and_dot_git_components() {
+        let dir = tempdir().unwrap();
+        let repo = dir.path();
+        for bad in [
+            ".git",
+            "sub/.git",
+            "sub/.git/hooks/pre-commit",
+            "a/.GIT/config",
+            "./a.txt",
+            "a/./b.txt",
+            "a/b/.",
+        ] {
+            let err = validate_revert_path(repo, bad).unwrap_err();
+            assert!(err.contains("unsafe"), "{bad}: {err}");
+        }
+        // Names that merely start with `.git` or contain a dot are ordinary.
+        for ok in [
+            ".gitignore",
+            "sub/.github/workflows/ci.yml",
+            "a.b/.gitkeep",
+            "dir/file.git",
+            "dir/..hidden",
+        ] {
+            assert!(validate_revert_path(repo, ok).is_ok(), "{ok}");
+        }
+    }
+
+    #[test]
+    fn revert_plan_refuses_raw_record_naming_a_nested_dot_git_path() {
+        let Some((dir, ctx)) = revert_repo() else {
+            return;
+        };
+        let repo = dir.path();
+        let header = raw_header();
+        let raw = format!("{header}\0sub/.git/config\0");
+        let entries = parse_raw_diff(raw.as_bytes()).unwrap();
+        let err = validate_revert_path(repo, &entries[0].path).unwrap_err();
+        assert!(err.contains("unsafe"), "{err}");
+        // Nothing was created under the repository by the refusal.
+        assert!(!repo.join("sub").exists());
+        assert!(ctx.run(repo, None, &["status", "--porcelain"]).is_ok());
+    }
+
+    #[test]
+    fn auto_commit_reports_a_failing_commit_as_an_error_not_a_no_op() {
+        let Some((dir, ctx)) = revert_repo() else {
+            return;
+        };
+        let repo = dir.path();
+        // Unchanged paths are the clean no-op: Ok(None).
+        let clean = auto_commit_changes(&ctx, repo, "mesa: noop", &["edit.txt".to_owned()]);
+        assert_eq!(clean, Ok(None));
+
+        // A signing program that cannot run makes `git commit` fail.
+        ctx.run(repo, None, &["config", "commit.gpgsign", "true"])
+            .unwrap();
+        ctx.run(repo, None, &["config", "gpg.program", "/nonexistent/mesa-gpg"])
+            .unwrap();
+        fs::write(repo.join("edit.txt"), "two\n").unwrap();
+        let failed = auto_commit_changes(&ctx, repo, "mesa: fail", &["edit.txt".to_owned()]);
+        assert!(failed.is_err(), "{failed:?}");
+        // The edit itself is untouched by the failed commit.
+        assert_eq!(read(repo, "edit.txt").as_deref(), Some("two\n"));
     }
 }

@@ -992,8 +992,15 @@ It plans first and writes second: `git diff --raw --no-abbrev -z --no-renames pr
 is read as raw bytes (stdout is never decoded or line-split; only the in-band
 exit marker is split off) and parsed into per-path entries (a rename becomes a
 delete plus an add), rejecting any malformed record or non-UTF-8 path before a
-write (embedded CRLF, tabs and spaces stay part of the name). Each path is
-validated (relative, no `..`, no `.git`, no NUL), every existing parent
+write (embedded CRLF, tabs, spaces and leading/trailing whitespace stay part of
+the name). Every record must be complete: the output has to end in the NUL that
+terminates the last path, so output cut off mid-record (a path with no
+terminator, a header with no path, a stray empty record) is an error rather
+than a shorter plan; empty output is the valid "nothing changed" answer. Each
+path is validated (relative, no `..`, no empty segment, no NUL, and no `.` or
+`.git` component at any depth, `.git` compared case-insensitively, so
+`sub/.git/hooks/x` and `a/./b` are refused while `.gitignore` and
+`.github/` are ordinary names), every existing parent
 directory is checked to be a real directory (a symlinked or file parent is
 refused; missing parents are legitimate because a revert recreates them), its
 mode must be a regular file (`120000` symlinks, `160000` submodules and other
@@ -1010,6 +1017,28 @@ state: a restore that may have written before verification failed names the
 affected path and what was actually found, the error counts how many paths were
 verified as reverted, and the chat only marks the turn reverted when every path
 succeeded.
+
+**Safe auto-commit** (`session/gen_ops.rs::finalize_gen` →
+`session/checkpoint_ops.rs::finish_checkpoint`): the checkpoint (pre/post refs,
+stats, Diff, Revert) is recorded for every finished turn that touched a Git
+project, but the optional auto-commit is a separate, stricter decision.
+`finalize_gen` captures a `TurnEnding` before the live turn is consumed, and
+`TurnEnding::allows_auto_commit` is true only when the `MessageStatus` is
+`Complete`, no error text was reported, the generation token was not cancelled,
+the user did not Stop the turn (including the pilot-owned request) and the tool
+loop did not hit its iteration cap. Only then, with changed files and
+auto-commit enabled (project override, else global), does `commit_changes` run
+the path-scoped `git add`/`git commit`. An interrupted turn (error, Stop,
+cancellation, tool limit) never stages or commits anything: its checkpoint row
+is still upserted with an empty `auto_commit_sha`, so Diff and Revert keep
+working, and the settings lookup is not even made. A commit attempt has three
+outcomes (`CommitOutcome`): `Committed(sha)`, `NoChanges` (the scoped paths were
+already clean; silent) and `Failed(reason)`. A failure leaves the sha empty,
+keeps the checkpoint, and is reported after the checkpoint update as a failed
+`git` notice (`Auto-commit failed: <one-line reason>. Changes stay uncommitted;
+Diff and Revert work.`), never folded into the clean no-op. Orchestrator
+sections, Table seats, Pilot, the queue and Draft Apply do not go through this
+path and are unchanged.
 
 ---
 
