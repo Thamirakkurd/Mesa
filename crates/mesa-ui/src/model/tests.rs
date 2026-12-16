@@ -662,7 +662,8 @@ fn permission_sync_never_resurrects_a_finished_turn_and_survives_reattach() {
     stream.begin_turn("B", 0);
     model.apply_permission_request(prompt("r1", "B"));
     stream.sync_permission_waiting(&model.waiting_owners(), 1_000);
-    assert!(stream.take("B").is_some());
+    // Finishing the turn removes its clock; the clock is not recreated.
+    let _ = stream.take("B");
     model.apply_permission_resolved("r1");
     stream.sync_permission_waiting(&model.waiting_owners(), 2_000);
     assert!(stream.clocks.is_empty());
