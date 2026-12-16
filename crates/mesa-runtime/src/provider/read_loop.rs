@@ -213,7 +213,10 @@ mod tests {
     fn identical_steps_trip_on_the_fourth_not_the_third() {
         let mut det = ReadLoopDetector::default();
         for i in 0..3 {
-            assert!(!step(&mut det, &format!("id{i}"), "a.rs", "body"), "step {i}");
+            assert!(
+                !step(&mut det, &format!("id{i}"), "a.rs", "body"),
+                "step {i}"
+            );
         }
         assert!(step(&mut det, "id3", "a.rs", "body"));
     }
@@ -258,13 +261,22 @@ mod tests {
     fn different_searches_and_listings_are_distinct() {
         let mut det = ReadLoopDetector::default();
         for i in 0..20 {
-            let c = call(&format!("g{i}"), "grep_search", json!({ "pattern": format!("p{i}") }));
+            let c = call(
+                &format!("g{i}"),
+                "grep_search",
+                json!({ "pattern": format!("p{i}") }),
+            );
             let r = result(&c, "hit", false);
             assert!(!det.record_step(&[c], &[r], &no_mcp));
         }
         // Default and explicit project-root listings are equivalent.
         let mut det = ReadLoopDetector::default();
-        let shapes = [json!({}), json!({ "path": "." }), json!({ "path": "" }), json!({})];
+        let shapes = [
+            json!({}),
+            json!({ "path": "." }),
+            json!({ "path": "" }),
+            json!({}),
+        ];
         let mut last = false;
         for (i, args) in shapes.into_iter().enumerate() {
             let c = call(&format!("l{i}"), "list_dir", args);

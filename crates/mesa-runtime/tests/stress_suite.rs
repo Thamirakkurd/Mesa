@@ -1157,7 +1157,8 @@ fn offered_tool_names(body: &Value) -> Vec<String> {
 #[test]
 fn attached_workspace_tool_loop_runs_past_the_old_cap() {
     // 45 tool iterations — past the pre-restore cap of 40 — then a final
-    // text answer. Every request must offer the workspace tools.
+    // text answer. Each read targets a different path so the repeated-read
+    // detector (Task 08) does not pause; every request must offer the tools.
     let calls = Arc::new(AtomicUsize::new(0));
     let counter = calls.clone();
     let mock = MockHttp::with_handler(move |_request| {
@@ -1166,7 +1167,7 @@ fn attached_workspace_tool_loop_runs_past_the_old_cap() {
             MockResponse::sse(&support::openai_tool_sse(
                 &format!("c{n}"),
                 "read_file",
-                json!({ "path": "hello.txt" }),
+                json!({ "path": format!("hello{n}.txt") }),
             ))
         } else {
             MockResponse::sse(&support::openai_text_sse("all reads done"))

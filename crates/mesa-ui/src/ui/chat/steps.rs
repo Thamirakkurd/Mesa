@@ -623,7 +623,9 @@ mod tests {
     fn a_genuine_delta_clears_the_warning_and_waiting_user_suppresses_it() {
         let (mut clock, calls) = replayed_then_quiet();
         let late = 3_000 + QUIET_WARN_MS + 5_000;
-        assert!(live_readout("", &calls, &clock, false, late).warning.is_some());
+        assert!(live_readout("", &calls, &clock, false, late)
+            .warning
+            .is_some());
         let waiting = live_readout("", &calls, &clock, true, late);
         assert_eq!(waiting.text, "Waiting for your permission");
         assert_eq!(waiting.warning, None);
@@ -637,6 +639,9 @@ mod tests {
     fn reattached_quiet_time_drives_the_same_readout() {
         let clock = LiveClock::anchored(2_000, 120_000);
         let readout = live_readout("", &[], &clock, false, 2_000);
-        assert_eq!(readout.warning.as_deref(), Some("No new activity for 2m 0s"));
+        assert_eq!(
+            readout.warning.as_deref(),
+            Some("No new activity for 2m 0s")
+        );
     }
 }

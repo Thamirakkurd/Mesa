@@ -281,7 +281,11 @@ mod tests {
         clock.sync_waiting(true, 95_000);
         assert_eq!(clock.quiet_ms(95_000), Some(0));
         clock.sync_waiting(true, 99_000);
-        assert_eq!(clock.quiet_ms(99_000), Some(4_000), "duplicate does not touch");
+        assert_eq!(
+            clock.quiet_ms(99_000),
+            Some(4_000),
+            "duplicate does not touch"
+        );
         clock.sync_waiting(false, 100_000);
         assert_eq!(clock.quiet_ms(100_000), Some(0));
         let mut adopted = LiveClock::anchored(1_000, 40_000);

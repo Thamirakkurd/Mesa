@@ -554,7 +554,9 @@ async fn run_tool_step(
     sink.send(GenEventKind::IterationText(collected.text.clone()));
     let results = execute_tool_calls(calls, set, tool_workspace, pilot, token, &mut on_delta).await;
     guard.record(calls, &results);
-    guard.record_reads(calls, &results, &|name| set.mcp.iter().any(|tool| tool.name == name));
+    guard.record_reads(calls, &results, &|name| {
+        set.mcp.iter().any(|tool| tool.name == name)
+    });
     append_tool_turns(
         turns,
         &collected.text,
