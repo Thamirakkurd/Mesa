@@ -8,12 +8,15 @@
 //!   later call, fresh call token, model response, retry or automatic
 //!   continuation can start another device action for it. Cancelling the token
 //!   is sticky, which is what makes the stop outlive the individual calls.
-//! * **Low-level recovery** ([`PilotService::stop_active`]): the priority
-//!   `return_to_mesa` path cancels whichever call holds the serialized shell
-//!   slot so a stuck shell can be recycled. It never marks a request stopped.
-//!   An agent `return_to_mesa` that is itself waiting for the slot is excluded
-//!   (`stop_active_except`): it keeps its own cancellation state, so only a
-//!   real Stop or request cancellation can end it.
+//! * **Low-level recovery**: the priority `return_to_mesa` path frees a stuck
+//!   shell so it can be recycled. It never marks a request stopped. The manual
+//!   Back to Mesa button uses [`PilotService::stop_active`], which cancels every
+//!   live call. An agent `return_to_mesa` instead cancels only the call that
+//!   actually holds the serialized shell slot (`recover_shell_holder`, see
+//!   [`ShellGuard`]) plus the input still queued behind it; unrelated live
+//!   calls (a CI watch polling without the shell) and the waiting agent keep
+//!   their own cancellation state, so only a real Stop or request cancellation
+//!   can end them.
 //!
 //! Ownership is reliable only where the caller knows its request. API tool-loop
 //! calls carry a [`PilotOwner`] (message id + generation id + the generation's
@@ -25,7 +28,10 @@
 //! re-enabled ([`PilotService::arm_bridge`]). Registering a run
 //! ([`PilotService::register_harness`]) only tracks its cancellation and
 //! records whether it may reopen the bridge; the child process may still fail
-//! to start, so registration alone never opens anything.
+//! to start, so registration alone never opens anything. Each eligible launch
+//! owns its own startup window (a bridge epoch minted at its registration), so
+//! sockets accepted for an earlier request that failed, was cancelled or
+//! overlapped another start are never lent to the request that succeeds.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -149,6 +155,31 @@ struct HarnessEntry {
     /// leaves the bridge blocked. Consumed by the first start signal and
     /// revoked by Stop or by disabling `mesa-pilot`.
     launch_pending: bool,
+    /// This launch's own startup window on the blocked bridge, minted when
+    /// it registered. Present only while the launch is pending.
+    launch: Option<LaunchWindow>,
+}
+
+/// The startup window of one pending launch on a blocked bridge.
+///
+/// Sockets accepted while `epoch` is current were accepted during this
+/// request's startup. Which request they belong to is only known when no
+/// other launch was pending at the same time.
+#[derive(Clone, Copy)]
+struct LaunchWindow {
+    /// Bridge epoch minted for this window.
+    epoch: u64,
+    /// Another launch was pending while this one started, so a socket from
+    /// the window cannot be attributed to one request and must stay blocked.
+    overlapped: bool,
+}
+
+/// The call that holds the serialized shell slot right now.
+struct ShellHolder {
+    /// Monotonic id of this hold (never reused), so a recovery attempt that
+    /// observed one holder can never cancel the next one.
+    serial: u64,
+    token: CancellationToken,
 }
 
 /// Everything the Stop policy needs, behind one lock so admission and Stop
@@ -163,24 +194,97 @@ pub(super) struct StopState {
     bridge_blocked: bool,
     /// A bridge call was admitted since the last re-arm / latch.
     bridge_engaged: bool,
-    /// The epoch rotated when an eligible launch registered while the bridge
-    /// was blocked. Connections accepted during startup carry it, so a
-    /// legitimate client that connects right away survives the confirmed
-    /// start, while every socket older than the request is already dead.
-    /// Cleared (and the epoch rotated again) when no pending launch is left
-    /// and the bridge never opened, so those startup sockets die with it.
-    launch_epoch: Option<u64>,
+    /// The call holding the serialized shell slot (see [`ShellGuard`]).
+    shell_holder: Option<ShellHolder>,
+    next_hold: u64,
+    /// Calls queued for the shell slot, by wait id.
+    shell_waiters: HashMap<u64, CancellationToken>,
+    next_wait: u64,
 }
 
 impl StopState {
-    /// Rotate the epoch for sockets accepted during a launch that never
-    /// started, once no pending launch remains. The bridge stays blocked.
-    fn close_unconfirmed_launch(&mut self) {
-        if self.launch_epoch.is_some() && !self.harnesses.values().any(|entry| entry.launch_pending)
-        {
-            self.launch_epoch = None;
-            self.bridge_epoch = self.bridge_epoch.wrapping_add(1);
+    /// A pending launch ended without opening the bridge (spawn or launch
+    /// failure, cancellation, replacement, revoked permission). Its entry or
+    /// window must already be gone, so only the other launches are counted.
+    ///
+    /// While the bridge is blocked the epoch rotates, so every socket
+    /// accepted during the ended window dies, and each remaining launch gets
+    /// a fresh window of its own (unambiguous again when only one is left).
+    /// When the bridge is already open (another request confirmed first) no
+    /// working connection is touched: nothing is rotated, only the stale
+    /// windows are dropped.
+    fn retire_launch_window(&mut self) {
+        if !self.bridge_blocked {
+            for entry in self.harnesses.values_mut() {
+                entry.launch = None;
+            }
+            return;
         }
+        self.bridge_epoch = self.bridge_epoch.wrapping_add(1);
+        let epoch = self.bridge_epoch;
+        let remaining = self
+            .harnesses
+            .values()
+            .filter(|entry| entry.launch.is_some())
+            .count();
+        for entry in self.harnesses.values_mut() {
+            if entry.launch.is_some() {
+                entry.launch = Some(LaunchWindow {
+                    epoch,
+                    overlapped: remaining > 1,
+                });
+            }
+        }
+    }
+
+    /// Revoke every launch permission that is still waiting for its process.
+    fn revoke_pending_launches(&mut self) {
+        let mut had_window = false;
+        for entry in self.harnesses.values_mut() {
+            entry.launch_pending = false;
+            had_window |= entry.launch.take().is_some();
+        }
+        if had_window {
+            self.retire_launch_window();
+        }
+    }
+}
+
+/// The serialized `rish` slot, with its holder recorded for the lifetime of
+/// the guard (warm-up and command execution included).
+///
+/// Recovery cancels exactly this holder instead of every live call. The record
+/// is cleared in `Drop` before the slot itself is released, so it can never
+/// name a call that no longer holds the slot, and a new holder always gets a
+/// new serial.
+pub(super) struct ShellGuard<'a> {
+    service: &'a PilotService,
+    serial: u64,
+    _slot: tokio::sync::MutexGuard<'a, ()>,
+}
+
+impl Drop for ShellGuard<'_> {
+    fn drop(&mut self) {
+        let mut state = self.service.stop_state();
+        if state
+            .shell_holder
+            .as_ref()
+            .is_some_and(|holder| holder.serial == self.serial)
+        {
+            state.shell_holder = None;
+        }
+    }
+}
+
+/// A call queued for the shell slot; unregisters on every exit path.
+pub(super) struct ShellWait<'a> {
+    service: &'a PilotService,
+    id: u64,
+}
+
+impl Drop for ShellWait<'_> {
+    fn drop(&mut self) {
+        self.service.stop_state().shell_waiters.remove(&self.id);
     }
 }
 
@@ -300,8 +404,10 @@ impl PilotService {
         if state.bridge_blocked && !state.harnesses.values().any(|entry| entry.user_stopped) {
             state.bridge_blocked = false;
             state.bridge_epoch = state.bridge_epoch.wrapping_add(1);
-            // The rotation above supersedes any pending launch rotation.
-            state.launch_epoch = None;
+            // The rotation above supersedes every pending startup window.
+            for entry in state.harnesses.values_mut() {
+                entry.launch = None;
+            }
         }
     }
 
@@ -315,13 +421,7 @@ impl PilotService {
             state.bridge_epoch = state.bridge_epoch.wrapping_add(1);
             state.bridge_engaged = false;
         }
-        let mut revoked_launch = false;
-        for entry in state.harnesses.values_mut() {
-            revoked_launch |= std::mem::take(&mut entry.launch_pending);
-        }
-        if revoked_launch {
-            state.close_unconfirmed_launch();
-        }
+        state.revoke_pending_launches();
     }
 
     /// Register an accepted Pilot-capable CLI harness run for cancellation
@@ -333,9 +433,11 @@ impl PilotService {
     /// queue drain, retry or unrelated message); it takes effect through
     /// [`Self::confirm_harness_started`]. When that permission is pending
     /// on a blocked bridge and no stopped harness remains unretired, the
-    /// epoch rotates once so every socket that existed before the request is
-    /// dead, and sockets accepted during startup keep working after the
-    /// confirmed start.
+    /// epoch rotates so every socket that existed before the request is
+    /// dead, and the run gets a startup window of its own: sockets accepted
+    /// during it keep working after the confirmed start. When another launch
+    /// is already pending, the windows overlap and none of their sockets can
+    /// be attributed to one request, so they are marked ambiguous.
     pub fn register_harness(
         &self,
         tag: &str,
@@ -351,6 +453,33 @@ impl PilotService {
         {
             return;
         }
+        // A replaced run's unconfirmed launch ends here; its startup window
+        // is never lent to the run that replaces it.
+        if let Some(replaced) = state.harnesses.remove(tag) {
+            if replaced.launch.is_some() {
+                state.retire_launch_window();
+            }
+        }
+        let mut launch = None;
+        if allow_arm
+            && state.bridge_blocked
+            && !state.harnesses.values().any(|entry| entry.user_stopped)
+        {
+            state.bridge_epoch = state.bridge_epoch.wrapping_add(1);
+            let epoch = state.bridge_epoch;
+            let overlapped = state.harnesses.values().any(|entry| entry.launch.is_some());
+            if overlapped {
+                for entry in state.harnesses.values_mut() {
+                    if entry.launch.is_some() {
+                        entry.launch = Some(LaunchWindow {
+                            epoch,
+                            overlapped: true,
+                        });
+                    }
+                }
+            }
+            launch = Some(LaunchWindow { epoch, overlapped });
+        }
         state.harnesses.insert(
             tag.to_owned(),
             HarnessEntry {
@@ -358,16 +487,9 @@ impl PilotService {
                 token,
                 user_stopped: false,
                 launch_pending: allow_arm,
+                launch,
             },
         );
-        if allow_arm
-            && state.bridge_blocked
-            && state.launch_epoch.is_none()
-            && !state.harnesses.values().any(|entry| entry.user_stopped)
-        {
-            state.bridge_epoch = state.bridge_epoch.wrapping_add(1);
-            state.launch_epoch = Some(state.bridge_epoch);
-        }
     }
 
     /// The CLI process of harness run `tag`/`generation_id` was confirmed
@@ -382,26 +504,39 @@ impl PilotService {
     /// whether the bridge was reopened.
     pub fn confirm_harness_started(&self, tag: &str, generation_id: u64) -> bool {
         let mut state = self.stop_state();
-        let eligible = match state.harnesses.get_mut(tag) {
+        let (eligible, window) = match state.harnesses.get_mut(tag) {
             Some(entry) if entry.generation_id == generation_id && entry.launch_pending => {
                 entry.launch_pending = false;
-                !entry.user_stopped && !entry.token.is_cancelled()
+                let eligible = !entry.user_stopped && !entry.token.is_cancelled();
+                (eligible, entry.launch.take())
             }
-            _ => false,
+            _ => return false,
         };
         if !eligible
             || !state.bridge_blocked
             || state.harnesses.values().any(|entry| entry.user_stopped)
         {
+            // Refused: this launch's startup window ends without opening.
+            if window.is_some() {
+                state.retire_launch_window();
+            }
             return false;
         }
         state.bridge_blocked = false;
-        // Sockets from startup keep the launch epoch; with no launch epoch
-        // (the rotation was spent elsewhere) rotate now so nothing older acts.
-        if state.launch_epoch != Some(state.bridge_epoch) {
+        // Only this request's own, unambiguous startup window survives: its
+        // sockets keep their lease. Anything else (no window, an overlapping
+        // start, an epoch rotated since) rotates now, so nothing accepted
+        // before the confirmation can act and only fresh connections do.
+        let own_window = match window {
+            Some(own) => !own.overlapped && own.epoch == state.bridge_epoch,
+            None => false,
+        };
+        if !own_window {
             state.bridge_epoch = state.bridge_epoch.wrapping_add(1);
         }
-        state.launch_epoch = None;
+        for entry in state.harnesses.values_mut() {
+            entry.launch = None;
+        }
         true
     }
 
@@ -413,11 +548,12 @@ impl PilotService {
     /// that run cannot act after finalization.
     pub fn release_harness(&self, tag: &str, generation_id: u64) -> bool {
         let mut state = self.stop_state();
-        let stopped = match state.harnesses.get(tag) {
+        let (stopped, had_window) = match state.harnesses.get(tag) {
             Some(entry) if entry.generation_id == generation_id => {
                 let stopped = entry.user_stopped;
+                let had_window = entry.launch.is_some();
                 state.harnesses.remove(tag);
-                stopped
+                (stopped, had_window)
             }
             _ => return false,
         };
@@ -430,10 +566,15 @@ impl PilotService {
             state.bridge_engaged = false;
             state.bridge_epoch = state.bridge_epoch.wrapping_add(1);
         }
-        // The last pending launch ended without ever starting (spawn or
-        // command failure, cancellation, replacement): the bridge stays
-        // blocked and every socket accepted during startup dies.
-        state.close_unconfirmed_launch();
+        // A launch that ended without ever starting (spawn or command
+        // failure, cancellation, replacement): while the bridge stays blocked
+        // every socket accepted during its window dies and any other pending
+        // launch starts a clean window. A bridge another request already
+        // opened is left alone, so a late finalizer never invalidates a
+        // newer working connection.
+        if had_window {
+            state.retire_launch_window();
+        }
         stopped
     }
 
@@ -477,13 +618,7 @@ impl PilotService {
             // A Stop after the request but before its process started revokes
             // the launch permission: the run may still start, but it can no
             // longer reopen the bridge.
-            let mut revoked_launch = false;
-            for entry in state.harnesses.values_mut() {
-                revoked_launch |= std::mem::take(&mut entry.launch_pending);
-            }
-            if revoked_launch {
-                state.close_unconfirmed_launch();
-            }
+            state.revoke_pending_launches();
             let live_bridge = state
                 .live
                 .values()
@@ -556,37 +691,86 @@ impl PilotService {
         self.stop_epoch.load(Ordering::SeqCst)
     }
 
-    /// Cancel every live call for low-level recovery. Does not stop any
-    /// request and does not latch anything (see the module docs).
+    /// Cancel every live call for low-level recovery (the manual Back to Mesa
+    /// button and explicit global callers). Does not stop any request and does
+    /// not latch anything (see the module docs).
     ///
     /// Returns whether anything was actually running.
     pub fn stop_active(&self) -> bool {
-        self.stop_active_except(None)
-    }
-
-    /// Low-level recovery on behalf of a waiting priority `return_to_mesa`.
-    ///
-    /// Cancels every live call except `waiter`, the call id of the agent
-    /// `return_to_mesa` that is itself waiting for the shell slot. The waiter
-    /// is not the stuck holder: cancelling it would make its next
-    /// cancellation check return `NOT_SENT` before either runner could send
-    /// the return, even though nobody pressed Stop. Its own token stays
-    /// exactly as it was, so a real user Stop (or a cancelled request) still
-    /// reaches it and prevents every later command, fallback and rotation
-    /// step. `None` is the manual Back to Mesa path and cancels everything.
-    ///
-    /// Returns whether any other call was running.
-    pub(super) fn stop_active_except(&self, waiter: Option<u64>) -> bool {
         let state = self.stop_state();
         let mut cancelled = false;
-        for (id, call) in &state.live {
-            if Some(*id) == waiter {
-                continue;
-            }
+        for call in state.live.values() {
             call.token.cancel();
             cancelled = true;
         }
         cancelled
+    }
+
+    /// Record `token`'s call as the holder of the shell slot `slot` for as
+    /// long as the returned guard lives (warm-up and command included).
+    pub(super) fn hold_shell<'a>(
+        &'a self,
+        slot: tokio::sync::MutexGuard<'a, ()>,
+        token: &CancellationToken,
+    ) -> ShellGuard<'a> {
+        let mut state = self.stop_state();
+        state.next_hold = state.next_hold.wrapping_add(1);
+        let serial = state.next_hold;
+        state.shell_holder = Some(ShellHolder {
+            serial,
+            token: token.clone(),
+        });
+        ShellGuard {
+            service: self,
+            serial,
+            _slot: slot,
+        }
+    }
+
+    /// Register a call as queued for the shell slot until the guard drops.
+    pub(super) fn wait_for_shell(&self, token: &CancellationToken) -> ShellWait<'_> {
+        let mut state = self.stop_state();
+        state.next_wait = state.next_wait.wrapping_add(1);
+        let id = state.next_wait;
+        state.shell_waiters.insert(id, token.clone());
+        ShellWait { service: self, id }
+    }
+
+    /// Serial of the current shell holder, if any. Sampled when a recovery
+    /// wait begins and compared again when it expires.
+    pub(super) fn shell_holder_serial(&self) -> Option<u64> {
+        self.stop_state()
+            .shell_holder
+            .as_ref()
+            .map(|holder| holder.serial)
+    }
+
+    /// Low-level recovery on behalf of a waiting agent `return_to_mesa`.
+    ///
+    /// `observed` is the holder serial seen when the wait began. Only that
+    /// same holder, still holding the slot, is stuck: it is cancelled, so its
+    /// runner kills and respawns the shell and frees the slot, together with
+    /// the calls still queued behind it (stale input that would otherwise run
+    /// against whatever screen is in front once the slot frees). A late
+    /// attempt whose holder already changed cancels nothing, so it can never
+    /// hit the call that took over, and no other live call is touched: the
+    /// waiting agent and unrelated work (a CI watch that never held the
+    /// shell) keep their own cancellation state. The check and the
+    /// cancellation happen under one lock, which is never held across an
+    /// await. Returns whether a holder was cancelled.
+    pub(super) fn recover_shell_holder(&self, observed: Option<u64>) -> bool {
+        let state = self.stop_state();
+        let Some(holder) = state.shell_holder.as_ref() else {
+            return false;
+        };
+        if observed != Some(holder.serial) {
+            return false;
+        }
+        holder.token.cancel();
+        for queued in state.shell_waiters.values() {
+            queued.cancel();
+        }
+        true
     }
 
     /// Whether at least one tool call is running right now (internal live-call
@@ -621,5 +805,11 @@ impl PilotService {
     #[cfg(test)]
     pub(super) fn live_call_count(&self) -> usize {
         self.stop_state().live.len()
+    }
+
+    /// Number of calls queued for the shell slot (tests wait on it).
+    #[cfg(test)]
+    pub(super) fn shell_waiter_count(&self) -> usize {
+        self.stop_state().shell_waiters.len()
     }
 }

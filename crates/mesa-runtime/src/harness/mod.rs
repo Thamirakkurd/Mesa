@@ -50,4 +50,4 @@ pub use stream::{is_auth_error, AgyParser, ClaudeParser, DshParser, HarnessEvent
 pub use wizard::{WizardAction, WizardAdvancer, WizardStep};
 
 #[cfg(test)]
-pub(crate) use run::spawn_gate;
+pub(crate) use run::{fake_guest, spawn_gate};

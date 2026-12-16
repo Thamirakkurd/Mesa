@@ -1013,6 +1013,86 @@ async fn orchestrator_cli_that_fails_to_spawn_keeps_the_stopped_bridge_blocked()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn orchestrator_cli_whose_guest_program_fails_keeps_the_stopped_bridge_blocked() {
+    use crate::harness::fake_guest::FakeGuest;
+    use crate::pilot::stop::BRIDGE_BLOCKED;
+    use crate::pilot::CallScope;
+
+    let mut rig = Rig::new();
+    let pilot = rig.session.shared.pilot();
+    stop_and_retire_a_cli_run(&pilot);
+    let (run_id, _review_id) = rig.seed_sequential(&settings(false, false));
+    // The outer launcher spawns, but the guest has no `agy` to execute.
+    let guest = FakeGuest::new(rig._dir.path(), false);
+    let (job, context) = rig.cli_stage(&run_id, guest.launcher.clone());
+    let section_id = job.row.id.clone();
+    let mut gen_rx = rig.session.gen_rx.take().expect("generation receiver");
+
+    rig.session
+        .spawn_section_with_arm(job, &context, None, true)
+        .await;
+    let generation = rig.session.gens[&section_id].generation_id;
+    guest.outer_spawned().await;
+
+    // Process everything already queued: the spawn alone authorizes nothing.
+    let mut saw_started = false;
+    while let Ok(ev) = gen_rx.try_recv() {
+        saw_started |= ev.generation_id == generation && ev.kind == GenEventKind::Started;
+        rig.session.on_gen_event(ev).await;
+    }
+    let during = pilot.bridge_lease();
+    assert_eq!(
+        pilot.admit(&CallScope::Bridge(during)).err().as_deref(),
+        Some(BRIDGE_BLOCKED),
+        "a connection while only the outer launcher runs acts on nothing"
+    );
+
+    // The guest fails: the stage finishes with the launch error.
+    guest.run_guest();
+    let finished = loop {
+        let ev = tokio::time::timeout(std::time::Duration::from_secs(10), gen_rx.recv())
+            .await
+            .expect("a generation event arrives in time")
+            .expect("the generation channel is open");
+        if ev.message_id == section_id && ev.generation_id == generation {
+            saw_started |= ev.kind == GenEventKind::Started;
+            if matches!(ev.kind, GenEventKind::Finished { .. }) {
+                break ev;
+            }
+        }
+        rig.session.on_gen_event(ev).await;
+    };
+    assert!(!saw_started, "a failing guest program never reports a start");
+    match &finished.kind {
+        GenEventKind::Finished { status, error_text } => {
+            assert_eq!(*status, MessageStatus::Error);
+            assert!(
+                error_text
+                    .as_deref()
+                    .unwrap_or_default()
+                    .contains("command not found"),
+                "the launch error is visible"
+            );
+        }
+        other => panic!("unexpected event {other:?}"),
+    }
+    assert!(pilot
+        .admit(&CallScope::Bridge(pilot.bridge_lease()))
+        .is_err());
+    rig.session.on_gen_event(finished).await;
+    assert!(!rig.session.gens.contains_key(&section_id), "cleaned up");
+
+    let after = pilot.bridge_lease();
+    for lease in [during, after] {
+        assert_eq!(
+            pilot.admit(&CallScope::Bridge(lease)).err().as_deref(),
+            Some(BRIDGE_BLOCKED)
+        );
+    }
+    assert!(!pilot.is_stoppable());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn orchestrator_cli_start_reopens_the_stopped_bridge_only_after_its_start_signal() {
     use crate::pilot::CallScope;
 

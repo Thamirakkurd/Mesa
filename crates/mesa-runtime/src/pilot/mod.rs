@@ -720,8 +720,11 @@ impl PilotService {
     /// holds the serialized slot, bounded by `timeout` end to end.
     ///
     /// Waits briefly for `rish_lock`; when it stays busy, cancels the
-    /// stuck holder via [`Self::stop_active`] (the persistent runner
-    /// kills and respawns its shell, releasing the lock) and waits again.
+    /// stuck holder (the persistent runner kills and respawns its shell,
+    /// releasing the lock) and waits again. This manual path has no request
+    /// of its own and cancels every live call via [`Self::stop_active`];
+    /// the agent tool path cancels only the actual holder (see
+    /// [`Self::return_to_mesa_for_call`]).
     /// A still-failing persistent exec — or a lock that never frees —
     /// falls back once to a fresh per-call [`HostRishRunner`], which needs
     /// no slot at all. On success returns the command's rendered output;
@@ -737,9 +740,11 @@ impl PilotService {
     /// through the lock wait, stuck-holder recovery wait, primary attempt,
     /// fresh fallback, and rotation restore so a Stop prevents any new action.
     ///
-    /// The recovery step cancels the stuck shell holder but never `call`
-    /// itself: the waiting agent keeps its original cancellation state, so
-    /// only a real user Stop or request cancellation can make it give up.
+    /// The recovery step cancels only the call that actually holds the shell
+    /// slot (and the input still queued behind it), never `call` itself and
+    /// never an unrelated live call such as a CI watch: the waiting agent
+    /// keeps its original cancellation state, so only a real user Stop or
+    /// request cancellation can make it give up.
     pub async fn return_to_mesa_for_call(
         self: &Arc<Self>,
         call: &PilotCall,
@@ -795,6 +800,14 @@ impl PilotService {
     ) -> Result<String, String> {
         let request_cancel = request.map(|call| &call.token);
         let budgets = return_budgets(timeout);
+        // One lock future serves the whole recovery, so this call keeps its
+        // place in the queue: input queued ahead of it is cancelled below
+        // rather than overtaking the return.
+        let slot = self.rish_lock.lock();
+        tokio::pin!(slot);
+        // Whoever holds the slot as the wait begins. Only that same call,
+        // still holding it when the wait expires, is considered stuck.
+        let observed = self.shell_holder_serial();
         let lock_res = {
             #[cfg(test)]
             let _waiting = ResetFlag::set(&self.return_lock_waiting);
@@ -802,9 +815,9 @@ impl PilotService {
                 Some(cancel) => tokio::select! {
                     biased;
                     () = cancel.cancelled() => return Err(rish::NOT_SENT.to_owned()),
-                    res = tokio::time::timeout(budgets.lock_wait, self.rish_lock.lock()) => res,
+                    res = tokio::time::timeout(budgets.lock_wait, &mut slot) => res,
                 },
-                None => tokio::time::timeout(budgets.lock_wait, self.rish_lock.lock()).await,
+                None => tokio::time::timeout(budgets.lock_wait, &mut slot).await,
             }
         };
         let held = match lock_res {
@@ -813,26 +826,30 @@ impl PilotService {
                 if request_cancel.is_some_and(CancellationToken::is_cancelled) {
                     return Err(rish::NOT_SENT.to_owned());
                 }
-                // Priority: cancel the stuck holder so its runner kills
-                // and respawns the shell and releases `rish_lock`. The
-                // waiting agent call is live too but is not the holder:
-                // it keeps its own cancellation state (only a real Stop
-                // or request cancellation may end it).
-                self.stop_active_except(request.map(|call| call.id));
+                // Priority: free the stuck slot so its runner kills and
+                // respawns the shell. An agent return cancels only the call
+                // that actually holds the slot (and the input queued behind
+                // it): it is itself live but is not the holder, and it keeps
+                // its own cancellation state, so only a real Stop or request
+                // cancellation may end it. The manual Back button has no
+                // request of its own and cancels every live call.
+                if request.is_some() {
+                    self.recover_shell_holder(observed);
+                } else {
+                    self.stop_active();
+                }
                 match request_cancel {
                     Some(cancel) => tokio::select! {
                         biased;
                         () = cancel.cancelled() => return Err(rish::NOT_SENT.to_owned()),
                         res = tokio::time::timeout(
                             budgets.lock_wait_after_stop,
-                            self.rish_lock.lock(),
+                            &mut slot,
                         ) => res.ok(),
                     },
-                    None => {
-                        tokio::time::timeout(budgets.lock_wait_after_stop, self.rish_lock.lock())
-                            .await
-                            .ok()
-                    }
+                    None => tokio::time::timeout(budgets.lock_wait_after_stop, &mut slot)
+                        .await
+                        .ok(),
                 }
             }
         };
@@ -847,10 +864,11 @@ impl PilotService {
             None => self.begin_call(),
         };
         call.ensure_live()?;
-        if let Some(guard) = held {
+        if let Some(slot) = held {
             // The primary attempt runs on the remaining budget minus
             // the fallback reserve; the guard drops at the block end
             // so the fallback never queues other calls behind the lock.
+            let guard = self.hold_shell(slot, &call.token);
             let remaining = timeout.saturating_sub(started.elapsed());
             let primary_budget = remaining.saturating_sub(budgets.fallback_reserve);
             let primary = if primary_budget.is_zero() {
@@ -1233,18 +1251,19 @@ impl PilotService {
 
     /// Wait for the serialized shell slot, or give up the moment `call` is
     /// cancelled: a queued call that Stop reached never gets the slot.
-    async fn lock_shell(
-        &self,
-        call: &PilotCall,
-    ) -> Result<tokio::sync::MutexGuard<'_, ()>, String> {
+    async fn lock_shell(&self, call: &PilotCall) -> Result<stop::ShellGuard<'_>, String> {
         call.ensure_live()?;
-        let guard = tokio::select! {
-            biased;
-            () = call.token.cancelled() => return Err(rish::NOT_SENT.to_owned()),
-            guard = self.rish_lock.lock() => guard,
+        let slot = {
+            let _queued = self.wait_for_shell(&call.token);
+            tokio::select! {
+                biased;
+                () = call.token.cancelled() => return Err(rish::NOT_SENT.to_owned()),
+                slot = self.rish_lock.lock() => slot,
+            }
         };
         call.ensure_live()?;
-        Ok(guard)
+        // Recorded as the holder until the guard drops, warm-up included.
+        Ok(self.hold_shell(slot, &call.token))
     }
 
     /// Best-effort cleanup of a host-side temp file, run on its own token.
@@ -1254,7 +1273,8 @@ impl PilotService {
     /// serialized like every command and bounded, and it is never an action.
     pub async fn run_cleanup(&self, command: &str, timeout: Duration) {
         let fresh = CancellationToken::new();
-        let _guard = self.rish_lock.lock().await;
+        let slot = self.rish_lock.lock().await;
+        let _guard = self.hold_shell(slot, &fresh);
         let budget = timeout.min(CLEANUP_TIMEOUT);
         let _ = self.runner.run_shell_timeout(command, budget, &fresh).await;
     }

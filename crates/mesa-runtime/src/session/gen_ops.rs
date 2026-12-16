@@ -692,10 +692,12 @@ impl Session {
             }
         }
         if cli_started {
-            // The CLI process exists: this explicitly requested, still-live,
-            // unstopped run may reopen a stopped bridge. The service
-            // re-validates id, generation, cancellation, Stop state and
-            // unretired stopped runs under its own lock.
+            // The CLI itself is running (the run task proved it: a direct
+            // spawn, or the guest script's one-shot line before `exec`): this
+            // explicitly requested, still-live, unstopped run may reopen a
+            // stopped bridge. The service re-validates id, generation,
+            // cancellation, Stop state and unretired stopped runs under its
+            // own lock.
             self.shared
                 .pilot()
                 .confirm_harness_started(&message_id, generation_id);

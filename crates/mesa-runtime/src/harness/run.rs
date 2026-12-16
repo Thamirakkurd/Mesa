@@ -7,7 +7,8 @@
 use std::os::unix::process::ExitStatusExt;
 use std::path::PathBuf;
 use std::process::{ExitStatus, Stdio};
-use std::time::Duration;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use mesa_proto::{HarnessId, MessageStatus, ThinkingLevel, AUTH_REQUIRED_PREFIX};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -51,6 +52,37 @@ fn exec_script(id: HarnessId) -> &'static str {
         HarnessId::Claude => EXEC_SCRIPT,
         HarnessId::Deepseek => DSH_EXEC_SCRIPT,
     }
+}
+
+static START_MARK_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// Fresh one-shot line that proves a guest launch reached its CLI.
+///
+/// A PRoot launch spawns the outer launcher, not the CLI: the guest program
+/// can still be missing or fail to execute after a successful spawn. The
+/// guest script therefore prints this line right before it `exec`s the CLI.
+/// The mark lives only in the script text, which `bash` consumes before the
+/// `exec` replaces it, so the CLI never sees it in its argv or environment.
+/// Uniqueness comes from the wall clock plus a process-wide counter (no
+/// `rand`/`uuid` crate in this workspace); it is a one-shot proof for one
+/// spawn, never a credential, and it is never logged.
+fn new_start_mark() -> String {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| u64::try_from(elapsed.as_nanos()).unwrap_or(u64::MAX));
+    let count = START_MARK_COUNTER.fetch_add(1, Ordering::Relaxed);
+    format!("__MESA_CLI_START_{nanos:016x}{count:016x}__")
+}
+
+/// Guest script that checks the CLI resolves, prints `mark`, then runs `base`
+/// (which ends in `exec "$@"`). A CLI that cannot be found exits 127 with a
+/// readable error and never prints the mark.
+fn guest_start_script(base: &str, mark: &str) -> String {
+    format!(
+        "command -v \"$1\" >/dev/null 2>&1 \
+         || {{ printf 'mesa: %s: command not found\\n' \"$1\" >&2; exit 127; }}; \
+         printf '%s\\n' '{mark}'; {base}"
+    )
 }
 
 /// Everything needed to run one headless CLI turn. No API key is carried.
@@ -318,7 +350,12 @@ pub async fn run(mut run: HarnessRun) {
 async fn run_once(run: &HarnessRun) -> (Outcome, String) {
     #[cfg(test)]
     spawn_gate::pause_before_spawn(run).await;
-    let mut child = match command(run).and_then(|mut cmd| cmd.spawn().map_err(|e| e.to_string())) {
+    // A guest launch spawns the outer launcher, not the CLI, so a successful
+    // spawn proves nothing about the CLI: it is proven by the one-shot line
+    // the guest script prints just before `exec` (consumed by the pump). A
+    // direct launch spawns the intended child itself.
+    let start_mark = matches!(run.launcher, ShellLauncher::Proot { .. }).then(new_start_mark);
+    let mut child = match spawn_child(run, start_mark.as_deref()) {
         Ok(child) => child,
         Err(err) => {
             return (
@@ -327,9 +364,12 @@ async fn run_once(run: &HarnessRun) -> (Outcome, String) {
             );
         }
     };
-    // The process exists: the only point where the session may treat this
-    // run as started (and a Pilot-capable run may reopen the bridge).
-    emit(run, GenEventKind::Started);
+    if start_mark.is_none() {
+        // The spawned program is the CLI: the only point where the session
+        // may treat this run as started (and a Pilot-capable run may reopen
+        // the bridge).
+        emit(run, GenEventKind::Started);
+    }
     let pgid = child.id().unwrap_or(0) as libc::pid_t;
     let stdout = child.stdout.take().expect("piped stdout");
     let stdin = child.stdin.take().map(StdinWriter::spawn);
@@ -338,7 +378,7 @@ async fn run_once(run: &HarnessRun) -> (Outcome, String) {
     // a stdin write or a slow consumer can never fill the pipe and wedge
     // the CLI (which would in turn never read stdin: a classic deadlock).
     let (lines, stdout_task) = spawn_stdout_reader(stdout);
-    let outcome = pump(run, lines, stdin, &mut child, pgid).await;
+    let outcome = pump(run, lines, stdin, &mut child, pgid, start_mark).await;
     stdout_task.abort();
     let stderr = timeout(Duration::from_secs(2), stderr_task)
         .await
@@ -348,7 +388,13 @@ async fn run_once(run: &HarnessRun) -> (Outcome, String) {
     (outcome, stderr)
 }
 
-fn command(run: &HarnessRun) -> Result<Command, String> {
+/// Build and spawn the launcher process for one attempt.
+fn spawn_child(run: &HarnessRun, start_mark: Option<&str>) -> Result<Child, String> {
+    let mut cmd = command(run, start_mark)?;
+    cmd.spawn().map_err(|err| err.to_string())
+}
+
+fn command(run: &HarnessRun, start_mark: Option<&str>) -> Result<Command, String> {
     // Explicit Auto (`bypassPermissions`) keeps `IS_SANDBOX=1` exported so
     // the sandbox guard doesn't refuse bypass mode; interactive modes
     // never set it (approvals flow over the stdio control channel).
@@ -392,7 +438,10 @@ fn command(run: &HarnessRun) -> Result<Command, String> {
             workspace: run.workspace.clone(),
             guest_cwd: run.guest_cwd.clone(),
             exec: Some(GuestExec {
-                script: exec_script(run.id).to_owned(),
+                script: match start_mark {
+                    Some(mark) => guest_start_script(exec_script(run.id), mark),
+                    None => exec_script(run.id).to_owned(),
+                },
                 args,
             }),
             extra_env: {
@@ -495,6 +544,7 @@ async fn pump(
     mut stdin: Option<StdinWriter>,
     child: &mut Child,
     pgid: libc::pid_t,
+    mut start_mark: Option<String>,
 ) -> Outcome {
     send_initial_prompt(run, stdin.as_ref());
     let mut parser: Box<dyn HarnessParser + Send> = match run.id {
@@ -518,6 +568,13 @@ async fn pump(
                 drop(stdin.take());
             }
             PumpAction::Line(line) => {
+                if start_mark.as_deref() == Some(line.trim_end()) {
+                    // The guest script reached its CLI: the proof of start
+                    // for this run, spent once and never parsed as output.
+                    start_mark = None;
+                    emit(run, GenEventKind::Started);
+                    continue;
+                }
                 background.observe(&line);
                 match pump_line(run, &mut *parser, stdin.as_ref(), &mut outcome, &line).await {
                     LineTerminal::Error => {
@@ -1110,6 +1167,96 @@ pub(crate) mod spawn_gate {
     }
 }
 
+/// Test-only two-layer guest launcher: a fake `proot` (the outer launcher,
+/// which spawns fine) that waits for the test, then runs the guest script with
+/// the host shell. The guest CLI resolves through a fixture `bin` directory,
+/// so a test decides whether the inner program exists. Both signals are plain
+/// files, awaited with bounded waits.
+#[cfg(test)]
+pub(crate) mod fake_guest {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::{Path, PathBuf};
+    use std::time::Duration;
+
+    use crate::shell::ShellLauncher;
+
+    pub(crate) struct FakeGuest {
+        pub(crate) launcher: ShellLauncher,
+        entered: PathBuf,
+        go: PathBuf,
+    }
+
+    fn write_executable(path: &Path, body: &str) {
+        fs::write(path, body).expect("write fixture script");
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).expect("chmod fixture");
+    }
+
+    impl FakeGuest {
+        /// `guest_cli`: whether an `agy` program exists inside the guest.
+        pub(crate) fn new(dir: &Path, guest_cli: bool) -> Self {
+            let bin = dir.join("guest-bin");
+            let rootfs = dir.join("guest-rootfs");
+            fs::create_dir_all(&bin).expect("guest bin");
+            fs::create_dir_all(&rootfs).expect("guest rootfs");
+            if guest_cli {
+                write_executable(&bin.join("agy"), "#!/bin/sh\nexec sleep 30\n");
+            }
+            let entered = dir.join("outer-entered");
+            let go = dir.join("guest-go");
+            let proot = dir.join("fake-proot");
+            let script = format!(
+                "#!/bin/sh\n\
+                 : > '{entered}'\n\
+                 n=0\n\
+                 while [ ! -e '{go}' ] && [ \"$n\" -lt 1500 ]; do\n\
+                 sleep 0.02\n\
+                 n=$((n + 1))\n\
+                 done\n\
+                 while [ \"$#\" -gt 0 ]; do\n\
+                 case \"$1\" in /bin/sh|/bin/bash) break ;; esac\n\
+                 shift\n\
+                 done\n\
+                 shift\n\
+                 PATH='{bin}':/usr/bin:/bin\n\
+                 export PATH\n\
+                 exec /bin/sh \"$@\"\n",
+                entered = entered.display(),
+                go = go.display(),
+                bin = bin.display(),
+            );
+            write_executable(&proot, &script);
+            Self {
+                launcher: ShellLauncher::Proot {
+                    proot,
+                    loader: dir.join("fake-loader"),
+                    rootfs,
+                    tmp_dir: dir.join("fake-tmp"),
+                },
+                entered,
+                go,
+            }
+        }
+
+        /// Resolves once the outer launcher is running: its spawn succeeded
+        /// and the guest program has not started yet.
+        pub(crate) async fn outer_spawned(&self) {
+            tokio::time::timeout(Duration::from_secs(10), async {
+                while !self.entered.exists() {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .expect("the outer launcher started in time");
+        }
+
+        /// Let the guest run its script (and its program, when it exists).
+        pub(crate) fn run_guest(&self) {
+            fs::write(&self.go, b"go").expect("release the guest");
+        }
+    }
+}
+
 fn finish(run: &HarnessRun, outcome: Outcome, stderr: &str) {
     let (status, error_text) = classify(run.id, &outcome, stderr);
     if status == MessageStatus::Complete && (outcome.input.is_some() || outcome.output.is_some()) {
@@ -1135,8 +1282,9 @@ mod tests {
 
     use super::{
         agy_args, cancel_pending, classify, claude_args, claude_effort_value, describe_exit,
-        dsh_args, exec_script, failure_text, is_transient_harness_failure, mark_clean_exit_done,
-        next_terminal, push_effort, LineTerminal, Outcome, TAIL_LIMIT,
+        dsh_args, exec_script, failure_text, guest_start_script, is_transient_harness_failure,
+        mark_clean_exit_done, new_start_mark, next_terminal, push_effort, LineTerminal, Outcome,
+        TAIL_LIMIT,
     };
     use crate::harness::HarnessEvent;
 
@@ -1491,5 +1639,30 @@ mod tests {
             ),
             LineTerminal::Error
         );
+    }
+
+    #[test]
+    fn guest_start_script_proves_the_cli_resolved_before_its_exec() {
+        let mark = new_start_mark();
+        for id in [HarnessId::Agy, HarnessId::Claude, HarnessId::Deepseek] {
+            let script = guest_start_script(exec_script(id), &mark);
+            let resolve = script.find("command -v \"$1\"").expect("resolution check");
+            let print = script.find(&mark).expect("start mark");
+            let exec = script.rfind("exec \"$@\"").expect("exec");
+            assert!(resolve < print && print < exec, "{script}");
+            assert!(script.contains("exit 127"), "{script}");
+            assert!(script.ends_with(exec_script(id)), "{script}");
+        }
+    }
+
+    #[test]
+    fn start_marks_are_unique_and_shell_inert() {
+        let first = new_start_mark();
+        let second = new_start_mark();
+        assert_ne!(first, second);
+        assert!(first.starts_with("__MESA_CLI_START_"));
+        assert!(first
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_'));
     }
 }

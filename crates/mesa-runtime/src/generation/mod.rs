@@ -77,10 +77,14 @@ pub enum GenEventKind {
     },
     /// A CLI session id captured from `stream-json`; persisted for `--resume`.
     CliSession(String),
-    /// The CLI child process was actually spawned (sent once per spawn
-    /// attempt, only after `spawn` succeeded). The sole signal that can
-    /// authorize a Pilot-capable CLI run to reopen a stopped loopback bridge;
-    /// a launch that fails before the process exists never sends it.
+    /// The CLI itself is running (sent once per spawn attempt, bound to the
+    /// run's message/section id and generation id). The sole signal that can
+    /// authorize a Pilot-capable CLI run to reopen a stopped loopback bridge.
+    /// A direct launch sends it once `spawn` succeeded, because the spawned
+    /// program is the CLI. A guest (PRoot) launch spawns only the outer
+    /// launcher, so it sends it when the guest script's one-shot line proves
+    /// the CLI resolved and is being `exec`ed; a launcher that spawns but
+    /// whose guest program fails to run never sends it.
     Started,
     /// The turn paused (runaway guard or spent auto-continue budget); it
     /// can resume from the Continue chip with a synthetic "Continue." turn.

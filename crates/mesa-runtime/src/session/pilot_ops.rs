@@ -1559,6 +1559,137 @@ mod tests {
         rig.finish().await;
     }
 
+    /// Feed every generation event that is already queued, without waiting.
+    /// Returns whether one of them was a start signal for `(id, generation)`.
+    async fn feed_queued_events(
+        session: &mut Session,
+        gen_rx: &mut mpsc::UnboundedReceiver<GenEvent>,
+        id: &str,
+        generation: u64,
+    ) -> bool {
+        let mut saw_started = false;
+        while let Ok(ev) = gen_rx.try_recv() {
+            let is_start = ev.message_id == id
+                && ev.generation_id == generation
+                && ev.kind == GenEventKind::Started;
+            saw_started |= is_start;
+            session.on_gen_event(ev).await;
+        }
+        saw_started
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn cli_whose_guest_program_fails_after_its_launcher_spawned_never_reopens_the_bridge() {
+        use crate::harness::fake_guest::FakeGuest;
+        use crate::pilot::input::press_key_repeat_command;
+
+        let mut rig = CliRig::new().await;
+        let mut client_a = rig.stop_and_retire_cli_a().await;
+
+        // B passes the provider check and its outer launcher spawns fine, but
+        // the guest has no `agy`: the inner program cannot execute.
+        let guest = FakeGuest::new(rig.dir.path(), false);
+        rig.session.shared.set_launcher(guest.launcher.clone());
+        let (b_id, b_gen, _) = rig.start_cli("Explicit CLI B").await;
+        guest.outer_spawned().await;
+
+        // The outer spawn alone authorizes nothing: after the available
+        // session events a new client still cannot act, but may initialize
+        // and list tools.
+        let mut saw_started =
+            feed_queued_events(&mut rig.session, &mut rig.gen_rx, &b_id, b_gen).await;
+        let mut during = LoopbackClient::connect(rig.port).await;
+        assert_loopback_blocked(&mut during).await;
+        let listed = during.rpc("tools/list", serde_json::json!({})).await;
+        assert!(!listed["result"]["tools"].as_array().unwrap().is_empty());
+
+        // The guest fails and the session finalizes B normally.
+        guest.run_guest();
+        let mut failure = None;
+        pump_gen_events(&mut rig.session, &mut rig.gen_rx, |ev| {
+            if ev.message_id != b_id || ev.generation_id != b_gen {
+                return false;
+            }
+            match &ev.kind {
+                GenEventKind::Started => {
+                    saw_started = true;
+                    false
+                }
+                GenEventKind::Finished { status, error_text } => {
+                    failure = Some((*status, error_text.clone()));
+                    true
+                }
+                _ => false,
+            }
+        })
+        .await;
+        assert!(!saw_started, "a failing guest program never reports a start");
+        let (status, error_text) = failure.expect("B finished");
+        assert_eq!(status, MessageStatus::Error);
+        let error_text = error_text.unwrap_or_default();
+        assert!(
+            error_text.contains("command not found"),
+            "the launch error is visible: {error_text}"
+        );
+        assert!(!rig.session.gens.contains_key(&b_id), "B was finalized");
+
+        // The original block holds for every socket, old and new, and the
+        // fake service never received another command.
+        let mut after = LoopbackClient::connect(rig.port).await;
+        assert_loopback_blocked(&mut after).await;
+        assert_loopback_blocked(&mut during).await;
+        assert_loopback_blocked(&mut client_a).await;
+        assert!(!rig.pilot.is_stoppable());
+        assert_eq!(
+            rig.commands(),
+            vec![press_key_repeat_command("BACK", 1, None).unwrap()]
+        );
+        rig.finish().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn guest_cli_that_runs_reopens_the_bridge_without_a_second_message() {
+        use crate::harness::fake_guest::FakeGuest;
+        use crate::pilot::input::press_key_repeat_command;
+
+        let mut rig = CliRig::new().await;
+        let mut client_a = rig.stop_and_retire_cli_a().await;
+
+        let guest = FakeGuest::new(rig.dir.path(), true);
+        rig.session.shared.set_launcher(guest.launcher.clone());
+        let (b_id, b_gen, _) = rig.start_cli("Explicit CLI B").await;
+        guest.outer_spawned().await;
+
+        // A socket that connects while the guest is still starting is denied.
+        let started_early =
+            feed_queued_events(&mut rig.session, &mut rig.gen_rx, &b_id, b_gen).await;
+        assert!(!started_early, "the launcher spawning is not a start");
+        let mut startup = LoopbackClient::connect(rig.port).await;
+        assert_loopback_blocked(&mut startup).await;
+
+        // The guest reaches its CLI: that proof, and nothing else, reopens it.
+        guest.run_guest();
+        pump_gen_events(&mut rig.session, &mut rig.gen_rx, |ev| {
+            ev.message_id == b_id && ev.generation_id == b_gen && ev.kind == GenEventKind::Started
+        })
+        .await;
+        let acted = startup.press("MENU").await;
+        assert_eq!(acted["result"]["isError"], false, "{acted}");
+        let mut fresh = LoopbackClient::connect(rig.port).await;
+        let fresh_res = fresh.press("HOME").await;
+        assert_eq!(fresh_res["result"]["isError"], false, "{fresh_res}");
+        assert_loopback_blocked(&mut client_a).await;
+        assert_eq!(
+            rig.commands(),
+            vec![
+                press_key_repeat_command("BACK", 1, None).unwrap(),
+                press_key_repeat_command("MENU", 1, None).unwrap(),
+                press_key_repeat_command("HOME", 1, None).unwrap(),
+            ]
+        );
+        rig.finish().await;
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn stale_cancelled_or_replaced_cli_start_signals_cannot_reopen_but_a_live_start_does() {
         use crate::pilot::input::press_key_repeat_command;

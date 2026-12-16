@@ -708,41 +708,71 @@ text is historical.
   even a second registered CLI chat that never used Pilot, and unrelated CLI
   work running beside Pilot can be interrupted by it. Every lease minted
   before the Stop is dead, and blanket message-receipt re-arming is removed.
-  **Launch authorization** is split from registration: `register_harness`
-  only tracks cancellation and records `launch_pending` (permission, granted
-  solely to an explicitly requested, user-initiated Pilot-capable run, never
-  a queue drain, retry, blank/rejected send, unrelated API chat or
-  reconnect); it never opens the bridge, because command construction or
-  `spawn` can still fail after registration. The run task sends
-  `GenEventKind::Started` only after `spawn` succeeded, and the session
-  actor passes it (stale or replaced generations are dropped at
-  `on_gen_event`) to `PilotService::confirm_harness_started`, the only
+  **Launch authorization** is split from registration:
+  `register_harness` only tracks cancellation and records `launch_pending`
+  (permission, granted solely to an explicitly requested, user-initiated
+  Pilot-capable run, never a queue drain, retry, blank/rejected send,
+  unrelated API chat or reconnect); it never opens the bridge, because
+  command construction, `spawn` or the guest program can still fail after
+  registration. `GenEventKind::Started` means **the CLI itself is running**,
+  not merely that a launcher process exists. A direct launch (host tests,
+  where the spawned program is the intended child) sends it once `spawn`
+  succeeded. A guest (PRoot) launch spawns only the outer launcher, so its
+  guest script first checks that the CLI resolves (`command -v`, otherwise
+  exit 127 with a readable error) and then prints a one-shot per-spawn mark
+  immediately before `exec`ing the CLI; the mark exists only in the script
+  text (never in the CLI's argv or environment, never logged), and the stdout
+  pump consumes exactly that line, never parses it as output, and only then
+  sends `Started`. Because the mark precedes `exec`, MCP `initialize` /
+  `tools/list` and the first tool call need no first-action handshake and no
+  second user message. What it cannot prove is an `exec` that still fails
+  after the program resolved (for example a bad interpreter line): that run
+  reports its error normally, but the bridge was already opened for it. The
+  session actor passes `Started` (stale or replaced generations are dropped
+  at `on_gen_event`) to `PilotService::confirm_harness_started`, the only
   thing that reopens a stopped bridge for a run. Under the Stop lock it
   validates together the message/section id, generation id, `launch_pending`
   (spent by the first signal), cancellation, Stop state and that no stopped
   harness is still unretired; stale, cancelled, superseded, duplicate and
-  late signals change nothing. When an eligible launch registers on a
-  blocked bridge the epoch rotates once (`launch_epoch`): sockets older than
-  the request are dead, a legitimate client that connects during startup
-  keeps its lease through the confirmed start but acts on nothing until the
-  signal, and if the launch ends unconfirmed (`release_harness`: spawn
-  failure, cancellation, replacement) the epoch rotates again and the bridge
-  stays blocked, so a fresh socket during or after the failed launch is
-  denied. A Stop after the request, or disabling `builtin-mesa-pilot`,
-  revokes pending permission; the explicit re-enable path (`arm_bridge`) is
-  unchanged and still refuses while a stopped run is unretired.
+  late signals change nothing. **Every eligible launch owns its own startup
+  window**: when it registers on a blocked bridge the epoch rotates (sockets
+  older than the request are dead) and the window records that epoch. A
+  legitimate client that connects during startup keeps its lease through the
+  confirmed start, but only for the request that actually succeeds: when a
+  launch ends unconfirmed (spawn or guest failure, cancellation, replacement,
+  revoked permission) and the bridge is still blocked, the epoch rotates
+  again, so every socket accepted during its window dies and a later request
+  never inherits it. When two launches overlap their windows are marked
+  ambiguous: sockets accepted meanwhile stay blocked even for the request
+  that succeeds (its confirmation rotates the epoch and only a fresh
+  connection acts), and once an overlapping launch ends the remaining one
+  gets a clean window again. A finalizer that arrives after another request
+  already opened the bridge rotates nothing, so it never invalidates a newer
+  working connection. A Stop after the request, or disabling
+  `builtin-mesa-pilot`, revokes pending permission; the explicit re-enable
+  path (`arm_bridge`) is unchanged and still refuses while a stopped run is
+  unretired.
   `initialize` and `tools/list` stay available throughout. Nested agent
   operations (`return_to_mesa_for_call`, `warm_up_for`, `capture_rotation_for`,
   `begin_capture_for`) carry the request's cancellation token across lock
   waits, fallback runners and rotation/hide steps, while the manual Back to
   Mesa button (`return_to_mesa`) stays independent and preserves stuck-shell
-  `stop_active` recovery. The agent's own `return_to_mesa` call is a live call
-  while it waits for the shell slot, so its recovery uses
-  `stop_active_except(waiter)`: only the other live calls (the stuck holder)
-  are cancelled, and the waiting agent keeps its original cancellation state,
-  so without a user Stop the first wait expiry cancels the holder, frees the
-  slot and the agent's return is sent once, while a real Stop or request
-  cancellation during recovery still prevents the primary runner, the
+  `stop_active` recovery (every live call). The agent's own `return_to_mesa`
+  recovers differently: the serialized `rish` slot is a `ShellGuard` that
+  records its actual holder (call token + never-reused serial) from
+  acquisition, warm-up included, until release, and queued calls register as
+  shell waiters. When the first wait expires, `recover_shell_holder` cancels
+  only the call that held the slot for the whole wait, plus the input still
+  queued behind it (stale taps that would otherwise run against whatever
+  screen is in front once the slot frees); the waiting return keeps its
+  place in the queue through one pinned lock future. An unrelated live call
+  (a CI watch polling without the shell) and the waiting agent keep their
+  cancellation state, and a late attempt that observed a holder that has
+  since changed cancels nothing, so it never hits the call that took over.
+  The state lock is never held across an await. So without a user Stop the
+  first wait expiry frees the slot and the agent's return is sent once, while
+  a real Stop or request cancellation during recovery still prevents the
+  primary runner, the
   fallback and the rotation restore. `PilotService::is_active` keeps its internal
   live-call count meaning, while `PilotService::is_stoppable` drives both
   `AppSnapshot.pilot_active` and `DaemonBody::PilotStatus` so Stop stays
