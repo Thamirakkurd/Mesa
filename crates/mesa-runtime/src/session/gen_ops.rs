@@ -99,7 +99,7 @@ impl Session {
         model_id: String,
         thinking: ThinkingLevel,
         allow_pilot_arm: bool,
-        mut target: TurnTarget,
+        target: TurnTarget,
     ) {
         if !valid_send(&text, &provider_id) {
             self.restore_pending_attachments().await;
