@@ -591,7 +591,13 @@ pub fn compact(
             outcome.stopped_at_protected = true;
             break;
         }
-        let recap_candidates = candidates(&current, &dropped);
+        // An earlier recap is folded in with this round's dropped turns, so
+        // the goal and corrections found earlier are never lost.
+        let mut recap_dropped = dropped.clone();
+        if let Some(old_recap) = current.iter().position(is_recap) {
+            recap_dropped.insert(old_recap);
+        }
+        let recap_candidates = candidates(&current, &recap_dropped);
         let mut level = detail;
         let mut recap = build_recap(&recap_candidates, older_rows, level);
         while recap.is_none() && level < MAX_SHRINK_ROUNDS {
@@ -878,9 +884,9 @@ mod tests {
             assert!(turn.content.is_char_boundary(turn.content.len()));
             assert!(!turn.content.contains('\u{FFFD}'));
         }
-        assert!(
-            recaps(&turns)[0].content.contains("هدف") || recaps(&turns)[0].content.contains('…')
-        );
+        let recap = recaps(&turns)[0].content.clone();
+        assert!(recap.contains("هدف"));
+        assert!(recap.contains('…'));
     }
 
     #[test]
