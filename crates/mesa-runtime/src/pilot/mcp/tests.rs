@@ -9,11 +9,11 @@ use serde_json::{json, Value};
 use tempfile::TempDir;
 use tokio_util::sync::CancellationToken;
 
+use super::server::screen_diff_verdict;
 use super::{
     builtin_tool_specs, ui_dump_notice, ui_dump_unavailable, ui_dump_unavailable_notice,
     PilotServer,
 };
-use super::server::screen_diff_verdict;
 use crate::pilot::rish::{RishFuture, RishOutput, RishRunner, DEFAULT_APP_ID};
 use crate::pilot::PilotService;
 
@@ -24,7 +24,6 @@ struct MockRunner {
 }
 
 impl MockRunner {
-
     fn stdin_calls(&self) -> Vec<(String, Vec<u8>, Duration)> {
         self.stdin_calls.lock().expect("stdin calls").clone()
     }
@@ -1245,7 +1244,6 @@ impl SolidScreenRunner {
             shades: Mutex::new(shades.into_iter().collect()),
         })
     }
-
 }
 
 impl RishRunner for SolidScreenRunner {
