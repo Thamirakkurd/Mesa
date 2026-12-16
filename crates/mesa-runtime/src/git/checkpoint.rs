@@ -155,6 +155,38 @@ impl GitContext {
         self.run_inner(repo_dir, None, args, Some(&pipe))
     }
 
+    /// Run one git command and return its stdout as raw bytes.
+    ///
+    /// Unlike [`Self::run`], stdout is never decoded as UTF-8: the in-band exit
+    /// marker is split off the byte stream and everything before it is returned
+    /// verbatim, so NUL-delimited records with odd path bytes reach the caller
+    /// unchanged. Only stderr (a failure detail) is decoded lossily.
+    pub(crate) fn run_raw(
+        &self,
+        repo_dir: &Path,
+        index: Option<&str>,
+        args: &[&str],
+    ) -> Result<Vec<u8>, String> {
+        let label = args.first().copied().unwrap_or("");
+        let guest = self.guest_path(repo_dir);
+        let script = git_script(&guest, args, None);
+        let mut command = self.build_git_command(&script, index, false)?;
+        let output = command.output().map_err(|err| err.to_string())?;
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        let (stdout, code) = split_exit_marker_bytes(&output.stdout);
+        if code == Some(0) {
+            return Ok(stdout.to_vec());
+        }
+        let clean = String::from_utf8_lossy(stdout);
+        let detail = error_detail(&stderr)
+            .or_else(|| error_detail(&clean))
+            .unwrap_or_else(|| {
+                let fallback = if clean.is_empty() { &stderr } else { &clean };
+                fallback.trim().chars().take(400).collect()
+            });
+        Err(format!("git {label} failed: {detail}"))
+    }
+
     fn build_git_command(
         &self,
         script: &str,
@@ -402,6 +434,29 @@ fn git_script(repo: &str, args: &[&str], pipe: Option<&str>) -> String {
     )
 }
 
+/// Split the in-band exit marker off raw stdout bytes.
+///
+/// The marker is always the final line the guest script prints, so it is
+/// recognised only as a trailing `\n@@MESA_EXIT <code>` suffix. Everything
+/// before it is returned byte-for-byte: NUL-delimited git records are never
+/// decoded, trimmed or re-joined, and a non-UTF-8 path byte survives intact.
+fn split_exit_marker_bytes(raw: &[u8]) -> (&[u8], Option<i32>) {
+    let body = raw.strip_suffix(b"\n").unwrap_or(raw);
+    let Some(index) = body.iter().rposition(|byte| *byte == b'\n') else {
+        return (raw, None);
+    };
+    let Some(value) = body[index + 1..].strip_prefix(b"@@MESA_EXIT ") else {
+        return (raw, None);
+    };
+    let Some(code) = std::str::from_utf8(value)
+        .ok()
+        .and_then(|text| text.trim().parse::<i32>().ok())
+    else {
+        return (raw, None);
+    };
+    (&raw[..index], Some(code))
+}
+
 /// Decode stdout as data and stderr as a bounded, non-secret failure detail.
 fn decode_git_output(label: &str, output: Output) -> Result<String, String> {
     let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
@@ -619,6 +674,50 @@ pub(crate) fn validate_tracked_path(path: &str) -> bool {
         && !path.starts_with('/')
         && !path.starts_with(".git/")
         && !path.split('/').any(|part| part == ".." || part.is_empty())
+}
+
+/// Check every existing parent directory of `path` under `repo_dir`.
+///
+/// Missing parents are legitimate (a revert recreates them), but anything that
+/// already exists on the way must be a real directory: a symlinked or
+/// non-directory parent would redirect the write outside the repository, so it
+/// is rejected instead of followed. `path` itself is not inspected here.
+fn check_parent_chain(repo_dir: &Path, path: &str) -> Result<(), String> {
+    let mut current = repo_dir.to_path_buf();
+    let components: Vec<&str> = path.split('/').collect();
+    for component in &components[..components.len() - 1] {
+        current.push(component);
+        match fs::symlink_metadata(&current) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                return Err(format!(
+                    "refusing to revert through symlinked parent {}",
+                    current.display()
+                ));
+            }
+            Ok(meta) if meta.is_dir() => {}
+            Ok(_) => {
+                return Err(format!(
+                    "refusing to revert through non-directory parent {}",
+                    current.display()
+                ));
+            }
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(err) => {
+                return Err(format!("cannot inspect {}: {err}", current.display()));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Reject a revert path during planning: it must be a plain in-repository
+/// relative path and every existing parent on the way must be a real
+/// directory (never a symlink or a file).
+fn validate_revert_path(repo_dir: &Path, path: &str) -> Result<(), String> {
+    if !validate_tracked_path(path) {
+        return Err(format!("refusing to revert unsafe path {path:?}"));
+    }
+    check_parent_chain(repo_dir, path)
 }
 
 /// Snapshot the working tree into a commit and store it under a checkpoint ref.
@@ -1037,6 +1136,17 @@ fn worktree_state(ctx: &GitContext, repo_dir: &Path, path: &str) -> Result<Workt
     })
 }
 
+/// A short, user-facing description of a working-tree state.
+fn describe_state(state: &WorktreeState) -> String {
+    match state {
+        WorktreeState::Missing => "missing".to_owned(),
+        WorktreeState::File { oid, executable } => {
+            let mode = if *executable { "100755" } else { "100644" };
+            format!("blob {oid} (mode {mode})")
+        }
+    }
+}
+
 fn mode_is_supported(mode: &str, path: &str) -> Result<(), String> {
     match mode {
         "100644" | "100755" => Ok(()),
@@ -1065,32 +1175,58 @@ fn state_matches(state: &WorktreeState, oid: &str, mode: &str) -> bool {
     }
 }
 
-fn parse_raw_diff(raw: &str) -> Result<Vec<RawDiffEntry>, String> {
-    let mut fields = raw.split('\0');
+/// Parse `git diff --raw --no-abbrev -z` output from its raw bytes.
+///
+/// The NUL byte is the only record separator, so filenames may contain CRLF,
+/// spaces or any other byte that is valid UTF-8; nothing here splits lines or
+/// substitutes replacement characters. Every record must be a `:<old mode>
+/// <new mode> <old oid> <new oid> <status>` header followed by exactly one
+/// non-empty, valid-UTF-8 path, and trailing garbage is an error.
+fn parse_raw_diff(raw: &[u8]) -> Result<Vec<RawDiffEntry>, String> {
+    let mut fields = raw.split(|byte| *byte == 0);
     let mut entries = Vec::new();
     while let Some(header) = fields.next() {
         if header.is_empty() {
             continue;
         }
+        let header = std::str::from_utf8(header)
+            .map_err(|_| "diff header was not valid UTF-8".to_owned())?;
         let Some(rest) = header.strip_prefix(':') else {
             return Err(format!("unexpected diff header {header:?}"));
         };
         let parts: Vec<&str> = rest.split(' ').collect();
-        if parts.len() < 5 {
+        if parts.len() != 5 {
             return Err(format!("malformed diff header {header:?}"));
         }
+        for mode in [parts[0], parts[1]] {
+            if mode.len() != 6 || !mode.chars().all(|ch| ch.is_ascii_digit()) {
+                return Err(format!("malformed mode {mode:?} in diff header"));
+            }
+        }
+        for oid in [parts[2], parts[3]] {
+            if oid.len() != 40 || !oid.chars().all(|ch| ch.is_ascii_hexdigit()) {
+                return Err(format!("malformed object id {oid:?} in diff header"));
+            }
+        }
+        let mut status = parts[4].chars();
+        let status = match (status.next(), status.next()) {
+            (Some(ch), None) => ch,
+            _ => return Err(format!("malformed status {:?} in diff header", parts[4])),
+        };
         let Some(path) = fields.next() else {
             return Err("truncated diff output".to_owned());
         };
         if path.is_empty() {
             return Err("diff output contained an empty path".to_owned());
         }
+        let path =
+            std::str::from_utf8(path).map_err(|_| "diff path was not valid UTF-8".to_owned())?;
         entries.push(RawDiffEntry {
             old_mode: parts[0].to_owned(),
             new_mode: parts[1].to_owned(),
             old_oid: parts[2].to_owned(),
             new_oid: parts[3].to_owned(),
-            status: parts[4].chars().next().unwrap_or('?'),
+            status,
             path: path.to_owned(),
         });
     }
@@ -1106,7 +1242,9 @@ fn plan_revert(
     pre_ref: &str,
     post_ref: &str,
 ) -> Result<Vec<RevertAction>, String> {
-    let raw = ctx.run(
+    // Raw bytes, not decoded text: a path may contain any non-NUL byte and
+    // must reach the parser exactly as git emitted it.
+    let raw = ctx.run_raw(
         repo_dir,
         None,
         &[
@@ -1127,9 +1265,7 @@ fn plan_revert(
     let entries = parse_raw_diff(&raw)?;
     let mut plan = Vec::new();
     for entry in entries {
-        if !validate_tracked_path(&entry.path) {
-            return Err(format!("refusing to revert unsafe path {:?}", entry.path));
-        }
+        validate_revert_path(repo_dir, &entry.path)?;
         let current = worktree_state(ctx, repo_dir, &entry.path)?;
         match entry.status {
             'A' => {
@@ -1216,6 +1352,9 @@ fn recheck_before_mutation(
     repo_dir: &Path,
     action: &RevertAction,
 ) -> Result<(), String> {
+    // Parents can be swapped for symlinks after planning, so the chain is
+    // re-validated immediately before the write, not only while planning.
+    check_parent_chain(repo_dir, action.path())?;
     let current = worktree_state(ctx, repo_dir, action.path())?;
     if current != *action.expected() {
         return Err(format!(
@@ -1239,7 +1378,7 @@ fn apply_revert_action(
             // `--literal-pathspecs` stops glob/magic characters in real file
             // names from being interpreted as a pathspec.
             let source = format!("--source={pre_ref}");
-            ctx.run(
+            if let Err(err) = ctx.run(
                 repo_dir,
                 None,
                 &[
@@ -1250,9 +1389,22 @@ fn apply_revert_action(
                     "--",
                     path.as_str(),
                 ],
-            )?;
+            ) {
+                // git can fail after writing part of the file, so never
+                // report this as if the path were untouched.
+                return Err(format!(
+                    "restore of {path} failed and may have modified it: {err}"
+                ));
+            }
             // Confirm the restore landed instead of assuming success.
-            let after = worktree_state(ctx, repo_dir, path)?;
+            let after = match worktree_state(ctx, repo_dir, path) {
+                Ok(after) => after,
+                Err(err) => {
+                    return Err(format!(
+                        "restore of {path} wrote to disk but could not be verified: {err}"
+                    ));
+                }
+            };
             let matches = match (target, &after) {
                 (WorktreeState::Missing, WorktreeState::Missing) => true,
                 (
@@ -1267,7 +1419,12 @@ fn apply_revert_action(
             if matches {
                 Ok(())
             } else {
-                Err(format!("restore of {path} did not take effect"))
+                // The write happened, so name the path and what was actually
+                // found rather than claiming the revert simply did not run.
+                Err(format!(
+                    "restore of {path} wrote to disk but did not reach the expected state (found {})",
+                    describe_state(&after)
+                ))
             }
         }
         RevertAction::Delete { path, .. } => match fs::remove_file(repo_dir.join(path.as_str())) {
@@ -1297,12 +1454,16 @@ pub fn revert_to_checkpoint(
     for (position, action) in plan.iter().enumerate() {
         if let Err(err) = apply_revert_action(ctx, repo_dir, pre_ref, action) {
             // Report how far the revert actually got; callers must not treat
-            // this as success.
-            return Err(if position == 0 {
-                format!("revert failed before any path was changed: {err}")
+            // this as success. `err` names the affected path and whether it may
+            // already have been written.
+            let verified = if position == 0 {
+                "no path was verified as reverted".to_owned()
             } else {
-                format!("revert failed after {position} of {total} paths: {err}")
-            });
+                format!("{position} of {total} paths were verified as reverted")
+            };
+            return Err(format!(
+                "revert failed ({verified}; later paths were left untouched): {err}"
+            ));
         }
     }
     Ok(())
@@ -1316,9 +1477,11 @@ mod tests {
     use tempfile::tempdir;
 
     use super::{
-        auto_commit_changes, capture_tree_snapshot, deterministic_commit_message, diff_stats,
-        gitdir_from_dot_git_file, load_unified_diff, parse_numstat, parse_unified_diff,
-        resolve_admin_dir, resolve_git_dir, revert_to_checkpoint, GitContext,
+        apply_revert_action, auto_commit_changes, capture_tree_snapshot, check_parent_chain,
+        deterministic_commit_message, diff_stats, gitdir_from_dot_git_file, load_unified_diff,
+        parse_numstat, parse_raw_diff, parse_unified_diff, plan_revert, resolve_admin_dir,
+        resolve_git_dir, revert_to_checkpoint, split_exit_marker_bytes, validate_revert_path,
+        GitContext,
     };
     use crate::shell::ShellLauncher;
 
@@ -1737,5 +1900,179 @@ mod tests {
         revert_to_checkpoint(&ctx, repo, &pre, &post).unwrap();
         assert_eq!(read(repo, "edit.txt").as_deref(), Some("one\n"));
         assert!(!repo.join("added.txt").exists());
+    }
+
+    #[test]
+    fn exit_marker_is_split_from_raw_bytes_without_decoding() {
+        let (body, code) = split_exit_marker_bytes(b":x\0odd\xffname\0\n@@MESA_EXIT 0\n");
+        assert_eq!(code, Some(0));
+        assert_eq!(body, b":x\0odd\xffname\0");
+        // No marker means the bytes are returned untouched.
+        let (body, code) = split_exit_marker_bytes(b":x\0a\nb\0");
+        assert_eq!(code, None);
+        assert_eq!(body, b":x\0a\nb\0");
+    }
+
+    #[test]
+    fn raw_diff_parser_keeps_odd_filenames_and_rejects_invalid_records() {
+        let header = ":100644 100644 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb M";
+        // Embedded CRLF, a literal space and a tab stay part of the path.
+        let raw = format!("{header}\rcrlf file\tname.txt\0");
+        let entries = parse_raw_diff(raw.as_bytes()).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].path, "\rcrlf file\tname.txt");
+        assert_eq!(entries[0].old_oid, "a".repeat(40));
+
+        // Invalid UTF-8 path bytes are rejected before anything is written.
+        let mut invalid = header.as_bytes().to_vec();
+        invalid.push(0);
+        invalid.extend_from_slice(b"bad\xffname\0");
+        let err = parse_raw_diff(&invalid).unwrap_err();
+        assert!(err.contains("UTF-8"), "{err}");
+
+        // Malformed records are rejected strictly.
+        assert!(parse_raw_diff(b":100644 100644 a b M\0path\0").is_err());
+        assert!(parse_raw_diff(b":100644 100644 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb M")
+            .is_err());
+        assert!(parse_raw_diff(format!("{header}\0").as_bytes()).is_err());
+        assert!(parse_raw_diff(b"not-a-header\0path\0").is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn revert_rejects_parent_swapped_for_symlink_after_post_snapshot() {
+        let Some((dir, ctx)) = revert_repo() else {
+            return;
+        };
+        let repo = dir.path();
+        let outside = tempdir().unwrap();
+        fs::create_dir_all(repo.join("sub")).unwrap();
+        fs::write(repo.join("sub/nested.txt"), "orig\n").unwrap();
+        ctx.run(repo, None, &["add", "-A"]).unwrap();
+        ctx.run(repo, None, &["commit", "-q", "-m", "nested"])
+            .unwrap();
+        let pre = capture_tree_snapshot(&ctx, repo, "pre").unwrap();
+        fs::write(repo.join("sub/nested.txt"), "changed\n").unwrap();
+        let post = capture_tree_snapshot(&ctx, repo, "post").unwrap();
+
+        // Replace the parent *after* the post snapshot was taken.
+        fs::remove_dir_all(repo.join("sub")).unwrap();
+        std::os::unix::fs::symlink(outside.path(), repo.join("sub")).unwrap();
+
+        let err = revert_to_checkpoint(&ctx, repo, &pre, &post).unwrap_err();
+        assert!(err.contains("sub"), "{err}");
+        assert!(!outside.path().join("nested.txt").exists());
+    }
+
+    #[test]
+    fn revert_rechecks_parent_chain_after_planning() {
+        let Some((dir, ctx)) = revert_repo() else {
+            return;
+        };
+        let repo = dir.path();
+        fs::create_dir_all(repo.join("sub")).unwrap();
+        fs::write(repo.join("sub/nested.txt"), "orig\n").unwrap();
+        ctx.run(repo, None, &["add", "-A"]).unwrap();
+        ctx.run(repo, None, &["commit", "-q", "-m", "nested"])
+            .unwrap();
+        let pre = capture_tree_snapshot(&ctx, repo, "pre").unwrap();
+        fs::write(repo.join("sub/nested.txt"), "changed\n").unwrap();
+        let post = capture_tree_snapshot(&ctx, repo, "post").unwrap();
+
+        // Planning succeeds while the parent is a real directory...
+        let plan = plan_revert(&ctx, repo, &pre, &post).expect("plan");
+        assert_eq!(plan.len(), 1);
+
+        // ...but a parent that is no longer a real directory afterwards is
+        // caught again immediately before the write.
+        fs::remove_dir_all(repo.join("sub")).unwrap();
+        fs::write(repo.join("sub"), "now a file\n").unwrap();
+        let err = apply_revert_action(&ctx, repo, &pre, &plan[0]).unwrap_err();
+        assert!(err.contains("sub"), "{err}");
+        assert_eq!(read(repo, "sub").as_deref(), Some("now a file\n"));
+    }
+
+    #[test]
+    fn revert_reports_edit_made_between_plan_and_apply() {
+        let Some((dir, ctx)) = revert_repo() else {
+            return;
+        };
+        let repo = dir.path();
+        let pre = capture_tree_snapshot(&ctx, repo, "pre").unwrap();
+        fs::write(repo.join("edit.txt"), "two\n").unwrap();
+        let post = capture_tree_snapshot(&ctx, repo, "post").unwrap();
+
+        let plan = plan_revert(&ctx, repo, &pre, &post).expect("plan");
+        assert_eq!(plan.len(), 1);
+        // A concurrent edit between planning and applying must abort.
+        fs::write(repo.join("edit.txt"), "racing\n").unwrap();
+        let err = apply_revert_action(&ctx, repo, &pre, &plan[0]).unwrap_err();
+        assert!(err.contains("edit.txt"), "{err}");
+        assert_eq!(read(repo, "edit.txt").as_deref(), Some("racing\n"));
+    }
+
+    #[test]
+    fn revert_rejects_invalid_filename_bytes_before_writing() {
+        let Some((dir, ctx)) = revert_repo() else {
+            return;
+        };
+        let repo = dir.path();
+        let pre = capture_tree_snapshot(&ctx, repo, "pre").unwrap();
+        // Valid UTF-8 in the repository, but a path whose bytes are not valid
+        // UTF-8 is never accepted by the parser.
+        let header = ":100644 100644 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb M";
+        let mut raw = header.as_bytes().to_vec();
+        raw.push(0);
+        raw.extend_from_slice(b"bad\xffname\0");
+        assert!(parse_raw_diff(&raw).is_err());
+        // The repository is untouched by the rejected record.
+        assert_eq!(read(repo, "edit.txt").as_deref(), Some("one\n"));
+        assert!(ctx
+            .run(repo, None, &["rev-parse", "refs/mesa/checkpoints/pre"])
+            .is_ok());
+    }
+
+    #[test]
+    fn revert_handles_crlf_spaces_and_leaves_unrelated_files_alone() {
+        let Some((dir, ctx)) = revert_repo() else {
+            return;
+        };
+        let repo = dir.path();
+        let odd = "crlf file\r\nname.txt";
+        fs::write(repo.join(odd), "orig\n").unwrap();
+        ctx.run(repo, None, &["add", "-A"]).unwrap();
+        ctx.run(repo, None, &["commit", "-q", "-m", "odd"]).unwrap();
+        fs::write(repo.join("unrelated.txt"), "before\n").unwrap();
+        let pre = capture_tree_snapshot(&ctx, repo, "pre").unwrap();
+        fs::write(repo.join(odd), "changed\n").unwrap();
+        let post = capture_tree_snapshot(&ctx, repo, "post").unwrap();
+        fs::write(repo.join("unrelated.txt"), "after\n").unwrap();
+
+        revert_to_checkpoint(&ctx, repo, &pre, &post).unwrap();
+        assert_eq!(read(repo, odd).as_deref(), Some("orig\n"));
+        // Unrelated files (tracked or not) keep their contents.
+        assert_eq!(read(repo, "unrelated.txt").as_deref(), Some("after\n"));
+        assert_eq!(read(repo, "keep.txt").as_deref(), Some("keep\n"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn parent_chain_rejects_unsafe_components_but_keeps_missing_parents() {
+        let dir = tempdir().unwrap();
+        let repo = dir.path();
+        let outside = tempdir().unwrap();
+        std::os::unix::fs::symlink(outside.path(), repo.join("link")).unwrap();
+        fs::write(repo.join("file"), "x\n").unwrap();
+
+        // A missing parent is legitimate: a revert recreates it.
+        assert!(check_parent_chain(repo, "missing/dir/file.txt").is_ok());
+        // A symlinked or non-directory parent is not.
+        assert!(check_parent_chain(repo, "link/file.txt").is_err());
+        assert!(check_parent_chain(repo, "file/file.txt").is_err());
+        // Path components are validated too.
+        assert!(validate_revert_path(repo, "../escape.txt").is_err());
+        assert!(validate_revert_path(repo, "/abs.txt").is_err());
+        assert!(validate_revert_path(repo, ".git/config").is_err());
+        assert!(validate_revert_path(repo, "a//b.txt").is_err());
     }
 }

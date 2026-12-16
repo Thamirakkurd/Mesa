@@ -988,19 +988,28 @@ since the newest one); `session/git_ops.rs` rejects invalid tag names.
 **Safe chat Revert** (`git/checkpoint.rs::revert_to_checkpoint`, driven by
 `session/checkpoint_ops.rs`): reverting a turn restores only the paths that
 differ between the turn's pre and post checkpoints, never the whole repository.
-It plans first and writes second: `git diff --raw -z --no-renames pre post` is
-split into per-path entries (a rename becomes a delete plus an add), each path
-is validated (relative, no `..`, no `.git`, no NUL), its mode must be a regular
-file (`120000` symlinks, `160000` submodules and other modes are refused), and
-its current existence, blob id (`git hash-object --path`, so clean filters
-match) and executable bit are compared with the post-checkpoint state. A path
-the user edited after the turn, a read failure or an unsupported entry aborts
-the whole plan before any write. Already-restored paths (already at the pre
-state) are no-ops; added files are deleted only while unchanged. Each mutation
-rechecks the path immediately beforehand, restores via
+It plans first and writes second: `git diff --raw --no-abbrev -z --no-renames pre post`
+is read as raw bytes (stdout is never decoded or line-split; only the in-band
+exit marker is split off) and parsed into per-path entries (a rename becomes a
+delete plus an add), rejecting any malformed record or non-UTF-8 path before a
+write (embedded CRLF, tabs and spaces stay part of the name). Each path is
+validated (relative, no `..`, no `.git`, no NUL), every existing parent
+directory is checked to be a real directory (a symlinked or file parent is
+refused; missing parents are legitimate because a revert recreates them), its
+mode must be a regular file (`120000` symlinks, `160000` submodules and other
+modes are refused), and its current existence, blob id (`git hash-object
+--path`, so clean filters match) and executable bit are compared with the
+post-checkpoint state. A path the user edited after the turn, a read failure or
+an unsupported entry aborts the whole plan before any write. Already-restored
+paths (already at the pre state) are no-ops; added files are deleted only while
+unchanged. Each mutation revalidates the parent chain and the path immediately
+beforehand, restores via
 `git restore --source=<pre> --worktree -- <path>` (HEAD and the index are never
-touched) and reports partial progress honestly on failure; the chat only marks
-the turn reverted when every path succeeded.
+touched) and verifies the result. Failure reporting is accurate about disk
+state: a restore that may have written before verification failed names the
+affected path and what was actually found, the error counts how many paths were
+verified as reverted, and the chat only marks the turn reverted when every path
+succeeded.
 
 ---
 
