@@ -852,8 +852,14 @@ mod tests {
             recap.contains("Final: only the lexer")
                 || turns.last().unwrap().content == "Final: only the lexer"
         );
-        // Newer corrections survive a tight budget better than older ones.
-        assert!(recap.lines().count() <= 12);
+        // The recap stays bounded no matter how long the dropped history is.
+        let dropped_bytes: usize = turns
+            .iter()
+            .filter(|turn| !turn.content.starts_with(super::RECAP_PREFIX))
+            .map(|turn| turn.content.len())
+            .sum();
+        assert!(recap.len() <= 6_000, "{}", recap.len());
+        assert!(recap.len() < dropped_bytes);
     }
 
     #[test]
