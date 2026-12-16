@@ -447,8 +447,38 @@ fn RecentMediaRow(mut app: Signal<AppModel>, items: Vec<mesa_proto::RecentMediaI
 fn QueueStrip(items: Vec<QueuedItemSummary>) -> Element {
     let editing = use_signal(|| None::<String>);
     let edit_text = use_signal(String::new);
+    let paused = items
+        .iter()
+        .find(|item| !item.paused_reason.is_empty())
+        .map(|item| (item.session_id.clone(), item.paused_reason.clone()));
     rsx! {
         div { class: "queue-strip",
+            if let Some((session_id, reason)) = paused {
+                div { class: "queue-item queue-paused", role: "status",
+                    span { class: "queue-text", "{reason}" }
+                    button {
+                        class: "btn ghost",
+                        r#type: "button",
+                        title: "Revalidate the project and send",
+                        onclick: {
+                            let session_id = session_id.clone();
+                            move |_| bridge::send_body(ClientBody::ResumeQueue {
+                                session_id: session_id.clone(),
+                            })
+                        },
+                        "Resume"
+                    }
+                    button {
+                        class: "btn ghost",
+                        r#type: "button",
+                        title: "Discard the paused messages",
+                        onclick: move |_| bridge::send_body(ClientBody::CancelPausedQueue {
+                            session_id: session_id.clone(),
+                        }),
+                        "Cancel"
+                    }
+                }
+            }
             for (index, item) in items.into_iter().enumerate() {
                 QueueItem { key: "{item.id}", index, item, editing, edit_text }
             }

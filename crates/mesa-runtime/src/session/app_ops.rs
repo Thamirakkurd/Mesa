@@ -315,6 +315,8 @@ impl Session {
             | ClientBody::EditQueuedMessage { .. }
             | ClientBody::ReorderQueuedMessage { .. }
             | ClientBody::CancelQueuedMessage { .. }
+            | ClientBody::ResumeQueue { .. }
+            | ClientBody::CancelPausedQueue { .. }
             | ClientBody::SteerGeneration { .. }) => self.on_queue_command(command).await,
             command @ (ClientBody::PickMedia
             | ClientBody::PickFile
@@ -1004,6 +1006,7 @@ mod tests {
             model_id: "claude-test".to_owned(),
             prompt_hint: String::new(),
             checkpoint: None,
+            target: None,
             section_run_id: None,
             section_attempt: 0,
             table_run_id: None,

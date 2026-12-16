@@ -1256,3 +1256,62 @@ tests, `mesa-ui` `copy::tests`, and `crates/mesa-ui/tests/js/clipboard.test.js`
   Gradle (`setup-gradle`), PRoot (keyed by scripts and NDK) and the SDK/NDK
   components. Signing material is never cached. `scripts/ci-timing.sh` writes
   per-job timing tables to the job summary; no target time has been measured.
+
+## 10. Task 06B: project isolation for chat turns
+
+Every chat turn (direct send, queued turn, steer) is bound to the workspace it
+was composed for. Nothing runs in "whatever project is active when the queue
+drains".
+
+- **`session/turn_target.rs`** (pure, no I/O). `TurnTarget` = session id,
+  project id, project root and optional `DraftBinding` (guest root +
+  `activation`). `kind()` separates `General` (no project), `Project` (real
+  project) and `Draft`. `UiDraftSessionState::activation` increments on every
+  draft start, so a replaced or restarted draft is a different binding and an
+  idle/stopped draft is closed. `capture` binds a new turn to the live
+  `TargetWorld` (a snapshot read once: session exists, active project, project
+  roots, live draft); `validate` returns a `Mismatch` (`SessionDeleted`,
+  `ProjectDeleted`, `ProjectSwitched`, `ProjectMoved`, `DraftClosed`,
+  `DraftReplaced`, `DraftStarted`). `capture` refuses a missing active project
+  instead of falling back to General.
+- **`QueueBook`** (`queue_ops.rs`, pure) replaces the old `queued` /
+  `pending_steer` maps and owns the pause state. Edit changes text only;
+  reorder swaps rows whole; each `QueuedTurn` keeps its id, target,
+  attachments and model settings. `next` validates the head turn *before*
+  popping it. On a mismatch nothing is removed or dispatched and the session
+  is paused; a pending steer moves to the queue head, so order is kept. A
+  paused queue never resumes by itself, even if the workspace matches again.
+  Steers merge only when their targets are equal; otherwise the older
+  instruction stays queued with its own target.
+- **Frames.** `QueuedItemSummary.paused_reason` (serde default) carries the
+  reason; `ClientBody::ResumeQueue` revalidates and dispatches the head once
+  (a duplicate Resume finds the turn gone or a live generation and does
+  nothing); `ClientBody::CancelPausedQueue` discards every held turn. The
+  queue strip shows the reason with 48 dp Resume / Cancel buttons.
+- **Validate before consuming.** Send, Queue and Steer capture the target
+  before chips are claimed. A steer from a queued row validates that row's
+  target before anything is consumed or cancelled, and a steer never cancels a
+  generation running for a different target (`LiveGen::target`); it queues
+  instead. Cancelling a queued turn returns its attachments to the chip strip
+  only when its target is live; otherwise the staged copies are deleted so one
+  project's files never show up in another's composer.
+- **One target, everywhere.** `send_with_target` passes the bound target to
+  the workspace block and API tool root (`workspace_turn_context_for`), the CLI
+  `guest_cwd`, attachment guest paths (`attachment_footer`) and
+  `begin_checkpoint`. Only `TargetKind::Project` checkpoints or auto-commits:
+  General turns have no project, and Draft turns edit the isolated
+  `.mesa-drafts/` copy whose history is its own, so the real project is never
+  snapshotted or committed from them (this fixes drafts previously
+  checkpointing the real project directory).
+- **Unchanged.** Pilot Stop epoch arming (`pilot_arm_stop_epoch` still decides
+  re-arm on dispatch), Task 06A, Orchestrator, Table and Draft Apply.
+  Table seats still call `workspace_turn_context()`, which captures from the
+  live world.
+- **Tests** (pure, in `queue_ops.rs` and `turn_target.rs`): queue an edit with
+  an attachment in A, switch to B, finish the generation → zero dispatches,
+  one intact item in A; no auto-resume; Resume revalidation and duplicate
+  Resume; General / project / draft closed / replaced / started; deleted
+  project and session; steer merge vs different targets; cancel ordering.
+  `mesa-proto` round-trips for the new frames. Session-level API/CLI dispatch
+  has no in-process harness; it is covered by CI `cargo test` only through
+  these pure pieces plus the existing `stress_suite` queue test.

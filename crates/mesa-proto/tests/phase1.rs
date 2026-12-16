@@ -1313,6 +1313,12 @@ fn queue_and_attachment_frames_round_trip() {
         session_id: "session-1".to_owned(),
         queue_id: "q-1".to_owned(),
     });
+    roundtrip_client(ClientBody::ResumeQueue {
+        session_id: "session-1".to_owned(),
+    });
+    roundtrip_client(ClientBody::CancelPausedQueue {
+        session_id: "session-1".to_owned(),
+    });
     roundtrip_client(ClientBody::SteerGeneration {
         session_id: "session-1".to_owned(),
         text: "Actually, stop".to_owned(),
@@ -1335,6 +1341,7 @@ fn queue_and_attachment_frames_round_trip() {
             session_id: "session-1".to_owned(),
             text: "Next turn".to_owned(),
             attachment_count: 1,
+            paused_reason: "Queue paused: you switched projects.".to_owned(),
         }],
     });
     roundtrip_daemon(DaemonBody::AttachmentsUpdated {

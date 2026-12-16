@@ -7,6 +7,7 @@ use mesa_proto::{HarnessId, HarnessState, ThinkingLevel};
 use tokio::sync::oneshot;
 
 use super::handoff::{format_chat_handoff, format_unseen_runs};
+use super::turn_target::TurnTarget;
 use super::Session;
 use crate::attachments::{guest_path_for, AttachmentKind, StagedAttachment};
 use crate::conv_writer::ConvCmd;
@@ -70,14 +71,16 @@ impl Session {
         thinking: ThinkingLevel,
         text: &str,
         allow_pilot_arm: bool,
+        target: &TurnTarget,
     ) {
         let Some(harness) = HarnessId::parse(provider_id) else {
             return;
         };
         // Chips claimed for this turn must not leak into the next one.
         let attachments = std::mem::take(&mut self.pending_turn_attachments);
-        let footer = self.attachment_footer(&attachments).await;
-        let project = self.active_project_dir().await.unwrap_or_default();
+        // Attachment paths come from the bound target, not the live project.
+        let project = target.attachment_root().to_owned();
+        let footer = attachment_footer(&attachments, &project);
         let mut prompt = text.to_owned();
         // Inline path mentions right after the user text (before the trailing
         // footer): CLIs like Claude/Gemini open `@<path>` mentions inline, so a
@@ -144,17 +147,7 @@ impl Session {
         if !handoff.is_empty() {
             prompt = format!("{handoff}\n\n[Current message]\n{prompt}");
         }
-        let active_proj = self.active_project_id().await;
-        let guest_cwd = if let Some(draft_root) = active_proj
-            .as_deref()
-            .and_then(|id| self.ui_draft.active_guest_root_for(id))
-        {
-            Some(format!("/workspace/{draft_root}"))
-        } else {
-            self.active_project_dir()
-                .await
-                .map(|dir| format!("/workspace/{dir}"))
-        };
+        let guest_cwd = target.guest_cwd();
         let Some(launcher) = self.shared.launcher() else {
             self.fail_without_key(
                 assistant_id,
@@ -166,7 +159,7 @@ impl Session {
         };
         let model = selected_harness_model(model_id, &prefs.model_override);
         let pilot_capable = self.is_pilot_capable_harness().await;
-        let checkpoint = self.begin_checkpoint(assistant_id).await;
+        let checkpoint = self.begin_checkpoint(assistant_id, target).await;
         let handle = self.insert_live_gen(assistant_id, session_id, provider_id, &model);
         if pilot_capable {
             self.shared.pilot().register_harness(
@@ -179,6 +172,7 @@ impl Session {
         if let Some(gen) = self.gens.get_mut(assistant_id) {
             gen.prompt_hint = text.to_owned();
             gen.checkpoint = checkpoint;
+            gen.target = Some(target.clone());
         }
         let read_only = self.section.settings.enabled && self.section.settings.read_only;
         let plan_mode = read_only
@@ -220,32 +214,6 @@ impl Session {
             pilot: pilot_capable.then(|| self.shared.pilot()),
         };
         tokio::spawn(harness::run(run));
-    }
-
-    /// Reference staged chips by guest path; the CLI reads them itself.
-    async fn attachment_footer(&self, attachments: &[StagedAttachment]) -> String {
-        if attachments.is_empty() {
-            return String::new();
-        }
-        let project = self.active_project_dir().await.unwrap_or_default();
-        let mut lines = vec!["[Attached files]".to_owned()];
-        for item in attachments {
-            let relative = crate::attachments::attachment_relative(&item.local_path);
-            lines.push(format!(
-                "- {} ({}, {}): {}",
-                item.name,
-                item.kind,
-                item.mime,
-                guest_path_for(&project, &relative)
-            ));
-        }
-        if attachments
-            .iter()
-            .any(|item| item.kind == AttachmentKind::Video)
-        {
-            lines.push(VIDEO_HINT.to_owned());
-        }
-        lines.join("\n")
     }
 
     /// Read the persisted CLI id used for Claude's `--resume` or agy's
@@ -316,6 +284,32 @@ pub(crate) fn selected_harness_model(model_id: &str, override_model: &str) -> St
         "" | "default" => override_model.trim().to_owned(),
         picked => picked.to_owned(),
     }
+}
+
+/// Reference staged chips by guest path; the CLI reads them itself. The
+/// project directory comes from the turn's bound target.
+fn attachment_footer(attachments: &[StagedAttachment], project: &str) -> String {
+    if attachments.is_empty() {
+        return String::new();
+    }
+    let mut lines = vec!["[Attached files]".to_owned()];
+    for item in attachments {
+        let relative = crate::attachments::attachment_relative(&item.local_path);
+        lines.push(format!(
+            "- {} ({}, {}): {}",
+            item.name,
+            item.kind,
+            item.mime,
+            guest_path_for(project, &relative)
+        ));
+    }
+    if attachments
+        .iter()
+        .any(|item| item.kind == AttachmentKind::Video)
+    {
+        lines.push(VIDEO_HINT.to_owned());
+    }
+    lines.join("\n")
 }
 
 #[cfg(test)]

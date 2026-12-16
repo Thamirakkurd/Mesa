@@ -30,6 +30,7 @@ mod shell_ops;
 mod skill_ops;
 mod table_ops;
 mod tools_ops;
+mod turn_target;
 mod ubuntu_ops;
 mod ui_draft_ops;
 mod update_ops;
@@ -172,10 +173,8 @@ pub struct Session {
     auto_commit_global: bool,
     /// Checkpoint summaries for the active session.
     checkpoints: Vec<TurnCheckpointSummary>,
-    /// Visible per-session send queue.
-    queued: HashMap<String, Vec<QueuedTurn>>,
-    /// Steering turns waiting for the interrupted generation to finalize.
-    pending_steer: HashMap<String, QueuedTurn>,
+    /// Visible per-session send queues, pending steers and pause reasons.
+    book: queue_ops::QueueBook,
     /// Staged attachment chips shared by the composer and the next turn.
     attachments: Vec<StagedAttachment>,
     /// Attachment folder name for a chat that does not exist yet.
@@ -586,6 +585,8 @@ pub(super) struct QueuedTurn {
     /// arrived: if no user Stop ran before dispatch, steering a fresh harness
     /// run keeps user-initiated arming; queued items (`None`) never re-arm.
     pub(super) pilot_arm_stop_epoch: Option<u64>,
+    /// Workspace this turn was composed for; validated before dispatch.
+    pub(super) target: turn_target::TurnTarget,
 }
 
 impl QueuedTurn {
@@ -596,6 +597,7 @@ impl QueuedTurn {
             session_id: self.session_id.clone(),
             text: self.text.clone(),
             attachment_count: self.attachments.len() as u32,
+            paused_reason: String::new(),
         }
     }
 }
@@ -617,6 +619,9 @@ pub(super) struct LiveGen {
     pub(super) model_id: String,
     pub(super) prompt_hint: String,
     pub(super) checkpoint: Option<PendingCheckpoint>,
+    /// Workspace this chat turn was validated against (`None` for section
+    /// and table jobs, which manage their own worktrees).
+    pub(super) target: Option<turn_target::TurnTarget>,
     /// Set when this generation belongs to a parallel sectioned turn.
     pub(super) section_run_id: Option<String>,
     /// Attempt number of this stage generation (`0` = first run; `1` = the
@@ -721,8 +726,7 @@ impl Session {
             dev_tools: Vec::new(),
             auto_commit_global: false,
             checkpoints: Vec::new(),
-            queued: HashMap::new(),
-            pending_steer: HashMap::new(),
+            book: queue_ops::QueueBook::default(),
             attachments: Vec::new(),
             draft_key: mesa_core::new_id("draft"),
             pending_turn_attachments: Vec::new(),

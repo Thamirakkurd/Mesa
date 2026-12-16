@@ -253,6 +253,10 @@ pub struct QueuedItemSummary {
     pub session_id: String,
     pub text: String,
     pub attachment_count: u32,
+    /// Non-empty while the session's queue is paused (e.g. the project was
+    /// switched): the reason shown next to Resume / Cancel.
+    #[serde(default)]
+    pub paused_reason: String,
 }
 
 /// Non-secret composer chip for one staged attachment.

@@ -9,6 +9,7 @@ use mesa_proto::{
 };
 use tokio::sync::oneshot;
 
+use super::turn_target::TurnTarget;
 use super::{PendingCheckpoint, Session};
 use crate::conv_writer::ConvCmd;
 use crate::git::checkpoint::{self, GitContext};
@@ -61,10 +62,21 @@ impl Session {
     }
 
     /// Capture the exact working tree before a turn starts editing files.
-    pub(super) async fn begin_checkpoint(&self, message_id: &str) -> Option<PendingCheckpoint> {
+    ///
+    /// Only a turn bound to a real project checkpoints it: General turns have
+    /// no project and Draft UI turns edit an isolated copy with its own
+    /// private history, so neither may snapshot or auto-commit the real one.
+    pub(super) async fn begin_checkpoint(
+        &self,
+        message_id: &str,
+        target: &TurnTarget,
+    ) -> Option<PendingCheckpoint> {
+        if !target.may_checkpoint() {
+            return None;
+        }
         let ctx = self.git_context()?;
-        let project_id = self.active_project_id().await?;
-        let dir = self.active_project_dir().await?;
+        let project_id = target.project_id.clone()?;
+        let dir = target.root_path.clone()?;
         let project_dir = ctx.workspace().join(dir);
         if !project_dir.join(".git").exists() {
             return None;

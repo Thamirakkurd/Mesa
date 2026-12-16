@@ -14,6 +14,7 @@ use tokio::sync::oneshot;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
+use super::turn_target::{capture, TurnTarget};
 use super::{checkpoint_ops::TurnEnding, LiveGen, PendingStreamChunk, Session};
 use crate::config::{GEN_CHECKPOINT, HISTORY_LIMIT, MAX_USER_TEXT_BYTES};
 use crate::conv_writer::{ConvCmd, GenerationContext};
@@ -59,6 +60,40 @@ impl Session {
         thinking: ThinkingLevel,
         allow_pilot_arm: bool,
     ) {
+        let Some(target) = self.capture_or_notice(&session_id).await else {
+            // Nothing was sent: hand any claimed chips back to the composer.
+            let held = std::mem::take(&mut self.pending_turn_attachments);
+            self.attachments.extend(held);
+            self.emit_attachments().await;
+            return;
+        };
+        self.send_with_target(
+            session_id,
+            text,
+            provider_id,
+            model_id,
+            thinking,
+            allow_pilot_arm,
+            target,
+        )
+        .await;
+    }
+
+    /// Begin one assistant turn bound to `target`: the project root, draft
+    /// activation, tool root, CLI cwd, attachment paths and checkpoint all
+    /// come from this one validated value, never from the live active
+    /// project.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn send_with_target(
+        &mut self,
+        session_id: String,
+        text: String,
+        provider_id: String,
+        model_id: String,
+        thinking: ThinkingLevel,
+        allow_pilot_arm: bool,
+        mut target: TurnTarget,
+    ) {
         if !valid_send(&text, &provider_id) {
             self.pending_turn_attachments.clear();
             return;
@@ -70,8 +105,9 @@ impl Session {
             self.pending_turn_attachments.clear();
             return;
         };
+        target.session_id = session_id.clone();
         if self.gens.values().any(|gen| gen.session_id == session_id) {
-            self.enqueue_current(session_id, text, provider_id, model_id, thinking)
+            self.enqueue_current(session_id, text, provider_id, model_id, thinking, target)
                 .await;
             return;
         }
@@ -85,6 +121,7 @@ impl Session {
                 thinking,
                 &text,
                 allow_pilot_arm,
+                &target,
             )
             .await;
             return;
@@ -108,7 +145,7 @@ impl Session {
         // (Anthropic `system`, OpenAI system message, Gemini instructions)
         // and the same project enables the confined PRoot tool loop: an
         // attached workspace always offers tools in Single API mode.
-        let workspace_turn = self.workspace_turn_context().await;
+        let workspace_turn = self.workspace_turn_context_for(&target).await;
         let mut tool_set = None;
         let mut tool_workspace = None;
         if let Some(turn_context) = &workspace_turn {
@@ -146,7 +183,7 @@ impl Session {
             auto_continue_limit: crate::provider::tool_loop::DEFAULT_AUTO_CONTINUE_LIMIT,
             quota: self.quota_settings.clone(),
         };
-        self.spawn_generation(&assistant_id, &session_id, request, tool_workspace)
+        self.spawn_generation(&assistant_id, &session_id, request, tool_workspace, &target)
             .await;
     }
 
@@ -354,7 +391,18 @@ impl Session {
     /// `General`. `pilot_enabled` mirrors the registry row only; the live
     /// Shizuku connection is checked again in [`Self::api_tool_set`].
     pub(super) async fn workspace_turn_context(&self) -> Option<WorkspaceTurn> {
-        let project_id = self.active_project_id().await?;
+        let world = self.target_world("").await;
+        let target = capture("", &world).ok()?;
+        self.workspace_turn_context_for(&target).await
+    }
+
+    /// Same as [`Self::workspace_turn_context`] for an already validated
+    /// target: the project, draft root and tool root come only from it.
+    pub(super) async fn workspace_turn_context_for(
+        &self,
+        target: &TurnTarget,
+    ) -> Option<WorkspaceTurn> {
+        let project_id = target.project_id.clone()?;
         let data = self.load_app_data().await?;
         let pilot_enabled = data
             .mcp_servers
@@ -364,7 +412,7 @@ impl Session {
             .projects
             .into_iter()
             .find(|project| project.id == project_id)?;
-        let mut root_path = project.root_path.trim().trim_matches('/').to_owned();
+        let root_path = target.tool_root()?;
         let launcher = self.shared.launcher();
         let ctx =
             collect_workspace_context(launcher.as_ref(), &self.shared.workspace_root(), &project)
@@ -374,14 +422,13 @@ impl Session {
         self.shared.pilot().set_default_repo(&ctx.remote);
         let github_connected = self.shared.has_provider_key("git_pat");
         let mut block = render_workspace_block(&ctx, pilot_enabled, github_connected);
-        if let Some(draft_root) = self.ui_draft.active_guest_root_for(&project_id) {
+        if let Some(draft) = &target.draft {
             let fw = self
                 .ui_draft
                 .active
                 .as_ref()
                 .map(|d| d.framework.label())
                 .unwrap_or("UI");
-            root_path = draft_root;
             block.push_str(&format!(
                 "\n\n[Draft UI mode active]\n\
                  - You are editing an isolated UI draft in /workspace/{root_path} (framework: {fw}).\n\
@@ -443,6 +490,7 @@ impl Session {
             model_id: model_id.to_owned(),
             prompt_hint: String::new(),
             checkpoint: None,
+            target: None,
             section_run_id: None,
             section_attempt: 0,
             table_run_id: None,
@@ -512,6 +560,7 @@ impl Session {
         session_id: &str,
         mut request: GenerationRequest,
         tool_workspace: Option<ToolWorkspace>,
+        target: &TurnTarget,
     ) {
         let local_llm = self.prepare_local_llm(&mut request);
         let hint = request
@@ -520,7 +569,7 @@ impl Session {
             .rev()
             .find(|turn| turn.role == MessageRole::User)
             .map_or(String::new(), |turn| turn.content.clone());
-        let checkpoint = self.begin_checkpoint(message_id).await;
+        let checkpoint = self.begin_checkpoint(message_id, target).await;
         let vision_images = request
             .attachments
             .iter()
@@ -534,6 +583,7 @@ impl Session {
         if let Some(gen) = self.gens.get_mut(message_id) {
             gen.prompt_hint = hint;
             gen.checkpoint = checkpoint;
+            gen.target = Some(target.clone());
             gen.vision_images = vision_images;
         }
         // MCP execution needs the live pilot service; the schemas were only
@@ -815,8 +865,7 @@ impl Session {
     /// Cancel and finalize every live turn on actor shutdown.
     pub(super) async fn finalize_all_generations_cancelled(&mut self) {
         // Shutdown must not drain the visible queue into new generations.
-        self.queued.clear();
-        self.pending_steer.clear();
+        self.book.clear();
         let ids: Vec<String> = self.gens.keys().cloned().collect();
         for id in ids {
             if let Some(gen) = self.gens.get(&id) {
@@ -1603,6 +1652,7 @@ mod tests {
             model_id: "claude-test".to_owned(),
             prompt_hint: String::new(),
             checkpoint: None,
+            target: None,
             section_run_id: None,
             section_attempt: 0,
             table_run_id: None,

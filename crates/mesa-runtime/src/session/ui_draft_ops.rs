@@ -28,6 +28,7 @@ use crate::ui_draft::workspace::{
 };
 use crate::ui_draft::DraftStatusSnapshot;
 
+use super::turn_target::DraftBinding;
 use super::{AuxEvent, Session};
 
 const MESA_SELF_ERR: &str =
@@ -49,6 +50,9 @@ pub(super) struct UiDraftSessionState {
     /// Watcher events before this wall-clock ms are echoes of a revert's own
     /// file writes and must not mint a new revision.
     pub suppress_watch_until_ms: i64,
+    /// Counts draft starts; a queued turn bound to an older value must not
+    /// run in a newer draft of the same project.
+    pub activation: u64,
 }
 
 impl UiDraftSessionState {
@@ -90,6 +94,18 @@ impl UiDraftSessionState {
         }
         let root = self.project_root.as_deref()?;
         Some(format!(".mesa-drafts/{root}"))
+    }
+
+    /// The live draft as a turn-target binding, or `None` when no draft is
+    /// running (an idle draft is closed for turn-binding purposes).
+    pub(super) fn live_binding(&self) -> Option<DraftBinding> {
+        let info = self.active.as_ref()?;
+        let guest_root = self.active_guest_root_for(&info.project_id)?;
+        Some(DraftBinding {
+            project_id: info.project_id.clone(),
+            guest_root,
+            activation: self.activation,
+        })
     }
 
     /// Return a snapshot list for `AppSnapshot::ui_drafts`.
@@ -445,6 +461,7 @@ impl Session {
         self.ui_draft
             .detected
             .insert(project_id.to_owned(), info.clone());
+        self.ui_draft.activation = self.ui_draft.activation.wrapping_add(1);
         self.ui_draft.active = Some(info.clone());
         self.ui_draft.project_root = Some(project_root);
         self.ui_draft.draft_dir = Some(draft_dir);

@@ -5798,6 +5798,18 @@ button:not(.kit-row):not(.tab):active {
   border-radius: 0;
 }
 
+.queue-paused {
+  min-height: 48px;
+  align-items: center;
+  background: var(--clay-soft, var(--butter-soft));
+  color: var(--ink);
+}
+
+.queue-paused .btn {
+  min-height: 48px;
+  min-width: 48px;
+}
+
 /* Pick-up cards on the empty chat. */
 .pickup-card {
   border-radius: 0;
