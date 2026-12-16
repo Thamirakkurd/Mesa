@@ -1114,6 +1114,9 @@ fn plan_revert(
             "core.quotePath=false",
             "diff",
             "--raw",
+            // Raw diff abbreviates object names by default, which would never
+            // equal the full ids `hash-object` reports.
+            "--no-abbrev",
             "-z",
             "--no-renames",
             "--no-ext-diff",
