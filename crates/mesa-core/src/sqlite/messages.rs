@@ -4,9 +4,9 @@ use mesa_proto::flatten_tool_trace_with_thinking;
 use rusqlite::{params, OptionalExtension, Row, TransactionBehavior};
 
 use crate::conversation::{
-    ChatMessage, ExcerptLimits, MessageFinal, MessagePageData, MessageRole, MessageStatus,
-    OlderContext, ReplayIteration, ReplayMessage, ReplayPage, ThinkingStep, ToolCallDelta,
-    ToolTraceIteration, INTERRUPTED_TEXT,
+    push_excerpt, ChatMessage, ExcerptLimits, MessageFinal, MessagePageData, MessageRole,
+    MessageStatus, OlderContext, ReplayIteration, ReplayMessage, ReplayPage, ThinkingStep,
+    ToolCallDelta, ToolTraceIteration, INTERRUPTED_TEXT,
 };
 use crate::error::StoreError;
 
@@ -67,9 +67,13 @@ pub(super) fn message_row(row: &Row<'_>) -> Result<RawMessage, rusqlite::Error> 
 ///
 /// Blank or malformed values decode to empty vectors: a damaged trace must never
 /// brick history replay (the message text itself still loads).
+///
 /// Parse the stored trace JSON once into the flattened UI projection and,
 /// when `keep_iterations` is set, the stored iteration boundaries for
 /// generation replay (reasoning text is dropped, never carried).
+///
+/// Blank or malformed values decode to empty vectors: a damaged trace must
+/// never brick history replay (the message text itself still loads).
 fn decode_trace(
     raw: &str,
     keep_iterations: bool,
@@ -283,7 +287,11 @@ impl SqliteStore {
                 message_row,
             )?
             .collect::<Result<Vec<_>, _>>()?;
-        let (rows, has_more) = split_page(rows, limit);
+        let (mut rows, has_more) = {
+            let has_more = rows.len() > limit;
+            rows.truncate(limit);
+            (rows, has_more)
+        };
         let messages = rows
             .into_iter()
             .rev()
