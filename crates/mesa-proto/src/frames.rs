@@ -304,9 +304,13 @@ pub enum ClientBody {
     },
     /// Revalidate a paused queue against the live workspace and, if it now
     /// matches, send its head turn once.
-    ResumeQueue { session_id: String },
+    ResumeQueue {
+        session_id: String,
+    },
     /// Discard every turn held by a paused queue.
-    CancelPausedQueue { session_id: String },
+    CancelPausedQueue {
+        session_id: String,
+    },
     /// Interrupt the active turn and immediately send this steering instruction.
     SteerGeneration {
         session_id: String,

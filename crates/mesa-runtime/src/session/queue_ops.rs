@@ -28,8 +28,9 @@ pub(super) enum Next {
     Idle,
     /// The head turn cannot run where it was composed; nothing was removed.
     Paused(Mismatch),
-    /// The head turn was validated and removed; dispatch it now.
-    Dispatch(QueuedTurn),
+    /// The head turn was validated and removed; dispatch it now. Boxed so the
+    /// small `Idle` / `Paused` variants do not pay for a whole turn.
+    Dispatch(Box<QueuedTurn>),
 }
 
 /// All visible queues, pending steers and pause reasons, keyed by session.
@@ -171,7 +172,7 @@ impl QueueBook {
         }
         if let Some(turn) = self.steer.remove(session_id) {
             self.prune(session_id);
-            return Next::Dispatch(turn);
+            return Next::Dispatch(Box::new(turn));
         }
         let turn = self
             .queued
@@ -180,7 +181,7 @@ impl QueueBook {
             .map(|rows| rows.remove(0));
         self.prune(session_id);
         match turn {
-            Some(turn) => Next::Dispatch(turn),
+            Some(turn) => Next::Dispatch(Box::new(turn)),
             None => Next::Idle,
         }
     }
@@ -607,9 +608,8 @@ impl Session {
             }
             Next::Dispatch(turn) => {
                 self.emit_queue(session_id).await;
-                let allow_arm =
-                    turn.pilot_arm_stop_epoch == Some(self.shared.pilot().stop_epoch());
-                self.dispatch_turn(turn, allow_arm).await;
+                let allow_arm = turn.pilot_arm_stop_epoch == Some(self.shared.pilot().stop_epoch());
+                self.dispatch_turn(*turn, allow_arm).await;
             }
         }
     }
@@ -843,14 +843,22 @@ mod tests {
         assert_eq!(general.kind(), TargetKind::General);
         assert_eq!(drafted.kind(), TargetKind::Draft);
         for (bound, live, reason) in [
-            (general.clone(), world(Some("p-a"), None), Mismatch::ProjectSwitched),
+            (
+                general.clone(),
+                world(Some("p-a"), None),
+                Mismatch::ProjectSwitched,
+            ),
             (project_a(), world(None, None), Mismatch::ProjectSwitched),
             (
                 project_a(),
                 world(Some("p-a"), Some(draft(1))),
                 Mismatch::DraftStarted,
             ),
-            (drafted.clone(), world(Some("p-a"), None), Mismatch::DraftClosed),
+            (
+                drafted.clone(),
+                world(Some("p-a"), None),
+                Mismatch::DraftClosed,
+            ),
             (
                 drafted.clone(),
                 world(Some("p-a"), Some(draft(2))),

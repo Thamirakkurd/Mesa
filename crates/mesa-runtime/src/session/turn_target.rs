@@ -11,16 +11,16 @@
 /// started, so closing and re-opening a draft for the same project is a
 /// different binding.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct DraftBinding {
-    pub(super) project_id: String,
+pub(crate) struct DraftBinding {
+    pub(crate) project_id: String,
     /// Workspace-relative guest root, e.g. `.mesa-drafts/<root>`.
-    pub(super) guest_root: String,
-    pub(super) activation: u64,
+    pub(crate) guest_root: String,
+    pub(crate) activation: u64,
 }
 
 /// What kind of workspace a turn runs in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum TargetKind {
+pub(crate) enum TargetKind {
     /// No project: no checkpoints, no workspace mount for CLIs.
     General,
     /// A real project directory (checkpoints and auto-commit apply).
@@ -31,16 +31,16 @@ pub(super) enum TargetKind {
 
 /// The workspace one turn is bound to.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct TurnTarget {
-    pub(super) session_id: String,
-    pub(super) project_id: Option<String>,
+pub(crate) struct TurnTarget {
+    pub(crate) session_id: String,
+    pub(crate) project_id: Option<String>,
     /// Directory name of the real project relative to the workspace root.
-    pub(super) root_path: Option<String>,
-    pub(super) draft: Option<DraftBinding>,
+    pub(crate) root_path: Option<String>,
+    pub(crate) draft: Option<DraftBinding>,
 }
 
 impl TurnTarget {
-    pub(super) fn kind(&self) -> TargetKind {
+    pub(crate) fn kind(&self) -> TargetKind {
         if self.draft.is_some() {
             TargetKind::Draft
         } else if self.project_id.is_some() {
@@ -52,20 +52,22 @@ impl TurnTarget {
 
     /// Real project directory name used for attachment guest paths; empty for
     /// General.
-    pub(super) fn attachment_root(&self) -> &str {
+    pub(crate) fn attachment_root(&self) -> &str {
         self.root_path.as_deref().unwrap_or("")
     }
 
     /// Guest working directory below `/workspace`, or `None` for General.
-    pub(super) fn guest_cwd(&self) -> Option<String> {
+    pub(crate) fn guest_cwd(&self) -> Option<String> {
         if let Some(draft) = &self.draft {
             return Some(format!("/workspace/{}", draft.guest_root));
         }
-        self.root_path.as_ref().map(|root| format!("/workspace/{root}"))
+        self.root_path
+            .as_ref()
+            .map(|root| format!("/workspace/{root}"))
     }
 
     /// Workspace-relative root the API tool loop is confined to.
-    pub(super) fn tool_root(&self) -> Option<String> {
+    pub(crate) fn tool_root(&self) -> Option<String> {
         if let Some(draft) = &self.draft {
             return Some(draft.guest_root.clone());
         }
@@ -75,20 +77,20 @@ impl TurnTarget {
     }
 
     /// Only a turn in a real project may checkpoint or auto-commit it.
-    pub(super) fn may_checkpoint(&self) -> bool {
+    pub(crate) fn may_checkpoint(&self) -> bool {
         self.kind() == TargetKind::Project
     }
 }
 
 /// Snapshot of the live workspace state a target is validated against.
 #[derive(Debug, Clone, Default)]
-pub(super) struct TargetWorld {
-    pub(super) session_exists: bool,
-    pub(super) active_project_id: Option<String>,
+pub(crate) struct TargetWorld {
+    pub(crate) session_exists: bool,
+    pub(crate) active_project_id: Option<String>,
     /// `(project id, root directory name)` of every existing project.
-    pub(super) projects: Vec<(String, String)>,
+    pub(crate) projects: Vec<(String, String)>,
     /// The live (non-idle) draft, if any.
-    pub(super) draft: Option<DraftBinding>,
+    pub(crate) draft: Option<DraftBinding>,
 }
 
 impl TargetWorld {
@@ -102,7 +104,7 @@ impl TargetWorld {
 
 /// Why a bound turn can no longer run where it was composed.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum Mismatch {
+pub(crate) enum Mismatch {
     SessionDeleted,
     ProjectDeleted,
     ProjectSwitched,
@@ -114,7 +116,7 @@ pub(super) enum Mismatch {
 
 impl Mismatch {
     /// User-facing reason shown next to Resume / Cancel.
-    pub(super) fn message(&self) -> &'static str {
+    pub(crate) fn message(&self) -> &'static str {
         match self {
             Self::SessionDeleted => "Queue paused: that chat was deleted.",
             Self::ProjectDeleted => "Queue paused: that project was deleted.",
@@ -128,7 +130,7 @@ impl Mismatch {
 }
 
 /// Bind a new turn to the workspace that is live right now.
-pub(super) fn capture(session_id: &str, world: &TargetWorld) -> Result<TurnTarget, Mismatch> {
+pub(crate) fn capture(session_id: &str, world: &TargetWorld) -> Result<TurnTarget, Mismatch> {
     let Some(project_id) = world.active_project_id.clone() else {
         return Ok(TurnTarget {
             session_id: session_id.to_owned(),
@@ -154,7 +156,7 @@ pub(super) fn capture(session_id: &str, world: &TargetWorld) -> Result<TurnTarge
 }
 
 /// Check that `bound` still names the live workspace, without touching it.
-pub(super) fn validate(bound: &TurnTarget, world: &TargetWorld) -> Result<(), Mismatch> {
+pub(crate) fn validate(bound: &TurnTarget, world: &TargetWorld) -> Result<(), Mismatch> {
     if !bound.session_id.is_empty() && !world.session_exists {
         return Err(Mismatch::SessionDeleted);
     }
@@ -188,7 +190,7 @@ pub(super) fn validate(bound: &TurnTarget, world: &TargetWorld) -> Result<(), Mi
 }
 
 #[cfg(test)]
-pub(super) mod tests {
+pub(crate) mod tests {
     use super::*;
 
     pub(crate) fn draft(activation: u64) -> DraftBinding {

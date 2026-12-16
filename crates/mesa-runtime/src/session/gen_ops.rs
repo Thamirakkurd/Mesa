@@ -422,7 +422,7 @@ impl Session {
         self.shared.pilot().set_default_repo(&ctx.remote);
         let github_connected = self.shared.has_provider_key("git_pat");
         let mut block = render_workspace_block(&ctx, pilot_enabled, github_connected);
-        if let Some(draft) = &target.draft {
+        if target.draft.is_some() {
             let fw = self
                 .ui_draft
                 .active
