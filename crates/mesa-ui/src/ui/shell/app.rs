@@ -6,14 +6,14 @@ use dioxus::prelude::*;
 use gloo_timers::future::TimeoutFuture;
 use js_sys::{Date, Reflect};
 use mesa_proto::{
-    AppPatch, ClientBody, DaemonBody, DaemonFrame, FramePacingPhase, MessageStatus, ProcHealth,
-    StreamDelta,
+    AppPatch, ClientBody, DaemonBody, DaemonFrame, FramePacingPhase, MessageRole, MessageStatus,
+    ProcHealth, StreamDelta,
 };
 use wasm_bindgen::{prelude::Closure, JsCast, JsValue};
 
 use crate::bridge::{self, Inbox};
 use crate::chat::ChatModel;
-use crate::model::{table_status_settled, ActiveStreamState, AppModel};
+use crate::model::{monotonic_ms, table_status_settled, ActiveStreamState, AppModel};
 use crate::state::Telemetry as TelemetryState;
 use crate::ui::chat::chat_pane::ChatPane;
 use crate::ui::chat::composer::{autosize_composer, Composer};
@@ -433,7 +433,10 @@ fn apply_stream_delta(delta: StreamDelta, stores: &mut Stores) {
             })
             .cloned()
     };
-    stores.stream.write().apply_delta(delta, seed.as_ref());
+    let now = monotonic_ms();
+    let mut stream = stores.stream.write();
+    stream.note_progress(&delta, now);
+    stream.apply_delta(delta, seed.as_ref());
 }
 
 fn apply_frame(frame: DaemonFrame, stores: &mut Stores) {
@@ -450,17 +453,39 @@ fn apply_frame(frame: DaemonFrame, stores: &mut Stores) {
             stores.health.set(Some(snap.health.clone()));
             stores.app.write().apply_snapshot(snap);
             // Replay reseeds any live tail from the snapshot rows on its
-            // next delta; drop pre-reattach stream entries.
-            stores.stream.write().clear();
+            // next delta; drop pre-reattach stream entries. Clocks are
+            // re-anchored by the `LiveStatus` frames that follow.
+            let mut stream = stores.stream.write();
+            stream.clear();
+            stream.clear_clocks();
         }
         DaemonBody::AppPatch(patch) => {
             let replaces_messages = matches!(patch, AppPatch::ActiveSession { .. });
+            let phase_change = matches!(
+                patch,
+                AppPatch::PermissionRequest(_) | AppPatch::PermissionResolved { .. }
+            );
             stores.app.write().apply_patch(patch);
+            if phase_change {
+                stores.stream.write().touch_clocks(monotonic_ms());
+            }
             if replaces_messages {
                 stores.stream.write().clear();
             }
         }
-        DaemonBody::MessageCreated(msg) => stores.app.write().apply_created(msg),
+        DaemonBody::MessageCreated(msg) => {
+            if msg.role == MessageRole::Assistant && msg.status == MessageStatus::Streaming {
+                stores.stream.write().begin_turn(&msg.id, monotonic_ms());
+            }
+            stores.app.write().apply_created(msg);
+        }
+        DaemonBody::LiveStatus(status) => {
+            let now = monotonic_ms();
+            stores
+                .stream
+                .write()
+                .anchor_clock(&status.message_id, status.quiet_ms, now);
+        }
         DaemonBody::StreamDelta(delta) => apply_stream_delta(delta, stores),
         DaemonBody::StreamFinished(finished) => {
             let entry = stores.stream.write().take(&finished.message_id);

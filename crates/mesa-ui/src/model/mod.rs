@@ -27,6 +27,7 @@ mod chat;
 mod composer;
 mod files;
 mod integrations;
+mod live;
 mod orchestrator;
 mod permissions;
 mod pilot;
@@ -34,6 +35,7 @@ mod selection;
 mod table;
 pub mod ui_draft;
 mod usage;
+pub use live::{monotonic_ms, LiveClock, LivePhase, QUIET_WARN_MS};
 pub use table::{seat_value, table_status_settled};
 #[cfg(test)]
 use usage::compact_tokens;
@@ -162,6 +164,10 @@ pub struct ActiveStreamState {
     /// cards render this until the seat persists its final answer. It lives
     /// here (not on `AppModel`) so per-token deltas never re-render the app.
     pub table_live: HashMap<String, String>,
+    /// Quiet-time clock per live chat turn, keyed by message id. Kept apart
+    /// from `by_id` so a chat switch (`clear`) never loses the timing of a
+    /// turn running in the background.
+    pub clocks: HashMap<String, LiveClock>,
 }
 
 impl ActiveStreamState {
@@ -178,9 +184,45 @@ impl ActiveStreamState {
         entry.push_delta(&delta);
     }
 
-    /// Remove and return one finished turn's live tail for merging.
+    /// Remove and return one finished turn's live tail for merging. The
+    /// turn is over (finished, stopped, failed or replaced), so its clock
+    /// goes with it.
     pub fn take(&mut self, message_id: &str) -> Option<StreamingMessage> {
+        self.clocks.remove(message_id);
         self.by_id.remove(message_id)
+    }
+
+    /// Start a live turn's clock at zero (first sight of the streaming row).
+    pub fn begin_turn(&mut self, message_id: &str, now_ms: u64) {
+        self.clocks
+            .entry(message_id.to_owned())
+            .or_insert_with(|| LiveClock::begin(now_ms));
+    }
+
+    /// Fold a delta into its turn's clock; an unknown turn becomes known.
+    pub fn note_progress(&mut self, delta: &StreamDelta, now_ms: u64) {
+        self.clocks
+            .entry(delta.message_id.clone())
+            .or_default()
+            .note_delta(delta, now_ms);
+    }
+
+    /// Apply the runtime's quiet time after a reattach snapshot.
+    pub fn anchor_clock(&mut self, message_id: &str, quiet_ms: u64, now_ms: u64) {
+        self.clocks
+            .insert(message_id.to_owned(), LiveClock::anchored(now_ms, quiet_ms));
+    }
+
+    /// A genuine phase change for every live turn (permission answered).
+    pub fn touch_clocks(&mut self, now_ms: u64) {
+        for clock in self.clocks.values_mut() {
+            clock.touch(now_ms);
+        }
+    }
+
+    /// Drop every clock (full snapshot replay re-anchors them).
+    pub fn clear_clocks(&mut self) {
+        self.clocks.clear();
     }
 
     pub fn contains(&self, message_id: &str) -> bool {

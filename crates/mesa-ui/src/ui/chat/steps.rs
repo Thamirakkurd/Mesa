@@ -6,9 +6,13 @@
 //! line; tapping it opens the Summary sheet for the message.
 
 use dioxus::prelude::*;
+use gloo_timers::future::TimeoutFuture;
 use mesa_proto::ToolCallDelta;
 use serde_json::Value;
 
+use crate::model::{
+    monotonic_ms, ActiveStreamState, AppModel, LiveClock, LivePhase, QUIET_WARN_MS,
+};
 use crate::ui::kit::icons::{Icon, IconName};
 use crate::ui::shell::nav::Nav;
 use crate::ui::shell::overlay::Overlay;
@@ -208,34 +212,99 @@ pub fn step_summary(calls: &[ToolCallDelta], thinking: bool) -> String {
     sentence_case(&text)
 }
 
-/// What a running turn is doing right now: an in-flight (`result.is_none()`)
-/// tool call first, then the newest meaningful `▸` harness activity line,
-/// else the latest tool call.
-pub fn live_activity(thinking: &str, calls: &[ToolCallDelta]) -> String {
-    if let Some(running) = calls.iter().rev().find(|call| call.result.is_none()) {
-        return step_title(running);
+/// Tool/CLI activity that is current right now.
+///
+/// Only calls still outstanding (`result.is_none()`, matched by call id so
+/// overlapping tools all show) count; a finished tool is never repeated. With
+/// none outstanding, the trailing `▸` harness line counts only when it is the
+/// last thinking line and the caller says it is `fresh` (recent progress).
+pub fn live_activity(thinking: &str, calls: &[ToolCallDelta], fresh: bool) -> String {
+    let open: Vec<String> = calls
+        .iter()
+        .filter(|call| call.result.is_none())
+        .map(step_title)
+        .collect();
+    match open.len() {
+        0 => {}
+        1 | 2 => return open.join(" · "),
+        extra => return format!("{} · {} · +{} more", open[0], open[1], extra - 2),
     }
-    let harness_line = thinking
-        .lines()
-        .rev()
-        .filter_map(|line| {
-            let trimmed = line.trim_start();
-            let rest = trimmed.strip_prefix('▸')?.trim();
-            if rest.is_empty()
-                || rest.starts_with("system_message")
-                || rest.starts_with("error_message")
-                || rest.starts_with('{')
-                || rest.starts_with('[')
-            {
-                None
-            } else {
-                Some(rest.to_owned())
+    if !fresh {
+        return String::new();
+    }
+    let Some(last) = thinking.lines().rev().find(|line| !line.trim().is_empty()) else {
+        return String::new();
+    };
+    match last.trim_start().strip_prefix('▸').map(str::trim) {
+        Some(rest)
+            if !rest.is_empty()
+                && !rest.starts_with("system_message")
+                && !rest.starts_with("error_message")
+                && !rest.starts_with('{')
+                && !rest.starts_with('[') =>
+        {
+            rest.to_owned()
+        }
+        _ => String::new(),
+    }
+}
+
+/// What the live line says for one turn, plus the optional quiet warning.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LiveReadout {
+    pub text: String,
+    pub warning: Option<String>,
+    /// Hide the line while text/thinking already stream on screen.
+    pub visible: bool,
+}
+
+/// `1m 30s` style duration for the quiet counters.
+pub fn format_quiet(ms: u64) -> String {
+    let secs = ms / 1000;
+    match (secs / 3600, (secs / 60) % 60, secs % 60) {
+        (0, 0, s) => format!("{s}s"),
+        (0, m, s) => format!("{m}m {s}s"),
+        (h, m, _) => format!("{h}h {m}m"),
+    }
+}
+
+/// Compose the shared chat/Summary readout from the turn's tool calls, its
+/// thinking text, its live clock and whether a permission prompt is pending.
+/// `now_ms` is the caller's monotonic clock reading.
+pub fn live_readout(
+    thinking: &str,
+    calls: &[ToolCallDelta],
+    clock: &LiveClock,
+    waiting_user: bool,
+    now_ms: u64,
+) -> LiveReadout {
+    let quiet = clock.quiet_ms(now_ms);
+    let warn = !waiting_user && quiet.is_some_and(|ms| ms >= QUIET_WARN_MS);
+    let warning = quiet
+        .filter(|_| warn)
+        .map(|ms| format!("No new activity for {}", format_quiet(ms)));
+    let fresh = clock.phase() == LivePhase::Thinking && quiet.is_some_and(|ms| ms <= 15_000);
+    let tools = live_activity(thinking, calls, fresh);
+    let (text, visible) = if !tools.is_empty() {
+        (tools, true)
+    } else if waiting_user {
+        ("Waiting for your permission".to_owned(), true)
+    } else {
+        match (clock.phase(), quiet) {
+            (_, None) => ("Working".to_owned(), true),
+            (LivePhase::Text, _) => ("Writing response".to_owned(), warning.is_some()),
+            (LivePhase::Thinking, _) => ("Thinking".to_owned(), warning.is_some()),
+            (_, Some(ms)) if ms >= 1000 => {
+                (format!("Waiting for response · {}", format_quiet(ms)), true)
             }
-        })
-        .next();
-    harness_line
-        .or_else(|| calls.last().map(step_title))
-        .unwrap_or_default()
+            _ => ("Waiting for response".to_owned(), true),
+        }
+    };
+    LiveReadout {
+        text,
+        warning,
+        visible,
+    }
 }
 
 /// Result lines shown in the detail view before the overflow note.
@@ -249,6 +318,65 @@ pub fn first_lines(text: &str, max: usize) -> String {
         out.push_str(&format!("\n… {} more lines", total - max));
     }
     out
+}
+
+/// The one live status shared by the chat row (`overlay: Some`) and the
+/// Summary timeline (`overlay: None`). A single 1 s foreground timer lives
+/// inside this leaf component, so only this line re-renders per second and
+/// it is gone (timer included) the moment the turn stops streaming.
+#[component]
+pub fn LiveActivityLine(
+    app: Signal<AppModel>,
+    stream: Signal<ActiveStreamState>,
+    message_id: String,
+    thinking: String,
+    calls: Vec<ToolCallDelta>,
+    overlay: Option<Signal<Overlay>>,
+) -> Element {
+    let mut now = use_signal(monotonic_ms);
+    use_future(move || async move {
+        loop {
+            TimeoutFuture::new(1_000).await;
+            now.set(monotonic_ms());
+        }
+    });
+    let clock = stream
+        .read()
+        .clocks
+        .get(&message_id)
+        .cloned()
+        .unwrap_or_default();
+    let waiting = !app.read().permission_queue.is_empty();
+    let readout = live_readout(&thinking, &calls, &clock, waiting, now());
+    let warning = readout.warning.clone();
+    let text = readout.text.clone();
+    match overlay {
+        Some(overlay) if readout.visible => rsx! {
+            StepLine {
+                message_id: message_id.clone(),
+                overlay,
+                text,
+                icon: IconName::Code,
+                live: true,
+                failed: false,
+            }
+            if let Some(warning) = warning {
+                div { class: "quiet-warning", role: "status", "{warning}" }
+            }
+        },
+        Some(_) => rsx! {},
+        None => rsx! {
+            div { class: "tl-step live",
+                span { class: "tl-node", span { class: "pulse-dot" } }
+                div { class: "tl-body",
+                    span { class: "tl-title shimmer", "{text}" }
+                    if let Some(warning) = warning {
+                        div { class: "quiet-warning", role: "status", "{warning}" }
+                    }
+                }
+            }
+        },
+    }
 }
 
 /// One tappable step line. `live` shows the pulsing dot and the running
@@ -362,23 +490,47 @@ mod tests {
     }
 
     #[test]
-    fn live_activity_prefers_the_harness_line() {
-        let calls = [call("read_file", r#"{"path":"a.rs"}"#)];
-        assert_eq!(live_activity("hmm\n▸ Bash ls\n", &calls), "Bash ls");
-        assert_eq!(live_activity("hmm", &calls), "Read a.rs");
-        assert_eq!(live_activity("", &[]), "");
+    fn live_activity_never_repeats_a_finished_tool() {
+        let finished = [call("read_file", r#"{"path":"a.rs"}"#)];
+        // The result arrived: the Read indicator is gone, silent or not.
+        assert_eq!(live_activity("hmm", &finished, true), "");
+        assert_eq!(live_activity("", &finished, false), "");
+        assert_eq!(live_activity("", &[], true), "");
     }
 
     #[test]
-    fn live_activity_prefers_in_flight_tool_and_ignores_noise() {
-        let mut running = call("Read", r#"{"file_path":"src/lib.rs"}"#);
-        running.result = None;
+    fn live_activity_uses_only_a_fresh_trailing_harness_line() {
+        let finished = [call("read_file", r#"{"path":"a.rs"}"#)];
         assert_eq!(
-            live_activity("▸ system_message\n▸ {\"raw\":1}\n", &[running]),
+            live_activity("hmm\n▸ Bash ls\n", &finished, true),
+            "Bash ls"
+        );
+        // Stale CLI activity (or one followed by newer thinking) is not current.
+        assert_eq!(live_activity("hmm\n▸ Bash ls\n", &finished, false), "");
+        assert_eq!(live_activity("▸ Bash ls\nnow thinking", &[], true), "");
+    }
+
+    #[test]
+    fn live_activity_lists_every_outstanding_call() {
+        let mut first = call("Read", r#"{"file_path":"src/lib.rs"}"#);
+        first.result = None;
+        let mut second = call("Bash", r#"{"command":"ls"}"#);
+        second.result = None;
+        let done = call("Edit", r#"{"file_path":"app.rs"}"#);
+        assert_eq!(
+            live_activity(
+                "▸ system_message\n▸ {\"raw\":1}\n",
+                std::slice::from_ref(&first),
+                false
+            ),
             "Read src/lib.rs"
         );
         assert_eq!(
-            live_activity("▸ error_message\n▸ {\"raw\":1}\n▸ system_message", &[]),
+            live_activity("", &[first, done, second], false),
+            "Read src/lib.rs · Ran ls"
+        );
+        assert_eq!(
+            live_activity("▸ error_message\n▸ {\"raw\":1}\n▸ system_message", &[], true),
             ""
         );
     }

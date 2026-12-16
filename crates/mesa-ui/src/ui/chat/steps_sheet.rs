@@ -7,7 +7,7 @@ use serde_json::Value;
 
 use crate::model::{ActiveStreamState, AppModel, MessageView};
 use crate::ui::chat::message::live_view;
-use crate::ui::chat::steps::{first_lines, live_activity, step_icon, step_title, RESULT_LINES};
+use crate::ui::chat::steps::{first_lines, step_icon, step_title, LiveActivityLine, RESULT_LINES};
 use crate::ui::kit::icons::{Icon, IconName};
 use crate::ui::kit::sheet::Sheet;
 use crate::ui::shell::nav::{use_back_layer, Nav};
@@ -68,7 +68,7 @@ pub fn StepsSheet(
             if let Some(call) = open_call {
                 CallDetail { call, detail }
             } else {
-                Timeline { view, detail }
+                Timeline { app, stream, view, detail }
             }
         }
     }
@@ -125,16 +125,15 @@ fn timeline_entries(view: &MessageView) -> Vec<TimelineEntry> {
 /// Interleaved thinking steps and tool calls in chronological order, then
 /// the live step when still streaming.
 #[component]
-fn Timeline(view: MessageView, mut detail: Signal<Option<String>>) -> Element {
+fn Timeline(
+    app: Signal<AppModel>,
+    stream: Signal<ActiveStreamState>,
+    view: MessageView,
+    mut detail: Signal<Option<String>>,
+) -> Element {
     let streaming = view.msg.status == MessageStatus::Streaming;
     let entries = timeline_entries(&view);
     let has_entries = !entries.is_empty();
-    let activity = live_activity(&view.msg.thinking, &view.msg.tool_trace);
-    let live_text = if activity.is_empty() {
-        "Thinking".to_owned()
-    } else {
-        activity
-    };
     rsx! {
         div { class: "timeline",
             for entry in entries {
@@ -173,11 +172,13 @@ fn Timeline(view: MessageView, mut detail: Signal<Option<String>>) -> Element {
                 }
             }
             if streaming {
-                div { class: "tl-step live",
-                    span { class: "tl-node", span { class: "pulse-dot" } }
-                    div { class: "tl-body",
-                        span { class: "tl-title shimmer", "{live_text}" }
-                    }
+                LiveActivityLine {
+                    app,
+                    stream,
+                    message_id: view.msg.id.clone(),
+                    thinking: view.msg.thinking.clone(),
+                    calls: view.msg.tool_trace.clone(),
+                    overlay: None,
                 }
             }
             if !has_entries && !streaming {

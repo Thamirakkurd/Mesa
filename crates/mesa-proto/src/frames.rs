@@ -880,6 +880,22 @@ pub enum AppPatch {
     PermissionRequest(PermissionPrompt),
     /// A pending permission prompt was resolved or cancelled; dismiss it.
     PermissionResolved { request_id: String },
+    /// Quiet-time anchor of one live chat turn, sent once per live turn
+    /// right after an `AppSnapshot` so a reattached WebView keeps the
+    /// runtime's monotonic timing. Never sent per second.
+    LiveStatus(LiveStatus),
+}
+
+/// Runtime-measured quiet time of one in-flight chat turn.
+///
+/// `quiet_ms` is the monotonic time since the last meaningful update
+/// (output, tool start/completion or phase change); the client counts on
+/// from there with its own monotonic clock.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LiveStatus {
+    pub session_id: String,
+    pub message_id: String,
+    pub quiet_ms: u64,
 }
 
 /// Live `mesa-pilot`/Shizuku status pushed whenever it changes.

@@ -6861,3 +6861,9 @@ button:not(.kit-row):not(.tab):active {
 .code-copy.failed {
   color: var(--danger);
 }
+
+.quiet-warning {
+  margin: 2px 0 6px 28px;
+  font-size: 12px;
+  color: var(--muted, #9a9a9a);
+}

@@ -1362,3 +1362,41 @@ drains".
   steer that survives a switch and is not re-armed on Resume, and cancelling a
   paused queue without leaking chips. `mesa-proto` round-trips for the new
   frames.
+
+## 11. Task 07: accurate live activity and inactivity warnings
+
+- **Shared live state.** `ActiveStreamState.clocks` (`mesa-ui/src/model/live.rs`)
+  holds one `LiveClock` per live chat message id, kept apart from `by_id` so a
+  chat switch never drops a background turn's timing. Every reading is a
+  caller-supplied monotonic millisecond value (`monotonic_ms()` =
+  `performance.now()`), so tests use a fake clock. The chat row and the
+  Summary timeline both render `LiveActivityLine`, which composes
+  `live_readout` (`ui/chat/steps.rs`).
+- **Activity is current, not remembered.** `live_activity` shows only calls
+  with `result == None` (all overlapping outstanding ids) and a trailing `▸`
+  CLI line only while the last progress was thinking and fresh (≤15 s). A
+  finished tool is never repeated; its result stays in history once. After a
+  result with no output the line says "Waiting for response · <time>".
+  Unknown timing renders the neutral "Working". Hidden reasoning is never
+  shown. A pending permission shows "Waiting for your permission".
+- **Quiet time.** A turn's clock starts at zero when the streaming assistant
+  `MessageCreated` arrives (before the first response too). It resets only on
+  non-empty text/thinking, the first start or first completion of a tool call
+  id, or a phase change (permission request/answer). Keepalives, duplicate
+  tool events, renders and replays are ignored. At 90 s (`QUIET_WARN_MS`) the
+  line adds "No new activity for 1m 30s", suppressed while a permission prompt
+  waits for the user. The composer Stop is untouched; silence never cancels,
+  retries or reruns anything.
+- **Runtime + reattach.** `LiveGen.last_progress` (tokio `Instant`) mirrors the
+  same rules in `on_gen_event` (`note_tool_progress`); stale generations are
+  dropped before they can touch it. After each `AppSnapshot`, `emit_live_status`
+  sends one `DaemonBody::LiveStatus { quiet_ms }` per live chat turn (appended
+  last in the enum for postcard compatibility) so a reattached WebView resumes
+  the measured quiet time; the snapshot clears clocks and these frames
+  re-anchor them. Finish, Stop, error and replacement all arrive as
+  `StreamFinished`, which removes the clock. Cost: no per-token app rerender,
+  no polling or per-second daemon traffic; the only timer is one 1 s
+  foreground `use_future` inside the visible live line.
+- **Tests.** `mesa-ui`: `live.rs` fake-clock tests, `steps.rs`
+  `live_activity_*` tests. `mesa-runtime`:
+  `tool_progress_counts_each_start_and_completion_once`.

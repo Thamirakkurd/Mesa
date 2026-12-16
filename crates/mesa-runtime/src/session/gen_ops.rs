@@ -625,6 +625,8 @@ impl Session {
             thinking_tokens: 0,
             vision_images: 0,
             last_checkpoint: Instant::now(),
+            last_progress: Instant::now(),
+            started_tools: std::collections::HashSet::new(),
             dirty: false,
         };
         let already_live = self.gens.contains_key(message_id);
@@ -783,6 +785,7 @@ impl Session {
                         gen.current_iter_thinking.push_str(&thinking);
                     }
                     if !text.is_empty() || !thinking.is_empty() {
+                        gen.last_progress = Instant::now();
                         push_pending_delta(&mut gen.pending_stream, text, thinking);
                     }
                     gen.dirty = true;
@@ -791,6 +794,9 @@ impl Session {
                 GenEventKind::ToolCall(delta) => {
                     tool_call_event = true;
                     gen.tool_since_text = true;
+                    if note_tool_progress(gen, &delta) {
+                        gen.last_progress = Instant::now();
+                    }
                     record_trace_tool_call(gen, &delta);
                     if delta.result.is_some() {
                         gen.completed_tool_calls.push(delta.clone());
@@ -800,6 +806,7 @@ impl Session {
                     None
                 }
                 GenEventKind::IterationText(text) => {
+                    gen.last_progress = Instant::now();
                     begin_trace_iteration(gen, text);
                     None
                 }
@@ -1559,6 +1566,16 @@ fn stream_delta_from_chunk(
 
 /// Start a new trace iteration with the text and thinking that preceded its
 /// tool calls, closing (and keeping) the iteration collected so far.
+/// True when a tool event is real progress: the first start of a call id, or
+/// its first completion. Duplicate or replayed events return false.
+fn note_tool_progress(gen: &mut LiveGen, delta: &ToolCallDelta) -> bool {
+    if delta.result.is_some() {
+        !gen.completed_tool_calls.iter().any(|c| c.id == delta.id)
+    } else {
+        gen.started_tools.insert(delta.id.clone())
+    }
+}
+
 fn begin_trace_iteration(gen: &mut LiveGen, text: String) {
     if let Some(done) = gen.trace_current.take() {
         if !done.calls.is_empty() || !done.results.is_empty() || !done.thinking.trim().is_empty() {
@@ -1696,8 +1713,8 @@ mod tests {
 
     use super::{
         accumulate_usage, begin_trace_iteration, cap_trace_result, expand_history_message,
-        finish_trace_json, paragraph_break, record_trace_tool_call, section_output, tool_call_line,
-        LiveGen,
+        finish_trace_json, note_tool_progress, paragraph_break, record_trace_tool_call,
+        section_output, tool_call_line, LiveGen,
     };
     use mesa_proto::{ChatMessage, MessageRole, MessageStatus, ToolCallDelta, ToolTraceIteration};
 
@@ -1801,8 +1818,29 @@ mod tests {
             thinking_tokens: 0,
             vision_images: 0,
             last_checkpoint: tokio::time::Instant::now(),
+            last_progress: tokio::time::Instant::now(),
+            started_tools: std::collections::HashSet::new(),
             dirty: false,
         }
+    }
+
+    #[test]
+    fn tool_progress_counts_each_start_and_completion_once() {
+        let mut gen = live_gen();
+        assert!(note_tool_progress(&mut gen, &delta("a", None, false)));
+        assert!(
+            !note_tool_progress(&mut gen, &delta("a", None, false)),
+            "duplicate start"
+        );
+        // Overlapping tool: a different id is its own progress.
+        assert!(note_tool_progress(&mut gen, &delta("b", None, false)));
+        assert!(note_tool_progress(&mut gen, &delta("a", Some("ok"), false)));
+        gen.completed_tool_calls
+            .push(delta("a", Some("ok"), false));
+        assert!(
+            !note_tool_progress(&mut gen, &delta("a", Some("ok"), false)),
+            "replayed completion"
+        );
     }
 
     #[test]

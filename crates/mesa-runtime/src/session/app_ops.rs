@@ -84,12 +84,34 @@ impl Session {
             ui_drafts: self.ui_draft.snapshot_list(),
         };
         self.emit(DaemonBody::AppSnapshot(snapshot)).await;
+        self.emit_live_status().await;
         // A freshly attached WebView starts with empty composer state: replay
         // the authoritative queue and chip strip alongside the snapshot.
         if let Some(session_id) = active_session.as_deref() {
             self.emit_queue(session_id).await;
         }
         self.emit_attachments().await;
+    }
+
+    /// One `LiveStatus` per live chat turn so a reattached WebView resumes
+    /// the runtime's quiet-time measurement instead of restarting it.
+    pub(super) async fn emit_live_status(&self) {
+        let frames: Vec<DaemonBody> = self
+            .gens
+            .iter()
+            .filter(|(_, gen)| gen.section_run_id.is_none() && gen.table_run_id.is_none())
+            .map(|(id, gen)| {
+                DaemonBody::LiveStatus(mesa_proto::LiveStatus {
+                    session_id: gen.session_id.clone(),
+                    message_id: id.clone(),
+                    quiet_ms: u64::try_from(gen.last_progress.elapsed().as_millis())
+                        .unwrap_or(u64::MAX),
+                })
+            })
+            .collect();
+        for frame in frames {
+            self.emit(frame).await;
+        }
     }
 
     /// Emit one targeted `AppPatch` instead of a full snapshot replay.
@@ -1053,6 +1075,8 @@ mod tests {
             thinking_tokens: 0,
             vision_images: 0,
             last_checkpoint: tokio::time::Instant::now(),
+            last_progress: tokio::time::Instant::now(),
+            started_tools: std::collections::HashSet::new(),
             dirty: true,
         }
     }

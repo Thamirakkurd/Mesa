@@ -15,7 +15,7 @@ use crate::bridge;
 use crate::chat::{Block, TailView};
 use crate::model::{ActiveStreamState, AppModel, MessageView};
 use crate::ui::chat::copy::{open_source_select, CopyButton, CopySource, SelectTextButton};
-use crate::ui::chat::steps::{live_activity, step_icon, step_summary, StepLine};
+use crate::ui::chat::steps::{step_icon, step_summary, LiveActivityLine, StepLine};
 use crate::ui::kit::icons::{Icon, IconName};
 use crate::ui::shell::nav::{Nav, SettingsPage};
 use crate::ui::shell::overlay::Overlay;
@@ -399,9 +399,8 @@ fn AssistantBody(
     let tail = streaming.then(|| view.doc.tail_view());
     let buckets = tool_pill_buckets(&view);
     let message_id = msg.id.clone();
-    let activity = live_activity(&msg.thinking, &msg.tool_trace);
+    let open_tool = msg.tool_trace.iter().any(|call| call.result.is_none());
     let last_calls = buckets.last().cloned().unwrap_or_default();
-    let show_live = streaming && !activity.is_empty();
     let mut pinned = use_signal(|| false);
     let has_text = !msg.content.trim().is_empty();
     let extras = !streaming && !empty && (is_last || pinned());
@@ -412,9 +411,9 @@ fn AssistantBody(
                 StepLine {
                     message_id: message_id.clone(),
                     overlay,
-                    text: if streaming && empty && !show_live { "Thinking…".to_owned() } else { "Thought".to_owned() },
+                    text: if streaming && empty && !open_tool { "Thinking…".to_owned() } else { "Thought".to_owned() },
                     icon: IconName::Sparkle,
-                    live: streaming && empty && !show_live,
+                    live: streaming && empty && !open_tool,
                     failed: false,
                 }
             }
@@ -435,16 +434,17 @@ fn AssistantBody(
                         calls: buckets[index].clone(),
                     }
                 }
-                if show_live {
-                    StepLine {
+                if streaming {
+                    LiveActivityLine {
+                        app,
+                        stream,
                         message_id: message_id.clone(),
-                        overlay,
-                        text: activity.clone(),
-                        icon: IconName::Code,
-                        live: true,
-                        failed: false,
+                        thinking: msg.thinking.clone(),
+                        calls: msg.tool_trace.clone(),
+                        overlay: Some(overlay),
                     }
-                } else if !last_calls.is_empty() {
+                }
+                if !streaming && !last_calls.is_empty() {
                     GroupLine { message_id: message_id.clone(), overlay, calls: last_calls }
                 }
                 if let Some(tail) = tail {

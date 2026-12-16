@@ -666,6 +666,12 @@ pub(super) struct LiveGen {
     /// Inline vision images handed to this turn (counted locally).
     pub(super) vision_images: u32,
     pub(super) last_checkpoint: Instant,
+    /// Monotonic time of the last meaningful update (output, a new tool
+    /// start or completion, a phase change). Keepalives, duplicate tool
+    /// events, renders and replays never move it.
+    pub(super) last_progress: Instant,
+    /// Tool call ids whose start was already counted as progress.
+    pub(super) started_tools: std::collections::HashSet<String>,
     pub(super) dirty: bool,
 }
 
