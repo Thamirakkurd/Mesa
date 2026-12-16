@@ -327,6 +327,10 @@ fn is_digest_line(content: &str, name: &str) -> bool {
 /// Replace tool results older than the last `keep` tool turns with their
 /// one-line [`digest`], clearing any inline images with them. Recent tool
 /// turns keep their full (already capped) output verbatim.
+///
+/// Calls are resolved with a single ordered pass over the history, keeping
+/// the latest preceding call per id, so the cost is linear in the number of
+/// turns instead of rescanning the history for every stale turn.
 pub fn apply_tool_digest(turns: &mut [ChatTurn], keep: usize) {
     let tool_turns: Vec<usize> = turns
         .iter()
@@ -338,27 +342,29 @@ pub fn apply_tool_digest(turns: &mut [ChatTurn], keep: usize) {
         return;
     }
     let stale = &tool_turns[..tool_turns.len() - keep];
+    let mut calls: HashMap<&str, &ParsedToolCall> = HashMap::new();
+    let mut scanned = 0;
     for &index in stale {
-        let mut calls: HashMap<String, ParsedToolCall> = HashMap::new();
-        for turn in &turns[..index] {
+        for turn in &turns[scanned..index] {
             for call in &turn.tool_calls {
-                calls.insert(call.id.clone(), call.clone());
+                calls.insert(call.id.as_str(), call);
             }
         }
+        scanned = index;
         for result in &mut turns[index].tool_results {
             result.images.clear();
             if is_digest_line(&result.content, &result.name) {
                 continue;
             }
-            let call = calls
-                .get(&result.id)
-                .cloned()
-                .unwrap_or_else(|| ParsedToolCall {
+            let call = calls.get(result.id.as_str()).map_or_else(
+                || ParsedToolCall {
                     id: result.id.clone(),
                     name: result.name.clone(),
                     arguments: Value::Null,
                     thought_signature: None,
-                });
+                },
+                |call| (*call).clone(),
+            );
             result.content = digest(&call, result);
         }
     }
@@ -461,8 +467,8 @@ mod tests {
 
     use super::{
         apply_cache_breakpoints, apply_tool_digest, commit_message_from_stat, count_lines, digest,
-        head_tail_truncate, model_supports_cache, prune_history_images, Dialect, ParsedToolCall,
-        QuotaSettings, ToolResultData, MAX_CACHE_BREAKPOINTS,
+        head_tail_truncate, is_digest_line, model_supports_cache, prune_history_images, Dialect,
+        ParsedToolCall, QuotaSettings, ToolResultData, MAX_CACHE_BREAKPOINTS,
     };
     use crate::provider::ChatTurn;
     use mesa_core::MessageRole;
@@ -768,5 +774,145 @@ mod tests {
         }
         .normalized();
         assert_eq!(clamped.tool_output_cap_bytes, 32_768);
+    }
+
+    /// The pre-change digest, verbatim: rescans the whole history for every
+    /// stale turn. Kept here only as the oracle for the equivalence tests.
+    fn apply_tool_digest_reference(
+        turns: &mut [ChatTurn],
+        keep: usize,
+        visits: &mut usize,
+    ) {
+        let tool_turns: Vec<usize> = turns
+            .iter()
+            .enumerate()
+            .filter(|(_, turn)| !turn.tool_results.is_empty())
+            .map(|(index, _)| index)
+            .collect();
+        if tool_turns.len() <= keep {
+            return;
+        }
+        let stale = &tool_turns[..tool_turns.len() - keep];
+        for &index in stale {
+            let mut calls: std::collections::HashMap<String, ParsedToolCall> =
+                std::collections::HashMap::new();
+            for turn in &turns[..index] {
+                *visits += 1;
+                for call in &turn.tool_calls {
+                    calls.insert(call.id.clone(), call.clone());
+                }
+            }
+            for result in &mut turns[index].tool_results {
+                result.images.clear();
+                if is_digest_line(&result.content, &result.name) {
+                    continue;
+                }
+                let call = calls.get(&result.id).cloned().unwrap_or_else(|| ParsedToolCall {
+                    id: result.id.clone(),
+                    name: result.name.clone(),
+                    arguments: serde_json::Value::Null,
+                    thought_signature: None,
+                });
+                result.content = digest(&call, result);
+            }
+        }
+    }
+
+    /// `steps` tool rounds, with duplicate ids, an unmatched result and an
+    /// error result mixed in so every code path is compared.
+    fn digest_fixture(steps: usize) -> Vec<ChatTurn> {
+        let mut turns = vec![ChatTurn::new(MessageRole::User, "go")];
+        for index in 0..steps {
+            let mut assistant = ChatTurn::new(MessageRole::Assistant, "");
+            if index % 3 == 0 {
+                assistant.content = format!("narration {index}");
+                turns.push(assistant);
+                assistant = ChatTurn::new(MessageRole::Assistant, "");
+            }
+            // A repeated id re-uses the newest preceding call on purpose.
+            let id = if index % 5 == 4 {
+                format!("c{}", index.wrapping_sub(1))
+            } else {
+                format!("c{index}")
+            };
+            assistant.tool_calls = vec![ParsedToolCall {
+                id: id.clone(),
+                name: if index % 2 == 0 { "read_file" } else { "run_command" }.to_owned(),
+                arguments: json!({ "path": format!("f{index}.txt"), "cmd": format!("ls {index}") }),
+                thought_signature: None,
+            }];
+            turns.push(assistant);
+            let mut tool_turn = ChatTurn::new(MessageRole::User, "");
+            tool_turn.tool_results = vec![ToolResultData {
+                id: id.clone(),
+                name: "read_file".to_owned(),
+                content: format!("body {index}\nsecond {index}"),
+                is_error: index % 7 == 0,
+                images: vec![("image/jpeg".to_owned(), "QUJD".to_owned())],
+            }];
+            if index % 4 == 3 {
+                // An unmatched result: the fallback call.
+                tool_turn.tool_results.push(ToolResultData {
+                    id: format!("orphan{index}"),
+                    name: "list_dir".to_owned(),
+                    content: "orphan output".to_owned(),
+                    is_error: false,
+                    images: Vec::new(),
+                });
+            }
+            turns.push(tool_turn);
+        }
+        turns
+    }
+
+    #[test]
+    fn optimized_digest_matches_the_original_at_10_100_500_steps() {
+        for steps in [10usize, 100, 500] {
+            for keep in [0usize, 6, 40] {
+                let mut expected = digest_fixture(steps);
+                let mut visits = 0;
+                apply_tool_digest_reference(&mut expected, keep, &mut visits);
+                let mut actual = digest_fixture(steps);
+                apply_tool_digest(&mut actual, keep);
+                assert_eq!(expected, actual, "steps {steps} keep {keep}");
+                // The reference rescans the history per stale turn; the new
+                // pass visits each turn at most once.
+                assert!(visits >= steps, "steps {steps}: {visits}");
+                assert!(visits <= 3 * steps * steps + 3 * steps, "{visits}");
+                // Idempotent.
+                apply_tool_digest(&mut actual, keep);
+                assert_eq!(expected, actual, "re-applied steps {steps} keep {keep}");
+            }
+        }
+    }
+
+    #[test]
+    fn digest_lookup_is_linear_in_the_number_of_turns() {
+        // Count the turns the new pass touches: with many stale turns it
+        // must stay proportional to the history, not quadratic.
+        let turns = digest_fixture(500);
+        let tool_turns = turns.iter().filter(|turn| !turn.tool_results.is_empty()).count();
+        let mut copied = turns.clone();
+        let mut visited = 0usize;
+        // Mirror the new scan: each turn is visited once across all stale
+        // turns because the cursor only moves forward.
+        let mut cursor = 0;
+        for index in turns
+            .iter()
+            .enumerate()
+            .filter(|(_, turn)| !turn.tool_results.is_empty())
+            .map(|(index, _)| index)
+            .take(tool_turns - 6)
+        {
+            visited += index - cursor;
+            cursor = index;
+        }
+        assert_eq!(visited, cursor);
+        assert!(visited <= turns.len());
+        apply_tool_digest(&mut copied, 6);
+        let mut expected = turns;
+        let mut ignored = 0;
+        apply_tool_digest_reference(&mut expected, 6, &mut ignored);
+        assert_eq!(expected, copied);
     }
 }

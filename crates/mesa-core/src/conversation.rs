@@ -55,6 +55,103 @@ pub struct MessagePageData {
     pub has_more: bool,
 }
 
+/// One stored tool-trace iteration kept for generation replay: the batch
+/// boundary the flattened UI projection ([`ChatMessage::tool_trace`]) loses.
+///
+/// Deliberately has no `thinking` field: private reasoning is never replayed,
+/// so it is not even carried into the replay path.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ReplayIteration {
+    /// Narration the model streamed before this iteration's calls.
+    pub text: String,
+    pub calls: Vec<mesa_proto::ToolTraceCall>,
+    pub results: Vec<mesa_proto::ToolTraceResult>,
+}
+
+/// One replay row: the unchanged flattened message plus its stored
+/// iteration boundaries. `iterations` is empty for rows without a trace,
+/// legacy rows and damaged traces, which replay through the flat fallback.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReplayMessage {
+    pub message: ChatMessage,
+    pub iterations: Vec<ReplayIteration>,
+}
+
+/// One replay page, oldest first, with the same `has_more` meaning as
+/// [`MessagePageData`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ReplayPage {
+    pub messages: Vec<ReplayMessage>,
+    pub has_more: bool,
+}
+
+/// Byte and row bounds for [`ConversationStore::older_context`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ExcerptLimits {
+    /// Recent earlier user messages to return besides the first one.
+    pub max_recent_users: usize,
+    /// Per-message byte limit (cut on a character boundary).
+    pub per_field_bytes: usize,
+    /// Total byte limit over every returned excerpt.
+    pub total_bytes: usize,
+}
+
+impl Default for ExcerptLimits {
+    fn default() -> Self {
+        Self {
+            max_recent_users: 6,
+            per_field_bytes: 1200,
+            total_bytes: 4000,
+        }
+    }
+}
+
+/// Bounded same-chat excerpts of messages older than a replay window.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OlderContext {
+    /// Messages of the chat strictly older than the window.
+    pub older_rows: usize,
+    /// The chat's first user message (the original objective), if older
+    /// than the window and non-blank.
+    pub first_user: Option<String>,
+    /// Recent earlier user messages before the window, oldest first.
+    pub recent_users: Vec<String>,
+}
+
+/// Cut `text` to at most `limit` bytes on a character boundary.
+pub fn truncate_excerpt(text: &str, limit: usize) -> String {
+    if text.len() <= limit {
+        return text.to_owned();
+    }
+    let mut end = limit;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text[..end].to_owned()
+}
+
+/// Collect one bounded excerpt: trim, drop blanks, cut on a character
+/// boundary and charge the cut bytes to `budget`. Returns false when the
+/// text is blank or nothing fit.
+pub fn push_excerpt(
+    out: &mut Vec<String>,
+    text: &str,
+    per_field_bytes: usize,
+    budget: &mut usize,
+) -> bool {
+    let text = text.trim();
+    if text.is_empty() {
+        return false;
+    }
+    let cut = truncate_excerpt(text, per_field_bytes.min(*budget));
+    if cut.is_empty() {
+        return false;
+    }
+    *budget -= cut.len();
+    out.push(cut);
+    true
+}
+
 /// Everything the UI needs for a cold-start or renderer-reattach.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AppData {
@@ -192,6 +289,43 @@ pub trait ConversationStore {
         before_message_id: &str,
         limit: usize,
     ) -> Result<MessagePageData, StoreError>;
+
+    /// The newest `limit` messages for generation replay: the same rows as
+    /// [`Self::latest_messages`] plus each row's stored trace iterations.
+    ///
+    /// The default wraps `latest_messages` with no iterations, so a store
+    /// that cannot expose boundaries replays through the flat fallback.
+    fn latest_replay_messages(
+        &self,
+        session_id: &str,
+        limit: usize,
+    ) -> Result<ReplayPage, StoreError> {
+        let page = self.latest_messages(session_id, limit)?;
+        Ok(ReplayPage {
+            messages: page
+                .messages
+                .into_iter()
+                .map(|message| ReplayMessage {
+                    message,
+                    iterations: Vec::new(),
+                })
+                .collect(),
+            has_more: page.has_more,
+        })
+    }
+
+    /// Bounded excerpts of this chat's messages strictly older than
+    /// `before_message_id` (the oldest replayed row). Only user text is
+    /// projected, with per-field and total byte limits, from this session
+    /// alone. The default reports nothing older.
+    fn older_context(
+        &self,
+        _session_id: &str,
+        _before_message_id: &str,
+        _limits: &ExcerptLimits,
+    ) -> Result<OlderContext, StoreError> {
+        Ok(OlderContext::default())
+    }
 
     /// Mark every still-streaming turn errored after a daemon restart.
     fn mark_streaming_messages_interrupted(&mut self) -> Result<usize, StoreError>;

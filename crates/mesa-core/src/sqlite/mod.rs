@@ -28,11 +28,12 @@ use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBe
 
 use crate::clock::now_ms;
 use crate::conversation::{
-    AppData, AppearanceMode, ChatMessage, ConversationStore, ExportData, HarnessModelEntry,
-    HarnessPrefRow, McpServerConfig, MessageFinal, MessagePageData, MessageUsage, ProjectSummary,
-    ProviderConfig, SearchHit, SectionSummary, SectionedRunSummary, SectionedSettings,
-    SessionSummary, SkillRow, TableRunSummary, TableSeatSummary, ThinkingLevel,
-    TurnCheckpointSummary, UsageEvent, UsageSummary,
+    AppData, AppearanceMode, ChatMessage, ConversationStore, ExcerptLimits, ExportData,
+    HarnessModelEntry, HarnessPrefRow, McpServerConfig, MessageFinal, MessagePageData,
+    MessageUsage, OlderContext, ProjectSummary, ProviderConfig, ReplayPage, SearchHit,
+    SectionSummary, SectionedRunSummary, SectionedSettings, SessionSummary, SkillRow,
+    TableRunSummary, TableSeatSummary, ThinkingLevel, TurnCheckpointSummary, UsageEvent,
+    UsageSummary,
 };
 use crate::error::StoreError;
 use crate::proc_event::{ProcEvent, ProcEventKind};
@@ -323,6 +324,23 @@ impl ConversationStore for SqliteStore {
         limit: usize,
     ) -> Result<MessagePageData, StoreError> {
         self.messages_before_impl(session_id, before_message_id, limit)
+    }
+
+    fn latest_replay_messages(
+        &self,
+        session_id: &str,
+        limit: usize,
+    ) -> Result<ReplayPage, StoreError> {
+        self.latest_replay_messages_impl(session_id, limit)
+    }
+
+    fn older_context(
+        &self,
+        session_id: &str,
+        before_message_id: &str,
+        limits: &ExcerptLimits,
+    ) -> Result<OlderContext, StoreError> {
+        self.older_context_impl(session_id, before_message_id, limits)
     }
 
     fn mark_streaming_messages_interrupted(&mut self) -> Result<usize, StoreError> {

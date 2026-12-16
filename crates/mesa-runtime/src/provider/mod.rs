@@ -6,6 +6,7 @@
 
 mod anthropic;
 mod catalog;
+mod compact;
 mod gateway;
 mod gemini;
 mod openai;

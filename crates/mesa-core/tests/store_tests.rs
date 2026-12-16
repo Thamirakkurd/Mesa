@@ -804,6 +804,262 @@ fn tool_trace_json_round_trip_and_legacy_message_default() {
     assert!(message.attachment_names.is_empty());
 }
 
+#[test]
+fn seven_trace_batches_replay_after_reload() {
+    use mesa_core::{ChatMessage, MessageRole, MessageStatus, ToolTraceIteration};
+    use mesa_proto::{ToolTraceCall, ToolTraceResult};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("replay.sqlite3");
+    let iterations: Vec<ToolTraceIteration> = (0..7)
+        .map(|index| ToolTraceIteration {
+            text: format!("step {index}"),
+            thinking: format!("private reasoning {index}"),
+            calls: vec![ToolTraceCall {
+                id: format!("c{index}"),
+                name: "read_file".to_owned(),
+                arguments: format!("{{\"path\":\"f{index}.txt\"}}"),
+            }],
+            results: vec![ToolTraceResult {
+                id: format!("c{index}"),
+                name: "read_file".to_owned(),
+                content: format!("body {index}"),
+                is_error: false,
+            }],
+        })
+        .collect();
+    let trace_json = serde_json::to_string(&iterations).unwrap();
+    let at = now_ms();
+    {
+        let mut store = SqliteStore::open(&path).unwrap();
+        store.create_session(&sample_session()).unwrap();
+        store
+            .insert_message(&ChatMessage {
+                id: "m-seven".to_owned(),
+                session_id: "ses-v5".to_owned(),
+                role: MessageRole::Assistant,
+                content: String::new(),
+                thinking: String::new(),
+                status: MessageStatus::Streaming,
+                error_text: None,
+                input_tokens: None,
+                output_tokens: None,
+                created_at_ms: at,
+                attachment_names: Vec::new(),
+                tool_trace: Vec::new(),
+                thinking_steps: Vec::new(),
+                cached_input_tokens: 0,
+                thinking_tokens: 0,
+                vision_images: 0,
+                usage_cost_micro_usd: 0,
+                usage_billing: String::new(),
+            })
+            .unwrap();
+        store
+            .finalize_message(&mesa_core::MessageFinal {
+                id: "m-seven".to_owned(),
+                content: "all done".to_owned(),
+                thinking: "outer reasoning".to_owned(),
+                status: MessageStatus::Complete,
+                error_text: None,
+                input_tokens: Some(1),
+                output_tokens: Some(2),
+                tool_trace: trace_json.clone(),
+                cached_input_tokens: 0,
+                thinking_tokens: 0,
+                vision_images: 0,
+                usage_cost_micro_usd: 0,
+                usage_billing: String::new(),
+                at_ms: at,
+            })
+            .unwrap();
+    }
+    // Reopen: the boundaries come back one per stored batch, reasoning dropped.
+    let store = SqliteStore::open(&path).unwrap();
+    let page = store.latest_replay_messages("ses-v5", 10).unwrap();
+    assert!(!page.has_more);
+    assert_eq!(page.messages.len(), 1);
+    let replay = &page.messages[0];
+    assert_eq!(replay.iterations.len(), 7);
+    for (index, iteration) in replay.iterations.iter().enumerate() {
+        assert_eq!(iteration.text, format!("step {index}"));
+        assert_eq!(iteration.calls.len(), 1);
+        assert_eq!(iteration.calls[0].id, format!("c{index}"));
+        assert_eq!(iteration.results.len(), 1);
+        assert_eq!(iteration.results[0].id, format!("c{index}"));
+        assert_eq!(iteration.results[0].content, format!("body {index}"));
+    }
+    // The flat UI projection, stored reasoning and exports stay unchanged.
+    assert_eq!(replay.message.thinking, "outer reasoning");
+    assert_eq!(replay.message.tool_trace.len(), 7);
+    assert_eq!(page_flat(&store), store.latest_messages("ses-v5", 10).unwrap());
+    let exported = store.export_data("ses-v5").unwrap().unwrap();
+    assert_eq!(exported.messages[0].tool_trace.len(), 7);
+    assert!(!format!("{exported:?}").contains("private reasoning"));
+}
+
+/// The flat UI page, compared field by field against the replay page.
+fn page_flat(store: &SqliteStore) -> mesa_core::MessagePageData {
+    store.latest_messages("ses-v5", 10).unwrap()
+}
+
+#[test]
+fn replay_tolerates_blank_and_malformed_traces() {
+    use mesa_core::{ChatMessage, MessageRole, MessageStatus};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("broken.sqlite3");
+    let at = now_ms();
+    let mut store = SqliteStore::open(&path).unwrap();
+    store.create_session(&sample_session()).unwrap();
+    for (id, trace) in [("m-blank", "   "), ("m-bad", "{not json")] {
+        store
+            .insert_message(&ChatMessage {
+                id: id.to_owned(),
+                session_id: "ses-v5".to_owned(),
+                role: MessageRole::Assistant,
+                content: "kept".to_owned(),
+                thinking: String::new(),
+                status: MessageStatus::Streaming,
+                error_text: None,
+                input_tokens: None,
+                output_tokens: None,
+                created_at_ms: at,
+                attachment_names: Vec::new(),
+                tool_trace: Vec::new(),
+                thinking_steps: Vec::new(),
+                cached_input_tokens: 0,
+                thinking_tokens: 0,
+                vision_images: 0,
+                usage_cost_micro_usd: 0,
+                usage_billing: String::new(),
+            })
+            .unwrap();
+        store
+            .finalize_message(&mesa_core::MessageFinal {
+                id: id.to_owned(),
+                content: "kept".to_owned(),
+                thinking: String::new(),
+                status: MessageStatus::Complete,
+                error_text: None,
+                input_tokens: None,
+                output_tokens: None,
+                tool_trace: trace.to_owned(),
+                cached_input_tokens: 0,
+                thinking_tokens: 0,
+                vision_images: 0,
+                usage_cost_micro_usd: 0,
+                usage_billing: String::new(),
+                at_ms: at,
+            })
+            .unwrap();
+    }
+    let page = store.latest_replay_messages("ses-v5", 10).unwrap();
+    assert_eq!(page.messages.len(), 2);
+    for replay in &page.messages {
+        assert!(replay.iterations.is_empty());
+        assert_eq!(replay.message.content, "kept");
+    }
+    assert!(!page.has_more);
+    // One row max means the older of the two is reported as more.
+    let one = store.latest_replay_messages("ses-v5", 1).unwrap();
+    assert_eq!(one.messages.len(), 1);
+    assert!(one.has_more);
+    assert!(store.latest_replay_messages("ses-missing", 10).unwrap().messages.is_empty());
+}
+
+#[test]
+fn older_context_is_bounded_and_same_chat_only() {
+    use mesa_core::{ExcerptLimits, MessageRole};
+
+    let mut store = SqliteStore::open_in_memory().unwrap();
+    store.create_session(&hist_session("s-old", "Long chat", 1)).unwrap();
+    store.create_session(&hist_session("s-other", "Other", 1)).unwrap();
+    store
+        .insert_message(&hist_message(
+            "m-goal",
+            "s-old",
+            MessageRole::User,
+            "Build the parser end to end",
+            10,
+        ))
+        .unwrap();
+    store
+        .insert_message(&hist_message(
+            "m-reply",
+            "s-old",
+            MessageRole::Assistant,
+            "On it",
+            11,
+        ))
+        .unwrap();
+    store
+        .insert_message(&hist_message(
+            "m-fix",
+            "s-old",
+            MessageRole::User,
+            "Actually only the lexer, and keep tabs",
+            12,
+        ))
+        .unwrap();
+    store
+        .insert_message(&hist_message(
+            "m-other",
+            "s-other",
+            MessageRole::User,
+            "unrelated chat",
+            13,
+        ))
+        .unwrap();
+    store
+        .insert_message(&hist_message("m-window", "s-old", MessageRole::User, "now", 20))
+        .unwrap();
+    let limits = ExcerptLimits::default();
+    let older = store.older_context("s-old", "m-window", &limits).unwrap();
+    assert_eq!(older.older_rows, 3);
+    assert_eq!(older.first_user.as_deref(), Some("Build the parser end to end"));
+    assert_eq!(
+        older.recent_users,
+        vec!["Actually only the lexer, and keep tabs".to_owned()]
+    );
+    // Per-field and total caps cut on character boundaries.
+    let tight = ExcerptLimits {
+        max_recent_users: 1,
+        per_field_bytes: 5,
+        total_bytes: 8,
+    };
+    let older = store.older_context("s-old", "m-window", &tight).unwrap();
+    assert_eq!(older.first_user.as_deref(), Some("Build"));
+    // Budget 8 minus the 5 cut bytes for the goal leaves 3 for the correction.
+    assert_eq!(older.recent_users, vec!["Act".to_owned()]);
+    // Unicode is never split mid-character.
+    store
+        .insert_message(&hist_message("m-ar", "s-old", MessageRole::User, "مرحبا يا Mesa", 14))
+        .unwrap();
+    let wide = ExcerptLimits {
+        max_recent_users: 2,
+        per_field_bytes: 8,
+        total_bytes: 40,
+    };
+    let older = store.older_context("s-old", "m-window", &wide).unwrap();
+    assert_eq!(older.first_user.as_deref(), Some("Build th"));
+    assert_eq!(older.recent_users, vec!["مرحبا يا".to_owned(), "Actua".to_owned()]);
+    assert!(older
+        .recent_users
+        .iter()
+        .chain(older.first_user.iter())
+        .all(|text| text.is_char_boundary(text.len()) && text.len() <= 8));
+    // No older rows, or an anchor from another chat, yields nothing.
+    let none = store.older_context("s-old", "m-goal", &limits).unwrap();
+    assert_eq!(none, mesa_core::OlderContext::default());
+    let wrong = store.older_context("s-old", "m-other", &limits).unwrap();
+    assert_eq!(wrong, mesa_core::OlderContext::default());
+    assert_eq!(
+        store.older_context("s-other", "m-other", &limits).unwrap().older_rows,
+        0
+    );
+}
+
 fn hist_session(id: &str, title: &str, at_ms: u64) -> SessionSummary {
     use mesa_core::ThinkingLevel;
 

@@ -374,6 +374,23 @@ pub const SELECT_ALL_MESSAGES: &str = concat!(
 pub const SELECT_MESSAGE_ANCHOR: &str =
     "SELECT created_at_ms,rowid FROM messages WHERE id=?1 AND session_id=?2";
 
+pub const SELECT_OLDER_ROW_COUNT: &str = concat!(
+    "SELECT COUNT(*) FROM messages WHERE session_id=?1 ",
+    "AND (created_at_ms < ?2 OR (created_at_ms = ?2 AND rowid < ?3))",
+);
+
+pub const SELECT_OLDER_FIRST_USER: &str = concat!(
+    "SELECT content FROM messages WHERE session_id=?1 AND role='user' ",
+    "AND (created_at_ms < ?2 OR (created_at_ms = ?2 AND rowid < ?3)) ",
+    "ORDER BY created_at_ms ASC, rowid ASC LIMIT 1",
+);
+
+pub const SELECT_OLDER_RECENT_USERS: &str = concat!(
+    "SELECT content FROM messages WHERE session_id=?1 AND role='user' ",
+    "AND (created_at_ms < ?2 OR (created_at_ms = ?2 AND rowid < ?3)) ",
+    "ORDER BY created_at_ms DESC, rowid DESC LIMIT ?4",
+);
+
 pub const UPDATE_MESSAGE_PROGRESS: &str =
     "UPDATE messages SET content=?2, thinking=?3 WHERE id=?1 AND status='streaming'";
 

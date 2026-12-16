@@ -4,14 +4,16 @@ use mesa_proto::flatten_tool_trace_with_thinking;
 use rusqlite::{params, OptionalExtension, Row, TransactionBehavior};
 
 use crate::conversation::{
-    ChatMessage, MessageFinal, MessagePageData, MessageRole, MessageStatus, ThinkingStep,
-    ToolCallDelta, ToolTraceIteration, INTERRUPTED_TEXT,
+    ChatMessage, ExcerptLimits, MessageFinal, MessagePageData, MessageRole, MessageStatus,
+    OlderContext, ReplayIteration, ReplayMessage, ReplayPage, ThinkingStep, ToolCallDelta,
+    ToolTraceIteration, INTERRUPTED_TEXT,
 };
 use crate::error::StoreError;
 
 use super::schema::{
     FINALIZE_MESSAGE, INSERT_MESSAGE, MARK_STREAMING_INTERRUPTED, SELECT_ALL_MESSAGES,
     SELECT_LATEST_MESSAGES, SELECT_MESSAGES_BEFORE, SELECT_MESSAGE_ANCHOR,
+    SELECT_OLDER_FIRST_USER, SELECT_OLDER_RECENT_USERS, SELECT_OLDER_ROW_COUNT,
     TOUCH_SESSION_FOR_MESSAGE, TOUCH_SESSION_UPDATED, UPDATE_MESSAGE_PROGRESS,
 };
 use super::SqliteStore;
@@ -65,20 +67,47 @@ pub(super) fn message_row(row: &Row<'_>) -> Result<RawMessage, rusqlite::Error> 
 ///
 /// Blank or malformed values decode to empty vectors: a damaged trace must never
 /// brick history replay (the message text itself still loads).
-fn decode_tool_trace(raw: &str) -> (Vec<ToolCallDelta>, Vec<ThinkingStep>) {
+/// Parse the stored trace JSON once into the flattened UI projection and,
+/// when `keep_iterations` is set, the stored iteration boundaries for
+/// generation replay (reasoning text is dropped, never carried).
+fn decode_trace(
+    raw: &str,
+    keep_iterations: bool,
+) -> (Vec<ToolCallDelta>, Vec<ThinkingStep>, Vec<ReplayIteration>) {
     let raw = raw.trim();
     if raw.is_empty() {
-        return (Vec::new(), Vec::new());
+        return (Vec::new(), Vec::new(), Vec::new());
     }
     let iterations: Vec<ToolTraceIteration> = match serde_json::from_str(raw) {
         Ok(iterations) => iterations,
-        Err(_) => return (Vec::new(), Vec::new()),
+        Err(_) => return (Vec::new(), Vec::new(), Vec::new()),
     };
-    flatten_tool_trace_with_thinking(&iterations)
+    let (deltas, steps) = flatten_tool_trace_with_thinking(&iterations);
+    let replay = if keep_iterations {
+        iterations
+            .into_iter()
+            .map(|iteration| ReplayIteration {
+                text: iteration.text,
+                calls: iteration.calls,
+                results: iteration.results,
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    (deltas, steps, replay)
 }
 
 /// Decode a raw row, rejecting unknown role/status strings as corruption.
 pub(super) fn decode_message(raw: RawMessage) -> Result<ChatMessage, StoreError> {
+    decode_row(raw, false).map(|(message, _)| message)
+}
+
+/// Decode a raw row, optionally keeping its stored trace iterations.
+fn decode_row(
+    raw: RawMessage,
+    keep_iterations: bool,
+) -> Result<(ChatMessage, Vec<ReplayIteration>), StoreError> {
     let (
         id,
         session_id,
@@ -106,8 +135,8 @@ pub(super) fn decode_message(raw: RawMessage) -> Result<ChatMessage, StoreError>
         Some(status) => status,
         None => return Err(StoreError::Corrupt(status)),
     };
-    let (tool_trace, thinking_steps) = decode_tool_trace(&tool_trace);
-    Ok(ChatMessage {
+    let (tool_trace, thinking_steps, iterations) = decode_trace(&tool_trace, keep_iterations);
+    let message = ChatMessage {
         id,
         session_id,
         role,
@@ -130,7 +159,8 @@ pub(super) fn decode_message(raw: RawMessage) -> Result<ChatMessage, StoreError>
         vision_images: vision.max(0) as u32,
         usage_cost_micro_usd: cost.max(0) as u64,
         usage_billing: billing,
-    })
+    };
+    Ok((message, iterations))
 }
 
 /// Flip newest-first rows into an oldest-first page and detect a further page.
@@ -238,6 +268,105 @@ impl SqliteStore {
             )?
             .collect::<Result<Vec<_>, _>>()?;
         page_from_rows(rows, limit)
+    }
+
+    /// The newest `limit` messages with their stored trace iterations.
+    pub(crate) fn latest_replay_messages_impl(
+        &self,
+        session_id: &str,
+        limit: usize,
+    ) -> Result<ReplayPage, StoreError> {
+        let mut stmt = self.conn.prepare(SELECT_LATEST_MESSAGES)?;
+        let rows = stmt
+            .query_map(
+                params![session_id, limit.saturating_add(1) as i64],
+                message_row,
+            )?
+            .collect::<Result<Vec<_>, _>>()?;
+        let (rows, has_more) = split_page(rows, limit);
+        let messages = rows
+            .into_iter()
+            .rev()
+            .map(|raw| {
+                decode_row(raw, true).map(|(message, iterations)| ReplayMessage {
+                    message,
+                    iterations,
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(ReplayPage { messages, has_more })
+    }
+
+    /// Bounded user-text excerpts older than an anchor, from this chat only.
+    pub(crate) fn older_context_impl(
+        &self,
+        session_id: &str,
+        before_message_id: &str,
+        limits: &ExcerptLimits,
+    ) -> Result<OlderContext, StoreError> {
+        let anchor: Option<(i64, i64)> = self
+            .conn
+            .query_row(
+                SELECT_MESSAGE_ANCHOR,
+                params![before_message_id, session_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        let (created_ms, rowid) = match anchor {
+            Some(anchor) => anchor,
+            None => return Ok(OlderContext::default()),
+        };
+        let older_rows: i64 = self.conn.query_row(
+            SELECT_OLDER_ROW_COUNT,
+            params![session_id, created_ms, rowid],
+            |row| row.get(0),
+        )?;
+        let mut budget = limits.total_bytes;
+        let mut first_user = Vec::new();
+        let first: Option<String> = self
+            .conn
+            .query_row(
+                SELECT_OLDER_FIRST_USER,
+                params![session_id, created_ms, rowid],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if let Some(text) = first {
+            push_excerpt(
+                &mut first_user,
+                &text,
+                limits.per_field_bytes,
+                &mut budget,
+            );
+        }
+        // Newest first from SQL, so cutting mid-list keeps the newest.
+        let mut stmt = self.conn.prepare(SELECT_OLDER_RECENT_USERS)?;
+        let recent: Vec<String> = stmt
+            .query_map(
+                params![
+                    session_id,
+                    created_ms,
+                    rowid,
+                    limits.max_recent_users as i64
+                ],
+                |row| row.get(0),
+            )?
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut recent_users = Vec::new();
+        for text in recent {
+            push_excerpt(
+                &mut recent_users,
+                &text,
+                limits.per_field_bytes,
+                &mut budget,
+            );
+        }
+        recent_users.reverse();
+        Ok(OlderContext {
+            older_rows: usize::try_from(older_rows).unwrap_or(0),
+            first_user: first_user.pop(),
+            recent_users,
+        })
     }
 
     /// The `limit` messages strictly older than an anchor, oldest first.
