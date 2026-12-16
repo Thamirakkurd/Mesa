@@ -4,7 +4,9 @@
 //! thread. Only non-secret counts and ref names reach the UI; no full file
 //! content is ever persisted in SQLite.
 
-use mesa_proto::{ClientBody, DaemonBody, DiffFile, MessageStatus, TurnCheckpointSummary, TurnDiff};
+use mesa_proto::{
+    ClientBody, DaemonBody, DiffFile, MessageStatus, TurnCheckpointSummary, TurnDiff,
+};
 use tokio::sync::oneshot;
 
 use super::{PendingCheckpoint, Session};

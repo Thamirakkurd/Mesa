@@ -2203,8 +2203,12 @@ mod tests {
         // A signing program that cannot run makes `git commit` fail.
         ctx.run(repo, None, &["config", "commit.gpgsign", "true"])
             .unwrap();
-        ctx.run(repo, None, &["config", "gpg.program", "/nonexistent/mesa-gpg"])
-            .unwrap();
+        ctx.run(
+            repo,
+            None,
+            &["config", "gpg.program", "/nonexistent/mesa-gpg"],
+        )
+        .unwrap();
         fs::write(repo.join("edit.txt"), "two\n").unwrap();
         let failed = auto_commit_changes(&ctx, repo, "mesa: fail", &["edit.txt".to_owned()]);
         assert!(failed.is_err(), "{failed:?}");
