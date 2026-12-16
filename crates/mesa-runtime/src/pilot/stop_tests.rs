@@ -1149,7 +1149,10 @@ async fn a_replaced_launch_does_not_lend_its_startup_window_to_its_replacement()
     assert_blocked(&mut old).await;
     // The replacement's own early socket keeps its lease.
     assert!(!is_error(&startup_of_second.press("MENU").await));
-    assert_eq!(rig.runner.commands(), vec![key_command("BACK"), key_command("MENU")]);
+    assert_eq!(
+        rig.runner.commands(),
+        vec![key_command("BACK"), key_command("MENU")]
+    );
 }
 
 // ---------------------------------------------------------------------------
