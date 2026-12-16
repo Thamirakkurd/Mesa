@@ -1322,6 +1322,21 @@ drains".
   or unreadable returns `None` with a notice, never a replacement chat. On
   that failure the claimed chips return to the composer
   (`restore_pending_attachments`).
+- **Dispatch keeps the turn until accepted (Task 06B.2).** `QueueBook::next`
+  still pops the head, but `dispatch_turn` now resolves the chat
+  (`lookup_existing` + `apply_session`, split out of `resolve_session_in`,
+  which only adds the notice) *before* consuming the turn. A failed or
+  changed lookup (read failure, deleted chat, new owner project) calls
+  `QueueBook::hold`, which reinserts the untouched turn (text, attachments,
+  model, thinking, target, id, `pilot_arm_stop_epoch`) at the queue head and
+  pauses with the reason, so order is kept and nothing is lost. Otherwise the
+  already-resolved session continues through `send_resolved` with no second
+  lookup. Resume revalidates, clears the Pilot re-arm epoch and dispatches
+  each turn exactly once; a duplicate Resume finds nothing paused.
+  `target_world` uses one successful `load_app_data` snapshot for both the
+  active project and the project roots (a failed snapshot is
+  `lookup_failed`), so the two can never disagree. Regression tests are in
+  `isolation_tests.rs` (scripted `GetSession` drift in the fake writer).
 - **Stale queue ids.** Edit, Reorder, Cancel and Steer-from-row reject an id
   that is no longer waiting: nothing is changed, consumed, cancelled or
   dispatched, the strip is re-published and a notice is shown.

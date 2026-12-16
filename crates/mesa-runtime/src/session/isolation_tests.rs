@@ -42,7 +42,23 @@ struct Db {
     projects: Vec<ProjectSummary>,
     fail_session_lookup: bool,
     fail_active_lookup: bool,
+    /// Counts `GetActiveProject` reads (the target snapshot must not use it).
+    active_reads: u32,
+    /// Change the chat `s-a` after this many more `GetSession` reads.
+    drift: Option<(u32, Drift)>,
     log: Vec<Logged>,
+}
+
+/// What happens to chat `s-a` between the queue's validation read and the
+/// dispatch read.
+#[derive(Debug, Clone)]
+enum Drift {
+    /// One transient read failure.
+    Fail,
+    /// The chat moves to another owner project.
+    Reown(Option<String>),
+    /// The chat is deleted.
+    Delete,
 }
 
 struct Fixture {
@@ -136,6 +152,26 @@ fn serve(db: &Arc<Mutex<Db>>, cmd: ConvCmd) {
     let mut db = lock(db);
     match cmd {
         ConvCmd::GetSession { id, reply } => {
+            if id != "barrier" {
+                if let Some((left, drift)) = db.drift.take() {
+                    if left > 0 {
+                        db.drift = Some((left - 1, drift));
+                    } else {
+                        match drift {
+                            Drift::Fail => {
+                                let _ = reply.send(Err(StoreError::Corrupt("once".to_owned())));
+                                return;
+                            }
+                            Drift::Reown(owner) => {
+                                for row in db.sessions.iter_mut().filter(|s| s.id == "s-a") {
+                                    row.project_id.clone_from(&owner);
+                                }
+                            }
+                            Drift::Delete => db.sessions.retain(|s| s.id != "s-a"),
+                        }
+                    }
+                }
+            }
             let result = if db.fail_session_lookup {
                 Err(StoreError::Corrupt("injected".to_owned()))
             } else {
@@ -144,6 +180,7 @@ fn serve(db: &Arc<Mutex<Db>>, cmd: ConvCmd) {
             let _ = reply.send(result);
         }
         ConvCmd::GetActiveProject { reply } => {
+            db.active_reads += 1;
             let result = if db.fail_active_lookup {
                 Err(StoreError::Corrupt("injected".to_owned()))
             } else {
@@ -152,6 +189,10 @@ fn serve(db: &Arc<Mutex<Db>>, cmd: ConvCmd) {
             let _ = reply.send(result);
         }
         ConvCmd::LoadApp { reply } => {
+            if db.fail_active_lookup {
+                let _ = reply.send(Err(StoreError::Corrupt("injected".to_owned())));
+                return;
+            }
             let data = AppData {
                 sessions: db.sessions.clone(),
                 projects: db.projects.clone(),
@@ -730,5 +771,169 @@ async fn cancelling_a_paused_queue_in_another_project_does_not_leak_chips() {
         fx.chip_ids().is_empty(),
         "A's files never show in B's composer"
     );
+    assert!(nothing_started(&fx));
+}
+
+fn resume(session_id: &str) -> ClientBody {
+    ClientBody::ResumeQueue {
+        session_id: session_id.to_owned(),
+    }
+}
+
+/// Two queued rows (with chips) for `s-a`, then the running turn finishes.
+async fn two_queued(fx: &mut Fixture) -> Vec<QueuedTurn> {
+    let _running = fx.start_running("s-a").await;
+    fx.stage("c1");
+    fx.stage("c2");
+    fx.send(queue_turn("s-a", "first", &["c1"])).await;
+    fx.send(queue_turn("s-a", "second", &["c2"])).await;
+    fx.finish_running();
+    fx.session.book.items("s-a").to_vec()
+}
+
+fn assert_untouched(fx: &Fixture, before: &[QueuedTurn]) {
+    let rows = fx.session.book.items("s-a");
+    assert_eq!(rows.len(), before.len());
+    for (kept, original) in rows.iter().zip(before) {
+        assert_eq!(kept.id, original.id);
+        assert_eq!(kept.text, original.text);
+        assert_eq!(kept.provider_id, original.provider_id);
+        assert_eq!(kept.model_id, original.model_id);
+        assert_eq!(kept.thinking_level, original.thinking_level);
+        assert_eq!(kept.target, original.target);
+        let ids = |turn: &QueuedTurn| -> Vec<String> {
+            turn.attachments.iter().map(|a| a.id.clone()).collect()
+        };
+        assert_eq!(ids(kept), ids(original));
+    }
+}
+
+#[tokio::test]
+async fn a_dispatch_time_change_keeps_every_queued_turn_and_resume_runs_once() {
+    // The validation read passes (call 0); the dispatch read (call 1) drifts.
+    let cases = [
+        (Drift::Fail, Mismatch::LookupFailed),
+        (
+            Drift::Reown(Some("p-b".to_owned())),
+            Mismatch::SessionOtherProject,
+        ),
+        (Drift::Reown(None), Mismatch::SessionOtherProject),
+        (Drift::Delete, Mismatch::SessionDeleted),
+    ];
+    for (drift, reason) in cases {
+        let mut fx = fixture(Some("p-a"));
+        let before = two_queued(&mut fx).await;
+        assert_eq!(before.len(), 2);
+        let restore = matches!(drift, Drift::Delete);
+        lock(&fx.db).drift = Some((1, drift.clone()));
+        fx.session.drain_session("s-a").await;
+        fx.settle().await;
+
+        assert!(nothing_started(&fx), "{drift:?}: nothing was sent");
+        assert_eq!(fx.queued_ids("s-a"), ["q-1", "q-2"], "{drift:?}");
+        assert_untouched(&fx, &before);
+        assert_eq!(fx.session.book.paused_reason("s-a"), Some(&reason));
+        assert!(fx.chip_ids().is_empty(), "chips stay on their rows");
+        let published = fx.last_queue("s-a").expect("queue frame");
+        assert_eq!(published.len(), 2);
+        assert!(published.iter().all(|row| !row.paused_reason.is_empty()));
+
+        // Resume while the chat is still wrong stays paused and loses nothing.
+        // (A transient failure already healed by itself, so it is skipped.)
+        if !matches!(drift, Drift::Fail) {
+            fx.send(resume("s-a")).await;
+            assert!(nothing_started(&fx), "{drift:?}");
+            assert_untouched(&fx, &before);
+        }
+
+        // Repair the chat; Resume revalidates and dispatches each turn once.
+        {
+            let mut db = lock(&fx.db);
+            db.drift = None;
+            if restore {
+                db.sessions.push(chat("s-a", Some("p-a")));
+            }
+            for row in db.sessions.iter_mut().filter(|s| s.id == "s-a") {
+                row.project_id = Some("p-a".to_owned());
+            }
+        }
+        fx.send(resume("s-a")).await;
+        assert_eq!(
+            fx.user_messages(),
+            [
+                ("s-a".to_owned(), "first".to_owned()),
+                ("s-a".to_owned(), "second".to_owned()),
+            ],
+            "{drift:?}"
+        );
+        // A duplicate Resume sends nothing more.
+        fx.send(resume("s-a")).await;
+        assert_eq!(fx.user_messages().len(), 2);
+        assert!(!fx.session.book.has_pending("s-a"));
+    }
+}
+
+#[tokio::test]
+async fn a_held_steer_keeps_order_and_resume_never_rearms_pilot() {
+    let mut fx = fixture(Some("p-a"));
+    let _running = fx.start_running("s-a").await;
+    fx.send(queue_turn("s-a", "later", &[])).await;
+    fx.stage("c1");
+    fx.send(steer_turn("s-a", "now", None, &["c1"])).await;
+    fx.finish_running();
+    lock(&fx.db).drift = Some((1, Drift::Fail));
+    fx.session.drain_session("s-a").await;
+    fx.settle().await;
+
+    assert!(nothing_started(&fx));
+    // The interrupting steer returns to the head, ahead of the earlier row.
+    let rows = fx.session.book.items("s-a");
+    assert_eq!(rows.len(), 2);
+    assert!(rows[0].text.ends_with("now"));
+    assert_eq!(rows[0].attachments.len(), 1);
+    assert_eq!(rows[1].text, "later");
+    assert!(rows[0].pilot_arm_stop_epoch.is_some());
+
+    fx.send(resume("s-a")).await;
+    let sent = fx.user_messages();
+    assert_eq!(sent.len(), 2, "each turn dispatched exactly once");
+    assert!(sent[0].1.ends_with("now"));
+    assert_eq!(sent[1].1, "later");
+    fx.send(resume("s-a")).await;
+    assert_eq!(fx.user_messages().len(), 2);
+}
+
+#[tokio::test]
+async fn resume_clears_the_pilot_rearm_epoch_of_a_held_turn() {
+    let mut fx = fixture(Some("p-a"));
+    let _running = fx.start_running("s-a").await;
+    fx.send(steer_turn("s-a", "now", None, &[])).await;
+    fx.finish_running();
+    lock(&fx.db).drift = Some((1, Drift::Delete));
+    fx.session.drain_session("s-a").await;
+    let held = fx.session.book.items("s-a")[0].pilot_arm_stop_epoch;
+    assert!(held.is_some());
+    // Once the chat is back, a passing revalidation drops the re-arm epoch.
+    lock(&fx.db).sessions.push(chat("s-a", Some("p-a")));
+    let world = fx.session.target_world("s-a").await;
+    assert_eq!(fx.session.book.revalidate("s-a", &world), None);
+    assert_eq!(fx.session.book.items("s-a")[0].pilot_arm_stop_epoch, None);
+}
+
+#[tokio::test]
+async fn the_target_snapshot_reads_the_app_once_not_the_active_project_twice() {
+    let fx = fixture(Some("p-a"));
+    let world = fx.session.target_world("s-a").await;
+    assert_eq!(world.active_project_id.as_deref(), Some("p-a"));
+    assert_eq!(world.projects.len(), 2);
+    assert_eq!(lock(&fx.db).active_reads, 0);
+
+    let mut fx = fixture(Some("p-a"));
+    lock(&fx.db).fail_active_lookup = true;
+    let world = fx.session.target_world("s-a").await;
+    assert!(world.lookup_failed);
+    assert!(world.projects.is_empty());
+    assert_eq!(world.active_project_id, None);
+    fx.send(send_turn("s-a", "anthropic", "hi", &[])).await;
     assert!(nothing_started(&fx));
 }

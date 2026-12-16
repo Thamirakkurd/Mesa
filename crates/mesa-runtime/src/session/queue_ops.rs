@@ -224,6 +224,17 @@ impl QueueBook {
         None
     }
 
+    /// Put a popped turn back at the head, unchanged, and pause the session:
+    /// dispatch could not accept it, so it must stay visible and in order.
+    pub(super) fn hold(&mut self, turn: QueuedTurn, reason: Mismatch) {
+        let session_id = turn.session_id.clone();
+        self.queued
+            .entry(session_id.clone())
+            .or_default()
+            .insert(0, turn);
+        self.paused.insert(session_id, reason);
+    }
+
     /// Remove every waiting turn (steer first, then rows in order).
     pub(super) fn take_all(&mut self, session_id: &str) -> Vec<QueuedTurn> {
         let mut all: Vec<QueuedTurn> = self.steer.remove(session_id).into_iter().collect();
@@ -420,22 +431,19 @@ impl Session {
                 }
             }
         };
-        let active_project_id = match self.active_project_lookup().await {
-            Ok(id) => id,
-            Err(()) => {
-                lookup_failed = true;
-                None
-            }
-        };
-        let projects = match self.load_app_data().await {
-            Some(data) => data
-                .projects
-                .into_iter()
-                .map(|project| (project.id, project.root_path))
-                .collect(),
+        // One successful app snapshot supplies both the active project and
+        // the project roots, so they can never disagree with each other.
+        let (active_project_id, projects) = match self.load_app_data().await {
+            Some(data) => (
+                data.active_project_id,
+                data.projects
+                    .into_iter()
+                    .map(|project| (project.id, project.root_path))
+                    .collect(),
+            ),
             None => {
                 lookup_failed = true;
-                Vec::new()
+                (None, Vec::new())
             }
         };
         TargetWorld {
@@ -654,12 +662,38 @@ impl Session {
     /// Start one validated turn through the normal generation path, bound to
     /// the target it was composed for.
     async fn dispatch_turn(&mut self, turn: QueuedTurn, allow_pilot_arm: bool) {
+        // Resolve the chat before the turn is consumed. A failed lookup, a
+        // deleted chat or a changed owner puts the untouched turn (text,
+        // attachments, model, target) back at the head and pauses the queue.
+        let resolved = match self.lookup_existing(&turn.session_id).await {
+            Ok(existing) => {
+                self.apply_session(
+                    existing,
+                    &turn.text,
+                    &turn.provider_id,
+                    &turn.model_id,
+                    turn.thinking_level,
+                    turn.target.project_id.clone(),
+                )
+                .await
+            }
+            Err(reason) => Err(reason),
+        };
+        let session_id = match resolved {
+            Ok(id) => id,
+            Err(reason) => {
+                let session_id = turn.session_id.clone();
+                self.book.hold(turn, reason);
+                self.emit_queue(&session_id).await;
+                return;
+            }
+        };
         self.pending_turn_attachments = turn.attachments;
         // Boxed: the send path can fail back into `drain_session` (via
         // `fail_without_key`), which dispatches the next turn - an async
         // recursion cycle that needs indirection.
-        let send = Box::pin(self.send_with_target(
-            turn.session_id,
+        let send = Box::pin(self.send_resolved(
+            session_id,
             turn.text,
             turn.provider_id,
             turn.model_id,

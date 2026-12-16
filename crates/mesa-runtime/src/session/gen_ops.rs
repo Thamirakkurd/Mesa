@@ -120,6 +120,30 @@ impl Session {
             self.restore_pending_attachments().await;
             return;
         };
+        self.send_resolved(
+            session_id,
+            text,
+            provider_id,
+            model_id,
+            thinking,
+            allow_pilot_arm,
+            target,
+        )
+        .await;
+    }
+
+    /// Continue a send whose session was already resolved and validated.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn send_resolved(
+        &mut self,
+        session_id: String,
+        text: String,
+        provider_id: String,
+        model_id: String,
+        thinking: ThinkingLevel,
+        allow_pilot_arm: bool,
+        mut target: TurnTarget,
+    ) {
         target.session_id = session_id.clone();
         if self.gens.values().any(|gen| gen.session_id == session_id) {
             self.enqueue_current(session_id, text, provider_id, model_id, thinking, target)
@@ -283,21 +307,52 @@ impl Session {
         thinking: ThinkingLevel,
         project_id: Option<String>,
     ) -> Option<String> {
-        let existing = if session_id.trim().is_empty() {
-            None
-        } else {
-            match self.lookup_session(session_id).await {
-                SessionLookup::Found(session) => Some(*session),
-                SessionLookup::Missing => {
-                    self.emit_target_gone(&Mismatch::SessionDeleted).await;
-                    return None;
-                }
-                SessionLookup::Failed => {
-                    self.emit_target_gone(&Mismatch::LookupFailed).await;
-                    return None;
-                }
+        let existing = match self.lookup_existing(session_id).await {
+            Ok(existing) => existing,
+            Err(reason) => {
+                self.emit_target_gone(&reason).await;
+                return None;
             }
         };
+        match self
+            .apply_session(existing, text, provider_id, model_id, thinking, project_id)
+            .await
+        {
+            Ok(id) => Some(id),
+            Err(reason) => {
+                self.emit_target_gone(&reason).await;
+                None
+            }
+        }
+    }
+
+    /// Look up the named chat without side effects or notices. An empty id is
+    /// an intentional new chat (`Ok(None)`).
+    pub(super) async fn lookup_existing(
+        &self,
+        session_id: &str,
+    ) -> Result<Option<SessionSummary>, Mismatch> {
+        if session_id.trim().is_empty() {
+            return Ok(None);
+        }
+        match self.lookup_session(session_id).await {
+            SessionLookup::Found(session) => Ok(Some(*session)),
+            SessionLookup::Missing => Err(Mismatch::SessionDeleted),
+            SessionLookup::Failed => Err(Mismatch::LookupFailed),
+        }
+    }
+
+    /// Create the new chat or update the existing one's model. Refuses a chat
+    /// stored under another project; never emits a notice itself.
+    pub(super) async fn apply_session(
+        &mut self,
+        existing: Option<SessionSummary>,
+        text: &str,
+        provider_id: &str,
+        model_id: &str,
+        thinking: ThinkingLevel,
+        project_id: Option<String>,
+    ) -> Result<String, Mismatch> {
         let Some(session) = existing else {
             let at_ms = now_ms();
             let session = SessionSummary {
@@ -314,11 +369,10 @@ impl Session {
             self.conv(ConvCmd::CreateSession(session));
             self.conv(ConvCmd::SetActiveSession(Some(id.clone())));
             self.send_app_snapshot().await;
-            return Some(id);
+            return Ok(id);
         };
         if session.project_id != project_id {
-            self.emit_target_gone(&Mismatch::SessionOtherProject).await;
-            return None;
+            return Err(Mismatch::SessionOtherProject);
         }
         let at_ms = now_ms();
         self.conv(ConvCmd::UpdateSessionModel {
@@ -335,7 +389,7 @@ impl Session {
                 at_ms,
             });
         }
-        Some(session.id)
+        Ok(session.id)
     }
 
     /// Persist the user turn and its empty streaming assistant placeholder.
