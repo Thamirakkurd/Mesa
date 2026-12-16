@@ -1383,8 +1383,8 @@ async fn user_stop_during_recovery_sends_no_return_and_manual_back_still_works_o
 #[tokio::test]
 async fn recovery_cancels_input_queued_behind_the_stuck_holder_so_it_never_runs() {
     let mut rig = stuck_rig();
-    let (owner, token) = owner("msg-ret", 1);
-    let server = request_server(&rig.service, &owner);
+    let (agent_owner, token) = owner("msg-ret", 1);
+    let server = request_server(&rig.service, &agent_owner);
     let (queued_owner, _queued_token) = owner("msg-ret", 1);
     let queued_server = request_server(&rig.service, &queued_owner);
     let holder = occupy_shell(&mut rig).await;
