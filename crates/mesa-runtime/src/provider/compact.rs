@@ -841,7 +841,11 @@ mod tests {
         assert!(newest_kept("Correction") >= 25);
         assert!(!recap.contains("Correction 0 ") && !in_window("Correction 0 "));
         // Only the newest few corrections fit the capped list.
-        assert!(recap.matches("Correction ").count() <= 4);
+        let correction_lines = recap
+            .lines()
+            .filter(|line| line.trim_start().starts_with("- Correction "))
+            .count();
+        assert!(correction_lines <= 4, "{correction_lines}");
         // The final instruction is either the newest correction or the
         // protected last turn, never lost.
         assert!(
