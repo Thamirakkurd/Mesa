@@ -342,12 +342,14 @@ pub fn apply_tool_digest(turns: &mut [ChatTurn], keep: usize) {
         return;
     }
     let stale = &tool_turns[..tool_turns.len() - keep];
-    let mut calls: HashMap<&str, &ParsedToolCall> = HashMap::new();
+    // The latest preceding call per id wins; a single forward pass keeps
+    // each turn's call slice alive only until the next tool turn.
+    let mut calls: HashMap<String, ParsedToolCall> = HashMap::new();
     let mut scanned = 0;
     for &index in stale {
         for turn in &turns[scanned..index] {
             for call in &turn.tool_calls {
-                calls.insert(call.id.as_str(), call);
+                calls.insert(call.id.clone(), call.clone());
             }
         }
         scanned = index;
@@ -356,15 +358,15 @@ pub fn apply_tool_digest(turns: &mut [ChatTurn], keep: usize) {
             if is_digest_line(&result.content, &result.name) {
                 continue;
             }
-            let call = calls.get(result.id.as_str()).map_or_else(
-                || ParsedToolCall {
+            let call = calls
+                .get(&result.id)
+                .cloned()
+                .unwrap_or_else(|| ParsedToolCall {
                     id: result.id.clone(),
                     name: result.name.clone(),
                     arguments: Value::Null,
                     thought_signature: None,
-                },
-                |call| (*call).clone(),
-            );
+                });
             result.content = digest(&call, result);
         }
     }

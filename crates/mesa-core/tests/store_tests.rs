@@ -806,8 +806,8 @@ fn tool_trace_json_round_trip_and_legacy_message_default() {
 
 #[test]
 fn seven_trace_batches_replay_after_reload() {
-    use mesa_core::{ChatMessage, MessageRole, MessageStatus, ToolTraceIteration};
-    use mesa_proto::{ToolTraceCall, ToolTraceResult};
+    use mesa_core::{ChatMessage, MessageRole, MessageStatus};
+    use mesa_proto::{ToolTraceCall, ToolTraceIteration, ToolTraceResult};
 
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("replay.sqlite3");

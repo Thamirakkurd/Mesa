@@ -92,7 +92,7 @@ pub struct ThinkingBlock {
 }
 
 /// One conversation turn sent to a provider.
-#[derive(Clone, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ChatTurn {
     pub role: MessageRole,
     pub content: String,
