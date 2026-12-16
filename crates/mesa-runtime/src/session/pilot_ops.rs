@@ -1905,12 +1905,24 @@ mod tests {
         let guest = FakeGuest::new(rig.dir.path(), GuestCli::FlakyThenInitRecord);
         rig.session.shared.set_launcher(guest.launcher.clone());
         let (b_id, b_gen, _) = rig.start_cli("Explicit CLI B").await;
+        // Hold the run in the pause between its attempts (no elapsed time).
+        let pause = crate::harness::spawn_gate::RetryGate::install(&b_id);
         guest.outer_spawned().await;
         // A socket accepted during attempt 1's startup belongs to the attempt
         // that is about to fail.
         let mut attempt_one = LoopbackClient::connect(rig.port).await;
         assert_loopback_blocked(&mut attempt_one).await;
         guest.run_guest();
+
+        // Attempt 1 has ended unconfirmed and the retry has not begun: a
+        // client accepted now (initialization completed) belongs to neither
+        // attempt and must stay blocked after the retry succeeds.
+        tokio::time::timeout(std::time::Duration::from_secs(10), pause.reached())
+            .await
+            .expect("the run reaches the pause between attempts");
+        let mut between = LoopbackClient::connect(rig.port).await;
+        assert_loopback_blocked(&mut between).await;
+        pause.release();
 
         // Nothing authorizes during attempt 1 or the gap before the retry:
         // observe events until the retry's start signal arrives.
@@ -1939,9 +1951,11 @@ mod tests {
         // Evidence of the retry authorizes it: the failed attempt's socket
         // stays dead and a fresh one acts.
         assert_loopback_blocked(&mut attempt_one).await;
+        assert_loopback_blocked(&mut between).await;
         let mut fresh = LoopbackClient::connect(rig.port).await;
         assert_eq!(fresh.press("HOME").await["result"]["isError"], false);
         assert_loopback_blocked(&mut client_a).await;
+        // Neither the failed attempt's nor the paused connection dispatched.
         assert_eq!(
             rig.commands(),
             vec![

@@ -1149,10 +1149,7 @@ async fn a_replaced_launch_does_not_lend_its_startup_window_to_its_replacement()
     assert_blocked(&mut old).await;
     // The replacement's own early socket keeps its lease.
     assert!(!is_error(&startup_of_second.press("MENU").await));
-    assert_eq!(
-        rig.runner.commands(),
-        vec![key_command("BACK"), key_command("MENU")]
-    );
+    assert_eq!(rig.runner.commands(), vec![key_command("BACK"), key_command("MENU")]);
 }
 
 // ---------------------------------------------------------------------------
@@ -1957,4 +1954,140 @@ async fn a_failed_attempt_kills_its_startup_sockets_but_a_confirmed_one_keeps_th
     // Ending the confirmed attempt later rotates nothing.
     service.end_launch_attempt("cli-b", 2, second.nonce());
     assert!(!is_error(&attempt_two.press("HOME").await));
+}
+
+async fn assert_listing_available(client: &mut BridgeClient) {
+    let listed = client.rpc("tools/list", json!({})).await;
+    assert!(!listed["result"]["tools"]
+        .as_array()
+        .expect("tools")
+        .is_empty());
+}
+
+#[tokio::test]
+async fn a_connection_from_the_pause_between_attempts_stays_blocked_after_the_retry_succeeds() {
+    let (rig, port, mut client_a) = retired_stopped_bridge().await;
+    let service = &rig.service;
+    service.register_harness("cli-b", 2, CancellationToken::new(), true);
+    let first = service.begin_launch_attempt("cli-b", 2).expect("token");
+    let mut attempt_one = BridgeClient::connect(port).await;
+    assert_blocked(&mut attempt_one).await;
+
+    // Attempt 1 ends without confirmation. Before the retry begins, another
+    // client completes an initialization exchange (so it was accepted).
+    service.end_launch_attempt("cli-b", 2, first.nonce());
+    let mut between = BridgeClient::connect(port).await;
+    assert_blocked(&mut between).await;
+    assert_listing_available(&mut between).await;
+
+    // Attempt 2 reuses the request and generation and has its own connection.
+    let mut second = service
+        .begin_launch_attempt("cli-b", 2)
+        .expect("retry token");
+    let mut attempt_two = BridgeClient::connect(port).await;
+    assert_blocked(&mut attempt_two).await;
+    assert_listing_available(&mut attempt_two).await;
+    assert!(service.acknowledge_launch(second.nonce()));
+    assert!(tokio::time::timeout(WAIT, second.acknowledged())
+        .await
+        .expect("the acknowledgement arrives"));
+    assert_blocked(&mut attempt_two).await;
+    assert!(service.confirm_harness_started("cli-b", 2));
+
+    // Everything before the retry stays dead; the retry's own and a fresh
+    // connection act.
+    assert_blocked(&mut attempt_one).await;
+    assert_blocked(&mut between).await;
+    assert_blocked(&mut client_a).await;
+    assert_listing_available(&mut between).await;
+    assert!(!is_error(&attempt_two.press("MENU").await));
+    let mut fresh = BridgeClient::connect(port).await;
+    assert!(!is_error(&fresh.press("HOME").await));
+
+    // A late finalizer of attempt 1 changes nothing.
+    service.end_launch_attempt("cli-b", 2, first.nonce());
+    assert!(!is_error(&attempt_two.press("BACK").await));
+    assert_blocked(&mut between).await;
+    assert_eq!(
+        rig.runner.commands(),
+        vec![
+            key_command("BACK"),
+            key_command("MENU"),
+            key_command("HOME"),
+            key_command("BACK"),
+        ],
+        "only client A's original call and the retry's own clients reached the runner"
+    );
+}
+
+#[tokio::test]
+async fn a_spent_acknowledgement_before_the_run_ends_still_gives_the_retry_its_own_window() {
+    let (rig, port, _client_a) = retired_stopped_bridge().await;
+    let service = &rig.service;
+    service.register_harness("cli-b", 2, CancellationToken::new(), true);
+    let mut first = service.begin_launch_attempt("cli-b", 2).expect("token");
+    let mut startup = BridgeClient::connect(port).await;
+    assert_blocked(&mut startup).await;
+
+    // The helper acknowledgement is delivered and spent, but the run ends
+    // before the session confirms it: the attempt entry is gone, so the end
+    // finds nothing to retire.
+    assert!(service.acknowledge_launch(first.nonce()));
+    assert!(tokio::time::timeout(WAIT, first.acknowledged())
+        .await
+        .expect("the signal was delivered"));
+    service.end_launch_attempt("cli-b", 2, first.nonce());
+    assert_blocked(&mut startup).await;
+
+    // The retry still begins a new boundary, so the first connection stays
+    // blocked once the retry is confirmed.
+    let second = service
+        .begin_launch_attempt("cli-b", 2)
+        .expect("retry token");
+    let mut retry_client = BridgeClient::connect(port).await;
+    assert_blocked(&mut retry_client).await;
+    assert!(service.acknowledge_launch(second.nonce()));
+    assert!(service.confirm_harness_started("cli-b", 2));
+    assert_blocked(&mut startup).await;
+    assert!(!is_error(&retry_client.press("MENU").await));
+    assert_eq!(
+        rig.runner.commands(),
+        vec![key_command("BACK"), key_command("MENU")]
+    );
+}
+
+#[tokio::test]
+async fn stop_or_disable_in_the_pause_cannot_be_restored_by_the_retry() {
+    let (rig, port, _client_a) = retired_stopped_bridge().await;
+    let service = &rig.service;
+
+    // Stop between a spent acknowledgement and the retry.
+    service.register_harness("cli-b", 2, CancellationToken::new(), true);
+    let first = service.begin_launch_attempt("cli-b", 2).expect("token");
+    let mut startup = BridgeClient::connect(port).await;
+    assert!(service.acknowledge_launch(first.nonce()));
+    service.end_launch_attempt("cli-b", 2, first.nonce());
+    let mut between = BridgeClient::connect(port).await;
+    service.user_stop();
+    assert!(service.begin_launch_attempt("cli-b", 2).is_none());
+    assert!(!service.confirm_harness_started("cli-b", 2));
+    assert_blocked(&mut startup).await;
+    assert_blocked(&mut between).await;
+    let mut fresh = BridgeClient::connect(port).await;
+    assert_blocked(&mut fresh).await;
+    assert_listing_available(&mut fresh).await;
+    service.release_harness("cli-b", 2);
+
+    // Disabling mesa-pilot in the pause behaves the same.
+    service.register_harness("cli-c", 3, CancellationToken::new(), true);
+    let disabled = service.begin_launch_attempt("cli-c", 3).expect("token");
+    let mut disabled_startup = BridgeClient::connect(port).await;
+    service.end_launch_attempt("cli-c", 3, disabled.nonce());
+    let mut disabled_between = BridgeClient::connect(port).await;
+    service.latch_bridge_if_engaged();
+    assert!(service.begin_launch_attempt("cli-c", 3).is_none());
+    assert!(!service.confirm_harness_started("cli-c", 3));
+    assert_blocked(&mut disabled_startup).await;
+    assert_blocked(&mut disabled_between).await;
+    assert_eq!(rig.runner.commands(), vec![key_command("BACK")]);
 }

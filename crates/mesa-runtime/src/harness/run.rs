@@ -428,6 +428,8 @@ pub async fn run(mut run: HarnessRun) {
         }
         let delay = RETRY_DELAYS[attempt];
         attempt += 1;
+        #[cfg(test)]
+        spawn_gate::pause_between_attempts(&run).await;
         tokio::select! {
             biased;
             _ = run.token.cancelled() => {
@@ -1276,6 +1278,63 @@ pub(crate) mod spawn_gate {
         /// Let the paused run (and any later one) spawn for real.
         pub(crate) fn release(&self) {
             self.released.send_replace(true);
+        }
+    }
+
+    type RetryGates = HashMap<String, Arc<RetryGate>>;
+
+    static RETRY_GATES: Mutex<Option<RetryGates>> = Mutex::new(None);
+
+    /// Holds one run in the pause between a failed attempt and its retry, so
+    /// a test controls that interval with events instead of elapsed time.
+    pub(crate) struct RetryGate {
+        reached: Notify,
+        released: watch::Sender<bool>,
+    }
+
+    impl RetryGate {
+        /// Pause the run with `message_id` once it decided to retry (its
+        /// failed attempt has already ended).
+        pub(crate) fn install(message_id: &str) -> Arc<Self> {
+            let (released, _) = watch::channel(false);
+            let gate = Arc::new(Self {
+                reached: Notify::new(),
+                released,
+            });
+            RETRY_GATES
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get_or_insert_with(HashMap::new)
+                .insert(message_id.to_owned(), Arc::clone(&gate));
+            gate
+        }
+
+        /// Resolves once the run is paused between its attempts.
+        pub(crate) async fn reached(&self) {
+            self.reached.notified().await;
+        }
+
+        /// Let the paused run proceed to its retry.
+        pub(crate) fn release(&self) {
+            self.released.send_replace(true);
+        }
+    }
+
+    pub(super) async fn pause_between_attempts(run: &HarnessRun) {
+        let gate = RETRY_GATES
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .and_then(|gates| gates.get(&run.message_id).cloned());
+        let Some(gate) = gate else {
+            return;
+        };
+        let mut released = gate.released.subscribe();
+        gate.reached.notify_one();
+        while !*released.borrow_and_update() {
+            if released.changed().await.is_err() {
+                return;
+            }
         }
     }
 

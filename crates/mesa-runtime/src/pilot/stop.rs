@@ -178,6 +178,10 @@ struct HarnessEntry {
     /// exists; it is dropped when the attempt ends, is retried, replaced,
     /// stopped, revoked or confirmed, so a stale acknowledgement finds nothing.
     attempt: Option<LaunchAttempt>,
+    /// A spawn attempt was already begun for this run. Unlike `attempt` it
+    /// survives a spent acknowledgement or a finished attempt, so the next
+    /// begin is known to be a retry and gets its own connection boundary.
+    attempted: bool,
 }
 
 impl HarnessEntry {
@@ -633,6 +637,7 @@ impl PilotService {
                 launch_pending: allow_arm,
                 launch,
                 attempt: None,
+                attempted: false,
             },
         );
     }
@@ -982,6 +987,14 @@ impl PilotService {
     /// Only an explicitly requested, still-pending, unstopped, uncancelled
     /// registered run gets one; each call replaces the previous attempt's token,
     /// so evidence from an earlier attempt can never authorize a retry.
+    ///
+    /// A retry (this run already began an attempt, whether or not its token
+    /// is still held or was spent) on a still-blocked bridge starts a fresh
+    /// connection boundary under this lock: the epoch rotates, so a socket
+    /// accepted during the failed attempt or the pause before the retry is
+    /// dead and only connections opened from now on belong to the retry's
+    /// window. The first attempt keeps the window minted at registration, and
+    /// an already open bridge is never rotated.
     pub fn begin_launch_attempt(&self, tag: &str, generation_id: u64) -> Option<LaunchProof> {
         let mut state = self.stop_state();
         let entry = state.harnesses.get_mut(tag)?;
@@ -992,12 +1005,17 @@ impl PilotService {
         {
             return None;
         }
+        let retry_window = entry.attempted && entry.launch.is_some();
+        entry.attempted = true;
         let nonce = new_launch_nonce();
         let (acked, receiver) = oneshot::channel();
         entry.attempt = Some(LaunchAttempt {
             nonce: nonce.clone(),
             acked,
         });
+        if retry_window && state.bridge_blocked {
+            state.retire_launch_window();
+        }
         Some(LaunchProof {
             nonce,
             acked: receiver,

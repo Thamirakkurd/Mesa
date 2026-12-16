@@ -769,7 +769,18 @@ text is historical.
   ambiguous: sockets accepted meanwhile stay blocked even for the request
   that succeeds (its confirmation rotates the epoch and only a fresh
   connection acts), and once an overlapping launch ends the remaining one
-  gets a clean window again. A finalizer that arrives after another request
+  gets a clean window again. The pause between two spawn attempts is not part
+  of the retry's window: ending an unconfirmed attempt refreshes the window
+  immediately, so a client accepted before the retry begins would otherwise
+  look like the retry's own. `begin_launch_attempt` therefore rotates the
+  epoch again, under the Stop lock, whenever the run already began an attempt
+  (a per-run `attempted` flag that survives a spent acknowledgement or a
+  finished attempt) and the bridge is still blocked: sockets from the failed
+  attempt or the pause die, and only connections opened after the retry began
+  can survive its confirmation. The first attempt keeps its registration
+  window and an open bridge is never rotated. A finalizer of an older attempt
+  (or none, when the acknowledgement was spent before the run ended) changes
+  nothing. A finalizer that arrives after another request
   already opened the bridge rotates nothing, so it never invalidates a newer
   working connection. A Stop after the request, or disabling
   `builtin-mesa-pilot`, revokes pending permission; the explicit re-enable
