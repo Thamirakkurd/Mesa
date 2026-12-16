@@ -177,7 +177,7 @@ impl GitContext {
         if code == Some(0) {
             return Ok(stdout.to_vec());
         }
-        let clean = String::from_utf8_lossy(stdout);
+        let clean = String::from_utf8_lossy(stdout).into_owned();
         let detail = error_detail(&stderr)
             .or_else(|| error_detail(&clean))
             .unwrap_or_else(|| {
@@ -2027,9 +2027,7 @@ mod tests {
         assert!(parse_raw_diff(&raw).is_err());
         // The repository is untouched by the rejected record.
         assert_eq!(read(repo, "edit.txt").as_deref(), Some("one\n"));
-        assert!(ctx
-            .run(repo, None, &["rev-parse", "refs/mesa/checkpoints/pre"])
-            .is_ok());
+        assert!(ctx.run(repo, None, &["rev-parse", pre.as_str()]).is_ok());
     }
 
     #[test]
