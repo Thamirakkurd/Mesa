@@ -240,7 +240,11 @@ pub(crate) fn validate(bound: &TurnTarget, world: &TargetWorld) -> Result<(), Mi
     // The workspace is judged first so a project switch reports as such; the
     // stored chat's owner is checked last.
     validate_workspace(bound, world)?;
-    check_session(&bound.session_id, &world.session, bound.project_id.as_deref())
+    check_session(
+        &bound.session_id,
+        &world.session,
+        bound.project_id.as_deref(),
+    )
 }
 
 fn validate_workspace(bound: &TurnTarget, world: &TargetWorld) -> Result<(), Mismatch> {

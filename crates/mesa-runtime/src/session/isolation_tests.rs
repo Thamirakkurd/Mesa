@@ -357,7 +357,9 @@ async fn project_a_chat_is_refused_while_b_is_active() {
         assert!(fx.queued_ids("s-b").is_empty());
         let notices = fx.notices();
         assert!(
-            notices.iter().any(|text| text.contains("different project")),
+            notices
+                .iter()
+                .any(|text| text.contains("different project")),
             "{notices:?}"
         );
     }
@@ -469,8 +471,7 @@ async fn a_lookup_failure_pauses_a_queue_instead_of_dispatching() {
 async fn general_and_new_chats_are_created_where_they_were_composed() {
     // General chat, existing: runs in General.
     let mut fx = fixture(None);
-    fx.send(send_turn("s-g", "anthropic", "general", &[]))
-        .await;
+    fx.send(send_turn("s-g", "anthropic", "general", &[])).await;
     assert_eq!(
         fx.user_messages(),
         [("s-g".to_owned(), "general".to_owned())]
@@ -563,19 +564,26 @@ async fn a_blocked_queue_keeps_everything_and_resume_dispatches_once() {
     assert!(nothing_started(&fx));
     assert_eq!(fx.queued_ids("s-a"), ["q-1", "q-2"]);
 
-    // Back in A: Resume dispatches the head exactly once, in order.
+    // Back in A: Resume dispatches the held turns once each, in order. The
+    // first fails fast (no key) and its drain dispatches the second.
     fx.switch_to(Some("p-a"));
     fx.send(ClientBody::ResumeQueue {
         session_id: "s-a".to_owned(),
     })
     .await;
-    assert_eq!(fx.user_messages(), [("s-a".to_owned(), "first".to_owned())]);
-    // A duplicate Resume finds no pause and does nothing.
+    assert_eq!(
+        fx.user_messages(),
+        [
+            ("s-a".to_owned(), "first".to_owned()),
+            ("s-a".to_owned(), "second".to_owned()),
+        ]
+    );
+    // A duplicate Resume finds nothing held and does nothing.
     fx.send(ClientBody::ResumeQueue {
         session_id: "s-a".to_owned(),
     })
     .await;
-    assert_eq!(fx.user_messages().len(), 1);
+    assert_eq!(fx.user_messages().len(), 2);
 }
 
 #[tokio::test]
@@ -624,7 +632,9 @@ async fn stale_queue_ids_are_rejected_without_side_effects() {
         fx.send(command).await;
         let notices = fx.notices();
         assert!(
-            notices.iter().any(|text| text.contains("no longer waiting")),
+            notices
+                .iter()
+                .any(|text| text.contains("no longer waiting")),
             "{notices:?}"
         );
     }
