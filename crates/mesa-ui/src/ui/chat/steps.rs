@@ -530,7 +530,11 @@ mod tests {
             "Read src/lib.rs · Ran ls"
         );
         assert_eq!(
-            live_activity("▸ error_message\n▸ {\"raw\":1}\n▸ system_message", &[], true),
+            live_activity(
+                "▸ error_message\n▸ {\"raw\":1}\n▸ system_message",
+                &[],
+                true,
+            ),
             ""
         );
     }

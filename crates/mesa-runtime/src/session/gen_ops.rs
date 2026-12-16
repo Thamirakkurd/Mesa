@@ -1835,8 +1835,7 @@ mod tests {
         // Overlapping tool: a different id is its own progress.
         assert!(note_tool_progress(&mut gen, &delta("b", None, false)));
         assert!(note_tool_progress(&mut gen, &delta("a", Some("ok"), false)));
-        gen.completed_tool_calls
-            .push(delta("a", Some("ok"), false));
+        gen.completed_tool_calls.push(delta("a", Some("ok"), false));
         assert!(
             !note_tool_progress(&mut gen, &delta("a", Some("ok"), false)),
             "replayed completion"

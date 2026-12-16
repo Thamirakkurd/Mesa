@@ -823,6 +823,10 @@ pub enum DaemonBody {
         project_id: String,
         revisions: Vec<UiDraftRevision>,
     },
+    /// Quiet-time anchor of one live chat turn, sent once per live turn
+    /// right after an `AppSnapshot` so a reattached WebView keeps the
+    /// runtime's monotonic timing. Never sent per second.
+    LiveStatus(LiveStatus),
 }
 
 /// A targeted delta to the UI's `AppModel`, replacing a full `AppSnapshot`
@@ -880,10 +884,6 @@ pub enum AppPatch {
     PermissionRequest(PermissionPrompt),
     /// A pending permission prompt was resolved or cancelled; dismiss it.
     PermissionResolved { request_id: String },
-    /// Quiet-time anchor of one live chat turn, sent once per live turn
-    /// right after an `AppSnapshot` so a reattached WebView keeps the
-    /// runtime's monotonic timing. Never sent per second.
-    LiveStatus(LiveStatus),
 }
 
 /// Runtime-measured quiet time of one in-flight chat turn.
