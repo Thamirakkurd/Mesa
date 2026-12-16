@@ -40,6 +40,7 @@ use crate::pilot::{PilotOwner, PilotService};
 use crate::provider::tool_loop::{
     append_tool_turns, classify_http_400, execute_tool_calls, loop_verdict, separator_for,
     thinking_disabled_notice, tools_disabled_notice, Http400Retry, LoopVerdict, RunawayGuard,
+    READ_LOOP_NOTICE,
 };
 use crate::provider::{
     apply_gateway_headers, compact_history, pump_sse, resolve_adapter, ChatTurn, GenerationRequest,
@@ -553,6 +554,7 @@ async fn run_tool_step(
     sink.send(GenEventKind::IterationText(collected.text.clone()));
     let results = execute_tool_calls(calls, set, tool_workspace, pilot, token, &mut on_delta).await;
     guard.record(calls, &results);
+    guard.record_reads(calls, &results, &|name| set.mcp.iter().any(|tool| tool.name == name));
     append_tool_turns(
         turns,
         &collected.text,
@@ -560,6 +562,18 @@ async fn run_tool_step(
         &results,
         &collected.thinking_blocks,
     );
+    // Every call/result pair is already recorded above; Stop outranks a pause.
+    if guard.read_loop_tripped() && !token.is_cancelled() {
+        if unattended {
+            return Some(Err(Failure::Error(
+                "Tool loop stopped: repeated successful reads returned identical results"
+                    .to_owned(),
+            )));
+        }
+        emit_note(sink, format!("\n\n{READ_LOOP_NOTICE}"));
+        send_capped(sink);
+        return Some(Ok(()));
+    }
     if guard.tripped() {
         if unattended {
             return Some(Err(Failure::Error(
@@ -1110,5 +1124,190 @@ mod tests {
         assert_eq!(tool_loop_ceiling(1), 1_000);
         let chat_continues = crate::provider::tool_loop::DEFAULT_AUTO_CONTINUE_LIMIT;
         assert!(UNATTENDED_AUTO_CONTINUES > chat_continues);
+    }
+
+    mod read_loop_step {
+        use std::path::PathBuf;
+
+        use serde_json::json;
+        use tokio::sync::mpsc;
+        use tokio_util::sync::CancellationToken;
+
+        use super::super::{CollectedTurn, CollectedUsage, EventSink, Failure};
+        use super::super::{GenEvent, GenEventKind};
+        use crate::provider::tool_loop::{RunawayGuard, READ_LOOP_NOTICE};
+        use crate::provider::tools::{ParsedToolCall, ToolSet, ToolWorkspace};
+        use crate::provider::ChatTurn;
+        use crate::shell::ShellLauncher;
+
+        struct Fixture {
+            _dir: tempfile::TempDir,
+            workspace: ToolWorkspace,
+        }
+
+        fn fixture() -> Fixture {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let project = dir.path().join("proj");
+            std::fs::create_dir_all(&project).expect("project");
+            std::fs::write(project.join("a.txt"), "alpha").expect("seed");
+            let workspace = ToolWorkspace {
+                workspace: dir.path().to_path_buf(),
+                root_path: "proj".to_owned(),
+                launcher: Some(ShellLauncher::Direct {
+                    program: PathBuf::from("/bin/sh"),
+                    args: Vec::new(),
+                }),
+                extra_env: Vec::new(),
+            };
+            Fixture {
+                _dir: dir,
+                workspace,
+            }
+        }
+
+        fn collected() -> CollectedTurn {
+            CollectedTurn {
+                text: "I have the task now".to_owned(),
+                tool_calls: Vec::new(),
+                thinking_blocks: Vec::new(),
+                finish_reason: Some("tool_calls".to_owned()),
+                usage: CollectedUsage::default(),
+                emitted_thinking: false,
+            }
+        }
+
+        fn read(id: &str) -> Vec<ParsedToolCall> {
+            vec![ParsedToolCall {
+                id: id.to_owned(),
+                name: "read_file".to_owned(),
+                arguments: json!({ "path": "a.txt" }),
+                thought_signature: None,
+            }]
+        }
+
+        /// Drive `count` identical read steps; returns the last outcome,
+        /// the emitted events and the recorded turns.
+        async fn drive(
+            count: usize,
+            unattended: bool,
+            token: &CancellationToken,
+            guard: &mut RunawayGuard,
+        ) -> (Option<Result<(), Failure>>, Vec<GenEvent>, Vec<ChatTurn>) {
+            let fx = fixture();
+            let (tx, mut rx) = mpsc::unbounded_channel();
+            let sink = EventSink {
+                message_id: "m1",
+                generation_id: 1,
+                tx: &tx,
+            };
+            let set = ToolSet::writable();
+            let mut turns = Vec::new();
+            let mut outcome = None;
+            for i in 0..count {
+                let calls = read(&format!("call-{i}"));
+                outcome = super::super::run_tool_step(
+                    &sink,
+                    &mut turns,
+                    &collected(),
+                    &calls,
+                    &set,
+                    Some(&fx.workspace),
+                    None,
+                    token,
+                    guard,
+                    unattended,
+                )
+                .await;
+                if outcome.is_some() {
+                    break;
+                }
+            }
+            drop(tx);
+            let mut events = Vec::new();
+            while let Ok(event) = rx.try_recv() {
+                events.push(event);
+            }
+            (outcome, events, turns)
+        }
+
+        fn notes(events: &[GenEvent]) -> usize {
+            events
+                .iter()
+                .filter(|e| {
+                    matches!(&e.kind, GenEventKind::Delta { text, .. } if text.contains(READ_LOOP_NOTICE))
+                })
+                .count()
+        }
+
+        fn capped(events: &[GenEvent]) -> usize {
+            events
+                .iter()
+                .filter(|e| matches!(e.kind, GenEventKind::Capped))
+                .count()
+        }
+
+        #[tokio::test]
+        async fn third_identical_step_continues_and_fourth_pauses_once() {
+            let token = CancellationToken::new();
+            let mut guard = RunawayGuard::default();
+            let (outcome, events, _) = drive(3, false, &token, &mut guard).await;
+            assert!(outcome.is_none());
+            assert_eq!(notes(&events), 0);
+            assert_eq!(capped(&events), 0);
+
+            let mut guard = RunawayGuard::default();
+            let (outcome, events, turns) = drive(4, false, &token, &mut guard).await;
+            assert!(matches!(outcome, Some(Ok(()))));
+            assert_eq!(notes(&events), 1);
+            assert_eq!(capped(&events), 1);
+            // Four complete assistant/result pairs, each call matched once.
+            assert_eq!(turns.len(), 8);
+            for pair in turns.chunks(2) {
+                assert_eq!(pair[0].tool_calls.len(), 1);
+                assert_eq!(pair[1].tool_results.len(), 1);
+                assert_eq!(pair[0].tool_calls[0].id, pair[1].tool_results[0].id);
+            }
+        }
+
+        #[tokio::test]
+        async fn stop_outranks_the_pause_but_still_records_results() {
+            let token = CancellationToken::new();
+            token.cancel();
+            let mut guard = RunawayGuard::default();
+            // A cancelled token yields error results, so nothing trips and
+            // Stop is reported as cancellation with every pair recorded.
+            let (outcome, events, turns) = drive(1, false, &token, &mut guard).await;
+            assert!(matches!(outcome, Some(Err(Failure::Cancelled))));
+            assert_eq!(notes(&events), 0);
+            assert_eq!(capped(&events), 0);
+            assert_eq!(turns.len(), 2);
+            assert_eq!(turns[1].tool_results.len(), 1);
+        }
+
+        #[tokio::test]
+        async fn unattended_runs_fail_without_a_continue_prompt() {
+            let token = CancellationToken::new();
+            let mut guard = RunawayGuard::default();
+            let (outcome, events, _) = drive(4, true, &token, &mut guard).await;
+            match outcome {
+                Some(Err(Failure::Error(message))) => {
+                    assert!(message.contains("repeated successful reads"), "{message}");
+                }
+                _ => panic!("expected a specific unattended failure"),
+            }
+            assert_eq!(notes(&events), 0);
+            assert_eq!(capped(&events), 0);
+        }
+
+        #[tokio::test]
+        async fn a_fresh_generation_starts_with_fresh_guard_state() {
+            let token = CancellationToken::new();
+            let mut first = RunawayGuard::default();
+            let (outcome, _, _) = drive(4, false, &token, &mut first).await;
+            assert!(outcome.is_some());
+            let mut second = RunawayGuard::default();
+            let (outcome, _, _) = drive(3, false, &token, &mut second).await;
+            assert!(outcome.is_none());
+        }
     }
 }

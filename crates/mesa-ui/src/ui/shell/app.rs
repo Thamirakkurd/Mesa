@@ -467,7 +467,12 @@ fn apply_frame(frame: DaemonFrame, stores: &mut Stores) {
             );
             stores.app.write().apply_patch(patch);
             if phase_change {
-                stores.stream.write().touch_clocks(monotonic_ms());
+                // Only the turns whose own prompt state changed restart.
+                let owners = stores.app.peek().waiting_owners();
+                stores
+                    .stream
+                    .write()
+                    .sync_permission_waiting(&owners, monotonic_ms());
             }
             if replaces_messages {
                 stores.stream.write().clear();
@@ -481,10 +486,11 @@ fn apply_frame(frame: DaemonFrame, stores: &mut Stores) {
         }
         DaemonBody::LiveStatus(status) => {
             let now = monotonic_ms();
+            let waiting = stores.app.peek().is_waiting_on(&status.message_id);
             stores
                 .stream
                 .write()
-                .anchor_clock(&status.message_id, status.quiet_ms, now);
+                .anchor_clock(&status.message_id, status.quiet_ms, now, waiting);
         }
         DaemonBody::StreamDelta(delta) => apply_stream_delta(delta, stores),
         DaemonBody::StreamFinished(finished) => {

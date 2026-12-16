@@ -35,7 +35,7 @@ mod selection;
 mod table;
 pub mod ui_draft;
 mod usage;
-pub use live::{monotonic_ms, LiveClock, LivePhase, QUIET_WARN_MS};
+pub use live::{monotonic_ms, page_hidden, LiveClock, LivePhase, QUIET_WARN_MS};
 pub use table::{seat_value, table_status_settled};
 #[cfg(test)]
 use usage::compact_tokens;
@@ -208,15 +208,17 @@ impl ActiveStreamState {
     }
 
     /// Apply the runtime's quiet time after a reattach snapshot.
-    pub fn anchor_clock(&mut self, message_id: &str, quiet_ms: u64, now_ms: u64) {
-        self.clocks
-            .insert(message_id.to_owned(), LiveClock::anchored(now_ms, quiet_ms));
+    pub fn anchor_clock(&mut self, message_id: &str, quiet_ms: u64, now_ms: u64, waiting: bool) {
+        let mut clock = LiveClock::anchored(now_ms, quiet_ms);
+        clock.adopt_waiting(waiting);
+        self.clocks.insert(message_id.to_owned(), clock);
     }
 
-    /// A genuine phase change for every live turn (permission answered).
-    pub fn touch_clocks(&mut self, now_ms: u64) {
-        for clock in self.clocks.values_mut() {
-            clock.touch(now_ms);
+    /// Restart quiet time only for turns whose own permission state changed;
+    /// every other live turn keeps its clock untouched.
+    pub fn sync_permission_waiting(&mut self, owners: &HashSet<String>, now_ms: u64) {
+        for (message_id, clock) in &mut self.clocks {
+            clock.sync_waiting(owners.contains(message_id), now_ms);
         }
     }
 
@@ -831,7 +833,9 @@ fn patch_bool(value_json: &str) -> Option<bool> {
 /// Whether a persisted message carries one of the daemon's mid-task pause
 /// notes, so cold replay can resurrect the Continue chip.
 fn paused_note(content: &str) -> bool {
-    content.contains("[Tool loop paused") || content.contains("[Output truncated at max tokens")
+    content.contains("[Tool loop paused")
+        || content.contains("[Output truncated at max tokens")
+        || content.contains("Paused after repeated reads returned the same results")
 }
 
 /// Completed turns render once; streaming turns keep a live markdown tail.

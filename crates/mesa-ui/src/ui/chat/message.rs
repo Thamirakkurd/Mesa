@@ -399,7 +399,6 @@ fn AssistantBody(
     let tail = streaming.then(|| view.doc.tail_view());
     let buckets = tool_pill_buckets(&view);
     let message_id = msg.id.clone();
-    let open_tool = msg.tool_trace.iter().any(|call| call.result.is_none());
     let last_calls = buckets.last().cloned().unwrap_or_default();
     let mut pinned = use_signal(|| false);
     let has_text = !msg.content.trim().is_empty();
@@ -411,9 +410,11 @@ fn AssistantBody(
                 StepLine {
                     message_id: message_id.clone(),
                     overlay,
-                    text: if streaming && empty && !open_tool { "Thinking…".to_owned() } else { "Thought".to_owned() },
+                    // Historical reasoning is never live; the shared
+                    // `LiveActivityLine` owns the current phase and warning.
+                    text: "Thought".to_owned(),
                     icon: IconName::Sparkle,
-                    live: streaming && empty && !open_tool,
+                    live: false,
                     failed: false,
                 }
             }

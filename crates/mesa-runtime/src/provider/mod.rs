@@ -10,6 +10,7 @@ mod gateway;
 mod gemini;
 mod openai;
 mod pump;
+pub mod read_loop;
 pub mod quota;
 mod sse;
 pub mod tool_loop;

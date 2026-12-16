@@ -62,6 +62,9 @@ impl Session {
         }
         let prompt = entry.prompt.clone();
         self.pending_permissions.push(entry);
+        // The owning turn starts waiting on the user: mirror the UI's phase
+        // change so a reattach reports quiet time from this transition.
+        self.touch_owner_progress(&prompt.session_id);
         self.show_waiting_permission_status();
         self.emit_patch(AppPatch::PermissionRequest(prompt)).await;
         true
@@ -84,6 +87,7 @@ impl Session {
             return false;
         };
         let entry = self.pending_permissions.remove(index);
+        self.touch_owner_if_unblocked(&entry.prompt.session_id);
         if decision == PermissionDecision::AllowForSession {
             if let Some(rule) = session_rule(&entry.prompt) {
                 self.session_allowlists
@@ -123,20 +127,44 @@ impl Session {
     async fn clear_permissions_where<F: Fn(&PendingPermission) -> bool>(&mut self, matches: F) {
         let had_pending = !self.pending_permissions.is_empty();
         let mut cleared: Vec<String> = Vec::new();
+        let mut owners: Vec<String> = Vec::new();
         self.pending_permissions.retain(|entry| {
             if matches(entry) {
                 cleared.push(entry.prompt.request_id.clone());
+                owners.push(entry.prompt.session_id.clone());
                 false
             } else {
                 true
             }
         });
+        for owner in owners {
+            self.touch_owner_if_unblocked(&owner);
+        }
         for request_id in cleared {
             self.emit_patch(AppPatch::PermissionResolved { request_id })
                 .await;
         }
         if had_pending && self.pending_permissions.is_empty() {
             self.clear_waiting_permission_status();
+        }
+    }
+
+    /// Restart one live turn's quiet time (a real phase change). Unknown or
+    /// finished turns are ignored so nothing is ever resurrected.
+    fn touch_owner_progress(&mut self, message_id: &str) {
+        if let Some(gen) = self.gens.get_mut(message_id) {
+            gen.last_progress = tokio::time::Instant::now();
+        }
+    }
+
+    /// Restart the owner's quiet time once its last prompt is gone.
+    fn touch_owner_if_unblocked(&mut self, message_id: &str) {
+        let still_waiting = self
+            .pending_permissions
+            .iter()
+            .any(|entry| entry.prompt.session_id == message_id);
+        if !still_waiting {
+            self.touch_owner_progress(message_id);
         }
     }
 

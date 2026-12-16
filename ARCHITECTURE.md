@@ -511,6 +511,23 @@ text is historical.
 
 ### Tool-loop hardening (supersedes the §5 cap of 15)
 
+- **Repeated successful reads (Task 08).** `provider/read_loop.rs` pauses a
+  generation that keeps getting identical information from built-in
+  `read_file` / `grep_search` / `list_dir`. One completed provider tool batch
+  is one step; each step is a SHA-256 digest of its ordered calls (canonical
+  key-sorted arguments, defaults normalised, IDs/signatures/narration
+  excluded) plus the exact redacted, bounded results shown to the model. Only
+  the last nine digests are kept per generation and nothing is logged. It
+  trips on the fourth identical step or the third complete repeat of an exact
+  two- or three-step cycle (newest suffix). Errors, cancellations, mixed
+  batches, `run_command`, `draft_status`, writes/edits, Pilot and any MCP
+  tool (including name collisions) clear the history. Chat turns record every
+  call/result pair, honour Stop first, then emit one capped notice and the
+  existing Continue chip with no further provider request; unattended runs
+  fail with a specific error and no replay. The failure streak and ceiling are
+  unchanged. It measures identical information shown, not file changes
+  outside the returned range.
+
 - API tool iterations are **unlimited** (superseding the earlier 15/40 caps
   and their Settings stepper): a turn stops only on Stop, a fatal error, a
   tool-free finish, or the runaway guard (the identical failing call three
@@ -1397,6 +1414,21 @@ drains".
   `StreamFinished`, which removes the clock. Cost: no per-token app rerender,
   no polling or per-second daemon traffic; the only timer is one 1 s
   foreground `use_future` inside the visible live line.
+- **Reattach anchoring and per-turn permissions (07.1).** `LiveClock` stores
+  the runtime-supplied quiet duration plus local monotonic time since the
+  anchor, so a fresh WebView whose `performance.now()` restarted still reads
+  the daemon's silence (`anchored(2_000, 120_000)` is 120 s immediately);
+  progress and touches clear the carried part, each `LiveStatus` replaces the
+  anchor (no double counting) and sums saturate. Permission waiting is scoped
+  to the owning live message: `PermissionPrompt.session_id` is the assistant
+  message id (see `permission_ops.rs`), `AppModel::is_waiting_on` /
+  `waiting_owners` derive it, and `ActiveStreamState::sync_permission_waiting`
+  touches only clocks whose own state changed (first prompt, last prompt
+  resolved), never resurrecting finished turns. The runtime mirrors those two
+  transitions into the owner's `LiveGen.last_progress`. The `Thought` step is
+  historical only; the shared `live_readout` owns "Thinking" (fresh within
+  15 s), tool, waiting and warning text for chat and Summary. The chat line
+  skips its 1 s tick while Summary covers it or the page is hidden.
 - **Tests.** `mesa-ui`: `live.rs` fake-clock tests, `steps.rs`
   `live_activity_*` tests. `mesa-runtime`:
   `tool_progress_counts_each_start_and_completion_once`.

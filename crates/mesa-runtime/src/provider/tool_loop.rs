@@ -22,6 +22,7 @@ use serde_json::{json, Value};
 use tokio_util::sync::CancellationToken;
 
 use super::quota::head_tail_truncate;
+use super::read_loop::ReadLoopDetector;
 use super::tools::{
     execute_builtin, is_builtin_tool, run_command_async, ParsedToolCall, ToolResultData, ToolSet,
     ToolWorkspace,
@@ -104,6 +105,10 @@ pub fn loop_verdict(
     }
 }
 
+/// Notice shown once when the successful-read detector pauses a chat turn.
+pub const READ_LOOP_NOTICE: &str =
+    "Paused after repeated reads returned the same results. Tap Continue to resume.";
+
 /// Safety valve against a model looping forever on one failing call: the
 /// identical (name + arguments) call failing [`RUNAWAY_FAILURE_THRESHOLD`]
 /// times consecutively pauses the turn for the Continue chip. Any success
@@ -113,6 +118,8 @@ pub fn loop_verdict(
 pub struct RunawayGuard {
     last_fingerprint: Option<String>,
     consecutive_failures: u32,
+    reads: ReadLoopDetector,
+    read_loop: bool,
 }
 
 impl RunawayGuard {
@@ -132,6 +139,25 @@ impl RunawayGuard {
                 self.consecutive_failures = 1;
             }
         }
+    }
+
+    /// Fold one completed tool batch into the separate successful-read
+    /// detector (see [`ReadLoopDetector`]). `is_mcp` names tools served by
+    /// MCP so a name collision with a built-in is never counted as a read.
+    pub fn record_reads(
+        &mut self,
+        calls: &[ParsedToolCall],
+        results: &[ToolResultData],
+        is_mcp: &dyn Fn(&str) -> bool,
+    ) {
+        if self.reads.record_step(calls, results, is_mcp) {
+            self.read_loop = true;
+        }
+    }
+
+    /// Whether identical successful reads repeated enough to pause the turn.
+    pub fn read_loop_tripped(&self) -> bool {
+        self.read_loop
     }
 
     /// Whether the streak reached the threshold and the turn must pause.
@@ -683,12 +709,62 @@ mod tests {
         );
         guard.record(std::slice::from_ref(&call), &[failing(&call)]);
         assert!(guard.tripped());
-        // Many successful iterations never trip it.
+        // Many successful iterations of genuinely different reads never trip it.
         let mut fine = RunawayGuard::default();
-        for _ in 0..60 {
-            fine.record(std::slice::from_ref(&call), std::slice::from_ref(&ok));
+        for i in 0..60 {
+            let read = ParsedToolCall {
+                id: format!("r{i}"),
+                name: "read_file".to_owned(),
+                arguments: json!({ "path": format!("file{i}.txt") }),
+                thought_signature: None,
+            };
+            let done = ToolResultData {
+                id: read.id.clone(),
+                name: read.name.clone(),
+                content: format!("contents {i}"),
+                is_error: false,
+                images: Vec::new(),
+            };
+            fine.record(std::slice::from_ref(&read), std::slice::from_ref(&done));
+            fine.record_reads(
+                std::slice::from_ref(&read),
+                std::slice::from_ref(&done),
+                &|_| false,
+            );
         }
         assert!(!fine.tripped());
+        assert!(!fine.read_loop_tripped());
+    }
+
+    #[test]
+    fn identical_successful_reads_trip_the_read_loop_not_the_failure_streak() {
+        let read = ParsedToolCall {
+            id: "c1".to_owned(),
+            name: "read_file".to_owned(),
+            arguments: json!({ "path": "a.txt" }),
+            thought_signature: None,
+        };
+        let mut guard = RunawayGuard::default();
+        for i in 0..4 {
+            let mut call = read.clone();
+            call.id = format!("id{i}");
+            let done = ToolResultData {
+                id: call.id.clone(),
+                name: call.name.clone(),
+                content: "same".to_owned(),
+                is_error: false,
+                images: Vec::new(),
+            };
+            guard.record(std::slice::from_ref(&call), std::slice::from_ref(&done));
+            assert!(!guard.read_loop_tripped(), "step {i} must not trip early");
+            guard.record_reads(
+                std::slice::from_ref(&call),
+                std::slice::from_ref(&done),
+                &|_| false,
+            );
+        }
+        assert!(guard.read_loop_tripped());
+        assert!(!guard.tripped());
     }
 
     #[test]

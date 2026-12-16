@@ -12,6 +12,9 @@ fn paused_notes_resurrect_the_continue_chip_on_cold_replay() {
     assert!(paused_note(
         "partial\n\n[Output truncated at max tokens — tap Continue to resume]"
     ));
+    assert!(paused_note(
+        "work\n\nPaused after repeated reads returned the same results. Tap Continue to resume."
+    ));
     assert!(!paused_note("a finished reply"));
     assert!(!paused_note(""));
 }
@@ -603,4 +606,73 @@ fn table_live_text_streams_in_the_stream_signal_and_drops_when_settled() {
     assert!(!table_status_settled(TableRunStatus::Running));
     stream.clear();
     assert!(stream.table_live.is_empty());
+}
+
+fn prompt(request_id: &str, message_id: &str) -> mesa_proto::PermissionPrompt {
+    mesa_proto::PermissionPrompt {
+        request_id: request_id.to_owned(),
+        session_id: message_id.to_owned(),
+        source_label: "Claude".to_owned(),
+        tool_name: "Bash".to_owned(),
+        summary: String::new(),
+        command_or_target: String::new(),
+        input_preview: String::new(),
+        session_rule_label: None,
+        questions: Vec::new(),
+    }
+}
+
+#[test]
+fn permission_waiting_is_scoped_to_the_owning_message() {
+    use super::{ActiveStreamState, QUIET_WARN_MS};
+    let mut model = AppModel::default();
+    let mut stream = ActiveStreamState::default();
+    stream.begin_turn("A", 0);
+    stream.begin_turn("B", 0);
+    // B asks for permission 95 s in; A has been quiet the whole time.
+    model.apply_permission_request(prompt("r1", "B"));
+    model.apply_permission_request(prompt("r1", "B"));
+    model.apply_permission_request(prompt("r2", "B"));
+    assert!(model.is_waiting_on("B"));
+    assert!(!model.is_waiting_on("A"));
+    stream.sync_permission_waiting(&model.waiting_owners(), 95_000);
+    assert_eq!(stream.clocks["A"].quiet_ms(95_000), Some(95_000));
+    assert!(stream.clocks["A"].quiet_ms(95_000) >= Some(QUIET_WARN_MS));
+    assert_eq!(stream.clocks["B"].quiet_ms(95_000), Some(0));
+    // One of two prompts resolves: B still waits and is not restarted.
+    model.apply_permission_resolved("r1");
+    stream.sync_permission_waiting(&model.waiting_owners(), 100_000);
+    assert_eq!(stream.clocks["B"].quiet_ms(100_000), Some(5_000));
+    // Unknown resolution changes nothing.
+    model.apply_permission_resolved("nope");
+    stream.sync_permission_waiting(&model.waiting_owners(), 101_000);
+    assert_eq!(stream.clocks["B"].quiet_ms(101_000), Some(6_000));
+    // The last prompt resolving starts B's quiet time afresh; A is untouched.
+    model.apply_permission_resolved("r2");
+    stream.sync_permission_waiting(&model.waiting_owners(), 110_000);
+    assert_eq!(stream.clocks["B"].quiet_ms(110_000), Some(0));
+    assert_eq!(stream.clocks["A"].quiet_ms(110_000), Some(110_000));
+}
+
+#[test]
+fn permission_sync_never_resurrects_a_finished_turn_and_survives_reattach() {
+    use super::ActiveStreamState;
+    let mut model = AppModel::default();
+    let mut stream = ActiveStreamState::default();
+    stream.begin_turn("B", 0);
+    model.apply_permission_request(prompt("r1", "B"));
+    stream.sync_permission_waiting(&model.waiting_owners(), 1_000);
+    assert!(stream.take("B").is_some());
+    model.apply_permission_resolved("r1");
+    stream.sync_permission_waiting(&model.waiting_owners(), 2_000);
+    assert!(stream.clocks.is_empty());
+    // Reattach while B is still waiting: the anchor adopts the state, and a
+    // later resolution restarts the quiet time afresh.
+    model.apply_permission_request(prompt("r3", "B"));
+    stream.anchor_clock("B", 30_000, 500, model.is_waiting_on("B"));
+    stream.sync_permission_waiting(&model.waiting_owners(), 600);
+    assert_eq!(stream.clocks["B"].quiet_ms(600), Some(30_100));
+    model.apply_permission_resolved("r3");
+    stream.sync_permission_waiting(&model.waiting_owners(), 700);
+    assert_eq!(stream.clocks["B"].quiet_ms(700), Some(0));
 }

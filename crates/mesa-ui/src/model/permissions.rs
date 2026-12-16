@@ -34,6 +34,22 @@ impl AppModel {
         }
     }
 
+    /// Whether a pending prompt belongs to this assistant message. The
+    /// prompt's `session_id` carries the owning message id, not the chat id.
+    pub fn is_waiting_on(&self, message_id: &str) -> bool {
+        self.permission_queue
+            .iter()
+            .any(|prompt| prompt.session_id == message_id)
+    }
+
+    /// Message ids that currently have at least one pending prompt.
+    pub fn waiting_owners(&self) -> std::collections::HashSet<String> {
+        self.permission_queue
+            .iter()
+            .map(|prompt| prompt.session_id.clone())
+            .collect()
+    }
+
     /// Front prompt of the queue, if any.
     pub fn front_permission(&self) -> Option<&PermissionPrompt> {
         self.permission_queue.first()

@@ -11,7 +11,7 @@ use mesa_proto::ToolCallDelta;
 use serde_json::Value;
 
 use crate::model::{
-    monotonic_ms, ActiveStreamState, AppModel, LiveClock, LivePhase, QUIET_WARN_MS,
+    monotonic_ms, page_hidden, ActiveStreamState, AppModel, LiveClock, LivePhase, QUIET_WARN_MS,
 };
 use crate::ui::kit::icons::{Icon, IconName};
 use crate::ui::shell::nav::Nav;
@@ -258,6 +258,9 @@ pub struct LiveReadout {
     pub visible: bool,
 }
 
+/// Quiet time within which a thinking phase still counts as live.
+const THINKING_FRESH_MS: u64 = 15_000;
+
 /// `1m 30s` style duration for the quiet counters.
 pub fn format_quiet(ms: u64) -> String {
     let secs = ms / 1000;
@@ -283,7 +286,8 @@ pub fn live_readout(
     let warning = quiet
         .filter(|_| warn)
         .map(|ms| format!("No new activity for {}", format_quiet(ms)));
-    let fresh = clock.phase() == LivePhase::Thinking && quiet.is_some_and(|ms| ms <= 15_000);
+    let fresh =
+        clock.phase() == LivePhase::Thinking && quiet.is_some_and(|ms| ms <= THINKING_FRESH_MS);
     let tools = live_activity(thinking, calls, fresh);
     let (text, visible) = if !tools.is_empty() {
         (tools, true)
@@ -293,7 +297,10 @@ pub fn live_readout(
         match (clock.phase(), quiet) {
             (_, None) => ("Working".to_owned(), true),
             (LivePhase::Text, _) => ("Writing response".to_owned(), warning.is_some()),
-            (LivePhase::Thinking, _) => ("Thinking".to_owned(), warning.is_some()),
+            // Same freshness as `fresh` above: one decision for chat and Summary.
+            (LivePhase::Thinking, Some(ms)) if ms <= THINKING_FRESH_MS => {
+                ("Thinking".to_owned(), true)
+            }
             (_, Some(ms)) if ms >= 1000 => {
                 (format!("Waiting for response · {}", format_quiet(ms)), true)
             }
@@ -337,7 +344,13 @@ pub fn LiveActivityLine(
     use_future(move || async move {
         loop {
             TimeoutFuture::new(1_000).await;
-            now.set(monotonic_ms());
+            // Tick only while this line is on screen: a hidden page or the
+            // chat row under an open Summary skips the write (no re-render),
+            // and the first tick after returning refreshes the reading.
+            let covered = overlay.is_some_and(|layer| *layer.peek() == Overlay::Steps);
+            if !covered && !page_hidden() {
+                now.set(monotonic_ms());
+            }
         }
     });
     let clock = stream
@@ -346,7 +359,7 @@ pub fn LiveActivityLine(
         .get(&message_id)
         .cloned()
         .unwrap_or_default();
-    let waiting = !app.read().permission_queue.is_empty();
+    let waiting = app.read().is_waiting_on(&message_id);
     let readout = live_readout(&thinking, &calls, &clock, waiting, now());
     let warning = readout.warning.clone();
     let text = readout.text.clone();
@@ -424,7 +437,9 @@ pub fn StepLine(
 mod tests {
     use mesa_proto::ToolCallDelta;
 
-    use super::{first_lines, live_activity, step_summary, step_title};
+    use super::{first_lines, live_activity, live_readout, step_summary, step_title};
+    use crate::model::{LiveClock, QUIET_WARN_MS};
+    use mesa_proto::StreamDelta;
 
     fn call(name: &str, arguments: &str) -> ToolCallDelta {
         ToolCallDelta {
@@ -568,5 +583,60 @@ mod tests {
         assert!(shown.contains("39"));
         assert!(shown.contains("… 5 more lines"), "{shown}");
         assert_eq!(first_lines("a\nb", 40), "a\nb");
+    }
+
+    fn delta(thinking: &str, call: Option<ToolCallDelta>) -> StreamDelta {
+        StreamDelta {
+            session_id: "s".to_owned(),
+            message_id: "m".to_owned(),
+            text_delta: String::new(),
+            thinking_delta: thinking.to_owned(),
+            tool_call: call,
+        }
+    }
+
+    /// Thinking, a tool start and completion, then silence with empty text.
+    fn replayed_then_quiet() -> (LiveClock, Vec<ToolCallDelta>) {
+        let mut clock = LiveClock::begin(0);
+        clock.note_delta(&delta("planning", None), 1_000);
+        let mut running = call("read_file", r#"{"path":"a"}"#);
+        running.result = None;
+        clock.note_delta(&delta("", Some(running)), 2_000);
+        let done = call("read_file", r#"{"path":"a"}"#);
+        clock.note_delta(&delta("", Some(done.clone())), 3_000);
+        (clock, vec![done])
+    }
+
+    #[test]
+    fn silence_after_replayed_work_shows_only_the_waiting_line() {
+        let (clock, calls) = replayed_then_quiet();
+        let at_89 = live_readout("planning", &calls, &clock, false, 3_000 + QUIET_WARN_MS - 1);
+        assert_eq!(at_89.text, "Waiting for response · 1m 29s");
+        assert!(at_89.visible);
+        assert_eq!(at_89.warning, None);
+        let at_90 = live_readout("planning", &calls, &clock, false, 3_000 + QUIET_WARN_MS);
+        assert_eq!(at_90.text, "Waiting for response · 1m 30s");
+        assert_eq!(at_90.warning.as_deref(), Some("No new activity for 1m 30s"));
+    }
+
+    #[test]
+    fn a_genuine_delta_clears_the_warning_and_waiting_user_suppresses_it() {
+        let (mut clock, calls) = replayed_then_quiet();
+        let late = 3_000 + QUIET_WARN_MS + 5_000;
+        assert!(live_readout("", &calls, &clock, false, late).warning.is_some());
+        let waiting = live_readout("", &calls, &clock, true, late);
+        assert_eq!(waiting.text, "Waiting for your permission");
+        assert_eq!(waiting.warning, None);
+        assert!(clock.note_delta(&delta("more thought", None), late));
+        let fresh = live_readout("more thought", &calls, &clock, false, late + 1_000);
+        assert_eq!(fresh.warning, None);
+        assert_eq!(fresh.text, "Thinking");
+    }
+
+    #[test]
+    fn reattached_quiet_time_drives_the_same_readout() {
+        let clock = LiveClock::anchored(2_000, 120_000);
+        let readout = live_readout("", &[], &clock, false, 2_000);
+        assert_eq!(readout.warning.as_deref(), Some("No new activity for 2m 0s"));
     }
 }
