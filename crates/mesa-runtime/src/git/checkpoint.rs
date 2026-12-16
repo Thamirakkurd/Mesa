@@ -937,7 +937,350 @@ fn scoped_args<'a>(prefix: &[&'a str], paths: &[&'a str]) -> Vec<&'a str> {
     args
 }
 
-/// Restore tracked files from `pre_ref` and delete files added after it.
+/// One path-level change between two checkpoints, as reported by
+/// `git diff --raw -z`. Renames are split into a delete plus an add so each
+/// side is handled like any other path.
+#[derive(Clone, Debug)]
+struct RawDiffEntry {
+    old_mode: String,
+    new_mode: String,
+    old_oid: String,
+    new_oid: String,
+    status: char,
+    path: String,
+}
+
+/// What a path currently looks like in the working tree.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum WorktreeState {
+    Missing,
+    File { oid: String, executable: bool },
+}
+
+/// A single mutation the revert will perform, together with the working-tree
+/// state it expects to find immediately before touching the path and, for
+/// restores, the state it must find afterwards.
+#[derive(Clone, Debug)]
+enum RevertAction {
+    Restore {
+        path: String,
+        expected: WorktreeState,
+        target: WorktreeState,
+    },
+    Delete {
+        path: String,
+        expected: WorktreeState,
+    },
+}
+
+impl RevertAction {
+    fn path(&self) -> &str {
+        match self {
+            RevertAction::Restore { path, .. } | RevertAction::Delete { path, .. } => path,
+        }
+    }
+
+    fn expected(&self) -> &WorktreeState {
+        match self {
+            RevertAction::Restore { expected, .. } | RevertAction::Delete { expected, .. } => {
+                expected
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+fn is_executable(meta: &fs::Metadata) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    meta.permissions().mode() & 0o111 != 0
+}
+
+#[cfg(not(unix))]
+fn is_executable(_meta: &fs::Metadata) -> bool {
+    false
+}
+
+/// Inspect `path` under `repo_dir`: existence, file type, blob id and the
+/// executable bit. Symlinks, directories and other special files are refused
+/// rather than silently followed or overwritten.
+fn worktree_state(ctx: &GitContext, repo_dir: &Path, path: &str) -> Result<WorktreeState, String> {
+    let full = repo_dir.join(path);
+    let meta = match fs::symlink_metadata(&full) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(WorktreeState::Missing),
+        Err(err) => return Err(format!("could not inspect {path}: {err}")),
+    };
+    let file_type = meta.file_type();
+    if file_type.is_symlink() {
+        return Err(format!("refusing to revert {path}: it is a symlink"));
+    }
+    if !file_type.is_file() {
+        return Err(format!("refusing to revert {path}: unsupported file type"));
+    }
+    // `--path` makes hash-object apply the same filters a checkout would, so
+    // the id matches what git compares against the checkpoint blobs.
+    let path_arg = format!("--path={path}");
+    let oid = ctx
+        .run(
+            repo_dir,
+            None,
+            &["hash-object", path_arg.as_str(), "--", path],
+        )?
+        .trim()
+        .to_owned();
+    if oid.is_empty() {
+        return Err(format!("could not hash {path}"));
+    }
+    Ok(WorktreeState::File {
+        oid,
+        executable: is_executable(&meta),
+    })
+}
+
+fn mode_is_supported(mode: &str, path: &str) -> Result<(), String> {
+    match mode {
+        "100644" | "100755" => Ok(()),
+        "120000" => Err(format!(
+            "refusing to revert {path}: symlinks are not supported"
+        )),
+        "160000" => Err(format!(
+            "refusing to revert {path}: submodules are not supported"
+        )),
+        "000000" | "040000" | "40000" => Err(format!(
+            "refusing to revert {path}: unsupported entry mode {mode}"
+        )),
+        other => Err(format!(
+            "refusing to revert {path}: unsupported entry mode {other}"
+        )),
+    }
+}
+
+fn state_matches(state: &WorktreeState, oid: &str, mode: &str) -> bool {
+    match state {
+        WorktreeState::Missing => false,
+        WorktreeState::File {
+            oid: current,
+            executable,
+        } => current == oid && *executable == (mode == "100755"),
+    }
+}
+
+fn parse_raw_diff(raw: &str) -> Result<Vec<RawDiffEntry>, String> {
+    let mut fields = raw.split('\0');
+    let mut entries = Vec::new();
+    while let Some(header) = fields.next() {
+        if header.is_empty() {
+            continue;
+        }
+        let Some(rest) = header.strip_prefix(':') else {
+            return Err(format!("unexpected diff header {header:?}"));
+        };
+        let parts: Vec<&str> = rest.split(' ').collect();
+        if parts.len() < 5 {
+            return Err(format!("malformed diff header {header:?}"));
+        }
+        let Some(path) = fields.next() else {
+            return Err("truncated diff output".to_owned());
+        };
+        if path.is_empty() {
+            return Err("diff output contained an empty path".to_owned());
+        }
+        entries.push(RawDiffEntry {
+            old_mode: parts[0].to_owned(),
+            new_mode: parts[1].to_owned(),
+            old_oid: parts[2].to_owned(),
+            new_oid: parts[3].to_owned(),
+            status: parts[4].chars().next().unwrap_or('?'),
+            path: path.to_owned(),
+        });
+    }
+    Ok(entries)
+}
+
+/// Build the full revert plan without touching the working tree. Any path that
+/// is unsafe, unsupported or no longer in the state the turn left it in aborts
+/// the whole plan so a revert is all-or-nothing.
+fn plan_revert(
+    ctx: &GitContext,
+    repo_dir: &Path,
+    pre_ref: &str,
+    post_ref: &str,
+) -> Result<Vec<RevertAction>, String> {
+    let raw = ctx.run(
+        repo_dir,
+        None,
+        &[
+            "-c",
+            "core.quotePath=false",
+            "diff",
+            "--raw",
+            "-z",
+            "--no-renames",
+            "--no-ext-diff",
+            pre_ref,
+            post_ref,
+        ],
+    )?;
+    let entries = parse_raw_diff(&raw)?;
+    let mut plan = Vec::new();
+    for entry in entries {
+        if !validate_tracked_path(&entry.path) {
+            return Err(format!("refusing to revert unsafe path {:?}", entry.path));
+        }
+        let current = worktree_state(ctx, repo_dir, &entry.path)?;
+        match entry.status {
+            'A' => {
+                mode_is_supported(&entry.new_mode, &entry.path)?;
+                // The turn added this path: remove it only while it still
+                // holds exactly what the turn wrote.
+                if current == WorktreeState::Missing {
+                    continue;
+                }
+                if !state_matches(&current, &entry.new_oid, &entry.new_mode) {
+                    return Err(format!(
+                        "not reverting: {} changed after the turn",
+                        entry.path
+                    ));
+                }
+                plan.push(RevertAction::Delete {
+                    expected: WorktreeState::File {
+                        oid: entry.new_oid,
+                        executable: entry.new_mode == "100755",
+                    },
+                    path: entry.path,
+                });
+            }
+            'D' => {
+                mode_is_supported(&entry.old_mode, &entry.path)?;
+                // Already restored by the user: nothing to do.
+                if state_matches(&current, &entry.old_oid, &entry.old_mode) {
+                    continue;
+                }
+                if current != WorktreeState::Missing {
+                    return Err(format!(
+                        "not reverting: {} changed after the turn",
+                        entry.path
+                    ));
+                }
+                plan.push(RevertAction::Restore {
+                    path: entry.path,
+                    expected: WorktreeState::Missing,
+                    target: WorktreeState::File {
+                        oid: entry.old_oid,
+                        executable: entry.old_mode == "100755",
+                    },
+                });
+            }
+            'M' | 'T' => {
+                mode_is_supported(&entry.old_mode, &entry.path)?;
+                mode_is_supported(&entry.new_mode, &entry.path)?;
+                if state_matches(&current, &entry.old_oid, &entry.old_mode) {
+                    continue;
+                }
+                if !state_matches(&current, &entry.new_oid, &entry.new_mode) {
+                    return Err(format!(
+                        "not reverting: {} changed after the turn",
+                        entry.path
+                    ));
+                }
+                plan.push(RevertAction::Restore {
+                    expected: WorktreeState::File {
+                        oid: entry.new_oid,
+                        executable: entry.new_mode == "100755",
+                    },
+                    target: WorktreeState::File {
+                        oid: entry.old_oid,
+                        executable: entry.old_mode == "100755",
+                    },
+                    path: entry.path,
+                });
+            }
+            other => {
+                return Err(format!(
+                    "not reverting: unsupported change type {other} for {}",
+                    entry.path
+                ));
+            }
+        }
+    }
+    Ok(plan)
+}
+
+/// Confirm a planned path still looks the way planning saw it. A concurrent
+/// edit turns into an error instead of being overwritten.
+fn recheck_before_mutation(
+    ctx: &GitContext,
+    repo_dir: &Path,
+    action: &RevertAction,
+) -> Result<(), String> {
+    let current = worktree_state(ctx, repo_dir, action.path())?;
+    if current != *action.expected() {
+        return Err(format!(
+            "not reverting: {} changed while reverting",
+            action.path()
+        ));
+    }
+    Ok(())
+}
+
+fn apply_revert_action(
+    ctx: &GitContext,
+    repo_dir: &Path,
+    pre_ref: &str,
+    action: &RevertAction,
+) -> Result<(), String> {
+    recheck_before_mutation(ctx, repo_dir, action)?;
+    match action {
+        RevertAction::Restore { path, target, .. } => {
+            // `--worktree` leaves HEAD and the index exactly as they were, and
+            // `--literal-pathspecs` stops glob/magic characters in real file
+            // names from being interpreted as a pathspec.
+            let source = format!("--source={pre_ref}");
+            ctx.run(
+                repo_dir,
+                None,
+                &[
+                    "--literal-pathspecs",
+                    "restore",
+                    source.as_str(),
+                    "--worktree",
+                    "--",
+                    path.as_str(),
+                ],
+            )?;
+            // Confirm the restore landed instead of assuming success.
+            let after = worktree_state(ctx, repo_dir, path)?;
+            let matches = match (target, &after) {
+                (WorktreeState::Missing, WorktreeState::Missing) => true,
+                (
+                    WorktreeState::File { oid, executable },
+                    WorktreeState::File {
+                        oid: current,
+                        executable: current_executable,
+                    },
+                ) => oid == current && executable == current_executable,
+                _ => false,
+            };
+            if matches {
+                Ok(())
+            } else {
+                Err(format!("restore of {path} did not take effect"))
+            }
+        }
+        RevertAction::Delete { path, .. } => match fs::remove_file(repo_dir.join(path.as_str())) {
+            Ok(()) => Ok(()),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(err) => Err(format!("failed to remove {path}: {err}")),
+        },
+    }
+}
+
+/// Undo the working-tree changes a turn made between `pre_ref` and `post_ref`.
+///
+/// Only paths that differ between the two checkpoints are touched, and each is
+/// reverted only while it still matches what the turn left behind. Unrelated
+/// edits, HEAD and the index are preserved; a path edited after the turn makes
+/// the whole revert fail before anything is written.
 pub fn revert_to_checkpoint(
     ctx: &GitContext,
     repo_dir: &Path,
@@ -946,37 +1289,17 @@ pub fn revert_to_checkpoint(
 ) -> Result<(), String> {
     validate_ref_name(pre_ref)?;
     validate_ref_name(post_ref)?;
-    // `--worktree` leaves the user's index untouched; `checkout <ref> -- .`
-    // would stage previously-untracked files.
-    let source = format!("--source={pre_ref}");
-    ctx.run(
-        repo_dir,
-        None,
-        &["restore", source.as_str(), "--worktree", "--", "."],
-    )?;
-    let added = ctx.run(
-        repo_dir,
-        None,
-        &[
-            "-c",
-            "core.quotePath=false",
-            "diff",
-            "--name-only",
-            "-z",
-            "--diff-filter=A",
-            pre_ref,
-            post_ref,
-        ],
-    )?;
-    for path in added.split('\0') {
-        let path = path.trim();
-        if !validate_tracked_path(path) {
-            continue;
-        }
-        match fs::remove_file(repo_dir.join(path)) {
-            Ok(()) => {}
-            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
-            Err(err) => return Err(format!("failed to remove {path}: {err}")),
+    let plan = plan_revert(ctx, repo_dir, pre_ref, post_ref)?;
+    let total = plan.len();
+    for (position, action) in plan.iter().enumerate() {
+        if let Err(err) = apply_revert_action(ctx, repo_dir, pre_ref, action) {
+            // Report how far the revert actually got; callers must not treat
+            // this as success.
+            return Err(if position == 0 {
+                format!("revert failed before any path was changed: {err}")
+            } else {
+                format!("revert failed after {position} of {total} paths: {err}")
+            });
         }
     }
     Ok(())
@@ -1167,7 +1490,7 @@ mod tests {
     fn temp_repo_checkpoint_round_trip() {
         let dir = tempdir().expect("tempdir");
         let repo = dir.path();
-        let ctx = direct_context(dir.path().parent().unwrap_or(dir.path()));
+        let ctx = direct_context(dir.path());
         if ctx.run(repo, None, &["--version"]).is_err() {
             return;
         }
@@ -1207,5 +1530,209 @@ mod tests {
         let paths = vec!["next.txt".to_owned()];
         let sha = auto_commit_changes(&ctx, repo, "mesa: test", &paths).expect("auto commit");
         assert!(sha.expect("commit sha").trim().len() > 7);
+    }
+
+    /// Fresh repository with one committed file, or `None` when git is absent.
+    fn revert_repo() -> Option<(tempfile::TempDir, GitContext)> {
+        let dir = tempdir().expect("tempdir");
+        let ctx = direct_context(dir.path());
+        if ctx.run(dir.path(), None, &["--version"]).is_err() {
+            return None;
+        }
+        let repo = dir.path();
+        ctx.run(repo, None, &["init", "-q"]).expect("git init");
+        ctx.run(repo, None, &["config", "user.email", "t@example.com"])
+            .expect("email");
+        ctx.run(repo, None, &["config", "user.name", "Test"])
+            .expect("name");
+        fs::write(repo.join("keep.txt"), "keep\n").expect("keep");
+        fs::write(repo.join("edit.txt"), "one\n").expect("edit");
+        ctx.run(repo, None, &["add", "-A"]).expect("add");
+        ctx.run(repo, None, &["commit", "-q", "-m", "initial"])
+            .expect("commit");
+        Some((dir, ctx))
+    }
+
+    fn read(repo: &std::path::Path, path: &str) -> Option<String> {
+        fs::read_to_string(repo.join(path)).ok()
+    }
+
+    #[test]
+    fn revert_preserves_unrelated_edits() {
+        let Some((dir, ctx)) = revert_repo() else {
+            return;
+        };
+        let repo = dir.path();
+        fs::write(repo.join("unrelated.txt"), "before\n").unwrap();
+        let pre = capture_tree_snapshot(&ctx, repo, "pre").unwrap();
+        fs::write(repo.join("edit.txt"), "two\n").unwrap();
+        let post = capture_tree_snapshot(&ctx, repo, "post").unwrap();
+        fs::write(repo.join("unrelated.txt"), "after\n").unwrap();
+
+        revert_to_checkpoint(&ctx, repo, &pre, &post).unwrap();
+        assert_eq!(read(repo, "edit.txt").as_deref(), Some("one\n"));
+        assert_eq!(read(repo, "unrelated.txt").as_deref(), Some("after\n"));
+    }
+
+    #[test]
+    fn revert_keeps_modified_additions_and_reports_failure() {
+        let Some((dir, ctx)) = revert_repo() else {
+            return;
+        };
+        let pre = capture_tree_snapshot(&ctx, dir.path(), "pre").unwrap();
+        fs::write(dir.path().join("added.txt"), "turn\n").unwrap();
+        let post = capture_tree_snapshot(&ctx, dir.path(), "post").unwrap();
+        fs::write(dir.path().join("added.txt"), "mine\n").unwrap();
+
+        let err = revert_to_checkpoint(&ctx, dir.path(), &pre, &post).unwrap_err();
+        assert!(err.contains("added.txt"), "{err}");
+        assert_eq!(read(dir.path(), "added.txt").as_deref(), Some("mine\n"));
+    }
+
+    #[test]
+    fn revert_restores_recreated_deletion_only_when_absent() {
+        let Some((dir, ctx)) = revert_repo() else {
+            return;
+        };
+        let repo = dir.path();
+        let pre = capture_tree_snapshot(&ctx, repo, "pre").unwrap();
+        fs::remove_file(repo.join("keep.txt")).unwrap();
+        let post = capture_tree_snapshot(&ctx, repo, "post").unwrap();
+
+        // User recreated the file with their own content: preserve it.
+        fs::write(repo.join("keep.txt"), "mine\n").unwrap();
+        let err = revert_to_checkpoint(&ctx, repo, &pre, &post).unwrap_err();
+        assert!(err.contains("keep.txt"), "{err}");
+        assert_eq!(read(repo, "keep.txt").as_deref(), Some("mine\n"));
+
+        // Still deleted: the revert restores the original content.
+        fs::remove_file(repo.join("keep.txt")).unwrap();
+        revert_to_checkpoint(&ctx, repo, &pre, &post).unwrap();
+        assert_eq!(read(repo, "keep.txt").as_deref(), Some("keep\n"));
+    }
+
+    #[test]
+    fn revert_handles_clean_changes_and_renames() {
+        let Some((dir, ctx)) = revert_repo() else {
+            return;
+        };
+        let repo = dir.path();
+        let pre = capture_tree_snapshot(&ctx, repo, "pre").unwrap();
+        fs::rename(repo.join("edit.txt"), repo.join("moved.txt")).unwrap();
+        fs::write(repo.join("moved.txt"), "one\ntwo\n").unwrap();
+        let post = capture_tree_snapshot(&ctx, repo, "post").unwrap();
+
+        revert_to_checkpoint(&ctx, repo, &pre, &post).unwrap();
+        assert_eq!(read(repo, "edit.txt").as_deref(), Some("one\n"));
+        assert!(!repo.join("moved.txt").exists());
+    }
+
+    #[test]
+    fn revert_preserves_head_and_index() {
+        let Some((dir, ctx)) = revert_repo() else {
+            return;
+        };
+        let repo = dir.path();
+        let pre = capture_tree_snapshot(&ctx, repo, "pre").unwrap();
+        fs::write(repo.join("edit.txt"), "two\n").unwrap();
+        fs::write(repo.join("staged.txt"), "staged\n").unwrap();
+        ctx.run(repo, None, &["add", "staged.txt"]).unwrap();
+        let post = capture_tree_snapshot(&ctx, repo, "post").unwrap();
+        let head_before = ctx.run(repo, None, &["rev-parse", "HEAD"]).unwrap();
+        let index_before = ctx.run(repo, None, &["ls-files", "--stage", "-z"]).unwrap();
+
+        revert_to_checkpoint(&ctx, repo, &pre, &post).unwrap();
+        assert_eq!(
+            ctx.run(repo, None, &["rev-parse", "HEAD"]).unwrap(),
+            head_before
+        );
+        assert_eq!(
+            ctx.run(repo, None, &["ls-files", "--stage", "-z"]).unwrap(),
+            index_before
+        );
+        assert_eq!(read(repo, "edit.txt").as_deref(), Some("one\n"));
+    }
+
+    #[test]
+    fn revert_handles_literal_filenames() {
+        let Some((dir, ctx)) = revert_repo() else {
+            return;
+        };
+        let repo = dir.path();
+        let odd = "sp ace/üñï.txt";
+        fs::create_dir_all(repo.join("sp ace")).unwrap();
+        fs::write(repo.join(odd), "orig\n").unwrap();
+        ctx.run(repo, None, &["add", "-A"]).unwrap();
+        ctx.run(repo, None, &["commit", "-q", "-m", "odd"]).unwrap();
+        let pre = capture_tree_snapshot(&ctx, repo, "pre").unwrap();
+        fs::write(repo.join(odd), "changed\n").unwrap();
+        fs::write(repo.join("sp ace/new file.txt"), "new\n").unwrap();
+        let post = capture_tree_snapshot(&ctx, repo, "post").unwrap();
+
+        revert_to_checkpoint(&ctx, repo, &pre, &post).unwrap();
+        assert_eq!(read(repo, odd).as_deref(), Some("orig\n"));
+        assert!(!repo.join("sp ace/new file.txt").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn revert_rejects_symlinks() {
+        let Some((dir, ctx)) = revert_repo() else {
+            return;
+        };
+        let repo = dir.path();
+        let pre = capture_tree_snapshot(&ctx, repo, "pre").unwrap();
+        std::os::unix::fs::symlink("edit.txt", repo.join("link")).unwrap();
+        let post = capture_tree_snapshot(&ctx, repo, "post").unwrap();
+
+        let err = revert_to_checkpoint(&ctx, repo, &pre, &post).unwrap_err();
+        assert!(err.contains("link"), "{err}");
+        assert!(repo
+            .join("link")
+            .symlink_metadata()
+            .unwrap()
+            .file_type()
+            .is_symlink());
+    }
+
+    #[test]
+    fn revert_aborts_on_concurrent_edit() {
+        let Some((dir, ctx)) = revert_repo() else {
+            return;
+        };
+        let repo = dir.path();
+        fs::write(repo.join("a.txt"), "a0\n").unwrap();
+        fs::write(repo.join("b.txt"), "b0\n").unwrap();
+        ctx.run(repo, None, &["add", "-A"]).unwrap();
+        ctx.run(repo, None, &["commit", "-q", "-m", "more"])
+            .unwrap();
+        let pre = capture_tree_snapshot(&ctx, repo, "pre").unwrap();
+        fs::write(repo.join("a.txt"), "a1\n").unwrap();
+        fs::write(repo.join("b.txt"), "b1\n").unwrap();
+        let post = capture_tree_snapshot(&ctx, repo, "post").unwrap();
+        fs::write(repo.join("b.txt"), "racing\n").unwrap();
+
+        let err = revert_to_checkpoint(&ctx, repo, &pre, &post).unwrap_err();
+        assert!(err.contains("b.txt"), "{err}");
+        assert_eq!(read(repo, "b.txt").as_deref(), Some("racing\n"));
+        // Planning happens before any write, so a.txt is untouched too.
+        assert_eq!(read(repo, "a.txt").as_deref(), Some("a1\n"));
+    }
+
+    #[test]
+    fn revert_is_repeatable() {
+        let Some((dir, ctx)) = revert_repo() else {
+            return;
+        };
+        let repo = dir.path();
+        let pre = capture_tree_snapshot(&ctx, repo, "pre").unwrap();
+        fs::write(repo.join("edit.txt"), "two\n").unwrap();
+        fs::write(repo.join("added.txt"), "new\n").unwrap();
+        let post = capture_tree_snapshot(&ctx, repo, "post").unwrap();
+
+        revert_to_checkpoint(&ctx, repo, &pre, &post).unwrap();
+        revert_to_checkpoint(&ctx, repo, &pre, &post).unwrap();
+        assert_eq!(read(repo, "edit.txt").as_deref(), Some("one\n"));
+        assert!(!repo.join("added.txt").exists());
     }
 }

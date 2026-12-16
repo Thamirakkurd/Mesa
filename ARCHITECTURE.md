@@ -985,6 +985,23 @@ read-only. `mesa-proto::GitOp` also carries `CommitAll`, `CommitPush`, `Tag`
 (annotated tag plus push of that tag) and `Tags` (latest tags and commits
 since the newest one); `session/git_ops.rs` rejects invalid tag names.
 
+**Safe chat Revert** (`git/checkpoint.rs::revert_to_checkpoint`, driven by
+`session/checkpoint_ops.rs`): reverting a turn restores only the paths that
+differ between the turn's pre and post checkpoints, never the whole repository.
+It plans first and writes second: `git diff --raw -z --no-renames pre post` is
+split into per-path entries (a rename becomes a delete plus an add), each path
+is validated (relative, no `..`, no `.git`, no NUL), its mode must be a regular
+file (`120000` symlinks, `160000` submodules and other modes are refused), and
+its current existence, blob id (`git hash-object --path`, so clean filters
+match) and executable bit are compared with the post-checkpoint state. A path
+the user edited after the turn, a read failure or an unsupported entry aborts
+the whole plan before any write. Already-restored paths (already at the pre
+state) are no-ops; added files are deleted only while unchanged. Each mutation
+rechecks the path immediately beforehand, restores via
+`git restore --source=<pre> --worktree -- <path>` (HEAD and the index are never
+touched) and reports partial progress honestly on failure; the chat only marks
+the turn reverted when every path succeeded.
+
 ---
 
 ## 8. Phase 5: Draft UI mode (user-authorized scope change)

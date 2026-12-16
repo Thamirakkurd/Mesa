@@ -223,23 +223,34 @@ impl Session {
             checkpoint::revert_to_checkpoint(&ctx, &repo, &pre, &post)
         })
         .await;
-        if result.is_ok_and(|value| value.is_ok()) {
-            self.conv(ConvCmd::MarkCheckpointReverted {
-                message_id: message_id.to_owned(),
-            });
-            if let Some(row) = self
-                .checkpoints
-                .iter_mut()
-                .find(|row| row.message_id == message_id)
-            {
-                row.reverted = true;
-            }
-            self.emit_notice("git", true, "Turn reverted").await;
-            self.send_app_snapshot().await;
-        } else {
-            self.emit_notice("git", false, "Could not revert this turn")
-                .await;
+        let failure = match result {
+            Ok(Ok(())) => None,
+            Ok(Err(reason)) => Some(reason),
+            Err(err) => Some(format!("revert task failed: {err}")),
+        };
+        if let Some(reason) = failure {
+            // Never claim success: the checkpoint stays un-reverted and the
+            // reason (conflict, unsafe path, I/O failure) is shown verbatim.
+            self.emit_notice(
+                "git",
+                false,
+                &format!("Could not revert this turn: {reason}"),
+            )
+            .await;
+            return;
         }
+        self.conv(ConvCmd::MarkCheckpointReverted {
+            message_id: message_id.to_owned(),
+        });
+        if let Some(row) = self
+            .checkpoints
+            .iter_mut()
+            .find(|row| row.message_id == message_id)
+        {
+            row.reverted = true;
+        }
+        self.emit_notice("git", true, "Turn reverted").await;
+        self.send_app_snapshot().await;
     }
 }
 
