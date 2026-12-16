@@ -38,7 +38,7 @@ pub(super) fn invalid_request(id: Value) -> Value {
 const LAUNCH_SETTLE_MS: u32 = 1_500;
 
 /// One-line before/after verdict for `verify_after: "diff"`.
-fn screen_diff_verdict(before: &[u8], after: &[u8]) -> String {
+pub(super) fn screen_diff_verdict(before: &[u8], after: &[u8]) -> String {
     if before.is_empty() || after.is_empty() || before.len() != after.len() {
         return "screen diff unavailable".to_owned();
     }

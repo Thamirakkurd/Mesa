@@ -608,7 +608,10 @@ text is historical.
   grid=true` overlays device-pixel grid lines with labels; `wait_for_stable`
   polls 32×32 screen thumbnails until two consecutive frames match;
   `launch_app` resolves the launcher activity and starts it with
-  `am start -W` (honouring `display_id`), falling back to `monkey`.
+  `am start -W` (honouring `display_id`), falling back to `monkey`;
+  `verify_after: "diff"` takes the before-capture while the overlay is
+  hidden and the after-capture once the launch settles, so the verdict
+  reflects the launched app rather than the overlay disappearing.
   `ui_snapshot` / `wait_for_ui` keep on-screen
   labelled non-clickable nodes (rendered with a trailing `text` flag; a
   child that only repeats its parent's label is skipped) so WebView and

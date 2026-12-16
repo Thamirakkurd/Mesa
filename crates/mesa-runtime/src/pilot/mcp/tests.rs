@@ -1,6 +1,10 @@
+use std::collections::VecDeque;
+use std::io::Cursor;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use base64::prelude::{Engine, BASE64_STANDARD};
+use image::{DynamicImage, ImageBuffer, ImageFormat, Rgb};
 use serde_json::{json, Value};
 use tempfile::TempDir;
 use tokio_util::sync::CancellationToken;
@@ -9,6 +13,7 @@ use super::{
     builtin_tool_specs, ui_dump_notice, ui_dump_unavailable, ui_dump_unavailable_notice,
     PilotServer,
 };
+use super::server::screen_diff_verdict;
 use crate::pilot::rish::{RishFuture, RishOutput, RishRunner, DEFAULT_APP_ID};
 use crate::pilot::PilotService;
 
@@ -19,9 +24,6 @@ struct MockRunner {
 }
 
 impl MockRunner {
-    fn calls(&self) -> Vec<String> {
-        self.calls.lock().expect("calls").clone()
-    }
 
     fn stdin_calls(&self) -> Vec<(String, Vec<u8>, Duration)> {
         self.stdin_calls.lock().expect("stdin calls").clone()
@@ -31,7 +33,6 @@ impl MockRunner {
 impl RishRunner for MockRunner {
     fn run_shell<'a>(&'a self, cmd: &'a str, _cancel: &'a CancellationToken) -> RishFuture<'a> {
         Box::pin(async move {
-            self.calls.lock().expect("calls").push(cmd.to_owned());
             let stdout: Vec<u8> = if cmd == "pm list packages" {
                 b"package:com.thamir.mesa\npackage:com.thamir.mesa.dev\n".to_vec()
             } else if cmd.contains("uiautomator dump") {
@@ -508,7 +509,6 @@ struct DumpTimeoutRunner {
 impl RishRunner for DumpTimeoutRunner {
     fn run_shell<'a>(&'a self, cmd: &'a str, _cancel: &'a CancellationToken) -> RishFuture<'a> {
         Box::pin(async move {
-            self.calls.lock().expect("calls").push(cmd.to_owned());
             if cmd.contains("uiautomator dump") {
                 if self.fail_output {
                     return Ok(RishOutput {
@@ -1015,7 +1015,6 @@ impl FailingRunner {
 impl RishRunner for FailingRunner {
     fn run_shell<'a>(&'a self, cmd: &'a str, _cancel: &'a CancellationToken) -> RishFuture<'a> {
         Box::pin(async move {
-            self.calls.lock().expect("calls").push(cmd.to_owned());
             let failed = cmd.contains(self.fail_on);
             Ok(RishOutput {
                 code: if failed { 3 } else { 0 },
@@ -1231,4 +1230,121 @@ async fn after_verify_options_are_advertised_on_launch_app_and_draw_path() {
         .as_str()
         .unwrap_or_default();
     assert!(description.contains("circle"), "{description}");
+}
+
+/// Runner whose `screencap` returns a different solid-colour PNG on every
+/// call, so a before/after thumbnail pair can be made to differ.
+struct SolidScreenRunner {
+    /// Colours handed out in order; the last one repeats.
+    shades: Mutex<VecDeque<u8>>,
+}
+
+impl SolidScreenRunner {
+    fn new(shades: impl IntoIterator<Item = u8>) -> Arc<Self> {
+        Arc::new(Self {
+            shades: Mutex::new(shades.into_iter().collect()),
+        })
+    }
+
+}
+
+impl RishRunner for SolidScreenRunner {
+    fn run_shell<'a>(&'a self, cmd: &'a str, _cancel: &'a CancellationToken) -> RishFuture<'a> {
+        Box::pin(async move {
+            let stdout: Vec<u8> = if cmd.contains("screencap") {
+                let mut shades = self.shades.lock().expect("shades");
+                let shade = if shades.len() > 1 {
+                    shades.pop_front().expect("a shade")
+                } else {
+                    shades[0]
+                };
+                let image = ImageBuffer::from_pixel(64, 64, Rgb([shade, shade, shade]));
+                let mut png = Vec::new();
+                DynamicImage::ImageRgb8(image)
+                    .write_to(&mut Cursor::new(&mut png), ImageFormat::Png)
+                    .expect("encode PNG");
+                format!("{}\n", BASE64_STANDARD.encode(&png)).into_bytes()
+            } else if cmd.contains("uiautomator dump") {
+                b"<hierarchy><node text=\"Go\" class=\"android.widget.Button\" \
+                  clickable=\"true\" enabled=\"true\" bounds=\"[10,20][110,60]\"/></hierarchy>"
+                    .to_vec()
+            } else if cmd == "id" {
+                b"uid=2000(shell)".to_vec()
+            } else {
+                b"ok".to_vec()
+            };
+            Ok(RishOutput {
+                code: 0,
+                stdout,
+                stderr: String::new(),
+            })
+        })
+    }
+}
+
+#[tokio::test]
+async fn launch_app_verify_after_diff_reports_a_percentage_of_screen_change() {
+    // The launch changes the screen from dark grey to near white, so the
+    // verdict must report a large change instead of "0%".
+    let runner = SolidScreenRunner::new([40u8, 240u8]);
+    let dir = tempfile::tempdir().expect("tempdir");
+    let service = Arc::new(PilotService::with_runner(
+        dir.path(),
+        DEFAULT_APP_ID,
+        runner.clone(),
+    ));
+    let server = PilotServer::new(Arc::clone(&service));
+
+    let launched = call_tool(
+        &server,
+        "launch_app",
+        json!({"package": "com.example.app", "verify_after": "diff", "settle_ms": 0}),
+    )
+    .await;
+    assert_eq!(launched["result"]["isError"], false, "{launched}");
+    let text = result_text(&launched);
+    assert!(
+        text.contains("screen changed ("),
+        "a dark->white launch must report a screen change with a measured difference: {text}"
+    );
+    assert!(
+        !text.contains("changed 0%"),
+        "verify_after=diff must not report 0% for a visible change: {text}"
+    );
+}
+
+#[tokio::test]
+async fn launch_app_verify_after_diff_reports_zero_when_the_screen_is_static() {
+    // Same shade before and after: the verdict must say the screen did not
+    // change instead of inventing a percentage.
+    let runner = SolidScreenRunner::new([128u8]);
+    let dir = tempfile::tempdir().expect("tempdir");
+    let service = Arc::new(PilotService::with_runner(
+        dir.path(),
+        DEFAULT_APP_ID,
+        runner.clone(),
+    ));
+    let server = PilotServer::new(Arc::clone(&service));
+
+    let launched = call_tool(
+        &server,
+        "launch_app",
+        json!({"package": "com.example.app", "verify_after": "diff", "settle_ms": 0}),
+    )
+    .await;
+    assert_eq!(launched["result"]["isError"], false, "{launched}");
+    let text = result_text(&launched);
+    assert!(
+        text.contains("screen changed 0%"),
+        "an unchanged screen must report 0%: {text}"
+    );
+}
+
+#[test]
+fn screen_diff_verdict_handles_empty_and_mismatched_thumbnails() {
+    assert_eq!(screen_diff_verdict(&[], &[]), "screen diff unavailable");
+    assert_eq!(
+        screen_diff_verdict(&[1, 2, 3], &[1, 2]),
+        "screen diff unavailable"
+    );
 }
