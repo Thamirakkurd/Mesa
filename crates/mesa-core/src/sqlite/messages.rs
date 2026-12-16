@@ -281,7 +281,7 @@ impl SqliteStore {
         limit: usize,
     ) -> Result<ReplayPage, StoreError> {
         let mut stmt = self.conn.prepare(SELECT_LATEST_MESSAGES)?;
-        let rows = stmt
+        let mut rows = stmt
             .query_map(
                 params![session_id, limit.saturating_add(1) as i64],
                 message_row,
