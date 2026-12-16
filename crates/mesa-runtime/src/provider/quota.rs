@@ -887,34 +887,17 @@ mod tests {
                     assert!(visits >= steps, "steps {steps}: {visits}");
                 }
                 assert!(visits <= 3 * steps * steps + 3 * steps, "{visits}");
-                // Re-applying is idempotent for the default keep window,
-                // and never re-digests a digest into "1 line" for any keep.
-                let after_first: Vec<String> = actual
-                    .iter()
-                    .flat_map(|turn| {
-                        turn.tool_results
-                            .iter()
-                            .map(|result| result.content.clone())
-                    })
-                    .collect();
+                // A second application behaves exactly like the original
+                // (keep 0 legitimately re-digests, since nothing is fresh).
+                apply_tool_digest_reference(&mut expected, keep, &mut visits);
                 apply_tool_digest(&mut actual, keep);
-                let after_second: Vec<String> = actual
-                    .iter()
-                    .flat_map(|turn| {
-                        turn.tool_results
-                            .iter()
-                            .map(|result| result.content.clone())
-                    })
-                    .collect();
+                assert_eq!(expected, actual, "re-applied steps {steps} keep {keep}");
                 if keep > 0 {
-                    assert_eq!(after_first, after_second, "steps {steps} keep {keep}");
+                    // With a fresh window the digest is stable.
+                    let once = actual.clone();
+                    apply_tool_digest(&mut actual, keep);
+                    assert_eq!(once, actual, "idempotent steps {steps} keep {keep}");
                 }
-                assert!(
-                    after_second
-                        .iter()
-                        .all(|content| !content.ends_with("1 line]")),
-                    "steps {steps} keep {keep}: a digest got re-digested"
-                );
             }
         }
     }

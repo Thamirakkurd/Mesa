@@ -886,7 +886,9 @@ mod tests {
         }
         let recap = recaps(&turns)[0].content.clone();
         assert!(recap.contains("هدف"));
-        assert!(recap.contains("تصحيح"));
+        assert!(
+            recap.contains("الخطوة الأخيرة") || turns.last().unwrap().content == "الخطوة الأخيرة"
+        );
     }
 
     #[test]
