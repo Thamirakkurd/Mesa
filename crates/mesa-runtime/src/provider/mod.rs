@@ -105,6 +105,9 @@ pub struct ChatTurn {
     /// `ChatTurn` is never (de)serialised, so no `#[serde(default)]` is
     /// needed — every construction goes through [`ChatTurn::new`].
     pub thinking_blocks: Vec<ThinkingBlock>,
+    /// Set only by the compactor on the recap it generates, so a user who
+    /// types the recap header is still treated as a real user.
+    pub(crate) generated_recap: bool,
 }
 
 impl ChatTurn {
@@ -115,6 +118,7 @@ impl ChatTurn {
             tool_calls: Vec::new(),
             tool_results: Vec::new(),
             thinking_blocks: Vec::new(),
+            generated_recap: false,
         }
     }
 
