@@ -24,6 +24,10 @@ struct MockRunner {
 }
 
 impl MockRunner {
+    fn calls(&self) -> Vec<String> {
+        self.calls.lock().expect("calls").clone()
+    }
+
     fn stdin_calls(&self) -> Vec<(String, Vec<u8>, Duration)> {
         self.stdin_calls.lock().expect("stdin calls").clone()
     }
