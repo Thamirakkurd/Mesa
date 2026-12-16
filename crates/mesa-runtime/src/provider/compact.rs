@@ -886,7 +886,7 @@ mod tests {
         }
         let recap = recaps(&turns)[0].content.clone();
         assert!(recap.contains("هدف"));
-        assert!(recap.contains('…'));
+        assert!(recap.contains("تصحيح"));
     }
 
     #[test]

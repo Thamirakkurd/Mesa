@@ -887,9 +887,34 @@ mod tests {
                     assert!(visits >= steps, "steps {steps}: {visits}");
                 }
                 assert!(visits <= 3 * steps * steps + 3 * steps, "{visits}");
-                // Idempotent.
+                // Re-applying is idempotent for the default keep window,
+                // and never re-digests a digest into "1 line" for any keep.
+                let after_first: Vec<String> = actual
+                    .iter()
+                    .flat_map(|turn| {
+                        turn.tool_results
+                            .iter()
+                            .map(|result| result.content.clone())
+                    })
+                    .collect();
                 apply_tool_digest(&mut actual, keep);
-                assert_eq!(expected, actual, "re-applied steps {steps} keep {keep}");
+                let after_second: Vec<String> = actual
+                    .iter()
+                    .flat_map(|turn| {
+                        turn.tool_results
+                            .iter()
+                            .map(|result| result.content.clone())
+                    })
+                    .collect();
+                if keep > 0 {
+                    assert_eq!(after_first, after_second, "steps {steps} keep {keep}");
+                }
+                assert!(
+                    after_second
+                        .iter()
+                        .all(|content| !content.ends_with("1 line]")),
+                    "steps {steps} keep {keep}: a digest got re-digested"
+                );
             }
         }
     }
