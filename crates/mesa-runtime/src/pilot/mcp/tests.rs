@@ -1288,9 +1288,9 @@ impl RishRunner for SolidScreenRunner {
 }
 
 #[tokio::test]
-async fn launch_app_verify_after_diff_reports_a_percentage_of_screen_change() {
-    // The launch changes the screen from dark grey to near white, so the
-    // verdict must report a large change instead of "0%".
+async fn launch_app_verify_after_diff_reports_the_mean_difference() {
+    // The launch changes the screen from dark grey (40) to near white (240), so
+    // the verdict must report a mean difference of 200 out of 255.
     let runner = SolidScreenRunner::new([40u8, 240u8]);
     let dir = tempfile::tempdir().expect("tempdir");
     let service = Arc::new(PilotService::with_runner(
@@ -1309,19 +1309,19 @@ async fn launch_app_verify_after_diff_reports_a_percentage_of_screen_change() {
     assert_eq!(launched["result"]["isError"], false, "{launched}");
     let text = result_text(&launched);
     assert!(
-        text.contains("screen changed ("),
-        "a dark->white launch must report a screen change with a measured difference: {text}"
+        text.contains("200 out of 255"),
+        "a 40->240 launch must report a mean difference of 200 out of 255: {text}"
     );
     assert!(
-        !text.contains("changed 0%"),
-        "verify_after=diff must not report 0% for a visible change: {text}"
+        !text.contains('%') && !text.contains("unchanged"),
+        "the verdict reports a mean difference, not a percentage or equality: {text}"
     );
 }
 
 #[tokio::test]
-async fn launch_app_verify_after_diff_reports_zero_when_the_screen_is_static() {
-    // Same shade before and after: the verdict must say the screen did not
-    // change instead of inventing a percentage.
+async fn launch_app_verify_after_diff_reports_identical_thumbnails() {
+    // Same shade before and after: the verdict must say the sampled thumbnails
+    // match instead of inventing a difference.
     let runner = SolidScreenRunner::new([128u8]);
     let dir = tempfile::tempdir().expect("tempdir");
     let service = Arc::new(PilotService::with_runner(
@@ -1340,8 +1340,12 @@ async fn launch_app_verify_after_diff_reports_zero_when_the_screen_is_static() {
     assert_eq!(launched["result"]["isError"], false, "{launched}");
     let text = result_text(&launched);
     assert!(
-        text.contains("screen changed 0%"),
-        "an unchanged screen must report 0%: {text}"
+        text.contains("sampled thumbnails match"),
+        "an unchanged screen must report matching thumbnails: {text}"
+    );
+    assert!(
+        !text.contains('%'),
+        "matching thumbnails must not be dressed up as a percentage: {text}"
     );
 }
 
@@ -1351,5 +1355,65 @@ fn screen_diff_verdict_handles_empty_and_mismatched_thumbnails() {
     assert_eq!(
         screen_diff_verdict(&[1, 2, 3], &[1, 2]),
         "screen diff unavailable"
+    );
+}
+
+#[test]
+fn screen_diff_verdict_reports_a_single_byte_difference_as_positive() {
+    // 1024 zero bytes vs the same samples with one byte set to 1: the mean is
+    // 1/1024 (~0.001), a positive result that must not read as equality.
+    let before = [0u8; 1024];
+    let mut after = [0u8; 1024];
+    after[512] = 1;
+    let verdict = screen_diff_verdict(&before, &after);
+    assert!(
+        verdict.contains("less than 0.01 out of 255"),
+        "a 1/1024 mean must report a positive sub-0.01 difference: {verdict}"
+    );
+    assert!(
+        !verdict.contains('%'),
+        "the verdict reports a mean difference out of 255, not a percentage: {verdict}"
+    );
+    assert!(
+        !verdict.contains("unchanged") && !verdict.contains("no effect"),
+        "a one-byte difference must not be reported as equality: {verdict}"
+    );
+}
+
+#[test]
+fn input_tool_specs_describe_the_diff_verdict_and_settle_defaults() {
+    let specs = builtin_tool_specs();
+    let launch = specs
+        .iter()
+        .find(|spec| spec.name == "launch_app")
+        .expect("launch_app spec");
+    let properties = &launch.input_schema["properties"];
+
+    let verify = properties["verify_after"]["description"]
+        .as_str()
+        .expect("verify_after description");
+    assert!(verify.contains("mean difference"), "{verify}");
+    assert!(verify.contains("out of 255"), "{verify}");
+    assert!(verify.contains("text"), "{verify}");
+    assert!(verify.contains("screenshot_after"), "{verify}");
+
+    let settle = properties["settle_ms"]["description"]
+        .as_str()
+        .expect("settle_ms description");
+    assert!(settle.contains("default 800"), "{settle}");
+    assert!(settle.contains("1500"), "{settle}");
+
+    let stable = specs
+        .iter()
+        .find(|spec| spec.name == "wait_for_stable")
+        .expect("wait_for_stable spec");
+    assert!(
+        stable.description.contains("interval_ms") && stable.description.contains("timeout_sec"),
+        "wait_for_stable documents its own timing knobs: {}",
+        stable.description
+    );
+    assert!(
+        settle.contains("0 extra"),
+        "stability waits add no extra settle delay: {settle}"
     );
 }

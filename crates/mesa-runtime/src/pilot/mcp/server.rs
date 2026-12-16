@@ -37,16 +37,25 @@ pub(super) fn invalid_request(id: Value) -> Value {
 /// launch needs a moment to draw its first frame.
 const LAUNCH_SETTLE_MS: u32 = 1_500;
 
-/// One-line before/after verdict for `verify_after: "diff"`.
+/// One-line before/after verdict for `verify_after: "diff"`, measured on the
+/// 32x32 grayscale samples with [`burst::mean_abs_diff`]. Equality is checked
+/// before rounding so a one-byte difference still reads as positive, and the
+/// burst dedup threshold is deliberately not applied: this is a report, not a
+/// keep/drop decision.
 pub(super) fn screen_diff_verdict(before: &[u8], after: &[u8]) -> String {
     if before.is_empty() || after.is_empty() || before.len() != after.len() {
         return "screen diff unavailable".to_owned();
     }
+    if before == after {
+        return "screen unchanged: the sampled thumbnails match".to_owned();
+    }
     let mean = burst::mean_abs_diff(before, after);
-    if mean < burst::DEFAULT_DEDUP_THRESHOLD {
-        "screen changed 0% (nothing visibly changed; the action had no effect)".to_owned()
+    if mean < 0.01 {
+        format!("screen changed (less than 0.01 out of 255 mean difference: {mean:.4})")
     } else {
-        format!("screen changed ({mean:.1} of 255 average pixel difference)")
+        let rounded = format!("{mean:.1}");
+        let rounded = rounded.strip_suffix(".0").unwrap_or(&rounded);
+        format!("screen changed ({rounded} out of 255 mean difference)")
     }
 }
 

@@ -611,7 +611,11 @@ text is historical.
   `am start -W` (honouring `display_id`), falling back to `monkey`;
   `verify_after: "diff"` takes the before-capture while the overlay is
   hidden and the after-capture once the launch settles, so the verdict
-  reflects the launched app rather than the overlay disappearing.
+  reflects the launched app rather than the overlay disappearing; the
+  verdict is the mean difference of the 32×32 grayscale samples out of
+  255 (identical samples say the thumbnails match, a one-byte difference
+  still reads as positive), reported as text and combinable with
+  `screenshot_after`.
   `ui_snapshot` / `wait_for_ui` keep on-screen
   labelled non-clickable nodes (rendered with a trailing `text` flag; a
   child that only repeats its parent's label is skipped) so WebView and
@@ -619,7 +623,9 @@ text is historical.
   of a single `WebView` line. `screenshot` reports the device screen size
   and image→tap scale and remembers it, so `tap` / `long_press` / `swipe`
   accept `from_screenshot=true` image coordinates; every input tool takes
-  an optional `screenshot_after` (+ `settle_ms`, default 800) act+verify
+  an optional `screenshot_after` (+ `settle_ms`, default 1500 for
+  `launch_app`, 800 for input tools and no extra delay for stability
+  waits) act+verify
   capture. `ci_trigger_or_watch` filters runs by commit (`sha`, defaulting
   to the active project's `HEAD` when no ref/run is given) and waits up to
   3 minutes for that run to appear instead of reporting an older run; the

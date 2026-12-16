@@ -251,8 +251,10 @@ fn with_screenshot_after(mut properties: Value) -> Value {
     properties["verify_after"] = json!({
         "type": "string",
         "enum": ["diff"],
-        "description": "\"diff\": compare a small before/after capture and report the \
-                        percentage the screen changed as text (no image attached).",
+        "description": "\"diff\": compare the 32x32 grayscale samples of a before/after \
+                        capture and report the mean difference out of 255 as text \
+                        (no image attached). Combine it with screenshot_after to get \
+                        both the verdict and an image.",
     });
     properties["max_width"] = json!({
         "type": "integer",
@@ -274,7 +276,9 @@ fn with_screenshot_after(mut properties: Value) -> Value {
         "type": "integer",
         "minimum": 0,
         "maximum": MAX_SETTLE_MS,
-        "description": "Delay before screenshot_after captures (default 800).",
+        "description": "Delay before screenshot_after captures and before the \
+                        verify_after comparison (default 1500 ms for launch_app, \
+                        800 ms for input tools, 0 extra ms for stability waits).",
     });
     properties
 }
