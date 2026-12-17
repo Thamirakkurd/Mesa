@@ -280,7 +280,10 @@ impl Session {
             } => {
                 // Preview progress is delivered only while its job is current.
                 // Toolchain setup and probe progress carries no job.
-                if job.as_ref().is_some_and(|job| !self.ui_draft.job_is_live(job)) {
+                if job
+                    .as_ref()
+                    .is_some_and(|job| !self.ui_draft.job_is_live(job))
+                {
                     return;
                 }
                 self.emit_draft_progress(&project_id, stage, pct, &line)
