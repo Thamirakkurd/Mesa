@@ -20,8 +20,8 @@ use tokio_util::sync::CancellationToken;
 
 use super::{AuxEvent, Session};
 use crate::pilot::live::{
-    admit_live_run, owner_tag, run_live_preview, LiveHostSink, LivePlan, LiveSignal, HOST_PILL_HIDE,
-    PILL_HINT,
+    admit_live_run, owner_tag, run_live_preview, LiveHostSink, LivePlan, LiveSignal,
+    HOST_PILL_HIDE, PILL_HINT,
 };
 use crate::pilot::stage_server::new_stage_token;
 use crate::pilot::PilotService;
@@ -132,7 +132,8 @@ impl Drop for LiveReporter {
     fn drop(&mut self) {
         // Releasing the owner is idempotent and generation-checked, so it is
         // safe on every exit, including a panicking task.
-        self.pilot.release_owner(&owner_tag(&self.run_id), self.generation_id);
+        self.pilot
+            .release_owner(&owner_tag(&self.run_id), self.generation_id);
         if self.sent {
             return;
         }
@@ -855,6 +856,9 @@ mod tests {
         session
             .on_pilot_live_finished(RUN_A.to_owned(), PilotLiveOutcome::Stopped)
             .await;
-        assert_eq!(session.pilot.keepalive_count, 0, "a repeat never underflows");
+        assert_eq!(
+            session.pilot.keepalive_count, 0,
+            "a repeat never underflows"
+        );
     }
 }

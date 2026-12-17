@@ -2729,8 +2729,8 @@ and the one screen read; Kotlin only draws the pill and the outline and forwards
    disables Point here after its press; a repeated press is ignored in Rust too.
 7. **One read.** The fingerprint is the foreground package (from the `mResumedActivity` or
    `topResumedActivity` lines: exactly one package, otherwise refused), the effective size
-   (`wm size`, where an override wins), and the `SurfaceOrientation` of the first input viewport
-   (`dumpsys input`, or `unknown`). `user_rotation` is not read. The run takes one fingerprint,
+   (`wm size`, where an override wins), and the default display's `mCurrentOrientation`
+   (`dumpsys display`, or `unknown`). `user_rotation` is not read. The run takes one fingerprint,
    one `timeout 6 uiautomator dump`, then a second fingerprint. A difference in any field ends the
    run as `ContextChanged`.
 8. **Parsing and candidates** (`parse_live_tree`, `live_candidates`). Oversized input, a missing
@@ -2807,7 +2807,7 @@ other run, so a late acknowledgement cannot draw or clear the current run.
   after Point, stale and repeated presses, a late result from another run, a stale or edited voice
   result, chat voice overlap, a hand-edited label, and the keep-alive slot released once).
 - **Android-only checks not done** (no device here): the on-device recognizer on API 31–33 and its
-  language-data errors; `dumpsys input` reporting `SurfaceOrientation` in this format on real
+  language-data errors; `dumpsys display` reporting `mCurrentOrientation` in this format on real
   devices (a missing line falls back to `unknown`, which is then compared by size only); the
   first-draw acknowledgement timing; the pill at narrow widths and in landscape with insets and RTL;
   Pill Off, lock and rotation on device; press-to-first-draw timing.

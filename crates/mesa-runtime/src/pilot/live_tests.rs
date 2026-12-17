@@ -13,10 +13,10 @@ use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
-use super::live::{decode_entities, dump_command, dump_path, excluded_package};
 use super::live::{
     admit_live_run, live_candidates, parse_fingerprint, parse_live_tree, run_live_preview,
 };
+use super::live::{decode_entities, dump_command, dump_path, excluded_package};
 use super::live::{LiveHostSink, LivePlan, LiveSignal, LiveTreeError};
 use super::live::{HOST_OUTLINE, HOST_PILL_HIDE, HOST_PILL_SHOW, MAX_DUMP_NODES, POINT_WAIT_LIMIT};
 use super::rish::{RishFuture, RishOutput, RishRunner, DEFAULT_APP_ID};
@@ -26,17 +26,17 @@ const RUN: &str = "0123456789abcdef0123456789abcdef";
 const SHOP_HOME: &str = concat!(
     "mResumedActivity: ActivityRecord{1a u0 com.example.shop/.MainActivity t9}\n",
     "__mesa_size__\nPhysical size: 1080x2400\n",
-    "__mesa_rotation__\nSurfaceOrientation: 0\n",
+    "__mesa_rotation__\nmCurrentOrientation=0\n",
 );
 const OTHER_APP: &str = concat!(
     "mResumedActivity: ActivityRecord{2b u0 com.example.news/.Home t4}\n",
     "__mesa_size__\nPhysical size: 1080x2400\n",
-    "__mesa_rotation__\nSurfaceOrientation: 0\n",
+    "__mesa_rotation__\nmCurrentOrientation=0\n",
 );
 const MESA_FRONT: &str = concat!(
     "mResumedActivity: ActivityRecord{3c u0 com.thamir.mesa/.MainActivity t1}\n",
     "__mesa_size__\nPhysical size: 1080x2400\n",
-    "__mesa_rotation__\nSurfaceOrientation: 0\n",
+    "__mesa_rotation__\nmCurrentOrientation=0\n",
 );
 
 /// A fake `rish` device. Fingerprints are consumed in order and the last one
@@ -513,8 +513,10 @@ fn quotes_inside_attributes_do_not_end_a_tag() {
 
 #[test]
 fn oversized_or_structureless_dumps_are_refused() {
-    let empty = parse_live_tree("<hierarchy></hierarchy>");
-    assert_eq!(empty.map(|tree| tree.nodes.len()), Ok(0));
+    assert_eq!(
+        parse_live_tree("<hierarchy></hierarchy>"),
+        Err(LiveTreeError::Empty)
+    );
     assert_eq!(parse_live_tree("nothing"), Err(LiveTreeError::NoHierarchy));
     assert_eq!(
         parse_live_tree("<hierarchy><node index=\"0\" "),
@@ -551,7 +553,7 @@ fn fingerprints_parse_the_foreground_display_and_rotation() {
         (0, 0, 900, 1600),
         "the override is effective"
     );
-    assert_eq!(parsed.rotation, "unknown", "no SurfaceOrientation line");
+    assert_eq!(parsed.rotation, "unknown", "no mCurrentOrientation line");
     assert!(parse_fingerprint("no activity here").is_none());
 }
 
@@ -575,13 +577,16 @@ fn candidates_exclude_system_and_mesa_packages() {
 #[test]
 fn the_top_resumed_form_is_read_and_two_packages_are_ambiguous() {
     let top = "topResumedActivity=ActivityRecord{9f2c u0 com.example.shop/.Main t9}\n\
-        __mesa_size__\nPhysical size: 1080x2400\n__mesa_rotation__\nSurfaceOrientation: 1\n";
+        __mesa_size__\nPhysical size: 1080x2400\n__mesa_rotation__\nmCurrentOrientation=1\n";
     let parsed = parse_fingerprint(top).expect("parses");
     assert_eq!(parsed.package, "com.example.shop");
     assert_eq!(parsed.rotation, "1");
     let two = "mResumedActivity: x u0 a.b/.C t1\nmResumedActivity: y u0 c.d/.E t2\n\
         __mesa_size__\nPhysical size: 1080x2400\n__mesa_rotation__\n";
-    assert!(parse_fingerprint(two).is_none(), "ambiguous focus is refused");
+    assert!(
+        parse_fingerprint(two).is_none(),
+        "ambiguous focus is refused"
+    );
     let missing_sections = "mResumedActivity: x u0 a.b/.C t1\n__mesa_size__\n";
     assert!(parse_fingerprint(missing_sections).is_none());
 }
@@ -604,7 +609,11 @@ async fn a_missing_draw_acknowledgement_is_unavailable_not_found() {
         run.handle.await.expect("join"),
         PilotLiveOutcome::Blocked(mesa_proto::PilotLiveBlock::OutlineUnavailable)
     );
-    assert_eq!(host_calls(&run.host, HOST_PILL_HIDE).len(), 1, "overlay removed");
+    assert_eq!(
+        host_calls(&run.host, HOST_PILL_HIDE).len(),
+        1,
+        "overlay removed"
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -637,9 +646,19 @@ async fn a_password_subtree_and_a_hidden_control_are_never_targets() {
         enabled=\"true\" password=\"true\" bounds=\"[0,0][9,9]\"><node index=\"0\" \
         text=\"Search\" package=\"com.example.shop\" clickable=\"true\" enabled=\"true\" \
         password=\"false\" bounds=\"[0,0][9,9]\" /></node>";
-    assert_no_outline("Search", screen(&[password.to_owned()]), PilotLiveOutcome::NoMatch).await;
+    assert_no_outline(
+        "Search",
+        screen(&[password.to_owned()]),
+        PilotLiveOutcome::NoMatch,
+    )
+    .await;
     let hidden = "<node index=\"0\" text=\"Search\" package=\"com.example.shop\" \
         clickable=\"true\" enabled=\"true\" password=\"false\" visible-to-user=\"false\" \
         bounds=\"[100,200][400,300]\" />";
-    assert_no_outline("Search", screen(&[hidden.to_owned()]), PilotLiveOutcome::NoMatch).await;
+    assert_no_outline(
+        "Search",
+        screen(&[hidden.to_owned()]),
+        PilotLiveOutcome::NoMatch,
+    )
+    .await;
 }

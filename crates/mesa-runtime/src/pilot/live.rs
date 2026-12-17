@@ -142,7 +142,7 @@ const FINGERPRINT_ROTATION_MARK: &str = "__mesa_rotation__";
 pub const FINGERPRINT_COMMAND: &str = concat!(
     "dumpsys activity activities | grep -E \"mResumedActivity|topResumedActivity\" | head -n 8; ",
     "echo __mesa_size__; wm size; ",
-    "echo __mesa_rotation__; dumpsys input | grep SurfaceOrientation | head -n 1",
+    "echo __mesa_rotation__; dumpsys display | grep mCurrentOrientation | head -n 1",
 );
 
 /// Per-run dump file. The run id is validated hex before it reaches here.
@@ -488,14 +488,18 @@ fn parse_screen_size(text: &str) -> Option<Rect> {
     (width > 0 && height > 0).then_some((0, 0, width, height))
 }
 
-/// The `SurfaceOrientation` value (`0`..`3`) of the first viewport, or
+/// The `mCurrentOrientation` value (`0`..`3`) of the default display, or
 /// `unknown` when the line is missing. An unknown rotation still takes part in
 /// the before/after comparison, so a change is caught by the size check.
 fn parse_rotation(text: &str) -> String {
     text.lines()
-        .find_map(|line| line.split_once("SurfaceOrientation:").map(|(_, rest)| rest.trim()))
-        .filter(|value| value.len() == 1 && value.bytes().all(|b| b.is_ascii_digit()))
-        .map_or_else(|| "unknown".to_owned(), str::to_owned)
+        .find_map(|line| {
+            line.split_once("mCurrentOrientation=")
+                .map(|(_, rest)| rest.trim())
+        })
+        .and_then(|rest| rest.chars().next())
+        .filter(char::is_ascii_digit)
+        .map_or_else(|| "unknown".to_owned(), |digit| digit.to_string())
 }
 
 /// Parse [`FINGERPRINT_COMMAND`] output: resumed-activity lines, then the size

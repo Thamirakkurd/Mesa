@@ -320,16 +320,19 @@ mod tests {
         }
     }
 
-        #[test]
+    #[test]
     fn an_edited_label_is_literal_and_only_collapses_whitespace() {
         assert_eq!(validate_live_label("Find Me").as_deref(), Ok("Find Me"));
-        assert_eq!(validate_live_label("  tap   Save ").as_deref(), Ok("tap Save"));
+        assert_eq!(
+            validate_live_label("  tap   Save ").as_deref(),
+            Ok("tap Save")
+        );
         assert_eq!(validate_live_label("   "), Err(LiveTargetError::Empty));
         let over = "x".repeat(MAX_LIVE_TARGET_CHARS + 1);
         assert_eq!(validate_live_label(&over), Err(LiveTargetError::TooLong));
     }
 
-#[test]
+    #[test]
     fn find_and_tap_prefixes_are_interpreted_and_nothing_else_is() {
         assert_eq!(interpret_live_target("Search").as_deref(), Ok("Search"));
         assert_eq!(
