@@ -4,7 +4,9 @@
 //! accumulates deltas, flushes them on the shared ~33 ms tick and writes the
 //! terminal row to SQLite through the FIFO writer thread.
 
-use mesa_core::{new_id, now_ms, Billing, MessageFinal, ReplayIteration, ReplayMessage, UsageEvent};
+use mesa_core::{
+    new_id, now_ms, Billing, MessageFinal, ReplayIteration, ReplayMessage, UsageEvent,
+};
 use mesa_proto::{
     is_chat_provider, is_harness_provider, ChatMessage, DaemonBody, HarnessId, MessageRole,
     MessageStatus, MessageUsage, SessionSummary, StreamDelta, StreamFinished, TableSeatDelta,

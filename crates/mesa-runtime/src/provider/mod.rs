@@ -399,7 +399,7 @@ pub fn normalize_turns(turns: Vec<ChatTurn>) -> Vec<ChatTurn> {
         .iter()
         .position(|turn| {
             turn.role != MessageRole::Assistant
-                && !(turn.role == MessageRole::User && !turn.tool_results.is_empty())
+                && (turn.role != MessageRole::User || turn.tool_results.is_empty())
         })
         .unwrap_or(merged.len());
     merged.drain(..first_real);

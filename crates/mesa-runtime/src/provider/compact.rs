@@ -760,7 +760,9 @@ fn build_recap(candidates: &[Candidate], older_rows: usize, detail: usize) -> Op
     if let Some(goal) = goal {
         out.push_str(&format!("- original goal: {goal}\n"));
     }
-    let older_total = older_rows + carried_older;
+    // Both counts describe the messages outside the window, and a caller
+    // passes the same `older_rows` on every round, so take the larger.
+    let older_total = older_rows.max(carried_older);
     if older_total > 0 {
         out.push_str(&format!(
             "- {older_total} older message(s) not shown: omitted, see the chat transcript\n"
