@@ -386,8 +386,7 @@ async fn a_panicking_walk_is_an_incomplete_walk_not_an_empty_tree() {
 async fn closing_the_event_receiver_stops_an_idle_watcher() {
     let root = TempDir::new().expect("tempdir");
     put(root.path(), "src/App.kt", "v1", 100);
-    let (counts, _watch, rx) =
-        started_with_baseline(root.path(), UiFramework::KotlinCompose).await;
+    let (counts, _watch, rx) = started_with_baseline(root.path(), UiFramework::KotlinCompose).await;
 
     drop(rx);
     let before = counts.started.load(Ordering::SeqCst);

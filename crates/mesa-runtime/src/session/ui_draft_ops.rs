@@ -246,7 +246,8 @@ impl Session {
                 instance,
                 action,
             } => {
-                self.on_draft_watch_event(&project_id, instance, action).await;
+                self.on_draft_watch_event(&project_id, instance, action)
+                    .await;
             }
             AuxEvent::UiDraftToolchainProbed {
                 project_id,

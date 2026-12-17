@@ -310,7 +310,7 @@ impl Watch {
             // Released only when this closure returns, even if the poll loop has
             // already stopped and dropped the join handle.
             let _permit = permit;
-            let snapshot = scanner(root.as_path(), &*cancel)?;
+            let snapshot = scanner(root.as_path(), &cancel)?;
             let changed = prev
                 .as_deref()
                 .map(|before| diff_snapshots(before, &snapshot))
