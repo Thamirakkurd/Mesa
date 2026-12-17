@@ -509,7 +509,7 @@ mod tests {
         frame(client_epoch, seq, body)
     }
 
-    fn seqs(frames: impl Iterator<Item = &DaemonFrame>) -> Vec<u64> {
+    fn seqs<'a>(frames: impl Iterator<Item = &'a DaemonFrame>) -> Vec<u64> {
         frames.map(|frame| frame.seq).collect()
     }
 

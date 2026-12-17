@@ -213,7 +213,7 @@ test('frames from a replaced port are ignored', function () {
   const s = setup();
   const oldPort = s.port;
   const newPort = fakePort();
-  handOff(s, newPort);
+  handOff(s.env, newPort);
   assert.equal(oldPort.closed, true);
 
   // A message still delivered by the replaced port would advance the epoch
