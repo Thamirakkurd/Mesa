@@ -36,6 +36,17 @@ use super::gradle::{
 };
 use super::workspace::AppliedChange;
 
+/// The identity of one preview job (`dx serve` or a Kotlin real render). The
+/// session mints it before the job is spawned, and every progress, readiness and
+/// build result the job sends carries it, so results from a job that was
+/// replaced, stopped, discarded or torn down are dropped on arrival.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PreviewJob {
+    /// Unique across all preview jobs, so one id names one job.
+    pub id: u64,
+    pub project_id: String,
+}
+
 /// Fast probe checking whether the framework's toolchain is installed in PRoot.
 pub(crate) fn spawn_toolchain_probe(
     project_id: String,
@@ -240,7 +251,7 @@ async fn run_streaming_setup(
 /// Drains both `stdout` and `stderr` concurrently so `dx` can never deadlock,
 /// and uses `kill_on_drop(true)` so aborting the handle stops `dx serve`.
 pub(crate) fn spawn_dioxus_serve(
-    project_id: String,
+    job: PreviewJob,
     draft_dir: PathBuf,
     guest_cwd: String,
     launcher: ShellLauncher,
@@ -257,9 +268,9 @@ pub(crate) fn spawn_dioxus_serve(
             .map(|r| format!("{guest_cwd}/{}", r.to_string_lossy().replace('\\', "/")))
             .unwrap_or(guest_cwd);
         let Some(port) = pick_free_port() else {
-            send_progress(
+            send_preview_progress(
                 &aux_tx,
-                &project_id,
+                &job,
                 UiDraftStage::Error,
                 0,
                 "No free loopback port",
@@ -282,17 +293,17 @@ pub(crate) fn spawn_dioxus_serve(
             Ok(p) => p,
             Err(err) => {
                 let msg = err.to_string();
-                send_progress(&aux_tx, &project_id, UiDraftStage::Error, 0, &msg);
+                send_preview_progress(&aux_tx, &job, UiDraftStage::Error, 0, &msg);
                 return;
             }
         };
-        run_dioxus_process(&plan, &project_id, port, &aux_tx).await;
+        run_dioxus_process(&plan, &job, port, &aux_tx).await;
     })
 }
 
 async fn run_dioxus_process(
     plan: &crate::shell::ExecPlan,
-    project_id: &str,
+    job: &PreviewJob,
     port: u16,
     aux_tx: &mpsc::UnboundedSender<AuxEvent>,
 ) {
@@ -304,17 +315,11 @@ async fn run_dioxus_process(
         Ok(c) => c,
         Err(err) => {
             let msg = format!("Failed to start dx serve: {err}");
-            send_progress(aux_tx, project_id, UiDraftStage::Error, 0, &msg);
+            send_preview_progress(aux_tx, job, UiDraftStage::Error, 0, &msg);
             return;
         }
     };
-    send_progress(
-        aux_tx,
-        project_id,
-        UiDraftStage::Building,
-        35,
-        "Starting dx serve",
-    );
+    send_preview_progress(aux_tx, job, UiDraftStage::Building, 35, "Starting dx serve");
     let (line_tx, mut line_rx) = mpsc::channel::<String>(64);
     if let Some(out) = child.stdout.take() {
         spawn_pipe_reader(out, line_tx.clone());
@@ -338,16 +343,16 @@ async fn run_dioxus_process(
                 UiDraftStage::Error => 0,
                 _ => 65,
             };
-            send_progress(aux_tx, project_id, stage, pct, &last_line);
+            send_preview_progress(aux_tx, job, stage, pct, &last_line);
             if stage == UiDraftStage::Ready && !ready_sent {
                 ready_sent = true;
                 let _ = aux_tx.send(AuxEvent::UiDraftDioxusReady {
-                    project_id: project_id.to_owned(),
+                    job: job.clone(),
                     port,
                 });
             }
         } else if !ready_sent {
-            send_progress(aux_tx, project_id, UiDraftStage::Building, 50, &last_line);
+            send_preview_progress(aux_tx, job, UiDraftStage::Building, 50, &last_line);
         }
     }
     if let Ok(status) = child.wait().await {
@@ -357,8 +362,8 @@ async fn run_dioxus_process(
             } else {
                 format!("dx serve failed: {last_line}")
             };
-            send_progress(aux_tx, project_id, UiDraftStage::Error, 0, &msg);
-            send_build_done(aux_tx, project_id, false, Instant::now(), msg, None);
+            send_preview_progress(aux_tx, job, UiDraftStage::Error, 0, &msg);
+            send_build_done(aux_tx, job, false, Instant::now(), msg, None);
         }
     }
 }
@@ -366,7 +371,7 @@ async fn run_dioxus_process(
 /// Spawn a Kotlin Real Render build + `mesa-pilot` install/launch/screenshot pass.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn spawn_kotlin_real_render(
-    project_id: String,
+    job: PreviewJob,
     draft_dir: PathBuf,
     guest_cwd: String,
     launcher: ShellLauncher,
@@ -388,9 +393,9 @@ pub(crate) fn spawn_kotlin_real_render(
             }
             ShellLauncher::Direct { .. } => None,
         };
-        send_progress(
+        send_preview_progress(
             &aux_tx,
-            &project_id,
+            &job,
             UiDraftStage::Building,
             20,
             "Building Kotlin draft APK with Gradle",
@@ -401,18 +406,18 @@ pub(crate) fn spawn_kotlin_real_render(
             &guest_cwd,
             &jobs,
             aapt2_override,
-            &project_id,
+            &job,
             &aux_tx,
         )
         .await;
         if let Err(err) = gradle_res {
-            send_build_done(&aux_tx, &project_id, false, started, err, None);
+            send_build_done(&aux_tx, &job, false, started, err, None);
             return;
         }
         let Some(apk_path) = find_debug_apk(&draft_dir) else {
             send_build_done(
                 &aux_tx,
-                &project_id,
+                &job,
                 false,
                 started,
                 "Gradle succeeded but no debug APK was found.".to_owned(),
@@ -423,28 +428,21 @@ pub(crate) fn spawn_kotlin_real_render(
         let apk_bytes = match fs::read(&apk_path) {
             Ok(b) => b,
             Err(err) => {
-                send_build_done(&aux_tx, &project_id, false, started, err.to_string(), None);
+                send_build_done(&aux_tx, &job, false, started, err.to_string(), None);
                 return;
             }
         };
-        send_progress(
+        send_preview_progress(
             &aux_tx,
-            &project_id,
+            &job,
             UiDraftStage::InstallingApk,
             72,
             "Installing draft APK via mesa-pilot",
         );
         let pkg = detect_draft_package(&draft_dir);
-        match install_and_capture(&pilot, apk_bytes, pkg.as_deref(), &project_id, &aux_tx).await {
-            Ok(jpg) => send_build_done(
-                &aux_tx,
-                &project_id,
-                true,
-                started,
-                String::new(),
-                Some(jpg),
-            ),
-            Err(err) => send_build_done(&aux_tx, &project_id, false, started, err, None),
+        match install_and_capture(&pilot, apk_bytes, pkg.as_deref(), &job, &aux_tx).await {
+            Ok(jpg) => send_build_done(&aux_tx, &job, true, started, String::new(), Some(jpg)),
+            Err(err) => send_build_done(&aux_tx, &job, false, started, err, None),
         }
     })
 }
@@ -455,7 +453,7 @@ async fn run_gradle_build(
     guest_cwd: &str,
     jobs: &GuestJobs,
     aapt2_override: Option<&str>,
-    project_id: &str,
+    job: &PreviewJob,
     aux_tx: &mpsc::UnboundedSender<AuxEvent>,
 ) -> Result<(), String> {
     let args = build_gradle_args(aapt2_override, false);
@@ -500,7 +498,7 @@ async fn run_gradle_build(
         if trimmed.starts_with("> Task :") {
             pct = (pct + 4).min(68);
         }
-        send_progress(aux_tx, project_id, UiDraftStage::Building, pct, &last_line);
+        send_preview_progress(aux_tx, job, UiDraftStage::Building, pct, &last_line);
     }
     let status = child
         .wait()
@@ -517,7 +515,7 @@ async fn install_and_capture(
     pilot: &Arc<PilotService>,
     apk_bytes: Vec<u8>,
     package: Option<&str>,
-    project_id: &str,
+    job: &PreviewJob,
     aux_tx: &mpsc::UnboundedSender<AuxEvent>,
 ) -> Result<Vec<u8>, String> {
     let call = pilot.begin_call();
@@ -532,9 +530,9 @@ async fn install_and_capture(
     if !out.ok() {
         return Err(format!("pm install failed: {}", out.combined()));
     }
-    send_progress(
+    send_preview_progress(
         aux_tx,
-        project_id,
+        job,
         UiDraftStage::Capturing,
         85,
         "Launching draft APK and capturing screenshot",
@@ -786,6 +784,8 @@ fn parse_step_marker(line: &str) -> Option<(u8, &str)> {
     Some((pct, label.trim()))
 }
 
+/// Toolchain setup and probe progress. It is not bound to a preview job, so the
+/// actor always delivers it.
 fn send_progress(
     tx: &mpsc::UnboundedSender<AuxEvent>,
     project_id: &str,
@@ -798,19 +798,37 @@ fn send_progress(
         stage,
         pct,
         line: line.to_owned(),
+        job: None,
+    });
+}
+
+/// Progress of a preview job. The actor drops it unless `job` is still current.
+fn send_preview_progress(
+    tx: &mpsc::UnboundedSender<AuxEvent>,
+    job: &PreviewJob,
+    stage: UiDraftStage,
+    pct: u8,
+    line: &str,
+) {
+    let _ = tx.send(AuxEvent::UiDraftProgress {
+        project_id: job.project_id.clone(),
+        stage,
+        pct,
+        line: line.to_owned(),
+        job: Some(job.clone()),
     });
 }
 
 fn send_build_done(
     tx: &mpsc::UnboundedSender<AuxEvent>,
-    project_id: &str,
+    job: &PreviewJob,
     ok: bool,
     started: Instant,
     error: String,
     screenshot_jpg: Option<Vec<u8>>,
 ) {
     let _ = tx.send(AuxEvent::UiDraftBuildDone {
-        project_id: project_id.to_owned(),
+        job: job.clone(),
         ok,
         elapsed_ms: started.elapsed().as_millis() as u64,
         error,

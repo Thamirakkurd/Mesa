@@ -38,6 +38,8 @@ mod turn_target;
 mod ubuntu_ops;
 mod ui_draft_ops;
 #[cfg(test)]
+mod ui_draft_preview_tests;
+#[cfg(test)]
 mod ui_draft_watch_tests;
 mod update_ops;
 mod voice_ops;
@@ -70,6 +72,7 @@ use crate::shared::Shared;
 use crate::shell::{default_reap_mode, ReapMode, ShellSession};
 use crate::stats::RateMeter;
 use crate::transport::Transport;
+use crate::ui_draft::runner::PreviewJob;
 use crate::update::ReleaseInfo;
 use crate::writer::WriterCmd;
 
@@ -577,21 +580,25 @@ pub(crate) enum AuxEvent {
         instance: u64,
         action: mesa_core::ui_draft::DraftAction,
     },
-    /// Progress update from a background Draft UI toolchain/build task.
+    /// Progress update from a background Draft UI toolchain/build task. `job` is
+    /// set for preview jobs, which the actor delivers only while they are current;
+    /// toolchain setup and probe progress carries `None`.
     UiDraftProgress {
         project_id: String,
         stage: mesa_proto::UiDraftStage,
         pct: u8,
         line: String,
+        job: Option<PreviewJob>,
     },
     /// `dx serve` reported it is listening on a local loopback port.
     UiDraftDioxusReady {
-        project_id: String,
+        job: PreviewJob,
         port: u16,
     },
-    /// Background Kotlin real-render build + capture finished.
+    /// Background Kotlin real-render build + capture finished (or a `dx serve`
+    /// job failed). Delivered only while `job` is still current.
     UiDraftBuildDone {
-        project_id: String,
+        job: PreviewJob,
         ok: bool,
         elapsed_ms: u64,
         error: String,

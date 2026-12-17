@@ -116,6 +116,22 @@ impl DraftHostHandle {
     }
 }
 
+#[cfg(test)]
+impl DraftHostHandle {
+    /// A handle with no listener, so a test can observe the shared content
+    /// without binding a socket.
+    pub(crate) fn detached(draft_dir: PathBuf) -> Self {
+        Self {
+            port: 0,
+            content: Arc::new(Mutex::new(DraftHostContent {
+                draft_dir,
+                ..DraftHostContent::default()
+            })),
+            shutdown: None,
+        }
+    }
+}
+
 impl Drop for DraftHostHandle {
     fn drop(&mut self) {
         self.stop();

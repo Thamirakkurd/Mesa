@@ -18,7 +18,7 @@ use crate::ui_draft::git_apply::{capture_checkout_snapshot, ApplyCommitOutcome};
 use crate::ui_draft::host::DraftHostHandle;
 use crate::ui_draft::runner::{
     detect_draft_package, spawn_apply_git_commit, spawn_dioxus_serve, spawn_kotlin_real_render,
-    spawn_toolchain_probe, spawn_toolchain_setup, spawn_uninstall_draft_apk,
+    spawn_toolchain_probe, spawn_toolchain_setup, spawn_uninstall_draft_apk, PreviewJob,
 };
 use crate::ui_draft::translator::refresh_translator;
 use crate::ui_draft::watcher::{spawn_watcher, ScanGate, WatcherHandle};
@@ -41,6 +41,15 @@ pub struct LiveWatch {
     pub project_id: String,
 }
 
+/// Which preview engine a job belongs to. Each kind has its own current job.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum PreviewKind {
+    /// `dx serve` for a Dioxus draft.
+    Dioxus,
+    /// Gradle + `mesa-pilot` for a Kotlin draft.
+    RealRender,
+}
+
 /// Active Draft UI runtime state owned by [`Session`].
 #[derive(Default)]
 pub(super) struct UiDraftSessionState {
@@ -58,6 +67,13 @@ pub(super) struct UiDraftSessionState {
     pub watch_seq: u64,
     /// The only watcher whose events may act. Every stop clears it.
     pub watch_live: Option<LiveWatch>,
+    /// Last preview job id handed out. Ids are never reused.
+    pub job_seq: u64,
+    /// The only `dx serve` job whose results may act. Stops and replacements clear it.
+    pub dioxus_job: Option<PreviewJob>,
+    /// The only Kotlin real-render job whose results may act. It shares the build
+    /// slot with toolchain setup, so aborting that slot clears it too.
+    pub real_render_job: Option<PreviewJob>,
     pub dioxus_task: Option<tokio::task::JoinHandle<()>>,
     pub build_task: Option<tokio::task::JoinHandle<()>>,
     pub revisions: Vec<UiDraftRevision>,
@@ -98,11 +114,47 @@ impl UiDraftSessionState {
             .is_some_and(|live| live.id == instance && live.project_id == project_id)
     }
 
+    /// Mint the identity of a new preview job of `kind` for `project_id`. It
+    /// replaces the previous job of that kind, whose results are dropped from now on.
+    pub(super) fn mint_job(&mut self, kind: PreviewKind, project_id: &str) -> PreviewJob {
+        self.job_seq = self.job_seq.wrapping_add(1);
+        let job = PreviewJob {
+            id: self.job_seq,
+            project_id: project_id.to_owned(),
+        };
+        *self.job_slot(kind) = Some(job.clone());
+        job
+    }
+
+    /// Whether `job` is still the current preview job of its kind, for its project.
+    pub(super) fn job_is_live(&self, job: &PreviewJob) -> bool {
+        [self.dioxus_job.as_ref(), self.real_render_job.as_ref()]
+            .into_iter()
+            .flatten()
+            .any(|live| live.id == job.id && live.project_id == job.project_id)
+    }
+
+    /// Forget the current job of `kind`. Its queued results are dropped from now on.
+    pub(super) fn end_job(&mut self, kind: PreviewKind) {
+        *self.job_slot(kind) = None;
+    }
+
+    fn job_slot(&mut self, kind: PreviewKind) -> &mut Option<PreviewJob> {
+        match kind {
+            PreviewKind::Dioxus => &mut self.dioxus_job,
+            PreviewKind::RealRender => &mut self.real_render_job,
+        }
+    }
+
     /// Stop any running host/watcher/engine tasks cleanly.
     pub(super) fn stop_runtime(&mut self) {
         // Invalidate first: events already queued for this watcher now fail
         // `watch_is_live`, whatever order the actor drains them in.
         self.watch_live = None;
+        // The same holds for preview jobs: a result still queued from one is
+        // dropped by `job_is_live`.
+        self.dioxus_job = None;
+        self.real_render_job = None;
         if let Some(mut h) = self.host.take() {
             h.stop();
         }
@@ -224,21 +276,27 @@ impl Session {
                 stage,
                 pct,
                 line,
+                job,
             } => {
+                // Preview progress is delivered only while its job is current.
+                // Toolchain setup and probe progress carries no job.
+                if job.as_ref().is_some_and(|job| !self.ui_draft.job_is_live(job)) {
+                    return;
+                }
                 self.emit_draft_progress(&project_id, stage, pct, &line)
                     .await;
             }
-            AuxEvent::UiDraftDioxusReady { project_id, port } => {
-                self.on_dioxus_ready(&project_id, port).await;
+            AuxEvent::UiDraftDioxusReady { job, port } => {
+                self.on_dioxus_ready(&job, port).await;
             }
             AuxEvent::UiDraftBuildDone {
-                project_id,
+                job,
                 ok,
                 elapsed_ms,
                 error,
                 screenshot_jpg,
             } => {
-                self.on_draft_build_done(&project_id, ok, elapsed_ms, error, screenshot_jpg)
+                self.on_draft_build_done(&job, ok, elapsed_ms, error, screenshot_jpg)
                     .await;
             }
             AuxEvent::UiDraftWatch {
@@ -554,13 +612,34 @@ impl Session {
         self.ui_draft.watcher_forward = Some(forward);
     }
 
+    /// Abort the running `dx serve` job and end its identity, so its queued
+    /// results are dropped.
+    fn abort_dioxus_job(&mut self) {
+        if let Some(prev) = self.ui_draft.dioxus_task.take() {
+            prev.abort();
+        }
+        self.ui_draft.end_job(PreviewKind::Dioxus);
+    }
+
+    /// Abort the single build slot, which holds a Kotlin real-render job or the
+    /// toolchain setup. A real render it held is no longer current.
+    fn abort_build_job(&mut self) {
+        if let Some(prev) = self.ui_draft.build_task.take() {
+            prev.abort();
+        }
+        self.ui_draft.end_job(PreviewKind::RealRender);
+    }
+
+    /// Spawn `dx serve`. The caller has already ended any previous job. A fresh
+    /// identity is minted before the spawn, so that job's results can never act.
     fn start_dioxus_for(&mut self, project_id: &str, project_root: &str, draft_dir: PathBuf) {
         let Some(launcher) = self.shared.launcher() else {
             return;
         };
+        let job = self.ui_draft.mint_job(PreviewKind::Dioxus, project_id);
         let guest_cwd = format!("/workspace/.mesa-drafts/{project_root}");
         let handle = spawn_dioxus_serve(
-            project_id.to_owned(),
+            job,
             draft_dir,
             guest_cwd,
             launcher,
@@ -578,12 +657,11 @@ impl Session {
         ) else {
             return;
         };
-        if let Some(prev) = self.ui_draft.build_task.take() {
-            prev.abort();
-        }
+        self.abort_build_job();
+        let job = self.ui_draft.mint_job(PreviewKind::RealRender, project_id);
         let guest_cwd = format!("/workspace/.mesa-drafts/{project_root}");
         let handle = spawn_kotlin_real_render(
-            project_id.to_owned(),
+            job,
             draft_dir,
             guest_cwd,
             launcher,
@@ -681,9 +759,7 @@ impl Session {
             "Starting toolchain setup inside Ubuntu PRoot",
         )
         .await;
-        if let Some(prev) = self.ui_draft.build_task.take() {
-            prev.abort();
-        }
+        self.abort_build_job();
         let handle = spawn_toolchain_setup(
             project_id.to_owned(),
             framework,
@@ -764,9 +840,7 @@ impl Session {
                 }
             }
             DraftAction::RestartDioxus => {
-                if let Some(prev) = self.ui_draft.dioxus_task.take() {
-                    prev.abort();
-                }
+                self.abort_dioxus_job();
                 if let Some(root) = self.ui_draft.project_root.clone() {
                     self.start_dioxus_for(project_id, &root, draft_dir);
                 }
@@ -794,7 +868,13 @@ impl Session {
         }
     }
 
-    async fn on_dioxus_ready(&mut self, project_id: &str, port: u16) {
+    async fn on_dioxus_ready(&mut self, job: &PreviewJob, port: u16) {
+        // Checked before any effect: a replaced, stopped or discarded job never
+        // sets the preview port.
+        if !self.ui_draft.job_is_live(job) {
+            return;
+        }
+        let project_id = job.project_id.as_str();
         if let Some(host) = self.ui_draft.host.as_ref() {
             if let Ok(mut guard) = host.content.lock() {
                 guard.dioxus_port = Some(port);
@@ -821,12 +901,18 @@ impl Session {
 
     async fn on_draft_build_done(
         &mut self,
-        project_id: &str,
+        job: &PreviewJob,
         ok: bool,
         elapsed_ms: u64,
         error: String,
         screenshot_jpg: Option<Vec<u8>>,
     ) {
+        // Checked before any effect: a replaced, stopped or discarded job never
+        // installs its screenshot or changes the draft's status.
+        if !self.ui_draft.job_is_live(job) {
+            return;
+        }
+        let project_id = job.project_id.as_str();
         if let (Some(bytes), Some(host)) = (screenshot_jpg, self.ui_draft.host.as_ref()) {
             if let Ok(mut guard) = host.content.lock() {
                 guard.real_latest_jpg = bytes;

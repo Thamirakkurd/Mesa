@@ -1802,7 +1802,10 @@ provider timeouts, UI timers and `mesa-proto` are unchanged.
   shutdown) signals the poll loop, which exits at its next await. It does not
   wait for a walk that is already running. The walk checks its cancel flag
   before each directory and each entry. A closed event receiver stops the
-  loop the same way, even when nothing has changed.
+  loop the same way, even when nothing has changed. However the loop ends,
+  its `Watch` drop sets the worker's cancel flag, so a worker still walking
+  stops at its next check even when the handle is still held. The worker
+  keeps the shared permit until it returns, so a replacement waits for it.
 - **Unusable walks keep the baseline.** A read error on a directory, entry,
   metadata or timestamp makes the walk `Incomplete`, and so does a panicked
   or failed blocking task. An incomplete walk is never compared, so it cannot
@@ -1823,6 +1826,18 @@ provider timeouts, UI timers and `mesa-proto` are unchanged.
   teardown. A replacement start calls `stop_runtime` first, so an old watcher
   is invalidated even when the replacement later fails. Events queued before a
   stop, or before a restart of the same project, are dropped when drained.
+- **Preview results are bound to their job.** Each `dx serve` and Kotlin
+  real-render spawn mints a `PreviewJob` (`ui_draft/runner.rs`) through
+  `UiDraftSessionState::mint_job`. The mint happens after the launcher check
+  and after the job it replaces has been aborted, so a rebuild within one
+  activation gets a fresh identity too. Every preview progress, readiness and
+  build-done event carries that identity, and `on_ui_draft_aux` checks it with
+  `job_is_live` before any host, UI, disk or database effect. A live identity
+  is cleared by `stop_runtime` (replacement, stop, discard, project deletion,
+  teardown), by an abort of the Dioxus task on restart, and by an abort of the
+  build slot. Toolchain setup shares that slot with the real render. Setup and
+  probe progress carries no job and is always delivered. Each identity is
+  unique across both engines, so an id names one job.
 - **Stop scope.** `stop_ui_draft` acts only when the active draft belongs to the
   named project. Before this change it called `stop_runtime` for any project,
   so a stop for project B killed project A's watcher, host and engines.
@@ -1844,13 +1859,30 @@ provider timeouts, UI timers and `mesa-proto` are unchanged.
   `closing_the_event_receiver_stops_an_idle_watcher`,
   `dropping_the_handle_stops_an_idle_watcher_without_edits`,
   `a_held_walk_never_blocks_the_single_thread_runtime`,
-  `a_restart_waits_for_the_abandoned_walk_and_never_overlaps_it`.
+  `a_restart_waits_for_the_abandoned_walk_and_never_overlaps_it`,
+  `repeated_edits_adds_and_deletes_each_emit_one_ordered_event` (pinned
+  mtimes), `a_delayed_worker_reports_nothing_until_it_is_released`, and
+  `closing_the_receiver_during_a_gated_scan_cancels_the_worker_and_keeps_its_permit`.
+  The helpers wait on the loop's milestones (baseline accepted, poll armed,
+  debounce armed, walk incomplete, settled handled, exited) rather than on
+  counters. They advance paused time only while the watcher is parked on the
+  timer they fire, and every wait is bounded in real time.
   `session/ui_draft_watch_tests.rs` (the real `Session`, sink writer):
   `a_stale_watch_event_records_nothing_and_the_live_one_records_a_revision`,
   `a_stop_for_another_project_leaves_the_live_watch_running`,
   `a_stop_invalidates_events_already_queued_for_its_watcher`,
   `a_restarted_watcher_rejects_the_old_watchers_events`.
+  `session/ui_draft_preview_tests.rs` (the real `Session`, detached host, dummy
+  bytes, fake channels): `a_ready_from_the_previous_project_never_sets_the_new_drafts_port`,
+  `a_real_render_result_from_the_previous_project_never_installs_its_screenshot`,
+  `a_rebuild_in_one_activation_drops_the_replaced_builds_results`,
+  `a_stop_drops_progress_ready_and_build_results_still_queued_for_the_job`,
+  `a_same_project_restart_drops_the_previous_jobs_results`,
+  `a_discard_drops_the_discarded_jobs_results`,
+  `toolchain_progress_is_not_bound_to_a_preview_job`, and
+  `a_job_identity_is_fresh_for_every_spawn_and_never_reused`. Each stale case
+  has a current-job control beside it.
 - **Verification status.** Nothing was compiled, formatted by rustfmt, linted or
-  run locally, because AGENTS.md allows only static checks. The work is
-  uncommitted and unpushed, so no CI run covers it. Device performance is not
-  claimed.
+  run locally, because AGENTS.md allows only static checks. The changes are
+  uncommitted and unpushed, so no CI run covers them yet. Device performance is
+  not claimed.
