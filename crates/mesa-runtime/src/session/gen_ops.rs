@@ -460,31 +460,29 @@ impl Session {
         provider_id: &str,
         assistant_id: &str,
     ) -> (Vec<ChatTurn>, String, String) {
-        let ctx = self
+        let GenerationContext {
+            history,
+            stored,
+            provider,
+            skills,
+        } = self
             .load_stored_generation_context(session_id, provider_id)
             .await;
-        let mut turns = match ctx.stored {
-            Some(stored) => stored_turns(stored, assistant_id),
-            None => flat_turns(ctx.history, assistant_id),
-        };
         // Include recent Orchestrator runs in this session so switching from
         // Orchestrator back to Single API mode retains full context.
         let runs = self.load_session_runs(session_id).await;
         let run_handoff = super::handoff::format_chat_handoff(&[], &runs, None, None);
-        if !run_handoff.is_empty() {
-            turns.insert(0, ChatTurn::new(MessageRole::System, run_handoff));
-        }
-        // Explicitly invoked `/<slug>` skills are injected only into the final
-        // user turn of a native API request, never into CLI harness prompts.
-        // Only a person's own prompt qualifies: never a recap or a nudge.
-        if let Some(index) = turns.iter().rposition(is_prompt_turn) {
-            let expanded = self.skill_prompt(&turns[index].content, &ctx.skills);
-            turns[index].content = expanded;
-        }
-        // Quota Saver replay: digest stale tool results and prune older
-        // history images in this copy only; persisted rows are untouched.
-        compact_history(&mut turns, &self.quota_settings);
-        let provider = ctx.provider.unwrap_or_default();
+        let handoff =
+            (!run_handoff.is_empty()).then(|| ChatTurn::new(MessageRole::System, run_handoff));
+        let turns = window_turns(
+            stored,
+            history,
+            assistant_id,
+            handoff,
+            |prompt| self.skill_prompt(prompt, &skills),
+            &self.quota_settings,
+        );
+        let provider = provider.unwrap_or_default();
         let display = if provider.display_name.trim().is_empty() {
             provider_id.to_owned()
         } else {
@@ -1531,6 +1529,39 @@ fn flat_turns(history: Vec<ChatMessage>, assistant_id: &str) -> Vec<ChatTurn> {
         .filter(|message| replayable(message, assistant_id))
         .flat_map(expand_history_message);
     normalize_turns(turns.collect())
+}
+
+/// Request turns for one interactive Single API window, in the order a turn
+/// needs them: the stored window (or the flat fallback when there is no stored
+/// window), the run handoff in front, `/<slug>` skill expansion of the last
+/// prompt turn, then Quota Saver. Shared by `Session::context` and the replay
+/// pipeline test, so both run the same steps.
+pub(crate) fn window_turns(
+    stored: Option<StoredHistory>,
+    history: Vec<ChatMessage>,
+    assistant_id: &str,
+    handoff: Option<ChatTurn>,
+    expand_skill: impl FnOnce(&str) -> String,
+    quota: &mesa_proto::QuotaSettings,
+) -> Vec<ChatTurn> {
+    let mut turns = match stored {
+        Some(stored) => stored_turns(stored, assistant_id),
+        None => flat_turns(history, assistant_id),
+    };
+    if let Some(handoff) = handoff {
+        turns.insert(0, handoff);
+    }
+    // Explicitly invoked `/<slug>` skills are injected only into the final
+    // user turn of a native API request, never into CLI harness prompts.
+    // Only a person's own prompt qualifies: never a recap or a nudge.
+    if let Some(index) = turns.iter().rposition(is_prompt_turn) {
+        let expanded = expand_skill(&turns[index].content);
+        turns[index].content = expanded;
+    }
+    // Quota Saver replay: digest stale tool results and prune older
+    // history images in this copy only; persisted rows are untouched.
+    compact_history(&mut turns, quota);
+    turns
 }
 
 /// Turns for one stored window, oldest first. Every replayable row is

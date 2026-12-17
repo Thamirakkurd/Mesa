@@ -26,6 +26,8 @@
 
 #[cfg(test)]
 mod compaction_tests;
+#[cfg(test)]
+mod replay_pipeline_tests;
 mod http;
 mod workspace_ctx;
 
@@ -376,10 +378,7 @@ async fn stream(
     let mut iteration = 0usize;
     loop {
         iteration += 1;
-        compact_history(&mut current.turns, &current.quota);
-        if !unattended {
-            compact_outgoing(sink, &mut current, &mut compaction);
-        }
+        prepare_outgoing(sink, &mut current, &mut compaction, unattended);
         let prefix = if auto_continuing {
             ""
         } else {
@@ -734,6 +733,21 @@ fn compaction_budget(request: &GenerationRequest, ceiling: Option<usize>) -> Com
         budget.target_tokens = budget.target_tokens.min(ceiling);
     }
     budget
+}
+
+/// Quota Saver replay, then Step 3 compaction, before every provider call of a
+/// turn. Unattended runs keep only the digest step. Shared by `stream` and the
+/// replay pipeline test.
+fn prepare_outgoing(
+    sink: &EventSink<'_>,
+    current: &mut GenerationRequest,
+    state: &mut CompactState,
+    unattended: bool,
+) {
+    compact_history(&mut current.turns, &current.quota);
+    if !unattended {
+        compact_outgoing(sink, current, state);
+    }
 }
 
 /// Compact the outgoing context in place. Returns whether anything shrank.

@@ -45,7 +45,11 @@ pub struct StoredHistory {
 }
 
 /// History and provider metadata needed to begin one generation turn.
+///
+/// Exactly one window is filled: `Flat` fills `history` and leaves `stored`
+/// empty; `Stored` fills `stored.rows` and leaves `history` empty.
 pub struct GenerationContext {
+    /// Flat rows for [`ReplayMode::Flat`]. Empty for [`ReplayMode::Stored`].
     pub history: Vec<ChatMessage>,
     /// Present only for [`ReplayMode::Stored`].
     pub stored: Option<StoredHistory>,
@@ -825,15 +829,12 @@ pub(crate) fn load_generation<S: ConversationStore>(
                 (page.messages, None)
             }
             ReplayMode::Stored => {
+                // The window is owned once, by `rows`. `history` stays empty
+                // so no second flat copy of the same messages is built.
                 let page = store.latest_replay_messages(session_id, history_limit)?;
                 let older = older_excerpts(store, session_id, &page);
-                let history: Vec<ChatMessage> = page
-                    .messages
-                    .iter()
-                    .map(|row| row.message.clone())
-                    .collect();
                 (
-                    history,
+                    Vec::new(),
                     Some(StoredHistory {
                         rows: page.messages,
                         older,

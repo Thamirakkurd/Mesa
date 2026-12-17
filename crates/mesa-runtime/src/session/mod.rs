@@ -7,7 +7,7 @@ mod checkpoint_ops;
 mod ci_ops;
 mod files_ops;
 mod frame_stats;
-mod gen_ops;
+pub(crate) mod gen_ops;
 mod git_ops;
 mod handlers;
 mod handoff;

@@ -1536,6 +1536,32 @@ queues and Pilot are unchanged.
   `store_tests.rs`: `first_user_in_recent` tracks rows, not text. The
   `normalize_turns` expectation that kept a leading tool result was replaced
   by the one-unit drop above.
+- **Single window, shared steps (Task 09B.1).** `GenerationContext` fills one
+  window only: `stored.rows` for `ReplayMode::Stored` (with `history` left
+  empty, so the stored path holds no second flat copy), or `history` for
+  `ReplayMode::Flat`. `session::gen_ops::window_turns` runs the stored or flat
+  window, the run handoff, `/<slug>` expansion of the last prompt turn and
+  Quota Saver. `generation::prepare_outgoing` runs Quota Saver and then Step 3
+  compaction (interactive only) before each provider call. `Session::context`
+  and `stream` call these, and the replay test calls the same functions.
+  The flat fallback, provider configuration, skills, CLI handoff, Table and
+  Orchestrator are unchanged.
+- **Replay pipeline test (Task 09B.1).**
+  `generation/replay_pipeline_tests.rs` writes a file-backed SQLite chat
+  through `conv_writer::handle_conv`, closes and reopens it, then appends a
+  real Continue and the live placeholder. Both `sixty_four_rows_…` and
+  `sixty_five_rows_…` count those two rows. The window goes through
+  `window_turns`, `prepare_outgoing` and the OpenAI-compatible builder with
+  no network. The serialized body must show: the goal once (as the oldest
+  row at 64, or in the recap at 65), the correction and the Continue, no
+  orphan result, the oldest of seven recent results digested and the other
+  six verbatim in order, and no placeholder, private thinking, repeated
+  narration or foreign-chat marker. Stored rows are unchanged afterwards.
+  `a_fork_at_the_reply_…` checks that a fork excludes a later parent message.
+  `an_unreadable_older_excerpt_…` stores the goal row as a blob, a
+  dev-dependency write, so the older read fails and the recent window stays.
+  `each_mode_fills_exactly_one_window` checks both modes. At these sizes Step
+  3 does not trigger; its trigger is covered by `compaction_tests.rs`.
 - **Not in this task.** The local GGUF context size is not plumbed to the
   stream, so a small local window is handled by the confirmed-overflow path
   rather than a verified smaller budget. A native video payload is estimated
