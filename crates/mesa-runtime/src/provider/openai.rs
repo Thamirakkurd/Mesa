@@ -3,7 +3,7 @@
 //! Covers OpenAI itself plus OpenRouter, DeepSeek, Groq and local servers: a
 //! custom `base_url` is the only difference between those deployments.
 
-use mesa_core::ThinkingLevel;
+use mesa_proto::{openai_effort_for, openai_model_is_non_reasoning};
 use serde_json::{json, Value};
 
 use super::{
@@ -27,21 +27,6 @@ pub struct OpenAiParser {
     pending_args: Vec<String>,
     in_think: bool,
     think_buf: String,
-}
-
-fn openai_model_known_non_reasoning(model: &str) -> bool {
-    let lower = model.trim().to_ascii_lowercase();
-    let id = lower.rsplit('/').next().unwrap_or(&lower);
-    const LEGACY: [&str; 7] = [
-        "gpt-4o",
-        "gpt-4-turbo",
-        "gpt-4-0",
-        "gpt-3.5",
-        "claude-3-5",
-        "llama-3",
-        "mistral-7b",
-    ];
-    LEGACY.iter().any(|prefix| id.starts_with(prefix))
 }
 
 fn partial_tag_suffix(buf: &str, tag: &str) -> usize {
@@ -162,20 +147,15 @@ impl ProviderAdapter for OpenAiCompatibleAdapter {
             "messages": message_values(&req.turns, req),
         });
         // `llama-server` and legacy non-reasoning models have no reasoning-effort
-        // knob; never send one there.
+        // knob; never send one there. The clamp and the omission for `Off` are
+        // shared with the picker (`mesa_proto::openai_effort_for`).
         let local = req.provider_id == mesa_proto::LOCAL_GGUF_PROVIDER_ID;
-        if !local
-            && req.thinking != ThinkingLevel::Off
-            && !openai_model_known_non_reasoning(&req.model)
-        {
-            // OpenAI-compatible reasoning efforts top out at `high`; the
-            // five-tier UI `xhigh` pill clamps down instead of sending a
-            // value an upstream may reject with HTTP 400.
-            let effort = if req.thinking == ThinkingLevel::XHigh {
-                ThinkingLevel::High
-            } else {
-                req.thinking
-            };
+        let effort = if local || openai_model_is_non_reasoning(&req.model) {
+            None
+        } else {
+            openai_effort_for(req.thinking)
+        };
+        if let Some(effort) = effort {
             body["reasoning_effort"] = json!(effort.as_str());
         }
         if let Some(set) = &req.tool_set {

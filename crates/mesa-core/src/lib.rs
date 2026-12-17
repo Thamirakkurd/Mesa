@@ -34,8 +34,8 @@ pub use error::StoreError;
 pub use export::{export_markdown, export_slug};
 pub use ids::new_id;
 pub use pricing::{
-    billing_for, cost_micro, format_usd, price_is_known, rates_for, Billing, RateCard,
-    DEFAULT_RATES,
+    billing_for, cost_micro, final_billing, format_usd, price_is_known, rates_for, Billing,
+    RateCard, DEFAULT_RATES,
 };
 pub use proc_event::{proc_kind_as_str, proc_kind_from_str, ProcEvent, ProcEventKind};
 pub use run::{can_transition, status_as_str, status_from_str, RunId, RunStatus, Transition};

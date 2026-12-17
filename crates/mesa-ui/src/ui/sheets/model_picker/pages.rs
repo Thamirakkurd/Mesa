@@ -3,8 +3,8 @@
 
 use dioxus::prelude::*;
 use mesa_proto::{
-    resolve_grouped_slug, thinking_level_pill, HarnessId, OrchestratorPipeline, ThinkingLevel,
-    TABLE_MAX_SEATS, TABLE_MIN_SEATS, THINKING_LEVELS,
+    effort_support, resolve_grouped_slug, thinking_level_pill, EffortSupport, HarnessId,
+    OrchestratorPipeline, ThinkingLevel, TABLE_MAX_SEATS, TABLE_MIN_SEATS, THINKING_LEVELS,
 };
 
 use super::orchestrator::{
@@ -76,11 +76,15 @@ fn effort_levels(app: &AppModel) -> Vec<Level> {
             })
             .collect();
     }
-    // `XHigh` is offered only where the provider or CLI accepts it.
-    let xhigh = matches!(
-        app.selection.provider_id.as_str(),
-        "anthropic" | "gemini" | "cli-claude"
-    );
+    // A model the adapter sends no effort for has no effort choice. The
+    // picker and the wire read the same rule (`mesa_proto::effort_support`).
+    let provider = app.selection.provider_id.as_str();
+    if effort_support(provider, &app.selection.model_id) == EffortSupport::NotSent {
+        return Vec::new();
+    }
+    // `XHigh` is offered only where the provider or CLI accepts it. The
+    // OpenAI-compatible route would clamp it to High, so it is not offered.
+    let xhigh = matches!(provider, "anthropic" | "gemini" | "cli-claude");
     [
         ThinkingLevel::Off,
         ThinkingLevel::Low,
@@ -96,6 +100,19 @@ fn effort_levels(app: &AppModel) -> Vec<Level> {
         action: LevelAction::Api(level),
     })
     .collect()
+}
+
+/// The effort page's note. An API model whose effort support is unverified is
+/// labelled as such: the level is sent as chosen, and nothing has checked it.
+fn effort_note(app: &AppModel) -> String {
+    let unverified = HarnessId::parse(&app.selection.provider_id).is_none()
+        && effort_support(&app.selection.provider_id, &app.selection.model_id)
+            == EffortSupport::Unverified;
+    if unverified {
+        "Effort support for this model is unverified; the level is sent as chosen.".to_owned()
+    } else {
+        "Higher effort thinks longer and uses more tokens.".to_owned()
+    }
 }
 
 fn apply_level(mut app: Signal<AppModel>, provider: &str, action: &LevelAction) {
@@ -145,7 +162,7 @@ pub fn EffortPage(app: Signal<AppModel>) -> Element {
                     span { class: "kit-row-value", "{shown}" }
                 }
             }
-            GroupNote { text: "Higher effort thinks longer and uses more tokens.".to_owned() }
+            GroupNote { text: effort_note(&app.read()) }
         }
     }
 }

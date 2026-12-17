@@ -17,9 +17,17 @@
 //! A refresh replaces only the remote catalog, and only after a successful,
 //! non-empty response to the request that is still current. Errors, rate
 //! limits, invalid and empty responses keep the last good catalog.
+//!
+//! The save is decided on the writer thread ([`commit_refresh`]): it reads the
+//! stored catalogs, folds one result and writes the row, and answers with a
+//! [`RefreshOutcome`]. The actor reports success only after that answer, so an
+//! unreadable or rejected write is never announced as saved, and an unreadable
+//! stored value is never overwritten.
 
 use std::collections::{BTreeMap, HashMap};
+use std::fmt;
 
+use mesa_core::{ConversationStore, StoreError};
 use mesa_proto::DaemonBody;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -27,7 +35,7 @@ use sha2::{Digest, Sha256};
 use tokio::sync::oneshot;
 
 use super::{AuxEvent, Session};
-use crate::conv_writer::ConvCmd;
+use crate::conv_writer::{ConvCmd, RefreshOutcome};
 use crate::generation::build_client;
 use crate::provider::{opencode_base, opencode_session_uuid};
 
@@ -36,6 +44,13 @@ const MAX_MODELS: usize = 200;
 
 /// `app_meta` key holding every provider's remote catalog as one JSON object.
 pub(super) const REMOTE_CATALOG_META_KEY: &str = "remote_model_catalogs";
+
+/// Notice when the writer did not answer a refresh save.
+const UNAVAILABLE_TEXT: &str = "Model list not saved: writer unavailable; the last list is kept";
+
+/// Notice when SQLite refused the catalog write.
+const REJECTED_TEXT: &str =
+    "Model list not saved: the database rejected the write; the last list is kept";
 
 /// The last successful refresh of one provider.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -47,6 +62,42 @@ pub(super) struct RemoteCatalog {
 
 /// Remote catalogs by provider id.
 pub(super) type RemoteCatalogs = BTreeMap<String, RemoteCatalog>;
+
+/// Why the stored catalogs could not be used. Absent data is not an error: it
+/// reads as no catalogs. The variants carry no stored content.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CatalogLoadError {
+    /// The metadata read itself failed.
+    Read,
+    /// The stored value is not a catalog document.
+    Decode,
+}
+
+impl fmt::Display for CatalogLoadError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Read => f.write_str("could not be read"),
+            Self::Decode => f.write_str("are unreadable"),
+        }
+    }
+}
+
+/// The one `app_meta` read and write the catalog needs. The real store
+/// implements it; a test store can fail either call on purpose.
+pub(crate) trait CatalogMeta {
+    fn read_meta(&self, key: &str) -> Result<Option<String>, StoreError>;
+    fn write_meta(&mut self, key: &str, value: Option<&str>) -> Result<(), StoreError>;
+}
+
+impl<S: ConversationStore> CatalogMeta for S {
+    fn read_meta(&self, key: &str) -> Result<Option<String>, StoreError> {
+        self.get_meta(key)
+    }
+
+    fn write_meta(&mut self, key: &str, value: Option<&str>) -> Result<(), StoreError> {
+        self.set_meta(key, value)
+    }
+}
 
 /// Which refresh request is current for each provider. A response to any
 /// other request is obsolete: a newer refresh, or a configuration change,
@@ -255,22 +306,32 @@ impl Session {
         if endpoint_key(&provider_id, &config.base_url) != endpoint {
             return;
         }
-        let prior = self.load_remote_catalogs().await;
-        let folded = fold_refresh(prior, &provider_id, &endpoint, result);
-        if folded.ok {
-            self.conv(ConvCmd::SetMeta {
-                key: REMOTE_CATALOG_META_KEY.to_owned(),
-                value: Some(encode_remote_catalogs(&folded.catalogs)),
-            });
-        }
-        self.emit_notice("models", folded.ok, folded.text).await;
-        if folded.ok {
-            self.emit_provider_patch(&provider_id).await;
+        let (reply, receiver) = oneshot::channel();
+        self.conv(ConvCmd::CommitModelRefresh {
+            provider_id: provider_id.clone(),
+            endpoint,
+            result,
+            reply,
+        });
+        // Only the writer's answer decides the notice. A saved list is
+        // reported after its write returned, never before.
+        let outcome = receiver.await.unwrap_or_else(|_| RefreshOutcome::Unsaved {
+            text: UNAVAILABLE_TEXT.to_owned(),
+        });
+        match outcome {
+            RefreshOutcome::Saved { text } => {
+                self.emit_notice("models", true, text).await;
+                self.emit_provider_patch(&provider_id).await;
+            }
+            RefreshOutcome::Kept { text } | RefreshOutcome::Unsaved { text } => {
+                self.emit_notice("models", false, text).await;
+            }
         }
     }
 
-    /// The persisted remote catalogs. An absent or unreadable value reads as
-    /// none, so the bundled defaults apply.
+    /// The remote catalogs for display. An absent value reads as none. An
+    /// unreadable one is logged and also reads as none, so the bundled
+    /// defaults are shown. Saving never uses this path.
     pub(super) async fn load_remote_catalogs(&self) -> RemoteCatalogs {
         let (reply, receiver) = oneshot::channel();
         self.conv(ConvCmd::GetMeta {
@@ -278,9 +339,12 @@ impl Session {
             reply,
         });
         match receiver.await {
-            Ok(Ok(raw)) => decode_remote_catalogs(raw.as_deref()),
+            Ok(Ok(raw)) => parse_remote_catalogs(raw.as_deref()).unwrap_or_else(|err| {
+                log::warn!("remote model catalogs {err}; the bundled list is shown");
+                RemoteCatalogs::new()
+            }),
             Ok(Err(err)) => {
-                log::error!("remote model catalog load failed: {err}");
+                log::error!("remote model catalog read failed: {err}");
                 RemoteCatalogs::new()
             }
             Err(_) => RemoteCatalogs::new(),
@@ -364,16 +428,65 @@ pub(super) fn encode_remote_catalogs(catalogs: &RemoteCatalogs) -> String {
     serde_json::to_string(catalogs).unwrap_or_else(|_| "{}".to_owned())
 }
 
-/// Read the stored catalogs. An unreadable value is ignored with a log line
-/// that carries no content.
-pub(super) fn decode_remote_catalogs(raw: Option<&str>) -> RemoteCatalogs {
+/// Decode the stored value. Absent data is an empty map; a value that is not
+/// a catalog document is an error, never an empty map.
+pub(super) fn parse_remote_catalogs(
+    raw: Option<&str>,
+) -> Result<RemoteCatalogs, CatalogLoadError> {
     let Some(raw) = raw else {
-        return RemoteCatalogs::new();
+        return Ok(RemoteCatalogs::new());
     };
-    serde_json::from_str(raw).unwrap_or_else(|err| {
-        log::warn!("remote model catalog is unreadable and ignored: {err}");
-        RemoteCatalogs::new()
-    })
+    // The decoder's message carries positions, never the stored text.
+    serde_json::from_str(raw).map_err(|_| CatalogLoadError::Decode)
+}
+
+/// Read the stored catalogs on the writer. A failed read and an undecodable
+/// value are both errors, so the caller can tell them from absent data.
+pub(crate) fn read_remote_catalogs<M: CatalogMeta>(
+    meta: &M,
+) -> Result<RemoteCatalogs, CatalogLoadError> {
+    match meta.read_meta(REMOTE_CATALOG_META_KEY) {
+        Ok(raw) => parse_remote_catalogs(raw.as_deref()),
+        Err(err) => {
+            log::error!("remote model catalog read failed: {err}");
+            Err(CatalogLoadError::Read)
+        }
+    }
+}
+
+/// Decide one refresh and save it, on the writer thread. Only a successful,
+/// non-empty response is saved, and it replaces this provider's list only.
+/// The stored catalogs are read first; when that fails, nothing is written, so
+/// a value that cannot be read is never overwritten.
+pub(crate) fn commit_refresh<M: CatalogMeta>(
+    meta: &mut M,
+    provider_id: &str,
+    endpoint: &str,
+    result: Result<Vec<String>, String>,
+) -> RefreshOutcome {
+    let succeeded = matches!(&result, Ok(models) if !models.is_empty());
+    if !succeeded {
+        let folded = fold_refresh(RemoteCatalogs::new(), provider_id, endpoint, result);
+        return RefreshOutcome::Kept { text: folded.text };
+    }
+    let prior = match read_remote_catalogs(meta) {
+        Ok(prior) => prior,
+        Err(err) => {
+            let text = format!("Model list not saved: the stored catalogs {err}");
+            return RefreshOutcome::Unsaved { text };
+        }
+    };
+    let folded = fold_refresh(prior, provider_id, endpoint, result);
+    let raw = encode_remote_catalogs(&folded.catalogs);
+    match meta.write_meta(REMOTE_CATALOG_META_KEY, Some(&raw)) {
+        Ok(()) => RefreshOutcome::Saved { text: folded.text },
+        Err(err) => {
+            log::error!("remote model catalog write rejected: {err}");
+            RefreshOutcome::Unsaved {
+                text: REJECTED_TEXT.to_owned(),
+            }
+        }
+    }
 }
 
 /// Endpoint used for live model discovery by provider id.
@@ -482,16 +595,60 @@ fn parse_model_ids(value: &Value) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    use mesa_core::{ConversationStore, SqliteStore, StoreError};
+
     use super::{
-        decode_remote_catalogs, encode_remote_catalogs, endpoint_key, fold_refresh,
-        live_remote_models, models_url, normalize_ids, opencode_base, parse_model_ids,
-        RefreshGuard, RemoteCatalogs,
+        commit_refresh, encode_remote_catalogs, endpoint_key, fold_refresh, live_remote_models,
+        models_url, normalize_ids, opencode_base, parse_model_ids, parse_remote_catalogs,
+        read_remote_catalogs, CatalogLoadError, CatalogMeta, RefreshGuard, RemoteCatalogs,
+        REMOTE_CATALOG_META_KEY,
     };
+    use crate::conv_writer::RefreshOutcome;
 
     const OPENCODE: &str = "https://opencode.ai/zen/go";
+    const ANTHROPIC: &str = "https://api.anthropic.com";
 
     fn ids(values: &[&str]) -> Vec<String> {
         values.iter().map(|value| (*value).to_owned()).collect()
+    }
+
+    fn saved(outcome: &RefreshOutcome) -> bool {
+        matches!(outcome, RefreshOutcome::Saved { .. })
+    }
+
+    /// Make SQLite refuse every write to the catalog row, as a full or locked
+    /// database would, or lift that refusal. The store under test is not
+    /// changed; only the trigger on `app_meta` is.
+    fn reject_catalog_writes(path: &std::path::Path, reject: bool) {
+        let conn = rusqlite::Connection::open(path).expect("open the database directly");
+        let sql = if reject {
+            "CREATE TRIGGER IF NOT EXISTS reject_catalog_insert BEFORE INSERT ON app_meta \
+             WHEN NEW.key = 'remote_model_catalogs' BEGIN SELECT RAISE(ABORT, 'rejected'); END; \
+             CREATE TRIGGER IF NOT EXISTS reject_catalog_update BEFORE UPDATE ON app_meta \
+             WHEN NEW.key = 'remote_model_catalogs' BEGIN SELECT RAISE(ABORT, 'rejected'); END;"
+        } else {
+            "DROP TRIGGER IF EXISTS reject_catalog_insert; \
+             DROP TRIGGER IF EXISTS reject_catalog_update;"
+        };
+        conn.execute_batch(sql).expect("change the write trigger");
+    }
+
+    /// A metadata store whose reads fail. Writes are counted, so a test can
+    /// show that an unreadable load never reached the write.
+    #[derive(Default)]
+    struct FailingReads {
+        writes: usize,
+    }
+
+    impl CatalogMeta for FailingReads {
+        fn read_meta(&self, _key: &str) -> Result<Option<String>, StoreError> {
+            Err(StoreError::Corrupt("injected read failure".to_owned()))
+        }
+
+        fn write_meta(&mut self, _key: &str, _value: Option<&str>) -> Result<(), StoreError> {
+            self.writes += 1;
+            Ok(())
+        }
     }
 
     #[test]
@@ -633,7 +790,7 @@ mod tests {
         .catalogs;
         let raw = encode_remote_catalogs(&catalogs);
         assert!(!raw.contains("opencode.ai"), "{raw}");
-        let restored = decode_remote_catalogs(Some(raw.as_str()));
+        let restored = parse_remote_catalogs(Some(raw.as_str())).expect("stored catalog decodes");
         assert_eq!(restored, catalogs);
         assert_eq!(
             live_remote_models(&restored, "opencode", OPENCODE),
@@ -644,8 +801,11 @@ mod tests {
             live_remote_models(&restored, "opencode", "https://example.test/zen/go"),
             None
         );
-        assert!(decode_remote_catalogs(Some("not json")).is_empty());
-        assert!(decode_remote_catalogs(None).is_empty());
+        assert_eq!(
+            parse_remote_catalogs(Some("not json")),
+            Err(CatalogLoadError::Decode)
+        );
+        assert_eq!(parse_remote_catalogs(None), Ok(RemoteCatalogs::new()));
     }
 
     #[test]
@@ -662,5 +822,140 @@ mod tests {
             live_remote_models(&catalogs, "anthropic", "https://api.anthropic.com"),
             None
         );
+    }
+
+    /// A file-backed store, opened the way the daemon opens it.
+    fn open_at(path: &std::path::Path) -> SqliteStore {
+        SqliteStore::open(path).expect("open the store")
+    }
+
+    #[test]
+    fn two_providers_persist_separately_and_survive_a_reopen() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("mesa.db");
+        let mut store = open_at(&path);
+        let oc = endpoint_key("opencode", OPENCODE);
+        let an = endpoint_key("anthropic", ANTHROPIC);
+        let first = commit_refresh(&mut store, "opencode", &oc, Ok(ids(&["oc-a", "oc-b"])));
+        assert!(saved(&first));
+        let second = commit_refresh(&mut store, "anthropic", &an, Ok(ids(&["claude-x"])));
+        assert!(saved(&second));
+        drop(store);
+
+        let reopened = open_at(&path);
+        let catalogs = read_remote_catalogs(&reopened).expect("the saved catalogs read back");
+        assert_eq!(
+            live_remote_models(&catalogs, "opencode", OPENCODE),
+            Some(ids(&["oc-a", "oc-b"]))
+        );
+        assert_eq!(
+            live_remote_models(&catalogs, "anthropic", ANTHROPIC),
+            Some(ids(&["claude-x"]))
+        );
+    }
+
+    #[test]
+    fn a_rejected_write_is_reported_unsaved_and_a_retry_saves() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("mesa.db");
+        let mut store = open_at(&path);
+        let oc = endpoint_key("opencode", OPENCODE);
+        let an = endpoint_key("anthropic", ANTHROPIC);
+        assert!(saved(&commit_refresh(
+            &mut store,
+            "opencode",
+            &oc,
+            Ok(ids(&["oc-a"]))
+        )));
+
+        reject_catalog_writes(&path, true);
+        let rejected = commit_refresh(&mut store, "anthropic", &an, Ok(ids(&["claude-x"])));
+        let RefreshOutcome::Unsaved { text } = &rejected else {
+            panic!("a rejected write must not report saved: {rejected:?}");
+        };
+        assert!(text.contains("rejected"), "{text}");
+        reject_catalog_writes(&path, false);
+
+        // The rejected save left the stored row as it was.
+        let catalogs = read_remote_catalogs(&store).expect("still readable");
+        assert!(live_remote_models(&catalogs, "anthropic", ANTHROPIC).is_none());
+        assert_eq!(
+            live_remote_models(&catalogs, "opencode", OPENCODE),
+            Some(ids(&["oc-a"]))
+        );
+
+        // The retry saves, and the other provider is still there.
+        let retry = commit_refresh(&mut store, "anthropic", &an, Ok(ids(&["claude-x"])));
+        assert!(saved(&retry));
+        let catalogs = read_remote_catalogs(&store).expect("readable after the retry");
+        assert_eq!(
+            live_remote_models(&catalogs, "opencode", OPENCODE),
+            Some(ids(&["oc-a"]))
+        );
+        assert_eq!(
+            live_remote_models(&catalogs, "anthropic", ANTHROPIC),
+            Some(ids(&["claude-x"]))
+        );
+    }
+
+    #[test]
+    fn an_undecodable_catalog_is_never_overwritten() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("mesa.db");
+        let mut store = open_at(&path);
+        let oc = endpoint_key("opencode", OPENCODE);
+        let an = endpoint_key("anthropic", ANTHROPIC);
+        assert!(saved(&commit_refresh(
+            &mut store,
+            "opencode",
+            &oc,
+            Ok(ids(&["oc-a"]))
+        )));
+        store
+            .set_meta(REMOTE_CATALOG_META_KEY, Some("{not a catalog"))
+            .expect("write the corrupt value");
+
+        let outcome = commit_refresh(&mut store, "anthropic", &an, Ok(ids(&["claude-x"])));
+        let RefreshOutcome::Unsaved { text } = &outcome else {
+            panic!("an undecodable catalog must not report saved: {outcome:?}");
+        };
+        assert!(text.contains("are unreadable"), "{text}");
+        let raw = store.get_meta(REMOTE_CATALOG_META_KEY).expect("read");
+        assert_eq!(raw, Some("{not a catalog".to_owned()));
+    }
+
+    #[test]
+    fn a_failed_read_writes_nothing() {
+        let mut meta = FailingReads::default();
+        let an = endpoint_key("anthropic", ANTHROPIC);
+        let outcome = commit_refresh(&mut meta, "anthropic", &an, Ok(ids(&["claude-x"])));
+        let RefreshOutcome::Unsaved { text } = &outcome else {
+            panic!("an unreadable load must not report saved: {outcome:?}");
+        };
+        assert!(text.contains("could not be read"), "{text}");
+        assert_eq!(meta.writes, 0, "an unreadable load must not reach the write");
+    }
+
+    #[test]
+    fn a_failed_response_leaves_the_stored_row_untouched() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("mesa.db");
+        let mut store = open_at(&path);
+        let oc = endpoint_key("opencode", OPENCODE);
+        assert!(saved(&commit_refresh(
+            &mut store,
+            "opencode",
+            &oc,
+            Ok(ids(&["oc-a"]))
+        )));
+        let before = store.get_meta(REMOTE_CATALOG_META_KEY).expect("read");
+        let outcome = commit_refresh(
+            &mut store,
+            "opencode",
+            &oc,
+            Err("HTTP 429 (rate limited)".to_owned()),
+        );
+        assert!(matches!(outcome, RefreshOutcome::Kept { .. }), "{outcome:?}");
+        assert_eq!(store.get_meta(REMOTE_CATALOG_META_KEY).expect("read"), before);
     }
 }

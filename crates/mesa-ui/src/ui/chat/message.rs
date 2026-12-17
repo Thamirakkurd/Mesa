@@ -6,6 +6,7 @@
 //! HTML, which keeps the 30 Hz coalescing loop cheap.
 
 use std::collections::HashMap;
+use std::ops::Deref;
 use std::sync::Arc;
 
 use dioxus::prelude::*;
@@ -189,11 +190,38 @@ pub(crate) fn live_view(
     view: Arc<MessageView>,
     stream: Signal<ActiveStreamState>,
 ) -> Arc<MessageView> {
-    let live = stream.read();
-    match live_display(&view, &live) {
+    match live_display_with(&view, || stream.read()) {
         Some(display) => Arc::new(display),
         None => view,
     }
+}
+
+/// The Summary sheet's copy of a message: the live display copy for a
+/// streaming row, otherwise the stored row copied once, as before. Only a
+/// streaming row reads the stream, so a settled Summary subscribes to nothing.
+pub(crate) fn summary_view<S>(view: &MessageView, read: impl FnOnce() -> S) -> Arc<MessageView>
+where
+    S: Deref<Target = ActiveStreamState>,
+{
+    Arc::new(live_display_with(view, read).unwrap_or_else(|| view.clone()))
+}
+
+/// The one production boundary to the stream signal. `read` is called only
+/// for a streaming row, and at most once, so a settled row (or a finished
+/// turn) never subscribes to stream changes. Returns `None` when there is
+/// nothing live to show; the caller keeps its shared row in that case.
+pub(crate) fn live_display_with<S>(
+    view: &MessageView,
+    read: impl FnOnce() -> S,
+) -> Option<MessageView>
+where
+    S: Deref<Target = ActiveStreamState>,
+{
+    if view.msg.status != MessageStatus::Streaming {
+        return None;
+    }
+    let live = read();
+    live_display(view, &*live)
 }
 
 /// The display copy of a streaming row: its live text, thinking, steps and
@@ -655,13 +683,14 @@ pub(crate) fn render_tail(tail: TailView) -> Element {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
     use std::sync::Arc;
 
     use mesa_proto::{ChatMessage, MessageRole, MessageStatus, ToolCallDelta};
 
     use super::{
-        files_label, group_icon, group_summaries, group_summary, live_display, show_continue_chip,
-        tool_pill_buckets, visible_thinking_text,
+        files_label, group_icon, group_summaries, group_summary, live_display, live_display_with,
+        show_continue_chip, summary_view, tool_pill_buckets, visible_thinking_text,
     };
     use crate::chat::StreamingDoc;
     use crate::model::{ActiveStreamState, MessageView, StreamingMessage};
@@ -962,5 +991,88 @@ mod tests {
         assert!(live_display(&stored, &live).is_some());
         stored.msg.status = MessageStatus::Complete;
         assert!(live_display(&stored, &live).is_none());
+    }
+
+    /// The stream accessor the production boundary receives in place of the
+    /// Dioxus signal. It counts each call, which is each subscription-creating
+    /// read; it does not count component renders.
+    fn counted<'a>(
+        reads: &'a Cell<usize>,
+        live: &'a Arc<ActiveStreamState>,
+    ) -> impl FnOnce() -> Arc<ActiveStreamState> + 'a {
+        move || {
+            reads.set(reads.get() + 1);
+            Arc::clone(live)
+        }
+    }
+
+    /// A stream holding one live entry for `id` in `session`.
+    fn stream_with(id: &str, session: &str, content: &str) -> Arc<ActiveStreamState> {
+        let mut entry = live_entry(session, Vec::new());
+        entry.content = content.to_owned();
+        let mut live = ActiveStreamState::default();
+        live.by_id.insert(id.to_owned(), entry);
+        Arc::new(live)
+    }
+
+    #[test]
+    fn settled_rows_never_read_the_stream() {
+        let mut rng = Seeded(21);
+        let mut stored = resumed(&mut rng, 3, 16);
+        stored.msg.status = MessageStatus::Complete;
+        let live = stream_with("a1", "s1", "live text");
+        let reads = Cell::new(0);
+        assert!(live_display_with(&stored, counted(&reads, &live)).is_none());
+        assert_eq!(reads.get(), 0, "a settled row must not subscribe to the stream");
+    }
+
+    #[test]
+    fn a_settled_summary_reads_nothing_and_shows_the_stored_row() {
+        let mut rng = Seeded(22);
+        let mut stored = resumed(&mut rng, 3, 16);
+        stored.msg.status = MessageStatus::Complete;
+        let live = stream_with("a1", "s1", "live text");
+        let reads = Cell::new(0);
+        let summary = summary_view(&stored, counted(&reads, &live));
+        assert_eq!(reads.get(), 0, "a settled Summary must not subscribe to the stream");
+        assert_eq!(*summary, stored);
+    }
+
+    #[test]
+    fn a_streaming_row_reads_the_stream_once_and_shows_its_live_text() {
+        let mut rng = Seeded(23);
+        let stored = resumed(&mut rng, 3, 16);
+        let live = stream_with("a1", "s1", "live text");
+        let reads = Cell::new(0);
+        let display = live_display_with(&stored, counted(&reads, &live)).expect("live row");
+        assert_eq!(reads.get(), 1);
+        assert_eq!(display.msg.content, "live text");
+    }
+
+    #[test]
+    fn a_streaming_summary_reads_once_and_shows_its_live_text() {
+        let mut rng = Seeded(24);
+        let stored = resumed(&mut rng, 3, 16);
+        let live = stream_with("a1", "s1", "live text");
+        let reads = Cell::new(0);
+        let summary = summary_view(&stored, counted(&reads, &live));
+        assert_eq!(reads.get(), 1);
+        assert_eq!(summary.msg.content, "live text");
+    }
+
+    /// A turn that finishes stops reading the stream, even while its entry
+    /// still exists, and its Summary shows the settled row.
+    #[test]
+    fn finishing_a_turn_stops_the_stream_reads() {
+        let mut rng = Seeded(25);
+        let mut row = resumed(&mut rng, 3, 16);
+        let live = stream_with("a1", "s1", "live text");
+        let reads = Cell::new(0);
+        assert!(live_display_with(&row, counted(&reads, &live)).is_some());
+        row.msg.status = MessageStatus::Complete;
+        assert!(live_display_with(&row, counted(&reads, &live)).is_none());
+        let summary = summary_view(&row, counted(&reads, &live));
+        assert_eq!(summary.msg.status, MessageStatus::Complete);
+        assert_eq!(reads.get(), 1, "only the read made while streaming");
     }
 }

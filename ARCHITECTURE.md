@@ -2498,3 +2498,117 @@ stays `SCHEMA_VERSION = 20`. Each part can be tested on its own. Sections 20
   gateway's effort mapping was not changed or tested), capability labels
   (vision, tools) for unverified models, and a device check of the OpenCode
   picker and the offline restart. No FPS or battery claims are made.
+
+## 22. Mesa 12.1–13: chat subscriptions, durable model refresh, model/request alignment, browser smoke test
+
+### A. Chat subscriptions (`ui/chat/message.rs`, `ui/chat/steps_sheet.rs`)
+
+- **Settled rows read nothing.** `live_display_with` takes a lazy stream accessor
+  and calls it only for a `Streaming` row. `live_view` and the Summary (`summary_view`)
+  both use that boundary, so a settled row returns its stored form before any
+  `Signal` read and never subscribes.
+- **Measured by reads, not renders.** The tests count accessor calls:
+  `settled_rows_never_read_the_stream`, `a_settled_summary_reads_nothing_and_shows_the_stored_row`
+  and `finishing_a_turn_stops_the_stream_reads`. Positive controls:
+  `a_streaming_row_reads_the_stream_once_and_shows_its_live_text` and
+  `a_streaming_summary_reads_once_and_shows_its_live_text`.
+
+### B. Durable model refresh (`session/models_ops.rs`, `conv_writer.rs`, `session/app_ops.rs`)
+
+- **Absent is not broken.** No stored catalog means an empty map with the bundled
+  fallback and no notice. A read error or an undecodable value is logged and shown
+  as the bundled fallback. The display path never writes.
+- **Acknowledged saves.** A successful refresh is sent to the writer as
+  `ConvCmd::CommitModelRefresh`, which returns a `RefreshOutcome`. Only `Saved`
+  shows "saved" and emits the provider patch. `Kept` means the response was a
+  failure and nothing was read or written. `Unsaved` means the database rejected the
+  write, or the stored value could not be read, and the last list is kept.
+- **Other providers are protected.** An unreadable stored value is never folded or
+  overwritten. A stored value that never decodes blocks refresh writes for every
+  provider until that value is cleared. No automatic repair exists. This is a known
+  limit.
+- **Key changes invalidate refreshes.** `set_provider_key` supersedes the provider's
+  in-flight refresh through `RefreshGuard::supersede`. A result that arrives after a
+  key clear or removal is dropped and saves nothing.
+- **Logging.** Keys, base URLs and raw payloads are not logged. The endpoint stays
+  the 16-hex fingerprint.
+- **Tests.** `models_ops` uses file-backed SQLite, a rejected write (a `BEFORE
+  UPDATE`/`INSERT` trigger on `app_meta` that calls `RAISE(ABORT)`), a fault store for a
+  read failure, two providers and a reopen. `model_refresh_tests` covers the actor
+  path: `a_result_delayed_past_a_key_clear_is_dropped_and_saves_nothing`,
+  `saved_refreshes_are_announced_for_both_providers_and_survive_a_restart`,
+  `a_rejected_save_is_announced_as_unsaved_and_a_retry_saves`,
+  `an_unreadable_catalog_is_announced_as_unsaved_and_left_in_place` and
+  `a_base_url_change_drops_a_result_for_the_old_endpoint`. The read-failure path is
+  exercised only through the fault store, not a real SQLite read error.
+
+### C. Model choices and requests (`mesa-proto/src/effort.rs`, `mesa-ui/src/model/selection.rs`, `ui/sheets/model_picker/pages.rs`, `mesa-runtime/src/provider/{openai,anthropic,gateway}.rs`, `generation/mod.rs`)
+
+- **One effort rule.** `effort_support(provider, model)` decides both the picker and
+  the wire. `NotSent` covers local GGUF, Anthropic ids without thinking, and known
+  non-reasoning OpenAI-style ids. For those the effort row is hidden and no
+  `reasoning_effort` or `thinking` field is sent. `Unverified` covers Gemini and
+  unknown ids. The level is sent as chosen, and the picker labels it "Effort support
+  for this model is unverified". `effort_on_the_wire_matches_what_the_picker_offers`
+  checks the agreement.
+- **Clamping.** `XHigh` is sent as `high` on OpenAI-compatible adapters. `Off` sends no
+  effort field.
+- **HTTP 400 recovery.** The thinking rung is decided from the request body actually
+  built (`request_sends_thinking`), not from the requested level. Dropping thinking
+  keeps tools (`dropping_thinking_after_a_rejection_keeps_the_tools`). HTTP 429 maps to
+  `GiveUp` (`a_rate_limit_never_drops_thinking_or_tools`), so it is not retried with
+  the same request.
+- **Non-chat ids.** Embedding, whisper, dall-e, rerank and moderation names are kept
+  out of chat choices, role choices and automatic fallback. A saved non-chat
+  selection is kept as stored, not rerouted or deleted, and is not offered as a new
+  choice. The user changes it by picking a chat model.
+- **Offline sample.** The 37 user-listed ids are fixtures only (`SAMPLE` in
+  `selection.rs` and `gateway.rs`). Nothing in the sample is marked available or
+  verified. There are 34 chat ids and 3 non-chat ids (`gemini-embedding-2`,
+  `qwen3-embedding-8b`, `text-embedding-3-small`). Each adapter's tool call, tool
+  result and next request is simulated offline
+  (`the_offline_sample_round_trips_a_tool_call_through_its_adapter`).
+- **Billing.** `final_billing` applies the unpriced guard in one place. OpenCode
+  `:free` and `-free` names are metered, and priced only by an explicit override.
+  Other providers' `:free` remains free. `opencode_free_suffixes_are_metered_and_unpriced_unless_overridden`
+  and `unpriced_turns_read_price_unknown_and_a_priced_turn_shows_its_cost` cover both
+  suffixes, the override and the footer.
+- **Not done.** Tool and vision labels. The picker has no surface for them, and
+  adding one is UI scope outside this pass.
+
+### D. Browser smoke test (`crates/mesa-ui/tests/browser/web_smoke.mjs`, `.github/actions/web-bundle/action.yml`)
+
+- **Where it runs.** The web-bundle composite action runs it right after
+  `scripts/stage-web-assets.sh` and before the rootfs download, so a broken bundle
+  fails before the large download. It adds no lane, no second bundle build and no
+  APK test hook. The package job's direct-rebuild path uses the same action and runs
+  the same check.
+- **What it checks.** It serves `android/app/src/main/assets` under `/assets/`, the
+  prefix the WebView loader uses. It waits for `#composer-input`, opens
+  "Choose model and run mode", waits for "Manage providers", closes the sheet through
+  `.sheet-close`, and confirms the composer and chooser return.
+- **Failure stages.** Each failure names its stage: `missing-assets`, `wasm-startup`
+  (uncaught page errors and WASM-related console errors), `missing-asset` (any 404
+  under `/assets/`), `network-isolation`, `composer`, `picker-open`, `sheet-close`,
+  `composer-return`, and timeouts (90 s for startup, 20 s for each step).
+- **No provider traffic.** Every request that leaves the smoke server is aborted, and
+  that fails the run.
+- **Tooling.** The runner's preinstalled Chrome or Chromium drives the page through
+  `playwright-core@1.52.0`, installed with `--no-save` under `$RUNNER_TEMP`. It is not
+  added to the repository's dependencies. If no browser is found, the step fails
+  clearly.
+
+### E. Verification status
+
+- **Static only.** Nothing was compiled or run here, per AGENTS.md. `node --check`
+  passed on `web_smoke.mjs`. Added Rust lines were checked for width, and one line
+  over 100 columns was wrapped. The YAML edits were not parsed, because no YAML parser
+  is available on this device. `git diff --check` and the grep and symbol audits are
+  the remaining static checks.
+- **CI is the first evidence.** `cargo fmt --check`, `clippy -D warnings`, the
+  workspace and `mesa-ui` tests, the `mesa-core` purity gate and the new browser
+  smoke step have not run.
+- **Phone checks remaining.** A picker check on a real OpenCode model for effort rows
+  and the unverified label; a restart with a stored catalog; a stream on a
+  long chat to confirm settled rows stay quiet; and one WebView run of the composer
+  and picker flow.

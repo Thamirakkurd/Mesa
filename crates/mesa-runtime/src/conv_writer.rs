@@ -15,6 +15,20 @@ use mesa_core::{
 use tokio::sync::oneshot;
 
 use crate::config::{APP_MESSAGE_LIMIT, APP_SESSION_LIMIT, PAGE_LIMIT};
+use crate::session::models_ops::commit_refresh;
+
+/// What one model-catalog refresh did. It is decided and saved on the writer
+/// thread, so the actor reports a save only after the write returned.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RefreshOutcome {
+    /// The list was written and now replaces this provider's remote list.
+    Saved { text: String },
+    /// The response was an error, empty or unrecognised: nothing changed.
+    Kept { text: String },
+    /// The stored catalogs could not be read or decoded, or the write was
+    /// rejected: nothing was saved.
+    Unsaved { text: String },
+}
 
 /// Bounds for the excerpts of chat older than the replay window: at most six
 /// earlier user messages, 400 bytes each and 2,000 bytes in total.
@@ -215,6 +229,14 @@ pub enum ConvCmd {
     SetMeta {
         key: String,
         value: Option<String>,
+    },
+    /// Read, fold and save one model-catalog refresh on this thread, then
+    /// answer with what happened.
+    CommitModelRefresh {
+        provider_id: String,
+        endpoint: String,
+        result: Result<Vec<String>, String>,
+        reply: oneshot::Sender<RefreshOutcome>,
     },
     /// Read one `app_meta` string setting.
     GetMeta {
@@ -454,6 +476,17 @@ fn handle_conv_mcp<S: ConversationStore>(store: &mut S, cmd: ConvCmd) {
         }
         ConvCmd::SetMeta { key, value } => {
             log_err("meta save", store.set_meta(&key, value.as_deref()));
+        }
+        ConvCmd::CommitModelRefresh {
+            provider_id,
+            endpoint,
+            result,
+            reply,
+        } => {
+            let outcome = commit_refresh(store, &provider_id, &endpoint, result);
+            if reply.send(outcome).is_err() {
+                log::debug!("model refresh receiver was dropped");
+            }
         }
         other => handle_conv_checkpoints(store, other),
     }

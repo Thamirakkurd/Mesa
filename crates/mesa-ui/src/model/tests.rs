@@ -516,6 +516,46 @@ fn usage_footer_and_formatting() {
     );
 }
 
+/// The footer for each billing class the runtime records. An OpenCode `:free`
+/// turn with no price is `price unknown` (never `$0.00 (Free)`), and a priced
+/// turn (an explicit override) shows its real cost. `mesa-ui` cannot depend on
+/// `mesa-core`, so the classification itself is pinned in `mesa-core`.
+#[test]
+fn unpriced_turns_read_price_unknown_and_a_priced_turn_shows_its_cost() {
+    use mesa_proto::{ChatMessage, MessageRole, MessageStatus};
+
+    fn billed(billing: &str, cost: u64) -> ChatMessage {
+        ChatMessage {
+            id: "m1".to_owned(),
+            session_id: "s1".to_owned(),
+            role: MessageRole::Assistant,
+            content: "hi".to_owned(),
+            thinking: String::new(),
+            status: MessageStatus::Complete,
+            error_text: None,
+            input_tokens: Some(1200),
+            output_tokens: Some(340),
+            created_at_ms: 1,
+            attachment_names: Vec::new(),
+            tool_trace: Vec::new(),
+            thinking_steps: Vec::new(),
+            cached_input_tokens: 0,
+            thinking_tokens: 0,
+            vision_images: 0,
+            usage_cost_micro_usd: cost,
+            usage_billing: billing.to_owned(),
+        }
+    }
+    assert_eq!(
+        super::usage_footer_text(&billed("unpriced", 0)).as_deref(),
+        Some("1.2k in · 340 out · price unknown")
+    );
+    assert_eq!(
+        super::usage_footer_text(&billed("metered", 4200)).as_deref(),
+        Some("1.2k in · 340 out · $0.0042")
+    );
+}
+
 #[test]
 fn pilot_selftest_applier_stores_report_and_clears_running() {
     use mesa_proto::{PilotSelfTestReport, PilotSelfTestStep};

@@ -21,8 +21,10 @@ mod isolation_tests;
 mod local_llm_ops;
 #[cfg(test)]
 mod loop_tests;
+#[cfg(test)]
+mod model_refresh_tests;
 mod mcp_ops;
-mod models_ops;
+pub(crate) mod models_ops;
 mod notify_ops;
 mod orchestrator;
 mod permission_ops;

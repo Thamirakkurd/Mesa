@@ -174,8 +174,87 @@ mod tests {
         dialect_for, is_opencode_host, opencode_base, opencode_route, opencode_session_uuid,
         resolve_adapter, Route,
     };
-    use crate::provider::{apply_gateway_headers, ChatTurn, Dialect, GenerationRequest};
+    use crate::provider::tools::ToolSet;
+    use crate::provider::{
+        apply_gateway_headers, ChatTurn, Dialect, GenerationRequest, HttpRequestSpec,
+        ParsedToolCall, ToolResultData,
+    };
     use mesa_core::{MessageRole, ThinkingLevel};
+    use mesa_proto::{effort_support, EffortSupport};
+
+    /// The full offline sample. It is test input only: it is not a catalog,
+    /// and the app offers none of these ids as available or verified.
+    const SAMPLE: [&str; 37] = [
+        "beam-contributor",
+        "claude-haiku-5-5",
+        "deepseek-v4-pro",
+        "deepseek-v4.1-flash",
+        "gemini-4-argon",
+        "gemini-decision-1",
+        "gemini-embedding-2",
+        "glm-5.3",
+        "glm-5.3-flash",
+        "glm-5.4",
+        "gpt-5.6-luna",
+        "gpt-6-luna",
+        "gpt-6-luna-decision",
+        "grok-4.7",
+        "hy4",
+        "hy4-flash",
+        "iceman-contributor-free",
+        "jev-1.14",
+        "kimi-k3",
+        "kimi-k3.1-pro",
+        "longcat-2.5",
+        "mimo-v2.6-flash",
+        "mimo-v2.6-pro",
+        "minimax-m3",
+        "minimax-m3.1-flash",
+        "minimax-m4",
+        "muse-ember-1.1-free",
+        "muse-spark-1.2-contributor",
+        "muse-spark-1.3-contributor",
+        "qwen3-embedding-8b",
+        "qwen3.7-plus",
+        "qwen3.8-flash",
+        "qwen3.8-max",
+        "qwen4-max",
+        "step-5",
+        "subq-savant-1.4-free",
+        "text-embedding-3-small",
+    ];
+
+    /// The second request of a tool loop: the user asked, the model called
+    /// `read_file`, and the result is back.
+    fn tool_round_trip(mut req: GenerationRequest) -> GenerationRequest {
+        req.tool_set = Some(ToolSet::read_only());
+        let mut assistant = ChatTurn::new(MessageRole::Assistant, "");
+        assistant.tool_calls = vec![ParsedToolCall {
+            id: "call_1".to_owned(),
+            name: "read_file".to_owned(),
+            arguments: serde_json::json!({ "path": "a.txt" }),
+            thought_signature: None,
+        }];
+        let mut results = ChatTurn::new(MessageRole::User, "");
+        results.tool_results = vec![ToolResultData {
+            id: "call_1".to_owned(),
+            name: "read_file".to_owned(),
+            content: "file body".to_owned(),
+            is_error: false,
+            images: Vec::new(),
+        }];
+        req.turns = vec![
+            ChatTurn::new(MessageRole::User, "read it"),
+            assistant,
+            results,
+        ];
+        req
+    }
+
+    fn build(req: &GenerationRequest) -> HttpRequestSpec {
+        let (adapter, routed) = resolve_adapter(req).expect("adapter");
+        adapter.build_request(&routed).expect("spec")
+    }
 
     fn request(provider_id: &str, base_url: &str, model: &str) -> GenerationRequest {
         GenerationRequest {
@@ -431,5 +510,101 @@ mod tests {
         assert!(header(&spec, "user-agent").is_none());
         assert!(!is_opencode_host("https://api.openai.com/v1"));
         assert!(is_opencode_host("https://api.opencode.ai/v1"));
+    }
+
+    /// Known examples, pinned by hand rather than computed from the route
+    /// function, including a prefix rule and the unknown-id fallback.
+    #[test]
+    fn known_examples_keep_their_pinned_protocol() {
+        let pinned = [
+            ("deepseek-v4.1-flash", Route::OpenAi),
+            ("qwen4-max", Route::OpenAi),
+            ("minimax-m3", Route::Anthropic),
+            ("qwen3.7-plus", Route::Anthropic),
+            ("minimax-m4", Route::Anthropic),
+            ("gpt-6-luna", Route::OpenAi),
+        ];
+        for (model, route) in pinned {
+            assert_eq!(opencode_route(model), route, "{model}");
+        }
+    }
+
+    /// Every sample id through the adapter its route selects: the URL, the
+    /// tool dialect, the tool call and its result, all follow that route.
+    #[test]
+    fn the_offline_sample_round_trips_a_tool_call_through_its_adapter() {
+        let base = "https://opencode.ai/zen/go";
+        for model in SAMPLE {
+            let req = tool_round_trip(request("opencode", base, model));
+            let spec = build(&req);
+            let body = &spec.body;
+            assert!(body.get("tools").is_some(), "{model}");
+            match opencode_route(model) {
+                Route::Anthropic => {
+                    assert!(spec.url.ends_with("/v1/messages"), "{model}: {}", spec.url);
+                    assert_eq!(dialect_for(&req), Dialect::Anthropic, "{model}");
+                    // Unsigned tool history omits thinking, so no field is sent.
+                    assert!(body.get("thinking").is_none(), "{model}");
+                    let result = &body["messages"][2]["content"][0];
+                    assert_eq!(result["type"], "tool_result", "{model}");
+                    assert_eq!(result["tool_use_id"], "call_1", "{model}");
+                }
+                Route::OpenAi | Route::Gemini => {
+                    assert!(spec.url.ends_with("/v1/chat/completions"), "{model}");
+                    assert_eq!(dialect_for(&req), Dialect::OpenAi, "{model}");
+                    let call = &body["messages"][1]["tool_calls"][0];
+                    assert_eq!(call["id"], "call_1", "{model}");
+                    assert_eq!(body["messages"][2]["role"], "tool", "{model}");
+                    assert_eq!(body["messages"][2]["tool_call_id"], "call_1", "{model}");
+                }
+            }
+        }
+    }
+
+    /// What the picker offers is what the wire carries: an id the picker shows
+    /// as unverified sends effort at the requested level, and an id it hides
+    /// sends none. Checked for every sample id.
+    #[test]
+    fn effort_on_the_wire_matches_what_the_picker_offers() {
+        let base = "https://opencode.ai/zen/go";
+        for model in SAMPLE {
+            let mut req = request("opencode", base, model);
+            req.thinking = ThinkingLevel::High;
+            let body = build(&req).body;
+            let sent = body.get("reasoning_effort").is_some() || body.get("thinking").is_some();
+            let offered = effort_support("opencode", model) == EffortSupport::Unverified;
+            assert_eq!(sent, offered, "{model}");
+        }
+    }
+
+    /// XHigh is sent as High on the OpenAI route, and nothing is sent for Off.
+    #[test]
+    fn xhigh_clamps_to_high_and_off_sends_no_effort() {
+        let base = "https://opencode.ai/zen/go";
+        let mut req = request("opencode", base, "deepseek-v4.1-flash");
+        req.thinking = ThinkingLevel::XHigh;
+        assert_eq!(build(&req).body["reasoning_effort"], "high");
+        req.thinking = ThinkingLevel::Off;
+        assert!(build(&req).body.get("reasoning_effort").is_none());
+    }
+
+    /// The thinking rung of the 400 ladder changes only thinking: the tools and
+    /// the endpoint stay as they were, so the retry keeps the tool loop.
+    #[test]
+    fn dropping_thinking_after_a_rejection_keeps_the_tools() {
+        let base = "https://opencode.ai/zen/go";
+        for model in ["deepseek-v4.1-flash", "minimax-m3"] {
+            let mut req = request("opencode", base, model);
+            req.tool_set = Some(ToolSet::read_only());
+            req.thinking = ThinkingLevel::High;
+            let with_thinking = build(&req);
+            req.thinking = ThinkingLevel::Off;
+            let without = build(&req);
+            assert!(with_thinking.body.get("tools").is_some(), "{model}");
+            assert!(without.body.get("tools").is_some(), "{model}");
+            assert!(without.body.get("reasoning_effort").is_none(), "{model}");
+            assert!(without.body.get("thinking").is_none(), "{model}");
+            assert_eq!(with_thinking.url, without.url, "{model}");
+        }
     }
 }

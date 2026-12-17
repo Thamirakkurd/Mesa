@@ -64,6 +64,10 @@ impl Billing {
 /// CLI harnesses (`cli-agy`/`cli-claude`/`cli-deepseek`, or a bare harness
 /// name) are subscription, `local-gguf` is local, and any model id ending in
 /// `:free` (OpenRouter's free tier) is free; everything else is metered.
+///
+/// OpenCode serves its own model names, so a `:free` suffix there is not proof
+/// of free use: the turn stays metered, and [`final_billing`] decides whether
+/// its price is known.
 pub fn billing_for(provider_id: &str, harness: &str, model_id: &str) -> Billing {
     let provider = provider_id.trim().to_ascii_lowercase();
     let harness = harness.trim().to_ascii_lowercase();
@@ -76,10 +80,29 @@ pub fn billing_for(provider_id: &str, harness: &str, model_id: &str) -> Billing 
     if is_harness {
         return Billing::Subscription;
     }
-    if model_id.trim().to_ascii_lowercase().ends_with(":free") {
+    let free_suffix = model_id.trim().to_ascii_lowercase().ends_with(":free");
+    if free_suffix && provider != "opencode" {
         return Billing::Free;
     }
     Billing::Metered
+}
+
+/// The billing recorded for one turn. Metered usage whose price is not known
+/// (see [`price_is_known`]) is [`Billing::Unpriced`]: its cost is unknown, so
+/// it is never shown as `$0`, and it is never counted as free. An explicit
+/// override makes the price known.
+pub fn final_billing(
+    provider_id: &str,
+    harness: &str,
+    model_id: &str,
+    overrides_json: Option<&str>,
+) -> Billing {
+    let billing = billing_for(provider_id, harness, model_id);
+    if billing == Billing::Metered && !price_is_known(provider_id, model_id, overrides_json) {
+        Billing::Unpriced
+    } else {
+        billing
+    }
 }
 
 /// Default rate prefixes in match order (longest/most-specific first).
@@ -436,7 +459,8 @@ pub use mesa_proto::format_usd;
 #[cfg(test)]
 mod tests {
     use super::{
-        billing_for, cost_micro, format_usd, price_is_known, rates_for, Billing, RateCard,
+        billing_for, cost_micro, final_billing, format_usd, price_is_known, rates_for, Billing,
+        RateCard,
     };
 
     #[test]
@@ -539,5 +563,35 @@ mod tests {
         assert_eq!(billing_for("openai", "api", "gpt-5"), Billing::Metered);
         assert_eq!(Billing::parse("subscription"), Billing::Subscription);
         assert_eq!(Billing::parse("bogus"), Billing::Metered);
+    }
+
+    #[test]
+    fn opencode_free_suffixes_are_metered_and_unpriced_unless_overridden() {
+        // Both OpenCode spellings of a free name: no free proof and no price.
+        for model in ["muse-ember-1.1:free", "muse-ember-1.1-free"] {
+            assert_eq!(billing_for("opencode", "", model), Billing::Metered, "{model}");
+            assert_eq!(
+                final_billing("opencode", "", model, None),
+                Billing::Unpriced,
+                "{model}"
+            );
+        }
+        // An explicit rate override is the price the user entered: metered and
+        // priced, so the cost is real rather than `$0` or `price unknown`.
+        let overrides = r#"{"muse-ember":[1000000,100000,2000000]}"#;
+        for model in ["muse-ember-1.1:free", "muse-ember-1.1-free"] {
+            assert_eq!(
+                final_billing("opencode", "", model, Some(overrides)),
+                Billing::Metered,
+                "{model}"
+            );
+            let rates = rates_for(model, Some(overrides));
+            assert!(cost_micro(&rates, 1_000_000, 0, 1_000_000) > 0, "{model}");
+        }
+        // Outside OpenCode a `:free` id keeps the established free tier.
+        assert_eq!(
+            final_billing("custom", "", "vendor/model:free", None),
+            Billing::Free
+        );
     }
 }

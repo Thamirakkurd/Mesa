@@ -44,13 +44,44 @@ runs:
         MESA_GIT_SHA="$(git rev-parse --short HEAD)" dx bundle --platform web --release
         bash ../../scripts/ci-timing.sh mark "web: dx bundle"
 
-    - name: Stage web assets, then rootfs
+    - name: Stage web assets
       shell: bash
       run: |
         bash scripts/stage-web-assets.sh
+        bash scripts/ci-timing.sh mark "web: stage assets"
+
+    - name: Headless browser smoke test
+      # Runs against the staged assets before the large rootfs download, so a
+      # broken bundle fails fast. No provider traffic: the test aborts any
+      # request that leaves its own loopback server.
+      shell: bash
+      run: |
+        node --check crates/mesa-ui/tests/browser/web_smoke.mjs
+        chrome=""
+        for candidate in google-chrome google-chrome-stable chromium chromium-browser; do
+          if path="$(command -v "$candidate")"; then
+            chrome="$path"
+            break
+          fi
+        done
+        if [ -z "$chrome" ]; then
+          echo "::error::no Chrome or Chromium on this runner; the web smoke test cannot run"
+          exit 1
+        fi
+        deps="$RUNNER_TEMP/web-smoke-deps"
+        npm install --prefix "$deps" --no-save --ignore-scripts --no-audit --no-fund playwright-core@1.52.0
+        node crates/mesa-ui/tests/browser/web_smoke.mjs \
+          --assets android/app/src/main/assets \
+          --deps "$deps" \
+          --chrome "$chrome"
+        bash scripts/ci-timing.sh mark "web: browser smoke"
+
+    - name: Fetch rootfs
+      shell: bash
+      run: |
         # stage-web-assets.sh wipes assets/, so the rootfs must land after it.
         bash scripts/fetch-rootfs.sh android/app/src/main/assets
-        bash scripts/ci-timing.sh mark "web: stage assets and rootfs"
+        bash scripts/ci-timing.sh mark "web: rootfs"
 
     - name: Stamp web payload
       shell: bash

@@ -2,12 +2,17 @@
 
 use super::*;
 
-/// Whether a model id names a non-chat model: an embedding, a reranker or a
-/// moderation model. Matched on the bare id, so `vendor/...` prefixes count.
+/// Whether a model id names a non-chat model: an embedding, a reranker, a
+/// moderation, speech-to-text or image-generation model. Matched on the bare
+/// id, so `vendor/...` prefixes count.
 pub fn is_non_chat_model(id: &str) -> bool {
     let lowered = id.trim().to_ascii_lowercase();
     let name = lowered.rsplit('/').next().unwrap_or("");
-    name.contains("embedding") || name.contains("rerank") || name.contains("moderation")
+    name.contains("embedding")
+        || name.contains("rerank")
+        || name.contains("moderation")
+        || name.contains("whisper")
+        || name.contains("dall-e")
 }
 
 /// Effort variants offered for Claude Code Orchestrator roles.
@@ -36,23 +41,14 @@ impl AppModel {
             })
             .filter_map(|provider| {
                 let mut models: Vec<String> = Vec::new();
-                // The saved default is always offered, even when it is a
-                // non-chat id. Catalog and manual ids that are non-chat are
-                // left out of the chat choices; they are kept, not deleted.
+                // Non-chat ids never reach the chat choices. That covers the
+                // saved default too: it is still stored and editable in the
+                // provider settings, but it is not offered for chat, roles or
+                // automatic fallback. Nothing is deleted.
                 let choices = std::iter::once(&provider.config.default_model)
-                    .chain(
-                        provider
-                            .catalog_models
-                            .iter()
-                            .filter(|id| !is_non_chat_model(id.as_str())),
-                    )
-                    .chain(
-                        provider
-                            .config
-                            .custom_models
-                            .iter()
-                            .filter(|id| !is_non_chat_model(id.as_str())),
-                    );
+                    .chain(provider.catalog_models.iter())
+                    .chain(provider.config.custom_models.iter())
+                    .filter(|id| !is_non_chat_model(id.as_str()));
                 for model in choices {
                     let model = model.trim();
                     if !model.is_empty() && !models.iter().any(|existing| existing == model) {
@@ -259,6 +255,16 @@ impl AppModel {
         if valid {
             return;
         }
+        // A saved non-chat id on a known provider is kept as the user saved
+        // it. It is not a chat choice and never a fallback, but it is not
+        // silently rerouted either; the user changes it in the picker.
+        let known_provider = self
+            .providers
+            .iter()
+            .any(|provider| provider.config.provider_id == self.selection.provider_id);
+        if known_provider && is_non_chat_model(&self.selection.model_id) {
+            return;
+        }
         let picked = groups.iter().find_map(|group| {
             let default = self.providers.iter().find_map(|provider| {
                 (provider.config.provider_id == group.provider_id)
@@ -404,14 +410,138 @@ mod tests {
         };
         let groups = model.model_options();
         assert_eq!(groups.len(), 1);
+        // The saved non-chat default is not the first chat choice.
         assert_eq!(
             groups[0].models,
+            vec!["deepseek-v4-pro".to_owned(), "glm-5.4".to_owned()]
+        );
+        // It is still stored on the provider, so it stays editable.
+        assert_eq!(
+            model.providers[0].config.default_model,
+            "text-embedding-3-small"
+        );
+    }
+
+    #[test]
+    fn a_provider_with_no_chat_model_offers_no_group_and_keeps_its_saved_value() {
+        let mut info = listed(
+            "openai",
+            &["text-embedding-3-small", "rerank-v3"],
+            &["qwen3-embedding-8b"],
+        );
+        info.config.default_model = "text-embedding-3-small".to_owned();
+        let mut model = AppModel {
+            providers: vec![info],
+            ..AppModel::default()
+        };
+        assert!(model.model_options().is_empty(), "no chat choice exists");
+        assert!(model.role_model_options().len() <= 1, "only the Default row");
+
+        // The saved non-chat selection stays as the user saved it.
+        select(&mut model, "openai", "text-embedding-3-small");
+        model.ensure_selection();
+        assert_eq!(model.selection.provider_id, "openai");
+        assert_eq!(model.selection.model_id, "text-embedding-3-small");
+    }
+
+    #[test]
+    fn automatic_fallback_never_picks_a_non_chat_id() {
+        let mut embeddings = listed("openai", &["text-embedding-3-small"], &[]);
+        embeddings.config.default_model = "text-embedding-3-small".to_owned();
+        let mut chat = listed("anthropic", &["claude-haiku-5-5"], &[]);
+        chat.config.default_model = "claude-haiku-5-5".to_owned();
+        let mut model = AppModel {
+            providers: vec![embeddings, chat],
+            ..AppModel::default()
+        };
+        model.ensure_selection();
+        assert_eq!(model.selection.provider_id, "anthropic");
+        assert_eq!(model.selection.model_id, "claude-haiku-5-5");
+    }
+
+    /// The full offline sample, as test input only. It is not a catalog, and
+    /// none of these ids is offered as available or verified by the app.
+    const SAMPLE: [&str; 37] = [
+        "beam-contributor",
+        "claude-haiku-5-5",
+        "deepseek-v4-pro",
+        "deepseek-v4.1-flash",
+        "gemini-4-argon",
+        "gemini-decision-1",
+        "gemini-embedding-2",
+        "glm-5.3",
+        "glm-5.3-flash",
+        "glm-5.4",
+        "gpt-5.6-luna",
+        "gpt-6-luna",
+        "gpt-6-luna-decision",
+        "grok-4.7",
+        "hy4",
+        "hy4-flash",
+        "iceman-contributor-free",
+        "jev-1.14",
+        "kimi-k3",
+        "kimi-k3.1-pro",
+        "longcat-2.5",
+        "mimo-v2.6-flash",
+        "mimo-v2.6-pro",
+        "minimax-m3",
+        "minimax-m3.1-flash",
+        "minimax-m4",
+        "muse-ember-1.1-free",
+        "muse-spark-1.2-contributor",
+        "muse-spark-1.3-contributor",
+        "qwen3-embedding-8b",
+        "qwen3.7-plus",
+        "qwen3.8-flash",
+        "qwen3.8-max",
+        "qwen4-max",
+        "step-5",
+        "subq-savant-1.4-free",
+        "text-embedding-3-small",
+    ];
+
+    #[test]
+    fn the_offline_sample_offers_only_its_chat_ids_everywhere() {
+        let non_chat: Vec<&str> = SAMPLE
+            .iter()
+            .copied()
+            .filter(|id| is_non_chat_model(id))
+            .collect();
+        assert_eq!(
+            non_chat,
             vec![
-                "text-embedding-3-small".to_owned(),
-                "deepseek-v4-pro".to_owned(),
-                "glm-5.4".to_owned(),
+                "gemini-embedding-2",
+                "qwen3-embedding-8b",
+                "text-embedding-3-small",
             ]
         );
+        assert_eq!(SAMPLE.len() - non_chat.len(), 34);
+
+        // The saved default is a non-chat id, so it must not lead the list.
+        let mut info = listed("opencode", &SAMPLE, &["text-embedding-3-small"]);
+        info.config.default_model = "text-embedding-3-small".to_owned();
+        let mut model = AppModel {
+            providers: vec![info],
+            ..AppModel::default()
+        };
+        let groups = model.model_options();
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].models.len(), 34);
+        assert!(groups[0].models.iter().all(|id| !is_non_chat_model(id)));
+        assert!(model
+            .role_model_options()
+            .iter()
+            .all(|(value, _)| !is_non_chat_model(value.split("::").last().unwrap_or_default())));
+
+        // Selection persistence: a chat pick survives a refresh pass, and the
+        // saved non-chat value is kept rather than rerouted.
+        select(&mut model, "opencode", "deepseek-v4-pro");
+        model.ensure_selection();
+        assert_eq!(model.selection.model_id, "deepseek-v4-pro");
+        select(&mut model, "opencode", "text-embedding-3-small");
+        model.ensure_selection();
+        assert_eq!(model.selection.model_id, "text-embedding-3-small");
     }
 
     #[test]

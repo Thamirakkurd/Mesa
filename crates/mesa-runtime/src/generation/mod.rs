@@ -633,6 +633,23 @@ async fn run_tool_step(
     None
 }
 
+/// Whether the adapter puts a thinking or effort field on the wire for
+/// `request`, read from the built body rather than from the requested level.
+/// OpenAI legacy ids send no `reasoning_effort`, a model without thinking sends
+/// no `thinking`, and a pending unsigned tool turn omits `thinking`.
+fn request_sends_thinking(request: &GenerationRequest) -> bool {
+    let Some((adapter, routed)) = resolve_adapter(request) else {
+        return false;
+    };
+    let Ok(spec) = adapter.build_request(&routed) else {
+        return false;
+    };
+    let body = &spec.body;
+    body.get("reasoning_effort").is_some()
+        || body.get("thinking").is_some()
+        || body.pointer("/generationConfig/thinkingConfig").is_some()
+}
+
 /// Apply one rung of the HTTP 400 recovery ladder to the live request.
 ///
 /// `Ok(())` means the request was adjusted (thinking dropped with tools
@@ -646,7 +663,11 @@ fn apply_http_retry(
     stripped_tools: &mut bool,
     sink: &EventSink<'_>,
 ) -> Result<(), String> {
-    let thinking_on = current.thinking != ThinkingLevel::Off;
+    // Only a request that really carried a thinking or effort field can have
+    // been rejected for one. A requested level the adapter omits (a legacy id,
+    // or a model without thinking) must not trigger the thinking rung, which
+    // would retry an identical request.
+    let thinking_on = request_sends_thinking(current);
     let retry = classify_http_400(
         failure.status,
         &failure.body,
@@ -1450,5 +1471,55 @@ mod tests {
             let (outcome, _, _) = drive(3, false, &token, &mut second).await;
             assert!(outcome.is_none());
         }
+    }
+
+    fn request_for(
+        provider: &str,
+        base_url: &str,
+        model: &str,
+        thinking: mesa_core::ThinkingLevel,
+    ) -> crate::provider::GenerationRequest {
+        crate::provider::GenerationRequest {
+            provider_id: provider.to_owned(),
+            base_url: base_url.to_owned(),
+            api_key: "test-key".to_owned(),
+            model: model.to_owned(),
+            thinking,
+            turns: vec![crate::provider::ChatTurn::new(mesa_core::MessageRole::User, "hello")],
+            session_id: "session-1".to_owned(),
+            extra_headers: Vec::new(),
+            attachments: Vec::new(),
+            tool_set: None,
+            auto_continue_limit: crate::provider::tool_loop::DEFAULT_AUTO_CONTINUE_LIMIT,
+            quota: mesa_proto::QuotaSettings::default(),
+        }
+    }
+
+    /// The thinking rung of the HTTP 400 ladder asks what was sent, not what
+    /// was requested: a field the adapter omits cannot have been rejected.
+    #[test]
+    fn the_thinking_rung_needs_a_thinking_field_on_the_wire() {
+        use mesa_core::ThinkingLevel::{High, Off};
+        let openai = "https://api.openai.test/v1";
+        assert!(super::request_sends_thinking(&request_for("openai", openai, "o3-mini", High)));
+        assert!(!super::request_sends_thinking(&request_for("openai", openai, "gpt-4o", High)));
+        assert!(!super::request_sends_thinking(&request_for("openai", openai, "o3-mini", Off)));
+        let anthropic = "https://api.anthropic.test";
+        let claude = |model: &str| request_for("anthropic", anthropic, model, High);
+        assert!(super::request_sends_thinking(&claude("claude-sonnet-5-5")));
+        assert!(!super::request_sends_thinking(&claude("claude-3-5-sonnet")));
+        let local = request_for("local-gguf", "http://127.0.0.1:9931/v1", "m.gguf", High);
+        assert!(!super::request_sends_thinking(&local));
+    }
+
+    /// A 429 is never a thinking or tool rejection, whatever the body says.
+    #[test]
+    fn a_rate_limit_never_drops_thinking_or_tools() {
+        use crate::provider::tool_loop::{classify_http_400, Http400Retry};
+        let body = r#"{"error":{"message":"reasoning and tools: rate limited"}}"#;
+        assert_eq!(
+            classify_http_400(429, body, true, false, false),
+            Http400Retry::GiveUp
+        );
     }
 }

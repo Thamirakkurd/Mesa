@@ -9,7 +9,7 @@ use mesa_proto::{MessageStatus, ToolCallDelta};
 use serde_json::Value;
 
 use crate::model::{ActiveStreamState, AppModel, MessageView};
-use crate::ui::chat::message::live_display;
+use crate::ui::chat::message::summary_view;
 use crate::ui::chat::steps::{first_lines, step_icon, step_title, LiveActivityLine, RESULT_LINES};
 use crate::ui::kit::icons::{Icon, IconName};
 use crate::ui::kit::sheet::Sheet;
@@ -43,13 +43,11 @@ pub fn StepsSheet(
     // A streaming row is shown as its display copy, built from the stored row
     // by reference: the persisted trace is never cloned for it. A settled row
     // is copied once, as before.
+    // Only a streaming row reads the stream signal (see `summary_view`).
     let found: Option<Arc<MessageView>> = target.and_then(|id| {
         let app = app.read();
         let row = app.messages.iter().find(|view| view.msg.id == id)?;
-        let live = stream.read();
-        Some(Arc::new(
-            live_display(row, &live).unwrap_or_else(|| row.clone()),
-        ))
+        Some(summary_view(row, || stream.read()))
     });
     let mut detail = use_signal(|| None::<String>);
     // Android Back closes an open tool-call detail before the sheet.

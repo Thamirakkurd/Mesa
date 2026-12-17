@@ -904,6 +904,9 @@ impl Session {
             return;
         }
         let key = api_key.trim().to_owned();
+        // A key change or removal makes every refresh still in flight obsolete,
+        // even when no replacement request starts below.
+        self.refresh_guard.supersede(&provider_id);
         self.shared.set_provider_key(&provider_id, &key);
         let host = &self.shared.transport;
         if let Err(err) = host.persist_provider_key(&provider_id, &key) {

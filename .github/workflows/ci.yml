@@ -6,7 +6,7 @@ name: Mesa CI
 #   clippy          native + WASM clippy, cargo-deny bans
 #   tests           workspace tests and the native mesa-ui tests (names listed)
 #   ndk-checks      cargo-ndk check + clippy for mesa-runtime
-#   web-bundle      Dioxus WASM bundle -> web assets -> rootfs  (artifact)
+#   web-bundle      Dioxus WASM bundle -> web assets -> browser smoke -> rootfs  (artifact)
 #   native-payload  daemon + validated PRoot libs, arm64-v8a      (artifact)
 #   package         one signed production ARM64 APK, checks, optional release
 #

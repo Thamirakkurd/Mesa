@@ -1,6 +1,7 @@
 //! Anthropic Messages API adapter and its SSE event parser.
 
 use mesa_core::{MessageRole, ThinkingLevel};
+pub(crate) use mesa_proto::anthropic_model_supports_thinking;
 use serde_json::{json, Value};
 
 use super::{
@@ -81,46 +82,6 @@ fn max_tokens(sent_budget: Option<u32>, max_output: u32) -> u32 {
     sent_budget
         .map_or(HEADROOM, |budget| budget + HEADROOM)
         .min(max_output)
-}
-
-/// Leading integer of one `-`/`.`-separated model-id segment, if any.
-fn leading_number(segment: &str) -> Option<u32> {
-    let digits: String = segment.chars().take_while(|c| c.is_ascii_digit()).collect();
-    if digits.is_empty() {
-        None
-    } else {
-        digits.parse().ok()
-    }
-}
-
-/// Whether `model` belongs to an Anthropic family that accepts extended
-/// thinking: `claude-3-7` and every `claude-*-4*` (sonnet/opus/haiku) family
-/// and later. Positively pre-thinking ids (`claude-3-5`, `claude-3-haiku`,
-/// `claude-3-opus`, instant-era majors) return false. Unrecognised ids —
-/// gateway aliases with no version segment, non-Claude models routed to
-/// this dialect — keep the historical behaviour of offering thinking, so
-/// custom deployments are not silently downgraded.
-pub(crate) fn anthropic_model_supports_thinking(model: &str) -> bool {
-    let lower = model.trim().to_ascii_lowercase();
-    // Strip a gateway prefix (`anthropic/claude-…`, `models/claude-…`).
-    let id = lower.rsplit('/').next().unwrap_or(&lower);
-    let Some(rest) = id.split_once("claude-").map(|(_, rest)| rest) else {
-        return true;
-    };
-    let mut found: Vec<u32> = Vec::with_capacity(2);
-    for segment in rest.split(['-', '.']) {
-        if let Some(number) = leading_number(segment) {
-            found.push(number);
-            if found.len() == 2 {
-                break;
-            }
-        }
-    }
-    match found.as_slice() {
-        [] => true,
-        [major] => *major >= 4,
-        [major, minor, ..] => *major >= 4 || (*major == 3 && *minor == 7),
-    }
 }
 
 /// Whether one assistant tool-use turn replay carries no fully signed
