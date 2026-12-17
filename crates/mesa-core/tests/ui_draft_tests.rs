@@ -244,3 +244,53 @@ fn deleting_project_cascades_to_ui_draft_revisions() {
     assert!(store.get_ui_draft("proj-c").unwrap().is_none());
     assert!(store.list_ui_draft_revisions("proj-c").unwrap().is_empty());
 }
+
+#[test]
+fn revision_rows_survive_reopen_and_are_never_replaced() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("mesa.db");
+    let row = |rev: u32, summary: &str| UiDraftRevision {
+        project_id: "proj-f".to_owned(),
+        rev,
+        summary: summary.to_owned(),
+        files_changed: 1,
+        created_at_ms: 10 + i64::from(rev),
+        ..UiDraftRevision::default()
+    };
+    {
+        let store = SqliteStore::open(&path).expect("open");
+        store
+            .upsert_ui_draft(&UiDraftInfo {
+                project_id: "proj-f".to_owned(),
+                framework: UiFramework::Dioxus,
+                status: UiDraftStatus::Ready,
+                active_engine: UiDraftEngine::DioxusLive,
+                updated_at_ms: 1,
+                ..UiDraftInfo::default()
+            })
+            .expect("draft");
+        store.record_ui_draft_revision(&row(0, "base")).expect("rev 0");
+        store
+            .record_ui_draft_revision(&row(2, "original"))
+            .expect("rev 2");
+        // An identical retry after a lost acknowledgement is accepted.
+        store
+            .record_ui_draft_revision(&row(2, "original"))
+            .expect("retry");
+        // A different row at a taken number is refused, and the saved one stays.
+        assert!(store
+            .record_ui_draft_revision(&row(2, "replacement"))
+            .is_err());
+    }
+    let store = SqliteStore::open(&path).expect("reopen");
+    let saved: Vec<(u32, String)> = store
+        .list_ui_draft_revisions("proj-f")
+        .expect("list")
+        .into_iter()
+        .map(|r| (r.rev, r.summary))
+        .collect();
+    assert_eq!(
+        saved,
+        vec![(2, "original".to_owned()), (0, "base".to_owned())]
+    );
+}

@@ -325,7 +325,11 @@ pub enum ConvCmd {
     DeleteUiDraft {
         project_id: String,
     },
-    RecordUiDraftRevision(mesa_proto::UiDraftRevision),
+    /// Save one revision row. The reply says whether the row is durable.
+    RecordUiDraftRevision {
+        revision: mesa_proto::UiDraftRevision,
+        reply: oneshot::Sender<Result<(), StoreError>>,
+    },
     LoadUiDrafts {
         reply: oneshot::Sender<Result<Vec<mesa_proto::UiDraftInfo>, StoreError>>,
     },
@@ -725,10 +729,11 @@ fn handle_conv_ui_draft<S: ConversationStore>(store: &S, cmd: ConvCmd) {
         ConvCmd::DeleteUiDraft { project_id } => {
             log_err("delete ui draft", store.delete_ui_draft(&project_id));
         }
-        ConvCmd::RecordUiDraftRevision(rev) => {
-            log_err(
+        ConvCmd::RecordUiDraftRevision { revision, reply } => {
+            reply_with(
                 "record ui draft revision",
-                store.record_ui_draft_revision(&rev),
+                store.record_ui_draft_revision(&revision),
+                reply,
             );
         }
         ConvCmd::LoadUiDrafts { reply } => {

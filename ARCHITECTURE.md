@@ -1071,10 +1071,10 @@ user button action; adding a repo never starts it.
   `cmdline-tools` + ARM64 `aapt2` + Gradle for Kotlin).
 - **Storage & Git isolation**: `<workspace_root>/.mesa-drafts/<project_root>/`
   holds a filtered copy of the project with pure-Rust revision snapshots under
-  `.mesa-revs/rev-N/` (revision 0 = initial copy, revision N = each change to
-  user files; no host `git`, which Android lacks) and `.mesa-harness.json`
-  enumerating Mesa-owned preview files. A revision is recorded only when user
-  files actually changed. `Apply` computes the diff from revision 0 excluding
+  `.mesa-revs/rev-N/` (revision 0 = initial copy; each recorded change gets
+  the next unused number, see §16; no host `git`, which Android lacks) and
+  `.mesa-harness.json` enumerating Mesa-owned preview files. A revision is
+  recorded only when user files actually changed. `Apply` computes the diff from revision 0 excluding
   harness files, writes conflict markers when the user's repo moved, and
   collects confirmed `AppliedChange` records (`path`, `pre`, `post`
   `FileState` hashes distinguishing absent paths from empty files without
@@ -1886,3 +1886,76 @@ provider timeouts, UI timers and `mesa-proto` are unchanged.
   run locally, because AGENTS.md allows only static checks. The changes are
   uncommitted and unpushed, so no CI run covers them yet. Device performance is
   not claimed.
+
+## 16. Task 10D: draft revision numbering, publication and history
+
+- **Two numbers.** A draft has a *selected* revision (`current_rev`, the
+  snapshot the live tree was last reverted to or recorded as) and a *next*
+  number. Edits are compared with the selected snapshot, passed explicitly to
+  `commit_draft_revision(draft, parent, rev, label)`. The next number is never
+  inferred from `current_rev + 1`. After a revert to 1 and an edit, the new
+  revision is 3, not 2 again. An unchanged draft allocates nothing and
+  records nothing.
+- **Allocation.** `next_revision_number` returns one above
+  `max(highest rev-N on disk, highest saved history row)`, using checked
+  arithmetic. Names outside `rev-<digits>` are ignored. A listing that cannot
+  be read, a symlinked or non-directory store, and an out-of-range name are
+  errors, never zero. Gaps are kept.
+- **Publication.** The draft's user files are copied into a unique
+  `.mesa-revs/.staging-<pid>-<nanos>-<seq>` directory. The copy is checked
+  against the walk (same files and lengths) and compared with the selected
+  snapshot one file pair at a time, with reads of at most 64 KiB per side. The
+  stats therefore describe the exact bytes that are published. The staged
+  directory is renamed to `rev-N` only if `rev-N` does not exist. A published
+  snapshot is never removed or replaced. Staging is removed on any failure,
+  and only that one directory is removed. Symlinks are skipped, as before, and
+  never followed as snapshot or store paths. A file name that is not UTF-8 is
+  rejected rather than made lossy. `DRAFT_SKIP_DIRS`, `DRAFT_META_FILES` and
+  harness files are excluded exactly as before. The line-count convention is
+  unchanged. Revision work runs on `spawn_blocking`.
+- **Baseline.** `prepare_draft` reuses a draft whose `rev-0` is a real
+  directory. A folder with no usable baseline is copied fresh only when it is
+  empty, or when its only entry is an empty `.mesa-revs`. Any other folder is
+  left untouched and reported as a recovery error. Discard is the only way to
+  remove it, and `copy_to_draft` no longer deletes existing files.
+- **Database.** `ConvCmd::RecordUiDraftRevision` carries a reply. The
+  selected revision (`current_rev`), the in-memory history and the UI advance
+  only after the writer confirms the row. `record_ui_draft_revision` uses
+  `INSERT … ON CONFLICT(project_id, rev) DO NOTHING` rather than `INSERT OR
+  REPLACE`. A retry of the identical row succeeds, and a different row at a
+  taken number is an error. The primary key `(project_id, rev)` and the wire
+  format are unchanged, and no migration is needed. The saved-history read
+  returns `Result`, and a failed read blocks recording rather than being
+  treated as empty.
+- **Recovery on reopen.** `open_revision_history` saves the baseline for a
+  fresh draft. For a resumed draft it adds a row for every snapshot on disk
+  that has none, with stats against the nearest lower snapshot. The row's
+  summary is "Recovered revision (rev N)", or "Initial draft copy" for rev-0.
+  A save that failed after its snapshot was published is therefore recovered
+  on the next open. The selected revision is not changed by recovery.
+- **Unchanged.** The wire format (`DaemonBody::UiDraftRevisions`,
+  `UiDraftRevision`), the schema (`SCHEMA_VERSION = 20`), Draft Apply and its
+  Git transaction, the watcher walk, and the revert suppression window.
+- **Tests.** `ui_draft/workspace.rs`: `revert_then_edit_allocates_above_every_existing_snapshot`,
+  `an_unchanged_draft_after_a_revert_records_nothing`,
+  `stats_compare_with_the_selected_parent_not_the_previous_number`,
+  `the_next_number_is_above_disk_and_saved_history_with_checked_arithmetic`,
+  `gaps_are_kept_and_an_unreadable_store_is_an_error_not_zero`,
+  `an_existing_destination_is_never_replaced`,
+  `a_failed_copy_publishes_nothing_and_removes_only_its_own_staging`,
+  `a_failed_read_during_the_comparison_publishes_nothing`,
+  `comparison_reads_never_request_more_than_one_chunk`,
+  `many_files_publish_whole_and_ignored_paths_never_count`,
+  `a_draft_with_edits_but_no_baseline_is_preserved_and_reported`,
+  `symlinked_snapshots_are_rejected_not_followed` and
+  `only_snapshots_without_a_history_row_are_recovered`. Failures are injected
+  with `inject_failure` (test-only, per thread). `session/ui_draft_revision_tests.rs`
+  runs the real `Session` on a file-backed SQLite writer. A trigger refuses a
+  row, and the test checks that the selected revision holds, that the retry
+  numbers above the unsaved snapshot, and that reopening recovers it. Every
+  revision then restores byte for byte. `mesa-core/tests/ui_draft_tests.rs`:
+  `revision_rows_survive_reopen_and_are_never_replaced`.
+- **Verification status.** Nothing was compiled, formatted by rustfmt, linted
+  or run locally, because AGENTS.md allows only static checks. The changes are
+  uncommitted and unpushed, so no CI run covers them yet. No device memory or
+  performance is claimed.

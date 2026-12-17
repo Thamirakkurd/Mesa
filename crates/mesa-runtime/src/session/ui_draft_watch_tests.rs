@@ -15,8 +15,10 @@ use tempfile::TempDir;
 use tokio::sync::mpsc;
 
 use super::{AuxEvent, Session};
+use crate::conv_writer::ConvCmd;
 use crate::shared::Shared;
 use crate::transport::RecordingTransport;
+use crate::ui_draft::workspace::init_draft_git;
 use crate::writer::WriterCmd;
 
 struct Fixture {
@@ -30,8 +32,11 @@ fn fixture() -> Fixture {
     let transport = Arc::new(RecordingTransport::new());
     let shared = Arc::new(Shared::new(transport.clone(), data.path().to_path_buf()));
     let (writer_tx, writer_rx) = std_mpsc::channel::<WriterCmd>();
-    // Revision and status writes are fire-and-forget; drain them.
-    std::thread::spawn(move || while writer_rx.recv().is_ok() {});
+    std::thread::spawn(move || {
+        while let Ok(cmd) = writer_rx.recv() {
+            answer_draft_write(cmd);
+        }
+    });
     let (outbound_tx, outbound) = mpsc::channel(4096);
     Fixture {
         session: Session::new(shared, writer_tx, outbound_tx),
@@ -40,14 +45,42 @@ fn fixture() -> Fixture {
     }
 }
 
-/// A Kotlin project folder with one source file, as a draft directory.
+/// Answer the draft writes that wait for an acknowledgement. Saved history
+/// starts empty, and every revision row is accepted.
+pub(super) fn answer_draft_write(cmd: WriterCmd) {
+    let WriterCmd::Conv(cmd) = cmd else {
+        return;
+    };
+    match *cmd {
+        ConvCmd::RecordUiDraftRevision { reply, .. } => {
+            let _ = reply.send(Ok(()));
+        }
+        ConvCmd::LoadUiDraftRevisions { reply, .. } => {
+            let _ = reply.send(Ok(Vec::new()));
+        }
+        _ => {}
+    }
+}
+
+/// A Kotlin project folder with one source file, as a draft directory. Its
+/// rev-0 baseline is taken before any event, as a real draft's is.
 fn draft_with_app() -> TempDir {
     let dir = tempfile::tempdir().expect("tempdir");
     let src_dir = dir.path().join("src");
     std::fs::create_dir_all(&src_dir).expect("mkdir");
     let app = src_dir.join("App.kt");
     std::fs::write(app, "fun main() {}").expect("write");
+    init_draft_git(dir.path()).expect("baseline");
     dir
+}
+
+/// Edit the draft's source file, so the next live event has a change to record.
+fn change_app(dir: &Path, n: u32) {
+    std::fs::write(
+        dir.join("src").join("App.kt"),
+        format!("fun main() {{ {n} }}"),
+    )
+    .expect("write");
 }
 
 /// Make `project_id` the active draft over `dir`, with a live watcher. Returns
@@ -100,6 +133,7 @@ async fn a_stale_watch_event_records_nothing_and_the_live_one_records_a_revision
     assert!(fx.session.ui_draft.revisions.is_empty());
 
     // Positive control: the live watcher's event does record revision 1.
+    change_app(dir.path(), 1);
     fx.session.on_aux_event(edit("p-a", live)).await;
     assert_eq!(current_rev(&fx), 1);
     assert_eq!(fx.session.ui_draft.revisions.len(), 1);
@@ -116,6 +150,7 @@ async fn a_stop_for_another_project_leaves_the_live_watch_running() {
     let watch = fx.session.ui_draft.watch_live.as_ref();
     assert_eq!(watch.map(|w| w.id), Some(live));
     assert!(status_is(&fx, UiDraftStatus::Ready));
+    change_app(dir.path(), 1);
     fx.session.on_aux_event(edit("p-a", live)).await;
     assert_eq!(current_rev(&fx), 1);
 }
@@ -152,6 +187,7 @@ async fn a_restarted_watcher_rejects_the_old_watchers_events() {
     fx.session.on_aux_event(edit("p-b", restarted)).await;
     assert_eq!(current_rev(&fx), 0);
 
+    change_app(dir.path(), 1);
     fx.session.on_aux_event(edit("p-a", restarted)).await;
     assert_eq!(current_rev(&fx), 1);
 }

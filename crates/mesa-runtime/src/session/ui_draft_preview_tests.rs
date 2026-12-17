@@ -34,8 +34,11 @@ fn fixture() -> Fixture {
     let transport = Arc::new(RecordingTransport::new());
     let shared = Arc::new(Shared::new(transport.clone(), data.path().to_path_buf()));
     let (writer_tx, writer_rx) = std_mpsc::channel::<WriterCmd>();
-    // Revision and status writes are fire-and-forget; drain them.
-    std::thread::spawn(move || while writer_rx.recv().is_ok() {});
+    std::thread::spawn(move || {
+        while let Ok(cmd) = writer_rx.recv() {
+            super::ui_draft_watch_tests::answer_draft_write(cmd);
+        }
+    });
     let (outbound_tx, outbound) = mpsc::channel(4096);
     Fixture {
         session: Session::new(shared, writer_tx, outbound_tx),

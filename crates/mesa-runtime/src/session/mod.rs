@@ -40,6 +40,8 @@ mod ui_draft_ops;
 #[cfg(test)]
 mod ui_draft_preview_tests;
 #[cfg(test)]
+mod ui_draft_revision_tests;
+#[cfg(test)]
 mod ui_draft_watch_tests;
 mod update_ops;
 mod voice_ops;

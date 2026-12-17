@@ -4,10 +4,12 @@
 //!
 //! Never spawns host `git` (Android has no `/system/bin/git`).
 
-use std::collections::{BTreeMap, HashSet};
-use std::fs;
-use std::io;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::fs::{self, File};
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -153,88 +155,293 @@ pub fn draft_root(workspace_root: &Path, project_root: &str) -> io::Result<PathB
 
 /// Make `draft_dir` ready for a (re)started draft of `project_dir`.
 ///
-/// A draft folder that already holds its `rev-0` baseline is **reused as
-/// is**: resuming a stopped draft keeps every edit and the full revision
-/// history. Only when no baseline exists is a fresh copy made and snapshotted
-/// as `rev-0`. Returns `true` when an existing draft was reused.
+/// A draft folder that already holds a usable `rev-0` baseline is **reused as
+/// is**: resuming keeps every edit and the full revision history. An empty or
+/// missing folder gets a fresh copy and its baseline. A folder that holds edits
+/// but no usable baseline is left untouched and reported as a recovery error;
+/// it is never silently recreated. Returns `true` when an existing draft was
+/// reused.
 pub fn prepare_draft(project_dir: &Path, draft_dir: &Path) -> io::Result<bool> {
-    if rev_dir(draft_dir, 0).is_dir() {
-        return Ok(true);
+    match snapshot_dir(draft_dir, 0) {
+        Ok(_) => return Ok(true),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+        Err(err) => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "Draft baseline rev-0 is unusable ({err}); the draft was preserved. \
+                     Discard the draft to start again."
+                ),
+            ));
+        }
+    }
+    if draft_holds_edits(draft_dir)? {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Draft folder holds edits but no usable rev-0 baseline; it was preserved. \
+             Discard the draft to start again.",
+        ));
     }
     copy_to_draft(project_dir, draft_dir)?;
     init_draft_git(draft_dir)?;
     Ok(false)
 }
 
-/// Highest `rev-N` snapshot present in `draft_dir` (0 when none).
-pub fn latest_snapshot_rev(draft_dir: &Path) -> u32 {
-    let Ok(entries) = fs::read_dir(draft_dir.join(REVS_DIR_NAME)) else {
-        return 0;
-    };
-    entries
-        .flatten()
-        .filter_map(|entry| {
-            entry
-                .file_name()
-                .to_string_lossy()
-                .strip_prefix("rev-")
-                .and_then(|n| n.parse::<u32>().ok())
-        })
-        .max()
-        .unwrap_or(0)
+/// Highest revision number with a snapshot directory in `draft_dir` (0 when
+/// none). A listing that cannot be read is an error, never a lower number.
+pub fn latest_snapshot_rev(draft_dir: &Path) -> io::Result<u32> {
+    Ok(snapshot_revs(draft_dir)?
+        .iter()
+        .next_back()
+        .copied()
+        .unwrap_or(0))
 }
 
-/// Copy `src_dir` into `dst_dir`, skipping build artifacts and `.git`.
-///
-/// Always a **fresh** copy (any existing `dst_dir` is replaced); resume
-/// paths must go through [`prepare_draft`] instead.
+/// Copy the user files of `src_dir` into `dst_dir`, skipping build outputs,
+/// `.git`, Mesa metadata and `.mesa-revs`. It only adds files: an existing
+/// draft is never removed here. [`prepare_draft`] is the guarded entry point.
 pub fn copy_to_draft(src_dir: &Path, dst_dir: &Path) -> io::Result<usize> {
-    if dst_dir.exists() {
-        fs::remove_dir_all(dst_dir)?;
-    }
+    let source = inventory(src_dir)?;
     fs::create_dir_all(dst_dir)?;
-    let mut copied = 0usize;
-    copy_dir_recursive(src_dir, src_dir, dst_dir, &mut copied)?;
-    Ok(copied)
+    copy_inventory(&source, dst_dir)?;
+    Ok(source.files.len())
 }
 
-fn copy_dir_recursive(
-    root: &Path,
-    current: &Path,
-    dst_root: &Path,
-    copied: &mut usize,
-) -> io::Result<()> {
-    for entry in fs::read_dir(current)? {
+/// Monotonic suffix that keeps staging directory names unique within a process.
+static STAGING_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// Regular files and directories of one tree, keyed by slash-separated path.
+/// Built by a fallible walk: an unreadable directory or entry is an error,
+/// never an empty or partial tree.
+#[derive(Debug, Default)]
+struct TreeInventory {
+    dirs: BTreeSet<String>,
+    files: BTreeMap<String, FileEntry>,
+}
+
+#[derive(Debug)]
+struct FileEntry {
+    path: PathBuf,
+    len: u64,
+}
+
+/// List every directory and file under `root`. Symlinks are skipped, and so
+/// are `SKIP_DIRS` and `META_FILES`, exactly as the copier always did.
+fn inventory(root: &Path) -> io::Result<TreeInventory> {
+    let mut tree = TreeInventory::default();
+    walk_inventory(root, "", &mut tree)?;
+    Ok(tree)
+}
+
+fn walk_inventory(dir: &Path, prefix: &str, tree: &mut TreeInventory) -> io::Result<()> {
+    for entry in fs::read_dir(dir)? {
         let entry = entry?;
-        let name = entry.file_name();
-        let name_str = name.to_string_lossy();
+        let os_name = entry.file_name();
+        let name = os_name.to_str().ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("a file name under {} is not valid UTF-8", dir.display()),
+            )
+        })?;
         let path = entry.path();
         let meta = fs::symlink_metadata(&path)?;
         if meta.file_type().is_symlink() {
             continue;
         }
+        let rel = if prefix.is_empty() {
+            name.to_owned()
+        } else {
+            format!("{prefix}/{name}")
+        };
         if meta.is_dir() {
-            if SKIP_DIRS.contains(&name_str.as_ref()) {
+            if SKIP_DIRS.contains(&name) {
                 continue;
             }
-            let rel = path.strip_prefix(root).unwrap_or(&path);
-            let target = safe_join(dst_root, &rel.to_string_lossy()).map_err(io::Error::other)?;
-            fs::create_dir_all(&target)?;
-            copy_dir_recursive(root, &path, dst_root, copied)?;
+            walk_inventory(&path, &rel, tree)?;
+            tree.dirs.insert(rel);
         } else if meta.is_file() {
-            if META_FILES.contains(&name_str.as_ref()) {
+            if META_FILES.contains(&name) {
                 continue;
             }
-            let rel = path.strip_prefix(root).unwrap_or(&path);
-            let target = safe_join(dst_root, &rel.to_string_lossy()).map_err(io::Error::other)?;
-            if let Some(parent) = target.parent() {
-                fs::create_dir_all(parent)?;
-            }
-            fs::copy(&path, &target)?;
-            *copied += 1;
+            tree.files.insert(rel, FileEntry { path, len: meta.len() });
         }
     }
     Ok(())
+}
+
+/// Copy every directory and file of `source` under `dst_root`. Each copied
+/// file must have the length the walk recorded, or the copy is rejected.
+fn copy_inventory(source: &TreeInventory, dst_root: &Path) -> io::Result<()> {
+    for rel in &source.dirs {
+        fs::create_dir_all(safe_join(dst_root, rel).map_err(io::Error::other)?)?;
+    }
+    for (rel, entry) in &source.files {
+        let target = safe_join(dst_root, rel).map_err(io::Error::other)?;
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fault_point(Stage::Copy)?;
+        let copied = fs::copy(&entry.path, &target)?;
+        if copied != entry.len {
+            return Err(io::Error::other(format!("{rel} changed while it was being copied")));
+        }
+    }
+    Ok(())
+}
+
+/// A staging directory under `.mesa-revs`. Dropping it removes exactly this
+/// directory, unless it was published.
+struct Staged {
+    dir: PathBuf,
+    armed: bool,
+}
+
+impl Drop for Staged {
+    fn drop(&mut self) {
+        if self.armed {
+            // Scoped to the one directory this operation created.
+            let _ = fs::remove_dir_all(&self.dir);
+        }
+    }
+}
+
+/// Copy the draft's user files into a fresh staging directory under
+/// `.mesa-revs` and check the copy against the source before anything is
+/// published. The staged bytes are what revision stats and publication use.
+fn stage_draft(draft_dir: &Path) -> io::Result<Staged> {
+    let revs = ensure_revs_dir(draft_dir)?;
+    let source = inventory(draft_dir)?;
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_nanos());
+    let seq = STAGING_SEQ.fetch_add(1, Ordering::Relaxed);
+    let dir = revs.join(format!(".staging-{}-{nanos}-{seq}", std::process::id()));
+    fs::create_dir(&dir)?;
+    let staged = Staged { dir, armed: true };
+    copy_inventory(&source, &staged.dir)?;
+    let copy = inventory(&staged.dir)?;
+    let same_files = copy.files.len() == source.files.len()
+        && source
+            .files
+            .iter()
+            .all(|(rel, entry)| copy.files.get(rel).is_some_and(|c| c.len == entry.len));
+    if !same_files {
+        return Err(io::Error::other("the staged copy does not match the draft"));
+    }
+    Ok(staged)
+}
+
+/// Move a validated staging directory to its final name. The destination must
+/// be unclaimed: a published snapshot is never removed or replaced.
+fn publish(mut staged: Staged, dst: &Path) -> io::Result<()> {
+    ensure_unclaimed(dst)?;
+    fs::rename(&staged.dir, dst)?;
+    staged.armed = false;
+    Ok(())
+}
+
+fn ensure_unclaimed(dst: &Path) -> io::Result<()> {
+    match fs::symlink_metadata(dst) {
+        Ok(_) => Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            format!(
+                "{} already exists; a published revision is never replaced",
+                dst.display()
+            ),
+        )),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(err),
+    }
+}
+
+/// Create `.mesa-revs` when it is missing. A symlink or a non-directory there
+/// is rejected rather than followed.
+fn ensure_revs_dir(draft_dir: &Path) -> io::Result<PathBuf> {
+    let revs = draft_dir.join(REVS_DIR_NAME);
+    if !plain_dir_state(&revs)? {
+        fs::create_dir_all(&revs)?;
+    }
+    Ok(revs)
+}
+
+/// `Ok(true)` for a real directory, `Ok(false)` when nothing is there, and an
+/// error for a symlink or any other entry. Such a path is never followed.
+fn plain_dir_state(path: &Path) -> io::Result<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_dir() => Ok(true),
+        Ok(_) => Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("{} is not a plain directory", path.display()),
+        )),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(err),
+    }
+}
+
+/// The published snapshot `rev`, which must be a real directory.
+fn snapshot_dir(draft_dir: &Path, rev: u32) -> io::Result<PathBuf> {
+    let revs = draft_dir.join(REVS_DIR_NAME);
+    let dir = rev_dir(draft_dir, rev);
+    if plain_dir_state(&revs)? && plain_dir_state(&dir)? {
+        return Ok(dir);
+    }
+    Err(io::Error::new(
+        io::ErrorKind::NotFound,
+        format!("Draft revision rev-{rev} not found"),
+    ))
+}
+
+/// Every revision number that names an entry in `.mesa-revs`. Names outside
+/// the `rev-<digits>` shape are ignored; anything out of range is an error.
+fn snapshot_revs(draft_dir: &Path) -> io::Result<BTreeSet<u32>> {
+    let revs = draft_dir.join(REVS_DIR_NAME);
+    let mut found = BTreeSet::new();
+    if !plain_dir_state(&revs)? {
+        return Ok(found);
+    }
+    for entry in fs::read_dir(&revs)? {
+        let entry = entry?;
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        let Some(digits) = name.strip_prefix("rev-") else {
+            continue;
+        };
+        if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        let rev = digits.parse::<u32>().map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("revision {name} is out of range"),
+            )
+        })?;
+        found.insert(rev);
+    }
+    Ok(found)
+}
+
+/// Whether `draft_dir` holds anything beyond an empty revision store.
+fn draft_holds_edits(draft_dir: &Path) -> io::Result<bool> {
+    let entries = match fs::read_dir(draft_dir) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(err) => return Err(err),
+    };
+    for entry in entries {
+        let entry = entry?;
+        let empty_revs = entry.file_name().to_str() == Some(REVS_DIR_NAME)
+            && fs::read_dir(entry.path())?.next().is_none();
+        if !empty_revs {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Paths Mesa injected into the draft. They are never user changes.
+fn harness_paths(draft_dir: &Path) -> HashSet<String> {
+    load_harness_manifest(draft_dir).files.into_iter().collect()
 }
 
 /// Load `.mesa-harness.json` from a draft directory (empty when absent).
@@ -268,55 +475,124 @@ pub fn write_draft_status(draft_dir: &Path, snapshot: &DraftStatusSnapshot) -> i
     fs::write(draft_dir.join(DRAFT_STATUS_FILE), body)
 }
 
-/// Snapshot initial baseline (`rev-0`) inside `<draft_dir>/.mesa-revs/rev-0`.
+/// Snapshot the draft's current user files as `rev-0`, the baseline every later
+/// revision is compared against. An existing `rev-0` is never replaced.
 pub fn init_draft_git(draft_dir: &Path) -> io::Result<()> {
-    snapshot_revision(draft_dir, 0)
+    let staged = stage_draft(draft_dir)?;
+    publish(staged, &rev_dir(draft_dir, 0))
 }
 
-/// Snapshot revision `rev` and return `(files_changed, insertions, deletions)`
-/// compared to the previous revision, or `None` (and no snapshot) when the
-/// draft's user files are unchanged.
+/// A revision that was published, with its stats against the parent it was
+/// compared to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CommittedRevision {
+    pub rev: u32,
+    pub files_changed: u32,
+    pub insertions: u32,
+    pub deletions: u32,
+}
+
+/// Publish the draft's user files as revision `rev` when they differ from the
+/// saved snapshot `parent`. Returns `None`, and publishes nothing, when they
+/// match `parent`.
+///
+/// The comparison covers the bytes that get published. The draft is copied to
+/// a staging directory, the copy is checked, its files are compared with
+/// `parent` one pair at a time with bounded reads, and only then is it renamed
+/// into place. `rev` must not exist yet; a published snapshot is never replaced.
 pub fn commit_draft_revision(
     draft_dir: &Path,
+    parent: u32,
     rev: u32,
-    _summary: &str,
-) -> io::Result<Option<(u32, u32, u32)>> {
-    // Mesa's own preview-harness writes (and re-injection after a revert)
-    // are not user changes and must never mint a revision.
-    let manifest = load_harness_manifest(draft_dir);
-    let mut prev_map = collect_file_bytes(&rev_dir(draft_dir, rev.saturating_sub(1)));
-    let mut curr_map = collect_file_bytes(draft_dir);
-    for file in &manifest.files {
-        prev_map.remove(file);
-        curr_map.remove(file);
-    }
-    let stats = diff_stats(&prev_map, &curr_map);
-    if stats.0 == 0 {
+    _label: &str,
+) -> io::Result<Option<CommittedRevision>> {
+    let parent_dir = snapshot_dir(draft_dir, parent)?;
+    let dst = rev_dir(draft_dir, rev);
+    ensure_unclaimed(&dst)?;
+    let staged = stage_draft(draft_dir)?;
+    let (files_changed, insertions, deletions) =
+        diff_trees(&parent_dir, &staged.dir, &harness_paths(draft_dir))?;
+    if files_changed == 0 {
         return Ok(None);
     }
-    snapshot_revision(draft_dir, rev)?;
-    Ok(Some(stats))
+    publish(staged, &dst)?;
+    Ok(Some(CommittedRevision {
+        rev,
+        files_changed,
+        insertions,
+        deletions,
+    }))
 }
 
-/// Restore the draft working tree to saved snapshot `rev`.
-pub fn revert_draft_revision(draft_dir: &Path, rev: u32) -> io::Result<()> {
-    let snap = rev_dir(draft_dir, rev);
-    if !snap.is_dir() {
-        return Err(io::Error::new(
-            io::ErrorKind::NotFound,
-            format!("Draft revision rev-{rev} not found"),
-        ));
+/// The number a new revision takes: one above the highest snapshot on disk and
+/// the highest saved history row, checked for overflow. A listing that fails
+/// is an error, never a zero.
+pub fn next_revision_number(draft_dir: &Path, saved_max: u32) -> io::Result<u32> {
+    latest_snapshot_rev(draft_dir)?
+        .max(saved_max)
+        .checked_add(1)
+        .ok_or_else(|| io::Error::other("draft revision numbers are exhausted"))
+}
+
+/// Record the draft's edits as the next revision, compared with `parent`.
+/// Nothing is allocated when the edits match `parent`.
+pub fn record_next_revision(
+    draft_dir: &Path,
+    parent: u32,
+    saved_max: u32,
+    label: &str,
+) -> io::Result<Option<CommittedRevision>> {
+    let rev = next_revision_number(draft_dir, saved_max)?;
+    commit_draft_revision(draft_dir, parent, rev, label)
+}
+
+/// Snapshots on disk that have no saved history row. Each carries its stats
+/// against the nearest lower snapshot, or zeros for the lowest one. Opening a
+/// draft uses this to recover a revision whose row failed to save.
+pub fn unrecorded_revisions(
+    draft_dir: &Path,
+    recorded: &HashSet<u32>,
+) -> io::Result<Vec<CommittedRevision>> {
+    let skip = harness_paths(draft_dir);
+    let mut previous: Option<PathBuf> = None;
+    let mut missing = Vec::new();
+    for rev in snapshot_revs(draft_dir)? {
+        let dir = snapshot_dir(draft_dir, rev)?;
+        if !recorded.contains(&rev) {
+            let (files_changed, insertions, deletions) = match &previous {
+                Some(lower) => diff_trees(lower, &dir, &skip)?,
+                None => (0, 0, 0),
+            };
+            missing.push(CommittedRevision {
+                rev,
+                files_changed,
+                insertions,
+                deletions,
+            });
+        }
+        previous = Some(dir);
     }
-    let current = collect_rel_paths(draft_dir);
-    let target = collect_rel_paths(&snap);
-    for rel in current.difference(&target) {
-        if let Ok(p) = safe_join(draft_dir, rel) {
-            let _ = fs::remove_file(p);
+    Ok(missing)
+}
+
+/// Restore the draft's user files to snapshot `rev`, removing user files the
+/// snapshot does not have. Snapshots are only read, never changed.
+pub fn revert_draft_revision(draft_dir: &Path, rev: u32) -> io::Result<()> {
+    let snap = snapshot_dir(draft_dir, rev)?;
+    let target = inventory(&snap)?;
+    let current = inventory(draft_dir)?;
+    for rel in current.files.keys() {
+        if target.files.contains_key(rel) {
+            continue;
+        }
+        let path = safe_join(draft_dir, rel).map_err(io::Error::other)?;
+        match fs::remove_file(path) {
+            Ok(()) => {}
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+            Err(err) => return Err(err),
         }
     }
-    let mut restored = 0usize;
-    copy_dir_recursive(&snap, &snap, draft_dir, &mut restored)?;
-    Ok(())
+    copy_inventory(&target, draft_dir)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -837,86 +1113,171 @@ fn rev_dir(draft_dir: &Path, rev: u32) -> PathBuf {
     draft_dir.join(REVS_DIR_NAME).join(format!("rev-{rev}"))
 }
 
-fn snapshot_revision(draft_dir: &Path, rev: u32) -> io::Result<()> {
-    let dst = rev_dir(draft_dir, rev);
-    if dst.exists() {
-        fs::remove_dir_all(&dst)?;
-    }
-    fs::create_dir_all(&dst)?;
-    let mut copied = 0usize;
-    copy_dir_recursive(draft_dir, draft_dir, &dst, &mut copied)?;
+/// Largest read the revision stats issue on one file. A file pair is compared
+/// in lockstep through two buffers of this size, so memory does not grow with
+/// the size of user files.
+const STATS_CHUNK_BYTES: usize = 64 * 1024;
+
+/// Steps of the revision path that tests can fail on purpose.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stage {
+    Copy,
+    Read,
+}
+
+#[cfg(test)]
+thread_local! {
+    static INJECTED: std::cell::Cell<Option<(Stage, usize)>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Make the call at `stage` after `after` successful ones fail on this thread.
+#[cfg(test)]
+fn inject_failure(stage: Stage, after: usize) {
+    INJECTED.with(|cell| cell.set(Some((stage, after))));
+}
+
+#[cfg(test)]
+fn fault_point(stage: Stage) -> io::Result<()> {
+    INJECTED.with(|cell| match cell.get() {
+        Some((armed, 0)) if armed == stage => {
+            cell.set(None);
+            Err(io::Error::other(format!("injected {stage:?} failure")))
+        }
+        Some((armed, remaining)) if armed == stage => {
+            cell.set(Some((armed, remaining - 1)));
+            Ok(())
+        }
+        _ => Ok(()),
+    })
+}
+
+#[cfg(not(test))]
+#[inline]
+fn fault_point(_stage: Stage) -> io::Result<()> {
     Ok(())
 }
 
-fn collect_rel_paths(root: &Path) -> HashSet<String> {
-    collect_file_bytes(root).into_keys().collect()
+/// Result of comparing one file pair.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PairDiff {
+    /// The bytes differ, or the file exists on only one side.
+    changed: bool,
+    old_lines: u64,
+    new_lines: u64,
 }
 
-fn collect_file_bytes(root: &Path) -> BTreeMap<String, Vec<u8>> {
-    let mut out = BTreeMap::new();
-    if root.is_dir() {
-        walk_bytes(root, root, &mut out);
-    }
-    out
-}
-
-fn walk_bytes(root: &Path, dir: &Path, out: &mut BTreeMap<String, Vec<u8>>) {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        let name_str = name.to_string_lossy();
-        let path = entry.path();
-        let Ok(meta) = fs::symlink_metadata(&path) else {
-            continue;
-        };
-        if meta.file_type().is_symlink() {
-            continue;
-        }
-        if meta.is_dir() {
-            if !SKIP_DIRS.contains(&name_str.as_ref()) {
-                walk_bytes(root, &path, out);
-            }
-        } else if meta.is_file() && !META_FILES.contains(&name_str.as_ref()) {
-            if let (Ok(rel), Ok(bytes)) = (path.strip_prefix(root), fs::read(&path)) {
-                out.insert(rel.to_string_lossy().replace('\\', "/"), bytes);
-            }
-        }
-    }
-}
-
-fn diff_stats(
-    prev: &BTreeMap<String, Vec<u8>>,
-    curr: &BTreeMap<String, Vec<u8>>,
-) -> (u32, u32, u32) {
-    let mut keys: HashSet<&String> = HashSet::new();
-    keys.extend(prev.keys());
-    keys.extend(curr.keys());
-    let (mut files, mut ins, mut del) = (0u32, 0u32, 0u32);
-    for k in keys {
-        let a = prev.get(k);
-        let b = curr.get(k);
-        if a == b {
+/// Changed files and line deltas between two trees, leaving out the
+/// `skip` paths on both sides. Files are read one pair at a time.
+fn diff_trees(
+    old_root: &Path,
+    new_root: &Path,
+    skip: &HashSet<String>,
+) -> io::Result<(u32, u32, u32)> {
+    let old = inventory(old_root)?;
+    let new = inventory(new_root)?;
+    let keys: BTreeSet<&String> = old
+        .files
+        .keys()
+        .chain(new.files.keys())
+        .filter(|rel| !skip.contains(*rel))
+        .collect();
+    let (mut files, mut insertions, mut deletions) = (0u32, 0u32, 0u32);
+    for rel in keys {
+        let mut old_file = open_entry(old.files.get(rel))?;
+        let mut new_file = open_entry(new.files.get(rel))?;
+        let pair = compare_streams(
+            old_file.as_mut().map(|file| file as &mut dyn Read),
+            new_file.as_mut().map(|file| file as &mut dyn Read),
+            STATS_CHUNK_BYTES,
+        )?;
+        if !pair.changed {
             continue;
         }
-        files += 1;
-        let la = a.map(|v| count_lines(v)).unwrap_or(0);
-        let lb = b.map(|v| count_lines(v)).unwrap_or(0);
-        if lb >= la {
-            ins += (lb - la) as u32;
+        files = files.saturating_add(1);
+        if pair.new_lines >= pair.old_lines {
+            insertions = insertions.saturating_add(to_u32(pair.new_lines - pair.old_lines));
         } else {
-            del += (la - lb) as u32;
+            deletions = deletions.saturating_add(to_u32(pair.old_lines - pair.new_lines));
         }
     }
-    (files, ins, del)
+    Ok((files, insertions, deletions))
 }
 
-fn count_lines(bytes: &[u8]) -> usize {
-    if bytes.is_empty() {
-        return 0;
+fn open_entry(entry: Option<&FileEntry>) -> io::Result<Option<File>> {
+    entry.map(|entry| File::open(&entry.path)).transpose()
+}
+
+/// Compare two byte streams in lockstep, `chunk` bytes at a time. Each side's
+/// line count is its newline count plus one, or zero when it is empty.
+fn compare_streams(
+    mut old: Option<&mut dyn Read>,
+    mut new: Option<&mut dyn Read>,
+    chunk: usize,
+) -> io::Result<PairDiff> {
+    let mut diff = PairDiff {
+        changed: old.is_some() != new.is_some(),
+        old_lines: 0,
+        new_lines: 0,
+    };
+    let (mut old_buf, mut new_buf) = (vec![0u8; chunk], vec![0u8; chunk]);
+    let (mut old_bytes, mut new_bytes) = (0u64, 0u64);
+    let (mut old_newlines, mut new_newlines) = (0u64, 0u64);
+    loop {
+        fault_point(Stage::Read)?;
+        let old_read = match old.as_mut() {
+            Some(reader) => fill(&mut **reader, &mut old_buf)?,
+            None => 0,
+        };
+        let new_read = match new.as_mut() {
+            Some(reader) => fill(&mut **reader, &mut new_buf)?,
+            None => 0,
+        };
+        if old_read != new_read || old_buf[..old_read] != new_buf[..new_read] {
+            diff.changed = true;
+        }
+        old_bytes += old_read as u64;
+        new_bytes += new_read as u64;
+        old_newlines += count_newlines(&old_buf[..old_read]);
+        new_newlines += count_newlines(&new_buf[..new_read]);
+        if old_read == 0 && new_read == 0 {
+            break;
+        }
     }
-    bytes.iter().filter(|&&b| b == b'\n').count() + 1
+    diff.old_lines = line_count(old_bytes, old_newlines);
+    diff.new_lines = line_count(new_bytes, new_newlines);
+    Ok(diff)
+}
+
+/// Fill `buf` from `reader` unless the input ends first. Every read is bounded
+/// by the length of `buf`.
+fn fill(reader: &mut dyn Read, buf: &mut [u8]) -> io::Result<usize> {
+    let mut filled = 0;
+    while filled < buf.len() {
+        match reader.read(&mut buf[filled..]) {
+            Ok(0) => break,
+            Ok(read) => filled += read,
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
+            Err(err) => return Err(err),
+        }
+    }
+    Ok(filled)
+}
+
+fn count_newlines(bytes: &[u8]) -> u64 {
+    bytes.iter().filter(|&&byte| byte == b'\n').count() as u64
+}
+
+fn line_count(bytes: u64, newlines: u64) -> u64 {
+    if bytes == 0 {
+        0
+    } else {
+        newlines + 1
+    }
+}
+
+fn to_u32(value: u64) -> u32 {
+    u32::try_from(value).unwrap_or(u32::MAX)
 }
 
 #[cfg(test)]
@@ -939,11 +1300,11 @@ mod tests {
         fs::write(draft.join("Main.kt"), "line1\nline2\n").unwrap();
         fs::write(draft.join("Harness.kt"), "injected\n").unwrap();
         record_harness_file(&draft, "Harness.kt").unwrap();
-        let (files, ins, _del) = commit_draft_revision(&draft, 1, "edit").unwrap().unwrap();
-        assert_eq!(files, 1);
-        assert!(ins >= 1);
+        let committed = commit_draft_revision(&draft, 0, 1, "edit").unwrap().unwrap();
+        assert_eq!(committed.files_changed, 1);
+        assert!(committed.insertions >= 1);
         // Mesa's own snapshot/status writes are never a user change.
-        assert!(commit_draft_revision(&draft, 2, "noop").unwrap().is_none());
+        assert!(commit_draft_revision(&draft, 1, 2, "noop").unwrap().is_none());
         assert!(!draft.join(REVS_DIR_NAME).join("rev-2").exists());
 
         let report = apply_draft_to_project(&draft, &project).unwrap();
@@ -974,7 +1335,7 @@ mod tests {
         fs::write(project.join("Main.kt"), "v1\n").unwrap();
         assert!(!prepare_draft(&project, &draft).unwrap());
         fs::write(draft.join("Main.kt"), "v1\nedited\n").unwrap();
-        commit_draft_revision(&draft, 1, "edit").unwrap().unwrap();
+        commit_draft_revision(&draft, 0, 1, "edit").unwrap().unwrap();
         // Resume: nothing is wiped, even if the project moved on.
         fs::write(project.join("Main.kt"), "changed upstream\n").unwrap();
         assert!(prepare_draft(&project, &draft).unwrap());
@@ -982,7 +1343,7 @@ mod tests {
             fs::read_to_string(draft.join("Main.kt")).unwrap(),
             "v1\nedited\n"
         );
-        assert_eq!(latest_snapshot_rev(&draft), 1);
+        assert_eq!(latest_snapshot_rev(&draft).unwrap(), 1);
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -1470,5 +1831,309 @@ mod tests {
             .unwrap()
             .file_type()
             .is_symlink());
+    }
+
+    fn read(path: &Path) -> String {
+        fs::read_to_string(path).unwrap()
+    }
+
+    /// Write `files` into a project and prepare its draft (rev-0 baseline).
+    fn prepared(root: &Path, files: &[(&str, &str)]) -> (PathBuf, PathBuf) {
+        let project = root.join("demo");
+        let draft = root.join(".mesa-drafts").join("demo");
+        for (rel, body) in files {
+            let path = project.join(rel);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, body).unwrap();
+        }
+        assert!(!prepare_draft(&project, &draft).unwrap());
+        (project, draft)
+    }
+
+    #[test]
+    fn revert_then_edit_allocates_above_every_existing_snapshot() {
+        let root = tempfile::tempdir().unwrap();
+        let (project, draft) = prepared(root.path(), &[("Main.kt", "v0\n")]);
+        fs::write(draft.join("Main.kt"), "v1\n").unwrap();
+        let one = record_next_revision(&draft, 0, 0, "one").unwrap().unwrap();
+        assert_eq!(one.rev, 1);
+        fs::write(draft.join("Main.kt"), "v2\n").unwrap();
+        let two = record_next_revision(&draft, 1, 1, "two").unwrap().unwrap();
+        assert_eq!(two.rev, 2);
+        assert_eq!(
+            (two.files_changed, two.insertions, two.deletions),
+            (1, 0, 0)
+        );
+
+        // Revert the live draft to 1, then edit: the number is 3, not 2 again.
+        revert_draft_revision(&draft, 1).unwrap();
+        assert_eq!(read(&draft.join("Main.kt")), "v1\n");
+        fs::write(draft.join("Main.kt"), "v1\nedit\n").unwrap();
+        let three = record_next_revision(&draft, 1, 2, "edit").unwrap().unwrap();
+        assert_eq!(three.rev, 3);
+        assert_eq!(
+            (three.files_changed, three.insertions, three.deletions),
+            (1, 1, 0)
+        );
+
+        // The original rev-2 keeps its bytes, and every revision restores exactly.
+        let revs = draft.join(REVS_DIR_NAME);
+        assert_eq!(read(&revs.join("rev-2").join("Main.kt")), "v2\n");
+        for (rev, expected) in [(0, "v0\n"), (1, "v1\n"), (2, "v2\n"), (3, "v1\nedit\n")] {
+            revert_draft_revision(&draft, rev).unwrap();
+            assert_eq!(read(&draft.join("Main.kt")), expected, "rev-{rev}");
+        }
+        // The real project was never touched.
+        assert_eq!(read(&project.join("Main.kt")), "v0\n");
+    }
+
+    #[test]
+    fn an_unchanged_draft_after_a_revert_records_nothing() {
+        let root = tempfile::tempdir().unwrap();
+        let (_project, draft) = prepared(root.path(), &[("Main.kt", "v0\n")]);
+        fs::write(draft.join("Main.kt"), "v1\n").unwrap();
+        record_next_revision(&draft, 0, 0, "one").unwrap().unwrap();
+        revert_draft_revision(&draft, 0).unwrap();
+        // The watcher reports the revert's own writes: the tree matches its parent.
+        assert!(record_next_revision(&draft, 0, 1, "echo").unwrap().is_none());
+        assert_eq!(latest_snapshot_rev(&draft).unwrap(), 1);
+    }
+
+    #[test]
+    fn stats_compare_with_the_selected_parent_not_the_previous_number() {
+        let root = tempfile::tempdir().unwrap();
+        let (_project, draft) = prepared(root.path(), &[("Main.kt", "a\nb\n")]);
+        fs::write(draft.join("Main.kt"), "a\nb\nc\nd\n").unwrap();
+        record_next_revision(&draft, 0, 0, "grow").unwrap().unwrap();
+        revert_draft_revision(&draft, 0).unwrap();
+        fs::write(draft.join("Main.kt"), "a\n").unwrap();
+        // Against rev-0 the draft lost one line. Against rev-1 it would be three.
+        let shrink = record_next_revision(&draft, 0, 1, "shrink").unwrap().unwrap();
+        assert_eq!(shrink.rev, 2);
+        assert_eq!(
+            (shrink.files_changed, shrink.insertions, shrink.deletions),
+            (1, 0, 1)
+        );
+    }
+
+    #[test]
+    fn the_next_number_is_above_disk_and_saved_history_with_checked_arithmetic() {
+        let root = tempfile::tempdir().unwrap();
+        let (_project, draft) = prepared(root.path(), &[("Main.kt", "v0\n")]);
+        let revs = draft.join(REVS_DIR_NAME);
+        fs::create_dir_all(revs.join("rev-9")).unwrap();
+        // A disk-only higher number and a saved-only higher number both win.
+        assert_eq!(next_revision_number(&draft, 0).unwrap(), 10);
+        assert_eq!(next_revision_number(&draft, 12).unwrap(), 13);
+        // Names outside the rev-<digits> shape are not revisions.
+        fs::create_dir_all(revs.join(".staging-x")).unwrap();
+        fs::write(revs.join("notes.txt"), "keep").unwrap();
+        assert_eq!(next_revision_number(&draft, 0).unwrap(), 10);
+        // The largest representable number cannot be exceeded.
+        fs::create_dir_all(revs.join(format!("rev-{}", u32::MAX))).unwrap();
+        assert!(next_revision_number(&draft, 0).is_err());
+    }
+
+    #[test]
+    fn gaps_are_kept_and_an_unreadable_store_is_an_error_not_zero() {
+        let root = tempfile::tempdir().unwrap();
+        let (_project, draft) = prepared(root.path(), &[("Main.kt", "v0\n")]);
+        let revs = draft.join(REVS_DIR_NAME);
+        fs::create_dir_all(revs.join("rev-5")).unwrap();
+        assert_eq!(next_revision_number(&draft, 0).unwrap(), 6);
+
+        fs::remove_dir_all(&revs).unwrap();
+        fs::write(&revs, "not a directory").unwrap();
+        assert!(latest_snapshot_rev(&draft).is_err());
+        assert!(next_revision_number(&draft, 0).is_err());
+        assert!(record_next_revision(&draft, 0, 0, "edit").is_err());
+    }
+
+    #[test]
+    fn an_existing_destination_is_never_replaced() {
+        let root = tempfile::tempdir().unwrap();
+        let (_project, draft) = prepared(root.path(), &[("Main.kt", "v0\n")]);
+        let published = draft.join(REVS_DIR_NAME).join("rev-1");
+        fs::create_dir_all(&published).unwrap();
+        fs::write(published.join("marker"), "published").unwrap();
+        fs::write(draft.join("Main.kt"), "v1\n").unwrap();
+
+        let err = commit_draft_revision(&draft, 0, 1, "again").unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(read(&published.join("marker")), "published");
+    }
+
+    #[test]
+    fn a_failed_copy_publishes_nothing_and_removes_only_its_own_staging() {
+        let root = tempfile::tempdir().unwrap();
+        let files: Vec<(String, String)> = (0..4)
+            .map(|n| (format!("f{n}.kt"), format!("body {n}\n")))
+            .collect();
+        let refs: Vec<(&str, &str)> = files
+            .iter()
+            .map(|(name, body)| (name.as_str(), body.as_str()))
+            .collect();
+        let (_project, draft) = prepared(root.path(), &refs);
+        let revs = draft.join(REVS_DIR_NAME);
+        fs::write(revs.join("notes.txt"), "not ours").unwrap();
+        fs::write(draft.join("f0.kt"), "changed\n").unwrap();
+
+        // The first file copies, the second fails.
+        inject_failure(Stage::Copy, 1);
+        assert!(commit_draft_revision(&draft, 0, 1, "copy").is_err());
+        assert!(!revs.join("rev-1").exists());
+        assert_eq!(read(&revs.join("notes.txt")), "not ours");
+        let leftovers = fs::read_dir(&revs)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with(".staging-"))
+            .count();
+        assert_eq!(leftovers, 0);
+
+        // The same edit publishes once the fault is gone.
+        let retry = commit_draft_revision(&draft, 0, 1, "retry").unwrap().unwrap();
+        assert_eq!(retry.rev, 1);
+        assert_eq!(read(&revs.join("rev-1").join("f0.kt")), "changed\n");
+    }
+
+    #[test]
+    fn a_failed_read_during_the_comparison_publishes_nothing() {
+        let root = tempfile::tempdir().unwrap();
+        let (_project, draft) = prepared(root.path(), &[("Main.kt", "v0\n")]);
+        fs::write(draft.join("Main.kt"), "v1\n").unwrap();
+
+        inject_failure(Stage::Read, 0);
+        assert!(commit_draft_revision(&draft, 0, 1, "read").is_err());
+        assert!(!draft.join(REVS_DIR_NAME).join("rev-1").exists());
+
+        let retry = commit_draft_revision(&draft, 0, 1, "retry").unwrap().unwrap();
+        assert_eq!(retry.files_changed, 1);
+    }
+
+    struct CountingReader {
+        left: usize,
+        byte: u8,
+        largest_request: usize,
+    }
+
+    impl Read for CountingReader {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            self.largest_request = self.largest_request.max(buf.len());
+            let n = buf.len().min(self.left);
+            buf[..n].fill(self.byte);
+            self.left -= n;
+            Ok(n)
+        }
+    }
+
+    #[test]
+    fn comparison_reads_never_request_more_than_one_chunk() {
+        let size = 3 * STATS_CHUNK_BYTES + 17;
+        let mut old = CountingReader {
+            left: size,
+            byte: b'x',
+            largest_request: 0,
+        };
+        let mut new = CountingReader {
+            left: size,
+            byte: b'y',
+            largest_request: 0,
+        };
+        let diff = compare_streams(
+            Some(&mut old as &mut dyn Read),
+            Some(&mut new as &mut dyn Read),
+            STATS_CHUNK_BYTES,
+        )
+        .unwrap();
+        assert!(diff.changed);
+        assert_eq!((diff.old_lines, diff.new_lines), (1, 1));
+        assert!(old.largest_request <= STATS_CHUNK_BYTES);
+        assert!(new.largest_request <= STATS_CHUNK_BYTES);
+    }
+
+    #[test]
+    fn many_files_publish_whole_and_ignored_paths_never_count() {
+        let root = tempfile::tempdir().unwrap();
+        let files: Vec<(String, String)> = (0..300)
+            .map(|n| (format!("src/f{n:03}.kt"), format!("fn f{n}() {{}}\n")))
+            .collect();
+        let refs: Vec<(&str, &str)> = files
+            .iter()
+            .map(|(name, body)| (name.as_str(), body.as_str()))
+            .collect();
+        let (_project, draft) = prepared(root.path(), &refs);
+
+        // Build output is an ignored path: it alone is not a revision.
+        fs::create_dir_all(draft.join("target")).unwrap();
+        fs::write(draft.join("target").join("out.bin"), "build").unwrap();
+        assert!(record_next_revision(&draft, 0, 0, "build").unwrap().is_none());
+
+        fs::write(draft.join("src").join("f150.kt"), "fn changed() {}\n").unwrap();
+        let committed = record_next_revision(&draft, 0, 0, "edit").unwrap().unwrap();
+        assert_eq!(committed.rev, 1);
+        assert_eq!(committed.files_changed, 1);
+
+        let snap = draft.join(REVS_DIR_NAME).join("rev-1");
+        assert_eq!(inventory(&snap).unwrap().files.len(), 300);
+        assert!(!snap.join("target").exists());
+    }
+
+    #[test]
+    fn a_draft_with_edits_but_no_baseline_is_preserved_and_reported() {
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path().join("demo");
+        let draft = root.path().join(".mesa-drafts").join("demo");
+        fs::create_dir_all(&project).unwrap();
+        fs::write(project.join("Main.kt"), "upstream\n").unwrap();
+        fs::create_dir_all(&draft).unwrap();
+        fs::write(draft.join("Mine.kt"), "my edits\n").unwrap();
+
+        let err = prepare_draft(&project, &draft).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(read(&draft.join("Mine.kt")), "my edits\n");
+        assert!(!draft.join("Main.kt").exists());
+
+        // A baseline that is not a directory is preserved too, not replaced.
+        fs::create_dir_all(draft.join(REVS_DIR_NAME)).unwrap();
+        fs::write(draft.join(REVS_DIR_NAME).join("rev-0"), "file").unwrap();
+        assert!(prepare_draft(&project, &draft).is_err());
+        assert_eq!(read(&draft.join(REVS_DIR_NAME).join("rev-0")), "file");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_snapshots_are_rejected_not_followed() {
+        let root = tempfile::tempdir().unwrap();
+        let (_project, draft) = prepared(root.path(), &[("Main.kt", "v0\n")]);
+        let revs = draft.join(REVS_DIR_NAME);
+        std::os::unix::fs::symlink(revs.join("rev-0"), revs.join("rev-1")).unwrap();
+        assert!(revert_draft_revision(&draft, 1).is_err());
+
+        fs::write(draft.join("Main.kt"), "v1\n").unwrap();
+        assert!(commit_draft_revision(&draft, 1, 2, "link").is_err());
+        assert_eq!(read(&revs.join("rev-0").join("Main.kt")), "v0\n");
+    }
+
+    #[test]
+    fn only_snapshots_without_a_history_row_are_recovered() {
+        let root = tempfile::tempdir().unwrap();
+        let (_project, draft) = prepared(root.path(), &[("Main.kt", "a\n")]);
+        fs::write(draft.join("Main.kt"), "a\nb\n").unwrap();
+        record_next_revision(&draft, 0, 0, "one").unwrap().unwrap();
+        fs::write(draft.join("Main.kt"), "a\nb\nc\n").unwrap();
+        record_next_revision(&draft, 1, 1, "two").unwrap().unwrap();
+
+        let recorded: HashSet<u32> = [0, 2].into_iter().collect();
+        let missing = unrecorded_revisions(&draft, &recorded).unwrap();
+        assert_eq!(missing.len(), 1);
+        assert_eq!(missing[0].rev, 1);
+        // rev-0 has two lines and rev-1 has three, so one line was inserted.
+        assert_eq!(
+            (missing[0].files_changed, missing[0].insertions, missing[0].deletions),
+            (1, 1, 0)
+        );
+
+        let all: HashSet<u32> = [0, 1, 2].into_iter().collect();
+        assert!(unrecorded_revisions(&draft, &all).unwrap().is_empty());
     }
 }

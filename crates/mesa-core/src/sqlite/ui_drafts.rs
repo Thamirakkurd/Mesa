@@ -87,13 +87,16 @@ impl SqliteStore {
         Ok(())
     }
 
-    /// Insert or replace one Draft UI revision row.
+    /// Save one Draft UI revision row. An existing row at the same number is
+    /// never replaced: a retry of the identical row succeeds, and a different
+    /// row at that number is an error.
     pub fn record_ui_draft_revision(&self, rev: &UiDraftRevision) -> Result<(), StoreError> {
-        self.conn.execute(
-            "INSERT OR REPLACE INTO ui_draft_revisions(
+        let inserted = self.conn.execute(
+            "INSERT INTO ui_draft_revisions(
                 project_id, rev, summary, session_id, message_id,
                 files_changed, insertions, deletions, screenshot_path, created_at_ms
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+            ON CONFLICT(project_id, rev) DO NOTHING",
             params![
                 rev.project_id,
                 i64::from(rev.rev),
@@ -107,7 +110,23 @@ impl SqliteStore {
                 rev.created_at_ms,
             ],
         )?;
-        Ok(())
+        if inserted == 1 {
+            return Ok(());
+        }
+        let saved = self.conn.query_row(
+            "SELECT project_id, rev, summary, session_id, message_id,
+                    files_changed, insertions, deletions, screenshot_path, created_at_ms
+             FROM ui_draft_revisions WHERE project_id = ?1 AND rev = ?2",
+            params![rev.project_id, i64::from(rev.rev)],
+            row_to_revision,
+        )?;
+        if saved == *rev {
+            return Ok(());
+        }
+        Err(StoreError::Corrupt(format!(
+            "draft revision {} already holds a different row",
+            rev.rev
+        )))
     }
 
     /// List revisions for a project, newest first.
@@ -122,22 +141,24 @@ impl SqliteStore {
              WHERE project_id = ?1
              ORDER BY rev DESC",
         )?;
-        let rows = stmt.query_map(params![project_id], |row| {
-            Ok(UiDraftRevision {
-                project_id: row.get(0)?,
-                rev: row.get::<_, i64>(1)?.max(0) as u32,
-                summary: row.get(2)?,
-                session_id: row.get(3)?,
-                message_id: row.get(4)?,
-                files_changed: row.get::<_, i64>(5)?.max(0) as u32,
-                insertions: row.get::<_, i64>(6)?.max(0) as u32,
-                deletions: row.get::<_, i64>(7)?.max(0) as u32,
-                screenshot_path: row.get(8)?,
-                created_at_ms: row.get(9)?,
-            })
-        })?;
+        let rows = stmt.query_map(params![project_id], row_to_revision)?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
+}
+
+fn row_to_revision(row: &rusqlite::Row<'_>) -> rusqlite::Result<UiDraftRevision> {
+    Ok(UiDraftRevision {
+        project_id: row.get(0)?,
+        rev: row.get::<_, i64>(1)?.max(0) as u32,
+        summary: row.get(2)?,
+        session_id: row.get(3)?,
+        message_id: row.get(4)?,
+        files_changed: row.get::<_, i64>(5)?.max(0) as u32,
+        insertions: row.get::<_, i64>(6)?.max(0) as u32,
+        deletions: row.get::<_, i64>(7)?.max(0) as u32,
+        screenshot_path: row.get(8)?,
+        created_at_ms: row.get(9)?,
+    })
 }
 
 fn row_to_draft_info(row: &rusqlite::Row<'_>) -> rusqlite::Result<UiDraftInfo> {

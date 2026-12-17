@@ -1,6 +1,6 @@
 //! Phase 5 Draft UI session handlers (at most one active draft at a time).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -23,8 +23,8 @@ use crate::ui_draft::runner::{
 use crate::ui_draft::translator::refresh_translator;
 use crate::ui_draft::watcher::{spawn_watcher, ScanGate, WatcherHandle};
 use crate::ui_draft::workspace::{
-    apply_draft_to_project, commit_draft_revision, discard_draft, draft_root, latest_snapshot_rev,
-    prepare_draft, revert_draft_revision, write_draft_status,
+    apply_draft_to_project, discard_draft, draft_root, latest_snapshot_rev, prepare_draft,
+    record_next_revision, revert_draft_revision, unrecorded_revisions, write_draft_status,
 };
 use crate::ui_draft::DraftStatusSnapshot;
 
@@ -440,7 +440,8 @@ impl Session {
         // runs off the actor.
         let (src, dst) = (project_dir.clone(), draft_dir.clone());
         let prepared = tokio::task::spawn_blocking(move || {
-            prepare_draft(&src, &dst).map(|reused| (reused, latest_snapshot_rev(&dst)))
+            prepare_draft(&src, &dst)
+                .and_then(|reused| latest_snapshot_rev(&dst).map(|latest| (reused, latest)))
         })
         .await
         .map_err(|err| std::io::Error::other(err.to_string()))
@@ -546,18 +547,9 @@ impl Session {
         };
         self.persist_draft_status_file(&draft_dir, &info);
         self.conv(ConvCmd::UpsertUiDraft(info.clone()));
-        let revisions = if resume.is_some() {
-            let mut stored = self.fetch_revisions(project_id).await;
-            if stored.is_empty() {
-                // History rows were lost but the snapshots survived.
-                self.conv(ConvCmd::RecordUiDraftRevision(rev0.clone()));
-                stored.push(rev0.clone());
-            }
-            stored
-        } else {
-            self.conv(ConvCmd::RecordUiDraftRevision(rev0.clone()));
-            vec![rev0.clone()]
-        };
+        let revisions = self
+            .open_revision_history(project_id, &draft_dir, resume.is_some(), rev0)
+            .await;
 
         self.ui_draft
             .detected
@@ -958,29 +950,40 @@ impl Session {
             .await;
     }
 
-    async fn record_draft_revision(&mut self, project_id: &str, label: &str) {
+    pub(super) async fn record_draft_revision(&mut self, project_id: &str, label: &str) {
         let Some(draft_dir) = self.ui_draft.draft_dir_for(project_id) else {
             return;
         };
-        let Some(next_rev) = self
+        let Some(parent) = self
             .ui_draft
             .active
             .as_ref()
             .filter(|i| i.project_id == project_id)
-            .map(|i| i.current_rev.saturating_add(1))
+            .map(|i| i.current_rev)
         else {
             return;
         };
+        // A failed history read is reported. It is never read as an empty
+        // history, which would hand out numbers that are already taken.
+        let saved = match self.fetch_revisions(project_id).await {
+            Ok(rows) => rows,
+            Err(err) => {
+                let msg = format!("Draft revision not recorded: history unreadable ({err})");
+                self.emit_notice("ui_draft", false, &msg).await;
+                return;
+            }
+        };
+        let saved_max = saved.iter().map(|row| row.rev).max().unwrap_or(0);
         let (dir, label_owned) = (draft_dir.clone(), label.to_owned());
         let committed = tokio::task::spawn_blocking(move || {
-            commit_draft_revision(&dir, next_rev, &label_owned)
+            record_next_revision(&dir, parent, saved_max, &label_owned)
         })
         .await
         .map_err(|err| std::io::Error::other(err.to_string()))
         .and_then(|result| result);
-        let (files, ins, del) = match committed {
-            Ok(Some(stats)) => stats,
-            // No user-file change (e.g. only Mesa metadata or build outputs).
+        let committed = match committed {
+            Ok(Some(committed)) => committed,
+            // The edits match the selected revision: nothing was numbered or saved.
             Ok(None) => return,
             Err(err) => {
                 let msg = format!("Draft revision snapshot failed: {err}");
@@ -988,36 +991,128 @@ impl Session {
                 return;
             }
         };
-        if let Some(info) = self.ui_draft.active.as_mut() {
-            if info.project_id == project_id {
-                info.current_rev = next_rev;
-                let row = UiDraftRevision {
-                    project_id: project_id.to_owned(),
-                    rev: info.current_rev,
-                    summary: format!("{label} (rev {})", info.current_rev),
-                    session_id: String::new(),
-                    message_id: String::new(),
-                    files_changed: files,
-                    insertions: ins,
-                    deletions: del,
-                    screenshot_path: String::new(),
-                    created_at_ms: now_ms() as i64,
-                };
-                self.ui_draft.revisions.insert(0, row.clone());
-                info.updated_at_ms = now_ms() as i64;
-                let clone = info.clone();
-                self.persist_draft_status_file(&draft_dir, &clone);
-                self.conv(ConvCmd::RecordUiDraftRevision(row));
-                self.conv(ConvCmd::UpsertUiDraft(clone.clone()));
-                self.emit(DaemonBody::UiDraftState(clone)).await;
-                self.emit(DaemonBody::UiDraftRevisions {
-                    project_id: project_id.to_owned(),
-                    revisions: self.ui_draft.revisions.clone(),
-                })
-                .await;
+        let row = UiDraftRevision {
+            project_id: project_id.to_owned(),
+            rev: committed.rev,
+            summary: format!("{label} (rev {})", committed.rev),
+            session_id: String::new(),
+            message_id: String::new(),
+            files_changed: committed.files_changed,
+            insertions: committed.insertions,
+            deletions: committed.deletions,
+            screenshot_path: String::new(),
+            created_at_ms: now_ms() as i64,
+        };
+        // The selected revision moves only after its row is saved. A failed save
+        // leaves the published snapshot on disk, and reopening the draft recovers it.
+        if !self.save_revision_row(row.clone()).await {
+            return;
+        }
+        let Some(info) = self.ui_draft.active.as_mut() else {
+            return;
+        };
+        if info.project_id != project_id || info.current_rev != parent {
+            return;
+        }
+        info.current_rev = committed.rev;
+        info.updated_at_ms = now_ms() as i64;
+        let clone = info.clone();
+        self.ui_draft.revisions.retain(|kept| kept.rev != row.rev);
+        self.ui_draft.revisions.push(row);
+        sort_newest_first(&mut self.ui_draft.revisions);
+        self.persist_draft_status_file(&draft_dir, &clone);
+        self.conv(ConvCmd::UpsertUiDraft(clone.clone()));
+        self.emit(DaemonBody::UiDraftState(clone)).await;
+        self.emit(DaemonBody::UiDraftRevisions {
+            project_id: project_id.to_owned(),
+            revisions: self.ui_draft.revisions.clone(),
+        })
+        .await;
+        self.sync_preview_host(project_id, None);
+    }
+
+    /// Save one revision row and wait for the writer's answer. Returns whether
+    /// the row is saved. A failure is reported and leaves the history as it was.
+    async fn save_revision_row(&self, row: UiDraftRevision) -> bool {
+        let rev = row.rev;
+        let (reply, rx) = oneshot::channel();
+        self.conv(ConvCmd::RecordUiDraftRevision {
+            revision: row,
+            reply,
+        });
+        let failure = match rx.await {
+            Ok(Ok(())) => return true,
+            Ok(Err(err)) => err.to_string(),
+            Err(_) => "the database writer did not answer".to_owned(),
+        };
+        let msg = format!("Draft revision rev-{rev} was not saved to history: {failure}");
+        self.emit_notice("ui_draft", false, &msg).await;
+        false
+    }
+
+    /// The saved history a draft opens with. A fresh draft saves its baseline.
+    /// A resumed draft gets a row for each snapshot on disk that has none, so a
+    /// revision whose save failed is recovered. A history that cannot be read
+    /// records nothing and is reported.
+    pub(super) async fn open_revision_history(
+        &self,
+        project_id: &str,
+        draft_dir: &Path,
+        resumed: bool,
+        baseline: UiDraftRevision,
+    ) -> Vec<UiDraftRevision> {
+        if !resumed {
+            return if self.save_revision_row(baseline.clone()).await {
+                vec![baseline]
+            } else {
+                Vec::new()
+            };
+        }
+        let mut history = match self.fetch_revisions(project_id).await {
+            Ok(rows) => rows,
+            Err(err) => {
+                let msg = format!("Draft history could not be read: {err}");
+                self.emit_notice("ui_draft", false, &msg).await;
+                return Vec::new();
+            }
+        };
+        let recorded: HashSet<u32> = history.iter().map(|row| row.rev).collect();
+        let dir = draft_dir.to_path_buf();
+        let missing = tokio::task::spawn_blocking(move || unrecorded_revisions(&dir, &recorded))
+            .await
+            .map_err(|err| std::io::Error::other(err.to_string()))
+            .and_then(|result| result);
+        match missing {
+            Ok(missing) => {
+                for found in missing {
+                    let row = UiDraftRevision {
+                        project_id: project_id.to_owned(),
+                        rev: found.rev,
+                        summary: if found.rev == 0 {
+                            "Initial draft copy".to_owned()
+                        } else {
+                            format!("Recovered revision (rev {})", found.rev)
+                        },
+                        session_id: String::new(),
+                        message_id: String::new(),
+                        files_changed: found.files_changed,
+                        insertions: found.insertions,
+                        deletions: found.deletions,
+                        screenshot_path: String::new(),
+                        created_at_ms: now_ms() as i64,
+                    };
+                    if self.save_revision_row(row.clone()).await {
+                        history.push(row);
+                    }
+                }
+            }
+            Err(err) => {
+                let msg = format!("Draft revision history could not be checked: {err}");
+                self.emit_notice("ui_draft", false, &msg).await;
             }
         }
-        self.sync_preview_host(project_id, None);
+        sort_newest_first(&mut history);
+        history
     }
 
     /// Mirror the active draft's revision, status line and last error into
@@ -1046,7 +1141,7 @@ impl Session {
         }
     }
 
-    async fn revert_ui_draft(&mut self, project_id: &str, rev: u32) {
+    pub(super) async fn revert_ui_draft(&mut self, project_id: &str, rev: u32) {
         let Some(draft_dir) = self.ui_draft.draft_dir_for(project_id) else {
             return;
         };
@@ -1238,20 +1333,23 @@ impl Session {
         }
     }
 
-    async fn fetch_revisions(&self, project_id: &str) -> Vec<UiDraftRevision> {
+    /// Saved revision rows for `project_id`. A failed read is an error, never an
+    /// empty history.
+    async fn fetch_revisions(&self, project_id: &str) -> Result<Vec<UiDraftRevision>, String> {
         let (reply, rx) = oneshot::channel();
         self.conv(ConvCmd::LoadUiDraftRevisions {
             project_id: project_id.to_owned(),
             reply,
         });
         match rx.await {
-            Ok(Ok(revisions)) => revisions,
-            _ => Vec::new(),
+            Ok(Ok(revisions)) => Ok(revisions),
+            Ok(Err(err)) => Err(err.to_string()),
+            Err(_) => Err("the database writer did not answer".to_owned()),
         }
     }
 
     async fn load_and_emit_revisions(&self, project_id: &str) {
-        let revisions = self.fetch_revisions(project_id).await;
+        let revisions = self.fetch_revisions(project_id).await.unwrap_or_default();
         if !revisions.is_empty() {
             self.emit(DaemonBody::UiDraftRevisions {
                 project_id: project_id.to_owned(),
@@ -1353,6 +1451,11 @@ fn is_mesa_self_project(project_dir: &Path) -> bool {
         }
     }
     false
+}
+
+/// Keep a draft's revision history newest first, by revision number.
+fn sort_newest_first(rows: &mut [UiDraftRevision]) {
+    rows.sort_by(|a, b| b.rev.cmp(&a.rev));
 }
 
 fn default_engine_for(framework: UiFramework) -> UiDraftEngine {
