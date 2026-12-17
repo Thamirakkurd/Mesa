@@ -21,7 +21,7 @@ use crate::ui_draft::runner::{
     spawn_toolchain_probe, spawn_toolchain_setup, spawn_uninstall_draft_apk,
 };
 use crate::ui_draft::translator::refresh_translator;
-use crate::ui_draft::watcher::spawn_watcher;
+use crate::ui_draft::watcher::{spawn_watcher, ScanGate, WatcherHandle};
 use crate::ui_draft::workspace::{
     apply_draft_to_project, commit_draft_revision, discard_draft, draft_root, latest_snapshot_rev,
     prepare_draft, revert_draft_revision, write_draft_status,
@@ -34,6 +34,13 @@ use super::{AuxEvent, Session};
 const MESA_SELF_ERR: &str =
     "Mesa's own repository builds on GitHub Actions only — Draft UI is for user projects.";
 
+/// The watcher allowed to deliver events for one project. Its id is minted by
+/// [`UiDraftSessionState::begin_watch`] and travels with every event it sends.
+pub struct LiveWatch {
+    pub id: u64,
+    pub project_id: String,
+}
+
 /// Active Draft UI runtime state owned by [`Session`].
 #[derive(Default)]
 pub(super) struct UiDraftSessionState {
@@ -42,8 +49,15 @@ pub(super) struct UiDraftSessionState {
     pub project_root: Option<String>,
     pub draft_dir: Option<PathBuf>,
     pub host: Option<DraftHostHandle>,
-    pub watcher: Option<tokio::task::JoinHandle<()>>,
+    /// Owns the running watcher; dropping it cancels the watcher.
+    pub watcher: Option<WatcherHandle>,
     pub watcher_forward: Option<tokio::task::JoinHandle<()>>,
+    /// Shared by every watcher, so a restart waits for an abandoned walk.
+    pub scan_gate: ScanGate,
+    /// Last watcher id handed out. Ids are never reused.
+    pub watch_seq: u64,
+    /// The only watcher whose events may act. Every stop clears it.
+    pub watch_live: Option<LiveWatch>,
     pub dioxus_task: Option<tokio::task::JoinHandle<()>>,
     pub build_task: Option<tokio::task::JoinHandle<()>>,
     pub revisions: Vec<UiDraftRevision>,
@@ -66,14 +80,35 @@ impl UiDraftSessionState {
         self.draft_dir.clone()
     }
 
+    /// Start a new watcher identity for `project_id`. Earlier identities, and
+    /// every event still queued for them, are rejected from now on.
+    pub(super) fn begin_watch(&mut self, project_id: &str) -> u64 {
+        self.watch_seq = self.watch_seq.wrapping_add(1);
+        self.watch_live = Some(LiveWatch {
+            id: self.watch_seq,
+            project_id: project_id.to_owned(),
+        });
+        self.watch_seq
+    }
+
+    /// Whether an event from watcher `instance` for `project_id` may still act.
+    pub(super) fn watch_is_live(&self, project_id: &str, instance: u64) -> bool {
+        self.watch_live
+            .as_ref()
+            .is_some_and(|live| live.id == instance && live.project_id == project_id)
+    }
+
     /// Stop any running host/watcher/engine tasks cleanly.
     pub(super) fn stop_runtime(&mut self) {
+        // Invalidate first: events already queued for this watcher now fail
+        // `watch_is_live`, whatever order the actor drains them in.
+        self.watch_live = None;
         if let Some(mut h) = self.host.take() {
             h.stop();
         }
-        if let Some(w) = self.watcher.take() {
-            w.abort();
-        }
+        // Dropping the handle cancels the watcher. It never waits for a walk that
+        // is already running on the blocking pool.
+        self.watcher = None;
         if let Some(f) = self.watcher_forward.take() {
             f.abort();
         }
@@ -206,8 +241,12 @@ impl Session {
                 self.on_draft_build_done(&project_id, ok, elapsed_ms, error, screenshot_jpg)
                     .await;
             }
-            AuxEvent::UiDraftWatch { project_id, action } => {
-                self.on_draft_watch_event(&project_id, action).await;
+            AuxEvent::UiDraftWatch {
+                project_id,
+                instance,
+                action,
+            } => {
+                self.on_draft_watch_event(&project_id, instance, action).await;
             }
             AuxEvent::UiDraftToolchainProbed {
                 project_id,
@@ -495,13 +534,17 @@ impl Session {
 
     fn start_watcher_for(&mut self, project_id: &str, draft_dir: PathBuf, framework: UiFramework) {
         let (tx, mut rx) = mpsc::channel(16);
-        let handle = spawn_watcher(draft_dir, framework, tx);
+        // The identity is minted before the walk starts. It is what the actor
+        // checks on delivery, so no event from an older watcher can act.
+        let instance = self.ui_draft.begin_watch(project_id);
+        let handle = spawn_watcher(draft_dir, framework, self.ui_draft.scan_gate.clone(), tx);
         let aux_tx = self.aux_tx.clone();
         let pid = project_id.to_owned();
         let forward = tokio::spawn(async move {
             while let Some(ev) = rx.recv().await {
                 let _ = aux_tx.send(AuxEvent::UiDraftWatch {
                     project_id: pid.clone(),
+                    instance,
                     action: ev.action,
                 });
             }
@@ -551,21 +594,29 @@ impl Session {
         self.ui_draft.build_task = Some(handle);
     }
 
-    async fn stop_ui_draft(&mut self, project_id: &str) {
+    /// Stop the active draft of `project_id`. A stop for any other project leaves
+    /// the running watcher, host and engines untouched.
+    pub(super) async fn stop_ui_draft(&mut self, project_id: &str) {
+        let owns_active = self
+            .ui_draft
+            .active
+            .as_ref()
+            .is_some_and(|info| info.project_id == project_id);
+        if !owns_active {
+            return;
+        }
         self.ui_draft.stop_runtime();
         if let Some(info) = self.ui_draft.active.as_mut() {
-            if info.project_id == project_id {
-                info.status = UiDraftStatus::Idle;
-                info.preview_port = None;
-                info.last_error.clear();
-                info.updated_at_ms = now_ms() as i64;
-                let clone = info.clone();
-                self.conv(ConvCmd::UpsertUiDraft(clone.clone()));
-                self.ui_draft
-                    .detected
-                    .insert(project_id.to_owned(), clone.clone());
-                self.emit(DaemonBody::UiDraftState(clone)).await;
-            }
+            info.status = UiDraftStatus::Idle;
+            info.preview_port = None;
+            info.last_error.clear();
+            info.updated_at_ms = now_ms() as i64;
+            let clone = info.clone();
+            self.conv(ConvCmd::UpsertUiDraft(clone.clone()));
+            self.ui_draft
+                .detected
+                .insert(project_id.to_owned(), clone.clone());
+            self.emit(DaemonBody::UiDraftState(clone)).await;
         }
     }
 
@@ -681,7 +732,12 @@ impl Session {
         self.record_draft_revision(project_id, "Rebuild").await;
     }
 
-    async fn on_draft_watch_event(&mut self, project_id: &str, action: DraftAction) {
+    async fn on_draft_watch_event(&mut self, project_id: &str, instance: u64, action: DraftAction) {
+        // Checked before any effect: a stopped, discarded, replaced or deleted
+        // watcher's queued events never rebuild, record or restart anything.
+        if !self.ui_draft.watch_is_live(project_id, instance) {
+            return;
+        }
         let Some(draft_dir) = self.ui_draft.draft_dir_for(project_id) else {
             return;
         };

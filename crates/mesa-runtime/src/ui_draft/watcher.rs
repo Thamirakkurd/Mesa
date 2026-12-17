@@ -2,15 +2,23 @@
 //!
 //! Catches edits from both direct-API tools and CLI harnesses, then classifies
 //! changed paths via `mesa_core::ui_draft::classify_changes`.
+//!
+//! Directory walks run on the blocking pool, never on the task that paces the
+//! poll loop and never on the session actor. Walks are strictly sequential: each
+//! one holds a [`ScanGate`] permit that moves into the blocking closure, so the
+//! permit is released only when that walk returns. A stopped watcher can leave a
+//! walk running, but a replacement that shares the gate waits for it.
 
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use mesa_core::ui_draft::{classify_changes, DraftAction};
 use mesa_proto::UiFramework;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot, Semaphore};
 
 use super::{is_skipped_dir, DRAFT_META_FILES};
 
@@ -25,114 +33,311 @@ pub struct WatchEvent {
     pub changed_paths: Vec<String>,
 }
 
-/// Spawn a background mtime watcher task for `draft_dir`.
-///
-/// The task exits cleanly when `tx` is dropped or the returned `JoinHandle` is
-/// aborted.
+/// Slash-separated relative path → mtime for every watched file in one complete walk.
+pub type Snapshot = HashMap<String, SystemTime>;
+
+/// Why a walk produced no snapshot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WalkError {
+    /// Cancellation was requested during the walk; its partial result is discarded.
+    Cancelled,
+    /// A directory, entry, metadata or timestamp read failed. The partial listing
+    /// must never be compared, or it would look like mass deletions.
+    Incomplete,
+}
+
+/// Walk function. Production uses [`walk_tree`]; tests substitute a gated one.
+pub type Scanner = Arc<dyn Fn(&Path, &AtomicBool) -> Result<Snapshot, WalkError> + Send + Sync>;
+
+/// Allows one filesystem walk at a time. Clones share the permit, so a watcher
+/// restarted for the same draft waits for an abandoned walk to finish.
+#[derive(Clone)]
+pub struct ScanGate(Arc<Semaphore>);
+
+impl Default for ScanGate {
+    fn default() -> Self {
+        Self(Arc::new(Semaphore::new(1)))
+    }
+}
+
+/// Owns a running watcher. Dropping it cancels the watcher: the poll loop stops at
+/// its next await, and a walk in progress stops at its next cancellation check.
+pub struct WatcherHandle {
+    cancel: Arc<AtomicBool>,
+    /// Dropping this closes the stop channel the poll loop selects on.
+    _stop: oneshot::Sender<()>,
+}
+
+impl Drop for WatcherHandle {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Release);
+    }
+}
+
+/// Spawn the production watcher for `draft_dir`.
 pub fn spawn_watcher(
     draft_dir: PathBuf,
     framework: UiFramework,
+    gate: ScanGate,
     tx: mpsc::Sender<WatchEvent>,
-) -> tokio::task::JoinHandle<()> {
-    tokio::spawn(async move {
-        let mut prev = scan_mtimes(&draft_dir);
-        loop {
-            tokio::time::sleep(POLL_INTERVAL).await;
-            let next = scan_mtimes(&draft_dir);
-            let changed = diff_mtimes(&prev, &next);
-            if changed.is_empty() {
-                continue;
-            }
-            tokio::time::sleep(DEBOUNCE_WINDOW).await;
-            let settled = scan_mtimes(&draft_dir);
-            let all_changed = diff_mtimes(&prev, &settled);
-            prev = settled;
-            let refs: Vec<&str> = all_changed.iter().map(String::as_str).collect();
-            let action = classify_changes(framework, &refs);
-            if action != DraftAction::Noop {
-                let ev = WatchEvent {
-                    action,
-                    changed_paths: all_changed,
-                };
-                if tx.send(ev).await.is_err() {
-                    break;
-                }
-            }
-        }
-    })
+) -> WatcherHandle {
+    spawn_watcher_with(draft_dir, framework, gate, Arc::new(walk_tree), tx)
 }
 
-/// Snapshot relative path → mtime for all regular files under `root`.
-pub fn scan_mtimes(root: &Path) -> HashMap<String, SystemTime> {
-    let mut out = HashMap::new();
-    walk_mtimes(root, root, &mut out);
-    out
-}
-
-fn walk_mtimes(root: &Path, dir: &Path, out: &mut HashMap<String, SystemTime>) {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
+/// [`spawn_watcher`] with an injectable walk, so tests can gate and fault it.
+pub fn spawn_watcher_with(
+    draft_dir: PathBuf,
+    framework: UiFramework,
+    gate: ScanGate,
+    scanner: Scanner,
+    tx: mpsc::Sender<WatchEvent>,
+) -> WatcherHandle {
+    let cancel = Arc::new(AtomicBool::new(false));
+    let (stop_tx, stop_rx) = oneshot::channel();
+    let watch = Watch {
+        root: draft_dir,
+        framework,
+        gate,
+        scanner,
+        cancel: Arc::clone(&cancel),
+        tx,
     };
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        let name_str = name.to_string_lossy();
-        let path = entry.path();
-        let Ok(meta) = entry.metadata() else {
-            continue;
-        };
-        if meta.is_dir() {
-            if !is_skipped_dir(&name_str) {
-                walk_mtimes(root, &path, out);
+    tokio::spawn(watch.run(stop_rx));
+    WatcherHandle {
+        cancel,
+        _stop: stop_tx,
+    }
+}
+
+/// Snapshot every watched file under `root`.
+///
+/// `cancel` is checked before each directory and each entry. Symlinks, directories
+/// named in [`is_skipped_dir`] and [`DRAFT_META_FILES`] are skipped. Any read
+/// error makes the whole walk [`WalkError::Incomplete`].
+pub fn walk_tree(root: &Path, cancel: &AtomicBool) -> Result<Snapshot, WalkError> {
+    let mut out = Snapshot::new();
+    let mut pending = vec![root.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        if cancel.load(Ordering::Acquire) {
+            return Err(WalkError::Cancelled);
+        }
+        let entries = fs::read_dir(dir).map_err(|_| WalkError::Incomplete)?;
+        for entry in entries {
+            if cancel.load(Ordering::Acquire) {
+                return Err(WalkError::Cancelled);
             }
-        } else if meta.is_file() && !DRAFT_META_FILES.contains(&name_str.as_ref()) {
-            if let Ok(mtime) = meta.modified() {
+            let entry = entry.map_err(|_| WalkError::Incomplete)?;
+            let name = entry.file_name();
+            let name_str = name.to_string_lossy();
+            // `DirEntry::metadata` does not follow symlinks, so links are never walked.
+            let meta = entry.metadata().map_err(|_| WalkError::Incomplete)?;
+            let path = entry.path();
+            if meta.is_dir() {
+                if !is_skipped_dir(&name_str) {
+                    pending.push(path);
+                }
+            } else if meta.is_file() && !DRAFT_META_FILES.contains(&name_str.as_ref()) {
+                let mtime = meta.modified().map_err(|_| WalkError::Incomplete)?;
                 if let Ok(rel) = path.strip_prefix(root) {
                     out.insert(rel.to_string_lossy().replace('\\', "/"), mtime);
                 }
             }
         }
     }
+    Ok(out)
 }
 
-fn diff_mtimes(
-    prev: &HashMap<String, SystemTime>,
-    next: &HashMap<String, SystemTime>,
-) -> Vec<String> {
+/// Keys whose mtime differs between the two snapshots, plus keys present on only
+/// one side. Sorted, so events are deterministic.
+fn diff_snapshots(prev: &Snapshot, next: &Snapshot) -> Vec<String> {
     let mut changed = Vec::new();
-    for (k, v) in next {
-        if prev.get(k) != Some(v) {
-            changed.push(k.clone());
+    for (path, mtime) in next {
+        if prev.get(path) != Some(mtime) {
+            changed.push(path.clone());
         }
     }
-    for k in prev.keys() {
-        if !next.contains_key(k) {
-            changed.push(k.clone());
+    for path in prev.keys() {
+        if !next.contains_key(path) {
+            changed.push(path.clone());
         }
     }
     changed.sort();
     changed
 }
 
-#[cfg(test)]
-mod tests {
-    use super::scan_mtimes;
-    use std::fs;
+/// The poll loop for one watcher. Only this task reads or replaces its baseline.
+struct Watch {
+    root: PathBuf,
+    framework: UiFramework,
+    gate: ScanGate,
+    scanner: Scanner,
+    cancel: Arc<AtomicBool>,
+    tx: mpsc::Sender<WatchEvent>,
+}
 
-    #[test]
-    fn mesa_revision_snapshots_and_status_never_trigger_the_watcher() {
-        let root = std::env::temp_dir().join(format!("mesa-watch-test-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
-        let rev = root.join(".mesa-revs").join("rev-1");
-        fs::create_dir_all(&rev).unwrap();
-        fs::write(root.join("build.gradle.kts"), "plugins {}\n").unwrap();
-        fs::write(rev.join("build.gradle.kts"), "plugins {}\n").unwrap();
-        fs::write(root.join(".mesa-draft-status.json"), "{}").unwrap();
-        fs::write(root.join(".mesa-harness.json"), "{}").unwrap();
+/// One complete walk plus its diff against the baseline it was compared with.
+struct Walked {
+    snapshot: Snapshot,
+    changed: Vec<String>,
+}
 
-        let seen = scan_mtimes(&root);
-        let mut keys: Vec<&String> = seen.keys().collect();
-        keys.sort();
-        assert_eq!(keys, vec!["build.gradle.kts"]);
-        let _ = fs::remove_dir_all(&root);
+/// Outcome of one scheduled walk.
+enum Scan {
+    Walked(Walked),
+    /// Unusable walk: the baseline is kept and a later poll retries.
+    Incomplete,
+    /// The watcher is stopping; nothing else may run.
+    Stopped,
+}
+
+/// Logs a streak of unusable walks once, never once per poll.
+#[derive(Default)]
+struct Health {
+    degraded: bool,
+}
+
+impl Health {
+    fn observe(&mut self, root: &Path, complete: bool) {
+        if complete && self.degraded {
+            log::info!("draft watcher recovered for {}", root.display());
+            self.degraded = false;
+        } else if !complete && !self.degraded {
+            log::warn!(
+                "draft watcher kept its last snapshot after an incomplete walk of {}",
+                root.display()
+            );
+            self.degraded = true;
+        }
     }
 }
+
+impl Watch {
+    async fn run(self, mut stop: oneshot::Receiver<()>) {
+        let mut health = Health::default();
+        // The first walk sets the baseline right away, so an edit made during the
+        // first poll window is still compared against the original state.
+        let mut baseline = match self.scan(None, &mut stop, &mut health).await {
+            Scan::Walked(walked) => Some(Arc::new(walked.snapshot)),
+            Scan::Incomplete => None,
+            Scan::Stopped => return,
+        };
+        loop {
+            if !self.pause(POLL_INTERVAL, &mut stop).await {
+                return;
+            }
+            let polled = match self.scan(baseline.clone(), &mut stop, &mut health).await {
+                Scan::Walked(walked) => walked,
+                Scan::Incomplete => continue,
+                Scan::Stopped => return,
+            };
+            if baseline.is_none() {
+                baseline = Some(Arc::new(polled.snapshot));
+                continue;
+            }
+            if polled.changed.is_empty() {
+                continue;
+            }
+            if !self.pause(DEBOUNCE_WINDOW, &mut stop).await {
+                return;
+            }
+            let settled = match self.scan(baseline.clone(), &mut stop, &mut health).await {
+                Scan::Walked(walked) => walked,
+                Scan::Incomplete => continue,
+                Scan::Stopped => return,
+            };
+            // The settled state is the next baseline, even when its action is a no-op.
+            baseline = Some(Arc::new(settled.snapshot));
+            if settled.changed.is_empty() {
+                continue;
+            }
+            let action = {
+                let refs: Vec<&str> = settled.changed.iter().map(String::as_str).collect();
+                classify_changes(self.framework, &refs)
+            };
+            if action == DraftAction::Noop {
+                continue;
+            }
+            let event = WatchEvent {
+                action,
+                changed_paths: settled.changed,
+            };
+            tokio::select! {
+                biased;
+                _ = &mut stop => return,
+                sent = self.tx.send(event) => {
+                    if sent.is_err() {
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Sleep for `wait`. Returns false when the watcher must stop instead: its
+    /// handle was dropped or its event receiver closed.
+    async fn pause(&self, wait: Duration, stop: &mut oneshot::Receiver<()>) -> bool {
+        tokio::select! {
+            biased;
+            _ = &mut *stop => false,
+            _ = self.tx.closed() => false,
+            _ = tokio::time::sleep(wait) => true,
+        }
+    }
+
+    /// Run one walk on the blocking pool. The gate permit travels with the walk
+    /// and is released only when the walk returns. Stopping does not wait for the
+    /// walk: the caller returns at once, and the worker exits at its next
+    /// cancellation check.
+    async fn scan(
+        &self,
+        prev: Option<Arc<Snapshot>>,
+        stop: &mut oneshot::Receiver<()>,
+        health: &mut Health,
+    ) -> Scan {
+        let permit = tokio::select! {
+            biased;
+            _ = &mut *stop => return Scan::Stopped,
+            _ = self.tx.closed() => return Scan::Stopped,
+            permit = Arc::clone(&self.gate.0).acquire_owned() => match permit {
+                Ok(permit) => permit,
+                Err(_) => return Scan::Stopped,
+            },
+        };
+        let root = self.root.clone();
+        let scanner = Arc::clone(&self.scanner);
+        let cancel = Arc::clone(&self.cancel);
+        let job = tokio::task::spawn_blocking(move || -> Result<Walked, WalkError> {
+            // Released only when this closure returns, even if the poll loop has
+            // already stopped and dropped the join handle.
+            let _permit = permit;
+            let snapshot = scanner(root.as_path(), &*cancel)?;
+            let changed = prev
+                .as_deref()
+                .map(|before| diff_snapshots(before, &snapshot))
+                .unwrap_or_default();
+            Ok(Walked { snapshot, changed })
+        });
+        let joined = tokio::select! {
+            biased;
+            _ = &mut *stop => return Scan::Stopped,
+            _ = self.tx.closed() => return Scan::Stopped,
+            joined = job => joined,
+        };
+        let scan = match joined {
+            Ok(Ok(walked)) => Scan::Walked(walked),
+            Ok(Err(WalkError::Cancelled)) => Scan::Stopped,
+            // A walk that failed or panicked is incomplete, never an empty tree.
+            Ok(Err(WalkError::Incomplete)) | Err(_) => Scan::Incomplete,
+        };
+        match scan {
+            Scan::Walked(_) => health.observe(&self.root, true),
+            Scan::Incomplete => health.observe(&self.root, false),
+            Scan::Stopped => {}
+        }
+        scan
+    }
+}
+
+#[cfg(test)]
+#[path = "watcher_tests.rs"]
+mod tests;

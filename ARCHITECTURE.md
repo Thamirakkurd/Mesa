@@ -1197,7 +1197,8 @@ user button action; adding a repo never starts it.
   not an autonomous AI loop. It shares `ui_draft::DRAFT_SKIP_DIRS` /
   `DRAFT_META_FILES` with the copier and translator, so Mesa's own writes
   (`.mesa-revs/`, `.mesa-draft-status.json`, `.mesa-harness.json`, build
-  outputs) can never re-trigger a build.
+  outputs) can never re-trigger a build. Walk scheduling, incomplete-walk
+  handling and stale-event rejection are specified in §15.
 - **Schema V18**: `ui_drafts` and `ui_draft_revisions` persist non-secret draft
   state and revision history in `mesa-core`. Current `SCHEMA_VERSION = 20`:
   V19 added the run/draft `ON DELETE CASCADE` rebuilds and **V20** is the
@@ -1783,3 +1784,73 @@ provider timeouts, UI timers and `mesa-proto` are unchanged.
   `82f4c94`. The rig's 20 000-check settle limit bounds every wait, and no test
   uses a real device or network. The quiet-shell test runs a local `/bin/sh` on
   the real clock. Device timing is not claimed.
+
+## 15. Task 10C: bounded Draft UI watcher and stale-event rejection
+
+- **Walks run off the poll loop and the actor.** `ui_draft::watcher` runs
+  every directory walk, and the snapshot diff, on `spawn_blocking`. The async
+  poll loop only awaits. The 750 ms poll and 300 ms settling window are
+  unchanged, and walks are strictly sequential: there is never more than one
+  walk in flight and never a backlog of scheduled walks.
+- **One scan permit, held by the worker.** A `ScanGate` (a one-permit
+  semaphore) is owned by `UiDraftSessionState` and cloned into every watcher,
+  so a restarted watcher for the same draft waits for an abandoned walk. The
+  permit moves into the blocking closure and is released only when the walk
+  returns, not when the async side gives up on it.
+- **Stopping is prompt and cooperative.** Dropping the `WatcherHandle`
+  (`stop_runtime`, a stop for its project, discard, project deletion,
+  shutdown) signals the poll loop, which exits at its next await. It does not
+  wait for a walk that is already running. The walk checks its cancel flag
+  before each directory and each entry. A closed event receiver stops the
+  loop the same way, even when nothing has changed.
+- **Unusable walks keep the baseline.** A read error on a directory, entry,
+  metadata or timestamp makes the walk `Incomplete`, and so does a panicked
+  or failed blocking task. An incomplete walk is never compared, so it cannot
+  look like mass deletions. The baseline is kept, the next poll retries, and
+  the degraded state is logged once per streak, not once per poll. A settle
+  walk that is incomplete leaves the pending edit to a later complete walk.
+- **Unchanged rules.** Symlinks are skipped (`DirEntry::metadata` does not
+  follow them). `DRAFT_SKIP_DIRS` and `DRAFT_META_FILES` still apply. Paths are
+  slash-normalised and sorted. Revert suppression, `classify_changes` and the
+  action priority are untouched. The settled state becomes the next baseline
+  even when its action is a no-op.
+- **Stale events are rejected on the actor.** Every watcher start calls
+  `UiDraftSessionState::begin_watch`, which mints a fresh id (never reused).
+  The forwarder sends it in `AuxEvent::UiDraftWatch { project_id, instance,
+  action }`. `on_draft_watch_event` returns before any effect unless
+  `watch_is_live(project_id, instance)`. Every stop clears `watch_live`:
+  `stop_runtime`, `stop_ui_draft`, `discard_ui_draft`, `delete_project` and
+  teardown. A replacement start calls `stop_runtime` first, so an old watcher
+  is invalidated even when the replacement later fails. Events queued before a
+  stop, or before a restart of the same project, are dropped when drained.
+- **Stop scope.** `stop_ui_draft` acts only when the active draft belongs to the
+  named project. Before this change it called `stop_runtime` for any project,
+  so a stop for project B killed project A's watcher, host and engines.
+- **Not changed.** The wire format (`AuxEvent` is internal), TurnTarget
+  activation semantics (`activation` still increments only after a successful
+  start), Draft Apply, Git commits, revision storage, and full-project byte
+  comparisons. Revision snapshots are still taken from the actor's
+  `record_draft_revision`, through `spawn_blocking`.
+- **Tests.** `ui_draft/watcher_tests.rs` (paused time, a gated walk, injected
+  failures and panics, counters): `walk_skips_ignored_paths_symlinks_and_mesa_metadata`,
+  `walk_reports_cancellation_and_unreadable_roots_as_such`,
+  `add_edit_and_delete_each_settle_into_one_event`,
+  `a_burst_of_edits_settles_into_one_sorted_event`,
+  `ignored_paths_and_noop_changes_never_emit`,
+  `dioxus_manifest_restarts_and_source_edits_do_not`,
+  `mixed_gradle_and_kotlin_changes_take_the_full_build`,
+  `a_failed_poll_and_a_failed_settle_never_look_like_deletions`,
+  `a_panicking_walk_is_an_incomplete_walk_not_an_empty_tree`,
+  `closing_the_event_receiver_stops_an_idle_watcher`,
+  `dropping_the_handle_stops_an_idle_watcher_without_edits`,
+  `a_held_walk_never_blocks_the_single_thread_runtime`,
+  `a_restart_waits_for_the_abandoned_walk_and_never_overlaps_it`.
+  `session/ui_draft_watch_tests.rs` (the real `Session`, sink writer):
+  `a_stale_watch_event_records_nothing_and_the_live_one_records_a_revision`,
+  `a_stop_for_another_project_leaves_the_live_watch_running`,
+  `a_stop_invalidates_events_already_queued_for_its_watcher`,
+  `a_restarted_watcher_rejects_the_old_watchers_events`.
+- **Verification status.** Nothing was compiled, formatted by rustfmt, linted or
+  run locally, because AGENTS.md allows only static checks. The work is
+  uncommitted and unpushed, so no CI run covers it. Device performance is not
+  claimed.

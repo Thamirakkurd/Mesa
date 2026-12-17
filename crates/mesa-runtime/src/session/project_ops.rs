@@ -246,6 +246,9 @@ impl Session {
         else {
             return;
         };
+        // A deleted project's draft must stop watching, rebuilding and recording
+        // before any of its folders can be removed underneath the walk.
+        self.stop_ui_draft(&project_id).await;
         if delete_files {
             let workspace = self.shared.workspace_root();
             let target = workspace.join(&project.root_path);

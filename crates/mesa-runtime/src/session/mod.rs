@@ -37,6 +37,8 @@ mod tools_ops;
 mod turn_target;
 mod ubuntu_ops;
 mod ui_draft_ops;
+#[cfg(test)]
+mod ui_draft_watch_tests;
 mod update_ops;
 mod voice_ops;
 
@@ -567,9 +569,12 @@ pub(crate) enum AuxEvent {
     DeviceSelfTestComplete,
     /// Background local-port discovery finished (Preview port picker).
     LocalPorts(Vec<u16>),
-    /// Settled file edits detected by the Draft UI mtime watcher.
+    /// Settled file edits detected by the Draft UI mtime watcher. `instance`
+    /// identifies the watcher that sent them; the actor drops it unless that
+    /// watcher is still the live one for `project_id`.
     UiDraftWatch {
         project_id: String,
+        instance: u64,
         action: mesa_core::ui_draft::DraftAction,
     },
     /// Progress update from a background Draft UI toolchain/build task.
