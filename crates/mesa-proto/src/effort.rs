@@ -121,10 +121,19 @@ mod tests {
     #[test]
     fn openai_effort_is_omitted_for_off_and_clamps_xhigh() {
         assert_eq!(openai_effort_for(ThinkingLevel::Off), None);
-        assert_eq!(openai_effort_for(ThinkingLevel::Low), Some(ThinkingLevel::Low));
-        assert_eq!(openai_effort_for(ThinkingLevel::High), Some(ThinkingLevel::High));
+        assert_eq!(
+            openai_effort_for(ThinkingLevel::Low),
+            Some(ThinkingLevel::Low)
+        );
+        assert_eq!(
+            openai_effort_for(ThinkingLevel::High),
+            Some(ThinkingLevel::High)
+        );
         // The requested XHigh is sent as High: the requested and sent levels differ.
-        assert_eq!(openai_effort_for(ThinkingLevel::XHigh), Some(ThinkingLevel::High));
+        assert_eq!(
+            openai_effort_for(ThinkingLevel::XHigh),
+            Some(ThinkingLevel::High)
+        );
     }
 
     #[test]
@@ -163,6 +172,8 @@ mod tests {
     fn unknown_anthropic_ids_keep_the_historical_thinking_offer() {
         assert!(anthropic_model_supports_thinking("gateway-alias"));
         assert!(!anthropic_model_supports_thinking("claude-3-opus"));
-        assert!(anthropic_model_supports_thinking("anthropic/claude-4-sonnet"));
+        assert!(anthropic_model_supports_thinking(
+            "anthropic/claude-4-sonnet"
+        ));
     }
 }

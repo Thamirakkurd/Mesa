@@ -430,9 +430,7 @@ pub(super) fn encode_remote_catalogs(catalogs: &RemoteCatalogs) -> String {
 
 /// Decode the stored value. Absent data is an empty map; a value that is not
 /// a catalog document is an error, never an empty map.
-pub(super) fn parse_remote_catalogs(
-    raw: Option<&str>,
-) -> Result<RemoteCatalogs, CatalogLoadError> {
+pub(super) fn parse_remote_catalogs(raw: Option<&str>) -> Result<RemoteCatalogs, CatalogLoadError> {
     let Some(raw) = raw else {
         return Ok(RemoteCatalogs::new());
     };
@@ -442,7 +440,7 @@ pub(super) fn parse_remote_catalogs(
 
 /// Read the stored catalogs on the writer. A failed read and an undecodable
 /// value are both errors, so the caller can tell them from absent data.
-pub(crate) fn read_remote_catalogs<M: CatalogMeta>(
+pub(super) fn read_remote_catalogs<M: CatalogMeta>(
     meta: &M,
 ) -> Result<RemoteCatalogs, CatalogLoadError> {
     match meta.read_meta(REMOTE_CATALOG_META_KEY) {
@@ -933,7 +931,10 @@ mod tests {
             panic!("an unreadable load must not report saved: {outcome:?}");
         };
         assert!(text.contains("could not be read"), "{text}");
-        assert_eq!(meta.writes, 0, "an unreadable load must not reach the write");
+        assert_eq!(
+            meta.writes, 0,
+            "an unreadable load must not reach the write"
+        );
     }
 
     #[test]
@@ -955,7 +956,13 @@ mod tests {
             &oc,
             Err("HTTP 429 (rate limited)".to_owned()),
         );
-        assert!(matches!(outcome, RefreshOutcome::Kept { .. }), "{outcome:?}");
-        assert_eq!(store.get_meta(REMOTE_CATALOG_META_KEY).expect("read"), before);
+        assert!(
+            matches!(outcome, RefreshOutcome::Kept { .. }),
+            "{outcome:?}"
+        );
+        assert_eq!(
+            store.get_meta(REMOTE_CATALOG_META_KEY).expect("read"),
+            before
+        );
     }
 }

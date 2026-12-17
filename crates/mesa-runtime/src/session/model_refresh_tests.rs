@@ -156,7 +156,10 @@ async fn a_result_delayed_past_a_key_clear_is_dropped_and_saves_nothing() {
         .await;
 
     assert!(stack.session.load_remote_catalogs().await.is_empty());
-    assert!(stack.model_notices().is_empty(), "an obsolete result is silent");
+    assert!(
+        stack.model_notices().is_empty(),
+        "an obsolete result is silent"
+    );
     stack.stop();
 }
 
@@ -184,7 +187,7 @@ async fn saved_refreshes_are_announced_for_both_providers_and_survive_a_restart(
     stack.stop();
 
     // A new actor on the same file reads both lists back.
-    let mut restarted = start(dir.path());
+    let restarted = start(dir.path());
     let catalogs = restarted.session.load_remote_catalogs().await;
     assert_eq!(
         live_remote_models(&catalogs, "opencode", OPENCODE),
@@ -212,7 +215,10 @@ async fn a_rejected_save_is_announced_as_unsaved_and_a_retry_saves() {
         .await;
     let notices = stack.model_notices();
     assert_eq!(notices.len(), 1, "{notices:?}");
-    assert!(!notices[0].0, "a rejected save must not be announced as saved");
+    assert!(
+        !notices[0].0,
+        "a rejected save must not be announced as saved"
+    );
     assert!(notices[0].1.contains("rejected"), "{}", notices[0].1);
     assert!(stack.session.load_remote_catalogs().await.is_empty());
     reject_catalog_writes(&path, false);
@@ -260,7 +266,10 @@ async fn an_unreadable_catalog_is_announced_as_unsaved_and_left_in_place() {
 
     let notices = stack.model_notices();
     assert_eq!(notices.len(), 1, "{notices:?}");
-    assert!(!notices[0].0, "an unreadable catalog is never announced as saved");
+    assert!(
+        !notices[0].0,
+        "an unreadable catalog is never announced as saved"
+    );
     assert!(notices[0].1.contains("are unreadable"), "{}", notices[0].1);
     // Display falls back to the bundled list while the stored value is bad.
     assert!(stack.session.load_remote_catalogs().await.is_empty());

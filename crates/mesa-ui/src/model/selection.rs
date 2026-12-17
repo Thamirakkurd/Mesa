@@ -435,7 +435,10 @@ mod tests {
             ..AppModel::default()
         };
         assert!(model.model_options().is_empty(), "no chat choice exists");
-        assert!(model.role_model_options().len() <= 1, "only the Default row");
+        assert!(
+            model.role_model_options().len() <= 1,
+            "only the Default row"
+        );
 
         // The saved non-chat selection stays as the user saved it.
         select(&mut model, "openai", "text-embedding-3-small");

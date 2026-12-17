@@ -569,7 +569,11 @@ mod tests {
     fn opencode_free_suffixes_are_metered_and_unpriced_unless_overridden() {
         // Both OpenCode spellings of a free name: no free proof and no price.
         for model in ["muse-ember-1.1:free", "muse-ember-1.1-free"] {
-            assert_eq!(billing_for("opencode", "", model), Billing::Metered, "{model}");
+            assert_eq!(
+                billing_for("opencode", "", model),
+                Billing::Metered,
+                "{model}"
+            );
             assert_eq!(
                 final_billing("opencode", "", model, None),
                 Billing::Unpriced,

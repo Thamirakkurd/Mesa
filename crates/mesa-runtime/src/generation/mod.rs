@@ -1485,7 +1485,10 @@ mod tests {
             api_key: "test-key".to_owned(),
             model: model.to_owned(),
             thinking,
-            turns: vec![crate::provider::ChatTurn::new(mesa_core::MessageRole::User, "hello")],
+            turns: vec![crate::provider::ChatTurn::new(
+                mesa_core::MessageRole::User,
+                "hello",
+            )],
             session_id: "session-1".to_owned(),
             extra_headers: Vec::new(),
             attachments: Vec::new(),
@@ -1501,9 +1504,15 @@ mod tests {
     fn the_thinking_rung_needs_a_thinking_field_on_the_wire() {
         use mesa_core::ThinkingLevel::{High, Off};
         let openai = "https://api.openai.test/v1";
-        assert!(super::request_sends_thinking(&request_for("openai", openai, "o3-mini", High)));
-        assert!(!super::request_sends_thinking(&request_for("openai", openai, "gpt-4o", High)));
-        assert!(!super::request_sends_thinking(&request_for("openai", openai, "o3-mini", Off)));
+        assert!(super::request_sends_thinking(&request_for(
+            "openai", openai, "o3-mini", High
+        )));
+        assert!(!super::request_sends_thinking(&request_for(
+            "openai", openai, "gpt-4o", High
+        )));
+        assert!(!super::request_sends_thinking(&request_for(
+            "openai", openai, "o3-mini", Off
+        )));
         let anthropic = "https://api.anthropic.test";
         let claude = |model: &str| request_for("anthropic", anthropic, model, High);
         assert!(super::request_sends_thinking(&claude("claude-sonnet-5-5")));

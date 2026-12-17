@@ -1023,7 +1023,11 @@ mod tests {
         let live = stream_with("a1", "s1", "live text");
         let reads = Cell::new(0);
         assert!(live_display_with(&stored, counted(&reads, &live)).is_none());
-        assert_eq!(reads.get(), 0, "a settled row must not subscribe to the stream");
+        assert_eq!(
+            reads.get(),
+            0,
+            "a settled row must not subscribe to the stream"
+        );
     }
 
     #[test]
@@ -1034,7 +1038,11 @@ mod tests {
         let live = stream_with("a1", "s1", "live text");
         let reads = Cell::new(0);
         let summary = summary_view(&stored, counted(&reads, &live));
-        assert_eq!(reads.get(), 0, "a settled Summary must not subscribe to the stream");
+        assert_eq!(
+            reads.get(),
+            0,
+            "a settled Summary must not subscribe to the stream"
+        );
         assert_eq!(*summary, stored);
     }
 
