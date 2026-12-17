@@ -4,6 +4,8 @@
 //! each tick so an unclosed ``` fence appears immediately as styled code.
 //! Model-emitted HTML is escaped; only wrapper markup from this module is raw.
 
+use std::sync::Arc;
+
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 
 use crate::ui::files::code_view::{tok_class, tokenize, TokKind};
@@ -241,7 +243,9 @@ pub struct TailView {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct StreamingDoc {
-    pub completed: Vec<Block>,
+    /// Shared immutable blocks: cloning a doc (every streamed delta does)
+    /// copies block pointers, never the rendered HTML of settled blocks.
+    pub completed: Vec<Arc<Block>>,
     tail: String,
     cap: Option<usize>,
     next_id: u64,
@@ -269,10 +273,10 @@ impl StreamingDoc {
             }
             let id = self.next_id;
             self.next_id += 1;
-            self.completed.push(Block {
+            self.completed.push(Arc::new(Block {
                 id,
                 html: render_markdown(&done),
-            });
+            }));
             self.trim();
         }
     }
@@ -300,10 +304,10 @@ impl StreamingDoc {
         let tail = std::mem::take(&mut self.tail);
         let id = self.next_id;
         self.next_id += 1;
-        self.completed.push(Block {
+        self.completed.push(Arc::new(Block {
             id,
             html: render_markdown(&tail),
-        });
+        }));
         self.trim();
     }
 

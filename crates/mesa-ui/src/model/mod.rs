@@ -5,6 +5,7 @@
 //! is synchronous and cheap enough to run inside the 30 Hz coalescing loop.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use mesa_proto::{
     format_harness_model_label, group_harness_models, AppPatch, AppSnapshot, AppearanceMode,
@@ -62,6 +63,30 @@ pub struct MessageView {
     /// keyed by call id. Replayed messages carry no marks, so their pills
     /// render after the settled text instead of between blocks.
     pub tool_marks: Vec<(usize, String)>,
+    /// Live tool trace of a streaming turn, shared with its stream entry so
+    /// a text delta never copies tool arguments or results. `None` for a
+    /// settled row, whose trace is `msg.tool_trace`.
+    pub live_trace: Option<Arc<Vec<ToolCallDelta>>>,
+}
+
+impl MessageView {
+    /// The turn's tool calls in trace order: the live trace while streaming,
+    /// else the persisted one.
+    pub fn tool_calls(&self) -> &[ToolCallDelta] {
+        match &self.live_trace {
+            Some(trace) => trace.as_slice(),
+            None => self.msg.tool_trace.as_slice(),
+        }
+    }
+
+    /// Shared handle to the tool calls, for props that outlive a render.
+    /// Only a replayed (non-live) row without a live trace copies its trace.
+    pub fn shared_calls(&self) -> Arc<Vec<ToolCallDelta>> {
+        match &self.live_trace {
+            Some(trace) => Arc::clone(trace),
+            None => Arc::new(self.msg.tool_trace.clone()),
+        }
+    }
 }
 
 /// One item's text opened in the isolated Select text sheet: a snapshot
@@ -87,7 +112,9 @@ pub struct StreamingMessage {
     pub session_id: String,
     pub content: String,
     pub thinking: String,
-    pub tool_trace: Vec<ToolCallDelta>,
+    /// Shared so every render of a live row reuses it; copy-on-write only
+    /// when a tool event changes it.
+    pub tool_trace: Arc<Vec<ToolCallDelta>>,
     pub thinking_steps: Vec<ThinkingStep>,
     pub status: MessageStatus,
     pub doc: StreamingDoc,
@@ -100,7 +127,7 @@ impl StreamingMessage {
             session_id,
             content: String::new(),
             thinking: String::new(),
-            tool_trace: Vec::new(),
+            tool_trace: Arc::new(Vec::new()),
             thinking_steps: Vec::new(),
             status: MessageStatus::Streaming,
             doc: StreamingDoc::default(),
@@ -116,7 +143,7 @@ impl StreamingMessage {
             session_id: view.msg.session_id.clone(),
             content: view.msg.content.clone(),
             thinking: view.msg.thinking.clone(),
-            tool_trace: view.msg.tool_trace.clone(),
+            tool_trace: Arc::new(view.tool_calls().to_vec()),
             thinking_steps: view.msg.thinking_steps.clone(),
             status: MessageStatus::Streaming,
             doc: view.doc.clone(),
@@ -800,17 +827,18 @@ pub use mesa_proto::format_usd;
 /// delta for the same id fills in the bounded result in place.
 fn upsert_tool_call(
     doc: &StreamingDoc,
-    trace: &mut Vec<ToolCallDelta>,
+    trace: &mut Arc<Vec<ToolCallDelta>>,
     marks: &mut Vec<(usize, String)>,
     call: &ToolCallDelta,
 ) {
-    let existing = trace.iter_mut().find(|row| row.id == call.id);
-    match existing {
-        Some(row) => {
+    // Look up by position first so a fresh call never clones the shared
+    // trace; `make_mut` copies only when a render still holds the old one.
+    match trace.iter().position(|row| row.id == call.id) {
+        Some(index) => {
+            let row = &mut Arc::make_mut(trace)[index];
             row.name.clone_from(&call.name);
             if !call.arguments.is_empty() {
-                let arguments = call.arguments.clone();
-                row.arguments = arguments;
+                row.arguments.clone_from(&call.arguments);
             }
             if call.result.is_some() {
                 row.result.clone_from(&call.result);
@@ -820,7 +848,7 @@ fn upsert_tool_call(
         None => {
             let mark = (doc.completed_len(), call.id.clone());
             marks.push(mark);
-            trace.push(call.clone());
+            Arc::make_mut(trace).push(call.clone());
         }
     }
 }
@@ -854,5 +882,6 @@ fn message_view(msg: ChatMessage) -> MessageView {
         doc,
         tool_capped,
         tool_marks: Vec::new(),
+        live_trace: None,
     }
 }

@@ -83,6 +83,7 @@ impl AppModel {
                     view.msg.content.clone_from(&entry.content);
                     view.msg.thinking.clone_from(&entry.thinking);
                     view.msg.tool_trace.clone_from(&entry.tool_trace);
+                    view.live_trace = None;
                     view.msg.thinking_steps.clone_from(&entry.thinking_steps);
                     view.tool_marks.clone_from(&entry.tool_marks);
                     view.doc = entry.doc.clone();
@@ -136,12 +137,20 @@ impl AppModel {
             return;
         }
         self.has_more = page.has_more;
-        let mut older: Vec<MessageView> = page
-            .messages
-            .into_iter()
-            .filter(|msg| !self.messages.iter().any(|view| view.msg.id == msg.id))
-            .map(message_view)
-            .collect();
+        // One pass over the loaded rows: a page row already present keeps
+        // the loaded copy (overlap), every other row is prepended.
+        let mut older: Vec<MessageView> = {
+            let loaded: HashSet<&str> = self
+                .messages
+                .iter()
+                .map(|view| view.msg.id.as_str())
+                .collect();
+            page.messages
+                .into_iter()
+                .filter(|msg| !loaded.contains(msg.id.as_str()))
+                .map(message_view)
+                .collect()
+        };
         if older.is_empty() {
             return;
         }

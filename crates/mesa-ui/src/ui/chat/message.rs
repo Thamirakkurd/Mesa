@@ -5,6 +5,9 @@
 //! tail and open fence are re-rendered each tick without touching settled
 //! HTML, which keeps the 30 Hz coalescing loop cheap.
 
+use std::collections::HashMap;
+use std::sync::Arc;
+
 use dioxus::prelude::*;
 use mesa_proto::{
     auth_required_harness, ClientBody, HarnessOp, MessageRole, MessageStatus, ToolCallDelta,
@@ -15,7 +18,7 @@ use crate::bridge;
 use crate::chat::{Block, TailView};
 use crate::model::{ActiveStreamState, AppModel, MessageView};
 use crate::ui::chat::copy::{open_source_select, CopyButton, CopySource, SelectTextButton};
-use crate::ui::chat::steps::{step_icon, step_summary, LiveActivityLine, StepLine};
+use crate::ui::chat::steps::{step_icon, step_summary_of, LiveActivityLine, StepLine};
 use crate::ui::kit::icons::{Icon, IconName};
 use crate::ui::shell::nav::{Nav, SettingsPage};
 use crate::ui::shell::overlay::Overlay;
@@ -48,11 +51,19 @@ struct PillData {
 pub fn MessageRow(
     mut app: Signal<AppModel>,
     stream: Signal<ActiveStreamState>,
-    view: MessageView,
+    view: Arc<MessageView>,
     mut overlay: Signal<Overlay>,
     checkpoint: Option<TurnCheckpointSummary>,
     is_last: bool,
 ) -> Element {
+    // This row reads two settings from the app, each through a memo: the
+    // row re-renders only when that setting's own value changes, so an
+    // unrelated app write leaves a settled row alone. A memo's value is
+    // computed from the attachment names this row was first given; a message
+    // id keeps its attachments for life, so they are not re-read.
+    let footer_on = use_memo(move || app.read().usage_footer_enabled);
+    let attachment_names = view.msg.attachment_names.clone();
+    let thumbs = use_memo(move || sent_tiles(&app.read().sent_thumbs, &attachment_names));
     let view = live_view(view, stream);
     let key = view.msg.id.clone();
     let is_user = view.msg.role == MessageRole::User;
@@ -71,7 +82,7 @@ pub fn MessageRow(
             diff_id: row.message_id.clone(),
             revert_id: row.message_id,
         });
-    let footer = if app.read().usage_footer_enabled && !is_user {
+    let footer = if footer_on() && !is_user {
         crate::model::usage_footer_text(&view.msg)
     } else {
         None
@@ -83,7 +94,7 @@ pub fn MessageRow(
                 UserBubble {
                     app,
                     stream,
-                    thumbs: sent_tiles(&app.read().sent_thumbs, &view.msg.attachment_names),
+                    thumbs: thumbs(),
                     view: view.clone(),
                 }
             } else {
@@ -102,7 +113,7 @@ pub fn MessageRow(
 fn UserBubble(
     app: Signal<AppModel>,
     stream: Signal<ActiveStreamState>,
-    view: MessageView,
+    view: Arc<MessageView>,
     thumbs: Vec<(String, String)>,
 ) -> Element {
     let count = thumbs.len().min(4);
@@ -170,18 +181,31 @@ fn sent_tiles(
 /// conditional read is the only subscription, so settled rows never
 /// re-render per delta. The entry is seeded from the static view on its
 /// first delta, so the prefix is never doubled or lost.
-pub(crate) fn live_view(mut view: MessageView, stream: Signal<ActiveStreamState>) -> MessageView {
-    if view.msg.status == MessageStatus::Streaming {
-        if let Some(entry) = stream.read().by_id.get(&view.msg.id) {
-            view.msg.content.clone_from(&entry.content);
-            view.msg.thinking.clone_from(&entry.thinking);
-            view.msg.tool_trace.clone_from(&entry.tool_trace);
-            view.msg.thinking_steps.clone_from(&entry.thinking_steps);
-            view.doc = entry.doc.clone();
-            view.tool_marks.clone_from(&entry.tool_marks);
-        }
+///
+/// The live tool trace is shared by `Arc`, so a text delta copies no tool
+/// arguments or results. A settled row, or a turn without a stream entry,
+/// comes back as the same shared view.
+pub(crate) fn live_view(
+    view: Arc<MessageView>,
+    stream: Signal<ActiveStreamState>,
+) -> Arc<MessageView> {
+    if view.msg.status != MessageStatus::Streaming {
+        return view;
     }
-    view
+    let live = stream.read();
+    let Some(entry) = live.by_id.get(&view.msg.id) else {
+        return view;
+    };
+    let mut merged = (*view).clone();
+    merged.msg.content.clone_from(&entry.content);
+    merged.msg.thinking.clone_from(&entry.thinking);
+    merged.msg.thinking_steps.clone_from(&entry.thinking_steps);
+    // The live trace supersedes the persisted one: drop it, copy nothing.
+    merged.msg.tool_trace.clear();
+    merged.doc = entry.doc.clone();
+    merged.tool_marks.clone_from(&entry.tool_marks);
+    merged.live_trace = Some(Arc::clone(&entry.tool_trace));
+    Arc::new(merged)
 }
 
 /// Icon row under a reply. Copy message and Select text are always shown
@@ -311,22 +335,26 @@ fn visible_thinking_text(raw: &str) -> String {
 /// Bucket `i` renders before block `i`; the final bucket renders after the
 /// last block (and before the live tail). Live calls carry a recorded
 /// block mark; replayed traces have none and land in the final bucket.
-fn tool_pill_buckets(view: &MessageView) -> Vec<Vec<ToolCallDelta>> {
+fn tool_pill_buckets(view: &MessageView) -> Vec<Vec<&ToolCallDelta>> {
     let end = view.doc.completed_len();
-    let mut buckets: Vec<Vec<ToolCallDelta>> = vec![Vec::new(); end + 1];
-    for call in &view.msg.tool_trace {
-        let at = view
-            .tool_marks
-            .iter()
-            .find(|(_, id)| id == &call.id)
-            .map_or(end, |(block, _)| (*block).min(end));
-        buckets[at].push(call.clone());
+    // First mark per call id wins; a duplicate or missing mark never moves a
+    // call. Marks are indexed once, so this is linear in calls plus marks.
+    let mut first_mark: HashMap<&str, usize> = HashMap::with_capacity(view.tool_marks.len());
+    for (block, id) in &view.tool_marks {
+        first_mark.entry(id.as_str()).or_insert(*block);
+    }
+    let mut buckets: Vec<Vec<&ToolCallDelta>> = vec![Vec::new(); end + 1];
+    for call in view.tool_calls() {
+        let at = first_mark
+            .get(call.id.as_str())
+            .map_or(end, |block| (*block).min(end));
+        buckets[at].push(call);
     }
     buckets
 }
 
 /// Glyph for a group: the shared tool glyph, or the generic one for a mix.
-fn group_icon(calls: &[ToolCallDelta]) -> IconName {
+fn group_icon(calls: &[&ToolCallDelta]) -> IconName {
     let Some(first) = calls.first() else {
         return IconName::Code;
     };
@@ -337,34 +365,61 @@ fn group_icon(calls: &[ToolCallDelta]) -> IconName {
     }
 }
 
+/// What one finished group of tool calls shows on its step line. Small and
+/// comparable, so a completed block re-renders only when its own group does.
+#[derive(Debug, Clone, PartialEq)]
+struct GroupSummary {
+    text: String,
+    icon: IconName,
+    failed: bool,
+}
+
+fn group_summary(calls: &[&ToolCallDelta]) -> GroupSummary {
+    GroupSummary {
+        text: step_summary_of(calls, false),
+        icon: group_icon(calls),
+        failed: calls.iter().any(|call| call.failed),
+    }
+}
+
+/// One summary per completed-block bucket (`None` for an empty bucket),
+/// computed once per render from the borrowed calls.
+fn group_summaries(view: &MessageView) -> Vec<Option<GroupSummary>> {
+    tool_pill_buckets(view)
+        .iter()
+        .map(|calls| (!calls.is_empty()).then(|| group_summary(calls)))
+        .collect()
+}
+
 /// One finished group of tool calls as a single step line.
 #[component]
-fn GroupLine(message_id: String, overlay: Signal<Overlay>, calls: Vec<ToolCallDelta>) -> Element {
+fn GroupLine(message_id: String, overlay: Signal<Overlay>, group: GroupSummary) -> Element {
     rsx! {
         StepLine {
             message_id,
             overlay,
-            text: step_summary(&calls, false),
-            icon: group_icon(&calls),
+            text: group.text,
+            icon: group.icon,
             live: false,
-            failed: calls.iter().any(|call| call.failed),
+            failed: group.failed,
         }
     }
 }
 
-/// One completed Markdown block plus the step line anchored to it. A
-/// component so the parent loop can key each iteration by the block's
-/// stable id (`key` is only allowed on the first node of an rsx block).
+/// One completed Markdown block plus the step line anchored to it. The block
+/// is shared, so a re-render copies no HTML. A component so the parent loop
+/// can key each iteration by the block's stable id (`key` is only allowed on
+/// the first node of an rsx block).
 #[component]
 fn CompletedBlock(
-    block: Block,
+    block: Arc<Block>,
     message_id: String,
     overlay: Signal<Overlay>,
-    calls: Vec<ToolCallDelta>,
+    group: Option<GroupSummary>,
 ) -> Element {
     rsx! {
-        if !calls.is_empty() {
-            GroupLine { message_id, overlay, calls }
+        if let Some(group) = group {
+            GroupLine { message_id, overlay, group }
         }
         div { dangerous_inner_html: "{block.html}" }
     }
@@ -387,7 +442,7 @@ fn AssistantBody(
     app: Signal<AppModel>,
     stream: Signal<ActiveStreamState>,
     overlay: Signal<Overlay>,
-    view: MessageView,
+    view: Arc<MessageView>,
     is_last: bool,
     footer: Option<String>,
 ) -> Element {
@@ -397,9 +452,15 @@ fn AssistantBody(
     let thinking =
         !msg.thinking_steps.is_empty() || !visible_thinking_text(&msg.thinking).is_empty();
     let tail = streaming.then(|| view.doc.tail_view());
-    let buckets = tool_pill_buckets(&view);
+    // One summary per bucket; a settled block's props stay equal across
+    // stream ticks, so its step line and HTML are reused.
+    let groups = group_summaries(&view);
     let message_id = msg.id.clone();
-    let last_calls = buckets.last().cloned().unwrap_or_default();
+    let last_group = if streaming {
+        None
+    } else {
+        groups.last().cloned().flatten()
+    };
     let mut pinned = use_signal(|| false);
     let has_text = !msg.content.trim().is_empty();
     let extras = !streaming && !empty && (is_last || pinned());
@@ -429,10 +490,10 @@ fn AssistantBody(
                 for (index, block) in view.doc.completed.iter().enumerate() {
                     CompletedBlock {
                         key: "{block.id}",
-                        block: block.clone(),
+                        block: Arc::clone(block),
                         message_id: message_id.clone(),
                         overlay,
-                        calls: buckets[index].clone(),
+                        group: groups.get(index).cloned().flatten(),
                     }
                 }
                 if streaming {
@@ -441,12 +502,12 @@ fn AssistantBody(
                         stream,
                         message_id: message_id.clone(),
                         thinking: msg.thinking.clone(),
-                        calls: msg.tool_trace.clone(),
+                        calls: view.shared_calls(),
                         overlay: Some(overlay),
                     }
                 }
-                if !streaming && !last_calls.is_empty() {
-                    GroupLine { message_id: message_id.clone(), overlay, calls: last_calls }
+                if let Some(group) = last_group {
+                    GroupLine { message_id: message_id.clone(), overlay, group }
                 }
                 if let Some(tail) = tail {
                     {render_tail(tail)}
@@ -455,7 +516,14 @@ fn AssistantBody(
                     span { class: "caret" }
                 }
             }
-            ReplyNotes { app, view: view.clone(), is_last }
+            ReplyNotes {
+                app,
+                status: msg.status,
+                error_text: msg.error_text.clone(),
+                session_id: msg.session_id.clone(),
+                tool_capped: view.tool_capped,
+                is_last,
+            }
             if has_text {
                 ReplyActions {
                     app,
@@ -472,20 +540,25 @@ fn AssistantBody(
 
 /// Continue pill, stopped note and the error card under a reply.
 #[component]
-fn ReplyNotes(app: Signal<AppModel>, view: MessageView, is_last: bool) -> Element {
+fn ReplyNotes(
+    app: Signal<AppModel>,
+    status: MessageStatus,
+    error_text: Option<String>,
+    session_id: String,
+    tool_capped: bool,
+    is_last: bool,
+) -> Element {
     let nav = use_context::<Nav>();
-    let msg = &view.msg;
-    let stopped = msg.status == MessageStatus::Cancelled;
-    let error = msg.error_text.clone();
-    let auth = error.as_deref().and_then(auth_required_harness);
-    let shown = error.as_deref().map(|text| {
+    let stopped = status == MessageStatus::Cancelled;
+    let auth = error_text.as_deref().and_then(auth_required_harness);
+    let shown = error_text.as_deref().map(|text| {
         text.strip_prefix(AUTH_REQUIRED_PREFIX)
             .unwrap_or(text)
             .trim()
             .to_owned()
     });
-    let continue_session = msg.session_id.clone();
-    let show_continue = show_continue_chip(view.tool_capped, is_last, msg.status);
+    let continue_session = session_id;
+    let show_continue = show_continue_chip(tool_capped, is_last, status);
     rsx! {
         if show_continue {
             div { class: "msg-meta",
@@ -551,14 +624,20 @@ pub(crate) fn render_tail(tail: TailView) -> Element {
 
 #[cfg(test)]
 mod tests {
-    use mesa_proto::ToolCallDelta;
+    use std::sync::Arc;
 
-    use super::{files_label, group_icon, show_continue_chip, visible_thinking_text};
+    use mesa_proto::{ChatMessage, MessageRole, MessageStatus, ToolCallDelta};
+
+    use super::{
+        files_label, group_icon, group_summaries, group_summary, show_continue_chip,
+        tool_pill_buckets, visible_thinking_text,
+    };
+    use crate::chat::StreamingDoc;
+    use crate::model::MessageView;
     use crate::ui::kit::icons::IconName;
 
     #[test]
     fn continue_chip_covers_paused_stopped_and_errored_last_turns() {
-        use mesa_proto::MessageStatus;
         // Paused, stopped and errored turns resume with one tap.
         assert!(show_continue_chip(true, true, MessageStatus::Complete));
         assert!(show_continue_chip(false, true, MessageStatus::Cancelled));
@@ -592,9 +671,150 @@ mod tests {
             name: name.to_owned(),
             ..ToolCallDelta::default()
         };
+        let read = call("read_file");
+        let run = call("run_command");
         assert_eq!(group_icon(&[]), IconName::Code);
-        assert_eq!(group_icon(&[call("read_file")]), IconName::File);
-        let mixed = [call("read_file"), call("run_command")];
-        assert_eq!(group_icon(&mixed), IconName::Code);
+        assert_eq!(group_icon(&[&read]), IconName::File);
+        assert_eq!(group_icon(&[&read, &run]), IconName::Code);
+    }
+
+    fn call(id: &str, failed: bool) -> ToolCallDelta {
+        ToolCallDelta {
+            id: id.to_owned(),
+            name: if id.len() % 2 == 0 {
+                "read_file".to_owned()
+            } else {
+                "run_command".to_owned()
+            },
+            arguments: "{}".to_owned(),
+            result: Some(format!("output of {id}")),
+            failed,
+        }
+    }
+
+    /// A settled assistant row with `blocks` text paragraphs and the given
+    /// calls and marks.
+    fn row_with(
+        calls: Vec<ToolCallDelta>,
+        marks: Vec<(usize, String)>,
+        blocks: usize,
+    ) -> MessageView {
+        let mut doc = StreamingDoc::default();
+        for _ in 0..blocks {
+            doc.push("text\n\n");
+        }
+        MessageView {
+            msg: ChatMessage {
+                id: "a1".to_owned(),
+                session_id: "s1".to_owned(),
+                role: MessageRole::Assistant,
+                content: String::new(),
+                thinking: String::new(),
+                status: MessageStatus::Complete,
+                error_text: None,
+                input_tokens: None,
+                output_tokens: None,
+                created_at_ms: 1,
+                attachment_names: Vec::new(),
+                tool_trace: calls,
+                thinking_steps: Vec::new(),
+                cached_input_tokens: 0,
+                thinking_tokens: 0,
+                vision_images: 0,
+                usage_cost_micro_usd: 0,
+                usage_billing: String::new(),
+            },
+            doc,
+            tool_capped: false,
+            tool_marks: marks,
+            live_trace: None,
+        }
+    }
+
+    /// `count` calls with missing, duplicate and past-the-end marks, plus a
+    /// mark for a call that does not exist.
+    fn traced(count: usize, blocks: usize) -> MessageView {
+        let calls = (0..count).map(|i| call(&format!("c{i}"), i % 5 == 0)).collect();
+        let mut marks: Vec<(usize, String)> = Vec::new();
+        for i in 0..count {
+            if i % 7 == 0 {
+                // No mark: a replayed call lands in the final bucket.
+                continue;
+            }
+            marks.push((i % (blocks + 2), format!("c{i}")));
+            if i % 11 == 0 {
+                // A duplicate mark: the first one wins.
+                marks.push((blocks + 9, format!("c{i}")));
+            }
+        }
+        marks.push((0, "ghost".to_owned()));
+        row_with(calls, marks, blocks)
+    }
+
+    /// Test-only reference: the original linear search per call.
+    fn reference_buckets(view: &MessageView) -> Vec<Vec<String>> {
+        let end = view.doc.completed_len();
+        let mut buckets: Vec<Vec<String>> = vec![Vec::new(); end + 1];
+        for call in view.tool_calls() {
+            let at = view
+                .tool_marks
+                .iter()
+                .find(|(_, id)| id == &call.id)
+                .map_or(end, |(block, _)| (*block).min(end));
+            buckets[at].push(call.id.clone());
+        }
+        buckets
+    }
+
+    fn ids(buckets: &[Vec<&ToolCallDelta>]) -> Vec<Vec<String>> {
+        buckets
+            .iter()
+            .map(|bucket| bucket.iter().map(|call| call.id.clone()).collect())
+            .collect()
+    }
+
+    #[test]
+    fn buckets_match_the_reference_at_every_size() {
+        for count in [0, 1, 100, 500] {
+            for blocks in [0, 3] {
+                let view = traced(count, blocks);
+                let buckets = tool_pill_buckets(&view);
+                assert_eq!(
+                    ids(&buckets),
+                    reference_buckets(&view),
+                    "{count} tools, {blocks} blocks"
+                );
+                let total: usize = buckets.iter().map(Vec::len).sum();
+                assert_eq!(total, count);
+            }
+        }
+    }
+
+    #[test]
+    fn live_trace_buckets_like_the_settled_trace() {
+        let settled = traced(100, 3);
+        let mut live = settled.clone();
+        live.live_trace = Some(Arc::new(settled.msg.tool_trace.clone()));
+        live.msg.tool_trace.clear();
+        assert_eq!(
+            ids(&tool_pill_buckets(&live)),
+            ids(&tool_pill_buckets(&settled))
+        );
+    }
+
+    #[test]
+    fn summaries_cover_only_non_empty_buckets_and_count_failures() {
+        let view = traced(20, 2);
+        let summaries = group_summaries(&view);
+        assert_eq!(summaries.len(), view.doc.completed_len() + 1);
+        for (bucket, summary) in tool_pill_buckets(&view).iter().zip(&summaries) {
+            assert_eq!(bucket.is_empty(), summary.is_none());
+        }
+        let read = call("read_file", true);
+        let run = call("run_command", false);
+        let mixed = group_summary(&[&read, &run]);
+        assert!(mixed.failed);
+        assert_eq!(mixed.icon, IconName::Code);
+        assert!(mixed.text.contains("1 failed"), "{}", mixed.text);
     }
 }

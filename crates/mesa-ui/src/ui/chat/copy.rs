@@ -206,6 +206,7 @@ mod tests {
             doc: StreamingDoc::default(),
             tool_capped: false,
             tool_marks: Vec::new(),
+            live_trace: None,
         }
     }
 

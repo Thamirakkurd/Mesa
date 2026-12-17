@@ -5,6 +5,8 @@
 //! activity of a running turn (`live_activity`). `StepLine` renders one
 //! line; tapping it opens the Summary sheet for the message.
 
+use std::sync::Arc;
+
 use dioxus::prelude::*;
 use gloo_timers::future::TimeoutFuture;
 use mesa_proto::ToolCallDelta;
@@ -168,7 +170,17 @@ fn counted(count: usize, noun: &str) -> String {
 }
 
 /// One line for a finished group, e.g. `Ran 3 commands, edited 2 files`.
+/// Production renders groups through [`step_summary_of`]; this owned-slice
+/// form is the test entry point.
+#[cfg(test)]
 pub fn step_summary(calls: &[ToolCallDelta], thinking: bool) -> String {
+    let borrowed: Vec<&ToolCallDelta> = calls.iter().collect();
+    step_summary_of(&borrowed, thinking)
+}
+
+/// [`step_summary`] over borrowed calls, so a group summary never copies
+/// the calls' arguments or results.
+pub fn step_summary_of(calls: &[&ToolCallDelta], thinking: bool) -> String {
     let (mut ran, mut read, mut edited, mut other) = (0, 0, 0, 0);
     for call in calls {
         match call.name.as_str() {
@@ -337,7 +349,8 @@ pub fn LiveActivityLine(
     stream: Signal<ActiveStreamState>,
     message_id: String,
     thinking: String,
-    calls: Vec<ToolCallDelta>,
+    /// The turn's live tool trace, shared (not copied) with its stream entry.
+    calls: Arc<Vec<ToolCallDelta>>,
     overlay: Option<Signal<Overlay>>,
 ) -> Element {
     let mut now = use_signal(monotonic_ms);

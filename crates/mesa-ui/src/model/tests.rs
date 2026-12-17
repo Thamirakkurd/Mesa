@@ -677,3 +677,184 @@ fn permission_sync_never_resurrects_a_finished_turn_and_survives_reattach() {
     stream.sync_permission_waiting(&model.waiting_owners(), 700);
     assert_eq!(stream.clocks["B"].quiet_ms(700), Some(0));
 }
+
+/// A chat row for the paging and streaming tests above.
+fn chat_row(id: &str, at: u64, status: mesa_proto::MessageStatus) -> mesa_proto::ChatMessage {
+    use mesa_proto::{ChatMessage, MessageRole};
+    ChatMessage {
+        id: id.to_owned(),
+        session_id: "s1".to_owned(),
+        role: MessageRole::Assistant,
+        content: String::new(),
+        thinking: String::new(),
+        status,
+        error_text: None,
+        input_tokens: None,
+        output_tokens: None,
+        created_at_ms: at,
+        attachment_names: Vec::new(),
+        tool_trace: Vec::new(),
+        thinking_steps: Vec::new(),
+        cached_input_tokens: 0,
+        thinking_tokens: 0,
+        vision_images: 0,
+        usage_cost_micro_usd: 0,
+        usage_billing: String::new(),
+    }
+}
+
+#[test]
+fn apply_page_prepends_only_unloaded_rows_at_every_size() {
+    use super::message_view;
+    use mesa_proto::{MessagePage, MessageStatus};
+
+    for count in [10, 100, 500] {
+        // Loaded: the newer half. The page: everything, so the loaded half
+        // overlaps and must not be duplicated or replaced.
+        let loaded = (count..2 * count)
+            .map(|i| message_view(chat_row(&format!("m{i}"), i as u64, MessageStatus::Complete)))
+            .collect();
+        let mut model = AppModel {
+            active_session_id: Some("s1".to_owned()),
+            messages: loaded,
+            has_more: true,
+            ..AppModel::default()
+        };
+        let page = MessagePage {
+            session_id: "s1".to_owned(),
+            messages: (0..2 * count)
+                .map(|i| chat_row(&format!("m{i}"), i as u64, MessageStatus::Complete))
+                .collect(),
+            has_more: false,
+        };
+        model.apply_page(page);
+        let ids: Vec<String> = model.messages.iter().map(|view| view.msg.id.clone()).collect();
+        let expected: Vec<String> = (0..2 * count).map(|i| format!("m{i}")).collect();
+        assert_eq!(ids, expected, "{count} rows");
+        assert!(!model.has_more);
+        // A page for another session never touches the active list.
+        let stray = MessagePage {
+            session_id: "other".to_owned(),
+            messages: vec![chat_row("x", 0, MessageStatus::Complete)],
+            has_more: true,
+        };
+        model.apply_page(stray);
+        assert_eq!(model.messages.len(), 2 * count);
+        assert!(!model.has_more);
+    }
+}
+
+#[test]
+fn a_reply_streams_while_history_changes_and_settles_once() {
+    use std::sync::Arc;
+
+    use super::{message_view, ActiveStreamState};
+    use mesa_proto::{
+        MessagePage, MessageStatus, StreamDelta, StreamFinished, ToolCallDelta,
+    };
+
+    let mut model = AppModel {
+        active_session_id: Some("s1".to_owned()),
+        messages: vec![
+            message_view(chat_row("old", 1, MessageStatus::Complete)),
+            message_view(chat_row("m1", 2, MessageStatus::Streaming)),
+        ],
+        ..AppModel::default()
+    };
+    let mut stream = ActiveStreamState::default();
+    let delta = |text: &str, thinking: &str| StreamDelta {
+        session_id: "s1".to_owned(),
+        message_id: "m1".to_owned(),
+        text_delta: text.to_owned(),
+        thinking_delta: thinking.to_owned(),
+        tool_call: None,
+    };
+    let call = |id: &str, result: Option<&str>, failed: bool| StreamDelta {
+        tool_call: Some(ToolCallDelta {
+            id: id.to_owned(),
+            name: "read_file".to_owned(),
+            arguments: "{}".to_owned(),
+            result: result.map(str::to_owned),
+            failed,
+        }),
+        ..delta("", "")
+    };
+    let finish = |status: MessageStatus| StreamFinished {
+        session_id: "s1".to_owned(),
+        message_id: "m1".to_owned(),
+        status,
+        error_text: None,
+        input_tokens: Some(10),
+        output_tokens: Some(5),
+        capped: false,
+        cached_input_tokens: None,
+        thinking_tokens: None,
+        vision_images: None,
+        usage_cost_micro_usd: 42,
+        usage_billing: "metered".to_owned(),
+    };
+
+    // Thinking-only updates: no block, no text, no tool.
+    stream.apply_delta(delta("", "pondering"), Some(&model.messages[1]));
+    stream.apply_delta(delta("", " on"), None);
+    assert_eq!(stream.by_id["m1"].thinking, "pondering on");
+    assert!(stream.by_id["m1"].content.is_empty());
+    assert_eq!(stream.by_id["m1"].doc.completed_len(), 0);
+
+    // Prose, then an unfinished fence: the fence waits in the tail.
+    stream.apply_delta(delta("Intro\n\n```rust\nfn main() {}\n", ""), None);
+    assert_eq!(stream.by_id["m1"].doc.completed_len(), 1);
+    assert!(stream.by_id["m1"].doc.tail_view().open_fence.is_some());
+
+    // A text delta reuses the settled block (same shared allocation).
+    let block = stream.by_id["m1"].doc.completed[0].clone();
+    stream.apply_delta(delta("More prose", ""), None);
+    assert!(Arc::ptr_eq(&block, &stream.by_id["m1"].doc.completed[0]));
+
+    // Tools start, then a text delta keeps the shared trace untouched.
+    stream.apply_delta(call("c1", None, false), None);
+    stream.apply_delta(call("c2", None, false), None);
+    let held = Arc::clone(&stream.by_id["m1"].tool_trace);
+    stream.apply_delta(delta("text after tools", ""), None);
+    assert!(Arc::ptr_eq(&held, &stream.by_id["m1"].tool_trace));
+    drop(held);
+
+    // Results arrive out of order and update by id; trace order is kept.
+    stream.apply_delta(call("c2", Some("ok"), false), None);
+    stream.apply_delta(call("c1", Some("boom"), true), None);
+    let trace = &stream.by_id["m1"].tool_trace;
+    let order: Vec<&str> = trace.iter().map(|call| call.id.as_str()).collect();
+    assert_eq!(order, ["c1", "c2"]);
+    assert_eq!(trace[0].result.as_deref(), Some("boom"));
+    assert!(trace[0].failed);
+    assert_eq!(trace[1].result.as_deref(), Some("ok"));
+
+    // History changes mid-stream: an older page lands above the reply.
+    model.apply_page(MessagePage {
+        session_id: "s1".to_owned(),
+        messages: vec![chat_row("older", 0, MessageStatus::Complete)],
+        has_more: false,
+    });
+    assert_eq!(model.messages[0].msg.id, "older");
+    stream.apply_delta(delta(" end", ""), None);
+
+    // Finish once: the entry leaves the stream and folds into the row.
+    let taken = stream.take("m1");
+    assert!(stream.take("m1").is_none());
+    model.apply_finished(finish(MessageStatus::Complete), taken.as_ref());
+    // A duplicate finish (reattach replay) has no entry left to merge.
+    model.apply_finished(finish(MessageStatus::Complete), None);
+    let view = model
+        .messages
+        .iter()
+        .find(|view| view.msg.id == "m1")
+        .expect("settled row");
+    assert!(view.msg.content.contains("More prose"));
+    assert!(view.msg.content.ends_with(" end"));
+    assert_eq!(view.msg.thinking, "pondering on");
+    assert_eq!(view.msg.status, MessageStatus::Complete);
+    assert!(view.live_trace.is_none());
+    assert_eq!(view.tool_calls().len(), 2);
+    assert_eq!(view.tool_calls()[0].result.as_deref(), Some("boom"));
+    assert_eq!(model.messages.len(), 3);
+}

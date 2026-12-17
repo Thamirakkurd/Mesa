@@ -2277,3 +2277,107 @@ only frames older than the epoch the bridge holds.
   a renderer-crash or reattach on a phone, confirming the shell's first prompt
   appears after exactly one `PtyResize` and that no output from the old shell
   reappears.
+
+## 20. Mesa 11B/11C: chat performance (history index, shared rows, streaming summaries)
+
+This pass changes how the UI indexes and shares chat data. It changes no
+visible behaviour, no stored data and no wire format. The chat sections it
+extends are §9 (Copy exactly one message) and §11 (live activity and quiet
+warnings); both keep their rules.
+
+### A. History and scrolling (`ui/chat/chat_pane.rs`, `ui/chat/message.rs`, `model/chat.rs`)
+
+- **One checkpoint index.** `chat_items` maps checkpoints by message id in one
+  pass; the first row for an id wins (a duplicate never replaces it). Each
+  message costs one probe, not a scan of every checkpoint.
+- **Ordering without copies.** Messages, Orchestrator runs and Table runs are
+  first reduced to `(created_at_ms, rank, source index)` entries. Rank 0 is a
+  message, 1 an Orchestrator run, 2 a Table run, so equal timestamps keep
+  messages, then runs, then tables, and a stable sort keeps source order inside
+  each kind. The entries are sorted only when they are not already ordered.
+  Only then are rows cloned, so inputs may arrive unsorted.
+- **Shared, reused rows.** A row is an `Arc<MessageView>`. The pane keeps a
+  `RowCache` of the rows it built last time and reuses one when its message is
+  equal (a full compare, so a same-id edit with unchanged length or timestamp
+  still differs). The cache is rebuilt from the rows actually shown each render,
+  so a replaced message or a switched session releases its old rows.
+- **Narrow row subscriptions.** `MessageRow` reads `usage_footer_enabled` and
+  the row's `sent_thumbs` through `use_memo`. A memo notifies the row only when
+  its own value changes, so an unrelated app write leaves a settled row alone.
+  The memo's attachment names are captured once; a message id keeps its
+  attachments for life. `ChatPane` still reads the whole `AppModel`, so it
+  runs on each app write and rebuilds the (pointer-cheap) item list. Props
+  compare the shared `Arc` by pointer first, so rows do not re-render.
+- **Trailing flag and paging.** `is_last` is set only on a trailing message.
+  The `has_more` floor and the stable order are unchanged. `model/chat.rs`
+  `apply_page` builds one set of loaded ids and keeps the loaded copy of any
+  overlapping row, so it is linear in page plus loaded rows.
+- **Effect.** The scroll effect still re-pins on every stream delta and app
+  write, and still drives search jumps and older-page loading. It drops the
+  unused collected lengths and totals; reading the signals is what subscribes.
+
+### B. Streaming, tools and Summary (`model/mod.rs`, `chat/blocks.rs`, `ui/chat/*`)
+
+- **Shared completed blocks.** `StreamingDoc.completed` holds `Arc<Block>`.
+  A delta clones the doc by copying pointers, so settled block HTML is never
+  copied and a completed block's props stay equal across ticks.
+- **Shared live trace.** `StreamingMessage.tool_trace` is an `Arc<Vec<_>>`,
+  copied on write only when a tool event changes it. A live row carries it as
+  `MessageView.live_trace`; `MessageView::tool_calls()` reads it (or the
+  persisted trace) and `shared_calls()` hands it to `LiveActivityLine`. A text
+  delta therefore copies no tool arguments or results. `apply_finished` clears
+  `live_trace` when the turn settles.
+- **Buckets and summaries.** `tool_pill_buckets` indexes the marks once: the
+  first mark per call id wins, a mark past the end is clamped, and a call with
+  no mark (a replay) lands in the final bucket. Calls are borrowed, and
+  `group_summaries` computes one small `GroupSummary` per bucket (text, glyph,
+  failed) that a completed block takes as a prop.
+- **Summary sheet.** `timeline_entries` groups thinking steps by the tool they
+  precede in one pass, keeping source order, legacy reasoning filtering and
+  the existing `thought-<tool>-<n>` keys. Tool entries name their call by
+  index; the sheet reads a call's request and response only when its detail
+  is open. Live text, the open detail, Back, the quiet line and activity are
+  unchanged.
+- **Unchanged.** Incremental Markdown, stable block ids, open fences, sanitized
+  HTML and code Copy (`chat/blocks.rs`); session matching, reattach prefixes and
+  exactly-once finalization (`model/chat.rs`, `ui/shell/app.rs`).
+
+### C. Verification (native `mesa-ui` tests, `cargo test -p mesa-ui --bins`)
+
+Each production helper is checked against a test-only reference at 10, 100 and
+500 messages (and at 0, 1, 100 and 500 tools for the buckets and the Summary):
+
+- `chat_pane`: `index_matches_the_reference_scan_at_every_size` (ties across
+  kinds, unsorted input, mixed sessions, a paging floor, missing, reverted and
+  duplicate checkpoints), `ordered_input_is_not_resorted_and_unordered_input_sorts_once`,
+  `unrelated_setting_change_copies_no_message`, `same_id_edit_with_equal_length_still_appears`,
+  `session_switch_releases_the_old_rows` and
+  `changed_checkpoint_updates_its_pill_without_copying_the_message`.
+- `message`: `buckets_match_the_reference_at_every_size` (missing, duplicate and
+  past-the-end marks, a ghost mark, replayed calls), `live_trace_buckets_like_the_settled_trace`,
+  and `summaries_cover_only_non_empty_buckets_and_count_failures`.
+- `steps_sheet`: `timeline_matches_the_reference_at_every_size` (blank steps,
+  steps past the last tool, forward and reversed input) and
+  `legacy_reasoning_leads_and_thinking_only_turns_have_no_calls`.
+- `model`: `apply_page_prepends_only_unloaded_rows_at_every_size` and
+  `a_reply_streams_while_history_changes_and_settles_once`, which covers
+  thinking-only updates, an unfinished fence, out-of-order results by id,
+  shared block and trace handles, a history page mid-stream and a duplicate
+  finish.
+
+The counters (`lookups`, `sorts`, `heavy_copies`) count work, not renders or
+phone frame rate. A render or FPS claim needs a device run, which this pass
+did not do.
+
+### D. Known limits
+
+- The Summary sheet still copies the open message once per sheet render
+  (`found.cloned()`); the copy is bounded to that one row and only while the
+  sheet is open.
+- A streaming row copies its own `MessageView` each delta (the content and
+  thinking text change), but not its tool trace or completed blocks.
+- Dioxus `use_memo` is assumed to notify subscribers only when the memoized
+  value changes. The crate sources are not vendored, so this is confirmed by
+  CI and a device run, not by reading them here.
+- Not compiled here. Formatting was done by hand to rustfmt defaults; CI's
+  `cargo fmt --check` and `clippy -D warnings` are the first evidence.

@@ -1,6 +1,9 @@
 //! The Summary sheet: a vertical timeline of everything the agent did in
 //! one reply. Tapping a tool step opens its request and response in place.
 
+use std::collections::HashMap;
+use std::sync::Arc;
+
 use dioxus::prelude::*;
 use mesa_proto::{MessageStatus, ToolCallDelta};
 use serde_json::Value;
@@ -49,16 +52,16 @@ pub fn StepsSheet(
     let close_detail = use_callback(move |()| detail.set(None));
     use_back_layer(detail().is_some(), close_detail);
     let on_close = move |_| overlay.set(Overlay::None);
-    let Some(view) = found.map(|row| live_view(row, stream)) else {
+    let Some(view) = found.map(|row| live_view(Arc::new(row), stream)) else {
         return rsx! {
             Sheet { title: "Summary".to_owned(), on_close,
                 p { class: "empty-note", "Nothing to show." }
             }
         };
     };
+    // Only the open call is copied out, and only when its detail is shown.
     let open_call = detail().and_then(|id| {
-        view.msg
-            .tool_trace
+        view.tool_calls()
             .iter()
             .find(|call| call.id == id)
             .cloned()
@@ -74,22 +77,30 @@ pub fn StepsSheet(
     }
 }
 
-/// One item in the Summary timeline: a separate thought card or a tool call.
+/// One item in the Summary timeline: a separate thought card, or a tool call
+/// named by its index in the turn's trace (its details are read on demand).
 #[derive(Clone, PartialEq, Eq)]
 enum TimelineEntry {
     Thought { key: String, text: String },
-    Tool(ToolCallDelta),
+    Tool(usize),
 }
 
-/// Build chronological interleaved thought cards and tool calls.
+/// Build chronological interleaved thought cards and tool calls. Thinking
+/// steps are grouped by the tool they precede in one pass, so the build is
+/// linear in steps plus calls; each group keeps its source order.
 fn timeline_entries(view: &MessageView) -> Vec<TimelineEntry> {
     let mut entries = Vec::new();
-    let total_tools = view.msg.tool_trace.len();
+    let calls = view.tool_calls();
+    let total_tools = calls.len();
     let legacy_reasoning = if view.msg.thinking_steps.is_empty() {
         reasoning_text(&view.msg.thinking)
     } else {
         String::new()
     };
+    let mut groups: HashMap<usize, Vec<&mesa_proto::ThinkingStep>> = HashMap::new();
+    for step in &view.msg.thinking_steps {
+        groups.entry(step.before_tool).or_default().push(step);
+    }
     for idx in 0..=total_tools {
         if view.msg.thinking_steps.is_empty() {
             if idx == 0 && !legacy_reasoning.is_empty() {
@@ -98,14 +109,8 @@ fn timeline_entries(view: &MessageView) -> Vec<TimelineEntry> {
                     text: legacy_reasoning.clone(),
                 });
             }
-        } else {
-            for (t_idx, step) in view
-                .msg
-                .thinking_steps
-                .iter()
-                .filter(|step| step.before_tool == idx)
-                .enumerate()
-            {
+        } else if let Some(steps) = groups.get(&idx) {
+            for (t_idx, step) in steps.iter().enumerate() {
                 let cleaned = reasoning_text(&step.text);
                 if !cleaned.is_empty() {
                     entries.push(TimelineEntry::Thought {
@@ -115,8 +120,8 @@ fn timeline_entries(view: &MessageView) -> Vec<TimelineEntry> {
                 }
             }
         }
-        if let Some(call) = view.msg.tool_trace.get(idx).cloned() {
-            entries.push(TimelineEntry::Tool(call));
+        if idx < total_tools {
+            entries.push(TimelineEntry::Tool(idx));
         }
     }
     entries
@@ -128,7 +133,7 @@ fn timeline_entries(view: &MessageView) -> Vec<TimelineEntry> {
 fn Timeline(
     app: Signal<AppModel>,
     stream: Signal<ActiveStreamState>,
-    view: MessageView,
+    view: Arc<MessageView>,
     mut detail: Signal<Option<String>>,
 ) -> Element {
     let streaming = view.msg.status == MessageStatus::Streaming;
@@ -148,7 +153,10 @@ fn Timeline(
                             }
                         }
                     },
-                    TimelineEntry::Tool(call) => {
+                    TimelineEntry::Tool(index) => {
+                        // Borrowed from the shared trace: a row copies no
+                        // arguments or results just to be listed.
+                        let call = &view.tool_calls()[index];
                         let id = call.id.clone();
                         let class = if call.failed {
                             "tl-step tool failed"
@@ -161,9 +169,9 @@ fn Timeline(
                                 class: "{class}",
                                 r#type: "button",
                                 onclick: move |_| detail.set(Some(id.clone())),
-                                span { class: "tl-node", Icon { name: step_icon(&call), size: 16 } }
+                                span { class: "tl-node", Icon { name: step_icon(call), size: 16 } }
                                 div { class: "tl-body",
-                                    span { class: "tl-title", "{step_title(&call)}" }
+                                    span { class: "tl-title", "{step_title(call)}" }
                                 }
                                 Icon { name: IconName::ChevronRight, size: 14 }
                             }
@@ -177,7 +185,7 @@ fn Timeline(
                     stream,
                     message_id: view.msg.id.clone(),
                     thinking: view.msg.thinking.clone(),
-                    calls: view.msg.tool_trace.clone(),
+                    calls: view.shared_calls(),
                     overlay: None,
                 }
             }
@@ -221,7 +229,139 @@ fn CallDetail(call: ToolCallDelta, mut detail: Signal<Option<String>>) -> Elemen
 
 #[cfg(test)]
 mod tests {
-    use super::{pretty_args, reasoning_text};
+    use mesa_proto::{ChatMessage, MessageRole, MessageStatus, ThinkingStep, ToolCallDelta};
+
+    use super::{pretty_args, reasoning_text, timeline_entries, TimelineEntry};
+    use crate::chat::StreamingDoc;
+    use crate::model::MessageView;
+
+    fn thought(before_tool: usize, text: &str) -> ThinkingStep {
+        ThinkingStep {
+            before_tool,
+            text: text.to_owned(),
+        }
+    }
+
+    fn row(calls: usize, steps: Vec<ThinkingStep>, thinking: &str) -> MessageView {
+        let tool_trace = (0..calls)
+            .map(|i| ToolCallDelta {
+                id: format!("c{i}"),
+                name: "read_file".to_owned(),
+                arguments: "{}".to_owned(),
+                result: Some("big result".to_owned()),
+                failed: false,
+            })
+            .collect();
+        MessageView {
+            msg: ChatMessage {
+                id: "a1".to_owned(),
+                session_id: "s1".to_owned(),
+                role: MessageRole::Assistant,
+                content: "done".to_owned(),
+                thinking: thinking.to_owned(),
+                status: MessageStatus::Complete,
+                error_text: None,
+                input_tokens: None,
+                output_tokens: None,
+                created_at_ms: 1,
+                attachment_names: Vec::new(),
+                tool_trace,
+                thinking_steps: steps,
+                cached_input_tokens: 0,
+                thinking_tokens: 0,
+                vision_images: 0,
+                usage_cost_micro_usd: 0,
+                usage_billing: String::new(),
+            },
+            doc: StreamingDoc::default(),
+            tool_capped: false,
+            tool_marks: Vec::new(),
+            live_trace: None,
+        }
+    }
+
+    /// Test-only reference: the original per-index filter over the steps.
+    fn reference_entries(view: &MessageView) -> Vec<String> {
+        let total = view.tool_calls().len();
+        let legacy = if view.msg.thinking_steps.is_empty() {
+            reasoning_text(&view.msg.thinking)
+        } else {
+            String::new()
+        };
+        let mut out = Vec::new();
+        for idx in 0..=total {
+            if view.msg.thinking_steps.is_empty() {
+                if idx == 0 && !legacy.is_empty() {
+                    out.push(format!("T thought-legacy-0 {legacy}"));
+                }
+            } else {
+                for (t_idx, step) in view
+                    .msg
+                    .thinking_steps
+                    .iter()
+                    .filter(|step| step.before_tool == idx)
+                    .enumerate()
+                {
+                    let cleaned = reasoning_text(&step.text);
+                    if !cleaned.is_empty() {
+                        out.push(format!("T thought-{idx}-{t_idx} {cleaned}"));
+                    }
+                }
+            }
+            if idx < total {
+                out.push(format!("C {idx}"));
+            }
+        }
+        out
+    }
+
+    fn describe(entries: &[TimelineEntry]) -> Vec<String> {
+        entries
+            .iter()
+            .map(|entry| match entry {
+                TimelineEntry::Thought { key, text } => format!("T {key} {text}"),
+                TimelineEntry::Tool(index) => format!("C {index}"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn timeline_matches_the_reference_at_every_size() {
+        for tools in [0, 1, 100, 500] {
+            let mut steps = Vec::new();
+            for before in (0..=tools).step_by(3) {
+                steps.push(thought(before, "plan"));
+                if before % 2 == 0 {
+                    // Blank after cleaning: never shown, still counted.
+                    steps.push(thought(before, "   "));
+                }
+            }
+            // Past the last tool: never rendered.
+            steps.push(thought(tools + 4, "after everything"));
+            for steps in [steps.clone(), steps.into_iter().rev().collect()] {
+                let view = row(tools, steps, "");
+                assert_eq!(
+                    describe(&timeline_entries(&view)),
+                    reference_entries(&view),
+                    "{tools} tools"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn legacy_reasoning_leads_and_thinking_only_turns_have_no_calls() {
+        let legacy = row(2, Vec::new(), "plan\n▸ Bash ls\nmore");
+        assert_eq!(
+            describe(&timeline_entries(&legacy)),
+            reference_entries(&legacy)
+        );
+        let thinking_only = row(0, vec![thought(0, "just thinking")], "");
+        assert_eq!(
+            describe(&timeline_entries(&thinking_only)),
+            vec!["T thought-0-0 just thinking".to_owned()]
+        );
+    }
 
     #[test]
     fn json_arguments_are_pretty_printed_and_text_is_kept() {
