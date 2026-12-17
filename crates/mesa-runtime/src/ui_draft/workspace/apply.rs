@@ -11,8 +11,11 @@
 //! **Execution handles one path at a time.** Before each write or removal the
 //! target and its ancestors are checked again, the project content and executable
 //! bit must still match the plan, and the draft source must still match its
-//! planned digest (or still be absent for a deletion). Only the bytes that were
-//! verified are written, and the path's bodies are dropped before the next path.
+//! planned digest (or still be absent for a deletion). A replacement is staged in
+//! an exclusively created sibling file and published only after the destination
+//! has been checked once more: ancestors, mode, presence and digest. A deletion is
+//! checked again right before its removal. The path's bodies are dropped before
+//! the next path.
 //!
 //! The only file bodies held at once are the bodies of the active path: at most
 //! two (the project file and the draft file of a text merge). The peak therefore
@@ -20,7 +23,8 @@
 //! with the number of paths, which is the only per-file cost.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
-use std::fs::{self, File};
+use std::ffi::OsString;
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
@@ -30,9 +34,12 @@ use sha2::{Digest as _, Sha256};
 use crate::files::safe_join;
 
 use super::{
-    fill, load_harness_manifest, rev_dir, AppliedChange, ApplyFailure, ApplyReport, FileState,
+    fill, load_harness_manifest, snapshot_dir, AppliedChange, ApplyFailure, ApplyReport, FileState,
     Fnv1a, META_FILES, SKIP_DIRS, STATS_CHUNK_BYTES,
 };
+
+/// Staged file names tried before giving up on finding a free one.
+const TEMP_ATTEMPTS: u32 = 100;
 
 /// Text markers Apply writes around both versions of a text conflict. They are
 /// written as parts, so the merged file never exists as one extra buffer.
@@ -170,6 +177,24 @@ fn content_of_bytes(bytes: &[u8]) -> Content {
     }
 }
 
+/// Digest of parts written in order, computed without joining them into a buffer.
+fn content_of_parts(parts: &[&[u8]]) -> Content {
+    let mut sha = Sha256::new();
+    let mut len = 0u64;
+    let mut binary = false;
+    for &part in parts {
+        let window = (BINARY_WINDOW as u64).saturating_sub(len) as usize;
+        binary = binary || part[..window.min(part.len())].contains(&0);
+        sha.update(part);
+        len += part.len() as u64;
+    }
+    Content {
+        sha256: sha.finalize().into(),
+        len,
+        binary,
+    }
+}
+
 /// Digest of a file that must exist (a scan or a planned source).
 fn digest_file(fs_ops: &dyn ApplyFs, path: &Path, fnv: Option<&mut Fnv1a>) -> io::Result<Content> {
     let mut reader = fs_ops.open(path).map_err(|err| scan_error(path, &err))?;
@@ -182,6 +207,29 @@ fn probe(fs_ops: &dyn ApplyFs, path: &Path) -> io::Result<Option<Content>> {
         Ok(content) => Ok(Some(content)),
         Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(err) => Err(err),
+    }
+}
+
+/// Whether the file at `path` holds exactly `bytes`. The file is compared one
+/// chunk at a time, so no second copy of it is ever held.
+fn equals_held(fs_ops: &dyn ApplyFs, path: &Path, bytes: &[u8]) -> io::Result<bool> {
+    let mut reader = match fs_ops.open(path) {
+        Ok(reader) => reader,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(err) => return Err(scan_error(path, &err)),
+    };
+    let mut chunk = Held::zeroed(STATS_CHUNK_BYTES);
+    let mut offset = 0usize;
+    loop {
+        let read = fill(&mut *reader, &mut chunk).map_err(|err| scan_error(path, &err))?;
+        if read == 0 {
+            return Ok(offset == bytes.len());
+        }
+        let end = offset + read;
+        if end > bytes.len() || chunk[..read] != bytes[offset..end] {
+            return Ok(false);
+        }
+        offset = end;
     }
 }
 
@@ -301,16 +349,43 @@ pub(super) enum PathKind {
     Symlink,
 }
 
+/// How a verified file is published over its destination.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Publish {
+    /// Atomically replace an existing regular file. `rename` within one directory
+    /// never follows a link at the destination.
+    Replace,
+    /// Publish a name that must be absent. A hard link never replaces an existing
+    /// name, so a competing creator is reported instead of overwritten.
+    New,
+}
+
+/// A staged temporary file: written through `Write`, then made durable with `sync`.
+pub(super) trait Staged: Write {
+    fn sync(&mut self) -> io::Result<()>;
+}
+
+impl Staged for File {
+    fn sync(&mut self) -> io::Result<()> {
+        self.sync_all()
+    }
+}
+
 /// Filesystem operations Apply performs on the user's real project and on the
 /// draft/baseline scans. A seam so tests can inject deterministic I/O errors.
 pub(super) trait ApplyFs {
     /// Open a file for streaming reads.
     fn open(&self, path: &Path) -> io::Result<Box<dyn Read>>;
-    /// Create or truncate `path` and write `parts` in order.
-    fn write(&self, path: &Path, parts: &[&[u8]]) -> io::Result<()>;
+    /// Create a new temporary file beside `dest`, under a name that did not exist.
+    /// `mode` gives the exact permission bits; `None` is the default creation mode.
+    fn create_temp(&self, dest: &Path, mode: Option<u32>) -> io::Result<(PathBuf, Box<dyn Staged>)>;
+    /// Publish the staged `temp` at `dest`. On success `temp` no longer exists.
+    fn publish_temp(&self, temp: &Path, dest: &Path, how: Publish) -> io::Result<()>;
     fn remove_file(&self, path: &Path) -> io::Result<()>;
     fn create_dir_all(&self, path: &Path) -> io::Result<()>;
     fn path_kind(&self, path: &Path) -> io::Result<PathKind>;
+    /// Permission bits (`0o7777`) of a regular file; `None` when absent or not one.
+    fn mode(&self, path: &Path) -> io::Result<Option<u32>>;
 }
 
 pub(super) struct RealFs;
@@ -320,12 +395,67 @@ impl ApplyFs for RealFs {
         Ok(Box::new(File::open(path)?))
     }
 
-    fn write(&self, path: &Path, parts: &[&[u8]]) -> io::Result<()> {
-        let mut file = File::create(path)?;
-        for part in parts {
-            file.write_all(part)?;
+    fn create_temp(
+        &self,
+        dest: &Path,
+        mode: Option<u32>,
+    ) -> io::Result<(PathBuf, Box<dyn Staged>)> {
+        let dir = dest
+            .parent()
+            .ok_or_else(|| io::Error::other("destination has no parent directory"))?;
+        let name = dest
+            .file_name()
+            .ok_or_else(|| io::Error::other("destination has no file name"))?;
+        for attempt in 0..TEMP_ATTEMPTS {
+            let mut temp_name = OsString::from(".");
+            temp_name.push(name);
+            temp_name.push(format!(".mesa-apply-{}-{attempt}.tmp", std::process::id()));
+            let temp = dir.join(temp_name);
+            let mut options = OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(if mode.is_some() { 0o600 } else { 0o666 });
+            }
+            match options.open(&temp) {
+                Ok(file) => {
+                    if let Err(err) = mode.map_or(Ok(()), |bits| set_mode(&file, bits)) {
+                        drop(file);
+                        let _ = fs::remove_file(&temp);
+                        return Err(err);
+                    }
+                    let writer: Box<dyn Staged> = Box::new(file);
+                    return Ok((temp, writer));
+                }
+                Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(err) => return Err(err),
+            }
         }
-        Ok(())
+        Err(io::Error::new(io::ErrorKind::AlreadyExists, "no free temporary file name"))
+    }
+
+    fn publish_temp(&self, temp: &Path, dest: &Path, how: Publish) -> io::Result<()> {
+        match how {
+            Publish::Replace => fs::rename(temp, dest),
+            Publish::New => {
+                fs::hard_link(temp, dest)?;
+                fs::remove_file(temp).map_err(|err| {
+                    let kept = dest.display();
+                    let message = format!("{kept} was published; its staged name remains: {err}");
+                    io::Error::new(err.kind(), message)
+                })
+            }
+        }
+    }
+
+    fn mode(&self, path: &Path) -> io::Result<Option<u32>> {
+        match fs::symlink_metadata(path) {
+            Ok(meta) if meta.is_file() => Ok(Some(mode_bits(&meta))),
+            Ok(_) => Ok(None),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(err) => Err(scan_error(path, &err)),
+        }
     }
 
     fn remove_file(&self, path: &Path) -> io::Result<()> {
@@ -362,6 +492,34 @@ impl ApplyFs for RealFs {
     }
 }
 
+/// Permission bits of a regular file, `0o7777`.
+#[cfg(unix)]
+fn mode_bits(meta: &fs::Metadata) -> u32 {
+    use std::os::unix::fs::PermissionsExt;
+    meta.permissions().mode() & 0o7777
+}
+
+#[cfg(not(unix))]
+fn mode_bits(meta: &fs::Metadata) -> u32 {
+    if meta.permissions().readonly() {
+        0o444
+    } else {
+        0o644
+    }
+}
+
+#[cfg(unix)]
+fn set_mode(file: &File, bits: u32) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    file.set_permissions(fs::Permissions::from_mode(bits))
+}
+
+#[cfg(not(unix))]
+fn set_mode(file: &File, bits: u32) -> io::Result<()> {
+    let _ = (file, bits);
+    Ok(())
+}
+
 /// Apply draft changes since `rev-0` into `project_dir`, excluding harness files.
 ///
 /// Fails (writing nothing) when the baseline or draft cannot be scanned
@@ -377,7 +535,8 @@ pub(super) fn apply_draft_with(
 ) -> io::Result<ApplyReport> {
     let manifest = load_harness_manifest(draft_dir);
     let listed: HashSet<&str> = manifest.fingerprints.keys().map(String::as_str).collect();
-    let base = scan_tree(fs_ops, &rev_dir(draft_dir, 0), &HashSet::new())?;
+    // The baseline must be a real directory, checked the same way as every snapshot.
+    let base = scan_tree(fs_ops, &snapshot_dir(draft_dir, 0)?, &HashSet::new())?;
     let draft = scan_tree(fs_ops, draft_dir, &listed)?;
     // Only genuinely Mesa-injected files are excluded: files Mesa created, or user
     // files (e.g. `Cargo.toml`) still byte-identical to Mesa's injection. A listed
@@ -651,6 +810,52 @@ fn execute_step(
     }
 }
 
+/// The project path for `rel`, once its ancestors and executable bit still match
+/// what the plan saw.
+fn checked_target(
+    fs_ops: &dyn ApplyFs,
+    project_dir: &Path,
+    rel: &str,
+    expected: Expected,
+) -> Result<PathBuf, Stop> {
+    match inspect_project_target(fs_ops, project_dir, rel)? {
+        TargetCheck::Ready { path, executable } => {
+            if matches!(expected, Some((_, planned)) if planned != executable) {
+                return Err(Stop::ProjectChanged);
+            }
+            Ok(path)
+        }
+        TargetCheck::Conflict => Err(Stop::ProjectChanged),
+    }
+}
+
+/// Everything Apply relies on for one project target, checked again right before
+/// it is published or removed: ancestors, executable bit, full mode and content.
+/// A text merge that holds the project bytes compares the file with them in
+/// chunks, so no third body is built beside the two held ones.
+fn recheck_target(
+    fs_ops: &dyn ApplyFs,
+    project_dir: &Path,
+    rel: &str,
+    expected: Expected,
+    mode: Option<u32>,
+    held: Option<&[u8]>,
+) -> Result<(), Stop> {
+    let path = checked_target(fs_ops, project_dir, rel, expected)?;
+    if fs_ops.mode(&path)? != mode {
+        return Err(Stop::ProjectChanged);
+    }
+    let unchanged = match held {
+        Some(bytes) => equals_held(fs_ops, &path, bytes)?,
+        None => probe(fs_ops, &path)? == expected.map(|(content, _)| content),
+    };
+    if unchanged {
+        Ok(())
+    } else {
+        Err(Stop::ProjectChanged)
+    }
+}
+
 fn run_step(
     fs_ops: &dyn ApplyFs,
     draft_dir: &Path,
@@ -658,17 +863,10 @@ fn run_step(
     step: &Step,
 ) -> Result<Done, Stop> {
     let rel = step.rel.as_str();
-    // The target and its ancestors must still be plain, with the executable bit the plan saw.
-    let real_file = match inspect_project_target(fs_ops, project_dir, rel)? {
-        TargetCheck::Ready { path, executable } => {
-            if matches!(step.expected, Some((_, planned)) if planned != executable) {
-                return Err(Stop::ProjectChanged);
-            }
-            path
-        }
-        TargetCheck::Conflict => return Err(Stop::ProjectChanged),
-    };
-    // The project content must still be what the plan decided on.
+    let real_file = checked_target(fs_ops, project_dir, rel, step.expected)?;
+    let mode = fs_ops.mode(&real_file)?;
+    // The project content must still be what the plan decided on. Only a text
+    // merge keeps its bytes; every other action digests the file in chunks.
     let hint = step.expected.map_or(0, |(content, _)| content.len);
     let (now, real_body) = read_project(fs_ops, &real_file, step.action == Action::Merge, hint)?;
     if now != step.expected.map(|(content, _)| content) {
@@ -678,6 +876,7 @@ fn run_step(
         None => FileState::Absent,
         Some((content, executable)) => content.state(executable),
     };
+    let recheck = || recheck_target(fs_ops, project_dir, rel, step.expected, mode, None);
 
     match step.action {
         Action::Delete => {
@@ -688,8 +887,11 @@ fn run_step(
             {
                 return Err(Stop::DraftChanged);
             }
-            fs_ops.remove_file(&real_file)?;
-            if fs_ops.path_kind(&real_file)? != PathKind::Missing {
+            // Checked again immediately before the removal, so a late edit is kept.
+            let target = checked_target(fs_ops, project_dir, rel, step.expected)?;
+            recheck_target(fs_ops, project_dir, rel, step.expected, mode, None)?;
+            fs_ops.remove_file(&target)?;
+            if fs_ops.path_kind(&target)? != PathKind::Missing {
                 return Err(Stop::Io(io::Error::other(
                     "file still present after removal",
                 )));
@@ -702,7 +904,7 @@ fn run_step(
         }
         Action::Write => {
             let (content, body) = verified_draft(fs_ops, draft_dir, rel, step.draft)?;
-            write_with_parents(fs_ops, &real_file, &[&body[..]])?;
+            publish_verified(fs_ops, &real_file, &[&body[..]], mode, recheck)?;
             let post = confirm_written(fs_ops, &real_file, content)?;
             Ok(Done::Applied(AppliedChange {
                 path: rel.to_owned(),
@@ -716,11 +918,11 @@ fn run_step(
             if is_pending_merge(real_bytes, &body[..]) {
                 return Ok(Done::Conflict);
             }
-            write_with_parents(
-                fs_ops,
-                &real_file,
-                &[MERGE_OPEN, real_bytes, MERGE_MID, &body[..], MERGE_CLOSE],
-            )?;
+            let parts: [&[u8]; 5] = [MERGE_OPEN, real_bytes, MERGE_MID, &body[..], MERGE_CLOSE];
+            let held: Option<&[u8]> = Some(real_bytes);
+            let recheck = || recheck_target(fs_ops, project_dir, rel, step.expected, mode, held);
+            publish_verified(fs_ops, &real_file, &parts, mode, recheck)?;
+            confirm_written(fs_ops, &real_file, content_of_parts(&parts))?;
             Ok(Done::Conflict)
         }
         Action::Sidecar => {
@@ -728,6 +930,69 @@ fn run_step(
             write_sidecar(fs_ops, &real_file, &body[..], content)?;
             Ok(Done::Conflict)
         }
+    }
+}
+
+/// Stage `parts` beside `dest`, then publish them over it. The staged file is
+/// synced and `recheck` must still find the destination as planned before the
+/// publication. Any failure removes the staged file and leaves `dest` as it was.
+///
+/// A final check followed by a rename cannot exclude every concurrent change: a
+/// writer that changes `dest` between `recheck` and the rename can still be
+/// overwritten. That window is documented in ARCHITECTURE.md §18.
+fn publish_verified(
+    fs_ops: &dyn ApplyFs,
+    dest: &Path,
+    parts: &[&[u8]],
+    mode: Option<u32>,
+    recheck: impl FnOnce() -> Result<(), Stop>,
+) -> Result<(), Stop> {
+    // An existing file keeps its exact mode, so a read-only file is refused
+    // rather than replaced with a writable one.
+    if mode.is_some_and(|bits| bits & 0o200 == 0) {
+        return Err(Stop::Io(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("{} is read-only; it was left untouched", dest.display()),
+        )));
+    }
+    let how = if mode.is_some() {
+        Publish::Replace
+    } else {
+        Publish::New
+    };
+    if let Some(parent) = dest.parent() {
+        fs_ops.create_dir_all(parent)?;
+    }
+    let (temp, mut writer) = fs_ops.create_temp(dest, mode)?;
+    let written = write_staged(&mut *writer, parts);
+    drop(writer);
+    let outcome = written
+        .map_err(Stop::Io)
+        .and_then(|()| recheck())
+        .and_then(|()| fs_ops.publish_temp(&temp, dest, how).map_err(publish_stop));
+    if outcome.is_err() {
+        let _ = fs_ops.remove_file(&temp);
+    }
+    outcome
+}
+
+/// Write each part in order, then flush and sync. Every partial write is retried
+/// by `write_all`, and any error stops before publication.
+fn write_staged(writer: &mut dyn Staged, parts: &[&[u8]]) -> io::Result<()> {
+    for &part in parts {
+        writer.write_all(part)?;
+    }
+    writer.flush()?;
+    writer.sync()
+}
+
+/// A publication that found its name already taken is a changed project, not an
+/// I/O failure.
+fn publish_stop(err: io::Error) -> Stop {
+    if err.kind() == io::ErrorKind::AlreadyExists {
+        Stop::ProjectChanged
+    } else {
+        Stop::Io(err)
     }
 }
 
@@ -804,15 +1069,29 @@ fn fail(report: &mut ApplyReport, rel: &str, err: &io::Error) {
     });
 }
 
-fn write_with_parents(fs_ops: &dyn ApplyFs, path: &Path, parts: &[&[u8]]) -> io::Result<()> {
-    if let Some(parent) = path.parent() {
-        fs_ops.create_dir_all(parent)?;
+/// `<name>.ui-draft`, or the numbered `<name>.ui-draft.<attempt>`.
+fn sidecar_path(real_file: &Path, attempt: u32) -> PathBuf {
+    let mut name = real_file.as_os_str().to_owned();
+    name.push(".ui-draft");
+    if attempt > 0 {
+        name.push(format!(".{attempt}"));
     }
-    fs_ops.write(path, parts)
+    PathBuf::from(name)
 }
 
-/// Drop the draft's bytes beside the project file as `<name>.ui-draft`,
-/// never overwriting an unrelated pre-existing sidecar (`.ui-draft.1`, ...).
+/// Whether `path` is a regular file holding exactly `content`. Links and special
+/// entries are never opened.
+fn is_identical_file(fs_ops: &dyn ApplyFs, path: &Path, content: Content) -> io::Result<bool> {
+    if !matches!(fs_ops.path_kind(path)?, PathKind::File { .. }) {
+        return Ok(false);
+    }
+    Ok(probe(fs_ops, path)? == Some(content))
+}
+
+/// Drop the draft's bytes beside the project file as `<name>.ui-draft`, or the
+/// first free numbered name. A name that is occupied by anything other than an
+/// identical regular file is skipped, never opened, replaced or followed. A
+/// competing creator is never overwritten: its identical file is reused.
 fn write_sidecar(
     fs_ops: &dyn ApplyFs,
     real_file: &Path,
@@ -820,16 +1099,23 @@ fn write_sidecar(
     content: Content,
 ) -> io::Result<()> {
     for attempt in 0..100u32 {
-        let mut name = real_file.as_os_str().to_owned();
-        name.push(".ui-draft");
-        if attempt > 0 {
-            name.push(format!(".{attempt}"));
+        let candidate = sidecar_path(real_file, attempt);
+        if is_identical_file(fs_ops, &candidate, content)? {
+            return Ok(());
         }
-        let candidate = PathBuf::from(name);
-        match probe(fs_ops, &candidate)? {
-            None => return fs_ops.write(&candidate, &[draft]),
-            Some(existing) if existing == content => return Ok(()),
-            Some(_) => {}
+        if fs_ops.path_kind(&candidate)? != PathKind::Missing {
+            continue;
+        }
+        match publish_verified(fs_ops, &candidate, &[draft], None, || Ok(())) {
+            Ok(()) => return Ok(()),
+            Err(Stop::Io(err)) => return Err(err),
+            // Another creator took the name first. Reuse its file only if it is
+            // identical; otherwise leave it alone and try the next number.
+            Err(_) => {
+                if is_identical_file(fs_ops, &candidate, content)? {
+                    return Ok(());
+                }
+            }
         }
     }
     Err(io::Error::other("too many existing .ui-draft sidecars"))

@@ -2121,7 +2121,7 @@ user-visible contract of §8 is unchanged.
   `failed_files`. Links are still never followed or applied elsewhere.
 - **Bodies are held only for the active path.** `Held` is the one type that owns
   file content, and it counts its capacity in test builds. Writes take their
-  parts as slices (`ApplyFs::write(path, &[&[u8]])`), so a text merge writes the
+  parts as slices (`write_staged(writer, &[&[u8]])`), so a text merge writes the
   two markers, the project bytes and the draft bytes without building a merged
   buffer. Peak retained body bytes are therefore at most two bodies (a merge's
   project file and draft file) plus one 64 KiB hashing chunk.
@@ -2153,13 +2153,59 @@ user-visible contract of §8 is unchanged.
     changed or baseline file: path string, digest, options) are the only cost
     that grows with the file count. No device memory is claimed; the numbers are
     the bounds the test instruments.
-  - *Check-then-write window.* The recheck is immediately before the write, but
-    the write still uses `File::create` on the path. A link swapped in between
-    the recheck and the open can be followed. Closing that needs `O_NOFOLLOW`,
-    which this change does not add.
-  - *Sidecar and merge writes* truncate the target in place, as before; a crash
-    mid-write can leave a partial file (unchanged from §8).
-- **Verification status.** Nothing was compiled, formatted by rustfmt, linted or
-  run locally, because AGENTS.md allows only static checks; the Rust was written
-  and formatted by hand. The changes are uncommitted and unpushed, so no CI run
-  covers them yet. CI is the only evidence.
+  - *Check-then-write window (superseded by Task 10E.1 below).* The recheck was
+    immediately before a `File::create` on the path, so a concurrent edit could be
+    overwritten. Task 10E.1 replaces that write (see below).
+- **Task 10E.1: publication without lost edits.** Each replacement or merge is
+  staged in a new sibling file (`.<name>.mesa-apply-<pid>-<n>.tmp`) that is
+  created exclusively, so no existing name or link is followed. The staged
+  bytes are flushed and synced. The destination is then rechecked (ancestors,
+  executable bit, full mode, presence and digest; a text merge compares the
+  bytes it holds), and only then is the file published. An existing regular file
+  is replaced with `rename`, keeping its exact mode. A name that must be absent is
+  published with `hard_link`, which never replaces a name, so a competing creator
+  is reported as a conflict. A read-only project file is refused, never made
+  writable. Any failure removes the staged file and leaves the destination as it
+  was. Post-write verification is unchanged: the file must hold exactly the
+  verified bytes before it is reported in `applied_changes`.
+- **Lost-edit guard.** The project is checked after the draft is read and again
+  after staging. An edit made in either window is kept and reported in
+  `conflict_files` or `delete_conflicts`; nothing is overwritten and no auto-commit
+  follows.
+- **Sidecars.** Each `.ui-draft` name is inspected without following it. A dangling
+  or special entry, or a directory, is skipped. An identical regular file is reused.
+  A competing creator's file is never replaced; the next numbered name is tried.
+  Names (`.ui-draft`, `.ui-draft.<n>`) are unchanged.
+- **Baseline.** `rev-0` is validated through `snapshot_dir`, the same plain
+  directory check used for every revision.
+- **Remaining limits.** A final check followed by `rename` or `hard_link` cannot
+  exclude every concurrent change. A writer that changes the destination after the
+  last check, but before the rename, is still overwritten. A link swapped into the
+  project path in that window is replaced, never written through, because `rename`
+  and `hard_link` act on the name itself. A replaced file is owned by the Apply
+  process, not by its previous owner. New-file publication needs hard links, so a
+  filesystem without them reports a failure. If removing the staged name fails
+  after a successful `hard_link`, the path is reported as failed while the
+  destination already holds the new bytes. A crash mid-publication can leave a
+  `.mesa-apply-*.tmp` sibling behind.
+- **Tests (Task 10E.1).** `workspace/apply_tests.rs` adds
+  `project_edit_after_recheck_is_kept_and_reported_for_a_write`,
+  `target_that_appears_after_planning_is_kept_for_a_new_file`,
+  `project_edit_during_a_pending_text_merge_is_kept`,
+  `short_write_then_error_keeps_the_original_and_leaves_no_staged_file`,
+  `failed_publication_keeps_the_original_and_a_retry_applies`,
+  `project_edit_after_staging_is_caught_before_replacement`,
+  `new_file_created_before_publication_is_never_replaced`,
+  `replacement_keeps_the_exact_mode_of_an_executable`,
+  `read_only_project_file_is_refused_and_untouched`,
+  `dangling_sidecar_link_is_skipped_and_never_followed`,
+  `directory_at_sidecar_name_is_skipped`,
+  `competing_sidecar_creator_is_never_overwritten`,
+  `identical_competing_sidecar_is_reused` and
+  `failed_sidecar_publication_is_reported_and_retry_recovers`. The 4-versus-240
+  peak test is unchanged. Its bound still holds: a merge's recheck compares the
+  file with the held bytes one chunk at a time, so a merge holds two bodies plus
+  one 64 KiB chunk, the same as the contract in the module header.
+- **Verification status (Task 10E.1).** Static checks only, as AGENTS.md requires:
+  no local `cargo`, `rustfmt` or `clippy` run. The changes are uncommitted and
+  unpushed, so CI is the only evidence. Named tests above have not run yet.

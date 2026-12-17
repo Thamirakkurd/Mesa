@@ -5,9 +5,12 @@
 
 use std::cell::RefCell;
 use std::ffi::OsStr;
+use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 
-use super::apply::{apply_draft_with, held_peak, held_peak_reset, ApplyFs, PathKind, RealFs};
+use super::apply::{
+    apply_draft_with, held_peak, held_peak_reset, ApplyFs, PathKind, Publish, RealFs, Staged,
+};
 use super::*;
 
 /// Real filesystem with deterministic, per-path faults. Opens of a path are
@@ -25,8 +28,54 @@ struct FaultFs {
     /// Create `target` with `bytes` right before the `nth` open of the suffix.
     create_before_open: Vec<(&'static str, usize, PathBuf, Vec<u8>)>,
     fail_remove: Vec<&'static str>,
-    /// After a write to a path ending in the suffix, set `target`'s mode.
+    /// After publishing a path ending in the suffix, set `target`'s mode.
     chmod_after_write: Vec<(&'static str, PathBuf, u32)>,
+    /// Accept this many bytes of a staged file for the suffix, then fail.
+    short_stage: Vec<(&'static str, usize)>,
+    /// Write `target` with `bytes` after a staged file for the suffix is written
+    /// and before it is synced and rechecked: a concurrent edit in that window.
+    edit_after_stage: Vec<(&'static str, PathBuf, Vec<u8>)>,
+    /// Create the destination with `bytes` right before it is published, as a
+    /// competing creator would.
+    create_before_publish: Vec<(&'static str, Vec<u8>)>,
+    /// Fail the publication of a path ending in the suffix.
+    fail_publish: Vec<&'static str>,
+}
+
+/// A staged file that fails after `short_after` bytes, and that writes `edit`
+/// right before it is synced.
+struct FaultWriter {
+    inner: Box<dyn Staged>,
+    short_after: Option<usize>,
+    edit: Option<(PathBuf, Vec<u8>)>,
+}
+
+impl Write for FaultWriter {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let Some(left) = self.short_after.as_mut() else {
+            return self.inner.write(buf);
+        };
+        if *left == 0 {
+            return Err(injected());
+        }
+        let cap = buf.len().min(*left);
+        let written = self.inner.write(&buf[..cap])?;
+        *left -= written;
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+impl Staged for FaultWriter {
+    fn sync(&mut self) -> io::Result<()> {
+        if let Some((target, bytes)) = self.edit.take() {
+            fs::write(target, bytes)?;
+        }
+        self.inner.sync()
+    }
 }
 
 impl FaultFs {
@@ -100,14 +149,53 @@ impl ApplyFs for FaultFs {
         }
     }
 
-    fn write(&self, path: &Path, parts: &[&[u8]]) -> io::Result<()> {
-        RealFs.write(path, parts)?;
+    fn create_temp(
+        &self,
+        dest: &Path,
+        mode: Option<u32>,
+    ) -> io::Result<(PathBuf, Box<dyn Staged>)> {
+        let (temp, inner) = RealFs.create_temp(dest, mode)?;
+        let short_after = self
+            .short_stage
+            .iter()
+            .find(|(suffix, _)| dest.ends_with(*suffix))
+            .map(|(_, bytes)| *bytes);
+        let edit = self
+            .edit_after_stage
+            .iter()
+            .find(|(suffix, _, _)| dest.ends_with(*suffix))
+            .map(|(_, target, bytes)| (target.clone(), bytes.clone()));
+        if short_after.is_none() && edit.is_none() {
+            return Ok((temp, inner));
+        }
+        let writer: Box<dyn Staged> = Box::new(FaultWriter {
+            inner,
+            short_after,
+            edit,
+        });
+        Ok((temp, writer))
+    }
+
+    fn publish_temp(&self, temp: &Path, dest: &Path, how: Publish) -> io::Result<()> {
+        if hit(&self.fail_publish, dest) {
+            return Err(injected());
+        }
+        for (suffix, bytes) in &self.create_before_publish {
+            if dest.ends_with(*suffix) {
+                fs::write(dest, bytes)?;
+            }
+        }
+        RealFs.publish_temp(temp, dest, how)?;
         for (suffix, target, mode) in &self.chmod_after_write {
-            if path.ends_with(*suffix) {
+            if dest.ends_with(*suffix) {
                 fs::set_permissions(target, fs::Permissions::from_mode(*mode))?;
             }
         }
         Ok(())
+    }
+
+    fn mode(&self, path: &Path) -> io::Result<Option<u32>> {
+        RealFs.mode(path)
     }
 
     fn remove_file(&self, path: &Path) -> io::Result<()> {
@@ -722,5 +810,269 @@ fn peak_file_body_bytes_do_not_grow_with_the_number_of_changed_files() {
     assert!(
         large > 0 && large <= bound,
         "large peak {large} exceeds {bound}"
+    );
+}
+
+/// Sorted names in `dir`, so a test can prove that no staged file was left behind.
+fn entries(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn project_edit_after_recheck_is_kept_and_reported_for_a_write() {
+    let fx = fixture(&[("a.txt", b"a\n")]);
+    fs::write(fx.draft.join("a.txt"), b"draft\n").unwrap();
+    let faults = FaultFs {
+        // Open 2 of the draft is its execution read, after the project recheck.
+        create_before_open: vec![("draft/a.txt", 2, fx.project.join("a.txt"), b"mine\n".to_vec())],
+        ..FaultFs::default()
+    };
+    let report = apply_draft_with(&faults, &fx.draft, &fx.project).unwrap();
+    assert_eq!(fs::read(fx.project.join("a.txt")).unwrap(), b"mine\n");
+    assert_eq!(report.conflict_files, vec!["a.txt".to_owned()]);
+    assert!(report.applied_files.is_empty());
+    assert!(report.applied_changes.is_empty());
+    assert!(!report.is_clean());
+    assert_eq!(entries(&fx.project), vec!["a.txt".to_owned()]);
+}
+
+#[test]
+fn target_that_appears_after_planning_is_kept_for_a_new_file() {
+    let fx = fixture(&[("a.txt", b"a\n")]);
+    put(&fx.draft, "new.txt", b"draft\n");
+    let target = fx.project.join("new.txt");
+    let faults = FaultFs {
+        create_before_open: vec![("draft/new.txt", 2, target, b"mine\n".to_vec())],
+        ..FaultFs::default()
+    };
+    let report = apply_draft_with(&faults, &fx.draft, &fx.project).unwrap();
+    assert_eq!(fs::read(fx.project.join("new.txt")).unwrap(), b"mine\n");
+    assert_eq!(report.conflict_files, vec!["new.txt".to_owned()]);
+    assert!(report.applied_files.is_empty());
+    assert!(report.applied_changes.is_empty());
+    assert!(!report.is_clean());
+    assert_eq!(
+        entries(&fx.project),
+        vec!["a.txt".to_owned(), "new.txt".to_owned()]
+    );
+}
+
+#[test]
+fn project_edit_during_a_pending_text_merge_is_kept() {
+    let fx = fixture(&[("a.txt", b"base\n")]);
+    fs::write(fx.project.join("a.txt"), b"real\n").unwrap();
+    fs::write(fx.draft.join("a.txt"), b"draft\n").unwrap();
+    let faults = FaultFs {
+        create_before_open: vec![("draft/a.txt", 2, fx.project.join("a.txt"), b"late\n".to_vec())],
+        ..FaultFs::default()
+    };
+    let report = apply_draft_with(&faults, &fx.draft, &fx.project).unwrap();
+    // The merge must not be written over the independent edit.
+    assert_eq!(fs::read(fx.project.join("a.txt")).unwrap(), b"late\n");
+    assert_eq!(report.conflict_files, vec!["a.txt".to_owned()]);
+    assert!(report.applied_changes.is_empty());
+    assert_eq!(entries(&fx.project), vec!["a.txt".to_owned()]);
+}
+
+#[test]
+fn short_write_then_error_keeps_the_original_and_leaves_no_staged_file() {
+    let fx = fixture(&[("a.txt", b"a\n")]);
+    fs::write(fx.draft.join("a.txt"), b"a much longer draft\n").unwrap();
+    let faults = FaultFs {
+        short_stage: vec![("real/a.txt", 5)],
+        ..FaultFs::default()
+    };
+    let report = apply_draft_with(&faults, &fx.draft, &fx.project).unwrap();
+    assert!(report.applied_changes.is_empty());
+    assert_eq!(report.failed_files.len(), 1);
+    assert_eq!(report.failed_files[0].path, "a.txt");
+    assert_eq!(fs::read(fx.project.join("a.txt")).unwrap(), b"a\n");
+    assert_eq!(entries(&fx.project), vec!["a.txt".to_owned()]);
+}
+
+#[test]
+fn failed_publication_keeps_the_original_and_a_retry_applies() {
+    let fx = fixture(&[("a.txt", b"a\n")]);
+    fs::write(fx.draft.join("a.txt"), b"b\n").unwrap();
+    let faults = FaultFs {
+        fail_publish: vec!["real/a.txt"],
+        ..FaultFs::default()
+    };
+    let first = apply_draft_with(&faults, &fx.draft, &fx.project).unwrap();
+    assert!(first.applied_files.is_empty());
+    assert_eq!(first.failed_files.len(), 1);
+    assert_eq!(fs::read(fx.project.join("a.txt")).unwrap(), b"a\n");
+    assert_eq!(entries(&fx.project), vec!["a.txt".to_owned()]);
+
+    let retry = apply_draft_to_project(&fx.draft, &fx.project).unwrap();
+    assert!(retry.is_clean());
+    assert_eq!(retry.applied_files, vec!["a.txt".to_owned()]);
+    assert_eq!(fs::read(fx.project.join("a.txt")).unwrap(), b"b\n");
+    assert_eq!(entries(&fx.project), vec!["a.txt".to_owned()]);
+}
+
+#[test]
+fn project_edit_after_staging_is_caught_before_replacement() {
+    let fx = fixture(&[("a.txt", b"a\n")]);
+    fs::write(fx.draft.join("a.txt"), b"draft\n").unwrap();
+    let faults = FaultFs {
+        edit_after_stage: vec![("real/a.txt", fx.project.join("a.txt"), b"late\n".to_vec())],
+        ..FaultFs::default()
+    };
+    let report = apply_draft_with(&faults, &fx.draft, &fx.project).unwrap();
+    assert_eq!(fs::read(fx.project.join("a.txt")).unwrap(), b"late\n");
+    assert_eq!(report.conflict_files, vec!["a.txt".to_owned()]);
+    assert!(report.applied_changes.is_empty());
+    assert_eq!(entries(&fx.project), vec!["a.txt".to_owned()]);
+}
+
+#[test]
+fn new_file_created_before_publication_is_never_replaced() {
+    let fx = fixture(&[("a.txt", b"a\n")]);
+    put(&fx.draft, "new.txt", b"draft\n");
+    let faults = FaultFs {
+        create_before_publish: vec![("real/new.txt", b"mine\n".to_vec())],
+        ..FaultFs::default()
+    };
+    let report = apply_draft_with(&faults, &fx.draft, &fx.project).unwrap();
+    assert_eq!(fs::read(fx.project.join("new.txt")).unwrap(), b"mine\n");
+    assert_eq!(report.conflict_files, vec!["new.txt".to_owned()]);
+    assert!(report.applied_changes.is_empty());
+    assert_eq!(
+        entries(&fx.project),
+        vec!["a.txt".to_owned(), "new.txt".to_owned()]
+    );
+}
+
+#[test]
+fn replacement_keeps_the_exact_mode_of_an_executable() {
+    let fx = fixture(&[("run.sh", b"run\n")]);
+    let executable = fs::Permissions::from_mode(0o755);
+    fs::set_permissions(fx.project.join("run.sh"), executable).unwrap();
+    fs::write(fx.draft.join("run.sh"), b"run2\n").unwrap();
+    let report = apply_draft_to_project(&fx.draft, &fx.project).unwrap();
+    assert!(report.is_clean());
+    assert_eq!(fs::read(fx.project.join("run.sh")).unwrap(), b"run2\n");
+    let meta = fs::metadata(fx.project.join("run.sh")).unwrap();
+    assert_eq!(meta.permissions().mode() & 0o7777, 0o755);
+    assert_eq!(
+        report.applied_changes[0].post,
+        FileState::from_bytes(b"run2\n", true)
+    );
+    assert_eq!(entries(&fx.project), vec!["run.sh".to_owned()]);
+}
+
+#[test]
+fn read_only_project_file_is_refused_and_untouched() {
+    let fx = fixture(&[("a.txt", b"a\n")]);
+    fs::write(fx.draft.join("a.txt"), b"b\n").unwrap();
+    let read_only = fs::Permissions::from_mode(0o444);
+    fs::set_permissions(fx.project.join("a.txt"), read_only).unwrap();
+    let report = apply_draft_to_project(&fx.draft, &fx.project).unwrap();
+    assert!(report.applied_files.is_empty());
+    assert_eq!(report.failed_files.len(), 1);
+    assert_eq!(report.failed_files[0].path, "a.txt");
+    assert_eq!(fs::read(fx.project.join("a.txt")).unwrap(), b"a\n");
+    assert_eq!(entries(&fx.project), vec!["a.txt".to_owned()]);
+}
+
+#[test]
+fn dangling_sidecar_link_is_skipped_and_never_followed() {
+    let fx = fixture(&[("logo.bin", [0u8, 1])]);
+    fs::write(fx.draft.join("logo.bin"), [9u8, 0, 255]).unwrap();
+    fs::write(fx.project.join("logo.bin"), [7u8, 0, 1]).unwrap();
+    std::os::unix::fs::symlink("ghost.bin", fx.project.join("logo.bin.ui-draft")).unwrap();
+    let report = apply_draft_to_project(&fx.draft, &fx.project).unwrap();
+    assert_eq!(report.conflict_files, vec!["logo.bin".to_owned()]);
+    assert!(fs::symlink_metadata(fx.project.join("logo.bin.ui-draft"))
+        .unwrap()
+        .file_type()
+        .is_symlink());
+    assert!(!fx.project.join("ghost.bin").exists());
+    assert_eq!(
+        fs::read(fx.project.join("logo.bin.ui-draft.1")).unwrap(),
+        [9u8, 0, 255]
+    );
+}
+
+#[test]
+fn directory_at_sidecar_name_is_skipped() {
+    let fx = fixture(&[("logo.bin", [0u8, 1])]);
+    fs::write(fx.draft.join("logo.bin"), [9u8, 0, 255]).unwrap();
+    fs::write(fx.project.join("logo.bin"), [7u8, 0, 1]).unwrap();
+    fs::create_dir(fx.project.join("logo.bin.ui-draft")).unwrap();
+    let report = apply_draft_to_project(&fx.draft, &fx.project).unwrap();
+    assert_eq!(report.conflict_files, vec!["logo.bin".to_owned()]);
+    assert!(fx.project.join("logo.bin.ui-draft").is_dir());
+    assert_eq!(
+        fs::read(fx.project.join("logo.bin.ui-draft.1")).unwrap(),
+        [9u8, 0, 255]
+    );
+}
+
+#[test]
+fn competing_sidecar_creator_is_never_overwritten() {
+    let fx = fixture(&[("logo.bin", [0u8, 1])]);
+    fs::write(fx.draft.join("logo.bin"), [9u8, 0, 255]).unwrap();
+    fs::write(fx.project.join("logo.bin"), [7u8, 0, 1]).unwrap();
+    let faults = FaultFs {
+        create_before_publish: vec![("logo.bin.ui-draft", b"rival".to_vec())],
+        ..FaultFs::default()
+    };
+    let report = apply_draft_with(&faults, &fx.draft, &fx.project).unwrap();
+    assert_eq!(report.conflict_files, vec!["logo.bin".to_owned()]);
+    assert_eq!(
+        fs::read(fx.project.join("logo.bin.ui-draft")).unwrap(),
+        b"rival"
+    );
+    assert_eq!(
+        fs::read(fx.project.join("logo.bin.ui-draft.1")).unwrap(),
+        [9u8, 0, 255]
+    );
+}
+
+#[test]
+fn identical_competing_sidecar_is_reused() {
+    let fx = fixture(&[("logo.bin", [0u8, 1])]);
+    fs::write(fx.draft.join("logo.bin"), [9u8, 0, 255]).unwrap();
+    fs::write(fx.project.join("logo.bin"), [7u8, 0, 1]).unwrap();
+    let faults = FaultFs {
+        create_before_publish: vec![("logo.bin.ui-draft", vec![9u8, 0, 255])],
+        ..FaultFs::default()
+    };
+    let report = apply_draft_with(&faults, &fx.draft, &fx.project).unwrap();
+    assert_eq!(report.conflict_files, vec!["logo.bin".to_owned()]);
+    assert!(!fx.project.join("logo.bin.ui-draft.1").exists());
+    assert_eq!(
+        entries(&fx.project),
+        vec!["logo.bin".to_owned(), "logo.bin.ui-draft".to_owned()]
+    );
+}
+
+#[test]
+fn failed_sidecar_publication_is_reported_and_retry_recovers() {
+    let fx = fixture(&[("logo.bin", [0u8, 1])]);
+    fs::write(fx.draft.join("logo.bin"), [9u8, 0, 255]).unwrap();
+    fs::write(fx.project.join("logo.bin"), [7u8, 0, 1]).unwrap();
+    let faults = FaultFs {
+        fail_publish: vec!["logo.bin.ui-draft"],
+        ..FaultFs::default()
+    };
+    let first = apply_draft_with(&faults, &fx.draft, &fx.project).unwrap();
+    assert_eq!(first.failed_files.len(), 1);
+    assert_eq!(first.failed_files[0].path, "logo.bin");
+    assert_eq!(fs::read(fx.project.join("logo.bin")).unwrap(), [7u8, 0, 1]);
+    assert_eq!(entries(&fx.project), vec!["logo.bin".to_owned()]);
+
+    let retry = apply_draft_to_project(&fx.draft, &fx.project).unwrap();
+    assert_eq!(retry.conflict_files, vec!["logo.bin".to_owned()]);
+    assert_eq!(
+        fs::read(fx.project.join("logo.bin.ui-draft")).unwrap(),
+        [9u8, 0, 255]
     );
 }
