@@ -113,8 +113,7 @@ impl PtyState {
     /// such event re-evaluates this predicate in the actor loop.
     pub fn needs_tick(&self) -> bool {
         let unsent = self.ring.unsent();
-        (self.running && unsent < PTY_RING_CAPACITY)
-            || (unsent > 0 && self.credits.available() > 0)
+        (self.running && unsent < PTY_RING_CAPACITY) || (unsent > 0 && self.credits.available() > 0)
     }
 
     /// Clear prior stream history and re-arm credits for a freshly spawned shell.
