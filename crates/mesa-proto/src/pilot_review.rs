@@ -110,6 +110,16 @@ fn parse_step(item: &Value) -> Result<ReviewStep, ReviewError> {
     let Value::Object(map) = item else {
         return Err(ReviewError::BadStep);
     };
+    // Two action keys in one step are one malformed step; any other extra key
+    // is an unknown field.
+    if map.len() > 1 {
+        let only_actions = map.keys().all(|key| key == "tap" || key == "scroll");
+        return Err(if only_actions {
+            ReviewError::BadStep
+        } else {
+            ReviewError::UnknownField
+        });
+    }
     let mut entries = map.iter();
     match (entries.next(), entries.next()) {
         (Some((key, Value::String(text))), None) if key == "tap" => Ok(ReviewStep::Tap {
@@ -125,7 +135,6 @@ fn parse_step(item: &Value) -> Result<ReviewStep, ReviewError> {
             _ => Err(ReviewError::BadField),
         },
         (Some((key, _)), None) if key == "tap" || key == "scroll" => Err(ReviewError::BadField),
-        (Some(_), Some(_)) => Err(ReviewError::BadStep),
         (Some(_), _) => Err(ReviewError::UnknownField),
         _ => Err(ReviewError::BadStep),
     }
