@@ -1393,6 +1393,11 @@ mod tests {
         fs::remove_file(draft.join("a.txt")).unwrap();
         fs::write(draft.join("b.txt"), b"b1\n").unwrap();
 
+        // Git's stat check can miss a same-size rewrite (b0 -> b1) when the
+        // file's mtime lands in the same timestamp tick as the index write.
+        // Wait past a whole second so the applied b.txt has a distinct mtime.
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+
         // First Apply: b.txt succeeds, a.txt delete fails -> unclean, no commit.
         let faults = FaultFs {
             fail_remove: vec!["proj/a.txt"],
