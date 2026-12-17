@@ -38,6 +38,9 @@ jni.workspace = true
 [dev-dependencies]
 rusqlite.workspace = true
 tempfile.workspace = true
+# Paused-clock loop tests (`tokio::time::advance`, `start_paused`). Test-only:
+# the daemon's own tokio features are unchanged.
+tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true

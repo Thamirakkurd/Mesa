@@ -19,6 +19,8 @@ mod history_ops;
 #[cfg(test)]
 mod isolation_tests;
 mod local_llm_ops;
+#[cfg(test)]
+mod loop_tests;
 mod mcp_ops;
 mod models_ops;
 mod notify_ops;
@@ -246,6 +248,22 @@ pub struct Session {
     last_summary: TreeSummary,
     bg_cpu_permille: u32,
     last_proc_at: Instant,
+    /// Handler-call counters observed by the loop tests (test builds only).
+    #[cfg(test)]
+    probe: Arc<LoopProbe>,
+}
+
+/// Handler-call counters for the loop tests. Each counter is bumped by the
+/// production handler it names, and by nothing else.
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct LoopProbe {
+    /// Calls to `on_chat_tick`, the 33 ms chat cadence arm.
+    pub(crate) chat_ticks: std::sync::atomic::AtomicU64,
+    /// Calls to `on_pty_tick`, the 4 ms PTY arm.
+    pub(crate) pty_ticks: std::sync::atomic::AtomicU64,
+    /// Seat-map builds in `table_seat_meta`.
+    pub(crate) seat_map_builds: std::sync::atomic::AtomicU64,
 }
 
 /// Voice-to-prompt capture state owned by the session actor.
@@ -777,12 +795,27 @@ impl Session {
             last_summary: TreeSummary::default(),
             bg_cpu_permille: 0,
             last_proc_at: now,
+            #[cfg(test)]
+            probe: Arc::default(),
         }
     }
 
-    /// Drive the actor until shutdown or until both channels close.
+    /// Start the actor: cold-start probes first, then the production loop.
     pub async fn run(
         mut self,
+        cmd_rx: UnboundedReceiver<SessionCmd>,
+        inbound_rx: Receiver<Vec<u8>>,
+    ) {
+        self.cold_start_init().await;
+        self.drive(cmd_rx, inbound_rx).await;
+    }
+
+    /// The post-initialization actor loop: every timer, guard and select arm
+    /// the daemon runs, until shutdown or until both channels close. The
+    /// loop tests call it directly, so they exercise this scheduler rather
+    /// than a copy of it. Timers start when the loop starts.
+    pub(crate) async fn drive(
+        &mut self,
         mut cmd_rx: UnboundedReceiver<SessionCmd>,
         mut inbound_rx: Receiver<Vec<u8>>,
     ) {
@@ -814,8 +847,6 @@ impl Session {
             .permission_rx
             .take()
             .expect("permission receiver is taken exactly once");
-
-        self.cold_start_init().await;
 
         let mut pty_live = false;
         loop {

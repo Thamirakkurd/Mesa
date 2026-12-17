@@ -4,6 +4,9 @@ use mesa_core::{now_ms, RunStatus, Transition};
 use mesa_proto::{
     decode_client_frame, ChatDeltaBatch, ClientBody, DaemonBody, PtyChunk, StateSnapshot,
 };
+#[cfg(test)]
+use std::sync::atomic::Ordering;
+
 use tokio::sync::oneshot;
 use tokio::time::Instant;
 
@@ -112,6 +115,8 @@ impl Session {
 
     /// Emit one coalesced token batch and finish the run when it is complete.
     pub async fn on_chat_tick(&mut self) {
+        #[cfg(test)]
+        self.probe.chat_ticks.fetch_add(1, Ordering::SeqCst);
         if self.shared.pilot().is_stoppable() != self.pilot.active {
             self.sync_pilot_status().await;
         }
@@ -148,6 +153,8 @@ impl Session {
 
     /// Produce synthetic ANSI bytes, then drain whatever credits allow.
     pub async fn on_pty_tick(&mut self) {
+        #[cfg(test)]
+        self.probe.pty_ticks.fetch_add(1, Ordering::SeqCst);
         if self.pty.running {
             self.pty.produce(PTY_PRODUCE_BUDGET);
         }

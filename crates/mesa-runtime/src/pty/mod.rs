@@ -179,15 +179,16 @@ mod tests {
         assert_eq!(pty.credits.in_flight(), tail.len() as u32);
     }
 
+    /// The predicate alone: a quiet shell is not armed. Polling this value
+    /// proves nothing about time, so the simulated-minute claim lives in the
+    /// loop tests (`session::loop_tests`), which count real handler calls.
     #[test]
-    fn quiet_shell_leaves_the_timer_idle_for_sixty_seconds() {
+    fn quiet_shell_is_not_armed() {
         let mut pty = PtyState::new(7);
         pty.ring.write(b"prompt$ ");
         let sent = pty.drain(4).chunks.concat();
         pty.on_ack(sent.len() as u32);
-        // 60 s at the 4 ms cadence: every armed tick would be a handler call.
-        let armed_ticks = (0..60_000 / 4).filter(|_| pty.needs_tick()).count();
-        assert_eq!(armed_ticks, 0);
+        assert!(!pty.needs_tick());
         assert_eq!(sent, b"prompt$ ".to_vec());
     }
 

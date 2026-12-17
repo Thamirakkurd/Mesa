@@ -1600,16 +1600,65 @@ provider timeouts, UI timers and `mesa-proto` are unchanged.
   delta. The table seat map (`table_seat_meta`) is built only when a table seat
   or Chair has queued output (`seat_output_pending`). Final flush on completion,
   error, Stop and reattach is unchanged because `finalize_gen` still flushes
-  `pending_stream` itself.
-- **Verification (predicate level, no clock).** Unit tests in `pty/mod.rs`
-  cover a quiet shell for 60 simulated seconds (15,000 ticks, zero armed), a
+  `pending_stream` itself: chat turns through `flush_pending_stream`, and table
+  seats through `table_seat_frame` before settlement (see 10A.1 below).
+- **Loop under test (10A.1).** `Session::run` runs the cold-start probes and
+  then `Session::drive`, the post-initialization loop with every timer, guard,
+  reset and select arm. The loop tests call `drive` on a paused
+  current-thread clock, so they exercise the production scheduler. Timers are
+  created when the loop starts, not before cold start; the periods are
+  unchanged.
+- **Predicate tests (kept).** `pty/mod.rs` covers the `needs_tick` cases: a
   first burst beyond one drain, a zero-credit stall with ACK recovery, a flood
   that parks on a full ring and wakes on ACKs, a flood stop that drains with
-  ACKs, reattach with unsent bytes and shell replacement. Tests in `gen_ops.rs`
-  cover the idle, queued, dirty-checkpoint and table-seat flush predicates.
-  The `select!` wiring and the actor itself are not exercised by a test; they
-  are checked by reading only.
+  ACKs, reattach with unsent bytes and shell replacement. The old
+  "sixty seconds" test polled an unchanged predicate 15,000 times and could
+  not fail if the `select!` guard was removed; it is now a single predicate
+  check (`quiet_shell_is_not_armed`). `gen_ops.rs` covers the idle, queued,
+  dirty-checkpoint and table-seat flush predicates.
+- **Handler counters (test builds only).** `LoopProbe` counts calls to
+  `on_chat_tick`, `on_pty_tick` and `table_seat_meta`. Production behaviour
+  does not read it.
+- **Sleep and recovery (`session/loop_tests.rs`).**
+  `no_shell_sleeps_through_a_simulated_minute` advances 1 819 chat steps (about
+  60 s), checkpointing every second: chat ticks progress while PTY handler calls
+  and seat-map builds stay at zero.
+  `synthetic_flood_wakes_the_pty_timer_and_stop_returns_it_to_sleep` is the
+  positive control: four ticks fill the credit window, and after stop and ACK
+  the timer stays silent for a simulated minute.
+  `stalled_backlog_parks_and_resumes_on_ack_without_a_catch_up_tick` covers
+  the full-ring park, zero-credit silence, an ACK that drains four chunks
+  before any tick, no tick until one period after the ACK, and a second ACK
+  that drains the ring.
+  `reattach_replays_the_sent_tail_then_resumes_pending_output` checks that the
+  replay is the last 64 KiB of sent history and that pending bytes follow as
+  new output on the next tick.
+- **Interleave.** `chat_and_seat_output_interleave_with_labels_and_one_final_progress`
+  checks seat and Chair labels, rounds and indices, text order around a tool
+  line, zero map builds for chat alone, one build for the flush that carries
+  seat output, and exactly one `MessageProgress` after the last chat delta
+  with no further input.
+- **Finish before the next flush.** `finalize_gen` used to return from the
+  Table branch with the seat's queued tail still in `pending_stream`, so a
+  final delta that arrived before the next 33 ms tick was dropped. Finalization
+  now emits that tail through `table_seat_frame`, the builder the flush sweep
+  also uses, before `finish_table_seat` settles the seat. Chat finalization
+  already flushed its tail. `seat_tail_is_delivered_before_settlement_for_every_ending`
+  (with a tool line, sanitized to its label),
+  `chair_tail_precedes_the_run_update_for_every_ending` and
+  `chat_tail_precedes_stream_finished_for_every_ending` cover completed, failed
+  and cancelled endings. The saved seat answer is the output text alone: no
+  thinking, no duplicate.
+- **Scope limits.** No real shell is spawned in these tests, because a shell
+  needs the device or PRoot. The "quiet open shell" is a flooded PTY stream that
+  was stopped and fully ACKed. The proc and reap ticks still read the host
+  `/proc` and call `waitpid`. Sections return early in `finalize_gen` and drop
+  their queued stream tail the same way; that is outside this task and is not
+  changed here.
+- **Verification status.** Nothing in this section has been compiled, run,
+  formatted or linted locally (AGENTS.md allows only static checks here). The
+  named tests have no CI result yet: this change is not committed or pushed.
+  Counts from the loop tests are simulated handler counts, not device
+  performance.
 - **Not measured here.** Battery, frame-rate and device idle gains need
-  on-device measurements and are not claimed. Nothing in this section has
-  been compiled locally (AGENTS.md forbids local `cargo`); CI evidence comes
-  from `.github/workflows/ci.yml` once the change is committed and pushed.
+  on-device measurements and are not claimed.

@@ -12,6 +12,9 @@ use mesa_proto::{
     MessageStatus, MessageUsage, SessionSummary, StreamDelta, StreamFinished, TableSeatDelta,
     ThinkingLevel, ToolCallDelta, ToolTraceCall, ToolTraceIteration, ToolTraceResult,
 };
+#[cfg(test)]
+use std::sync::atomic::Ordering;
+
 use tokio::sync::oneshot;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
@@ -29,6 +32,10 @@ use crate::provider::{
     compact_history, is_prompt_turn, normalize_turns, older_history_recap, ChatTurn,
     GenerationRequest, McpToolDef, ParsedToolCall, ToolResultData, ToolSet, ToolWorkspace,
 };
+
+/// Seat and Chair labels for one flush, keyed by generation id: run id, seat
+/// index, label and round.
+type SeatMeta = std::collections::HashMap<String, (String, u32, String, u32)>;
 
 /// Result of one session-row lookup; a failed read is not a missing chat.
 pub(super) enum SessionLookup {
@@ -894,8 +901,10 @@ impl Session {
     }
 
     /// Seat and Chair labels keyed by generation id, for table output only.
-    fn table_seat_meta(&self) -> std::collections::HashMap<String, (String, u32, String, u32)> {
-        let mut seat_meta = std::collections::HashMap::new();
+    fn table_seat_meta(&self) -> SeatMeta {
+        #[cfg(test)]
+        self.probe.seat_map_builds.fetch_add(1, Ordering::SeqCst);
+        let mut seat_meta = SeatMeta::new();
         for (run_id, run) in &self.table.runs {
             for seat in &run.seats {
                 seat_meta.insert(
@@ -937,42 +946,13 @@ impl Session {
         let seat_meta = if self.gens.values().any(seat_output_pending) {
             self.table_seat_meta()
         } else {
-            std::collections::HashMap::new()
+            SeatMeta::new()
         };
         let mut frames: Vec<DaemonBody> = Vec::new();
         let mut progress: Vec<(String, String, String)> = Vec::new();
         for (id, gen) in self.gens.iter_mut() {
             if gen.table_run_id.is_some() {
-                // Seat tool calls ride the seat's thinking delta instead
-                // of being silently discarded.
-                let (mut text_delta, mut thinking_delta) = (String::new(), String::new());
-                for chunk in std::mem::take(&mut gen.pending_stream) {
-                    match chunk {
-                        PendingStreamChunk::Delta { text, thinking } => {
-                            text_delta.push_str(&text);
-                            thinking_delta.push_str(&thinking);
-                        }
-                        PendingStreamChunk::Tool(tool_call) => {
-                            thinking_delta.push_str(&tool_call_line(&tool_call));
-                        }
-                    }
-                }
-                gen.dirty = false;
-                if !text_delta.is_empty() || !thinking_delta.is_empty() {
-                    let (run_id, seat_index, label, round) = seat_meta
-                        .get(id)
-                        .cloned()
-                        .unwrap_or_else(|| (String::new(), 0, "Seat".to_owned(), 1));
-                    frames.push(DaemonBody::TableSeatDelta(TableSeatDelta {
-                        run_id,
-                        seat_id: id.clone(),
-                        seat_index,
-                        label,
-                        round,
-                        text_delta,
-                        thinking_delta,
-                    }));
-                }
+                frames.extend(table_seat_frame(id, gen, &seat_meta));
                 continue;
             }
             for chunk in std::mem::take(&mut gen.pending_stream) {
@@ -1071,7 +1051,7 @@ impl Session {
         status: MessageStatus,
         error_text: Option<String>,
     ) {
-        let Some(gen) = self.gens.remove(message_id) else {
+        let Some(mut gen) = self.gens.remove(message_id) else {
             return;
         };
         // The request is over: forget its pilot ownership. A request the
@@ -1125,6 +1105,9 @@ impl Session {
         }
         if let Some(run_id) = table_run {
             let run_key = run_id.clone();
+            // The live flush never sees this generation again, so its queued
+            // tail goes out before the seat settles and the run advances.
+            self.flush_table_seat_tail(message_id, &mut gen).await;
             let output = section_output(&gen);
             self.finish_table_seat(&run_id, message_id, status, error_text, output)
                 .await;
@@ -1242,6 +1225,19 @@ impl Session {
         self.drain_session(&session_id).await;
         self.sync_pilot_status().await;
         self.keepalive_end();
+    }
+
+    /// Emit one table seat's unflushed tail as a `TableSeatDelta`, built by the
+    /// same code as the 33 ms flush. Seat labels are read before the seat
+    /// settles, while its run is still registered.
+    async fn flush_table_seat_tail(&mut self, seat_id: &str, gen: &mut LiveGen) {
+        if gen.pending_stream.is_empty() {
+            return;
+        }
+        let seat_meta = self.table_seat_meta();
+        if let Some(frame) = table_seat_frame(seat_id, gen, &seat_meta) {
+            self.emit(frame).await;
+        }
     }
 
     /// Emit the coalescer's unflushed text/thinking/tool tail in exact
@@ -1418,6 +1414,44 @@ fn tool_args_label(arguments: &str) -> String {
         label.push('…');
     }
     label
+}
+
+/// One table seat's (or the Chair's) live `TableSeatDelta` built from its
+/// queued chunks, or `None` when nothing printable is queued. The flush sweep
+/// and finalization both build seat frames here, so a seat's tail is shaped
+/// exactly like its ticks.
+fn table_seat_frame(id: &str, gen: &mut LiveGen, seat_meta: &SeatMeta) -> Option<DaemonBody> {
+    let (mut text_delta, mut thinking_delta) = (String::new(), String::new());
+    for chunk in std::mem::take(&mut gen.pending_stream) {
+        match chunk {
+            PendingStreamChunk::Delta { text, thinking } => {
+                text_delta.push_str(&text);
+                thinking_delta.push_str(&thinking);
+            }
+            // Seat tool calls ride the seat's thinking delta instead of
+            // being silently discarded.
+            PendingStreamChunk::Tool(tool_call) => {
+                thinking_delta.push_str(&tool_call_line(&tool_call));
+            }
+        }
+    }
+    gen.dirty = false;
+    if text_delta.is_empty() && thinking_delta.is_empty() {
+        return None;
+    }
+    let (run_id, seat_index, label, round) = seat_meta
+        .get(id)
+        .cloned()
+        .unwrap_or_else(|| (String::new(), 0, "Seat".to_owned(), 1));
+    Some(DaemonBody::TableSeatDelta(TableSeatDelta {
+        run_id,
+        seat_id: id.to_owned(),
+        seat_index,
+        label,
+        round,
+        text_delta,
+        thinking_delta,
+    }))
 }
 
 /// One compact activity line for a tool call (`▸ Bash: List files`).
