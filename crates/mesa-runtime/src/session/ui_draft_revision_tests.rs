@@ -375,7 +375,7 @@ fn assert_revision_three(h: &Harness, db: &Path, draft: &Path, label: &str) {
 /// After a reopen the history is unchanged: nothing is recovered or duplicated.
 async fn assert_history_after_reopen(h: Harness, db: &Path, draft: &Path) {
     drop(h);
-    let mut reopened = open(db, draft, 3);
+    let reopened = open(db, draft, 3);
     let history = reopened
         .session
         .open_revision_history("p-a", draft, true, UiDraftRevision::default())
