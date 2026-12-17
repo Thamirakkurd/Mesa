@@ -537,7 +537,10 @@ impl SessionWorker {
         if !self.task.is_empty() {
             return Ok(());
         }
-        self.show(PilotSessionPhase::Listening, "Say the task. Say stop to end.");
+        self.show(
+            PilotSessionPhase::Listening,
+            "Say the task. Say stop to end.",
+        );
         loop {
             match self.next_command().await {
                 Some(SessionCommand::Heard) => {
@@ -777,11 +780,11 @@ impl SessionWorker {
                         match held {
                             Guard::Done(()) => {}
                             Guard::Paused => {
+                                // Paused during the hold: nothing is sent, and
+                                // Resume takes a fresh read before the step goes on.
                                 self.clear_outline();
-                                return self.abort_before_send(
-                                    &input,
-                                    "Paused before the tap. Nothing was sent.",
-                                );
+                                self.record_not_sent(&input);
+                                return self.paused_flow().await;
                             }
                             Guard::Stopped | Guard::TimedOut(_) => {
                                 self.clear_outline();
@@ -798,8 +801,8 @@ impl SessionWorker {
                     }
                     Guard::Paused => {
                         self.clear_outline();
-                        return self
-                            .abort_before_send(&input, "Paused before the tap. Nothing was sent.");
+                        self.record_not_sent(&input);
+                        return self.paused_flow().await;
                     }
                     Guard::Stopped | Guard::TimedOut(_) => {
                         self.clear_outline();
@@ -991,6 +994,12 @@ impl SessionWorker {
     /// Record a refusal for the input the gate just cleared, so nothing stays
     /// pending, and stop the task. Nothing is sent.
     fn abort_before_send(&mut self, input: &Input, message: &str) -> Flow {
+        self.record_not_sent(input);
+        Flow::Task(TaskEnd::Stopped(message.to_owned()))
+    }
+
+    /// Record that `input` was not sent, so the gate's count stays exact.
+    fn record_not_sent(&mut self, input: &Input) {
         let now = self.now_ms();
         let after = self.read.clone().unwrap_or_else(SessionRead::unreadable);
         let _ = self.gate.record(
@@ -1000,7 +1009,6 @@ impl SessionWorker {
             &after.screen,
             now,
         );
-        Flow::Task(TaskEnd::Stopped(message.to_owned()))
     }
 
     fn timed_out(&self, limit: Limit) -> TaskEnd {

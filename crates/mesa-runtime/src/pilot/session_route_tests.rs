@@ -44,26 +44,64 @@ fn wire_request(provider: &str, base_url: &str, model: &str) -> GenerationReques
 #[test]
 fn every_api_route_sends_to_its_bound_endpoint_with_its_key_and_model_and_no_tools() {
     let routes = [
-        ("anthropic", "https://api.example", "claude-test", "/messages", "x-api-key"),
-        ("openai", "https://gw.example", "gpt-test", "/chat/completions", "authorization"),
-        ("custom", "https://byo.example", "custom-test", "/chat/completions", "authorization"),
-        ("gemini", "https://gemini.example", "gemini-test", "/models/", "x-goog-api-key"),
+        (
+            "anthropic",
+            "https://api.example",
+            "claude-test",
+            "/messages",
+            "x-api-key",
+        ),
+        (
+            "openai",
+            "https://gw.example",
+            "gpt-test",
+            "/chat/completions",
+            "authorization",
+        ),
+        (
+            "custom",
+            "https://byo.example",
+            "custom-test",
+            "/chat/completions",
+            "authorization",
+        ),
+        (
+            "gemini",
+            "https://gemini.example",
+            "gemini-test",
+            "/models/",
+            "x-goog-api-key",
+        ),
     ];
     for (provider, base, model, path, header) in routes {
         let adapter = adapter_for(provider).expect("an adapter for the route");
         let spec = adapter
             .build_request(&wire_request(provider, base, model))
             .expect("a request for the route");
-        assert!(spec.url.starts_with(base), "{provider} stays on its endpoint: {}", spec.url);
-        assert!(spec.url.contains(path), "{provider} uses its path: {}", spec.url);
+        assert!(
+            spec.url.starts_with(base),
+            "{provider} stays on its endpoint: {}",
+            spec.url
+        );
+        assert!(
+            spec.url.contains(path),
+            "{provider} uses its path: {}",
+            spec.url
+        );
         let body = spec.body.to_string();
-        assert!(spec.url.contains(model) || body.contains(model), "{provider} sends its model");
+        assert!(
+            spec.url.contains(model) || body.contains(model),
+            "{provider} sends its model"
+        );
         let mut carries_key = false;
         for (name, value) in &spec.headers {
             carries_key |= name.eq_ignore_ascii_case(header) && value.contains("key");
         }
         assert!(carries_key, "{provider} sends its key in {header}");
-        assert!(!body.contains("\"tools\""), "{provider} sends no tools on a Live turn");
+        assert!(
+            !body.contains("\"tools\""),
+            "{provider} sends no tools on a Live turn"
+        );
     }
 }
 
@@ -134,11 +172,20 @@ async fn a_remote_turn_reaches_only_its_pinned_endpoint_with_its_key_and_model()
         "gpt-test",
         QuotaSettings::default(),
     );
-    let answer = planner.complete(&planner_turn(), &CancellationToken::new()).await;
+    let answer = planner
+        .complete(&planner_turn(), &CancellationToken::new())
+        .await;
     assert_eq!(answer, Ok("ok".to_owned()));
     let head = seen.await.expect("the request head");
-    assert!(head.starts_with("POST /v1/chat/completions "), "the pinned path: {head}");
-    assert!(head.to_ascii_lowercase().contains("authorization: bearer key"), "the key: {head}");
+    assert!(
+        head.starts_with("POST /v1/chat/completions "),
+        "the pinned path: {head}"
+    );
+    assert!(
+        head.to_ascii_lowercase()
+            .contains("authorization: bearer key"),
+        "the key: {head}"
+    );
 }
 
 #[tokio::test]
@@ -158,8 +205,16 @@ async fn a_redirect_ends_the_turn_and_is_never_followed() {
         "gpt-test",
         QuotaSettings::default(),
     );
-    let answer = planner.complete(&planner_turn(), &CancellationToken::new()).await;
-    assert!(answer.is_err(), "a redirect must end the turn, not be followed");
+    let answer = planner
+        .complete(&planner_turn(), &CancellationToken::new())
+        .await;
+    assert!(
+        answer.is_err(),
+        "a redirect must end the turn, not be followed"
+    );
     let contacted = tokio::time::timeout(Duration::from_millis(300), target_seen).await;
-    assert!(!matches!(contacted, Ok(Ok(_))), "the redirect target was never contacted");
+    assert!(
+        !matches!(contacted, Ok(Ok(_))),
+        "the redirect target was never contacted"
+    );
 }

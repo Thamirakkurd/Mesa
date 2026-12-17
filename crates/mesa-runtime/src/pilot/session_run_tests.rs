@@ -1093,7 +1093,13 @@ async fn a_spoken_correction_in_review_plans_again_with_the_new_task() {
         Scripted::Reply(r#"{"steps":[{"tap":"Library"}]}"#),
         Scripted::Reply(r#"{"steps":[{"tap":"Downloads"}]}"#),
     ]);
-    let mut h = start(device.clone(), planner.clone(), local_route(), "", "Open Library");
+    let mut h = start(
+        device.clone(),
+        planner.clone(),
+        local_route(),
+        "",
+        "Open Library",
+    );
     h.view(PilotSessionPhase::WaitingForApp).await;
     h.send(SessionCommand::Use);
     h.view(PilotSessionPhase::Review).await;

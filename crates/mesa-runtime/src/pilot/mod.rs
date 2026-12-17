@@ -22,9 +22,9 @@ pub mod rish;
 pub mod selftest;
 pub mod session_planner;
 pub mod session_prompt;
-pub mod session_run;
 #[cfg(test)]
 mod session_route_tests;
+pub mod session_run;
 pub mod session_view;
 pub mod stage_server;
 pub mod status;

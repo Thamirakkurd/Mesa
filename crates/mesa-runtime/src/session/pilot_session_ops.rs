@@ -966,7 +966,7 @@ mod tests {
 /// The samples of one microphone chunk, or `None` when the bytes are not whole
 /// 16-bit samples or the chunk is larger than the capture ever sends.
 fn pcm_samples(pcm: &[u8]) -> Option<Vec<i16>> {
-    if pcm.len() > MAX_AUDIO_BYTES || pcm.len() % 2 != 0 {
+    if pcm.len() > MAX_AUDIO_BYTES || !pcm.len().is_multiple_of(2) {
         return None;
     }
     Some(
@@ -1014,8 +1014,14 @@ mod hands_free_tests {
     #[test]
     fn hands_free_verbs_map_to_the_worker_and_end_the_run_with_a_reason() {
         assert_eq!(session_command("locked"), Some(SessionCommand::Locked));
-        assert_eq!(session_command("mic_failed"), Some(SessionCommand::MicFailed));
-        assert_eq!(session_command("mic_denied"), Some(SessionCommand::MicFailed));
+        assert_eq!(
+            session_command("mic_failed"),
+            Some(SessionCommand::MicFailed)
+        );
+        assert_eq!(
+            session_command("mic_denied"),
+            Some(SessionCommand::MicFailed)
+        );
         assert!(press_reason("session_locked").is_some_and(|text| text.contains("locked")));
         assert_eq!(press_reason("stop"), None);
         let split = split_session_action("session_locked:run-1");
