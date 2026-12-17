@@ -1,9 +1,16 @@
 package com.thamir.mesa
 
+import android.content.BroadcastReceiver
+import android.content.ComponentCallbacks
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.PixelFormat
+import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.LayerDrawable
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
@@ -14,6 +21,7 @@ import android.view.View
 import android.view.WindowManager
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.core.content.ContextCompat
 
 /**
  * Optional floating pilot pill (`TYPE_APPLICATION_OVERLAY`).
@@ -199,7 +207,7 @@ object PilotOverlay {
             y = (44 * density).toInt()
         }
         params = layout
-        enableDrag(root, manager, layout)
+        enableDrag(root, manager, layout) { attached }
         return root
     }
 
@@ -217,12 +225,14 @@ object PilotOverlay {
             )
             setOnClickListener {
                 try {
-                    val nativeAction = if (action == MesaService.ACTION_PILOT_STOP) {
-                        "stop"
-                    } else {
-                        "back_to_mesa"
+                    // Each action is named explicitly: Stop and Back never share
+                    // a fall-through.
+                    when (action) {
+                        MesaService.ACTION_PILOT_STOP -> MesaNative.nativePilotAction("stop")
+                        MesaService.ACTION_PILOT_BACK ->
+                            MesaNative.nativePilotAction("back_to_mesa")
+                        else -> Log.w(TAG, "unknown pilot pill action")
                     }
-                    MesaNative.nativePilotAction(nativeAction)
                 } catch (err: Exception) {
                     Log.w(TAG, "pilot pill action failed: ${err.javaClass.simpleName}")
                 }
@@ -235,6 +245,7 @@ object PilotOverlay {
         root: LinearLayout,
         manager: WindowManager,
         layout: WindowManager.LayoutParams,
+        isAttached: () -> Boolean,
     ) {
         var startX = 0f
         var startY = 0f
@@ -261,7 +272,7 @@ object PilotOverlay {
                         layout.x = startX.toInt() + dx.toInt()
                         layout.y = startY.toInt() + dy.toInt()
                         try {
-                            if (attached) manager.updateViewLayout(root, layout)
+                            if (isAttached()) manager.updateViewLayout(root, layout)
                         } catch (err: Exception) {
                             Log.w(TAG, "pilot pill drag failed: ${err.javaClass.simpleName}")
                         }
@@ -278,6 +289,317 @@ object PilotOverlay {
             }
         }
     }
+
+    // ---- Pilot Live (Preview) ---------------------------------------------
+    //
+    // A second pill (Point here / Stop) and one outline. Rust owns the run:
+    // every request names its run id, and a request for any other run is
+    // refused here. This shim only draws, forwards presses and reports what
+    // it drew, and it never reads the screen.
+
+    /** The run that owns the live pill and outline; empty when none is up. */
+    @Volatile
+    private var liveRunId: String = ""
+
+    private var livePill: LinearLayout? = null
+    private var liveLabel: TextView? = null
+    private var liveParams: WindowManager.LayoutParams? = null
+    private var liveAttached: Boolean = false
+    private var outlineView: View? = null
+    private var outlineParams: WindowManager.LayoutParams? = null
+    private var outlineAttached: Boolean = false
+    private var liveOrientation: Int = Configuration.ORIENTATION_UNDEFINED
+    private var liveWatching: Boolean = false
+
+    /** Payload is `runId` newline `message`. */
+    fun showLive(context: Context, payload: String) {
+        val runId = payload.substringBefore('\n')
+        val message = payload.substringAfter('\n', "")
+        if (!isRunId(runId)) return
+        val app = context.applicationContext
+        postToMain { showLiveOnMain(app, runId, message) }
+    }
+
+    /** Hide the live pill and outline, but only for `runId`. */
+    fun hideLive(context: Context, runId: String) {
+        val app = context.applicationContext
+        postToMain { hideLiveOnMain(app, runId) }
+    }
+
+    /** Hide whichever run is up, on teardown. */
+    fun hideAllLive(context: Context) {
+        val app = context.applicationContext
+        postToMain {
+            if (liveRunId.isNotEmpty()) hideLiveOnMain(app, liveRunId)
+        }
+    }
+
+    /** Payload is `runId` newline `left top right bottom` in device pixels. */
+    fun drawLiveOutline(context: Context, payload: String) {
+        val runId = payload.substringBefore('\n')
+        val rect = payload.substringAfter('\n', "").split(' ').mapNotNull { it.toIntOrNull() }
+        if (!isRunId(runId) || rect.size != 4) return
+        val app = context.applicationContext
+        postToMain { drawOutlineOnMain(app, runId, rect) }
+    }
+
+    private fun showLiveOnMain(context: Context, runId: String, message: String) {
+        try {
+            if (!Settings.canDrawOverlays(context)) {
+                sendLive("live_failed:$runId")
+                return
+            }
+            val manager = windowManager
+                ?: (context.getSystemService(Context.WINDOW_SERVICE) as WindowManager)
+                    .also { windowManager = it }
+            if (liveRunId.isNotEmpty() && liveRunId != runId) {
+                // A newer run replaces the older pill; nothing of the old run stays.
+                hideLiveOnMain(context, liveRunId)
+            }
+            liveRunId = runId
+            val pill = livePill ?: buildLivePill(context, manager).also { livePill = it }
+            liveLabel?.text = message
+            val layout = liveParams ?: return
+            if (liveAttached) {
+                manager.updateViewLayout(pill, layout)
+            } else {
+                manager.addView(pill, layout)
+                liveAttached = true
+            }
+            pill.visibility = View.VISIBLE
+            watchLive(context)
+            // Rust waits for this acknowledgement before it accepts Point here.
+            sendLive("live_shown:$runId")
+        } catch (err: Exception) {
+            Log.w(TAG, "cannot show live pill: ${err.javaClass.simpleName}")
+            liveRunId = ""
+            sendLive("live_failed:$runId")
+        }
+    }
+
+    private fun hideLiveOnMain(context: Context, runId: String) {
+        if (runId != liveRunId) return
+        liveRunId = ""
+        try {
+            val manager = windowManager
+                ?: (context.getSystemService(Context.WINDOW_SERVICE) as WindowManager)
+                    .also { windowManager = it }
+            livePill?.let { pill ->
+                // Synchronous: GONE first, and no animation may bring it back.
+                pill.animate().cancel()
+                pill.visibility = View.GONE
+                if (liveAttached) removeFrom(manager, pill)
+            }
+            if (outlineAttached) outlineView?.let { removeFrom(manager, it) }
+        } catch (err: Exception) {
+            Log.w(TAG, "cannot hide live pill: ${err.javaClass.simpleName}")
+        }
+        liveAttached = false
+        outlineAttached = false
+        unwatchLive(context)
+    }
+
+    private fun drawOutlineOnMain(context: Context, runId: String, rect: List<Int>) {
+        // Render-time check: only the run that owns the pill may paint.
+        if (runId != liveRunId) return
+        val (left, top, right, bottom) = rect
+        if (right <= left || bottom <= top) {
+            sendLive("live_draw_failed:$runId")
+            return
+        }
+        try {
+            val manager = windowManager
+                ?: (context.getSystemService(Context.WINDOW_SERVICE) as WindowManager)
+                    .also { windowManager = it }
+            val density = context.resources.displayMetrics.density
+            val view = outlineView ?: View(context).also { outlineView = it }
+            view.background = outlineRing(density)
+            val layout = outlineParams ?: outlineLayout().also { outlineParams = it }
+            layout.width = right - left
+            layout.height = bottom - top
+            layout.gravity = Gravity.TOP or Gravity.START
+            layout.x = left
+            layout.y = top
+            if (outlineAttached) {
+                manager.updateViewLayout(view, layout)
+            } else {
+                manager.addView(view, layout)
+                outlineAttached = true
+            }
+            sendLive("live_drawn:$runId")
+        } catch (err: Exception) {
+            Log.w(TAG, "cannot draw outline: ${err.javaClass.simpleName}")
+            sendLive("live_draw_failed:$runId")
+        }
+    }
+
+    /** Non-focusable, non-touchable, absolute screen coordinates, opacity <= 0.8. */
+    private fun outlineLayout(): WindowManager.LayoutParams =
+        WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            PixelFormat.TRANSLUCENT,
+        ).apply { alpha = 0.8f }
+
+    /** A yellow ring with a dark inner edge, readable on light and dark content. */
+    private fun outlineRing(density: Float): Drawable {
+        val outer = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = 8 * density
+            setColor(Color.TRANSPARENT)
+            setStroke((4 * density).toInt(), Color.rgb(255, 214, 10))
+        }
+        val inner = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = 6 * density
+            setColor(Color.TRANSPARENT)
+            setStroke((1 * density).toInt().coerceAtLeast(1), Color.BLACK)
+        }
+        return LayerDrawable(arrayOf<Drawable>(outer, inner))
+    }
+
+    private fun buildLivePill(context: Context, manager: WindowManager): LinearLayout {
+        val density = context.resources.displayMetrics.density
+        val padX = (10 * density).toInt()
+        val padY = (6 * density).toInt()
+        val root = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(padX, padY, padX, padY)
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = 40 * density
+                setColor(Color.argb(230, 22, 24, 28))
+                setStroke((1 * density).toInt(), Color.argb(120, 255, 255, 255))
+            }
+        }
+        val text = TextView(context).apply {
+            textSize = 13f
+            setTextColor(Color.WHITE)
+            maxLines = 2
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        }
+        liveLabel = text
+        root.addView(text)
+        root.addView(liveButton(context, "Point here") { pressLivePoint() })
+        root.addView(liveButton(context, "Stop") { sendLive("stop") })
+        val layout = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            y = (44 * density).toInt()
+        }
+        liveParams = layout
+        enableDrag(root, manager, layout) { liveAttached }
+        return root
+    }
+
+    private fun liveButton(context: Context, title: String, onTap: () -> Unit): TextView {
+        val density = context.resources.displayMetrics.density
+        return TextView(context).apply {
+            text = title
+            textSize = 13f
+            setTextColor(Color.WHITE)
+            setPadding(
+                (10 * density).toInt(),
+                (4 * density).toInt(),
+                (10 * density).toInt(),
+                (4 * density).toInt(),
+            )
+            setOnClickListener {
+                try {
+                    onTap()
+                } catch (err: Exception) {
+                    Log.w(TAG, "pilot live button failed: ${err.javaClass.simpleName}")
+                }
+            }
+        }
+    }
+
+    /** Point here carries the run it was pressed for; Rust rejects a stale one. */
+    private fun pressLivePoint() {
+        val runId = liveRunId
+        if (runId.isNotEmpty()) sendLive("live_point:$runId")
+    }
+
+    private val liveScreenOff = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action == Intent.ACTION_SCREEN_OFF) cancelLive()
+        }
+    }
+
+    private val liveConfig = object : ComponentCallbacks {
+        override fun onConfigurationChanged(newConfig: Configuration) {
+            if (liveRunId.isNotEmpty() && newConfig.orientation != liveOrientation) {
+                cancelLive()
+            }
+        }
+
+        override fun onLowMemory() {}
+    }
+
+    /** Lock and rotation end the run: Rust is told, and the marker goes with it. */
+    private fun watchLive(context: Context) {
+        if (liveWatching) return
+        liveWatching = true
+        liveOrientation = context.resources.configuration.orientation
+        ContextCompat.registerReceiver(
+            context,
+            liveScreenOff,
+            IntentFilter(Intent.ACTION_SCREEN_OFF),
+            ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
+        context.registerComponentCallbacks(liveConfig)
+    }
+
+    private fun unwatchLive(context: Context) {
+        if (!liveWatching) return
+        liveWatching = false
+        try {
+            context.unregisterReceiver(liveScreenOff)
+        } catch (_: IllegalArgumentException) {
+            // Already unregistered.
+        }
+        try {
+            context.unregisterComponentCallbacks(liveConfig)
+        } catch (_: IllegalArgumentException) {
+            // Already unregistered.
+        }
+    }
+
+    private fun cancelLive() {
+        val runId = liveRunId
+        if (runId.isNotEmpty()) sendLive("live_cancel:$runId")
+    }
+
+    private fun removeFrom(manager: WindowManager, view: View) {
+        try {
+            manager.removeViewImmediate(view)
+        } catch (err: Exception) {
+            Log.w(TAG, "cannot remove live view: ${err.javaClass.simpleName}")
+        }
+    }
+
+    /** Callbacks to Rust carry names and run ids only, never labels or screen text. */
+    private fun sendLive(action: String) {
+        try {
+            MesaNative.nativePilotAction(action)
+        } catch (err: Exception) {
+            Log.w(TAG, "pilot live callback failed: ${err.javaClass.simpleName}")
+        }
+    }
+
+    private fun isRunId(id: String): Boolean =
+        id.length in 16..64 && id.all { it in '0'..'9' || it in 'a'..'f' }
 
     private const val TAG = "MesaPilot"
 }

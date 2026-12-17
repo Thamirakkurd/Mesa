@@ -192,6 +192,17 @@ class MainActivity : ComponentActivity() {
                     SpeechShim.startRecording(this, payload) { kind, text -> speechEvent(kind, text) }
                 }
                 "stop_record_audio" -> runOnUiThread { SpeechShim.stopRecording() }
+                // Pilot Live's one-shot microphone: the same recognizer, reported on its
+                // own capture id so Rust drops anything from an earlier capture.
+                "pilot_live_voice_start" -> {
+                    val capture = payload
+                    runOnUiThread {
+                        SpeechShim.startSpeech(this, "") { kind, text ->
+                            speechEvent("pilot_live:$capture:$kind", text)
+                        }
+                    }
+                }
+                "pilot_live_voice_stop" -> runOnUiThread { SpeechShim.stopSpeech() }
                 else -> Log.i(TAG, "unhandled host request: $kind")
             }
         }

@@ -28,6 +28,7 @@ pub(crate) mod models_ops;
 mod notify_ops;
 mod orchestrator;
 mod permission_ops;
+mod pilot_live_ops;
 mod pilot_ops;
 mod project_ops;
 mod queue_ops;
@@ -239,6 +240,8 @@ pub struct Session {
     preview_console: Vec<String>,
     /// Voice-to-prompt capture state (see [`VoiceState`]).
     voice: VoiceState,
+    /// Settings → Pilot Live preview state (see [`pilot_live_ops`]).
+    pilot_live: pilot_live_ops::PilotLiveState,
     /// Local GGUF selections (model file, ctx, threads), persisted under
     /// the `local_llm_settings` meta key; the provider row itself is
     /// synthesized in snapshots from the scanned guest models.
@@ -478,6 +481,12 @@ pub(crate) enum AuxEvent {
     PilotReturned {
         hold: u64,
         result: Result<String, String>,
+    },
+    /// The one result of a Pilot Live run (exactly one per run, even on a
+    /// panic). Stale runs are dropped by the session.
+    PilotLiveFinished {
+        run_id: String,
+        outcome: mesa_proto::PilotLiveOutcome,
     },
     ModelsRefreshed {
         provider_id: String,
@@ -815,6 +824,7 @@ impl Session {
             quota_settings: QuotaSettings::default(),
             preview_console: Vec::new(),
             voice: VoiceState::default(),
+            pilot_live: pilot_live_ops::PilotLiveState::default(),
             local_llm_settings: crate::local_llm::LocalLlmSettings::default(),
             local_llm_stopping: false,
             http: None,
@@ -984,6 +994,7 @@ impl Session {
     async fn teardown(&mut self) {
         self.tearing_down = true;
         self.cancel_pilot_returns();
+        self.cancel_pilot_live();
         self.finalize_all_generations_cancelled().await;
         self.end_pilot_returns();
         self.voice.reset();

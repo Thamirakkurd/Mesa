@@ -18,6 +18,7 @@ use crate::conversation::{
     UiDraftEngine, UiDraftInfo, UiDraftRevision, UiDraftStage, UiDraftViewport, UiFramework,
     UpdateStatus, UsageSummary,
 };
+use crate::pilot_live::PilotLiveView;
 
 /// A frame sent from the WASM/WebView client to the daemon.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -641,6 +642,26 @@ pub enum ClientBody {
     DiscardUiDraft {
         project_id: String,
     },
+    /// Settings → Pilot Live: the raw target field changed. Rust interprets
+    /// it into the editable label and echoes [`DaemonBody::PilotLive`].
+    /// Appended last so the postcard indexes of older variants hold.
+    PilotLiveEditTarget {
+        target: String,
+    },
+    /// Settings → Pilot Live: the user edited the interpreted label.
+    PilotLiveEditLabel {
+        label: String,
+    },
+    /// Start one Pilot Live preview with the current label. Refused unless
+    /// Shizuku is connected and the floating pill is enabled.
+    PilotLiveStart,
+    /// Stop the current Pilot Live preview (Settings button).
+    PilotLiveStop,
+    /// Start (`true`) or stop (`false`) the one-shot microphone that fills
+    /// the Pilot Live target. Never a chat draft.
+    PilotLiveVoice {
+        listen: bool,
+    },
 }
 
 /// Host-side actions that require the Kotlin shell rather than the daemon.
@@ -827,6 +848,9 @@ pub enum DaemonBody {
     /// right after an `AppSnapshot` so a reattached WebView keeps the
     /// runtime's monotonic timing. Never sent per second.
     LiveStatus(LiveStatus),
+    /// Full Pilot Live state (target, label, phase, status line). Sent after
+    /// every change; append-only like the rest of this enum.
+    PilotLive(PilotLiveView),
 }
 
 /// A targeted delta to the UI's `AppModel`, replacing a full `AppSnapshot`

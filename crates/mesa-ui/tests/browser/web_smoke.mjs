@@ -280,6 +280,24 @@ async function main() {
     );
     log('ok   composer returned');
 
+    // Pilot Live Try demo: local and offline by construction (no permission,
+    // microphone, shell, model or connection). Reached through Menu > Settings
+    // > Phone control, then one press of "Find in demo" must outline the
+    // synthetic Search button.
+    await run('pilot-live-demo', async () => {
+      await page.getByText('Menu', { exact: true }).last().click({ timeout: STEP_TIMEOUT_MS });
+      await page.getByText('Settings', { exact: true }).first().click({ timeout: STEP_TIMEOUT_MS });
+      await page.getByText('Phone control', { exact: true }).first().click({ timeout: STEP_TIMEOUT_MS });
+      await page.getByRole('button', { name: 'Find in demo' }).click({ timeout: STEP_TIMEOUT_MS });
+      await waitFor('pilot-live-demo', STEP_TIMEOUT_MS, () =>
+        visible(page.getByText('Found one', { exact: false })),
+      );
+      await waitFor('pilot-live-outline', STEP_TIMEOUT_MS, () =>
+        visible(page.locator('.pilot-demo-outline')),
+      );
+    });
+    log('ok   Pilot Live Try demo outlined the synthetic control offline');
+
     throwIfFatal();
     log('web smoke passed');
   } finally {

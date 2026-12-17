@@ -77,6 +77,11 @@ impl Session {
     /// Handle a notification/overlay action forwarded by the host shim
     /// (`stop` / `back_to_mesa` via JNI `nativePilotAction`).
     pub(super) async fn on_pilot_action(&mut self, action: String) {
+        // Pilot Live acknowledgements and presses carry their run id.
+        if action.starts_with("live_") {
+            self.on_pilot_live_action(&action).await;
+            return;
+        }
         match action.as_str() {
             "stop" => {
                 // Same policy as the foreground button (see `apply_user_stop`).

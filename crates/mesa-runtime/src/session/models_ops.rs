@@ -269,6 +269,9 @@ impl Session {
             AuxEvent::PilotReturned { hold, result } => {
                 self.on_pilot_returned(hold, result).await;
             }
+            AuxEvent::PilotLiveFinished { run_id, outcome } => {
+                self.on_pilot_live_finished(run_id, outcome).await;
+            }
             event @ (AuxEvent::UiDraftWatch { .. }
             | AuxEvent::UiDraftProgress { .. }
             | AuxEvent::UiDraftDioxusReady { .. }

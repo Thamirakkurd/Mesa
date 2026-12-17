@@ -361,6 +361,9 @@ pub struct AppModel {
     pub pilot_selftest: Option<PilotSelfTestReport>,
     /// Whether a background pilot self-test is currently running.
     pub pilot_selftest_running: bool,
+    /// Settings → Phone control → Pilot Live preview state, pushed by the
+    /// daemon. Separate from every chat draft.
+    pub pilot_live: mesa_proto::PilotLiveView,
     /// Live Full Device Self-Test step rows (Diagnostics timeline), in
     /// first-report order; upserted by step name as verdicts land.
     pub device_selftest_steps: Vec<DeviceSelfTestStep>,

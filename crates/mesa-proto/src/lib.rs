@@ -27,6 +27,7 @@ mod conversation;
 mod copy;
 mod effort;
 mod frames;
+mod pilot_live;
 mod review;
 
 pub use codec::*;
@@ -34,4 +35,5 @@ pub use conversation::*;
 pub use copy::*;
 pub use effort::*;
 pub use frames::*;
+pub use pilot_live::*;
 pub use review::*;

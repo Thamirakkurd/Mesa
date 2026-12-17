@@ -6867,3 +6867,82 @@ button:not(.kit-row):not(.tab):active {
   font-size: 12px;
   color: var(--muted, #9a9a9a);
 }
+
+/* Pilot Live (Preview), Settings -> Phone control. Drafts stay local to the
+   panel; the outline is a two-ring high-contrast mark around one control. */
+.pilot-live,
+.pilot-demo {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 12px;
+}
+.pilot-live-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.pilot-live-input {
+  width: 100%;
+  box-sizing: border-box;
+  min-height: 44px;
+  padding: 8px 12px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+}
+.pilot-live-status.ok { color: var(--success); }
+.pilot-live-status.warn { color: var(--clay); }
+.pilot-live-status.fail { color: var(--danger); }
+.pilot-live-status.working { color: var(--info); }
+.pilot-demo-screen {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 14px;
+  border-radius: var(--r-card);
+  background: var(--surface);
+  border: 1px solid var(--line);
+}
+.pilot-demo-slot {
+  position: relative;
+  display: inline-flex;
+}
+.pilot-demo-control {
+  min-height: 44px;
+  min-width: 96px;
+  padding: 0 14px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--line);
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+}
+.pilot-demo-control:disabled {
+  opacity: 0.45;
+}
+.pilot-demo-outline {
+  position: absolute;
+  inset: -6px;
+  border-radius: calc(var(--r-sm) + 4px);
+  pointer-events: none;
+  box-shadow: 0 0 0 3px #FFD60A, 0 0 0 5px #12180F;
+  animation: pilot-demo-outline 2s var(--ease) forwards;
+}
+@keyframes pilot-demo-outline {
+  0% { opacity: 0; transform: scale(1.08); }
+  20% { opacity: 1; transform: scale(1); }
+  80% { opacity: 1; }
+  100% { opacity: 0.35; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .pilot-demo-outline {
+    animation: none;
+    opacity: 1;
+  }
+}

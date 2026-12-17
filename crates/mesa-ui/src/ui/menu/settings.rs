@@ -6,7 +6,10 @@
 
 use dioxus::prelude::*;
 use gloo_timers::future::TimeoutFuture;
-use mesa_proto::{AppearanceMode, ClientBody, ProviderInfo, QuotaSettings};
+use mesa_proto::{
+    describe_live_outcome, interpret_live_target, match_live_label, AppearanceMode, ClientBody,
+    LiveCandidate, LiveMatch, PilotLiveOutcome, PilotLiveTone, ProviderInfo, QuotaSettings,
+};
 
 use crate::bridge;
 use crate::model::AppModel;
@@ -523,6 +526,221 @@ fn ShizukuPanel(app: Signal<AppModel>) -> Element {
                 "Floating pill shows the live pilot step over other apps. \
                  Android may ask for the draw-over permission; the pill hides \
                  itself during screenshots and burst captures."
+            }
+            PilotLivePanel { app }
+        }
+    }
+}
+
+/// Pilot Live (Preview): find one control on screen. Nothing is tapped.
+///
+/// The target and the interpreted label are this panel's own drafts, never
+/// a chat draft. Rust owns the run, the pill and the single screen read; this
+/// panel edits drafts, starts or stops a run, and shows its status line.
+#[component]
+fn PilotLivePanel(app: Signal<AppModel>) -> Element {
+    let view = app.read().pilot_live.clone();
+    let mut target = use_signal(String::new);
+    let mut label = use_signal(String::new);
+    let mut seen_revision = use_signal(|| 0_u64);
+    // Speech fills the target from Rust. Adopt each new runtime revision once,
+    // so text typed since is never overwritten.
+    use_effect(move || {
+        let live = app.read().pilot_live.clone();
+        if live.target_revision != *seen_revision.peek() {
+            seen_revision.set(live.target_revision);
+            target.set(live.target);
+            label.set(live.label);
+        }
+    });
+    let target_text = target.read().clone();
+    let label_text = label.read().clone();
+    let label_error = match interpret_live_target(&label_text) {
+        Ok(_) => "",
+        Err(err) => err.message(),
+    };
+    let listening = view.listening;
+    let running = !view.run_id.is_empty();
+    let tone_class = live_tone_class(view.tone);
+    let message = view.message.clone();
+    rsx! {
+        div { class: "pilot-live",
+            p { class: "menu-note", "Find a control on screen. Nothing will be tapped." }
+            label { class: "pilot-live-field",
+                span { "Control to find" }
+                input {
+                    class: "pilot-live-input",
+                    r#type: "text",
+                    value: "{target_text}",
+                    placeholder: "Search, Find Search or Tap Search",
+                    oninput: move |event| {
+                        let text = event.value();
+                        label.set(interpret_live_target(&text).ok().unwrap_or_default());
+                        target.set(text.clone());
+                        bridge::send_body(ClientBody::PilotLiveEditTarget { target: text });
+                    },
+                }
+            }
+            label { class: "pilot-live-field",
+                span { "Looking for (edit if the reading is wrong)" }
+                input {
+                    class: "pilot-live-input",
+                    r#type: "text",
+                    value: "{label_text}",
+                    oninput: move |event| {
+                        let text = event.value();
+                        label.set(text.clone());
+                        bridge::send_body(ClientBody::PilotLiveEditLabel { label: text });
+                    },
+                }
+            }
+            if !label_error.is_empty() {
+                p { class: "menu-note pilot-live-status warn", "{label_error}" }
+            }
+            div { class: "row",
+                button {
+                    class: if listening { "btn primary" } else { "btn ghost" },
+                    r#type: "button",
+                    onclick: move |_| bridge::send_body(ClientBody::PilotLiveVoice {
+                        listen: !listening,
+                    }),
+                    { if listening { "Stop listening" } else { "Speak the target" } }
+                }
+                if running {
+                    button {
+                        class: "btn danger",
+                        r#type: "button",
+                        onclick: move |_| bridge::send_body(ClientBody::PilotLiveStop),
+                        "Stop preview"
+                    }
+                } else {
+                    button {
+                        class: "btn primary",
+                        r#type: "button",
+                        onclick: move |_| bridge::send_body(ClientBody::PilotLiveStart),
+                        "Start preview"
+                    }
+                }
+            }
+            if !message.is_empty() {
+                p { class: "{tone_class}", role: "status", "{message}" }
+            }
+            PilotLiveDemo {}
+        }
+    }
+}
+
+/// Status-line class for a runtime tone.
+fn live_tone_class(tone: PilotLiveTone) -> &'static str {
+    match tone {
+        PilotLiveTone::Success => "menu-note pilot-live-status ok",
+        PilotLiveTone::Warning => "menu-note pilot-live-status warn",
+        PilotLiveTone::Failure => "menu-note pilot-live-status fail",
+        PilotLiveTone::Working => "menu-note pilot-live-status working",
+        PilotLiveTone::Neutral => "menu-note pilot-live-status",
+    }
+}
+
+/// Synthetic controls for the Try demo: name and whether it is enabled.
+const DEMO_CONTROLS: [(&str, bool); 3] = [("Search", true), ("Settings", true), ("Send", false)];
+
+/// Outcome of one Try demo search, already worded for the panel.
+#[derive(Clone, PartialEq)]
+struct DemoResult {
+    control: Option<usize>,
+    tone: PilotLiveTone,
+    text: String,
+}
+
+/// Run the shared matcher over the synthetic controls. Nothing leaves the
+/// device: no permission, microphone, shell, model or connection is used.
+fn demo_outcome(raw: &str) -> DemoResult {
+    let label = match interpret_live_target(raw) {
+        Ok(label) => label,
+        Err(err) => {
+            return DemoResult {
+                control: None,
+                tone: PilotLiveTone::Warning,
+                text: err.message().to_owned(),
+            };
+        }
+    };
+    let candidates: Vec<LiveCandidate> = DEMO_CONTROLS
+        .iter()
+        .enumerate()
+        .map(|(control, (name, enabled))| LiveCandidate {
+            control,
+            label: (*name).to_owned(),
+            enabled: *enabled,
+        })
+        .collect();
+    let (control, outcome) = match match_live_label(&label, &candidates) {
+        LiveMatch::One(control) => (Some(control), PilotLiveOutcome::Found),
+        LiveMatch::Several(count) => (None, PilotLiveOutcome::Several(count)),
+        LiveMatch::Disabled => (None, PilotLiveOutcome::Disabled),
+        LiveMatch::None => (None, PilotLiveOutcome::NoMatch),
+    };
+    let (tone, text) = describe_live_outcome(outcome, &label);
+    DemoResult {
+        control,
+        tone,
+        text,
+    }
+}
+
+/// Try demo: a synthetic screen with a Search button and a short animated
+/// outline. Offline and local by construction.
+#[component]
+fn PilotLiveDemo() -> Element {
+    let mut target = use_signal(|| "Search".to_owned());
+    let mut result = use_signal(|| None::<DemoResult>);
+    let target_text = target.read().clone();
+    let snapshot = result.read().clone();
+    let (outlined, result_text, tone_class) = match snapshot.as_ref() {
+        Some(found) => (
+            found.control,
+            found.text.clone(),
+            live_tone_class(found.tone),
+        ),
+        None => (None, String::new(), live_tone_class(PilotLiveTone::Neutral)),
+    };
+    rsx! {
+        div { class: "pilot-demo",
+            p { class: "menu-note", "Try the demo: a synthetic screen on this phone. Nothing leaves the device." }
+            div { class: "pilot-demo-screen",
+                for (index, (name, enabled)) in DEMO_CONTROLS.into_iter().enumerate() {
+                    div { class: "pilot-demo-slot", key: "{index}",
+                        button {
+                            class: "pilot-demo-control",
+                            r#type: "button",
+                            disabled: !enabled,
+                            "{name}"
+                        }
+                        if outlined == Some(index) {
+                            span { class: "pilot-demo-outline", "aria-hidden": "true" }
+                        }
+                    }
+                }
+            }
+            div { class: "row",
+                input {
+                    class: "pilot-live-input",
+                    r#type: "text",
+                    value: "{target_text}",
+                    oninput: move |event| target.set(event.value()),
+                }
+                button {
+                    class: "btn ghost",
+                    r#type: "button",
+                    onclick: move |_| {
+                        let found = demo_outcome(&target.read());
+                        result.set(Some(found));
+                    },
+                    "Find in demo"
+                }
+            }
+            if !result_text.is_empty() {
+                p { class: "{tone_class}", role: "status", "{result_text}" }
             }
         }
     }

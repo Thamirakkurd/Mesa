@@ -173,6 +173,7 @@ class MesaService : Service() {
 
     override fun onDestroy() {
         PilotOverlay.hide(this)
+        PilotOverlay.hideAllLive(this)
         if (::pilotNotifier.isInitialized) pilotNotifier.clear()
         keeper.release()
         liveRunActive = false
@@ -217,6 +218,10 @@ class MesaService : Service() {
             "pilot_overlay_hide" -> PilotOverlay.suppressForCapture(this)
             "pilot_overlay_show" -> PilotOverlay.resumeAfterCapture(this)
             "pilot_overlay" -> onPilotOverlayToggle(payload)
+            // Pilot Live (Preview): Rust owns the run; these only draw and report.
+            "pilot_live_show" -> PilotOverlay.showLive(this, payload)
+            "pilot_live_hide" -> PilotOverlay.hideLive(this, payload)
+            "pilot_live_outline" -> PilotOverlay.drawLiveOutline(this, payload)
             // Full Device Self-Test Keystore probe: handled here (like
             // notify) so it survives a destroyed Activity; the crypto runs
             // on a background thread (see runKeystoreSelfTest).

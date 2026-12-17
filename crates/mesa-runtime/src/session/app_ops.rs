@@ -302,6 +302,13 @@ impl Session {
                 self.harness_command(harness, op).await;
             }
             ClientBody::SetAppearance { mode } => self.set_appearance(mode).await,
+            command @ (ClientBody::PilotLiveEditTarget { .. }
+            | ClientBody::PilotLiveEditLabel { .. }
+            | ClientBody::PilotLiveStart
+            | ClientBody::PilotLiveStop
+            | ClientBody::PilotLiveVoice { .. }) => {
+                self.on_pilot_live_command(command).await;
+            }
             command @ (ClientBody::CheckShizuku
             | ClientBody::StopPilot
             | ClientBody::TestBackgroundPilot

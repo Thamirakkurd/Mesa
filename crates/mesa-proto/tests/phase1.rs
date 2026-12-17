@@ -1017,6 +1017,26 @@ fn pilot_status_and_dev_flavor_survive_the_wire() {
 
     roundtrip_client(ClientBody::CheckShizuku);
     roundtrip_client(ClientBody::StopPilot);
+    roundtrip_client(ClientBody::PilotLiveEditTarget {
+        target: "Find Search".to_owned(),
+    });
+    roundtrip_client(ClientBody::PilotLiveEditLabel {
+        label: "Search".to_owned(),
+    });
+    roundtrip_client(ClientBody::PilotLiveStart);
+    roundtrip_client(ClientBody::PilotLiveStop);
+    roundtrip_client(ClientBody::PilotLiveVoice { listen: true });
+    roundtrip_daemon(DaemonBody::PilotLive(mesa_proto::PilotLiveView {
+        target: "Search".to_owned(),
+        target_revision: 2,
+        label: "Search".to_owned(),
+        label_error: String::new(),
+        phase: mesa_proto::PilotLivePhase::Waiting,
+        run_id: "0123456789abcdef".to_owned(),
+        listening: false,
+        message: "Switch apps, then press Point here".to_owned(),
+        tone: mesa_proto::PilotLiveTone::Working,
+    }));
     roundtrip_daemon(DaemonBody::PilotStatus(PilotStatus {
         shizuku: connected.clone(),
         active: true,

@@ -173,6 +173,12 @@ impl Session {
     /// Partials only flow while listening; finals/errors always land and
     /// end the listening state.
     pub(super) async fn on_speech_event(&mut self, kind: String, text: String) {
+        // Pilot Live's one-shot microphone reports on its own capture id and
+        // never touches the composer.
+        if let Some(rest) = kind.strip_prefix("pilot_live:") {
+            self.on_pilot_live_speech(rest, text).await;
+            return;
+        }
         // The host's string-event channel also carries the newest-media
         // list for the long-press photo pop-up.
         if kind == "recent_media" {

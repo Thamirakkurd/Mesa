@@ -14,6 +14,7 @@ pub mod burst;
 pub mod ci_tools;
 pub mod framing;
 pub mod input;
+pub mod live;
 pub mod mcp;
 pub mod paths;
 pub mod persistent;
@@ -1462,6 +1463,8 @@ fn render_return_output(output: &RishOutput) -> String {
     }
 }
 
+#[cfg(test)]
+mod live_tests;
 #[cfg(test)]
 mod stop_tests;
 

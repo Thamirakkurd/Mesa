@@ -515,6 +515,7 @@ fn apply_frame(frame: DaemonFrame, stores: &mut Stores) {
         DaemonBody::HarnessLog(log) => stores.app.write().push_harness_log(log),
         DaemonBody::PilotStatus(status) => stores.app.write().apply_pilot_status(status),
         DaemonBody::PilotSelfTest(report) => stores.app.write().apply_pilot_selftest(report),
+        DaemonBody::PilotLive(view) => stores.app.write().apply_pilot_live(view),
         DaemonBody::DeviceSelfTestStep(step) => {
             stores.app.write().apply_device_selftest_step(step);
         }

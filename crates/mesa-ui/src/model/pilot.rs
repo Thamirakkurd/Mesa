@@ -9,6 +9,11 @@ impl AppModel {
         self.pilot_active = status.active;
     }
 
+    /// Replace the Pilot Live preview state with the daemon's latest view.
+    pub fn apply_pilot_live(&mut self, view: mesa_proto::PilotLiveView) {
+        self.pilot_live = view;
+    }
+
     /// Store one background pilot self-test report and clear the running
     /// flag the Test button set when the run started.
     pub fn apply_pilot_selftest(&mut self, report: PilotSelfTestReport) {
