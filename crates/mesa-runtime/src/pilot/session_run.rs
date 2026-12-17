@@ -385,9 +385,26 @@ impl SessionWorker {
                 return Err(self.failed("The screen is too large to plan from. Nothing was sent."));
             }
         };
-        let reply = match self.planner_work(turn, self.call.token.clone()).await {
-            Ok(reply) => reply,
-            Err(message) => return Err(self.failed_or_stopped(&message)),
+        // Guarded like every other wait: Stop, Pause and the session limits
+        // reach the worker while the planner works, with or without the actor.
+        let until = self.deadline();
+        let work = self.planner_work(turn, self.interrupt.clone());
+        let reply = match guarded(
+            work,
+            &mut self.commands,
+            &mut self.queued,
+            &self.call.token,
+            &self.interrupt,
+            until,
+        )
+        .await
+        {
+            Guard::Done(Ok(reply)) => reply,
+            Guard::Done(Err(message)) => return Err(self.failed_or_stopped(&message)),
+            Guard::Paused => {
+                return Err(self.failed("Planning was interrupted. Nothing was sent."));
+            }
+            Guard::Stopped | Guard::TimedOut(_) => return Err(self.stopped()),
         };
         let review: PilotReview = match parse_pilot_review(&reply) {
             Ok(review) => review,
