@@ -26,9 +26,9 @@
 
 #[cfg(test)]
 mod compaction_tests;
+mod http;
 #[cfg(test)]
 mod replay_pipeline_tests;
-mod http;
 mod workspace_ctx;
 
 pub use http::build_client;

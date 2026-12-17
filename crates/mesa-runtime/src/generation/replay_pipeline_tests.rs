@@ -159,7 +159,10 @@ fn write_reply(
 /// Continue and the live placeholder are appended after a reopen.
 fn persist_conversation(store: &mut SqliteStore, total: usize) {
     handle_conv(store, ConvCmd::CreateSession(stored_session(SESSION)));
-    handle_conv(store, ConvCmd::CreateSession(stored_session(FOREIGN_SESSION)));
+    handle_conv(
+        store,
+        ConvCmd::CreateSession(stored_session(FOREIGN_SESSION)),
+    );
     let foreign = chat("u-foreign", FOREIGN_SESSION, MessageRole::User, FOREIGN, 1);
     handle_conv(store, ConvCmd::InsertMessage(foreign));
     let goal = chat(GOAL_ID, SESSION, MessageRole::User, GOAL, 2);
@@ -189,7 +192,14 @@ fn persist_conversation(store: &mut SqliteStore, total: usize) {
     }
     let mut at = 4 + fillers as u64;
     let reply = format!("{NARRATION}. {FINAL}.");
-    write_reply(store, REPLY_ID, &reply, PRIVATE_THINKING, recent_trace(), at);
+    write_reply(
+        store,
+        REPLY_ID,
+        &reply,
+        PRIVATE_THINKING,
+        recent_trace(),
+        at,
+    );
     at += 2;
     let correction = chat("u-correction", SESSION, MessageRole::User, CORRECTION, at);
     handle_conv(store, ConvCmd::InsertMessage(correction));
@@ -359,7 +369,11 @@ fn check_window(total: usize) {
         append_continue(&mut store);
     }
     let before = stored_rows(&path);
-    assert_eq!(before.len(), total, "row count with Continue and placeholder");
+    assert_eq!(
+        before.len(),
+        total,
+        "row count with Continue and placeholder"
+    );
     let body = request_body(&path, SESSION, LIVE_ID);
     check_request(&body, total);
     assert_eq!(stored_rows(&path), before, "stored rows are unchanged");
@@ -399,7 +413,10 @@ fn a_fork_at_the_reply_excludes_the_later_correction_and_continue() {
     assert_eq!(text.matches(CORRECTION).count(), 0, "later parent excluded");
     assert!(!text.contains("Continue\""), "later Continue excluded");
     let last = messages.last().expect("last message");
-    assert!(content_text(last).contains(FINAL), "the fork ends at the reply");
+    assert!(
+        content_text(last).contains(FINAL),
+        "the fork ends at the reply"
+    );
     assert_openai_pairs(messages);
     assert_seven_batches(messages);
 }
@@ -408,9 +425,12 @@ fn a_fork_at_the_reply_excludes_the_later_correction_and_continue() {
 fn an_unreadable_older_excerpt_keeps_the_recent_window() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("chat.sqlite");
+    // The window read decodes one row past its limit, so at 65 rows the goal
+    // is that row and fails the window itself. At 66 rows the goal lies beyond
+    // it and only the older-excerpt read touches it.
     {
         let mut store = SqliteStore::open(&path).expect("open");
-        persist_conversation(&mut store, 65);
+        persist_conversation(&mut store, 66);
     }
     {
         let mut store = SqliteStore::open(&path).expect("reopen");
@@ -429,7 +449,10 @@ fn an_unreadable_older_excerpt_keeps_the_recent_window() {
     let body = request_body(&path, SESSION, LIVE_ID);
     let text = body.to_string();
     let messages: &[Value] = body["messages"].as_array().expect("messages");
-    assert!(!text.contains("original goal"), "a failed read adds no recap");
+    assert!(
+        !text.contains("original goal"),
+        "a failed read adds no recap"
+    );
     assert!(!text.contains(GOAL), "the unreadable goal is not sent");
     assert_recent_window(&text, messages);
 }
@@ -448,7 +471,11 @@ fn each_mode_fills_exactly_one_window() {
     }
     let stored = read_window(&path, SESSION, ReplayMode::Stored);
     assert!(stored.history.is_empty());
-    assert_eq!(stored.history.capacity(), 0, "no second flat message vector");
+    assert_eq!(
+        stored.history.capacity(),
+        0,
+        "no second flat message vector"
+    );
     let window = stored.stored.expect("stored window");
     assert_eq!(window.rows.len(), HISTORY_LIMIT);
     let flat = read_window(&path, SESSION, ReplayMode::Flat);
