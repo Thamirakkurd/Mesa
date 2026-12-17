@@ -58,6 +58,10 @@ struct Counting {
     fail_at: AtomicUsize,
     /// Walk number that panics on the blocking pool (0 = none).
     panic_at: AtomicUsize,
+    /// Walks that returned an error, injected or real.
+    errors: AtomicUsize,
+    /// Entries in the most recent successful walk.
+    last_len: AtomicUsize,
 }
 
 impl Counting {
@@ -85,6 +89,12 @@ fn counting(counts: &Arc<Counting>) -> Scanner {
         } else {
             walk_tree(root, cancel)
         };
+        match &result {
+            Ok(snapshot) => counts.last_len.store(snapshot.len(), Ordering::SeqCst),
+            Err(_) => {
+                counts.errors.fetch_add(1, Ordering::SeqCst);
+            }
+        }
         counts.done.fetch_add(1, Ordering::SeqCst);
         result
     })
@@ -177,7 +187,13 @@ async fn next_event(counts: &Counting, rx: &mut mpsc::Receiver<WatchEvent>) -> W
             Err(TryRecvError::Empty) => tokio::time::advance(POLL_INTERVAL).await,
         }
     }
-    panic!("no watch event within 1000 poll intervals");
+    panic!(
+        "no watch event within 1000 poll intervals: started={} done={} errors={} last_len={}",
+        counts.started.load(Ordering::SeqCst),
+        counts.done.load(Ordering::SeqCst),
+        counts.errors.load(Ordering::SeqCst),
+        counts.last_len.load(Ordering::SeqCst),
+    );
 }
 
 fn quiet(rx: &mut mpsc::Receiver<WatchEvent>) {
