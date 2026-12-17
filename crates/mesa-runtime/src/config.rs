@@ -20,7 +20,8 @@ pub const PTY_REPLAY_TAIL: usize = 64 * 1024;
 pub const PTY_PRODUCE_BUDGET: usize = 32 * 1024;
 /// Chat token batch cadence (~30 Hz coalescing at the wire boundary).
 pub const CHAT_TICK: Duration = Duration::from_millis(33);
-/// PTY production cadence (~250 Hz).
+/// PTY production cadence (~250 Hz) while the stream has work; the timer is
+/// not armed otherwise (see `PtyState::needs_tick`).
 pub const PTY_TICK: Duration = Duration::from_millis(4);
 /// Telemetry cadence.
 pub const STATS_TICK: Duration = Duration::from_millis(1000);

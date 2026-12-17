@@ -817,7 +817,16 @@ impl Session {
 
         self.cold_start_init().await;
 
+        let mut pty_live = false;
         loop {
+            // The PTY timer is armed only while it has work. On each idle-to-live
+            // edge its cadence restarts, so a long-idle interval never fires a
+            // stale catch-up tick.
+            let pty_armed = self.pty.needs_tick();
+            if pty_armed && !pty_live {
+                pty_tick.reset();
+            }
+            pty_live = pty_armed;
             tokio::select! {
                 biased;
                 cmd = cmd_rx.recv() => match cmd {
@@ -873,7 +882,7 @@ impl Session {
                     self.on_chat_tick().await;
                     self.flush_generations().await;
                 }
-                _ = pty_tick.tick() => self.on_pty_tick().await,
+                _ = pty_tick.tick(), if pty_armed => self.on_pty_tick().await,
                 _ = stats_tick.tick() => {
                     let elapsed = self.stats_at.elapsed().as_secs_f64();
                     self.stats_at = Instant::now();

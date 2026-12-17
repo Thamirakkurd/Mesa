@@ -104,6 +104,19 @@ impl PtyState {
         tail
     }
 
+    /// Whether the 4 ms PTY timer has work to do.
+    ///
+    /// Synthetic output can progress while the ring has room, and unsent bytes
+    /// can progress while the client has granted credits. Otherwise the timer
+    /// sleeps: a quiet shell, a zero-credit backlog and a full flood ring all
+    /// wait for an event (shell output, ACK, flood start or reattach), and every
+    /// such event re-evaluates this predicate in the actor loop.
+    pub fn needs_tick(&self) -> bool {
+        let unsent = self.ring.unsent();
+        (self.running && unsent < PTY_RING_CAPACITY)
+            || (unsent > 0 && self.credits.available() > 0)
+    }
+
     /// Clear prior stream history and re-arm credits for a freshly spawned shell.
     pub fn reset_for_shell(&mut self, stream_id: u32) {
         self.ring.clear();
@@ -117,7 +130,16 @@ impl PtyState {
 #[cfg(test)]
 mod tests {
     use super::PtyState;
-    use crate::config::PTY_CREDIT_WINDOW;
+    use crate::config::{PTY_CREDIT_WINDOW, PTY_MAX_CHUNK, PTY_PRODUCE_BUDGET, PTY_RING_CAPACITY};
+
+    /// One timer pass as `Session::on_pty_tick` runs it: produce while the
+    /// flood is live, then drain up to four chunks. Returns the bytes sent.
+    fn timer_pass(pty: &mut PtyState) -> Vec<u8> {
+        if pty.running {
+            pty.produce(PTY_PRODUCE_BUDGET);
+        }
+        pty.drain(4).chunks.concat()
+    }
 
     #[test]
     fn credits_bound_the_unsent_bytes() {
@@ -156,5 +178,103 @@ mod tests {
         assert!(!tail.is_empty());
         assert!(sent.ends_with(&tail));
         assert_eq!(pty.credits.in_flight(), tail.len() as u32);
+    }
+
+    #[test]
+    fn quiet_shell_leaves_the_timer_idle_for_sixty_seconds() {
+        let mut pty = PtyState::new(7);
+        pty.ring.write(b"prompt$ ");
+        let sent = pty.drain(4).chunks.concat();
+        pty.on_ack(sent.len() as u32);
+        // 60 s at the 4 ms cadence: every armed tick would be a handler call.
+        let armed_ticks = (0..60_000 / 4).filter(|_| pty.needs_tick()).count();
+        assert_eq!(armed_ticks, 0);
+        assert_eq!(sent, b"prompt$ ".to_vec());
+    }
+
+    #[test]
+    fn backlog_beyond_one_drain_finishes_on_timer_passes_alone() {
+        let mut pty = PtyState::new(7);
+        let burst: Vec<u8> = (0..6 * PTY_MAX_CHUNK).map(|i| (i % 251) as u8).collect();
+        pty.ring.write(&burst);
+        let mut sent = pty.drain(4).chunks.concat();
+        assert!(pty.needs_tick());
+        let mut passes = 0;
+        while pty.needs_tick() {
+            passes += 1;
+            assert!(passes <= 4, "a backlog must drain in bounded passes");
+            sent.extend(timer_pass(&mut pty));
+        }
+        assert_eq!(sent, burst);
+        assert_eq!(passes, 1);
+    }
+
+    #[test]
+    fn zero_credit_backlog_sleeps_until_an_ack_resumes_it() {
+        let mut pty = PtyState::new(7);
+        let payload = vec![b'z'; PTY_CREDIT_WINDOW as usize + PTY_MAX_CHUNK];
+        pty.ring.write(&payload);
+        let mut sent = Vec::new();
+        while pty.credits.available() > 0 {
+            sent.extend(pty.drain(4).chunks.concat());
+        }
+        assert_eq!(sent.len(), PTY_CREDIT_WINDOW as usize);
+        assert!(pty.paused);
+        assert!(!pty.needs_tick(), "a stalled backlog must not poll");
+        assert!(timer_pass(&mut pty).is_empty());
+        pty.on_ack(PTY_MAX_CHUNK as u32);
+        assert!(pty.needs_tick());
+        sent.extend(timer_pass(&mut pty));
+        assert!(!pty.needs_tick());
+        assert_eq!(sent, payload);
+    }
+
+    #[test]
+    fn flood_parks_on_a_full_ring_and_wakes_on_acks() {
+        let mut pty = PtyState::new(7);
+        pty.running = true;
+        let mut passes = 0;
+        while pty.needs_tick() {
+            passes += 1;
+            assert!(passes < 1_000, "a flood with no ACKs must park");
+            timer_pass(&mut pty);
+        }
+        assert_eq!(pty.ring.unsent(), PTY_RING_CAPACITY);
+        assert_eq!(pty.credits.available(), 0);
+        assert!(pty.paused);
+        pty.on_ack(PTY_MAX_CHUNK as u32);
+        assert!(pty.needs_tick());
+        pty.running = false;
+        while pty.needs_tick() {
+            let chunk = timer_pass(&mut pty);
+            pty.on_ack(chunk.len() as u32);
+        }
+        assert_eq!(pty.ring.unsent(), 0);
+        assert!(!pty.needs_tick());
+    }
+
+    #[test]
+    fn reattach_with_unsent_bytes_replays_history_then_resumes_the_backlog() {
+        let mut pty = PtyState::new(7);
+        let history = vec![b'h'; 4 * PTY_MAX_CHUNK];
+        pty.ring.write(&history);
+        assert_eq!(pty.drain(4).chunks.concat(), history);
+        let pending = vec![b'p'; 2 * PTY_MAX_CHUNK];
+        pty.ring.write(&pending);
+        let tail = pty.reattach();
+        assert_eq!(tail, history);
+        assert!(pty.needs_tick());
+        assert_eq!(timer_pass(&mut pty), pending);
+        assert!(!pty.needs_tick());
+    }
+
+    #[test]
+    fn replacing_the_shell_clears_the_timer_work() {
+        let mut pty = PtyState::new(7);
+        pty.running = true;
+        pty.produce(8 * 1024);
+        assert!(pty.needs_tick());
+        pty.reset_for_shell(8);
+        assert!(!pty.needs_tick());
     }
 }

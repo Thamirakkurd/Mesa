@@ -893,12 +893,9 @@ impl Session {
         }
     }
 
-    /// Coalesce pending deltas at ~30 Hz and checkpoint text into SQLite.
-    pub(super) async fn flush_generations(&mut self) {
-        // Table seats and the Chair stream as `TableSeatDelta`, never as chat
-        // `StreamDelta`: look their labels up before the mutable gen sweep.
-        let mut seat_meta: std::collections::HashMap<String, (String, u32, String, u32)> =
-            std::collections::HashMap::new();
+    /// Seat and Chair labels keyed by generation id, for table output only.
+    fn table_seat_meta(&self) -> std::collections::HashMap<String, (String, u32, String, u32)> {
+        let mut seat_meta = std::collections::HashMap::new();
         for (run_id, run) in &self.table.runs {
             for seat in &run.seats {
                 seat_meta.insert(
@@ -925,6 +922,23 @@ impl Session {
                 );
             }
         }
+        seat_meta
+    }
+
+    /// Coalesce pending deltas at ~30 Hz and checkpoint text into SQLite.
+    pub(super) async fn flush_generations(&mut self) {
+        // Idle chat ticks are the common case: with no queued output and no
+        // checkpoint due, skip the seat map and the sweep entirely.
+        if !self.gens.values().any(gen_needs_flush) {
+            return;
+        }
+        // Table seats and the Chair stream as `TableSeatDelta`, never as chat
+        // `StreamDelta`: look their labels up before the mutable gen sweep.
+        let seat_meta = if self.gens.values().any(seat_output_pending) {
+            self.table_seat_meta()
+        } else {
+            std::collections::HashMap::new()
+        };
         let mut frames: Vec<DaemonBody> = Vec::new();
         let mut progress: Vec<(String, String, String)> = Vec::new();
         for (id, gen) in self.gens.iter_mut() {
@@ -1692,6 +1706,20 @@ fn accumulate_usage(
     gen.thinking_tokens = gen.thinking_tokens.saturating_add(thinking_tokens);
 }
 
+/// True when a flush sweep has work for this turn: queued stream chunks, or a
+/// chat turn that is dirty with its one-second SQLite checkpoint now due.
+fn gen_needs_flush(gen: &LiveGen) -> bool {
+    if !gen.pending_stream.is_empty() {
+        return true;
+    }
+    gen.table_run_id.is_none() && gen.dirty && gen.last_checkpoint.elapsed() >= GEN_CHECKPOINT
+}
+
+/// True when a table seat or Chair has queued output that needs its label.
+fn seat_output_pending(gen: &LiveGen) -> bool {
+    gen.table_run_id.is_some() && !gen.pending_stream.is_empty()
+}
+
 /// Coalesce a text/thinking delta onto the tail of `pending_stream`.
 fn push_pending_delta(pending: &mut Vec<PendingStreamChunk>, text: String, thinking: String) {
     if let Some(PendingStreamChunk::Delta {
@@ -1885,10 +1913,11 @@ mod tests {
 
     use super::{
         accumulate_usage, begin_trace_iteration, cap_trace_result, expand_history_message,
-        finish_trace_json, note_tool_progress, paragraph_break, record_trace_tool_call,
-        section_output, stored_turns, tool_call_line, LiveGen,
+        finish_trace_json, gen_needs_flush, note_tool_progress, paragraph_break,
+        record_trace_tool_call, seat_output_pending, section_output, stored_turns, tool_call_line,
+        LiveGen,
     };
-    use crate::config::HISTORY_LIMIT;
+    use crate::config::{GEN_CHECKPOINT, HISTORY_LIMIT};
     use crate::conv_writer::{load_generation, ReplayMode, StoredHistory};
     use crate::provider::{compact_history, ChatTurn};
     use mesa_core::{
@@ -1969,6 +1998,47 @@ mod tests {
         gen.content = "Edited mesa.css.".to_owned();
         assert_eq!(section_output(&gen), "Edited mesa.css.");
         assert_eq!(section_output(&live_gen()), "");
+    }
+
+    #[test]
+    fn idle_turn_has_no_flush_work() {
+        let gen = live_gen();
+        assert!(!gen_needs_flush(&gen));
+        assert!(!seat_output_pending(&gen));
+    }
+
+    #[test]
+    fn queued_chat_output_needs_a_flush_at_once() {
+        let mut gen = live_gen();
+        super::push_pending_delta(&mut gen.pending_stream, "a".to_owned(), String::new());
+        assert!(gen_needs_flush(&gen));
+        assert!(!seat_output_pending(&gen));
+    }
+
+    #[test]
+    fn dirty_chat_turn_flushes_only_when_its_checkpoint_is_due() {
+        let mut gen = live_gen();
+        // The last delta already flushed; only the one-second checkpoint is left.
+        gen.dirty = true;
+        assert!(!gen_needs_flush(&gen));
+        gen.last_checkpoint = tokio::time::Instant::now()
+            .checked_sub(GEN_CHECKPOINT)
+            .expect("the monotonic clock is past one checkpoint interval");
+        assert!(gen_needs_flush(&gen));
+    }
+
+    #[test]
+    fn seat_output_needs_its_label_and_a_dirty_seat_alone_is_no_work() {
+        let mut gen = live_gen();
+        gen.table_run_id = Some("run-1".to_owned());
+        gen.dirty = true;
+        gen.last_checkpoint = tokio::time::Instant::now()
+            .checked_sub(GEN_CHECKPOINT)
+            .expect("the monotonic clock is past one checkpoint interval");
+        assert!(!gen_needs_flush(&gen));
+        super::push_pending_delta(&mut gen.pending_stream, "a".to_owned(), String::new());
+        assert!(seat_output_pending(&gen));
+        assert!(gen_needs_flush(&gen));
     }
 
     fn live_gen() -> LiveGen {

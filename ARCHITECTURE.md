@@ -1566,3 +1566,50 @@ queues and Pilot are unchanged.
   stream, so a small local window is handled by the confirmed-overflow path
   rather than a verified smaller budget. A native video payload is estimated
   as eight keyframes.
+
+## 13. Task 10A: idle PTY timer and empty generation flush
+
+Idle work is removed from the session actor without changing stream bytes,
+cadence or the wire protocol. Only the 4 ms PTY timer and the generation flush
+sweep were gated; the 33 ms chat tick, stats, process scans, CI polling,
+provider timeouts, UI timers and `mesa-proto` are unchanged.
+
+- **PTY timer gate.** `pty::PtyState::needs_tick` is the single condition for
+  arming `PTY_TICK` in `Session::run`. It is true while a synthetic flood has
+  ring room (`running && unsent < PTY_RING_CAPACITY`), or while unsent bytes
+  can go out on granted credits (`unsent > 0 && credits.available() > 0`). The
+  select branch is `if pty_armed`. On each idle-to-live edge the interval is
+  `reset()`, so the first tick comes one period after the edge and never as a
+  stale catch-up tick.
+- **Re-evaluation.** Shell output (`on_shell_output`), ACKs (`on_inbound`),
+  flood start and stop, shell replacement (`reset_for_shell`) and reattachment
+  (`on_reattach`) all run inside the actor loop, so the gate is recomputed at
+  the top of the next iteration. No state changes outside the loop.
+- **Unchanged.** The 4 ms active cadence, the four-chunk drain bound,
+  `MissedTickBehavior::Skip`, the ring backpressure guard on the shell reader,
+  pause accounting, the replay tail (sent history only) and stream identity.
+  Every credit or ring mutation is followed by `drain_pty`, so pause transitions
+  are recorded where they happen.
+- **Backlogs.** A backlog larger than one drain stays armed until it is empty,
+  with no further input needed. A zero-credit backlog is not armed and waits
+  for an ACK. A full flood ring parks the timer until an ACK frees credits.
+- **Flush gate.** `session/gen_ops.rs::flush_generations` returns before the
+  seat map and the generation sweep unless a turn has queued stream chunks
+  (`gen_needs_flush`) or a chat turn is dirty with its one-second checkpoint
+  due. A dirty chat turn therefore still gets its checkpoint after its last
+  delta. The table seat map (`table_seat_meta`) is built only when a table seat
+  or Chair has queued output (`seat_output_pending`). Final flush on completion,
+  error, Stop and reattach is unchanged because `finalize_gen` still flushes
+  `pending_stream` itself.
+- **Verification (predicate level, no clock).** Unit tests in `pty/mod.rs`
+  cover a quiet shell for 60 simulated seconds (15,000 ticks, zero armed), a
+  first burst beyond one drain, a zero-credit stall with ACK recovery, a flood
+  that parks on a full ring and wakes on ACKs, a flood stop that drains with
+  ACKs, reattach with unsent bytes and shell replacement. Tests in `gen_ops.rs`
+  cover the idle, queued, dirty-checkpoint and table-seat flush predicates.
+  The `select!` wiring and the actor itself are not exercised by a test; they
+  are checked by reading only.
+- **Not measured here.** Battery, frame-rate and device idle gains need
+  on-device measurements and are not claimed. Nothing in this section has
+  been compiled locally (AGENTS.md forbids local `cargo`); CI evidence comes
+  from `.github/workflows/ci.yml` once the change is committed and pushed.
