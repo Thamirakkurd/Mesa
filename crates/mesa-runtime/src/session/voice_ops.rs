@@ -130,6 +130,13 @@ impl Session {
         if self.voice.listening {
             return;
         }
+        // Pilot Live's one-shot microphone (including its permission wait)
+        // holds the microphone; a chat recording never overlaps it.
+        if self.pilot_live.voice_capture.is_some() {
+            self.emit_voice(false, "", "Pilot Live is listening. Stop it first.")
+                .await;
+            return;
+        }
         if self.whisper_active() {
             let path = self.voice_wav_path();
             if let Some(parent) = path.parent() {

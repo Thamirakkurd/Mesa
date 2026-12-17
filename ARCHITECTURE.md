@@ -2707,79 +2707,120 @@ and the one screen read; Kotlin only draws the pill and the outline and forwards
 
 ### B. Run flow (`mesa-runtime/src/pilot/live.rs`, `session/pilot_live_ops.rs`)
 
-1. **Start** refuses, with a reason and no device work, when the target is invalid, Shizuku
-   is not connected, Pill On is off, another run is active, or Pilot is busy. The microphone
-   is released before the shell is armed.
-2. The run is admitted as `CallScope::Request` with a `PilotOwner` tagged
-   `pilot-live:<run id>`, so the existing user-stop policy cancels it. The shell is warmed in
-   the foreground (`warm_up_for`).
-3. The pill shows "Switch apps, then press Point here" with **Point here** and **Stop**. The
-   run waits for the pill's `live_shown` acknowledgement before it accepts a press. A missing
-   acknowledgement ends the run as `PillMissing` without a read.
-4. The run waits up to 30 seconds for a Point here press. **No screen read happens before
-   that press.** Repeated presses are ignored after the first one.
-5. After Point here, one bounded read runs: a foreground fingerprint, one
-   `timeout 6 uiautomator dump` into a per-run file, and a second fingerprint. A change in
-   package, display size or rotation ends the run as `ContextChanged`. The dump is parsed
-   before anything is reduced: oversized, structureless, truncated or over-5000-node input is
-   refused. Password fields, Mesa (including its pill), Shizuku, Android and system UI
-   packages, and nodes off the screen are never candidates.
-6. One clear match draws a 2-second high-contrast ring (`pilot_live_outline`). No match,
-   several matches, disabled-only, an unreadable or incomplete screen, a switched app, a
-   failed draw and a timeout each report their own result.
-7. **Every exit** hides the pill and outline, removes the per-run dump file, releases the
-   call and the owner, and sends one `PilotLiveFinished`. Stop, screen-off and rotation cancel
-   only this run's token.
+1. **Start** refuses, with a reason and no device work, when the label is empty or over 64
+   characters, Shizuku is not connected, Pill On is off, or a preview is already running. The
+   microphone is released first. The run is then **admitted synchronously** (`admit_live_run`):
+   the busy check and the owner registration happen under one lock, so there is no gap between
+   "is Pilot busy?" and "Pilot is now busy". A refused admission says so and nothing runs.
+2. **Coordinated admission** (`pilot/stop.rs`, `PilotService::admit`). A Pilot Live owner
+   (`pilot-live:<run id>`) is admitted only when no other Pilot call or owner is live. Agent
+   `Request` and `Bridge` admissions are refused while a Pilot Live owner is live. Neither side
+   cancels the other. `Direct` calls (Stop, return to Mesa, the self-test) are not gated. The
+   owner is released on every exit, including a panicking task, and only by its own generation.
+3. **Keep-alive** is taken at admission (`keepalive_begin`) and released by the run's single
+   `PilotLiveFinished` (`on_pilot_live_finished`). The reporter always sends exactly one finish.
+4. **Shell warm-up** runs in the foreground (`warm_up_for`). It is timed separately from the
+   press-to-outline timing (both in `log::debug!`).
+5. **Pill.** `pilot_live_show` carries "Switch apps, then press Point here". The pill sends
+   `live_shown` **once per run**; its later text changes (the Reading hint) do not repeat it. A
+   repeated acknowledgement is ignored, so it never re-enables Point here or moves Inspecting
+   back to Waiting. No acknowledgement within 3 s ends the run as `PillMissing` without a read.
+6. **Point here** is accepted for 30 s. **No screen read happens before the press.** The pill
+   disables Point here after its press; a repeated press is ignored in Rust too.
+7. **One read.** The fingerprint is the foreground package (from the `mResumedActivity` or
+   `topResumedActivity` lines: exactly one package, otherwise refused), the effective size
+   (`wm size`, where an override wins), and the `SurfaceOrientation` of the first input viewport
+   (`dumpsys input`, or `unknown`). `user_rotation` is not read. The run takes one fingerprint,
+   one `timeout 6 uiautomator dump`, then a second fingerprint. A difference in any field ends the
+   run as `ContextChanged`.
+8. **Parsing and candidates** (`parse_live_tree`, `live_candidates`). Oversized input, a missing
+   or cut-off `<hierarchy>`, more than 5000 nodes and an empty hierarchy are refused as
+   `ScreenIncomplete`. A label is a candidate only when its node and its control are both of the
+   **foreground package**, shown (`visible-to-user` is not `false`), outside password fields and
+   their subtrees, on screen, and not Mesa, Shizuku or Android/system UI. The control is the node
+   itself when clickable, else its nearest clickable ancestor within three levels. **Plain text
+   with no clickable parent is not a target.** Labels match Unicode-exactly, and one control counts
+   once. A disabled control is reported as `Disabled` and never chosen.
+9. **Outline.** One clear match sends `pilot_live_outline`. The run waits for `live_drawn`, which
+   the overlay sends only after the outline's **first draw pass** (a pre-draw listener), not when
+   the view is added. No acknowledgement within 1 s ends the run as `OutlineUnavailable`, and the
+   overlay is removed. A drawn outline holds for 2 s, then the run ends as `Found`.
+10. **Every exit** hides the pill and outline, removes the run's dump file, drops the call,
+    releases the owner and sends one `PilotLiveFinished`. Stop, screen-off and rotation cancel only
+    this run's token.
 
-Every host callback and request carries the run id. Kotlin and Rust both refuse a request
-for any other run, so a late acknowledgement cannot draw or clear the current run.
+Every host callback and request carries the run id. Kotlin and Rust both refuse a request for any
+other run, so a late acknowledgement cannot draw or clear the current run.
 
-### C. Voice and host wiring
+### C. Voice, Stop and host wiring
 
-- The one-shot microphone reuses `SpeechShim` with `startSpeech(this, "")` (device language).
-  Its callbacks use the kind `pilot_live:<capture>:<event>`, so a stale capture is ignored. A
-  final transcript only fills the target; it never starts a run. A normal chat recording
-  refuses to overlap it.
+- **Pilot Live microphone** is `PilotLiveSpeech.kt`, separate from the chat `SpeechShim`: its own
+  recognizer, its own permission request code (8; chat uses 7) and its own capture id. It uses the
+  on-device recognizer only. API 31 and later are required (`createOnDeviceSpeechRecognizer`); from
+  API 33 the device must also report `isOnDeviceRecognitionAvailable`. Anything else reports an
+  error. The default (network) service is never used as a fallback. Missing language data, denial,
+  recognizer error and a 12-second listen limit each report one error. The recognizer is created
+  and destroyed on the main thread.
+- Callbacks use the kind `pilot_live:<capture>:<event>`. Rust accepts only the current capture.
+  Start, Stop, backgrounding (`onStop`) and teardown (`onDestroy`) cancel the owned recognizer, and
+  a capture still listening is reported once as an error so Rust clears Listening.
+- **Overlap is refused both ways.** A chat voice start is refused while a Pilot Live capture holds
+  the microphone, including its permission wait. A Pilot Live start is refused while a chat
+  recording or listen is active. A preview that is waiting for Point here holds no microphone and
+  does not block chat voice.
+- **Edits win.** A final transcript fills the target only if the target and label were not edited
+  since that capture began; otherwise it is dropped. A transcript never starts a run.
+- **Labels are used as they stand.** The target is interpreted once (a leading `Find` or `Tap` is
+  removed, once). A label edited by hand is literal (`validate_live_label`), so "Find Me" looks
+  for "Find Me" and "Find Find My Device" looks for "Find My Device".
+- **Stop is bound to its run.** The pill's Stop sends `live_cancel:<run id>` and hides the pill
+  at once. It never sends the global `stop`. The global Pilot Stop still cancels every Pilot owner
+  through the existing policy.
+- **Pill Off** hides a live pill and outline (`PilotOverlay.setEnabled(false)`) and cancels the run
+  (`set_pilot_overlay(false)`).
 - Kotlin adds no JNI symbol. Acknowledgements and presses go through the existing
   `nativePilotAction`; speech goes through `nativeSpeechEvent`.
-- Host requests: `pilot_live_show`, `pilot_live_hide`, `pilot_live_outline`,
-  `pilot_live_voice_start`, `pilot_live_voice_stop` (`MesaService`, `MainActivity`,
-  `PilotOverlay.kt`).
+- Host requests: `pilot_live_show`, `pilot_live_hide`, `pilot_live_outline` (`MesaService` →
+  `PilotOverlay`), `pilot_live_voice_start` and `pilot_live_voice_stop` (`MainActivity` →
+  `PilotLiveSpeech`).
 
 ### C2. Safety rules
 
 - No command in a run contains `input`, `am start`, `monkey`, `pm uninstall`, a tap or a
   swipe. `live_tests.rs` checks every command a run sends.
-- Labels, XML and speech text are never logged. Logs carry only a timing line, and only in
-  `log::debug!`.
+- Labels, XML and speech text are never logged. Rust logs carry timing lines only, in
+  `log::debug!`. The Kotlin shims log exception class names only.
 - The dump path is built from a validated 16–64 character hex run id, never from user text.
 
 ### D. Verification status
 
-- **Static only.** Nothing was compiled, linted, formatted or run here, per AGENTS.md. Checks
-  done: `git diff --check` is clean, the new files have no trailing whitespace, the new
-  exhaustive-match arms are in place, and the Kotlin symbols and host names match on both
-  sides.
-- **Unit coverage written, not run:** the matcher and outcome text (`pilot_live.rs` tests);
-  the parser, fingerprint and run flow with a fake `rish` device and a paused clock
-  (`pilot/live_tests.rs`): no read before Point here, one dump after duplicate presses, zero
-  input commands, exact and Unicode matching, ambiguity, disabled controls, password and
-  Mesa exclusion, a switched app, a Mesa-front screen, an unreadable screen, a missing pill,
-  the 30-second expiry, and Stop during the dump and during the hold; and the session owner
-  (`session/pilot_live_ops.rs` tests): refusals, competing starts, stale or repeated presses,
-  a late result from another run, stale voice, and voice overlap.
-- **Browser smoke (unverified):** `web_smoke.mjs` gains a `pilot-live-demo` step. It opens
-  Menu → Settings → Phone control, presses "Find in demo" and expects the outline. It passes
-  `node --check` only; the selectors are unverified until CI runs it.
-- **Not measured.** Shell warm-up and Point-here-to-first-outline are timed in `log::debug!`
-  with the Tokio monotonic clock. No device timing exists yet.
-- **CI and phone checks remaining:** `cargo fmt --all -- --check`, `clippy -D warnings`,
-  the workspace tests, the browser smoke step, the APK build, and on a device: Pill On with
-  overlay permission, Point here on a real app, a duplicate press, Stop, screen-off, rotation,
-  and the timing above.
+- **Static only.** Nothing was compiled, linted, formatted or run locally, per AGENTS.md. The
+  checks done are `git diff --check`, a grep audit of symbols and host names on both sides, and
+  a line-length check of the changed Rust.
+- **Unit coverage written, not run.** `pilot_live.rs` (`validate_live_label`, matcher); `pilot/live_tests.rs`
+  (no read before Point here, one dump after duplicate presses, zero input commands, exact and
+  Unicode matching, ambiguity, the `topResumedActivity` form and the two-package refusal, an empty
+  hierarchy, plain text and a hidden or password subtree, a foreign package, a missing draw
+  acknowledgement as `OutlineUnavailable`, a switched app, a Mesa-front screen, an unreadable
+  screen, a missing pill, the 30-second expiry, and Stop during the dump and during the hold);
+  `session/pilot_live_ops.rs` (refusals, competing starts in both orders, a repeated `live_shown`
+  after Point, stale and repeated presses, a late result from another run, a stale or edited voice
+  result, chat voice overlap, a hand-edited label, and the keep-alive slot released once).
+- **Android-only checks not done** (no device here): the on-device recognizer on API 31–33 and its
+  language-data errors; `dumpsys input` reporting `SurfaceOrientation` in this format on real
+  devices (a missing line falls back to `unknown`, which is then compared by size only); the
+  first-draw acknowledgement timing; the pill at narrow widths and in landscape with insets and RTL;
+  Pill Off, lock and rotation on device; press-to-first-draw timing.
+- **CI evidence:** none yet. The remaining CI checks are `cargo fmt --all -- --check`,
+  `clippy --workspace --all-targets -- -D warnings`, the workspace tests, the browser smoke step,
+  and the APK build.
 
 ### E. Known limits
 
 - No Android Live Update notification for a preview run. Only the floating pill shows its state.
 - `PilotLive` is pushed on every change and on reattach. It is not part of `AppSnapshot` replay.
 - The outline is drawn on the default display only.
+- An overlay permission revoked during a run is noticed at the next show or outline draw, not at
+  once.
+- On API 31–32 the recognizer is created without the `isOnDeviceRecognitionAvailable` check, so a
+  missing on-device language pack surfaces as a recognizer error instead.

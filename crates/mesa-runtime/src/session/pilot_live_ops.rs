@@ -11,17 +11,20 @@
 use std::sync::Arc;
 
 use mesa_proto::{
-    describe_live_outcome, interpret_live_target, valid_live_run_id, ClientBody, DaemonBody,
-    PilotLiveBlock, PilotLiveOutcome, PilotLivePhase, PilotLiveTone, PilotLiveView,
+    describe_live_outcome, interpret_live_target, valid_live_run_id, validate_live_label,
+    ClientBody, DaemonBody, PilotLiveBlock, PilotLiveOutcome, PilotLivePhase, PilotLiveTone,
+    PilotLiveView,
 };
 use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
 use tokio_util::sync::CancellationToken;
 
 use super::{AuxEvent, Session};
 use crate::pilot::live::{
-    run_live_preview, LiveHostSink, LivePlan, LiveSignal, HOST_PILL_HIDE, PILL_HINT,
+    admit_live_run, owner_tag, run_live_preview, LiveHostSink, LivePlan, LiveSignal, HOST_PILL_HIDE,
+    PILL_HINT,
 };
 use crate::pilot::stage_server::new_stage_token;
+use crate::pilot::PilotService;
 
 /// Most characters kept in the target and label drafts, so a paste is bounded.
 const MAX_DRAFT_CHARS: usize = 512;
@@ -41,8 +44,11 @@ struct LiveRun {
     /// True from the pill's acknowledgement until the first Point here. Only
     /// then does a press count, so repeated presses are ignored.
     accepting_point: bool,
-    /// The interpreted label this run looks for, fixed at start.
+    /// The label this run looks for, fixed at start.
     label: String,
+    /// True once the pill acknowledged it is on screen. Only the first
+    /// acknowledgement counts: a repeat can never re-enable Point here.
+    shown: bool,
 }
 
 /// Preview state kept apart from every chat. Defaults to idle, empty drafts.
@@ -60,17 +66,25 @@ pub(super) struct PilotLiveState {
     message: String,
     tone: PilotLiveTone,
     run: Option<LiveRun>,
-    /// Capture id of the one-shot microphone while it feeds Pilot Live.
-    voice_capture: Option<String>,
+    /// Capture id of the one-shot microphone while it feeds Pilot Live. Set
+    /// from the start request until a result, error, Stop or release.
+    pub(super) voice_capture: Option<String>,
     /// Monotonic generation for runs, so a replaced run never owns the tag.
     generation: u64,
+    /// Bumped by every edit of the target or label. A voice result that was
+    /// captured before an edit never replaces it.
+    edit_revision: u64,
+    /// The `edit_revision` when the current capture started.
+    voice_edit_revision: u64,
 }
 
 impl PilotLiveState {
-    /// Store the label as typed (bounded), and say whether Start would accept it.
+    /// Store a hand-edited label (bounded) literally: a leading `Find` or `Tap`
+    /// is part of the label, and Start uses it as it is.
     fn set_label(&mut self, label: &str) {
         self.label = label.chars().take(MAX_DRAFT_CHARS).collect();
-        self.label_error = match interpret_live_target(&self.label) {
+        self.edit_revision = self.edit_revision.wrapping_add(1);
+        self.label_error = match validate_live_label(&self.label) {
             Ok(_) => String::new(),
             Err(err) => err.message().to_owned(),
         };
@@ -98,7 +112,9 @@ impl PilotLiveState {
 struct LiveReporter {
     tx: UnboundedSender<AuxEvent>,
     host: LiveHostSink,
+    pilot: Arc<PilotService>,
     run_id: String,
+    generation_id: u64,
     sent: bool,
 }
 
@@ -114,6 +130,9 @@ impl LiveReporter {
 
 impl Drop for LiveReporter {
     fn drop(&mut self) {
+        // Releasing the owner is idempotent and generation-checked, so it is
+        // safe on every exit, including a panicking task.
+        self.pilot.release_owner(&owner_tag(&self.run_id), self.generation_id);
         if self.sent {
             return;
         }
@@ -133,6 +152,7 @@ impl Session {
             // echo of a keystroke could overwrite text typed since.
             ClientBody::PilotLiveEditTarget { target } => {
                 self.pilot_live.target = target.chars().take(MAX_DRAFT_CHARS).collect();
+                self.pilot_live.edit_revision = self.pilot_live.edit_revision.wrapping_add(1);
                 self.pilot_live.refresh_label_from_target();
             }
             ClientBody::PilotLiveEditLabel { label } => self.pilot_live.set_label(&label),
@@ -149,8 +169,8 @@ impl Session {
         }
     }
 
-    /// Settle what Start needs, then run one preview on its own task. Every
-    /// refusal says why; nothing is read or drawn on a refusal.
+    /// Settle what Start needs, admit the run, then run one preview on its own
+    /// task. Every refusal says why; nothing is read or drawn on a refusal.
     async fn pilot_live_start(&mut self) {
         if self.pilot_live.run.is_some() {
             self.pilot_live_note(
@@ -160,7 +180,9 @@ impl Session {
             .await;
             return;
         }
-        let label = match interpret_live_target(&self.pilot_live.label) {
+        // The label is used as it stands: it was interpreted once when the
+        // target was typed or heard, and a hand-edited label is literal.
+        let label = match validate_live_label(&self.pilot_live.label) {
             Ok(label) => label,
             Err(err) => {
                 self.pilot_live_note(err.message(), PilotLiveTone::Warning)
@@ -185,29 +207,27 @@ impl Session {
             .await;
             return;
         }
-        if pilot.is_active() {
-            self.pilot_live_note(
-                "Pilot is busy with another task. Stop it, then start again.",
-                PilotLiveTone::Warning,
-            )
-            .await;
-            return;
-        }
         // The microphone is released before the shell is armed.
         self.pilot_live_release_microphone();
 
-        let run_id = new_stage_token();
-        if !valid_live_run_id(&run_id) {
-            self.pilot_live_note(
-                "Pilot Live could not start. Try again.",
-                PilotLiveTone::Failure,
-            )
-            .await;
-            return;
-        }
         self.pilot_live.generation = self.pilot_live.generation.wrapping_add(1);
         let generation_id = self.pilot_live.generation;
+        let run_id = new_stage_token();
+        let plan = LivePlan {
+            run_id: run_id.clone(),
+            generation_id,
+            label: label.clone(),
+        };
         let token = CancellationToken::new();
+        // Admission is the single coordinated check: it refuses overlapping
+        // Pilot work in either order and registers this run in the same step.
+        let call = match admit_live_run(&pilot, &plan, &token) {
+            Ok(call) => call,
+            Err(message) => {
+                self.pilot_live_note(&message, PilotLiveTone::Warning).await;
+                return;
+            }
+        };
         let (signals, receiver) = unbounded_channel();
         let transport = self.shared.transport.clone();
         let host: LiveHostSink = Arc::new(move |kind: &str, payload: &str| {
@@ -216,17 +236,17 @@ impl Session {
         let reporter = LiveReporter {
             tx: self.aux_tx.clone(),
             host: host.clone(),
-            run_id: run_id.clone(),
-            sent: false,
-        };
-        let plan = LivePlan {
+            pilot: pilot.clone(),
             run_id: run_id.clone(),
             generation_id,
-            label: label.clone(),
+            sent: false,
         };
-        let task_token = token.clone();
+        // Held for every exit of the run: the matching `PilotLiveFinished`
+        // ends it (see `on_pilot_live_finished`), and that is the only place
+        // the keep-alive slot is released.
+        self.keepalive_begin();
         tokio::spawn(async move {
-            let outcome = run_live_preview(plan, pilot, host, receiver, task_token).await;
+            let outcome = run_live_preview(plan, pilot, host, receiver, call).await;
             reporter.send(outcome);
         });
         self.pilot_live.run = Some(LiveRun {
@@ -235,6 +255,7 @@ impl Session {
             signals,
             accepting_point: false,
             label,
+            shown: false,
         });
         self.pilot_live.phase = PilotLivePhase::Arming;
         self.pilot_live.tone = PilotLiveTone::Working;
@@ -262,6 +283,11 @@ impl Session {
             }
             match verb {
                 "live_shown" => {
+                    if run.shown {
+                        log::debug!("ignoring a repeated pilot pill acknowledgement");
+                        return;
+                    }
+                    run.shown = true;
                     let _ = run.signals.send(LiveSignal::PillShown);
                     run.accepting_point = true;
                     true
@@ -340,6 +366,7 @@ impl Session {
             }
         };
         self.pilot_live.run = None;
+        self.keepalive_end();
         let (tone, message) = describe_live_outcome(outcome, &label);
         self.pilot_live.phase = PilotLivePhase::Finished;
         self.pilot_live.tone = tone;
@@ -347,7 +374,8 @@ impl Session {
         self.emit_pilot_live().await;
     }
 
-    /// Stop this session's preview when the daemon tears down.
+    /// Stop this session's preview: teardown, Pill Off and a host cancel all
+    /// use it. Cancelling the token ends the run, which hides its pill.
     pub(super) fn cancel_pilot_live(&self) {
         if let Some(run) = self.pilot_live.run.as_ref() {
             run.token.cancel();
@@ -374,6 +402,7 @@ impl Session {
         }
         let capture = new_stage_token();
         self.pilot_live.voice_capture = Some(capture.clone());
+        self.pilot_live.voice_edit_revision = self.pilot_live.edit_revision;
         let _ = self
             .shared
             .transport
@@ -404,6 +433,16 @@ impl Session {
             "partial" => {}
             "final" => {
                 self.pilot_live.voice_capture = None;
+                if self.pilot_live.edit_revision != self.pilot_live.voice_edit_revision {
+                    // The user typed or edited the target while listening: the
+                    // newer edit wins and the heard words are dropped.
+                    self.pilot_live_note(
+                        "The target changed while listening, so the heard words were dropped.",
+                        PilotLiveTone::Neutral,
+                    )
+                    .await;
+                    return;
+                }
                 let heard: String = text.chars().take(MAX_DRAFT_CHARS).collect();
                 if heard.trim().is_empty() {
                     self.pilot_live_note("Nothing was heard.", PilotLiveTone::Warning)
@@ -421,8 +460,15 @@ impl Session {
             }
             "error" => {
                 self.pilot_live.voice_capture = None;
+                // The host's short reason (never heard words) leads the line.
+                let reason: String = text.trim().chars().take(120).collect();
+                let reason = if reason.is_empty() {
+                    "Speech is unavailable".to_owned()
+                } else {
+                    reason
+                };
                 self.pilot_live_note(
-                    "Speech is unavailable. Type the target instead.",
+                    &format!("{reason}. Type the target instead."),
                     PilotLiveTone::Warning,
                 )
                 .await;
@@ -471,10 +517,11 @@ mod tests {
 
     use mesa_proto::{ClientBody, PilotLiveOutcome, PilotLivePhase};
     use tokio::sync::mpsc;
+    use tokio_util::sync::CancellationToken;
 
     use super::{LiveRun, Session};
-    use crate::pilot::live::LiveSignal;
-    use crate::pilot::PilotService;
+    use crate::pilot::live::{owner_tag, LiveSignal};
+    use crate::pilot::{CallScope, PilotOwner, PilotService};
     use crate::session::loop_tests::connected_shizuku;
     use crate::shared::Shared;
     use crate::transport::RecordingTransport;
@@ -530,6 +577,7 @@ mod tests {
             signals,
             accepting_point: false,
             label: "Search".to_owned(),
+            shown: false,
         });
         receiver
     }
@@ -685,5 +733,128 @@ mod tests {
             .host_requests()
             .iter()
             .all(|(kind, _)| kind != "pilot_live_voice_start"));
+    }
+
+    #[tokio::test]
+    async fn a_repeated_pill_acknowledgement_never_rearms_point_or_moves_the_phase() {
+        let (mut session, _, _dir) = session(true, true);
+        let mut receiver = install_run(&mut session, RUN_A);
+        session
+            .on_pilot_live_action(&format!("live_shown:{RUN_A}"))
+            .await;
+        assert_eq!(receiver.try_recv(), Ok(LiveSignal::PillShown));
+        session
+            .on_pilot_live_action(&format!("live_point:{RUN_A}"))
+            .await;
+        assert_eq!(receiver.try_recv(), Ok(LiveSignal::Point));
+        assert_eq!(session.pilot_live.phase, PilotLivePhase::Inspecting);
+
+        // The pill re-sends its acknowledgement when its text changes.
+        session
+            .on_pilot_live_action(&format!("live_shown:{RUN_A}"))
+            .await;
+        assert!(receiver.try_recv().is_err(), "no second signal");
+        assert_eq!(session.pilot_live.phase, PilotLivePhase::Inspecting);
+        let armed = session
+            .pilot_live
+            .run
+            .as_ref()
+            .is_some_and(|run| run.accepting_point);
+        assert!(!armed, "Point here is not re-enabled");
+    }
+
+    #[tokio::test]
+    async fn a_hand_edited_label_is_literal_and_a_doubled_verb_is_stripped_once() {
+        let (mut session, _, _dir) = session(true, true);
+        session
+            .on_pilot_live_command(ClientBody::PilotLiveEditTarget {
+                target: "Find Find My Device".to_owned(),
+            })
+            .await;
+        assert_eq!(session.pilot_live.label, "Find My Device");
+
+        session
+            .on_pilot_live_command(ClientBody::PilotLiveEditLabel {
+                label: "Find Me".to_owned(),
+            })
+            .await;
+        assert_eq!(session.pilot_live.label, "Find Me", "typed text is literal");
+        assert!(session.pilot_live.label_error.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_voice_result_captured_before_an_edit_never_replaces_it() {
+        let (mut session, _, _dir) = session(true, true);
+        session.pilot_live.voice_capture = Some("cap1".to_owned());
+        session.pilot_live.voice_edit_revision = session.pilot_live.edit_revision;
+        session
+            .on_pilot_live_command(ClientBody::PilotLiveEditTarget {
+                target: "Typed".to_owned(),
+            })
+            .await;
+        session
+            .on_pilot_live_speech("cap1:final", "Heard".to_owned())
+            .await;
+        assert_eq!(session.pilot_live.target, "Typed", "the newer edit wins");
+        assert!(session.pilot_live.voice_capture.is_none());
+    }
+
+    #[tokio::test]
+    async fn chat_voice_refuses_while_pilot_live_holds_the_microphone() {
+        let (mut session, transport, _dir) = session(true, true);
+        session.pilot_live.voice_capture = Some("cap1".to_owned());
+        session
+            .on_voice_command(ClientBody::StartVoice { lang: None })
+            .await;
+        assert!(!session.voice.listening, "the chat recording did not start");
+        assert!(transport
+            .host_requests()
+            .iter()
+            .all(|(kind, _)| kind != "start_voice" && kind != "record_audio"));
+    }
+
+    #[tokio::test]
+    async fn pilot_live_and_agent_admission_exclude_each_other_in_both_orders() {
+        let (session, _, _dir) = session(true, true);
+        let pilot = session.shared.pilot();
+        let live = PilotOwner::new(&owner_tag(RUN_A), 1, CancellationToken::new());
+        let agent = PilotOwner::new("chat:1", 1, CancellationToken::new());
+
+        let live_call = pilot
+            .admit(&CallScope::Request(live))
+            .expect("the preview admits on an idle service");
+        assert!(
+            pilot.admit(&CallScope::Request(agent.clone())).is_err(),
+            "agent work waits while a preview runs"
+        );
+        drop(live_call);
+        pilot.release_owner(&owner_tag(RUN_A), 1);
+
+        let agent_call = pilot
+            .admit(&CallScope::Request(agent))
+            .expect("agent admits once the preview is done");
+        let next = PilotOwner::new(&owner_tag(RUN_B), 2, CancellationToken::new());
+        assert!(
+            pilot.admit(&CallScope::Request(next)).is_err(),
+            "a preview waits for agent work"
+        );
+        drop(agent_call);
+        pilot.release_owner("chat:1", 1);
+    }
+
+    #[tokio::test]
+    async fn the_keep_alive_slot_is_released_by_the_one_finish_of_the_run() {
+        let (mut session, _, _dir) = session(true, true);
+        let _receiver = install_run(&mut session, RUN_A);
+        session.keepalive_begin();
+        assert_eq!(session.pilot.keepalive_count, 1);
+        session
+            .on_pilot_live_finished(RUN_A.to_owned(), PilotLiveOutcome::Stopped)
+            .await;
+        assert_eq!(session.pilot.keepalive_count, 0, "balanced on finish");
+        session
+            .on_pilot_live_finished(RUN_A.to_owned(), PilotLiveOutcome::Stopped)
+            .await;
+        assert_eq!(session.pilot.keepalive_count, 0, "a repeat never underflows");
     }
 }

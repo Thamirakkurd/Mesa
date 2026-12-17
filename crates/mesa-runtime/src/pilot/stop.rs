@@ -62,12 +62,28 @@ pub const STOPPED_BY_USER: &str = "mesa-pilot automation was stopped by the user
      action was sent. Do not retry this action; wait for the user's next instruction.";
 
 /// Tool-result text for a bridge call refused until the user starts a new run.
+/// Owner tag prefix of a Pilot Live (Preview) run. Its admission and every
+/// agent Pilot admission exclude each other (see [`PilotService::admit`]).
+pub const PILOT_LIVE_TAG_PREFIX: &str = "pilot-live:";
+
+/// Refusal for an admission that would overlap a Pilot Live run or the
+/// Pilot Live admission itself. Nothing is cancelled: the newcomer waits.
+pub const PILOT_BUSY: &str =
+    "Pilot is busy with another task. Wait for it to finish, then try again.";
+
 pub const BRIDGE_BLOCKED: &str = "mesa-pilot automation was stopped by the user and stays \
      blocked for this connection; no device action was sent. Wait for the user to start a \
      new request.";
 
 /// The request (API generation) that owns a stream of pilot calls.
 ///
+/// Whether a Pilot Live run is admitted and not yet stopped.
+fn live_run_holds_pilot(state: &StopState) -> bool {
+    state.owners.iter().any(|(tag, entry)| {
+        tag.starts_with(PILOT_LIVE_TAG_PREFIX) && !entry.user_stopped && !entry.token.is_cancelled()
+    })
+}
+
 /// `token` is the generation's own cancellation token, so Stop, a chat Stop
 /// and a replaced generation all stop the same way and never un-stop.
 #[derive(Clone)]
@@ -492,12 +508,30 @@ impl PilotService {
                 if state.bridge_blocked || lease.epoch != state.bridge_epoch {
                     return Err(BRIDGE_BLOCKED.to_owned());
                 }
+                if live_run_holds_pilot(&state) {
+                    return Err(PILOT_BUSY.to_owned());
+                }
                 state.bridge_engaged = true;
                 Ok(self.register_call(&mut state, CallKind::Bridge, CancellationToken::new()))
             }
             CallScope::Request(owner) => {
                 if owner.token.is_cancelled() {
                     return Err(STOPPED_BY_USER.to_owned());
+                }
+                // Coordinated with Pilot Live in both orders: a preview
+                // admits only with no other Pilot work (live calls or owners),
+                // and agent work waits while a preview runs. Nothing is
+                // cancelled, so unrelated work keeps running.
+                let live_owner = owner.tag.starts_with(PILOT_LIVE_TAG_PREFIX);
+                let others_busy = state
+                    .owners
+                    .iter()
+                    .any(|(tag, entry)| tag != &owner.tag && !entry.token.is_cancelled());
+                if live_owner && (!state.live.is_empty() || others_busy) {
+                    return Err(PILOT_BUSY.to_owned());
+                }
+                if !live_owner && live_run_holds_pilot(&state) {
+                    return Err(PILOT_BUSY.to_owned());
                 }
                 let held = state
                     .owners

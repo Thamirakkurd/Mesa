@@ -80,6 +80,20 @@ pub fn interpret_live_target(raw: &str) -> Result<String, LiveTargetError> {
     Ok(collapsed)
 }
 
+/// A label taken literally, as the user typed or edited it: only whitespace is
+/// collapsed. A leading `Find` or `Tap` is part of the label here, so a
+/// hand-edited "Find Me" looks for "Find Me".
+pub fn validate_live_label(raw: &str) -> Result<String, LiveTargetError> {
+    let collapsed = collapse(raw);
+    if collapsed.is_empty() {
+        return Err(LiveTargetError::Empty);
+    }
+    if collapsed.chars().count() > MAX_LIVE_TARGET_CHARS {
+        return Err(LiveTargetError::TooLong);
+    }
+    Ok(collapsed)
+}
+
 /// Comparison form of a label: format characters removed, whitespace
 /// collapsed, every character lowercased. Matching is exact on this form;
 /// there is no substring or prefix matching.
@@ -306,7 +320,16 @@ mod tests {
         }
     }
 
-    #[test]
+        #[test]
+    fn an_edited_label_is_literal_and_only_collapses_whitespace() {
+        assert_eq!(validate_live_label("Find Me").as_deref(), Ok("Find Me"));
+        assert_eq!(validate_live_label("  tap   Save ").as_deref(), Ok("tap Save"));
+        assert_eq!(validate_live_label("   "), Err(LiveTargetError::Empty));
+        let over = "x".repeat(MAX_LIVE_TARGET_CHARS + 1);
+        assert_eq!(validate_live_label(&over), Err(LiveTargetError::TooLong));
+    }
+
+#[test]
     fn find_and_tap_prefixes_are_interpreted_and_nothing_else_is() {
         assert_eq!(interpret_live_target("Search").as_deref(), Ok("Search"));
         assert_eq!(

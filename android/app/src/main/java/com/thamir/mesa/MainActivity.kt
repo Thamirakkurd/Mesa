@@ -192,17 +192,18 @@ class MainActivity : ComponentActivity() {
                     SpeechShim.startRecording(this, payload) { kind, text -> speechEvent(kind, text) }
                 }
                 "stop_record_audio" -> runOnUiThread { SpeechShim.stopRecording() }
-                // Pilot Live's one-shot microphone: the same recognizer, reported on its
-                // own capture id so Rust drops anything from an earlier capture.
+                // Pilot Live's one-shot microphone has its own on-device recognizer
+                // (PilotLiveSpeech). Every callback carries its capture id, so Rust
+                // drops anything from an earlier capture.
                 "pilot_live_voice_start" -> {
                     val capture = payload
                     runOnUiThread {
-                        SpeechShim.startSpeech(this, "") { kind, text ->
+                        PilotLiveSpeech.start(this, capture) { kind, text ->
                             speechEvent("pilot_live:$capture:$kind", text)
                         }
                     }
                 }
-                "pilot_live_voice_stop" -> runOnUiThread { SpeechShim.stopSpeech() }
+                "pilot_live_voice_stop" -> runOnUiThread { PilotLiveSpeech.stop() }
                 else -> Log.i(TAG, "unhandled host request: $kind")
             }
         }
@@ -316,6 +317,10 @@ class MainActivity : ComponentActivity() {
             return
         }
         val granted = grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED
+        if (requestCode == PilotLiveSpeech.REQUEST_RECORD_AUDIO) {
+            PilotLiveSpeech.onPermissionResult(this, granted)
+            return
+        }
         SpeechShim.onPermissionResult(requestCode, granted)
     }
 
@@ -811,6 +816,8 @@ class MainActivity : ComponentActivity() {
         }
         // Never keep the microphone open while backgrounded.
         SpeechShim.releaseMicrophone()
+        // Backgrounding ends Pilot Live's capture too; Rust is told it failed.
+        PilotLiveSpeech.release("Microphone released")
         reportHost(false)
         super.onStop()
     }
@@ -823,6 +830,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         SpeechShim.destroy()
+        PilotLiveSpeech.release("Microphone released")
         MesaService.sink = null
         portBridge.quit()
         monitor.stop()

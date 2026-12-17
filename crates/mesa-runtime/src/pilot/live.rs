@@ -23,6 +23,7 @@ use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::time::{sleep_until, Instant};
 use tokio_util::sync::CancellationToken;
 
+use super::stop::PILOT_LIVE_TAG_PREFIX;
 use super::{CallScope, PilotCall, PilotOwner, PilotService};
 
 /// Screen rectangle `(left, top, right, bottom)` in real device pixels.
@@ -93,6 +94,10 @@ pub struct LiveNode {
     pub clickable: bool,
     pub enabled: bool,
     pub password: bool,
+    /// `visible-to-user="false"`: the node is not shown to the user.
+    pub hidden: bool,
+    /// Inside a password field's subtree (the field itself included).
+    pub under_password: bool,
     pub bounds: Option<Rect>,
     /// Index of the enclosing `<node>`, when there is one.
     pub parent: Option<usize>,
@@ -114,6 +119,8 @@ pub enum LiveTreeError {
     Truncated,
     TooManyNodes,
     Malformed,
+    /// A `<hierarchy>` with no nodes at all: nothing to read.
+    Empty,
 }
 
 /// Foreground app, display size and rotation, read before and after a dump.
@@ -124,11 +131,18 @@ pub struct LiveFingerprint {
     pub rotation: String,
 }
 
-/// Shell command that reads the foreground app, display size and rotation.
-/// It takes no user text. Output is parsed by [`parse_fingerprint`].
+/// Section markers in the fingerprint output, so each section is parsed alone.
+const FINGERPRINT_SIZE_MARK: &str = "__mesa_size__";
+const FINGERPRINT_ROTATION_MARK: &str = "__mesa_rotation__";
+
+/// Shell command that reads the foreground app, the effective display size and
+/// the display's surface rotation. It takes no user text. `user_rotation` is not
+/// read: it is a setting, not the rotation on screen. Output is parsed by
+/// [`parse_fingerprint`].
 pub const FINGERPRINT_COMMAND: &str = concat!(
-    "dumpsys activity activities | grep mResumedActivity | head -n 1; ",
-    "wm size; settings get system user_rotation",
+    "dumpsys activity activities | grep -E \"mResumedActivity|topResumedActivity\" | head -n 8; ",
+    "echo __mesa_size__; wm size; ",
+    "echo __mesa_rotation__; dumpsys input | grep SurfaceOrientation | head -n 1",
 );
 
 /// Per-run dump file. The run id is validated hex before it reaches here.
@@ -227,6 +241,10 @@ pub fn parse_live_tree(xml: &str) -> Result<LiveTree, LiveTreeError> {
         }
         let mut node = parse_node_attrs(attrs)?;
         node.parent = open.last().copied();
+        node.under_password = node
+            .parent
+            .and_then(|at| nodes.get(at))
+            .is_some_and(|parent| parent.password || parent.under_password);
         let index = nodes.len();
         nodes.push(node);
         if !self_closing {
@@ -235,6 +253,9 @@ pub fn parse_live_tree(xml: &str) -> Result<LiveTree, LiveTreeError> {
     }
     if !open.is_empty() {
         return Err(LiveTreeError::Truncated);
+    }
+    if nodes.is_empty() {
+        return Err(LiveTreeError::Empty);
     }
     Ok(LiveTree { nodes })
 }
@@ -261,6 +282,8 @@ fn parse_node_attrs(attrs: &str) -> Result<LiveNode, LiveTreeError> {
         clickable: false,
         enabled: false,
         password: false,
+        hidden: false,
+        under_password: false,
         bounds: None,
         parent: None,
     };
@@ -286,6 +309,7 @@ fn parse_node_attrs(attrs: &str) -> Result<LiveNode, LiveTreeError> {
             "clickable" => node.clickable = raw == "true",
             "enabled" => node.enabled = raw == "true",
             "password" => node.password = raw == "true",
+            "visible-to-user" => node.hidden = raw == "false",
             "bounds" => node.bounds = parse_bounds(raw),
             _ => {}
         }
@@ -360,44 +384,47 @@ fn decode_entity(name: &str) -> Option<char> {
     }
 }
 
-/// The nearest clickable ancestor of `index` within [`MAX_CONTROL_DEPTH`],
-/// when it is usable; otherwise the node itself. A label inside one
-/// unambiguous clickable parent therefore resolves to that parent.
-fn control_for(tree: &LiveTree, index: usize, screen: Rect) -> usize {
-    let Some(node) = tree.nodes.get(index) else {
-        return index;
-    };
+/// The control a label resolves to: the node itself when it is clickable, else
+/// its nearest clickable ancestor within [`MAX_CONTROL_DEPTH`]. `None` for
+/// plain text with no clickable parent, which is never a target.
+fn control_for(tree: &LiveTree, index: usize) -> Option<usize> {
+    let node = tree.nodes.get(index)?;
     if node.clickable {
-        return index;
+        return Some(index);
     }
     let mut current = node.parent;
     for _ in 0..MAX_CONTROL_DEPTH {
-        let Some(ancestor) = current.and_then(|at| tree.nodes.get(at).map(|n| (at, n))) else {
-            break;
-        };
-        let (at, candidate) = ancestor;
+        let at = current?;
+        let candidate = tree.nodes.get(at)?;
         if candidate.clickable {
-            let usable = !candidate.password
-                && !excluded_package(&candidate.package)
-                && on_screen(candidate.bounds, screen);
-            return if usable { at } else { index };
+            return Some(at);
         }
         current = candidate.parent;
     }
-    index
+    None
 }
 
 /// Labels on this screen that a preview may match, one candidate per label,
-/// keyed by the control that label resolves to. Password fields, excluded
-/// packages and nodes off the screen are never candidates.
-pub fn live_candidates(tree: &LiveTree, screen: Rect) -> Vec<LiveCandidate> {
+/// keyed by the control that label resolves to. A candidate needs a clickable
+/// control of the foreground `package`, on screen, not hidden, not in a
+/// password field, and a label node of that same package. A disabled control
+/// stays a candidate only so the matcher can report it as `Disabled`.
+pub fn live_candidates(tree: &LiveTree, screen: Rect, package: &str) -> Vec<LiveCandidate> {
     let mut out = Vec::new();
     for (index, node) in tree.nodes.iter().enumerate() {
-        if node.password || excluded_package(&node.package) || !on_screen(node.bounds, screen) {
+        if !plain_target(node, package, screen) {
             continue;
         }
-        let control = control_for(tree, index, screen);
-        let enabled = tree.nodes.get(control).is_some_and(|found| found.enabled);
+        let Some(control) = control_for(tree, index) else {
+            continue;
+        };
+        let Some(found) = tree.nodes.get(control) else {
+            continue;
+        };
+        if !plain_target(found, package, screen) {
+            continue;
+        }
+        let enabled = found.enabled;
         for label in [node.text.trim(), node.content_desc.trim()] {
             if label.is_empty() {
                 continue;
@@ -412,18 +439,42 @@ pub fn live_candidates(tree: &LiveTree, screen: Rect) -> Vec<LiveCandidate> {
     out
 }
 
-/// The package named by the first `mResumedActivity` line, if any.
+/// Whether one node may take part in a match: this package, shown, outside
+/// password fields, and with its centre on the screen.
+fn plain_target(node: &LiveNode, package: &str, screen: Rect) -> bool {
+    node.package == package
+        && !node.hidden
+        && !node.password
+        && !node.under_password
+        && !excluded_package(&node.package)
+        && on_screen(node.bounds, screen)
+}
+
+/// The one package named by the resumed-activity lines (`mResumedActivity` or
+/// `topResumedActivity`). Lines naming two different packages are ambiguous
+/// and refused.
 fn parse_resumed_package(text: &str) -> Option<String> {
-    let line = text
+    let mut found: Option<String> = None;
+    for line in text
         .lines()
-        .find(|line| line.contains("mResumedActivity"))?;
-    let token = line.split_whitespace().find(|token| token.contains('/'))?;
-    let package = token.split('/').next()?;
-    let plain = !package.is_empty()
-        && package
-            .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || ch == '.' || ch == '_');
-    plain.then(|| package.to_owned())
+        .filter(|line| line.contains("mResumedActivity") || line.contains("topResumedActivity"))
+    {
+        let Some(token) = line.split_whitespace().find(|token| token.contains('/')) else {
+            continue;
+        };
+        let package = token.split('/').next()?;
+        let plain = !package.is_empty()
+            && package
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || ch == '.' || ch == '_');
+        if !plain {
+            return None;
+        }
+        if found.get_or_insert_with(|| package.to_owned()).as_str() != package {
+            return None;
+        }
+    }
+    found
 }
 
 /// The last `WxH` size line. `wm size` prints the physical size and then an
@@ -437,23 +488,25 @@ fn parse_screen_size(text: &str) -> Option<Rect> {
     (width > 0 && height > 0).then_some((0, 0, width, height))
 }
 
-/// The last non-empty line: `user_rotation` prints `0`..`3` or `null`.
-fn parse_rotation(text: &str) -> Option<String> {
-    let last = text
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .next_back()?;
-    let plain = last == "null" || (last.len() <= 2 && last.bytes().all(|b| b.is_ascii_digit()));
-    plain.then(|| last.to_owned())
+/// The `SurfaceOrientation` value (`0`..`3`) of the first viewport, or
+/// `unknown` when the line is missing. An unknown rotation still takes part in
+/// the before/after comparison, so a change is caught by the size check.
+fn parse_rotation(text: &str) -> String {
+    text.lines()
+        .find_map(|line| line.split_once("SurfaceOrientation:").map(|(_, rest)| rest.trim()))
+        .filter(|value| value.len() == 1 && value.bytes().all(|b| b.is_ascii_digit()))
+        .map_or_else(|| "unknown".to_owned(), str::to_owned)
 }
 
-/// Parse [`FINGERPRINT_COMMAND`] output.
+/// Parse [`FINGERPRINT_COMMAND`] output: resumed-activity lines, then the size
+/// section, then the rotation section.
 pub fn parse_fingerprint(text: &str) -> Option<LiveFingerprint> {
+    let (resumed, rest) = text.split_once(FINGERPRINT_SIZE_MARK)?;
+    let (size, rotation) = rest.split_once(FINGERPRINT_ROTATION_MARK)?;
     Some(LiveFingerprint {
-        package: parse_resumed_package(text)?,
-        screen: parse_screen_size(text)?,
-        rotation: parse_rotation(text)?,
+        package: parse_resumed_package(resumed)?,
+        screen: parse_screen_size(size)?,
+        rotation: parse_rotation(rotation),
     })
 }
 
@@ -467,8 +520,9 @@ fn outline_payload(run_id: &str, rect: Rect) -> String {
     format!("{run_id}\n{} {} {} {}", rect.0, rect.1, rect.2, rect.3)
 }
 
-fn owner_tag(run_id: &str) -> String {
-    format!("pilot-live:{run_id}")
+/// The owner tag of one run. The prefix is the one admission coordinates on.
+pub fn owner_tag(run_id: &str) -> String {
+    format!("{PILOT_LIVE_TAG_PREFIX}{run_id}")
 }
 
 fn post(host: &LiveHostSink, kind: &str, payload: &str) {
@@ -559,7 +613,7 @@ async fn inspect_once(
     let xml = String::from_utf8_lossy(&dump.stdout);
     let tree = parse_live_tree(&xml)
         .map_err(|_| PilotLiveOutcome::Blocked(PilotLiveBlock::ScreenIncomplete))?;
-    let candidates = live_candidates(&tree, before.screen);
+    let candidates = live_candidates(&tree, before.screen, &before.package);
     match match_live_label(label, &candidates) {
         LiveMatch::One(control) => tree
             .nodes
@@ -573,31 +627,36 @@ async fn inspect_once(
     }
 }
 
-/// Run one preview to its end and return how it ended.
+/// Admit one preview run before anything is shown or read. The check and the
+/// registration happen together under the Pilot coordination lock, so no other
+/// Pilot work can slip in between: a refusal means the run never started.
+pub fn admit_live_run(
+    pilot: &Arc<PilotService>,
+    plan: &LivePlan,
+    token: &CancellationToken,
+) -> Result<PilotCall, String> {
+    if !valid_live_run_id(&plan.run_id) {
+        return Err("Pilot Live could not start. Try again.".to_owned());
+    }
+    let owner = PilotOwner::new(&owner_tag(&plan.run_id), plan.generation_id, token.clone());
+    pilot.admit(&CallScope::Request(owner))
+}
+
+/// Run one admitted preview to its end and return how it ended.
 ///
-/// Order: admit the owner, warm the shell in the foreground, show the pill
-/// and wait for it to appear, wait up to [`POINT_WAIT_LIMIT`] for Point here
-/// (no screen read before it), read once, outline one clear match for
-/// [`OUTLINE_HOLD`], then release everything on every exit path: the pill and
-/// outline are hidden, the run's temporary dump is removed, the call is
-/// dropped and the owner released.
+/// Order: warm the shell in the foreground, show the pill and wait for it to
+/// appear, wait up to [`POINT_WAIT_LIMIT`] for Point here (no screen read
+/// before it), read once, outline one clear match for [`OUTLINE_HOLD`], then
+/// release everything on every exit path: the pill and outline are hidden, the
+/// run's temporary dump is removed, the call is dropped and the owner released.
 pub async fn run_live_preview(
     plan: LivePlan,
     pilot: Arc<PilotService>,
     host: LiveHostSink,
     mut signals: UnboundedReceiver<LiveSignal>,
-    token: CancellationToken,
+    call: PilotCall,
 ) -> PilotLiveOutcome {
-    if !valid_live_run_id(&plan.run_id) {
-        return PilotLiveOutcome::Blocked(PilotLiveBlock::ShellUnavailable);
-    }
     let tag = owner_tag(&plan.run_id);
-    let owner = PilotOwner::new(&tag, plan.generation_id, token.clone());
-    let call = match pilot.admit(&CallScope::Request(owner)) {
-        Ok(call) => call,
-        Err(_) if token.is_cancelled() => return PilotLiveOutcome::Stopped,
-        Err(_) => return PilotLiveOutcome::Blocked(PilotLiveBlock::ShellUnavailable),
-    };
     let outcome = drive(&plan, &pilot, &host, &mut signals, &call).await;
     post(&host, HOST_PILL_HIDE, &plan.run_id);
     pilot
@@ -666,6 +725,9 @@ async fn drive(
         return PilotLiveOutcome::Stopped;
     }
     post(host, HOST_OUTLINE, &outline_payload(&plan.run_id, rect));
+    // Only the first draw of the outline counts. A missing acknowledgement is
+    // not a found control: the run reports OutlineUnavailable and the overlay
+    // is removed by the hide that follows every exit.
     let drawn_until = Instant::now() + DRAW_ACK_LIMIT;
     loop {
         match wait_until(call, signals, drawn_until).await {
@@ -676,14 +738,10 @@ async fn drive(
                 );
                 break;
             }
-            Wake::Signal(LiveSignal::OutlineFailed) => {
+            Wake::Signal(LiveSignal::OutlineFailed) | Wake::Deadline => {
                 return PilotLiveOutcome::Blocked(PilotLiveBlock::OutlineUnavailable);
             }
             Wake::Signal(_) => {}
-            Wake::Deadline => {
-                log::debug!("pilot live outline draw was not acknowledged");
-                break;
-            }
             Wake::Stopped | Wake::Closed => return PilotLiveOutcome::Stopped,
         }
     }

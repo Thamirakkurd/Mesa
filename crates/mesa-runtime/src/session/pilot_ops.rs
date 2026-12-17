@@ -108,6 +108,10 @@ impl Session {
     /// `SYSTEM_ALERT_WINDOW` permission dance (`open_overlay_settings`).
     async fn set_pilot_overlay(&mut self, enabled: bool) {
         self.pilot.overlay = enabled;
+        if !enabled {
+            // Pill Off ends a Pilot Live run: its pill and outline go with it.
+            self.cancel_pilot_live();
+        }
         self.conv(ConvCmd::SetMeta {
             key: "pilot_overlay".to_owned(),
             value: Some(if enabled {

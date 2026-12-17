@@ -14,7 +14,9 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 use super::live::{decode_entities, dump_command, dump_path, excluded_package};
-use super::live::{live_candidates, parse_fingerprint, parse_live_tree, run_live_preview};
+use super::live::{
+    admit_live_run, live_candidates, parse_fingerprint, parse_live_tree, run_live_preview,
+};
 use super::live::{LiveHostSink, LivePlan, LiveSignal, LiveTreeError};
 use super::live::{HOST_OUTLINE, HOST_PILL_HIDE, HOST_PILL_SHOW, MAX_DUMP_NODES, POINT_WAIT_LIMIT};
 use super::rish::{RishFuture, RishOutput, RishRunner, DEFAULT_APP_ID};
@@ -23,15 +25,18 @@ use super::PilotService;
 const RUN: &str = "0123456789abcdef0123456789abcdef";
 const SHOP_HOME: &str = concat!(
     "mResumedActivity: ActivityRecord{1a u0 com.example.shop/.MainActivity t9}\n",
-    "Physical size: 1080x2400\n0",
+    "__mesa_size__\nPhysical size: 1080x2400\n",
+    "__mesa_rotation__\nSurfaceOrientation: 0\n",
 );
 const OTHER_APP: &str = concat!(
     "mResumedActivity: ActivityRecord{2b u0 com.example.news/.Home t4}\n",
-    "Physical size: 1080x2400\n0",
+    "__mesa_size__\nPhysical size: 1080x2400\n",
+    "__mesa_rotation__\nSurfaceOrientation: 0\n",
 );
 const MESA_FRONT: &str = concat!(
     "mResumedActivity: ActivityRecord{3c u0 com.thamir.mesa/.MainActivity t1}\n",
-    "Physical size: 1080x2400\n0",
+    "__mesa_size__\nPhysical size: 1080x2400\n",
+    "__mesa_rotation__\nSurfaceOrientation: 0\n",
 );
 
 /// A fake `rish` device. Fingerprints are consumed in order and the last one
@@ -152,7 +157,9 @@ fn start(device: Arc<FakeDevice>, label: &str) -> Run {
         generation_id: 1,
         label: label.to_owned(),
     };
-    let handle = tokio::spawn(run_live_preview(plan, pilot, sink, receiver, token.clone()));
+    // Admission happens first, exactly as the session does it.
+    let call = admit_live_run(&pilot, &plan, &token).expect("admitted");
+    let handle = tokio::spawn(run_live_preview(plan, pilot, sink, receiver, call));
     Run {
         _dir: dir,
         handle,
@@ -270,6 +277,7 @@ async fn duplicate_presses_cause_exactly_one_dump() {
         LiveSignal::Point,
         LiveSignal::Point,
         LiveSignal::Point,
+        LiveSignal::OutlineDrawn,
     ] {
         run.signals.send(signal).expect("signal");
     }
@@ -533,9 +541,9 @@ fn fingerprints_parse_the_foreground_display_and_rotation() {
     assert_eq!(fingerprint.package, "com.example.shop");
     assert_eq!(fingerprint.screen, (0, 0, 1080, 2400));
     assert_eq!(fingerprint.rotation, "0");
-    let override_size = "Physical size: 1080x2400\nOverride size: 900x1600\nnull";
+    let override_size = "__mesa_size__\nPhysical size: 1080x2400\nOverride size: 900x1600\n";
     let parsed = parse_fingerprint(&format!(
-        "mResumedActivity: x u0 a.b/.C t1\n{override_size}"
+        "mResumedActivity: x u0 a.b/.C t1\n{override_size}__mesa_rotation__\n"
     ))
     .expect("parses");
     assert_eq!(
@@ -543,7 +551,7 @@ fn fingerprints_parse_the_foreground_display_and_rotation() {
         (0, 0, 900, 1600),
         "the override is effective"
     );
-    assert_eq!(parsed.rotation, "null");
+    assert_eq!(parsed.rotation, "unknown", "no SurfaceOrientation line");
     assert!(parse_fingerprint("no activity here").is_none());
 }
 
@@ -561,5 +569,77 @@ fn candidates_exclude_system_and_mesa_packages() {
         "[0,0][9,9]",
     )]))
     .expect("parses");
-    assert!(live_candidates(&tree, (0, 0, 1080, 2400)).is_empty());
+    assert!(live_candidates(&tree, (0, 0, 1080, 2400), "com.android.systemui").is_empty());
+}
+
+#[test]
+fn the_top_resumed_form_is_read_and_two_packages_are_ambiguous() {
+    let top = "topResumedActivity=ActivityRecord{9f2c u0 com.example.shop/.Main t9}\n\
+        __mesa_size__\nPhysical size: 1080x2400\n__mesa_rotation__\nSurfaceOrientation: 1\n";
+    let parsed = parse_fingerprint(top).expect("parses");
+    assert_eq!(parsed.package, "com.example.shop");
+    assert_eq!(parsed.rotation, "1");
+    let two = "mResumedActivity: x u0 a.b/.C t1\nmResumedActivity: y u0 c.d/.E t2\n\
+        __mesa_size__\nPhysical size: 1080x2400\n__mesa_rotation__\n";
+    assert!(parse_fingerprint(two).is_none(), "ambiguous focus is refused");
+    let missing_sections = "mResumedActivity: x u0 a.b/.C t1\n__mesa_size__\n";
+    assert!(parse_fingerprint(missing_sections).is_none());
+}
+
+#[test]
+fn an_empty_hierarchy_is_refused_as_incomplete() {
+    assert_eq!(
+        parse_live_tree("<?xml version='1.0' ?>\n<hierarchy rotation=\"0\"></hierarchy>"),
+        Err(LiveTreeError::Empty)
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_missing_draw_acknowledgement_is_unavailable_not_found() {
+    let device = FakeDevice::new(&[SHOP_HOME], Some(shop_screen()));
+    let run = start(device.clone(), "Search");
+    run.signals.send(LiveSignal::PillShown).expect("signal");
+    run.signals.send(LiveSignal::Point).expect("signal");
+    assert_eq!(
+        run.handle.await.expect("join"),
+        PilotLiveOutcome::Blocked(mesa_proto::PilotLiveBlock::OutlineUnavailable)
+    );
+    assert_eq!(host_calls(&run.host, HOST_PILL_HIDE).len(), 1, "overlay removed");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_control_of_another_package_is_never_outlined() {
+    let xml = screen(&[node(
+        "com.example.news",
+        "Search",
+        true,
+        true,
+        "[100,200][400,300]",
+    )]);
+    assert_no_outline("Search", xml, PilotLiveOutcome::NoMatch).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn plain_text_without_a_clickable_parent_is_not_a_target() {
+    let xml = screen(&[node(
+        "com.example.shop",
+        "Search",
+        false,
+        true,
+        "[100,200][400,300]",
+    )]);
+    assert_no_outline("Search", xml, PilotLiveOutcome::NoMatch).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_password_subtree_and_a_hidden_control_are_never_targets() {
+    let password = "<node index=\"0\" text=\"\" package=\"com.example.shop\" clickable=\"true\" \
+        enabled=\"true\" password=\"true\" bounds=\"[0,0][9,9]\"><node index=\"0\" \
+        text=\"Search\" package=\"com.example.shop\" clickable=\"true\" enabled=\"true\" \
+        password=\"false\" bounds=\"[0,0][9,9]\" /></node>";
+    assert_no_outline("Search", screen(&[password.to_owned()]), PilotLiveOutcome::NoMatch).await;
+    let hidden = "<node index=\"0\" text=\"Search\" package=\"com.example.shop\" \
+        clickable=\"true\" enabled=\"true\" password=\"false\" visible-to-user=\"false\" \
+        bounds=\"[100,200][400,300]\" />";
+    assert_no_outline("Search", screen(&[hidden.to_owned()]), PilotLiveOutcome::NoMatch).await;
 }

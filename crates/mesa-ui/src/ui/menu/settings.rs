@@ -7,8 +7,9 @@
 use dioxus::prelude::*;
 use gloo_timers::future::TimeoutFuture;
 use mesa_proto::{
-    describe_live_outcome, interpret_live_target, match_live_label, AppearanceMode, ClientBody,
-    LiveCandidate, LiveMatch, PilotLiveOutcome, PilotLiveTone, ProviderInfo, QuotaSettings,
+    describe_live_outcome, interpret_live_target, match_live_label, validate_live_label,
+    AppearanceMode, ClientBody, LiveCandidate, LiveMatch, PilotLiveOutcome, PilotLiveTone,
+    ProviderInfo, QuotaSettings,
 };
 
 use crate::bridge;
@@ -555,7 +556,8 @@ fn PilotLivePanel(app: Signal<AppModel>) -> Element {
     });
     let target_text = target.read().clone();
     let label_text = label.read().clone();
-    let label_error = match interpret_live_target(&label_text) {
+    // The edited label is literal (Start uses it as it stands), so check it as typed.
+    let label_error = match validate_live_label(&label_text) {
         Ok(_) => "",
         Err(err) => err.message(),
     };

@@ -18,6 +18,7 @@ import android.util.Log
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewTreeObserver
 import android.view.WindowManager
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -62,6 +63,8 @@ object PilotOverlay {
     fun setEnabled(context: Context, on: Boolean): Boolean {
         enabled = on
         if (!on) {
+            // Pill Off also ends a Pilot Live pill and its outline.
+            hideAllLive(context)
             hide(context)
             return false
         }
@@ -301,8 +304,12 @@ object PilotOverlay {
     @Volatile
     private var liveRunId: String = ""
 
+    /** The run whose pill was first shown: its `live_shown` is sent once, ever. */
+    private var liveAcknowledgedRun: String = ""
+
     private var livePill: LinearLayout? = null
     private var liveLabel: TextView? = null
+    private var livePoint: TextView? = null
     private var liveParams: WindowManager.LayoutParams? = null
     private var liveAttached: Boolean = false
     private var outlineView: View? = null
@@ -358,6 +365,8 @@ object PilotOverlay {
             }
             liveRunId = runId
             val pill = livePill ?: buildLivePill(context, manager).also { livePill = it }
+            // Text changes (the Reading hint) only update the label. Only the first
+            // show of a run is acknowledged and arms Point here; nothing re-arms it.
             liveLabel?.text = message
             val layout = liveParams ?: return
             if (liveAttached) {
@@ -368,8 +377,13 @@ object PilotOverlay {
             }
             pill.visibility = View.VISIBLE
             watchLive(context)
-            // Rust waits for this acknowledgement before it accepts Point here.
-            sendLive("live_shown:$runId")
+            if (liveAcknowledgedRun != runId) {
+                liveAcknowledgedRun = runId
+                livePoint?.isEnabled = true
+                livePoint?.alpha = 1f
+                // Rust waits for this acknowledgement before it accepts Point here.
+                sendLive("live_shown:$runId")
+            }
         } catch (err: Exception) {
             Log.w(TAG, "cannot show live pill: ${err.javaClass.simpleName}")
             liveRunId = ""
@@ -380,6 +394,7 @@ object PilotOverlay {
     private fun hideLiveOnMain(context: Context, runId: String) {
         if (runId != liveRunId) return
         liveRunId = ""
+        liveAcknowledgedRun = ""
         try {
             val manager = windowManager
                 ?: (context.getSystemService(Context.WINDOW_SERVICE) as WindowManager)
@@ -426,11 +441,34 @@ object PilotOverlay {
                 manager.addView(view, layout)
                 outlineAttached = true
             }
-            sendLive("live_drawn:$runId")
+            // Acknowledged on the first draw pass, not when the view was added.
+            awaitFirstDraw(view, runId)
         } catch (err: Exception) {
             Log.w(TAG, "cannot draw outline: ${err.javaClass.simpleName}")
             sendLive("live_draw_failed:$runId")
         }
+    }
+
+    /**
+     * Send `live_drawn` once, after the outline's first draw. A view that never
+     * draws never acknowledges, and Rust then reports the outline as unavailable.
+     */
+    private fun awaitFirstDraw(view: View, runId: String) {
+        view.viewTreeObserver.addOnPreDrawListener(object : ViewTreeObserver.OnPreDrawListener {
+            private var done = false
+
+            override fun onPreDraw(): Boolean {
+                if (!done) {
+                    done = true
+                    view.viewTreeObserver.removeOnPreDrawListener(this)
+                    // Posted, so the acknowledgement follows the frame being drawn.
+                    view.post {
+                        if (runId == liveRunId && outlineAttached) sendLive("live_drawn:$runId")
+                    }
+                }
+                return true
+            }
+        })
     }
 
     /** Non-focusable, non-touchable, absolute screen coordinates, opacity <= 0.8. */
@@ -483,11 +521,15 @@ object PilotOverlay {
             setTextColor(Color.WHITE)
             maxLines = 2
             ellipsize = android.text.TextUtils.TruncateAt.END
+            // Half the screen at most, so both buttons stay reachable at narrow widths.
+            maxWidth = (context.resources.displayMetrics.widthPixels * 0.5f).toInt()
         }
         liveLabel = text
         root.addView(text)
-        root.addView(liveButton(context, "Point here") { pressLivePoint() })
-        root.addView(liveButton(context, "Stop") { sendLive("stop") })
+        val point = liveButton(context, "Point here") { pressLivePoint() }
+        livePoint = point
+        root.addView(point)
+        root.addView(liveButton(context, "Stop") { stopLivePill() })
         val layout = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -528,7 +570,19 @@ object PilotOverlay {
     /** Point here carries the run it was pressed for; Rust rejects a stale one. */
     private fun pressLivePoint() {
         val runId = liveRunId
-        if (runId.isNotEmpty()) sendLive("live_point:$runId")
+        if (runId.isEmpty()) return
+        // One press per run: the button stays disabled until a new run arms it.
+        livePoint?.isEnabled = false
+        livePoint?.alpha = 0.4f
+        sendLive("live_point:$runId")
+    }
+
+    /** The pill's Stop ends only the run it shows, and hides that run at once. */
+    private fun stopLivePill() {
+        val runId = liveRunId
+        if (runId.isEmpty()) return
+        livePill?.context?.applicationContext?.let { hideLiveOnMain(it, runId) }
+        sendLive("live_cancel:$runId")
     }
 
     private val liveScreenOff = object : BroadcastReceiver() {
@@ -577,8 +631,7 @@ object PilotOverlay {
     }
 
     private fun cancelLive() {
-        val runId = liveRunId
-        if (runId.isNotEmpty()) sendLive("live_cancel:$runId")
+        stopLivePill()
     }
 
     private fun removeFrom(manager: WindowManager, view: View) {
