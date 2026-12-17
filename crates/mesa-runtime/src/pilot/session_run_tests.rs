@@ -39,7 +39,9 @@ enum Scripted {
 struct ScriptedPlanner {
     script: Mutex<VecDeque<Scripted>>,
     users: Mutex<Vec<String>>,
-    cancelled: Mutex<bool>,
+    /// The token of every request, so a test can see it was cancelled even
+    /// when the worker drops the request's future.
+    tokens: Mutex<Vec<CancellationToken>>,
 }
 
 impl ScriptedPlanner {
@@ -47,7 +49,7 @@ impl ScriptedPlanner {
         Arc::new(Self {
             script: Mutex::new(script.into_iter().collect()),
             users: Mutex::new(Vec::new()),
-            cancelled: Mutex::new(false),
+            tokens: Mutex::new(Vec::new()),
         })
     }
 
@@ -56,7 +58,11 @@ impl ScriptedPlanner {
     }
 
     fn cancelled(&self) -> bool {
-        *self.cancelled.lock().expect("cancelled")
+        self.tokens
+            .lock()
+            .expect("tokens")
+            .iter()
+            .any(CancellationToken::is_cancelled)
     }
 }
 
@@ -67,12 +73,12 @@ impl SessionPlanner for ScriptedPlanner {
         cancel: &'a CancellationToken,
     ) -> PlannerFuture<'a> {
         self.users.lock().expect("users").push(turn.user.clone());
+        self.tokens.lock().expect("tokens").push(cancel.clone());
         let next = self.script.lock().expect("script").pop_front();
         match next {
             Some(Scripted::Reply(text)) => Box::pin(async move { Ok(text.to_owned()) }),
             Some(Scripted::Hang) | None => Box::pin(async move {
                 cancel.cancelled().await;
-                *self.cancelled.lock().expect("cancelled") = true;
                 Err("The planner request was cancelled.".to_owned())
             }),
         }
@@ -532,7 +538,11 @@ async fn an_out_of_plan_step_waits_for_its_own_approval() {
     h.view(PilotSessionPhase::Review).await;
     h.send(SessionCommand::Run);
     let pending = h.view(PilotSessionPhase::NeedsApproval).await;
-    assert!(pending.message.contains("Search"), "{}", pending.message);
+    assert!(
+        pending.message.to_lowercase().contains("search"),
+        "{}",
+        pending.message
+    );
     assert!(
         device.inputs().is_empty(),
         "nothing is tapped before approval"
@@ -691,7 +701,9 @@ fn a_tap_keeps_its_target_only_when_label_bounds_and_uniqueness_hold() {
         "a moved control is not the same"
     );
 
-    let twins = read_of(
+    // A same-labelled control elsewhere does not change which one was seen:
+    // identity is label plus bounds. The gate refuses ambiguous labels itself.
+    let elsewhere = read_of(
         &format!(
             "{}{}",
             row("Library", LIBRARY_BOUNDS),
@@ -699,9 +711,19 @@ fn a_tap_keeps_its_target_only_when_label_bounds_and_uniqueness_hold() {
         ),
         4,
     );
+    assert_eq!(remap_tap(&seen, 0, &elsewhere), Ok(0));
+
+    let twins = read_of(
+        &format!(
+            "{}{}",
+            row("Library", LIBRARY_BOUNDS),
+            row("Library", LIBRARY_BOUNDS)
+        ),
+        5,
+    );
     assert!(
         remap_tap(&seen, 0, &twins).is_err(),
-        "two matching controls are ambiguous"
+        "two controls with the same label and bounds are ambiguous"
     );
 
     let unknown = read_of(&row("Library", LIBRARY_BOUNDS), 5);

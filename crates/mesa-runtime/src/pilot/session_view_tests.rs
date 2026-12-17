@@ -103,10 +103,8 @@ fn disabled_hidden_password_and_foreign_subtrees_are_excluded() {
             "clickable=\"false\" visible-to-user=\"false\"",
         ),
         row("Ad label", "com.other.ads", "[0,400][1080,500]", true),
-        text("hunter2", APP, "[0,500][1080,560]").replace(
-            "clickable=\"false\"",
-            "clickable=\"false\" password=\"true\"",
-        ),
+        text("hunter2", APP, "[0,500][1080,560]")
+            .replace("password=\"false\"", "password=\"true\""),
     ]
     .concat();
     let read = build_session_read(&tree(&dump), &fingerprint(), 2);

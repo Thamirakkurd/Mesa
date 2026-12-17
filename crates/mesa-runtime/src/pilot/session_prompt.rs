@@ -116,7 +116,6 @@ fn describe_step(step: &ReviewStep) -> String {
 
 #[cfg(test)]
 mod tests {
-    use mesa_core::pilot_live_session::ScreenRead;
     use mesa_proto::{ReviewStep, ScrollDirection};
 
     use super::{plan_turn, step_turn, PromptError, MAX_PLANNER_VIEW_BYTES};
@@ -192,11 +191,8 @@ mod tests {
     #[test]
     fn an_oversized_view_is_refused_not_sent() {
         let big = "a".repeat(MAX_PLANNER_VIEW_BYTES + 1);
-        let read = SessionRead {
-            screen: ScreenRead::Unreadable,
-            readable: vec![big],
-            rects: Vec::new(),
-        };
+        let mut read = read_with("Library");
+        read.readable = vec![big];
         assert_eq!(plan_turn("Open", &read), Err(PromptError::ViewTooLarge));
     }
 
