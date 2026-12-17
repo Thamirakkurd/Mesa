@@ -259,8 +259,6 @@ type HostLog = Arc<Mutex<Vec<(String, String)>>>;
 
 struct Harness {
     _dir: TempDir,
-    device: Arc<Device>,
-    planner: Arc<ScriptedPlanner>,
     host: HostLog,
     commands: UnboundedSender<SessionCommand>,
     events: UnboundedReceiver<SessionEvent>,
@@ -326,8 +324,6 @@ fn start(
     tokio::spawn(SessionWorker::new(setup).run());
     Harness {
         _dir: dir,
-        device,
-        planner,
         host,
         commands,
         events,

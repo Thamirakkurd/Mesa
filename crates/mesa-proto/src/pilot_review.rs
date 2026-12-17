@@ -125,6 +125,7 @@ fn parse_step(item: &Value) -> Result<ReviewStep, ReviewError> {
             _ => Err(ReviewError::BadField),
         },
         (Some((key, _)), None) if key == "tap" || key == "scroll" => Err(ReviewError::BadField),
+        (Some(_), Some(_)) => Err(ReviewError::BadStep),
         (Some(_), _) => Err(ReviewError::UnknownField),
         _ => Err(ReviewError::BadStep),
     }
@@ -182,10 +183,7 @@ mod tests {
     #[test]
     fn at_most_eight_steps_are_accepted() {
         let step = r#"{"tap":"Row"}"#;
-        let eight = format!(
-            r#"{{"steps":[{}]}}"#,
-            [step; MAX_REVIEW_STEPS].join(",")
-        );
+        let eight = format!(r#"{{"steps":[{}]}}"#, [step; MAX_REVIEW_STEPS].join(","));
         assert_eq!(
             parse_pilot_review(&eight).map(|review| review.steps.len()),
             Ok(MAX_REVIEW_STEPS)

@@ -469,10 +469,7 @@ mod tests {
             endpoint_host("https://user:secret@api.example.com:8443/v1?key=1"),
             "api.example.com"
         );
-        assert_eq!(
-            endpoint_host("https://[2001:db8::1]:443/v1"),
-            "2001:db8::1"
-        );
+        assert_eq!(endpoint_host("https://[2001:db8::1]:443/v1"), "2001:db8::1");
         assert_eq!(endpoint_host("https://"), "the endpoint");
     }
 
