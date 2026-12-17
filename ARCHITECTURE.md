@@ -1773,14 +1773,13 @@ provider timeouts, UI timers and `mesa-proto` are unchanged.
   while a detached hold is pending has no direct test. The timeout completes in
   the loop rig, where queued starts are not observable, so it is not paired
   with a queue assertion.
-- **Verification status.** This section is not committed or pushed. Its code
-  and tests are uncommitted changes on `task-06b-project-isolation`, on top of
-  `e4fcf4a`. Nothing here has been compiled, formatted by rustfmt, linted or run
-  locally, because AGENTS.md allows only static checks. The static checks that
-  ran were `git diff --check` and a scan for lines over 100 columns. CI result:
-  the branch's `Mesa CI` run for `e4fcf4a` (run 50008965730) concluded success.
-  That run predates this section's edits, so the named tests have no CI result
-  yet. They count as verified only after a push and a green run. The rig's
-  20 000-check settle limit bounds every wait, and no test uses a real device
-  or network. The quiet-shell test uses a real local shell and the real clock.
-  Device timing is not claimed.
+- **Verification status.** Committed as `18b1690` and fixed in `82f4c94` on
+  `task-06b-project-isolation`. Nothing was compiled, formatted by rustfmt,
+  linted or run locally, because AGENTS.md allows only static checks. CI for
+  `82f4c94` (`Mesa CI` run 50014142880) concluded success in every job: quick
+  checks, clippy, unit tests, ARM64 payload, web bundle, NDK checks and package
+  APK. That run includes the named tests above. The earlier run for `18b1690`
+  failed on `cargo fmt --check` and one PTY backlog assertion, both fixed in
+  `82f4c94`. The rig's 20 000-check settle limit bounds every wait, and no test
+  uses a real device or network. The quiet-shell test runs a local `/bin/sh` on
+  the real clock. Device timing is not claimed.
