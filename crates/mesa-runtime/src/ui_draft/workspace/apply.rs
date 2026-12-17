@@ -378,7 +378,8 @@ pub(super) trait ApplyFs {
     fn open(&self, path: &Path) -> io::Result<Box<dyn Read>>;
     /// Create a new temporary file beside `dest`, under a name that did not exist.
     /// `mode` gives the exact permission bits; `None` is the default creation mode.
-    fn create_temp(&self, dest: &Path, mode: Option<u32>) -> io::Result<(PathBuf, Box<dyn Staged>)>;
+    fn create_temp(&self, dest: &Path, mode: Option<u32>)
+        -> io::Result<(PathBuf, Box<dyn Staged>)>;
     /// Publish the staged `temp` at `dest`. On success `temp` no longer exists.
     fn publish_temp(&self, temp: &Path, dest: &Path, how: Publish) -> io::Result<()>;
     fn remove_file(&self, path: &Path) -> io::Result<()>;
@@ -432,7 +433,10 @@ impl ApplyFs for RealFs {
                 Err(err) => return Err(err),
             }
         }
-        Err(io::Error::new(io::ErrorKind::AlreadyExists, "no free temporary file name"))
+        Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "no free temporary file name",
+        ))
     }
 
     fn publish_temp(&self, temp: &Path, dest: &Path, how: Publish) -> io::Result<()> {

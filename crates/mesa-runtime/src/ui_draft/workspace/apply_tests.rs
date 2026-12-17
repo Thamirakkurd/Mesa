@@ -829,7 +829,12 @@ fn project_edit_after_recheck_is_kept_and_reported_for_a_write() {
     fs::write(fx.draft.join("a.txt"), b"draft\n").unwrap();
     let faults = FaultFs {
         // Open 2 of the draft is its execution read, after the project recheck.
-        create_before_open: vec![("draft/a.txt", 2, fx.project.join("a.txt"), b"mine\n".to_vec())],
+        create_before_open: vec![(
+            "draft/a.txt",
+            2,
+            fx.project.join("a.txt"),
+            b"mine\n".to_vec(),
+        )],
         ..FaultFs::default()
     };
     let report = apply_draft_with(&faults, &fx.draft, &fx.project).unwrap();
@@ -868,7 +873,12 @@ fn project_edit_during_a_pending_text_merge_is_kept() {
     fs::write(fx.project.join("a.txt"), b"real\n").unwrap();
     fs::write(fx.draft.join("a.txt"), b"draft\n").unwrap();
     let faults = FaultFs {
-        create_before_open: vec![("draft/a.txt", 2, fx.project.join("a.txt"), b"late\n".to_vec())],
+        create_before_open: vec![(
+            "draft/a.txt",
+            2,
+            fx.project.join("a.txt"),
+            b"late\n".to_vec(),
+        )],
         ..FaultFs::default()
     };
     let report = apply_draft_with(&faults, &fx.draft, &fx.project).unwrap();
