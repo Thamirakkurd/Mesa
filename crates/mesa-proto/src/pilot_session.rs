@@ -52,6 +52,24 @@ pub struct PilotSessionView {
     pub steps: Vec<String>,
     /// The visible-text check, empty when there is none.
     pub check: String,
+    /// The single-use id for the buttons this view shows. Every phase change
+    /// mints a new one; a press carrying any other id, or an id already used,
+    /// is dropped. `stop` never needs it. Appended last, so older field order
+    /// is unchanged.
+    pub press_id: String,
+    /// Readiness rows for Settings, in display order. Refreshed on every view.
+    pub readiness: Vec<PilotReadiness>,
+}
+
+/// One readiness item for Settings: what is checked, whether it is ready, and
+/// the one-line fix when it is not.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PilotReadiness {
+    /// Short name, such as "Shizuku" or "Speech model".
+    pub item: String,
+    pub ready: bool,
+    /// The fix, as plain text. Empty when the item is ready.
+    pub fix: String,
 }
 
 #[cfg(test)]

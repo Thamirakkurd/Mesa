@@ -317,6 +317,20 @@ async function main() {
     });
     log('ok   Live session panel is visible and Start waits for a task');
 
+    // Readiness rows, Hands-free state and Recheck. Recheck only asks the daemon
+    // for the current rows; nothing is read, sent or tapped.
+    await run('pilot-session-readiness', async () => {
+      const readiness = page.locator('.pilot-live-readiness');
+      await waitFor('pilot-session-readiness', STEP_TIMEOUT_MS, () => visible(readiness));
+      await waitFor('pilot-session-readiness', STEP_TIMEOUT_MS, () =>
+        visible(readiness.getByText('Hands-free: off')),
+      );
+      await waitFor('pilot-session-readiness', STEP_TIMEOUT_MS, () =>
+        visible(page.getByRole('button', { name: 'Recheck' })),
+      );
+    });
+    log('ok   Live session shows readiness, Hands-free off and Recheck');
+
     throwIfFatal();
     log('web smoke passed');
   } finally {

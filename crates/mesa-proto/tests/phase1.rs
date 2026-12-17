@@ -1034,6 +1034,7 @@ fn pilot_status_and_dev_flavor_survive_the_wire() {
     roundtrip_client(ClientBody::PilotSessionAction {
         run_id: "0123456789abcdef".to_owned(),
         verb: "share".to_owned(),
+        press_id: "7".to_owned(),
     });
     roundtrip_client(ClientBody::PilotSessionRefresh);
     roundtrip_daemon(DaemonBody::PilotSession(mesa_proto::PilotSessionView {
@@ -1045,6 +1046,12 @@ fn pilot_status_and_dev_flavor_survive_the_wire() {
         consent: String::new(),
         steps: vec!["tap Library".to_owned()],
         check: "Trip notes".to_owned(),
+        press_id: "8".to_owned(),
+        readiness: vec![mesa_proto::PilotReadiness {
+            item: "Shizuku".to_owned(),
+            ready: false,
+            fix: "Use Check Shizuku above.".to_owned(),
+        }],
     }));
     roundtrip_daemon(DaemonBody::PilotLive(mesa_proto::PilotLiveView {
         target: "Search".to_owned(),

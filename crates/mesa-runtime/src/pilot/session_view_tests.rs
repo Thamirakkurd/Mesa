@@ -179,6 +179,34 @@ fn a_phrase_inside_a_longer_visible_label_counts() {
 }
 
 #[test]
+fn a_read_that_dropped_text_proves_presence_but_never_absence() {
+    let body: String = (0..=super::MAX_READABLE_ITEMS)
+        .map(|index| text(&format!("Item {index}"), APP, FULL))
+        .collect();
+    let read = build_session_read(&tree(&body), &fingerprint(), 1);
+    assert!(read.truncated, "the read dropped text");
+    assert_eq!(check_visible(&read, "Item 0"), VisibleCheck::Visible);
+    assert_eq!(
+        check_visible(&read, "Delete"),
+        VisibleCheck::Unreadable,
+        "a cut read cannot say the text is absent"
+    );
+}
+
+#[test]
+fn a_read_that_dropped_controls_is_unreadable_for_taps() {
+    let body: String = (0..=super::MAX_CONTROLS)
+        .map(|index| row(&format!("Open {index}"), APP, FULL, true))
+        .collect();
+    let read = build_session_read(&tree(&body), &fingerprint(), 1);
+    assert!(read.truncated, "the read dropped controls");
+    assert!(
+        matches!(read.screen, ScreenRead::Unreadable),
+        "no tap is decided from a cut control list"
+    );
+}
+
+#[test]
 fn an_empty_or_foreign_screen_is_unreadable_not_not_visible() {
     let read = build_session_read(
         &tree(&text("Mesa pill", "com.thamir.mesa", FULL)),

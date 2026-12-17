@@ -113,6 +113,8 @@ impl Session {
     /// Apply a detection result and republish the snapshot flag.
     pub(super) async fn on_whisper_probed(&mut self, available: bool) {
         self.voice.whisper_available = available;
+        // The Live session readiness rows show the speech model too.
+        self.emit_pilot_session().await;
         self.emit_setting_patch("voice_whisper_available", available.to_string())
             .await;
     }

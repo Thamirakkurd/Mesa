@@ -655,7 +655,9 @@ object PilotOverlay {
 
     // Pilot Live session (Mesa 15.1). Rust owns the run, its steps and its
     // presses; this draws the pill, the outline and the buttons only, and sends
-    // each press back as `session_<verb>:<run>`. The buttons sit in a strip that
+    // each press back as `session_<verb>:<run>:<press>`, where `<press>` is the
+    // payload's `press` line. `stop` and `pill_failed` need no press id. The
+    // buttons sit in a strip that
     // scrolls sideways, so Pause and Stop stay reachable on a narrow screen.
     private var sessionRunId: String = ""
     private var sessionPill: LinearLayout? = null
@@ -726,6 +728,14 @@ object PilotOverlay {
             val details = mutableListOf<String>()
             steps.removeAllViews()
             actions.removeAllViews()
+            // The single-use id of these buttons. Rust drops any press without
+            // it (or with a used or older one); Stop reaches the run without it.
+            val pressSuffix = lines.drop(3)
+                .firstOrNull { it.startsWith("press\t") }
+                ?.substringAfter('\t')
+                ?.takeIf { it.isNotEmpty() }
+                ?.let { ":$it" }
+                .orEmpty()
             for (line in lines.drop(3)) {
                 when {
                     line.startsWith("app\t") -> details.add("App: " + line.substringAfter('\t'))
@@ -737,7 +747,7 @@ object PilotOverlay {
                         if (parts.size >= 3) {
                             val verb = parts[1]
                             actions.addView(liveButton(context, parts[2]) {
-                                sendLive("session_$verb:$runId")
+                                sendLive("session_$verb:$runId$pressSuffix")
                             })
                         }
                     }
@@ -889,9 +899,35 @@ object PilotOverlay {
                 manager.addView(view, layout)
                 sessionOutlineAttached = true
             }
+            awaitSessionDraw(view, runId, rect.joinToString(" "))
         } catch (err: Exception) {
             Log.w(TAG, "cannot draw session outline: ${err.javaClass.simpleName}")
         }
+    }
+
+    /**
+     * Send `session_drawn:<run>:<rect>` once, after this outline's first draw.
+     * Rust taps only after it hears the same rectangle back, within its bound.
+     * A view that never draws never confirms, so nothing is tapped.
+     */
+    private fun awaitSessionDraw(view: View, runId: String, signature: String) {
+        view.viewTreeObserver.addOnPreDrawListener(object : ViewTreeObserver.OnPreDrawListener {
+            private var done = false
+
+            override fun onPreDraw(): Boolean {
+                if (!done) {
+                    done = true
+                    view.viewTreeObserver.removeOnPreDrawListener(this)
+                    // Posted, so the confirmation follows the frame being drawn.
+                    view.post {
+                        if (runId == sessionRunId && sessionOutlineAttached) {
+                            sendLive("session_drawn:$runId:$signature")
+                        }
+                    }
+                }
+                return true
+            }
+        })
     }
 
     private fun clearSessionOutlineOnMain(context: Context, runId: String) {

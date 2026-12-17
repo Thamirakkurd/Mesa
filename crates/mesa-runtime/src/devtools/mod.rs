@@ -207,11 +207,15 @@ pub const WHISPER_MODEL_PATH: &str = "/root/.local/share/whisper/ggml-base.bin";
 /// transcription (guest `/tmp` maps into the PRoot rootfs on the host).
 pub const WHISPER_GUEST_WAV_PATH: &str = "/tmp/mesa-voice.wav";
 
-/// Build the detection script: `command -v whisper-cli` picks the sentinel.
+/// Build the detection script. Both the binary and the model file must exist,
+/// since transcription needs both; either one missing reports MISSING, so the
+/// setup message can say what to install.
 pub fn whisper_detect_script() -> String {
     format!(
         "command -v {WHISPER_BINARY} >/dev/null 2>&1 \
-         && echo MESA_WHISPER_OK || echo MESA_WHISPER_MISSING\n"
+         && test -f {} \
+         && echo MESA_WHISPER_OK || echo MESA_WHISPER_MISSING\n",
+        shell_quote(WHISPER_MODEL_PATH)
     )
 }
 
@@ -376,6 +380,10 @@ mod tests {
         assert!(!parse_whisper_detection("whisper-cli not found\n"));
         assert!(!parse_whisper_detection(""));
         assert!(whisper_detect_script().contains("command -v whisper-cli"));
+        assert!(
+            whisper_detect_script().contains("test -f"),
+            "the model file is part of readiness"
+        );
     }
 
     #[test]

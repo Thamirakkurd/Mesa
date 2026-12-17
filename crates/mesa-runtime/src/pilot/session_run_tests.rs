@@ -17,7 +17,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::{
     pill_payload, remap_tap, PlannerFuture, SessionCommand, SessionEnd, SessionEvent,
-    SessionPlanner, SessionSetup, SessionWorker, HOST_SESSION_SHOW,
+    SessionPlanner, SessionSetup, SessionWorker, HOST_SESSION_OUTLINE, HOST_SESSION_SHOW,
 };
 use crate::pilot::live::{
     admit_live_run, parse_live_tree, LiveFingerprint, LiveHostSink, LivePlan,
@@ -344,6 +344,18 @@ fn start(
     consent: &str,
     task: &str,
 ) -> Harness {
+    start_with_pill(device, planner, route, consent, task, true)
+}
+
+/// `confirm` decides whether the fake pill confirms each outline's first draw.
+fn start_with_pill(
+    device: Arc<Device>,
+    planner: Arc<ScriptedPlanner>,
+    route: PlannerRoute,
+    consent: &str,
+    task: &str,
+    confirm: bool,
+) -> Harness {
     let dir = tempdir().expect("tempdir");
     let pilot = Arc::new(PilotService::with_runner(
         dir.path(),
@@ -352,11 +364,17 @@ fn start(
     ));
     let host: HostLog = Arc::new(Mutex::new(Vec::new()));
     let sink_log = host.clone();
+    // The fake pill's confirmations of outline draws go to the worker.
+    let (ack, draws) = unbounded_channel();
     let sink: LiveHostSink = Arc::new(move |kind: &str, payload: &str| {
         sink_log
             .lock()
             .expect("host log")
             .push((kind.to_owned(), payload.to_owned()));
+        if confirm && kind == HOST_SESSION_OUTLINE {
+            let rect = payload.split_once('\n').map_or("", |(_, rect)| rect);
+            let _ = ack.send(rect.to_owned());
+        }
     });
     let (commands, command_rx) = unbounded_channel();
     let (events_tx, events) = unbounded_channel();
@@ -379,6 +397,7 @@ fn start(
         host: sink,
         commands: command_rx,
         events: events_tx,
+        draws,
     };
     tokio::spawn(SessionWorker::new(setup).run());
     Harness {
@@ -719,12 +738,47 @@ async fn two_idle_minutes_end_the_session() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn an_outline_the_pill_never_draws_sends_no_tap() {
+    let device = Device::new(vec![start_screen(), downloads_screen()]);
+    let planner = ScriptedPlanner::new(vec![
+        Scripted::Reply(r#"{"steps":[{"tap":"Library"}]}"#),
+        Scripted::Reply(r#"{"action":"tap","id":9}"#),
+    ]);
+    let mut h = start_with_pill(
+        device.clone(),
+        planner,
+        local_route(),
+        "",
+        "Open Library",
+        false,
+    );
+    h.view(PilotSessionPhase::WaitingForApp).await;
+    h.send(SessionCommand::Use);
+    h.view(PilotSessionPhase::Review).await;
+    h.send(SessionCommand::Run);
+    let finished = h.view(PilotSessionPhase::Finished).await;
+    assert!(
+        finished.message.contains("not drawn"),
+        "{}",
+        finished.message
+    );
+    assert!(
+        device.inputs().is_empty(),
+        "no tap without the pill's first-draw confirmation"
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn the_pill_actions_match_the_phase() {
     let device = Device::new(vec![start_screen()]);
     let planner = ScriptedPlanner::new(vec![Scripted::Reply(r#"{"steps":[]}"#)]);
     let mut h = start(device, planner, local_route(), "", "Open Library");
     h.view(PilotSessionPhase::WaitingForApp).await;
-    assert_eq!(h.pill_actions(), vec!["action\tuse\tUse this app"]);
+    assert_eq!(
+        h.pill_actions(),
+        vec!["action\tuse\tUse this app", "action\tstop\tStop"],
+        "Stop is on the pill in every phase"
+    );
     h.send(SessionCommand::Stop);
     h.ended().await;
 }
@@ -900,10 +954,16 @@ fn the_pill_carries_the_review_facts_as_plain_lines_only() {
         consent: "Share with X?\naction\tshare\tShare all".to_owned(),
         steps: vec!["Tap “Library”\nstep\tTap “Everything”".to_owned()],
         check: "Trip notes\taction\tapprove\tApprove".to_owned(),
+        press_id: "3".to_owned(),
+        readiness: Vec::new(),
     };
     let payload = pill_payload(
         &view,
         &[("share", "Share and continue"), ("decline", "Cancel")],
+    );
+    assert!(
+        payload.lines().any(|line| line == "press\t3"),
+        "the pill carries the id its buttons send back"
     );
     let actions: Vec<&str> = payload
         .lines()

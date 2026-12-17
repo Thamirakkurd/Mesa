@@ -13,7 +13,7 @@ use mesa_proto::{
 };
 
 use crate::bridge;
-use crate::model::AppModel;
+use crate::model::{AppModel, SessionModelOption};
 use crate::ui::kit::icons::{Icon, IconName};
 use crate::ui::kit::parts::{FieldLabel, Group, Row, RowTone, SwitchRow};
 use crate::ui::kit::ListRow;
@@ -642,12 +642,28 @@ fn PilotLivePanel(app: Signal<AppModel>) -> Element {
 fn PilotSessionPanel(app: Signal<AppModel>) -> Element {
     let options = app.read().session_model_options();
     let view = app.read().pilot_session.clone();
-    let first_selectable = options
+    // The choice is the option's stable key (provider and model ids), never a
+    // list position. It starts on the chat's model when that one can run here.
+    let seed = {
+        let model = app.read();
+        let selectable = |option: &&SessionModelOption| option.selectable;
+        options
+            .iter()
+            .filter(selectable)
+            .find(|option| {
+                option.provider_id == model.selection.provider_id
+                    && option.model_id == model.selection.model_id
+            })
+            .or_else(|| options.iter().find(selectable))
+            .map(SessionModelOption::key)
+            .unwrap_or_default()
+    };
+    let keyed: Vec<(String, SessionModelOption)> = options
         .iter()
-        .position(|option| option.selectable)
-        .unwrap_or(0);
+        .map(|option| (option.key(), option.clone()))
+        .collect();
     let mut task = use_signal(String::new);
-    let mut choice = use_signal(move || first_selectable);
+    let mut choice = use_signal(move || seed);
     // Ask for the current state once, so a reattached WebView shows a live run.
     use_effect(|| bridge::send_body(ClientBody::PilotSessionRefresh));
     let active = !view.run_id.is_empty()
@@ -655,15 +671,36 @@ fn PilotSessionPanel(app: Signal<AppModel>) -> Element {
             view.phase,
             PilotSessionPhase::Idle | PilotSessionPhase::Ended
         );
-    let chosen = options
-        .get(*choice.read())
-        .cloned()
+    let chosen = keyed
+        .iter()
+        .find(|(key, _)| *key == *choice.read())
+        .map(|(_, option)| option.clone())
         .filter(|option| option.selectable);
     let task_text = task.read().clone();
     let can_start = !active && chosen.is_some() && !task_text.trim().is_empty();
     let buttons = session_buttons(view.phase, !view.check.is_empty());
     let run_id = view.run_id.clone();
-    let choice_value = choice.read().to_string();
+    let press_id = view.press_id.clone();
+    let choice_value = choice.read().clone();
+    let model_ready = chosen.is_some();
+    let readiness_lines: Vec<String> = view
+        .readiness
+        .iter()
+        .map(|row| {
+            if row.ready {
+                format!("{}: ready", row.item)
+            } else {
+                format!("{}: not ready. {}", row.item, row.fix)
+            }
+        })
+        .collect();
+    // Hands-free stays off until the microphone service is part of the build.
+    let hands_free_note = view
+        .readiness
+        .iter()
+        .find(|row| row.item == "Microphone")
+        .map_or("", |row| row.fix.as_str())
+        .to_owned();
     rsx! {
         div { class: "pilot-live pilot-session",
             p { class: "menu-note",
@@ -685,25 +722,37 @@ fn PilotSessionPanel(app: Signal<AppModel>) -> Element {
                 select {
                     class: "pilot-live-input",
                     value: "{choice_value}",
-                    onchange: move |event| {
-                        if let Ok(index) = event.value().parse::<usize>() {
-                            choice.set(index);
-                        }
-                    },
-                    for (index, option) in options.iter().enumerate() {
+                    onchange: move |event| choice.set(event.value()),
+                    for (key, option) in keyed.iter() {
                         option {
-                            key: "{index}",
-                            value: "{index}",
+                            key: "{key}",
+                            value: "{key}",
                             disabled: !option.selectable,
                             "{option.label}"
                         }
                     }
                 }
             }
+            div { class: "pilot-live-readiness",
+                p { class: "menu-note", "Typed: on. Hands-free: off. {hands_free_note}" }
+                for line in readiness_lines.iter() {
+                    p { class: "menu-note", "{line}" }
+                }
+                if !model_ready {
+                    p { class: "menu-note", "Model: pick one first." }
+                }
+                button {
+                    class: "btn ghost",
+                    r#type: "button",
+                    onclick: move |_| bridge::send_body(ClientBody::PilotSessionRefresh),
+                    "Recheck"
+                }
+            }
             div { class: "row",
                 if active {
                     SessionButton {
                         run_id: run_id.clone(),
+                        press_id: press_id.clone(),
                         verb: "stop".to_owned(),
                         label: "Stop".to_owned(),
                         danger: true,
@@ -729,6 +778,7 @@ fn PilotSessionPanel(app: Signal<AppModel>) -> Element {
                     SessionButton {
                         key: "{verb}",
                         run_id: run_id.clone(),
+                        press_id: press_id.clone(),
                         verb: verb.to_string(),
                         label: label.to_string(),
                         danger: false,
@@ -751,9 +801,17 @@ fn PilotSessionPanel(app: Signal<AppModel>) -> Element {
     }
 }
 
-/// One press for the run shown. The runtime ignores a press for any other run.
+/// One press for the run shown, with the id of the view it came from. The
+/// runtime ignores a press for any other run, and any press whose id is stale
+/// or already used (`stop` needs no id).
 #[component]
-fn SessionButton(run_id: String, verb: String, label: String, danger: bool) -> Element {
+fn SessionButton(
+    run_id: String,
+    press_id: String,
+    verb: String,
+    label: String,
+    danger: bool,
+) -> Element {
     rsx! {
         button {
             class: if danger { "btn danger" } else { "btn ghost" },
@@ -762,6 +820,7 @@ fn SessionButton(run_id: String, verb: String, label: String, danger: bool) -> E
                 bridge::send_body(ClientBody::PilotSessionAction {
                     run_id: run_id.clone(),
                     verb: verb.clone(),
+                    press_id: press_id.clone(),
                 });
             },
             "{label}"

@@ -671,10 +671,13 @@ pub enum ClientBody {
         model_id: String,
     },
     /// One press on the session (`use`, `share`, `decline`, `run`, `replan`,
-    /// `approve`, `pause`, `resume`, `again`, `stop`) for `run_id`.
+    /// `approve`, `pause`, `resume`, `again`, `stop`) for `run_id`. Every verb
+    /// except `stop` must also carry the `press_id` of the view it was pressed
+    /// from; the actor drops any other press.
     PilotSessionAction {
         run_id: String,
         verb: String,
+        press_id: String,
     },
     /// Ask for the current session state, e.g. after a WebView reattaches.
     PilotSessionRefresh,

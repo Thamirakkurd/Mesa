@@ -2,6 +2,15 @@
 
 use super::*;
 
+impl SessionModelOption {
+    /// The stable identity of one Live session choice: its provider and model
+    /// ids. It never depends on list position, so a refreshed picker keeps the
+    /// choice on the same model, and a custom model id survives a refresh.
+    pub fn key(&self) -> String {
+        format!("{}\u{1f}{}", self.provider_id, self.model_id)
+    }
+}
+
 impl AppModel {
     /// Apply one live `PilotStatus` frame without a full snapshot.
     pub fn apply_pilot_status(&mut self, status: PilotStatus) {

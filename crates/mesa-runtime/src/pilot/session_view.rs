@@ -41,6 +41,10 @@ pub struct SessionRead {
     pub readable: Vec<String>,
     /// Bounds of each control, index == control id. Never sent to a planner.
     pub rects: Vec<Rect>,
+    /// A limit dropped some content. Visible text still proves presence, but
+    /// absence and uniqueness are not proven, so the read never says "not
+    /// visible". A read that dropped controls is unreadable outright.
+    pub truncated: bool,
 }
 
 impl SessionRead {
@@ -50,6 +54,7 @@ impl SessionRead {
             screen: ScreenRead::Unreadable,
             readable: Vec::new(),
             rects: Vec::new(),
+            truncated: false,
         }
     }
 }
@@ -65,9 +70,15 @@ pub fn build_session_read(
     let mut controls: Vec<Control> = Vec::new();
     let mut rects: Vec<Rect> = Vec::new();
     let mut seen: Vec<(usize, String)> = Vec::new();
+    let mut controls_cut = false;
     for candidate in live_candidates(tree, screen, package) {
-        if !candidate.enabled || controls.len() >= MAX_CONTROLS {
+        if !candidate.enabled {
             continue;
+        }
+        if controls.len() >= MAX_CONTROLS {
+            // More controls may follow. Uniqueness cannot be proven without them.
+            controls_cut = true;
+            break;
         }
         if !visible_subtree(tree, candidate.control, package, screen) {
             continue;
@@ -90,6 +101,7 @@ pub fn build_session_read(
         };
         seen.push(key);
         let Ok(id) = u32::try_from(controls.len()) else {
+            controls_cut = true;
             break;
         };
         controls.push(Control {
@@ -100,8 +112,8 @@ pub fn build_session_read(
         rects.push(rect);
     }
 
-    let readable = readable_text(tree, package, screen);
-    let screen_read = if controls.is_empty() && readable.is_empty() {
+    let (readable, text_cut) = readable_text(tree, package, screen);
+    let screen_read = if controls_cut || (controls.is_empty() && readable.is_empty()) {
         ScreenRead::Unreadable
     } else {
         ScreenRead::Complete(Observation {
@@ -122,6 +134,7 @@ pub fn build_session_read(
         screen: screen_read,
         readable,
         rects,
+        truncated: controls_cut || text_cut,
     }
 }
 
@@ -163,12 +176,15 @@ fn visible_subtree(tree: &LiveTree, index: usize, package: &str, screen: Rect) -
 }
 
 /// Every visible label of the foreground app, in tree order, de-duplicated and
-/// bounded. Whitespace inside an item is collapsed.
-fn readable_text(tree: &LiveTree, package: &str, screen: Rect) -> Vec<String> {
+/// bounded. Whitespace inside an item is collapsed. The flag is true when a
+/// limit stopped the collection while more text may have followed.
+fn readable_text(tree: &LiveTree, package: &str, screen: Rect) -> (Vec<String>, bool) {
     let mut out: Vec<String> = Vec::new();
     let mut total = 0usize;
+    let mut cut = false;
     for (index, node) in tree.nodes.iter().enumerate() {
         if out.len() >= MAX_READABLE_ITEMS || total >= MAX_READABLE_CHARS {
+            cut = true;
             break;
         }
         if node.text.trim().is_empty() && node.content_desc.trim().is_empty() {
@@ -184,13 +200,14 @@ fn readable_text(tree: &LiveTree, package: &str, screen: Rect) -> Vec<String> {
                 continue;
             }
             if out.len() >= MAX_READABLE_ITEMS || total + length > MAX_READABLE_CHARS {
+                cut = true;
                 break;
             }
             total += length;
             out.push(item);
         }
     }
-    out
+    (out, cut)
 }
 
 /// What the planner is shown: observation-scoped control ids and the readable
@@ -240,6 +257,9 @@ pub fn check_visible(read: &SessionRead, needle: &str) -> VisibleCheck {
         .any(|item| contains_phrase(&normalize_live_label(item), &wanted));
     if found {
         VisibleCheck::Visible
+    } else if read.truncated {
+        // Something was dropped, so the text may be on the part not kept.
+        VisibleCheck::Unreadable
     } else {
         VisibleCheck::NotVisible
     }

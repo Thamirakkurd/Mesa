@@ -3049,3 +3049,129 @@ pushed or compiled. It has been checked by reading and `git diff --check` only.
    `GenerationPlanner` with a fake transport and a fake clock. `web_smoke.mjs` is not extended for
    review, Stop or reattach.
 10. **Phone check.** Not run.
+
+### J. Mesa 15.3 (partial): press ids, stable model choice, Stop on every pill (static only, uncommitted)
+
+Base: `09a4b7b`. This pass delivers the input-binding and picker items below. It does **not** deliver
+the rest of the 15.3 brief; see K. Nothing is compiled, linted, formatted or run here.
+
+**Changed**
+
+- **Single-use press ids** (`mesa-proto/src/pilot_session.rs`, `frames.rs`, `pilot/session_run.rs`,
+  `session/pilot_session_ops.rs`, `PilotOverlay.kt`, `settings.rs`). Every view the worker shows
+  mints a new `PilotSessionView.press_id` (a counter per run) and a `press\t<id>` line in the pill
+  payload. Every verb except `stop` and `pill_failed` must carry the id of the view it was pressed
+  from: Settings sends `PilotSessionAction { run_id, verb, press_id }`, the pill sends
+  `session_<verb>:<run>:<press>`. `stop` and `pill_failed` need no id and always reach the run.
+- **The actor's `PressGate`** opens on the worker's latest view and closes on the first accepted
+  press. A duplicate, an id from an earlier view and a press without an id are all dropped before
+  the worker sees them. Each phase, step and shown set of buttons therefore has its own id. A
+  composite run/task/phase/step id is **not** built; the per-view counter is what exists.
+- **Worker drops mid-call presses** (`guarded`). Previously a press that arrived during a device or
+  planner call was queued and replayed at the next wait. It is now dropped, except Pause and Stop,
+  which were already handled. This is the brief's "drop stale approvals instead of queuing them".
+- **Stop is on every pill.** WaitingForApp and WaitingForConsent gained a Stop button. The test
+  `the_pill_actions_match_the_phase` now expects it.
+- **A refused Start keeps the live run.** While a run is live, a refused Start only changes the
+  message. Before, it replaced the view with an empty one, which hid the live run's buttons until a
+  refresh.
+- **Stable model choice** (`mesa-ui/src/model/pilot.rs` `SessionModelOption::key`,
+  `ui/menu/settings.rs`). The Live session model select keys each option by provider id and model
+  id, not by list position. It starts on the chat's model when that model is selectable, else on the
+  first selectable option. A picker refresh keeps the choice on the same model. The daemon still
+  validates the provider, the key, the endpoint and the local file at bind (§25 E).
+
+**Tests (written, not run)**
+
+- `session/pilot_session_ops.rs`: the gate accepts an open id once, refuses stale and empty ids,
+  lets a newer view replace the open id, and closes on an empty view. The host action splits into
+  verb, run and optional press id.
+- `pilot/session_run_tests.rs`: the pill payload carries `press\t3`; the WaitingForApp pill lists
+  Stop.
+- `mesa-proto/tests/phase1.rs`: round-trips for the new `press_id` fields.
+
+**Static checks only.** `git diff --check`, a 100-column check on the changed Rust, and a symbol
+audit of the press format on both sides (`press_id` in Rust, `press\t` and `pressSuffix` in Kotlin,
+the JNI path unchanged and uncapped).
+
+**Risks to check on the phone and in CI**
+
+1. A button can go dead if an accepted press produces no new view. Every accepted press is expected
+   to end in a `show()`. That is checked by reading the worker, not by running it.
+2. The `guarded` change drops presses instead of replaying them. Test `Pause`, `Stop` and a double
+   `Run` in CI.
+3. The chained `options…find…or_else` in `PilotSessionPanel` was written by hand for rustfmt. It
+   needs `cargo fmt --check`.
+
+**K. Mesa 15.3 items still open after the first pass (L lists what was added since)**
+
+- **Typed and Hands-free modes, with readiness rows** (§1). No mode frame, no readiness list, no
+  fix buttons. The existing refusal messages still name each missing item.
+- **Live speech** (§2 and §25 A "voice"). No `MesaService` microphone foreground type, no
+  `RECORD_AUDIO` request, no pre-roll or silence detection, no Whisper path, no `speech_onset`.
+  `PilotLiveSpeech.kt` remains Preview-only.
+- **Model routes** (§3). Effort is not passed through `GenerationPlanner`. The Local exact-GGUF hold
+  and the no-fallback rule are not changed. The agy, Claude Code and dsh isolated single-turn
+  adapters are not built, and those harnesses are refused with a reason.
+- **Input gaps** (§4). The session view is not grouped by clickable control, the ancestor and
+  sensitivity rules are not built, and the blind 700 ms outline hold stays. There is no draw
+  acknowledgement, no bounded hold and no rish-slot recheck. Focus is checked only at boundaries.
+- **Verification** (§5). No fake host drives a start frame through the actor, the worker and
+  `GenerationPlanner`. `web_smoke.mjs` is not extended for mode, readiness, Stop or reattach.
+- **Phone check.** Not run.
+
+### L. Mesa 15.3 continued: draw confirmation, readiness, truncation, speech core (static only, uncommitted)
+
+Built on top of J. Nothing here is compiled, linted, formatted or run.
+
+**Added**
+
+- **First-draw confirmation for the outline** (`PilotOverlay.kt` `awaitSessionDraw`,
+  `session_run.rs` `act`, `await_draw`, `rect_signature`, `pilot_session_ops.rs` `drawn`).
+  After it adds the outline, the pill sends `session_drawn:<run>:<left top right bottom>` from a
+  pre-draw listener, as Preview does for `live_drawn`. The worker drains stale confirmations,
+  posts the outline, and waits up to `DRAW_WAIT` (1 s) for the same rectangle. Only then does the
+  700 ms hold start. No confirmation in time ends the step with "The outline was not drawn.
+  Nothing was sent." Test: `an_outline_the_pill_never_draws_sends_no_tap`. The test pill confirms
+  by default.
+- **Readiness rows** (`pilot_session.rs` `PilotReadiness`, `PilotSessionView.readiness`;
+  `pilot_session_ops.rs` `readiness_rows`, `emit_pilot_session`). Rows: Shizuku, Pill On, Speech
+  model, Microphone. Each non-ready row has one fix line. The Microphone row is always not ready in
+  this build. Refresh re-probes Whisper, and the probe's answer refreshes the rows
+  (`voice_ops.rs` `on_whisper_probed`). The model row is shown in Settings from the picker choice.
+- **Speech setup check** (`devtools/mod.rs` `whisper_detect_script`). Detection now needs
+  `whisper-cli` and the model file at `WHISPER_MODEL_PATH`, since transcription needs both.
+- **Hands-free status** (`settings.rs`). Typed is on. Hands-free is off, with the reason from the
+  Microphone row. Start from a voice needs no typed task only once the microphone service exists.
+- **CLI route refusals** (`pilot_session_ops.rs` `cli_route_refusal`). Each harness (agy, Claude
+  Code, dsh) has its own reason. Its isolated single-turn adapter cannot be verified in this build,
+  so the route stays off. No coding harness is run.
+- **Truncation** (`pilot/session_view.rs`, `SessionRead.truncated`). If a control limit dropped
+  controls, the read is unreadable and no tap is decided from it. If a text limit dropped text,
+  visible text still proves presence, but absence is `Unreadable`, never `NotVisible`. Tests:
+  `a_read_that_dropped_text_proves_presence_but_never_absence` and
+  `a_read_that_dropped_controls_is_unreadable_for_taps`.
+- **Speech core** (`mesa-core/src/pilot_speech.rs`). A pure, synchronous utterance detector on
+  16 kHz mono PCM16. Pre-roll 300 ms, silence end 700 ms, minimum speech 250 ms, hard cap 10 s,
+  chunk limit 200 ms, per-detector utterance ids, and `reset` on Stop. Also a canonical WAV encoder.
+  Tests cover silence, pre-roll, a short burst, the cap, a refused oversized chunk, reset, ids and
+  the WAV header. It is not wired to a capture, a worker or a transcriber yet.
+- **Browser smoke** (`web_smoke.mjs`, `pilot-session-readiness`). The readiness block shows,
+  Hands-free reads "off", and Recheck is present.
+
+**Still open (Hands-free and the rest of the brief)**
+
+1. **Hands-free end to end.** Needed: a Kotlin capture service (RECORD_AUDIO, the microphone
+   foreground type, AudioRecord 16 kHz) and a new JNI chunk symbol with `MesaNative.kt` and
+   `jni_host.rs` kept aligned. Also needed: the worker consuming audio in every wait, `speech_onset`
+   and `speech_end` gating input, transcription through the existing `transcribe_recording` with
+   the WAV written and deleted, and a start that takes no typed task. None of this is built.
+2. **Effort** is not passed through `GenerationPlanner`, and the exact-endpoint, no-fallback and
+   exact-GGUF hold rules are not re-verified in this pass.
+3. **Fake-host end-to-end test** through the actor, the worker and `GenerationPlanner`, with fake
+   provider streams, is not written.
+4. **Session view grouping.** Each control's label already comes from its nearest clickable
+   parent, and hidden, password, disabled and foreign subtrees are excluded. The composite run,
+   task, phase and step press id is not built; the per-view counter is what exists.
+5. **Focus watching** during lock, Pill Off and permission loss is not built.
+6. **Phone check.** Not run.

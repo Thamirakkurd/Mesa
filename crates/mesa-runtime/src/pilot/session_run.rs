@@ -11,7 +11,6 @@
 //! dump file is removed, the gate is stopped, the session memory is cleared and
 //! exactly one [`SessionEvent::Ended`] is sent.
 
-use std::collections::VecDeque;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -52,6 +51,9 @@ pub const HOST_SESSION_OUTLINE_CLEAR: &str = "pilot_session_outline_clear";
 
 /// How long an outline stays on screen before its tap, so the target is visible.
 const OUTLINE_HOLD: Duration = Duration::from_millis(700);
+/// How long the worker waits for the pill to confirm the outline's first draw.
+/// No confirmation in time means nothing is tapped.
+const DRAW_WAIT: Duration = Duration::from_secs(1);
 /// Length of one scroll gesture.
 const SWIPE_MS: u32 = 300;
 const READ_LIMIT: Duration = Duration::from_secs(8);
@@ -166,6 +168,9 @@ pub struct SessionSetup {
     pub host: LiveHostSink,
     pub commands: UnboundedReceiver<SessionCommand>,
     pub events: UnboundedSender<SessionEvent>,
+    /// First-draw acknowledgements from the pill, each one the outline's
+    /// rectangle as `left top right bottom`. Only the matching one counts.
+    pub draws: UnboundedReceiver<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -214,7 +219,9 @@ pub struct SessionWorker {
     host: LiveHostSink,
     commands: UnboundedReceiver<SessionCommand>,
     events: UnboundedSender<SessionEvent>,
-    queued: VecDeque<SessionCommand>,
+    draws: UnboundedReceiver<String>,
+    /// Counts the views shown, so each set of buttons gets a fresh `press_id`.
+    press_seq: u64,
     base: Instant,
     last_activity: Instant,
     run_started: Option<Instant>,
@@ -255,7 +262,8 @@ impl SessionWorker {
             host: setup.host,
             commands: setup.commands,
             events: setup.events,
-            queued: VecDeque::new(),
+            draws: setup.draws,
+            press_seq: 0,
             base: now,
             last_activity: now,
             run_started: None,
@@ -290,6 +298,7 @@ impl SessionWorker {
         self.view.steps.clear();
         self.view.check.clear();
         self.view.consent.clear();
+        self.view.press_id.clear();
         self.publish();
         post(&self.host, HOST_SESSION_HIDE, &self.run_id);
         self.clear_outline();
@@ -438,7 +447,6 @@ impl SessionWorker {
         let reply = match guarded(
             work,
             &mut self.commands,
-            &mut self.queued,
             &self.call.token,
             &self.interrupt,
             until,
@@ -555,7 +563,6 @@ impl SessionWorker {
         let reply = match guarded(
             work,
             &mut self.commands,
-            &mut self.queued,
             &self.call.token,
             &self.interrupt,
             until,
@@ -604,7 +611,6 @@ impl SessionWorker {
         let fresh = match guarded(
             read_screen(&self.pilot, &self.call, &self.run_id, &self.binding, id),
             &mut self.commands,
-            &mut self.queued,
             &self.call.token,
             &self.interrupt,
             until,
@@ -655,23 +661,57 @@ impl SessionWorker {
                     return self
                         .abort_before_send(&input, "The control is gone. Nothing was sent.");
                 };
+                let signature = rect_signature(rect);
+                // A confirmation left from an earlier outline never counts.
+                while self.draws.try_recv().is_ok() {}
                 post(
                     &self.host,
                     HOST_SESSION_OUTLINE,
                     &outline_payload(&self.run_id, rect),
                 );
                 let until = self.deadline();
-                match guarded(
-                    sleep(OUTLINE_HOLD),
+                // The outline must be drawn before it is held, and the hold is
+                // the time it stays visible before the tap.
+                let drawn = guarded(
+                    await_draw(&mut self.draws, &signature),
                     &mut self.commands,
-                    &mut self.queued,
                     &self.call.token,
                     &self.interrupt,
                     until,
                 )
-                .await
-                {
-                    Guard::Done(()) => {}
+                .await;
+                match drawn {
+                    Guard::Done(true) => {
+                        let held = guarded(
+                            sleep(OUTLINE_HOLD),
+                            &mut self.commands,
+                            &self.call.token,
+                            &self.interrupt,
+                            until,
+                        )
+                        .await;
+                        match held {
+                            Guard::Done(()) => {}
+                            Guard::Paused => {
+                                self.clear_outline();
+                                return self.abort_before_send(
+                                    &input,
+                                    "Paused before the tap. Nothing was sent.",
+                                );
+                            }
+                            Guard::Stopped | Guard::TimedOut(_) => {
+                                self.clear_outline();
+                                return self.abort_before_send(&input, "Stopped before the tap.");
+                            }
+                        }
+                    }
+                    Guard::Done(false) => {
+                        self.clear_outline();
+                        return self.abort_before_send(
+                            &input,
+                            "The outline was not drawn. Nothing was sent.",
+                        );
+                    }
                     Guard::Paused => {
                         self.clear_outline();
                         return self
@@ -955,12 +995,9 @@ impl SessionWorker {
         self.read_seq
     }
 
-    /// Wait for the next command. Queued commands from an earlier wait come
-    /// first. `None` means the wait ended: Stop, the actor's channel, or a limit.
+    /// Wait for the next command. `None` means the wait ended: Stop, the
+    /// actor's channel, or a limit.
     async fn next_command(&mut self) -> Option<SessionCommand> {
-        if let Some(command) = self.queued.pop_front() {
-            return Some(command);
-        }
         let session = self.base + Duration::from_millis(SESSION_LIMIT_MS);
         let idle = self.last_activity + Duration::from_millis(IDLE_LIMIT_MS);
         let until = session.min(idle);
@@ -1038,6 +1075,10 @@ impl SessionWorker {
         self.view.message = clean_line(message);
         self.view.steps = self.steps.iter().map(describe_step).collect();
         self.view.check = self.check.clone().unwrap_or_default();
+        // Each shown view mints a new id: the buttons it carries are the only
+        // presses the actor will accept, and only once.
+        self.press_seq = self.press_seq.wrapping_add(1);
+        self.view.press_id = self.press_seq.to_string();
         let actions = actions_for(phase, self.check.is_some());
         let payload = pill_payload(&self.view, &actions);
         post(&self.host, HOST_SESSION_SHOW, &payload);
@@ -1051,11 +1092,11 @@ impl SessionWorker {
 
 /// Run one device or planner future, unless a Pause, Stop or limit arrives first.
 /// Pause and Stop cancel the interrupt (and Stop the call), so the future's work
-/// stops at once. Other presses wait in `queued`.
+/// stops at once. Any other press is dropped: it was bound to a view that is
+/// no longer shown, so it is never replayed in a later wait.
 async fn guarded<T>(
     work: impl Future<Output = T>,
     commands: &mut UnboundedReceiver<SessionCommand>,
-    queued: &mut VecDeque<SessionCommand>,
     stop: &CancellationToken,
     interrupt: &CancellationToken,
     (limit, until): (Limit, Instant),
@@ -1085,7 +1126,7 @@ async fn guarded<T>(
                 interrupt.cancel();
                 return Guard::Paused;
             }
-            Some(other) => queued.push_back(other),
+            Some(_) => log::debug!("dropping a pilot session press sent during a call"),
         }
     }
 }
@@ -1207,7 +1248,29 @@ fn scroll_command(read: &SessionRead, direction: ScrollDirection) -> Option<Stri
 }
 
 fn outline_payload(run_id: &str, rect: Rect) -> String {
-    format!("{run_id}\n{} {} {} {}", rect.0, rect.1, rect.2, rect.3)
+    format!("{run_id}\n{}", rect_signature(rect))
+}
+
+/// The rectangle as the pill confirms it: `left top right bottom`. The pill
+/// sends the same text back, so a confirmation is matched to one outline.
+fn rect_signature(rect: Rect) -> String {
+    format!("{} {} {} {}", rect.0, rect.1, rect.2, rect.3)
+}
+
+/// Wait until the pill confirms the outline `expected` was drawn. `false` when
+/// the wait ends without that confirmation, which never allows the tap.
+async fn await_draw(draws: &mut UnboundedReceiver<String>, expected: &str) -> bool {
+    let confirmed = async {
+        while let Some(signature) = draws.recv().await {
+            if signature == expected {
+                return true;
+            }
+        }
+        false
+    };
+    tokio::time::timeout(DRAW_WAIT, confirmed)
+        .await
+        .unwrap_or(false)
 }
 
 fn planned_to_review(step: &PlannedStep) -> ReviewStep {
@@ -1250,10 +1313,12 @@ fn clean_line(text: &str) -> String {
 /// The pill buttons for one phase. Verbs are the ones the host sends back.
 fn actions_for(phase: PilotSessionPhase, has_check: bool) -> Vec<(&'static str, &'static str)> {
     match phase {
-        PilotSessionPhase::WaitingForApp => vec![("use", "Use this app")],
-        PilotSessionPhase::WaitingForConsent => {
-            vec![("share", "Share and continue"), ("decline", "Cancel")]
-        }
+        PilotSessionPhase::WaitingForApp => vec![("use", "Use this app"), ("stop", "Stop")],
+        PilotSessionPhase::WaitingForConsent => vec![
+            ("share", "Share and continue"),
+            ("decline", "Cancel"),
+            ("stop", "Stop"),
+        ],
         PilotSessionPhase::Planning => vec![("stop", "Stop")],
         PilotSessionPhase::Review => {
             vec![("run", "Run"), ("replan", "Plan again"), ("stop", "Stop")]
@@ -1331,6 +1396,11 @@ fn pill_payload(view: &PilotSessionView, actions: &[(&str, &str)]) -> String {
             out.push('\t');
             out.push_str(&clean_field(value));
         }
+    }
+    // The id every button in this payload sends back. `stop` ignores it.
+    if !view.press_id.is_empty() {
+        out.push_str("\npress\t");
+        out.push_str(&clean_field(&view.press_id));
     }
     for (verb, label) in actions {
         out.push_str("\naction\t");

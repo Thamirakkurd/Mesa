@@ -9,7 +9,9 @@
 use std::sync::Arc;
 
 use mesa_core::pilot_live_session::PlannerRoute;
-use mesa_proto::{ClientBody, DaemonBody, HarnessId, PilotSessionView, LOCAL_GGUF_PROVIDER_ID};
+use mesa_proto::{
+    ClientBody, DaemonBody, HarnessId, PilotReadiness, PilotSessionView, LOCAL_GGUF_PROVIDER_ID,
+};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
 use tokio_util::sync::CancellationToken;
 
@@ -33,6 +35,8 @@ struct SessionRun {
     /// Cancels the whole run: Settings Stop, Pill Off and teardown use it.
     token: CancellationToken,
     commands: UnboundedSender<SessionCommand>,
+    /// The pill's first-draw confirmations for this run's outlines.
+    draws: UnboundedSender<String>,
 }
 
 /// Session state on the actor. `view` is the last state to show in Settings.
@@ -41,6 +45,42 @@ pub(super) struct PilotSessionState {
     run: Option<SessionRun>,
     view: PilotSessionView,
     generation: u64,
+    press: PressGate,
+}
+
+/// The one press the pill or Settings may send next. It opens with the press id
+/// of the worker's latest view and closes on the first accepted press. A
+/// duplicate, a stale id and a press without an id are all dropped. `stop` and
+/// a pill failure bypass it, so Stop always reaches the run.
+#[derive(Default)]
+struct PressGate {
+    open: Option<String>,
+}
+
+impl PressGate {
+    /// Open for the buttons of the view just shown. An empty id closes it.
+    fn open_for(&mut self, press_id: &str) {
+        self.open = (!press_id.is_empty()).then(|| press_id.to_owned());
+    }
+
+    /// Accept `press_id` once, and only when it is the open id.
+    fn accept(&mut self, press_id: &str) -> bool {
+        if self.open.as_deref() == Some(press_id) {
+            self.open = None;
+            return true;
+        }
+        false
+    }
+}
+
+/// Split a host press `session_<verb>:<run>[:<press>]`. A missing press id is
+/// empty, which only `stop` can use.
+fn split_session_action(action: &str) -> Option<(&str, &str, &str)> {
+    let mut parts = action.splitn(3, ':');
+    let verb = parts.next()?;
+    let run_id = parts.next()?;
+    let press_id = parts.next().unwrap_or_default();
+    Some((verb, run_id, press_id))
 }
 
 /// A bound planner route with the text the consent question needs.
@@ -165,6 +205,45 @@ fn endpoint_host(url: &str) -> String {
     }
 }
 
+/// The readiness rows Settings shows, in order, each with its one-line fix.
+/// Shizuku, Pill On and the speech model are checked here. The microphone is
+/// not part of this build, so Hands-free stays off with that reason.
+fn readiness_rows(shizuku: bool, pill: bool, speech_model: bool) -> Vec<PilotReadiness> {
+    let row = |item: &str, ready: bool, fix: &str| PilotReadiness {
+        item: item.to_owned(),
+        ready,
+        fix: if ready { String::new() } else { fix.to_owned() },
+    };
+    vec![
+        row("Shizuku", shizuku, "Use Check Shizuku above, then recheck."),
+        row(
+            "Pill On",
+            pill,
+            "Turn on Pill On above. If the pill does not appear, allow Mesa to draw over other apps.",
+        ),
+        row(
+            "Speech model",
+            speech_model,
+            "Set up whisper-cli and its model in the Ubuntu environment, then recheck.",
+        ),
+        row(
+            "Microphone",
+            false,
+            "Hands-free needs the microphone service, which this build does not include yet. Typed sessions need no microphone.",
+        ),
+    ]
+}
+
+/// The refusal for a CLI harness route. Each harness has its own reason: its
+/// isolated single-turn adapter cannot be verified in this build, so the route
+/// stays off rather than running the coding harness.
+fn cli_route_refusal(harness: HarnessId) -> String {
+    format!(
+        "{} cannot run a Live session yet: its isolated single-turn adapter cannot be verified in this build, so this route stays off. Pick an API model or the local model.",
+        harness.picker_label()
+    )
+}
+
 impl Session {
     /// Dispatch the Pilot Live session bodies; other commands are ignored.
     pub(super) async fn on_pilot_session_command(&mut self, body: ClientBody) {
@@ -177,26 +256,46 @@ impl Session {
                 self.pilot_session_start(&task, &provider_id, &model_id)
                     .await
             }
-            ClientBody::PilotSessionAction { run_id, verb } => {
-                self.pilot_session_press(&run_id, &verb);
+            ClientBody::PilotSessionAction {
+                run_id,
+                verb,
+                press_id,
+            } => {
+                self.pilot_session_press(&run_id, &verb, &press_id);
             }
-            ClientBody::PilotSessionRefresh => self.emit_pilot_session().await,
+            ClientBody::PilotSessionRefresh => {
+                // Recheck the speech setup too. The probe answers later, and
+                // its answer refreshes the rows again.
+                self.refresh_whisper_detection();
+                self.emit_pilot_session().await;
+            }
             _ => {}
         }
     }
 
-    /// Publish the session state for Settings and the pill's last line.
-    pub(super) async fn emit_pilot_session(&self) {
+    /// Publish the session state for Settings and the pill's last line, with
+    /// the readiness rows checked now.
+    pub(super) async fn emit_pilot_session(&mut self) {
+        let shizuku = self.shared.pilot().status().state.connected();
+        let speech_model = self.voice.whisper_available;
+        self.pilot_session.view.readiness =
+            readiness_rows(shizuku, self.pilot.overlay, speech_model);
         self.emit(DaemonBody::PilotSession(self.pilot_session.view.clone()))
             .await;
     }
 
-    /// Show a refusal in Settings. Nothing is read, shared or drawn.
+    /// Show a refusal in Settings. Nothing is read, shared or drawn. A refused
+    /// Start while a run is live only changes the message, so the live run's
+    /// view and its buttons stay in place.
     async fn pilot_session_note(&mut self, message: &str) {
-        self.pilot_session.view = PilotSessionView {
-            message: message.to_owned(),
-            ..PilotSessionView::default()
-        };
+        if self.pilot_session.run.is_some() {
+            self.pilot_session.view.message = message.to_owned();
+        } else {
+            self.pilot_session.view = PilotSessionView {
+                message: message.to_owned(),
+                ..PilotSessionView::default()
+            };
+        }
         self.emit_pilot_session().await;
     }
 
@@ -257,6 +356,7 @@ impl Session {
             }
         };
         let (commands_tx, commands_rx) = unbounded_channel();
+        let (draws_tx, draws_rx) = unbounded_channel();
         let (events_tx, mut events_rx) = unbounded_channel();
         let transport = self.shared.transport.clone();
         let host: LiveHostSink = Arc::new(move |kind: &str, payload: &str| {
@@ -282,6 +382,7 @@ impl Session {
             host,
             commands: commands_rx,
             events: events_tx,
+            draws: draws_rx,
         };
         // Held until this run's `PilotSessionEnded` (see `on_pilot_session_ended`).
         self.keepalive_begin();
@@ -303,7 +404,10 @@ impl Session {
             run_id: run_id.clone(),
             token,
             commands: commands_tx,
+            draws: draws_tx,
         });
+        // Closed until the worker's first view opens it.
+        self.pilot_session.press = PressGate::default();
         self.pilot_session.view = PilotSessionView {
             run_id,
             route: bound.label,
@@ -352,21 +456,18 @@ impl Session {
                 planner: Arc::new(planner),
             });
         }
-        let config =
-            match self.load_provider_config(provider_id).await {
-                Some(config) if config.enabled => config,
-                Some(_) => {
-                    return Err(
-                        "That provider is turned off. Turn it on in Providers & Models.".to_owned(),
-                    );
-                }
-                None if HarnessId::parse(provider_id).is_some() => return Err(
-                    "CLI harnesses (agy, claude, dsh) cannot run a Live session yet. Pick an API \
-                     model or the local model."
-                        .to_owned(),
-                ),
+        let config = match self.load_provider_config(provider_id).await {
+            Some(config) if config.enabled => config,
+            Some(_) => {
+                return Err(
+                    "That provider is turned off. Turn it on in Providers & Models.".to_owned(),
+                );
+            }
+            None => match HarnessId::parse(provider_id) {
+                Some(harness) => return Err(cli_route_refusal(harness)),
                 None => return Err("Pick a model from a provider that is set up.".to_owned()),
-            };
+            },
+        };
         let name = if config.display_name.trim().is_empty() {
             provider_id.to_owned()
         } else {
@@ -402,8 +503,23 @@ impl Session {
     }
 
     /// Apply one press from the pill or Settings. Only the current run takes
-    /// presses; Stop also cancels the run's token at once.
-    pub(super) fn pilot_session_press(&self, run_id: &str, verb: &str) {
+    /// presses. Every verb but Stop and a pill failure must carry the open
+    /// `press_id` of the view it was pressed from, and is then closed. Stop also
+    /// cancels the run's token at once.
+    pub(super) fn pilot_session_press(&mut self, run_id: &str, verb: &str, press_id: &str) {
+        if session_verb(verb) == "drawn" {
+            // The pill's first-draw confirmation. It is not a press: it takes no
+            // press id and is matched to one outline by its rectangle.
+            if let Some(run) = self
+                .pilot_session
+                .run
+                .as_ref()
+                .filter(|run| run.run_id == run_id)
+            {
+                let _ = run.draws.send(press_id.to_owned());
+            }
+            return;
+        }
         let Some(command) = session_command(session_verb(verb)) else {
             log::debug!("ignoring an unknown pilot session press");
             return;
@@ -416,21 +532,30 @@ impl Session {
             log::debug!("ignoring a stale pilot session press");
             return;
         }
+        let urgent = matches!(command, SessionCommand::Stop | SessionCommand::PillFailed);
+        if !urgent && !self.pilot_session.press.accept(press_id) {
+            log::debug!("ignoring a stale or repeated pilot session press");
+            return;
+        }
+        let Some(run) = self.pilot_session.run.as_ref() else {
+            return;
+        };
         if command == SessionCommand::Stop {
             run.token.cancel();
         }
         let _ = run.commands.send(command);
     }
 
-    /// Host actions for a session arrive as `session_<verb>:<run_id>`.
-    pub(super) fn on_pilot_session_action(&self, action: &str) {
-        let Some((verb, run_id)) = action.split_once(':') else {
+    /// Host actions for a session arrive as `session_<verb>:<run_id>[:<press_id>]`.
+    pub(super) fn on_pilot_session_action(&mut self, action: &str) {
+        let Some((verb, run_id, press_id)) = split_session_action(action) else {
             return;
         };
-        self.pilot_session_press(run_id, verb);
+        self.pilot_session_press(run_id, verb, press_id);
     }
 
-    /// Apply the worker's latest view for the current run only.
+    /// Apply the worker's latest view for the current run only. Its press id
+    /// opens the buttons it shows.
     pub(super) async fn on_pilot_session_view(&mut self, run_id: String, view: PilotSessionView) {
         match self.pilot_session.run.as_ref() {
             Some(run) if run.run_id == run_id => {}
@@ -439,6 +564,7 @@ impl Session {
                 return;
             }
         }
+        self.pilot_session.press.open_for(&view.press_id);
         self.pilot_session.view = view;
         self.emit_pilot_session().await;
     }
@@ -453,6 +579,7 @@ impl Session {
             }
         }
         self.pilot_session.run = None;
+        self.pilot_session.press = PressGate::default();
         self.keepalive_end();
         let mut view = std::mem::take(&mut self.pilot_session.view);
         view.run_id = run_id;
@@ -527,6 +654,72 @@ mod tests {
         );
         assert_eq!(session_command("live_point"), None);
         assert_eq!(session_command("tap"), None);
+    }
+
+    #[test]
+    fn the_press_gate_accepts_the_open_id_exactly_once() {
+        let mut gate = PressGate::default();
+        assert!(!gate.accept("4"), "nothing is open before the first view");
+        gate.open_for("4");
+        assert!(gate.accept("4"));
+        assert!(!gate.accept("4"), "a repeated press is dropped");
+    }
+
+    #[test]
+    fn the_press_gate_drops_stale_and_unbound_presses() {
+        let mut gate = PressGate::default();
+        gate.open_for("5");
+        assert!(!gate.accept("4"), "a press from an earlier view is stale");
+        assert!(!gate.accept(""), "a press with no id is never accepted");
+        assert!(gate.accept("5"));
+    }
+
+    #[test]
+    fn a_newer_view_replaces_the_open_id_and_an_empty_view_closes_it() {
+        let mut gate = PressGate::default();
+        gate.open_for("1");
+        gate.open_for("2");
+        assert!(!gate.accept("1"), "the older view's buttons are gone");
+        assert!(gate.accept("2"));
+        gate.open_for("3");
+        gate.open_for("");
+        assert!(!gate.accept("3"), "an ended view has no buttons");
+    }
+
+    #[test]
+    fn a_host_press_splits_into_verb_run_and_optional_press() {
+        assert_eq!(
+            split_session_action("session_run:abc:9"),
+            Some(("session_run", "abc", "9"))
+        );
+        assert_eq!(
+            split_session_action("session_stop:abc"),
+            Some(("session_stop", "abc", ""))
+        );
+        assert_eq!(split_session_action("session_stop"), None);
+    }
+
+    #[test]
+    fn readiness_names_each_missing_item_with_its_fix() {
+        let rows = readiness_rows(false, true, false);
+        let shizuku = rows.iter().find(|row| row.item == "Shizuku").expect("row");
+        assert!(!shizuku.ready);
+        assert!(shizuku.fix.contains("Check Shizuku"));
+        let pill = rows.iter().find(|row| row.item == "Pill On").expect("row");
+        assert!(pill.ready && pill.fix.is_empty(), "a ready item has no fix");
+        assert!(
+            rows.iter().any(|row| row.item == "Microphone" && !row.ready),
+            "Hands-free is not ready in this build"
+        );
+    }
+
+    #[test]
+    fn each_cli_harness_has_its_own_refusal() {
+        for harness in [HarnessId::Agy, HarnessId::Claude, HarnessId::Deepseek] {
+            let text = cli_route_refusal(harness);
+            assert!(text.contains(harness.picker_label()), "{text}");
+            assert!(text.contains("stays off"), "{text}");
+        }
     }
 
     #[test]

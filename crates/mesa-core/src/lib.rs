@@ -12,6 +12,7 @@ mod export;
 mod ids;
 pub mod pilot_live_session;
 pub mod pilot_safety;
+pub mod pilot_speech;
 mod pricing;
 mod proc_event;
 mod run;
