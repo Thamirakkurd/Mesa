@@ -85,10 +85,7 @@ fn output(stdout: String) -> RishOutput {
 impl RishRunner for FakeDevice {
     fn run_shell<'a>(&'a self, cmd: &'a str, cancel: &'a CancellationToken) -> RishFuture<'a> {
         Box::pin(async move {
-            self.commands
-                .lock()
-                .expect("commands")
-                .push(cmd.to_owned());
+            self.commands.lock().expect("commands").push(cmd.to_owned());
             if cmd.starts_with("dumpsys") {
                 let mut queue = self.fingerprints.lock().expect("fingerprints");
                 let next = if queue.len() > 1 {
@@ -155,13 +152,7 @@ fn start(device: Arc<FakeDevice>, label: &str) -> Run {
         generation_id: 1,
         label: label.to_owned(),
     };
-    let handle = tokio::spawn(run_live_preview(
-        plan,
-        pilot,
-        sink,
-        receiver,
-        token.clone(),
-    ));
+    let handle = tokio::spawn(run_live_preview(plan, pilot, sink, receiver, token.clone()));
     Run {
         _dir: dir,
         handle,
@@ -184,7 +175,14 @@ fn host_calls(host: &HostLog, kind: &str) -> Vec<String> {
 /// work a preview may do.
 fn assert_read_only(device: &FakeDevice) {
     for cmd in device.commands() {
-        for forbidden in ["input ", "am start", "monkey", "pm uninstall", "tap", "swipe"] {
+        for forbidden in [
+            "input ",
+            "am start",
+            "monkey",
+            "pm uninstall",
+            "tap",
+            "swipe",
+        ] {
             assert!(
                 !cmd.contains(forbidden),
                 "preview sent an action command: {cmd}"
@@ -208,8 +206,20 @@ fn screen(children: &[String]) -> String {
 
 fn shop_screen() -> String {
     screen(&[
-        node("com.example.shop", "Search", true, true, "[100,200][400,300]"),
-        node("com.example.shop", "Other", true, true, "[100,400][400,500]"),
+        node(
+            "com.example.shop",
+            "Search",
+            true,
+            true,
+            "[100,200][400,300]",
+        ),
+        node(
+            "com.example.shop",
+            "Other",
+            true,
+            true,
+            "[100,400][400,500]",
+        ),
     ])
 }
 
@@ -219,7 +229,11 @@ async fn nothing_is_read_before_point_here() {
     let run = start(device.clone(), "Search");
     run.signals.send(LiveSignal::PillShown).expect("signal");
     tokio::time::sleep(Duration::from_secs(5)).await;
-    assert_eq!(device.count("dumpsys"), 0, "no foreground read while waiting");
+    assert_eq!(
+        device.count("dumpsys"),
+        0,
+        "no foreground read while waiting"
+    );
     assert_eq!(device.count("uiautomator dump"), 0, "no dump while waiting");
     run.token.cancel();
     assert_eq!(run.handle.await.expect("join"), PilotLiveOutcome::Stopped);
@@ -277,7 +291,13 @@ async fn no_match_several_and_disabled_are_reported_and_nothing_is_drawn() {
     ]);
     assert_no_outline("Search", twins, PilotLiveOutcome::Several(2)).await;
 
-    let disabled = screen(&[node("com.example.shop", "Send", true, false, "[1,1][50,50]")]);
+    let disabled = screen(&[node(
+        "com.example.shop",
+        "Send",
+        true,
+        false,
+        "[1,1][50,50]",
+    )]);
     assert_no_outline("Send", disabled, PilotLiveOutcome::Disabled).await;
 }
 
@@ -296,7 +316,13 @@ async fn assert_no_outline(label: &str, xml: String, expected: PilotLiveOutcome)
 
 #[tokio::test(start_paused = true)]
 async fn unicode_labels_match_exactly_and_substrings_do_not() {
-    let xml = screen(&[node("com.example.shop", "موافق", true, true, "[1,1][50,50]")]);
+    let xml = screen(&[node(
+        "com.example.shop",
+        "موافق",
+        true,
+        true,
+        "[1,1][50,50]",
+    )]);
     let device = FakeDevice::new(&[SHOP_HOME], Some(xml.clone()));
     let run = start(device, "موافق");
     run.signals.send(LiveSignal::PillShown).expect("signal");
@@ -512,7 +538,11 @@ fn fingerprints_parse_the_foreground_display_and_rotation() {
         "mResumedActivity: x u0 a.b/.C t1\n{override_size}"
     ))
     .expect("parses");
-    assert_eq!(parsed.screen, (0, 0, 900, 1600), "the override is effective");
+    assert_eq!(
+        parsed.screen,
+        (0, 0, 900, 1600),
+        "the override is effective"
+    );
     assert_eq!(parsed.rotation, "null");
     assert!(parse_fingerprint("no activity here").is_none());
 }

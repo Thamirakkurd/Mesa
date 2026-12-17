@@ -348,7 +348,10 @@ fn decode_entity(name: &str) -> Option<char> {
         "apos" => Some('\''),
         _ => {
             let number = name.strip_prefix('#')?;
-            let code = match number.strip_prefix('x').or_else(|| number.strip_prefix('X')) {
+            let code = match number
+                .strip_prefix('x')
+                .or_else(|| number.strip_prefix('X'))
+            {
                 Some(hex) => u32::from_str_radix(hex, 16).ok()?,
                 None => number.parse::<u32>().ok()?,
             };
@@ -411,7 +414,9 @@ pub fn live_candidates(tree: &LiveTree, screen: Rect) -> Vec<LiveCandidate> {
 
 /// The package named by the first `mResumedActivity` line, if any.
 fn parse_resumed_package(text: &str) -> Option<String> {
-    let line = text.lines().find(|line| line.contains("mResumedActivity"))?;
+    let line = text
+        .lines()
+        .find(|line| line.contains("mResumedActivity"))?;
     let token = line.split_whitespace().find(|token| token.contains('/'))?;
     let package = token.split('/').next()?;
     let plain = !package.is_empty()
@@ -645,7 +650,11 @@ async fn drive(
         }
     };
 
-    post(host, HOST_PILL_SHOW, &pill_payload(&plan.run_id, READING_HINT));
+    post(
+        host,
+        HOST_PILL_SHOW,
+        &pill_payload(&plan.run_id, READING_HINT),
+    );
     let rect = match inspect_once(&plan.run_id, &plan.label, pilot, call).await {
         Ok(rect) => rect,
         Err(outcome) => return outcome,

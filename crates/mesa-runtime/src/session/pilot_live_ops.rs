@@ -374,7 +374,10 @@ impl Session {
         }
         let capture = new_stage_token();
         self.pilot_live.voice_capture = Some(capture.clone());
-        let _ = self.shared.transport.host_request(HOST_VOICE_START, &capture);
+        let _ = self
+            .shared
+            .transport
+            .host_request(HOST_VOICE_START, &capture);
         self.pilot_live_note("Listening. Say the control name.", PilotLiveTone::Working)
             .await;
     }
@@ -398,7 +401,7 @@ impl Session {
             return;
         }
         match event {
-            "partial" => return,
+            "partial" => {}
             "final" => {
                 self.pilot_live.voice_capture = None;
                 let heard: String = text.chars().take(MAX_DRAFT_CHARS).collect();
@@ -457,7 +460,8 @@ impl Session {
 
     /// Publish the Pilot Live view. Sent on every change and on reattach.
     pub(super) async fn emit_pilot_live(&self) {
-        self.emit(DaemonBody::PilotLive(self.pilot_live_view())).await;
+        self.emit(DaemonBody::PilotLive(self.pilot_live_view()))
+            .await;
     }
 }
 
@@ -465,7 +469,7 @@ impl Session {
 mod tests {
     use std::sync::{mpsc as std_mpsc, Arc};
 
-    use mesa_proto::{ClientBody, PilotLivePhase, PilotLiveOutcome};
+    use mesa_proto::{ClientBody, PilotLiveOutcome, PilotLivePhase};
     use tokio::sync::mpsc;
 
     use super::{LiveRun, Session};
@@ -650,7 +654,10 @@ mod tests {
         session
             .on_pilot_live_speech("old:final", "Wrong".to_owned())
             .await;
-        assert!(session.pilot_live.target.is_empty(), "stale capture ignored");
+        assert!(
+            session.pilot_live.target.is_empty(),
+            "stale capture ignored"
+        );
         assert_eq!(session.pilot_live.voice_capture.as_deref(), Some("cap1"));
 
         session

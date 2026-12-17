@@ -285,9 +285,16 @@ async function main() {
     // > Phone control, then one press of "Find in demo" must outline the
     // synthetic Search button.
     await run('pilot-live-demo', async () => {
-      await page.getByText('Menu', { exact: true }).last().click({ timeout: STEP_TIMEOUT_MS });
-      await page.getByText('Settings', { exact: true }).first().click({ timeout: STEP_TIMEOUT_MS });
-      await page.getByText('Phone control', { exact: true }).first().click({ timeout: STEP_TIMEOUT_MS });
+      // Tab bar item (Press: role=button, aria-label=Menu), then the header
+      // Settings icon (title=Settings), then the Phone control row (aria-label).
+      await page
+        .locator('nav.tabbar')
+        .getByRole('button', { name: 'Menu', exact: true })
+        .click({ timeout: STEP_TIMEOUT_MS });
+      await page.locator('button[title="Settings"]').click({ timeout: STEP_TIMEOUT_MS });
+      await page
+        .getByRole('button', { name: 'Phone control', exact: true })
+        .click({ timeout: STEP_TIMEOUT_MS });
       await page.getByRole('button', { name: 'Find in demo' }).click({ timeout: STEP_TIMEOUT_MS });
       await waitFor('pilot-live-demo', STEP_TIMEOUT_MS, () =>
         visible(page.getByText('Found one', { exact: false })),

@@ -309,8 +309,14 @@ mod tests {
     #[test]
     fn find_and_tap_prefixes_are_interpreted_and_nothing_else_is() {
         assert_eq!(interpret_live_target("Search").as_deref(), Ok("Search"));
-        assert_eq!(interpret_live_target("Find Search").as_deref(), Ok("Search"));
-        assert_eq!(interpret_live_target("tap  Search ").as_deref(), Ok("Search"));
+        assert_eq!(
+            interpret_live_target("Find Search").as_deref(),
+            Ok("Search")
+        );
+        assert_eq!(
+            interpret_live_target("tap  Search ").as_deref(),
+            Ok("Search")
+        );
         // A bare verb is a label, not an instruction.
         assert_eq!(interpret_live_target("Find").as_deref(), Ok("Find"));
         // Other languages stay literal.
@@ -345,7 +351,10 @@ mod tests {
         assert_eq!(match_live_label("OK", &candidates), LiveMatch::One(1));
         assert_eq!(match_live_label("موافق", &candidates), LiveMatch::One(2));
         // Substrings and prefixes never match.
-        assert_eq!(match_live_label("Sea", &[candidate(1, "Search", true)]), LiveMatch::None);
+        assert_eq!(
+            match_live_label("Sea", &[candidate(1, "Search", true)]),
+            LiveMatch::None
+        );
     }
 
     #[test]
@@ -360,7 +369,10 @@ mod tests {
     #[test]
     fn disabled_matches_are_reported_never_chosen() {
         let only_disabled = [candidate(1, "Send", false)];
-        assert_eq!(match_live_label("Send", &only_disabled), LiveMatch::Disabled);
+        assert_eq!(
+            match_live_label("Send", &only_disabled),
+            LiveMatch::Disabled
+        );
         let mixed = [candidate(1, "Send", false), candidate(2, "Send", true)];
         assert_eq!(match_live_label("Send", &mixed), LiveMatch::One(2));
         assert_eq!(match_live_label("", &mixed), LiveMatch::None);
