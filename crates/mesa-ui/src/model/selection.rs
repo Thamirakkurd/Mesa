@@ -2,6 +2,14 @@
 
 use super::*;
 
+/// Whether a model id names a non-chat model: an embedding, a reranker or a
+/// moderation model. Matched on the bare id, so `vendor/...` prefixes count.
+pub fn is_non_chat_model(id: &str) -> bool {
+    let lowered = id.trim().to_ascii_lowercase();
+    let name = lowered.rsplit('/').next().unwrap_or("");
+    name.contains("embedding") || name.contains("rerank") || name.contains("moderation")
+}
+
 /// Effort variants offered for Claude Code Orchestrator roles.
 const CLAUDE_ROLE_EFFORTS: [(&str, &str); 4] = [
     ("low", "Low"),
@@ -28,9 +36,23 @@ impl AppModel {
             })
             .filter_map(|provider| {
                 let mut models: Vec<String> = Vec::new();
+                // The saved default is always offered, even when it is a
+                // non-chat id. Catalog and manual ids that are non-chat are
+                // left out of the chat choices; they are kept, not deleted.
                 let choices = std::iter::once(&provider.config.default_model)
-                    .chain(provider.catalog_models.iter())
-                    .chain(provider.config.custom_models.iter());
+                    .chain(
+                        provider
+                            .catalog_models
+                            .iter()
+                            .filter(|id| !is_non_chat_model(id.as_str())),
+                    )
+                    .chain(
+                        provider
+                            .config
+                            .custom_models
+                            .iter()
+                            .filter(|id| !is_non_chat_model(id.as_str())),
+                    );
                 for model in choices {
                     let model = model.trim();
                     if !model.is_empty() && !models.iter().any(|existing| existing == model) {
@@ -354,6 +376,55 @@ mod tests {
         model.ensure_selection();
         assert_eq!(model.selection.provider_id, "openai");
         assert_eq!(model.selection.model_id, "gpt-x");
+    }
+
+    fn listed(id: &str, catalog: &[&str], custom: &[&str]) -> ProviderInfo {
+        let mut info = provider(id, "saved-default", true);
+        info.catalog_models = catalog.iter().map(|model| (*model).to_owned()).collect();
+        info.config.custom_models = custom.iter().map(|model| (*model).to_owned()).collect();
+        info
+    }
+
+    #[test]
+    fn non_chat_ids_leave_the_chat_choices_but_stay_saved() {
+        let mut info = listed(
+            "opencode",
+            &["deepseek-v4-pro", "qwen3-embedding-8b", "gemini-embedding-2"],
+            // A legacy manual entry, and one that also appears in the catalog.
+            &["glm-5.4", "deepseek-v4-pro", "qwen3-embedding-8b"],
+        );
+        info.config.default_model = "text-embedding-3-small".to_owned();
+        let model = AppModel {
+            providers: vec![info],
+            ..AppModel::default()
+        };
+        let groups = model.model_options();
+        assert_eq!(groups.len(), 1);
+        assert_eq!(
+            groups[0].models,
+            vec![
+                "text-embedding-3-small".to_owned(),
+                "deepseek-v4-pro".to_owned(),
+                "glm-5.4".to_owned(),
+            ]
+        );
+    }
+
+    #[test]
+    fn classifies_non_chat_models_by_their_name() {
+        for id in [
+            "gemini-embedding-2",
+            "qwen3-embedding-8b",
+            "text-embedding-3-small",
+            "openai/text-embedding-3-large",
+            "rerank-v3",
+            "omni-moderation-latest",
+        ] {
+            assert!(is_non_chat_model(id), "{id}");
+        }
+        for id in ["glm-5.4", "deepseek-v4-pro", "claude-haiku-5-5", "gpt-6-luna"] {
+            assert!(!is_non_chat_model(id), "{id}");
+        }
     }
 
     #[test]

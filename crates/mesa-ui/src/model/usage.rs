@@ -32,6 +32,7 @@ pub fn usage_footer_text(msg: &ChatMessage) -> Option<String> {
         "subscription" => "$0.00 (Subscription)".to_owned(),
         "free" => "$0.00 (Free)".to_owned(),
         "local" => "$0.00 (Local)".to_owned(),
+        "unpriced" => "price unknown".to_owned(),
         _ => format_usd(msg.usage_cost_micro_usd),
     };
     if !has_tokens {

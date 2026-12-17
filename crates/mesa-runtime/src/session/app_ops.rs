@@ -12,6 +12,7 @@ use mesa_proto::{
 };
 use tokio::sync::oneshot;
 
+use super::models_ops::{live_remote_models, RemoteCatalogs};
 use super::{LiveGen, PendingStreamChunk, Session};
 use crate::config::{DAEMON_SHA, MAX_TITLE_CHARS};
 use crate::conv_writer::ConvCmd;
@@ -31,10 +32,11 @@ impl Session {
                 overlay_live_gen(message, gen);
             }
         }
+        let catalogs = self.load_remote_catalogs().await;
         let mut providers: Vec<ProviderInfo> = data
             .providers
             .into_iter()
-            .map(|config| self.provider_info(config))
+            .map(|config| self.provider_info(config, &catalogs))
             .collect();
         // The local GGUF provider has no secret row: synthesize its entry
         // from the scanned guest models so pickers offer it exactly when a
@@ -249,7 +251,7 @@ impl Session {
     }
 
     /// One provider config read off the writer thread.
-    async fn load_provider_config(&self, provider_id: &str) -> Option<ProviderConfig> {
+    pub(super) async fn load_provider_config(&self, provider_id: &str) -> Option<ProviderConfig> {
         let (reply, receiver) = oneshot::channel();
         self.conv(ConvCmd::GetProviderConfig {
             id: provider_id.to_owned(),
@@ -272,7 +274,8 @@ impl Session {
         }
         match self.load_provider_config(provider_id).await {
             Some(config) => {
-                let info = self.provider_info(config);
+                let catalogs = self.load_remote_catalogs().await;
+                let info = self.provider_info(config, &catalogs);
                 self.emit_patch(AppPatch::ProviderUpdated(info)).await;
             }
             None => self.send_app_snapshot().await,
@@ -739,7 +742,10 @@ impl Session {
         });
     }
 
-    fn provider_info(&self, config: ProviderConfig) -> ProviderInfo {
+    /// Non-secret provider row. The list shown is the remote catalog when it
+    /// came from the provider's current endpoint, else the bundled defaults.
+    /// Manual `custom_models` are not part of this list.
+    fn provider_info(&self, config: ProviderConfig, catalogs: &RemoteCatalogs) -> ProviderInfo {
         let id = config.provider_id.clone();
         if id == mesa_proto::LOCAL_GGUF_PROVIDER_ID {
             // Defensive: snapshots filter this id out and synthesize the
@@ -747,11 +753,7 @@ impl Session {
             let status = self.local_llm_status(100, "");
             return self.local_provider_info(&status);
         }
-        let models = self
-            .remote_models
-            .get(&id)
-            .filter(|models| !models.is_empty())
-            .cloned()
+        let models = live_remote_models(catalogs, &id, &config.base_url)
             .unwrap_or_else(|| catalog_models(&id));
         ProviderInfo {
             catalog_models: models,
@@ -865,6 +867,8 @@ impl Session {
             self.persist_local_llm_settings();
             return;
         }
+        // A configuration change makes any refresh still in flight obsolete.
+        self.refresh_guard.supersede(&provider_id);
         let display_name = self.display_name(&provider_id).await;
         self.conv(ConvCmd::SaveProviderConfig(ProviderConfig {
             provider_id,
@@ -891,7 +895,7 @@ impl Session {
     }
 
     /// Store a trimmed key in the vault and ask the host to encrypt it.
-    async fn set_provider_key(&self, provider_id: String, api_key: String) {
+    async fn set_provider_key(&mut self, provider_id: String, api_key: String) {
         if !is_known_provider(&provider_id) {
             return;
         }

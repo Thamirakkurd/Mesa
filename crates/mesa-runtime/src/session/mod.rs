@@ -157,8 +157,9 @@ pub struct Session {
     pub(super) pending_permissions: Vec<permission_ops::PendingPermission>,
     /// "Allow for session" rules per chat session (never persisted).
     pub(super) session_allowlists: permission_ops::AllowlistMap,
-    /// Freshest model ids fetched from a provider's `/models` endpoint.
-    remote_models: HashMap<String, Vec<String>>,
+    /// Which model refresh request is current per provider; a response to any
+    /// other request (or after a config change) is dropped.
+    refresh_guard: models_ops::RefreshGuard,
     /// Latest non-secret Ubuntu bootstrap progress.
     rootfs: RootfsProgress,
     /// Non-secret APK updater state replayed to the UI.
@@ -478,6 +479,10 @@ pub(crate) enum AuxEvent {
     },
     ModelsRefreshed {
         provider_id: String,
+        /// The request this answers, from `RefreshGuard::begin`.
+        request: u64,
+        /// [`models_ops::endpoint_key`] of the endpoint that was queried.
+        endpoint: String,
         result: Result<Vec<String>, String>,
     },
     RootfsProgress(RootfsProgress),
@@ -770,7 +775,7 @@ impl Session {
             aux_rx: Some(aux_rx),
             pending_permissions: Vec::new(),
             session_allowlists: permission_ops::AllowlistMap::new(),
-            remote_models: HashMap::new(),
+            refresh_guard: models_ops::RefreshGuard::default(),
             rootfs: RootfsProgress::default(),
             update: update_ops::seed_status(),
             latest_release: None,

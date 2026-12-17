@@ -386,6 +386,41 @@ mod tests {
         assert_eq!(dialect_for(&req), Dialect::OpenAi);
     }
 
+    /// Every listed id, plus an unknown one, gets one route; the dialect that
+    /// shapes its tool schema and the request URL both follow that route.
+    /// Unknown ids keep the OpenAI fallback.
+    #[test]
+    fn every_listed_and_unknown_id_has_one_consistent_route_and_dialect() {
+        let base = "https://opencode.ai/zen/go";
+        for model in [
+            "deepseek-v4.1-flash",
+            "deepseek-v4-pro",
+            "hy4",
+            "glm-5.3",
+            "kimi-k3",
+            "qwen4-max",
+            "qwen3.8-flash",
+            "minimax-m3",
+            "minimax-m4",
+            "qwen3.7-plus",
+            "gpt-6-luna",
+            "not-a-known-id",
+        ] {
+            let req = request("opencode", base, model);
+            let route = opencode_route(model);
+            let (dialect, suffix) = if route == Route::Anthropic {
+                (Dialect::Anthropic, "/v1/messages")
+            } else {
+                assert_eq!(route, Route::OpenAi, "{model}");
+                (Dialect::OpenAi, "/v1/chat/completions")
+            };
+            assert_eq!(dialect_for(&req), dialect, "{model}");
+            let (adapter, routed) = resolve_adapter(&req).expect("adapter");
+            let spec = adapter.build_request(&routed).expect("spec");
+            assert!(spec.url.ends_with(suffix), "{model}: {}", spec.url);
+        }
+    }
+
     #[test]
     fn unrelated_hosts_get_no_gateway_headers() {
         let req = request("openai", "https://api.openai.com/v1", "gpt-5");

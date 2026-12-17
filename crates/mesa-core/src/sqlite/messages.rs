@@ -13,8 +13,9 @@ use crate::error::StoreError;
 use super::schema::{
     FINALIZE_MESSAGE, INSERT_MESSAGE, MARK_STREAMING_INTERRUPTED, SELECT_ALL_MESSAGES,
     SELECT_LATEST_MESSAGES, SELECT_MESSAGES_BEFORE, SELECT_MESSAGE_ANCHOR, SELECT_OLDER_FIRST_USER,
-    SELECT_OLDER_RECENT_USERS, SELECT_OLDER_ROW_COUNT, TOUCH_SESSION_FOR_MESSAGE,
-    TOUCH_SESSION_UPDATED, UPDATE_MESSAGE_PROGRESS,
+    SELECT_OLDER_RECENT_USERS, SELECT_OLDER_ROW_COUNT, SELECT_STREAMING_PROGRESS,
+    TOUCH_SESSION_FOR_MESSAGE, TOUCH_SESSION_UPDATED, UPDATE_MESSAGE_PROGRESS,
+    UPDATE_MESSAGE_THINKING_PROGRESS,
 };
 use super::SqliteStore;
 
@@ -207,6 +208,12 @@ impl SqliteStore {
     }
 
     /// Write coalesced deltas, but only while the turn is still streaming.
+    ///
+    /// The persisted fields are compared first, so an identical progress
+    /// write changes no row, and a write that failed earlier is repeated.
+    /// Changed content rewrites both fields (and re-indexes search). A change
+    /// to thinking alone writes thinking only, so the search index is not
+    /// touched. A finalized or missing row matches nothing.
     pub(crate) fn update_message_progress_impl(
         &mut self,
         id: &str,
@@ -216,7 +223,18 @@ impl SqliteStore {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        tx.execute(UPDATE_MESSAGE_PROGRESS, params![id, content, thinking])?;
+        let persisted: Option<(String, String)> = tx
+            .query_row(SELECT_STREAMING_PROGRESS, params![id], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .optional()?;
+        if let Some((stored_content, stored_thinking)) = persisted {
+            if stored_content != content {
+                tx.execute(UPDATE_MESSAGE_PROGRESS, params![id, content, thinking])?;
+            } else if stored_thinking != thinking {
+                tx.execute(UPDATE_MESSAGE_THINKING_PROGRESS, params![id, thinking])?;
+            }
+        }
         tx.commit()?;
         Ok(())
     }

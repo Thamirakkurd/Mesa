@@ -29,6 +29,10 @@ pub enum Billing {
     Local,
     /// Hosted CLI harness (agy/claude/dsh) on the user's subscription.
     Subscription,
+    /// Metered usage whose model has no known price (no rate card and no
+    /// override). The cost is unknown: it is never shown as `$0`, and it is
+    /// never counted as free.
+    Unpriced,
 }
 
 impl Billing {
@@ -39,6 +43,7 @@ impl Billing {
             Self::Free => "free",
             Self::Local => "local",
             Self::Subscription => "subscription",
+            Self::Unpriced => "unpriced",
         }
     }
 
@@ -48,6 +53,7 @@ impl Billing {
             "free" => Self::Free,
             "local" => Self::Local,
             "subscription" => Self::Subscription,
+            "unpriced" => Self::Unpriced,
             _ => Self::Metered,
         }
     }
@@ -357,31 +363,52 @@ fn parse_overrides(overrides_json: &str) -> Vec<(String, RateCard)> {
 }
 
 /// Rate card for `model_id`: the longest matching override prefix wins,
-/// then the first matching [`DEFAULT_RATES`] prefix, else the zero card.
+/// then the first matching [`DEFAULT_RATES`] prefix, else the zero card. The
+/// zero card is a placeholder, not a price: [`price_is_known`] tells them apart.
 pub fn rates_for(model_id: &str, overrides_json: Option<&str>) -> RateCard {
+    override_rate(model_id, overrides_json)
+        .or_else(|| default_rate(model_id))
+        .unwrap_or_default()
+}
+
+/// Whether the metered cost of `model_id` is a known price. An explicit
+/// override always counts. A built-in default counts only for vendor model
+/// ids: OpenCode Go serves its own model names, so a name there is no
+/// evidence of a price, and its cost stays unknown.
+pub fn price_is_known(provider_id: &str, model_id: &str, overrides_json: Option<&str>) -> bool {
+    if override_rate(model_id, overrides_json).is_some() {
+        return true;
+    }
+    let gateway = provider_id.trim().eq_ignore_ascii_case("opencode");
+    !gateway && default_rate(model_id).is_some()
+}
+
+/// The override with the longest matching prefix, if one matches.
+fn override_rate(model_id: &str, overrides_json: Option<&str>) -> Option<RateCard> {
     // Aggregators (OpenRouter-style `openai/gpt-5-mini`) price by the bare id.
     let lowered = model_id.trim().to_ascii_lowercase();
     let model = lowered.rsplit('/').next().unwrap_or_default();
-    if let Some(json) = overrides_json.filter(|json| !json.trim().is_empty()) {
-        let mut best: Option<(usize, RateCard)> = None;
-        for (prefix, card) in parse_overrides(json) {
-            if model.starts_with(prefix.as_str()) {
-                let len = prefix.len();
-                if best.is_none_or(|(best_len, _)| len > best_len) {
-                    best = Some((len, card));
-                }
+    let json = overrides_json.filter(|json| !json.trim().is_empty())?;
+    let mut best: Option<(usize, RateCard)> = None;
+    for (prefix, card) in parse_overrides(json) {
+        if model.starts_with(prefix.as_str()) {
+            let len = prefix.len();
+            if best.is_none_or(|(best_len, _)| len > best_len) {
+                best = Some((len, card));
             }
         }
-        if let Some((_, card)) = best {
-            return card;
-        }
     }
-    for (prefix, card) in DEFAULT_RATES {
-        if model.starts_with(prefix) {
-            return *card;
-        }
-    }
-    RateCard::default()
+    best.map(|(_, card)| card)
+}
+
+/// The first built-in price whose prefix matches the bare model id.
+fn default_rate(model_id: &str) -> Option<RateCard> {
+    let lowered = model_id.trim().to_ascii_lowercase();
+    let model = lowered.rsplit('/').next().unwrap_or_default();
+    DEFAULT_RATES
+        .iter()
+        .find(|entry| model.starts_with(entry.0))
+        .map(|entry| entry.1)
 }
 
 /// Estimated cost in micro-USD for one turn. `input_tokens` is the total
@@ -408,7 +435,22 @@ pub use mesa_proto::format_usd;
 
 #[cfg(test)]
 mod tests {
-    use super::{billing_for, cost_micro, format_usd, rates_for, Billing, RateCard};
+    use super::{billing_for, cost_micro, format_usd, price_is_known, rates_for, Billing, RateCard};
+
+    #[test]
+    fn unknown_prices_are_unpriced_not_free_or_zero() {
+        assert!(price_is_known("anthropic", "claude-sonnet-5-5", None));
+        // OpenCode Go names are not price evidence, even when a prefix matches.
+        assert!(!price_is_known("opencode", "gpt-5.6-luna", None));
+        assert!(!price_is_known("opencode", "deepseek-v4-pro", None));
+        assert!(!price_is_known("opencode", "muse-ember-1.1-free", None));
+        assert!(!price_is_known("openai", "mystery-model", None));
+        // An explicit override is a price the user entered.
+        let json = r#"{"deepseek-v4":[1,2,3]}"#;
+        assert!(price_is_known("opencode", "deepseek-v4-pro", Some(json)));
+        assert_eq!(Billing::parse("unpriced"), Billing::Unpriced);
+        assert_eq!(Billing::Unpriced.as_str(), "unpriced");
+    }
 
     #[test]
     fn cost_micro_prices_cached_subset_at_cached_rate() {

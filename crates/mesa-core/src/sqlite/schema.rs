@@ -394,6 +394,17 @@ pub const SELECT_OLDER_RECENT_USERS: &str = concat!(
 pub const UPDATE_MESSAGE_PROGRESS: &str =
     "UPDATE messages SET content=?2, thinking=?3 WHERE id=?1 AND status='streaming'";
 
+/// Thinking-only progress. `content` is deliberately absent from the SET
+/// clause: `messages_fts_au` is `AFTER UPDATE OF content`, which fires for
+/// any statement that names the column, changed or not.
+pub const UPDATE_MESSAGE_THINKING_PROGRESS: &str =
+    "UPDATE messages SET thinking=?2 WHERE id=?1 AND status='streaming'";
+
+/// The persisted progress fields of a turn that is still streaming, read
+/// before a progress write so only a real difference is written.
+pub const SELECT_STREAMING_PROGRESS: &str =
+    "SELECT content,thinking FROM messages WHERE id=?1 AND status='streaming'";
+
 pub const FINALIZE_MESSAGE: &str = concat!(
     "UPDATE messages SET content=?2, thinking=?3, status=?4, ",
     "error_text=?5, input_tokens=?6, output_tokens=?7, tool_trace=?8, ",

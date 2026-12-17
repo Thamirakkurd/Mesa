@@ -10,8 +10,8 @@ use std::sync::Arc;
 
 use dioxus::prelude::*;
 use mesa_proto::{
-    auth_required_harness, ClientBody, HarnessOp, MessageRole, MessageStatus, ToolCallDelta,
-    TurnCheckpointSummary, AUTH_REQUIRED_PREFIX,
+    auth_required_harness, ChatMessage, ClientBody, HarnessOp, MessageRole, MessageStatus,
+    ToolCallDelta, TurnCheckpointSummary, AUTH_REQUIRED_PREFIX,
 };
 
 use crate::bridge;
@@ -189,23 +189,54 @@ pub(crate) fn live_view(
     view: Arc<MessageView>,
     stream: Signal<ActiveStreamState>,
 ) -> Arc<MessageView> {
-    if view.msg.status != MessageStatus::Streaming {
-        return view;
-    }
     let live = stream.read();
-    let Some(entry) = live.by_id.get(&view.msg.id) else {
-        return view;
+    match live_display(&view, &live) {
+        Some(display) => Arc::new(display),
+        None => view,
+    }
+}
+
+/// The display copy of a streaming row: its live text, thinking, steps and
+/// tool marks, sharing the stream's live trace. The persisted trace is
+/// superseded, so it is never cloned: the copy is built field by field with
+/// an empty `tool_trace`. `None` for a settled row, or when the stream holds
+/// no entry for this message in the same session.
+pub(crate) fn live_display(view: &MessageView, live: &ActiveStreamState) -> Option<MessageView> {
+    if view.msg.status != MessageStatus::Streaming {
+        return None;
+    }
+    let entry = live.by_id.get(&view.msg.id)?;
+    if entry.session_id != view.msg.session_id {
+        return None;
+    }
+    let stored = &view.msg;
+    let msg = ChatMessage {
+        id: stored.id.clone(),
+        session_id: stored.session_id.clone(),
+        role: stored.role,
+        content: entry.content.clone(),
+        thinking: entry.thinking.clone(),
+        status: stored.status,
+        error_text: stored.error_text.clone(),
+        input_tokens: stored.input_tokens,
+        output_tokens: stored.output_tokens,
+        created_at_ms: stored.created_at_ms,
+        attachment_names: stored.attachment_names.clone(),
+        tool_trace: Vec::new(),
+        thinking_steps: entry.thinking_steps.clone(),
+        cached_input_tokens: stored.cached_input_tokens,
+        thinking_tokens: stored.thinking_tokens,
+        vision_images: stored.vision_images,
+        usage_cost_micro_usd: stored.usage_cost_micro_usd,
+        usage_billing: stored.usage_billing.clone(),
     };
-    let mut merged = (*view).clone();
-    merged.msg.content.clone_from(&entry.content);
-    merged.msg.thinking.clone_from(&entry.thinking);
-    merged.msg.thinking_steps.clone_from(&entry.thinking_steps);
-    // The live trace supersedes the persisted one: drop it, copy nothing.
-    merged.msg.tool_trace.clear();
-    merged.doc = entry.doc.clone();
-    merged.tool_marks.clone_from(&entry.tool_marks);
-    merged.live_trace = Some(Arc::clone(&entry.tool_trace));
-    Arc::new(merged)
+    Some(MessageView {
+        msg,
+        doc: entry.doc.clone(),
+        tool_capped: view.tool_capped,
+        tool_marks: entry.tool_marks.clone(),
+        live_trace: Some(Arc::clone(&entry.tool_trace)),
+    })
 }
 
 /// Icon row under a reply. Copy message and Select text are always shown
@@ -629,11 +660,11 @@ mod tests {
     use mesa_proto::{ChatMessage, MessageRole, MessageStatus, ToolCallDelta};
 
     use super::{
-        files_label, group_icon, group_summaries, group_summary, show_continue_chip,
+        files_label, group_icon, group_summaries, group_summary, live_display, show_continue_chip,
         tool_pill_buckets, visible_thinking_text,
     };
     use crate::chat::StreamingDoc;
-    use crate::model::MessageView;
+    use crate::model::{ActiveStreamState, MessageView, StreamingMessage};
     use crate::ui::kit::icons::IconName;
 
     #[test]
@@ -827,5 +858,107 @@ mod tests {
         assert!(mixed.failed);
         assert_eq!(mixed.icon, IconName::Code);
         assert!(mixed.text.contains("1 failed"), "{}", mixed.text);
+    }
+
+    /// Deterministic payload source, so every replay is the same on each run.
+    struct Seeded(u64);
+
+    impl Seeded {
+        fn word(&mut self) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0
+        }
+
+        fn text(&mut self, len: usize) -> String {
+            (0..len)
+                .map(|_| char::from(b'a' + (self.word() % 26) as u8))
+                .collect()
+        }
+    }
+
+    /// A streaming row resumed with `calls` persisted tool calls, each with
+    /// `payload` bytes of arguments and of result.
+    fn resumed(rng: &mut Seeded, calls: usize, payload: usize) -> MessageView {
+        let mut view = row_with(Vec::new(), Vec::new(), 1);
+        view.msg.status = MessageStatus::Streaming;
+        view.msg.tool_trace = (0..calls)
+            .map(|i| ToolCallDelta {
+                id: format!("p{i}"),
+                name: "read_file".to_owned(),
+                arguments: rng.text(payload),
+                result: Some(rng.text(payload)),
+                failed: false,
+            })
+            .collect();
+        view
+    }
+
+    fn live_entry(session: &str, calls: Vec<ToolCallDelta>) -> StreamingMessage {
+        StreamingMessage {
+            session_id: session.to_owned(),
+            content: String::new(),
+            thinking: String::new(),
+            tool_trace: Arc::new(calls),
+            thinking_steps: Vec::new(),
+            status: MessageStatus::Streaming,
+            doc: StreamingDoc::default(),
+            tool_marks: Vec::new(),
+        }
+    }
+
+    /// Seeded replay through the production display path (`live_display`,
+    /// which `live_view` and the Summary sheet both call). A resumed message
+    /// with 40 large persisted calls gets 200 text deltas: each display shows
+    /// the live text and the three live calls, shares the stream's trace by
+    /// pointer, and owns no persisted trace buffer. Counting Arc reuse in the
+    /// delta path alone would miss a clone made while building the display.
+    #[test]
+    fn replayed_deltas_never_copy_the_persisted_payloads() {
+        let mut rng = Seeded(0x9E37_79B9_7F4A_7C15);
+        let stored = resumed(&mut rng, 40, 4096);
+        let live_calls: Vec<ToolCallDelta> = (0..3)
+            .map(|i| ToolCallDelta {
+                id: format!("l{i}"),
+                name: "run_command".to_owned(),
+                arguments: rng.text(64),
+                result: None,
+                failed: false,
+            })
+            .collect();
+        let mut live = ActiveStreamState::default();
+        let entry = live_entry("s1", live_calls);
+        let trace = Arc::clone(&entry.tool_trace);
+        live.by_id.insert("a1".to_owned(), entry);
+        let mut expected = String::new();
+        for _ in 0..200 {
+            let len = 1 + (rng.word() % 16) as usize;
+            expected.push_str(&rng.text(len));
+            if let Some(entry) = live.by_id.get_mut("a1") {
+                entry.content.clone_from(&expected);
+            }
+            let display = live_display(&stored, &live).expect("the stream holds this turn");
+            assert_eq!(display.msg.content, expected);
+            assert!(display.msg.tool_trace.is_empty());
+            assert_eq!(display.msg.tool_trace.capacity(), 0);
+            assert_eq!(display.tool_calls().len(), 3);
+            assert!(std::ptr::eq(display.tool_calls().as_ptr(), trace.as_ptr()));
+        }
+        // The stored row keeps its persisted trace: the copy never took it.
+        assert_eq!(stored.msg.tool_trace.len(), 40);
+    }
+
+    #[test]
+    fn settled_rows_and_other_sessions_get_no_display_copy() {
+        let mut rng = Seeded(7);
+        let mut stored = resumed(&mut rng, 2, 8);
+        let mut live = ActiveStreamState::default();
+        live.by_id.insert("a1".to_owned(), live_entry("s2", Vec::new()));
+        assert!(live_display(&stored, &live).is_none());
+        live.by_id.insert("a1".to_owned(), live_entry("s1", Vec::new()));
+        assert!(live_display(&stored, &live).is_some());
+        stored.msg.status = MessageStatus::Complete;
+        assert!(live_display(&stored, &live).is_none());
     }
 }

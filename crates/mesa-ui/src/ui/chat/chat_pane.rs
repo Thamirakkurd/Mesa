@@ -139,6 +139,19 @@ enum ChatItem {
 #[derive(Debug, Default)]
 struct RowCache {
     views: HashMap<String, Arc<MessageView>>,
+    ordering: Ordering,
+}
+
+/// One lightweight order entry: `(created_at_ms, rank, source index)`.
+type OrderKey = (u64, u8, usize);
+
+/// The order of the last build: the keys it was built from and the sorted
+/// result. The sorted result is reused while the keys are unchanged, so a
+/// render whose messages, runs and tables did not change sorts nothing.
+#[derive(Debug, Default)]
+struct Ordering {
+    keys: Vec<OrderKey>,
+    sorted: Vec<OrderKey>,
 }
 
 /// Work counters for [`chat_items`]. Compiled for tests only: production
@@ -240,15 +253,15 @@ fn chat_items(state: &AppModel, cache: &mut RowCache) -> Vec<ChatItem> {
     // rows. Rank 0 messages, 1 Orchestrator runs, 2 Table runs: equal
     // timestamps keep that order, and a stable sort keeps source order
     // within each kind. Inputs may arrive unsorted.
-    let mut order: Vec<(u64, u8, usize)> = Vec::with_capacity(state.messages.len());
-    order.extend(
+    let mut keys: Vec<OrderKey> = Vec::with_capacity(state.messages.len());
+    keys.extend(
         state
             .messages
             .iter()
             .enumerate()
             .map(|(index, view)| (view.msg.created_at_ms, 0, index)),
     );
-    order.extend(
+    keys.extend(
         state
             .sectioned_runs
             .iter()
@@ -256,7 +269,7 @@ fn chat_items(state: &AppModel, cache: &mut RowCache) -> Vec<ChatItem> {
             .filter(|(_, run)| in_chat(&run.session_id, run.created_at_ms))
             .map(|(index, run)| (run.created_at_ms, 1, index)),
     );
-    order.extend(
+    keys.extend(
         state
             .table_runs
             .iter()
@@ -264,14 +277,11 @@ fn chat_items(state: &AppModel, cache: &mut RowCache) -> Vec<ChatItem> {
             .filter(|(_, run)| in_chat(&run.session_id, run.created_at_ms))
             .map(|(index, run)| (run.created_at_ms, 2, index)),
     );
-    if !is_ordered(&order) {
-        counters::sort();
-        order.sort_by_key(|&(at, rank, _)| (at, rank));
-    }
+    retain_order(&mut cache.ordering, keys);
     let previous = std::mem::take(&mut cache.views);
     let mut views: HashMap<String, Arc<MessageView>> = HashMap::with_capacity(state.messages.len());
-    let mut items: Vec<ChatItem> = Vec::with_capacity(order.len());
-    for (_, rank, index) in order {
+    let mut items: Vec<ChatItem> = Vec::with_capacity(cache.ordering.sorted.len());
+    for &(_, rank, index) in &cache.ordering.sorted {
         let item = match rank {
             0 => {
                 let view = &state.messages[index];
@@ -307,8 +317,24 @@ fn chat_items(state: &AppModel, cache: &mut RowCache) -> Vec<ChatItem> {
     items
 }
 
+/// Brings `ordering` up to date with `keys`. Unchanged keys keep the sorted
+/// order they were sorted into; otherwise the keys are sorted once (skipped
+/// when they already are in order).
+fn retain_order(ordering: &mut Ordering, keys: Vec<OrderKey>) {
+    if ordering.keys == keys {
+        return;
+    }
+    let mut sorted = keys.clone();
+    if !is_ordered(&sorted) {
+        counters::sort();
+        sorted.sort_by_key(|&(at, rank, _)| (at, rank));
+    }
+    ordering.keys = keys;
+    ordering.sorted = sorted;
+}
+
 /// Whether the lightweight order is already sorted by (time, rank).
-fn is_ordered(order: &[(u64, u8, usize)]) -> bool {
+fn is_ordered(order: &[OrderKey]) -> bool {
     order
         .windows(2)
         .all(|pair| (pair[0].0, pair[0].1) <= (pair[1].0, pair[1].1))
@@ -636,6 +662,59 @@ mod tests {
         counters::reset();
         let _ = chat_items(&model, &mut RowCache::default());
         assert_eq!(counters::read().sorts, 1);
+    }
+
+    /// One warm cache, unsorted messages with Orchestrator and Table runs:
+    /// the first build sorts once, and an unrelated update (a setting, or a
+    /// checkpoint that moves no row) sorts nothing and matches the reference.
+    #[test]
+    fn warm_cache_keeps_the_order_across_unrelated_updates() {
+        let mut model = busy_model(100, false);
+        let mut cache = RowCache::default();
+        counters::reset();
+        let _ = chat_items(&model, &mut cache);
+        assert_eq!(counters::read().sorts, 1);
+        model.usage_footer_enabled = !model.usage_footer_enabled;
+        model.apply_checkpoint(checkpoint("m3", 7, false));
+        counters::reset();
+        let items = chat_items(&model, &mut cache);
+        assert_eq!(counters::read().sorts, 0);
+        assert_eq!(rows_of(&items), reference_rows(&model));
+        counters::reset();
+        let _ = chat_items(&model, &mut cache);
+        assert_eq!(counters::read().sorts, 0);
+    }
+
+    /// Every change that moves rows (a timestamp, a reorder, a prepended
+    /// page, a filtered kind, a session switch, a lifted paging floor)
+    /// re-sorts at most once, matches the reference, then settles to zero.
+    #[test]
+    fn moved_inputs_resort_once_and_match_the_reference() {
+        fn check(model: &AppModel, cache: &mut RowCache, what: &str) {
+            counters::reset();
+            let items = chat_items(model, cache);
+            assert!(counters::read().sorts <= 1, "{what}");
+            assert_eq!(rows_of(&items), reference_rows(model), "{what}");
+            counters::reset();
+            let _ = chat_items(model, cache);
+            assert_eq!(counters::read().sorts, 0, "{what}: warm repeat");
+        }
+        let mut model = busy_model(100, true);
+        let mut cache = RowCache::default();
+        check(&model, &mut cache, "first build");
+        model.messages[5].msg.created_at_ms = 999;
+        check(&model, &mut cache, "a timestamp moved");
+        model.messages.reverse();
+        check(&model, &mut cache, "messages reordered");
+        model.messages.insert(0, view("older", 1));
+        check(&model, &mut cache, "an older page prepended");
+        model.sectioned_runs.clear();
+        check(&model, &mut cache, "runs filtered out");
+        model.active_session_id = Some("other".to_owned());
+        check(&model, &mut cache, "session switched");
+        model.active_session_id = Some("s1".to_owned());
+        model.has_more = false;
+        check(&model, &mut cache, "paging floor lifted");
     }
 
     #[test]

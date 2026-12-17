@@ -2381,3 +2381,120 @@ did not do.
   CI and a device run, not by reading them here.
 - Not compiled here. Formatting was done by hand to rustfmt defaults; CI's
   `cargo fmt --check` and `clippy -D warnings` are the first evidence.
+
+## 21. Mesa 11D + 12: chat ordering and streaming rows, progress indexing, OpenCode Go models
+
+This pass changes no screen layout, no wire frame and no migration. Schema
+stays `SCHEMA_VERSION = 20`. Each part can be tested on its own. Sections 20
+(chat performance) and 9 (Copy exactly one message) keep their rules.
+
+### A. Chat ordering and live rows (`ui/chat/chat_pane.rs`, `ui/chat/message.rs`, `ui/chat/steps_sheet.rs`)
+
+- **Retained order.** `RowCache` keeps the lightweight keys `(created_at_ms,
+  rank, source index)` of the last build and their sorted result. When the keys
+  are unchanged the sorted order is reused and nothing is sorted. A change to a
+  timestamp, a reorder, the paging floor, a kind filter or the active session
+  changes the keys and sorts once. Unsorted input whose keys match the previous
+  build is never sorted again.
+- **Live display copy.** `live_display` builds a streaming row's display copy
+  field by field with an empty `tool_trace`. It shares the stream's live trace by
+  `Arc` and never clones the persisted trace. It applies only when the stream
+  entry belongs to the same session. `live_view` (message rows) and the Summary
+  sheet both use it. The Summary sheet borrows the stored row, so a streaming row
+  is never cloned first.
+- **Known limit.** A settled row in the Summary sheet is still copied once per
+  sheet render, as before. It is bounded to one row while the sheet is open.
+- **Tests.** `chat_pane`: `warm_cache_keeps_the_order_across_unrelated_updates`,
+  `moved_inputs_resort_once_and_match_the_reference` (and the §20 tests).
+  `message`: `replayed_deltas_never_copy_the_persisted_payloads` (a seeded replay
+  of 200 deltas over a resumed turn with 40 persisted calls of 4 KiB arguments
+  and results, through `live_display`), and
+  `settled_rows_and_other_sessions_get_no_display_copy`.
+
+### B. Progress writes and full-text indexing (`mesa-core/src/sqlite/messages.rs`, `schema.rs`)
+
+- `messages_fts_au` is `AFTER UPDATE OF content`, so it fires for any statement
+  that names `content`, changed or not. `update_message_progress_impl` reads the
+  persisted `content` and `thinking` of the streaming row inside its transaction,
+  then writes:
+  - nothing, when both match (identical progress changes no row);
+  - both fields, when `content` differs (search is re-indexed);
+  - `thinking` only, through `UPDATE_MESSAGE_THINKING_PROGRESS`, when only
+    thinking differs. `content` is absent from its SET clause, so no re-index.
+  - nothing for a finalized or missing row (the `status='streaming'` guard is
+    unchanged).
+- Comparing with persisted values, not with the last value sent, means a write
+  that failed earlier is repeated. Checkpoint cadence (`gen_ops.rs`
+  `flush_generations`), tool events, finalization, crash recovery and search are
+  unchanged. No migration is needed for V20 databases.
+- **Tests** (`mesa-core/tests/store_tests.rs`, file-backed SQLite, a probe trigger
+  counting `UPDATE OF content` and every row update): `progress_indexes_changed_text_with_fts5`
+  (mid-stream search, identical repeats, thinking-only, an equal-length correction
+  that replaces the old hit, reopen, late progress after finalize),
+  `progress_indexes_changed_text_with_the_like_fallback` (the same steps with
+  `fts_available=0`), and `progress_repairs_persisted_content_that_drifted_from_the_stream`.
+
+### C. OpenCode Go model refresh and selection (`session/models_ops.rs`, `session/app_ops.rs`, `provider/gateway.rs`, `mesa-ui/src/model/selection.rs`, `mesa-core/src/pricing.rs`)
+
+- **Four lists, kept apart.** The bundled defaults (`provider/catalog.rs`) are the
+  fallback. The remote catalog is the last successful refresh of one provider.
+  Manual ids stay in `provider_configs.custom_models`, which a refresh never
+  writes. Saved selections (default and session models) are never rewritten.
+- **Remote catalog storage.** One `app_meta` value, key `remote_model_catalogs`,
+  holds a JSON object keyed by provider id: `{ endpoint, models }`. `endpoint` is
+  a 16-hex-character SHA-256 prefix of the models URL, so neither the base URL
+  nor a credential in it is stored or logged. A catalog is used only while the
+  provider's current endpoint has the same fingerprint, else the bundled defaults
+  apply (a base-URL change falls back). Reads use the existing `GetMeta` command,
+  so a restart and a snapshot see the same list without a new schema.
+- **Refresh rules.** `fold_refresh` replaces a provider's remote list only for a
+  successful, non-empty response. Errors (`HTTP 429 (rate limited)`, other HTTP
+  codes, network errors), empty responses and responses with no recognisable ids
+  keep the last good list, and the notice says so. Other providers' entries are
+  never touched. Ids are trimmed, deduplicated, sorted and bounded to 200.
+- **Obsolete responses.** `RefreshGuard` numbers requests per provider. A
+  response is applied only when its request is still current, and only when the
+  provider's endpoint is unchanged. A newer refresh or a provider configuration
+  save makes older in-flight requests obsolete, and they are dropped silently.
+- **Legacy upgrade.** Earlier builds merged remote ids into `custom_models`. Those
+  entries are ambiguous, so they are kept as manual choices. No migration
+  removes them, and a refresh never removes them either.
+- **Picker.** `is_non_chat_model` (embedding, rerank and moderation names) keeps
+  non-chat ids out of the chat choices. Saved ids are not deleted, and the saved
+  default always stays in the list. A manual id that overlaps the catalog is shown once.
+- **Gateway.** `provider/gateway.rs` is unchanged in behaviour. The test
+  `every_listed_and_unknown_id_has_one_consistent_route_and_dialect` checks that
+  each listed id and an unknown id has one route, that the tool-schema dialect and
+  the request URL both follow it, and that unknown ids keep the OpenAI fallback.
+  `x-opencode-session` stays derived from the Mesa session id.
+- **Pricing.** `Billing::Unpriced` (persisted as `unpriced`) marks metered usage
+  with no known price. A price is known only from an explicit override, or from a
+  built-in vendor prefix for a non-OpenCode provider (`price_is_known`). OpenCode
+  model names are never price evidence, and `:free` / `-free` names are not
+  treated as free. An unpriced turn records `$0` cost, shown as `price unknown`
+  in the footer and `Unpriced` in `billing_label`, never as `$0.0000` or free.
+  The USD rollups add no value for unpriced turns.
+- **Tests.** `models_ops`: `two_refreshes_replace_the_remote_list_and_drop_removed_ids`,
+  `duplicates_and_blank_ids_are_dropped_before_storing`,
+  `errors_rate_limits_and_empty_responses_keep_the_last_good_list`,
+  `an_invalid_response_shape_reads_as_empty_and_keeps_the_list`,
+  `obsolete_requests_are_superseded_by_newer_ones_and_config_changes`,
+  `restart_keeps_the_catalog_without_the_url_and_a_new_endpoint_falls_back`,
+  `a_catalog_never_leaks_into_another_provider`. `selection`:
+  `non_chat_ids_leave_the_chat_choices_but_stay_saved` (manual overlap, a legacy
+  manual id and a saved non-chat default) and `classifies_non_chat_models_by_their_name`.
+  `pricing`: `unknown_prices_are_unpriced_not_free_or_zero`. `gateway`:
+  `every_listed_and_unknown_id_has_one_consistent_route_and_dialect`.
+- **Sample ids.** The user-observed list is used only as offline fixtures in
+  these tests. It is not the catalog. The bundled catalog is unchanged.
+
+### D. Verification status
+
+- Not compiled or run here (AGENTS.md: CI only). Formatting was done by hand to
+  rustfmt defaults; `git diff --check` is clean and no added line exceeds 100
+  columns. CI's `cargo fmt --check`, `clippy -D warnings` and `cargo test` are the
+  first evidence.
+- Not covered: unsupported thinking-effort handling per OpenCode model (the
+  gateway's effort mapping was not changed or tested), capability labels
+  (vision, tools) for unverified models, and a device check of the OpenCode
+  picker and the offline restart. No FPS or battery claims are made.

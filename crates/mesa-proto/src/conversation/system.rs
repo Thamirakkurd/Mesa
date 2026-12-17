@@ -430,6 +430,7 @@ pub fn billing_label(billing: &str) -> &'static str {
         "free" => "Free",
         "local" => "Local",
         "subscription" => "Subscription",
+        "unpriced" => "Unpriced",
         _ => "Metered",
     }
 }

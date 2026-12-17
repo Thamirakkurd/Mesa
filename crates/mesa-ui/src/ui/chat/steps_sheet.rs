@@ -9,7 +9,7 @@ use mesa_proto::{MessageStatus, ToolCallDelta};
 use serde_json::Value;
 
 use crate::model::{ActiveStreamState, AppModel, MessageView};
-use crate::ui::chat::message::live_view;
+use crate::ui::chat::message::live_display;
 use crate::ui::chat::steps::{first_lines, step_icon, step_title, LiveActivityLine, RESULT_LINES};
 use crate::ui::kit::icons::{Icon, IconName};
 use crate::ui::kit::sheet::Sheet;
@@ -40,19 +40,21 @@ pub fn StepsSheet(
 ) -> Element {
     let nav = use_context::<Nav>();
     let target = (nav.steps)();
-    let found: Option<MessageView> = target.and_then(|id| {
-        app.read()
-            .messages
-            .iter()
-            .find(|view| view.msg.id == id)
-            .cloned()
+    // A streaming row is shown as its display copy, built from the stored row
+    // by reference: the persisted trace is never cloned for it. A settled row
+    // is copied once, as before.
+    let found: Option<Arc<MessageView>> = target.and_then(|id| {
+        let app = app.read();
+        let row = app.messages.iter().find(|view| view.msg.id == id)?;
+        let live = stream.read();
+        Some(Arc::new(live_display(row, &live).unwrap_or_else(|| row.clone())))
     });
     let mut detail = use_signal(|| None::<String>);
     // Android Back closes an open tool-call detail before the sheet.
     let close_detail = use_callback(move |()| detail.set(None));
     use_back_layer(detail().is_some(), close_detail);
     let on_close = move |_| overlay.set(Overlay::None);
-    let Some(view) = found.map(|row| live_view(Arc::new(row), stream)) else {
+    let Some(view) = found else {
         return rsx! {
             Sheet { title: "Summary".to_owned(), on_close,
                 p { class: "empty-note", "Nothing to show." }

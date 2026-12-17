@@ -1005,6 +1005,15 @@ impl Session {
             .map(|id| id.as_str().to_owned())
             .unwrap_or_else(|| "api".to_owned());
         let billing = mesa_core::billing_for(&gen.provider_id, &harness, &gen.model_id);
+        // Metered usage without a known price is recorded as unpriced: its
+        // cost is unknown, never a zero-rate estimate.
+        let overrides = Some(self.pricing_overrides.as_str());
+        let known = mesa_core::price_is_known(&gen.provider_id, &gen.model_id, overrides);
+        let billing = if billing == Billing::Metered && !known {
+            Billing::Unpriced
+        } else {
+            billing
+        };
         let cost = if billing == Billing::Metered {
             let rates = mesa_core::rates_for(&gen.model_id, Some(&self.pricing_overrides));
             mesa_core::cost_micro(&rates, input, cached, output)

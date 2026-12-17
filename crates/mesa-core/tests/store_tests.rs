@@ -1651,3 +1651,151 @@ fn v19_to_v20_keeps_draft_revisions_and_adds_cascade() {
         .unwrap();
     assert_eq!(left, 0);
 }
+
+/// Test-only instrumentation on a raw connection: a probe table with a
+/// trigger for `UPDATE OF content` (which fires for any statement that names
+/// the column, so it counts the statements that re-index search) and one for
+/// every `messages` row update.
+fn install_progress_probe(path: &std::path::Path) {
+    let conn = rusqlite::Connection::open(path).unwrap();
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS progress_probe(kind TEXT NOT NULL);
+         CREATE TRIGGER IF NOT EXISTS progress_probe_content AFTER UPDATE OF content ON messages
+         BEGIN INSERT INTO progress_probe(kind) VALUES('content'); END;
+         CREATE TRIGGER IF NOT EXISTS progress_probe_row AFTER UPDATE ON messages
+         BEGIN INSERT INTO progress_probe(kind) VALUES('row'); END;",
+    )
+    .unwrap();
+}
+
+/// `(content-naming statements, changed message rows)` seen by the probe.
+fn progress_probe(path: &std::path::Path) -> (i64, i64) {
+    let conn = rusqlite::Connection::open(path).unwrap();
+    let count = |kind: &str| -> i64 {
+        conn.query_row(
+            "SELECT COUNT(*) FROM progress_probe WHERE kind=?1",
+            [kind],
+            |row| row.get(0),
+        )
+        .unwrap()
+    };
+    (count("content"), count("row"))
+}
+
+/// A file-backed store with one streaming assistant turn, and the probe.
+fn progress_store(path: &std::path::Path) -> SqliteStore {
+    let mut store = SqliteStore::open(path).unwrap();
+    store.create_session(&sample_session()).unwrap();
+    insert_streaming_assistant(&mut store);
+    install_progress_probe(path);
+    store
+}
+
+/// Search hits (message ids) for one word, through the store's public API.
+fn progress_hits(store: &SqliteStore, word: &str) -> Vec<String> {
+    store
+        .search_messages(word, 10)
+        .unwrap()
+        .into_iter()
+        .map(|hit| hit.message_id)
+        .collect()
+}
+
+/// Progress indexing with FTS5 (`fts = true`) or with the `LIKE` fallback
+/// (`fts = false`, recorded as `fts_available=0` in `app_meta`).
+fn check_progress_indexing(fts: bool) {
+    use mesa_core::MessageStatus;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("progress.sqlite3");
+    let mut store = progress_store(&path);
+    if !fts {
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute(
+                "INSERT OR REPLACE INTO app_meta(key,value) VALUES('fts_available','0')",
+                [],
+            )
+            .unwrap();
+    }
+
+    // Changed text is searchable while the turn is still streaming.
+    store.update_message_progress("m-trace", "alpha ", "").unwrap();
+    assert_eq!(progress_hits(&store, "alpha"), vec!["m-trace"]);
+    assert_eq!(progress_probe(&path), (1, 1));
+
+    // An identical repeat changes no row and re-indexes nothing.
+    store.update_message_progress("m-trace", "alpha ", "").unwrap();
+    assert_eq!(progress_probe(&path), (1, 1));
+
+    // Thinking alone changes a row, but the content column is not named.
+    store
+        .update_message_progress("m-trace", "alpha ", "pondering")
+        .unwrap();
+    assert_eq!(progress_probe(&path), (1, 2));
+    assert_eq!(progress_hits(&store, "alpha"), vec!["m-trace"]);
+
+    // An equal-length correction replaces the old search hit.
+    store
+        .update_message_progress("m-trace", "bravo ", "pondering")
+        .unwrap();
+    assert_eq!(progress_probe(&path), (2, 3));
+    assert!(progress_hits(&store, "alpha").is_empty());
+    assert_eq!(progress_hits(&store, "bravo"), vec!["m-trace"]);
+
+    // Thinking-only progress survives a reopen, and re-indexes nothing.
+    store
+        .update_message_progress("m-trace", "bravo ", "reasoned")
+        .unwrap();
+    assert_eq!(progress_probe(&path), (2, 4));
+    drop(store);
+    let mut store = SqliteStore::open(&path).unwrap();
+    let loaded = store.latest_messages("ses-v5", 10).unwrap().messages;
+    assert_eq!(loaded[0].content, "bravo ");
+    assert_eq!(loaded[0].thinking, "reasoned");
+    assert_eq!(loaded[0].status, MessageStatus::Streaming);
+    assert_eq!(progress_hits(&store, "bravo"), vec!["m-trace"]);
+
+    // Late progress cannot change a finalized row, nor its search entry.
+    finalize_with_trace(&mut store, &sample_trace().0);
+    let before = progress_probe(&path);
+    store.update_message_progress("m-trace", "late", "late").unwrap();
+    assert_eq!(progress_probe(&path), before);
+    let done = store.latest_messages("ses-v5", 10).unwrap().messages;
+    assert_eq!(done[0].content, "done");
+    assert_eq!(done[0].thinking, "real reasoning");
+    assert!(progress_hits(&store, "late").is_empty());
+}
+
+#[test]
+fn progress_indexes_changed_text_with_fts5() {
+    check_progress_indexing(true);
+}
+
+#[test]
+fn progress_indexes_changed_text_with_the_like_fallback() {
+    check_progress_indexing(false);
+}
+
+#[test]
+fn progress_repairs_persisted_content_that_drifted_from_the_stream() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("drift.sqlite3");
+    let mut store = progress_store(&path);
+    store.update_message_progress("m-trace", "real ", "").unwrap();
+    // Simulate an earlier write that never reached the file.
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute(
+            "UPDATE messages SET content='garbled' WHERE id='m-trace'",
+            [],
+        )
+        .unwrap();
+    // The same in-memory progress is written again: the persisted value
+    // differs, so it is not skipped.
+    store.update_message_progress("m-trace", "real ", "").unwrap();
+    let loaded = store.latest_messages("ses-v5", 10).unwrap().messages;
+    assert_eq!(loaded[0].content, "real ");
+    assert_eq!(progress_hits(&store, "real"), vec!["m-trace"]);
+    assert!(progress_hits(&store, "garbled").is_empty());
+}
