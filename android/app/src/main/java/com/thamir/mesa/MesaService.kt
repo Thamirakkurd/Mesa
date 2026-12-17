@@ -3,7 +3,10 @@ package com.thamir.mesa
 import android.Manifest
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.os.Build
@@ -15,6 +18,7 @@ import androidx.core.app.NotificationChannelCompat
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
 import java.io.File
 
 /** Bridge from the native daemon's outbound pump to the current renderer. */
@@ -37,6 +41,13 @@ class MesaService : Service() {
      */
     @Volatile
     private var taskRemovedPendingStop = false
+
+    /** The run whose Hands-free microphone is recording, or null when idle. */
+    @Volatile
+    private var micRunId: String? = null
+
+    /** Screen-off receiver for the Hands-free run; null when no run listens. */
+    private var lockReceiver: BroadcastReceiver? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -131,6 +142,10 @@ class MesaService : Service() {
             promoteForeground(activeSessions)
         }
         when (action) {
+            // The Activity asked for the permission and got it; start the mic.
+            ACTION_SESSION_MIC_START -> startSessionMic(
+                intent?.getStringExtra(EXTRA_RUN_ID).orEmpty(),
+            )
             ACTION_STOP -> {
                 // Teardown blocks until the process group is reaped; never on main.
                 Thread { MesaNative.nativeStopSessions(); stopSelf() }.start()
@@ -172,6 +187,7 @@ class MesaService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        releaseSessionMic()
         PilotOverlay.hide(this)
         PilotOverlay.hideAllLive(this)
         if (::pilotNotifier.isInitialized) pilotNotifier.clear()
@@ -228,6 +244,8 @@ class MesaService : Service() {
             "pilot_session_hide" -> PilotOverlay.hideSession(this, payload)
             "pilot_session_outline" -> PilotOverlay.drawSessionOutline(this, payload)
             "pilot_session_outline_clear" -> PilotOverlay.clearSessionOutline(this, payload)
+            "pilot_session_mic_start" -> requestSessionMic(payload)
+            "pilot_session_mic_stop" -> stopSessionMic()
             // Full Device Self-Test Keystore probe: handled here (like
             // notify) so it survives a destroyed Activity; the crypto runs
             // on a background thread (see runKeystoreSelfTest).
@@ -270,14 +288,17 @@ class MesaService : Service() {
      * before `launch_app` can background Mesa — and the idle text again
      * once the run ends, instead of stranding a stale label.
      */
-    private fun foregroundServiceType(): Int =
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
-        } else {
-            0
-        }
+    private fun foregroundServiceType(): Int {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return 0
+        var type = ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+        // The microphone type is held only while a Hands-free run records, so
+        // Android 14+ lets the capture continue from the background.
+        if (micRunId != null) type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+        return type
+    }
 
-    private fun promoteForeground(sessionCount: Int) {
+    /** Promote to the foreground. False when the system refused it. */
+    private fun promoteForeground(sessionCount: Int): Boolean {
         val notification = keeper.buildNotification(sessionCount)
         try {
             ServiceCompat.startForeground(
@@ -286,6 +307,7 @@ class MesaService : Service() {
                 notification,
                 foregroundServiceType(),
             )
+            return true
         } catch (err: SecurityException) {
             Log.w(TAG, "cannot promote foreground: ${err.javaClass.simpleName}")
             postNotificationFallback(notification)
@@ -294,6 +316,78 @@ class MesaService : Service() {
             Log.w(TAG, "cannot promote foreground: ${err.javaClass.simpleName}")
             postNotificationFallback(notification)
         }
+        return false
+    }
+
+    /**
+     * Hands-free microphone request from Rust. Without the permission, the
+     * Activity is asked to prompt; with no Activity, the run is refused.
+     */
+    private fun requestSessionMic(run: String) {
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            startSessionMic(run)
+            return
+        }
+        val activity = sink
+        if (activity == null) {
+            MesaNative.nativePilotAction("session_mic_denied:$run")
+        } else {
+            activity.onHostRequest("pilot_session_mic_prompt", run)
+        }
+    }
+
+    /** Foreground-promote with the microphone type, then start capture. */
+    private fun startSessionMic(run: String) {
+        if (run.isEmpty()) return
+        micRunId = run
+        if (!promoteForeground(activeSessions)) {
+            micRunId = null
+            MesaNative.nativePilotAction("session_mic_failed:$run")
+            return
+        }
+        if (!PilotSessionMic.start(this, run)) {
+            // The capture reported its own cause to Rust.
+            releaseSessionMic()
+            return
+        }
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                // A locked screen ends a Hands-free run, so it never keeps listening.
+                if (intent?.action == Intent.ACTION_SCREEN_OFF) {
+                    MesaNative.nativePilotAction("session_locked:$run")
+                }
+            }
+        }
+        ContextCompat.registerReceiver(
+            this,
+            receiver,
+            IntentFilter(Intent.ACTION_SCREEN_OFF),
+            ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
+        lockReceiver = receiver
+    }
+
+    private fun stopSessionMic() {
+        val wasActive = micRunId != null
+        releaseSessionMic()
+        // Drop the microphone type from the foreground service once it is idle.
+        if (wasActive) promoteForeground(activeSessions)
+    }
+
+    /** Release the microphone and its screen receiver without promoting. */
+    private fun releaseSessionMic() {
+        micRunId = null
+        lockReceiver?.let { receiver ->
+            try {
+                unregisterReceiver(receiver)
+            } catch (err: IllegalArgumentException) {
+                Log.w(TAG, "screen receiver already gone: ${err.message}")
+            }
+        }
+        lockReceiver = null
+        PilotSessionMic.stop()
     }
 
     private fun postNotificationFallback(notification: android.app.Notification) {
@@ -444,6 +538,8 @@ class MesaService : Service() {
         const val ACTION_STOP = "com.thamir.mesa.STOP_SESSIONS"
         const val ACTION_PILOT_STOP = "com.thamir.mesa.PILOT_STOP"
         const val ACTION_PILOT_BACK = "com.thamir.mesa.PILOT_BACK"
+        const val ACTION_SESSION_MIC_START = "com.thamir.mesa.SESSION_MIC_START"
+        const val EXTRA_RUN_ID = "com.thamir.mesa.RUN_ID"
         const val HOST_EVENT_SESSIONS = 1
         const val HOST_EVENT_REQUEST_BATTERY_EXEMPTION = 2
         // 3 reserved (removed Google OAuth); 4 reserved (unused).

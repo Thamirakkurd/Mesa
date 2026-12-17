@@ -1037,6 +1037,10 @@ fn pilot_status_and_dev_flavor_survive_the_wire() {
         press_id: "7".to_owned(),
     });
     roundtrip_client(ClientBody::PilotSessionRefresh);
+    roundtrip_client(ClientBody::PilotSessionStartHandsFree {
+        provider_id: "anthropic".to_owned(),
+        model_id: "claude-test".to_owned(),
+    });
     roundtrip_daemon(DaemonBody::PilotSession(mesa_proto::PilotSessionView {
         run_id: "0123456789abcdef".to_owned(),
         phase: mesa_proto::PilotSessionPhase::Review,

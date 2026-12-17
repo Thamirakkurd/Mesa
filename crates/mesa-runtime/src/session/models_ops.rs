@@ -278,6 +278,9 @@ impl Session {
             AuxEvent::PilotSessionEnded { run_id, end } => {
                 self.on_pilot_session_ended(run_id, end).await;
             }
+            AuxEvent::PilotUtterance { run_id, id, result } => {
+                self.on_pilot_utterance(run_id, id, result).await;
+            }
             event @ (AuxEvent::UiDraftWatch { .. }
             | AuxEvent::UiDraftProgress { .. }
             | AuxEvent::UiDraftDioxusReady { .. }

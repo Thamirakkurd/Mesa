@@ -276,7 +276,7 @@ impl Session {
 
 /// Copy the recorded WAV into the guest rootfs `/tmp`, run `whisper-cli`
 /// there and return the trimmed transcript. Runs off the actor thread.
-async fn transcribe_recording(
+pub(super) async fn transcribe_recording(
     launcher: &ShellLauncher,
     data_dir: &Path,
     host_wav: &Path,

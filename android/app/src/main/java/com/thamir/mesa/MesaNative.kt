@@ -95,6 +95,9 @@ object MesaNative {
     @JvmStatic
     external fun nativeSpeechEvent(kind: String, text: String)
 
+    /// One Hands-free microphone chunk (16 kHz mono PCM16, little-endian) for `runId`.
+    external fun nativePilotAudio(runId: String, pcm: ByteArray)
+
     /**
      * Relay one Full Device Self-Test host-probe verdict (`keystore` /
      * `frames`) to the daemon as plain strings. The detail is a

@@ -131,6 +131,12 @@ pub enum SessionCmd {
         kind: String,
         text: String,
     },
+    /// One chunk of 16 kHz mono PCM16 little-endian from the Hands-free
+    /// microphone, via JNI `nativePilotAudio`.
+    PilotAudio {
+        run_id: String,
+        pcm: Vec<u8>,
+    },
     Shutdown,
 }
 
@@ -500,6 +506,12 @@ pub(crate) enum AuxEvent {
     PilotSessionEnded {
         run_id: String,
         end: crate::pilot::session_run::SessionEnd,
+    },
+    /// The transcript of one Hands-free utterance. Only the newest id counts.
+    PilotUtterance {
+        run_id: String,
+        id: u64,
+        result: Result<String, String>,
     },
     ModelsRefreshed {
         provider_id: String,
@@ -953,6 +965,9 @@ impl Session {
                     }
                     Some(SessionCmd::SpeechEvent { kind, text }) => {
                         self.on_speech_event(kind, text).await;
+                    }
+                    Some(SessionCmd::PilotAudio { run_id, pcm }) => {
+                        self.on_pilot_audio(&run_id, &pcm);
                     }
                     Some(SessionCmd::Shutdown) | None => {
                         self.teardown().await;

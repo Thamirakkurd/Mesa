@@ -321,6 +321,8 @@ struct Harness {
     host: HostLog,
     commands: UnboundedSender<SessionCommand>,
     events: UnboundedReceiver<SessionEvent>,
+    /// The transcript slot the actor writes; `say` fills it and sends `Heard`.
+    spoken: Arc<Mutex<Option<String>>>,
 }
 
 fn local_route() -> PlannerRoute {
@@ -385,6 +387,7 @@ fn start_with_pill(
         label: String::new(),
     };
     let call = admit_live_run(&pilot, &plan, &token).expect("admitted");
+    let spoken = Arc::new(Mutex::new(None));
     let setup = SessionSetup {
         run_id: RUN.to_owned(),
         task: task.to_owned(),
@@ -398,6 +401,7 @@ fn start_with_pill(
         commands: command_rx,
         events: events_tx,
         draws,
+        spoken: spoken.clone(),
     };
     tokio::spawn(SessionWorker::new(setup).run());
     Harness {
@@ -405,10 +409,17 @@ fn start_with_pill(
         host,
         commands,
         events,
+        spoken,
     }
 }
 
 impl Harness {
+    /// The person says `text`: the transcript goes to the slot, then the marker.
+    fn say(&self, text: &str) {
+        *self.spoken.lock().expect("spoken") = Some(text.to_owned());
+        self.send(SessionCommand::Heard);
+    }
+
     /// Wait for the first view in `phase`. Ending early is a test failure.
     async fn view(&mut self, phase: PilotSessionPhase) -> PilotSessionView {
         loop {
@@ -742,7 +753,7 @@ async fn an_outline_the_pill_never_draws_sends_no_tap() {
     let device = Device::new(vec![start_screen(), downloads_screen()]);
     let planner = ScriptedPlanner::new(vec![
         Scripted::Reply(r#"{"steps":[{"tap":"Library"}]}"#),
-        Scripted::Reply(r#"{"action":"tap","id":9}"#),
+        Scripted::Reply(r#"{"action":"tap","id":0}"#),
     ]);
     let mut h = start_with_pill(
         device.clone(),
@@ -1052,4 +1063,120 @@ fn an_unreadable_read_is_refused_by_the_identity_rule() {
     let unreadable = SessionRead::unreadable();
     assert_eq!(unreadable.screen, ScreenRead::Unreadable);
     assert!(remap_tap(&seen, 0, &unreadable).is_err());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_hands_free_run_listens_then_plans_the_spoken_task() {
+    let device = Device::new(vec![start_screen(), downloads_screen()]);
+    let planner = ScriptedPlanner::new(vec![Scripted::Reply(r#"{"steps":[{"tap":"Library"}]}"#)]);
+    let mut h = start_with_pill(device.clone(), planner.clone(), local_route(), "", "", true);
+    h.view(PilotSessionPhase::WaitingForApp).await;
+    h.send(SessionCommand::Use);
+    h.view(PilotSessionPhase::Listening).await;
+    h.say("Open Library");
+    h.view(PilotSessionPhase::Review).await;
+    assert!(
+        planner
+            .requests()
+            .iter()
+            .any(|user| user.contains("Open Library")),
+        "the spoken task is the one planned"
+    );
+    h.send(SessionCommand::Stop);
+    h.ended().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_spoken_correction_in_review_plans_again_with_the_new_task() {
+    let device = Device::new(vec![start_screen(), downloads_screen()]);
+    let planner = ScriptedPlanner::new(vec![
+        Scripted::Reply(r#"{"steps":[{"tap":"Library"}]}"#),
+        Scripted::Reply(r#"{"steps":[{"tap":"Downloads"}]}"#),
+    ]);
+    let mut h = start(device.clone(), planner.clone(), local_route(), "", "Open Library");
+    h.view(PilotSessionPhase::WaitingForApp).await;
+    h.send(SessionCommand::Use);
+    h.view(PilotSessionPhase::Review).await;
+    h.say("Open Downloads");
+    h.view(PilotSessionPhase::Review).await;
+    assert!(
+        planner.requests()[1].contains("Open Downloads"),
+        "the correction replaces the task"
+    );
+    assert!(device.inputs().is_empty(), "a correction sends no input");
+    h.send(SessionCommand::Stop);
+    h.ended().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_locked_phone_ends_the_run_without_any_tap() {
+    let device = Device::new(vec![start_screen(), downloads_screen()]);
+    let planner = ScriptedPlanner::new(vec![Scripted::Reply(r#"{"steps":[{"tap":"Library"}]}"#)]);
+    let mut h = start(device.clone(), planner, local_route(), "", "Open Library");
+    h.view(PilotSessionPhase::WaitingForApp).await;
+    h.send(SessionCommand::Use);
+    h.view(PilotSessionPhase::Review).await;
+    h.send(SessionCommand::Locked);
+    h.ended().await;
+    assert!(device.inputs().is_empty(), "a locked phone sends no input");
+}
+
+#[tokio::test(start_paused = true)]
+async fn speech_onset_pauses_a_running_step_before_its_tap() {
+    let device = Device::new(vec![start_screen(), downloads_screen()]);
+    let planner = ScriptedPlanner::new(vec![
+        Scripted::Reply(r#"{"steps":[{"tap":"Library"}]}"#),
+        Scripted::Reply(r#"{"action":"tap","id":0}"#),
+    ]);
+    let mut h = start(device.clone(), planner, local_route(), "", "Open Library");
+    h.view(PilotSessionPhase::WaitingForApp).await;
+    h.send(SessionCommand::Use);
+    h.view(PilotSessionPhase::Review).await;
+    h.send(SessionCommand::Run);
+    h.view(PilotSessionPhase::Running).await;
+    h.send(SessionCommand::SpeechOnset);
+    h.view(PilotSessionPhase::Paused).await;
+    assert!(device.inputs().is_empty(), "speech sends no input");
+    h.send(SessionCommand::Stop);
+    h.ended().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_change_of_app_while_reviewing_ends_the_run_without_any_tap() {
+    let device = Device::new(vec![start_screen(), downloads_screen()]);
+    let planner = ScriptedPlanner::new(vec![Scripted::Reply(r#"{"steps":[{"tap":"Library"}]}"#)]);
+    let mut h = start(device.clone(), planner, local_route(), "", "Open Library");
+    h.view(PilotSessionPhase::WaitingForApp).await;
+    h.send(SessionCommand::Use);
+    h.view(PilotSessionPhase::Review).await;
+    device.switch_to("com.example.other");
+    let end = h.ended().await;
+    assert!(matches!(end, SessionEnd::Failed(_)), "{end:?}");
+    assert!(device.inputs().is_empty(), "no tap after the app changed");
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_press_id_names_the_plan_its_phase_and_its_view() {
+    let device = Device::new(vec![start_screen(), downloads_screen()]);
+    let planner = ScriptedPlanner::new(vec![Scripted::Reply(r#"{"steps":[{"tap":"Library"}]}"#)]);
+    let mut h = start(device.clone(), planner, local_route(), "", "Open Library");
+    h.view(PilotSessionPhase::WaitingForApp).await;
+    h.send(SessionCommand::Use);
+    let review = h.view(PilotSessionPhase::Review).await;
+    let parts: Vec<&str> = review.press_id.split('.').collect();
+    assert_eq!(parts.len(), 4, "{}", review.press_id);
+    assert_eq!(parts[0], "1", "the first plan");
+    assert_eq!(parts[2], "review", "the phase");
+    h.send(SessionCommand::Stop);
+    h.ended().await;
+}
+
+#[test]
+fn spoken_text_is_a_task_only_when_it_is_not_blank_and_within_the_limit() {
+    assert!(super::accept_task("Open Library"));
+    assert!(!super::accept_task("   "));
+    let too_long = "a".repeat(crate::pilot::session_prompt::MAX_TASK_CHARS + 1);
+    assert!(!super::accept_task(&too_long));
+    assert!(super::is_scroll_again("Scroll down and check again."));
+    assert!(!super::is_scroll_again("Scroll down"));
 }

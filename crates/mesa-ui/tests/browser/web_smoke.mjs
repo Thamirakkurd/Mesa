@@ -328,8 +328,13 @@ async function main() {
       await waitFor('pilot-session-readiness', STEP_TIMEOUT_MS, () =>
         visible(page.getByRole('button', { name: 'Recheck' })),
       );
+      // Hands-free starts only when every readiness row it needs is ready, so
+      // with the Shizuku row not ready the button is shown and disabled.
+      const handsFree = page.getByRole('button', { name: 'Start Hands-free' });
+      await waitFor('pilot-session-readiness', STEP_TIMEOUT_MS, () => visible(handsFree));
+      await waitFor('pilot-session-readiness', STEP_TIMEOUT_MS, () => handsFree.isDisabled());
     });
-    log('ok   Live session shows readiness, Hands-free off and Recheck');
+    log('ok   Live session shows readiness, Hands-free off, Recheck and a disabled Start Hands-free');
 
     throwIfFatal();
     log('web smoke passed');

@@ -229,6 +229,12 @@ impl MesaDaemon {
         let _ = self.cmd_tx.send(SessionCmd::PreviewConsole { lines });
     }
 
+    /// One Hands-free microphone chunk for `run_id`. The actor checks the run
+    /// and the chunk size; nothing here reads the audio.
+    pub fn pilot_audio(&self, run_id: String, pcm: Vec<u8>) {
+        let _ = self.cmd_tx.send(SessionCmd::PilotAudio { run_id, pcm });
+    }
+
     /// Forward one `SpeechRecognizer` callback (`partial` | `final` |
     /// `error`, plain strings only) from the host shim to the actor.
     pub fn speech_event(&self, kind: &str, text: &str) {

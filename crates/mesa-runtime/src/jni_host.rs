@@ -9,7 +9,7 @@
 
 use std::panic::AssertUnwindSafe;
 
-use jni::objects::{JClass, JString};
+use jni::objects::{JByteArray, JClass, JString};
 use jni::sys::{jboolean, jint, jlong, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
 
@@ -293,6 +293,37 @@ fn speech_event(
         daemon.speech_event(&kind, &text);
     }
     Ok(())
+}
+
+/// Forward one Hands-free microphone chunk: the run id and its PCM bytes. The
+/// actor checks the run and the size, so nothing here interprets the audio.
+fn pilot_audio(
+    env: &mut JNIEnv<'_>,
+    run_id_in: &JString<'_>,
+    pcm_in: &JByteArray<'_>,
+) -> Result<(), jni::errors::Error> {
+    let run_id = text(env, run_id_in)?;
+    let pcm = env.convert_byte_array(pcm_in)?;
+    if let Some(daemon) = global::current() {
+        daemon.pilot_audio(run_id, pcm);
+    }
+    Ok(())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_thamir_mesa_MesaNative_nativePilotAudio(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    run_id: JString<'_>,
+    pcm: JByteArray<'_>,
+) {
+    let result =
+        std::panic::catch_unwind(AssertUnwindSafe(|| pilot_audio(&mut env, &run_id, &pcm)));
+    match result {
+        Ok(Ok(())) => {}
+        Ok(Err(err)) => log::error!("nativePilotAudio failed: {err}"),
+        Err(_) => log::error!("nativePilotAudio panicked"),
+    }
 }
 
 #[no_mangle]

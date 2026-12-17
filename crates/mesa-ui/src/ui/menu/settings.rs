@@ -676,6 +676,7 @@ fn PilotSessionPanel(app: Signal<AppModel>) -> Element {
         .find(|(key, _)| *key == *choice.read())
         .map(|(_, option)| option.clone())
         .filter(|option| option.selectable);
+    let chosen_hands_free = chosen.clone();
     let task_text = task.read().clone();
     let can_start = !active && chosen.is_some() && !task_text.trim().is_empty();
     let buttons = session_buttons(view.phase, !view.check.is_empty());
@@ -694,13 +695,19 @@ fn PilotSessionPanel(app: Signal<AppModel>) -> Element {
             }
         })
         .collect();
-    // Hands-free stays off until the microphone service is part of the build.
-    let hands_free_note = view
-        .readiness
-        .iter()
-        .find(|row| row.item == "Microphone")
-        .map_or("", |row| row.fix.as_str())
-        .to_owned();
+    // Hands-free needs Shizuku, Pill On and the speech model. Android asks for
+    // the microphone itself when the run starts, so that row never blocks it.
+    let hands_free_ready = !view.readiness.is_empty()
+        && ["Shizuku", "Pill On", "Speech model"].iter().all(|item| {
+            view.readiness
+                .iter()
+                .any(|row| row.item == *item && row.ready)
+        });
+    let hands_free_state = if hands_free_ready {
+        "on. Android asks for the microphone when it starts."
+    } else {
+        "off. Fix the items below first."
+    };
     rsx! {
         div { class: "pilot-live pilot-session",
             p { class: "menu-note",
@@ -734,7 +741,7 @@ fn PilotSessionPanel(app: Signal<AppModel>) -> Element {
                 }
             }
             div { class: "pilot-live-readiness",
-                p { class: "menu-note", "Typed: on. Hands-free: off. {hands_free_note}" }
+                p { class: "menu-note", "Typed: on. Hands-free: {hands_free_state}" }
                 for line in readiness_lines.iter() {
                     p { class: "menu-note", "{line}" }
                 }
@@ -772,6 +779,20 @@ fn PilotSessionPanel(app: Signal<AppModel>) -> Element {
                             }
                         },
                         "Start live session"
+                    }
+                    button {
+                        class: "btn primary",
+                        r#type: "button",
+                        disabled: active || !hands_free_ready || !model_ready,
+                        onclick: move |_| {
+                            if let Some(option) = chosen_hands_free.clone() {
+                                bridge::send_body(ClientBody::PilotSessionStartHandsFree {
+                                    provider_id: option.provider_id,
+                                    model_id: option.model_id,
+                                });
+                            }
+                        },
+                        "Start Hands-free"
                     }
                 }
                 for (verb, label) in buttons.iter() {
@@ -847,9 +868,11 @@ fn session_buttons(phase: PilotSessionPhase, has_check: bool) -> Vec<(&'static s
             buttons.push(("replan", "Plan again"));
             buttons
         }
+        // Listening has only Stop, which the panel always shows while a run is live.
         PilotSessionPhase::Idle
         | PilotSessionPhase::WaitingForApp
         | PilotSessionPhase::Planning
+        | PilotSessionPhase::Listening
         | PilotSessionPhase::Ended => Vec::new(),
     }
 }

@@ -6,15 +6,21 @@
 //! views and its single end come back as [`AuxEvent`]s, and only the current run
 //! may update the state. Presses name their run, so a stale press is dropped.
 
-use std::sync::Arc;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use mesa_core::pilot_live_session::PlannerRoute;
+use mesa_core::pilot_speech::{
+    encode_wav_16k_mono, SpeechEvent, UtteranceDetector, MAX_CHUNK_SAMPLES,
+};
 use mesa_proto::{
-    ClientBody, DaemonBody, HarnessId, PilotReadiness, PilotSessionView, LOCAL_GGUF_PROVIDER_ID,
+    ClientBody, DaemonBody, HarnessId, PilotReadiness, PilotSessionPhase, PilotSessionView,
+    LOCAL_GGUF_PROVIDER_ID,
 };
 use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
 use tokio_util::sync::CancellationToken;
 
+use super::voice_ops::transcribe_recording;
 use super::{AuxEvent, Session};
 use crate::local_llm::models as llm_models;
 use crate::pilot::live::{admit_live_run, owner_tag, LiveHostSink, LivePlan};
@@ -22,12 +28,23 @@ use crate::pilot::session_planner::{planner_client, GenerationPlanner};
 use crate::pilot::session_prompt::MAX_TASK_CHARS;
 use crate::pilot::session_run::{
     SessionCommand, SessionEnd, SessionEvent, SessionPlanner, SessionSetup, SessionWorker,
-    HOST_SESSION_HIDE,
+    HOST_SESSION_HIDE, HOST_SESSION_MIC_START, HOST_SESSION_MIC_STOP,
 };
 use crate::pilot::stage_server::new_stage_token;
 use crate::pilot::PilotService;
+use crate::shell::ShellLauncher;
 
 const WORKER_FAILED: &str = "The Live session stopped unexpectedly. Nothing else will be tapped.";
+const LOCKED_REASON: &str =
+    "The phone locked, so the session stopped. Nothing else will be tapped.";
+const MIC_FAILED_REASON: &str =
+    "The microphone stopped, so the session stopped. Nothing else will be tapped.";
+const MIC_DENIED_REASON: &str =
+    "Microphone access is off for Mesa. Allow it, then start Hands-free again.";
+const NO_WHISPER_REASON: &str =
+    "Hands-free needs the speech model. Set up whisper-cli and its model, then recheck.";
+/// One audio chunk from the microphone: 16-bit samples, little-endian.
+const MAX_AUDIO_BYTES: usize = MAX_CHUNK_SAMPLES * 2;
 
 /// The one session this actor knows about.
 struct SessionRun {
@@ -37,6 +54,28 @@ struct SessionRun {
     commands: UnboundedSender<SessionCommand>,
     /// The pill's first-draw confirmations for this run's outlines.
     draws: UnboundedSender<String>,
+    /// Set only for a Hands-free run: the microphone's listener.
+    hearing: Option<Hearing>,
+    /// The fixed line that replaces the end message when the cause is known.
+    reason: Option<String>,
+}
+
+/// The Hands-free listener of one run. Its audio arrives from the microphone.
+struct Hearing {
+    detector: UtteranceDetector,
+    /// The latest transcript, shared with the worker, which takes it on `Heard`.
+    spoken: Arc<Mutex<Option<String>>>,
+    /// The id of the newest utterance. Any older transcript is dropped.
+    latest: u64,
+    /// Speech is in progress. Resume is refused until it ends.
+    speaking: bool,
+}
+
+/// Serializes Hands-free transcriptions, since they share one guest WAV path.
+fn whisper_gate() -> Arc<tokio::sync::Mutex<()>> {
+    static GATE: OnceLock<Arc<tokio::sync::Mutex<()>>> = OnceLock::new();
+    GATE.get_or_init(|| Arc::new(tokio::sync::Mutex::new(())))
+        .clone()
 }
 
 /// Session state on the actor. `view` is the last state to show in Settings.
@@ -137,6 +176,32 @@ impl Drop for SessionReporter {
     }
 }
 
+/// Whether a phase takes a spoken task or correction. Speech in any other phase
+/// is not kept, so a transcript never waits for a screen that is no longer shown.
+fn phase_hears(phase: PilotSessionPhase) -> bool {
+    matches!(
+        phase,
+        PilotSessionPhase::Listening | PilotSessionPhase::Review | PilotSessionPhase::Finished
+    )
+}
+
+/// The spoken stop word, which ends the session like the Stop button.
+fn is_spoken_stop(text: &str) -> bool {
+    text.trim()
+        .trim_end_matches(['.', '!', '?'])
+        .eq_ignore_ascii_case("stop")
+}
+
+/// The fixed line for a press that ends the run for a known cause.
+fn press_reason(verb: &str) -> Option<&'static str> {
+    match session_verb(verb) {
+        "locked" => Some(LOCKED_REASON),
+        "mic_failed" => Some(MIC_FAILED_REASON),
+        "mic_denied" => Some(MIC_DENIED_REASON),
+        _ => None,
+    }
+}
+
 /// Map one press verb to the worker's command. Unknown verbs are ignored.
 fn session_command(verb: &str) -> Option<SessionCommand> {
     Some(match verb {
@@ -151,6 +216,8 @@ fn session_command(verb: &str) -> Option<SessionCommand> {
         "again" => SessionCommand::Again,
         "stop" => SessionCommand::Stop,
         "pill_failed" => SessionCommand::PillFailed,
+        "locked" => SessionCommand::Locked,
+        "mic_failed" | "mic_denied" => SessionCommand::MicFailed,
         _ => return None,
     })
 }
@@ -207,7 +274,7 @@ fn endpoint_host(url: &str) -> String {
 
 /// The readiness rows Settings shows, in order, each with its one-line fix.
 /// Shizuku, Pill On and the speech model are checked here. The microphone is
-/// not part of this build, so Hands-free stays off with that reason.
+/// asked for when Hands-free starts, so its row never blocks a start.
 fn readiness_rows(shizuku: bool, pill: bool, speech_model: bool) -> Vec<PilotReadiness> {
     let row = |item: &str, ready: bool, fix: &str| PilotReadiness {
         item: item.to_owned(),
@@ -226,11 +293,9 @@ fn readiness_rows(shizuku: bool, pill: bool, speech_model: bool) -> Vec<PilotRea
             speech_model,
             "Set up whisper-cli and its model in the Ubuntu environment, then recheck.",
         ),
-        row(
-            "Microphone",
-            false,
-            "Hands-free needs the microphone service, which this build does not include yet. Typed sessions need no microphone.",
-        ),
+        // Android asks for the microphone when Hands-free starts, so this row
+        // is not a readiness check. It stays ready and never blocks a start.
+        row("Microphone", true, ""),
     ]
 }
 
@@ -253,7 +318,14 @@ impl Session {
                 provider_id,
                 model_id,
             } => {
-                self.pilot_session_start(&task, &provider_id, &model_id)
+                self.pilot_session_start(&task, &provider_id, &model_id, false)
+                    .await
+            }
+            ClientBody::PilotSessionStartHandsFree {
+                provider_id,
+                model_id,
+            } => {
+                self.pilot_session_start("", &provider_id, &model_id, true)
                     .await
             }
             ClientBody::PilotSessionAction {
@@ -300,14 +372,21 @@ impl Session {
     }
 
     /// Check readiness, bind the route, admit the run and start its worker.
-    async fn pilot_session_start(&mut self, task: &str, provider_id: &str, model_id: &str) {
+    /// A Hands-free start has no typed task: the worker listens for the spoken one.
+    async fn pilot_session_start(
+        &mut self,
+        task: &str,
+        provider_id: &str,
+        model_id: &str,
+        hands_free: bool,
+    ) {
         if self.pilot_session.run.is_some() {
             self.pilot_session_note("A Live session is already running. Stop it first.")
                 .await;
             return;
         }
         let task = task.trim();
-        if task.is_empty() {
+        if !hands_free && task.is_empty() {
             self.pilot_session_note("Type what the phone should do first.")
                 .await;
             return;
@@ -315,6 +394,10 @@ impl Session {
         if task.chars().count() > MAX_TASK_CHARS {
             self.pilot_session_note("The task is too long. Shorten it to 1000 characters.")
                 .await;
+            return;
+        }
+        if hands_free && !self.voice.whisper_available {
+            self.pilot_session_note(NO_WHISPER_REASON).await;
             return;
         }
         let pilot = self.shared.pilot();
@@ -357,6 +440,7 @@ impl Session {
         };
         let (commands_tx, commands_rx) = unbounded_channel();
         let (draws_tx, draws_rx) = unbounded_channel();
+        let spoken = Arc::new(Mutex::new(None));
         let (events_tx, mut events_rx) = unbounded_channel();
         let transport = self.shared.transport.clone();
         let host: LiveHostSink = Arc::new(move |kind: &str, payload: &str| {
@@ -383,6 +467,7 @@ impl Session {
             commands: commands_rx,
             events: events_tx,
             draws: draws_rx,
+            spoken: spoken.clone(),
         };
         // Held until this run's `PilotSessionEnded` (see `on_pilot_session_ended`).
         self.keepalive_begin();
@@ -400,18 +485,38 @@ impl Session {
             // A worker that panicked closes the channel without an end. The
             // reporter's drop reports it as a failure.
         });
+        let hearing = hands_free.then(|| Hearing {
+            detector: UtteranceDetector::new(),
+            spoken,
+            latest: 0,
+            speaking: false,
+        });
         self.pilot_session.run = Some(SessionRun {
             run_id: run_id.clone(),
             token,
             commands: commands_tx,
             draws: draws_tx,
+            hearing,
+            reason: None,
         });
+        if hands_free {
+            // The Kotlin shim starts the microphone for this run and streams
+            // its audio back as `nativePilotAudio`.
+            let _ = self
+                .shared
+                .transport
+                .host_request(HOST_SESSION_MIC_START, &run_id);
+        }
         // Closed until the worker's first view opens it.
         self.pilot_session.press = PressGate::default();
         self.pilot_session.view = PilotSessionView {
             run_id,
             route: bound.label,
-            message: "Starting the session…".to_owned(),
+            message: if hands_free {
+                "Starting Hands-free…".to_owned()
+            } else {
+                "Starting the session…".to_owned()
+            },
             ..PilotSessionView::default()
         };
         self.emit_pilot_session().await;
@@ -524,7 +629,7 @@ impl Session {
             log::debug!("ignoring an unknown pilot session press");
             return;
         };
-        let Some(run) = self.pilot_session.run.as_ref() else {
+        let Some(run) = self.pilot_session.run.as_mut() else {
             log::debug!("ignoring a pilot session press with no run");
             return;
         };
@@ -532,15 +637,31 @@ impl Session {
             log::debug!("ignoring a stale pilot session press");
             return;
         }
-        let urgent = matches!(command, SessionCommand::Stop | SessionCommand::PillFailed);
+        // Resume waits for the speech to end, so a press cannot race the speaker.
+        if command == SessionCommand::Resume
+            && run.hearing.as_ref().is_some_and(|hearing| hearing.speaking)
+        {
+            log::debug!("ignoring Resume while speech is in progress");
+            return;
+        }
+        let urgent = matches!(
+            command,
+            SessionCommand::Stop
+                | SessionCommand::PillFailed
+                | SessionCommand::Locked
+                | SessionCommand::MicFailed
+        );
         if !urgent && !self.pilot_session.press.accept(press_id) {
             log::debug!("ignoring a stale or repeated pilot session press");
             return;
         }
-        let Some(run) = self.pilot_session.run.as_ref() else {
-            return;
-        };
-        if command == SessionCommand::Stop {
+        if let Some(reason) = press_reason(verb) {
+            run.reason = Some(reason.to_owned());
+        }
+        if matches!(
+            command,
+            SessionCommand::Stop | SessionCommand::Locked | SessionCommand::MicFailed
+        ) {
             run.token.cancel();
         }
         let _ = run.commands.send(command);
@@ -571,23 +692,131 @@ impl Session {
 
     /// The run's single end: release its keep-alive slot and show why it ended.
     pub(super) async fn on_pilot_session_ended(&mut self, run_id: String, end: SessionEnd) {
-        match self.pilot_session.run.as_ref() {
-            Some(run) if run.run_id == run_id => {}
+        let (hands_free, reason) = match self.pilot_session.run.as_ref() {
+            Some(run) if run.run_id == run_id => (run.hearing.is_some(), run.reason.clone()),
             _ => {
                 log::debug!("ignoring a late pilot session end");
                 return;
             }
-        }
+        };
         self.pilot_session.run = None;
         self.pilot_session.press = PressGate::default();
         self.keepalive_end();
+        if hands_free {
+            let _ = self
+                .shared
+                .transport
+                .host_request(HOST_SESSION_MIC_STOP, &run_id);
+        }
         let mut view = std::mem::take(&mut self.pilot_session.view);
         view.run_id = run_id;
         view.phase = mesa_proto::PilotSessionPhase::Ended;
         view.consent.clear();
-        view.message = end_message(&end);
+        view.message = reason.unwrap_or_else(|| end_message(&end));
         self.pilot_session.view = view;
         self.emit_pilot_session().await;
+    }
+
+    /// One Hands-free microphone chunk. Speech onset pauses the session, and an
+    /// end of speech lets the transcript be taken. Only the chunk's run hears it.
+    pub(super) fn on_pilot_audio(&mut self, run_id: &str, pcm: &[u8]) {
+        let Some(samples) = pcm_samples(pcm) else {
+            return;
+        };
+        let Some(run) = self
+            .pilot_session
+            .run
+            .as_mut()
+            .filter(|run| run.run_id == run_id)
+        else {
+            return;
+        };
+        let Some(hearing) = run.hearing.as_mut() else {
+            return;
+        };
+        let Ok(events) = hearing.detector.push(&samples) else {
+            return;
+        };
+        let mut utterances = Vec::new();
+        for event in events {
+            match event {
+                SpeechEvent::Onset => {
+                    hearing.speaking = true;
+                    let _ = run.commands.send(SessionCommand::SpeechOnset);
+                }
+                SpeechEvent::Discarded => {
+                    hearing.speaking = false;
+                    let _ = run.commands.send(SessionCommand::SpeechEnd);
+                }
+                SpeechEvent::Utterance { id, samples, .. } => {
+                    hearing.speaking = false;
+                    hearing.latest = id;
+                    utterances.push((id, samples));
+                    let _ = run.commands.send(SessionCommand::SpeechEnd);
+                }
+            }
+        }
+        if utterances.is_empty() {
+            return;
+        }
+        let run_id = run_id.to_owned();
+        let launcher = self.shared.launcher();
+        let data_dir = self.shared.data_dir().to_path_buf();
+        for (id, speech) in utterances {
+            tokio::spawn(transcribe_utterance(
+                self.aux_tx.clone(),
+                launcher.clone(),
+                data_dir.clone(),
+                run_id.clone(),
+                id,
+                speech,
+            ));
+        }
+    }
+
+    /// The transcript of one utterance. Only the newest utterance of the
+    /// current run is kept, and only in a phase that takes speech.
+    pub(super) async fn on_pilot_utterance(
+        &mut self,
+        run_id: String,
+        id: u64,
+        result: Result<String, String>,
+    ) {
+        let mut notice = None;
+        let phase = self.pilot_session.view.phase;
+        match self.pilot_session.run.as_mut() {
+            Some(run) if run.run_id == run_id => {
+                let Some(hearing) = run.hearing.as_mut() else {
+                    return;
+                };
+                if hearing.latest != id {
+                    return;
+                }
+                match result {
+                    Err(message) => notice = Some(format!("Did not hear that: {message}")),
+                    Ok(text) => {
+                        let text = text.trim().to_owned();
+                        if is_spoken_stop(&text) {
+                            run.token.cancel();
+                            let _ = run.commands.send(SessionCommand::Stop);
+                        } else if phase_hears(phase) {
+                            if let Ok(mut slot) = hearing.spoken.lock() {
+                                *slot = Some(text);
+                            }
+                            let _ = run.commands.send(SessionCommand::Heard);
+                        }
+                    }
+                }
+            }
+            _ => {
+                log::debug!("ignoring a late Hands-free transcript");
+                return;
+            }
+        }
+        if let Some(message) = notice {
+            self.pilot_session.view.message = message;
+            self.emit_pilot_session().await;
+        }
     }
 
     /// Stop the session on teardown or Pill Off. The worker ends and reports.
@@ -708,8 +937,9 @@ mod tests {
         let pill = rows.iter().find(|row| row.item == "Pill On").expect("row");
         assert!(pill.ready && pill.fix.is_empty(), "a ready item has no fix");
         assert!(
-            rows.iter().any(|row| row.item == "Microphone" && !row.ready),
-            "Hands-free is not ready in this build"
+            rows.iter()
+                .any(|row| row.item == "Microphone" && row.ready && row.fix.is_empty()),
+            "the microphone row never blocks a start"
         );
     }
 
@@ -730,5 +960,85 @@ mod tests {
             end_message(&SessionEnd::Failed("Failed here.".to_owned())),
             "Failed here."
         );
+    }
+}
+
+/// The samples of one microphone chunk, or `None` when the bytes are not whole
+/// 16-bit samples or the chunk is larger than the capture ever sends.
+fn pcm_samples(pcm: &[u8]) -> Option<Vec<i16>> {
+    if pcm.len() > MAX_AUDIO_BYTES || pcm.len() % 2 != 0 {
+        return None;
+    }
+    Some(
+        pcm.chunks_exact(2)
+            .map(|pair| i16::from_le_bytes([pair[0], pair[1]]))
+            .collect(),
+    )
+}
+
+/// Write one utterance as a WAV in the app's voice folder, transcribe it in
+/// the guest, and report the text for `run_id`. The host file is always removed.
+async fn transcribe_utterance(
+    tx: UnboundedSender<AuxEvent>,
+    launcher: Option<ShellLauncher>,
+    data_dir: PathBuf,
+    run_id: String,
+    id: u64,
+    speech: Vec<i16>,
+) {
+    let voice_dir = data_dir.join("voice");
+    let host_wav = voice_dir.join(format!("pilot-{run_id}-{id}.wav"));
+    let result = match launcher {
+        None => Err("Whisper needs the Ubuntu guest".to_owned()),
+        Some(launcher) => {
+            let written = std::fs::create_dir_all(&voice_dir)
+                .and_then(|()| std::fs::write(&host_wav, encode_wav_16k_mono(&speech)));
+            match written {
+                Err(_) => Err("Could not save the recording".to_owned()),
+                Ok(()) => {
+                    let gate = whisper_gate();
+                    let _turn = gate.lock().await;
+                    transcribe_recording(&launcher, &data_dir, &host_wav).await
+                }
+            }
+        }
+    };
+    let _ = std::fs::remove_file(&host_wav);
+    let _ = tx.send(AuxEvent::PilotUtterance { run_id, id, result });
+}
+
+#[cfg(test)]
+mod hands_free_tests {
+    use super::*;
+
+    #[test]
+    fn hands_free_verbs_map_to_the_worker_and_end_the_run_with_a_reason() {
+        assert_eq!(session_command("locked"), Some(SessionCommand::Locked));
+        assert_eq!(session_command("mic_failed"), Some(SessionCommand::MicFailed));
+        assert_eq!(session_command("mic_denied"), Some(SessionCommand::MicFailed));
+        assert!(press_reason("session_locked").is_some_and(|text| text.contains("locked")));
+        assert_eq!(press_reason("stop"), None);
+        let split = split_session_action("session_locked:run-1");
+        assert_eq!(split, Some(("session_locked", "run-1", "")));
+    }
+
+    #[test]
+    fn spoken_stop_and_the_phases_that_take_speech_follow_the_rules() {
+        assert!(is_spoken_stop("Stop."));
+        assert!(is_spoken_stop(" stop "));
+        assert!(!is_spoken_stop("stop the music"));
+        assert!(phase_hears(PilotSessionPhase::Listening));
+        assert!(phase_hears(PilotSessionPhase::Review));
+        assert!(phase_hears(PilotSessionPhase::Finished));
+        assert!(!phase_hears(PilotSessionPhase::Running));
+        assert!(!phase_hears(PilotSessionPhase::Paused));
+    }
+
+    #[test]
+    fn a_microphone_chunk_is_whole_bounded_little_endian_samples() {
+        assert_eq!(pcm_samples(&[1_u8, 0, 255, 255]), Some(vec![1, -1]));
+        assert_eq!(pcm_samples(&[1_u8]), None, "an odd byte is not a sample");
+        let oversized = [0_u8; MAX_AUDIO_BYTES + 2];
+        assert_eq!(pcm_samples(&oversized), None, "a larger chunk is refused");
     }
 }

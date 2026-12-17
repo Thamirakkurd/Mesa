@@ -3103,7 +3103,7 @@ the JNI path unchanged and uncapped).
 3. The chained `options…find…or_else` in `PilotSessionPanel` was written by hand for rustfmt. It
    needs `cargo fmt --check`.
 
-**K. Mesa 15.3 items still open after the first pass (L lists what was added since)**
+**K. Mesa 15.3 items still open after the first pass (superseded by M; L and M list what was added since)**
 
 - **Typed and Hands-free modes, with readiness rows** (§1). No mode frame, no readiness list, no
   fix buttons. The existing refusal messages still name each missing item.
@@ -3159,7 +3159,7 @@ Built on top of J. Nothing here is compiled, linted, formatted or run.
 - **Browser smoke** (`web_smoke.mjs`, `pilot-session-readiness`). The readiness block shows,
   Hands-free reads "off", and Recheck is present.
 
-**Still open (Hands-free and the rest of the brief)**
+**Still open at the end of L (superseded by M, which records what was built and what remains)**
 
 1. **Hands-free end to end.** Needed: a Kotlin capture service (RECORD_AUDIO, the microphone
    foreground type, AudioRecord 16 kHz) and a new JNI chunk symbol with `MesaNative.kt` and
@@ -3175,3 +3175,104 @@ Built on top of J. Nothing here is compiled, linted, formatted or run.
    task, phase and step press id is not built; the per-view counter is what exists.
 5. **Focus watching** during lock, Pill Off and permission loss is not built.
 6. **Phone check.** Not run.
+
+### M. Mesa 15.3 final pass: Hands-free, route checks, composite press ids, focus (simulated; CI and phone pending)
+
+Supersedes the open lists in K and L. Nothing here has run on a phone. Every result is
+**simulated** (host tests and CI) until the phone check in M.6 is done.
+
+**A. Hands-free voice pipeline** (`mesa-core/src/pilot_speech.rs`, `session/pilot_session_ops.rs`,
+`pilot/session_run.rs`, Kotlin shims)
+
+- **Capture (Kotlin, thin).** `PilotSessionMic.kt` reads 16 kHz mono PCM16 in 3 200-sample chunks
+  from `AudioRecord` (`VOICE_RECOGNITION`) on one thread and calls
+  `MesaNative.nativePilotAudio(run, bytes)`. It decides nothing. `MesaService` starts it only
+  after promoting the foreground with `FOREGROUND_SERVICE_TYPE_MICROPHONE` added (`micRunId`).
+  The manifest declares `FOREGROUND_SERVICE_MICROPHONE` and `specialUse|microphone`.
+- **Permission.** Rust sends `pilot_session_mic_start`. The service asks the activity
+  (`pilot_session_mic_prompt`), which requests `RECORD_AUDIO` with request code 9. A grant starts
+  the service with `ACTION_SESSION_MIC_START`. A denial sends `session_mic_denied:<run>`, and the run
+  ends with a reason. `pilot_session_mic_stop` releases the microphone on every run end.
+- **Rust listener.** `on_pilot_audio` decodes the chunk (`pcm_samples`: whole samples, at most
+  6 400 bytes) and pushes it through `UtteranceDetector`. Onset sends `SpeechOnset`. The worker maps
+  it to `Pause`, so the run pauses before any tap, and Resume is refused while speech continues
+  (`Hearing.speaking`). End and discard send `SpeechEnd`, which the worker ignores.
+- **Transcription.** Each utterance is written to `voice/pilot-<run>-<id>.wav`, transcribed with the
+  existing `transcribe_recording`, and the file is removed. Transcriptions are serialized
+  (`whisper_gate`). Only the newest utterance id counts (`Hearing.latest`).
+- **Spoken text.** The transcript goes into a shared latest-wins slot, and `Heard` tells the worker
+  to take it. The actor accepts it only in Listening, Review or Finished (`phase_hears`). A spoken
+  `stop` ends the run as Stop. The worker uses a spoken task (Listening, or a new plan from Review
+  or follow-up) or a correction (Review). The exact phrase `Scroll down and check again` asks for
+  another read after a check.
+- **Start.** `ClientBody::PilotSessionStartHandsFree{provider_id, model_id}` (appended last) starts
+  with no typed task. It needs the speech model. Typed Start still needs a task.
+- **Lock.** Screen-off (`ACTION_SCREEN_OFF`, a screen-off receiver registered only during a
+  Hands-free run) sends `session_locked:<run>`. That ends the run with a reason, as does a microphone
+  failure (`session_mic_failed`).
+
+**B. Composite press ids and focus**
+
+- **Press id.** `PilotSessionView.press_id` is now `<plan>.<performed>.<phase>.<view>`, from the
+  worker's `plan_no`, `performed`, the phase name and `press_seq`. The actor still accepts only the
+  open id, so an id from an older plan or view is dropped.
+- **Focus.** Once an app is bound, `next_command` checks its metadata every `WATCH_EVERY` (2 s)
+  while the worker waits in Listening, Review, Paused or Finished. A different app or display ends
+  the run with the existing `APP_CHANGED` text. Reads and taps still check the binding as before.
+
+**C. Route checks (`pilot/session_route_tests.rs`)**
+
+- Each API route is checked on the adapter's wire request, with no device: Anthropic
+  (`x-api-key`), OpenAI-compatible (`authorization: Bearer`), custom (the same adapter) and Gemini
+  (`x-goog-api-key`). Each request must stay on its bound endpoint, carry the model, carry the key,
+  and send no `tools`.
+- Two loopback tests run a real `GenerationPlanner` turn. The first checks the pinned path, the bound
+  key and the returned text. The second checks that a 302 ends the turn and that the redirect target
+  is never contacted.
+- **Not verified in this pass:** the Local GGUF route (bind checks the exact installed file name, but
+  no test starts `llama-server`), the Gemini and Anthropic planner turns over a fake server (wire
+  shape only), and the agy, Claude Code and dsh routes (refused with a reason, unchanged).
+- **Effort is not passed through.** Live planner turns use each provider's default thinking level
+  (`ThinkingLevel::default()`). The effort picker does not reach a Live session yet.
+
+**D. Simulated tests added** (CI runs them; none has run yet)
+
+- Worker (`session_run_tests.rs`): a Hands-free run listens, then plans the spoken task; a spoken
+  correction in Review plans again; a lock ends the run with no tap; speech onset pauses a running
+  step before its tap; a change of app while reviewing ends the run with no tap; the press id has
+  four parts naming plan 1 and the review phase; spoken-text acceptance.
+- Actor (`pilot_session_ops.rs`, `hands_free_tests`): verb mapping and reasons, the spoken stop and
+  the phases that take speech, PCM decoding bounds.
+- Readiness: the Microphone row never blocks a start.
+- Protocol round-trip for `PilotSessionStartHandsFree`.
+- Browser smoke: the disabled Start Hands-free button is shown with the readiness block.
+
+**E. Gaps that remain**
+
+1. **Microphone readiness** is not checked up front. Android asks at start, and a denial ends the
+   run with a reason.
+2. **Shizuku loss while watching** is noticed only at the next read, as before.
+3. **Chat and Hands-free share one guest WAV path.** `transcribe_recording` uses the same guest
+   file, so a chat recording made at the same moment can conflict. Hands-free transcriptions are
+   serialized with each other only.
+4. **Effort** is not passed to the planner (see C).
+5. **Local GGUF hold** and **agy / Claude Code / dsh** routes: see C.
+
+**F. Verification status**
+
+- Static only in this environment: `git diff --check`, grep audits, `node --check` for
+  `web_smoke.mjs`, and a manual review of each changed Rust, Kotlin and manifest file. No local
+  cargo, rustc, rustfmt, Gradle or cmake run (AGENTS.md).
+- CI: the run for this pass is recorded in the commit message and the final report, not here.
+
+**M.6 Phone check (to run after CI is green)**
+
+1. Settings → Pilot Live: Typed shows readiness; Start Hands-free is disabled until Shizuku, Pill On
+   and the speech model are ready.
+2. Hands-free start: Android asks for the microphone once. Deny it: the pill shows the denial, and
+   no tap happens.
+3. Allow it. Say a task; the pill moves to Listening, then Review. Say "stop": the run ends.
+4. Start again. Speak during a Run: the step pauses before any tap. Resume only after you stop
+   talking.
+5. Turn the screen off during a Hands-free run: the run ends with the locked-phone reason.
+6. Switch to another app during Review: the run ends with the app-changed text and sends no tap.

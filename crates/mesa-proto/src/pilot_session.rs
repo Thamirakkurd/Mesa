@@ -32,6 +32,8 @@ pub enum PilotSessionPhase {
     Finished,
     /// The session ended.
     Ended,
+    /// Hands-free: waiting for the spoken task after Use this app. Appended last.
+    Listening,
 }
 
 /// What Settings and the pill show. `run_id` binds every press to this session.

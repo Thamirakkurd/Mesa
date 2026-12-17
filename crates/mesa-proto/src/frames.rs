@@ -681,6 +681,13 @@ pub enum ClientBody {
     },
     /// Ask for the current session state, e.g. after a WebView reattaches.
     PilotSessionRefresh,
+    /// Hands-free Pilot Live session: no typed task. The actor starts the
+    /// microphone, and the spoken task is the first thing the session hears.
+    /// Appended last, after `PilotSessionRefresh`.
+    PilotSessionStartHandsFree {
+        provider_id: String,
+        model_id: String,
+    },
 }
 
 /// Host-side actions that require the Kotlin shell rather than the daemon.

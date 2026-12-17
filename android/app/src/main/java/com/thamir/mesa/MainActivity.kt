@@ -43,6 +43,9 @@ import java.io.IOException
 import java.util.concurrent.Executors
 
 class MainActivity : ComponentActivity() {
+    /** The Hands-free run waiting for the RECORD_AUDIO answer. */
+    private var pendingSessionMicRun: String? = null
+
     private var webView: WebView? = null
     private var connectedView: WebView? = null
     private lateinit var root: FrameLayout
@@ -204,6 +207,15 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 "pilot_live_voice_stop" -> runOnUiThread { PilotLiveSpeech.stop() }
+                // Hands-free needs RECORD_AUDIO, which only an Activity can ask for.
+                "pilot_session_mic_prompt" -> runOnUiThread {
+                    pendingSessionMicRun = payload
+                    ActivityCompat.requestPermissions(
+                        this,
+                        arrayOf(Manifest.permission.RECORD_AUDIO),
+                        REQUEST_SESSION_MIC,
+                    )
+                }
                 else -> Log.i(TAG, "unhandled host request: $kind")
             }
         }
@@ -319,6 +331,21 @@ class MainActivity : ComponentActivity() {
         val granted = grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED
         if (requestCode == PilotLiveSpeech.REQUEST_RECORD_AUDIO) {
             PilotLiveSpeech.onPermissionResult(this, granted)
+            return
+        }
+        if (requestCode == REQUEST_SESSION_MIC) {
+            val run = pendingSessionMicRun ?: return
+            pendingSessionMicRun = null
+            if (granted) {
+                ContextCompat.startForegroundService(
+                    this,
+                    Intent(this, MesaService::class.java)
+                        .setAction(MesaService.ACTION_SESSION_MIC_START)
+                        .putExtra(MesaService.EXTRA_RUN_ID, run),
+                )
+            } else {
+                MesaNative.nativePilotAction("session_mic_denied:$run")
+            }
             return
         }
         SpeechShim.onPermissionResult(requestCode, granted)
@@ -856,6 +883,7 @@ class MainActivity : ComponentActivity() {
         private const val BACK_WATCHDOG_MS = 400L
         private const val APP_URL = "https://appassets.androidplatform.net/assets/index.html"
         private const val REQUEST_NOTIFICATIONS = 1
+        private const val REQUEST_SESSION_MIC = 9
         private const val THEME_LIGHT = "light"
         private const val THEME_SYSTEM = "system"
         private const val MAX_ATTACH_RETRIES = 50

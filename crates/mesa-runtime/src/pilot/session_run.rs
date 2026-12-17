@@ -34,7 +34,7 @@ use super::live::{
     LiveHostSink, Rect, FINGERPRINT_COMMAND,
 };
 use super::rish::is_not_sent;
-use super::session_prompt::{plan_turn, step_turn, PlannerTurn};
+use super::session_prompt::{plan_turn, step_turn, PlannerTurn, MAX_TASK_CHARS};
 use super::session_view::{
     build_session_read, centre_of, check_visible, SessionRead, VisibleCheck,
 };
@@ -48,6 +48,10 @@ pub const HOST_SESSION_HIDE: &str = "pilot_session_hide";
 pub const HOST_SESSION_OUTLINE: &str = "pilot_session_outline";
 /// Remove the outline. Payload: the run id.
 pub const HOST_SESSION_OUTLINE_CLEAR: &str = "pilot_session_outline_clear";
+/// Start the Hands-free microphone for a run. Payload: the run id.
+pub const HOST_SESSION_MIC_START: &str = "pilot_session_mic_start";
+/// Stop the Hands-free microphone for a run. Payload: the run id.
+pub const HOST_SESSION_MIC_STOP: &str = "pilot_session_mic_stop";
 
 /// How long an outline stays on screen before its tap, so the target is visible.
 const OUTLINE_HOLD: Duration = Duration::from_millis(700);
@@ -57,6 +61,8 @@ const DRAW_WAIT: Duration = Duration::from_secs(1);
 /// Length of one scroll gesture.
 const SWIPE_MS: u32 = 300;
 const READ_LIMIT: Duration = Duration::from_secs(8);
+/// How often a wait with a bound app re-checks the app in front (metadata only).
+const WATCH_EVERY: Duration = Duration::from_secs(2);
 const DUMP_LIMIT: Duration = Duration::from_secs(9);
 const INPUT_LIMIT: Duration = Duration::from_secs(10);
 const CLEANUP_LIMIT: Duration = Duration::from_secs(5);
@@ -129,6 +135,16 @@ pub enum SessionCommand {
     Stop,
     /// The pill could not be shown or drawn.
     PillFailed,
+    /// The phone locked. Ends the run, the actor says why.
+    Locked,
+    /// The microphone stopped, was denied or could not start. Ends the run.
+    MicFailed,
+    /// Speech began. Input pauses until an explicit Resume.
+    SpeechOnset,
+    /// Speech ended. Nothing waits on it; the actor refuses Resume while speech runs.
+    SpeechEnd,
+    /// The actor stored a transcript in the spoken slot. Take it with `take_spoken`.
+    Heard,
 }
 
 /// How the session ended. Sent once, as the last event.
@@ -171,6 +187,9 @@ pub struct SessionSetup {
     /// First-draw acknowledgements from the pill, each one the outline's
     /// rectangle as `left top right bottom`. Only the matching one counts.
     pub draws: UnboundedReceiver<String>,
+    /// The latest final transcript, written by the actor and taken by the
+    /// worker on `Heard`. An empty task means the task is spoken.
+    pub spoken: Arc<std::sync::Mutex<Option<String>>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -220,6 +239,11 @@ pub struct SessionWorker {
     commands: UnboundedReceiver<SessionCommand>,
     events: UnboundedSender<SessionEvent>,
     draws: UnboundedReceiver<String>,
+    spoken: Arc<std::sync::Mutex<Option<String>>>,
+    /// Set once the foreground app is bound. Only then does the worker watch it.
+    watch_on: bool,
+    /// Counts the reviewed plans, so each press id names its plan.
+    plan_no: u64,
     /// Counts the views shown, so each set of buttons gets a fresh `press_id`.
     press_seq: u64,
     base: Instant,
@@ -263,6 +287,9 @@ impl SessionWorker {
             commands: setup.commands,
             events: setup.events,
             draws: setup.draws,
+            spoken: setup.spoken,
+            watch_on: false,
+            plan_no: 0,
             press_seq: 0,
             base: now,
             last_activity: now,
@@ -319,6 +346,9 @@ impl SessionWorker {
             return end;
         }
         if let Err(end) = self.consent_step().await {
+            return end;
+        }
+        if let Err(end) = self.listen_step().await {
             return end;
         }
         let mut plan_now = true;
@@ -385,6 +415,7 @@ impl SessionWorker {
                         LiveSession::new(GATE_RUN, &fingerprint.package, self.route.clone(), now);
                     self.view.app = fingerprint.package.clone();
                     self.binding = fingerprint;
+                    self.watch_on = true;
                     return Ok(());
                 }
                 Some(_) => self.show(
@@ -427,6 +458,7 @@ impl SessionWorker {
 
     /// Read the screen once and ask the planner for a reviewed plan.
     async fn plan_steps(&mut self) -> Result<(), SessionEnd> {
+        self.plan_no = self.plan_no.wrapping_add(1);
         self.show(
             PilotSessionPhase::Planning,
             "Reading the screen once to plan the steps.",
@@ -485,11 +517,50 @@ impl SessionWorker {
             match self.next_command().await {
                 Some(SessionCommand::Run) => return Ok(true),
                 Some(SessionCommand::Replan) => return Ok(false),
+                // A spoken correction replaces the task. It still needs a new plan and Run.
+                Some(SessionCommand::Heard) => {
+                    if let Some(text) = self.take_spoken().filter(|text| accept_task(text)) {
+                        self.task = text.trim().to_owned();
+                        return Ok(false);
+                    }
+                }
                 Some(SessionCommand::PillFailed) => return Err(self.failed(PILL_FAILED)),
                 Some(SessionCommand::Stop) | None => return Err(self.stopped()),
                 Some(_) => {}
             }
         }
+    }
+
+    /// Hands-free start: with no typed task, listen for the spoken one after
+    /// the app is bound and consent (if any) is given. Typed tasks skip this.
+    async fn listen_step(&mut self) -> Result<(), SessionEnd> {
+        if !self.task.is_empty() {
+            return Ok(());
+        }
+        self.show(PilotSessionPhase::Listening, "Say the task. Say stop to end.");
+        loop {
+            match self.next_command().await {
+                Some(SessionCommand::Heard) => {
+                    if let Some(text) = self.take_spoken().filter(|text| accept_task(text)) {
+                        self.task = text.trim().to_owned();
+                        return Ok(());
+                    }
+                    self.show(
+                        PilotSessionPhase::Listening,
+                        "That did not give a task. Say the task again, or say stop.",
+                    );
+                }
+                Some(SessionCommand::PillFailed) => return Err(self.failed(PILL_FAILED)),
+                Some(SessionCommand::Stop) | None => return Err(self.stopped()),
+                Some(_) => {}
+            }
+        }
+    }
+
+    /// Take the latest transcript the actor stored, if any. Each `Heard` takes
+    /// the newest text, so a transcript never outlives its marker.
+    fn take_spoken(&self) -> Option<String> {
+        self.spoken.lock().ok().and_then(|mut slot| slot.take())
     }
 
     /// After a task: offer Scroll down and check again (when there is a check)
@@ -501,6 +572,19 @@ impl SessionWorker {
                     return Ok(FollowUp::Again);
                 }
                 Some(SessionCommand::Replan) => return Ok(FollowUp::Replan),
+                Some(SessionCommand::Heard) => {
+                    let Some(text) = self.take_spoken() else {
+                        continue;
+                    };
+                    if self.check.is_some() && is_scroll_again(&text) {
+                        return Ok(FollowUp::Again);
+                    }
+                    if accept_task(&text) {
+                        // A spoken task is a new plan with its own Run press.
+                        self.task = text.trim().to_owned();
+                        return Ok(FollowUp::Replan);
+                    }
+                }
                 Some(SessionCommand::PillFailed) => return Err(self.failed(PILL_FAILED)),
                 Some(SessionCommand::Stop) | None => return Err(self.stopped()),
                 Some(_) => {}
@@ -997,20 +1081,46 @@ impl SessionWorker {
 
     /// Wait for the next command. `None` means the wait ended: Stop, the
     /// actor's channel, or a limit.
+    ///
+    /// Speech onset arrives as `Pause`, a lock or a microphone failure as
+    /// `Stop`, and speech end is not a press at all. While a bound app is watched,
+    /// each tick re-checks its metadata; another app or display ends the wait.
     async fn next_command(&mut self) -> Option<SessionCommand> {
-        let session = self.base + Duration::from_millis(SESSION_LIMIT_MS);
-        let idle = self.last_activity + Duration::from_millis(IDLE_LIMIT_MS);
-        let until = session.min(idle);
-        let received = tokio::select! {
-            biased;
-            () = self.call.token.cancelled() => None,
-            () = sleep_until(until) => None,
-            command = self.commands.recv() => command,
-        };
-        if received.is_some() {
-            self.last_activity = Instant::now();
+        loop {
+            let session = self.base + Duration::from_millis(SESSION_LIMIT_MS);
+            let idle = self.last_activity + Duration::from_millis(IDLE_LIMIT_MS);
+            let until = session.min(idle);
+            let watching = self.watch_on;
+            let received = tokio::select! {
+                biased;
+                () = self.call.token.cancelled() => return None,
+                () = sleep_until(until) => return None,
+                command = self.commands.recv() => command,
+                () = sleep(WATCH_EVERY), if watching => {
+                    if self.confirm_binding().await.is_err() {
+                        self.leave();
+                        return None;
+                    }
+                    continue;
+                }
+            };
+            let command = received?;
+            match command {
+                SessionCommand::SpeechEnd => continue,
+                SessionCommand::SpeechOnset => {
+                    self.last_activity = Instant::now();
+                    return Some(SessionCommand::Pause);
+                }
+                SessionCommand::Locked | SessionCommand::MicFailed => {
+                    self.last_activity = Instant::now();
+                    return Some(SessionCommand::Stop);
+                }
+                other => {
+                    self.last_activity = Instant::now();
+                    return Some(other);
+                }
+            }
         }
-        received
     }
 
     /// The earliest limit that applies to the current wait, and when it falls.
@@ -1077,8 +1187,16 @@ impl SessionWorker {
         self.view.check = self.check.clone().unwrap_or_default();
         // Each shown view mints a new id: the buttons it carries are the only
         // presses the actor will accept, and only once.
+        // The id names the plan, the step count, the phase and the view, so a
+        // press from an older view can never match a newer one.
         self.press_seq = self.press_seq.wrapping_add(1);
-        self.view.press_id = self.press_seq.to_string();
+        self.view.press_id = format!(
+            "{}.{}.{}.{}",
+            self.plan_no,
+            self.performed,
+            phase_name(phase),
+            self.press_seq
+        );
         let actions = actions_for(phase, self.check.is_some());
         let payload = pill_payload(&self.view, &actions);
         post(&self.host, HOST_SESSION_SHOW, &payload);
@@ -1117,12 +1235,13 @@ async fn guarded<T>(
             received = commands.recv() => received,
         };
         match received {
-            None | Some(SessionCommand::Stop) => {
+            None
+            | Some(SessionCommand::Stop | SessionCommand::Locked | SessionCommand::MicFailed) => {
                 stop.cancel();
                 interrupt.cancel();
                 return Guard::Stopped;
             }
-            Some(SessionCommand::Pause) => {
+            Some(SessionCommand::Pause | SessionCommand::SpeechOnset) => {
                 interrupt.cancel();
                 return Guard::Paused;
             }
@@ -1253,6 +1372,19 @@ fn outline_payload(run_id: &str, rect: Rect) -> String {
 
 /// The rectangle as the pill confirms it: `left top right bottom`. The pill
 /// sends the same text back, so a confirmation is matched to one outline.
+/// A spoken or typed task that can be planned: not blank and within the limit.
+fn accept_task(text: &str) -> bool {
+    let trimmed = text.trim();
+    !trimmed.is_empty() && trimmed.chars().count() <= MAX_TASK_CHARS
+}
+
+/// The spoken follow-up that asks for one more read, with or without the end mark.
+fn is_scroll_again(text: &str) -> bool {
+    text.trim()
+        .trim_end_matches(['.', '!', '?'])
+        .eq_ignore_ascii_case("scroll down and check again")
+}
+
 fn rect_signature(rect: Rect) -> String {
     format!("{} {} {} {}", rect.0, rect.1, rect.2, rect.3)
 }
@@ -1337,6 +1469,7 @@ fn actions_for(phase: PilotSessionPhase, has_check: bool) -> Vec<(&'static str, 
             actions.push(("stop", "Stop"));
             actions
         }
+        PilotSessionPhase::Listening => vec![("stop", "Stop")],
         PilotSessionPhase::Idle | PilotSessionPhase::Ended => Vec::new(),
     }
 }
@@ -1353,6 +1486,7 @@ fn phase_name(phase: PilotSessionPhase) -> &'static str {
         PilotSessionPhase::NeedsApproval => "needs_approval",
         PilotSessionPhase::Finished => "finished",
         PilotSessionPhase::Ended => "ended",
+        PilotSessionPhase::Listening => "listening",
     }
 }
 
