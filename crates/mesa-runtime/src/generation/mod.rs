@@ -18,9 +18,16 @@
 //! tools: a thinking+tools clash retries with tools intact (thinking
 //! dropped and noted), and a genuine tool-schema rejection retries only
 //! with a visible in-turn banner naming the exact provider error.
+//!
+//! Interactive Single API chat also compacts its outgoing context right after
+//! Quota Saver (see `provider::compact`), before every request of the turn.
+//! A confirmed context overflow shrinks the context and retries a bounded
+//! number of times, before the HTTP 400 ladder above is ever considered.
 
 mod http;
 mod workspace_ctx;
+#[cfg(test)]
+mod compaction_tests;
 
 pub use http::build_client;
 pub use workspace_ctx::{collect_workspace_context, render_workspace_block, WorkspaceContext};
@@ -43,8 +50,10 @@ use crate::provider::tool_loop::{
     READ_LOOP_NOTICE,
 };
 use crate::provider::{
-    apply_gateway_headers, compact_history, pump_sse, resolve_adapter, ChatTurn, GenerationRequest,
-    ParsedToolCall, PumpOutcome, StreamEvent, ThinkingBlock, ToolWorkspace,
+    apply_gateway_headers, attachment_tokens, compact, compact_history, dialect_for,
+    estimate_request, is_context_overflow, overflow_ceiling, pump_sse, resolve_adapter, ChatTurn,
+    CompactBudget, GenerationRequest, ParsedToolCall, PumpOutcome, StreamEvent, ThinkingBlock,
+    ToolWorkspace,
 };
 
 /// One coalescing-friendly event produced by a generation task.
@@ -100,6 +109,9 @@ pub enum GenEventKind {
     /// The turn paused (runaway guard or spent auto-continue budget); it
     /// can resume from the Continue chip with a synthetic "Continue." turn.
     Capped,
+    /// The outgoing context was compacted for this reply. Sent at most once
+    /// per generation; the text is a status notice, never assistant text.
+    Compacted(String),
     /// Terminal lifecycle of the assistant turn.
     Finished {
         status: MessageStatus,
@@ -143,6 +155,13 @@ const MID_STREAM_RECOVERY_DELAY: Duration = Duration::from_millis(1500);
 /// chat budget times eight, so a long section is not cut off at max_tokens
 /// with nobody there to tap Continue.
 const UNATTENDED_AUTO_CONTINUES: usize = 24;
+
+/// Newest turns the compactor always keeps verbatim: the latest tool batch
+/// and the messages around it.
+const COMPACT_RECENT_TURNS: usize = 8;
+
+/// Retries after a confirmed context overflow before the error is surfaced.
+const MAX_OVERFLOW_RETRIES: usize = 2;
 
 /// Hard safety ceiling for the tool loop, chat and unattended alike: ten
 /// times the configured cap, at least 1000 turns.
@@ -353,10 +372,14 @@ async fn stream(
     // A `max_tokens` continuation stitches onto the partial text: injecting
     // a `\n\n` separator could split a sentence or a code fence in half.
     let mut auto_continuing = false;
+    let mut compaction = CompactState::default();
     let mut iteration = 0usize;
     loop {
         iteration += 1;
         compact_history(&mut current.turns, &current.quota);
+        if !unattended {
+            compact_outgoing(sink, &mut current, &mut compaction);
+        }
         let prefix = if auto_continuing {
             ""
         } else {
@@ -379,6 +402,21 @@ async fn stream(
         {
             Ok(collected) => collected,
             Err(Failure::Http(failure)) => {
+                // A confirmed context overflow is answered by shrinking the
+                // context, never by stripping tools or thinking, so it is
+                // checked before the HTTP 400 ladder. Unattended runs keep
+                // the ladder exactly as before.
+                if !unattended && is_context_overflow(failure.status, &failure.body) {
+                    let cancelled = token.is_cancelled();
+                    match overflow_step(sink, &mut current, &mut compaction, cancelled) {
+                        OverflowStep::Retry => {
+                            iteration -= 1;
+                            continue;
+                        }
+                        OverflowStep::Cancelled => return Err(Failure::Cancelled),
+                        OverflowStep::Surrender => return Err(Failure::Error(failure.message)),
+                    }
+                }
                 match apply_http_retry(
                     failure,
                     &mut current,
@@ -669,13 +707,101 @@ fn send_capped(sink: &EventSink<'_>) {
     sink.send(GenEventKind::Capped);
 }
 
+/// Per-generation compaction state for interactive chat.
+#[derive(Default)]
+struct CompactState {
+    /// Token ceiling a confirmed context overflow lowered, if any.
+    ceiling: Option<usize>,
+    /// Whether this generation's one compaction notice has been sent.
+    announced: bool,
+    /// Overflow retries spent, bounded by [`MAX_OVERFLOW_RETRIES`].
+    overflow_retries: usize,
+}
+
+/// The compaction budget for one outgoing request: the default 32k trigger
+/// and 24k target, narrowed to `ceiling` after a confirmed overflow. Schemas
+/// follow the live tool set and wire dialect, and attachments are estimated
+/// from their kind without reading their bytes.
+fn compaction_budget(request: &GenerationRequest, ceiling: Option<usize>) -> CompactBudget {
+    let mut budget = CompactBudget {
+        tool_set: request.tool_set.clone(),
+        dialect: dialect_for(request),
+        extra_tokens: attachment_tokens(&request.attachments),
+        ..CompactBudget::default()
+    };
+    if let Some(ceiling) = ceiling {
+        budget.trigger_tokens = budget.trigger_tokens.min(ceiling);
+        budget.target_tokens = budget.target_tokens.min(ceiling);
+    }
+    budget
+}
+
+/// Compact the outgoing context in place. Returns whether anything shrank.
+/// The status notice goes out at most once per generation, through the
+/// generation event stream so the session can route it as a notice.
+fn compact_outgoing(
+    sink: &EventSink<'_>,
+    current: &mut GenerationRequest,
+    state: &mut CompactState,
+) -> bool {
+    let budget = compaction_budget(current, state.ceiling);
+    let outcome = compact(&mut current.turns, COMPACT_RECENT_TURNS, 0, &budget);
+    if outcome.stopped_at_protected {
+        log::debug!("context compaction stopped: only protected content is left");
+    }
+    if outcome.compacted && !state.announced {
+        state.announced = true;
+        if let Some(text) = outcome.notice() {
+            sink.send(GenEventKind::Compacted(text));
+        }
+    }
+    outcome.compacted
+}
+
+/// What a confirmed context overflow does to the turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OverflowStep {
+    /// The context really shrank: repeat the same request. No tool ran for
+    /// it, because tools only run after a response has streamed.
+    Retry,
+    /// Stop was tapped: the turn ends as cancelled, nothing is retried.
+    Cancelled,
+    /// The retry budget is spent or nothing could shrink: surface the error.
+    Surrender,
+}
+
+/// Decide one confirmed context overflow. Shrinking happens here, before the
+/// request is repeated, and only a shrink that actually happened earns a
+/// retry. Stop and the retry budget always win over a retry.
+fn overflow_step(
+    sink: &EventSink<'_>,
+    current: &mut GenerationRequest,
+    state: &mut CompactState,
+    cancelled: bool,
+) -> OverflowStep {
+    if cancelled {
+        return OverflowStep::Cancelled;
+    }
+    if state.overflow_retries >= MAX_OVERFLOW_RETRIES {
+        return OverflowStep::Surrender;
+    }
+    state.overflow_retries += 1;
+    let estimate = estimate_request(&current.turns, &compaction_budget(current, None));
+    state.ceiling = Some(overflow_ceiling(estimate));
+    if compact_outgoing(sink, current, state) {
+        OverflowStep::Retry
+    } else {
+        OverflowStep::Surrender
+    }
+}
+
 /// Append the partial assistant turn plus a synthetic Continue user turn so
 /// the next request stitches onto the truncated reply mid-sentence.
 fn append_continuation_turns(turns: &mut Vec<ChatTurn>, collected: &CollectedTurn) {
     let mut assistant = ChatTurn::new(MessageRole::Assistant, collected.text.clone());
     assistant.thinking_blocks = collected.thinking_blocks.clone();
     turns.push(assistant);
-    turns.push(ChatTurn::new(MessageRole::User, "Continue."));
+    turns.push(ChatTurn::synthetic_prompt("Continue."));
 }
 
 /// Append the partial assistant turn plus a continuation prompt after a
@@ -684,8 +810,7 @@ fn append_mid_stream_recovery_turns(turns: &mut Vec<ChatTurn>, partial: &Collect
     let mut assistant = ChatTurn::new(MessageRole::Assistant, partial.text.clone());
     assistant.thinking_blocks = partial.thinking_blocks.clone();
     turns.push(assistant);
-    turns.push(ChatTurn::new(
-        MessageRole::User,
+    turns.push(ChatTurn::synthetic_prompt(
         "Continue from where your response was cut off by a network drop. \
          Do not repeat already written text.",
     ));

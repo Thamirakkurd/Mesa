@@ -8,9 +8,9 @@ use serde_json::{json, Value};
 use crate::attachments::video::inline_payload_fits;
 
 use super::{
-    extract_error_message, join_url, multimodal_parts, token_u32, tool_schemas, validate_request,
-    ChatTurn, Dialect, GenerationRequest, HttpRequestSpec, ParsedToolCall, ProviderAdapter,
-    ProviderError, SseEvent, StreamEvent, StreamParser,
+    extract_error_message, is_prompt_turn, join_url, multimodal_parts, token_u32, tool_schemas,
+    validate_request, ChatTurn, Dialect, GenerationRequest, HttpRequestSpec, ParsedToolCall,
+    ProviderAdapter, ProviderError, SseEvent, StreamEvent, StreamParser,
 };
 
 const BUDGET_LOW: u32 = 1024;
@@ -135,11 +135,8 @@ fn contents(turns: &[ChatTurn], request: &GenerationRequest) -> (Vec<Value>, Str
     let mut contents = Vec::new();
     let mut system = String::new();
     // Attachments belong to the real prompt turn, never to a later
-    // tool-result turn (also role User) appended by the tool loop.
-    let last = turns
-        .iter()
-        .rposition(|turn| turn.role == MessageRole::User && turn.tool_results.is_empty())
-        .unwrap_or(usize::MAX);
+    // tool-result turn, a recap or a synthetic continuation nudge.
+    let last = turns.iter().rposition(is_prompt_turn);
     for (index, turn) in turns.iter().enumerate() {
         if turn.role == MessageRole::System {
             if !system.is_empty() {
@@ -182,13 +179,13 @@ fn contents(turns: &[ChatTurn], request: &GenerationRequest) -> (Vec<Value>, Str
         } else {
             "model"
         };
-        let text = if index == last && !parts.note.is_empty() {
+        let text = if Some(index) == last && !parts.note.is_empty() {
             format!("{}\n\n{}", turn.content, parts.note)
         } else {
             turn.content.clone()
         };
         let mut message_parts = vec![json!({ "text": text })];
-        if index == last {
+        if Some(index) == last {
             for (mime, data) in &parts.images {
                 message_parts.push(json!({
                     "inline_data": { "mime_type": mime, "data": data }

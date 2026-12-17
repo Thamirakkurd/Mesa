@@ -1432,3 +1432,65 @@ drains".
 - **Tests.** `mesa-ui`: `live.rs` fake-clock tests, `steps.rs`
   `live_activity_*` tests. `mesa-runtime`:
   `tool_progress_counts_each_start_and_completion_once`.
+
+## 12. Task 09A: automatic context compaction (interactive Single API chat)
+
+Source: `mesa-runtime/src/provider/compact.rs` (pure, no I/O, no model calls),
+wired only into `generation::stream` for interactive chat turns
+(`unattended == false`). Orchestrator stages, Table seats, CLI harnesses,
+queues and Pilot are unchanged.
+
+- **Order per request.** Quota Saver (`compact_history`: digests and image
+  pruning) → `compact_outgoing` → `stream_turn`. It runs before every request
+  of the turn, so tool iterations, output continuations and network recovery
+  are all covered. Defaults stay 32k trigger / 24k target.
+- **Budget.** `CompactBudget` counts turns, plus `fixed_tokens()`: the live
+  tool schemas for `dialect_for(request)` and `attachment_tokens` (image or
+  screenshot 800, video 8 keyframe chips, other file its name). Attachment
+  bytes are never read, encoded or cloned during estimation or shrinking.
+- **Eligible.** Complete unsigned tool batches (every call id answered by
+  exactly one result, no duplicate ids, no unmatched result) and plain
+  exchanges, folded as whole units, oldest first.
+- **Protected.** System and workspace turns, signed thinking and signed
+  calls, failed (`is_error`) groups, incomplete, duplicate-id or mismatched
+  groups, orphan results, the newest 8 turns, and two single turns kept
+  verbatim: the latest real request (the latest real user turn that is not a
+  bare "continue") and the latest real user turn. Nothing else is pinned, so
+  one long request no longer protects every batch after it.
+- **Shrinking only.** A round's replacement is projected before anything is
+  committed; a replacement that is not smaller is refused and the history is
+  returned unchanged. The working history is moved, not cloned.
+- **Recap.** One generated `[Mesa recap]` turn in the place of the dropped
+  turns, bounded (excerpt budget, detail lowered per round), labelled as data,
+  never a system turn, never nested, never carrying reasoning text, and never
+  quoting Mesa's own synthetic nudges.
+- **Prompt identity.** `ChatTurn.generated_recap` and `ChatTurn.synthetic`
+  (set only by `ChatTurn::synthetic_prompt`, used for "Continue." and the
+  network-recovery nudge). `provider::is_prompt_turn` is the single rule for
+  where attachments and the note go in OpenAI, Anthropic and Gemini. Anthropic
+  keeps its signed-thinking boundary (the last user-role turn without tool
+  results, nudges included) unchanged; only attachment placement moved.
+- **Confirmed overflow.** `is_context_overflow(400 | 413, body)` is checked
+  before the HTTP 400 ladder. `overflow_step` decides: Stop → cancelled;
+  retry budget (2 per generation) spent or nothing shrank → surface the
+  provider error; otherwise the ceiling becomes half the estimate (floor
+  1,000 tokens), the context shrinks, and the same request is repeated. Tools
+  only run after a streamed response, so a retry never re-executes a tool.
+  Rate limits, schema errors and every other 400 keep the existing ladder.
+- **Notice.** `GenEventKind::Compacted(text)`, sent at most once per
+  generation. `on_gen_event` handles it after the generation check and calls
+  `emit_notice("composer", true, …)`, so it shows as a status toast and never
+  enters assistant text or the transcript.
+- **Tests.** `compact.rs`: the 21 original tests (unchanged) plus one-long-request, bare-Continue and
+  network-recovery variants, duplicate ids, mismatched and orphan results,
+  failed groups, attachment estimates, the overflow classifier and the
+  ceiling. `generation/compaction_tests.rs`: mocked OpenAI, Anthropic and
+  Gemini bodies (old payload gone, request verbatim, newest results intact,
+  one recap, paired tool ids, short chats unchanged, attachments on the real
+  request), one notice per generation, Stop, overflow retry budget, and the
+  OpenCode OpenAI route with `digest_after_tool_turns = 6` (newest two-line
+  result verbatim below and after compaction).
+- **Not in this task.** Cold-start replay and the 64-row window (Step 4). The
+  local GGUF context size is not plumbed to the stream, so a small local
+  window is handled by the confirmed-overflow path rather than a verified
+  smaller budget. A native video payload is estimated as eight keyframes.

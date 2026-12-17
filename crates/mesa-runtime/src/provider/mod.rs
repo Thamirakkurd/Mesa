@@ -20,6 +20,10 @@ mod video_tool;
 
 pub use anthropic::{AnthropicAdapter, AnthropicParser};
 pub use catalog::{catalog_models, OPENCODE_ANTHROPIC_MODELS, OPENCODE_OPENAI_MODELS};
+pub(crate) use compact::{
+    attachment_tokens, compact, estimate_request, is_context_overflow, overflow_ceiling,
+    CompactBudget,
+};
 pub use gateway::{
     apply_gateway_headers, dialect_for, is_opencode_host, opencode_base, opencode_route,
     opencode_session_uuid, resolve_adapter, Route,
@@ -108,6 +112,10 @@ pub struct ChatTurn {
     /// Set only by the compactor on the recap it generates, so a user who
     /// types the recap header is still treated as a real user.
     pub(crate) generated_recap: bool,
+    /// Set only by the generation engine on the nudge it appends itself to
+    /// resume a reply (auto-continue, network recovery). Never a person's
+    /// words: attachments and the compactor's prompt logic skip it.
+    pub(crate) synthetic: bool,
 }
 
 impl ChatTurn {
@@ -119,6 +127,15 @@ impl ChatTurn {
             tool_results: Vec::new(),
             thinking_blocks: Vec::new(),
             generated_recap: false,
+            synthetic: false,
+        }
+    }
+
+    /// A user-role nudge Mesa appends to resume a reply.
+    pub(crate) fn synthetic_prompt(content: impl Into<String>) -> Self {
+        Self {
+            synthetic: true,
+            ..Self::new(MessageRole::User, content)
         }
     }
 
@@ -126,6 +143,16 @@ impl ChatTurn {
     pub fn has_tool_data(&self) -> bool {
         !self.tool_calls.is_empty() || !self.tool_results.is_empty()
     }
+}
+
+/// A person's own prompt: a user turn that is neither a tool result, Mesa's
+/// recap nor a synthetic continuation nudge. Attachments and skill text
+/// belong on the last such turn, never on a turn Mesa appended.
+pub(crate) fn is_prompt_turn(turn: &ChatTurn) -> bool {
+    turn.role == MessageRole::User
+        && turn.tool_results.is_empty()
+        && !turn.generated_recap
+        && !turn.synthetic
 }
 
 /// Binary-ready inputs decoded from staged attachments.

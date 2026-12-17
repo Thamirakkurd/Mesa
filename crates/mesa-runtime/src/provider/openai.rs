@@ -3,13 +3,13 @@
 //! Covers OpenAI itself plus OpenRouter, DeepSeek, Groq and local servers: a
 //! custom `base_url` is the only difference between those deployments.
 
-use mesa_core::{MessageRole, ThinkingLevel};
+use mesa_core::ThinkingLevel;
 use serde_json::{json, Value};
 
 use super::{
-    extract_error_message, join_url, multimodal_parts, token_u32, tool_schemas, validate_request,
-    ChatTurn, Dialect, GenerationRequest, HttpRequestSpec, ParsedToolCall, ProviderAdapter,
-    ProviderError, SseEvent, StreamEvent, StreamParser,
+    extract_error_message, is_prompt_turn, join_url, multimodal_parts, token_u32, tool_schemas,
+    validate_request, ChatTurn, Dialect, GenerationRequest, HttpRequestSpec, ParsedToolCall,
+    ProviderAdapter, ProviderError, SseEvent, StreamEvent, StreamParser,
 };
 
 /// Adapter for `POST /chat/completions` on any compatible endpoint.
@@ -90,11 +90,8 @@ fn tool_result_messages(results: &[super::ToolResultData], out: &mut Vec<Value>)
 fn message_values(turns: &[ChatTurn], request: &GenerationRequest) -> Vec<Value> {
     let parts = multimodal_parts(&request.provider_id, &request.model, &request.attachments);
     // Attachments belong to the real prompt turn, never to a later
-    // tool-result turn (also role User) appended by the tool loop.
-    let last = turns
-        .iter()
-        .rposition(|turn| turn.role == MessageRole::User && turn.tool_results.is_empty())
-        .unwrap_or(usize::MAX);
+    // tool-result turn, a recap or a synthetic continuation nudge.
+    let last = turns.iter().rposition(is_prompt_turn);
     let mut out: Vec<Value> = Vec::with_capacity(turns.len());
     for (index, turn) in turns.iter().enumerate() {
         if !turn.tool_results.is_empty() {
@@ -128,12 +125,12 @@ fn message_values(turns: &[ChatTurn], request: &GenerationRequest) -> Vec<Value>
             }));
             continue;
         }
-        let text = if index == last && !parts.note.is_empty() {
+        let text = if Some(index) == last && !parts.note.is_empty() {
             format!("{}\n\n{}", turn.content, parts.note)
         } else {
             turn.content.clone()
         };
-        if index == last && !parts.images.is_empty() {
+        if Some(index) == last && !parts.images.is_empty() {
             let mut content = vec![json!({ "type": "text", "text": text })];
             for (mime, data) in &parts.images {
                 content.push(json!({

@@ -762,6 +762,7 @@ impl Session {
         let mut cli_session = None;
         let mut tool_call_event = false;
         let mut cli_started = false;
+        let mut compaction_notice = None;
         let finished = match self.gens.get_mut(&message_id) {
             None => return,
             Some(gen) if gen.generation_id != generation_id => {
@@ -812,6 +813,12 @@ impl Session {
                 }
                 GenEventKind::Capped => {
                     gen.tool_capped = true;
+                    None
+                }
+                GenEventKind::Compacted(text) => {
+                    // Only the live generation reaches here (stale events
+                    // returned above), and the engine sends this at most once.
+                    compaction_notice = Some(text);
                     None
                 }
                 GenEventKind::Started => {
@@ -872,6 +879,10 @@ impl Session {
             self.shared
                 .pilot()
                 .confirm_harness_started(&message_id, generation_id);
+        }
+        if let Some(text) = compaction_notice {
+            // A status notice, not assistant text: the transcript is untouched.
+            self.emit_notice("composer", true, text).await;
         }
         if tool_call_event {
             self.sync_pilot_status().await;

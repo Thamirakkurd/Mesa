@@ -4,9 +4,9 @@ use mesa_core::{MessageRole, ThinkingLevel};
 use serde_json::{json, Value};
 
 use super::{
-    extract_error_message, join_url, multimodal_parts, token_u32, tool_schemas, validate_request,
-    ChatTurn, Dialect, GenerationRequest, HttpRequestSpec, ParsedToolCall, ProviderAdapter,
-    ProviderError, SseEvent, StreamEvent, StreamParser, ThinkingBlock,
+    extract_error_message, is_prompt_turn, join_url, multimodal_parts, token_u32, tool_schemas,
+    validate_request, ChatTurn, Dialect, GenerationRequest, HttpRequestSpec, ParsedToolCall,
+    ProviderAdapter, ProviderError, SseEvent, StreamEvent, StreamParser, ThinkingBlock,
 };
 
 const BUDGET_LOW: u32 = 2048;
@@ -227,10 +227,14 @@ fn assistant_tool_message(turn: &ChatTurn) -> Value {
     json!({ "role": "assistant", "content": content })
 }
 
+/// `last_user` is the reasoning boundary (the last user-role turn without
+/// tool results, synthetic nudges included, as Anthropic counts them);
+/// `prompt_turn` is the last real prompt, which alone receives attachments.
 fn collect_turns(
     turns: &[ChatTurn],
     request: &GenerationRequest,
     last_user: Option<usize>,
+    prompt_turn: Option<usize>,
     flatten_unsigned_history: bool,
 ) -> (String, Vec<Value>) {
     let parts = multimodal_parts(&request.provider_id, &request.model, &request.attachments);
@@ -283,13 +287,13 @@ fn collect_turns(
             continue;
         }
         flatten_next_tool_results = false;
-        let is_last_user = Some(index) == last_user;
-        let text = if is_last_user && !parts.note.is_empty() {
+        let is_prompt = Some(index) == prompt_turn;
+        let text = if is_prompt && !parts.note.is_empty() {
             format!("{}\n\n{}", turn.content, parts.note)
         } else {
             turn.content.clone()
         };
-        if is_last_user && parts.has_binary() {
+        if is_prompt && parts.has_binary() {
             let mut merged_text = text;
             if let Some(last) = messages.last() {
                 if last.get("role").and_then(Value::as_str) == Some("user") {
@@ -344,8 +348,14 @@ impl ProviderAdapter for AnthropicAdapter {
         let budget = budget.map(|value| clamp_budget(value, max_output));
         let flatten_unsigned_history = budget.is_some() && !unsigned_live;
         let sent_budget = budget.filter(|_| !unsigned_live);
-        let (system, messages) =
-            collect_turns(&req.turns, req, last_real_user, flatten_unsigned_history);
+        let prompt_turn = req.turns.iter().rposition(is_prompt_turn);
+        let (system, messages) = collect_turns(
+            &req.turns,
+            req,
+            last_real_user,
+            prompt_turn,
+            flatten_unsigned_history,
+        );
         let mut body = json!({
             "model": req.model,
             "max_tokens": max_tokens(sent_budget, max_output),
