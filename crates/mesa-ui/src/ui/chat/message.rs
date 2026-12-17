@@ -812,8 +812,17 @@ mod tests {
         for (bucket, summary) in tool_pill_buckets(&view).iter().zip(&summaries) {
             assert_eq!(bucket.is_empty(), summary.is_none());
         }
-        let read = call("read_file", true);
-        let run = call("run_command", false);
+        let read = ToolCallDelta {
+            id: "r".to_owned(),
+            name: "read_file".to_owned(),
+            failed: true,
+            ..ToolCallDelta::default()
+        };
+        let run = ToolCallDelta {
+            id: "x".to_owned(),
+            name: "run_command".to_owned(),
+            ..ToolCallDelta::default()
+        };
         let mixed = group_summary(&[&read, &run]);
         assert!(mixed.failed);
         assert_eq!(mixed.icon, IconName::Code);

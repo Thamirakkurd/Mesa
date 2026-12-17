@@ -213,7 +213,6 @@ impl ChatItem {
             Self::Table(run) => format!("table-{}", run.id),
         }
     }
-
 }
 
 /// Messages of the active session interleaved by time with its
