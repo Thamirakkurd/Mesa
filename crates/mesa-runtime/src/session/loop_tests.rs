@@ -572,7 +572,8 @@ async fn chat_and_seat_output_interleave_with_labels_and_one_final_progress() {
     assert_eq!(seat_a.label, "Seat 1");
     assert_eq!(seat_a.seat_index, 0);
     assert_eq!(seat_a.round, 1);
-    assert_eq!(seat_a.text_delta, "Alpha beta", "seat text lost order");
+    // Text after a tool call starts a new paragraph (`paragraph_break`).
+    assert_eq!(seat_a.text_delta, "Alpha \n\nbeta", "seat text lost order");
     assert_eq!(seat_a.thinking_delta, "\n▸ Bash: ls -la\n", "tool line");
     let chair = seat_frame(&rig.frames, "chair-1");
     assert_eq!(chair.label, "Chair");
