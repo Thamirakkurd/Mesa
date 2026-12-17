@@ -33,6 +33,26 @@ pub struct WatchEvent {
     pub changed_paths: Vec<String>,
 }
 
+/// Steps of the poll loop, reported in order to a test probe. Production spawns
+/// the watcher without a probe, so `report` does nothing there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Milestone {
+    /// A walk is about to wait for the scan gate.
+    WalkRequested,
+    /// A complete walk became the baseline.
+    BaselineAccepted,
+    /// The poll loop is about to sleep for one poll interval.
+    PollArmed,
+    /// A poll saw changes; the debounce sleep is about to start.
+    DebounceArmed,
+    /// A walk came back incomplete; the baseline was kept.
+    WalkIncomplete,
+    /// A settled change set was handled: an event was queued, or it needed no action.
+    SettledHandled { emitted: bool },
+    /// The loop has ended. Its worker has been signalled to cancel.
+    Exited,
+}
+
 /// Slash-separated relative path → mtime for every watched file in one complete walk.
 pub type Snapshot = HashMap<String, SystemTime>;
 
@@ -92,6 +112,31 @@ pub fn spawn_watcher_with(
     scanner: Scanner,
     tx: mpsc::Sender<WatchEvent>,
 ) -> WatcherHandle {
+    spawn_inner(draft_dir, framework, gate, scanner, tx, None)
+}
+
+/// [`spawn_watcher_with`] that also returns the loop's milestones, in order.
+#[cfg(test)]
+fn spawn_observed(
+    draft_dir: PathBuf,
+    framework: UiFramework,
+    gate: ScanGate,
+    scanner: Scanner,
+    tx: mpsc::Sender<WatchEvent>,
+) -> (WatcherHandle, mpsc::UnboundedReceiver<Milestone>) {
+    let (probe_tx, probe_rx) = mpsc::unbounded_channel();
+    let handle = spawn_inner(draft_dir, framework, gate, scanner, tx, Some(probe_tx));
+    (handle, probe_rx)
+}
+
+fn spawn_inner(
+    draft_dir: PathBuf,
+    framework: UiFramework,
+    gate: ScanGate,
+    scanner: Scanner,
+    tx: mpsc::Sender<WatchEvent>,
+    probe: Option<mpsc::UnboundedSender<Milestone>>,
+) -> WatcherHandle {
     let cancel = Arc::new(AtomicBool::new(false));
     let (stop_tx, stop_rx) = oneshot::channel();
     let watch = Watch {
@@ -101,6 +146,7 @@ pub fn spawn_watcher_with(
         scanner,
         cancel: Arc::clone(&cancel),
         tx,
+        probe,
     };
     tokio::spawn(watch.run(stop_rx));
     WatcherHandle {
@@ -173,6 +219,31 @@ struct Watch {
     scanner: Scanner,
     cancel: Arc<AtomicBool>,
     tx: mpsc::Sender<WatchEvent>,
+    probe: Option<mpsc::UnboundedSender<Milestone>>,
+}
+
+impl Drop for Watch {
+    fn drop(&mut self) {
+        // However the loop ends (stop, closed receiver, dropped gate), a worker
+        // still walking must see cancellation at its next check.
+        self.cancel.store(true, Ordering::Release);
+        self.report(Milestone::Exited);
+    }
+}
+
+/// The event for one settled change set, or `None` when it needs no action.
+fn settled_event(framework: UiFramework, changed: Vec<String>) -> Option<WatchEvent> {
+    if changed.is_empty() {
+        return None;
+    }
+    let action = {
+        let refs: Vec<&str> = changed.iter().map(String::as_str).collect();
+        classify_changes(framework, &refs)
+    };
+    (action != DraftAction::Noop).then_some(WatchEvent {
+        action,
+        changed_paths: changed,
+    })
 }
 
 /// One complete walk plus its diff against the baseline it was compared with.
@@ -217,11 +288,15 @@ impl Watch {
         // The first walk sets the baseline right away, so an edit made during the
         // first poll window is still compared against the original state.
         let mut baseline = match self.scan(None, &mut stop, &mut health).await {
-            Scan::Walked(walked) => Some(Arc::new(walked.snapshot)),
+            Scan::Walked(walked) => {
+                self.report(Milestone::BaselineAccepted);
+                Some(Arc::new(walked.snapshot))
+            }
             Scan::Incomplete => None,
             Scan::Stopped => return,
         };
         loop {
+            self.report(Milestone::PollArmed);
             if !self.pause(POLL_INTERVAL, &mut stop).await {
                 return;
             }
@@ -231,12 +306,14 @@ impl Watch {
                 Scan::Stopped => return,
             };
             if baseline.is_none() {
+                self.report(Milestone::BaselineAccepted);
                 baseline = Some(Arc::new(polled.snapshot));
                 continue;
             }
             if polled.changed.is_empty() {
                 continue;
             }
+            self.report(Milestone::DebounceArmed);
             if !self.pause(DEBOUNCE_WINDOW, &mut stop).await {
                 return;
             }
@@ -247,19 +324,9 @@ impl Watch {
             };
             // The settled state is the next baseline, even when its action is a no-op.
             baseline = Some(Arc::new(settled.snapshot));
-            if settled.changed.is_empty() {
+            let Some(event) = settled_event(self.framework, settled.changed) else {
+                self.report(Milestone::SettledHandled { emitted: false });
                 continue;
-            }
-            let action = {
-                let refs: Vec<&str> = settled.changed.iter().map(String::as_str).collect();
-                classify_changes(self.framework, &refs)
-            };
-            if action == DraftAction::Noop {
-                continue;
-            }
-            let event = WatchEvent {
-                action,
-                changed_paths: settled.changed,
             };
             tokio::select! {
                 biased;
@@ -270,6 +337,7 @@ impl Watch {
                     }
                 }
             }
+            self.report(Milestone::SettledHandled { emitted: true });
         }
     }
 
@@ -284,6 +352,13 @@ impl Watch {
         }
     }
 
+    /// Tell the probe, if any, which step the loop has reached.
+    fn report(&self, milestone: Milestone) {
+        if let Some(probe) = &self.probe {
+            let _ = probe.send(milestone);
+        }
+    }
+
     /// Run one walk on the blocking pool. The gate permit travels with the walk
     /// and is released only when the walk returns. Stopping does not wait for the
     /// walk: the caller returns at once, and the worker exits at its next
@@ -294,6 +369,7 @@ impl Watch {
         stop: &mut oneshot::Receiver<()>,
         health: &mut Health,
     ) -> Scan {
+        self.report(Milestone::WalkRequested);
         let permit = tokio::select! {
             biased;
             _ = &mut *stop => return Scan::Stopped,
@@ -331,7 +407,10 @@ impl Watch {
         };
         match scan {
             Scan::Walked(_) => health.observe(&self.root, true),
-            Scan::Incomplete => health.observe(&self.root, false),
+            Scan::Incomplete => {
+                health.observe(&self.root, false);
+                self.report(Milestone::WalkIncomplete);
+            }
             Scan::Stopped => {}
         }
         scan
