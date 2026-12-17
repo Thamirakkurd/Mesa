@@ -27,7 +27,18 @@ struct Harness {
 
 fn open(db: &Path, draft: &Path, current_rev: u32) -> Harness {
     let data_dir = db.parent().expect("parent").to_path_buf();
-    let store = SqliteStore::open(db).expect("open store");
+    let mut store = SqliteStore::open(db).expect("open store");
+    // Draft rows reference their project. Later opens find the row present.
+    let _ = store.create_project(&mesa_proto::ProjectSummary {
+        id: "p-a".to_owned(),
+        name: "Alpha".to_owned(),
+        root_path: "/tmp/p-a".to_owned(),
+        git_remote: String::new(),
+        default_branch: "main".to_owned(),
+        created_at_ms: 1,
+        last_opened_at_ms: 1,
+        auto_commit: Some(false),
+    });
     let (writer, _handle) = spawn_writer(store, db.to_path_buf()).expect("spawn writer");
     let shared = Arc::new(Shared::new(Arc::new(RecordingTransport::new()), data_dir));
     let (outbound_tx, outbound) = mpsc::channel(4096);
@@ -55,7 +66,11 @@ fn draft_info(current_rev: u32) -> UiDraftInfo {
 }
 
 fn current_rev(h: &Harness) -> Option<u32> {
-    h.session.ui_draft.active.as_ref().map(|info| info.current_rev)
+    h.session
+        .ui_draft
+        .active
+        .as_ref()
+        .map(|info| info.current_rev)
 }
 
 /// Revision numbers the database holds for `p-a`, newest first.
@@ -98,7 +113,9 @@ async fn a_refused_save_keeps_the_selected_revision_and_a_retry_recovers() {
 
     let mut h = open(&db, &draft, 0);
     h.writer
-        .send(WriterCmd::Conv(Box::new(ConvCmd::UpsertUiDraft(draft_info(0)))))
+        .send(WriterCmd::Conv(Box::new(ConvCmd::UpsertUiDraft(
+            draft_info(0),
+        ))))
         .expect("upsert draft");
     let base = UiDraftRevision {
         project_id: "p-a".to_owned(),

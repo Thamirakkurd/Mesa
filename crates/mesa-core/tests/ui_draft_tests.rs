@@ -258,7 +258,19 @@ fn revision_rows_survive_reopen_and_are_never_replaced() {
         ..UiDraftRevision::default()
     };
     {
-        let store = SqliteStore::open(&path).expect("open");
+        let mut store = SqliteStore::open(&path).expect("open");
+        store
+            .create_project(&mesa_proto::ProjectSummary {
+                id: "proj-f".to_owned(),
+                name: "Fixture".to_owned(),
+                root_path: "/tmp/proj-f".to_owned(),
+                git_remote: String::new(),
+                default_branch: "main".to_owned(),
+                created_at_ms: 1,
+                last_opened_at_ms: 1,
+                auto_commit: Some(false),
+            })
+            .expect("project");
         store
             .upsert_ui_draft(&UiDraftInfo {
                 project_id: "proj-f".to_owned(),
@@ -269,7 +281,9 @@ fn revision_rows_survive_reopen_and_are_never_replaced() {
                 ..UiDraftInfo::default()
             })
             .expect("draft");
-        store.record_ui_draft_revision(&row(0, "base")).expect("rev 0");
+        store
+            .record_ui_draft_revision(&row(0, "base"))
+            .expect("rev 0");
         store
             .record_ui_draft_revision(&row(2, "original"))
             .expect("rev 2");

@@ -263,7 +263,13 @@ fn walk_inventory(dir: &Path, prefix: &str, tree: &mut TreeInventory) -> io::Res
             if META_FILES.contains(&name) {
                 continue;
             }
-            tree.files.insert(rel, FileEntry { path, len: meta.len() });
+            tree.files.insert(
+                rel,
+                FileEntry {
+                    path,
+                    len: meta.len(),
+                },
+            );
         }
     }
     Ok(())
@@ -283,7 +289,9 @@ fn copy_inventory(source: &TreeInventory, dst_root: &Path) -> io::Result<()> {
         fault_point(Stage::Copy)?;
         let copied = fs::copy(&entry.path, &target)?;
         if copied != entry.len {
-            return Err(io::Error::other(format!("{rel} changed while it was being copied")));
+            return Err(io::Error::other(format!(
+                "{rel} changed while it was being copied"
+            )));
         }
     }
     Ok(())
@@ -1300,11 +1308,15 @@ mod tests {
         fs::write(draft.join("Main.kt"), "line1\nline2\n").unwrap();
         fs::write(draft.join("Harness.kt"), "injected\n").unwrap();
         record_harness_file(&draft, "Harness.kt").unwrap();
-        let committed = commit_draft_revision(&draft, 0, 1, "edit").unwrap().unwrap();
+        let committed = commit_draft_revision(&draft, 0, 1, "edit")
+            .unwrap()
+            .unwrap();
         assert_eq!(committed.files_changed, 1);
         assert!(committed.insertions >= 1);
         // Mesa's own snapshot/status writes are never a user change.
-        assert!(commit_draft_revision(&draft, 1, 2, "noop").unwrap().is_none());
+        assert!(commit_draft_revision(&draft, 1, 2, "noop")
+            .unwrap()
+            .is_none());
         assert!(!draft.join(REVS_DIR_NAME).join("rev-2").exists());
 
         let report = apply_draft_to_project(&draft, &project).unwrap();
@@ -1335,7 +1347,9 @@ mod tests {
         fs::write(project.join("Main.kt"), "v1\n").unwrap();
         assert!(!prepare_draft(&project, &draft).unwrap());
         fs::write(draft.join("Main.kt"), "v1\nedited\n").unwrap();
-        commit_draft_revision(&draft, 0, 1, "edit").unwrap().unwrap();
+        commit_draft_revision(&draft, 0, 1, "edit")
+            .unwrap()
+            .unwrap();
         // Resume: nothing is wiped, even if the project moved on.
         fs::write(project.join("Main.kt"), "changed upstream\n").unwrap();
         assert!(prepare_draft(&project, &draft).unwrap());
@@ -1895,7 +1909,9 @@ mod tests {
         record_next_revision(&draft, 0, 0, "one").unwrap().unwrap();
         revert_draft_revision(&draft, 0).unwrap();
         // The watcher reports the revert's own writes: the tree matches its parent.
-        assert!(record_next_revision(&draft, 0, 1, "echo").unwrap().is_none());
+        assert!(record_next_revision(&draft, 0, 1, "echo")
+            .unwrap()
+            .is_none());
         assert_eq!(latest_snapshot_rev(&draft).unwrap(), 1);
     }
 
@@ -1908,7 +1924,9 @@ mod tests {
         revert_draft_revision(&draft, 0).unwrap();
         fs::write(draft.join("Main.kt"), "a\n").unwrap();
         // Against rev-0 the draft lost one line. Against rev-1 it would be three.
-        let shrink = record_next_revision(&draft, 0, 1, "shrink").unwrap().unwrap();
+        let shrink = record_next_revision(&draft, 0, 1, "shrink")
+            .unwrap()
+            .unwrap();
         assert_eq!(shrink.rev, 2);
         assert_eq!(
             (shrink.files_changed, shrink.insertions, shrink.deletions),
@@ -1991,7 +2009,9 @@ mod tests {
         assert_eq!(leftovers, 0);
 
         // The same edit publishes once the fault is gone.
-        let retry = commit_draft_revision(&draft, 0, 1, "retry").unwrap().unwrap();
+        let retry = commit_draft_revision(&draft, 0, 1, "retry")
+            .unwrap()
+            .unwrap();
         assert_eq!(retry.rev, 1);
         assert_eq!(read(&revs.join("rev-1").join("f0.kt")), "changed\n");
     }
@@ -2006,7 +2026,9 @@ mod tests {
         assert!(commit_draft_revision(&draft, 0, 1, "read").is_err());
         assert!(!draft.join(REVS_DIR_NAME).join("rev-1").exists());
 
-        let retry = commit_draft_revision(&draft, 0, 1, "retry").unwrap().unwrap();
+        let retry = commit_draft_revision(&draft, 0, 1, "retry")
+            .unwrap()
+            .unwrap();
         assert_eq!(retry.files_changed, 1);
     }
 
@@ -2066,7 +2088,9 @@ mod tests {
         // Build output is an ignored path: it alone is not a revision.
         fs::create_dir_all(draft.join("target")).unwrap();
         fs::write(draft.join("target").join("out.bin"), "build").unwrap();
-        assert!(record_next_revision(&draft, 0, 0, "build").unwrap().is_none());
+        assert!(record_next_revision(&draft, 0, 0, "build")
+            .unwrap()
+            .is_none());
 
         fs::write(draft.join("src").join("f150.kt"), "fn changed() {}\n").unwrap();
         let committed = record_next_revision(&draft, 0, 0, "edit").unwrap().unwrap();
@@ -2129,7 +2153,11 @@ mod tests {
         assert_eq!(missing[0].rev, 1);
         // rev-0 has two lines and rev-1 has three, so one line was inserted.
         assert_eq!(
-            (missing[0].files_changed, missing[0].insertions, missing[0].deletions),
+            (
+                missing[0].files_changed,
+                missing[0].insertions,
+                missing[0].deletions
+            ),
             (1, 1, 0)
         );
 
