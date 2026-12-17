@@ -710,6 +710,10 @@ impl Session {
     /// The head turn's target is validated first; on a mismatch the queue
     /// pauses with its contents intact and nothing is dispatched.
     pub(super) async fn drain_session(&mut self, session_id: &str) {
+        // Teardown never starts a queued turn: the queue stays as it is.
+        if self.tearing_down {
+            return;
+        }
         // Another live generation owns this session (e.g. sibling sections):
         // dispatching now would just re-enqueue the head item at the tail.
         if self.session_busy(session_id) {

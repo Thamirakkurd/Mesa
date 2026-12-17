@@ -1649,15 +1649,18 @@ provider timeouts, UI timers and `mesa-proto` are unchanged.
   `chat_tail_precedes_stream_finished_for_every_ending` cover completed, failed
   and cancelled endings. The saved seat answer is the output text alone: no
   thinking, no duplicate.
-- **Scope limits.** No real shell is spawned in these tests, because a shell
-  needs the device or PRoot. The "quiet open shell" is a flooded PTY stream that
+- **Scope limits.** No real shell is spawned in the 10A tests, because a shell
+  needs the device or PRoot. Section 14 adds one Linux-only quiet-shell test
+  that runs `/bin/sh` directly. The "quiet open shell" in 10A is a flooded PTY stream that
   was stopped and fully ACKed. The proc and reap ticks still read the host
   `/proc` and call `waitpid`. Sections return early in `finalize_gen` and drop
   their queued stream tail the same way; that is outside this task and is not
   changed here.
 - **Verification status.** Nothing in this section has been compiled, run,
   formatted or linted locally (AGENTS.md allows only static checks here). The
-  named tests have no CI result yet: this change is not committed or pushed.
+  CI result: the branch's `Mesa CI` run for `e4fcf4a`, which contains this
+  section's code, concluded success (run 50008965730). The earlier runs for
+  `7f2de03` (run 50003540010) and `dc55efe` (run 50004009760) concluded failure.
   Counts from the loop tests are simulated handler counts, not device
   performance.
 - **Not measured here.** Battery, frame-rate and device idle gains need
@@ -1688,22 +1691,36 @@ provider timeouts, UI timers and `mesa-proto` are unchanged.
   `send_resolved`, `queue_ops::{steer, drain_session}`, the Table start and
   the Orchestrator start. The turn's keep-alive slot stays held
   (`release_turn(held = true)` only syncs status). Queued and fresh sends
-  therefore wait and never overtake the return.
-- **Completion.** `on_pilot_returned` removes the hold, drains the queue once,
-  syncs status and then releases the hold's own slot. A queued turn therefore
-  takes its slot before this one drops it, so the host sees no gap. A
-  completion whose hold is not pending (duplicate, late, orphaned or torn
-  down) changes no queue and no slot. It clears the host state only when no
-  stoppable run is live, so it cannot clear a newer run's status.
+  therefore wait and never overtake the return. A detached hold (its chat was
+  deleted) keeps no session busy.
+- **Completion.** `on_pilot_returned` removes the hold. A hold still attached
+  to a session drains that session's queue once, then the host state is synced
+  and the hold's own slot is released. A queued turn therefore takes its slot
+  before this one drops it, so the host sees no gap. A detached hold (its chat
+  was deleted) drains nothing but still releases its slot here, exactly once.
+  A completion whose hold is not pending (duplicate, late, or forgotten by
+  teardown) is ignored entirely: it changes no queue, no slot and no status, so
+  it cannot disturb a newer run.
 - **Fast path.** When no return is owed, `release_turn(held = false)` runs
   the same drain, sync and release as before. Table seats and sections keep
   their "only the last finisher returns" rule.
-- **Teardown.** Actor shutdown: `end_pilot_returns` cancels each pending
-  return's token, releases its slot and forgets it. Nothing drains, because
-  shutdown has already cleared the queue. Deleting a chat:
-  `orphan_pilot_returns` releases that chat's holds without cancelling them,
-  so Mesa still comes back, and the completion drains nothing. Restore
-  refuses while any hold is pending.
+- **Teardown (one path).** `Session::teardown` runs for `SessionCmd::Shutdown`
+  and when either the command channel or the inbound channel closes. It sets
+  `tearing_down`, then `cancel_pilot_returns` cancels every tracked return's
+  token, all before anything awaits. Only then does
+  `finalize_all_generations_cancelled` finalize live turns as cancelled, so
+  their tails, checkpoints and records persist as before. `end_pilot_returns`
+  comes after that: it releases each hold's slot once and forgets the hold, so
+  the worker's late completion finds nothing. While `tearing_down` is set,
+  `begin_auto_return` starts no return (a turn that left Mesa during shutdown
+  is finalized without one) and `drain_session` dispatches nothing. Teardown
+  never awaits a return worker or a slow shell.
+- **Deleting a chat.** `orphan_pilot_returns` detaches that chat's holds by
+  clearing `session_id`. Each hold keeps its token and its keep-alive slot until
+  it completes, so Mesa stays foreground-alive while the return runs. A detached
+  hold no longer keeps any session busy and drains nothing. It stays
+  cancellable by Stop and by teardown, and it keeps `pilot_returns` non-empty,
+  so `restore_backup` still refuses until the completion is applied.
 - **Unchanged.** The foreground guard, timeout, fallback and rotation restore
   in `return_to_mesa_inner`. Manual Back (`return_to_mesa`) keeps its
   `stop_active` recovery on a busy shell. Agent `return_to_mesa` keeps
@@ -1711,26 +1728,59 @@ provider timeouts, UI timers and `mesa-proto` are unchanged.
   holder-only recovery. Before 10B a finalize return called `stop_active`
   when the shell lock stayed busy, which also cancelled unrelated live calls,
   such as a CI watch. That no longer happens.
-- **Named tests.**
-  - `session/loop_tests.rs`:
-    `a_held_return_to_mesa_leaves_the_actor_answering_other_work` (paused clock,
-    `GateRunner` in place of the device; a health probe, another chat's delta
-    and its terminal frame all land before the gate opens).
+- **Named tests (10B.1, lifecycle and ordering).**
+  - `session/loop_tests.rs` (`Rig` drives `Session::drive`; `GateRunner` is
+    cancellation-aware and counts commands):
+    `a_held_return_to_mesa_leaves_the_actor_answering_other_work` (a health
+    probe, another chat's delta and terminal frame, another session's Table
+    seat delta, and an inbound ACK that releases PTY bytes all land before the
+    gate opens),
+    `deleting_a_chat_with_a_held_return_then_shutdown_cancels_it_once`,
+    `closing_inbound_while_the_control_sender_is_live_runs_the_same_teardown`
+    (awaited exit, no `Rig::stop`),
+    `a_live_turn_that_left_mesa_during_shutdown_starts_no_return`,
+    `user_stop_still_reaches_a_detached_return_and_releases_its_slot_once`,
+    `a_return_that_times_out_completes_once_and_releases_its_slot` (paused clock,
+    `AUTO_RETURN_TIMEOUT`),
+    `a_quiet_open_shell_sleeps_once_acked_and_wakes_on_new_output` (real
+    `/bin/sh` through the Linux Direct launcher on real time: after the ACK the
+    PTY tick counter stays flat, new output reaches the shell stream, and
+    `StopSessions` reports no survivors).
+  - `session/isolation_tests.rs` (the fake writer, through `fixture_with_pilot`):
+    `queued_and_fresh_turns_wait_for_a_held_return_then_start_once_in_order`
+    (neither starts early, the queued turn keeps its chip, each starts once in
+    order, the host edge stays up until the last one, and a duplicate
+    completion starts nothing),
+    `a_project_switch_during_a_held_return_pauses_the_queue`,
+    `a_worker_error_still_releases_the_held_queue_exactly_once`,
+    `teardown_cancels_a_held_return_and_never_starts_the_queued_turn` (calls
+    `Session::teardown` directly, so the queued start is observed through the
+    fake writer, which the loop rig cannot do),
+    `an_unknown_completion_never_disturbs_a_newer_run`.
   - `session/pilot_ops.rs`:
     `a_held_return_keeps_its_session_busy_until_its_completion_applies`,
     `overlapping_returns_each_release_only_their_own_slot`,
     `a_stop_before_the_return_runs_refuses_it_and_releases_the_slot`,
     `teardown_cancels_held_returns_and_never_drains_or_double_releases`,
-    `deleting_a_chat_releases_its_held_return_without_draining_it`.
+    `deleting_a_chat_detaches_its_return_and_releases_its_slot_once_at_completion`,
+    `a_turn_that_left_mesa_during_teardown_starts_no_return`.
   - `pilot/mod.rs`: `user_stop_reaches_an_automatic_return_still_waiting_for_the_shell`
     (a holder keeps the shell lock, so Stop must reach the queued return).
-- **Not covered by a dedicated test yet.** A Table run held alongside the
-  return, and a queued same-session turn plus a fresh send dispatched exactly
-  once on release. Both follow from `session_busy` and `drain_session`, but
-  neither has its own test.
-- **Verification status.** Nothing in this section has been compiled, run,
-  formatted or linted locally, because AGENTS.md allows only static checks.
-  The named tests have no CI result yet, and this change is not committed or
-  pushed. The rig's 20 000-check settle limit bounds every wait, and no test
-  uses a real device, network or five-second wait. Device timing is not
-  claimed.
+- **Gaps that remain.** No test runs a Table run held alongside a return; the
+  seat delta test covers a seat in another session only. The fake writer
+  records each turn's start but not the attachments it carries, so the chip is
+  asserted on the queued row before release, not at dispatch. A restore refused
+  while a detached hold is pending has no direct test. The timeout completes in
+  the loop rig, where queued starts are not observable, so it is not paired
+  with a queue assertion.
+- **Verification status.** This section is not committed or pushed. Its code
+  and tests are uncommitted changes on `task-06b-project-isolation`, on top of
+  `e4fcf4a`. Nothing here has been compiled, formatted by rustfmt, linted or run
+  locally, because AGENTS.md allows only static checks. The static checks that
+  ran were `git diff --check` and a scan for lines over 100 columns. CI result:
+  the branch's `Mesa CI` run for `e4fcf4a` (run 50008965730) concluded success.
+  That run predates this section's edits, so the named tests have no CI result
+  yet. They count as verified only after a push and a green run. The rig's
+  20 000-check settle limit bounds every wait, and no test uses a real device
+  or network. The quiet-shell test uses a real local shell and the real clock.
+  Device timing is not claimed.

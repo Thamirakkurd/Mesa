@@ -20,7 +20,10 @@ use crate::conv_writer::ConvCmd;
 /// completion is applied (see `Session::begin_auto_return`).
 pub(super) struct PilotReturnHold {
     /// Session whose queue waits for the return; it counts as busy meanwhile.
-    session_id: String,
+    /// Cleared when that chat is deleted: the return keeps running, keeps its
+    /// keep-alive slot and stays cancellable until it completes, but it no
+    /// longer keeps any session busy and drains nothing when it finishes.
+    session_id: Option<String>,
     /// The return's cancellation token. User Stop reaches it through the
     /// registered call; teardown cancels it directly.
     token: CancellationToken,
@@ -153,7 +156,7 @@ impl Session {
             || self
                 .pilot_returns
                 .values()
-                .any(|hold| hold.session_id == session_id)
+                .any(|hold| hold.session_id.as_deref() == Some(session_id))
     }
 
     /// Finish-of-turn pilot decision, taken on the actor and never awaited.
@@ -184,9 +187,12 @@ impl Session {
         user_stopped: bool,
     ) -> bool {
         let pilot = self.shared.pilot();
-        if user_stopped {
-            // The user took manual control: no delayed return, and nothing
-            // of this turn's records survives to trigger one later.
+        // Teardown never starts a return: a turn that left Mesa while the
+        // daemon shuts down is finalized without one (see `teardown`).
+        if user_stopped || self.tearing_down {
+            // The user took manual control (or teardown is running): no
+            // delayed return, and nothing of this turn's records survives to
+            // trigger one later.
             if let Some(tag) = gen_tag {
                 let _ = pilot.take_left_mesa_for(Some(tag));
             }
@@ -230,7 +236,7 @@ impl Session {
         self.pilot_returns.insert(
             hold,
             PilotReturnHold {
-                session_id: session_id.to_owned(),
+                session_id: Some(session_id.to_owned()),
                 token: call.token.clone(),
             },
         );
@@ -269,26 +275,27 @@ impl Session {
 
     /// Apply one automatic return's completion, exactly once per hold.
     ///
-    /// The hold is removed first, then the queue drains once, the host state
-    /// is settled and this hold's own keep-alive slot is released, so a queued
-    /// turn acquires its slot before this one drops it. A hold that is not
-    /// pending here (already applied, orphaned by a deleted chat, or torn down)
-    /// touches no queue and no slot; it only clears the host state when no
-    /// stoppable run is live, so a late or duplicate completion never clears a
-    /// newer run's status.
+    /// The hold is removed first. A hold still attached to a session drains
+    /// that session's queue once. Then the host state is settled and this
+    /// hold's keep-alive slot is released, so a queued turn acquires its slot
+    /// before this one drops it. A detached hold (its chat was deleted) drains
+    /// nothing; the slot is still released here, exactly once.
+    ///
+    /// A completion whose hold is not pending (already applied, or forgotten
+    /// by teardown) changes nothing at all: it cannot drain a queue, release a
+    /// slot or clear the status of a newer run.
     pub(super) async fn on_pilot_returned(&mut self, hold: u64, result: Result<String, String>) {
-        let pilot = self.shared.pilot();
+        let Some(entry) = self.pilot_returns.remove(&hold) else {
+            log::debug!("ignoring a completion for return hold {hold}, which is not pending");
+            return;
+        };
         if let Err(err) = &result {
             log::warn!("auto return_to_mesa at finalize failed: {err}");
         }
-        let Some(entry) = self.pilot_returns.remove(&hold) else {
-            if !pilot.is_stoppable() {
-                pilot.emit_status(crate::pilot::PilotStatusUpdate::cleared());
-            }
-            self.sync_pilot_status().await;
-            return;
-        };
-        self.drain_session(&entry.session_id).await;
+        if let Some(session_id) = entry.session_id.as_deref() {
+            self.drain_session(session_id).await;
+        }
+        let pilot = self.shared.pilot();
         if !pilot.is_stoppable() {
             pilot.emit_status(crate::pilot::PilotStatusUpdate::cleared());
         }
@@ -296,8 +303,18 @@ impl Session {
         self.keepalive_end();
     }
 
-    /// Teardown: cancel every automatic return still running, release its
-    /// keep-alive slot and forget it. Never drains a queue.
+    /// Teardown step one: cancel every tracked automatic return without
+    /// waiting for it. Runs before any finalizer awaits, so no return that is
+    /// still running can outlive the teardown's own bookkeeping.
+    pub(super) fn cancel_pilot_returns(&self) {
+        for hold in self.pilot_returns.values() {
+            hold.token.cancel();
+        }
+    }
+
+    /// Teardown step two: cancel what is still tracked, release each hold's
+    /// keep-alive slot once and forget it. Never drains a queue. The worker's
+    /// own completion then finds no hold and changes nothing.
     pub(super) fn end_pilot_returns(&mut self) {
         let holds = std::mem::take(&mut self.pilot_returns);
         for hold in holds.into_values() {
@@ -307,18 +324,15 @@ impl Session {
     }
 
     /// A deleted chat's automatic returns keep running, so Mesa still comes
-    /// back to the foreground, but they no longer belong to a session: each
-    /// releases its keep-alive slot now and drains nothing when it finishes.
+    /// back to the foreground. Each hold is detached rather than removed: it
+    /// stays cancellable by Stop and teardown and keeps blocking a backup
+    /// restore until its completion is applied, and it keeps its keep-alive
+    /// slot until then. It no longer keeps any session busy and drains
+    /// nothing when it finishes.
     pub(super) fn orphan_pilot_returns(&mut self, session_id: &str) {
-        let ids: Vec<u64> = self
-            .pilot_returns
-            .iter()
-            .filter(|(_, hold)| hold.session_id == session_id)
-            .map(|(id, _)| *id)
-            .collect();
-        for id in ids {
-            if self.pilot_returns.remove(&id).is_some() {
-                self.keepalive_end();
+        for hold in self.pilot_returns.values_mut() {
+            if hold.session_id.as_deref() == Some(session_id) {
+                hold.session_id = None;
             }
         }
     }
@@ -985,20 +999,43 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn deleting_a_chat_releases_its_held_return_without_draining_it() {
+    async fn deleting_a_chat_detaches_its_return_and_releases_its_slot_once_at_completion() {
         let mut gated = gated();
         assert!(gated.open.send(true).is_ok());
         finish_left_turn(&mut gated.session, "msg-1", "ses-1").await;
         gated.session.orphan_pilot_returns("ses-1");
-        assert!(!gated.session.session_busy("ses-1"));
-        assert_eq!(gated.session.pilot.keepalive_count, 0);
 
-        // Mesa still comes back; its completion finds no hold to apply.
+        // Detached: no longer busy, but still tracked and still holding its slot
+        // while the return runs.
+        assert!(!gated.session.session_busy("ses-1"));
+        assert_eq!(gated.session.pilot_returns.len(), 1);
+        assert_eq!(gated.session.pilot.keepalive_count, 1);
+
+        // Its completion applies once: the slot drops here, nothing drains.
         let (hold, result) = next_return(&mut gated.session).await;
         assert!(result.is_ok());
         gated.session.on_pilot_returned(hold, result).await;
+        assert!(gated.session.pilot_returns.is_empty());
         assert_eq!(gated.session.pilot.keepalive_count, 0);
         assert!(gated.runner.entered());
+
+        // A duplicate completion releases nothing further.
+        gated
+            .session
+            .on_pilot_returned(hold, Err("late".to_owned()))
+            .await;
+        assert_eq!(gated.session.pilot.keepalive_count, 0);
+    }
+
+    #[tokio::test]
+    async fn a_turn_that_left_mesa_during_teardown_starts_no_return() {
+        let mut gated = gated();
+        gated.session.tearing_down = true;
+        finish_left_turn(&mut gated.session, "msg-1", "ses-1").await;
+        assert!(gated.session.pilot_returns.is_empty());
+        assert!(!gated.session.session_busy("ses-1"));
+        assert_eq!(gated.session.pilot.keepalive_count, 0);
+        assert!(!gated.runner.entered());
     }
 
     fn pilot_active_events(transport: &RecordingTransport) -> Vec<(u32, u32)> {

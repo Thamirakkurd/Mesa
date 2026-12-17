@@ -12,16 +12,20 @@ use std::sync::{Arc, Mutex};
 
 use mesa_core::{AppData, StoreError};
 use mesa_proto::{
-    ClientBody, DaemonBody, MessageRole, ProjectSummary, QueuedItemSummary, SessionSummary,
-    ThinkingLevel,
+    ClientBody, DaemonBody, MessageRole, MessageStatus, ProjectSummary, QueuedItemSummary,
+    SessionSummary, ThinkingLevel,
 };
 use tempfile::TempDir;
 use tokio::sync::mpsc;
 
+use super::loop_tests::{connected_shizuku, GateRunner};
 use super::turn_target::{capture, Mismatch};
-use super::{QueuedTurn, Session};
+use super::{AuxEvent, QueuedTurn, Session};
 use crate::attachments::{AttachmentKind, StagedAttachment};
+use crate::config::HOST_EVENT_PILOT_ACTIVE;
 use crate::conv_writer::{ConvCmd, GenerationContext};
+use crate::pilot::rish::{RishRunner, DEFAULT_APP_ID};
+use crate::pilot::PilotService;
 use crate::shared::Shared;
 use crate::transport::RecordingTransport;
 use crate::writer::WriterCmd;
@@ -64,6 +68,7 @@ enum Drift {
 struct Fixture {
     session: Session,
     db: Arc<Mutex<Db>>,
+    transport: Arc<RecordingTransport>,
     outbound: mpsc::Receiver<Vec<u8>>,
     _data: TempDir,
 }
@@ -116,7 +121,33 @@ fn lock(db: &Arc<Mutex<Db>>) -> std::sync::MutexGuard<'_, Db> {
 fn fixture(active: Option<&str>) -> Fixture {
     let data = tempfile::tempdir().expect("tempdir");
     let transport = Arc::new(RecordingTransport::new());
-    let shared = Arc::new(Shared::new(transport, data.path().to_path_buf()));
+    let shared = Arc::new(Shared::new(transport.clone(), data.path().to_path_buf()));
+    fixture_on(data, shared, transport, active)
+}
+
+/// Like [`fixture`], on a Pilot service that reports Shizuku connected and
+/// whose `rish` commands run through `runner`. A held return keeps its session
+/// busy until the test applies its completion.
+fn fixture_with_pilot(active: Option<&str>, runner: Arc<dyn RishRunner>) -> Fixture {
+    let data = tempfile::tempdir().expect("tempdir");
+    let pilot = Arc::new(PilotService::with_runner(data.path(), DEFAULT_APP_ID, runner));
+    pilot.set_status(connected_shizuku());
+    let transport = Arc::new(RecordingTransport::new());
+    let shared = Arc::new(Shared::with_pilot(
+        transport.clone(),
+        data.path().to_path_buf(),
+        pilot,
+    ));
+    fixture_on(data, shared, transport, active)
+}
+
+/// The shared fake-writer database for `shared`, with `active` selected.
+fn fixture_on(
+    data: TempDir,
+    shared: Arc<Shared>,
+    transport: Arc<RecordingTransport>,
+    active: Option<&str>,
+) -> Fixture {
     let db = Arc::new(Mutex::new(Db {
         sessions: vec![
             chat("s-a", Some("p-a")),
@@ -142,6 +173,7 @@ fn fixture(active: Option<&str>) -> Fixture {
     Fixture {
         session,
         db,
+        transport,
         outbound,
         _data: data,
     }
@@ -342,6 +374,17 @@ impl Fixture {
 
     fn finish_running(&mut self) {
         self.session.gens.remove("m-live");
+    }
+
+    /// Host pilot keep-alive edges so far, in order: `1` when the first
+    /// keep-alive starts, `0` when the last one ends.
+    fn pilot_edges(&self) -> Vec<u32> {
+        self.transport
+            .host_events()
+            .into_iter()
+            .filter(|(kind, _)| *kind == HOST_EVENT_PILOT_ACTIVE)
+            .map(|(_, value)| value)
+            .collect()
     }
 }
 
@@ -937,4 +980,167 @@ async fn the_target_snapshot_reads_the_app_once_not_the_active_project_twice() {
     assert_eq!(world.active_project_id, None);
     fx.send(send_turn("s-a", "anthropic", "hi", &[])).await;
     assert!(nothing_started(&fx));
+}
+
+/// Finish one chat turn whose pilot tool left Mesa, so its return is held.
+async fn leave_mesa(fx: &mut Fixture, message_id: &str, session_id: &str) {
+    let _ = fx
+        .session
+        .insert_live_gen(message_id, session_id, "anthropic", "model");
+    if let Some(gen) = fx.session.gens.get_mut(message_id) {
+        gen.pilot_left_mesa = true;
+    }
+    fx.session
+        .finalize_gen(message_id, MessageStatus::Complete, None)
+        .await;
+    fx.settle().await;
+}
+
+/// Yield, bounded, until the held return's command has reached the runner.
+async fn until_entered(runner: &GateRunner) {
+    for _ in 0..1_000 {
+        if runner.entered() {
+            return;
+        }
+        tokio::task::yield_now().await;
+    }
+}
+
+/// Apply the next completion a return worker reports, as the actor loop
+/// would. Returns the hold id and whether the return succeeded.
+async fn apply_next_return(fx: &mut Fixture) -> (u64, bool) {
+    let aux = fx.session.aux_rx.as_mut().expect("aux receiver");
+    let Some(AuxEvent::PilotReturned { hold, result }) = aux.recv().await else {
+        panic!("expected a return completion");
+    };
+    let ok = result.is_ok();
+    fx.session.on_pilot_returned(hold, result).await;
+    fx.settle().await;
+    (hold, ok)
+}
+
+/// While a return is held, a queued turn and a fresh Send both wait behind it
+/// in order. Releasing it starts each once: the queued turn keeps its chip and
+/// the host edge stays up until the last one. A duplicate completion starts nothing.
+#[tokio::test]
+async fn queued_and_fresh_turns_wait_for_a_held_return_then_start_once_in_order() {
+    let (open, runner) = GateRunner::closed();
+    let mut fx = fixture_with_pilot(Some("p-a"), runner.clone());
+    leave_mesa(&mut fx, "msg-1", "s-a").await;
+    until_entered(&runner).await;
+    assert!(runner.entered(), "the return never reached the device");
+    assert_eq!(fx.pilot_edges(), [1], "the held return must keep the host active");
+
+    fx.stage("c1");
+    fx.send(queue_turn("s-a", "queued", &["c1"])).await;
+    fx.send(send_turn("s-a", "anthropic", "fresh", &[])).await;
+    assert!(fx.user_messages().is_empty(), "a turn started while the return was held");
+    let rows = fx.session.book.items("s-a");
+    assert_eq!(rows.len(), 2, "both turns must wait behind the return");
+    assert_eq!(rows[0].text, "queued");
+    assert_eq!(rows[0].attachments.len(), 1, "the queued turn lost its chip");
+    assert_eq!(rows[1].text, "fresh");
+    assert!(fx.chip_ids().is_empty(), "the queued chip was not claimed");
+
+    assert!(open.send(true).is_ok());
+    let (hold, ok) = apply_next_return(&mut fx).await;
+    assert!(ok, "the gated return failed");
+    assert_eq!(
+        fx.user_messages(),
+        [
+            ("s-a".to_owned(), "queued".to_owned()),
+            ("s-a".to_owned(), "fresh".to_owned()),
+        ]
+    );
+    assert!(fx.session.book.items("s-a").is_empty(), "a started turn stayed queued");
+    assert_eq!(fx.pilot_edges(), [1, 0], "the host edge dropped before the last turn");
+
+    fx.session.on_pilot_returned(hold, Ok(String::new())).await;
+    fx.settle().await;
+    assert_eq!(fx.user_messages().len(), 2, "a duplicate completion started a turn");
+    assert_eq!(fx.pilot_edges(), [1, 0], "a duplicate completion released a slot");
+}
+
+/// A project switch while the return is held pauses the queue when it is
+/// released: nothing runs in B, and returning to A starts the turn once.
+#[tokio::test]
+async fn a_project_switch_during_a_held_return_pauses_the_queue() {
+    let (open, runner) = GateRunner::closed();
+    let mut fx = fixture_with_pilot(Some("p-a"), runner.clone());
+    leave_mesa(&mut fx, "msg-1", "s-a").await;
+    fx.send(queue_turn("s-a", "queued", &[])).await;
+
+    fx.switch_to(Some("p-b"));
+    assert!(open.send(true).is_ok());
+    let (_, ok) = apply_next_return(&mut fx).await;
+    assert!(ok, "the gated return failed");
+    assert!(fx.user_messages().is_empty(), "the queue ran after the switch");
+    assert_eq!(fx.session.book.paused_reason("s-a"), Some(&Mismatch::ProjectSwitched));
+    assert_eq!(fx.queued_ids("s-a").len(), 1, "the paused turn was lost");
+
+    fx.switch_to(Some("p-a"));
+    fx.send(resume("s-a")).await;
+    assert_eq!(fx.user_messages(), [("s-a".to_owned(), "queued".to_owned())]);
+}
+
+/// A worker error still completes the return: the held turn starts once and
+/// the host edge balances, and a duplicate of the failed completion changes nothing.
+#[tokio::test]
+async fn a_worker_error_still_releases_the_held_queue_exactly_once() {
+    let (open, runner) = GateRunner::closed_failing();
+    let mut fx = fixture_with_pilot(Some("p-a"), runner.clone());
+    leave_mesa(&mut fx, "msg-1", "s-a").await;
+    fx.send(queue_turn("s-a", "after-error", &[])).await;
+    assert!(fx.user_messages().is_empty());
+
+    assert!(open.send(true).is_ok());
+    let (hold, ok) = apply_next_return(&mut fx).await;
+    assert!(!ok, "a failing return reported success");
+    assert_eq!(fx.user_messages(), [("s-a".to_owned(), "after-error".to_owned())]);
+    assert_eq!(fx.pilot_edges(), [1, 0]);
+
+    fx.session
+        .on_pilot_returned(hold, Err("late".to_owned()))
+        .await;
+    fx.settle().await;
+    assert_eq!(fx.user_messages().len(), 1, "a duplicate started the turn again");
+    assert_eq!(fx.pilot_edges(), [1, 0], "a duplicate released a slot");
+}
+
+/// Teardown while a return is held and a turn is queued behind it: the return
+/// is cancelled and forgotten, the queued turn never starts, and the held slot
+/// is released once. The cancelled worker's late completion changes nothing.
+#[tokio::test]
+async fn teardown_cancels_a_held_return_and_never_starts_the_queued_turn() {
+    let (_open, runner) = GateRunner::closed();
+    let mut fx = fixture_with_pilot(Some("p-a"), runner.clone());
+    leave_mesa(&mut fx, "msg-1", "s-a").await;
+    until_entered(&runner).await;
+    fx.send(queue_turn("s-a", "queued", &[])).await;
+
+    fx.session.teardown().await;
+    assert_eq!(fx.pilot_edges(), [1, 0], "teardown did not release the slot once");
+    assert!(!fx.session.session_busy("s-a"));
+
+    let (_, ok) = apply_next_return(&mut fx).await;
+    assert!(!ok, "a cancelled return reported success");
+    assert!(runner.cancelled(), "teardown did not cancel the return");
+    assert_eq!(runner.calls(), 1, "a late command reached the device");
+    assert!(fx.user_messages().is_empty(), "the queued turn started during teardown");
+    assert_eq!(fx.pilot_edges(), [1, 0], "the late completion released a slot");
+}
+
+/// A completion for a hold that is not pending changes nothing, even while a
+/// newer turn is running on the same session.
+#[tokio::test]
+async fn an_unknown_completion_never_disturbs_a_newer_run() {
+    let mut fx = fixture(Some("p-a"));
+    let _ = fx.session.insert_live_gen("m-newer", "s-a", "anthropic", "model");
+    assert_eq!(fx.pilot_edges(), [1]);
+
+    fx.session.on_pilot_returned(7, Err("stale".to_owned())).await;
+    fx.settle().await;
+    assert!(fx.session.session_busy("s-a"), "the newer run lost its session");
+    assert_eq!(fx.session.pilot.keepalive_count, 1, "a stale completion released a slot");
+    assert_eq!(fx.pilot_edges(), [1]);
 }

@@ -3,20 +3,22 @@
 //! These tests run [`Session::drive`], the post-initialization loop that
 //! [`Session::run`] also runs, so every timer, guard, reset and dispatch here
 //! is the production code. Only the cold-start probes are bypassed. Time is
-//! paused, so a simulated minute costs no wall-clock time. Nothing starts a
-//! shell, a provider request or a device: the writer thread drops every
-//! database command without replying, and no generation task is spawned.
+//! paused, so a simulated minute costs no wall-clock time. Nothing reaches a
+//! provider request or a device: the writer thread drops every database command
+//! without replying, and no generation task is spawned. The one exception is
+//! the quiet open shell test, which runs a local `/bin/sh` on real time and
+//! stops it before it returns.
 
-use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc as std_mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use mesa_proto::{
     decode_daemon_frame, encode_client_frame, AckCredits, ClientBody, ClientFrame, DaemonBody,
-    MessageStatus, TableRunStatus, TableRunSummary, TableSeatDelta, TableSeatRef, TableSeatStatus,
-    TableSeatSummary, ToolCallDelta,
+    MessageRole, MessageStatus, TableRunStatus, TableRunSummary, TableSeatDelta, TableSeatRef,
+    TableSeatStatus, TableSeatSummary, ToolCallDelta, SHELL_STREAM_ID,
 };
 use tempfile::TempDir;
 use tokio::sync::mpsc;
@@ -27,13 +29,15 @@ use tokio_util::sync::CancellationToken;
 use super::table_ops::{TableContext, TablePhase};
 use super::{LiveGen, LoopProbe, Session, SessionCmd};
 use crate::config::{
-    CHAT_TICK, PTY_CREDIT_WINDOW, PTY_MAX_CHUNK, PTY_REPLAY_TAIL, PTY_RING_CAPACITY, PTY_TICK,
+    CHAT_TICK, HOST_EVENT_PILOT_ACTIVE, PTY_CREDIT_WINDOW, PTY_MAX_CHUNK, PTY_REPLAY_TAIL,
+    PTY_RING_CAPACITY, PTY_TICK,
 };
 use crate::conv_writer::ConvCmd;
 use crate::generation::{GenEvent, GenEventKind};
 use crate::pilot::rish::{RishFuture, RishOutput, RishRunner, DEFAULT_APP_ID};
-use crate::pilot::PilotService;
+use crate::pilot::{PilotService, AUTO_RETURN_TIMEOUT};
 use crate::shared::Shared;
+use crate::shell::ShellLauncher;
 use crate::transport::RecordingTransport;
 use crate::writer::WriterCmd;
 
@@ -64,6 +68,8 @@ const ENDINGS: [(MessageStatus, Option<&str>); 3] = [
 struct Writes {
     progress: AtomicU64,
     seats: Mutex<Vec<(String, String)>>,
+    /// User turns that reached the database: every turn start writes one.
+    user_turns: AtomicU64,
 }
 
 fn spawn_writer(writes: Arc<Writes>) -> std_mpsc::Sender<WriterCmd> {
@@ -82,6 +88,9 @@ fn spawn_writer(writes: Arc<Writes>) -> std_mpsc::Sender<WriterCmd> {
                         seats.push((seat.id, seat.content));
                     }
                 }
+                ConvCmd::InsertMessage(message) if message.role == MessageRole::User => {
+                    writes.user_turns.fetch_add(1, Ordering::SeqCst);
+                }
                 _ => {}
             }
         }
@@ -95,6 +104,7 @@ struct Rig {
     probe: Arc<LoopProbe>,
     writes: Arc<Writes>,
     shared: Arc<Shared>,
+    transport: Arc<RecordingTransport>,
     cmd_tx: mpsc::UnboundedSender<SessionCmd>,
     inbound_tx: mpsc::Sender<Vec<u8>>,
     gen_tx: mpsc::UnboundedSender<GenEvent>,
@@ -109,8 +119,8 @@ impl Rig {
     fn start(setup: impl FnOnce(&mut Session)) -> Self {
         let data = tempfile::tempdir().expect("tempdir");
         let transport = Arc::new(RecordingTransport::new());
-        let shared = Arc::new(Shared::new(transport, data.path().to_path_buf()));
-        Self::boot(data, shared, setup)
+        let shared = Arc::new(Shared::new(transport.clone(), data.path().to_path_buf()));
+        Self::boot(data, shared, transport, setup)
     }
 
     /// Like [`Self::start`], with the Pilot service `make_pilot` builds under
@@ -123,14 +133,19 @@ impl Rig {
         let pilot = make_pilot(data.path());
         let transport = Arc::new(RecordingTransport::new());
         let shared = Arc::new(Shared::with_pilot(
-            transport,
+            transport.clone(),
             data.path().to_path_buf(),
             pilot,
         ));
-        Self::boot(data, shared, setup)
+        Self::boot(data, shared, transport, setup)
     }
 
-    fn boot(data: TempDir, shared: Arc<Shared>, setup: impl FnOnce(&mut Session)) -> Self {
+    fn boot(
+        data: TempDir,
+        shared: Arc<Shared>,
+        transport: Arc<RecordingTransport>,
+        setup: impl FnOnce(&mut Session),
+    ) -> Self {
         let writes = Arc::new(Writes::default());
         let writer_tx = spawn_writer(Arc::clone(&writes));
         let (outbound_tx, outbound) = mpsc::channel(4096);
@@ -147,6 +162,7 @@ impl Rig {
             probe,
             writes,
             shared,
+            transport,
             cmd_tx,
             inbound_tx,
             gen_tx,
@@ -162,6 +178,30 @@ impl Rig {
     /// Chair generation.
     fn stop(self) {
         self.task.abort();
+    }
+
+    /// Close the inbound channel while the control sender stays live. The
+    /// replacement sender's receiver is dropped at once, so it is never used.
+    fn close_inbound(&mut self) {
+        self.inbound_tx = mpsc::channel(1).0;
+    }
+
+    /// Wait, bounded by `SETTLE_LIMIT`, for the loop to exit on its own (it
+    /// is never aborted here). A panic inside the loop fails the test.
+    async fn await_exit(&mut self) {
+        self.settle_until(|rig| rig.task.is_finished()).await;
+        (&mut self.task).await.expect("the actor loop panicked");
+    }
+
+    /// Pilot active edges the host has seen, in order: `1` when the first
+    /// keep-alive starts, `0` when the last one ends.
+    fn pilot_edges(&self) -> Vec<u32> {
+        self.transport
+            .host_events()
+            .into_iter()
+            .filter(|(kind, _)| *kind == HOST_EVENT_PILOT_ACTIVE)
+            .map(|(_, value)| value)
+            .collect()
     }
 
     /// Let the actor run through its pending arms. The clock does not move.
@@ -243,6 +283,11 @@ impl Rig {
 
     fn progress(&self) -> u64 {
         self.writes.progress.load(Ordering::SeqCst)
+    }
+
+    /// User turns written so far. A turn that starts writes its user row.
+    fn user_starts(&self) -> u64 {
+        self.writes.user_turns.load(Ordering::SeqCst)
     }
 
     /// Persisted `(seat id, content)` rows, in write order.
@@ -689,9 +734,15 @@ async fn chair_tail_precedes_the_run_update_for_every_ending() {
 
 /// A `rish` runner whose command waits until the test opens its gate, so one
 /// return to Mesa stays in flight for as long as the test needs. Nothing
-/// touches a device: the runner only records that a command reached it.
+/// touches a device: the runner only records what reached it. It honours
+/// cancellation, so a teardown or Stop that cancels the return's call is
+/// observable here as [`Self::cancelled`].
 pub(super) struct GateRunner {
     entered: AtomicBool,
+    calls: AtomicU32,
+    cancelled: AtomicBool,
+    /// Whether an opened gate fails the command instead of succeeding.
+    fail_on_release: bool,
     gate: watch::Receiver<bool>,
 }
 
@@ -699,9 +750,22 @@ impl GateRunner {
     /// A closed gate and the sender that opens it. Dropping the sender also
     /// releases a waiting command, so a failing test can never hang on it.
     pub(super) fn closed() -> (watch::Sender<bool>, Arc<Self>) {
+        Self::with_outcome(false)
+    }
+
+    /// Like [`Self::closed`], but the opened gate fails the command: a worker
+    /// error that still has to release its hold.
+    pub(super) fn closed_failing() -> (watch::Sender<bool>, Arc<Self>) {
+        Self::with_outcome(true)
+    }
+
+    fn with_outcome(fail_on_release: bool) -> (watch::Sender<bool>, Arc<Self>) {
         let (open, gate) = watch::channel(false);
         let runner = Self {
             entered: AtomicBool::new(false),
+            calls: AtomicU32::new(0),
+            cancelled: AtomicBool::new(false),
+            fail_on_release,
             gate,
         };
         (open, Arc::new(runner))
@@ -711,19 +775,41 @@ impl GateRunner {
     pub(super) fn entered(&self) -> bool {
         self.entered.load(Ordering::SeqCst)
     }
+
+    /// How many commands reached the runner.
+    pub(super) fn calls(&self) -> u32 {
+        self.calls.load(Ordering::SeqCst)
+    }
+
+    /// Whether a waiting command was released by cancellation, not the gate.
+    pub(super) fn cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::SeqCst)
+    }
 }
 
 impl RishRunner for GateRunner {
-    fn run_shell<'a>(&'a self, _cmd: &'a str, _cancel: &'a CancellationToken) -> RishFuture<'a> {
+    fn run_shell<'a>(&'a self, _cmd: &'a str, cancel: &'a CancellationToken) -> RishFuture<'a> {
         Box::pin(async move {
             self.entered.store(true, Ordering::SeqCst);
+            self.calls.fetch_add(1, Ordering::SeqCst);
             let mut gate = self.gate.clone();
-            let _ = gate.wait_for(|open| *open).await;
-            Ok(RishOutput {
-                code: 0,
-                stdout: b"returned".to_vec(),
-                stderr: String::new(),
-            })
+            tokio::select! {
+                _ = cancel.cancelled() => {
+                    self.cancelled.store(true, Ordering::SeqCst);
+                    Err("the return was cancelled".to_owned())
+                }
+                _ = gate.wait_for(|open| *open) => {
+                    if self.fail_on_release {
+                        Err("rish refused the return".to_owned())
+                    } else {
+                        Ok(RishOutput {
+                            code: 0,
+                            stdout: b"returned".to_vec(),
+                            stderr: String::new(),
+                        })
+                    }
+                }
+            }
         })
     }
 }
@@ -737,6 +823,14 @@ pub(super) fn connected_shizuku() -> mesa_proto::ShizukuStatus {
         rish_path: String::new(),
         dex_path: String::new(),
     }
+}
+
+/// A Pilot service under `dir` that reports Shizuku connected and whose `rish`
+/// commands run through `runner`.
+fn connected_pilot(dir: &Path, runner: Arc<GateRunner>) -> Arc<PilotService> {
+    let pilot = PilotService::with_runner(dir, DEFAULT_APP_ID, runner);
+    pilot.set_status(connected_shizuku());
+    Arc::new(pilot)
 }
 
 /// Health probes answered so far.
@@ -775,6 +869,7 @@ async fn a_held_return_to_mesa_leaves_the_actor_answering_other_work() {
             if let Some(gen) = session.gens.get_mut("msg-1") {
                 gen.pilot_left_mesa = true;
             }
+            seed_table(session);
         },
     );
 
@@ -808,6 +903,35 @@ async fn a_held_return_to_mesa_leaves_the_actor_answering_other_work() {
         rig.shared.pilot().is_stoppable(),
         "the return finished before the gate opened"
     );
+
+    // Another session's Table seat streams while the return is still held.
+    rig.gen_event("seat-a", 2, delta("seat words"));
+    rig.step(CHAT_TICK).await;
+    assert_eq!(
+        seat_frame(&rig.frames, "seat-a").text_delta,
+        "seat words",
+        "the table seat did not stream while the return was held"
+    );
+
+    // An inbound ACK releases PTY bytes while the return is still held: four
+    // ticks spend the credit window, and the ACK sends the next chunks at once.
+    rig.send(ClientBody::StartPtyFlood { stream_id: STREAM })
+        .await;
+    for _ in 0..4 {
+        rig.step(PTY_TICK).await;
+    }
+    let spent = pty_bytes(&rig.frames);
+    assert_eq!(spent, WINDOW, "the credit window was not spent");
+    rig.send(ack(PTY_CREDIT_WINDOW)).await;
+    assert!(
+        pty_bytes(&rig.frames) > spent,
+        "the ACK released no PTY bytes while the return was held"
+    );
+    assert!(
+        observed.entered() && rig.shared.pilot().is_stoppable(),
+        "the return finished during the ACK"
+    );
+    rig.send(ClientBody::StopFlood).await;
 
     // Opening the gate completes the return and the actor applies it.
     assert!(open.send(true).is_ok());
@@ -843,4 +967,225 @@ async fn chat_tail_precedes_stream_finished_for_every_ending() {
         assert_eq!(stream_finished(&rig.frames), Some(status), "ending");
         rig.stop();
     }
+}
+
+/// Seeds one chat turn that left Mesa, so finishing it owes a return.
+fn left_mesa_chat(session: &mut Session) {
+    let _ = session.insert_live_gen("msg-1", "s-chat", "anthropic", "model");
+    if let Some(gen) = session.gens.get_mut("msg-1") {
+        gen.pilot_left_mesa = true;
+    }
+}
+
+/// Deleting the chat detaches its held return. The return keeps running and
+/// keeps its slot, then shutdown cancels it once and balances the host edges.
+#[tokio::test(start_paused = true)]
+async fn deleting_a_chat_with_a_held_return_then_shutdown_cancels_it_once() {
+    let (_open, runner) = GateRunner::closed();
+    let mut rig = Rig::start_with_pilot(
+        |dir| connected_pilot(dir, Arc::clone(&runner)),
+        left_mesa_chat,
+    );
+    rig.gen_event("msg-1", 1, finished(MessageStatus::Complete, None));
+    rig.settle_until(|_| runner.entered()).await;
+    assert_eq!(rig.pilot_edges(), vec![1], "the held return must keep the host active");
+
+    rig.send(ClientBody::DeleteSession {
+        session_id: "s-chat".to_owned(),
+    })
+    .await;
+    assert!(
+        rig.shared.pilot().is_stoppable(),
+        "deleting the chat lost the return's registration"
+    );
+    assert_eq!(rig.pilot_edges(), vec![1], "deleting the chat released the slot early");
+
+    rig.cmd_tx.send(SessionCmd::Shutdown).expect("open");
+    rig.await_exit().await;
+    assert!(runner.cancelled(), "shutdown did not cancel the detached return");
+    assert_eq!(runner.calls(), 1, "a late command reached the device");
+    assert_eq!(rig.user_starts(), 0, "a turn started during shutdown");
+    assert_eq!(rig.pilot_edges(), vec![1, 0], "host active edges are unbalanced");
+}
+
+/// Closing the inbound channel while the control sender stays live runs the
+/// same teardown as `Shutdown`: the held return is cancelled and the loop exits.
+#[tokio::test(start_paused = true)]
+async fn closing_inbound_while_the_control_sender_is_live_runs_the_same_teardown() {
+    let (_open, runner) = GateRunner::closed();
+    let mut rig = Rig::start_with_pilot(
+        |dir| connected_pilot(dir, Arc::clone(&runner)),
+        left_mesa_chat,
+    );
+    rig.gen_event("msg-1", 1, finished(MessageStatus::Complete, None));
+    rig.settle_until(|_| runner.entered()).await;
+
+    rig.close_inbound();
+    rig.await_exit().await;
+    assert!(runner.cancelled(), "closing inbound did not cancel the return");
+    assert_eq!(runner.calls(), 1, "a late command reached the device");
+    assert_eq!(rig.user_starts(), 0, "a turn started during teardown");
+    assert_eq!(rig.pilot_edges(), vec![1, 0], "host active edges are unbalanced");
+}
+
+/// A turn still live at shutdown that left Mesa is finalized as cancelled, and
+/// finalizing it starts no return even though Shizuku is connected.
+#[tokio::test(start_paused = true)]
+async fn a_live_turn_that_left_mesa_during_shutdown_starts_no_return() {
+    let (_open, runner) = GateRunner::closed();
+    let mut rig = Rig::start_with_pilot(
+        |dir| connected_pilot(dir, Arc::clone(&runner)),
+        left_mesa_chat,
+    );
+    rig.quiesce().await;
+    rig.cmd_tx.send(SessionCmd::Shutdown).expect("open");
+    rig.await_exit().await;
+    assert!(!runner.entered(), "a return started during shutdown");
+    assert_eq!(runner.calls(), 0, "a command reached the device");
+    assert_eq!(rig.user_starts(), 0, "a turn started during shutdown");
+    assert_eq!(rig.pilot_edges(), vec![1, 0], "the turn's slot was not released once");
+}
+
+/// Stop still reaches a return whose chat was deleted: it cancels the return,
+/// which completes once and releases its slot exactly once.
+#[tokio::test(start_paused = true)]
+async fn user_stop_still_reaches_a_detached_return_and_releases_its_slot_once() {
+    let (_open, runner) = GateRunner::closed();
+    let mut rig = Rig::start_with_pilot(
+        |dir| connected_pilot(dir, Arc::clone(&runner)),
+        left_mesa_chat,
+    );
+    rig.gen_event("msg-1", 1, finished(MessageStatus::Complete, None));
+    rig.settle_until(|_| runner.entered()).await;
+    rig.send(ClientBody::DeleteSession {
+        session_id: "s-chat".to_owned(),
+    })
+    .await;
+
+    rig.cmd_tx
+        .send(SessionCmd::PilotAction {
+            action: "stop".to_owned(),
+        })
+        .expect("open");
+    rig.settle_until(|r| r.pilot_edges() == vec![1, 0]).await;
+    rig.quiesce().await;
+    assert!(runner.cancelled(), "Stop did not reach the detached return");
+    assert_eq!(runner.calls(), 1, "Stop started a second command");
+    assert_eq!(rig.pilot_edges(), vec![1, 0], "the slot was released more than once");
+    assert_eq!(rig.user_starts(), 0, "a turn started after Stop");
+    rig.stop();
+}
+
+/// A return that outlives its bounded timeout completes once with an error and
+/// releases its slot once, with no queued start.
+#[tokio::test(start_paused = true)]
+async fn a_return_that_times_out_completes_once_and_releases_its_slot() {
+    let (_open, runner) = GateRunner::closed();
+    let mut rig = Rig::start_with_pilot(
+        |dir| connected_pilot(dir, Arc::clone(&runner)),
+        left_mesa_chat,
+    );
+    rig.gen_event("msg-1", 1, finished(MessageStatus::Complete, None));
+    rig.settle_until(|_| runner.entered()).await;
+
+    rig.step(AUTO_RETURN_TIMEOUT + Duration::from_secs(1)).await;
+    rig.settle_until(|r| r.pilot_edges() == vec![1, 0]).await;
+    rig.quiesce().await;
+    assert_eq!(rig.pilot_edges(), vec![1, 0], "the timed-out return released its slot twice");
+    assert!(!rig.shared.pilot().is_stoppable(), "the timed-out return is still tracked");
+    assert_eq!(rig.user_starts(), 0, "a turn started after the timeout");
+    rig.stop();
+}
+
+/// Every shell output byte the stream has sent, in order.
+fn shell_output(frames: &[DaemonBody]) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    for body in frames {
+        if let DaemonBody::PtyChunk(chunk) = body {
+            if chunk.stream_id == SHELL_STREAM_ID {
+                bytes.extend_from_slice(&chunk.data);
+            }
+        }
+    }
+    bytes
+}
+
+/// A quiet open shell: its initial output is sent and ACKed, the PTY timer then
+/// sleeps, and new output wakes the stream. It uses the Linux Direct launcher
+/// from `shell_ops`, so no device, PRoot or Shizuku is involved. Real time is
+/// used so the shell's own process and reader thread run undisturbed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_quiet_open_shell_sleeps_once_acked_and_wakes_on_new_output() {
+    let mut rig = Rig::start(|session| {
+        session.shared.set_launcher(ShellLauncher::Direct {
+            program: PathBuf::from("/bin/sh"),
+            args: vec!["-i".to_owned()],
+        });
+    });
+    rig.quiesce().await;
+    rig.send(ClientBody::SpawnShell {
+        stream_id: SHELL_STREAM_ID,
+        cols: 80,
+        rows: 24,
+        no_seccomp: false,
+    })
+    .await;
+
+    // Let the initial output settle: stop once nothing new arrived in a poll.
+    let mut last = 0;
+    for _ in 0..100 {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        rig.quiesce().await;
+        let now = shell_output(&rig.frames).len();
+        if now > 0 && now == last {
+            break;
+        }
+        last = now;
+    }
+    let sent = shell_output(&rig.frames);
+    assert!(!sent.is_empty(), "the shell sent no initial output");
+
+    // ACK everything sent: the credits return and nothing is pending.
+    rig.send(ClientBody::AckCredits(AckCredits {
+        stream_id: SHELL_STREAM_ID,
+        bytes: sent.len() as u32,
+    }))
+    .await;
+
+    // A quiet shell arms no PTY timer: the counter stays put across real time.
+    let quiet = rig.pty_ticks();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    rig.quiesce().await;
+    assert_eq!(rig.pty_ticks(), quiet, "a quiet shell polled its PTY timer");
+
+    // New output wakes the stream: the command's output reaches it.
+    rig.send(ClientBody::PtyInput {
+        stream_id: SHELL_STREAM_ID,
+        data: b"echo mesa-$((6*7))\n".to_vec(),
+    })
+    .await;
+    rig.settle_until(|r| {
+        String::from_utf8_lossy(&shell_output(&r.frames)).contains("mesa-42")
+    })
+    .await;
+    assert!(
+        shell_output(&rig.frames).len() > sent.len(),
+        "new output did not reach the stream"
+    );
+
+    // Clean up: the stop reports no surviving shell.
+    let (done, reply) = std_mpsc::channel::<u32>();
+    rig.cmd_tx
+        .send(SessionCmd::StopSessions { done })
+        .expect("open");
+    let mut survivors = None;
+    rig.settle_until(|_| {
+        if let Ok(count) = reply.try_recv() {
+            survivors = Some(count);
+        }
+        survivors.is_some()
+    })
+    .await;
+    assert_eq!(survivors, Some(0), "the shell survived cleanup");
+    rig.stop();
 }

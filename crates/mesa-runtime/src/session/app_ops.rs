@@ -527,7 +527,9 @@ impl Session {
                 // Cancel the stream first; the writer cascades the rows.
                 self.drop_session_generations(&session_id);
                 // A pending Pilot return still brings Mesa back, but it no
-                // longer belongs to this chat: release its slot now.
+                // longer belongs to this chat. It stays tracked (Stop, teardown
+                // and backup restore still see it) and releases its slot only
+                // when it completes.
                 self.orphan_pilot_returns(&session_id);
                 self.sync_pilot_status().await;
                 self.clear_permissions_for_session(&session_id).await;

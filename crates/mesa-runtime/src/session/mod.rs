@@ -205,6 +205,10 @@ pub struct Session {
     /// Last hold id handed out. Ids are never reused, so a late completion
     /// can never match a newer hold.
     next_pilot_return: u64,
+    /// Set once teardown begins (shutdown or a closed channel). Finalizers
+    /// still persist and flush, but they start no automatic return and no
+    /// queued dispatch (see `teardown`).
+    tearing_down: bool,
     /// Phase 5 Draft UI session state (at most one active draft at a time).
     ui_draft: ui_draft_ops::UiDraftSessionState,
     /// Full Device Self-Test run state (see `selftest`): the
@@ -777,6 +781,7 @@ impl Session {
             github_username: String::new(),
             pilot_returns: HashMap::new(),
             next_pilot_return: 0,
+            tearing_down: false,
             pilot: PilotSessionState {
                 shizuku,
                 active: pilot_active,
@@ -905,23 +910,18 @@ impl Session {
                         self.on_speech_event(kind, text).await;
                     }
                     Some(SessionCmd::Shutdown) | None => {
-                        self.finalize_all_generations_cancelled().await;
-                        // Teardown: no return is left running and no queue drains.
-                        self.end_pilot_returns();
-                        self.voice.reset();
-                        self.ci.reset();
-                        self.section.reset();
-                        self.table.reset();
-                        self.pilot.reset();
-                        self.device_selftest.reset();
-                        self.ui_draft.stop_runtime();
-                        self.stop_shell("daemon shutdown").await;
+                        self.teardown().await;
                         break;
                     }
                 },
                 bytes = inbound_rx.recv() => match bytes {
                     Some(bytes) => self.on_inbound(bytes).await,
-                    None => break,
+                    // The inbound channel closing ends the loop like Shutdown
+                    // does, so it runs the same teardown.
+                    None => {
+                        self.teardown().await;
+                        break;
+                    }
                 },
                 Some(ev) = gen_rx.recv() => self.on_gen_event(ev).await,
                 Some(req) = permission_rx.recv() => self.on_permission_request(req).await,
@@ -950,6 +950,29 @@ impl Session {
                     },
             }
         }
+    }
+
+    /// The one teardown behind `Shutdown` and both channel exits.
+    ///
+    /// Order matters. `tearing_down` is set and every tracked automatic return
+    /// is cancelled before anything awaits, so a finalizer below can neither
+    /// start a fresh return nor dispatch a queued turn. Live turns are then
+    /// finalized as cancelled, which persists their tails and checkpoints as
+    /// before. Only after that are the held returns' slots released and
+    /// forgotten. Nothing here waits for a return worker or a slow shell.
+    async fn teardown(&mut self) {
+        self.tearing_down = true;
+        self.cancel_pilot_returns();
+        self.finalize_all_generations_cancelled().await;
+        self.end_pilot_returns();
+        self.voice.reset();
+        self.ci.reset();
+        self.section.reset();
+        self.table.reset();
+        self.pilot.reset();
+        self.device_selftest.reset();
+        self.ui_draft.stop_runtime();
+        self.stop_shell("daemon shutdown").await;
     }
 
     /// Cold-start recovery: fail sectioned/table runs a previous daemon
