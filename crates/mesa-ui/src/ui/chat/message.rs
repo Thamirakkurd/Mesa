@@ -954,9 +954,11 @@ mod tests {
         let mut rng = Seeded(7);
         let mut stored = resumed(&mut rng, 2, 8);
         let mut live = ActiveStreamState::default();
-        live.by_id.insert("a1".to_owned(), live_entry("s2", Vec::new()));
+        live.by_id
+            .insert("a1".to_owned(), live_entry("s2", Vec::new()));
         assert!(live_display(&stored, &live).is_none());
-        live.by_id.insert("a1".to_owned(), live_entry("s1", Vec::new()));
+        live.by_id
+            .insert("a1".to_owned(), live_entry("s1", Vec::new()));
         assert!(live_display(&stored, &live).is_some());
         stored.msg.status = MessageStatus::Complete;
         assert!(live_display(&stored, &live).is_none());

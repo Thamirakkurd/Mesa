@@ -435,7 +435,9 @@ pub use mesa_proto::format_usd;
 
 #[cfg(test)]
 mod tests {
-    use super::{billing_for, cost_micro, format_usd, price_is_known, rates_for, Billing, RateCard};
+    use super::{
+        billing_for, cost_micro, format_usd, price_is_known, rates_for, Billing, RateCard,
+    };
 
     #[test]
     fn unknown_prices_are_unpriced_not_free_or_zero() {

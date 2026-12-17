@@ -294,7 +294,10 @@ pub(super) fn endpoint_key(provider_id: &str, base_url: &str) -> String {
     let mut hasher = Sha256::new();
     hasher.update(models_url(provider_id, base_url).as_bytes());
     let digest = hasher.finalize();
-    digest[..8].iter().map(|byte| format!("{byte:02x}")).collect()
+    digest[..8]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 /// The remote ids for a provider, when they came from the endpoint the
@@ -556,17 +559,19 @@ mod tests {
             ids(&["a", "b"])
         );
         let document = serde_json::json!({"data": [{"id": "x"}, {"id": "x"}, {"id": "y"}]});
-        assert_eq!(
-            normalize_ids(parse_model_ids(&document)),
-            ids(&["x", "y"])
-        );
+        assert_eq!(normalize_ids(parse_model_ids(&document)), ids(&["x", "y"]));
     }
 
     #[test]
     fn errors_rate_limits_and_empty_responses_keep_the_last_good_list() {
         let endpoint = endpoint_key("opencode", OPENCODE);
-        let good = fold_refresh(RemoteCatalogs::new(), "opencode", &endpoint, Ok(ids(&["a"])))
-            .catalogs;
+        let good = fold_refresh(
+            RemoteCatalogs::new(),
+            "opencode",
+            &endpoint,
+            Ok(ids(&["a"])),
+        )
+        .catalogs;
         for result in [
             Err("HTTP 429 (rate limited)".to_owned()),
             Err("HTTP 500".to_owned()),
@@ -576,7 +581,11 @@ mod tests {
             let folded = fold_refresh(good.clone(), "opencode", &endpoint, result);
             assert!(!folded.ok);
             assert_eq!(folded.catalogs, good);
-            assert!(folded.text.contains("the last list is kept"), "{}", folded.text);
+            assert!(
+                folded.text.contains("the last list is kept"),
+                "{}",
+                folded.text
+            );
         }
     }
 
@@ -586,8 +595,13 @@ mod tests {
         let error_body = serde_json::json!({"error": {"message": "unauthorized"}});
         let parsed = normalize_ids(parse_model_ids(&error_body));
         assert!(parsed.is_empty());
-        let good = fold_refresh(RemoteCatalogs::new(), "opencode", &endpoint, Ok(ids(&["a"])))
-            .catalogs;
+        let good = fold_refresh(
+            RemoteCatalogs::new(),
+            "opencode",
+            &endpoint,
+            Ok(ids(&["a"])),
+        )
+        .catalogs;
         let folded = fold_refresh(good.clone(), "opencode", &endpoint, Ok(parsed));
         assert!(!folded.ok);
         assert_eq!(folded.catalogs, good);

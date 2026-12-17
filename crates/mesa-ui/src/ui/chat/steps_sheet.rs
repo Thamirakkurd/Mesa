@@ -47,7 +47,9 @@ pub fn StepsSheet(
         let app = app.read();
         let row = app.messages.iter().find(|view| view.msg.id == id)?;
         let live = stream.read();
-        Some(Arc::new(live_display(row, &live).unwrap_or_else(|| row.clone())))
+        Some(Arc::new(
+            live_display(row, &live).unwrap_or_else(|| row.clone()),
+        ))
     });
     let mut detail = use_signal(|| None::<String>);
     // Android Back closes an open tool-call detail before the sheet.

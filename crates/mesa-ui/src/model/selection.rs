@@ -389,7 +389,11 @@ mod tests {
     fn non_chat_ids_leave_the_chat_choices_but_stay_saved() {
         let mut info = listed(
             "opencode",
-            &["deepseek-v4-pro", "qwen3-embedding-8b", "gemini-embedding-2"],
+            &[
+                "deepseek-v4-pro",
+                "qwen3-embedding-8b",
+                "gemini-embedding-2",
+            ],
             // A legacy manual entry, and one that also appears in the catalog.
             &["glm-5.4", "deepseek-v4-pro", "qwen3-embedding-8b"],
         );
@@ -422,7 +426,12 @@ mod tests {
         ] {
             assert!(is_non_chat_model(id), "{id}");
         }
-        for id in ["glm-5.4", "deepseek-v4-pro", "claude-haiku-5-5", "gpt-6-luna"] {
+        for id in [
+            "glm-5.4",
+            "deepseek-v4-pro",
+            "claude-haiku-5-5",
+            "gpt-6-luna",
+        ] {
             assert!(!is_non_chat_model(id), "{id}");
         }
     }

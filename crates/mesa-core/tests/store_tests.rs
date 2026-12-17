@@ -1720,12 +1720,16 @@ fn check_progress_indexing(fts: bool) {
     }
 
     // Changed text is searchable while the turn is still streaming.
-    store.update_message_progress("m-trace", "alpha ", "").unwrap();
+    store
+        .update_message_progress("m-trace", "alpha ", "")
+        .unwrap();
     assert_eq!(progress_hits(&store, "alpha"), vec!["m-trace"]);
     assert_eq!(progress_probe(&path), (1, 1));
 
     // An identical repeat changes no row and re-indexes nothing.
-    store.update_message_progress("m-trace", "alpha ", "").unwrap();
+    store
+        .update_message_progress("m-trace", "alpha ", "")
+        .unwrap();
     assert_eq!(progress_probe(&path), (1, 1));
 
     // Thinking alone changes a row, but the content column is not named.
@@ -1759,7 +1763,9 @@ fn check_progress_indexing(fts: bool) {
     // Late progress cannot change a finalized row, nor its search entry.
     finalize_with_trace(&mut store, &sample_trace().0);
     let before = progress_probe(&path);
-    store.update_message_progress("m-trace", "late", "late").unwrap();
+    store
+        .update_message_progress("m-trace", "late", "late")
+        .unwrap();
     assert_eq!(progress_probe(&path), before);
     let done = store.latest_messages("ses-v5", 10).unwrap().messages;
     assert_eq!(done[0].content, "done");
@@ -1782,7 +1788,9 @@ fn progress_repairs_persisted_content_that_drifted_from_the_stream() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("drift.sqlite3");
     let mut store = progress_store(&path);
-    store.update_message_progress("m-trace", "real ", "").unwrap();
+    store
+        .update_message_progress("m-trace", "real ", "")
+        .unwrap();
     // Simulate an earlier write that never reached the file.
     rusqlite::Connection::open(&path)
         .unwrap()
@@ -1793,7 +1801,9 @@ fn progress_repairs_persisted_content_that_drifted_from_the_stream() {
         .unwrap();
     // The same in-memory progress is written again: the persisted value
     // differs, so it is not skipped.
-    store.update_message_progress("m-trace", "real ", "").unwrap();
+    store
+        .update_message_progress("m-trace", "real ", "")
+        .unwrap();
     let loaded = store.latest_messages("ses-v5", 10).unwrap().messages;
     assert_eq!(loaded[0].content, "real ");
     assert_eq!(progress_hits(&store, "real"), vec!["m-trace"]);
