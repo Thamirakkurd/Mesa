@@ -6,7 +6,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use mesa_core::SqliteStore;
+use mesa_core::{ConversationStore, SqliteStore};
 use mesa_proto::{UiDraftEngine, UiDraftInfo, UiDraftRevision, UiDraftStatus, UiFramework};
 use rusqlite::Connection;
 use tokio::sync::mpsc;
