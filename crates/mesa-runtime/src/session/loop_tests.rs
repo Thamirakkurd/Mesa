@@ -749,9 +749,9 @@ fn health_frames(frames: &[DaemonBody]) -> usize {
 
 /// Whether `message_id`'s terminal `StreamFinished` has been emitted.
 fn stream_done(frames: &[DaemonBody], message_id: &str) -> bool {
-    frames.iter().any(|body| {
-        matches!(body, DaemonBody::StreamFinished(done) if done.message_id == message_id)
-    })
+    frames.iter().any(
+        |body| matches!(body, DaemonBody::StreamFinished(done) if done.message_id == message_id),
+    )
 }
 
 /// A turn that left Mesa finishes while its return to Mesa is held open on a
