@@ -215,7 +215,10 @@ mod tests {
             parse_pilot_decision(r#"{"action":"tap","id":1} {"action":"tap","id":2}"#),
             Err(DecisionError::Malformed)
         );
-        assert_eq!(parse_pilot_decision(""), Err(DecisionError::NotSingleObject));
+        assert_eq!(
+            parse_pilot_decision(""),
+            Err(DecisionError::NotSingleObject)
+        );
     }
 
     #[test]
@@ -271,7 +274,11 @@ mod tests {
             r#"{"action":"tap","id":null}"#,
             r#"{"action":"tap","id":4294967296}"#,
         ] {
-            assert_eq!(parse_pilot_decision(raw), Err(DecisionError::BadField), "{raw}");
+            assert_eq!(
+                parse_pilot_decision(raw),
+                Err(DecisionError::BadField),
+                "{raw}"
+            );
         }
     }
 

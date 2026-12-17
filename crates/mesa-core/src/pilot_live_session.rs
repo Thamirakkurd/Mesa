@@ -586,9 +586,7 @@ impl LiveSession {
             _ => return Verdict::Refused(Refusal::NotInput),
         };
         let on_plan = match (self.plan.get(self.next_step), &action) {
-            (Some(PlannedStep::Tap { label: want }), Action::Tap { label: got, .. }) => {
-                want == got
-            }
+            (Some(PlannedStep::Tap { label: want }), Action::Tap { label: got, .. }) => want == got,
             (Some(PlannedStep::Scroll { direction: want }), Action::Scroll { direction: got }) => {
                 want == got
             }
@@ -904,12 +902,24 @@ mod tests {
             }
         );
         session
-            .record(7, library.request, InputOutcome::Performed, &downloads_screen(2), 20)
+            .record(
+                7,
+                library.request,
+                InputOutcome::Performed,
+                &downloads_screen(2),
+                20,
+            )
             .expect("the pending input is recorded");
 
         let downloads = input(session.decide(2, &tap(4), &downloads_screen(2), 30));
         session
-            .record(7, downloads.request, InputOutcome::Performed, &file_list(3), 40)
+            .record(
+                7,
+                downloads.request,
+                InputOutcome::Performed,
+                &file_list(3),
+                40,
+            )
             .expect("the second input is recorded");
 
         session.complete_task(50);
@@ -924,11 +934,22 @@ mod tests {
         let mut session = running(route(), plan, &first);
         let library = input(session.decide(1, &tap(2), &first, 10));
         session
-            .record(7, library.request, InputOutcome::Performed, &file_list(2), 20)
+            .record(
+                7,
+                library.request,
+                InputOutcome::Performed,
+                &file_list(2),
+                20,
+            )
             .expect("recorded");
         session.complete_task(30);
 
-        session.replace_plan(vec![PlannedStep::Scroll { direction: ScrollDirection::Down }], 40);
+        session.replace_plan(
+            vec![PlannedStep::Scroll {
+                direction: ScrollDirection::Down,
+            }],
+            40,
+        );
         session
             .start_run(2, &file_list(2), 50)
             .expect("the follow-up runs without new consent");
@@ -956,7 +977,10 @@ mod tests {
         // The planner saw observation 1, but the screen is now observation 2.
         let verdict = session.decide(1, &tap(2), &downloads_screen(2), 10);
         assert_eq!(verdict, Verdict::Refused(Refusal::StaleObservation));
-        assert!(!session.is_ended(), "a stale decision does not end the task");
+        assert!(
+            !session.is_ended(),
+            "a stale decision does not end the task"
+        );
     }
 
     #[test]
@@ -973,7 +997,9 @@ mod tests {
             Verdict::Refused(Refusal::NotRunning)
         );
         session.grant_consent(2);
-        session.start_run(1, &first, 3).expect("consent allows the run");
+        session
+            .start_run(1, &first, 3)
+            .expect("consent allows the run");
     }
 
     #[test]
@@ -1029,10 +1055,7 @@ mod tests {
         let verdict = session.decide(1, &tap(3), &first, 10);
         assert_eq!(verdict, Verdict::NeedsApproval);
         assert_eq!(session.stage(), &Stage::Paused);
-        assert_eq!(
-            session.awaiting_approval(),
-            Some(&tap_step("search"))
-        );
+        assert_eq!(session.awaiting_approval(), Some(&tap_step("search")));
         assert_eq!(
             session.approve(tap_step("Home"), 11),
             Err(Refusal::NoApproval),
@@ -1054,7 +1077,14 @@ mod tests {
 
     #[test]
     fn forbidden_controls_are_refused_whatever_the_plan_says() {
-        for label in ["Send", "Delete", "Pay now", "Allow access", "Install", "Password"] {
+        for label in [
+            "Send",
+            "Delete",
+            "Pay now",
+            "Allow access",
+            "Install",
+            "Password",
+        ] {
             let screen = screen(1, APP, vec![control(1, label)]);
             let mut session = running(route(), vec![tap_step(label)], &screen);
             assert_eq!(
@@ -1117,7 +1147,11 @@ mod tests {
             Verdict::Refused(Refusal::AppChanged)
         );
         assert_eq!(session.notice(), Some(Refusal::AppChanged));
-        assert_eq!(session.stage(), &Stage::Reviewing, "the task ended, the session did not");
+        assert_eq!(
+            session.stage(),
+            &Stage::Reviewing,
+            "the task ended, the session did not"
+        );
 
         let mut session = running(route(), vec![tap_step("Library")], &first);
         let rotated = ScreenRead::Complete(Observation {
@@ -1243,8 +1277,14 @@ mod tests {
         let mut steps = Vec::new();
         let mut screens = Vec::new();
         for n in 0..MAX_ACTIONS {
-            steps.push(PlannedStep::Scroll { direction: ScrollDirection::Down });
-            screens.push(screen(u64::from(n) + 1, APP, vec![control(n + 1, &format!("Row {n}"))]));
+            steps.push(PlannedStep::Scroll {
+                direction: ScrollDirection::Down,
+            });
+            screens.push(screen(
+                u64::from(n) + 1,
+                APP,
+                vec![control(n + 1, &format!("Row {n}"))],
+            ));
         }
         let first = screens[0].clone();
         let mut session = running(route(), steps, &first);
@@ -1255,7 +1295,9 @@ mod tests {
             };
             let request = input(session.decide(
                 id,
-                &PilotDecision::Scroll { direction: ScrollDirection::Down },
+                &PilotDecision::Scroll {
+                    direction: ScrollDirection::Down,
+                },
                 current,
                 10,
             ));
@@ -1283,7 +1325,10 @@ mod tests {
 
         let mut session = LiveSession::new(7, APP, route(), 0);
         assert_eq!(session.tick(IDLE_LIMIT_MS), Some(Refusal::IdleTimedOut));
-        assert_eq!(session.stage(), &Stage::Ended(Ending::Refused(Refusal::IdleTimedOut)));
+        assert_eq!(
+            session.stage(),
+            &Stage::Ended(Ending::Refused(Refusal::IdleTimedOut))
+        );
     }
 
     #[test]
@@ -1294,7 +1339,10 @@ mod tests {
             now += 60_000;
             session.touch(now);
         }
-        assert_eq!(session.tick(SESSION_LIMIT_MS), Some(Refusal::SessionTimedOut));
+        assert_eq!(
+            session.tick(SESSION_LIMIT_MS),
+            Some(Refusal::SessionTimedOut)
+        );
         assert!(session.is_ended());
     }
 
