@@ -764,7 +764,11 @@ async fn a_switch_before_share_closes_the_session_with_no_read_of_the_other_app(
     device.switch_to(OTHER_APP);
     h.send(SessionCommand::Share);
     assert_closed_by_the_switch(&h.ended().await);
-    assert_eq!(device.foreign_dumps(), 0, "no hierarchy dump of the other app");
+    assert_eq!(
+        device.foreign_dumps(),
+        0,
+        "no hierarchy dump of the other app"
+    );
     assert_eq!(planner.calls(), 0, "no provider request");
     assert!(device.inputs().is_empty(), "no input");
     assert_no_other_app_text(&planner, &h);
@@ -774,12 +778,22 @@ async fn a_switch_before_share_closes_the_session_with_no_read_of_the_other_app(
 async fn a_switch_during_the_dump_discards_the_read_before_any_provider_request() {
     let device = Device::new(vec![start_screen()]);
     let planner = ScriptedPlanner::new(vec![Scripted::Reply(r#"{"steps":[{"tap":"Library"}]}"#)]);
-    let mut h = start(device.clone(), planner.clone(), local_route(), "", "open Library");
+    let mut h = start(
+        device.clone(),
+        planner.clone(),
+        local_route(),
+        "",
+        "open Library",
+    );
     h.view(PilotSessionPhase::WaitingForApp).await;
     device.switch_after_next_dump(OTHER_APP);
     h.send(SessionCommand::Use);
     assert_closed_by_the_switch(&h.ended().await);
-    assert_eq!(planner.calls(), 0, "the discarded read never reaches the planner");
+    assert_eq!(
+        planner.calls(),
+        0,
+        "the discarded read never reaches the planner"
+    );
     assert!(device.inputs().is_empty(), "no input");
     assert_no_other_app_text(&planner, &h);
 }
@@ -788,7 +802,13 @@ async fn a_switch_during_the_dump_discards_the_read_before_any_provider_request(
 async fn a_switch_after_the_plan_stops_at_run_before_any_input() {
     let device = Device::new(vec![start_screen(), downloads_screen()]);
     let planner = ScriptedPlanner::new(vec![Scripted::Reply(r#"{"steps":[{"tap":"Library"}]}"#)]);
-    let mut h = start(device.clone(), planner.clone(), local_route(), "", "open Library");
+    let mut h = start(
+        device.clone(),
+        planner.clone(),
+        local_route(),
+        "",
+        "open Library",
+    );
     h.view(PilotSessionPhase::WaitingForApp).await;
     h.send(SessionCommand::Use);
     h.view(PilotSessionPhase::Review).await;
@@ -796,7 +816,11 @@ async fn a_switch_after_the_plan_stops_at_run_before_any_input() {
     h.send(SessionCommand::Run);
     assert_closed_by_the_switch(&h.ended().await);
     assert_eq!(planner.calls(), 1, "only the plan made before the switch");
-    assert_eq!(device.foreign_dumps(), 0, "no hierarchy dump of the other app");
+    assert_eq!(
+        device.foreign_dumps(),
+        0,
+        "no hierarchy dump of the other app"
+    );
     assert!(device.inputs().is_empty(), "no input");
     assert_no_other_app_text(&planner, &h);
 }
@@ -805,7 +829,13 @@ async fn a_switch_after_the_plan_stops_at_run_before_any_input() {
 async fn a_switch_before_plan_again_sends_nothing_new_to_the_planner() {
     let device = Device::new(vec![start_screen()]);
     let planner = ScriptedPlanner::new(vec![Scripted::Reply(r#"{"steps":[{"tap":"Library"}]}"#)]);
-    let mut h = start(device.clone(), planner.clone(), local_route(), "", "open Library");
+    let mut h = start(
+        device.clone(),
+        planner.clone(),
+        local_route(),
+        "",
+        "open Library",
+    );
     h.view(PilotSessionPhase::WaitingForApp).await;
     h.send(SessionCommand::Use);
     h.view(PilotSessionPhase::Review).await;
@@ -813,7 +843,11 @@ async fn a_switch_before_plan_again_sends_nothing_new_to_the_planner() {
     h.send(SessionCommand::Replan);
     assert_closed_by_the_switch(&h.ended().await);
     assert_eq!(planner.calls(), 1, "no request after the switch");
-    assert_eq!(device.foreign_dumps(), 0, "no hierarchy dump of the other app");
+    assert_eq!(
+        device.foreign_dumps(),
+        0,
+        "no hierarchy dump of the other app"
+    );
     assert!(device.inputs().is_empty(), "no input");
     assert_no_other_app_text(&planner, &h);
 }
@@ -842,8 +876,15 @@ async fn an_early_done_cannot_finish_reviewed_steps_that_have_not_run() {
         "{}",
         finished.message
     );
-    assert!(device.inputs().is_empty(), "the unfinished steps sent nothing");
-    assert_eq!(planner.calls(), 2, "one plan and one decision, which was refused");
+    assert!(
+        device.inputs().is_empty(),
+        "the unfinished steps sent nothing"
+    );
+    assert_eq!(
+        planner.calls(),
+        2,
+        "one plan and one decision, which was refused"
+    );
     h.send(SessionCommand::Stop);
     assert_eq!(h.ended().await, SessionEnd::Stopped);
 }
@@ -860,12 +901,21 @@ fn the_pill_carries_the_review_facts_as_plain_lines_only() {
         steps: vec!["Tap “Library”\nstep\tTap “Everything”".to_owned()],
         check: "Trip notes\taction\tapprove\tApprove".to_owned(),
     };
-    let payload = pill_payload(&view, &[("share", "Share and continue"), ("decline", "Cancel")]);
+    let payload = pill_payload(
+        &view,
+        &[("share", "Share and continue"), ("decline", "Cancel")],
+    );
     let actions: Vec<&str> = payload
         .lines()
         .filter(|line| line.starts_with("action\t"))
         .collect();
-    assert_eq!(actions, ["action\tshare\tShare and continue", "action\tdecline\tCancel"]);
+    assert_eq!(
+        actions,
+        [
+            "action\tshare\tShare and continue",
+            "action\tdecline\tCancel"
+        ]
+    );
     let steps = payload
         .lines()
         .filter(|line| line.starts_with("step\t"))

@@ -1121,8 +1121,7 @@ async fn read_screen(
     if after != before {
         return Err(Unread::Unreadable);
     }
-    let tree = parse_live_tree(&dump.stdout_text())
-        .map_err(|_| Unread::Unreadable)?;
+    let tree = parse_live_tree(&dump.stdout_text()).map_err(|_| Unread::Unreadable)?;
     Ok(build_session_read(&tree, &before, id))
 }
 
