@@ -6,7 +6,7 @@ use super::pages::effort_label;
 use super::rows::{model_count_label, pick_groups, PickRow};
 use super::Page;
 use crate::model::AppModel;
-use crate::ui::kit::parts::{FieldLabel, Group, Row, RowEnd};
+use crate::ui::kit::parts::{FieldLabel, Group, GroupNote, Row, RowEnd};
 use crate::ui::shell::nav::{Nav, SettingsPage};
 use crate::ui::shell::overlay::Overlay;
 
@@ -21,6 +21,9 @@ pub fn SingleBody(
     let effort = effort_label(&app.read());
     let active_provider = app.read().selection.provider_id.clone();
     let active_label = app.read().selection_label();
+    // Notes sit beside the selected model and do not depend on the effort row,
+    // so the tool and image state shows even when effort controls are hidden.
+    let notes = app.read().selection_notes();
     rsx! {
         div { class: "kit-page",
             if groups.is_empty() {
@@ -54,6 +57,9 @@ pub fn SingleBody(
                         }
                     }
                 }
+            }
+            for note in notes {
+                GroupNote { text: note }
             }
             div { class: "kit-spacer" }
             Group { class: "pick-extra".to_owned(),

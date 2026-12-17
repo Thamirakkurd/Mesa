@@ -2612,3 +2612,73 @@ stays `SCHEMA_VERSION = 20`. Each part can be tested on its own. Sections 20
   and the unverified label; a restart with a stored catalog; a stream on a
   long chat to confirm settled rows stay quiet; and one WebView run of the composer
   and picker flow.
+
+## 23. Mesa 12.1–13 follow-up: keep the user's picker choice, guard the send, label capabilities
+
+### A. Explicit choices survive refresh, restore and reopen (`mesa-ui/src/model/selection.rs`)
+
+- **Only a fresh chat gets the fallback.** `ensure_selection` keeps an explicit API
+  selection, meaning a non-empty provider and model on an API provider or on an open
+  chat. This holds when the model has left the catalog, the key is removed or the
+  provider is disabled. The automatic fallback runs only for an empty selection or an
+  unknown route on a fresh chat. CLI harness selections keep their earlier rule.
+- **Nothing silently moves.** `ProviderUpdated`, `ActiveSession` and `apply_snapshot` all
+  reach the same rule, so a catalog-only model on provider A is not replaced by the
+  first eligible group on provider B on refresh, restore or reopen.
+- **Tests.** `a_dropped_catalog_model_keeps_its_route_on_refresh_and_reopen`,
+  `a_removed_key_keeps_the_route_and_never_moves_to_provider_b`,
+  `a_fresh_chat_still_takes_the_first_eligible_group` and
+  `a_fresh_chat_falls_back_to_the_keyless_local_provider`. Each reproduces provider B
+  listed first. Snapshot restore is covered through the same `ensure_selection` call,
+  not through a snapshot fixture.
+
+### B. The send is guarded (`AppModel::send_block_notice`, `ui/chat/composer.rs` `turn_fields`)
+
+- **One rule for every send.** `send_block_notice` refuses a saved non-chat id
+  (embedding, rerank, moderation, whisper, dall-e), using the same
+  `is_non_chat_model` as the picker, and refuses an API route whose provider has no
+  usable model. A model that only left the catalog is still sent, which keeps
+  unknown-model routing. CLI harness selections are never blocked by this guard.
+- **Every path goes through `turn_fields`.** Submit, queue, steer, Orchestrator start
+  and attachment-only turns all call it. A refused send keeps the draft, the attachment
+  chips and the queued items, sets a composer notice and opens the model picker when a
+  sheet can open.
+- **Automatic fallbacks cannot bypass it.** An unset Orchestrator role resolves to the
+  active chat ref (`sectioned::pipeline::resolve_role`), so a non-chat top selection
+  would reach a role. The guard runs before `StartSectionedTurn`, which closes that path.
+  Table seats come from `pick_groups`, which excludes non-chat ids. The Chair falls back
+  to the chat selection only when there are no seats, and `validate` rejects that case.
+- **Daemon boundary.** The daemon does not enforce this rule for other clients. That is a
+  known gap, and a follow-up should add a check at `SendTurn` if another client appears.
+- **Tests.** `a_saved_embedding_id_is_blocked_until_an_explicit_chat_choice` runs the
+  saved ID, then an explicit chat selection. `a_cli_harness_selection_is_never_blocked_by_the_guard`
+  is the harness control.
+
+### C. Tool and image labels in the picker (`model_picker/single.rs`, `selection.rs`)
+
+- **Shown beside the selected model.** `selection_notes` returns the lines shown under the
+  connected list. They are the send block, the unlisted notice, and
+  `Tools unverified · Images unverified` for an API selection. They do not depend on the
+  effort row, so they still show when effort controls are hidden.
+- **Only verified support is claimed.** `model_capabilities` reads `VERIFIED_CAPABILITIES`,
+  which is empty. Every model is therefore unknown, and no `supported` wording appears
+  until a source is added. The 37 offline ids stay fixtures in `SAMPLE`, and
+  `an_unknown_model_reads_tools_and_images_unverified` checks that none of them is marked
+  verified.
+- **Not done.** CLI harness selections show no capability line, because the brief covers
+  the OpenCode and API picker. The browser smoke test only checks that the picker opens
+  and closes, so it does not check these labels.
+
+### D. Verification status
+
+- **Static only.** Nothing was compiled or run here, per AGENTS.md. `git diff --check` is
+  clean, and no added line is wider than 100 columns. Rust was formatted by hand to rustfmt
+  defaults, including the 60-column chain and call-argument widths, so `cargo fmt --check`
+  is the first formatter evidence.
+- **CI is the first evidence.** `cargo fmt --check`, `clippy -D warnings`, the `mesa-ui`
+  tests (the new cases above) and the browser smoke test have not run.
+- **Phone checks remaining.** On a device: remove a catalog-only model from a provider that
+  is not first and confirm the chat stays on it after a restart; remove a key and confirm the
+  composer notice and the picker line; send with a saved embedding id and confirm the draft
+  and chips survive; and confirm the Tools and Images line on an OpenCode model with effort
+  hidden.

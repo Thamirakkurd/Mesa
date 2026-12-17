@@ -824,7 +824,7 @@ fn submit_message(mut app: Signal<AppModel>, mut overlay: Signal<Overlay>) {
         ComposerMode::Single => {}
     }
     let draft_text = app.read().draft.clone();
-    let Some(fields) = turn_fields(&app, &draft_text, Some(&mut overlay)) else {
+    let Some(fields) = turn_fields(app, &draft_text, Some(&mut overlay)) else {
         return;
     };
     let submitted = fields.attachment_ids.clone();
@@ -849,7 +849,7 @@ fn submit_message(mut app: Signal<AppModel>, mut overlay: Signal<Overlay>) {
 /// Queue the draft behind the active turn so the visible queue is reachable.
 fn queue_message(mut app: Signal<AppModel>) {
     let draft_text = app.read().draft.clone();
-    let Some(fields) = turn_fields(&app, &draft_text, None) else {
+    let Some(fields) = turn_fields(app, &draft_text, None) else {
         return;
     };
     let submitted = fields.attachment_ids.clone();
@@ -916,8 +916,8 @@ fn start_orchestrator_run(mut app: Signal<AppModel>) {
             }
         }
     }
-    let Some(fields) = turn_fields(&app, &draft_text, None) else {
-        write_first_notice(app);
+    let Some(fields) = turn_fields(app, &draft_text, None) else {
+        // `turn_fields` has already said why the run was refused.
         return;
     };
     bridge::send_body(ClientBody::StartSectionedTurn {
@@ -978,7 +978,7 @@ fn start_table_run(mut app: Signal<AppModel>, mut overlay: Signal<Overlay>) {
 
 fn steer_message(mut app: Signal<AppModel>) {
     let draft_text = app.read().draft.clone();
-    let Some(fields) = turn_fields(&app, &draft_text, None) else {
+    let Some(fields) = turn_fields(app, &draft_text, None) else {
         return;
     };
     let submitted = fields.attachment_ids.clone();
@@ -1009,18 +1009,37 @@ struct TurnFields {
 }
 
 fn turn_fields(
-    app: &Signal<AppModel>,
+    mut app: Signal<AppModel>,
     draft_text: &str,
     mut overlay: Option<&mut Signal<Overlay>>,
 ) -> Option<TurnFields> {
     let text = draft_text.trim().to_owned();
-    let state = app.read();
     // Attachment-only turns are valid sends: the staged chips themselves
     // are the message ("look at this screenshot"). Rejecting empty text
     // unconditionally stranded users whose only content was a file.
-    if text.is_empty() && state.attachments.is_empty() {
+    let (nothing_to_send, blocked) = {
+        let state = app.read();
+        let nothing = text.is_empty() && state.attachments.is_empty();
+        (nothing, state.send_block_notice())
+    };
+    if nothing_to_send {
         return None;
     }
+    // A saved non-chat or unavailable API choice never reaches the daemon.
+    // The draft, the chips and any queued items stay as they are, and the
+    // notice says what to change. The picker opens where a sheet can open.
+    if let Some(message) = blocked {
+        app.write().notice = Some(Notice {
+            scope: "composer".to_owned(),
+            ok: false,
+            text: message,
+        });
+        if let Some(overlay) = overlay.as_mut() {
+            overlay.set(Overlay::ModelPicker);
+        }
+        return None;
+    }
+    let state = app.read();
     if state.selection.model_id.is_empty() {
         if let Some(overlay) = overlay.as_mut() {
             overlay.set(Overlay::ModelPicker);

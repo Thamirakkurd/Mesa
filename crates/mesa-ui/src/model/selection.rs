@@ -242,7 +242,9 @@ impl AppModel {
 
     /// Keep a still-valid preference, else pick the first selectable option:
     /// a keyed API provider, the keyless Local GGUF provider, or a ready CLI
-    /// harness (all of which [`Self::model_options`] already lists). When
+    /// harness (all of which [`Self::model_options`] already lists). An explicit
+    /// API choice is kept even when its model left the catalog or its provider
+    /// lost access, because only a fresh chat may be moved to another route. When
     /// nothing is selectable yet (snapshot still loading, `has_api_key` not
     /// yet true) a selection naming a known provider or a harness is left
     /// alone instead of snapping back to the Anthropic default.
@@ -255,14 +257,10 @@ impl AppModel {
         if valid {
             return;
         }
-        // A saved non-chat id on a known provider is kept as the user saved
-        // it. It is not a chat choice and never a fallback, but it is not
-        // silently rerouted either; the user changes it in the picker.
-        let known_provider = self
-            .providers
-            .iter()
-            .any(|provider| provider.config.provider_id == self.selection.provider_id);
-        if known_provider && is_non_chat_model(&self.selection.model_id) {
+        // An explicit API choice is never replaced by the automatic fallback:
+        // a model that left the catalog, or a provider without a key, stays
+        // selected and the picker and the send guard explain it.
+        if self.keeps_explicit_api_selection() {
             return;
         }
         let picked = groups.iter().find_map(|group| {
@@ -295,11 +293,140 @@ impl AppModel {
             model_id,
         };
     }
+
+    /// Whether the current selection is an explicit API choice that the
+    /// automatic fallback must leave alone. A known API provider keeps its
+    /// choice, and so does any API route on an open chat. An empty selection
+    /// gets the initial fallback, and CLI harnesses keep their own rule.
+    fn keeps_explicit_api_selection(&self) -> bool {
+        let provider = self.selection.provider_id.trim();
+        if provider.is_empty()
+            || self.selection.model_id.trim().is_empty()
+            || HarnessId::parse(provider).is_some()
+        {
+            return false;
+        }
+        let known = self
+            .providers
+            .iter()
+            .any(|row| row.config.provider_id == provider);
+        known || self.active_session_id.is_some()
+    }
+
+    /// Whether the selected provider and model are in the current picker list.
+    pub fn selection_listed(&self) -> bool {
+        self.model_options().iter().any(|group| {
+            group.provider_id == self.selection.provider_id
+                && group.models.contains(&self.selection.model_id)
+        })
+    }
+
+    /// The display name of an API provider, or its id when it is not loaded.
+    fn provider_label(&self, provider_id: &str) -> String {
+        self.providers
+            .iter()
+            .find(|row| row.config.provider_id.as_str() == provider_id)
+            .map(|row| row.config.display_name.clone())
+            .unwrap_or_else(|| provider_id.to_owned())
+    }
+
+    /// Why the current API selection must not take a turn, as the notice shown
+    /// to the user. `None` means it may be sent. A CLI harness selection is
+    /// never blocked here, so the harness path is unchanged.
+    pub fn send_block_notice(&self) -> Option<String> {
+        let provider = self.selection.provider_id.trim();
+        let model = self.selection.model_id.trim();
+        if provider.is_empty() || model.is_empty() || HarnessId::parse(provider).is_some() {
+            return None;
+        }
+        if is_non_chat_model(model) {
+            return Some(format!(
+                "{model} is not a chat model, so it cannot take a message. \
+                 Choose a chat model in the model picker."
+            ));
+        }
+        let usable = self
+            .model_options()
+            .iter()
+            .any(|group| group.provider_id == provider);
+        if !usable {
+            return Some(format!(
+                "{} has no usable model. Add its API key or turn it on in Providers & Models, \
+                 or choose another model.",
+                self.provider_label(provider)
+            ));
+        }
+        // A model that only left the catalog is still sent: unknown-model
+        // routing stays intact, and the picker says it is no longer listed.
+        None
+    }
+
+    /// Lines the picker shows for an API selection: why it cannot be sent, that
+    /// it is no longer listed, and the tool and image support state.
+    pub fn selection_notes(&self) -> Vec<String> {
+        let provider = self.selection.provider_id.trim();
+        let model = self.selection.model_id.trim();
+        if provider.is_empty() || model.is_empty() || HarnessId::parse(provider).is_some() {
+            return Vec::new();
+        }
+        let mut notes = Vec::new();
+        match self.send_block_notice() {
+            Some(message) => notes.push(message),
+            None if !self.selection_listed() => notes.push(format!(
+                "{model} is no longer listed by {}. It stays selected until you choose another \
+                 model.",
+                self.provider_label(provider)
+            )),
+            None => {}
+        }
+        let capabilities = model_capabilities(provider, model);
+        notes.push(capability_summary(capabilities));
+        notes
+    }
+}
+
+/// Tool and image support for one model. `None` means no reliable source says
+/// so, and the picker then shows "unverified" rather than implying support.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ModelCapabilities {
+    pub tools: Option<bool>,
+    pub images: Option<bool>,
+}
+
+/// Verified `(provider_id, model_id, capabilities)` rows. It is empty because no
+/// source has verified tool or image support for any model yet.
+const VERIFIED_CAPABILITIES: [(&str, &str, ModelCapabilities); 0] = [];
+
+/// The capabilities recorded for one model, or all unknown.
+pub fn model_capabilities(provider_id: &str, model_id: &str) -> ModelCapabilities {
+    VERIFIED_CAPABILITIES
+        .iter()
+        .find(|(provider, model, _)| *provider == provider_id && *model == model_id)
+        .map(|(_, _, capabilities)| *capabilities)
+        .unwrap_or_default()
+}
+
+/// One capability as the picker words it.
+fn capability_word(name: &str, support: Option<bool>) -> String {
+    match support {
+        Some(true) => format!("{name} supported"),
+        Some(false) => format!("{name} not supported"),
+        None => format!("{name} unverified"),
+    }
+}
+
+/// The picker line, e.g. `Tools unverified · Images unverified`.
+pub fn capability_summary(capabilities: ModelCapabilities) -> String {
+    format!(
+        "{} · {}",
+        capability_word("Tools", capabilities.tools),
+        capability_word("Images", capabilities.images)
+    )
 }
 
 #[cfg(test)]
 mod tests {
-    use mesa_proto::{HarnessInfo, HarnessState, ProviderConfig, ProviderInfo};
+    use mesa_proto::{AppPatch, HarnessInfo, HarnessState, ProviderConfig, ProviderInfo};
 
     use super::*;
 
@@ -337,7 +464,25 @@ mod tests {
     }
 
     #[test]
-    fn falls_back_to_keyless_local_provider() {
+    fn a_fresh_chat_falls_back_to_the_keyless_local_provider() {
+        let mut model = AppModel {
+            providers: vec![
+                provider("anthropic", "claude-x", false),
+                provider(mesa_proto::LOCAL_GGUF_PROVIDER_ID, "local.gguf", false),
+            ],
+            ..AppModel::default()
+        };
+        select(&mut model, "", "");
+        model.ensure_selection();
+        assert_eq!(
+            model.selection.provider_id,
+            mesa_proto::LOCAL_GGUF_PROVIDER_ID
+        );
+        assert_eq!(model.selection.model_id, "local.gguf");
+    }
+
+    #[test]
+    fn a_removed_key_keeps_the_explicit_choice_and_says_so() {
         let mut model = AppModel {
             providers: vec![
                 provider("anthropic", "claude-x", false),
@@ -347,11 +492,10 @@ mod tests {
         };
         select(&mut model, "anthropic", "claude-x");
         model.ensure_selection();
-        assert_eq!(
-            model.selection.provider_id,
-            mesa_proto::LOCAL_GGUF_PROVIDER_ID
-        );
-        assert_eq!(model.selection.model_id, "local.gguf");
+        assert_eq!(model.selection.provider_id, "anthropic");
+        assert_eq!(model.selection.model_id, "claude-x");
+        let notice = model.send_block_notice().unwrap_or_default();
+        assert!(notice.contains("has no usable model"), "{notice}");
     }
 
     #[test]
@@ -567,6 +711,128 @@ mod tests {
         ] {
             assert!(!is_non_chat_model(id), "{id}");
         }
+    }
+
+    /// Provider B is listed first, so it is the first eligible group. A holds
+    /// its default and whatever else `a_models` lists.
+    fn b_first_then_a(a_models: &[&str]) -> AppModel {
+        let mut b = listed("openai", &["gpt-b"], &[]);
+        b.config.default_model = "gpt-b".to_owned();
+        let mut a = listed("anthropic", a_models, &[]);
+        a.config.default_model = "claude-default".to_owned();
+        AppModel {
+            providers: vec![b, a],
+            ..AppModel::default()
+        }
+    }
+
+    fn selected(model: &AppModel) -> (&str, &str) {
+        (
+            model.selection.provider_id.as_str(),
+            model.selection.model_id.as_str(),
+        )
+    }
+
+    #[test]
+    fn a_dropped_catalog_model_keeps_its_route_on_refresh_and_reopen() {
+        let mut model = b_first_then_a(&["claude-default", "claude-catalog-only"]);
+        select(&mut model, "anthropic", "claude-catalog-only");
+        model.ensure_selection();
+
+        // Refresh: A's catalog drops the model and keeps its default.
+        let mut refreshed = listed("anthropic", &["claude-default"], &[]);
+        refreshed.config.default_model = "claude-default".to_owned();
+        model.apply_patch(AppPatch::ProviderUpdated(refreshed));
+        assert_eq!(selected(&model), ("anthropic", "claude-catalog-only"));
+
+        // Reopen: the same choice is validated again on an open chat.
+        model.active_session_id = Some("session-1".to_owned());
+        model.ensure_selection();
+        assert_eq!(selected(&model), ("anthropic", "claude-catalog-only"));
+
+        // Unknown-model routing stays open, and the picker says it is unlisted.
+        assert!(!model.selection_listed());
+        assert!(model.send_block_notice().is_none());
+        let notes = model.selection_notes();
+        assert!(notes.iter().any(|note| note.contains("no longer listed")));
+    }
+
+    #[test]
+    fn a_removed_key_keeps_the_route_and_never_moves_to_provider_b() {
+        let mut model = b_first_then_a(&["claude-default", "claude-catalog-only"]);
+        select(&mut model, "anthropic", "claude-catalog-only");
+        model.ensure_selection();
+
+        let catalog = ["claude-default", "claude-catalog-only"];
+        let mut keyless = listed("anthropic", &catalog, &[]);
+        keyless.config.default_model = "claude-default".to_owned();
+        keyless.has_api_key = false;
+        model.apply_patch(AppPatch::ProviderUpdated(keyless));
+        assert_eq!(selected(&model), ("anthropic", "claude-catalog-only"));
+
+        let notice = model.send_block_notice().unwrap_or_default();
+        assert!(notice.contains("has no usable model"), "{notice}");
+    }
+
+    #[test]
+    fn a_fresh_chat_still_takes_the_first_eligible_group() {
+        let mut model = b_first_then_a(&["claude-default"]);
+        select(&mut model, "", "");
+        model.ensure_selection();
+        assert_eq!(selected(&model), ("openai", "gpt-b"));
+    }
+
+    #[test]
+    fn a_saved_embedding_id_is_blocked_until_an_explicit_chat_choice() {
+        let mut info = listed("opencode", &["deepseek-v4-pro"], &[]);
+        info.config.default_model = "text-embedding-3-small".to_owned();
+        let mut model = AppModel {
+            providers: vec![info],
+            ..AppModel::default()
+        };
+        select(&mut model, "opencode", "text-embedding-3-small");
+        model.ensure_selection();
+        // The saved setting survives, but the send is refused with a notice.
+        assert_eq!(selected(&model), ("opencode", "text-embedding-3-small"));
+        let notice = model.send_block_notice().unwrap_or_default();
+        assert!(notice.contains("not a chat model"), "{notice}");
+
+        // An explicit chat selection afterwards clears the block.
+        select(&mut model, "opencode", "deepseek-v4-pro");
+        model.ensure_selection();
+        assert_eq!(selected(&model), ("opencode", "deepseek-v4-pro"));
+        assert!(model.send_block_notice().is_none());
+    }
+
+    #[test]
+    fn a_cli_harness_selection_is_never_blocked_by_the_guard() {
+        let mut model = AppModel::default();
+        select(&mut model, "cli-claude", "default");
+        assert!(model.send_block_notice().is_none());
+        assert!(model.selection_notes().is_empty());
+    }
+
+    #[test]
+    fn an_unknown_model_reads_tools_and_images_unverified() {
+        assert_eq!(
+            capability_summary(model_capabilities("opencode", "deepseek-v4-pro")),
+            "Tools unverified · Images unverified"
+        );
+        // No offline fixture is marked as verified.
+        assert!(SAMPLE
+            .iter()
+            .all(|id| model_capabilities("opencode", id) == ModelCapabilities::default()));
+
+        let mut model = AppModel {
+            providers: vec![listed("opencode", &["deepseek-v4-pro"], &[])],
+            ..AppModel::default()
+        };
+        select(&mut model, "opencode", "deepseek-v4-pro");
+        let notes = model.selection_notes();
+        assert_eq!(
+            notes.last().map(String::as_str),
+            Some("Tools unverified · Images unverified")
+        );
     }
 
     #[test]
