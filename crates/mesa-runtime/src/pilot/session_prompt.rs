@@ -152,7 +152,10 @@ mod tests {
         assert!(turn.user.contains("\"Library\""));
         for leak in ["bounds", "com.example", "<node", "hierarchy", "history"] {
             assert!(!turn.user.contains(leak), "leaked {leak}");
-            assert!(!turn.system.contains(leak), "leaked {leak} in the instruction");
+            assert!(
+                !turn.system.contains(leak),
+                "leaked {leak} in the instruction"
+            );
         }
     }
 
@@ -194,10 +197,7 @@ mod tests {
             readable: vec![big],
             rects: Vec::new(),
         };
-        assert_eq!(
-            plan_turn("Open", &read),
-            Err(PromptError::ViewTooLarge)
-        );
+        assert_eq!(plan_turn("Open", &read), Err(PromptError::ViewTooLarge));
     }
 
     #[test]

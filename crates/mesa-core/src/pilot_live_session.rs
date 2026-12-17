@@ -1479,10 +1479,7 @@ mod tests {
             .expect("the fresh observation completes the task");
         assert_eq!(session.stage(), &Stage::Reviewing);
         assert_eq!(session.notice(), None);
-        assert_eq!(
-            session.finish_task(1, &first, 12),
-            Err(Refusal::NotRunning)
-        );
+        assert_eq!(session.finish_task(1, &first, 12), Err(Refusal::NotRunning));
     }
 
     #[test]

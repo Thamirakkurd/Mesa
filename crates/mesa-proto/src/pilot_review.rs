@@ -76,7 +76,10 @@ pub fn parse_pilot_review(raw: &str) -> Result<PilotReview, ReviewError> {
         StrictJsonError::Malformed => ReviewError::Malformed,
         StrictJsonError::DuplicateKey => ReviewError::DuplicateKey,
     })?;
-    if !map.keys().all(|key| matches!(key.as_str(), "steps" | "check")) {
+    if !map
+        .keys()
+        .all(|key| matches!(key.as_str(), "steps" | "check"))
+    {
         return Err(ReviewError::UnknownField);
     }
     let Some(steps_value) = map.get("steps") else {
@@ -179,12 +182,18 @@ mod tests {
     #[test]
     fn at_most_eight_steps_are_accepted() {
         let step = r#"{"tap":"Row"}"#;
-        let eight = format!(r#"{{"steps":[{}]}}"#, vec![step; MAX_REVIEW_STEPS].join(","));
+        let eight = format!(
+            r#"{{"steps":[{}]}}"#,
+            [step; MAX_REVIEW_STEPS].join(",")
+        );
         assert_eq!(
             parse_pilot_review(&eight).map(|review| review.steps.len()),
             Ok(MAX_REVIEW_STEPS)
         );
-        let nine = format!(r#"{{"steps":[{}]}}"#, vec![step; MAX_REVIEW_STEPS + 1].join(","));
+        let nine = format!(
+            r#"{{"steps":[{}]}}"#,
+            [step; MAX_REVIEW_STEPS + 1].join(",")
+        );
         assert_eq!(parse_pilot_review(&nine), Err(ReviewError::TooManySteps));
     }
 

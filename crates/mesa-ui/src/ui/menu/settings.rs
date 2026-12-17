@@ -642,13 +642,19 @@ fn PilotLivePanel(app: Signal<AppModel>) -> Element {
 fn PilotSessionPanel(app: Signal<AppModel>) -> Element {
     let options = app.read().session_model_options();
     let view = app.read().pilot_session.clone();
-    let first_selectable = options.iter().position(|option| option.selectable).unwrap_or(0);
+    let first_selectable = options
+        .iter()
+        .position(|option| option.selectable)
+        .unwrap_or(0);
     let mut task = use_signal(String::new);
     let mut choice = use_signal(move || first_selectable);
     // Ask for the current state once, so a reattached WebView shows a live run.
     use_effect(|| bridge::send_body(ClientBody::PilotSessionRefresh));
     let active = !view.run_id.is_empty()
-        && !matches!(view.phase, PilotSessionPhase::Idle | PilotSessionPhase::Ended);
+        && !matches!(
+            view.phase,
+            PilotSessionPhase::Idle | PilotSessionPhase::Ended
+        );
     let chosen = options
         .get(*choice.read())
         .cloned()

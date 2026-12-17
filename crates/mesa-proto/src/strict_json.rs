@@ -114,8 +114,8 @@ mod tests {
 
     #[test]
     fn a_plain_object_reads_in_full() {
-        let map = parse_strict_object(r#" {"a":1,"b":"x","c":[1,{"d":null}]} "#)
-            .expect("one object");
+        let map =
+            parse_strict_object(r#" {"a":1,"b":"x","c":[1,{"d":null}]} "#).expect("one object");
         assert_eq!(map.len(), 3);
     }
 

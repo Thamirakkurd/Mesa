@@ -167,11 +167,7 @@ fn a_visible_phrase_needs_word_boundaries_in_plain_text() {
     assert_eq!(check_visible(&read, "Trip notes"), VisibleCheck::Visible);
     assert_eq!(check_visible(&read, "trip NOTES"), VisibleCheck::Visible);
 
-    let only_longer = build_session_read(
-        &tree(&text("Trip notes2", APP, FULL)),
-        &fingerprint(),
-        6,
-    );
+    let only_longer = build_session_read(&tree(&text("Trip notes2", APP, FULL)), &fingerprint(), 6);
     assert_eq!(
         check_visible(&only_longer, "Trip notes"),
         VisibleCheck::NotVisible
@@ -180,11 +176,7 @@ fn a_visible_phrase_needs_word_boundaries_in_plain_text() {
 
 #[test]
 fn a_phrase_inside_a_longer_visible_label_counts() {
-    let read = build_session_read(
-        &tree(&text("Trip notes (3)", APP, FULL)),
-        &fingerprint(),
-        7,
-    );
+    let read = build_session_read(&tree(&text("Trip notes (3)", APP, FULL)), &fingerprint(), 7);
     assert_eq!(check_visible(&read, "Trip notes"), VisibleCheck::Visible);
 }
 
@@ -213,6 +205,9 @@ fn control_ids_are_per_read_and_index_the_local_rectangles() {
     assert_eq!(first.rects[1], (0, 200, 1080, 300));
     if let (ScreenRead::Complete(a), ScreenRead::Complete(b)) = (&first.screen, &second.screen) {
         assert_ne!(a.id, b.id, "every read gets a new observation id");
-        assert_eq!(a.controls, b.controls, "the same screen gives the same controls");
+        assert_eq!(
+            a.controls, b.controls,
+            "the same screen gives the same controls"
+        );
     }
 }

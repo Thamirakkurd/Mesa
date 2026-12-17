@@ -157,7 +157,10 @@ impl Session {
                 task,
                 provider_id,
                 model_id,
-            } => self.pilot_session_start(&task, &provider_id, &model_id).await,
+            } => {
+                self.pilot_session_start(&task, &provider_id, &model_id)
+                    .await
+            }
             ClientBody::PilotSessionAction { run_id, verb } => {
                 self.pilot_session_press(&run_id, &verb);
             }
@@ -168,7 +171,8 @@ impl Session {
 
     /// Publish the session state for Settings and the pill's last line.
     pub(super) async fn emit_pilot_session(&self) {
-        self.emit(DaemonBody::PilotSession(self.pilot_session.view.clone())).await;
+        self.emit(DaemonBody::PilotSession(self.pilot_session.view.clone()))
+            .await;
     }
 
     /// Show a refusal in Settings. Nothing is read, shared or drawn.
@@ -183,26 +187,32 @@ impl Session {
     /// Check readiness, bind the route, admit the run and start its worker.
     async fn pilot_session_start(&mut self, task: &str, provider_id: &str, model_id: &str) {
         if self.pilot_session.run.is_some() {
-            self.pilot_session_note("A Live session is already running. Stop it first.").await;
+            self.pilot_session_note("A Live session is already running. Stop it first.")
+                .await;
             return;
         }
         let task = task.trim();
         if task.is_empty() {
-            self.pilot_session_note("Type what the phone should do first.").await;
+            self.pilot_session_note("Type what the phone should do first.")
+                .await;
             return;
         }
         if task.chars().count() > MAX_TASK_CHARS {
-            self.pilot_session_note("The task is too long. Shorten it to 1000 characters.").await;
+            self.pilot_session_note("The task is too long. Shorten it to 1000 characters.")
+                .await;
             return;
         }
         let pilot = self.shared.pilot();
         if !pilot.status().state.connected() {
-            self.pilot_session_note("Connect Shizuku first: use Check Shizuku above.").await;
+            self.pilot_session_note("Connect Shizuku first: use Check Shizuku above.")
+                .await;
             return;
         }
         if !self.pilot.overlay {
-            self.pilot_session_note("Turn on Pill On first. The Live session shows its pill there.")
-                .await;
+            self.pilot_session_note(
+                "Turn on Pill On first. The Live session shows its pill there.",
+            )
+            .await;
             return;
         }
         let bound = match self.pilot_session_bind(provider_id, model_id).await {
@@ -318,28 +328,29 @@ impl Session {
                 .ok_or_else(|| "The local model server is not available here.".to_owned())?;
             let planner = GenerationPlanner::local(client, &file, ensure, quota);
             return Ok(BoundRoute {
-                route: PlannerRoute::Local { model: file.clone() },
+                route: PlannerRoute::Local {
+                    model: file.clone(),
+                },
                 label: format!("On this phone · {file}"),
                 disclosure: String::new(),
                 planner: Arc::new(planner),
             });
         }
-        let config = match self.load_provider_config(provider_id).await {
-            Some(config) if config.enabled => config,
-            Some(_) => {
-                return Err(
-                    "That provider is turned off. Turn it on in Providers & Models.".to_owned(),
-                );
-            }
-            None if HarnessId::parse(provider_id).is_some() => {
-                return Err(
+        let config =
+            match self.load_provider_config(provider_id).await {
+                Some(config) if config.enabled => config,
+                Some(_) => {
+                    return Err(
+                        "That provider is turned off. Turn it on in Providers & Models.".to_owned(),
+                    );
+                }
+                None if HarnessId::parse(provider_id).is_some() => return Err(
                     "CLI harnesses (agy, claude, dsh) cannot run a Live session yet. Pick an API \
                      model or the local model."
                         .to_owned(),
-                )
-            }
-            None => return Err("Pick a model from a provider that is set up.".to_owned()),
-        };
+                ),
+                None => return Err("Pick a model from a provider that is set up.".to_owned()),
+            };
         let name = if config.display_name.trim().is_empty() {
             provider_id.to_owned()
         } else {
@@ -360,14 +371,8 @@ impl Session {
         }
         let host = endpoint_host(&base_url);
         let api_key = self.shared.provider_key(provider_id).unwrap_or_default();
-        let planner = GenerationPlanner::remote(
-            client,
-            provider_id,
-            &base_url,
-            &api_key,
-            model,
-            quota,
-        );
+        let planner =
+            GenerationPlanner::remote(client, provider_id, &base_url, &api_key, model, quota);
         Ok(BoundRoute {
             route: PlannerRoute::Remote {
                 provider: provider_id.to_owned(),
@@ -456,12 +461,18 @@ mod tests {
 
     #[test]
     fn the_consent_host_never_shows_a_path_query_or_credentials() {
-        assert_eq!(endpoint_host("https://api.example.com/v1/chat"), "api.example.com");
+        assert_eq!(
+            endpoint_host("https://api.example.com/v1/chat"),
+            "api.example.com"
+        );
         assert_eq!(
             endpoint_host("https://user:secret@api.example.com:8443/v1?key=1"),
             "api.example.com"
         );
-        assert_eq!(endpoint_host("https://[2001:db8::1]:443/v1"), "2001:db8::1");
+        assert_eq!(
+            endpoint_host("https://[2001:db8::1]:443/v1"),
+            "2001:db8::1"
+        );
         assert_eq!(endpoint_host("https://"), "the endpoint");
     }
 
@@ -482,7 +493,10 @@ mod tests {
         ] {
             assert_eq!(session_command(verb), Some(command));
         }
-        assert_eq!(session_command(session_verb("session_share")), Some(SessionCommand::Share));
+        assert_eq!(
+            session_command(session_verb("session_share")),
+            Some(SessionCommand::Share)
+        );
         assert_eq!(session_command("live_point"), None);
         assert_eq!(session_command("tap"), None);
     }
@@ -491,6 +505,9 @@ mod tests {
     fn every_end_has_a_fixed_user_line() {
         assert!(end_message(&SessionEnd::Declined).contains("Nothing was shared"));
         assert!(end_message(&SessionEnd::Stopped).starts_with("Stopped"));
-        assert_eq!(end_message(&SessionEnd::Failed("Failed here.".to_owned())), "Failed here.");
+        assert_eq!(
+            end_message(&SessionEnd::Failed("Failed here.".to_owned())),
+            "Failed here."
+        );
     }
 }

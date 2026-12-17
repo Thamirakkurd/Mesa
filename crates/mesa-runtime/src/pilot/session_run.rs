@@ -31,12 +31,14 @@ use tokio_util::sync::CancellationToken;
 
 use super::input::{input_failed, swipe_command, tap_command};
 use super::live::{
-    dump_command, dump_path, excluded_package, parse_fingerprint, parse_live_tree,
-    LiveFingerprint, LiveHostSink, Rect, FINGERPRINT_COMMAND,
+    dump_command, dump_path, excluded_package, parse_fingerprint, parse_live_tree, LiveFingerprint,
+    LiveHostSink, Rect, FINGERPRINT_COMMAND,
 };
 use super::rish::is_not_sent;
 use super::session_prompt::{plan_turn, step_turn, PlannerTurn};
-use super::session_view::{build_session_read, centre_of, check_visible, SessionRead, VisibleCheck};
+use super::session_view::{
+    build_session_read, centre_of, check_visible, SessionRead, VisibleCheck,
+};
 use super::{PilotCall, PilotService};
 
 /// Pill payload (run id, phase, message, actions and steps).
@@ -251,10 +253,7 @@ impl SessionWorker {
         self.publish();
         post(&self.host, HOST_SESSION_HIDE, &self.run_id);
         self.pilot
-            .run_cleanup(
-                &format!("rm -f {}", dump_path(&self.run_id)),
-                CLEANUP_LIMIT,
-            )
+            .run_cleanup(&format!("rm -f {}", dump_path(&self.run_id)), CLEANUP_LIMIT)
             .await;
         self.gate.stop();
         self.read = None;
@@ -302,7 +301,7 @@ impl SessionWorker {
                     }];
                     self.performed = 0;
                     let now = self.now_ms();
-                    self.gate.replace_plan(self.steps.clone(), now);
+                    self.gate.replace_plan(planned_steps(&self.steps), now);
                     plan_now = false;
                 }
                 Ok(FollowUp::Replan) => {}
@@ -328,12 +327,8 @@ impl SessionWorker {
             match read_fingerprint(&self.pilot, &self.call).await {
                 Some(fingerprint) if !excluded_package(&fingerprint.package) => {
                     let now = self.now_ms();
-                    self.gate = LiveSession::new(
-                        GATE_RUN,
-                        &fingerprint.package,
-                        self.route.clone(),
-                        now,
-                    );
+                    self.gate =
+                        LiveSession::new(GATE_RUN, &fingerprint.package, self.route.clone(), now);
                     self.view.app = fingerprint.package;
                     return Ok(());
                 }
@@ -405,7 +400,7 @@ impl SessionWorker {
         self.steps = review.steps;
         self.check = review.check;
         let now = self.now_ms();
-        self.gate.replace_plan(self.steps.clone(), now);
+        self.gate.replace_plan(planned_steps(&self.steps), now);
         Ok(())
     }
 
@@ -456,7 +451,10 @@ impl SessionWorker {
         }
         self.read = Some(read);
         self.interrupt = self.call.token.child_token();
-        self.show(PilotSessionPhase::Running, "Working through the reviewed steps.");
+        self.show(
+            PilotSessionPhase::Running,
+            "Working through the reviewed steps.",
+        );
         loop {
             match self.step().await {
                 Flow::Continue => {}
@@ -471,7 +469,9 @@ impl SessionWorker {
             return Flow::Task(self.finish().await);
         }
         let Some(seen) = self.read.clone() else {
-            return Flow::Task(TaskEnd::Stopped("Lost the screen. Nothing was sent.".to_owned()));
+            return Flow::Task(TaskEnd::Stopped(
+                "Lost the screen. Nothing was sent.".to_owned(),
+            ));
         };
         let remaining = self.steps[self.performed..].to_vec();
         let turn = match step_turn(&self.task, &remaining, self.check.as_deref(), &seen) {
@@ -567,12 +567,15 @@ impl SessionWorker {
     /// Outline a tap, read again, then send exactly one input and read after it.
     async fn act(&mut self, input: Input) -> Flow {
         let Some(read) = self.read.clone() else {
-            return Flow::Task(TaskEnd::Stopped("Lost the screen. Nothing was sent.".to_owned()));
+            return Flow::Task(TaskEnd::Stopped(
+                "Lost the screen. Nothing was sent.".to_owned(),
+            ));
         };
         let command = match &input.action {
             Action::Tap { control, .. } => {
                 let Some(rect) = rect_of(&read, *control) else {
-                    return self.abort_before_send(&input, "The control is gone. Nothing was sent.");
+                    return self
+                        .abort_before_send(&input, "The control is gone. Nothing was sent.");
                 };
                 post(
                     &self.host,
@@ -593,10 +596,8 @@ impl SessionWorker {
                     Guard::Done(()) => {}
                     Guard::Paused => {
                         self.clear_outline();
-                        return self.abort_before_send(
-                            &input,
-                            "Paused before the tap. Nothing was sent.",
-                        );
+                        return self
+                            .abort_before_send(&input, "Paused before the tap. Nothing was sent.");
                     }
                     Guard::Stopped | Guard::TimedOut(_) => {
                         self.clear_outline();
@@ -655,7 +656,9 @@ impl SessionWorker {
             .unwrap_or_else(SessionRead::unreadable);
         self.last_activity = Instant::now();
         let now = self.now_ms();
-        let recorded = self.gate.record(GATE_RUN, input.request, outcome, &after.screen, now);
+        let recorded = self
+            .gate
+            .record(GATE_RUN, input.request, outcome, &after.screen, now);
         debug_assert!(recorded.is_ok(), "the pending input is recorded once");
         self.read = Some(after);
         match outcome {
@@ -698,15 +701,17 @@ impl SessionWorker {
                     if let Err(refusal) = self.gate.approve(step.clone(), now) {
                         return Flow::Task(TaskEnd::Stopped(refusal_text(refusal)));
                     }
-                    self.steps
-                        .insert(self.performed, planned_to_review(&step));
+                    self.steps.insert(self.performed, planned_to_review(&step));
                     let Some(fresh) = self.read_screen_plain().await else {
                         return Flow::Task(TaskEnd::Stopped(
                             "Could not read this screen. Nothing was sent.".to_owned(),
                         ));
                     };
                     self.read = Some(fresh);
-                    self.show(PilotSessionPhase::Running, "Approved. Asking for the next step.");
+                    self.show(
+                        PilotSessionPhase::Running,
+                        "Approved. Asking for the next step.",
+                    );
                     return Flow::Continue;
                 }
                 Some(SessionCommand::Stop | SessionCommand::PillFailed) | None => {
@@ -777,9 +782,13 @@ impl SessionWorker {
     fn abort_before_send(&mut self, input: &Input, message: &str) -> Flow {
         let now = self.now_ms();
         let after = self.read.clone().unwrap_or_else(SessionRead::unreadable);
-        let _ = self
-            .gate
-            .record(GATE_RUN, input.request, InputOutcome::NotPerformed, &after.screen, now);
+        let _ = self.gate.record(
+            GATE_RUN,
+            input.request,
+            InputOutcome::NotPerformed,
+            &after.screen,
+            now,
+        );
         Flow::Task(TaskEnd::Stopped(message.to_owned()))
     }
 
@@ -1135,6 +1144,21 @@ fn phase_name(phase: PilotSessionPhase) -> &'static str {
 /// The pill payload, line by line: run id, phase, message, then one
 /// `action<TAB>verb<TAB>label` line per button and one `step<TAB>text` line per
 /// reviewed step. The host splits on newlines and tabs only.
+/// The gate's plan for one reviewed plan. Same steps, the gate's own type.
+fn planned_steps(steps: &[ReviewStep]) -> Vec<PlannedStep> {
+    steps
+        .iter()
+        .map(|step| match step {
+            ReviewStep::Tap { label } => PlannedStep::Tap {
+                label: label.clone(),
+            },
+            ReviewStep::Scroll { direction } => PlannedStep::Scroll {
+                direction: *direction,
+            },
+        })
+        .collect()
+}
+
 fn pill_payload(view: &PilotSessionView, actions: &[(&str, &str)]) -> String {
     let mut out = String::new();
     out.push_str(&view.run_id);

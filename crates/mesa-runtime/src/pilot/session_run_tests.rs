@@ -19,7 +19,9 @@ use super::{
     remap_tap, PlannerFuture, SessionCommand, SessionEnd, SessionEvent, SessionPlanner,
     SessionSetup, SessionWorker, HOST_SESSION_SHOW,
 };
-use crate::pilot::live::{admit_live_run, parse_live_tree, LiveFingerprint, LiveHostSink, LivePlan};
+use crate::pilot::live::{
+    admit_live_run, parse_live_tree, LiveFingerprint, LiveHostSink, LivePlan,
+};
 use crate::pilot::rish::{RishFuture, RishOutput, RishRunner, DEFAULT_APP_ID};
 use crate::pilot::session_prompt::PlannerTurn;
 use crate::pilot::session_view::{build_session_read, SessionRead};
@@ -132,7 +134,10 @@ impl Device {
             return fingerprint_text(APP);
         }
         if cmd.contains("uiautomator dump") {
-            return self.screens.get(index).map_or_else(String::new, |s| s.xml.clone());
+            return self
+                .screens
+                .get(index)
+                .map_or_else(String::new, |s| s.xml.clone());
         }
         if cmd.starts_with("input ") {
             state.index = (state.index + 1).min(self.screens.len().saturating_sub(1));
@@ -354,7 +359,9 @@ impl Harness {
     }
 
     fn send(&self, command: SessionCommand) {
-        self.commands.send(command).expect("the worker is listening");
+        self.commands
+            .send(command)
+            .expect("the worker is listening");
     }
 
     fn pill_actions(&self) -> Vec<String> {
@@ -419,10 +426,7 @@ async fn two_taps_then_a_verified_answer_through_the_production_path() {
     h.send(SessionCommand::Stop);
     assert_eq!(h.ended().await, SessionEnd::Stopped);
     assert!(
-        device
-            .commands()
-            .iter()
-            .any(|cmd| cmd.starts_with("rm -f")),
+        device.commands().iter().any(|cmd| cmd.starts_with("rm -f")),
         "the run's dump file is removed"
     );
 }
@@ -505,7 +509,11 @@ async fn an_unknown_control_id_stops_the_step_and_sends_nothing() {
     h.view(PilotSessionPhase::Review).await;
     h.send(SessionCommand::Run);
     let finished = h.view(PilotSessionPhase::Finished).await;
-    assert!(finished.message.contains("Nothing was sent"), "{}", finished.message);
+    assert!(
+        finished.message.contains("Nothing was sent"),
+        "{}",
+        finished.message
+    );
     assert!(device.inputs().is_empty());
     h.send(SessionCommand::Stop);
     h.ended().await;
@@ -529,7 +537,10 @@ async fn an_out_of_plan_step_waits_for_its_own_approval() {
     h.send(SessionCommand::Run);
     let pending = h.view(PilotSessionPhase::NeedsApproval).await;
     assert!(pending.message.contains("Search"), "{}", pending.message);
-    assert!(device.inputs().is_empty(), "nothing is tapped before approval");
+    assert!(
+        device.inputs().is_empty(),
+        "nothing is tapped before approval"
+    );
 
     h.send(SessionCommand::Approve);
     h.view(PilotSessionPhase::Finished).await;
@@ -546,13 +557,22 @@ async fn an_out_of_plan_step_waits_for_its_own_approval() {
 async fn stop_while_the_planner_is_working_cancels_it_and_ends_stopped() {
     let device = Device::new(vec![start_screen()]);
     let planner = ScriptedPlanner::new(vec![Scripted::Hang]);
-    let mut h = start(device.clone(), planner.clone(), local_route(), "", "Open Library");
+    let mut h = start(
+        device.clone(),
+        planner.clone(),
+        local_route(),
+        "",
+        "Open Library",
+    );
     h.view(PilotSessionPhase::WaitingForApp).await;
     h.send(SessionCommand::Use);
     h.view(PilotSessionPhase::Planning).await;
     h.send(SessionCommand::Stop);
     assert_eq!(h.ended().await, SessionEnd::Stopped);
-    assert!(planner.cancelled(), "the planner request is cancelled at once");
+    assert!(
+        planner.cancelled(),
+        "the planner request is cancelled at once"
+    );
     assert!(device.inputs().is_empty());
 }
 
@@ -588,21 +608,37 @@ async fn scroll_down_and_check_again_reuses_the_check_and_needs_a_run() {
         Scripted::Reply(r#"{"steps":[],"check":"Trip notes"}"#),
         Scripted::Reply(r#"{"action":"scroll","direction":"down"}"#),
     ]);
-    let mut h = start(device.clone(), planner.clone(), local_route(), "", "check Trip notes");
+    let mut h = start(
+        device.clone(),
+        planner.clone(),
+        local_route(),
+        "",
+        "check Trip notes",
+    );
     h.view(PilotSessionPhase::WaitingForApp).await;
     h.send(SessionCommand::Use);
     h.view(PilotSessionPhase::Review).await;
     h.send(SessionCommand::Run);
     let first = h.view(PilotSessionPhase::Finished).await;
     assert!(first.message.contains("not visible"), "{}", first.message);
-    assert!(device.inputs().is_empty(), "a check-only plan sends nothing");
+    assert!(
+        device.inputs().is_empty(),
+        "a check-only plan sends nothing"
+    );
 
     h.send(SessionCommand::Again);
     let review = h.view(PilotSessionPhase::Review).await;
     assert_eq!(review.steps, vec!["Scroll down"]);
     assert_eq!(review.check, "Trip notes", "the search text is reused");
-    assert_eq!(planner.calls(), 1, "the follow-up is planned locally, then one step");
-    assert!(device.inputs().is_empty(), "the follow-up waits for its own Run");
+    assert_eq!(
+        planner.calls(),
+        1,
+        "the follow-up is planned locally, then one step"
+    );
+    assert!(
+        device.inputs().is_empty(),
+        "the follow-up waits for its own Run"
+    );
 
     h.send(SessionCommand::Run);
     let second = h.view(PilotSessionPhase::Finished).await;
@@ -648,19 +684,35 @@ fn read_of(body: &str, id: u64) -> SessionRead {
 #[test]
 fn a_tap_keeps_its_target_only_when_label_bounds_and_uniqueness_hold() {
     let seen = read_of(&row("Library", LIBRARY_BOUNDS), 1);
-    assert_eq!(remap_tap(&seen, 0, &read_of(&row("Library", LIBRARY_BOUNDS), 2)), Ok(0));
+    assert_eq!(
+        remap_tap(&seen, 0, &read_of(&row("Library", LIBRARY_BOUNDS), 2)),
+        Ok(0)
+    );
 
     let moved = read_of(&row("Library", DOWNLOADS_BOUNDS), 3);
-    assert!(remap_tap(&seen, 0, &moved).is_err(), "a moved control is not the same");
+    assert!(
+        remap_tap(&seen, 0, &moved).is_err(),
+        "a moved control is not the same"
+    );
 
     let twins = read_of(
-        &format!("{}{}", row("Library", LIBRARY_BOUNDS), row("Library", DOWNLOADS_BOUNDS)),
+        &format!(
+            "{}{}",
+            row("Library", LIBRARY_BOUNDS),
+            row("Library", DOWNLOADS_BOUNDS)
+        ),
         4,
     );
-    assert!(remap_tap(&seen, 0, &twins).is_err(), "two matching controls are ambiguous");
+    assert!(
+        remap_tap(&seen, 0, &twins).is_err(),
+        "two matching controls are ambiguous"
+    );
 
     let unknown = read_of(&row("Library", LIBRARY_BOUNDS), 5);
-    assert!(remap_tap(&seen, 7, &unknown).is_err(), "an id from another read is refused");
+    assert!(
+        remap_tap(&seen, 7, &unknown).is_err(),
+        "an id from another read is refused"
+    );
 }
 
 #[test]
