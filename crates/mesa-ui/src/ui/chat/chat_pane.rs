@@ -214,13 +214,6 @@ impl ChatItem {
         }
     }
 
-    fn created_at_ms(&self) -> u64 {
-        match self {
-            Self::Message { view, .. } => view.msg.created_at_ms,
-            Self::Run(run) => run.created_at_ms,
-            Self::Table(run) => run.created_at_ms,
-        }
-    }
 }
 
 /// Messages of the active session interleaved by time with its
@@ -277,8 +270,7 @@ fn chat_items(state: &AppModel, cache: &mut RowCache) -> Vec<ChatItem> {
         order.sort_by_key(|&(at, rank, _)| (at, rank));
     }
     let previous = std::mem::take(&mut cache.views);
-    let mut views: HashMap<String, Arc<MessageView>> =
-        HashMap::with_capacity(state.messages.len());
+    let mut views: HashMap<String, Arc<MessageView>> = HashMap::with_capacity(state.messages.len());
     let mut items: Vec<ChatItem> = Vec::with_capacity(order.len());
     for (_, rank, index) in order {
         let item = match rank {
@@ -578,7 +570,10 @@ mod tests {
                 .iter()
                 .find(|row| row.message_id == view.msg.id)
                 .cloned();
-            timed.push((view.msg.created_at_ms, (view.msg.id.clone(), false, checkpoint)));
+            timed.push((
+                view.msg.created_at_ms,
+                (view.msg.id.clone(), false, checkpoint),
+            ));
         }
         for run in &model.sectioned_runs {
             if !active.is_empty() && run.session_id == active && run.created_at_ms >= floor {
@@ -587,7 +582,10 @@ mod tests {
         }
         for run in &model.table_runs {
             if !active.is_empty() && run.session_id == active && run.created_at_ms >= floor {
-                timed.push((run.created_at_ms, (format!("table-{}", run.id), false, None)));
+                timed.push((
+                    run.created_at_ms,
+                    (format!("table-{}", run.id), false, None),
+                ));
             }
         }
         // Stable: messages, then runs, then tables at equal times.
@@ -724,7 +722,10 @@ mod tests {
             sectioned_runs: vec![run("r1", "s1", 20), run("r2", "other", 25)],
             ..AppModel::default()
         };
-        let keys: Vec<String> = chat_items(&model).iter().map(ChatItem::key).collect();
+        let keys: Vec<String> = chat_items(&model, &mut RowCache::default())
+            .iter()
+            .map(ChatItem::key)
+            .collect();
         assert_eq!(keys, ["m1", "run-r1", "m2"]);
     }
 
@@ -736,7 +737,7 @@ mod tests {
             sectioned_runs: vec![run("r1", "s1", 20)],
             ..AppModel::default()
         };
-        let items = chat_items(&model);
+        let items = chat_items(&model, &mut RowCache::default());
         assert!(matches!(
             items.first(),
             Some(ChatItem::Message { is_last: false, .. })
@@ -753,7 +754,10 @@ mod tests {
             has_more: true,
             ..AppModel::default()
         };
-        let keys: Vec<String> = chat_items(&model).iter().map(ChatItem::key).collect();
+        let keys: Vec<String> = chat_items(&model, &mut RowCache::default())
+            .iter()
+            .map(ChatItem::key)
+            .collect();
         assert_eq!(keys, ["m5", "run-new"]);
     }
 }

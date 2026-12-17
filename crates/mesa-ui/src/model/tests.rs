@@ -712,7 +712,13 @@ fn apply_page_prepends_only_unloaded_rows_at_every_size() {
         // Loaded: the newer half. The page: everything, so the loaded half
         // overlaps and must not be duplicated or replaced.
         let loaded = (count..2 * count)
-            .map(|i| message_view(chat_row(&format!("m{i}"), i as u64, MessageStatus::Complete)))
+            .map(|i| {
+                message_view(chat_row(
+                    &format!("m{i}"),
+                    i as u64,
+                    MessageStatus::Complete,
+                ))
+            })
             .collect();
         let mut model = AppModel {
             active_session_id: Some("s1".to_owned()),
@@ -728,7 +734,11 @@ fn apply_page_prepends_only_unloaded_rows_at_every_size() {
             has_more: false,
         };
         model.apply_page(page);
-        let ids: Vec<String> = model.messages.iter().map(|view| view.msg.id.clone()).collect();
+        let ids: Vec<String> = model
+            .messages
+            .iter()
+            .map(|view| view.msg.id.clone())
+            .collect();
         let expected: Vec<String> = (0..2 * count).map(|i| format!("m{i}")).collect();
         assert_eq!(ids, expected, "{count} rows");
         assert!(!model.has_more);
@@ -749,9 +759,7 @@ fn a_reply_streams_while_history_changes_and_settles_once() {
     use std::sync::Arc;
 
     use super::{message_view, ActiveStreamState};
-    use mesa_proto::{
-        MessagePage, MessageStatus, StreamDelta, StreamFinished, ToolCallDelta,
-    };
+    use mesa_proto::{MessagePage, MessageStatus, StreamDelta, StreamFinished, ToolCallDelta};
 
     let mut model = AppModel {
         active_session_id: Some("s1".to_owned()),

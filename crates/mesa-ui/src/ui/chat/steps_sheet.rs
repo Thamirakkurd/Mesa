@@ -60,12 +60,8 @@ pub fn StepsSheet(
         };
     };
     // Only the open call is copied out, and only when its detail is shown.
-    let open_call = detail().and_then(|id| {
-        view.tool_calls()
-            .iter()
-            .find(|call| call.id == id)
-            .cloned()
-    });
+    let open_call =
+        detail().and_then(|id| view.tool_calls().iter().find(|call| call.id == id).cloned());
     rsx! {
         Sheet { title: "Summary".to_owned(), on_close,
             if let Some(call) = open_call {

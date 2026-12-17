@@ -734,7 +734,9 @@ mod tests {
     /// `count` calls with missing, duplicate and past-the-end marks, plus a
     /// mark for a call that does not exist.
     fn traced(count: usize, blocks: usize) -> MessageView {
-        let calls = (0..count).map(|i| call(&format!("c{i}"), i % 5 == 0)).collect();
+        let calls = (0..count)
+            .map(|i| call(&format!("c{i}"), i % 5 == 0))
+            .collect();
         let mut marks: Vec<(usize, String)> = Vec::new();
         for i in 0..count {
             if i % 7 == 0 {
