@@ -1074,7 +1074,8 @@ user button action; adding a repo never starts it.
   `.mesa-revs/rev-N/` (revision 0 = initial copy; each recorded change gets
   the next unused number, see §16; no host `git`, which Android lacks) and
   `.mesa-harness.json` enumerating Mesa-owned preview files. A revision is
-  recorded only when user files actually changed. `Apply` computes the diff from revision 0 excluding
+  recorded only when user files actually changed. Reverting restores through a
+  staged install that rolls back on failure (§17). `Apply` computes the diff from revision 0 excluding
   harness files, writes conflict markers when the user's repo moved, and
   collects confirmed `AppliedChange` records (`path`, `pre`, `post`
   `FileState` hashes distinguishing absent paths from empty files without
@@ -1814,8 +1815,9 @@ provider timeouts, UI timers and `mesa-proto` are unchanged.
   walk that is incomplete leaves the pending edit to a later complete walk.
 - **Unchanged rules.** Symlinks are skipped (`DirEntry::metadata` does not
   follow them). `DRAFT_SKIP_DIRS` and `DRAFT_META_FILES` still apply. Paths are
-  slash-normalised and sorted. Revert suppression, `classify_changes` and the
-  action priority are untouched. The settled state becomes the next baseline
+  slash-normalised and sorted. `classify_changes` and the action priority are
+  untouched. (The revert suppression window that was untouched here was later
+  replaced by a file comparison, §17.) The settled state becomes the next baseline
   even when its action is a no-op.
 - **Stale events are rejected on the actor.** Every watcher start calls
   `UiDraftSessionState::begin_watch`, which mints a fresh id (never reused).
@@ -1883,9 +1885,16 @@ provider timeouts, UI timers and `mesa-proto` are unchanged.
   `a_job_identity_is_fresh_for_every_spawn_and_never_reused`. Each stale case
   has a current-job control beside it.
 - **Verification status.** Nothing was compiled, formatted by rustfmt, linted or
-  run locally, because AGENTS.md allows only static checks. The changes are
-  uncommitted and unpushed, so no CI run covers them yet. Device performance is
-  not claimed.
+  run locally, because AGENTS.md allows only static checks. CI on
+  `task-06b-project-isolation` is the only evidence. Run #520 and #521 were
+  cancelled, #522 failed
+  `ui_draft::watcher::tests::add_edit_and_delete_each_settle_into_one_event`
+  (no watch event within 1000 poll intervals), #523 passed after diagnostics
+  alone (the cause of that single failure is not established), #524 failed
+  `cargo fmt --check`, and #525 (`e95b7f2`) passed every job: quick checks,
+  clippy and dependency bans, unit tests, NDK checks, both payloads and the
+  package. Device performance is not claimed. An earlier note here said no CI run
+  covered the change; that was true only before the first push and is stale.
 
 ## 16. Task 10D: draft revision numbering, publication and history
 
@@ -1935,7 +1944,8 @@ provider timeouts, UI timers and `mesa-proto` are unchanged.
   on the next open. The selected revision is not changed by recovery.
 - **Unchanged.** The wire format (`DaemonBody::UiDraftRevisions`,
   `UiDraftRevision`), the schema (`SCHEMA_VERSION = 20`), Draft Apply and its
-  Git transaction, the watcher walk, and the revert suppression window.
+  Git transaction, and the watcher walk. The revert suppression window was left
+  as it was here and is replaced in §17.
 - **Tests.** `ui_draft/workspace.rs`: `revert_then_edit_allocates_above_every_existing_snapshot`,
   `an_unchanged_draft_after_a_revert_records_nothing`,
   `stats_compare_with_the_selected_parent_not_the_previous_number`,
@@ -1956,6 +1966,123 @@ provider timeouts, UI timers and `mesa-proto` are unchanged.
   revision then restores byte for byte. `mesa-core/tests/ui_draft_tests.rs`:
   `revision_rows_survive_reopen_and_are_never_replaced`.
 - **Verification status.** Nothing was compiled, formatted by rustfmt, linted
-  or run locally, because AGENTS.md allows only static checks. The changes are
-  uncommitted and unpushed, so no CI run covers them yet. No device memory or
-  performance is claimed.
+  or run locally, because AGENTS.md allows only static checks. CI is the only
+  evidence. #526 (`08bac5c`) failed `cargo fmt --check` and
+  `revision_rows_survive_reopen_and_are_never_replaced`, #527 (`051f0b4`) failed
+  clippy and the unit tests to compile (`create_project` needs the
+  `ConversationStore` import), and #528 (`3d3d2e8`) passed every job, including
+  the package. No device memory or performance is claimed. An earlier note here
+  said no CI run covered the change; that is stale.
+
+## 17. Task 10D.1: safe Draft revert and the first edit after it
+
+- **Plan, then stage, then move.** `revert_draft_revision` is
+  `ui_draft/workspace/restore.rs`. It inventories the snapshot and the live tree
+  (symlinks, `DRAFT_SKIP_DIRS` and `DRAFT_META_FILES` are in neither, so ignored
+  content is never touched), compares each live file with its snapshot file
+  (length, permissions and bounded 64 KiB reads) and plans only the files that
+  differ: live files to move aside (replaced or absent from the snapshot), snapshot
+  files to install, snapshot directories to ensure. Planning changes nothing.
+- **Unsafe transitions are refused before the first change.** Every component of
+  every destination is checked with `symlink_metadata`. A symlink anywhere on the
+  path, a directory where the snapshot has a file, a file Mesa does not manage in
+  the way, and any special file are errors. A regular file where the snapshot needs
+  a directory is accepted only when the plan moves that file aside first. History
+  is never followed: a snapshot file that became a link or changed length is
+  rejected when it is staged.
+- **Private work directory.** The files to install are copied into
+  `.mesa-revs/.restore-<pid>-<nanos>-<seq>/new/`. That is outside the watched
+  tree (`.mesa-revs` is a skip directory), outside the copy inventory, and not a
+  `rev-<digits>` name, so revision discovery and numbering ignore it. A copy that
+  fails, here or later, removes only that directory. `old/` receives the live files
+  that move aside.
+- **Install with rollback.** Live files that are replaced or removed are renamed
+  into `old/`, never deleted, and each is checked against what the plan saw
+  (length and modification time) once it has moved; a file the user changed
+  meanwhile is put back, not overwritten. Directories are created one component at a
+  time, each existing one rechecked as a real directory. Each snapshot file is
+  renamed into place only if its path is still free. Any failure rolls back newest
+  first: installed files return to `new/`, directories this restore made are removed
+  when empty, and originals return to their paths. Only then is the work directory
+  removed. If rollback itself fails, the work directory is kept and the error names
+  it (`... rollback failed (...); originals are kept in <path>`). A successful
+  restore removes the work directory, which is the first point where the originals
+  are deleted. The draft is never cleared recursively and no directory is removed
+  except one this restore created.
+- **Echo recognition replaces the three-second window.** `revert_ui_draft` records
+  a `RestoreEcho { project_id, watch_id, rev }` only when a watcher is live for the
+  project. `on_draft_watch_event` still rejects stale watchers first. When a marker
+  exists it applies only if the event's project and watcher match it and the
+  selected revision is still `rev`; otherwise it is dropped. The live files are then
+  compared with that snapshot (`draft_matches_revision`, harness files excluded as
+  in revision stats, bounded reads, `spawn_blocking`). Equal means a pure echo: no
+  history, no translator refresh, no Kotlin build; a Dioxus restart still happens
+  as before. Different means a real edit, including one in the same event as the
+  restore: it takes the normal path and `record_draft_revision` numbers it above
+  disk and history with stats against the selected revision. A comparison that
+  fails is reported (`Draft change check failed: ...`) and is treated as an edit,
+  so no change is discarded for lack of a check. `stop_runtime` clears the marker.
+- **Not changed.** Draft Apply and its Git transaction, the wire format, the schema
+  (`SCHEMA_VERSION = 20`), the watcher walk and its baseline, revision publication
+  and numbering (§16), and stale-job and stale-watcher rejection (§15).
+- **Tests.** `ui_draft/workspace/restore_tests.rs`:
+  `a_failed_stage_copy_leaves_every_original_and_published_file_untouched` (a
+  live-only file, two files to restore, the second staged copy fails through the
+  existing `Stage::Copy` fault; live files, ignored output, selected and published
+  snapshots and the real project file are unchanged, then a retry succeeds),
+  `a_late_install_failure_is_rolled_back_and_the_retry_succeeds`,
+  `a_failed_rollback_keeps_the_originals_and_reports_where_they_are`,
+  `a_directory_where_a_file_belongs_blocks_the_restore_before_any_change`,
+  `a_linked_directory_in_the_way_is_never_followed`,
+  `a_linked_file_in_the_way_is_never_followed`,
+  `a_snapshot_file_swapped_for_a_link_is_never_copied`,
+  `a_file_replaced_by_a_directory_in_the_snapshot_is_restored`,
+  `a_failed_directory_swap_puts_the_users_file_back`,
+  `a_file_that_changes_after_planning_is_put_back_not_overwritten`,
+  `a_restore_keeps_ignored_content_and_leaves_matching_files_alone` and
+  `empty_snapshot_directories_are_recreated`. `Stage::Install` and
+  `Stage::Rollback` join `Copy` and `Read`; several can be armed at once.
+  `session/ui_draft_revision_tests.rs` (real `Session`, file-backed SQLite,
+  detached host, no sleeps; revisions 0, 1 and 2, then the real revert to 1):
+  `a_pure_restore_echo_records_nothing_and_refreshes_nothing`,
+  `a_kotlin_edit_in_the_same_event_as_the_restore_is_recorded_once`,
+  `a_kotlin_edit_right_after_the_echo_is_recorded_once`,
+  `a_gradle_edit_right_after_a_restore_is_not_discarded`,
+  `a_dioxus_echo_restarts_the_preview_and_records_nothing`,
+  `a_dioxus_edit_in_the_same_event_as_the_restore_is_recorded_once`,
+  `a_dioxus_edit_right_after_the_echo_is_recorded_once`,
+  `a_restore_echo_never_crosses_to_another_project_or_watcher`,
+  `stopping_the_runtime_drops_a_pending_restore_echo`,
+  `a_failed_comparison_is_reported_and_never_discards_the_event` and
+  `a_failed_revert_changes_nothing_in_the_draft_or_its_history`. Each edit case
+  requires exactly one new revision 3 with stats against 1 (1 file, +1, -0), an
+  intact rev-2, no rev-4, and the same history after a SQLite reopen.
+- **Remaining limits.**
+  - *Crash recovery is manual.* If the process dies mid-restore, a
+    `.restore-*` directory remains with `old/` (originals moved aside) and `new/`
+    (staged files). Nothing finds, reports or replays it on the next start, and
+    the draft may be missing the files in `old/`. The directory is ignored by the
+    watcher, the copier and revision discovery, and is never removed
+    automatically. The same applies after a failed rollback and, as a logged
+    warning only, after a successful restore whose cleanup failed.
+  - *Moves are renames, not a transaction.* A replaced file is absent from its
+    path between the move aside and the install, so the watcher can observe the
+    gap. A file created at a free path between the final check and the rename would
+    be replaced. A displaced file edited without changing length or modification
+    time is not detected. Permissions are compared through `std::fs::Permissions`
+    only. Case-insensitive filesystems and hard links are not specially handled.
+  - *Live edits are not blocked.* A turn that writes during a restore is caught only
+    by the rechecks above, not locked out.
+  - *The echo marker lives in memory.* It is lost on restart, and a watcher started
+    later has no echo to ignore. While it is pending, each watch event compares the
+    whole draft (bounded reads, off the actor), so the cost grows with the draft
+    until a real edit clears it. An event that changes no content is skipped as an
+    echo while the files equal the selected revision.
+  - *Device behaviour is unverified.* Rename and `fsync` semantics on Android
+    storage and in PRoot are not exercised by the Linux tests. Nothing here calls
+    `fsync`.
+- **Verification status.** Nothing was compiled, formatted by rustfmt, linted or run
+  locally, because AGENTS.md allows only static checks; the Rust was formatted by
+  hand. The changes are uncommitted and unpushed, so no CI run covers them yet.
+  The latest observed CI on the branch is #528 (`3d3d2e8`, success), which does not
+  include this work.

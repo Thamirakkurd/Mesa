@@ -18,6 +18,10 @@ use crate::files::safe_join;
 
 use super::{DraftStatusSnapshot, DRAFT_META_FILES, DRAFT_SKIP_DIRS};
 
+mod restore;
+#[cfg(test)]
+mod restore_tests;
+
 /// Hidden directory under `<workspace_root>` holding all UI drafts.
 pub const DRAFTS_DIR_NAME: &str = ".mesa-drafts";
 
@@ -585,22 +589,20 @@ pub fn unrecorded_revisions(
 
 /// Restore the draft's user files to snapshot `rev`, removing user files the
 /// snapshot does not have. Snapshots are only read, never changed.
+///
+/// The restore is planned and staged before any live file moves, replaced and
+/// removed files stay recoverable until it succeeds, and a failed install is rolled
+/// back. See `restore.rs`.
 pub fn revert_draft_revision(draft_dir: &Path, rev: u32) -> io::Result<()> {
+    restore::restore_snapshot(draft_dir, rev)
+}
+
+/// Whether the draft's user files equal snapshot `rev`, leaving out harness files
+/// exactly as revision stats do. Files are compared one bounded chunk at a time.
+pub fn draft_matches_revision(draft_dir: &Path, rev: u32) -> io::Result<bool> {
     let snap = snapshot_dir(draft_dir, rev)?;
-    let target = inventory(&snap)?;
-    let current = inventory(draft_dir)?;
-    for rel in current.files.keys() {
-        if target.files.contains_key(rel) {
-            continue;
-        }
-        let path = safe_join(draft_dir, rel).map_err(io::Error::other)?;
-        match fs::remove_file(path) {
-            Ok(()) => {}
-            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
-            Err(err) => return Err(err),
-        }
-    }
-    copy_inventory(&target, draft_dir)
+    let (changed, _, _) = diff_trees(&snap, draft_dir, &harness_paths(draft_dir))?;
+    Ok(changed == 0)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1129,34 +1131,46 @@ const STATS_CHUNK_BYTES: usize = 64 * 1024;
 /// Steps of the revision path that tests can fail on purpose.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Stage {
+    /// Copying one file into a staging directory.
     Copy,
+    /// One round of reading a file pair for the comparison.
     Read,
+    /// Moving one staged file into the live draft during a restore.
+    Install,
+    /// Putting one file back while a failed restore is rolled back.
+    Rollback,
 }
 
 #[cfg(test)]
 thread_local! {
-    static INJECTED: std::cell::Cell<Option<(Stage, usize)>> =
-        const { std::cell::Cell::new(None) };
+    static INJECTED: std::cell::RefCell<Vec<(Stage, usize)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// Make the call at `stage` after `after` successful ones fail on this thread.
+/// Each stage holds one pending failure, so several stages can be armed at once.
 #[cfg(test)]
 fn inject_failure(stage: Stage, after: usize) {
-    INJECTED.with(|cell| cell.set(Some((stage, after))));
+    INJECTED.with(|list| {
+        let mut list = list.borrow_mut();
+        list.retain(|(armed, _)| *armed != stage);
+        list.push((stage, after));
+    });
 }
 
 #[cfg(test)]
 fn fault_point(stage: Stage) -> io::Result<()> {
-    INJECTED.with(|cell| match cell.get() {
-        Some((armed, 0)) if armed == stage => {
-            cell.set(None);
-            Err(io::Error::other(format!("injected {stage:?} failure")))
+    INJECTED.with(|list| {
+        let mut list = list.borrow_mut();
+        let Some(at) = list.iter().position(|(armed, _)| *armed == stage) else {
+            return Ok(());
+        };
+        if list[at].1 == 0 {
+            list.remove(at);
+            return Err(io::Error::other(format!("injected {stage:?} failure")));
         }
-        Some((armed, remaining)) if armed == stage => {
-            cell.set(Some((armed, remaining - 1)));
-            Ok(())
-        }
-        _ => Ok(()),
+        list[at].1 -= 1;
+        Ok(())
     })
 }
 

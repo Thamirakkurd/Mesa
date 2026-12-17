@@ -23,8 +23,9 @@ use crate::ui_draft::runner::{
 use crate::ui_draft::translator::refresh_translator;
 use crate::ui_draft::watcher::{spawn_watcher, ScanGate, WatcherHandle};
 use crate::ui_draft::workspace::{
-    apply_draft_to_project, discard_draft, draft_root, latest_snapshot_rev, prepare_draft,
-    record_next_revision, revert_draft_revision, unrecorded_revisions, write_draft_status,
+    apply_draft_to_project, discard_draft, draft_matches_revision, draft_root, latest_snapshot_rev,
+    prepare_draft, record_next_revision, revert_draft_revision, unrecorded_revisions,
+    write_draft_status,
 };
 use crate::ui_draft::DraftStatusSnapshot;
 
@@ -39,6 +40,19 @@ const MESA_SELF_ERR: &str =
 pub struct LiveWatch {
     pub id: u64,
     pub project_id: String,
+}
+
+/// What a revert's own file writes look like to the watcher: one echo, which is not
+/// an edit. It applies only to the project, watcher and selected revision it was
+/// made for, and only while the live files still equal that revision.
+#[derive(Debug, Clone)]
+pub(super) struct RestoreEcho {
+    pub project_id: String,
+    /// The live watcher when the revert ran. A watcher started later took its
+    /// baseline after the revert, so it has no echo to report.
+    pub watch_id: u64,
+    /// The revision the draft was restored to.
+    pub rev: u32,
 }
 
 /// Which preview engine a job belongs to. Each kind has its own current job.
@@ -77,9 +91,9 @@ pub(super) struct UiDraftSessionState {
     pub dioxus_task: Option<tokio::task::JoinHandle<()>>,
     pub build_task: Option<tokio::task::JoinHandle<()>>,
     pub revisions: Vec<UiDraftRevision>,
-    /// Watcher events before this wall-clock ms are echoes of a revert's own
-    /// file writes and must not mint a new revision.
-    pub suppress_watch_until_ms: i64,
+    /// The last revert's expected watcher echo. It is checked against the files,
+    /// never against the clock, and cleared when a real edit is seen.
+    pub restore_echo: Option<RestoreEcho>,
     /// Counts draft starts; a queued turn bound to an older value must not
     /// run in a newer draft of the same project.
     pub activation: u64,
@@ -105,6 +119,12 @@ impl UiDraftSessionState {
             project_id: project_id.to_owned(),
         });
         self.watch_seq
+    }
+
+    /// The id of the live watcher of `project_id`, if one is running.
+    pub(super) fn live_watch_id(&self, project_id: &str) -> Option<u64> {
+        let live = self.watch_live.as_ref()?;
+        (live.project_id == project_id).then_some(live.id)
     }
 
     /// Whether an event from watcher `instance` for `project_id` may still act.
@@ -155,6 +175,7 @@ impl UiDraftSessionState {
         // dropped by `job_is_live`.
         self.dioxus_job = None;
         self.real_render_job = None;
+        self.restore_echo = None;
         if let Some(mut h) = self.host.take() {
             h.stop();
         }
@@ -813,8 +834,13 @@ impl Session {
         let Some(draft_dir) = self.ui_draft.draft_dir_for(project_id) else {
             return;
         };
-        // A revert rewrites files itself and already refreshed the preview.
-        let echo = (now_ms() as i64) < self.ui_draft.suppress_watch_until_ms;
+        // A revert rewrites files itself and already refreshed the preview. Whether
+        // this event is only that echo is decided from the files, off the actor.
+        let echo = self.is_restore_echo(project_id, instance, &draft_dir).await;
+        // Nothing else runs on the actor meanwhile, but the check stays explicit.
+        if !self.ui_draft.watch_is_live(project_id, instance) {
+            return;
+        }
         match action {
             DraftAction::TranslateAndBuild | DraftAction::FullRealBuild if echo => {}
             DraftAction::TranslateAndBuild | DraftAction::FullRealBuild => {
@@ -845,6 +871,47 @@ impl Session {
                 }
             }
             DraftAction::Noop => {}
+        }
+    }
+
+    /// Whether a watch event is only the echo of the last revert's own writes.
+    ///
+    /// The marker must belong to this project, this watcher and the revision that
+    /// is selected now, and the live files must still equal that revision. A marker
+    /// that belongs to anything else is dropped. Files that differ are a real edit,
+    /// even when the revert's writes are in the same event, and also end the marker.
+    /// A comparison that cannot be made is reported and counts as an edit, so a
+    /// change is never discarded for lack of a check.
+    async fn is_restore_echo(&mut self, project_id: &str, instance: u64, dir: &Path) -> bool {
+        let Some(echo) = self.ui_draft.restore_echo.clone() else {
+            return false;
+        };
+        let selected = self.ui_draft.active.as_ref().map(|info| info.current_rev);
+        let applies = echo.project_id == project_id
+            && echo.watch_id == instance
+            && selected == Some(echo.rev);
+        if !applies {
+            self.ui_draft.restore_echo = None;
+            return false;
+        }
+        let (dir, rev) = (dir.to_path_buf(), echo.rev);
+        let compared = tokio::task::spawn_blocking(move || draft_matches_revision(&dir, rev))
+            .await
+            .map_err(|err| std::io::Error::other(err.to_string()))
+            .and_then(|result| result);
+        match compared {
+            Ok(equal) => {
+                if !equal {
+                    self.ui_draft.restore_echo = None;
+                }
+                equal
+            }
+            Err(err) => {
+                self.ui_draft.restore_echo = None;
+                let msg = format!("Draft change check failed: {err}");
+                self.emit_notice("ui_draft", false, &msg).await;
+                false
+            }
         }
     }
 
@@ -1155,9 +1222,16 @@ impl Session {
                 .await;
             return;
         }
-        // The watcher will see the files this revert just rewrote; those
-        // echoes must not be recorded as a new revision.
-        self.ui_draft.suppress_watch_until_ms = now_ms() as i64 + 3_000;
+        // The live watcher will report the files this revert just rewrote. That
+        // echo is recognised by comparing files with this revision, not by time.
+        self.ui_draft.restore_echo = None;
+        if let Some(watch_id) = self.ui_draft.live_watch_id(project_id) {
+            self.ui_draft.restore_echo = Some(RestoreEcho {
+                project_id: project_id.to_owned(),
+                watch_id,
+                rev,
+            });
+        }
         self.refresh_translator_off_actor(&draft_dir).await;
         if let Some(info) = self.ui_draft.active.as_mut() {
             if info.project_id == project_id {
