@@ -30,7 +30,7 @@ use sha2::{Digest as _, Sha256};
 use crate::files::safe_join;
 
 use super::{
-    fill, load_harness_manifest, rev_dir, ApplyFailure, ApplyReport, AppliedChange, FileState,
+    fill, load_harness_manifest, rev_dir, AppliedChange, ApplyFailure, ApplyReport, FileState,
     Fnv1a, META_FILES, SKIP_DIRS, STATS_CHUNK_BYTES,
 };
 
@@ -171,11 +171,7 @@ fn content_of_bytes(bytes: &[u8]) -> Content {
 }
 
 /// Digest of a file that must exist (a scan or a planned source).
-fn digest_file(
-    fs_ops: &dyn ApplyFs,
-    path: &Path,
-    fnv: Option<&mut Fnv1a>,
-) -> io::Result<Content> {
+fn digest_file(fs_ops: &dyn ApplyFs, path: &Path, fnv: Option<&mut Fnv1a>) -> io::Result<Content> {
     let mut reader = fs_ops.open(path).map_err(|err| scan_error(path, &err))?;
     digest_stream(&mut *reader, fnv).map_err(|err| scan_error(path, &err))
 }
@@ -198,7 +194,9 @@ fn read_held(fs_ops: &dyn ApplyFs, path: &Path, hint: u64) -> io::Result<Option<
         Err(err) => return Err(scan_error(path, &err)),
     };
     let mut bytes = Vec::with_capacity(usize::try_from(hint).unwrap_or(0));
-    reader.read_to_end(&mut bytes).map_err(|err| scan_error(path, &err))?;
+    reader
+        .read_to_end(&mut bytes)
+        .map_err(|err| scan_error(path, &err))?;
     Ok(Some(Held::wrap(bytes)))
 }
 
@@ -258,9 +256,14 @@ fn scan_dir(
         let file_name = entry.file_name();
         // A name that is not UTF-8, or that holds a backslash, has no unambiguous
         // relative path. Rejecting it keeps two names from ever sharing one key.
-        let name = file_name.to_str().ok_or_else(|| rejected(&path, "file name is not UTF-8"))?;
+        let name = file_name
+            .to_str()
+            .ok_or_else(|| rejected(&path, "file name is not UTF-8"))?;
         if name.contains('\\') {
-            return Err(rejected(&path, "file name contains a backslash, so its path is ambiguous"));
+            return Err(rejected(
+                &path,
+                "file name contains a backslash, so its path is ambiguous",
+            ));
         }
         let rel = if prefix.is_empty() {
             name.to_owned()
@@ -387,7 +390,10 @@ pub(super) fn apply_draft_with(
             if !base.files.contains_key(*rel) {
                 return true;
             }
-            match (manifest.fingerprints.get(*rel), draft.fingerprints.get(*rel)) {
+            match (
+                manifest.fingerprints.get(*rel),
+                draft.fingerprints.get(*rel),
+            ) {
                 (Some(stored), Some(now)) => stored == now,
                 _ => true,
             }
@@ -410,7 +416,11 @@ pub(super) fn apply_draft_with(
         if META_FILES.contains(&rel) || excluded.contains(rel) {
             continue;
         }
-        planner.plan_path(rel, base.files.get(rel).copied(), draft.files.get(rel).copied())?;
+        planner.plan_path(
+            rel,
+            base.files.get(rel).copied(),
+            draft.files.get(rel).copied(),
+        )?;
     }
     let mut report = planner.report;
     let steps = planner.steps;
@@ -680,7 +690,9 @@ fn run_step(
             }
             fs_ops.remove_file(&real_file)?;
             if fs_ops.path_kind(&real_file)? != PathKind::Missing {
-                return Err(Stop::Io(io::Error::other("file still present after removal")));
+                return Err(Stop::Io(io::Error::other(
+                    "file still present after removal",
+                )));
             }
             Ok(Done::Applied(AppliedChange {
                 path: rel.to_owned(),
@@ -849,5 +861,8 @@ fn scan_error(path: &Path, err: &io::Error) -> io::Error {
 }
 
 fn rejected(path: &Path, reason: &str) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, format!("{}: {reason}", path.display()))
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        format!("{}: {reason}", path.display()),
+    )
 }

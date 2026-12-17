@@ -49,7 +49,9 @@ impl Read for FailAfter {
         if self.left == 0 {
             return Err(injected());
         }
-        let cap = buf.len().min(usize::try_from(self.left).unwrap_or(usize::MAX));
+        let cap = buf
+            .len()
+            .min(usize::try_from(self.left).unwrap_or(usize::MAX));
         let read = self.inner.read(&mut buf[..cap])?;
         self.left -= read as u64;
         Ok(read)
@@ -77,7 +79,11 @@ impl ApplyFs for FaultFs {
                 fs::write(target, bytes)?;
             }
         }
-        if self.fail_open.iter().any(|(suffix, at)| path.ends_with(*suffix) && nth == *at) {
+        if self
+            .fail_open
+            .iter()
+            .any(|(suffix, at)| path.ends_with(*suffix) && nth == *at)
+        {
             return Err(injected());
         }
         let file = File::open(path)?;
@@ -604,7 +610,10 @@ fn ignored_project_directories_are_never_read_or_touched() {
     let report = apply_draft_to_project(&fx.draft, &fx.project).unwrap();
     assert!(report.is_clean());
     assert_eq!(report.applied_files, vec!["a.txt".to_owned()]);
-    assert_eq!(fs::read(fx.project.join("build/out.bin")).unwrap(), [0u8, 1]);
+    assert_eq!(
+        fs::read(fx.project.join("build/out.bin")).unwrap(),
+        [0u8, 1]
+    );
 }
 
 #[test]
@@ -624,7 +633,10 @@ fn empty_project_file_is_removed_as_a_file_not_as_absent() {
 
 #[test]
 fn draft_link_replacing_a_tracked_file_is_never_a_project_deletion() {
-    let fx = fixture(&[("a.txt", b"a\n".as_slice()), ("keep.txt", b"k\n".as_slice())]);
+    let fx = fixture(&[
+        ("a.txt", b"a\n".as_slice()),
+        ("keep.txt", b"k\n".as_slice()),
+    ]);
     fs::remove_file(fx.draft.join("a.txt")).unwrap();
     std::os::unix::fs::symlink("keep.txt", fx.draft.join("a.txt")).unwrap();
     let report = apply_draft_to_project(&fx.draft, &fx.project).unwrap();
@@ -703,6 +715,12 @@ fn peak_file_body_bytes_do_not_grow_with_the_number_of_changed_files() {
     let bound = 2 * BODY_CAP + STATS_CHUNK_BYTES;
     let small = peak_for(4);
     let large = peak_for(240);
-    assert!(small > 0 && small <= bound, "small peak {small} exceeds {bound}");
-    assert!(large > 0 && large <= bound, "large peak {large} exceeds {bound}");
+    assert!(
+        small > 0 && small <= bound,
+        "small peak {small} exceeds {bound}"
+    );
+    assert!(
+        large > 0 && large <= bound,
+        "large peak {large} exceeds {bound}"
+    );
 }

@@ -80,6 +80,7 @@ pub enum FileState {
 
 impl FileState {
     /// Build a [`FileState::File`] digest from raw bytes and its POSIX exec bit.
+    #[cfg(test)]
     pub(crate) fn from_bytes(bytes: &[u8], executable: bool) -> Self {
         Self::File {
             sha256: Sha256::digest(bytes).into(),
