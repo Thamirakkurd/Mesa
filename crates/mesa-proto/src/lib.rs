@@ -29,7 +29,10 @@ mod effort;
 mod frames;
 mod pilot_decision;
 mod pilot_live;
+mod pilot_review;
+mod pilot_session;
 mod review;
+mod strict_json;
 
 pub use codec::*;
 pub use conversation::*;
@@ -38,4 +41,6 @@ pub use effort::*;
 pub use frames::*;
 pub use pilot_decision::*;
 pub use pilot_live::*;
+pub use pilot_review::*;
+pub use pilot_session::*;
 pub use review::*;

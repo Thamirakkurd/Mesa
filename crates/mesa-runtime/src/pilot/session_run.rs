@@ -1,0 +1,1193 @@
+//! Pilot Live session worker: one bounded run, off the actor.
+//!
+//! The actor admits the session through `PilotService` and hands the worker one
+//! owned [`PilotCall`]. The worker never touches chat state. It binds the app on
+//! the person's press, asks for consent before a remote planner sees anything,
+//! plans once from one screen read, and then runs each reviewed step: a fresh
+//! read, one planner decision, the gate's verdict, an outline, a second read
+//! that must name the same target, one tap or swipe, and a read after it.
+//!
+//! Every exit goes through [`SessionWorker::run`]: the pill is hidden, the run's
+//! dump file is removed, the gate is stopped, the session memory is cleared and
+//! exactly one [`SessionEvent::Ended`] is sent.
+
+use std::collections::VecDeque;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::time::Duration;
+
+use mesa_core::pilot_live_session::{
+    Action, Input, InputOutcome, LiveSession, PlannedStep, PlannerRoute, Refusal, ScreenRead,
+    Stage, Verdict, IDLE_LIMIT_MS, RUN_LIMIT_MS, SESSION_LIMIT_MS,
+};
+use mesa_proto::{
+    normalize_live_label, parse_pilot_decision, parse_pilot_review, PilotDecision, PilotReview,
+    PilotSessionPhase, PilotSessionView, ReviewStep, ScrollDirection,
+};
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
+use tokio::time::{sleep, sleep_until, Instant};
+use tokio_util::sync::CancellationToken;
+
+use super::input::{input_failed, swipe_command, tap_command};
+use super::live::{
+    dump_command, dump_path, excluded_package, parse_fingerprint, parse_live_tree,
+    LiveFingerprint, LiveHostSink, Rect, FINGERPRINT_COMMAND,
+};
+use super::rish::is_not_sent;
+use super::session_prompt::{plan_turn, step_turn, PlannerTurn};
+use super::session_view::{build_session_read, centre_of, check_visible, SessionRead, VisibleCheck};
+use super::{PilotCall, PilotService};
+
+/// Pill payload (run id, phase, message, actions and steps).
+pub const HOST_SESSION_SHOW: &str = "pilot_session_show";
+/// Hide the pill. Payload: the run id.
+pub const HOST_SESSION_HIDE: &str = "pilot_session_hide";
+/// Draw the outline of one target. Payload: run id, newline, `left top right bottom`.
+pub const HOST_SESSION_OUTLINE: &str = "pilot_session_outline";
+/// Remove the outline. Payload: the run id.
+pub const HOST_SESSION_OUTLINE_CLEAR: &str = "pilot_session_outline_clear";
+
+/// How long an outline stays on screen before its tap, so the target is visible.
+const OUTLINE_HOLD: Duration = Duration::from_millis(700);
+/// Length of one scroll gesture.
+const SWIPE_MS: u32 = 300;
+const READ_LIMIT: Duration = Duration::from_secs(8);
+const DUMP_LIMIT: Duration = Duration::from_secs(9);
+const INPUT_LIMIT: Duration = Duration::from_secs(10);
+const CLEANUP_LIMIT: Duration = Duration::from_secs(5);
+/// The gate's run number for this worker. Every gate call uses it.
+const GATE_RUN: u64 = 1;
+/// The consent question names the app and what leaves the phone.
+fn consent_question(app: &str, disclosure: &str) -> String {
+    format!(
+        "Share with {disclosure}? Mesa sends only your task and the labels and text of \
+         {app} screens read in this session. Nothing is sent if you decline."
+    )
+}
+
+/// Longest status line put on the pill, in characters.
+const MAX_MESSAGE_CHARS: usize = 240;
+const PILL_FAILED: &str = "The pill could not be shown. Check Pill On and the overlay permission.";
+
+/// The future a planner returns. It resolves to the reply text, or to a short
+/// failure text that never contains the reply.
+pub type PlannerFuture<'a> = Pin<Box<dyn Future<Output = Result<String, String>> + Send + 'a>>;
+
+/// One text-only planner. `cancel` ends the request and its provider work at once.
+pub trait SessionPlanner: Send + Sync {
+    fn complete<'a>(
+        &'a self,
+        turn: &'a PlannerTurn,
+        cancel: &'a CancellationToken,
+    ) -> PlannerFuture<'a>;
+}
+
+/// One press or instruction from the actor. Each names this session by
+/// construction: the actor drops presses that carry another run id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionCommand {
+    /// Use this app: bind the foreground app now.
+    Use,
+    /// Consent to share with the planner route.
+    Share,
+    /// Do not share. Nothing is sent.
+    Decline,
+    /// Run the reviewed plan, once.
+    Run,
+    /// Ask the planner for a new plan from a fresh read.
+    Replan,
+    /// Approve the one step the gate is waiting on.
+    Approve,
+    Pause,
+    Resume,
+    /// Scroll down and check again, with the same check text.
+    Again,
+    Stop,
+    /// The pill could not be shown or drawn.
+    PillFailed,
+}
+
+/// How the session ended. Sent once, as the last event.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SessionEnd {
+    /// The person pressed Stop, or the actor or pill went away.
+    Stopped,
+    /// The person did not agree to share. Nothing was sent.
+    Declined,
+    /// The idle or total time limit ended the session.
+    TimedOut,
+    /// A fixed, user-facing reason, such as an unreadable screen.
+    Failed(String),
+}
+
+/// What the worker reports to the actor.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SessionEvent {
+    View(PilotSessionView),
+    Ended(SessionEnd),
+}
+
+/// Everything the worker needs from the actor, moved in once.
+pub struct SessionSetup {
+    pub run_id: String,
+    /// The task text the person typed. Held only while the session runs.
+    pub task: String,
+    pub route: PlannerRoute,
+    /// Short label for the route, shown on the pill and in Settings.
+    pub route_label: String,
+    /// Non-secret route detail for the consent question (model, endpoint host,
+    /// charges). Empty for a route that stays on this phone.
+    pub disclosure: String,
+    pub planner: Arc<dyn SessionPlanner>,
+    pub pilot: Arc<PilotService>,
+    pub call: PilotCall,
+    pub host: LiveHostSink,
+    pub commands: UnboundedReceiver<SessionCommand>,
+    pub events: UnboundedSender<SessionEvent>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Limit {
+    Session,
+    Idle,
+    Run,
+}
+
+/// The outcome of one wait on device or planner work.
+enum Guard<T> {
+    Done(T),
+    Paused,
+    Stopped,
+    TimedOut(Limit),
+}
+
+/// How one task ended. The session continues unless the caller says otherwise.
+enum TaskEnd {
+    Finished(String),
+    Stopped(String),
+    /// Stop or a session limit: the caller ends the session.
+    Ended,
+}
+
+/// What one step of a task does next.
+enum Flow {
+    Continue,
+    Task(TaskEnd),
+}
+
+enum FollowUp {
+    Again,
+    Replan,
+}
+
+/// One bound session. Created once per Use this app press.
+pub struct SessionWorker {
+    run_id: String,
+    task: String,
+    route: PlannerRoute,
+    disclosure: String,
+    planner: Arc<dyn SessionPlanner>,
+    pilot: Arc<PilotService>,
+    call: PilotCall,
+    host: LiveHostSink,
+    commands: UnboundedReceiver<SessionCommand>,
+    events: UnboundedSender<SessionEvent>,
+    queued: VecDeque<SessionCommand>,
+    base: Instant,
+    last_activity: Instant,
+    run_started: Option<Instant>,
+    /// Cancelled by Pause (and by Stop). Replaced on Resume.
+    interrupt: CancellationToken,
+    view: PilotSessionView,
+    gate: LiveSession,
+    read: Option<SessionRead>,
+    read_seq: u64,
+    steps: Vec<ReviewStep>,
+    check: Option<String>,
+    performed: usize,
+}
+
+impl SessionWorker {
+    pub fn new(setup: SessionSetup) -> Self {
+        let now = Instant::now();
+        let interrupt = setup.call.token.child_token();
+        let view = PilotSessionView {
+            run_id: setup.run_id.clone(),
+            route: setup.route_label,
+            ..PilotSessionView::default()
+        };
+        let gate = LiveSession::new(GATE_RUN, "", setup.route.clone(), 0);
+        Self {
+            run_id: setup.run_id,
+            task: setup.task,
+            route: setup.route,
+            disclosure: setup.disclosure,
+            planner: setup.planner,
+            pilot: setup.pilot,
+            call: setup.call,
+            host: setup.host,
+            commands: setup.commands,
+            events: setup.events,
+            queued: VecDeque::new(),
+            base: now,
+            last_activity: now,
+            run_started: None,
+            interrupt,
+            view,
+            gate,
+            read: None,
+            read_seq: 0,
+            steps: Vec::new(),
+            check: None,
+            performed: 0,
+        }
+    }
+
+    /// Run the session to its end, then tear down. Every exit passes here.
+    pub async fn run(mut self) -> SessionEnd {
+        let end = self.drive().await;
+        self.view.phase = PilotSessionPhase::Ended;
+        self.publish();
+        post(&self.host, HOST_SESSION_HIDE, &self.run_id);
+        self.pilot
+            .run_cleanup(
+                &format!("rm -f {}", dump_path(&self.run_id)),
+                CLEANUP_LIMIT,
+            )
+            .await;
+        self.gate.stop();
+        self.read = None;
+        self.steps.clear();
+        self.check = None;
+        self.task.clear();
+        let _ = self.events.send(SessionEvent::Ended(end.clone()));
+        end
+    }
+
+    async fn drive(&mut self) -> SessionEnd {
+        if let Err(end) = self.bind().await {
+            return end;
+        }
+        if let Err(end) = self.consent_step().await {
+            return end;
+        }
+        let mut plan_now = true;
+        loop {
+            if plan_now {
+                if let Err(end) = self.plan_steps().await {
+                    return end;
+                }
+            }
+            plan_now = true;
+            match self.review().await {
+                Ok(true) => {}
+                Ok(false) => continue,
+                Err(end) => return end,
+            }
+            let outcome = self.run_task().await;
+            self.run_started = None;
+            // A task that ended by refusal or timeout leaves the gate in review.
+            let now = self.now_ms();
+            self.gate.complete_task(now);
+            let message = match outcome {
+                TaskEnd::Ended => return self.session_over(),
+                TaskEnd::Finished(message) | TaskEnd::Stopped(message) => message,
+            };
+            self.show(PilotSessionPhase::Finished, &message);
+            match self.follow_up().await {
+                Ok(FollowUp::Again) => {
+                    self.steps = vec![ReviewStep::Scroll {
+                        direction: ScrollDirection::Down,
+                    }];
+                    self.performed = 0;
+                    let now = self.now_ms();
+                    self.gate.replace_plan(self.steps.clone(), now);
+                    plan_now = false;
+                }
+                Ok(FollowUp::Replan) => {}
+                Err(end) => return end,
+            }
+        }
+    }
+
+    /// Wait for Use this app, then bind the foreground app. Nothing is read
+    /// before the press.
+    async fn bind(&mut self) -> Result<(), SessionEnd> {
+        self.show(
+            PilotSessionPhase::WaitingForApp,
+            "Switch to the app, then press Use this app.",
+        );
+        loop {
+            match self.next_command().await {
+                Some(SessionCommand::Use) => {}
+                Some(SessionCommand::PillFailed) => return Err(self.failed(PILL_FAILED)),
+                Some(SessionCommand::Stop) | None => return Err(self.stopped()),
+                Some(_) => continue,
+            }
+            match read_fingerprint(&self.pilot, &self.call).await {
+                Some(fingerprint) if !excluded_package(&fingerprint.package) => {
+                    let now = self.now_ms();
+                    self.gate = LiveSession::new(
+                        GATE_RUN,
+                        &fingerprint.package,
+                        self.route.clone(),
+                        now,
+                    );
+                    self.view.app = fingerprint.package;
+                    return Ok(());
+                }
+                Some(_) => self.show(
+                    PilotSessionPhase::WaitingForApp,
+                    "Mesa, Shizuku or a system screen is in front. Switch to the app, then \
+                     press Use this app.",
+                ),
+                None => self.show(
+                    PilotSessionPhase::WaitingForApp,
+                    "Could not read the app in front. Switch to it, then press Use this app.",
+                ),
+            }
+        }
+    }
+
+    /// For a route that leaves the phone, ask once and send nothing until Share.
+    async fn consent_step(&mut self) -> Result<(), SessionEnd> {
+        if !self.route.leaves_device() {
+            return Ok(());
+        }
+        self.view.consent = consent_question(&self.view.app, &self.disclosure);
+        self.show(
+            PilotSessionPhase::WaitingForConsent,
+            "Confirm before anything is shared.",
+        );
+        loop {
+            match self.next_command().await {
+                Some(SessionCommand::Share) => break,
+                Some(SessionCommand::Decline) => return Err(SessionEnd::Declined),
+                Some(SessionCommand::PillFailed) => return Err(self.failed(PILL_FAILED)),
+                Some(SessionCommand::Stop) | None => return Err(self.stopped()),
+                Some(_) => {}
+            }
+        }
+        self.view.consent.clear();
+        let now = self.now_ms();
+        self.gate.grant_consent(now);
+        Ok(())
+    }
+
+    /// Read the screen once and ask the planner for a reviewed plan.
+    async fn plan_steps(&mut self) -> Result<(), SessionEnd> {
+        self.show(
+            PilotSessionPhase::Planning,
+            "Reading the screen once to plan the steps.",
+        );
+        let Some(read) = self.read_screen_plain().await else {
+            return Err(self.failed_or_stopped("Could not read this screen. Nothing was sent."));
+        };
+        let turn = match plan_turn(&self.task, &read) {
+            Ok(turn) => turn,
+            Err(_) => {
+                return Err(self.failed("The screen is too large to plan from. Nothing was sent."));
+            }
+        };
+        let reply = match self.planner_work(turn, self.call.token.clone()).await {
+            Ok(reply) => reply,
+            Err(message) => return Err(self.failed_or_stopped(&message)),
+        };
+        let review: PilotReview = match parse_pilot_review(&reply) {
+            Ok(review) => review,
+            Err(_) => {
+                return Err(self.failed(
+                    "The planner's plan was not in the reviewed format. Nothing was tapped.",
+                ));
+            }
+        };
+        self.steps = review.steps;
+        self.check = review.check;
+        let now = self.now_ms();
+        self.gate.replace_plan(self.steps.clone(), now);
+        Ok(())
+    }
+
+    /// Show the reviewed plan. Only Run starts it; Plan again asks for a new one.
+    async fn review(&mut self) -> Result<bool, SessionEnd> {
+        self.show(
+            PilotSessionPhase::Review,
+            "Review the steps. Nothing is tapped until you press Run.",
+        );
+        loop {
+            match self.next_command().await {
+                Some(SessionCommand::Run) => return Ok(true),
+                Some(SessionCommand::Replan) => return Ok(false),
+                Some(SessionCommand::PillFailed) => return Err(self.failed(PILL_FAILED)),
+                Some(SessionCommand::Stop) | None => return Err(self.stopped()),
+                Some(_) => {}
+            }
+        }
+    }
+
+    /// After a task: offer Scroll down and check again (when there is a check)
+    /// or a new plan. Both need a fresh review and a Run press.
+    async fn follow_up(&mut self) -> Result<FollowUp, SessionEnd> {
+        loop {
+            match self.next_command().await {
+                Some(SessionCommand::Again) if self.check.is_some() => {
+                    return Ok(FollowUp::Again);
+                }
+                Some(SessionCommand::Replan) => return Ok(FollowUp::Replan),
+                Some(SessionCommand::PillFailed) => return Err(self.failed(PILL_FAILED)),
+                Some(SessionCommand::Stop) | None => return Err(self.stopped()),
+                Some(_) => {}
+            }
+        }
+    }
+
+    /// Run the reviewed steps once. The task ends on its last check, a refusal,
+    /// a limit or a stop.
+    async fn run_task(&mut self) -> TaskEnd {
+        self.performed = 0;
+        self.run_started = Some(Instant::now());
+        let Some(read) = self.read_screen_plain().await else {
+            return TaskEnd::Stopped("Could not read this screen. Nothing was sent.".to_owned());
+        };
+        let now = self.now_ms();
+        if let Err(refusal) = self.gate.start_run(id_of(&read), &read.screen, now) {
+            return TaskEnd::Stopped(refusal_text(refusal));
+        }
+        self.read = Some(read);
+        self.interrupt = self.call.token.child_token();
+        self.show(PilotSessionPhase::Running, "Working through the reviewed steps.");
+        loop {
+            match self.step().await {
+                Flow::Continue => {}
+                Flow::Task(end) => return end,
+            }
+        }
+    }
+
+    /// One planner decision, its verdict and, when allowed, one input.
+    async fn step(&mut self) -> Flow {
+        if self.performed >= self.steps.len() {
+            return Flow::Task(self.finish().await);
+        }
+        let Some(seen) = self.read.clone() else {
+            return Flow::Task(TaskEnd::Stopped("Lost the screen. Nothing was sent.".to_owned()));
+        };
+        let remaining = self.steps[self.performed..].to_vec();
+        let turn = match step_turn(&self.task, &remaining, self.check.as_deref(), &seen) {
+            Ok(turn) => turn,
+            Err(_) => {
+                return Flow::Task(TaskEnd::Stopped(
+                    "The screen is too large to continue from. Nothing was sent.".to_owned(),
+                ));
+            }
+        };
+        let until = self.deadline();
+        let work = self.planner_work(turn, self.interrupt.clone());
+        let reply = match guarded(
+            work,
+            &mut self.commands,
+            &mut self.queued,
+            &self.call.token,
+            &self.interrupt,
+            until,
+        )
+        .await
+        {
+            Guard::Done(Ok(reply)) => reply,
+            Guard::Done(Err(message)) => return Flow::Task(TaskEnd::Stopped(message)),
+            Guard::Paused => return self.paused_flow().await,
+            Guard::Stopped => return Flow::Task(TaskEnd::Ended),
+            Guard::TimedOut(limit) => return Flow::Task(self.timed_out(limit)),
+        };
+        let decision = match parse_pilot_decision(&reply) {
+            Ok(decision) => decision,
+            Err(_) => {
+                return Flow::Task(TaskEnd::Stopped(
+                    "The planner's reply was not one allowed step. Nothing was sent.".to_owned(),
+                ));
+            }
+        };
+        match decision {
+            PilotDecision::Ask { .. } => {
+                return Flow::Task(TaskEnd::Stopped(
+                    "The planner asked a question. A live session does not answer questions, \
+                     so nothing was sent."
+                        .to_owned(),
+                ));
+            }
+            PilotDecision::Done { .. } | PilotDecision::Answer { .. } => {
+                return Flow::Task(self.finish().await);
+            }
+            PilotDecision::Tap { .. } | PilotDecision::Scroll { .. } => {}
+        }
+
+        // A fresh read decides this step. The planner's ids belong to `seen`.
+        let until = self.deadline();
+        let id = self.next_read_id();
+        let fresh = match guarded(
+            read_screen(&self.pilot, &self.call, &self.run_id, id),
+            &mut self.commands,
+            &mut self.queued,
+            &self.call.token,
+            &self.interrupt,
+            until,
+        )
+        .await
+        {
+            Guard::Done(Some(read)) => read,
+            Guard::Done(None) => {
+                return Flow::Task(TaskEnd::Stopped(
+                    "Could not read this screen. Nothing was sent.".to_owned(),
+                ));
+            }
+            Guard::Paused => return self.paused_flow().await,
+            Guard::Stopped => return Flow::Task(TaskEnd::Ended),
+            Guard::TimedOut(limit) => return Flow::Task(self.timed_out(limit)),
+        };
+        let decision = match decision {
+            PilotDecision::Tap { id } => match remap_tap(&seen, id, &fresh) {
+                Ok(id) => PilotDecision::Tap { id },
+                Err(message) => return Flow::Task(TaskEnd::Stopped(message)),
+            },
+            other => other,
+        };
+        let now = self.now_ms();
+        let verdict = self
+            .gate
+            .decide(id_of(&fresh), &decision, &fresh.screen, now);
+        self.read = Some(fresh);
+        match verdict {
+            Verdict::Input(input) => self.act(input).await,
+            Verdict::NeedsApproval => self.approval().await,
+            Verdict::Refused(refusal) => Flow::Task(TaskEnd::Stopped(refusal_text(refusal))),
+        }
+    }
+
+    /// Outline a tap, read again, then send exactly one input and read after it.
+    async fn act(&mut self, input: Input) -> Flow {
+        let Some(read) = self.read.clone() else {
+            return Flow::Task(TaskEnd::Stopped("Lost the screen. Nothing was sent.".to_owned()));
+        };
+        let command = match &input.action {
+            Action::Tap { control, .. } => {
+                let Some(rect) = rect_of(&read, *control) else {
+                    return self.abort_before_send(&input, "The control is gone. Nothing was sent.");
+                };
+                post(
+                    &self.host,
+                    HOST_SESSION_OUTLINE,
+                    &outline_payload(&self.run_id, rect),
+                );
+                let until = self.deadline();
+                match guarded(
+                    sleep(OUTLINE_HOLD),
+                    &mut self.commands,
+                    &mut self.queued,
+                    &self.call.token,
+                    &self.interrupt,
+                    until,
+                )
+                .await
+                {
+                    Guard::Done(()) => {}
+                    Guard::Paused => {
+                        self.clear_outline();
+                        return self.abort_before_send(
+                            &input,
+                            "Paused before the tap. Nothing was sent.",
+                        );
+                    }
+                    Guard::Stopped | Guard::TimedOut(_) => {
+                        self.clear_outline();
+                        return self.abort_before_send(&input, "Stopped before the tap.");
+                    }
+                }
+                // The same target must still be there, unique and in place.
+                let id = self.next_read_id();
+                let recheck = read_screen(&self.pilot, &self.call, &self.run_id, id).await;
+                self.clear_outline();
+                let Some(recheck) = recheck else {
+                    return self.abort_before_send(
+                        &input,
+                        "Could not read the screen before the tap. Nothing was sent.",
+                    );
+                };
+                if !same_display(&read, &recheck) {
+                    return self.abort_before_send(
+                        &input,
+                        "The app or screen size changed before the tap. Nothing was sent.",
+                    );
+                }
+                if remap_tap(&read, *control, &recheck).is_err() {
+                    return self.abort_before_send(
+                        &input,
+                        "The target moved or changed before the tap. Nothing was sent.",
+                    );
+                }
+                let (x, y) = centre_of(rect);
+                tap_command(x, y, None)
+            }
+            Action::Scroll { direction } => match scroll_command(&read, *direction) {
+                Some(command) => command,
+                None => {
+                    return self
+                        .abort_before_send(&input, "Could not size the screen. Nothing was sent.");
+                }
+            },
+        };
+
+        // A sent input always gets its result: Pause does not cancel it. Only Stop,
+        // through the call's token, can end the command early.
+        let outcome = match self
+            .pilot
+            .run_with_timeout(&self.call, &command, INPUT_LIMIT)
+            .await
+        {
+            Ok(output) if input_failed(&output) => InputOutcome::NotPerformed,
+            Ok(_) => InputOutcome::Performed,
+            Err(err) if is_not_sent(&err) => InputOutcome::NotPerformed,
+            Err(_) => InputOutcome::Uncertain,
+        };
+        let id = self.next_read_id();
+        let after = read_screen(&self.pilot, &self.call, &self.run_id, id)
+            .await
+            .unwrap_or_else(SessionRead::unreadable);
+        self.last_activity = Instant::now();
+        let now = self.now_ms();
+        let recorded = self.gate.record(GATE_RUN, input.request, outcome, &after.screen, now);
+        debug_assert!(recorded.is_ok(), "the pending input is recorded once");
+        self.read = Some(after);
+        match outcome {
+            InputOutcome::Performed => {
+                self.performed += 1;
+                if self.gate.stage() == &Stage::Running {
+                    Flow::Continue
+                } else {
+                    let message = self
+                        .gate
+                        .notice()
+                        .map_or_else(|| "The task stopped.".to_owned(), refusal_text);
+                    Flow::Task(TaskEnd::Stopped(message))
+                }
+            }
+            InputOutcome::NotPerformed => Flow::Task(TaskEnd::Stopped(
+                "The input did not reach the screen. Nothing is retried.".to_owned(),
+            )),
+            InputOutcome::Uncertain => Flow::Task(TaskEnd::Stopped(
+                "The last input may or may not have happened. Nothing is retried.".to_owned(),
+            )),
+        }
+    }
+
+    /// The planner proposed a step outside the reviewed plan. The person
+    /// approves that one step, and then the planner answers again from a fresh read.
+    async fn approval(&mut self) -> Flow {
+        let Some(step) = self.gate.awaiting_approval().cloned() else {
+            return Flow::Task(TaskEnd::Stopped("Nothing to approve.".to_owned()));
+        };
+        let message = format!(
+            "Approve {}? It is not in the reviewed plan.",
+            describe_planned(&step)
+        );
+        self.show(PilotSessionPhase::NeedsApproval, &message);
+        loop {
+            match self.next_command().await {
+                Some(SessionCommand::Approve) => {
+                    let now = self.now_ms();
+                    if let Err(refusal) = self.gate.approve(step.clone(), now) {
+                        return Flow::Task(TaskEnd::Stopped(refusal_text(refusal)));
+                    }
+                    self.steps
+                        .insert(self.performed, planned_to_review(&step));
+                    let Some(fresh) = self.read_screen_plain().await else {
+                        return Flow::Task(TaskEnd::Stopped(
+                            "Could not read this screen. Nothing was sent.".to_owned(),
+                        ));
+                    };
+                    self.read = Some(fresh);
+                    self.show(PilotSessionPhase::Running, "Approved. Asking for the next step.");
+                    return Flow::Continue;
+                }
+                Some(SessionCommand::Stop | SessionCommand::PillFailed) | None => {
+                    return Flow::Task(TaskEnd::Ended);
+                }
+                Some(_) => {}
+            }
+        }
+    }
+
+    /// Paused by the person: nothing is sent until Resume, which needs a fresh
+    /// read of the same app and display.
+    async fn paused_flow(&mut self) -> Flow {
+        self.gate.pause();
+        self.show(
+            PilotSessionPhase::Paused,
+            "Paused. Nothing is sent until you press Resume.",
+        );
+        loop {
+            match self.next_command().await {
+                Some(SessionCommand::Resume) => {
+                    let Some(fresh) = self.read_screen_plain().await else {
+                        return Flow::Task(TaskEnd::Stopped(
+                            "Could not read this screen. Nothing was sent.".to_owned(),
+                        ));
+                    };
+                    let now = self.now_ms();
+                    if let Err(refusal) = self.gate.resume(id_of(&fresh), &fresh.screen, now) {
+                        return Flow::Task(TaskEnd::Stopped(refusal_text(refusal)));
+                    }
+                    self.read = Some(fresh);
+                    self.interrupt = self.call.token.child_token();
+                    self.show(PilotSessionPhase::Running, "Resumed.");
+                    return Flow::Continue;
+                }
+                Some(SessionCommand::Stop | SessionCommand::PillFailed) | None => {
+                    return Flow::Task(TaskEnd::Ended);
+                }
+                Some(_) => {}
+            }
+        }
+    }
+
+    /// Check the check text on a fresh read and complete the task. A check-only
+    /// plan finishes the same way.
+    async fn finish(&mut self) -> TaskEnd {
+        let Some(read) = self.read_screen_plain().await else {
+            return TaskEnd::Stopped("Could not read this screen.".to_owned());
+        };
+        let message = match self.check.clone() {
+            None => "Done. The reviewed steps finished.".to_owned(),
+            Some(text) => match check_visible(&read, &text) {
+                VisibleCheck::Visible => format!("“{text}” is visible on this screen."),
+                VisibleCheck::NotVisible => format!("“{text}” is not visible here."),
+                VisibleCheck::Unreadable => "Could not read this screen.".to_owned(),
+            },
+        };
+        let now = self.now_ms();
+        if let Err(refusal) = self.gate.finish_task(id_of(&read), &read.screen, now) {
+            return TaskEnd::Stopped(refusal_text(refusal));
+        }
+        self.read = Some(read);
+        TaskEnd::Finished(message)
+    }
+
+    /// Record a refusal for the input the gate just cleared, so nothing stays
+    /// pending, and stop the task. Nothing is sent.
+    fn abort_before_send(&mut self, input: &Input, message: &str) -> Flow {
+        let now = self.now_ms();
+        let after = self.read.clone().unwrap_or_else(SessionRead::unreadable);
+        let _ = self
+            .gate
+            .record(GATE_RUN, input.request, InputOutcome::NotPerformed, &after.screen, now);
+        Flow::Task(TaskEnd::Stopped(message.to_owned()))
+    }
+
+    fn timed_out(&self, limit: Limit) -> TaskEnd {
+        match limit {
+            Limit::Run => TaskEnd::Stopped(
+                "This task passed 2 minutes and stopped. Nothing else was sent.".to_owned(),
+            ),
+            Limit::Session | Limit::Idle => TaskEnd::Ended,
+        }
+    }
+
+    fn clear_outline(&self) {
+        post(&self.host, HOST_SESSION_OUTLINE_CLEAR, &self.run_id);
+    }
+
+    /// The planner call, as an owned future: it borrows nothing from `self`.
+    fn planner_work(
+        &self,
+        turn: PlannerTurn,
+        cancel: CancellationToken,
+    ) -> impl Future<Output = Result<String, String>> + Send + 'static {
+        let planner = Arc::clone(&self.planner);
+        async move { planner.complete(&turn, &cancel).await }
+    }
+
+    /// Read the screen now, unguarded. Used where Pause cannot apply.
+    async fn read_screen_plain(&mut self) -> Option<SessionRead> {
+        let id = self.next_read_id();
+        read_screen(&self.pilot, &self.call, &self.run_id, id).await
+    }
+
+    fn next_read_id(&mut self) -> u64 {
+        self.read_seq = self.read_seq.wrapping_add(1);
+        self.read_seq
+    }
+
+    /// Wait for the next command. Queued commands from an earlier wait come
+    /// first. `None` means the wait ended: Stop, the actor's channel, or a limit.
+    async fn next_command(&mut self) -> Option<SessionCommand> {
+        if let Some(command) = self.queued.pop_front() {
+            return Some(command);
+        }
+        let session = self.base + Duration::from_millis(SESSION_LIMIT_MS);
+        let idle = self.last_activity + Duration::from_millis(IDLE_LIMIT_MS);
+        let until = session.min(idle);
+        let received = tokio::select! {
+            biased;
+            () = self.call.token.cancelled() => None,
+            () = sleep_until(until) => None,
+            command = self.commands.recv() => command,
+        };
+        if received.is_some() {
+            self.last_activity = Instant::now();
+        }
+        received
+    }
+
+    /// The earliest limit that applies to the current wait, and when it falls.
+    fn deadline(&self) -> (Limit, Instant) {
+        let session = self.base + Duration::from_millis(SESSION_LIMIT_MS);
+        let idle = self.last_activity + Duration::from_millis(IDLE_LIMIT_MS);
+        let mut best = if idle < session {
+            (Limit::Idle, idle)
+        } else {
+            (Limit::Session, session)
+        };
+        if let Some(started) = self.run_started {
+            let run = started + Duration::from_millis(RUN_LIMIT_MS);
+            if run < best.1 {
+                best = (Limit::Run, run);
+            }
+        }
+        best
+    }
+
+    /// Which session limit has passed, or `Stopped` for a plain stop.
+    fn session_over(&self) -> SessionEnd {
+        let now = Instant::now();
+        let session = self.base + Duration::from_millis(SESSION_LIMIT_MS);
+        let idle = self.last_activity + Duration::from_millis(IDLE_LIMIT_MS);
+        if now >= session || now >= idle {
+            SessionEnd::TimedOut
+        } else {
+            SessionEnd::Stopped
+        }
+    }
+
+    /// Stop: cancel every pending call and planner request, then say how it ended.
+    fn stopped(&self) -> SessionEnd {
+        self.call.token.cancel();
+        self.interrupt.cancel();
+        self.session_over()
+    }
+
+    fn failed(&self, message: &str) -> SessionEnd {
+        self.call.token.cancel();
+        self.interrupt.cancel();
+        SessionEnd::Failed(message.to_owned())
+    }
+
+    /// A failure that a Stop caused reads as Stop; any other failure keeps its text.
+    fn failed_or_stopped(&self, message: &str) -> SessionEnd {
+        if self.call.token.is_cancelled() {
+            self.stopped()
+        } else {
+            self.failed(message)
+        }
+    }
+
+    fn now_ms(&self) -> u64 {
+        u64::try_from(self.base.elapsed().as_millis()).unwrap_or(u64::MAX)
+    }
+
+    /// Set the pill and the Settings view to one phase, and show the pill.
+    fn show(&mut self, phase: PilotSessionPhase, message: &str) {
+        self.view.phase = phase;
+        self.view.message = clean_line(message);
+        self.view.steps = self.steps.iter().map(describe_step).collect();
+        self.view.check = self.check.clone().unwrap_or_default();
+        let actions = actions_for(phase, self.check.is_some());
+        let payload = pill_payload(&self.view, &actions);
+        post(&self.host, HOST_SESSION_SHOW, &payload);
+        self.publish();
+    }
+
+    fn publish(&self) {
+        let _ = self.events.send(SessionEvent::View(self.view.clone()));
+    }
+}
+
+/// Run one device or planner future, unless a Pause, Stop or limit arrives first.
+/// Pause and Stop cancel the interrupt (and Stop the call), so the future's work
+/// stops at once. Other presses wait in `queued`.
+async fn guarded<T>(
+    work: impl Future<Output = T>,
+    commands: &mut UnboundedReceiver<SessionCommand>,
+    queued: &mut VecDeque<SessionCommand>,
+    stop: &CancellationToken,
+    interrupt: &CancellationToken,
+    (limit, until): (Limit, Instant),
+) -> Guard<T> {
+    tokio::pin!(work);
+    loop {
+        let received = tokio::select! {
+            biased;
+            () = stop.cancelled() => {
+                interrupt.cancel();
+                return Guard::Stopped;
+            }
+            value = &mut work => return Guard::Done(value),
+            () = sleep_until(until) => {
+                interrupt.cancel();
+                return Guard::TimedOut(limit);
+            }
+            received = commands.recv() => received,
+        };
+        match received {
+            None | Some(SessionCommand::Stop) => {
+                stop.cancel();
+                interrupt.cancel();
+                return Guard::Stopped;
+            }
+            Some(SessionCommand::Pause) => {
+                interrupt.cancel();
+                return Guard::Paused;
+            }
+            Some(other) => queued.push_back(other),
+        }
+    }
+}
+
+/// Read the foreground app, the screen and the display in one bounded pass. A
+/// display that changes during the read yields no read at all.
+async fn read_screen(
+    pilot: &PilotService,
+    call: &PilotCall,
+    run_id: &str,
+    id: u64,
+) -> Option<SessionRead> {
+    let before = read_fingerprint(pilot, call).await?;
+    let dump = pilot
+        .run_with_timeout(call, &dump_command(run_id), DUMP_LIMIT)
+        .await
+        .ok()?;
+    let after = read_fingerprint(pilot, call).await?;
+    if after != before {
+        return None;
+    }
+    let tree = parse_live_tree(&dump.stdout_text()).ok()?;
+    Some(build_session_read(&tree, &before, id))
+}
+
+async fn read_fingerprint(pilot: &PilotService, call: &PilotCall) -> Option<LiveFingerprint> {
+    let output = pilot
+        .run_with_timeout(call, FINGERPRINT_COMMAND, READ_LIMIT)
+        .await
+        .ok()?;
+    parse_fingerprint(&output.stdout_text())
+}
+
+fn post(host: &LiveHostSink, kind: &str, payload: &str) {
+    (host.as_ref())(kind, payload);
+}
+
+fn id_of(read: &SessionRead) -> u64 {
+    match &read.screen {
+        ScreenRead::Complete(observation) => observation.id,
+        ScreenRead::Unreadable => 0,
+    }
+}
+
+fn rect_of(read: &SessionRead, control: u32) -> Option<Rect> {
+    let index = usize::try_from(control).ok()?;
+    read.rects.get(index).copied()
+}
+
+fn same_display(before: &SessionRead, after: &SessionRead) -> bool {
+    match (&before.screen, &after.screen) {
+        (ScreenRead::Complete(a), ScreenRead::Complete(b)) => a.fingerprint == b.fingerprint,
+        _ => false,
+    }
+}
+
+/// The planner named `id` in `seen`. Find the same control in `fresh`: the same
+/// normalized label, the same bounds, and only one such control.
+fn remap_tap(seen: &SessionRead, id: u32, fresh: &SessionRead) -> Result<u32, String> {
+    let gone = "The control moved or changed before the tap. Nothing was sent.";
+    let (ScreenRead::Complete(before), ScreenRead::Complete(now)) = (&seen.screen, &fresh.screen)
+    else {
+        return Err("Could not read this screen. Nothing was sent.".to_owned());
+    };
+    let index = usize::try_from(id).map_err(|_| gone.to_owned())?;
+    let control = before.controls.get(index).ok_or_else(|| gone.to_owned())?;
+    let rect = seen.rects.get(index).ok_or_else(|| gone.to_owned())?;
+    let wanted = normalize_live_label(&control.label);
+    let same: Vec<usize> = now
+        .controls
+        .iter()
+        .enumerate()
+        .filter(|(at, candidate)| {
+            candidate.enabled
+                && normalize_live_label(&candidate.label) == wanted
+                && fresh.rects.get(*at) == Some(rect)
+        })
+        .map(|(at, _)| at)
+        .collect();
+    match same.as_slice() {
+        [only] => u32::try_from(*only).map_err(|_| gone.to_owned()),
+        _ => Err(gone.to_owned()),
+    }
+}
+
+fn scroll_command(read: &SessionRead, direction: ScrollDirection) -> Option<String> {
+    let ScreenRead::Complete(observation) = &read.screen else {
+        return None;
+    };
+    let width = i32::try_from(observation.fingerprint.size.0).ok()?;
+    let height = i32::try_from(observation.fingerprint.size.1).ok()?;
+    let x = width / 2;
+    let (from, to) = match direction {
+        ScrollDirection::Down => (height * 3 / 4, height / 4),
+        ScrollDirection::Up => (height / 4, height * 3 / 4),
+    };
+    Some(swipe_command(x, from, x, to, Some(SWIPE_MS), None))
+}
+
+fn outline_payload(run_id: &str, rect: Rect) -> String {
+    format!("{run_id}\n{} {} {} {}", rect.0, rect.1, rect.2, rect.3)
+}
+
+fn planned_to_review(step: &PlannedStep) -> ReviewStep {
+    match step {
+        PlannedStep::Tap { label } => ReviewStep::Tap {
+            label: label.clone(),
+        },
+        PlannedStep::Scroll { direction } => ReviewStep::Scroll {
+            direction: *direction,
+        },
+    }
+}
+
+fn describe_planned(step: &PlannedStep) -> String {
+    describe_step(&planned_to_review(step))
+}
+
+fn describe_step(step: &ReviewStep) -> String {
+    match step {
+        ReviewStep::Tap { label } => format!("Tap “{label}”"),
+        ReviewStep::Scroll {
+            direction: ScrollDirection::Up,
+        } => "Scroll up".to_owned(),
+        ReviewStep::Scroll {
+            direction: ScrollDirection::Down,
+        } => "Scroll down".to_owned(),
+    }
+}
+
+/// A status line in plain text: no line breaks or tabs, bounded in length.
+fn clean_line(text: &str) -> String {
+    text.chars()
+        .map(|ch| if ch.is_control() { ' ' } else { ch })
+        .take(MAX_MESSAGE_CHARS)
+        .collect::<String>()
+        .trim()
+        .to_owned()
+}
+
+/// The pill buttons for one phase. Verbs are the ones the host sends back.
+fn actions_for(phase: PilotSessionPhase, has_check: bool) -> Vec<(&'static str, &'static str)> {
+    match phase {
+        PilotSessionPhase::WaitingForApp => vec![("use", "Use this app")],
+        PilotSessionPhase::WaitingForConsent => {
+            vec![("share", "Share and continue"), ("decline", "Cancel")]
+        }
+        PilotSessionPhase::Planning => vec![("stop", "Stop")],
+        PilotSessionPhase::Review => {
+            vec![("run", "Run"), ("replan", "Plan again"), ("stop", "Stop")]
+        }
+        PilotSessionPhase::Running => vec![("pause", "Pause"), ("stop", "Stop")],
+        PilotSessionPhase::Paused => vec![("resume", "Resume"), ("stop", "Stop")],
+        PilotSessionPhase::NeedsApproval => {
+            vec![("approve", "Approve step"), ("stop", "Stop")]
+        }
+        PilotSessionPhase::Finished => {
+            let mut actions = Vec::new();
+            if has_check {
+                actions.push(("again", "Scroll down and check again"));
+            }
+            actions.push(("replan", "Plan again"));
+            actions.push(("stop", "Stop"));
+            actions
+        }
+        PilotSessionPhase::Idle | PilotSessionPhase::Ended => Vec::new(),
+    }
+}
+
+fn phase_name(phase: PilotSessionPhase) -> &'static str {
+    match phase {
+        PilotSessionPhase::Idle => "idle",
+        PilotSessionPhase::WaitingForApp => "waiting_app",
+        PilotSessionPhase::WaitingForConsent => "waiting_consent",
+        PilotSessionPhase::Planning => "planning",
+        PilotSessionPhase::Review => "review",
+        PilotSessionPhase::Running => "running",
+        PilotSessionPhase::Paused => "paused",
+        PilotSessionPhase::NeedsApproval => "needs_approval",
+        PilotSessionPhase::Finished => "finished",
+        PilotSessionPhase::Ended => "ended",
+    }
+}
+
+/// The pill payload, line by line: run id, phase, message, then one
+/// `action<TAB>verb<TAB>label` line per button and one `step<TAB>text` line per
+/// reviewed step. The host splits on newlines and tabs only.
+fn pill_payload(view: &PilotSessionView, actions: &[(&str, &str)]) -> String {
+    let mut out = String::new();
+    out.push_str(&view.run_id);
+    out.push('\n');
+    out.push_str(phase_name(view.phase));
+    out.push('\n');
+    out.push_str(&view.message);
+    for (verb, label) in actions {
+        out.push_str("\naction\t");
+        out.push_str(verb);
+        out.push('\t');
+        out.push_str(label);
+    }
+    for step in &view.steps {
+        out.push_str("\nstep\t");
+        out.push_str(step);
+    }
+    out
+}
+
+/// The one user-facing sentence for a gate refusal. It never names a screen
+/// label, a coordinate or model text.
+fn refusal_text(refusal: Refusal) -> String {
+    let text = match refusal {
+        Refusal::NotRunning | Refusal::InputInFlight => "The task stopped.",
+        Refusal::NotInput => "The planner did not give an input, so nothing was sent.",
+        Refusal::NoApproval => "That step needs your approval first. Nothing was sent.",
+        Refusal::ConsentMissing => "Sharing was not confirmed, so nothing was sent.",
+        Refusal::SpeechActive => "Input waits while speech is active. Run again when it stops.",
+        Refusal::ScreenUnreadable => "Could not read this screen. Nothing was sent.",
+        Refusal::AppChanged => "The app in front changed, so the task stopped.",
+        Refusal::DisplayChanged => "The screen size or rotation changed, so the task stopped.",
+        Refusal::StaleObservation => "The screen changed while planning. Nothing was sent.",
+        Refusal::UnknownControl
+        | Refusal::UnlabelledControl
+        | Refusal::AmbiguousControl
+        | Refusal::DisabledControl => {
+            "Mesa could not find one clear control for that step. Nothing was sent."
+        }
+        Refusal::ForbiddenControl => "That control is one Mesa leaves to you. Mesa stopped.",
+        Refusal::ActionLimit => "This task reached 8 actions and stopped.",
+        Refusal::Stalled => "The screen stopped changing, so the task stopped.",
+        Refusal::Cycled => "The same step repeated on the same screen, so the task stopped.",
+        Refusal::InputFailed => "The input did not reach the screen. Nothing is retried.",
+        Refusal::UncertainInput => {
+            "The last input may or may not have happened. Nothing is retried."
+        }
+        Refusal::RunTimedOut => "This task passed 2 minutes and stopped.",
+        Refusal::IdleTimedOut | Refusal::SessionTimedOut => "The session timed out.",
+    };
+    text.to_owned()
+}
+
+#[cfg(test)]
+#[path = "session_run_tests.rs"]
+mod tests;

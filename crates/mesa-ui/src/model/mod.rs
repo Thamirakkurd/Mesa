@@ -280,6 +280,16 @@ pub struct ModelGroup {
     pub tag: Option<String>,
 }
 
+/// One row of the Pilot Live session model picker. CLI harness rows are shown
+/// but cannot be chosen: a harness cannot run a session yet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionModelOption {
+    pub provider_id: String,
+    pub model_id: String,
+    pub label: String,
+    pub selectable: bool,
+}
+
 /// Composer run mode, cycled by the mode pill: Single Agent (plain chat),
 /// Orchestrator Mode (persisted pipeline settings), or Table Mode (مێزە
 /// roundtable). Orchestrator and Table are mutually exclusive: entering one
@@ -364,6 +374,9 @@ pub struct AppModel {
     /// Settings → Phone control → Pilot Live preview state, pushed by the
     /// daemon. Separate from every chat draft.
     pub pilot_live: mesa_proto::PilotLiveView,
+    /// Settings → Phone control → Live session state, pushed by the daemon.
+    /// Its task text is a panel draft, never a chat draft.
+    pub pilot_session: mesa_proto::PilotSessionView,
     /// Live Full Device Self-Test step rows (Diagnostics timeline), in
     /// first-report order; upserted by step name as verdicts land.
     pub device_selftest_steps: Vec<DeviceSelfTestStep>,

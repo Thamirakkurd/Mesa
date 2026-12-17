@@ -20,6 +20,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewTreeObserver
 import android.view.WindowManager
+import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.content.ContextCompat
@@ -649,6 +650,222 @@ object PilotOverlay {
         } catch (err: Exception) {
             Log.w(TAG, "pilot live callback failed: ${err.javaClass.simpleName}")
         }
+    }
+
+    // Pilot Live session (Mesa 15.1). Rust owns the run, its steps and its
+    // presses; this draws the pill, the outline and the buttons only, and sends
+    // each press back as `session_<verb>:<run>`. The buttons sit in a strip that
+    // scrolls sideways, so Pause and Stop stay reachable on a narrow screen.
+    private var sessionRunId: String = ""
+    private var sessionPill: LinearLayout? = null
+    private var sessionTitle: TextView? = null
+    private var sessionSteps: LinearLayout? = null
+    private var sessionActions: LinearLayout? = null
+    private var sessionParams: WindowManager.LayoutParams? = null
+    private var sessionAttached: Boolean = false
+    private var sessionOutline: View? = null
+    private var sessionOutlineParams: WindowManager.LayoutParams? = null
+    private var sessionOutlineAttached: Boolean = false
+
+    /**
+     * Payload: run id, phase, message, then `action<TAB>verb<TAB>label` and
+     * `step<TAB>text` lines (see `pill_payload` in `session_run.rs`).
+     */
+    fun showSession(context: Context, payload: String) {
+        val lines = payload.split('\n')
+        val runId = lines.firstOrNull().orEmpty()
+        if (!isRunId(runId)) return
+        val app = context.applicationContext
+        postToMain { showSessionOnMain(app, runId, lines) }
+    }
+
+    /** Hide the session pill and its outline, but only for `runId`. */
+    fun hideSession(context: Context, runId: String) {
+        val app = context.applicationContext
+        postToMain { hideSessionOnMain(app, runId) }
+    }
+
+    /** Payload is `runId` newline `left top right bottom` in device pixels. */
+    fun drawSessionOutline(context: Context, payload: String) {
+        val runId = payload.substringBefore('\n')
+        val rect = payload.substringAfter('\n', "").split(' ').mapNotNull { it.toIntOrNull() }
+        if (!isRunId(runId) || rect.size != 4) return
+        val app = context.applicationContext
+        postToMain { drawSessionOutlineOnMain(app, runId, rect) }
+    }
+
+    /** Payload is the run id. Removes the outline for that run only. */
+    fun clearSessionOutline(context: Context, runId: String) {
+        val app = context.applicationContext
+        postToMain { clearSessionOutlineOnMain(app, runId) }
+    }
+
+    private fun showSessionOnMain(context: Context, runId: String, lines: List<String>) {
+        try {
+            if (!Settings.canDrawOverlays(context)) {
+                sendLive("session_pill_failed:$runId")
+                return
+            }
+            val manager = windowManager
+                ?: (context.getSystemService(Context.WINDOW_SERVICE) as WindowManager)
+                    .also { windowManager = it }
+            if (sessionRunId.isNotEmpty() && sessionRunId != runId) {
+                hideSessionOnMain(context, sessionRunId)
+            }
+            sessionRunId = runId
+            val pill = sessionPill ?: buildSessionPill(context, manager).also { sessionPill = it }
+            val layout = sessionParams ?: return
+            val steps = sessionSteps ?: return
+            val actions = sessionActions ?: return
+            sessionTitle?.text = lines.getOrElse(2) { "" }
+            steps.removeAllViews()
+            actions.removeAllViews()
+            for (line in lines.drop(3)) {
+                when {
+                    line.startsWith("action\t") -> {
+                        val parts = line.split('\t')
+                        if (parts.size >= 3) {
+                            val verb = parts[1]
+                            actions.addView(liveButton(context, parts[2]) {
+                                sendLive("session_$verb:$runId")
+                            })
+                        }
+                    }
+                    line.startsWith("step\t") -> {
+                        steps.addView(sessionStepText(context, line.substringAfter('\t')))
+                    }
+                }
+            }
+            pill.visibility = View.VISIBLE
+            if (sessionAttached) {
+                manager.updateViewLayout(pill, layout)
+            } else {
+                manager.addView(pill, layout)
+                sessionAttached = true
+            }
+        } catch (err: Exception) {
+            Log.w(TAG, "cannot show session pill: ${err.javaClass.simpleName}")
+            sendLive("session_pill_failed:$runId")
+        }
+    }
+
+    private fun buildSessionPill(context: Context, manager: WindowManager): LinearLayout {
+        val density = context.resources.displayMetrics.density
+        val pad = (10 * density).toInt()
+        val screenWidth = context.resources.displayMetrics.widthPixels
+        val root = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, (6 * density).toInt(), pad, (6 * density).toInt())
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = 16 * density
+                setColor(Color.argb(235, 22, 24, 28))
+                setStroke((1 * density).toInt(), Color.argb(120, 255, 255, 255))
+            }
+        }
+        val title = TextView(context).apply {
+            textSize = 13f
+            setTextColor(Color.WHITE)
+            maxLines = 3
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            maxWidth = (screenWidth * 0.9f).toInt()
+        }
+        val steps = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+        val actions = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
+        val strip = HorizontalScrollView(context).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(actions)
+        }
+        root.addView(title)
+        root.addView(steps)
+        root.addView(strip)
+        sessionTitle = title
+        sessionSteps = steps
+        sessionActions = actions
+        val layout = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            y = (44 * density).toInt()
+        }
+        sessionParams = layout
+        enableDrag(root, manager, layout) { sessionAttached }
+        return root
+    }
+
+    private fun sessionStepText(context: Context, text: String): TextView =
+        TextView(context).apply {
+            this.text = text
+            textSize = 12f
+            setTextColor(Color.argb(220, 255, 255, 255))
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        }
+
+    private fun hideSessionOnMain(context: Context, runId: String) {
+        if (runId != sessionRunId) return
+        sessionRunId = ""
+        try {
+            val manager = windowManager
+                ?: (context.getSystemService(Context.WINDOW_SERVICE) as WindowManager)
+                    .also { windowManager = it }
+            sessionPill?.let { pill ->
+                // Synchronous: GONE first, and no animation may bring it back.
+                pill.animate().cancel()
+                pill.visibility = View.GONE
+                if (sessionAttached) removeFrom(manager, pill)
+            }
+            if (sessionOutlineAttached) sessionOutline?.let { removeFrom(manager, it) }
+        } catch (err: Exception) {
+            Log.w(TAG, "cannot hide session pill: ${err.javaClass.simpleName}")
+        }
+        sessionAttached = false
+        sessionOutlineAttached = false
+    }
+
+    private fun drawSessionOutlineOnMain(context: Context, runId: String, rect: List<Int>) {
+        if (runId != sessionRunId) return
+        val (left, top, right, bottom) = rect
+        if (right <= left || bottom <= top) return
+        try {
+            val manager = windowManager
+                ?: (context.getSystemService(Context.WINDOW_SERVICE) as WindowManager)
+                    .also { windowManager = it }
+            val density = context.resources.displayMetrics.density
+            val view = sessionOutline ?: View(context).also { sessionOutline = it }
+            view.background = outlineRing(density)
+            val layout = sessionOutlineParams ?: outlineLayout().also { sessionOutlineParams = it }
+            layout.width = right - left
+            layout.height = bottom - top
+            layout.gravity = Gravity.TOP or Gravity.START
+            layout.x = left
+            layout.y = top
+            if (sessionOutlineAttached) {
+                manager.updateViewLayout(view, layout)
+            } else {
+                manager.addView(view, layout)
+                sessionOutlineAttached = true
+            }
+        } catch (err: Exception) {
+            Log.w(TAG, "cannot draw session outline: ${err.javaClass.simpleName}")
+        }
+    }
+
+    private fun clearSessionOutlineOnMain(context: Context, runId: String) {
+        if (runId != sessionRunId || !sessionOutlineAttached) return
+        try {
+            val manager = windowManager
+                ?: (context.getSystemService(Context.WINDOW_SERVICE) as WindowManager)
+                    .also { windowManager = it }
+            sessionOutline?.let { removeFrom(manager, it) }
+        } catch (err: Exception) {
+            Log.w(TAG, "cannot clear session outline: ${err.javaClass.simpleName}")
+        }
+        sessionOutlineAttached = false
     }
 
     private fun isRunId(id: String): Boolean =

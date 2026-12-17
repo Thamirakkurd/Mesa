@@ -305,6 +305,18 @@ async function main() {
     });
     log('ok   Pilot Live Try demo outlined the synthetic control offline');
 
+    // Live session panel (Settings > Phone control, below the Try demo). Nothing
+    // is read, sent or tapped here: with an empty task Start stays disabled, and
+    // no request can leave the smoke server.
+    await run('pilot-session-panel', async () => {
+      const task = page.locator('.pilot-session textarea');
+      const start = page.getByRole('button', { name: 'Start live session' });
+      await waitFor('pilot-session-panel', STEP_TIMEOUT_MS, () => visible(task));
+      await task.fill('');
+      await waitFor('pilot-session-panel', STEP_TIMEOUT_MS, () => start.isDisabled());
+    });
+    log('ok   Live session panel is visible and Start waits for a task');
+
     throwIfFatal();
     log('web smoke passed');
   } finally {

@@ -146,11 +146,14 @@ pub struct Control {
 }
 
 /// One complete read of the foreground screen. `id` is unique per read.
+/// `content` is a digest of the readable text, so a page whose buttons stay
+/// the same but whose text changes (a scroll) still counts as progress.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Observation {
     pub id: u64,
     pub fingerprint: Fingerprint,
     pub controls: Vec<Control>,
+    pub content: u64,
 }
 
 /// The outcome of one screen read. An incomplete tree is never guessed at.
@@ -396,7 +399,7 @@ impl LiveSession {
         if let Some(refusal) = self.tick(now_ms) {
             return Err(refusal);
         }
-        if self.stage != Stage::Reviewing || self.plan.is_empty() {
+        if self.stage != Stage::Reviewing {
             return Err(Refusal::NotRunning);
         }
         if !self.consent.permits(&self.app, &self.route) {
@@ -512,6 +515,40 @@ impl LiveSession {
         self.touch(now_ms);
     }
 
+    /// The planner said done or answered. The running task completes only when
+    /// nothing is in flight, consent still holds, and `based_on` is the fresh
+    /// observation of this app and display. Sends nothing; a stale answer
+    /// changes nothing.
+    pub fn finish_task(
+        &mut self,
+        based_on: u64,
+        screen: &ScreenRead,
+        now_ms: u64,
+    ) -> Result<(), Refusal> {
+        if let Some(refusal) = self.tick(now_ms) {
+            return Err(refusal);
+        }
+        if self.stage != Stage::Running {
+            return Err(Refusal::NotRunning);
+        }
+        if self.pending.is_some() {
+            return Err(Refusal::InputInFlight);
+        }
+        if !self.consent.permits(&self.app, &self.route) {
+            return Err(self.refuse_task(Refusal::ConsentMissing));
+        }
+        let observation = match self.check_screen(screen) {
+            Ok(observation) => observation,
+            Err(refusal) => return Err(self.refuse_task(refusal)),
+        };
+        if observation.id != based_on {
+            return Err(Refusal::StaleObservation);
+        }
+        self.touch(now_ms);
+        self.end_task(None);
+        Ok(())
+    }
+
     /// Decide one planner decision. `based_on` is the observation id the planner
     /// saw. Tap ids are resolved only in that observation, never in a newer one.
     pub fn decide(
@@ -521,17 +558,19 @@ impl LiveSession {
         screen: &ScreenRead,
         now_ms: u64,
     ) -> Verdict {
+        if let Some(refusal) = self.tick(now_ms) {
+            return Verdict::Refused(refusal);
+        }
+        // A stale ask, answer or done is judged by the stage first, exactly
+        // like a stale tap or scroll. Only a running task can take them at all.
+        if self.stage != Stage::Running {
+            return Verdict::Refused(Refusal::NotRunning);
+        }
         if matches!(
             decision,
             PilotDecision::Ask { .. } | PilotDecision::Answer { .. } | PilotDecision::Done { .. }
         ) {
             return Verdict::Refused(Refusal::NotInput);
-        }
-        if let Some(refusal) = self.tick(now_ms) {
-            return Verdict::Refused(refusal);
-        }
-        if self.stage != Stage::Running {
-            return Verdict::Refused(Refusal::NotRunning);
         }
         if self.speech {
             return Verdict::Refused(Refusal::SpeechActive);
@@ -778,6 +817,7 @@ fn screen_signature(observation: &Observation) -> u64 {
         hash = fnv1a(hash, normalize_live_label(&control.label).as_bytes());
         hash = fnv1a(hash, &[0x1f]);
     }
+    hash = fnv1a(hash, &observation.content.to_le_bytes());
     hash
 }
 
@@ -823,6 +863,7 @@ mod tests {
             id,
             fingerprint: fingerprint(package),
             controls,
+            content: 0,
         })
     }
 
@@ -1162,6 +1203,7 @@ mod tests {
                 orientation: "1".into(),
             },
             controls: vec![control(2, "Library")],
+            content: 0,
         });
         assert_eq!(
             session.decide(2, &tap(2), &rotated, 10),
@@ -1400,6 +1442,72 @@ mod tests {
             ),
             Verdict::Refused(Refusal::NotInput)
         );
+    }
+
+    #[test]
+    fn a_stale_done_or_answer_is_judged_by_the_stage_first() {
+        let first = library_screen(1);
+        let mut session = running(route(), vec![tap_step("Library")], &first);
+        session.complete_task(5);
+        for decision in [
+            PilotDecision::Done { text: "ok".into() },
+            PilotDecision::Answer { text: "ok".into() },
+            PilotDecision::Ask {
+                question: "which?".into(),
+            },
+        ] {
+            assert_eq!(
+                session.decide(1, &decision, &first, 10),
+                Verdict::Refused(Refusal::NotRunning),
+                "{decision:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn finish_task_completes_only_on_the_fresh_observation() {
+        let first = library_screen(1);
+        let mut session = running(route(), vec![tap_step("Library")], &first);
+        assert_eq!(
+            session.finish_task(9, &first, 10),
+            Err(Refusal::StaleObservation),
+            "an answer about another observation changes nothing"
+        );
+        assert_eq!(session.stage(), &Stage::Running);
+        session
+            .finish_task(1, &first, 11)
+            .expect("the fresh observation completes the task");
+        assert_eq!(session.stage(), &Stage::Reviewing);
+        assert_eq!(session.notice(), None);
+        assert_eq!(
+            session.finish_task(1, &first, 12),
+            Err(Refusal::NotRunning)
+        );
+    }
+
+    #[test]
+    fn finish_task_waits_for_an_input_in_flight() {
+        let first = library_screen(1);
+        let mut session = running(route(), vec![tap_step("Library")], &first);
+        let _library = input(session.decide(1, &tap(2), &first, 10));
+        assert_eq!(
+            session.finish_task(1, &first, 11),
+            Err(Refusal::InputInFlight)
+        );
+    }
+
+    #[test]
+    fn a_check_only_plan_runs_without_input_and_finishes() {
+        let first = library_screen(1);
+        let mut session = LiveSession::new(7, APP, route(), 0);
+        session.replace_plan(Vec::new(), 0);
+        session
+            .start_run(1, &first, 1)
+            .expect("an empty plan with a check still starts");
+        session
+            .finish_task(1, &first, 2)
+            .expect("the check reads the fresh screen and completes");
+        assert_eq!(session.stage(), &Stage::Reviewing);
     }
 
     #[test]

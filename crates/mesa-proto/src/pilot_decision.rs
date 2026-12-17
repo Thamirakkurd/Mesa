@@ -8,6 +8,8 @@
 
 use serde_json::{Map, Value};
 
+use crate::strict_json::{parse_strict_object, StrictJsonError};
+
 /// Longest planner reply accepted, in bytes. Larger replies are refused unparsed.
 pub const MAX_DECISION_BYTES: usize = 4 * 1024;
 
@@ -56,6 +58,8 @@ pub enum DecisionError {
     BadField,
     /// Empty text, text over [`MAX_DECISION_TEXT_CHARS`], or a control character.
     BadText,
+    /// A key appears twice. Serde would silently keep the last value.
+    DuplicateKey,
 }
 
 /// Parse one complete planner decision. Anything that is not exactly one valid
@@ -64,14 +68,11 @@ pub fn parse_pilot_decision(raw: &str) -> Result<PilotDecision, DecisionError> {
     if raw.len() > MAX_DECISION_BYTES {
         return Err(DecisionError::TooLarge);
     }
-    let text = raw.trim();
-    if !(text.starts_with('{') && text.ends_with('}')) {
-        return Err(DecisionError::NotSingleObject);
-    }
-    let value: Value = serde_json::from_str(text).map_err(|_| DecisionError::Malformed)?;
-    let Value::Object(map) = value else {
-        return Err(DecisionError::NotSingleObject);
-    };
+    let map = parse_strict_object(raw).map_err(|err| match err {
+        StrictJsonError::NotSingleObject => DecisionError::NotSingleObject,
+        StrictJsonError::Malformed => DecisionError::Malformed,
+        StrictJsonError::DuplicateKey => DecisionError::DuplicateKey,
+    })?;
     let action = match map.get("action") {
         None => return Err(DecisionError::MissingField),
         Some(Value::String(name)) => name.as_str(),
@@ -304,6 +305,18 @@ mod tests {
         assert_eq!(
             parse_pilot_decision("{\"action\":\"done\",\"text\":\"bell\\u0007\"}"),
             Err(DecisionError::BadText)
+        );
+    }
+
+    #[test]
+    fn a_repeated_key_is_refused_not_last_wins() {
+        assert_eq!(
+            parse_pilot_decision(r#"{"action":"tap","id":1,"id":2}"#),
+            Err(DecisionError::DuplicateKey)
+        );
+        assert_eq!(
+            parse_pilot_decision(r#"{"action":"tap","action":"scroll","id":1}"#),
+            Err(DecisionError::DuplicateKey)
         );
     }
 

@@ -14,6 +14,37 @@ impl AppModel {
         self.pilot_live = view;
     }
 
+    /// Replace the Live session state with the daemon's latest view.
+    pub fn apply_pilot_session(&mut self, view: mesa_proto::PilotSessionView) {
+        self.pilot_session = view;
+    }
+
+    /// Picker rows for a Live session: every model the chat picker offers.
+    /// CLI harness rows stay visible, marked unavailable.
+    pub fn session_model_options(&self) -> Vec<SessionModelOption> {
+        let mut options = Vec::new();
+        for group in self.model_options() {
+            let cli = group.provider_id.starts_with("cli-");
+            for model in group.models {
+                let label = if cli {
+                    format!(
+                        "{} · {model} (unavailable: CLI harnesses cannot run a Live session yet)",
+                        group.label
+                    )
+                } else {
+                    format!("{} · {model}", group.label)
+                };
+                options.push(SessionModelOption {
+                    provider_id: group.provider_id.clone(),
+                    model_id: model,
+                    label,
+                    selectable: !cli,
+                });
+            }
+        }
+        options
+    }
+
     /// Store one background pilot self-test report and clear the running
     /// flag the Test button set when the run started.
     pub fn apply_pilot_selftest(&mut self, report: PilotSelfTestReport) {

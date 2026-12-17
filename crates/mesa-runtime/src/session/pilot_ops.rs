@@ -82,6 +82,10 @@ impl Session {
             self.on_pilot_live_action(&action).await;
             return;
         }
+        if action.starts_with("session_") {
+            self.on_pilot_session_action(&action);
+            return;
+        }
         match action.as_str() {
             "stop" => {
                 // Same policy as the foreground button (see `apply_user_stop`).
@@ -111,6 +115,7 @@ impl Session {
         if !enabled {
             // Pill Off ends a Pilot Live run: its pill and outline go with it.
             self.cancel_pilot_live();
+            self.cancel_pilot_session();
         }
         self.conv(ConvCmd::SetMeta {
             key: "pilot_overlay".to_owned(),

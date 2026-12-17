@@ -1,0 +1,672 @@
+//! Pilot Live session tests. The production worker runs against a scripted
+//! device (a `RishRunner` that serves screens and records every command), a
+//! scripted planner that records every request, and a recording host sink. The
+//! clock is paused, so idle and total limits fire without waiting.
+
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex};
+
+use std::future::Future;
+use std::pin::Pin;
+
+use mesa_core::pilot_live_session::{PlannerRoute, ScreenRead};
+use mesa_proto::{PilotSessionPhase, PilotSessionView};
+use tempfile::{tempdir, TempDir};
+use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
+use tokio_util::sync::CancellationToken;
+
+use super::{
+    remap_tap, PlannerFuture, SessionCommand, SessionEnd, SessionEvent, SessionPlanner,
+    SessionSetup, SessionWorker, HOST_SESSION_SHOW,
+};
+use crate::pilot::live::{admit_live_run, parse_live_tree, LiveFingerprint, LiveHostSink, LivePlan};
+use crate::pilot::rish::{RishFuture, RishOutput, RishRunner, DEFAULT_APP_ID};
+use crate::pilot::session_prompt::PlannerTurn;
+use crate::pilot::session_view::{build_session_read, SessionRead};
+use crate::pilot::PilotService;
+
+const RUN: &str = "0123456789abcdef0123456789abcdef";
+const APP: &str = "com.example.files";
+
+/// One scripted planner answer. `Hang` waits until the request is cancelled.
+enum Scripted {
+    Reply(&'static str),
+    Hang,
+}
+
+struct ScriptedPlanner {
+    script: Mutex<VecDeque<Scripted>>,
+    users: Mutex<Vec<String>>,
+    cancelled: Mutex<bool>,
+}
+
+impl ScriptedPlanner {
+    fn new(script: Vec<Scripted>) -> Arc<Self> {
+        Arc::new(Self {
+            script: Mutex::new(script.into_iter().collect()),
+            users: Mutex::new(Vec::new()),
+            cancelled: Mutex::new(false),
+        })
+    }
+
+    fn calls(&self) -> usize {
+        self.users.lock().expect("users").len()
+    }
+
+    fn cancelled(&self) -> bool {
+        *self.cancelled.lock().expect("cancelled")
+    }
+}
+
+impl SessionPlanner for ScriptedPlanner {
+    fn complete<'a>(
+        &'a self,
+        turn: &'a PlannerTurn,
+        cancel: &'a CancellationToken,
+    ) -> PlannerFuture<'a> {
+        self.users.lock().expect("users").push(turn.user.clone());
+        let next = self.script.lock().expect("script").pop_front();
+        match next {
+            Some(Scripted::Reply(text)) => Box::pin(async move { Ok(text.to_owned()) }),
+            Some(Scripted::Hang) | None => Box::pin(async move {
+                cancel.cancelled().await;
+                *self.cancelled.lock().expect("cancelled") = true;
+                Err("The planner request was cancelled.".to_owned())
+            }),
+        }
+    }
+}
+
+/// One scripted screen: its foreground package and its dump.
+#[derive(Clone)]
+struct Screen {
+    xml: String,
+}
+
+/// A device that serves the current screen and records every command. Each
+/// input moves on to the next screen, and the last one stays.
+struct Device {
+    screens: Vec<Screen>,
+    state: Mutex<DeviceState>,
+}
+
+#[derive(Default)]
+struct DeviceState {
+    index: usize,
+    commands: Vec<String>,
+}
+
+impl Device {
+    fn new(screens: Vec<String>) -> Arc<Self> {
+        Arc::new(Self {
+            screens: screens.into_iter().map(|xml| Screen { xml }).collect(),
+            state: Mutex::new(DeviceState::default()),
+        })
+    }
+
+    fn commands(&self) -> Vec<String> {
+        self.state.lock().expect("state").commands.clone()
+    }
+
+    /// Commands that read the screen (any dump or fingerprint).
+    fn reads(&self) -> usize {
+        self.commands()
+            .iter()
+            .filter(|cmd| cmd.contains("dumpsys") || cmd.contains("uiautomator dump"))
+            .count()
+    }
+
+    /// Commands that send input (a tap or a swipe).
+    fn inputs(&self) -> Vec<String> {
+        self.commands()
+            .into_iter()
+            .filter(|cmd| cmd.starts_with("input "))
+            .collect()
+    }
+
+    fn answer(&self, cmd: &str) -> String {
+        let mut state = self.state.lock().expect("state");
+        state.commands.push(cmd.to_owned());
+        let index = state.index.min(self.screens.len().saturating_sub(1));
+        if cmd.starts_with("dumpsys activity") {
+            return fingerprint_text(APP);
+        }
+        if cmd.contains("uiautomator dump") {
+            return self.screens.get(index).map_or_else(String::new, |s| s.xml.clone());
+        }
+        if cmd.starts_with("input ") {
+            state.index = (state.index + 1).min(self.screens.len().saturating_sub(1));
+        }
+        String::new()
+    }
+}
+
+fn fingerprint_text(package: &str) -> String {
+    format!(
+        concat!(
+            "mResumedActivity: ActivityRecord{{1a u0 {package}/.Main t9}}\n",
+            "__mesa_size__\nPhysical size: 1080x2400\n",
+            "__mesa_rotation__\nmCurrentOrientation=0\n",
+        ),
+        package = package
+    )
+}
+
+impl RishRunner for Device {
+    fn run_shell<'a>(&'a self, cmd: &'a str, _cancel: &'a CancellationToken) -> RishFuture<'a> {
+        Box::pin(async move {
+            Ok(RishOutput {
+                code: 0,
+                stdout: self.answer(cmd).into_bytes(),
+                stderr: String::new(),
+            })
+        })
+    }
+
+    fn warm_up<'a>(
+        &'a self,
+        _cancel: &'a CancellationToken,
+    ) -> Pin<Box<dyn Future<Output = Result<u32, String>> + Send + 'a>> {
+        Box::pin(async move { Ok(2000) })
+    }
+}
+
+/// A clickable row with one text child, as list rows are built.
+fn row(label: &str, bounds: &str) -> String {
+    format!(
+        concat!(
+            "<node index=\"0\" text=\"\" content-desc=\"\" class=\"android.widget.FrameLayout\" ",
+            "package=\"{APP}\" clickable=\"true\" enabled=\"true\" password=\"false\" ",
+            "bounds=\"{bounds}\"><node index=\"0\" text=\"{label}\" content-desc=\"\" ",
+            "class=\"android.widget.TextView\" package=\"{APP}\" clickable=\"false\" ",
+            "enabled=\"true\" password=\"false\" bounds=\"{bounds}\" /></node>",
+        ),
+        APP = APP,
+        bounds = bounds,
+        label = label,
+    )
+}
+
+/// A plain text node with no clickable parent.
+fn text(label: &str, bounds: &str) -> String {
+    format!(
+        concat!(
+            "<node index=\"0\" text=\"{label}\" content-desc=\"\" ",
+            "class=\"android.widget.TextView\" ",
+            "package=\"{APP}\" clickable=\"false\" enabled=\"true\" password=\"false\" ",
+            "bounds=\"{bounds}\" />",
+        ),
+        APP = APP,
+        bounds = bounds,
+        label = label,
+    )
+}
+
+fn dump(body: &str) -> String {
+    format!("<hierarchy rotation=\"0\">{body}</hierarchy>")
+}
+
+const LIBRARY_BOUNDS: &str = "[0,100][1080,200]";
+const DOWNLOADS_BOUNDS: &str = "[0,200][1080,300]";
+
+/// Two rows: Library (id 0) and Search (id 1).
+fn start_screen() -> String {
+    dump(&format!(
+        "{}{}",
+        row("Library", LIBRARY_BOUNDS),
+        row("Search", DOWNLOADS_BOUNDS)
+    ))
+}
+
+/// Library again, plus results text.
+fn results_screen() -> String {
+    dump(&format!(
+        "{}{}",
+        row("Library", LIBRARY_BOUNDS),
+        text("Results", "[0,400][1080,460]")
+    ))
+}
+
+/// Downloads (id 0), with no Library row.
+fn downloads_screen() -> String {
+    dump(&row("Downloads", DOWNLOADS_BOUNDS))
+}
+
+/// A file list with the note on it.
+fn files_screen() -> String {
+    dump(&format!(
+        "{}{}",
+        text("Trip notes", "[0,300][1080,360]"),
+        row("Photos", "[0,400][1080,500]")
+    ))
+}
+
+/// Downloads (id 0) and the note further down the page.
+fn scrolled_screen() -> String {
+    dump(&format!(
+        "{}{}",
+        row("Downloads", DOWNLOADS_BOUNDS),
+        text("Trip notes", "[0,900][1080,960]")
+    ))
+}
+
+type HostLog = Arc<Mutex<Vec<(String, String)>>>;
+
+struct Harness {
+    _dir: TempDir,
+    device: Arc<Device>,
+    planner: Arc<ScriptedPlanner>,
+    host: HostLog,
+    commands: UnboundedSender<SessionCommand>,
+    events: UnboundedReceiver<SessionEvent>,
+}
+
+fn local_route() -> PlannerRoute {
+    PlannerRoute::Local {
+        model: "local-test".into(),
+    }
+}
+
+fn remote_route() -> PlannerRoute {
+    PlannerRoute::Remote {
+        provider: "openai-compatible".into(),
+        model: "test-model".into(),
+        endpoint: "https://api.example.com/v1".into(),
+    }
+}
+
+fn start(
+    device: Arc<Device>,
+    planner: Arc<ScriptedPlanner>,
+    route: PlannerRoute,
+    consent: &str,
+    task: &str,
+) -> Harness {
+    let dir = tempdir().expect("tempdir");
+    let pilot = Arc::new(PilotService::with_runner(
+        dir.path(),
+        DEFAULT_APP_ID,
+        device.clone(),
+    ));
+    let host: HostLog = Arc::new(Mutex::new(Vec::new()));
+    let sink_log = host.clone();
+    let sink: LiveHostSink = Arc::new(move |kind: &str, payload: &str| {
+        sink_log
+            .lock()
+            .expect("host log")
+            .push((kind.to_owned(), payload.to_owned()));
+    });
+    let (commands, command_rx) = unbounded_channel();
+    let (events_tx, events) = unbounded_channel();
+    let token = CancellationToken::new();
+    let plan = LivePlan {
+        run_id: RUN.to_owned(),
+        generation_id: 1,
+        label: String::new(),
+    };
+    let call = admit_live_run(&pilot, &plan, &token).expect("admitted");
+    let setup = SessionSetup {
+        run_id: RUN.to_owned(),
+        task: task.to_owned(),
+        route,
+        route_label: "test route".to_owned(),
+        disclosure: consent.to_owned(),
+        planner: planner.clone(),
+        pilot,
+        call,
+        host: sink,
+        commands: command_rx,
+        events: events_tx,
+    };
+    tokio::spawn(SessionWorker::new(setup).run());
+    Harness {
+        _dir: dir,
+        device,
+        planner,
+        host,
+        commands,
+        events,
+    }
+}
+
+impl Harness {
+    /// Wait for the first view in `phase`. Ending early is a test failure.
+    async fn view(&mut self, phase: PilotSessionPhase) -> PilotSessionView {
+        loop {
+            match self.events.recv().await {
+                Some(SessionEvent::View(view)) if view.phase == phase => return view,
+                Some(SessionEvent::View(_)) => {}
+                Some(SessionEvent::Ended(end)) => panic!("ended before {phase:?}: {end:?}"),
+                None => panic!("the worker closed before {phase:?}"),
+            }
+        }
+    }
+
+    /// Wait for the session to end and return how it ended.
+    async fn ended(&mut self) -> SessionEnd {
+        loop {
+            match self.events.recv().await {
+                Some(SessionEvent::Ended(end)) => return end,
+                Some(SessionEvent::View(_)) => {}
+                None => panic!("the worker closed without an end"),
+            }
+        }
+    }
+
+    fn send(&self, command: SessionCommand) {
+        self.commands.send(command).expect("the worker is listening");
+    }
+
+    fn pill_actions(&self) -> Vec<String> {
+        let log = self.host.lock().expect("host log");
+        log.iter()
+            .rev()
+            .find(|(kind, _)| kind == HOST_SESSION_SHOW)
+            .map(|(_, payload)| {
+                payload
+                    .lines()
+                    .filter(|line| line.starts_with("action\t"))
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn two_taps_then_a_verified_answer_through_the_production_path() {
+    let device = Device::new(vec![start_screen(), downloads_screen(), files_screen()]);
+    let planner = ScriptedPlanner::new(vec![
+        Scripted::Reply(
+            r#"{"steps":[{"tap":"Library"},{"tap":"Downloads"}],"check":"Trip notes"}"#,
+        ),
+        Scripted::Reply(r#"{"action":"tap","id":0}"#),
+        Scripted::Reply(r#"{"action":"tap","id":0}"#),
+    ]);
+    let mut h = start(
+        device.clone(),
+        planner.clone(),
+        local_route(),
+        "",
+        "Open Library, then Downloads, and check whether Trip notes is visible",
+    );
+
+    h.view(PilotSessionPhase::WaitingForApp).await;
+    assert_eq!(device.reads(), 0, "no read before Use this app");
+    assert_eq!(planner.calls(), 0, "no model call before Use this app");
+
+    h.send(SessionCommand::Use);
+    let review = h.view(PilotSessionPhase::Review).await;
+    assert_eq!(review.steps, vec!["Tap “Library”", "Tap “Downloads”"]);
+    assert_eq!(review.app, APP);
+    assert!(device.inputs().is_empty(), "no input before Run");
+    assert_eq!(planner.calls(), 1, "only the plan request so far");
+
+    h.send(SessionCommand::Run);
+    let finished = h.view(PilotSessionPhase::Finished).await;
+    assert!(
+        finished.message.contains("Trip notes") && finished.message.contains("visible"),
+        "{}",
+        finished.message
+    );
+    assert_eq!(
+        device.inputs(),
+        vec!["input tap 540 150", "input tap 540 250"],
+        "exactly the two reviewed taps, at the target centres"
+    );
+    assert_eq!(planner.calls(), 3, "one plan and one decision per tap");
+
+    h.send(SessionCommand::Stop);
+    assert_eq!(h.ended().await, SessionEnd::Stopped);
+    assert!(
+        device
+            .commands()
+            .iter()
+            .any(|cmd| cmd.starts_with("rm -f")),
+        "the run's dump file is removed"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_remote_route_sends_nothing_until_the_person_shares() {
+    let device = Device::new(vec![start_screen(), files_screen()]);
+    let planner = ScriptedPlanner::new(vec![Scripted::Reply(
+        r#"{"steps":[],"check":"Trip notes"}"#,
+    )]);
+    let mut h = start(
+        device.clone(),
+        planner.clone(),
+        remote_route(),
+        "Share Library screen text with api.example.com?",
+        "check whether Trip notes is visible",
+    );
+    h.view(PilotSessionPhase::WaitingForApp).await;
+    h.send(SessionCommand::Use);
+    let consent = h.view(PilotSessionPhase::WaitingForConsent).await;
+    assert!(consent.consent.contains("api.example.com"));
+    assert_eq!(planner.calls(), 0, "nothing is shared before consent");
+
+    h.send(SessionCommand::Share);
+    h.view(PilotSessionPhase::Review).await;
+    assert_eq!(planner.calls(), 1, "the plan request follows consent");
+    assert!(device.inputs().is_empty());
+
+    h.send(SessionCommand::Stop);
+    assert_eq!(h.ended().await, SessionEnd::Stopped);
+}
+
+#[tokio::test(start_paused = true)]
+async fn declining_sends_nothing_at_all() {
+    let device = Device::new(vec![start_screen()]);
+    let planner = ScriptedPlanner::new(Vec::new());
+    let mut h = start(
+        device.clone(),
+        planner.clone(),
+        remote_route(),
+        "Share with api.example.com?",
+        "Open Library",
+    );
+    h.view(PilotSessionPhase::WaitingForApp).await;
+    h.send(SessionCommand::Use);
+    h.view(PilotSessionPhase::WaitingForConsent).await;
+    h.send(SessionCommand::Decline);
+    assert_eq!(h.ended().await, SessionEnd::Declined);
+    assert_eq!(planner.calls(), 0);
+    assert!(device.inputs().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_planner_plan_with_a_repeated_key_is_refused_and_nothing_is_tapped() {
+    let device = Device::new(vec![start_screen()]);
+    let planner = ScriptedPlanner::new(vec![Scripted::Reply(
+        r#"{"steps":[{"tap":"Library"}],"steps":[{"tap":"Search"}]}"#,
+    )]);
+    let mut h = start(device.clone(), planner, local_route(), "", "Open Library");
+    h.view(PilotSessionPhase::WaitingForApp).await;
+    h.send(SessionCommand::Use);
+    let end = h.ended().await;
+    assert!(
+        matches!(&end, SessionEnd::Failed(text) if text.contains("reviewed format")),
+        "{end:?}"
+    );
+    assert!(device.inputs().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_unknown_control_id_stops_the_step_and_sends_nothing() {
+    let device = Device::new(vec![start_screen(), downloads_screen()]);
+    let planner = ScriptedPlanner::new(vec![
+        Scripted::Reply(r#"{"steps":[{"tap":"Library"}]}"#),
+        Scripted::Reply(r#"{"action":"tap","id":9}"#),
+    ]);
+    let mut h = start(device.clone(), planner, local_route(), "", "Open Library");
+    h.view(PilotSessionPhase::WaitingForApp).await;
+    h.send(SessionCommand::Use);
+    h.view(PilotSessionPhase::Review).await;
+    h.send(SessionCommand::Run);
+    let finished = h.view(PilotSessionPhase::Finished).await;
+    assert!(finished.message.contains("Nothing was sent"), "{}", finished.message);
+    assert!(device.inputs().is_empty());
+    h.send(SessionCommand::Stop);
+    h.ended().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_out_of_plan_step_waits_for_its_own_approval() {
+    let device = Device::new(vec![start_screen(), results_screen(), downloads_screen()]);
+    let planner = ScriptedPlanner::new(vec![
+        Scripted::Reply(r#"{"steps":[{"tap":"Library"}]}"#),
+        // Search is not in the reviewed plan, so it needs approval first.
+        Scripted::Reply(r#"{"action":"tap","id":1}"#),
+        // After approval the planner answers again: Search, then the planned Library.
+        Scripted::Reply(r#"{"action":"tap","id":1}"#),
+        Scripted::Reply(r#"{"action":"tap","id":0}"#),
+    ]);
+    let mut h = start(device.clone(), planner, local_route(), "", "Open Library");
+    h.view(PilotSessionPhase::WaitingForApp).await;
+    h.send(SessionCommand::Use);
+    h.view(PilotSessionPhase::Review).await;
+    h.send(SessionCommand::Run);
+    let pending = h.view(PilotSessionPhase::NeedsApproval).await;
+    assert!(pending.message.contains("Search"), "{}", pending.message);
+    assert!(device.inputs().is_empty(), "nothing is tapped before approval");
+
+    h.send(SessionCommand::Approve);
+    h.view(PilotSessionPhase::Finished).await;
+    assert_eq!(
+        device.inputs(),
+        vec!["input tap 540 250", "input tap 540 150"],
+        "the approved step, then the planned one"
+    );
+    h.send(SessionCommand::Stop);
+    h.ended().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn stop_while_the_planner_is_working_cancels_it_and_ends_stopped() {
+    let device = Device::new(vec![start_screen()]);
+    let planner = ScriptedPlanner::new(vec![Scripted::Hang]);
+    let mut h = start(device.clone(), planner.clone(), local_route(), "", "Open Library");
+    h.view(PilotSessionPhase::WaitingForApp).await;
+    h.send(SessionCommand::Use);
+    h.view(PilotSessionPhase::Planning).await;
+    h.send(SessionCommand::Stop);
+    assert_eq!(h.ended().await, SessionEnd::Stopped);
+    assert!(planner.cancelled(), "the planner request is cancelled at once");
+    assert!(device.inputs().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn pause_sends_nothing_and_resume_needs_a_fresh_decision() {
+    let device = Device::new(vec![start_screen(), files_screen()]);
+    let planner = ScriptedPlanner::new(vec![
+        Scripted::Reply(r#"{"steps":[{"tap":"Library"}],"check":"Trip notes"}"#),
+        Scripted::Hang,
+        Scripted::Reply(r#"{"action":"tap","id":0}"#),
+    ]);
+    let mut h = start(device.clone(), planner, local_route(), "", "Open Library");
+    h.view(PilotSessionPhase::WaitingForApp).await;
+    h.send(SessionCommand::Use);
+    h.view(PilotSessionPhase::Review).await;
+    h.send(SessionCommand::Run);
+    h.view(PilotSessionPhase::Running).await;
+    h.send(SessionCommand::Pause);
+    h.view(PilotSessionPhase::Paused).await;
+    assert!(device.inputs().is_empty(), "a pause sends no input");
+    h.send(SessionCommand::Resume);
+    let finished = h.view(PilotSessionPhase::Finished).await;
+    assert!(finished.message.contains("visible"), "{}", finished.message);
+    assert_eq!(device.inputs(), vec!["input tap 540 150"]);
+    h.send(SessionCommand::Stop);
+    h.ended().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn scroll_down_and_check_again_reuses_the_check_and_needs_a_run() {
+    let device = Device::new(vec![start_screen(), scrolled_screen()]);
+    let planner = ScriptedPlanner::new(vec![
+        Scripted::Reply(r#"{"steps":[],"check":"Trip notes"}"#),
+        Scripted::Reply(r#"{"action":"scroll","direction":"down"}"#),
+    ]);
+    let mut h = start(device.clone(), planner.clone(), local_route(), "", "check Trip notes");
+    h.view(PilotSessionPhase::WaitingForApp).await;
+    h.send(SessionCommand::Use);
+    h.view(PilotSessionPhase::Review).await;
+    h.send(SessionCommand::Run);
+    let first = h.view(PilotSessionPhase::Finished).await;
+    assert!(first.message.contains("not visible"), "{}", first.message);
+    assert!(device.inputs().is_empty(), "a check-only plan sends nothing");
+
+    h.send(SessionCommand::Again);
+    let review = h.view(PilotSessionPhase::Review).await;
+    assert_eq!(review.steps, vec!["Scroll down"]);
+    assert_eq!(review.check, "Trip notes", "the search text is reused");
+    assert_eq!(planner.calls(), 1, "the follow-up is planned locally, then one step");
+    assert!(device.inputs().is_empty(), "the follow-up waits for its own Run");
+
+    h.send(SessionCommand::Run);
+    let second = h.view(PilotSessionPhase::Finished).await;
+    assert!(second.message.contains("visible"), "{}", second.message);
+    let inputs = device.inputs();
+    assert_eq!(inputs.len(), 1);
+    assert!(inputs[0].starts_with("input swipe"), "{inputs:?}");
+    h.send(SessionCommand::Stop);
+    h.ended().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn two_idle_minutes_end_the_session() {
+    let device = Device::new(vec![start_screen()]);
+    let planner = ScriptedPlanner::new(Vec::new());
+    let mut h = start(device, planner, local_route(), "", "Open Library");
+    h.view(PilotSessionPhase::WaitingForApp).await;
+    assert_eq!(h.ended().await, SessionEnd::TimedOut);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_pill_actions_match_the_phase() {
+    let device = Device::new(vec![start_screen()]);
+    let planner = ScriptedPlanner::new(vec![Scripted::Reply(r#"{"steps":[]}"#)]);
+    let mut h = start(device, planner, local_route(), "", "Open Library");
+    h.view(PilotSessionPhase::WaitingForApp).await;
+    assert_eq!(h.pill_actions(), vec!["action\tuse\tUse this app"]);
+    h.send(SessionCommand::Stop);
+    h.ended().await;
+}
+
+/// Build one read from a dump, for the identity rules below.
+fn read_of(body: &str, id: u64) -> SessionRead {
+    let tree = parse_live_tree(&dump(body)).expect("a test dump");
+    let fingerprint = LiveFingerprint {
+        package: APP.into(),
+        screen: (0, 0, 1080, 2400),
+        rotation: "0".into(),
+    };
+    build_session_read(&tree, &fingerprint, id)
+}
+
+#[test]
+fn a_tap_keeps_its_target_only_when_label_bounds_and_uniqueness_hold() {
+    let seen = read_of(&row("Library", LIBRARY_BOUNDS), 1);
+    assert_eq!(remap_tap(&seen, 0, &read_of(&row("Library", LIBRARY_BOUNDS), 2)), Ok(0));
+
+    let moved = read_of(&row("Library", DOWNLOADS_BOUNDS), 3);
+    assert!(remap_tap(&seen, 0, &moved).is_err(), "a moved control is not the same");
+
+    let twins = read_of(
+        &format!("{}{}", row("Library", LIBRARY_BOUNDS), row("Library", DOWNLOADS_BOUNDS)),
+        4,
+    );
+    assert!(remap_tap(&seen, 0, &twins).is_err(), "two matching controls are ambiguous");
+
+    let unknown = read_of(&row("Library", LIBRARY_BOUNDS), 5);
+    assert!(remap_tap(&seen, 7, &unknown).is_err(), "an id from another read is refused");
+}
+
+#[test]
+fn an_unreadable_read_is_refused_by_the_identity_rule() {
+    let seen = read_of(&row("Library", LIBRARY_BOUNDS), 1);
+    let unreadable = SessionRead::unreadable();
+    assert_eq!(unreadable.screen, ScreenRead::Unreadable);
+    assert!(remap_tap(&seen, 0, &unreadable).is_err());
+}

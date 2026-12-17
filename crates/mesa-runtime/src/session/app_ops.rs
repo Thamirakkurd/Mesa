@@ -309,6 +309,11 @@ impl Session {
             | ClientBody::PilotLiveVoice { .. }) => {
                 self.on_pilot_live_command(command).await;
             }
+            command @ (ClientBody::PilotSessionStart { .. }
+            | ClientBody::PilotSessionAction { .. }
+            | ClientBody::PilotSessionRefresh) => {
+                self.on_pilot_session_command(command).await;
+            }
             command @ (ClientBody::CheckShizuku
             | ClientBody::StopPilot
             | ClientBody::TestBackgroundPilot

@@ -272,6 +272,12 @@ impl Session {
             AuxEvent::PilotLiveFinished { run_id, outcome } => {
                 self.on_pilot_live_finished(run_id, outcome).await;
             }
+            AuxEvent::PilotSessionView { run_id, view } => {
+                self.on_pilot_session_view(run_id, view).await;
+            }
+            AuxEvent::PilotSessionEnded { run_id, end } => {
+                self.on_pilot_session_ended(run_id, end).await;
+            }
             event @ (AuxEvent::UiDraftWatch { .. }
             | AuxEvent::UiDraftProgress { .. }
             | AuxEvent::UiDraftDioxusReady { .. }

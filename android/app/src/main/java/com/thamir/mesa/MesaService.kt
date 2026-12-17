@@ -222,6 +222,12 @@ class MesaService : Service() {
             "pilot_live_show" -> PilotOverlay.showLive(this, payload)
             "pilot_live_hide" -> PilotOverlay.hideLive(this, payload)
             "pilot_live_outline" -> PilotOverlay.drawLiveOutline(this, payload)
+            // Pilot Live session: same ownership rules; presses come back as
+            // `session_<verb>:<run>` through MesaNative.nativePilotAction.
+            "pilot_session_show" -> PilotOverlay.showSession(this, payload)
+            "pilot_session_hide" -> PilotOverlay.hideSession(this, payload)
+            "pilot_session_outline" -> PilotOverlay.drawSessionOutline(this, payload)
+            "pilot_session_outline_clear" -> PilotOverlay.clearSessionOutline(this, payload)
             // Full Device Self-Test Keystore probe: handled here (like
             // notify) so it survives a destroyed Activity; the crypto runs
             // on a background thread (see runKeystoreSelfTest).

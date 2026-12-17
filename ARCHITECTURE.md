@@ -2897,27 +2897,84 @@ unchanged. This section covers only the session.
 - `complete_task` keeps the session open for a follow-up. A follow-up needs a new plan and a
   new Run press, and it reuses consent for the same app and route.
 
-### E. Status
+### E. Runtime wiring (Mesa 15.1, one production path)
 
-- **Implemented, statically checked only:** the parser (`pilot_decision.rs`, 8 test functions) and
-  the gate (`pilot_live_session.rs`, 24 test functions). The tests cover two taps on
-  different screens, a follow-up, the approval and stale-id rules, consent by app and route, forbidden
-  labels, unknown, disabled, unlabelled and ambiguous targets, app, display and unreadable
-  screens, uncertain and late results, Stop before a run, stall, cycle, the 8-action limit, the
-  time limits and speech and pause.
-- **Not implemented here.** These parts of the brief are open and need separate work:
-  - the runtime wiring in `session/pilot_live_ops.rs`, which reads the screen with `pilot/live.rs`,
-    admits the run through `PilotService` and sends input through `pilot/input.rs`;
-  - the planner adapters for every route (Local GGUF, OpenAI-compatible, Anthropic, Gemini,
-    OpenCode Go, `agy`, `claude` and `dsh`), with the CLI isolation checks (no tools, hooks, MCP,
-    project access, GitHub credentials or session persistence);
-  - the Local airplane-mode check;
-  - the Kotlin shims: `RECORD_AUDIO` and the microphone foreground service, the `AudioRecord`
-    capture, and the whisper-cli transcription with its scratch cleanup;
-  - the Settings UI, the pill and notification actions, and the JNI symbols;
-  - the fake-host tests that drive the production controller, and the `web_smoke.mjs` extension.
-- **Verification.** Nothing was compiled, linted, formatted or run locally, per AGENTS.md. The
-  checks done are `git diff --check`, a line-length check (100 columns) and a read-through of each
-  test against the code. `cargo fmt --check` and clippy with `-D warnings` are the first evidence
-  and have not run yet.
-- **CI evidence:** none yet. No commit has been pushed, so no pipeline has run on this work.
+The typed session is connected end to end in code. It has not been compiled, linted, formatted or run.
+
+- **Frames** (`mesa-proto/src/frames.rs`, appended last): `ClientBody::PilotSessionStart { task,
+  provider_id, model_id }`, `PilotSessionAction { run_id, verb }`, `PilotSessionRefresh`, and
+  `DaemonBody::PilotSession(PilotSessionView)`. `PilotSessionView` carries no task text, screen text
+  or model output.
+- **Actor** (`session/pilot_session_ops.rs`): readiness (Shizuku connected, Pill On), then route
+  binding, then admission through `admit_live_run` under the `pilot-live:` owner (so Preview and
+  session work refuse to overlap). The route is bound to one exact provider and model:
+  - Local: the model must be an installed GGUF file, and the managed loopback server is ensured
+    before each turn.
+  - API provider: must be enabled, must have its key when it needs one, and must use an `https`
+    endpoint. The consent text names the provider, model, host and billing.
+  - CLI harnesses (`agy`, `claude`, `dsh`): listed in the picker but refused with the reason.
+  The worker's events come back as `AuxEvent::PilotSessionView` and `AuxEvent::PilotSessionEnded`.
+  Only the current run is applied. Stop cancels the run's token. A panicking worker still reports
+  one failed end, and the keep-alive slot is released once.
+- **Worker** (`pilot/session_run.rs`, off the actor): one bound app per **Use this app**, then the
+  consent step (remote routes only), then one plan from one read, then review, then the step loop.
+  Each step does a fresh read and one planner decision, and the gate judges it. An input is outlined,
+  rechecked against the same target, sent once, and read again. The check text is matched on the
+  fresh screen.
+- **Planner** (`pilot/session_planner.rs`): one text-only adapter for every route. Each turn is an
+  isolated generation with a system and a user message only. There is no chat history, tool set,
+  attachment or Pilot handle. Only text deltas are kept. The client uses no proxy and follows no
+  redirect, and the Local route pins the loopback endpoint.
+- **Kotlin** (`PilotOverlay.kt`, `MesaService.kt`): `pilot_session_show/hide/outline/outline_clear`
+  draw the pill, its steps and buttons, and the outline. Presses go back as
+  `session_<verb>:<run>` through the existing `nativePilotAction`. No new JNI symbol is added.
+- **Settings** (`mesa-ui/src/ui/menu/settings.rs`): a Live session panel under the Preview panel,
+  with its own task draft, a model picker, Start, the phase's presses, Stop, and the status, route,
+  consent and steps lines. It sends `PilotSessionRefresh` on mount.
+- **Web smoke** (`crates/mesa-ui/tests/browser/web_smoke.mjs`): the panel is visible, and Start stays
+  disabled for an empty task. The step makes no provider call.
+
+### F. Tests (statically written, not run)
+
+- Worker, with a scripted screen (`session_run_tests.rs`): two exact taps then a verified answer;
+  no read and no send before Use this app; a remote route sends nothing before Share; Decline sends
+  nothing; a repeated planner key is refused; an unknown control id stops the step; an out-of-plan
+  step waits for its own approval; Stop during planning cancels it; Pause sends nothing; Scroll down
+  and check again reuses the check and needs a fresh Run; two idle minutes end the session; each
+  phase's presses; a tap keeps its target only when label, bounds and uniqueness still hold.
+- Gate (`mesa-core`): stale done or answer judged by stage first; `finish_task` on the fresh
+  observation only; a check-only plan runs without input.
+- Parser and review (`mesa-proto`): duplicate keys refused at every depth; review format limits.
+- View and prompt (`mesa-runtime`): control ids, unreadable screens, the check rule, hostile labels
+  escaped in the prompt.
+- Actor helpers (`pilot_session_ops.rs`): endpoint host shown in consent without path, query or
+  credentials; the verb map; fixed end lines. Planner (`session_planner.rs`): the client builds
+  without proxy or redirect, and a remote planner pins its endpoint and model.
+- Frames: postcard round-trips for the three client bodies and `DaemonBody::PilotSession`.
+
+### G. Gaps (open)
+
+- No fake-host test drives a real frame through the actor to the worker, and no fake provider stream
+  checks the planner's HTTP behaviour. Exact routing is tested at the adapter's accessors only.
+- The Settings panel shows the refusal text but has no inline setup buttons (Check Shizuku, Pill On,
+  model setup). The spec asks for them; they are not built.
+- Voice to fill the session task is not built. Only typing is.
+- The Local airplane-mode check is not built.
+- Remote endpoints must be https. A plain-http custom endpoint is refused, so a LAN endpoint cannot
+  be used for a session.
+- The session has no restore beyond `PilotSessionRefresh` on mount. A run that is still live when the
+  WebView reattaches shows the last state the actor holds.
+- The follow-up plan is deterministic (Scroll down, then the same check). The planner does not
+  choose it.
+- Pause during an outline ends that task rather than resuming it.
+
+### H. Verification
+
+- **Static checks only, per AGENTS.md.** `git diff --check`, a 100-column check on the new and
+  changed Rust, `node --check` on `web_smoke.mjs`, and a read-through of each test against the code.
+- **Not compiled or run.** `cargo fmt --check`, clippy with `-D warnings`, the test suite, the
+  `mesa-core` purity gate and the APK build have not run. These are the first evidence and have
+  not been run.
+- **CI evidence:** none. Nothing is committed or pushed by this work, so no pipeline has run.
+- **Device:** not tested. A phone check is needed for overlay placement, the outline position,
+  `Use this app` after an app switch, and the Stop path on a narrow screen.

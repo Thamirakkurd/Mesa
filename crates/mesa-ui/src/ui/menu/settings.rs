@@ -9,7 +9,7 @@ use gloo_timers::future::TimeoutFuture;
 use mesa_proto::{
     describe_live_outcome, interpret_live_target, match_live_label, validate_live_label,
     AppearanceMode, ClientBody, LiveCandidate, LiveMatch, PilotLiveOutcome, PilotLiveTone,
-    ProviderInfo, QuotaSettings,
+    PilotSessionPhase, ProviderInfo, QuotaSettings,
 };
 
 use crate::bridge;
@@ -529,6 +529,7 @@ fn ShizukuPanel(app: Signal<AppModel>) -> Element {
                  itself during screenshots and burst captures."
             }
             PilotLivePanel { app }
+            PilotSessionPanel { app }
         }
     }
 }
@@ -629,6 +630,162 @@ fn PilotLivePanel(app: Signal<AppModel>) -> Element {
             }
             PilotLiveDemo {}
         }
+    }
+}
+
+/// Pilot Live session: one typed task, one model, a reviewed plan and one Run.
+///
+/// Rust owns the run, the pill, the single read per step and every tap. This
+/// panel edits its own task and model choice, sends presses for the run it
+/// shows, and displays the state the runtime reports.
+#[component]
+fn PilotSessionPanel(app: Signal<AppModel>) -> Element {
+    let options = app.read().session_model_options();
+    let view = app.read().pilot_session.clone();
+    let first_selectable = options.iter().position(|option| option.selectable).unwrap_or(0);
+    let mut task = use_signal(String::new);
+    let mut choice = use_signal(move || first_selectable);
+    // Ask for the current state once, so a reattached WebView shows a live run.
+    use_effect(|| bridge::send_body(ClientBody::PilotSessionRefresh));
+    let active = !view.run_id.is_empty()
+        && !matches!(view.phase, PilotSessionPhase::Idle | PilotSessionPhase::Ended);
+    let chosen = options
+        .get(*choice.read())
+        .cloned()
+        .filter(|option| option.selectable);
+    let task_text = task.read().clone();
+    let can_start = !active && chosen.is_some() && !task_text.trim().is_empty();
+    let buttons = session_buttons(view.phase, !view.check.is_empty());
+    let run_id = view.run_id.clone();
+    let choice_value = choice.read().to_string();
+    rsx! {
+        div { class: "pilot-live pilot-session",
+            p { class: "menu-note",
+                "Type one task and pick a model. Mesa reads the screen only after you press \
+                 Use this app on the pill. You review the plan, then press Run once. Nothing \
+                 else is tapped."
+            }
+            label { class: "pilot-live-field",
+                span { "Task" }
+                textarea {
+                    class: "pilot-live-input",
+                    maxlength: "1000",
+                    value: "{task_text}",
+                    oninput: move |event| task.set(event.value()),
+                }
+            }
+            label { class: "pilot-live-field",
+                span { "Model" }
+                select {
+                    class: "pilot-live-input",
+                    value: "{choice_value}",
+                    onchange: move |event| {
+                        if let Ok(index) = event.value().parse::<usize>() {
+                            choice.set(index);
+                        }
+                    },
+                    for (index, option) in options.iter().enumerate() {
+                        option {
+                            key: "{index}",
+                            value: "{index}",
+                            disabled: !option.selectable,
+                            "{option.label}"
+                        }
+                    }
+                }
+            }
+            div { class: "row",
+                if active {
+                    SessionButton {
+                        run_id: run_id.clone(),
+                        verb: "stop".to_owned(),
+                        label: "Stop".to_owned(),
+                        danger: true,
+                    }
+                } else {
+                    button {
+                        class: "btn primary",
+                        r#type: "button",
+                        disabled: !can_start,
+                        onclick: move |_| {
+                            if let Some(option) = chosen.clone() {
+                                bridge::send_body(ClientBody::PilotSessionStart {
+                                    task: task.read().clone(),
+                                    provider_id: option.provider_id,
+                                    model_id: option.model_id,
+                                });
+                            }
+                        },
+                        "Start live session"
+                    }
+                }
+                for (verb, label) in buttons.iter() {
+                    SessionButton {
+                        key: "{verb}",
+                        run_id: run_id.clone(),
+                        verb: verb.to_string(),
+                        label: label.to_string(),
+                        danger: false,
+                    }
+                }
+            }
+            if !view.message.is_empty() {
+                p { class: "menu-note pilot-live-status", role: "status", "{view.message}" }
+            }
+            if !view.route.is_empty() {
+                p { class: "menu-note", "Route: {view.route}" }
+            }
+            if !view.consent.is_empty() {
+                p { class: "menu-note pilot-live-status warn", "{view.consent}" }
+            }
+            for step in view.steps.iter() {
+                p { class: "menu-note", "Step: {step}" }
+            }
+        }
+    }
+}
+
+/// One press for the run shown. The runtime ignores a press for any other run.
+#[component]
+fn SessionButton(run_id: String, verb: String, label: String, danger: bool) -> Element {
+    rsx! {
+        button {
+            class: if danger { "btn danger" } else { "btn ghost" },
+            r#type: "button",
+            onclick: move |_| {
+                bridge::send_body(ClientBody::PilotSessionAction {
+                    run_id: run_id.clone(),
+                    verb: verb.clone(),
+                });
+            },
+            "{label}"
+        }
+    }
+}
+
+/// The presses the runtime accepts in each phase, without Stop (shown apart).
+/// Keep in step with `actions_for` in `pilot/session_run.rs`.
+fn session_buttons(phase: PilotSessionPhase, has_check: bool) -> Vec<(&'static str, &'static str)> {
+    match phase {
+        PilotSessionPhase::WaitingForConsent => {
+            vec![("share", "Share and continue"), ("decline", "Cancel")]
+        }
+        PilotSessionPhase::Review => vec![("run", "Run"), ("replan", "Plan again")],
+        PilotSessionPhase::Running => vec![("pause", "Pause")],
+        PilotSessionPhase::Paused => vec![("resume", "Resume")],
+        PilotSessionPhase::NeedsApproval => vec![("approve", "Approve step")],
+        PilotSessionPhase::Finished => {
+            let mut buttons = Vec::new();
+            if has_check {
+                buttons.push(("again", "Scroll down and check again"));
+            }
+            buttons.push(("replan", "Plan again"));
+            buttons
+        }
+        PilotSessionPhase::Idle
+        | PilotSessionPhase::WaitingForApp
+        | PilotSessionPhase::Planning
+        | PilotSessionPhase::Ended => Vec::new(),
     }
 }
 

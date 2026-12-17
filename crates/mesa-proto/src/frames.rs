@@ -662,6 +662,22 @@ pub enum ClientBody {
     PilotLiveVoice {
         listen: bool,
     },
+    /// Pilot Live session: start one bounded session for a typed task. The
+    /// model is a provider id plus model id from the picker; the actor checks
+    /// readiness, route and consent. Appended after the Preview variants.
+    PilotSessionStart {
+        task: String,
+        provider_id: String,
+        model_id: String,
+    },
+    /// One press on the session (`use`, `share`, `decline`, `run`, `replan`,
+    /// `approve`, `pause`, `resume`, `again`, `stop`) for `run_id`.
+    PilotSessionAction {
+        run_id: String,
+        verb: String,
+    },
+    /// Ask for the current session state, e.g. after a WebView reattaches.
+    PilotSessionRefresh,
 }
 
 /// Host-side actions that require the Kotlin shell rather than the daemon.
@@ -851,6 +867,8 @@ pub enum DaemonBody {
     /// Full Pilot Live state (target, label, phase, status line). Sent after
     /// every change; append-only like the rest of this enum.
     PilotLive(PilotLiveView),
+    /// Pilot Live session state. Sent after every change; append-only.
+    PilotSession(crate::pilot_session::PilotSessionView),
 }
 
 /// A targeted delta to the UI's `AppModel`, replacing a full `AppSnapshot`

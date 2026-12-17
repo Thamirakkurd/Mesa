@@ -178,12 +178,12 @@ const SYSTEM_PACKAGES: &[&str] = &[
     "com.google.android.permissioncontroller",
 ];
 
-fn valid_rect(rect: Rect) -> bool {
+pub(super) fn valid_rect(rect: Rect) -> bool {
     rect.2 > rect.0 && rect.3 > rect.1
 }
 
 /// Whether the centre of `bounds` lies on the screen.
-fn on_screen(bounds: Option<Rect>, screen: Rect) -> bool {
+pub(super) fn on_screen(bounds: Option<Rect>, screen: Rect) -> bool {
     let Some(rect) = bounds.filter(|rect| valid_rect(*rect)) else {
         return false;
     };

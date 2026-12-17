@@ -1026,6 +1026,26 @@ fn pilot_status_and_dev_flavor_survive_the_wire() {
     roundtrip_client(ClientBody::PilotLiveStart);
     roundtrip_client(ClientBody::PilotLiveStop);
     roundtrip_client(ClientBody::PilotLiveVoice { listen: true });
+    roundtrip_client(ClientBody::PilotSessionStart {
+        task: "Open Library".to_owned(),
+        provider_id: "local-gguf".to_owned(),
+        model_id: "model.gguf".to_owned(),
+    });
+    roundtrip_client(ClientBody::PilotSessionAction {
+        run_id: "0123456789abcdef".to_owned(),
+        verb: "share".to_owned(),
+    });
+    roundtrip_client(ClientBody::PilotSessionRefresh);
+    roundtrip_daemon(DaemonBody::PilotSession(mesa_proto::PilotSessionView {
+        run_id: "0123456789abcdef".to_owned(),
+        phase: mesa_proto::PilotSessionPhase::Review,
+        message: "Review the steps, then press Run.".to_owned(),
+        app: "com.example.reader".to_owned(),
+        route: "On this phone · model.gguf".to_owned(),
+        consent: String::new(),
+        steps: vec!["tap Library".to_owned()],
+        check: "Trip notes".to_owned(),
+    }));
     roundtrip_daemon(DaemonBody::PilotLive(mesa_proto::PilotLiveView {
         target: "Search".to_owned(),
         target_revision: 2,
