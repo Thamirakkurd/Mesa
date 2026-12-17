@@ -22,6 +22,7 @@ import android.view.ViewTreeObserver
 import android.view.WindowManager
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import androidx.core.content.ContextCompat
 
@@ -661,6 +662,8 @@ object PilotOverlay {
     private var sessionTitle: TextView? = null
     private var sessionSteps: LinearLayout? = null
     private var sessionActions: LinearLayout? = null
+    private var sessionDetail: TextView? = null
+    private var sessionDetailScroll: ScrollView? = null
     private var sessionParams: WindowManager.LayoutParams? = null
     private var sessionAttached: Boolean = false
     private var sessionOutline: View? = null
@@ -668,8 +671,10 @@ object PilotOverlay {
     private var sessionOutlineAttached: Boolean = false
 
     /**
-     * Payload: run id, phase, message, then `action<TAB>verb<TAB>label` and
-     * `step<TAB>text` lines (see `pill_payload` in `session_run.rs`).
+     * Payload: run id, phase, message, then `app`, `route`, `consent` and `check`
+     * detail lines, `action<TAB>verb<TAB>label` lines and `step<TAB>text` lines
+     * (see `pill_payload` in `session_run.rs`). Every value is plain text: it is
+     * never parsed as a button, a heading or markup.
      */
     fun showSession(context: Context, payload: String) {
         val lines = payload.split('\n')
@@ -718,10 +723,15 @@ object PilotOverlay {
             val steps = sessionSteps ?: return
             val actions = sessionActions ?: return
             sessionTitle?.text = lines.getOrElse(2) { "" }
+            val details = mutableListOf<String>()
             steps.removeAllViews()
             actions.removeAllViews()
             for (line in lines.drop(3)) {
                 when {
+                    line.startsWith("app\t") -> details.add("App: " + line.substringAfter('\t'))
+                    line.startsWith("route\t") -> details.add("Route: " + line.substringAfter('\t'))
+                    line.startsWith("consent\t") -> details.add(line.substringAfter('\t'))
+                    line.startsWith("check\t") -> details.add("Check: " + line.substringAfter('\t'))
                     line.startsWith("action\t") -> {
                         val parts = line.split('\t')
                         if (parts.size >= 3) {
@@ -736,6 +746,7 @@ object PilotOverlay {
                     }
                 }
             }
+            showSessionDetail(details)
             pill.visibility = View.VISIBLE
             if (sessionAttached) {
                 manager.updateViewLayout(pill, layout)
@@ -770,6 +781,19 @@ object PilotOverlay {
             ellipsize = android.text.TextUtils.TruncateAt.END
             maxWidth = (screenWidth * 0.9f).toInt()
         }
+        // Consent, route, app and check text: scrollable, so long text is never cut off.
+        val detail = TextView(context).apply {
+            textSize = 12f
+            setTextColor(Color.argb(230, 255, 255, 255))
+            textDirection = View.TEXT_DIRECTION_LOCALE
+            textAlignment = View.TEXT_ALIGNMENT_VIEW_START
+            maxWidth = (screenWidth * 0.9f).toInt()
+        }
+        val detailScroll = ScrollView(context).apply {
+            isVerticalScrollBarEnabled = true
+            visibility = View.GONE
+            addView(detail)
+        }
         val steps = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
         val actions = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
         val strip = HorizontalScrollView(context).apply {
@@ -777,9 +801,15 @@ object PilotOverlay {
             addView(actions)
         }
         root.addView(title)
+        root.addView(detailScroll, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            (150 * density).toInt(),
+        ))
         root.addView(steps)
         root.addView(strip)
         sessionTitle = title
+        sessionDetail = detail
+        sessionDetailScroll = detailScroll
         sessionSteps = steps
         sessionActions = actions
         val layout = WindowManager.LayoutParams(
@@ -795,6 +825,15 @@ object PilotOverlay {
         sessionParams = layout
         enableDrag(root, manager, layout) { sessionAttached }
         return root
+    }
+
+    /** Show the detail lines in their scroll area, or hide the area when there are none. */
+    private fun showSessionDetail(details: List<String>) {
+        val scroll = sessionDetailScroll ?: return
+        val text = sessionDetail ?: return
+        text.text = details.joinToString("\n")
+        scroll.visibility = if (details.isEmpty()) View.GONE else View.VISIBLE
+        scroll.scrollTo(0, 0)
     }
 
     private fun sessionStepText(context: Context, text: String): TextView =

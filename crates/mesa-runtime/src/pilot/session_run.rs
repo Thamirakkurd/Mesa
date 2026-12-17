@@ -60,6 +60,25 @@ const INPUT_LIMIT: Duration = Duration::from_secs(10);
 const CLEANUP_LIMIT: Duration = Duration::from_secs(5);
 /// The gate's run number for this worker. Every gate call uses it.
 const GATE_RUN: u64 = 1;
+/// The session ended because the app or display changed. The pill and Settings
+/// show this text, and it never names the other app.
+const APP_CHANGED: &str = "The app or screen changed, so the session ended. Start a new session.";
+
+/// Why a read did not give a screen of the bound app and display.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Unread {
+    /// Another app or display is in front. The session ends.
+    Foreign,
+    /// The screen could not be read consistently. Nothing is sent for it.
+    Unreadable,
+}
+
+fn unread_text(unread: Unread) -> &'static str {
+    match unread {
+        Unread::Foreign => "The app or screen changed. Nothing else was sent.",
+        Unread::Unreadable => "Could not read this screen. Nothing was sent.",
+    }
+}
 /// The consent question names the app and what leaves the phone.
 fn consent_question(app: &str, disclosure: &str) -> String {
     format!(
@@ -203,6 +222,11 @@ pub struct SessionWorker {
     interrupt: CancellationToken,
     view: PilotSessionView,
     gate: LiveSession,
+    /// The foreground app, display size and rotation captured on Use this app.
+    /// Every read, provider request and input is checked against this one value.
+    binding: LiveFingerprint,
+    /// Set when the app or display changed. The session ends with [`APP_CHANGED`].
+    foreign: bool,
     read: Option<SessionRead>,
     read_seq: u64,
     steps: Vec<ReviewStep>,
@@ -238,6 +262,12 @@ impl SessionWorker {
             interrupt,
             view,
             gate,
+            binding: LiveFingerprint {
+                package: String::new(),
+                screen: (0, 0, 0, 0),
+                rotation: String::new(),
+            },
+            foreign: false,
             read: None,
             read_seq: 0,
             steps: Vec::new(),
@@ -248,10 +278,21 @@ impl SessionWorker {
 
     /// Run the session to its end, then tear down. Every exit passes here.
     pub async fn run(mut self) -> SessionEnd {
-        let end = self.drive().await;
+        let drove = self.drive().await;
+        // A change of app or display ends the session, whatever the drive saw.
+        let end = if self.foreign {
+            SessionEnd::Failed(APP_CHANGED.to_owned())
+        } else {
+            drove
+        };
+        // The ended view keeps no plan, check or consent text.
         self.view.phase = PilotSessionPhase::Ended;
+        self.view.steps.clear();
+        self.view.check.clear();
+        self.view.consent.clear();
         self.publish();
         post(&self.host, HOST_SESSION_HIDE, &self.run_id);
+        self.clear_outline();
         self.pilot
             .run_cleanup(&format!("rm -f {}", dump_path(&self.run_id)), CLEANUP_LIMIT)
             .await;
@@ -286,6 +327,10 @@ impl SessionWorker {
             }
             let outcome = self.run_task().await;
             self.run_started = None;
+            if self.foreign {
+                // run() reports the app change. Nothing else is shown.
+                return SessionEnd::Stopped;
+            }
             // A task that ended by refusal or timeout leaves the gate in review.
             let now = self.now_ms();
             self.gate.complete_task(now);
@@ -329,7 +374,8 @@ impl SessionWorker {
                     let now = self.now_ms();
                     self.gate =
                         LiveSession::new(GATE_RUN, &fingerprint.package, self.route.clone(), now);
-                    self.view.app = fingerprint.package;
+                    self.view.app = fingerprint.package.clone();
+                    self.binding = fingerprint;
                     return Ok(());
                 }
                 Some(_) => self.show(
@@ -499,6 +545,11 @@ impl SessionWorker {
                 ));
             }
         };
+        // The screen `seen` was read earlier. Nothing goes to the planner unless
+        // the bound app is still in front.
+        if let Err(unread) = self.confirm_binding().await {
+            return Flow::Task(self.unbound(unread));
+        }
         let until = self.deadline();
         let work = self.planner_work(turn, self.interrupt.clone());
         let reply = match guarded(
@@ -534,6 +585,14 @@ impl SessionWorker {
                 ));
             }
             PilotDecision::Done { .. } | PilotDecision::Answer { .. } => {
+                // Done or an answer cannot finish reviewed steps that have not run.
+                if self.performed < self.steps.len() {
+                    return Flow::Task(TaskEnd::Stopped(
+                        "The planner finished before every reviewed step ran. Nothing else was \
+                         sent."
+                            .to_owned(),
+                    ));
+                }
                 return Flow::Task(self.finish().await);
             }
             PilotDecision::Tap { .. } | PilotDecision::Scroll { .. } => {}
@@ -543,7 +602,7 @@ impl SessionWorker {
         let until = self.deadline();
         let id = self.next_read_id();
         let fresh = match guarded(
-            read_screen(&self.pilot, &self.call, &self.run_id, id),
+            read_screen(&self.pilot, &self.call, &self.run_id, &self.binding, id),
             &mut self.commands,
             &mut self.queued,
             &self.call.token,
@@ -552,12 +611,14 @@ impl SessionWorker {
         )
         .await
         {
-            Guard::Done(Some(read)) => read,
-            Guard::Done(None) => {
-                return Flow::Task(TaskEnd::Stopped(
-                    "Could not read this screen. Nothing was sent.".to_owned(),
-                ));
-            }
+            Guard::Done(result) => match self.settle(result) {
+                Some(read) => read,
+                None => {
+                    return Flow::Task(TaskEnd::Stopped(
+                        "Could not read this screen. Nothing was sent.".to_owned(),
+                    ));
+                }
+            },
             Guard::Paused => return self.paused_flow().await,
             Guard::Stopped => return Flow::Task(TaskEnd::Ended),
             Guard::TimedOut(limit) => return Flow::Task(self.timed_out(limit)),
@@ -623,9 +684,10 @@ impl SessionWorker {
                 }
                 // The same target must still be there, unique and in place.
                 let id = self.next_read_id();
-                let recheck = read_screen(&self.pilot, &self.call, &self.run_id, id).await;
+                let recheck =
+                    read_screen(&self.pilot, &self.call, &self.run_id, &self.binding, id).await;
                 self.clear_outline();
-                let Some(recheck) = recheck else {
+                let Some(recheck) = self.settle(recheck) else {
                     return self.abort_before_send(
                         &input,
                         "Could not read the screen before the tap. Nothing was sent.",
@@ -655,6 +717,15 @@ impl SessionWorker {
             },
         };
 
+        // The last check before dispatch, for taps and scrolls alike. A foreign app
+        // ends the session; nothing has been sent, so nothing is recorded as sent.
+        if let Err(unread) = self.confirm_binding().await {
+            if unread == Unread::Foreign {
+                self.leave();
+            }
+            return self.abort_before_send(&input, unread_text(unread));
+        }
+
         // A sent input always gets its result: Pause does not cancel it. Only Stop,
         // through the call's token, can end the command early.
         let outcome = match self
@@ -668,9 +739,8 @@ impl SessionWorker {
             Err(_) => InputOutcome::Uncertain,
         };
         let id = self.next_read_id();
-        let after = read_screen(&self.pilot, &self.call, &self.run_id, id)
-            .await
-            .unwrap_or_else(SessionRead::unreadable);
+        let after = read_screen(&self.pilot, &self.call, &self.run_id, &self.binding, id).await;
+        let after = self.settle(after).unwrap_or_else(SessionRead::unreadable);
         self.last_activity = Instant::now();
         let now = self.now_ms();
         let recorded = self
@@ -835,7 +905,49 @@ impl SessionWorker {
     /// Read the screen now, unguarded. Used where Pause cannot apply.
     async fn read_screen_plain(&mut self) -> Option<SessionRead> {
         let id = self.next_read_id();
-        read_screen(&self.pilot, &self.call, &self.run_id, id).await
+        let result = read_screen(&self.pilot, &self.call, &self.run_id, &self.binding, id).await;
+        self.settle(result)
+    }
+
+    /// Keep a read of the bound app, or drop it. A foreign read ends the session.
+    fn settle(&mut self, result: Result<SessionRead, Unread>) -> Option<SessionRead> {
+        match result {
+            Ok(read) => Some(read),
+            Err(Unread::Foreign) => {
+                self.leave();
+                None
+            }
+            Err(Unread::Unreadable) => None,
+        }
+    }
+
+    /// The app or display changed. Cancel every pending wait and call, so the
+    /// session ends at once. Approval and consent are cleared by the gate's stop.
+    fn leave(&mut self) {
+        self.foreign = true;
+        self.call.token.cancel();
+        self.interrupt.cancel();
+    }
+
+    /// The lightweight foreground check (no dump) before a provider request or
+    /// an input. It reads metadata only, never screen content.
+    async fn confirm_binding(&mut self) -> Result<(), Unread> {
+        let now = read_fingerprint(&self.pilot, &self.call)
+            .await
+            .ok_or(Unread::Unreadable)?;
+        if same_binding(&now, &self.binding) {
+            Ok(())
+        } else {
+            Err(Unread::Foreign)
+        }
+    }
+
+    /// Stop the current step after a failed binding check, nothing sent.
+    fn unbound(&mut self, unread: Unread) -> TaskEnd {
+        if unread == Unread::Foreign {
+            self.leave();
+        }
+        TaskEnd::Stopped(unread_text(unread).to_owned())
     }
 
     fn next_read_id(&mut self) -> u64 {
@@ -978,25 +1090,47 @@ async fn guarded<T>(
     }
 }
 
-/// Read the foreground app, the screen and the display in one bounded pass. A
-/// display that changes during the read yields no read at all.
+/// Read the foreground app, the screen and the display in one bounded pass.
+///
+/// The bound app and display are checked before the dump, so another app's
+/// hierarchy is never taken, and again after it. A read that changed in the
+/// middle is discarded.
 async fn read_screen(
     pilot: &PilotService,
     call: &PilotCall,
     run_id: &str,
+    binding: &LiveFingerprint,
     id: u64,
-) -> Option<SessionRead> {
-    let before = read_fingerprint(pilot, call).await?;
+) -> Result<SessionRead, Unread> {
+    let before = read_fingerprint(pilot, call)
+        .await
+        .ok_or(Unread::Unreadable)?;
+    if !same_binding(&before, binding) {
+        return Err(Unread::Foreign);
+    }
     let dump = pilot
         .run_with_timeout(call, &dump_command(run_id), DUMP_LIMIT)
         .await
-        .ok()?;
-    let after = read_fingerprint(pilot, call).await?;
-    if after != before {
-        return None;
+        .map_err(|_| Unread::Unreadable)?;
+    let after = read_fingerprint(pilot, call)
+        .await
+        .ok_or(Unread::Unreadable)?;
+    if !same_binding(&after, binding) {
+        return Err(Unread::Foreign);
     }
-    let tree = parse_live_tree(&dump.stdout_text()).ok()?;
-    Some(build_session_read(&tree, &before, id))
+    if after != before {
+        return Err(Unread::Unreadable);
+    }
+    let tree = parse_live_tree(&dump.stdout_text())
+        .map_err(|_| Unread::Unreadable)?;
+    Ok(build_session_read(&tree, &before, id))
+}
+
+/// The same app, display size and rotation as the binding taken on Use this app.
+fn same_binding(now: &LiveFingerprint, binding: &LiveFingerprint) -> bool {
+    now.package == binding.package
+        && now.screen == binding.screen
+        && now.rotation == binding.rotation
 }
 
 async fn read_fingerprint(pilot: &PilotService, call: &PilotCall) -> Option<LiveFingerprint> {
@@ -1183,6 +1317,22 @@ fn pill_payload(view: &PilotSessionView, actions: &[(&str, &str)]) -> String {
     out.push_str(phase_name(view.phase));
     out.push('\n');
     out.push_str(&view.message);
+    // The review facts: the bound app, the route, the consent question and the
+    // check. Each is one plain line, so no value can start a button or a step.
+    let details = [
+        ("app", &view.app),
+        ("route", &view.route),
+        ("consent", &view.consent),
+        ("check", &view.check),
+    ];
+    for (key, value) in details {
+        if !value.is_empty() {
+            out.push('\n');
+            out.push_str(key);
+            out.push('\t');
+            out.push_str(&clean_field(value));
+        }
+    }
     for (verb, label) in actions {
         out.push_str("\naction\t");
         out.push_str(verb);
@@ -1191,9 +1341,23 @@ fn pill_payload(view: &PilotSessionView, actions: &[(&str, &str)]) -> String {
     }
     for step in &view.steps {
         out.push_str("\nstep\t");
-        out.push_str(step);
+        out.push_str(&clean_field(step));
     }
     out
+}
+
+/// Longest detail line on the pill, in characters.
+const MAX_DETAIL_CHARS: usize = 600;
+
+/// One line of plain text for the pill payload. Control characters, line breaks
+/// and tabs become spaces, so a value can never add a line or a button.
+fn clean_field(text: &str) -> String {
+    text.chars()
+        .take(MAX_DETAIL_CHARS)
+        .map(|ch| if ch.is_control() { ' ' } else { ch })
+        .collect::<String>()
+        .trim()
+        .to_owned()
 }
 
 /// The one user-facing sentence for a gate refusal. It never names a screen

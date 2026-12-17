@@ -2978,3 +2978,74 @@ The typed session is connected end to end in code. It has not been compiled, lin
 - **CI evidence:** none. Nothing is committed or pushed by this work, so no pipeline has run.
 - **Device:** not tested. A phone check is needed for overlay placement, the outline position,
   `Use this app` after an app switch, and the Stop path on a narrow screen.
+
+### I. Mesa 15.2: app binding, review facts and prompt fixes (static only, uncommitted)
+
+Base: `3e5833f` (CI run 50173808953 succeeded on that SHA). Nothing in this section is committed,
+pushed or compiled. It has been checked by reading and `git diff --check` only.
+
+**Changed**
+
+- **App switch (`pilot/session_run.rs`).** The bind captures the foreground package, screen size
+  and rotation once, on Use this app. This is the immutable binding. Before, `read_screen` checked
+  only that the foreground was stable across a dump, so a switch to another app still passed, and
+  the plan could be sent to the planner before any gate check.
+  - `read_screen` refuses a foreign read before taking the dump, and again after it. A read that
+    changed during the dump is discarded. Both return `Unread::Foreign` or `Unread::Unreadable`.
+  - A foreign read calls `leave()`, which cancels the call and the interrupt. `run()` then ends the
+    session as `Failed(APP_CHANGED)`, clears the outline and hides the pill. The gate's stop clears
+    approval and consent.
+  - `confirm_binding()` reads foreground metadata only, with no dump. It runs before every provider
+    request in a step, and immediately before every input, tap or scroll.
+- **Early done.** A planner `done` or `answer` cannot finish reviewed steps that have not run. The
+  decision is refused, nothing is sent, and the task stops.
+- **Pill facts (`pill_payload`, `PilotOverlay.kt`).** The payload carries `app`, `route`, `consent`
+  and `check` lines, and each value is sanitized to one line of at most 600 characters, with
+  control characters (including line breaks and tabs) turned into spaces. A value can therefore
+  never add an `action` or `step` line. Kotlin shows these lines in a scrollable area (150dp,
+  hidden when empty) with locale text direction. Values are set with `setText` only.
+- **Consent host (`session/pilot_session_ops.rs::endpoint_host`).** The host is shown, bracketed
+  for IPv6. The port is shown only when it is not 443. Path, query and credentials never are.
+- **Planner prompt (`pilot/session_prompt.rs::PLAN_SYSTEM`).** A label the person named can be
+  planned even when it is not on the first screen. The check is the text the person wrote. The
+  planner invents no label, and the gate still resolves every label on a fresh screen.
+- **Unattended continuation (`generation/mod.rs::continue_budget`).** An unattended turn gets its
+  own budget only when it asked for one. A zero request (the Pilot planner: one bounded, complete
+  reply) stays zero. Table and Orchestrator turns, which pass the default, are unchanged.
+
+**Regression tests (written, not run)**
+
+- `session_run_tests.rs`: a switch before Share (zero foreign dumps, zero provider requests, zero
+  input, a closed session); a switch during the dump (discarded, no provider request); a switch
+  after the plan, at Run (no input); a switch before Plan again (no new request). Each asserts that
+  no marker from the other app appears in a provider request or a pill payload. Also an early done
+  that cannot finish reviewed steps, and the pill payload with injected line breaks and tabs.
+- `session/pilot_session_ops.rs`: host and nondefault port cases, including bracketed IPv6.
+- `generation/mod.rs`: a zero continuation budget stays zero when unattended.
+
+**Not covered (open, in this order of risk)**
+
+1. **Not compiled.** `cargo fmt`, clippy with `-D warnings`, the tests, the purity gate and the APK
+   build have not run. The first CI run is the first evidence for every item in this section.
+2. **Review IDs.** The single-use, run-task-phase-step review id is not built. Presses still carry
+   only the run id and verb. Stale or duplicate presses are handled only by the phase checks.
+3. **Session view.** Grouping text and descendants by the clickable control, and checking the
+   ancestors' visibility, ownership and sensitivity, is not built. The hostile-label tests are
+   not written.
+4. **Outline and input timing.** The blind 700 ms outline hold is kept. There is no draw
+   acknowledgement, no bounded visible hold and no stale-acknowledgement check. The binding check
+   runs before the rish slot is taken, not after it.
+5. **Focus watching.** Checks happen at boundaries (before and after dumps, before a request, before
+   an input). There is no background watch for lock, Pill Off or permission loss while a command
+   is pending.
+6. **Ambiguous windows** are not rejected at bind. Unknown geometry and excluded packages are
+   rejected, as before.
+7. **Stop visibility.** On a narrow screen the buttons sit in a sideways strip, so Pause or Stop can
+   be off-screen. RTL and narrow-screen checks have not been done.
+8. **Pilot picker and endpoint.** Binding the picker by stable provider, model and effort, the
+   exact-endpoint and no-fallback checks in `GenerationPlanner`, and the exact-GGUF Local rule are
+   not changed or verified in this pass.
+9. **End-to-end fake host.** No test drives a start frame through the actor, the worker and
+   `GenerationPlanner` with a fake transport and a fake clock. `web_smoke.mjs` is not extended for
+   review, Stop or reattach.
+10. **Phone check.** Not run.

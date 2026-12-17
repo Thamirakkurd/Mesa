@@ -158,6 +158,17 @@ const MID_STREAM_RECOVERY_DELAY: Duration = Duration::from_millis(1500);
 /// with nobody there to tap Continue.
 const UNATTENDED_AUTO_CONTINUES: usize = 24;
 
+/// The output-token continuations one turn may take on its own. An unattended
+/// turn with a budget gets the unattended budget. A request that asks for zero
+/// (the Pilot planner: one bounded, complete reply) keeps zero, even unattended.
+fn continue_budget(unattended: bool, requested: usize) -> usize {
+    if unattended && requested > 0 {
+        UNATTENDED_AUTO_CONTINUES
+    } else {
+        requested
+    }
+}
+
 /// Newest turns the compactor always keeps verbatim: the latest tool batch
 /// and the messages around it.
 const COMPACT_RECENT_TURNS: usize = 8;
@@ -362,11 +373,7 @@ async fn stream(
     // safety ceiling: chat pauses at it (Continue chip), unattended fails
     // loudly there since it has no chip to tap.
     let turn_ceiling = tool_loop_ceiling(max_tool_turns);
-    let auto_continue_limit = if unattended {
-        UNATTENDED_AUTO_CONTINUES
-    } else {
-        current.auto_continue_limit
-    };
+    let auto_continue_limit = continue_budget(unattended, current.auto_continue_limit);
     let mut guard = RunawayGuard::default();
     let mut prior_text_emitted = false;
     let mut prior_thinking_emitted = false;
@@ -1104,8 +1111,8 @@ mod tests {
     use tokio_util::sync::CancellationToken;
 
     use super::{
-        append_mid_stream_recovery_turns, classify_pump_outcome, retry_turn, tool_loop_ceiling,
-        CollectedTurn, CollectedUsage, Failure, PumpTurnError, RetryOutcome,
+        append_mid_stream_recovery_turns, classify_pump_outcome, continue_budget, retry_turn,
+        tool_loop_ceiling, CollectedTurn, CollectedUsage, Failure, PumpTurnError, RetryOutcome,
         UNATTENDED_AUTO_CONTINUES,
     };
     use crate::provider::{
@@ -1286,6 +1293,16 @@ mod tests {
         assert_eq!(tool_loop_ceiling(1), 1_000);
         let chat_continues = crate::provider::tool_loop::DEFAULT_AUTO_CONTINUE_LIMIT;
         assert!(UNATTENDED_AUTO_CONTINUES > chat_continues);
+    }
+
+    #[test]
+    fn a_zero_continuation_budget_stays_zero_even_when_unattended() {
+        // The Pilot planner asks for one bounded reply per turn. Only budgets
+        // that asked for continuation get the unattended budget.
+        assert_eq!(continue_budget(true, 0), 0);
+        assert_eq!(continue_budget(true, 3), UNATTENDED_AUTO_CONTINUES);
+        assert_eq!(continue_budget(false, 0), 0);
+        assert_eq!(continue_budget(false, 3), 3);
     }
 
     mod read_loop_step {

@@ -132,20 +132,36 @@ fn end_message(end: &SessionEnd) -> String {
     }
 }
 
-/// The host part of an endpoint URL, for the consent question. Never the path,
-/// query or credentials.
+/// The destination of an endpoint URL, for the consent question: the host, and
+/// the port only when it is not the https default. Never the path, query or
+/// credentials. An IPv6 host is shown in brackets.
 fn endpoint_host(url: &str) -> String {
     let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
     let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    let host = authority.rsplit('@').next().unwrap_or_default();
-    let host = match host.strip_prefix('[') {
-        Some(bracketed) => bracketed.split(']').next().unwrap_or_default(),
-        None => host.split(':').next().unwrap_or_default(),
+    let hostport = authority.rsplit('@').next().unwrap_or_default();
+    let (host, port) = match hostport.strip_prefix('[') {
+        Some(bracketed) => {
+            let host = bracketed.split(']').next().unwrap_or_default();
+            let port = bracketed.split_once("]:").map(|(_, port)| port);
+            (host, port)
+        }
+        None => match hostport.split_once(':') {
+            Some((host, port)) => (host, Some(port)),
+            None => (hostport, None),
+        },
     };
     if host.is_empty() {
-        "the endpoint".to_owned()
+        return "the endpoint".to_owned();
+    }
+    let shown = if host.contains(':') {
+        format!("[{host}]")
     } else {
         host.to_owned()
+    };
+    let digits = |port: &str| !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit());
+    match port {
+        Some(port) if port != "443" && digits(port) => format!("{shown}:{port}"),
+        _ => shown,
     }
 }
 
@@ -467,9 +483,12 @@ mod tests {
         );
         assert_eq!(
             endpoint_host("https://user:secret@api.example.com:8443/v1?key=1"),
-            "api.example.com"
+            "api.example.com:8443"
         );
-        assert_eq!(endpoint_host("https://[2001:db8::1]:443/v1"), "2001:db8::1");
+        assert_eq!(endpoint_host("https://api.example.com:443/v1"), "api.example.com");
+        assert_eq!(endpoint_host("https://[2001:db8::1]:443/v1"), "[2001:db8::1]");
+        assert_eq!(endpoint_host("https://[2001:db8::1]:8443/v1"), "[2001:db8::1]:8443");
+        assert_eq!(endpoint_host("https://api.example.com:x/v1"), "api.example.com");
         assert_eq!(endpoint_host("https://"), "the endpoint");
     }
 

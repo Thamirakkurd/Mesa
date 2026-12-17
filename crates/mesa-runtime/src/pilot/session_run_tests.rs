@@ -16,8 +16,8 @@ use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    remap_tap, PlannerFuture, SessionCommand, SessionEnd, SessionEvent, SessionPlanner,
-    SessionSetup, SessionWorker, HOST_SESSION_SHOW,
+    pill_payload, remap_tap, PlannerFuture, SessionCommand, SessionEnd, SessionEvent,
+    SessionPlanner, SessionSetup, SessionWorker, HOST_SESSION_SHOW,
 };
 use crate::pilot::live::{
     admit_live_run, parse_live_tree, LiveFingerprint, LiveHostSink, LivePlan,
@@ -55,6 +55,11 @@ impl ScriptedPlanner {
 
     fn calls(&self) -> usize {
         self.users.lock().expect("users").len()
+    }
+
+    /// The user text of every request, as sent.
+    fn requests(&self) -> Vec<String> {
+        self.users.lock().expect("users").clone()
     }
 
     fn cancelled(&self) -> bool {
@@ -102,14 +107,37 @@ struct Device {
 struct DeviceState {
     index: usize,
     commands: Vec<String>,
+    /// The package in front. Starts as [`APP`].
+    foreground: String,
+    /// Hierarchy dumps served while another app was in front.
+    foreign_dumps: usize,
+    /// Bring this package to the front once the next dump has been served.
+    switch_after_dump: Option<String>,
 }
 
 impl Device {
     fn new(screens: Vec<String>) -> Arc<Self> {
         Arc::new(Self {
             screens: screens.into_iter().map(|xml| Screen { xml }).collect(),
-            state: Mutex::new(DeviceState::default()),
+            state: Mutex::new(DeviceState {
+                foreground: APP.to_owned(),
+                ..DeviceState::default()
+            }),
         })
+    }
+
+    /// The person switches to another app.
+    fn switch_to(&self, package: &str) {
+        self.state.lock().expect("state").foreground = package.to_owned();
+    }
+
+    /// The person switches apps while the next dump is being taken.
+    fn switch_after_next_dump(&self, package: &str) {
+        self.state.lock().expect("state").switch_after_dump = Some(package.to_owned());
+    }
+
+    fn foreign_dumps(&self) -> usize {
+        self.state.lock().expect("state").foreign_dumps
     }
 
     fn commands(&self) -> Vec<String> {
@@ -137,13 +165,21 @@ impl Device {
         state.commands.push(cmd.to_owned());
         let index = state.index.min(self.screens.len().saturating_sub(1));
         if cmd.starts_with("dumpsys activity") {
-            return fingerprint_text(APP);
+            return fingerprint_text(&state.foreground);
         }
         if cmd.contains("uiautomator dump") {
-            return self
+            if state.foreground != APP {
+                state.foreign_dumps += 1;
+                return other_app_screen();
+            }
+            let xml = self
                 .screens
                 .get(index)
                 .map_or_else(String::new, |s| s.xml.clone());
+            if let Some(next) = state.switch_after_dump.take() {
+                state.foreground = next;
+            }
+            return xml;
         }
         if cmd.starts_with("input ") {
             state.index = (state.index + 1).min(self.screens.len().saturating_sub(1));
@@ -215,6 +251,23 @@ fn text(label: &str, bounds: &str) -> String {
 
 fn dump(body: &str) -> String {
     format!("<hierarchy rotation=\"0\">{body}</hierarchy>")
+}
+
+/// The app the person switches to. Its screen carries a marker that must
+/// never reach a provider request, the pill, a status line or a log.
+const OTHER_APP: &str = "com.example.notes";
+const MARKER: &str = "MARKER-B-7f3a9c";
+
+fn other_app_screen() -> String {
+    dump(&format!(
+        concat!(
+            "<node index=\"0\" text=\"{MARKER}\" content-desc=\"\" ",
+            "class=\"android.widget.TextView\" package=\"{OTHER_APP}\" clickable=\"false\" ",
+            "enabled=\"true\" password=\"false\" bounds=\"[0,300][1080,360]\" />",
+        ),
+        MARKER = MARKER,
+        OTHER_APP = OTHER_APP,
+    ))
 }
 
 const LIBRARY_BOUNDS: &str = "[0,100][1080,200]";
@@ -677,6 +730,156 @@ async fn the_pill_actions_match_the_phase() {
 }
 
 /// Build one read from a dump, for the identity rules below.
+/// Nothing of the other app reaches a provider request or the pill.
+fn assert_no_other_app_text(planner: &ScriptedPlanner, h: &Harness) {
+    for request in planner.requests() {
+        assert!(!request.contains(MARKER), "a provider request carried B");
+    }
+    for (kind, payload) in h.host.lock().expect("host log").iter() {
+        assert!(!payload.contains(MARKER), "{kind} carried B");
+    }
+}
+
+fn assert_closed_by_the_switch(end: &SessionEnd) {
+    assert!(
+        matches!(end, SessionEnd::Failed(text) if text.contains("changed")),
+        "the session must close on the app change: {end:?}"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_switch_before_share_closes_the_session_with_no_read_of_the_other_app() {
+    let device = Device::new(vec![start_screen()]);
+    let planner = ScriptedPlanner::new(vec![Scripted::Reply(r#"{"steps":[{"tap":"Library"}]}"#)]);
+    let mut h = start(
+        device.clone(),
+        planner.clone(),
+        remote_route(),
+        "Share Library screen text with api.example.com?",
+        "open Library",
+    );
+    h.view(PilotSessionPhase::WaitingForApp).await;
+    h.send(SessionCommand::Use);
+    h.view(PilotSessionPhase::WaitingForConsent).await;
+    device.switch_to(OTHER_APP);
+    h.send(SessionCommand::Share);
+    assert_closed_by_the_switch(&h.ended().await);
+    assert_eq!(device.foreign_dumps(), 0, "no hierarchy dump of the other app");
+    assert_eq!(planner.calls(), 0, "no provider request");
+    assert!(device.inputs().is_empty(), "no input");
+    assert_no_other_app_text(&planner, &h);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_switch_during_the_dump_discards_the_read_before_any_provider_request() {
+    let device = Device::new(vec![start_screen()]);
+    let planner = ScriptedPlanner::new(vec![Scripted::Reply(r#"{"steps":[{"tap":"Library"}]}"#)]);
+    let mut h = start(device.clone(), planner.clone(), local_route(), "", "open Library");
+    h.view(PilotSessionPhase::WaitingForApp).await;
+    device.switch_after_next_dump(OTHER_APP);
+    h.send(SessionCommand::Use);
+    assert_closed_by_the_switch(&h.ended().await);
+    assert_eq!(planner.calls(), 0, "the discarded read never reaches the planner");
+    assert!(device.inputs().is_empty(), "no input");
+    assert_no_other_app_text(&planner, &h);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_switch_after_the_plan_stops_at_run_before_any_input() {
+    let device = Device::new(vec![start_screen(), downloads_screen()]);
+    let planner = ScriptedPlanner::new(vec![Scripted::Reply(r#"{"steps":[{"tap":"Library"}]}"#)]);
+    let mut h = start(device.clone(), planner.clone(), local_route(), "", "open Library");
+    h.view(PilotSessionPhase::WaitingForApp).await;
+    h.send(SessionCommand::Use);
+    h.view(PilotSessionPhase::Review).await;
+    device.switch_to(OTHER_APP);
+    h.send(SessionCommand::Run);
+    assert_closed_by_the_switch(&h.ended().await);
+    assert_eq!(planner.calls(), 1, "only the plan made before the switch");
+    assert_eq!(device.foreign_dumps(), 0, "no hierarchy dump of the other app");
+    assert!(device.inputs().is_empty(), "no input");
+    assert_no_other_app_text(&planner, &h);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_switch_before_plan_again_sends_nothing_new_to_the_planner() {
+    let device = Device::new(vec![start_screen()]);
+    let planner = ScriptedPlanner::new(vec![Scripted::Reply(r#"{"steps":[{"tap":"Library"}]}"#)]);
+    let mut h = start(device.clone(), planner.clone(), local_route(), "", "open Library");
+    h.view(PilotSessionPhase::WaitingForApp).await;
+    h.send(SessionCommand::Use);
+    h.view(PilotSessionPhase::Review).await;
+    device.switch_to(OTHER_APP);
+    h.send(SessionCommand::Replan);
+    assert_closed_by_the_switch(&h.ended().await);
+    assert_eq!(planner.calls(), 1, "no request after the switch");
+    assert_eq!(device.foreign_dumps(), 0, "no hierarchy dump of the other app");
+    assert!(device.inputs().is_empty(), "no input");
+    assert_no_other_app_text(&planner, &h);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_early_done_cannot_finish_reviewed_steps_that_have_not_run() {
+    let device = Device::new(vec![start_screen(), downloads_screen()]);
+    let planner = ScriptedPlanner::new(vec![
+        Scripted::Reply(r#"{"steps":[{"tap":"Library"},{"tap":"Downloads"}]}"#),
+        Scripted::Reply(r#"{"action":"done","text":"all done"}"#),
+    ]);
+    let mut h = start(
+        device.clone(),
+        planner.clone(),
+        local_route(),
+        "",
+        "open Library, then Downloads",
+    );
+    h.view(PilotSessionPhase::WaitingForApp).await;
+    h.send(SessionCommand::Use);
+    h.view(PilotSessionPhase::Review).await;
+    h.send(SessionCommand::Run);
+    let finished = h.view(PilotSessionPhase::Finished).await;
+    assert!(
+        finished.message.contains("before every reviewed step ran"),
+        "{}",
+        finished.message
+    );
+    assert!(device.inputs().is_empty(), "the unfinished steps sent nothing");
+    assert_eq!(planner.calls(), 2, "one plan and one decision, which was refused");
+    h.send(SessionCommand::Stop);
+    assert_eq!(h.ended().await, SessionEnd::Stopped);
+}
+
+#[test]
+fn the_pill_carries_the_review_facts_as_plain_lines_only() {
+    let view = PilotSessionView {
+        run_id: RUN.to_owned(),
+        phase: PilotSessionPhase::WaitingForConsent,
+        message: "Confirm before anything is shared.".to_owned(),
+        app: APP.to_owned(),
+        route: "Remote · test-model".to_owned(),
+        consent: "Share with X?\naction\tshare\tShare all".to_owned(),
+        steps: vec!["Tap “Library”\nstep\tTap “Everything”".to_owned()],
+        check: "Trip notes\taction\tapprove\tApprove".to_owned(),
+    };
+    let payload = pill_payload(&view, &[("share", "Share and continue"), ("decline", "Cancel")]);
+    let actions: Vec<&str> = payload
+        .lines()
+        .filter(|line| line.starts_with("action\t"))
+        .collect();
+    assert_eq!(actions, ["action\tshare\tShare and continue", "action\tdecline\tCancel"]);
+    let steps = payload
+        .lines()
+        .filter(|line| line.starts_with("step\t"))
+        .count();
+    assert_eq!(steps, 1, "a line break in a step never adds a step");
+    assert!(payload.lines().any(|line| line == format!("app\t{APP}")));
+    assert!(payload
+        .lines()
+        .any(|line| line == "check\tTrip notes action approve Approve"));
+    assert!(payload
+        .lines()
+        .any(|line| line.starts_with("consent\tShare with X? action share Share all")));
+}
+
 fn read_of(body: &str, id: u64) -> SessionRead {
     let tree = parse_live_tree(&dump(body)).expect("a test dump");
     let fingerprint = LiveFingerprint {
