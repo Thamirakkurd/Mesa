@@ -913,11 +913,12 @@ async fn a_held_return_to_mesa_leaves_the_actor_answering_other_work() {
         "the table seat did not stream while the return was held"
     );
 
-    // An inbound ACK releases PTY bytes while the return is still held: four
-    // ticks spend the credit window, and the ACK sends the next chunks at once.
+    // An inbound ACK releases PTY bytes while the return is still held: twelve
+    // ticks spend the credit window and fill the ring, and the ACK sends the next
+    // chunks at once.
     rig.send(ClientBody::StartPtyFlood { stream_id: STREAM })
         .await;
-    for _ in 0..4 {
+    for _ in 0..12 {
         rig.step(PTY_TICK).await;
     }
     let spent = pty_bytes(&rig.frames);
@@ -988,7 +989,11 @@ async fn deleting_a_chat_with_a_held_return_then_shutdown_cancels_it_once() {
     );
     rig.gen_event("msg-1", 1, finished(MessageStatus::Complete, None));
     rig.settle_until(|_| runner.entered()).await;
-    assert_eq!(rig.pilot_edges(), vec![1], "the held return must keep the host active");
+    assert_eq!(
+        rig.pilot_edges(),
+        vec![1],
+        "the held return must keep the host active",
+    );
 
     rig.send(ClientBody::DeleteSession {
         session_id: "s-chat".to_owned(),
@@ -998,14 +1003,25 @@ async fn deleting_a_chat_with_a_held_return_then_shutdown_cancels_it_once() {
         rig.shared.pilot().is_stoppable(),
         "deleting the chat lost the return's registration"
     );
-    assert_eq!(rig.pilot_edges(), vec![1], "deleting the chat released the slot early");
+    assert_eq!(
+        rig.pilot_edges(),
+        vec![1],
+        "deleting the chat released the slot early",
+    );
 
     rig.cmd_tx.send(SessionCmd::Shutdown).expect("open");
     rig.await_exit().await;
-    assert!(runner.cancelled(), "shutdown did not cancel the detached return");
+    assert!(
+        runner.cancelled(),
+        "shutdown did not cancel the detached return",
+    );
     assert_eq!(runner.calls(), 1, "a late command reached the device");
     assert_eq!(rig.user_starts(), 0, "a turn started during shutdown");
-    assert_eq!(rig.pilot_edges(), vec![1, 0], "host active edges are unbalanced");
+    assert_eq!(
+        rig.pilot_edges(),
+        vec![1, 0],
+        "host active edges are unbalanced",
+    );
 }
 
 /// Closing the inbound channel while the control sender stays live runs the
@@ -1022,10 +1038,17 @@ async fn closing_inbound_while_the_control_sender_is_live_runs_the_same_teardown
 
     rig.close_inbound();
     rig.await_exit().await;
-    assert!(runner.cancelled(), "closing inbound did not cancel the return");
+    assert!(
+        runner.cancelled(),
+        "closing inbound did not cancel the return",
+    );
     assert_eq!(runner.calls(), 1, "a late command reached the device");
     assert_eq!(rig.user_starts(), 0, "a turn started during teardown");
-    assert_eq!(rig.pilot_edges(), vec![1, 0], "host active edges are unbalanced");
+    assert_eq!(
+        rig.pilot_edges(),
+        vec![1, 0],
+        "host active edges are unbalanced",
+    );
 }
 
 /// A turn still live at shutdown that left Mesa is finalized as cancelled, and
@@ -1043,7 +1066,11 @@ async fn a_live_turn_that_left_mesa_during_shutdown_starts_no_return() {
     assert!(!runner.entered(), "a return started during shutdown");
     assert_eq!(runner.calls(), 0, "a command reached the device");
     assert_eq!(rig.user_starts(), 0, "a turn started during shutdown");
-    assert_eq!(rig.pilot_edges(), vec![1, 0], "the turn's slot was not released once");
+    assert_eq!(
+        rig.pilot_edges(),
+        vec![1, 0],
+        "the turn's slot was not released once",
+    );
 }
 
 /// Stop still reaches a return whose chat was deleted: it cancels the return,
@@ -1071,7 +1098,11 @@ async fn user_stop_still_reaches_a_detached_return_and_releases_its_slot_once() 
     rig.quiesce().await;
     assert!(runner.cancelled(), "Stop did not reach the detached return");
     assert_eq!(runner.calls(), 1, "Stop started a second command");
-    assert_eq!(rig.pilot_edges(), vec![1, 0], "the slot was released more than once");
+    assert_eq!(
+        rig.pilot_edges(),
+        vec![1, 0],
+        "the slot was released more than once",
+    );
     assert_eq!(rig.user_starts(), 0, "a turn started after Stop");
     rig.stop();
 }
@@ -1091,8 +1122,15 @@ async fn a_return_that_times_out_completes_once_and_releases_its_slot() {
     rig.step(AUTO_RETURN_TIMEOUT + Duration::from_secs(1)).await;
     rig.settle_until(|r| r.pilot_edges() == vec![1, 0]).await;
     rig.quiesce().await;
-    assert_eq!(rig.pilot_edges(), vec![1, 0], "the timed-out return released its slot twice");
-    assert!(!rig.shared.pilot().is_stoppable(), "the timed-out return is still tracked");
+    assert_eq!(
+        rig.pilot_edges(),
+        vec![1, 0],
+        "the timed-out return released its slot twice",
+    );
+    assert!(
+        !rig.shared.pilot().is_stoppable(),
+        "the timed-out return is still tracked",
+    );
     assert_eq!(rig.user_starts(), 0, "a turn started after the timeout");
     rig.stop();
 }
@@ -1164,10 +1202,8 @@ async fn a_quiet_open_shell_sleeps_once_acked_and_wakes_on_new_output() {
         data: b"echo mesa-$((6*7))\n".to_vec(),
     })
     .await;
-    rig.settle_until(|r| {
-        String::from_utf8_lossy(&shell_output(&r.frames)).contains("mesa-42")
-    })
-    .await;
+    rig.settle_until(|r| String::from_utf8_lossy(&shell_output(&r.frames)).contains("mesa-42"))
+        .await;
     assert!(
         shell_output(&rig.frames).len() > sent.len(),
         "new output did not reach the stream"

@@ -130,7 +130,11 @@ fn fixture(active: Option<&str>) -> Fixture {
 /// busy until the test applies its completion.
 fn fixture_with_pilot(active: Option<&str>, runner: Arc<dyn RishRunner>) -> Fixture {
     let data = tempfile::tempdir().expect("tempdir");
-    let pilot = Arc::new(PilotService::with_runner(data.path(), DEFAULT_APP_ID, runner));
+    let pilot = Arc::new(PilotService::with_runner(
+        data.path(),
+        DEFAULT_APP_ID,
+        runner,
+    ));
     pilot.set_status(connected_shizuku());
     let transport = Arc::new(RecordingTransport::new());
     let shared = Arc::new(Shared::with_pilot(
@@ -1029,16 +1033,27 @@ async fn queued_and_fresh_turns_wait_for_a_held_return_then_start_once_in_order(
     leave_mesa(&mut fx, "msg-1", "s-a").await;
     until_entered(&runner).await;
     assert!(runner.entered(), "the return never reached the device");
-    assert_eq!(fx.pilot_edges(), [1], "the held return must keep the host active");
+    assert_eq!(
+        fx.pilot_edges(),
+        [1],
+        "the held return must keep the host active",
+    );
 
     fx.stage("c1");
     fx.send(queue_turn("s-a", "queued", &["c1"])).await;
     fx.send(send_turn("s-a", "anthropic", "fresh", &[])).await;
-    assert!(fx.user_messages().is_empty(), "a turn started while the return was held");
+    assert!(
+        fx.user_messages().is_empty(),
+        "a turn started while the return was held",
+    );
     let rows = fx.session.book.items("s-a");
     assert_eq!(rows.len(), 2, "both turns must wait behind the return");
     assert_eq!(rows[0].text, "queued");
-    assert_eq!(rows[0].attachments.len(), 1, "the queued turn lost its chip");
+    assert_eq!(
+        rows[0].attachments.len(),
+        1,
+        "the queued turn lost its chip",
+    );
     assert_eq!(rows[1].text, "fresh");
     assert!(fx.chip_ids().is_empty(), "the queued chip was not claimed");
 
@@ -1052,13 +1067,28 @@ async fn queued_and_fresh_turns_wait_for_a_held_return_then_start_once_in_order(
             ("s-a".to_owned(), "fresh".to_owned()),
         ]
     );
-    assert!(fx.session.book.items("s-a").is_empty(), "a started turn stayed queued");
-    assert_eq!(fx.pilot_edges(), [1, 0], "the host edge dropped before the last turn");
+    assert!(
+        fx.session.book.items("s-a").is_empty(),
+        "a started turn stayed queued",
+    );
+    assert_eq!(
+        fx.pilot_edges(),
+        [1, 0],
+        "the host edge dropped before the last turn",
+    );
 
     fx.session.on_pilot_returned(hold, Ok(String::new())).await;
     fx.settle().await;
-    assert_eq!(fx.user_messages().len(), 2, "a duplicate completion started a turn");
-    assert_eq!(fx.pilot_edges(), [1, 0], "a duplicate completion released a slot");
+    assert_eq!(
+        fx.user_messages().len(),
+        2,
+        "a duplicate completion started a turn",
+    );
+    assert_eq!(
+        fx.pilot_edges(),
+        [1, 0],
+        "a duplicate completion released a slot",
+    );
 }
 
 /// A project switch while the return is held pauses the queue when it is
@@ -1074,13 +1104,22 @@ async fn a_project_switch_during_a_held_return_pauses_the_queue() {
     assert!(open.send(true).is_ok());
     let (_, ok) = apply_next_return(&mut fx).await;
     assert!(ok, "the gated return failed");
-    assert!(fx.user_messages().is_empty(), "the queue ran after the switch");
-    assert_eq!(fx.session.book.paused_reason("s-a"), Some(&Mismatch::ProjectSwitched));
+    assert!(
+        fx.user_messages().is_empty(),
+        "the queue ran after the switch",
+    );
+    assert_eq!(
+        fx.session.book.paused_reason("s-a"),
+        Some(&Mismatch::ProjectSwitched),
+    );
     assert_eq!(fx.queued_ids("s-a").len(), 1, "the paused turn was lost");
 
     fx.switch_to(Some("p-a"));
     fx.send(resume("s-a")).await;
-    assert_eq!(fx.user_messages(), [("s-a".to_owned(), "queued".to_owned())]);
+    assert_eq!(
+        fx.user_messages(),
+        [("s-a".to_owned(), "queued".to_owned())],
+    );
 }
 
 /// A worker error still completes the return: the held turn starts once and
@@ -1096,14 +1135,21 @@ async fn a_worker_error_still_releases_the_held_queue_exactly_once() {
     assert!(open.send(true).is_ok());
     let (hold, ok) = apply_next_return(&mut fx).await;
     assert!(!ok, "a failing return reported success");
-    assert_eq!(fx.user_messages(), [("s-a".to_owned(), "after-error".to_owned())]);
+    assert_eq!(
+        fx.user_messages(),
+        [("s-a".to_owned(), "after-error".to_owned())],
+    );
     assert_eq!(fx.pilot_edges(), [1, 0]);
 
     fx.session
         .on_pilot_returned(hold, Err("late".to_owned()))
         .await;
     fx.settle().await;
-    assert_eq!(fx.user_messages().len(), 1, "a duplicate started the turn again");
+    assert_eq!(
+        fx.user_messages().len(),
+        1,
+        "a duplicate started the turn again",
+    );
     assert_eq!(fx.pilot_edges(), [1, 0], "a duplicate released a slot");
 }
 
@@ -1119,15 +1165,26 @@ async fn teardown_cancels_a_held_return_and_never_starts_the_queued_turn() {
     fx.send(queue_turn("s-a", "queued", &[])).await;
 
     fx.session.teardown().await;
-    assert_eq!(fx.pilot_edges(), [1, 0], "teardown did not release the slot once");
+    assert_eq!(
+        fx.pilot_edges(),
+        [1, 0],
+        "teardown did not release the slot once",
+    );
     assert!(!fx.session.session_busy("s-a"));
 
     let (_, ok) = apply_next_return(&mut fx).await;
     assert!(!ok, "a cancelled return reported success");
     assert!(runner.cancelled(), "teardown did not cancel the return");
     assert_eq!(runner.calls(), 1, "a late command reached the device");
-    assert!(fx.user_messages().is_empty(), "the queued turn started during teardown");
-    assert_eq!(fx.pilot_edges(), [1, 0], "the late completion released a slot");
+    assert!(
+        fx.user_messages().is_empty(),
+        "the queued turn started during teardown",
+    );
+    assert_eq!(
+        fx.pilot_edges(),
+        [1, 0],
+        "the late completion released a slot",
+    );
 }
 
 /// A completion for a hold that is not pending changes nothing, even while a
@@ -1135,12 +1192,22 @@ async fn teardown_cancels_a_held_return_and_never_starts_the_queued_turn() {
 #[tokio::test]
 async fn an_unknown_completion_never_disturbs_a_newer_run() {
     let mut fx = fixture(Some("p-a"));
-    let _ = fx.session.insert_live_gen("m-newer", "s-a", "anthropic", "model");
+    let _ = fx
+        .session
+        .insert_live_gen("m-newer", "s-a", "anthropic", "model");
     assert_eq!(fx.pilot_edges(), [1]);
 
-    fx.session.on_pilot_returned(7, Err("stale".to_owned())).await;
+    fx.session
+        .on_pilot_returned(7, Err("stale".to_owned()))
+        .await;
     fx.settle().await;
-    assert!(fx.session.session_busy("s-a"), "the newer run lost its session");
-    assert_eq!(fx.session.pilot.keepalive_count, 1, "a stale completion released a slot");
+    assert!(
+        fx.session.session_busy("s-a"),
+        "the newer run lost its session",
+    );
+    assert_eq!(
+        fx.session.pilot.keepalive_count, 1,
+        "a stale completion released a slot"
+    );
     assert_eq!(fx.pilot_edges(), [1]);
 }
