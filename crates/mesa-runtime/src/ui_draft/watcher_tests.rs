@@ -114,7 +114,13 @@ fn gated(gate: &Arc<Gated>) -> Scanner {
         let now = gate.active.fetch_add(1, Ordering::SeqCst) + 1;
         gate.peak.fetch_max(now, Ordering::SeqCst);
         gate.started.fetch_add(1, Ordering::SeqCst);
-        let _ = gate.release.lock().expect("release lock").recv();
+        // Bounded in real time, so a failed assertion cannot wedge runtime teardown.
+        let released = gate
+            .release
+            .lock()
+            .expect("release lock")
+            .recv_timeout(Duration::from_secs(30));
+        let _ = released;
         let result = walk_tree(root, cancel);
         gate.active.fetch_sub(1, Ordering::SeqCst);
         result
@@ -181,10 +187,17 @@ fn quiet(rx: &mut mpsc::Receiver<WatchEvent>) {
     );
 }
 
+/// Yield until the watcher has dropped its sender. No timer is involved, so a
+/// walk still held on its blocking thread cannot stall paused time.
 async fn assert_closed(rx: &mut mpsc::Receiver<WatchEvent>) {
-    let next = tokio::time::timeout(Duration::from_secs(60), rx.recv()).await;
-    let closed = matches!(next, Ok(None));
-    assert!(closed, "the watcher must close its channel");
+    for _ in 0..10_000_000 {
+        match rx.try_recv() {
+            Err(TryRecvError::Disconnected) => return,
+            Err(TryRecvError::Empty) => tokio::task::yield_now().await,
+            Ok(event) => panic!("unexpected watch event: {:?}", event.changed_paths),
+        }
+    }
+    panic!("the watcher must close its channel");
 }
 
 fn start(
@@ -424,13 +437,12 @@ async fn a_held_walk_never_blocks_the_single_thread_runtime() {
     settle(move || probe.started.load(Ordering::SeqCst) == 1).await;
 
     // While the walk is held, another task on the same thread still runs.
-    let (ping_tx, mut ping_rx) = mpsc::channel(1);
+    let pinged = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&pinged);
     tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(5)).await;
-        let _ = ping_tx.send(()).await;
+        flag.store(true, Ordering::SeqCst);
     });
-    let pinged = tokio::time::timeout(Duration::from_secs(60), ping_rx.recv()).await;
-    assert!(matches!(pinged, Ok(Some(()))));
+    settle(move || pinged.load(Ordering::SeqCst)).await;
 
     release_tx.send(()).expect("release");
     drop(watch);
@@ -466,7 +478,10 @@ async fn a_restart_waits_for_the_abandoned_walk_and_never_overlaps_it() {
         gated(&walks_gate),
         gate.clone(),
     );
-    tokio::time::sleep(POLL_INTERVAL * 4).await;
+    tokio::time::advance(POLL_INTERVAL * 4).await;
+    for _ in 0..100 {
+        tokio::task::yield_now().await;
+    }
     assert_eq!(walks_gate.started.load(Ordering::SeqCst), 1);
 
     // Releasing the abandoned walk: it sees cancellation, returns, and frees the
