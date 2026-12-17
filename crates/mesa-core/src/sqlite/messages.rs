@@ -322,20 +322,26 @@ impl SqliteStore {
         )?;
         let mut budget = limits.total_bytes;
         let mut first_user = Vec::new();
-        let first: Option<String> = self
+        let first: Option<(String, String)> = self
             .conn
             .query_row(
                 SELECT_OLDER_FIRST_USER,
                 params![session_id, created_ms, rowid],
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()?;
-        if let Some(text) = first {
-            push_excerpt(&mut first_user, &text, limits.per_field_bytes, &mut budget);
+        // Row id of the goal once it has actually been excerpted.
+        let mut goal_row: Option<String> = None;
+        if let Some((id, text)) = first {
+            if push_excerpt(&mut first_user, &text, limits.per_field_bytes, &mut budget) {
+                goal_row = Some(id);
+            }
         }
-        // Newest first from SQL, so cutting mid-list keeps the newest.
+        // Newest first from SQL, so cutting mid-list keeps the newest. The
+        // goal row is the oldest user row, so when it is kept it is the last
+        // one pushed here and lands first once the list is reversed.
         let mut stmt = self.conn.prepare(SELECT_OLDER_RECENT_USERS)?;
-        let recent: Vec<String> = stmt
+        let recent: Vec<(String, String)> = stmt
             .query_map(
                 params![
                     session_id,
@@ -343,23 +349,28 @@ impl SqliteStore {
                     rowid,
                     limits.max_recent_users as i64
                 ],
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )?
             .collect::<Result<Vec<_>, _>>()?;
         let mut recent_users = Vec::new();
-        for text in recent {
-            push_excerpt(
+        let mut first_user_in_recent = false;
+        for (id, text) in recent {
+            let kept = push_excerpt(
                 &mut recent_users,
                 &text,
                 limits.per_field_bytes,
                 &mut budget,
             );
+            if kept && goal_row.as_deref() == Some(id.as_str()) {
+                first_user_in_recent = true;
+            }
         }
         recent_users.reverse();
         Ok(OlderContext {
             older_rows: usize::try_from(older_rows).unwrap_or(0),
             first_user: first_user.pop(),
             recent_users,
+            first_user_in_recent,
         })
     }
 

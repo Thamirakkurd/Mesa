@@ -4,7 +4,7 @@
 //! accumulates deltas, flushes them on the shared ~33 ms tick and writes the
 //! terminal row to SQLite through the FIFO writer thread.
 
-use mesa_core::{new_id, now_ms, Billing, MessageFinal, UsageEvent};
+use mesa_core::{new_id, now_ms, Billing, MessageFinal, ReplayIteration, ReplayMessage, UsageEvent};
 use mesa_proto::{
     is_chat_provider, is_harness_provider, ChatMessage, DaemonBody, HarnessId, MessageRole,
     MessageStatus, MessageUsage, SessionSummary, StreamDelta, StreamFinished, TableSeatDelta,
@@ -17,15 +17,15 @@ use tokio_util::sync::CancellationToken;
 use super::turn_target::{capture, Mismatch, TurnTarget};
 use super::{checkpoint_ops::TurnEnding, LiveGen, PendingStreamChunk, Session};
 use crate::config::{GEN_CHECKPOINT, HISTORY_LIMIT, MAX_USER_TEXT_BYTES};
-use crate::conv_writer::{ConvCmd, GenerationContext};
+use crate::conv_writer::{ConvCmd, GenerationContext, ReplayMode, StoredHistory};
 use crate::generation::{
     build_client, collect_workspace_context, render_workspace_block, run_generation, GenEvent,
     GenEventKind, GenerationJob,
 };
 use crate::provider::tool_loop::append_tool_turns;
 use crate::provider::{
-    compact_history, normalize_turns, ChatTurn, GenerationRequest, McpToolDef, ParsedToolCall,
-    ToolResultData, ToolSet, ToolWorkspace,
+    compact_history, is_prompt_turn, normalize_turns, older_history_recap, ChatTurn,
+    GenerationRequest, McpToolDef, ParsedToolCall, ToolResultData, ToolSet, ToolWorkspace,
 };
 
 /// Result of one session-row lookup; a failed read is not a missing chat.
@@ -458,20 +458,13 @@ impl Session {
         provider_id: &str,
         assistant_id: &str,
     ) -> (Vec<ChatTurn>, String, String) {
-        let ctx = self.load_generation_context(session_id, provider_id).await;
-        let turns = ctx
-            .history
-            .into_iter()
-            .filter(|m| {
-                m.id != assistant_id && (!m.content.trim().is_empty() || !m.tool_trace.is_empty())
-            })
-            // Errored turns with partial content replay too, so the manual
-            // Continue after a recoverable error resumes the exact turn
-            // (empty error placeholders are already filtered out above);
-            // only a still-streaming row is never replayed.
-            .filter(|m| m.status != MessageStatus::Streaming)
-            .flat_map(expand_history_message);
-        let mut turns = normalize_turns(turns.collect());
+        let ctx = self
+            .load_stored_generation_context(session_id, provider_id)
+            .await;
+        let mut turns = match ctx.stored {
+            Some(stored) => stored_turns(stored, assistant_id),
+            None => flat_turns(ctx.history, assistant_id),
+        };
         // Include recent Orchestrator runs in this session so switching from
         // Orchestrator back to Single API mode retains full context.
         let runs = self.load_session_runs(session_id).await;
@@ -481,13 +474,10 @@ impl Session {
         }
         // Explicitly invoked `/<slug>` skills are injected only into the final
         // user turn of a native API request, never into CLI harness prompts.
-        if let Some(last) = turns
-            .iter_mut()
-            .rev()
-            .find(|turn| turn.role == MessageRole::User)
-        {
-            let expanded = self.skill_prompt(&last.content, &ctx.skills);
-            last.content = expanded;
+        // Only a person's own prompt qualifies: never a recap or a nudge.
+        if let Some(index) = turns.iter().rposition(is_prompt_turn) {
+            let expanded = self.skill_prompt(&turns[index].content, &ctx.skills);
+            turns[index].content = expanded;
         }
         // Quota Saver replay: digest stale tool results and prune older
         // history images in this copy only; persisted rows are untouched.
@@ -1282,23 +1272,47 @@ impl Session {
         }
     }
 
-    /// Read the bounded history and provider config for a new turn.
+    /// Read the flat bounded history and provider config. CLI handoff, Table
+    /// and Orchestrator use this; their behaviour is unchanged.
     pub(super) async fn load_generation_context(
         &self,
         session_id: &str,
         provider_id: &str,
+    ) -> GenerationContext {
+        self.read_generation_context(session_id, provider_id, ReplayMode::Flat)
+            .await
+    }
+
+    /// Read the interactive Single API window: each row with its stored tool
+    /// iterations, plus bounded excerpts of anything older than the window.
+    pub(super) async fn load_stored_generation_context(
+        &self,
+        session_id: &str,
+        provider_id: &str,
+    ) -> GenerationContext {
+        self.read_generation_context(session_id, provider_id, ReplayMode::Stored)
+            .await
+    }
+
+    async fn read_generation_context(
+        &self,
+        session_id: &str,
+        provider_id: &str,
+        replay: ReplayMode,
     ) -> GenerationContext {
         let (reply, receiver) = oneshot::channel();
         self.conv(ConvCmd::LoadGenerationContext {
             session_id: session_id.to_owned(),
             provider_id: provider_id.to_owned(),
             history_limit: HISTORY_LIMIT,
+            replay,
             reply,
         });
         match receiver.await {
             Ok(Ok(ctx)) => ctx,
             _ => GenerationContext {
                 history: Vec::new(),
+                stored: None,
                 provider: None,
                 skills: Vec::new(),
             },
@@ -1482,13 +1496,127 @@ fn expand_history_message(m: ChatMessage) -> Vec<ChatTurn> {
 
 /// One flattened trace delta back into its structured call.
 fn trace_call(delta: &ToolCallDelta) -> ParsedToolCall {
-    let arguments = serde_json::from_str(&delta.arguments)
+    parsed_call(&delta.id, &delta.name, &delta.arguments)
+}
+
+/// A structured call from stored id, name and JSON arguments. Arguments that
+/// do not parse become an empty object, as the flat replay has always done.
+fn parsed_call(id: &str, name: &str, arguments: &str) -> ParsedToolCall {
+    let arguments = serde_json::from_str(arguments)
         .unwrap_or_else(|_| serde_json::Value::Object(serde_json::Map::new()));
     ParsedToolCall {
-        id: delta.id.clone(),
-        name: delta.name.clone(),
+        id: id.to_owned(),
+        name: name.to_owned(),
         arguments,
         thought_signature: None,
+    }
+}
+
+/// Rows that replay into the prompt: a reply with text or a tool trace. Empty
+/// placeholders and the current reply's own row are skipped. Errored turns
+/// with partial content still replay, so a manual Continue after a
+/// recoverable error resumes the exact turn; a still-streaming row never does.
+fn replayable(message: &ChatMessage, assistant_id: &str) -> bool {
+    message.id != assistant_id
+        && (!message.content.trim().is_empty() || !message.tool_trace.is_empty())
+        && message.status != MessageStatus::Streaming
+}
+
+/// Turns for the flat window (the fallback when no stored window exists).
+fn flat_turns(history: Vec<ChatMessage>, assistant_id: &str) -> Vec<ChatTurn> {
+    let turns = history
+        .into_iter()
+        .filter(|message| replayable(message, assistant_id))
+        .flat_map(expand_history_message);
+    normalize_turns(turns.collect())
+}
+
+/// Turns for one stored window, oldest first. Every replayable row is
+/// expanded from its stored iterations and the result is normalized. A recap
+/// of the older excerpts, when there is any, leads the window; it is added
+/// whatever the size of the window, and it is never merged with a turn.
+pub(crate) fn stored_turns(stored: StoredHistory, assistant_id: &str) -> Vec<ChatTurn> {
+    let recap = older_history_recap(&stored.older);
+    let turns = stored
+        .rows
+        .into_iter()
+        .filter(|row| replayable(&row.message, assistant_id))
+        .flat_map(expand_stored_message);
+    let mut turns = normalize_turns(turns.collect());
+    if let Some(recap) = recap {
+        turns.insert(0, recap);
+    }
+    turns
+}
+
+/// Replay one stored row. Each batch that issued calls becomes one assistant
+/// call group followed by its matching results, in stored order, with ids,
+/// arguments and redacted results exactly as stored. The final reply comes
+/// once, last. Narration the final content already holds is not repeated,
+/// and thinking-only batches are skipped. Rows without a call batch use the
+/// flat expansion, which also covers legacy and damaged traces.
+fn expand_stored_message(row: ReplayMessage) -> Vec<ChatTurn> {
+    let has_batch = row.iterations.iter().any(|batch| !batch.calls.is_empty());
+    if row.message.role != MessageRole::Assistant || !has_batch {
+        return expand_history_message(row.message);
+    }
+    let message = row.message;
+    let iterations = row.iterations;
+    let mut turns = Vec::with_capacity(iterations.len() * 2 + 1);
+    for batch in iterations.iter().filter(|batch| !batch.calls.is_empty()) {
+        let calls: Vec<ParsedToolCall> = batch
+            .calls
+            .iter()
+            .map(|call| parsed_call(&call.id, &call.name, &call.arguments))
+            .collect();
+        let results: Vec<ToolResultData> = batch
+            .calls
+            .iter()
+            .map(|call| stored_result(call, &batch.results))
+            .collect();
+        let narration = narration_to_replay(batch, &message.content);
+        append_tool_turns(&mut turns, narration, &calls, &results, &[]);
+    }
+    let final_text = if message.content.trim().is_empty() {
+        "[Turn stopped before final reply]".to_owned()
+    } else {
+        message.content
+    };
+    turns.push(ChatTurn::new(MessageRole::Assistant, final_text));
+    turns
+}
+
+/// The narration of one batch that the final content does not already carry.
+/// The live stream writes each batch's text into the reply content too, so
+/// normally this is empty and the text reaches the model once, in the reply.
+fn narration_to_replay<'a>(batch: &'a ReplayIteration, content: &str) -> &'a str {
+    let text = batch.text.trim();
+    if text.is_empty() || content.contains(text) {
+        ""
+    } else {
+        text
+    }
+}
+
+/// The stored result for one call. A call with no recorded result gets the
+/// same error text the flat replay uses, so an unanswered call is never sent
+/// without a result.
+fn stored_result(call: &ToolTraceCall, results: &[ToolTraceResult]) -> ToolResultData {
+    match results.iter().find(|result| result.id == call.id) {
+        Some(result) => ToolResultData {
+            id: result.id.clone(),
+            name: result.name.clone(),
+            content: result.content.clone(),
+            is_error: result.is_error,
+            images: Vec::new(),
+        },
+        None => ToolResultData {
+            id: call.id.clone(),
+            name: call.name.clone(),
+            content: "[tool result unavailable]".to_owned(),
+            is_error: true,
+            images: Vec::new(),
+        },
     }
 }
 
@@ -1725,9 +1853,19 @@ mod tests {
     use super::{
         accumulate_usage, begin_trace_iteration, cap_trace_result, expand_history_message,
         finish_trace_json, note_tool_progress, paragraph_break, record_trace_tool_call,
-        section_output, tool_call_line, LiveGen,
+        section_output, stored_turns, tool_call_line, LiveGen,
     };
-    use mesa_proto::{ChatMessage, MessageRole, MessageStatus, ToolCallDelta, ToolTraceIteration};
+    use crate::config::HISTORY_LIMIT;
+    use crate::conv_writer::{load_generation, ReplayMode, StoredHistory};
+    use crate::provider::{compact_history, ChatTurn};
+    use mesa_core::{
+        ConversationStore, MessageFinal, OlderContext, ReplayIteration, ReplayMessage, SqliteStore,
+    };
+    use mesa_proto::{
+        ChatMessage, MessageRole, MessageStatus, QuotaSettings, SessionSummary, ThinkingLevel,
+        ToolCallDelta, ToolTraceCall, ToolTraceIteration, ToolTraceResult,
+    };
+    use tokio::sync::oneshot;
 
     fn delta(id: &str, result: Option<&str>, failed: bool) -> ToolCallDelta {
         ToolCallDelta {
@@ -1889,19 +2027,19 @@ mod tests {
         // alternating-role Anthropic 400. The placeholder must keep an
         // assistant turn between them.
         let message = assistant("", "", vec![delta("c1", Some("hi"), false)]);
-        let mut turns = expand_history_message(message);
-        turns.push(crate::provider::ChatTurn::new(MessageRole::User, "next"));
+        let mut turns = vec![ChatTurn::new(MessageRole::User, "first")];
+        turns.extend(expand_history_message(message));
+        turns.push(ChatTurn::new(MessageRole::User, "next"));
         let normalized = crate::provider::normalize_turns(turns);
-        // normalize_turns drops leading assistant turns, so the
-        // assistant(tool_calls) replay turn goes away; the tool-result User,
-        // placeholder Assistant and next User must remain in alternation.
-        assert_eq!(normalized.len(), 3);
-        assert_eq!(normalized[0].role, MessageRole::User);
-        assert!(!normalized[0].tool_results.is_empty());
-        assert_eq!(normalized[1].role, MessageRole::Assistant);
-        assert_eq!(normalized[1].content, "[Turn stopped before final reply]");
+        // The exchange follows a real user turn, so it stays whole: the call,
+        // its result, the placeholder reply and the next User turn.
+        assert_eq!(normalized.len(), 5);
+        assert_eq!(normalized[1].tool_calls.len(), 1);
         assert_eq!(normalized[2].role, MessageRole::User);
-        assert_eq!(normalized[2].content, "next");
+        assert!(!normalized[2].tool_results.is_empty());
+        assert_eq!(normalized[3].role, MessageRole::Assistant);
+        assert_eq!(normalized[3].content, "[Turn stopped before final reply]");
+        assert_eq!(normalized[4].content, "next");
         for pair in normalized.windows(2) {
             assert!(
                 !(pair[0].role == MessageRole::User && pair[1].role == MessageRole::User),
@@ -1910,6 +2048,326 @@ mod tests {
                 pair[1].content
             );
         }
+        assert_no_orphan_results(&normalized);
+    }
+
+    /// Plain chat row; `at` orders it inside the session.
+    fn chat(id: &str, session: &str, role: MessageRole, content: &str, at: u64) -> ChatMessage {
+        ChatMessage {
+            id: id.to_owned(),
+            session_id: session.to_owned(),
+            role,
+            content: content.to_owned(),
+            thinking: String::new(),
+            status: MessageStatus::Complete,
+            error_text: None,
+            input_tokens: None,
+            output_tokens: None,
+            created_at_ms: at,
+            attachment_names: Vec::new(),
+            tool_trace: Vec::new(),
+            thinking_steps: Vec::new(),
+            cached_input_tokens: 0,
+            thinking_tokens: 0,
+            vision_images: 0,
+            usage_cost_micro_usd: 0,
+            usage_billing: String::new(),
+        }
+    }
+
+    /// A stored reply that has a tool trace, as SQLite rows do.
+    fn traced(mut message: ChatMessage) -> ChatMessage {
+        message.tool_trace.push(ToolCallDelta {
+            id: "trace".to_owned(),
+            name: "read_file".to_owned(),
+            arguments: "{}".to_owned(),
+            result: None,
+            failed: false,
+        });
+        message
+    }
+
+    /// One stored batch: a single read call `call-{index}` with its result.
+    fn batch(index: usize, text: &str) -> ReplayIteration {
+        let id = format!("call-{index}");
+        ReplayIteration {
+            text: text.to_owned(),
+            calls: vec![ToolTraceCall {
+                id: id.clone(),
+                name: "read_file".to_owned(),
+                arguments: json!({ "path": format!("src/{index}.rs") }).to_string(),
+            }],
+            results: vec![ToolTraceResult {
+                id,
+                name: "read_file".to_owned(),
+                content: format!("body-{index}"),
+                is_error: false,
+            }],
+        }
+    }
+
+    fn replayed(message: ChatMessage, iterations: Vec<ReplayIteration>) -> ReplayMessage {
+        ReplayMessage {
+            message,
+            iterations,
+        }
+    }
+
+    /// Every tool result follows the call turn that issued its id.
+    fn assert_no_orphan_results(turns: &[ChatTurn]) {
+        for (index, turn) in turns.iter().enumerate() {
+            for result in &turn.tool_results {
+                let answered = index > 0
+                    && turns[index - 1]
+                        .tool_calls
+                        .iter()
+                        .any(|call| call.id == result.id);
+                assert!(answered, "orphan result {} at turn {index}", result.id);
+            }
+        }
+    }
+
+    fn stored_session(id: &str) -> SessionSummary {
+        SessionSummary {
+            id: id.to_owned(),
+            title: id.to_owned(),
+            provider_id: "anthropic".to_owned(),
+            model_id: "claude-sonnet-5-5".to_owned(),
+            thinking_level: ThinkingLevel::Off,
+            created_at_ms: 1,
+            updated_at_ms: 1,
+            project_id: None,
+        }
+    }
+
+    #[test]
+    fn seven_stored_batches_replay_as_seven_groups_and_the_oldest_is_digested() {
+        let mut iterations: Vec<ReplayIteration> = (0..7).map(|index| batch(index, "")).collect();
+        // The first batch's narration is also in the reply content below.
+        iterations[0].text = "Checking".to_owned();
+        let reply = chat(
+            "a1",
+            "s1",
+            MessageRole::Assistant,
+            "Checking the files. All read.",
+            2,
+        );
+        let request = chat("u1", "s1", MessageRole::User, "read them all", 1);
+        let stored = StoredHistory {
+            rows: vec![replayed(request, Vec::new()), replayed(reply, iterations)],
+            older: OlderContext::default(),
+        };
+        let mut turns = stored_turns(stored, "a-new");
+        // The user turn, seven (call group, results) pairs, then the reply.
+        assert_eq!(turns.len(), 16);
+        assert_eq!(turns[0].content, "read them all");
+        for index in 0..7 {
+            let call = &turns[1 + 2 * index];
+            assert_eq!(call.role, MessageRole::Assistant);
+            assert_eq!(call.tool_calls.len(), 1);
+            assert_eq!(call.tool_calls[0].id, format!("call-{index}"));
+            let result = &turns[2 + 2 * index];
+            assert_eq!(result.role, MessageRole::User);
+            assert_eq!(result.tool_results[0].id, format!("call-{index}"));
+            assert_eq!(result.tool_results[0].content, format!("body-{index}"));
+        }
+        // The narration already sits in the reply, so it is not repeated.
+        assert!(turns[1].content.is_empty());
+        let last = turns.last().expect("final reply");
+        assert_eq!(last.content, "Checking the files. All read.");
+        assert!(last.tool_calls.is_empty());
+        assert_no_orphan_results(&turns);
+        // Six batches are kept verbatim; the oldest result is digested.
+        let quota = QuotaSettings {
+            digest_after_tool_turns: 6,
+            ..QuotaSettings::default()
+        };
+        compact_history(&mut turns, &quota);
+        assert!(turns[2].tool_results[0].content.starts_with("[read_file"));
+        assert_eq!(turns[4].tool_results[0].content, "body-1");
+        assert_eq!(turns[14].tool_results[0].content, "body-6");
+    }
+
+    #[test]
+    fn thinking_only_and_unanswered_batches_replay_without_orphans() {
+        // A thinking-only batch is skipped. A call with no result gets the
+        // flat replay's error text, and a result with no call is dropped.
+        let open = ReplayIteration {
+            text: String::new(),
+            calls: vec![ToolTraceCall {
+                id: "open".to_owned(),
+                name: "run_command".to_owned(),
+                arguments: "{}".to_owned(),
+            }],
+            results: vec![ToolTraceResult {
+                id: "ghost".to_owned(),
+                name: "run_command".to_owned(),
+                content: "never called".to_owned(),
+                is_error: false,
+            }],
+        };
+        // A blank reply that was interrupted: no final text, one open batch.
+        let blank = traced(chat("a1", "s1", MessageRole::Assistant, "", 2));
+        let user = chat("u1", "s1", MessageRole::User, "run it", 1);
+        let stored = StoredHistory {
+            rows: vec![
+                replayed(user, Vec::new()),
+                replayed(blank, vec![ReplayIteration::default(), open]),
+            ],
+            older: OlderContext::default(),
+        };
+        let turns = stored_turns(stored, "a-new");
+        // The user turn, the open call, its unanswered result, the placeholder.
+        assert_eq!(turns.len(), 4);
+        assert_eq!(turns[1].tool_calls[0].id, "open");
+        assert_eq!(turns[2].tool_results.len(), 1);
+        assert_eq!(turns[2].tool_results[0].id, "open");
+        assert!(turns[2].tool_results[0].is_error);
+        assert_eq!(
+            turns[2].tool_results[0].content,
+            "[tool result unavailable]"
+        );
+        assert_eq!(turns[3].content, "[Turn stopped before final reply]");
+        assert_no_orphan_results(&turns);
+    }
+
+    #[test]
+    fn oldest_fetched_row_with_a_trace_never_leaves_an_orphan_result() {
+        // The window's oldest fetched row is an assistant reply with two
+        // stored batches. Its leading exchange goes as one unit, so the
+        // tool result is never sent without the call it answers.
+        let head = traced(chat("a0", "s1", MessageRole::Assistant, "Earlier reply", 1));
+        let keep = chat("u1", "s1", MessageRole::User, "keep tabs", 2);
+        let last = chat("a1", "s1", MessageRole::Assistant, "ok", 3);
+        let rows = vec![
+            replayed(head, vec![batch(0, ""), batch(1, "")]),
+            replayed(keep, Vec::new()),
+            replayed(last, Vec::new()),
+        ];
+        let older = OlderContext {
+            older_rows: 1,
+            first_user: Some("Build the parser".to_owned()),
+            recent_users: Vec::new(),
+            first_user_in_recent: false,
+        };
+        let turns = stored_turns(StoredHistory { rows, older }, "a-new");
+        assert_no_orphan_results(&turns);
+        assert_eq!(turns.len(), 3);
+        assert!(turns[0].generated_recap);
+        assert!(turns[0].content.contains("original goal: Build the parser"));
+        assert_eq!(turns[1].role, MessageRole::User);
+        assert_eq!(turns[1].content, "keep tabs");
+    }
+
+    #[test]
+    fn older_excerpts_lead_the_window_as_one_recap_below_the_trigger() {
+        let goal = "Build the parser end to end";
+        let older = OlderContext {
+            older_rows: 3,
+            first_user: Some(goal.to_owned()),
+            recent_users: vec![goal.to_owned(), "Actually only the lexer".to_owned()],
+            first_user_in_recent: true,
+        };
+        let later = chat("u9", "s1", MessageRole::User, "Keep tabs too", 9);
+        let rows = vec![replayed(later, Vec::new())];
+        let turns = stored_turns(StoredHistory { rows, older }, "a-new");
+        assert_eq!(turns.len(), 2);
+        let recap = &turns[0];
+        assert!(recap.generated_recap);
+        // The goal row is listed once, and the later correction follows it.
+        assert_eq!(recap.content.matches(goal).count(), 1);
+        assert!(recap.content.contains(&format!("original goal: {goal}")));
+        assert!(recap.content.contains("  - Actually only the lexer"));
+        assert!(recap.content.contains("3 older message(s) not shown"));
+        // The person's own request stays a separate, unflagged turn.
+        assert!(!turns[1].generated_recap);
+        assert_eq!(turns[1].content, "Keep tabs too");
+    }
+
+    #[test]
+    fn a_bare_older_count_adds_no_recap() {
+        let older = OlderContext {
+            older_rows: 5,
+            ..OlderContext::default()
+        };
+        let hi = chat("u1", "s1", MessageRole::User, "hi", 1);
+        let rows = vec![replayed(hi, Vec::new())];
+        let turns = stored_turns(StoredHistory { rows, older }, "a-new");
+        assert_eq!(turns.len(), 1);
+        assert!(!turns[0].generated_recap);
+    }
+
+    #[test]
+    fn stored_window_survives_close_and_reopen_for_a_cold_continue() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("chat.sqlite");
+        let trace: Vec<ToolTraceIteration> = (0..7)
+            .map(|index| {
+                let part = batch(index, "");
+                ToolTraceIteration {
+                    text: part.text,
+                    thinking: String::new(),
+                    calls: part.calls,
+                    results: part.results,
+                }
+            })
+            .collect();
+        {
+            let mut store = SqliteStore::open(&path).expect("open");
+            store.create_session(&stored_session("s1")).expect("s1");
+            store.create_session(&stored_session("s2")).expect("s2");
+            let other = chat("u-other", "s2", MessageRole::User, "other", 1);
+            store.insert_message(&other).expect("other chat");
+            let user = chat("u1", "s1", MessageRole::User, "read every file", 2);
+            store.insert_message(&user).expect("user");
+            let placeholder = ChatMessage {
+                status: MessageStatus::Streaming,
+                ..chat("a1", "s1", MessageRole::Assistant, "", 3)
+            };
+            store.insert_message(&placeholder).expect("placeholder");
+            let finished = MessageFinal {
+                id: "a1".to_owned(),
+                content: "All seven read.".to_owned(),
+                thinking: String::new(),
+                status: MessageStatus::Complete,
+                error_text: None,
+                input_tokens: None,
+                output_tokens: None,
+                tool_trace: serde_json::to_string(&trace).expect("trace json"),
+                cached_input_tokens: 0,
+                thinking_tokens: 0,
+                vision_images: 0,
+                usage_cost_micro_usd: 0,
+                usage_billing: String::new(),
+                at_ms: 4,
+            };
+            store.finalize_message(&finished).expect("finalize");
+        }
+        // Reopen from disk, as a cold start does, and read the window.
+        let store = SqliteStore::open(&path).expect("reopen");
+        let (reply, mut receiver) = oneshot::channel();
+        load_generation(
+            &store,
+            "s1",
+            "anthropic",
+            HISTORY_LIMIT,
+            ReplayMode::Stored,
+            reply,
+        );
+        let ctx = receiver
+            .try_recv()
+            .expect("reply sent")
+            .expect("window read");
+        let stored = ctx.stored.expect("stored window");
+        // Only this chat's rows, with all seven batches on the reply.
+        assert_eq!(stored.rows.len(), 2);
+        assert!(stored.rows.iter().all(|row| row.message.session_id == "s1"));
+        assert_eq!(stored.rows[1].iterations.len(), 7);
+        let turns = stored_turns(stored, "a-new");
+        // The user turn, seven call groups, then the reply once.
+        assert_eq!(turns.len(), 16);
+        assert_no_orphan_results(&turns);
+        assert_eq!(turns[15].content, "All seven read.");
     }
 
     #[test]

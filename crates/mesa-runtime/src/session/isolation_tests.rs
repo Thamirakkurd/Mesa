@@ -204,6 +204,7 @@ fn serve(db: &Arc<Mutex<Db>>, cmd: ConvCmd) {
         ConvCmd::LoadGenerationContext { reply, .. } => {
             let _ = reply.send(Ok(GenerationContext {
                 history: Vec::new(),
+                stored: None,
                 provider: None,
                 skills: Vec::new(),
             }));

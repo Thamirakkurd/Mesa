@@ -5,19 +5,49 @@
 //! always observes the committed state.
 
 use mesa_core::{
-    now_ms, AppData, AppearanceMode, ChatMessage, ConversationStore, ExportData, HarnessModelEntry,
-    HarnessPrefRow, McpServerConfig, MessageFinal, MessagePageData, ProjectSummary, ProviderConfig,
-    SearchHit, SectionSummary, SectionedRunSummary, SectionedSettings, SessionSummary, SkillRow,
-    StoreError, TableRunSummary, TableSeatSummary, ThinkingLevel, TurnCheckpointSummary,
-    UsageEvent, UsageSummary,
+    now_ms, AppData, AppearanceMode, ChatMessage, ConversationStore, ExcerptLimits, ExportData,
+    HarnessModelEntry, HarnessPrefRow, McpServerConfig, MessageFinal, MessagePageData, OlderContext,
+    ProjectSummary, ProviderConfig, ReplayMessage, ReplayPage, SearchHit, SectionSummary,
+    SectionedRunSummary, SectionedSettings, SessionSummary, SkillRow, StoreError, TableRunSummary,
+    TableSeatSummary, ThinkingLevel, TurnCheckpointSummary, UsageEvent, UsageSummary,
 };
 use tokio::sync::oneshot;
 
 use crate::config::{APP_MESSAGE_LIMIT, APP_SESSION_LIMIT, PAGE_LIMIT};
 
+/// Bounds for the excerpts of chat older than the replay window: at most six
+/// earlier user messages, 400 bytes each and 2,000 bytes in total.
+pub const OLDER_EXCERPT_LIMITS: ExcerptLimits = ExcerptLimits {
+    max_recent_users: 6,
+    per_field_bytes: 400,
+    total_bytes: 2_000,
+};
+
+/// Which history read a generation context needs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReplayMode {
+    /// Flat rows only. CLI handoff, Table and Orchestrator use this path.
+    Flat,
+    /// Interactive Single API: rows with their stored tool iterations, plus
+    /// bounded excerpts of anything older than the window.
+    Stored,
+}
+
+/// The stored replay window of one interactive Single API turn.
+pub struct StoredHistory {
+    /// The same rows as [`GenerationContext::history`], with iteration
+    /// boundaries, oldest first.
+    pub rows: Vec<ReplayMessage>,
+    /// Excerpts of this chat strictly older than `rows`. Empty when nothing
+    /// is older or the excerpt read failed.
+    pub older: OlderContext,
+}
+
 /// History and provider metadata needed to begin one generation turn.
 pub struct GenerationContext {
     pub history: Vec<ChatMessage>,
+    /// Present only for [`ReplayMode::Stored`].
+    pub stored: Option<StoredHistory>,
     pub provider: Option<ProviderConfig>,
     pub skills: Vec<SkillRow>,
 }
@@ -128,6 +158,7 @@ pub enum ConvCmd {
         session_id: String,
         provider_id: String,
         history_limit: usize,
+        replay: ReplayMode,
         reply: oneshot::Sender<Result<GenerationContext, StoreError>>,
     },
     SetHarnessSession {
@@ -591,8 +622,16 @@ fn handle_conv_load<S: ConversationStore>(store: &mut S, cmd: ConvCmd) {
             session_id,
             provider_id,
             history_limit,
+            replay,
             reply,
-        } => load_generation(store, &session_id, &provider_id, history_limit, reply),
+        } => load_generation(
+            store,
+            &session_id,
+            &provider_id,
+            history_limit,
+            replay,
+            reply,
+        ),
         ConvCmd::GetHarnessSession {
             session_id,
             harness,
@@ -767,18 +806,44 @@ fn get_session<S: ConversationStore>(
     }
 }
 
-fn load_generation<S: ConversationStore>(
+/// Read the generation window for one turn. `Flat` keeps the unchanged rows;
+/// `Stored` also reads each row's iteration boundaries and the excerpts of
+/// anything older than the window.
+pub(crate) fn load_generation<S: ConversationStore>(
     store: &S,
     session_id: &str,
     provider_id: &str,
     history_limit: usize,
+    replay: ReplayMode,
     reply: oneshot::Sender<Result<GenerationContext, StoreError>>,
 ) {
     let result: Result<GenerationContext, StoreError> = (|| {
-        let page = store.latest_messages(session_id, history_limit)?;
+        let (history, stored): (Vec<ChatMessage>, Option<StoredHistory>) = match replay {
+            ReplayMode::Flat => {
+                let page = store.latest_messages(session_id, history_limit)?;
+                (page.messages, None)
+            }
+            ReplayMode::Stored => {
+                let page = store.latest_replay_messages(session_id, history_limit)?;
+                let older = older_excerpts(store, session_id, &page);
+                let history: Vec<ChatMessage> = page
+                    .messages
+                    .iter()
+                    .map(|row| row.message.clone())
+                    .collect();
+                (
+                    history,
+                    Some(StoredHistory {
+                        rows: page.messages,
+                        older,
+                    }),
+                )
+            }
+        };
         let provider = store.get_provider_config(provider_id)?;
         Ok(GenerationContext {
-            history: page.messages,
+            history,
+            stored,
             provider,
             skills: store.list_skills()?,
         })
@@ -788,5 +853,27 @@ fn load_generation<S: ConversationStore>(
     }
     if reply.send(result).is_err() {
         log::debug!("generation context receiver was dropped");
+    }
+}
+
+/// Bounded excerpts of the chat older than a stored window, anchored to its
+/// oldest row. The recent page is still used when this read fails.
+fn older_excerpts<S: ConversationStore>(
+    store: &S,
+    session_id: &str,
+    page: &ReplayPage,
+) -> OlderContext {
+    if !page.has_more {
+        return OlderContext::default();
+    }
+    let Some(oldest) = page.messages.first() else {
+        return OlderContext::default();
+    };
+    match store.older_context(session_id, &oldest.message.id, &OLDER_EXCERPT_LIMITS) {
+        Ok(older) => older,
+        Err(err) => {
+            log::warn!("older chat excerpts unavailable: {err}");
+            OlderContext::default()
+        }
     }
 }

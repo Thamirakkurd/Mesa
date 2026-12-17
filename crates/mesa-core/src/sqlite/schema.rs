@@ -380,13 +380,13 @@ pub const SELECT_OLDER_ROW_COUNT: &str = concat!(
 );
 
 pub const SELECT_OLDER_FIRST_USER: &str = concat!(
-    "SELECT content FROM messages WHERE session_id=?1 AND role='user' ",
+    "SELECT id,content FROM messages WHERE session_id=?1 AND role='user' ",
     "AND (created_at_ms < ?2 OR (created_at_ms = ?2 AND rowid < ?3)) ",
     "ORDER BY created_at_ms ASC, rowid ASC LIMIT 1",
 );
 
 pub const SELECT_OLDER_RECENT_USERS: &str = concat!(
-    "SELECT content FROM messages WHERE session_id=?1 AND role='user' ",
+    "SELECT id,content FROM messages WHERE session_id=?1 AND role='user' ",
     "AND (created_at_ms < ?2 OR (created_at_ms = ?2 AND rowid < ?3)) ",
     "ORDER BY created_at_ms DESC, rowid DESC LIMIT ?4",
 );

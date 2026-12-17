@@ -1490,7 +1490,53 @@ queues and Pilot are unchanged.
   request), one notice per generation, Stop, overflow retry budget, and the
   OpenCode OpenAI route with `digest_after_tool_turns = 6` (newest two-line
   result verbatim below and after compaction).
-- **Not in this task.** Cold-start replay and the 64-row window (Step 4). The
-  local GGUF context size is not plumbed to the stream, so a small local
-  window is handled by the confirmed-overflow path rather than a verified
-  smaller budget. A native video payload is estimated as eight keyframes.
+- **Stored replay (Task 09B, interactive Single API only).**
+  `conv_writer::load_generation` in `ReplayMode::Stored` reads
+  `ConversationStore::latest_replay_messages` over `HISTORY_LIMIT` (64). Each
+  stored batch that issued calls replays as one assistant call group followed
+  by its matching results, in stored order, with ids, arguments and redacted
+  results as stored. A call without a recorded result gets the flat replay's
+  `[tool result unavailable]` error; a result without a call is dropped.
+  Thinking-only batches are skipped, the final reply is emitted once, and
+  narration the reply content already holds is not repeated. Rows without a
+  call batch (legacy, damaged or flat-only traces) use the unchanged flat
+  expansion. `ReplayMode::Flat` (`load_generation_context`) still serves CLI
+  handoff, Table and Orchestrator.
+- **Opening turn.** `normalize_turns` always opens on the first real user
+  turn. Leading assistant and tool-result turns are dropped as one unit, so a
+  result is never sent without its call. A generated recap is never folded
+  into a neighbouring turn.
+- **Older excerpts.** When `has_more`, `older_context` is anchored to the
+  oldest fetched row, with `OLDER_EXCERPT_LIMITS` (6 recent users, 400 bytes
+  per field, 2,000 in total). A failed read keeps the recent page. The store
+  reports `first_user_in_recent` when the goal row is also the oldest recent
+  entry, so it is listed once. No full-history scan, cache or extra model
+  call; stored transcripts are unchanged.
+- **Recap from excerpts.** `compact::older_history_recap` writes one
+  `[Mesa recap]` turn: the original goal, then the recent earlier
+  instructions oldest first, then the older count. It is inserted at the head
+  of the window even below the 32k trigger, and only when excerpt text exists.
+  The count alone never creates a recap.
+- **Folding an earlier recap.** A later compaction reads the recap section by
+  section: the goal comes only from the top-level `original goal:` line, and
+  indented items keep their own label (corrections, outcomes, tool results,
+  errors). Tool text is flattened to one line and stays under the tool label,
+  so it can never become the goal or a user note. The carried older count is
+  kept, a recap is never dropped whole by the budget, and the goal suffix is
+  not repeated on each fold.
+- **Skills and attachments.** Skill expansion and attachments use
+  `is_prompt_turn`, so a recap or synthetic nudge never receives them.
+- **Tests.** `session/gen_ops.rs`: seven stored batches (one call group each,
+  oldest digested with `digest_after_tool_turns = 6`), thinking-only and
+  unanswered batches, the 64/65-row leading trace, below-trigger recap,
+  bare count, and a file-backed close, reopen and cold read, including a
+  second chat. `generation/compaction_tests.rs`: a second compaction keeps one
+  recap with its labels and does not promote tool text, and the recap and a
+  normalized window reach both Anthropic and OpenAI bodies. `mesa-core`
+  `store_tests.rs`: `first_user_in_recent` tracks rows, not text. The
+  `normalize_turns` expectation that kept a leading tool result was replaced
+  by the one-unit drop above.
+- **Not in this task.** The local GGUF context size is not plumbed to the
+  stream, so a small local window is handled by the confirmed-overflow path
+  rather than a verified smaller budget. A native video payload is estimated
+  as eight keyframes.

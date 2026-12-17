@@ -1116,6 +1116,40 @@ fn older_context_is_bounded_and_same_chat_only() {
     );
 }
 
+#[test]
+fn older_context_flags_the_goal_row_not_its_text() {
+    use mesa_core::{ExcerptLimits, MessageRole};
+
+    let mut store = SqliteStore::open_in_memory().unwrap();
+    store
+        .create_session(&hist_session("s-dup", "Repeats", 1))
+        .unwrap();
+    // Two distinct rows with identical text: the goal and a later repeat.
+    for (id, text, at) in [
+        ("m-goal", "yes", 10),
+        ("m-repeat", "yes", 11),
+        ("m-window", "now", 20),
+    ] {
+        store
+            .insert_message(&hist_message(id, "s-dup", MessageRole::User, text, at))
+            .unwrap();
+    }
+    let older = store
+        .older_context("s-dup", "m-window", &ExcerptLimits::default())
+        .unwrap();
+    assert_eq!(older.first_user.as_deref(), Some("yes"));
+    // The goal row is listed once in the recent list, so the flag is set and
+    // the repeated instruction is still present as its own entry.
+    assert!(older.first_user_in_recent);
+    assert_eq!(older.recent_users, vec!["yes".to_owned(), "yes".to_owned()]);
+
+    // With no older user rows the flag stays false.
+    let none = store
+        .older_context("s-dup", "m-goal", &ExcerptLimits::default())
+        .unwrap();
+    assert!(!none.first_user_in_recent);
+}
+
 fn hist_session(id: &str, title: &str, at_ms: u64) -> SessionSummary {
     use mesa_core::ThinkingLevel;
 

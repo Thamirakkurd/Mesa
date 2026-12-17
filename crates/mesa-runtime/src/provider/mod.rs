@@ -21,8 +21,8 @@ mod video_tool;
 pub use anthropic::{AnthropicAdapter, AnthropicParser};
 pub use catalog::{catalog_models, OPENCODE_ANTHROPIC_MODELS, OPENCODE_OPENAI_MODELS};
 pub(crate) use compact::{
-    attachment_tokens, compact, estimate_request, is_context_overflow, overflow_ceiling,
-    CompactBudget,
+    attachment_tokens, compact, estimate_request, is_context_overflow, older_history_recap,
+    overflow_ceiling, CompactBudget,
 };
 pub use gateway::{
     apply_gateway_headers, dialect_for, is_opencode_host, opencode_base, opencode_route,
@@ -367,6 +367,14 @@ pub fn adapter_for(provider_id: &str) -> Option<Box<dyn ProviderAdapter>> {
 
 /// Drop blank turns, fold adjacent same-role turns and discard leading
 /// assistant turns so a replay can never prompt a model with its own answer.
+///
+/// A generated recap is never folded into a neighbour: its flag must stay on
+/// its own turn, or the person's words would inherit recap status.
+///
+/// The replay opens on the first real user turn. Leading assistant turns and
+/// tool-result turns belong to an exchange whose start is outside the window,
+/// so that whole leading run is dropped as one unit. A tool result is never
+/// sent without the call it answers.
 pub fn normalize_turns(turns: Vec<ChatTurn>) -> Vec<ChatTurn> {
     let mut merged: Vec<ChatTurn> = Vec::new();
     for turn in turns {
@@ -374,7 +382,12 @@ pub fn normalize_turns(turns: Vec<ChatTurn>) -> Vec<ChatTurn> {
             continue;
         }
         if let Some(last) = merged.last_mut() {
-            if last.role == turn.role && !last.has_tool_data() && !turn.has_tool_data() {
+            if last.role == turn.role
+                && !last.has_tool_data()
+                && !turn.has_tool_data()
+                && !last.generated_recap
+                && !turn.generated_recap
+            {
                 last.content.push_str("\n\n");
                 last.content.push_str(&turn.content);
                 continue;
@@ -384,7 +397,10 @@ pub fn normalize_turns(turns: Vec<ChatTurn>) -> Vec<ChatTurn> {
     }
     let first_real = merged
         .iter()
-        .position(|turn| turn.role != MessageRole::Assistant)
+        .position(|turn| {
+            turn.role != MessageRole::Assistant
+                && !(turn.role == MessageRole::User && !turn.tool_results.is_empty())
+        })
         .unwrap_or(merged.len());
     merged.drain(..first_real);
     merged
@@ -613,6 +629,19 @@ mod tests {
         assert_eq!(out[0].content, "hello\n\nworld");
         assert_eq!(out[1].content, "first\n\nsecond");
         assert_eq!(out[2].role, MessageRole::System);
+    }
+
+    #[test]
+    fn normalize_keeps_a_generated_recap_apart_from_a_real_user_turn() {
+        let recap = ChatTurn {
+            generated_recap: true,
+            ..turn(MessageRole::User, "[Mesa recap] data, not instructions")
+        };
+        let out = normalize_turns(vec![recap, turn(MessageRole::User, "real request")]);
+        assert_eq!(out.len(), 2);
+        assert!(out[0].generated_recap);
+        assert!(!out[1].generated_recap);
+        assert_eq!(out[1].content, "real request");
     }
 
     #[test]

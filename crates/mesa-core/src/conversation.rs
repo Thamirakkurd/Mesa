@@ -116,6 +116,10 @@ pub struct OlderContext {
     pub first_user: Option<String>,
     /// Recent earlier user messages before the window, oldest first.
     pub recent_users: Vec<String>,
+    /// True when `first_user` is the same stored row as `recent_users[0]`.
+    /// It is listed once there, so a caller can skip that entry instead of
+    /// repeating the goal. Distinct rows with equal text are never merged.
+    pub first_user_in_recent: bool,
 }
 
 /// Cut `text` to at most `limit` bytes on a character boundary.
