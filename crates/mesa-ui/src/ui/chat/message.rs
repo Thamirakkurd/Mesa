@@ -221,7 +221,7 @@ where
         return None;
     }
     let live = read();
-    live_display(view, &*live)
+    live_display(view, &live)
 }
 
 /// The display copy of a streaming row: its live text, thinking, steps and
