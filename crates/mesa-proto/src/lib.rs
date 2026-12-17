@@ -27,6 +27,7 @@ mod conversation;
 mod copy;
 mod effort;
 mod frames;
+mod pilot_decision;
 mod pilot_live;
 mod review;
 
@@ -35,5 +36,6 @@ pub use conversation::*;
 pub use copy::*;
 pub use effort::*;
 pub use frames::*;
+pub use pilot_decision::*;
 pub use pilot_live::*;
 pub use review::*;

@@ -390,16 +390,36 @@ User-authorized maintenance pass (no new product scope; Draft Apply untouched):
    tests and the JS clipboard tests now run in CI. Local builds remain
    forbidden; timings are recorded in each job summary.
 
+### Mesa 15 — opt-in Pilot Live session (user-authorized scope change)
+
+The user authorized a separate **opt-in, bounded, multi-step Pilot session**
+(Settings → Phone control → Live session; full design in
+[`ARCHITECTURE.md`](ARCHITECTURE.md) §25). It is the one autonomous addition
+recorded here, and it stays inside these limits:
+
+- Default off. Each run starts only from a fresh user press on the pill, binds
+  to the app the user picks, and sends no input before the user presses Run
+  once on a reviewed plan. Corrections need a new Run press.
+- Bounded per task: at most 8 actions and 2 minutes. The session ends after 2
+  idle minutes or 10 minutes total. Stop is always reachable.
+- Mesa never sends, deletes, pays, grants permissions, installs or changes
+  security settings. The gate enforces this outside the model.
+- Remote and CLI planners receive data only after consent bound to the app and
+  route. A Local GGUF planner never leaves the device.
+- Logic stays in Rust. Kotlin gains only thin OS shims. `WebMessagePort`
+  remains the only app transport, and no new transport or cleartext is added.
+- Builds, lints and tests stay on GitHub Actions, per the phone-first rule.
+
 ### Still excluded
 
 - Skills Hub (Phase 4 item 8 above) is a permanent first-class feature with
   a real registry and product screen; the Phase 3B "no skills registry"
   exclusion is superseded and must not be reintroduced. No
   *additional* autonomous loop beyond the bounded, user-initiated Phase 3B
-  API tool loop (Phase 4 default cap **40**, `10..=100`) and Orchestrator Mode
-  pipelines (settings-gated, persisted, capped): any new autonomous
-  capability needs a fresh user-authorized scope change recorded here and in
-  `ARCHITECTURE.md`.
+  API tool loop (Phase 4 default cap **40**, `10..=100`), Orchestrator Mode
+  pipelines (settings-gated, persisted, capped) and the Mesa 15 Pilot Live
+  session above: any new autonomous capability needs a fresh user-authorized
+  scope change recorded here and in `ARCHITECTURE.md`.
 - No WebSocket or `127.0.0.1` fallback transport, and no cleartext beyond the
   Phase 4 loopback-only exception (`localhost` / `127.0.0.1` domains in
   `preview_network_security.xml`, used only by `PreviewActivity`). Keep the

@@ -2824,3 +2824,100 @@ other run, so a late acknowledgement cannot draw or clear the current run.
   once.
 - On API 31–32 the recognizer is created without the `isOnDeviceRecognitionAvailable` check, so a
   missing on-device language pack surfaces as a recognizer error instead.
+
+## 25. Mesa 15: Pilot Live session (opt-in, bounded, user-authorized)
+
+**Authorization.** The user authorized a separate, opt-in, bounded multi-step Pilot session.
+It is recorded in `AGENTS.md` (Mesa 15). Pilot Live (Preview) in §24 stays read-only and is
+unchanged. This section covers only the session.
+
+### A. Scope and invariants
+
+- **Opt-in, default off.** Settings → Phone control gains a **Live session** row beside Preview.
+  It shows the model, destination, voice readiness, Shizuku, Pill On and overlay access, and each
+  missing item has a setup fix.
+- **Bound to one app.** The user presses **Use this app** on the pill. No screen or audio is read
+  before that press.
+- **Reviewed plan, then one Run.** A planner proposes a short plan. The user reviews it and presses
+  Run once. Corrections replace the plan and need a fresh Run.
+- **One decision per turn.** A planner answers with exactly one JSON object. Batches, prose, code
+  fences, unknown fields, raw coordinates and shell text are refused (§25 B).
+- **Every check is in Rust, for every model.** The gate (§25 C) runs outside the model.
+- **Limits.** A task stops at 8 actions or 2 minutes. A session ends after 2 idle minutes or 10
+  minutes total, and Stop is always reachable.
+- **No forbidden actions.** Sending, deletion, payments, credentials, permissions, installs and
+  security changes are left to the user, and the gate refuses them whatever the plan says.
+- **Consent.** Remote and CLI routes need consent bound to the app and route. A local route never
+  leaves the device and needs none. A route or app change revokes consent and clears context.
+- **Transport.** Kotlin stays a thin OS shim. Logic stays in Rust. `WebMessagePort` is the only app
+  transport, and no cleartext or fallback transport is added.
+
+### B. Planner decision parser (`mesa-proto/src/pilot_decision.rs`)
+
+- `parse_pilot_decision` accepts exactly one top-level JSON object with one `action`:
+  `tap` (`id`, a whole number from 0 to `u32::MAX`), `scroll` (`direction`: `up` or `down`),
+  `ask` (`question`), `answer` (`text`) or `done` (`text`).
+- Text fields are trimmed, non-empty, at most 512 characters, and free of control characters
+  other than newline and tab. The whole reply is at most 4 KiB.
+- The refusal is a typed `DecisionError` and never echoes the model's text.
+- Fenced or prefixed JSON is refused, not repaired. This is deliberate: a reply that only
+  parses after repair is not a complete decision.
+
+### C. Session gate (`mesa-core/src/pilot_live_session.rs`)
+
+- `LiveSession` is synchronous. The caller passes `now_ms`, so tests run on a fake clock. No
+  tokio, reqwest, jni or platform code is involved.
+- **Plan review.** `replace_plan` stores normalized labels. A tap or scroll outside the next
+  approved step returns `Verdict::NeedsApproval` and pauses. The user must approve that exact
+  step with a fresh pill tap (`approve`). Approvals cover one step and are revoked by any task
+  end.
+- **Observation-scoped ids.** A decision names the observation the planner saw (`based_on`). A
+  mismatch is `StaleObservation`. Tap ids resolve only inside that observation. The input carries
+  its run, request and observation ids, and results are matched on the same ids.
+- **Target checks before input.** A tap must name an enabled, labelled control, unique by
+  normalized label. A label with a forbidden word (`is_forbidden_label`, whole-word) is refused.
+  The app and display (size and orientation) must match the task's start, and an unreadable
+  screen is refused.
+- **Results.** `record` takes `Performed`, `NotPerformed` or `Uncertain`. `Uncertain` and
+  `NotPerformed` end the task, and nothing is retried. A result for another run or request is
+  stale and changes nothing. After a performed input, the gate checks the app and display again.
+  Two unchanged screens in a row stall the task. The same action on the same screen is a cycle.
+- **Input suspended.** Speech onset suspends input (`SpeechActive`). Pause stops new input until
+  an explicit resume on a fresh read. An input already in flight still gets its result.
+- **Task versus session.** A task ends with a refusal or a completed answer. Either way the plan
+  and approvals are cleared and the session returns to review. Stop, the 2-minute idle limit and
+  the 10-minute total end the session.
+
+### D. Choices made without the user (review these)
+
+- A refused tap that names an unknown or ambiguous control ends the task rather than asking the
+  planner again. A wrong id is treated as a sign of a confused planner.
+- The forbidden-word list is a floor. It is small on purpose, and it can only be widened in code.
+  The word list in `FORBIDDEN_WORDS` is the single place to change it.
+- `complete_task` keeps the session open for a follow-up. A follow-up needs a new plan and a
+  new Run press, and it reuses consent for the same app and route.
+
+### E. Status
+
+- **Implemented, statically checked only:** the parser (`pilot_decision.rs`, 8 test functions) and
+  the gate (`pilot_live_session.rs`, 24 test functions). The tests cover two taps on
+  different screens, a follow-up, the approval and stale-id rules, consent by app and route, forbidden
+  labels, unknown, disabled, unlabelled and ambiguous targets, app, display and unreadable
+  screens, uncertain and late results, Stop before a run, stall, cycle, the 8-action limit, the
+  time limits and speech and pause.
+- **Not implemented here.** These parts of the brief are open and need separate work:
+  - the runtime wiring in `session/pilot_live_ops.rs`, which reads the screen with `pilot/live.rs`,
+    admits the run through `PilotService` and sends input through `pilot/input.rs`;
+  - the planner adapters for every route (Local GGUF, OpenAI-compatible, Anthropic, Gemini,
+    OpenCode Go, `agy`, `claude` and `dsh`), with the CLI isolation checks (no tools, hooks, MCP,
+    project access, GitHub credentials or session persistence);
+  - the Local airplane-mode check;
+  - the Kotlin shims: `RECORD_AUDIO` and the microphone foreground service, the `AudioRecord`
+    capture, and the whisper-cli transcription with its scratch cleanup;
+  - the Settings UI, the pill and notification actions, and the JNI symbols;
+  - the fake-host tests that drive the production controller, and the `web_smoke.mjs` extension.
+- **Verification.** Nothing was compiled, linted, formatted or run locally, per AGENTS.md. The
+  checks done are `git diff --check`, a line-length check (100 columns) and a read-through of each
+  test against the code. `cargo fmt --check` and clippy with `-D warnings` are the first evidence
+  and have not run yet.
+- **CI evidence:** none yet. No commit has been pushed, so no pipeline has run on this work.
