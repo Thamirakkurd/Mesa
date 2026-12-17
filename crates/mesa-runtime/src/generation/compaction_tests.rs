@@ -158,11 +158,18 @@ fn openai_body_drops_the_old_payload_and_keeps_the_request_and_latest_results() 
     assert!(compact_outgoing(&sink, &mut req, &mut state));
     // A second pass in the same generation must not announce again.
     compact_outgoing(&sink, &mut req, &mut state);
-    assert_eq!(compacted_notices(&mut rx).len(), 1, "one notice per generation");
+    assert_eq!(
+        compacted_notices(&mut rx).len(),
+        1,
+        "one notice per generation"
+    );
 
     let body = body_of(&req);
     let text = body.to_string();
-    assert!(!text.contains(PAYLOAD), "the early payload left the request");
+    assert!(
+        !text.contains(PAYLOAD),
+        "the early payload left the request"
+    );
     assert_eq!(text.matches("[Mesa recap]").count(), 1, "exactly one recap");
     let messages = body["messages"].as_array().expect("messages");
     assert!(messages.iter().any(|message| message["content"] == REQUEST));
@@ -231,7 +238,11 @@ fn a_short_chat_is_sent_exactly_as_before() {
     ];
     let mut req = request("openai", "gpt-test", turns);
     let before = body_of(&req);
-    assert!(!compact_outgoing(&sink, &mut req, &mut CompactState::default()));
+    assert!(!compact_outgoing(
+        &sink,
+        &mut req,
+        &mut CompactState::default()
+    ));
     assert_eq!(body_of(&req), before);
     assert!(compacted_notices(&mut rx).is_empty());
 }
@@ -265,7 +276,7 @@ fn workspace_instructions_survive_compaction_in_each_dialect() {
     };
     let mut anthropic = request("anthropic", "claude-test", turns);
     assert!(compact_outgoing(&sink, &mut anthropic, &mut state));
-    assert_eq!(body_of(&anthropic)["system"], RULE);
+    assert_eq!(body_of(&anthropic)["system"][0]["text"], RULE);
 }
 
 #[test]
@@ -327,7 +338,10 @@ fn network_recovery_keeps_the_request_and_drops_the_old_payload() {
     let newest = messages.last().expect("last")["content"]
         .as_str()
         .unwrap_or_default();
-    assert!(newest.contains("network drop"), "the nudge stays the newest turn");
+    assert!(
+        newest.contains("network drop"),
+        "the nudge stays the newest turn"
+    );
     assert_openai_pairs(messages);
 }
 
@@ -363,7 +377,11 @@ fn attachments_land_on_the_real_request_not_on_a_synthetic_nudge() {
         let mut req = request(provider, model, turns.clone());
         req.attachments = vec![image_attachment(&dir)];
         let text = body_of(&req).to_string();
-        assert_eq!(text.matches("SlBFRw==").count(), 1, "{provider} sends it once");
+        assert_eq!(
+            text.matches("SlBFRw==").count(),
+            1,
+            "{provider} sends it once"
+        );
         let request_at = text.find(REQUEST).expect("request text");
         let image_at = text.find("SlBFRw==").expect("image");
         let partial_at = text.find("partial reply").expect("partial");

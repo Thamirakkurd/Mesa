@@ -1501,7 +1501,10 @@ mod tests {
         let mut history = single_request_history(40);
         // A partial reply cut off by a network drop, then Mesa's nudge, both
         // placed early so the compactor has to decide about them.
-        history.insert(3, turn(MessageRole::Assistant, "partial reply before the drop"));
+        history.insert(
+            3,
+            turn(MessageRole::Assistant, "partial reply before the drop"),
+        );
         history.insert(
             4,
             ChatTurn::synthetic_prompt(

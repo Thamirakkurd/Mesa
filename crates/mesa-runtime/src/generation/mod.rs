@@ -24,10 +24,10 @@
 //! A confirmed context overflow shrinks the context and retries a bounded
 //! number of times, before the HTTP 400 ladder above is ever considered.
 
-mod http;
-mod workspace_ctx;
 #[cfg(test)]
 mod compaction_tests;
+mod http;
+mod workspace_ctx;
 
 pub use http::build_client;
 pub use workspace_ctx::{collect_workspace_context, render_workspace_block, WorkspaceContext};
