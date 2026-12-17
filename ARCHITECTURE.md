@@ -1082,7 +1082,8 @@ user button action; adding a repo never starts it.
   duplicating project bodies) at the execution boundary (`execute_step`),
   never including conflicts, sidecars, failed operations, or unchanged entries.
   `Apply` scans the baseline and draft fallibly (any unreadable entry aborts
-  before the first write) and plans before writing: a draft deletion removes
+  before the first write), keeps digests rather than file bodies, and plans
+  before writing (bounded memory: §18): a draft deletion removes
   the project file only while it still equals its baseline (already absent =
   no-op; modified/replaced = kept and reported as a delete conflict), every
   file and symlink/directory check is re-verified right before it is touched,
@@ -2086,3 +2087,79 @@ provider timeouts, UI timers and `mesa-proto` are unchanged.
   hand. The changes are uncommitted and unpushed, so no CI run covers them yet.
   The latest observed CI on the branch is #528 (`3d3d2e8`, success), which does not
   include this work.
+
+## 18. Task 10E: bounded memory during Draft Apply
+
+Apply's memory no longer grows with the number of changed files. Its code moved
+to `ui_draft/workspace/apply.rs` (tests: `workspace/apply_tests.rs`); the
+user-visible contract of §8 is unchanged.
+
+- **Planning reads only, from digests.** `scan_tree` walks the baseline
+  (`rev-0`) and the draft into sorted path records: `BTreeMap<path, Content>`
+  where `Content` is SHA-256, byte length and the first-8-KiB NUL flag, read in
+  `STATS_CHUNK_BYTES` (64 KiB) chunks. No file body is stored by a scan. The
+  draft's skipped symbolic links are recorded as a set. Each changed path is
+  then probed in the project (digest only). Every required read completes before
+  the first write, so an unreadable file anywhere aborts with zero writes,
+  sidecars or deletions.
+- **Path records.** A step is a path, an action (`Write`, `Delete`, `Merge`,
+  `Sidecar`), the expected project state (`None` = absent, else digest plus
+  executable bit) and the planned draft digest. It holds no bytes. Names that are
+  not UTF-8, names containing `\`, and duplicate keys are rejected before any
+  write, so two different paths never share one key.
+- **Execution, one path at a time.** For each step: the target and its ancestors
+  are inspected again; the executable bit must match the plan; the project
+  content is re-read and must match the planned digest; the draft source must
+  still be a regular file with the planned digest (for a deletion: still absent).
+  Only then are the verified bytes written. A failure at any check leaves that
+  target untouched and is reported per path (`failed_files`, or
+  `delete_conflicts` / `conflict_files` for project changes), so no auto-commit
+  follows. A written file is re-read and must hold exactly the verified bytes
+  before it is reported in `applied_changes` (`pre` and `post` `FileState`).
+- **Symbolic links.** A draft link where a tracked file used to be (or above
+  one) is never a deletion: the project file is kept and the path is reported in
+  `failed_files`. Links are still never followed or applied elsewhere.
+- **Bodies are held only for the active path.** `Held` is the one type that owns
+  file content, and it counts its capacity in test builds. Writes take their
+  parts as slices (`ApplyFs::write(path, &[&[u8]])`), so a text merge writes the
+  two markers, the project bytes and the draft bytes without building a merged
+  buffer. Peak retained body bytes are therefore at most two bodies (a merge's
+  project file and draft file) plus one 64 KiB hashing chunk.
+- **Unchanged.** The wire format, `ApplyReport` and `AppliedChange` shapes,
+  `SCHEMA_VERSION = 20`, the FNV-1a harness fingerprint (streamed, same
+  algorithm), the first-8-KiB binary check, text marker bytes, sidecar naming
+  and idempotence, injected-file exclusions, path-scoped Git publication (§8),
+  revision storage, Revert (§17), the watcher (§15) and the `ApplyFs` fault seam.
+- **Tests.** `workspace/apply_tests.rs`, using disposable folders and per-path
+  `FaultFs` hooks counted by open (open 1 is planning, open 2 the execution
+  recheck): `unreadable_last_file_aborts_with_zero_writes_sidecars_or_deletions`,
+  `late_read_failure_during_execution_leaves_only_that_file_untouched`,
+  `draft_file_recreated_before_deletion_keeps_the_project_file`,
+  `same_length_draft_edit_after_planning_is_never_written`,
+  `changed_executable_bit_leaves_that_target_untouched`,
+  `ignored_project_directories_are_never_read_or_touched`,
+  `empty_project_file_is_removed_as_a_file_not_as_absent`,
+  `draft_link_replacing_a_tracked_file_is_never_a_project_deletion`,
+  `ambiguous_draft_names_are_rejected_before_any_write`, and
+  `peak_file_body_bytes_do_not_grow_with_the_number_of_changed_files`, which
+  compares 4 and 240 changed files at 32 KiB each and asserts the peak is at most
+  `2 × 32 KiB + 64 KiB` in both. The existing Apply regressions (conflicts,
+  sidecars, repeated Apply, partial failure and retry with Git commit scope,
+  symlink conflicts) are kept.
+- **Costs and limits.**
+  - *Largest-file cost:* about two times the largest changed file for a text
+    merge, one time for a write or sidecar, plus a fixed 64 KiB chunk. It does
+    not depend on the number of changed files. Path records (about one per
+    changed or baseline file: path string, digest, options) are the only cost
+    that grows with the file count. No device memory is claimed; the numbers are
+    the bounds the test instruments.
+  - *Check-then-write window.* The recheck is immediately before the write, but
+    the write still uses `File::create` on the path. A link swapped in between
+    the recheck and the open can be followed. Closing that needs `O_NOFOLLOW`,
+    which this change does not add.
+  - *Sidecar and merge writes* truncate the target in place, as before; a crash
+    mid-write can leave a partial file (unchanged from §8).
+- **Verification status.** Nothing was compiled, formatted by rustfmt, linted or
+  run locally, because AGENTS.md allows only static checks; the Rust was written
+  and formatted by hand. The changes are uncommitted and unpushed, so no CI run
+  covers them yet. CI is the only evidence.
