@@ -104,6 +104,15 @@ impl Session {
                 .await;
             return;
         }
+        if !self.pilot_returns.is_empty() {
+            self.emit_notice(
+                "backup",
+                false,
+                "Wait for Pilot to return to Mesa before restoring",
+            )
+            .await;
+            return;
+        }
         let data_dir = self.shared.data_dir().to_path_buf();
         let skills_root = data_dir.join("skills");
         let archive = std::path::PathBuf::from(path);

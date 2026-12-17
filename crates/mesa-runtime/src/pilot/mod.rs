@@ -730,8 +730,9 @@ impl PilotService {
     /// no slot at all. On success returns the command's rendered output;
     /// failures are the caller's to log, never a reason to fail a turn.
     ///
-    /// Used by the manual Back to Mesa button and finalize auto-return;
-    /// agent tool calls go through [`Self::return_to_mesa_for_call`].
+    /// Used by the manual Back to Mesa button; agent tool calls and the
+    /// automatic return at turn finalize go through
+    /// [`Self::return_to_mesa_for_call`], so a user Stop reaches them.
     pub async fn return_to_mesa(self: &Arc<Self>, timeout: Duration) -> Result<String, String> {
         self.return_to_mesa_inner(timeout, None).await
     }
@@ -1895,6 +1896,47 @@ mod tests {
                 })
             })
         }
+    }
+
+    #[tokio::test]
+    async fn user_stop_reaches_an_automatic_return_still_waiting_for_the_shell() {
+        let dir = tempdir().expect("tempdir");
+        let runner = Arc::new(RecordingRunner::default());
+        let service = Arc::new(PilotService::with_runner(
+            dir.path(),
+            DEFAULT_APP_ID,
+            runner.clone(),
+        ));
+        service.set_status(connected_status());
+        // Another caller holds the serialized shell slot for the whole test.
+        let holder = service.rish_lock.lock().await;
+        // The automatic return registers its call before anything waits on
+        // the lock, exactly as the session does when it starts the return.
+        let call = service.begin_call();
+        let waiter = Arc::clone(&service);
+        let task = tokio::spawn(async move {
+            waiter
+                .return_to_mesa_for_call(&call, Duration::from_secs(5))
+                .await
+        });
+        for _ in 0..400 {
+            if service.is_waiting_for_return_lock() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert!(
+            service.is_waiting_for_return_lock(),
+            "the return never queued for the shell"
+        );
+        assert!(service.user_stop(), "Stop found nothing to stop");
+        let result = task.await.expect("return task");
+        drop(holder);
+        assert_eq!(result, Err(super::rish::NOT_SENT.to_owned()));
+        assert!(
+            runner.calls.lock().expect("calls").is_empty(),
+            "a stopped return reached the device"
+        );
     }
 
     #[tokio::test]

@@ -146,6 +146,9 @@ impl Session {
             AuxEvent::LocalPorts(ports) => {
                 self.emit(DaemonBody::LocalPorts(ports)).await;
             }
+            AuxEvent::PilotReturned { hold, result } => {
+                self.on_pilot_returned(hold, result).await;
+            }
             event @ (AuxEvent::UiDraftWatch { .. }
             | AuxEvent::UiDraftProgress { .. }
             | AuxEvent::UiDraftDioxusReady { .. }

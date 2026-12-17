@@ -7,7 +7,8 @@
 //! shell, a provider request or a device: the writer thread drops every
 //! database command without replying, and no generation task is spawned.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc as std_mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -19,6 +20,7 @@ use mesa_proto::{
 };
 use tempfile::TempDir;
 use tokio::sync::mpsc;
+use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
@@ -29,6 +31,8 @@ use crate::config::{
 };
 use crate::conv_writer::ConvCmd;
 use crate::generation::{GenEvent, GenEventKind};
+use crate::pilot::rish::{RishFuture, RishOutput, RishRunner, DEFAULT_APP_ID};
+use crate::pilot::PilotService;
 use crate::shared::Shared;
 use crate::transport::RecordingTransport;
 use crate::writer::WriterCmd;
@@ -106,6 +110,27 @@ impl Rig {
         let data = tempfile::tempdir().expect("tempdir");
         let transport = Arc::new(RecordingTransport::new());
         let shared = Arc::new(Shared::new(transport, data.path().to_path_buf()));
+        Self::boot(data, shared, setup)
+    }
+
+    /// Like [`Self::start`], with the Pilot service `make_pilot` builds under
+    /// the rig's own data directory.
+    fn start_with_pilot(
+        make_pilot: impl FnOnce(&Path) -> Arc<PilotService>,
+        setup: impl FnOnce(&mut Session),
+    ) -> Self {
+        let data = tempfile::tempdir().expect("tempdir");
+        let pilot = make_pilot(data.path());
+        let transport = Arc::new(RecordingTransport::new());
+        let shared = Arc::new(Shared::with_pilot(
+            transport,
+            data.path().to_path_buf(),
+            pilot,
+        ));
+        Self::boot(data, shared, setup)
+    }
+
+    fn boot(data: TempDir, shared: Arc<Shared>, setup: impl FnOnce(&mut Session)) -> Self {
         let writes = Arc::new(Writes::default());
         let writer_tx = spawn_writer(Arc::clone(&writes));
         let (outbound_tx, outbound) = mpsc::channel(4096);
@@ -660,6 +685,136 @@ async fn chair_tail_precedes_the_run_update_for_every_ending() {
         assert!(tail_at < run_at, "chair tail arrived after the run update");
         rig.stop();
     }
+}
+
+/// A `rish` runner whose command waits until the test opens its gate, so one
+/// return to Mesa stays in flight for as long as the test needs. Nothing
+/// touches a device: the runner only records that a command reached it.
+pub(super) struct GateRunner {
+    entered: AtomicBool,
+    gate: watch::Receiver<bool>,
+}
+
+impl GateRunner {
+    /// A closed gate and the sender that opens it. Dropping the sender also
+    /// releases a waiting command, so a failing test can never hang on it.
+    pub(super) fn closed() -> (watch::Sender<bool>, Arc<Self>) {
+        let (open, gate) = watch::channel(false);
+        let runner = Self {
+            entered: AtomicBool::new(false),
+            gate,
+        };
+        (open, Arc::new(runner))
+    }
+
+    /// Whether a command has reached the runner.
+    pub(super) fn entered(&self) -> bool {
+        self.entered.load(Ordering::SeqCst)
+    }
+}
+
+impl RishRunner for GateRunner {
+    fn run_shell<'a>(&'a self, _cmd: &'a str, _cancel: &'a CancellationToken) -> RishFuture<'a> {
+        Box::pin(async move {
+            self.entered.store(true, Ordering::SeqCst);
+            let mut gate = self.gate.clone();
+            let _ = gate.wait_for(|open| *open).await;
+            Ok(RishOutput {
+                code: 0,
+                stdout: b"returned".to_vec(),
+                stderr: String::new(),
+            })
+        })
+    }
+}
+
+/// A Shizuku status the Pilot service reports as connected.
+pub(super) fn connected_shizuku() -> mesa_proto::ShizukuStatus {
+    mesa_proto::ShizukuStatus {
+        state: mesa_proto::ShizukuState::Connected,
+        uid: 2000,
+        message: String::new(),
+        rish_path: String::new(),
+        dex_path: String::new(),
+    }
+}
+
+/// Health probes answered so far.
+fn health_frames(frames: &[DaemonBody]) -> usize {
+    frames
+        .iter()
+        .filter(|body| matches!(body, DaemonBody::ProcHealth(_)))
+        .count()
+}
+
+/// Whether `message_id`'s terminal `StreamFinished` has been emitted.
+fn stream_done(frames: &[DaemonBody], message_id: &str) -> bool {
+    frames.iter().any(|body| {
+        matches!(body, DaemonBody::StreamFinished(done) if done.message_id == message_id)
+    })
+}
+
+/// A turn that left Mesa finishes while its return to Mesa is held open on a
+/// gated runner. The actor must keep serving: a command, another chat's
+/// delta and its terminal frame all land before the return is released.
+/// Before the return moved off the actor, finalize awaited it inline, so none
+/// of these was handled until the gate opened.
+#[tokio::test(start_paused = true)]
+async fn a_held_return_to_mesa_leaves_the_actor_answering_other_work() {
+    let (open, runner) = GateRunner::closed();
+    let observed = Arc::clone(&runner);
+    let mut rig = Rig::start_with_pilot(
+        |dir| {
+            let pilot = PilotService::with_runner(dir, DEFAULT_APP_ID, runner);
+            pilot.set_status(connected_shizuku());
+            Arc::new(pilot)
+        },
+        |session| {
+            let _ = session.insert_live_gen("msg-1", "s-chat", "anthropic", "model");
+            let _ = session.insert_live_gen("msg-2", "s-other", "anthropic", "model");
+            if let Some(gen) = session.gens.get_mut("msg-1") {
+                gen.pilot_left_mesa = true;
+            }
+        },
+    );
+
+    // The first chat finishes with a return owed, so its command starts.
+    rig.gen_event("msg-1", 1, finished(MessageStatus::Complete, None));
+    rig.settle_until(|_| observed.entered()).await;
+
+    // The actor answers a health probe while the return is held.
+    let probes = health_frames(&rig.frames);
+    assert!(rig.cmd_tx.send(SessionCmd::HealthNow).is_ok());
+    rig.quiesce().await;
+    assert!(
+        health_frames(&rig.frames) > probes,
+        "the actor did not answer a health probe while a return to Mesa was held"
+    );
+
+    // Another live chat streams and finishes behind the held return.
+    rig.gen_event("msg-2", 2, delta("tail"));
+    rig.step(CHAT_TICK).await;
+    assert!(
+        stream_text(&rig.frames, "msg-2").contains("tail"),
+        "the other chat did not stream while the return was held"
+    );
+    rig.gen_event("msg-2", 2, finished(MessageStatus::Complete, None));
+    rig.quiesce().await;
+    assert!(
+        stream_done(&rig.frames, "msg-2"),
+        "the other chat did not reach its terminal frame"
+    );
+    assert!(
+        rig.shared.pilot().is_stoppable(),
+        "the return finished before the gate opened"
+    );
+
+    // Opening the gate completes the return and the actor applies it.
+    assert!(open.send(true).is_ok());
+    rig.settle_until(|held| !held.shared.pilot().is_stoppable())
+        .await;
+    rig.quiesce().await;
+    rig.stop();
 }
 
 #[tokio::test(start_paused = true)]

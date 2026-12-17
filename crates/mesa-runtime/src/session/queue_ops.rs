@@ -634,7 +634,7 @@ impl Session {
             }
             self.emit_queue(&session_id).await;
         }
-        let busy = self.gens.values().any(|gen| gen.session_id == session_id);
+        let busy = self.session_busy(&session_id);
         let foreign = self.gens.values().any(|gen| {
             gen.session_id == session_id
                 && gen
@@ -712,7 +712,7 @@ impl Session {
     pub(super) async fn drain_session(&mut self, session_id: &str) {
         // Another live generation owns this session (e.g. sibling sections):
         // dispatching now would just re-enqueue the head item at the tail.
-        if self.gens.values().any(|gen| gen.session_id == session_id) {
+        if self.session_busy(session_id) {
             return;
         }
         if !self.book.has_pending(session_id) {

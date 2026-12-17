@@ -88,7 +88,7 @@ impl Session {
             None
         };
         let session_id = created_session.as_deref().unwrap_or(session_id);
-        if self.gens.values().any(|gen| gen.session_id == session_id) {
+        if self.session_busy(session_id) {
             self.emit_notice("sections", false, "Session is busy; wait for its turn")
                 .await;
             return;

@@ -154,7 +154,7 @@ impl Session {
         mut target: TurnTarget,
     ) {
         target.session_id = session_id.clone();
-        if self.gens.values().any(|gen| gen.session_id == session_id) {
+        if self.session_busy(&session_id) {
             self.enqueue_current(session_id, text, provider_id, model_id, thinking, target)
                 .await;
             return;
@@ -1078,7 +1078,7 @@ impl Session {
         let section_run = gen.section_run_id.clone();
         let table_run = gen.table_run_id.clone();
         // The turn's own left-Mesa record; the service-side tagged /
-        // untagged records are consumed inside `auto_return_pilot`.
+        // untagged records are consumed inside `begin_auto_return`.
         let pilot_left = gen.pilot_left_mesa;
         // The shared untagged slot belongs to a live harness turn; this
         // (already removed) turn may only take it when no *other* live
@@ -1111,18 +1111,23 @@ impl Session {
             let output = section_output(&gen);
             self.finish_table_seat(&run_id, message_id, status, error_text, output)
                 .await;
-            // Only the last finishing seat brings the user back.
+            // Only the last finishing seat brings the user back; a pending
+            // return holds the session and this seat's slot until it completes.
+            let mut held = false;
             if !self.group_run_open(&run_key, true) {
-                self.auto_return_pilot(None, pilot_left, other_untagged_live, user_stopped)
-                    .await;
+                held = self.begin_auto_return(
+                    &session_id,
+                    None,
+                    pilot_left,
+                    other_untagged_live,
+                    user_stopped,
+                );
             }
-            // Release a chat turn queued while the table was running BEFORE
-            // dropping this slot so `insert_live_gen` acquires its slot first.
-            self.drain_session(&session_id).await;
-            self.sync_pilot_status().await;
             // Each seat holds its own keep-alive slot, released at its own
-            // finalize even while sibling seats keep the host active.
-            self.keepalive_end();
+            // finalize even while sibling seats keep the host active. A queued
+            // chat turn is drained BEFORE that slot drops, so it acquires its
+            // own slot first.
+            self.release_turn(&session_id, held).await;
             return;
         }
         if let Some(run_id) = section_run {
@@ -1138,18 +1143,22 @@ impl Session {
             };
             self.finish_section(&run_id, message_id, status, error_text, output, finish)
                 .await;
-            // Only the last finishing section brings the user back.
+            // Only the last finishing section brings the user back; a pending
+            // return holds the session and this section's slot until it completes.
+            let mut held = false;
             if !self.group_run_open(&run_key, false) {
-                self.auto_return_pilot(None, pilot_left, other_untagged_live, user_stopped)
-                    .await;
+                held = self.begin_auto_return(
+                    &session_id,
+                    None,
+                    pilot_left,
+                    other_untagged_live,
+                    user_stopped,
+                );
             }
-            // Release a chat turn queued while sections were running BEFORE
-            // dropping this slot so `insert_live_gen` acquires its slot first.
-            self.drain_session(&session_id).await;
-            self.sync_pilot_status().await;
-            // Each section holds its own keep-alive slot, released at its
-            // own finalize even while sibling sections keep the host active.
-            self.keepalive_end();
+            // Each section holds its own keep-alive slot, released at its own
+            // finalize even while sibling sections keep the host active. A
+            // queued chat turn is drained BEFORE that slot drops.
+            self.release_turn(&session_id, held).await;
             return;
         }
         // Tool calls persist as the structured trace (below), never as
@@ -1211,20 +1220,18 @@ impl Session {
                 .await;
         }
         // Complete, Error and Cancelled all land here: when the turn left
-        // Mesa for another app, bring the user back before the next
-        // queued turn starts in the foreground.
-        self.auto_return_pilot(
+        // Mesa for another app, bring the user back before the next queued
+        // turn starts in the foreground. The return runs off the actor; the
+        // queued turn is drained when it completes, before this turn's
+        // keep-alive slot is released, so there is no WakeLock gap.
+        let held = self.begin_auto_return(
+            &session_id,
             Some(message_id),
             pilot_left,
             other_untagged_live,
             user_stopped,
-        )
-        .await;
-        // Drain before releasing this turn's keep-alive slot so a queued next
-        // turn acquires its slot in `insert_live_gen` without a WakeLock gap.
-        self.drain_session(&session_id).await;
-        self.sync_pilot_status().await;
-        self.keepalive_end();
+        );
+        self.release_turn(&session_id, held).await;
     }
 
     /// Emit one table seat's unflushed tail as a `TableSeatDelta`, built by the

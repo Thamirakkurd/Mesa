@@ -526,6 +526,9 @@ impl Session {
             ClientBody::DeleteSession { session_id } => {
                 // Cancel the stream first; the writer cascades the rows.
                 self.drop_session_generations(&session_id);
+                // A pending Pilot return still brings Mesa back, but it no
+                // longer belongs to this chat: release its slot now.
+                self.orphan_pilot_returns(&session_id);
                 self.sync_pilot_status().await;
                 self.clear_permissions_for_session(&session_id).await;
                 self.clear_session_permissions(&session_id);

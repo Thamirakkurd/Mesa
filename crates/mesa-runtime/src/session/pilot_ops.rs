@@ -8,11 +8,54 @@ use mesa_core::new_id;
 use mesa_proto::{
     ClientBody, DaemonBody, PilotSelfTestReport, PilotSelfTestStep, PilotStatus, ShizukuStatus,
 };
+use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::oneshot;
+use tokio_util::sync::CancellationToken;
 
 use super::{AuxEvent, Session};
 use crate::config::HOST_EVENT_PILOT_ACTIVE;
 use crate::conv_writer::ConvCmd;
+
+/// One automatic return to Mesa still running off the actor, kept until its
+/// completion is applied (see `Session::begin_auto_return`).
+pub(super) struct PilotReturnHold {
+    /// Session whose queue waits for the return; it counts as busy meanwhile.
+    session_id: String,
+    /// The return's cancellation token. User Stop reaches it through the
+    /// registered call; teardown cancels it directly.
+    token: CancellationToken,
+}
+
+/// Delivers one automatic return's completion exactly once.
+///
+/// Dropping it unsent (a panicking or aborted worker) reports a failure
+/// instead, so a hold can never strand its session or its keep-alive slot.
+struct ReturnReporter {
+    tx: UnboundedSender<AuxEvent>,
+    hold: u64,
+    sent: bool,
+}
+
+impl ReturnReporter {
+    fn send(mut self, result: Result<String, String>) {
+        self.sent = true;
+        let _ = self.tx.send(AuxEvent::PilotReturned {
+            hold: self.hold,
+            result,
+        });
+    }
+}
+
+impl Drop for ReturnReporter {
+    fn drop(&mut self) {
+        if !self.sent {
+            let _ = self.tx.send(AuxEvent::PilotReturned {
+                hold: self.hold,
+                result: Err("the return to Mesa ended without a result".to_owned()),
+            });
+        }
+    }
+}
 
 impl Session {
     /// Dispatch the two pilot control bodies; other commands are ignored.
@@ -99,41 +142,58 @@ impl Session {
             .set_host_state(host.fgs_active, host.ui_foreground);
     }
 
-    /// Finish-of-turn pilot bookkeeping, exactly once per finalize.
+    /// Whether a live turn or an automatic return still owns `session_id`.
     ///
-    /// Always clears the host notification/pill (a screenshot-only turn
-    /// would otherwise leave the Live Update up forever). The return
-    /// command runs only when this turn left Mesa: its own `LiveGen`
-    /// record, its generation-tagged service record (API tool loop), or
-    /// the shared untagged slot (harness/bridge path, which carries no
-    /// generation identity at dispatch). Tagged records of other
-    /// in-flight turns are left untouched, and the untagged slot is only
-    /// taken when this turn is untagged itself or no other harness turn
-    /// is live (see [`should_take_untagged`]) — the untagged slot belongs
-    /// to the concurrently running harness turn, so a finishing API turn
-    /// must never steal its return. A turn the user stopped (`user_stopped`)
-    /// never returns automatically. The command itself is best-effort
-    /// with a 5s bound and a no-op when Shizuku is down.
-    pub(super) async fn auto_return_pilot(
-        &self,
+    /// A return keeps its session busy until its completion is applied, so
+    /// queued and fresh sends wait behind it instead of overtaking it, and
+    /// Table, Orchestrator and steer starts refuse the session the same way
+    /// they refuse a running turn.
+    pub(super) fn session_busy(&self, session_id: &str) -> bool {
+        self.gens.values().any(|gen| gen.session_id == session_id)
+            || self
+                .pilot_returns
+                .values()
+                .any(|hold| hold.session_id == session_id)
+    }
+
+    /// Finish-of-turn pilot decision, taken on the actor and never awaited.
+    ///
+    /// Consumes only the left-Mesa record this turn owns: its own `LiveGen`
+    /// record, its generation-tagged service record (API tool loop), or the
+    /// shared untagged slot (harness/bridge path, which carries no
+    /// generation identity at dispatch). Tagged records of other in-flight
+    /// turns are left untouched, and the untagged slot is only taken when
+    /// this turn is untagged itself or no other harness turn is live (see
+    /// [`should_take_untagged`]), so a finishing API turn never steals the
+    /// return of a concurrently running harness turn. A turn the user stopped
+    /// (`user_stopped`) never returns automatically.
+    ///
+    /// When a return is owed and Shizuku is connected, this starts it off the
+    /// actor and returns `true`: the caller then releases the turn through
+    /// [`Self::release_turn`], which keeps the session busy and the turn's
+    /// keep-alive slot held until the completion arrives. Otherwise the host
+    /// notification/pill is settled here (a screenshot-only turn would
+    /// otherwise leave the Live Update up forever) and this returns `false`.
+    /// With Shizuku down the return command could only fail, so nothing is held.
+    pub(super) fn begin_auto_return(
+        &mut self,
+        session_id: &str,
         gen_tag: Option<&str>,
         own_left: bool,
         other_untagged_live: bool,
         user_stopped: bool,
-    ) {
+    ) -> bool {
         let pilot = self.shared.pilot();
         if user_stopped {
             // The user took manual control: no delayed return, and nothing
             // of this turn's records survives to trigger one later.
-            // The untagged slot is never touched here: it may belong to a
-            // concurrently running harness turn.
             if let Some(tag) = gen_tag {
                 let _ = pilot.take_left_mesa_for(Some(tag));
             }
             if !pilot.is_stoppable() {
                 pilot.emit_status(crate::pilot::PilotStatusUpdate::cleared());
             }
-            return;
+            return false;
         }
         let tagged = match gen_tag {
             Some(tag) => pilot.take_left_mesa_for(Some(tag)),
@@ -141,16 +201,125 @@ impl Session {
         };
         let untagged =
             should_take_untagged(gen_tag, other_untagged_live) && pilot.take_left_mesa_for(None);
-        if own_left || tagged || untagged {
-            if let Err(err) = pilot
-                .return_to_mesa(crate::pilot::AUTO_RETURN_TIMEOUT)
-                .await
-            {
-                log::warn!("auto return_to_mesa at finalize failed: {err}");
-            }
+        let owed = own_left || tagged || untagged;
+        // With Shizuku down the return command is a no-op, so nothing is held.
+        if owed && pilot.status().state.connected() {
+            self.start_pilot_return(session_id);
+            return true;
+        }
+        if owed {
+            log::debug!("auto return_to_mesa skipped: Shizuku is not connected");
         }
         if !pilot.is_stoppable() {
             pilot.emit_status(crate::pilot::PilotStatusUpdate::cleared());
+        }
+        false
+    }
+
+    /// Start one bounded return to Mesa on a worker task and hold `session_id`
+    /// until its completion is applied.
+    ///
+    /// The call is registered before anything is spawned, so a user Stop
+    /// reaches the return even while it waits for the shell lock. The worker
+    /// reports through [`AuxEvent::PilotReturned`] on every exit path.
+    fn start_pilot_return(&mut self, session_id: &str) {
+        let pilot = self.shared.pilot();
+        let call = pilot.begin_call();
+        self.next_pilot_return = self.next_pilot_return.wrapping_add(1);
+        let hold = self.next_pilot_return;
+        self.pilot_returns.insert(
+            hold,
+            PilotReturnHold {
+                session_id: session_id.to_owned(),
+                token: call.token.clone(),
+            },
+        );
+        let reporter = ReturnReporter {
+            tx: self.aux_tx.clone(),
+            hold,
+            sent: false,
+        };
+        tokio::spawn(async move {
+            let result = pilot
+                .return_to_mesa_for_call(&call, crate::pilot::AUTO_RETURN_TIMEOUT)
+                .await;
+            // Unregister before reporting: the actor clears the host state only
+            // when no stoppable run is live, and it may read that right away.
+            drop(call);
+            reporter.send(result);
+        });
+    }
+
+    /// Settle one finished turn's session and keep-alive slot.
+    ///
+    /// With no return pending, the queued next turn starts first, then the
+    /// host state is synced and the slot released, so the next turn takes its
+    /// own slot before this one drops it (no WakeLock gap). With a return
+    /// pending, the session stays busy and the slot stays held: the completion
+    /// in [`Self::on_pilot_returned`] does the drain and the release, once.
+    pub(super) async fn release_turn(&mut self, session_id: &str, held: bool) {
+        if held {
+            self.sync_pilot_status().await;
+            return;
+        }
+        self.drain_session(session_id).await;
+        self.sync_pilot_status().await;
+        self.keepalive_end();
+    }
+
+    /// Apply one automatic return's completion, exactly once per hold.
+    ///
+    /// The hold is removed first, then the queue drains once, the host state
+    /// is settled and this hold's own keep-alive slot is released, so a queued
+    /// turn acquires its slot before this one drops it. A hold that is not
+    /// pending here (already applied, orphaned by a deleted chat, or torn down)
+    /// touches no queue and no slot; it only clears the host state when no
+    /// stoppable run is live, so a late or duplicate completion never clears a
+    /// newer run's status.
+    pub(super) async fn on_pilot_returned(&mut self, hold: u64, result: Result<String, String>) {
+        let pilot = self.shared.pilot();
+        if let Err(err) = &result {
+            log::warn!("auto return_to_mesa at finalize failed: {err}");
+        }
+        let Some(entry) = self.pilot_returns.remove(&hold) else {
+            if !pilot.is_stoppable() {
+                pilot.emit_status(crate::pilot::PilotStatusUpdate::cleared());
+            }
+            self.sync_pilot_status().await;
+            return;
+        };
+        self.drain_session(&entry.session_id).await;
+        if !pilot.is_stoppable() {
+            pilot.emit_status(crate::pilot::PilotStatusUpdate::cleared());
+        }
+        self.sync_pilot_status().await;
+        self.keepalive_end();
+    }
+
+    /// Teardown: cancel every automatic return still running, release its
+    /// keep-alive slot and forget it. Never drains a queue.
+    pub(super) fn end_pilot_returns(&mut self) {
+        let holds = std::mem::take(&mut self.pilot_returns);
+        for hold in holds.into_values() {
+            hold.token.cancel();
+            self.keepalive_end();
+        }
+    }
+
+    /// A deleted chat's automatic returns keep running, so Mesa still comes
+    /// back to the foreground, but they no longer belong to a session: each
+    /// releases its keep-alive slot now and drains nothing when it finishes.
+    pub(super) fn orphan_pilot_returns(&mut self, session_id: &str) {
+        let ids: Vec<u64> = self
+            .pilot_returns
+            .iter()
+            .filter(|(_, hold)| hold.session_id == session_id)
+            .map(|(id, _)| *id)
+            .collect();
+        for id in ids {
+            if self.pilot_returns.remove(&id).is_some() {
+                self.keepalive_end();
+            }
         }
     }
 
@@ -449,8 +618,9 @@ mod tests {
     use crate::config::HOST_EVENT_PILOT_ACTIVE;
     use crate::generation::{GenEvent, GenEventKind};
     use crate::host::HostStatus;
-    use crate::pilot::{CallScope, PilotOwner};
-    use crate::session::Session;
+    use crate::pilot::{CallScope, PilotOwner, PilotService};
+    use crate::session::loop_tests::{connected_shizuku, GateRunner};
+    use crate::session::{AuxEvent, Session};
     use crate::shared::Shared;
     use crate::transport::RecordingTransport;
 
@@ -659,6 +829,176 @@ mod tests {
             .finalize_gen("msg-harness", MessageStatus::Complete, None)
             .await;
         assert!(!session.shared.pilot().pilot_left_mesa_for(None));
+    }
+
+    /// A session on a Pilot service that reports Shizuku connected, whose
+    /// return command waits on a closed gate until the test opens it.
+    struct Gated {
+        session: Session,
+        open: tokio::sync::watch::Sender<bool>,
+        runner: Arc<GateRunner>,
+        _outbound: mpsc::Receiver<Vec<u8>>,
+        _dir: tempfile::TempDir,
+    }
+
+    fn gated() -> Gated {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (open, runner) = GateRunner::closed();
+        let pilot = Arc::new(PilotService::with_runner(
+            dir.path(),
+            crate::pilot::rish::DEFAULT_APP_ID,
+            runner.clone(),
+        ));
+        pilot.set_status(connected_shizuku());
+        let shared = Arc::new(Shared::with_pilot(
+            Arc::new(RecordingTransport::new()),
+            dir.path().to_path_buf(),
+            pilot,
+        ));
+        let (writer_tx, writer_rx) = std_mpsc::channel();
+        drop(writer_rx);
+        let (outbound_tx, outbound) = mpsc::channel(64);
+        let session = Session::new(shared, writer_tx, outbound_tx);
+        Gated {
+            session,
+            open,
+            runner,
+            _outbound: outbound,
+            _dir: dir,
+        }
+    }
+
+    /// Finish one chat turn whose pilot tool left Mesa.
+    async fn finish_left_turn(session: &mut Session, message_id: &str, session_id: &str) {
+        let _ = session.insert_live_gen(message_id, session_id, "anthropic", "claude-test");
+        if let Some(gen) = session.gens.get_mut(message_id) {
+            gen.pilot_left_mesa = true;
+        }
+        session
+            .finalize_gen(message_id, MessageStatus::Complete, None)
+            .await;
+    }
+
+    /// The next completion a return worker reports to the actor.
+    async fn next_return(session: &mut Session) -> (u64, Result<String, String>) {
+        let aux = session.aux_rx.as_mut().expect("aux receiver");
+        match aux.recv().await {
+            Some(AuxEvent::PilotReturned { hold, result }) => (hold, result),
+            _ => panic!("expected a return completion"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_held_return_keeps_its_session_busy_until_its_completion_applies() {
+        let mut gated = gated();
+        finish_left_turn(&mut gated.session, "msg-1", "ses-1").await;
+
+        // The return is in flight: the session stays busy and the turn's
+        // keep-alive slot stays held.
+        assert!(gated.session.session_busy("ses-1"));
+        assert_eq!(gated.session.pilot.keepalive_count, 1);
+        let hold = gated.session.pilot_returns.keys().next().copied();
+        let hold = hold.expect("held return");
+
+        // A completion for another hold changes nothing.
+        gated
+            .session
+            .on_pilot_returned(hold + 1, Ok(String::new()))
+            .await;
+        assert!(gated.session.session_busy("ses-1"));
+        assert_eq!(gated.session.pilot.keepalive_count, 1);
+
+        // Opening the gate lets the worker report; applying it releases once.
+        assert!(gated.open.send(true).is_ok());
+        let (done, result) = next_return(&mut gated.session).await;
+        assert_eq!(done, hold);
+        assert!(result.is_ok(), "the gated return failed: {result:?}");
+        gated.session.on_pilot_returned(done, result).await;
+        assert!(!gated.session.session_busy("ses-1"));
+        assert!(gated.session.pilot_returns.is_empty());
+        assert_eq!(gated.session.pilot.keepalive_count, 0);
+
+        // A duplicate of the applied completion is ignored.
+        gated
+            .session
+            .on_pilot_returned(done, Err("late".to_owned()))
+            .await;
+        assert_eq!(gated.session.pilot.keepalive_count, 0);
+        assert!(gated.runner.entered());
+    }
+
+    #[tokio::test]
+    async fn overlapping_returns_each_release_only_their_own_slot() {
+        let mut gated = gated();
+        // The gate is open from the start, so both returns run straight through.
+        assert!(gated.open.send(true).is_ok());
+        finish_left_turn(&mut gated.session, "msg-1", "ses-1").await;
+        finish_left_turn(&mut gated.session, "msg-2", "ses-2").await;
+        assert_eq!(gated.session.pilot_returns.len(), 2);
+        assert_eq!(gated.session.pilot.keepalive_count, 2);
+
+        // Completions arrive in whatever order the workers finish.
+        for _ in 0..2 {
+            let (hold, result) = next_return(&mut gated.session).await;
+            gated.session.on_pilot_returned(hold, result).await;
+        }
+        assert!(gated.session.pilot_returns.is_empty());
+        assert_eq!(gated.session.pilot.keepalive_count, 0);
+        assert!(!gated.session.session_busy("ses-1"));
+        assert!(!gated.session.session_busy("ses-2"));
+    }
+
+    #[tokio::test]
+    async fn a_stop_before_the_return_runs_refuses_it_and_releases_the_slot() {
+        let mut gated = gated();
+        finish_left_turn(&mut gated.session, "msg-1", "ses-1").await;
+        // The user stops the device work before the return gets to run. The
+        // gate is open, so a return that ignored the Stop would succeed.
+        assert!(gated.session.shared.pilot().user_stop());
+        assert!(gated.open.send(true).is_ok());
+        let (hold, result) = next_return(&mut gated.session).await;
+        assert!(result.is_err(), "a stopped return still succeeded");
+        assert!(
+            !gated.runner.entered(),
+            "a stopped return reached the device"
+        );
+        gated.session.on_pilot_returned(hold, result).await;
+        assert!(!gated.session.session_busy("ses-1"));
+        assert_eq!(gated.session.pilot.keepalive_count, 0);
+    }
+
+    #[tokio::test]
+    async fn teardown_cancels_held_returns_and_never_drains_or_double_releases() {
+        let mut gated = gated();
+        finish_left_turn(&mut gated.session, "msg-1", "ses-1").await;
+        gated.session.end_pilot_returns();
+        assert!(gated.session.pilot_returns.is_empty());
+        assert_eq!(gated.session.pilot.keepalive_count, 0);
+
+        // The cancelled worker still reports once. Applying that report after
+        // teardown changes nothing and never reaches the device.
+        let (hold, result) = next_return(&mut gated.session).await;
+        assert!(result.is_err());
+        gated.session.on_pilot_returned(hold, result).await;
+        assert_eq!(gated.session.pilot.keepalive_count, 0);
+        assert!(!gated.runner.entered());
+    }
+
+    #[tokio::test]
+    async fn deleting_a_chat_releases_its_held_return_without_draining_it() {
+        let mut gated = gated();
+        assert!(gated.open.send(true).is_ok());
+        finish_left_turn(&mut gated.session, "msg-1", "ses-1").await;
+        gated.session.orphan_pilot_returns("ses-1");
+        assert!(!gated.session.session_busy("ses-1"));
+        assert_eq!(gated.session.pilot.keepalive_count, 0);
+
+        // Mesa still comes back; its completion finds no hold to apply.
+        let (hold, result) = next_return(&mut gated.session).await;
+        assert!(result.is_ok());
+        gated.session.on_pilot_returned(hold, result).await;
+        assert_eq!(gated.session.pilot.keepalive_count, 0);
+        assert!(gated.runner.entered());
     }
 
     fn pilot_active_events(transport: &RecordingTransport) -> Vec<(u32, u32)> {

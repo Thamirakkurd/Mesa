@@ -198,6 +198,13 @@ pub struct Session {
     github_username: String,
     /// Shizuku/`mesa-pilot` bridge session state (see [`PilotSessionState`]).
     pilot: PilotSessionState,
+    /// Automatic returns to Mesa still running off the actor, by hold id (see
+    /// `pilot_ops::begin_auto_return`). Each one keeps its session busy and
+    /// owns the keep-alive slot of the turn that started it.
+    pilot_returns: HashMap<u64, pilot_ops::PilotReturnHold>,
+    /// Last hold id handed out. Ids are never reused, so a late completion
+    /// can never match a newer hold.
+    next_pilot_return: u64,
     /// Phase 5 Draft UI session state (at most one active draft at a time).
     ui_draft: ui_draft_ops::UiDraftSessionState,
     /// Full Device Self-Test run state (see `selftest`): the
@@ -452,6 +459,12 @@ impl PilotSessionState {
 
 /// Results from background tasks that must be applied on the actor thread.
 pub(crate) enum AuxEvent {
+    /// Completion of one automatic return to Mesa. Exactly one arrives per
+    /// hold: the worker sends it on every exit, including a panic or abort.
+    PilotReturned {
+        hold: u64,
+        result: Result<String, String>,
+    },
     ModelsRefreshed {
         provider_id: String,
         result: Result<Vec<String>, String>,
@@ -762,6 +775,8 @@ impl Session {
             section: SectionState::default(),
             table: TableState::default(),
             github_username: String::new(),
+            pilot_returns: HashMap::new(),
+            next_pilot_return: 0,
             pilot: PilotSessionState {
                 shizuku,
                 active: pilot_active,
@@ -891,6 +906,8 @@ impl Session {
                     }
                     Some(SessionCmd::Shutdown) | None => {
                         self.finalize_all_generations_cancelled().await;
+                        // Teardown: no return is left running and no queue drains.
+                        self.end_pilot_returns();
                         self.voice.reset();
                         self.ci.reset();
                         self.section.reset();

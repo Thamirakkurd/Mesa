@@ -1662,3 +1662,75 @@ provider timeouts, UI timers and `mesa-proto` are unchanged.
   performance.
 - **Not measured here.** Battery, frame-rate and device idle gains need
   on-device measurements and are not claimed.
+
+## 14. Task 10B: automatic return to Mesa off the actor
+
+- **The stall.** `finalize_gen` used to await the automatic return to Mesa
+  on the actor. That return can wait for the serialized shell lock and
+  runs a bounded `rish` command (`AUTO_RETURN_TIMEOUT`, 5 s), so no command,
+  chat delta, Table seat frame or credit ACK was handled until it finished.
+  The 10A.1 rig only proved record consumption and host clearing; it could
+  not see this.
+- **Decision on the actor, run off it.** `Session::begin_auto_return`
+  consumes the same left-Mesa record as before, synchronously: the turn's own
+  record, its generation-tagged record, or the untagged slot as
+  `should_take_untagged` allows. A user-stopped turn never returns. When a
+  return is owed and Shizuku is connected, `start_pilot_return` first
+  registers a call with `PilotService::begin_call()` and only then spawns a
+  worker that runs
+  `return_to_mesa_for_call`. User Stop cancels that registered call, so it
+  reaches the return while it waits for the shell lock. The worker reports
+  `AuxEvent::PilotReturned { hold, result }`; a panicked or aborted worker
+  reports from `ReturnReporter::drop`, so exactly one completion arrives per
+  hold.
+- **Hold until completion.** While a hold lives its session is busy:
+  `Session::session_busy` covers a live turn or a hold and gates
+  `send_resolved`, `queue_ops::{steer, drain_session}`, the Table start and
+  the Orchestrator start. The turn's keep-alive slot stays held
+  (`release_turn(held = true)` only syncs status). Queued and fresh sends
+  therefore wait and never overtake the return.
+- **Completion.** `on_pilot_returned` removes the hold, drains the queue once,
+  syncs status and then releases the hold's own slot. A queued turn therefore
+  takes its slot before this one drops it, so the host sees no gap. A
+  completion whose hold is not pending (duplicate, late, orphaned or torn
+  down) changes no queue and no slot. It clears the host state only when no
+  stoppable run is live, so it cannot clear a newer run's status.
+- **Fast path.** When no return is owed, `release_turn(held = false)` runs
+  the same drain, sync and release as before. Table seats and sections keep
+  their "only the last finisher returns" rule.
+- **Teardown.** Actor shutdown: `end_pilot_returns` cancels each pending
+  return's token, releases its slot and forgets it. Nothing drains, because
+  shutdown has already cleared the queue. Deleting a chat:
+  `orphan_pilot_returns` releases that chat's holds without cancelling them,
+  so Mesa still comes back, and the completion drains nothing. Restore
+  refuses while any hold is pending.
+- **Unchanged.** The foreground guard, timeout, fallback and rotation restore
+  in `return_to_mesa_inner`. Manual Back (`return_to_mesa`) keeps its
+  `stop_active` recovery on a busy shell. Agent `return_to_mesa` keeps
+  `recover_shell_holder`, and the automatic return now uses that same
+  holder-only recovery. Before 10B a finalize return called `stop_active`
+  when the shell lock stayed busy, which also cancelled unrelated live calls,
+  such as a CI watch. That no longer happens.
+- **Named tests.**
+  - `session/loop_tests.rs`:
+    `a_held_return_to_mesa_leaves_the_actor_answering_other_work` (paused clock,
+    `GateRunner` in place of the device; a health probe, another chat's delta
+    and its terminal frame all land before the gate opens).
+  - `session/pilot_ops.rs`:
+    `a_held_return_keeps_its_session_busy_until_its_completion_applies`,
+    `overlapping_returns_each_release_only_their_own_slot`,
+    `a_stop_before_the_return_runs_refuses_it_and_releases_the_slot`,
+    `teardown_cancels_held_returns_and_never_drains_or_double_releases`,
+    `deleting_a_chat_releases_its_held_return_without_draining_it`.
+  - `pilot/mod.rs`: `user_stop_reaches_an_automatic_return_still_waiting_for_the_shell`
+    (a holder keeps the shell lock, so Stop must reach the queued return).
+- **Not covered by a dedicated test yet.** A Table run held alongside the
+  return, and a queued same-session turn plus a fresh send dispatched exactly
+  once on release. Both follow from `session_busy` and `drain_session`, but
+  neither has its own test.
+- **Verification status.** Nothing in this section has been compiled, run,
+  formatted or linted locally, because AGENTS.md allows only static checks.
+  The named tests have no CI result yet, and this change is not committed or
+  pushed. The rig's 20 000-check settle limit bounds every wait, and no test
+  uses a real device, network or five-second wait. Device timing is not
+  claimed.
