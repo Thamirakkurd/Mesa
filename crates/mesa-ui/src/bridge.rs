@@ -93,29 +93,105 @@ extern "C" {
 /// FIFO of decoded control-plane frames received from the daemon.
 pub type Inbox = Rc<RefCell<VecDeque<DaemonFrame>>>;
 
+/// Page effects a daemon control frame can trigger. The trait keeps the epoch
+/// rules in [`route_control_frame`] testable on the host with a recording sink.
+pub trait ControlEffects {
+    /// The client epoch the WebView currently holds.
+    fn current_epoch(&self) -> u64;
+    /// Reset xterm.js and scroll it to the bottom for a freshly spawned shell.
+    fn reset_terminal(&mut self);
+    /// Current xterm.js grid size; `(0, 0)` before the terminal is attached.
+    fn terminal_size(&self) -> (u16, u16);
+    /// Send `PtyResize` for the shell's stream, stamped with the current epoch.
+    fn send_pty_resize(&mut self, stream_id: u32, cols: u16, rows: u16);
+}
+
+/// Route one decoded control frame.
+///
+/// A frame from any epoch but the current one is dropped before it can reset
+/// the terminal, resize the PTY or reach the inbox. A current `ShellSpawned` is
+/// handled here, synchronously, and never queued, so xterm.js resets and sends
+/// its resize before the shell's first prompt arrives on the PTY lane.
+pub fn route_control_frame(
+    frame: DaemonFrame,
+    effects: &mut impl ControlEffects,
+    inbox: &mut VecDeque<DaemonFrame>,
+) {
+    if frame.client_epoch != effects.current_epoch() {
+        return;
+    }
+    if let DaemonBody::ShellSpawned(ev) = frame.body {
+        effects.reset_terminal();
+        let (cols, rows) = effects.terminal_size();
+        if cols > 0 && rows > 0 {
+            effects.send_pty_resize(ev.stream_id, cols, rows);
+        }
+        return;
+    }
+    inbox.push_back(frame);
+}
+
+/// Drain every queued frame stamped with `current`, in arrival order, and drop
+/// the rest. Frames from an older connection never reach `apply_frame`.
+pub fn drain_current(queue: &mut VecDeque<DaemonFrame>, current: u64) -> Vec<DaemonFrame> {
+    queue
+        .drain(..)
+        .filter(|frame| frame.client_epoch == current)
+        .collect()
+}
+
+/// The client epoch the JS bridge holds right now.
+fn bridge_epoch() -> u64 {
+    epoch() as u64
+}
+
+/// The page-backed effects of [`route_control_frame`].
+struct PageEffects;
+
+impl ControlEffects for PageEffects {
+    fn current_epoch(&self) -> u64 {
+        bridge_epoch()
+    }
+
+    fn reset_terminal(&mut self) {
+        js_reset_terminal();
+    }
+
+    fn terminal_size(&self) -> (u16, u16) {
+        term_size()
+    }
+
+    fn send_pty_resize(&mut self, stream_id: u32, cols: u16, rows: u16) {
+        send_body(ClientBody::PtyResize {
+            stream_id,
+            cols,
+            rows,
+        });
+    }
+}
+
+/// Take the frames queued for this animation frame, keeping only those of the
+/// epoch the bridge holds now. The bridge is asked only when something is
+/// queued, so an idle animation frame makes no call into JS.
+pub fn take_current_batch(inbox: &Inbox) -> Vec<DaemonFrame> {
+    let mut queue = inbox.borrow_mut();
+    if queue.is_empty() {
+        return Vec::new();
+    }
+    drain_current(&mut queue, bridge_epoch())
+}
+
 /// Register the one control callback; it is leaked for the page lifetime.
 ///
-/// `ShellSpawned` is handled synchronously inside `port.onmessage` so xterm.js
-/// resets, scrolls to bottom, refits and sends `TIOCSWINSZ` strictly before
-/// the newly spawned shell's first prompt arrives on the PTY lane.
+/// Stale frames are rejected here, before any `ShellSpawned` effect or inbox
+/// insertion. A frame that arrives for a current epoch is routed as usual.
 pub fn install_inbox(inbox: Inbox) {
     let callback = Closure::wrap(Box::new(move |bytes: Uint8Array| {
         let Ok(frame) = decode_daemon_frame(&bytes.to_vec()) else {
             return;
         };
-        if let DaemonBody::ShellSpawned(ev) = frame.body {
-            js_reset_terminal();
-            let (cols, rows) = term_size();
-            if cols > 0 && rows > 0 {
-                send_body(ClientBody::PtyResize {
-                    stream_id: ev.stream_id,
-                    cols,
-                    rows,
-                });
-            }
-            return;
-        }
-        inbox.borrow_mut().push_back(frame);
+        let mut queue = inbox.borrow_mut();
+        route_control_frame(frame, &mut PageEffects, &mut queue);
     }) as Box<dyn FnMut(Uint8Array)>);
     on_control(&callback);
     callback.forget();
@@ -352,5 +428,150 @@ pub fn web_metrics() -> WebMetrics {
         pty_bytes_per_sec: pty_bytes_per_sec(),
         dropped_stale: dropped_stale() as u64,
         epoch: epoch() as u64,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::VecDeque;
+
+    use mesa_proto::{ChatDeltaBatch, DaemonBody, DaemonFrame, ShellSpawned, StateSnapshot};
+
+    use super::{drain_current, route_control_frame, ControlEffects};
+
+    /// Records the page effects instead of touching the WebView.
+    struct Recorder {
+        epoch: u64,
+        size: (u16, u16),
+        resets: usize,
+        resizes: Vec<(u32, u16, u16)>,
+    }
+
+    impl Recorder {
+        fn at(epoch: u64, size: (u16, u16)) -> Self {
+            Self {
+                epoch,
+                size,
+                resets: 0,
+                resizes: Vec::new(),
+            }
+        }
+    }
+
+    impl ControlEffects for Recorder {
+        fn current_epoch(&self) -> u64 {
+            self.epoch
+        }
+
+        fn reset_terminal(&mut self) {
+            self.resets += 1;
+        }
+
+        fn terminal_size(&self) -> (u16, u16) {
+            self.size
+        }
+
+        fn send_pty_resize(&mut self, stream_id: u32, cols: u16, rows: u16) {
+            self.resizes.push((stream_id, cols, rows));
+        }
+    }
+
+    fn frame(client_epoch: u64, seq: u64, body: DaemonBody) -> DaemonFrame {
+        DaemonFrame {
+            client_epoch,
+            seq,
+            body,
+        }
+    }
+
+    fn shell_spawned(client_epoch: u64) -> DaemonFrame {
+        let body = DaemonBody::ShellSpawned(ShellSpawned {
+            stream_id: 3,
+            generation: 9,
+            pid: 42,
+        });
+        frame(client_epoch, 1, body)
+    }
+
+    fn snapshot(client_epoch: u64, seq: u64) -> DaemonFrame {
+        let body = DaemonBody::StateSnapshot(StateSnapshot { runs: Vec::new() });
+        frame(client_epoch, seq, body)
+    }
+
+    fn delta(client_epoch: u64, seq: u64, text: &str) -> DaemonFrame {
+        let body = DaemonBody::ChatDeltaBatch(ChatDeltaBatch {
+            run_id: 1,
+            first_token: 0,
+            token_count: 1,
+            text: text.to_owned(),
+            sent_at_ms: 0,
+        });
+        frame(client_epoch, seq, body)
+    }
+
+    fn seqs(frames: impl Iterator<Item = &DaemonFrame>) -> Vec<u64> {
+        frames.map(|frame| frame.seq).collect()
+    }
+
+    #[test]
+    fn stale_shell_spawned_resets_and_resizes_nothing() {
+        let mut effects = Recorder::at(8, (80, 24));
+        let mut inbox = VecDeque::new();
+        route_control_frame(shell_spawned(7), &mut effects, &mut inbox);
+        assert_eq!(effects.resets, 0);
+        assert!(effects.resizes.is_empty());
+        assert!(inbox.is_empty());
+    }
+
+    #[test]
+    fn current_shell_spawned_resets_and_resizes_once_and_skips_the_inbox() {
+        let mut effects = Recorder::at(8, (80, 24));
+        let mut inbox = VecDeque::new();
+        route_control_frame(shell_spawned(8), &mut effects, &mut inbox);
+        assert_eq!(effects.resets, 1);
+        assert_eq!(effects.resizes, vec![(3, 80, 24)]);
+        assert!(inbox.is_empty());
+    }
+
+    #[test]
+    fn shell_spawned_without_a_terminal_size_resets_but_never_resizes() {
+        let mut effects = Recorder::at(8, (0, 0));
+        let mut inbox = VecDeque::new();
+        route_control_frame(shell_spawned(8), &mut effects, &mut inbox);
+        assert_eq!(effects.resets, 1);
+        assert!(effects.resizes.is_empty());
+    }
+
+    #[test]
+    fn stale_control_frames_never_enter_the_inbox() {
+        let mut effects = Recorder::at(8, (80, 24));
+        let mut inbox = VecDeque::new();
+        route_control_frame(snapshot(7, 1), &mut effects, &mut inbox);
+        route_control_frame(snapshot(8, 2), &mut effects, &mut inbox);
+        route_control_frame(delta(8, 3, "more"), &mut effects, &mut inbox);
+        assert_eq!(seqs(inbox.iter()), vec![2, 3]);
+    }
+
+    #[test]
+    fn stale_queued_update_is_discarded_before_drain() {
+        let mut queue = VecDeque::new();
+        queue.push_back(delta(7, 1, "old"));
+        queue.push_back(snapshot(8, 2));
+        queue.push_back(delta(8, 3, "new"));
+        let batch = drain_current(&mut queue, 8);
+        assert!(queue.is_empty());
+        assert_eq!(seqs(batch.iter()), vec![2, 3]);
+    }
+
+    #[test]
+    fn current_snapshot_then_delta_drain_in_arrival_order() {
+        let mut queue = VecDeque::new();
+        queue.push_back(snapshot(8, 1));
+        queue.push_back(delta(8, 2, "a"));
+        queue.push_back(delta(8, 3, "b"));
+        let batch = drain_current(&mut queue, 8);
+        assert!(matches!(batch[0].body, DaemonBody::StateSnapshot(_)));
+        assert!(matches!(batch[1].body, DaemonBody::ChatDeltaBatch(_)));
+        assert_eq!(seqs(batch.iter()), vec![1, 2, 3]);
     }
 }

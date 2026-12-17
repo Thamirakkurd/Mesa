@@ -2209,3 +2209,71 @@ user-visible contract of §8 is unchanged.
 - **Verification status (Task 10E.1).** Static checks only, as AGENTS.md requires:
   no local `cargo`, `rustfmt` or `clippy` run. The changes are uncommitted and
   unpushed, so CI is the only evidence. Named tests above have not run yet.
+
+## 19. Mesa 11A: stale transport frames stay out of a reconnected WebView
+
+A new `client_epoch` starts a new connection. Before this change, frames from
+the old connection could still reach the new one in three places, and each is
+now guarded:
+
+- **JS control replay (`static/mesa-bridge.js`).** Control frames buffered before
+  `registerControl` carried no epoch. An advance cleared the PTY backlog but kept
+  the control backlog, so a replay after registration delivered old controls,
+  including an old `ShellSpawned`. Now every buffered control is stored as
+  `{epoch, payload}`, and **any** epoch advance (a control or a PTY frame arriving
+  first) clears both backlogs. `registerControl` replays one entry at a time from
+  the live queue: each entry is checked against the epoch held at that moment,
+  and the replay stops if a callback advances the epoch or registers another
+  callback, so an obsolete tail is never delivered and nothing is delivered twice.
+- **Replaced ports.** The `onmessage` of a port that a newer `mesa-port` hand-off
+  replaced returns at once. Its frames belong to a closed connection and never
+  advance the epoch or reach a buffer.
+- **Rust inbox (`src/bridge.rs`, `src/ui/shell/app.rs`).** Every control frame goes
+  through `route_control_frame` first. A frame whose `client_epoch` is not the
+  epoch the bridge holds is dropped **before** any `ShellSpawned` effect
+  (terminal reset, `PtyResize`) and before `Inbox` insertion. A current
+  `ShellSpawned` is still handled synchronously, before the shell's first prompt
+  arrives: reset, then one `PtyResize` only when the grid is non-empty. The
+  coalescing loop filters its batch with `take_current_batch` before
+  `apply_frame`, so frames queued before an advance are never applied. The bridge
+  epoch is read only when something is queued, so an idle animation frame makes
+  no JS call.
+
+Unchanged on purpose: the 17-byte wire header and the daemon; ACK stamping (an
+ACK still carries the epoch of its write and is posted only while that epoch is
+current); PTY credits and hidden-page acknowledgements; snapshot recovery,
+streaming and terminal reset; the `droppedStale` diagnostic, which still counts
+only frames older than the epoch the bridge holds.
+
+- **Tests (JS, `crates/mesa-ui/tests/js/transport.test.js`, `node --test`).** The
+  whole production bridge runs in a `vm` context with a fake window, document,
+  port pair and xterm stand-in. The named tests are
+  `only the current epoch replays after registration, once and in order`,
+  `a PTY-first epoch advance discards buffered controls; stale frames stay dropped`,
+  `frames from a replaced port are ignored`,
+  `a PTY acknowledgement delayed past an epoch advance is never posted`,
+  `same-epoch replay keeps FIFO order and never redelivers` and
+  `an epoch advance during replay stops delivery of the obsolete tail`.
+- **Tests (native, `cargo test -p mesa-ui --bins`).** `bridge.rs` records page
+  effects through the `ControlEffects` trait, with no browser call. The named
+  tests are `stale_shell_spawned_resets_and_resizes_nothing`,
+  `current_shell_spawned_resets_and_resizes_once_and_skips_the_inbox`,
+  `shell_spawned_without_a_terminal_size_resets_but_never_resizes`,
+  `stale_control_frames_never_enter_the_inbox`,
+  `stale_queued_update_is_discarded_before_drain` and
+  `current_snapshot_then_delta_drain_in_arrival_order`.
+- **Remaining limits.** The controls backlog before registration is still
+  unbounded within one epoch, as before; the daemon's send rate bounds it. A
+  frame that the batch has already taken is applied in the same synchronous turn,
+  so no epoch advance can interleave with it. An xterm write callback that fires
+  after a replacement still posts its ACK to the current port, but only when its
+  epoch is still current, which is the same rule as before.
+- **Verification status (Mesa 11A).** Static checks only: `node --check` on
+  `mesa-bridge.js`, `transport.test.js` and `clipboard.test.js`, and
+  `git diff --check`. The reproduction was by reading the code paths above, not by
+  a run. No `cargo`, `rustfmt`, `clippy` or `node --test` run was done locally. The
+  named tests, `cargo fmt --check`, `clippy -D warnings` (host and wasm) and the
+  WASM build have not run yet; CI is the first evidence. Device-only checks left:
+  a renderer-crash or reattach on a phone, confirming the shell's first prompt
+  appears after exactly one `PtyResize` and that no output from the old shell
+  reappears.

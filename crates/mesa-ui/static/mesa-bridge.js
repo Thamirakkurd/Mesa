@@ -238,6 +238,9 @@
     }
     state.port = port;
     port.onmessage = function (event) {
+      // A port that a newer hand-off replaced belongs to a dead connection:
+      // its frames must never reach the current epoch's state.
+      if (state.port !== port) return;
       var t0 = perf.armed ? performance.now() : 0;
       onFrame(event.data);
       if (perf.armed) {
@@ -266,8 +269,10 @@
     }
     if (epoch > state.epoch) {
       state.epoch = epoch;
-      // A new client epoch invalidates any replay buffered for the old one.
+      // A new client epoch invalidates every replay buffered for the old one,
+      // whichever lane advanced it: PTY chunks and controls alike.
       state.ptyQueue.length = 0;
+      state.controlQueue.length = 0;
       if (state.term) {
         try {
           state.term.reset();
@@ -284,7 +289,7 @@
       if (state.onControl) {
         state.onControl(payload);
       } else {
-        state.controlQueue.push(payload);
+        state.controlQueue.push({ epoch: epoch, payload: payload });
       }
     }
   }
@@ -376,10 +381,15 @@
 
   function registerControl(callback) {
     state.onControl = callback;
-    var queued = state.controlQueue;
-    state.controlQueue = [];
-    for (var i = 0; i < queued.length; i++) {
-      callback(queued[i]);
+    // Replay one entry at a time from the live queue. A callback that advances
+    // the epoch empties the queue, so the obsolete tail is never delivered; a
+    // callback that registers again takes over the rest. Each entry is checked
+    // against the epoch held now, and nothing is delivered twice.
+    while (state.onControl === callback && state.controlQueue.length > 0) {
+      var entry = state.controlQueue.shift();
+      if (entry.epoch === state.epoch) {
+        callback(entry.payload);
+      }
     }
   }
 

@@ -383,7 +383,8 @@ async fn run_coalescing_loop(
     let mut last_stats_ms = 0.0f64;
     loop {
         bridge::next_frame().await;
-        let batch: Vec<DaemonFrame> = inbox.borrow_mut().drain(..).collect();
+        // Frames queued before an epoch advance are dropped here, not applied.
+        let batch: Vec<DaemonFrame> = bridge::take_current_batch(&inbox);
         let mut stores = Stores {
             chat,
             stats,
