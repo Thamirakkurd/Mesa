@@ -17,8 +17,8 @@ use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    pill_payload, remap_tap, PlannerFuture, SessionCommand, SessionEnd, SessionEvent,
-    SessionPlanner, SessionSetup, SessionWorker, HOST_SESSION_MIC_PREPARE,
+    draw_signature, pill_payload, remap_tap, PlannerFuture, SessionCommand, SessionEnd,
+    SessionEvent, SessionPlanner, SessionSetup, SessionWorker, HOST_SESSION_MIC_PREPARE,
     HOST_SESSION_MIC_RELEASE, HOST_SESSION_MIC_START, HOST_SESSION_OUTLINE, HOST_SESSION_SHOW,
 };
 use crate::pilot::live::{
@@ -400,8 +400,11 @@ fn start_full(
             .expect("host log")
             .push((kind.to_owned(), payload.to_owned()));
         if confirm && kind == HOST_SESSION_OUTLINE {
-            let rect = payload.split_once('\n').map_or("", |(_, rect)| rect);
-            let _ = ack.send(rect.to_owned());
+            // The outline is `run\nrect\nrequest`; the pill echoes `request rect`.
+            let mut lines = payload.split('\n').skip(1);
+            let rect = lines.next().unwrap_or_default();
+            let request = lines.next().unwrap_or_default();
+            let _ = ack.send(format!("{request} {rect}"));
         }
     });
     let (commands, command_rx) = unbounded_channel();
@@ -1010,6 +1013,7 @@ fn the_pill_carries_the_review_facts_as_plain_lines_only() {
         steps: vec!["Tap “Library”\nstep\tTap “Everything”".to_owned()],
         check: "Trip notes\taction\tapprove\tApprove".to_owned(),
         press_id: "3".to_owned(),
+        heard: String::new(),
         readiness: Vec::new(),
     };
     let payload = pill_payload(
@@ -1179,11 +1183,11 @@ async fn a_locked_phone_ends_the_run_without_any_tap() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn speech_onset_pauses_a_running_step_before_its_tap() {
+async fn speech_onset_blocks_the_tap_and_listens_for_a_correction() {
     let device = Device::new(vec![start_screen(), downloads_screen()]);
     let planner = ScriptedPlanner::new(vec![
         Scripted::Reply(r#"{"steps":[{"tap":"Library"}]}"#),
-        Scripted::Reply(r#"{"action":"tap","id":0}"#),
+        Scripted::Hang,
     ]);
     let mut h = start(device.clone(), planner, local_route(), "", "Open Library");
     h.view(PilotSessionPhase::WaitingForApp).await;
@@ -1192,8 +1196,139 @@ async fn speech_onset_pauses_a_running_step_before_its_tap() {
     h.send(SessionCommand::Run);
     h.view(PilotSessionPhase::Running).await;
     h.send(SessionCommand::SpeechOnset);
-    h.view(PilotSessionPhase::Paused).await;
+    let listening = h.view(PilotSessionPhase::Listening).await;
+    assert!(listening.message.contains("Listening to correction"));
     assert!(device.inputs().is_empty(), "speech sends no input");
+    h.send(SessionCommand::Stop);
+    h.ended().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_spoken_correction_during_the_outline_replans_and_needs_a_new_run() {
+    let device = Device::new(vec![start_screen(), downloads_screen()]);
+    let planner = ScriptedPlanner::new(vec![
+        Scripted::Reply(r#"{"steps":[{"tap":"Library"}]}"#),
+        Scripted::Hang,
+        Scripted::Reply(r#"{"steps":[{"tap":"Favorites"}]}"#),
+    ]);
+    let mut h = start(
+        device.clone(),
+        planner.clone(),
+        local_route(),
+        "",
+        "Open Library",
+    );
+    h.view(PilotSessionPhase::WaitingForApp).await;
+    h.send(SessionCommand::Use);
+    h.view(PilotSessionPhase::Review).await;
+    h.send(SessionCommand::Run);
+    h.view(PilotSessionPhase::Running).await;
+    h.send(SessionCommand::SpeechOnset);
+    h.view(PilotSessionPhase::Listening).await;
+    h.say("Wait, open Favorites instead");
+    h.view(PilotSessionPhase::Review).await;
+    assert!(device.inputs().is_empty(), "the old step sent nothing");
+    let asked = planner.requests().last().cloned().unwrap_or_default();
+    assert!(asked.contains("Favorites"), "the correction is planned");
+    h.send(SessionCommand::Stop);
+    h.ended().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn unheard_speech_suspends_input_until_resume_or_try_again() {
+    let device = Device::new(vec![start_screen(), downloads_screen()]);
+    let planner = ScriptedPlanner::new(vec![
+        Scripted::Reply(r#"{"steps":[{"tap":"Library"}]}"#),
+        Scripted::Hang,
+        Scripted::Hang,
+    ]);
+    let mut h = start(
+        device.clone(),
+        planner.clone(),
+        local_route(),
+        "",
+        "Open Library",
+    );
+    h.view(PilotSessionPhase::WaitingForApp).await;
+    h.send(SessionCommand::Use);
+    h.view(PilotSessionPhase::Review).await;
+    h.send(SessionCommand::Run);
+    h.view(PilotSessionPhase::Running).await;
+    h.send(SessionCommand::SpeechOnset);
+    h.view(PilotSessionPhase::Listening).await;
+    h.send(SessionCommand::Unheard);
+    h.view(PilotSessionPhase::Paused).await;
+    let actions = h.pill_actions();
+    assert!(actions.contains(&"action\tretry\tTry again".to_owned()));
+    assert!(device.inputs().is_empty(), "nothing usable was heard");
+    let calls = planner.calls();
+    h.send(SessionCommand::Retry);
+    h.view(PilotSessionPhase::Listening).await;
+    assert_eq!(planner.calls(), calls, "Try again asks nothing");
+    h.send(SessionCommand::Unheard);
+    h.view(PilotSessionPhase::Paused).await;
+    h.send(SessionCommand::Resume);
+    h.view(PilotSessionPhase::Running).await;
+    assert!(device.inputs().is_empty(), "Resume only reads and plans");
+    h.send(SessionCommand::Stop);
+    h.ended().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_spoken_stop_ends_the_session_before_any_planner_request() {
+    let device = Device::new(vec![start_screen(), downloads_screen()]);
+    let planner = ScriptedPlanner::new(vec![
+        Scripted::Reply(r#"{"steps":[{"tap":"Library"}]}"#),
+        Scripted::Hang,
+    ]);
+    let mut h = start(
+        device.clone(),
+        planner.clone(),
+        local_route(),
+        "",
+        "Open Library",
+    );
+    h.view(PilotSessionPhase::WaitingForApp).await;
+    h.send(SessionCommand::Use);
+    h.view(PilotSessionPhase::Review).await;
+    h.send(SessionCommand::Run);
+    h.view(PilotSessionPhase::Running).await;
+    h.send(SessionCommand::SpeechOnset);
+    h.view(PilotSessionPhase::Listening).await;
+    let calls = planner.calls();
+    h.send(SessionCommand::Stop);
+    h.ended().await;
+    assert_eq!(planner.calls(), calls, "Stop asks no planner");
+    assert!(device.inputs().is_empty(), "Stop sent no input");
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_explicit_pause_during_speech_releases_the_microphone_at_once() {
+    let device = Device::new(vec![start_screen(), downloads_screen()]);
+    let planner = ScriptedPlanner::new(vec![
+        Scripted::Reply(r#"{"steps":[{"tap":"Library"}]}"#),
+        Scripted::Hang,
+    ]);
+    let mut h = start_hands_free(device.clone(), planner, local_route(), "");
+    h.send(SessionCommand::MicReady);
+    h.view(PilotSessionPhase::WaitingForApp).await;
+    h.send(SessionCommand::Use);
+    h.view(PilotSessionPhase::Preparing).await;
+    h.send(SessionCommand::MicStarted);
+    h.view(PilotSessionPhase::Listening).await;
+    h.say("Open Library");
+    h.view(PilotSessionPhase::Review).await;
+    h.send(SessionCommand::Run);
+    h.view(PilotSessionPhase::Running).await;
+    h.send(SessionCommand::SpeechOnset);
+    h.view(PilotSessionPhase::Listening).await;
+    assert_eq!(h.count(HOST_SESSION_MIC_RELEASE), 0);
+    assert!(h.capture_open(), "the utterance is heard to its end");
+    // No final chunk arrives: Pause alone must close the microphone.
+    h.send(SessionCommand::Pause);
+    h.view(PilotSessionPhase::Paused).await;
+    assert_eq!(h.count(HOST_SESSION_MIC_RELEASE), 1);
+    assert!(!h.capture_open(), "no audio once paused");
     h.send(SessionCommand::Stop);
     h.ended().await;
 }
@@ -1337,7 +1472,7 @@ async fn pause_releases_the_microphone_and_resume_asks_again() {
     h.view(PilotSessionPhase::Review).await;
     h.send(SessionCommand::Run);
     h.view(PilotSessionPhase::Running).await;
-    h.send(SessionCommand::SpeechOnset);
+    h.send(SessionCommand::Pause);
     h.view(PilotSessionPhase::Paused).await;
     assert_eq!(
         h.count(HOST_SESSION_MIC_RELEASE),
@@ -1368,4 +1503,15 @@ fn spoken_text_is_a_task_only_when_it_is_not_blank_and_within_the_limit() {
     assert!(!super::accept_task(&too_long));
     assert!(super::is_scroll_again("Scroll down and check again."));
     assert!(!super::is_scroll_again("Scroll down"));
+}
+
+#[test]
+fn a_draw_confirmation_names_its_request_and_its_rectangle() {
+    let rect = (10, 20, 30, 40);
+    assert_eq!(draw_signature(rect, 7), "7 10 20 30 40");
+    assert_ne!(
+        draw_signature(rect, 7),
+        draw_signature(rect, 8),
+        "an older confirmation never matches a newer outline"
+    );
 }

@@ -6,11 +6,12 @@
 //! [`DaemonBody::VoiceTranscript`]. The UI applies a final transcript to
 //! the composer draft with [`mesa_proto::append_transcript`], which never
 //! clears existing text. Whisper mode records a 16 kHz WAV on the host
-//! (`record_audio` host request), stages it at guest `/tmp/mesa-voice.wav`
+//! (`record_audio` host request), stages it at a guest `/tmp` file of its own
 //! and transcribes it in PRoot; the default engine is always the instant
 //! `SpeechRecognizer` shim.
 
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use mesa_core::now_ms;
@@ -251,13 +252,15 @@ impl Session {
 
 /// Transcribe one recording with the engine speech setup chose. The native
 /// engine reads the host file directly; the guest engine stages a copy in PRoot.
-/// The host recording is removed on every path.
+/// The host recording is removed on every path. Every transcription waits for
+/// the one before it, since chat voice and Hands-free share the engine.
 pub(super) async fn transcribe_with(
     backend: &Backend,
     launcher: Option<&ShellLauncher>,
     data_dir: &Path,
     host_wav: &Path,
 ) -> Result<String, String> {
+    let _turn = transcription_gate().lock().await;
     match backend {
         Backend::Native { binary, model } => {
             let result = engine::run_native(binary, model, host_wav, engine::NATIVE_TIMEOUT).await;
@@ -279,35 +282,50 @@ pub(super) async fn transcribe_with(
     }
 }
 
-/// Copy the recorded WAV into the guest rootfs `/tmp`, run `whisper-cli`
-/// there and return the trimmed transcript. Runs off the actor thread.
+/// The one gate for transcriptions. Each recording has its own file name, so
+/// the gate only keeps two runs of the engine from competing for the device.
+fn transcription_gate() -> &'static tokio::sync::Mutex<()> {
+    static GATE: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+    GATE.get_or_init(|| tokio::sync::Mutex::new(()))
+}
+
+/// Copy the recorded WAV into the guest rootfs `/tmp` under its own file name,
+/// run `whisper-cli` there and return the trimmed transcript. Runs off the
+/// actor thread. The staged copy is removed on every path.
 pub(super) async fn transcribe_recording(
     launcher: &ShellLauncher,
     data_dir: &Path,
     host_wav: &Path,
 ) -> Result<String, String> {
+    let Some(file_name) = host_wav
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+    else {
+        return Err("Could not stage the recording for transcription".to_owned());
+    };
     let staged = tokio::task::spawn_blocking({
         let launcher = launcher.clone();
         let data_dir = data_dir.to_path_buf();
         let host_wav = host_wav.to_path_buf();
-        move || stage_guest_wav(&launcher, &data_dir, &host_wav)
+        let file_name = file_name.clone();
+        move || stage_guest_wav(&launcher, &data_dir, &host_wav, &file_name)
     })
     .await
     .unwrap_or(false);
     if !staged {
+        remove_guest_wav(launcher, data_dir, &file_name);
         return Err("Could not stage the recording for transcription".to_owned());
     }
     let script = devtools::whisper_transcribe_script(
         devtools::WHISPER_MODEL_PATH,
-        devtools::WHISPER_GUEST_WAV_PATH,
+        &devtools::guest_wav_path(&file_name),
     );
     // Keep stderr: `whisper-cli` explains a failed run there (missing model,
     // corrupt WAV, bad flag), and reporting "No speech recognized" for those
     // sent the user hunting for a microphone problem that did not exist.
     let run = guest_output_full(launcher, &script, TRANSCRIBE_TIMEOUT, None).await;
-    // The staged copy is scratch: drop it whether the run worked or not so
-    // the next recording never transcribes the old audio.
-    remove_guest_wav(launcher, data_dir);
+    // The staged copy is scratch: drop it whether the run worked or not.
+    remove_guest_wav(launcher, data_dir, &file_name);
     let Some((stdout, stderr)) = run else {
         return Err("Whisper did not finish in time".to_owned());
     };
@@ -341,21 +359,19 @@ fn guest_tmp_dir(launcher: &ShellLauncher, data_dir: &Path) -> PathBuf {
     }
 }
 
-/// Delete the staged guest copy of the recording, ignoring failures.
-fn remove_guest_wav(launcher: &ShellLauncher, data_dir: &Path) {
-    let Some(file_name) = Path::new(devtools::WHISPER_GUEST_WAV_PATH).file_name() else {
-        return;
-    };
+/// Delete the staged guest copy of one recording, ignoring failures.
+fn remove_guest_wav(launcher: &ShellLauncher, data_dir: &Path, file_name: &str) {
     let _ = std::fs::remove_file(guest_tmp_dir(launcher, data_dir).join(file_name));
 }
 
-/// Copy the host recording to `<rootfs>/tmp/mesa-voice.wav` (guest `/tmp`)
-/// and remove the host original. False when either step fails.
-fn stage_guest_wav(launcher: &ShellLauncher, data_dir: &Path, host_wav: &Path) -> bool {
-    let file_name = Path::new(devtools::WHISPER_GUEST_WAV_PATH)
-        .file_name()
-        .unwrap_or_default()
-        .to_owned();
+/// Copy the host recording to `<rootfs>/tmp/<file_name>` (guest `/tmp`) and
+/// remove the host original. False when either step fails.
+fn stage_guest_wav(
+    launcher: &ShellLauncher,
+    data_dir: &Path,
+    host_wav: &Path,
+    file_name: &str,
+) -> bool {
     let tmp_dir = guest_tmp_dir(launcher, data_dir);
     if std::fs::create_dir_all(&tmp_dir).is_err() {
         return false;

@@ -781,6 +781,7 @@ fn PilotSessionPanel(app: Signal<AppModel>) -> Element {
                                     task: task.read().clone(),
                                     provider_id: option.provider_id,
                                     model_id: option.model_id,
+                                    effort: app.read().thinking.as_str().to_owned(),
                                 });
                             }
                         },
@@ -795,6 +796,7 @@ fn PilotSessionPanel(app: Signal<AppModel>) -> Element {
                                 bridge::send_body(ClientBody::PilotSessionStartHandsFree {
                                     provider_id: option.provider_id,
                                     model_id: option.model_id,
+                                    effort: app.read().thinking.as_str().to_owned(),
                                 });
                             }
                         },
@@ -820,6 +822,9 @@ fn PilotSessionPanel(app: Signal<AppModel>) -> Element {
             }
             if !view.message.is_empty() {
                 p { class: "menu-note pilot-live-status", role: "status", "{view.message}" }
+            }
+            if !view.heard.is_empty() {
+                p { class: "menu-note pilot-live-heard", "Heard: {view.heard}" }
             }
             if !view.route.is_empty() {
                 p { class: "menu-note", "Route: {view.route}" }
@@ -880,12 +885,13 @@ fn session_buttons(phase: PilotSessionPhase, has_check: bool) -> Vec<(&'static s
             buttons.push(("replan", "Plan again"));
             buttons
         }
-        // Preparing and Listening have only Stop, which the panel always shows while a run is live.
+        // Preparing, Listening and Transcribing have only Stop, always shown while live.
         PilotSessionPhase::Idle
         | PilotSessionPhase::WaitingForApp
         | PilotSessionPhase::Planning
         | PilotSessionPhase::Preparing
         | PilotSessionPhase::Listening
+        | PilotSessionPhase::Transcribing
         | PilotSessionPhase::Ended => Vec::new(),
     }
 }

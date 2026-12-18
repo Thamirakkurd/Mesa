@@ -19,6 +19,7 @@ use super::{
 use crate::devtools;
 use crate::session::{guest_output, guest_output_full};
 use crate::shell::ShellLauncher;
+use crate::ubuntu::verify_sha256;
 
 /// The guest check for `whisper-cli` must answer within this limit.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(20);
@@ -156,6 +157,62 @@ async fn smoke_guest(launcher: &ShellLauncher, rootfs: &Path) -> Result<(), Stri
     }
 }
 
+/// What a retry does with the model file after a failed smoke test.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RepairAction {
+    /// The file matches the pinned SHA-256. The engine failed, not the file.
+    Keep,
+    /// The file has the right size and magic but not the pinned hash: set it aside.
+    Replace,
+    /// No usable file: download the pinned model.
+    Download,
+}
+
+/// Decide the retry from the file's state and, for a file that looks valid, its
+/// full hash. A healthy model is never downloaded again.
+pub fn repair_action(state: ModelState, intact: bool) -> RepairAction {
+    match state {
+        ModelState::Valid if intact => RepairAction::Keep,
+        ModelState::Valid => RepairAction::Replace,
+        ModelState::Invalid | ModelState::Missing => RepairAction::Download,
+    }
+}
+
+/// Retry after a failed smoke test. The whole file is checked against the pinned
+/// SHA-256 before anything is kept: an intact model is kept (the caller re-runs
+/// the smoke test and reports the engine error), a damaged one is set aside and
+/// replaced by a verified download. Cancel keeps the partial file as usual.
+pub async fn repair<F>(
+    target: &Path,
+    cancel: &CancellationToken,
+    progress: F,
+) -> Result<(), FetchError>
+where
+    F: FnMut(u64, u64) + Send,
+{
+    let state = model::inspect(target);
+    let intact = state == ModelState::Valid && model_is_intact(target).await;
+    match repair_action(state, intact) {
+        RepairAction::Keep => Ok(()),
+        RepairAction::Replace => {
+            model::set_aside_invalid(target).map_err(|_| {
+                FetchError::Failed("Could not replace the damaged speech model.".to_owned())
+            })?;
+            install(target, cancel, progress).await
+        }
+        RepairAction::Download => install(target, cancel, progress).await,
+    }
+}
+
+/// Hash the whole file against the pinned SHA-256, off the async runtime. A
+/// failed or cancelled hash counts as not intact, so the file is replaced.
+async fn model_is_intact(target: &Path) -> bool {
+    let path = target.to_path_buf();
+    tokio::task::spawn_blocking(move || verify_sha256(&path, WHISPER_MODEL_SHA256).is_ok())
+        .await
+        .unwrap_or(false)
+}
+
 /// Install the pinned model at `target`. A good file is kept as it is, a damaged
 /// one is set aside, the space is checked, and the download is verified before
 /// it is renamed into place. A partial file is resumed.
@@ -193,6 +250,34 @@ where
         progress,
     )
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{repair_action, RepairAction};
+    use crate::speech::model::ModelState;
+
+    #[test]
+    fn a_healthy_model_is_kept_and_a_damaged_one_is_replaced() {
+        assert_eq!(
+            repair_action(ModelState::Valid, true),
+            RepairAction::Keep,
+            "an intact model is never downloaded again"
+        );
+        assert_eq!(
+            repair_action(ModelState::Valid, false),
+            RepairAction::Replace,
+            "the right size and magic are not enough"
+        );
+        assert_eq!(
+            repair_action(ModelState::Invalid, false),
+            RepairAction::Download
+        );
+        assert_eq!(
+            repair_action(ModelState::Missing, false),
+            RepairAction::Download
+        );
+    }
 }
 
 /// The rootfs of a PRoot launcher. Direct launchers (host tests) have none.

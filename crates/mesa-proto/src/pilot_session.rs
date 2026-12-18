@@ -37,6 +37,9 @@ pub enum PilotSessionPhase {
     /// Hands-free: the microphone is being started. Nothing is heard or sent yet.
     /// Appended last.
     Preparing,
+    /// Hands-free: one bounded utterance is being transcribed. Nothing is sent
+    /// until a correction is checked and a new Run is pressed. Appended last.
+    Transcribing,
 }
 
 /// What Settings and the pill show. `run_id` binds every press to this session.
@@ -64,6 +67,9 @@ pub struct PilotSessionView {
     pub press_id: String,
     /// Readiness rows for Settings, in display order. Refreshed on every view.
     pub readiness: Vec<PilotReadiness>,
+    /// The last transcript taken for this run, as plain text and capped. Empty
+    /// until one is heard. Appended last, so older field order is unchanged.
+    pub heard: String,
 }
 
 /// One readiness item for Settings: what is checked, whether it is ready, and

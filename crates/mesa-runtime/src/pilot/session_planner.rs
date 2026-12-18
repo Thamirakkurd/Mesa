@@ -50,6 +50,8 @@ pub struct GenerationPlanner {
     quota: QuotaSettings,
     /// Local route only: starts the managed loopback server before a turn.
     local: Option<LocalLlmEnsure>,
+    /// The chat's reasoning effort, sent with every turn where the provider has one.
+    effort: ThinkingLevel,
 }
 
 impl GenerationPlanner {
@@ -70,6 +72,7 @@ impl GenerationPlanner {
             model: model.trim().to_owned(),
             quota,
             local: None,
+            effort: ThinkingLevel::default(),
         }
     }
 
@@ -89,12 +92,19 @@ impl GenerationPlanner {
             model: model_file.to_owned(),
             quota,
             local: Some(ensure),
+            effort: ThinkingLevel::default(),
         }
     }
 
     /// The exact model this planner sends to. Used by the actor's tests.
     pub fn model(&self) -> &str {
         &self.model
+    }
+
+    /// Use the chat's reasoning effort for every turn (`off` when unset).
+    pub fn with_effort(mut self, effort: ThinkingLevel) -> Self {
+        self.effort = effort;
+        self
     }
 
     /// The exact endpoint this planner sends to.
@@ -123,7 +133,7 @@ impl GenerationPlanner {
             base_url: self.base_url.clone(),
             api_key: self.api_key.clone(),
             model: self.model.clone(),
-            thinking: ThinkingLevel::default(),
+            thinking: self.effort,
             turns: vec![
                 ChatTurn::new(MessageRole::System, turn.system.clone()),
                 ChatTurn::new(MessageRole::User, turn.user.clone()),

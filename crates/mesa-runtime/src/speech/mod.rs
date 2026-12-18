@@ -185,7 +185,8 @@ pub fn view_for(plan: Plan, smoke: Option<&Result<(), String>>, mic: &str) -> Sp
                 STAGE_FAILED,
                 kind.id(),
                 format!("The speech check failed: {}", clip(reason)),
-                "Press Retry. If it keeps failing, the model file may be damaged.".to_owned(),
+                "Press Retry. The model is checked against its full checksum first; a healthy model is kept."
+                    .to_owned(),
             ),
         },
         Plan::NeedModel { engine, invalid } => {

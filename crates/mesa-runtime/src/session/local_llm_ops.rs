@@ -166,10 +166,12 @@ impl Session {
         if !service.is_running() {
             return;
         }
-        let busy = self
-            .gens
-            .values()
-            .any(|gen| gen.provider_id == LOCAL_GGUF_PROVIDER_ID);
+        // A live Pilot run holds the server on its exact model until it ends.
+        let busy = service.is_held()
+            || self
+                .gens
+                .values()
+                .any(|gen| gen.provider_id == LOCAL_GGUF_PROVIDER_ID);
         if busy {
             service.touch();
             return;

@@ -15,8 +15,8 @@ pub mod server;
 pub use models::PRESETS;
 pub use server::{
     default_threads, install_script, normalize_ctx, normalize_threads, server_args,
-    should_idle_stop, EnsureRequest, LocalLlmEnsure, LocalLlmService, DEFAULT_IDLE_MINUTES,
-    HEALTH_TIMEOUT, HEALTH_URL, INSTALL_SENTINEL,
+    should_idle_stop, EnsureRequest, LocalHold, LocalLlmEnsure, LocalLlmService,
+    DEFAULT_IDLE_MINUTES, HEALTH_TIMEOUT, HEALTH_URL, INSTALL_SENTINEL,
 };
 
 use std::path::{Path, PathBuf};

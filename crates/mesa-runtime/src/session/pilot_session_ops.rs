@@ -6,9 +6,10 @@
 //! views and its single end come back as [`AuxEvent`]s, and only the current run
 //! may update the state. Presses name their run, so a stale press is dropped.
 
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use mesa_core::pilot_live_session::PlannerRoute;
 use mesa_core::pilot_speech::{
@@ -23,7 +24,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::voice_ops::transcribe_with;
 use super::{AuxEvent, Session};
-use crate::local_llm::models as llm_models;
+use crate::local_llm::{models as llm_models, LocalHold};
 use crate::pilot::live::{admit_live_run, owner_tag, LiveHostSink, LivePlan};
 use crate::pilot::session_planner::{planner_client, GenerationPlanner};
 use crate::pilot::session_prompt::MAX_TASK_CHARS;
@@ -49,6 +50,8 @@ const MAX_AUDIO_BYTES: usize = MAX_CHUNK_SAMPLES * 2;
 /// The one session this actor knows about.
 struct SessionRun {
     run_id: String,
+    /// Keeps the local model held until the run ends (local route only).
+    _hold: Option<LocalHold>,
     /// Cancels the whole run: Settings Stop, Pill Off and teardown use it.
     token: CancellationToken,
     /// Open only while the worker has the recorder running. Every chunk is
@@ -70,15 +73,82 @@ struct Hearing {
     spoken: Arc<Mutex<Option<String>>>,
     /// The id of the newest utterance. Any older transcript is dropped.
     latest: u64,
-    /// Speech is in progress. Resume is refused until it ends.
+    /// Speech is in progress. Presses other than Stop and Pause are refused
+    /// until it ends, so speech never grants Share, Run, Approve or Resume.
     speaking: bool,
 }
 
-/// Serializes Hands-free transcriptions, since they share one guest WAV path.
-fn whisper_gate() -> Arc<tokio::sync::Mutex<()>> {
-    static GATE: OnceLock<Arc<tokio::sync::Mutex<()>>> = OnceLock::new();
-    GATE.get_or_init(|| Arc::new(tokio::sync::Mutex::new(())))
-        .clone()
+impl Hearing {
+    /// An explicit Pause: forget the half-heard speech and any pending audio,
+    /// and drop every transcript still in flight. Nothing from before the pause
+    /// can reach a resumed task, because no utterance id can equal `0`.
+    fn reset_for_pause(&mut self) {
+        self.detector = UtteranceDetector::new();
+        self.speaking = false;
+        self.latest = 0;
+    }
+}
+
+/// Presses that stay live while speech is in progress: Stop and Pause always
+/// reach the run, and a failure or lock ends it. Everything else waits for the
+/// speech to end and a fresh view, so speech never grants an action.
+fn allowed_during_speech(command: SessionCommand) -> bool {
+    matches!(
+        command,
+        SessionCommand::Stop
+            | SessionCommand::Pause
+            | SessionCommand::PillFailed
+            | SessionCommand::Locked
+            | SessionCommand::MicFailed
+    )
+}
+
+/// One Hands-free microphone chunk as the daemon queued it. `generation` is the
+/// [`MicLink`] generation that was current when the chunk arrived.
+pub struct MicChunk {
+    pub run_id: String,
+    pub generation: u64,
+    pub pcm: Vec<u8>,
+}
+
+/// Shared by the daemon's microphone entry point and the actor. Every change
+/// that makes queued audio meaningless (a pause, a stop, a resume, a lost chunk)
+/// advances the generation, so a stale chunk is recognised and discarded
+/// whichever side reaches it first.
+#[derive(Default)]
+pub struct MicLink {
+    generation: AtomicU64,
+    overflowed: AtomicBool,
+}
+
+impl MicLink {
+    pub fn generation(&self) -> u64 {
+        self.generation.load(Ordering::Acquire)
+    }
+
+    pub fn advance(&self) {
+        self.generation.fetch_add(1, Ordering::AcqRel);
+    }
+
+    /// Called when the bounded queue is full and a chunk was lost. Returns true
+    /// only for the first loss until the actor clears it, so each gap is
+    /// reported once.
+    pub fn mark_overflow(&self) -> bool {
+        self.advance();
+        !self.overflowed.swap(true, Ordering::AcqRel)
+    }
+
+    pub fn clear_overflow(&self) {
+        self.overflowed.store(false, Ordering::Release);
+    }
+}
+
+/// One transcription job: the utterance and the capture it came from.
+struct UtteranceJob {
+    run_id: String,
+    id: u64,
+    generation: u64,
+    speech: Vec<i16>,
 }
 
 /// Session state on the actor. `view` is the last state to show in Settings.
@@ -88,6 +158,19 @@ pub(super) struct PilotSessionState {
     view: PilotSessionView,
     generation: u64,
     press: PressGate,
+    /// The last transcript taken for this run, shown as the Heard line.
+    heard: String,
+}
+
+/// The most of a transcript the Heard line shows.
+const HEARD_CHARS: usize = 200;
+
+/// A transcript as one plain line: control characters removed, then capped.
+fn heard_line(text: &str) -> String {
+    text.chars()
+        .filter(|character| !character.is_control())
+        .take(HEARD_CHARS)
+        .collect()
 }
 
 /// The one press the pill or Settings may send next. It opens with the press id
@@ -127,6 +210,8 @@ fn split_session_action(action: &str) -> Option<(&str, &str, &str)> {
 
 /// A bound planner route with the text the consent question needs.
 struct BoundRoute {
+    /// The local model claim for the run's life (local route only).
+    hold: Option<LocalHold>,
     route: PlannerRoute,
     label: String,
     /// Non-secret detail for the consent question. Empty on this phone.
@@ -179,12 +264,21 @@ impl Drop for SessionReporter {
     }
 }
 
-/// Whether a phase takes a spoken task or correction. Speech in any other phase
-/// is not kept, so a transcript never waits for a screen that is no longer shown.
+/// Whether a phase takes a spoken task or correction. A correction can arrive
+/// in any live phase, including mid-outline and while suspended, because speech
+/// always starts an interruption. Before the microphone is started, and when
+/// the session is not live, nothing is kept.
 fn phase_hears(phase: PilotSessionPhase) -> bool {
     matches!(
         phase,
-        PilotSessionPhase::Listening | PilotSessionPhase::Review | PilotSessionPhase::Finished
+        PilotSessionPhase::Listening
+            | PilotSessionPhase::Transcribing
+            | PilotSessionPhase::Planning
+            | PilotSessionPhase::Review
+            | PilotSessionPhase::Running
+            | PilotSessionPhase::Paused
+            | PilotSessionPhase::NeedsApproval
+            | PilotSessionPhase::Finished
     )
 }
 
@@ -217,6 +311,7 @@ fn session_command(verb: &str) -> Option<SessionCommand> {
         "pause" => SessionCommand::Pause,
         "resume" => SessionCommand::Resume,
         "again" => SessionCommand::Again,
+        "retry" => SessionCommand::Retry,
         "stop" => SessionCommand::Stop,
         "pill_failed" => SessionCommand::PillFailed,
         "locked" => SessionCommand::Locked,
@@ -332,15 +427,17 @@ impl Session {
                 task,
                 provider_id,
                 model_id,
+                effort,
             } => {
-                self.pilot_session_start(&task, &provider_id, &model_id, false)
+                self.pilot_session_start(&task, &provider_id, &model_id, &effort, false)
                     .await
             }
             ClientBody::PilotSessionStartHandsFree {
                 provider_id,
                 model_id,
+                effort,
             } => {
-                self.pilot_session_start("", &provider_id, &model_id, true)
+                self.pilot_session_start("", &provider_id, &model_id, &effort, true)
                     .await
             }
             ClientBody::PilotSessionAction {
@@ -366,6 +463,7 @@ impl Session {
         let shizuku = self.shared.pilot().status().state.connected();
         self.pilot_session.view.readiness =
             readiness_rows(shizuku, self.pilot.overlay, self.voice.speech.view());
+        self.pilot_session.view.heard = self.pilot_session.heard.clone();
         self.emit(DaemonBody::PilotSession(self.pilot_session.view.clone()))
             .await;
     }
@@ -392,6 +490,7 @@ impl Session {
         task: &str,
         provider_id: &str,
         model_id: &str,
+        effort: &str,
         hands_free: bool,
     ) {
         if self.pilot_session.run.is_some() {
@@ -428,13 +527,16 @@ impl Session {
             .await;
             return;
         }
-        let bound = match self.pilot_session_bind(provider_id, model_id).await {
+        // The planner sends the chat's reasoning effort. Unknown values mean off.
+        let effort = mesa_proto::ThinkingLevel::parse(effort).unwrap_or_default();
+        let bound = match self.pilot_session_bind(provider_id, model_id, effort).await {
             Ok(bound) => bound,
             Err(message) => {
                 self.pilot_session_note(&message).await;
                 return;
             }
         };
+        let hold = bound.hold;
         self.pilot_session.generation = self.pilot_session.generation.wrapping_add(1);
         let generation_id = self.pilot_session.generation;
         let run_id = new_stage_token();
@@ -511,6 +613,7 @@ impl Session {
         });
         self.pilot_session.run = Some(SessionRun {
             run_id: run_id.clone(),
+            _hold: hold,
             token,
             capture,
             commands: commands_tx,
@@ -549,6 +652,7 @@ impl Session {
         &self,
         provider_id: &str,
         model_id: &str,
+        effort: mesa_proto::ThinkingLevel,
     ) -> Result<BoundRoute, String> {
         let model = model_id.trim();
         if model.is_empty() {
@@ -572,7 +676,10 @@ impl Session {
                 .local_llm_ensure(file.clone())
                 .ok_or_else(|| "The local model server is not available here.".to_owned())?;
             let planner = GenerationPlanner::local(client, &file, ensure, quota);
+            let planner = planner.with_effort(effort);
+            let hold = self.shared.local_llm().hold(&file)?;
             return Ok(BoundRoute {
+                hold: Some(hold),
                 route: PlannerRoute::Local {
                     model: file.clone(),
                 },
@@ -615,7 +722,9 @@ impl Session {
         let api_key = self.shared.provider_key(provider_id).unwrap_or_default();
         let planner =
             GenerationPlanner::remote(client, provider_id, &base_url, &api_key, model, quota);
+        let planner = planner.with_effort(effort);
         Ok(BoundRoute {
+            hold: None,
             route: PlannerRoute::Remote {
                 provider: provider_id.to_owned(),
                 model: model.to_owned(),
@@ -677,16 +786,21 @@ impl Session {
             log::debug!("ignoring a stale pilot session press");
             return;
         }
-        // Resume waits for the speech to end, so a press cannot race the speaker.
-        if command == SessionCommand::Resume
-            && run.hearing.as_ref().is_some_and(|hearing| hearing.speaking)
+        // Speech in progress grants nothing: only Stop, Pause and the failure or
+        // lock presses get through. Everything else waits for the end of speech
+        // and a fresh view, so a press cannot race the speaker.
+        if run.hearing.as_ref().is_some_and(|hearing| hearing.speaking)
+            && !allowed_during_speech(command)
         {
-            log::debug!("ignoring Resume while speech is in progress");
+            log::debug!("ignoring a press during speech");
             return;
         }
+        // Pause only removes input, so it is never stale: it reaches the run
+        // even when speech has closed the view's buttons.
         let urgent = matches!(
             command,
             SessionCommand::Stop
+                | SessionCommand::Pause
                 | SessionCommand::PillFailed
                 | SessionCommand::Locked
                 | SessionCommand::MicFailed
@@ -697,6 +811,11 @@ impl Session {
         }
         if let Some(reason) = press_reason(verb) {
             run.reason = Some(reason.to_owned());
+        }
+        // An explicit Pause forgets the detector, speech and in-flight transcripts
+        // now, so no pending audio or result survives into a resumed task.
+        if let (SessionCommand::Pause, Some(hearing)) = (command, run.hearing.as_mut()) {
+            hearing.reset_for_pause();
         }
         if matches!(
             command,
@@ -715,6 +834,11 @@ impl Session {
                 | SessionCommand::MicFailed
         ) {
             run.capture.store(false, Ordering::Release);
+            self.mic.advance();
+        }
+        if matches!(command, SessionCommand::Resume | SessionCommand::Retry) {
+            // Audio from before the resume must not reach the resumed task.
+            self.mic.advance();
         }
         let _ = run.commands.send(command);
     }
@@ -753,6 +877,8 @@ impl Session {
         };
         self.pilot_session.run = None;
         self.pilot_session.press = PressGate::default();
+        self.pilot_session.heard.clear();
+        self.mic.advance();
         self.keepalive_end();
         if hands_free {
             let _ = self
@@ -770,9 +896,15 @@ impl Session {
     }
 
     /// One Hands-free microphone chunk. Speech onset pauses the session, and an
-    /// end of speech lets the transcript be taken. Only the chunk's run hears it.
-    pub(super) fn on_pilot_audio(&mut self, run_id: &str, pcm: &[u8]) {
-        let Some(samples) = pcm_samples(pcm) else {
+    /// end of speech lets the transcript be taken. Only the chunk's run hears it,
+    /// and only while its capture generation is still current.
+    pub(super) fn on_pilot_audio(&mut self, chunk: MicChunk) {
+        // Audio queued before a pause, stop, resume or lost chunk is stale.
+        if chunk.generation != self.mic.generation() {
+            return;
+        }
+        let run_id = chunk.run_id.as_str();
+        let Some(samples) = pcm_samples(&chunk.pcm) else {
             return;
         };
         let Some(run) = self
@@ -801,38 +933,76 @@ impl Session {
             match event {
                 SpeechEvent::Onset => {
                     hearing.speaking = true;
+                    // Every press from the view on screen is stale from here on:
+                    // Run, Approve and the rest wait for the worker's next view.
+                    // Stop, Pause and the failure presses stay live.
+                    self.pilot_session.press.open_for("");
                     let _ = run.commands.send(SessionCommand::SpeechOnset);
                 }
                 SpeechEvent::Discarded => {
+                    // A burst too short to be speech: nothing will be transcribed.
                     hearing.speaking = false;
-                    let _ = run.commands.send(SessionCommand::SpeechEnd);
+                    let _ = run.commands.send(SessionCommand::Unheard);
                 }
-                SpeechEvent::Utterance { id, samples, .. } => {
+                SpeechEvent::Utterance {
+                    id,
+                    samples,
+                    capped,
+                } => {
                     hearing.speaking = false;
                     hearing.latest = id;
-                    utterances.push((id, samples));
-                    let _ = run.commands.send(SessionCommand::SpeechEnd);
+                    if capped {
+                        // Overflow: the utterance was cut at the limit, so a partial
+                        // transcript is never acted on. Input stays suspended.
+                        let _ = run.commands.send(SessionCommand::Unheard);
+                    } else {
+                        utterances.push((id, samples));
+                        let _ = run.commands.send(SessionCommand::SpeechEnd);
+                    }
                 }
             }
         }
         if utterances.is_empty() {
             return;
         }
-        let run_id = run_id.to_owned();
         let backend = self.voice.speech.backend();
         let launcher = self.shared.launcher();
         let data_dir = self.shared.data_dir().to_path_buf();
         for (id, speech) in utterances {
+            let job = UtteranceJob {
+                run_id: run_id.to_owned(),
+                id,
+                generation: chunk.generation,
+                speech,
+            };
             tokio::spawn(transcribe_utterance(
                 self.aux_tx.clone(),
                 backend.clone(),
                 launcher.clone(),
                 data_dir.clone(),
-                run_id.clone(),
-                id,
-                speech,
+                job,
             ));
         }
+    }
+
+    /// The daemon lost a microphone chunk because its queue was full. Speech cut by
+    /// the gap is never transcribed: the detector is forgotten and input suspends.
+    pub(super) fn on_pilot_dropped(&mut self, run_id: &str) {
+        self.mic.clear_overflow();
+        let Some(run) = self
+            .pilot_session
+            .run
+            .as_mut()
+            .filter(|run| run.run_id == run_id)
+        else {
+            return;
+        };
+        let Some(hearing) = run.hearing.as_mut() else {
+            return;
+        };
+        hearing.detector = UtteranceDetector::new();
+        hearing.speaking = false;
+        let _ = run.commands.send(SessionCommand::Unheard);
     }
 
     /// The transcript of one utterance. Only the newest utterance of the
@@ -841,8 +1011,15 @@ impl Session {
         &mut self,
         run_id: String,
         id: u64,
+        generation: u64,
         result: Result<String, String>,
     ) {
+        // A transcript from before a pause, stop or resume must never reach the
+        // task. The worker has already left the phase that waited for it.
+        if generation != self.mic.generation() {
+            log::debug!("dropping a transcript from a closed microphone capture");
+            return;
+        }
         let mut notice = None;
         let phase = self.pilot_session.view.phase;
         match self.pilot_session.run.as_mut() {
@@ -853,18 +1030,27 @@ impl Session {
                 if hearing.latest != id {
                     return;
                 }
+                // Every result ends in Heard (the worker checks the text) or
+                // Unheard, so the worker never waits on a transcript that will not come.
                 match result {
-                    Err(message) => notice = Some(format!("Did not hear that: {message}")),
+                    Err(message) => {
+                        notice = Some(format!("Did not hear that: {message}"));
+                        let _ = run.commands.send(SessionCommand::Unheard);
+                    }
                     Ok(text) => {
                         let text = text.trim().to_owned();
                         if is_spoken_stop(&text) {
+                            // Stop is handled here, before any planner request.
                             run.token.cancel();
                             let _ = run.commands.send(SessionCommand::Stop);
                         } else if phase_hears(phase) {
+                            self.pilot_session.heard = heard_line(&text);
                             if let Ok(mut slot) = hearing.spoken.lock() {
                                 *slot = Some(text);
                             }
                             let _ = run.commands.send(SessionCommand::Heard);
+                        } else {
+                            let _ = run.commands.send(SessionCommand::Unheard);
                         }
                     }
                 }
@@ -1057,36 +1243,70 @@ fn pcm_samples(pcm: &[u8]) -> Option<Vec<i16>> {
     )
 }
 
-/// Write one utterance as a WAV in the app's voice folder, transcribe it in
-/// the guest, and report the text for `run_id`. The host file is always removed.
+/// Transcribe one utterance: write it to a private WAV that only this job
+/// names, run the shared transcriber and report the text for its run. The host
+/// file is removed on every path.
 async fn transcribe_utterance(
     tx: UnboundedSender<AuxEvent>,
     backend: Option<Backend>,
     launcher: Option<ShellLauncher>,
     data_dir: PathBuf,
-    run_id: String,
-    id: u64,
-    speech: Vec<i16>,
+    job: UtteranceJob,
 ) {
     let voice_dir = data_dir.join("voice");
-    let host_wav = voice_dir.join(format!("pilot-{run_id}-{id}.wav"));
     let result = match backend {
         None => Err("Speech is not ready. Set it up in Settings.".to_owned()),
-        Some(backend) => {
-            let written = std::fs::create_dir_all(&voice_dir)
-                .and_then(|()| std::fs::write(&host_wav, encode_wav_16k_mono(&speech)));
-            match written {
-                Err(_) => Err("Could not save the recording".to_owned()),
-                Ok(()) => {
-                    let gate = whisper_gate();
-                    let _turn = gate.lock().await;
-                    transcribe_with(&backend, launcher.as_ref(), &data_dir, &host_wav).await
-                }
+        Some(backend) => match write_private_wav(&voice_dir, &job.speech) {
+            Err(_) => Err("Could not save the recording".to_owned()),
+            Ok(host_wav) => {
+                let result =
+                    transcribe_with(&backend, launcher.as_ref(), &data_dir, &host_wav).await;
+                let _ = std::fs::remove_file(&host_wav);
+                result
             }
-        }
+        },
     };
-    let _ = std::fs::remove_file(&host_wav);
-    let _ = tx.send(AuxEvent::PilotUtterance { run_id, id, result });
+    let _ = tx.send(AuxEvent::PilotUtterance {
+        run_id: job.run_id,
+        id: job.id,
+        generation: job.generation,
+        result,
+    });
+}
+
+/// Write one utterance to a new file that no other recording can share. The
+/// file is created exclusively and, on Unix, readable only by this user. A
+/// partial write is removed before the error is returned.
+fn write_private_wav(voice_dir: &Path, speech: &[i16]) -> std::io::Result<PathBuf> {
+    use std::io::Write;
+
+    std::fs::create_dir_all(voice_dir)?;
+    let path = voice_dir.join(unique_wav_name());
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(&path)?;
+    if let Err(err) = file.write_all(&encode_wav_16k_mono(speech)) {
+        let _ = std::fs::remove_file(&path);
+        return Err(err);
+    }
+    Ok(path)
+}
+
+/// A file name unique to this process and call. It carries no run id or
+/// caller text, so nothing from the session can reach the path.
+fn unique_wav_name() -> String {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_nanos())
+        .unwrap_or_default();
+    let count = NEXT.fetch_add(1, Ordering::Relaxed);
+    format!("pilot-{}-{nanos:x}-{count}.wav", std::process::id())
 }
 
 #[cfg(test)]
@@ -1118,8 +1338,54 @@ mod hands_free_tests {
         assert!(phase_hears(PilotSessionPhase::Listening));
         assert!(phase_hears(PilotSessionPhase::Review));
         assert!(phase_hears(PilotSessionPhase::Finished));
-        assert!(!phase_hears(PilotSessionPhase::Running));
-        assert!(!phase_hears(PilotSessionPhase::Paused));
+        // A correction can arrive mid-outline and while suspended.
+        assert!(phase_hears(PilotSessionPhase::Running));
+        assert!(phase_hears(PilotSessionPhase::Paused));
+        assert!(phase_hears(PilotSessionPhase::Transcribing));
+        // Before the microphone starts, nothing can be heard.
+        assert!(!phase_hears(PilotSessionPhase::Preparing));
+        assert!(!phase_hears(PilotSessionPhase::WaitingForApp));
+        assert!(!phase_hears(PilotSessionPhase::Ended));
+    }
+
+    #[test]
+    fn speech_grants_no_press_except_stop_pause_and_the_failure_presses() {
+        for allowed in [
+            SessionCommand::Stop,
+            SessionCommand::Pause,
+            SessionCommand::PillFailed,
+            SessionCommand::Locked,
+            SessionCommand::MicFailed,
+        ] {
+            let live = allowed_during_speech(allowed);
+            assert!(live, "{allowed:?} stays live");
+        }
+        for refused in [
+            SessionCommand::Run,
+            SessionCommand::Approve,
+            SessionCommand::Share,
+            SessionCommand::Use,
+            SessionCommand::Resume,
+            SessionCommand::Retry,
+            SessionCommand::Again,
+            SessionCommand::Replan,
+        ] {
+            let live = allowed_during_speech(refused);
+            assert!(!live, "{refused:?} waits");
+        }
+    }
+
+    #[test]
+    fn an_explicit_pause_forgets_speech_and_any_transcript_in_flight() {
+        let mut hearing = Hearing {
+            detector: UtteranceDetector::new(),
+            spoken: Arc::new(Mutex::new(None)),
+            latest: 7,
+            speaking: true,
+        };
+        hearing.reset_for_pause();
+        assert!(!hearing.speaking, "speech cleared");
+        assert_eq!(hearing.latest, 0, "stale");
     }
 
     #[test]
@@ -1128,5 +1394,56 @@ mod hands_free_tests {
         assert_eq!(pcm_samples(&[1_u8]), None, "an odd byte is not a sample");
         let oversized = [0_u8; MAX_AUDIO_BYTES + 2];
         assert_eq!(pcm_samples(&oversized), None, "a larger chunk is refused");
+    }
+}
+
+#[cfg(test)]
+mod microphone_tests {
+    use super::*;
+
+    #[test]
+    fn a_pause_or_stop_makes_queued_audio_stale() {
+        let mic = MicLink::default();
+        let captured = mic.generation();
+        // A pause advances the generation, so chunks stamped before it are stale.
+        mic.advance();
+        assert_ne!(captured, mic.generation());
+        assert!(mic.generation() > captured);
+    }
+
+    #[test]
+    fn the_heard_line_is_plain_text_and_bounded() {
+        let line = heard_line(&format!("open\u{7}\n{}", "x".repeat(400)));
+        assert!(!line.contains('\u{7}') && !line.contains('\n'));
+        assert_eq!(line.chars().count(), HEARD_CHARS);
+    }
+
+    #[test]
+    fn a_lost_chunk_is_reported_once_until_the_actor_clears_it() {
+        let mic = MicLink::default();
+        let before = mic.generation();
+        assert!(mic.mark_overflow(), "the first loss is reported");
+        // Every loss moves the generation so the chunks around the gap go stale.
+        assert_ne!(before, mic.generation());
+        assert!(!mic.mark_overflow(), "the same gap is not reported again");
+        mic.clear_overflow();
+        assert!(mic.mark_overflow(), "a new gap after the clear is reported");
+    }
+
+    #[test]
+    fn each_utterance_file_is_new_plain_and_inside_the_voice_folder() {
+        let first = unique_wav_name();
+        let second = unique_wav_name();
+        assert_ne!(first, second);
+        assert!(first.starts_with("pilot-") && first.ends_with(".wav"), "{first}");
+        assert!(!first.contains('/') && !first.contains(".."), "{first}");
+        let dir = std::env::temp_dir()
+            .join(format!("mesa-wav-{}", std::process::id()));
+        let path = write_private_wav(&dir, &[0_i16; 16]).expect("write");
+        assert!(path.starts_with(&dir));
+        // A second write never reuses or clobbers the first file.
+        let other = write_private_wav(&dir, &[1_i16; 16]).expect("write");
+        assert_ne!(path, other);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

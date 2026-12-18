@@ -167,6 +167,10 @@ struct ServerState {
     threads: u32,
     last_used_ms: u64,
     stderr_tail: String,
+    /// Live runs holding the server. While any is held, idle shutdown waits and
+    /// no other model may be started.
+    holds: u32,
+    held_model: String,
 }
 
 impl ServerState {
@@ -179,6 +183,8 @@ impl ServerState {
             threads: 0,
             last_used_ms: 0,
             stderr_tail: String::new(),
+            holds: 0,
+            held_model: String::new(),
         }
     }
 
@@ -219,6 +225,29 @@ impl LocalLlmService {
 
     fn lock_state(&self) -> std::sync::MutexGuard<'_, ServerState> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Claim the managed server for one live run on `model_file`. Refused while
+    /// a different model is held, so a run's model cannot be swapped out. The
+    /// claim ends when the returned guard drops.
+    pub fn hold(&self, model_file: &str) -> Result<LocalHold, String> {
+        let mut state = self.lock_state();
+        if state.holds > 0 && state.held_model != model_file {
+            return Err(
+                "Another live session is using a different local model. Finish it first."
+                    .to_owned(),
+            );
+        }
+        state.holds += 1;
+        state.held_model = model_file.to_owned();
+        Ok(LocalHold {
+            state: Arc::clone(&self.state),
+        })
+    }
+
+    /// Whether a live run holds the server, so idle shutdown must wait.
+    pub fn is_held(&self) -> bool {
+        self.lock_state().holds > 0
     }
 
     /// Record a generation through the local provider (idle timer input).
@@ -266,6 +295,16 @@ impl LocalLlmService {
         let _guard = self.start_lock.lock().await;
         let ctx = normalize_ctx(request.ctx);
         let threads = normalize_threads(request.threads);
+        {
+            // A live run's model is held exactly: nothing is swapped under it.
+            let state = self.lock_state();
+            if state.holds > 0 && state.held_model != request.model_file {
+                return Err(
+                    "A live session holds a different local model. Nothing was changed."
+                        .to_owned(),
+                );
+            }
+        }
         {
             let state = self.lock_state();
             if state.alive()
@@ -489,6 +528,21 @@ async fn wait_healthy(service: &LocalLlmService) -> Result<(), String> {
     }
 }
 
+/// A live run's claim on the managed server. Dropping it releases the claim.
+pub struct LocalHold {
+    state: Arc<Mutex<ServerState>>,
+}
+
+impl Drop for LocalHold {
+    fn drop(&mut self) {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.holds = state.holds.saturating_sub(1);
+        if state.holds == 0 {
+            state.held_model.clear();
+        }
+    }
+}
+
 /// One-shot ensure handle carried by a generation job: auto-starts the
 /// server (and refreshes `last_used`) before the first local stream.
 pub struct LocalLlmEnsure {
@@ -516,8 +570,21 @@ impl LocalLlmEnsure {
 mod tests {
     use super::{
         normalize_ctx, normalize_threads, parse_rss_mb, server_args, should_idle_stop,
-        take_utf8_text, trim_tail, HEALTH_URL, INSTALL_SENTINEL,
+        take_utf8_text, trim_tail, LocalLlmService, HEALTH_URL, INSTALL_SENTINEL,
     };
+
+    #[test]
+    fn a_live_run_holds_one_model_and_releases_it_on_drop() {
+        let service = LocalLlmService::new();
+        let first = service.hold("a.gguf").expect("first hold");
+        let second = service.hold("a.gguf").expect("the same model again");
+        assert!(service.hold("b.gguf").is_err(), "a second model is refused");
+        drop(first);
+        assert!(service.is_held(), "one hold is still active");
+        drop(second);
+        assert!(!service.is_held(), "released");
+        assert!(service.hold("b.gguf").is_ok(), "then any model may run");
+    }
 
     #[test]
     fn server_args_have_the_exact_pinned_shape() {

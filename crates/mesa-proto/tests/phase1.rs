@@ -1030,6 +1030,7 @@ fn pilot_status_and_dev_flavor_survive_the_wire() {
         task: "Open Library".to_owned(),
         provider_id: "local-gguf".to_owned(),
         model_id: "model.gguf".to_owned(),
+        effort: "high".to_owned(),
     });
     roundtrip_client(ClientBody::PilotSessionAction {
         run_id: "0123456789abcdef".to_owned(),
@@ -1040,6 +1041,7 @@ fn pilot_status_and_dev_flavor_survive_the_wire() {
     roundtrip_client(ClientBody::PilotSessionStartHandsFree {
         provider_id: "anthropic".to_owned(),
         model_id: "claude-test".to_owned(),
+        effort: "off".to_owned(),
     });
     roundtrip_daemon(DaemonBody::PilotSession(mesa_proto::PilotSessionView {
         run_id: "0123456789abcdef".to_owned(),
@@ -1051,6 +1053,7 @@ fn pilot_status_and_dev_flavor_survive_the_wire() {
         steps: vec!["tap Library".to_owned()],
         check: "Trip notes".to_owned(),
         press_id: "8".to_owned(),
+        heard: "open the library".to_owned(),
         readiness: vec![mesa_proto::PilotReadiness {
             item: "Shizuku".to_owned(),
             ready: false,

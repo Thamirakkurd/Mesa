@@ -87,6 +87,7 @@ use crate::update::ReleaseInfo;
 use crate::writer::WriterCmd;
 
 use self::shell_ops::{next_shell_output, HealthState};
+pub use self::pilot_session_ops::{MicChunk, MicLink};
 
 /// Control messages handled ahead of inbound traffic and ticks.
 #[derive(Debug)]
@@ -135,13 +136,25 @@ pub enum SessionCmd {
         kind: String,
         text: String,
     },
-    /// One chunk of 16 kHz mono PCM16 little-endian from the Hands-free
-    /// microphone, via JNI `nativePilotAudio`.
-    PilotAudio {
+    /// The daemon's bounded microphone queue was full and lost a chunk. The
+    /// actor suspends that run's input instead of transcribing across the gap.
+    PilotAudioDropped {
         run_id: String,
-        pcm: Vec<u8>,
     },
     Shutdown,
+}
+
+/// The next microphone chunk. A closed queue is dropped, and the branch then
+/// waits forever, so the loop never spins on a closed channel.
+async fn next_mic_chunk(slot: &mut Option<Receiver<MicChunk>>) -> Option<MicChunk> {
+    let Some(rx) = slot.as_mut() else {
+        return std::future::pending().await;
+    };
+    let chunk = rx.recv().await;
+    if chunk.is_none() {
+        *slot = None;
+    }
+    chunk
 }
 
 /// Owns every mutable piece of Spike 1 state; nothing here is locked.
@@ -167,6 +180,11 @@ pub struct Session {
     aux_tx: UnboundedSender<AuxEvent>,
     /// Receiver half taken once by `run`, paired with `aux_tx`.
     aux_rx: Option<UnboundedReceiver<AuxEvent>>,
+    /// Hands-free microphone chunks from the daemon's bounded queue. Absent
+    /// until the daemon attaches one; `drive` takes it once.
+    mic_rx: Option<Receiver<MicChunk>>,
+    /// Generation and loss flag shared with the daemon's microphone entry point.
+    mic: Arc<MicLink>,
     /// Pending interactive permission prompts in arrival order.
     pub(super) pending_permissions: Vec<permission_ops::PendingPermission>,
     /// "Allow for session" rules per chat session (never persisted).
@@ -511,10 +529,12 @@ pub(crate) enum AuxEvent {
         run_id: String,
         end: crate::pilot::session_run::SessionEnd,
     },
-    /// The transcript of one Hands-free utterance. Only the newest id counts.
+    /// The transcript of one Hands-free utterance. Only the newest id of a
+    /// capture generation that is still current counts.
     PilotUtterance {
         run_id: String,
         id: u64,
+        generation: u64,
         result: Result<String, String>,
     },
     ModelsRefreshed {
@@ -827,6 +847,8 @@ impl Session {
             permission_rx: Some(permission_rx),
             aux_tx,
             aux_rx: Some(aux_rx),
+            mic_rx: None,
+            mic: Arc::new(MicLink::default()),
             pending_permissions: Vec::new(),
             session_allowlists: permission_ops::AllowlistMap::new(),
             refresh_guard: models_ops::RefreshGuard::default(),
@@ -895,6 +917,13 @@ impl Session {
         }
     }
 
+    /// Attach the daemon's bounded microphone queue and the link it shares.
+    pub(crate) fn with_microphone(mut self, rx: Receiver<MicChunk>, mic: Arc<MicLink>) -> Self {
+        self.mic_rx = Some(rx);
+        self.mic = mic;
+        self
+    }
+
     /// Start the actor: cold-start probes first, then the production loop.
     pub async fn run(
         mut self,
@@ -942,6 +971,7 @@ impl Session {
             .permission_rx
             .take()
             .expect("permission receiver is taken exactly once");
+        let mut mic_rx = self.mic_rx.take();
 
         let mut pty_live = false;
         loop {
@@ -984,8 +1014,8 @@ impl Session {
                     Some(SessionCmd::SpeechEvent { kind, text }) => {
                         self.on_speech_event(kind, text).await;
                     }
-                    Some(SessionCmd::PilotAudio { run_id, pcm }) => {
-                        self.on_pilot_audio(&run_id, &pcm);
+                    Some(SessionCmd::PilotAudioDropped { run_id }) => {
+                        self.on_pilot_dropped(&run_id);
                     }
                     Some(SessionCmd::Shutdown) | None => {
                         self.teardown().await;
@@ -1004,6 +1034,7 @@ impl Session {
                 Some(ev) = gen_rx.recv() => self.on_gen_event(ev).await,
                 Some(req) = permission_rx.recv() => self.on_permission_request(req).await,
                 Some(ev) = aux_rx.recv() => self.on_aux_event(ev).await,
+                Some(chunk) = next_mic_chunk(&mut mic_rx) => self.on_pilot_audio(chunk),
                 _ = chat_tick.tick() => {
                     self.on_chat_tick().await;
                     self.flush_generations().await;

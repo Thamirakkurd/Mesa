@@ -16,16 +16,24 @@ use tokio::task::JoinHandle as TokioJoinHandle;
 use crate::config::{INBOUND_CAPACITY, OUTBOUND_CAPACITY};
 use crate::error::DaemonError;
 use crate::host::{HostStatus, OsExitReason};
-use crate::session::{Session, SessionCmd};
+use crate::session::{MicChunk, MicLink, Session, SessionCmd};
 use crate::shared::Shared;
 use crate::shell::ShellLauncher;
 use crate::transport::Transport;
 use crate::writer::{spawn_writer, WriterCmd};
 
+/// Hands-free microphone chunks queued ahead of the actor. Each chunk is about
+/// 200 ms of PCM, so the queue holds about 13 s and a few hundred KiB at most.
+const PILOT_AUDIO_CAPACITY: usize = 64;
+
 /// Owns the writer thread, the Tokio runtime and the session actor.
 pub struct MesaDaemon {
     shared: Arc<Shared>,
     cmd_tx: mpsc::UnboundedSender<SessionCmd>,
+    /// Bounded and separate from `cmd_tx`, so a backlog of audio never delays
+    /// Stop, Pause or any other command.
+    audio_tx: mpsc::Sender<MicChunk>,
+    mic: Arc<MicLink>,
     inbound_tx: mpsc::Sender<Vec<u8>>,
     writer_tx: std::sync::mpsc::Sender<WriterCmd>,
     /// Highest already-persisted OS exit timestamp, for cold-start dedupe.
@@ -104,7 +112,10 @@ impl MesaDaemon {
         let (inbound_tx, inbound_rx) = mpsc::channel(INBOUND_CAPACITY);
         let (outbound_tx, outbound_rx) = mpsc::channel(OUTBOUND_CAPACITY);
 
-        let session = Session::new(Arc::clone(&shared), writer_tx.clone(), outbound_tx);
+        let (audio_tx, audio_rx) = mpsc::channel(PILOT_AUDIO_CAPACITY);
+        let mic = Arc::new(MicLink::default());
+        let session = Session::new(Arc::clone(&shared), writer_tx.clone(), outbound_tx)
+            .with_microphone(audio_rx, Arc::clone(&mic));
         let session_handle = runtime.spawn(session.run(cmd_rx, inbound_rx));
 
         let pump_shared = Arc::clone(&shared);
@@ -113,6 +124,8 @@ impl MesaDaemon {
         Ok(Arc::new(Self {
             shared,
             cmd_tx,
+            audio_tx,
+            mic,
             inbound_tx,
             writer_tx,
             last_os_exit_at,
@@ -229,10 +242,27 @@ impl MesaDaemon {
         let _ = self.cmd_tx.send(SessionCmd::PreviewConsole { lines });
     }
 
-    /// One Hands-free microphone chunk for `run_id`. The actor checks the run
-    /// and the chunk size; nothing here reads the audio.
+    /// One Hands-free microphone chunk for `run_id`, stamped with the current
+    /// capture generation. The actor checks the run, the generation and the
+    /// size; nothing here reads the audio. A full queue drops the chunk and
+    /// tells the actor once, so speech cut by the gap is never transcribed.
     pub fn pilot_audio(&self, run_id: String, pcm: Vec<u8>) {
-        let _ = self.cmd_tx.send(SessionCmd::PilotAudio { run_id, pcm });
+        let chunk = MicChunk {
+            run_id,
+            generation: self.mic.generation(),
+            pcm,
+        };
+        match self.audio_tx.try_send(chunk) {
+            Ok(()) => {}
+            Err(mpsc::error::TrySendError::Full(lost)) => {
+                if self.mic.mark_overflow() {
+                    let _ = self.cmd_tx.send(SessionCmd::PilotAudioDropped {
+                        run_id: lost.run_id,
+                    });
+                }
+            }
+            Err(mpsc::error::TrySendError::Closed(_)) => {}
+        }
     }
 
     /// Forward one `SpeechRecognizer` callback (`partial` | `final` |
@@ -364,6 +394,8 @@ mod tests {
         let daemon = MesaDaemon {
             shared,
             cmd_tx,
+            audio_tx: mpsc::channel(PILOT_AUDIO_CAPACITY).0,
+            mic: Arc::new(MicLink::default()),
             inbound_tx: mpsc::channel(INBOUND_CAPACITY).0,
             writer_tx: std_mpsc::channel().0,
             last_os_exit_at: AtomicU64::new(0),

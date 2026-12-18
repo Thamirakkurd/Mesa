@@ -203,9 +203,12 @@ pub const WHISPER_BINARY: &str = "whisper-cli";
 /// bundled into the APK.
 pub const WHISPER_MODEL_PATH: &str = "/root/.local/share/whisper/ggml-base.bin";
 
-/// Guest-side scratch WAV the recorder output is staged at before
-/// transcription (guest `/tmp` maps into the PRoot rootfs on the host).
-pub const WHISPER_GUEST_WAV_PATH: &str = "/tmp/mesa-voice.wav";
+/// The guest path of one staged recording: a file in guest `/tmp` (which maps
+/// into the PRoot rootfs on the host). The caller names it, so two recordings
+/// never share a staged copy.
+pub fn guest_wav_path(file_name: &str) -> String {
+    format!("/tmp/{file_name}")
+}
 
 /// Build the detection script. Both the binary and the model file must exist,
 /// since transcription needs both; either one missing reports MISSING, so the
@@ -269,7 +272,7 @@ mod tests {
     use super::{
         install_script, parse_probe_output, parse_whisper_detection, probe_all_script, tool_specs,
         whisper_detect_script, whisper_transcribe_script, DevToolSpec, SENTINEL,
-        WHISPER_GUEST_WAV_PATH, WHISPER_MODEL_PATH,
+        guest_wav_path, WHISPER_MODEL_PATH,
     };
 
     #[test]
@@ -409,7 +412,10 @@ mod tests {
 
     #[test]
     fn whisper_transcribe_script_quotes_model_and_wav() {
-        let script = whisper_transcribe_script(WHISPER_MODEL_PATH, WHISPER_GUEST_WAV_PATH);
+        let script = whisper_transcribe_script(
+            WHISPER_MODEL_PATH,
+            &guest_wav_path("mesa-voice.wav"),
+        );
         assert_eq!(
             script,
             "whisper-cli -m '/root/.local/share/whisper/ggml-base.bin' \

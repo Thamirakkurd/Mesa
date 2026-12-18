@@ -3405,3 +3405,113 @@ autonomous loop, transport or cleartext is added.
    Preparing: the run ends and the indicator clears.
 7. Pause during a run: the microphone indicator clears until Resume.
 8. Stop at any point: the indicator clears and the foreground service stops.
+
+### O. Mesa 15.5 (static only): speech, the last moment before a tap, Heard line, effort and installer repair
+
+Scope: the Mesa 15.5 batch, implemented in one pass but **only partly**. Sections 1 to 4 have code
+in this tree; section 5 has unit tests only. Nothing was compiled, linted or run here: AGENTS.md
+forbids local builds, and CI has not run on this change. **No phone run has happened.** Every
+result below is simulated and says so; nothing here has been seen on a device or with a microphone.
+
+**O.A Speech interruption (section 1).** Root cause: speech onset was turned into `Pause`. The
+worker released the recorder, but the final chunk that clears `Hearing.speaking` only comes from
+that recorder. With no chunk, `speaking` stayed true and every `Resume` was refused.
+
+- **Onset** (`SpeechOnset`): the actor marks `speaking` and closes the press gate for the view on
+  screen. The worker blocks input, cancels stale planning or the outline (`Guard::Interrupted`) and
+  shows **Listening to correction**. Nothing is sent to a planner.
+- **End of speech**: `SpeechEnd` shows **Transcribing**. A burst too short to be speech is `Unheard`.
+  Every transcript ends in exactly one of `Heard` or `Unheard`. An utterance cut at the 10-second cap
+  is `Unheard`: a truncated transcript is never acted on.
+- **Stop** (typed or spoken) is handled before any planner request.
+- **Correction** (`Heard` with an accepted task) replaces the task. A running task ends as
+  `TaskEnd::Corrected`, the driver plans again with a fresh read, and the new plan needs a new **Run**.
+- **Unheard** leaves input suspended in **Paused** with **Resume**, **Try again** and **Stop**.
+  Nothing resumes on its own; Resume takes a fresh read through the gate.
+- **Explicit Pause** is urgent (it only removes input). It clears the detector, `speaking` and the
+  in-flight transcript id, and the worker releases the recorder at once.
+- **Presses during speech**: only Stop, Pause, `pill_failed`, `locked` and `mic_*` get through.
+
+**O.B Bounded microphone path (section 2, partly).** `Hands-free PCM` no longer travels on the
+daemon's unbounded command queue.
+
+- The JNI entry point calls `MesaDaemon::pilot_audio`, which stamps each chunk with the current
+  `MicLink` generation and `try_send`s it on a bounded queue (`PILOT_AUDIO_CAPACITY = 64`, about
+  13 s of 200 ms chunks). Stop and Pause travel on the command queue, which the actor polls first, so
+  a backlog of audio never delays them.
+- A full queue drops the chunk, advances the generation (so the chunks around the gap go stale) and
+  sends `SessionCmd::PilotAudioDropped` once. The actor then forgets the detector and sends `Unheard`.
+- Generations advance on every capture-closing press (Pause, Stop, PillFailed, Locked, MicFailed),
+  on Resume and Retry, when a run ends, and on every lost chunk. The actor drops any chunk whose
+  generation is stale. A transcript carries the generation of its capture and is dropped if the
+  generation has moved, so audio from before a pause never reaches a resumed task.
+- Each utterance is written to a new file, `pilot-<pid>-<nanos>-<count>.wav`, created exclusively
+  with mode `0600`. The name carries no run id or caller text. A partial write is removed. The host
+  file is removed on every path.
+- Transcription is serialized in one gate inside `transcribe_with`, shared by chat voice and
+  Hands-free. The guest copy takes the host file's name (`/tmp/<unique>.wav`) instead of the fixed
+  `/tmp/mesa-voice.wav`, and it is removed after each run.
+
+**Not done in section 2:** dispatched-input recording (a record that a tap was sent, so a result is
+never replayed), the shell-slot and cancellation check after `PilotService` warm-up, and serialization
+of the microphone itself across chat, Preview and Hands-free (only transcription is serialized). An
+in-flight `whisper-cli` is still not killed on Pause: it finishes or times out while holding the
+gate, so the next transcription can wait behind it. Guest processes are spawned with `kill_on_drop`.
+
+**O.C Pill conversation (section 3, partly).**
+
+- **Heard line**: `PilotSessionView.heard` (appended last on the wire) carries the last accepted
+  transcript for the run. It is plain text, control characters are removed, and it is capped at 200
+  characters. Settings shows it as `Heard: …`. The actor clears it when the run ends.
+- Transcription and setup errors already reach Settings as a notice (`Did not hear that: …`).
+
+**Not done in section 3:** the Heard line is not on the Kotlin pill. "Speak results" (an offline
+voice through a thin Kotlin shim, off by default) is not implemented. Stop has no separate small or
+RTL layout check. Exact steps before Run already exist in the reviewed plan view.
+
+**O.D Model and installer (section 4, partly).**
+
+- **Effort**: `PilotSessionStart` and `PilotSessionStartHandsFree` carry `effort`. The Settings
+  buttons send the selected reasoning level. The actor parses it with `ThinkingLevel::parse`,
+  defaulting to `Off` only for an unknown value, and `GenerationPlanner::with_effort` sets
+  `request.thinking` for both the local and the remote route.
+- **Local GGUF hold**: a live Pilot run takes a `LocalHold`. While any hold exists, idle shutdown is
+  skipped and a different model is refused with "A live session holds a different local model.
+  Nothing was changed." The hold releases on drop.
+- **Installer repair**: after a failed smoke test, `speech::probe::repair` checks the model against
+  the full pinned SHA-256. An intact model is kept (no download). A damaged one is set aside and
+  downloaded again. A missing or invalid one is downloaded. The failure text no longer says the model
+  "may be damaged" before it has been checked.
+
+**Not done in section 4:** a formal check of exact custom provider IDs and endpoints across a
+refresh, and a provider-by-provider verification of Anthropic, OpenAI-compatible, custom HTTPS,
+OpenCode Go and Gemini. The bind path reads the provider config by id on each start, which reads as
+correct, but that has not been verified by a test. Unverified CLI harnesses still refuse with
+`cli_route_refusal`.
+
+**O.E Draw acknowledgements.** Each outline draw has a request number. Rust posts
+`run\nl t r b\nrequest`, the overlay acks `session_drawn:<run>:<request rect>`, and the actor accepts
+only the ack whose request and rectangle match. A stale or repeated ack is ignored.
+
+**O.F Tests (simulated, not run).**
+
+- `session/pilot_session_ops.rs`: presses during speech; an explicit Pause forgetting speech;
+  `phase_hears` per phase; a stale and a lost chunk; the Heard-line filter; WAV names unique, plain
+  and in the voice folder.
+- `session/pilot_session_ops.rs` and `local_llm/server.rs`: a live run holds one model, and the hold
+  releases on drop.
+- `speech/probe.rs`: a healthy model is kept and a damaged one is replaced.
+- `pilot/session_run_tests.rs`: onset blocks the tap and listens; a spoken correction replans and
+  needs Run; Unheard suspends until Resume or Try again; a spoken Stop sends no planner request; an
+  explicit Pause releases the microphone with no final chunk; a draw ack names its request and
+  rectangle.
+
+**Not done in section 5:** the production-path test through the real `Session` actor, the real
+JNI-to-daemon queue and a recording provider endpoint (the worker tests send `SessionCommand`s
+directly); the test-only daemon frames in `crates/mesa-ui/tests/browser/web_smoke.mjs`; and the opt-in
+offline speech fixture with an expected transcript. Those are the next work.
+
+**O.G Verification status.** Static checks only: `git diff --check`, reading every changed match and
+borrow, and a hand audit of the 100-column limit. CI (`fmt`, `clippy -D warnings`, workspace tests,
+the browser smoke and the APK) has not run on this change. Phone checklist: N.E still applies, plus
+say "Wait, open Favorites instead" during the outline and confirm that no tap happens before a new Run.

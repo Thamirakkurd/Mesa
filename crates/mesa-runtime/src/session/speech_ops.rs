@@ -141,6 +141,9 @@ impl Session {
         let (Some(engine), Some(target)) = (outcome.engine(), outcome.model_path.clone()) else {
             return;
         };
+        // A failed smoke test is a repair: the whole file is checked against the
+        // pinned hash before it is kept or replaced.
+        let repairing = matches!(outcome.smoke, Some(Err(_)));
         self.voice.speech.job_seq = self.voice.speech.job_seq.wrapping_add(1);
         let id = self.voice.speech.job_seq;
         let cancel = CancellationToken::new();
@@ -154,14 +157,18 @@ impl Session {
         let tx = self.aux_tx.clone();
         tokio::spawn(async move {
             let progress_tx = tx.clone();
-            let result = speech::probe::install(&target, &cancel, move |done, total| {
+            let progress = move |done: u64, total: u64| {
                 let _ = progress_tx.send(AuxEvent::SpeechProgress {
                     job: id,
                     done,
                     total,
                 });
-            })
-            .await;
+            };
+            let result = if repairing {
+                speech::probe::repair(&target, &cancel, progress).await
+            } else {
+                speech::probe::install(&target, &cancel, progress).await
+            };
             let _ = tx.send(AuxEvent::SpeechInstalled { job: id, result });
         });
     }

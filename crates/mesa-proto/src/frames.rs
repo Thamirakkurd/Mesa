@@ -669,6 +669,9 @@ pub enum ClientBody {
         task: String,
         provider_id: String,
         model_id: String,
+        /// The chat's reasoning effort, as `ThinkingLevel::as_str`. Unknown or
+        /// empty means `off`. The planner sends this level, where its provider has one.
+        effort: String,
     },
     /// One press on the session (`use`, `share`, `decline`, `run`, `replan`,
     /// `approve`, `pause`, `resume`, `again`, `stop`) for `run_id`. Every verb
@@ -687,6 +690,8 @@ pub enum ClientBody {
     PilotSessionStartHandsFree {
         provider_id: String,
         model_id: String,
+        /// The chat's reasoning effort, as `ThinkingLevel::as_str`.
+        effort: String,
     },
     /// Speech setup: run a fresh probe of the engine, the model and the
     /// microphone permission. Each answer is a [`DaemonBody::SpeechSetup`].

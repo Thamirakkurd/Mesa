@@ -694,11 +694,14 @@ object PilotOverlay {
 
     /** Payload is `runId` newline `left top right bottom` in device pixels. */
     fun drawSessionOutline(context: Context, payload: String) {
-        val runId = payload.substringBefore('\n')
-        val rect = payload.substringAfter('\n', "").split(' ').mapNotNull { it.toIntOrNull() }
-        if (!isRunId(runId) || rect.size != 4) return
+        // Lines: run id, `left top right bottom`, then the draw request number.
+        val lines = payload.split('\n')
+        val runId = lines.getOrElse(0) { "" }
+        val rect = lines.getOrElse(1) { "" }.split(' ').mapNotNull { it.toIntOrNull() }
+        val request = lines.getOrElse(2) { "" }
+        if (!isRunId(runId) || rect.size != 4 || request.isEmpty()) return
         val app = context.applicationContext
-        postToMain { drawSessionOutlineOnMain(app, runId, rect) }
+        postToMain { drawSessionOutlineOnMain(app, runId, rect, request) }
     }
 
     /** Payload is the run id. Removes the outline for that run only. */
@@ -876,7 +879,12 @@ object PilotOverlay {
         sessionOutlineAttached = false
     }
 
-    private fun drawSessionOutlineOnMain(context: Context, runId: String, rect: List<Int>) {
+    private fun drawSessionOutlineOnMain(
+        context: Context,
+        runId: String,
+        rect: List<Int>,
+        request: String,
+    ) {
         if (runId != sessionRunId) return
         val (left, top, right, bottom) = rect
         if (right <= left || bottom <= top) return
@@ -899,7 +907,8 @@ object PilotOverlay {
                 manager.addView(view, layout)
                 sessionOutlineAttached = true
             }
-            awaitSessionDraw(view, runId, rect.joinToString(" "))
+            // The confirmation echoes the request number and the rectangle.
+            awaitSessionDraw(view, runId, "$request ${rect.joinToString(" ")}")
         } catch (err: Exception) {
             Log.w(TAG, "cannot draw session outline: ${err.javaClass.simpleName}")
         }

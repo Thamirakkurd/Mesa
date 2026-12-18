@@ -103,6 +103,15 @@ fn consent_question(app: &str, disclosure: &str) -> String {
     )
 }
 
+const REVIEW_MESSAGE: &str = "Review the steps. Nothing is tapped until you press Run.";
+const LISTEN_MESSAGE: &str = "Say the task. Say stop to end.";
+const LISTENING_CORRECTION: &str = "Listening to correction. Nothing is sent.";
+const TRANSCRIBING: &str = "Transcribing. Nothing is sent.";
+const PAUSED_BEFORE_TASK: &str = "Paused before the next step. Nothing was sent.";
+const PLANNING_INTERRUPTED: &str = "Planning was interrupted. Nothing was sent.";
+const SUSPENDED_MESSAGE: &str =
+    "Nothing usable was heard. Press Resume or Try again. Nothing is sent.";
+
 /// Longest status line put on the pill, in characters.
 const MAX_MESSAGE_CHARS: usize = 240;
 const PILL_FAILED: &str = "The pill could not be shown. Check Pill On and the overlay permission.";
@@ -151,9 +160,10 @@ pub enum SessionCommand {
     Locked,
     /// The microphone stopped, was denied or could not start. Ends the run.
     MicFailed,
-    /// Speech began. Input pauses until an explicit Resume.
+    /// Speech began. Input is blocked at once, stale planning is cancelled, and
+    /// the current bounded utterance is heard. It never pauses the recorder.
     SpeechOnset,
-    /// Speech ended. Nothing waits on it; the actor refuses Resume while speech runs.
+    /// Speech ended and its utterance is being transcribed.
     SpeechEnd,
     /// The actor stored a transcript in the spoken slot. Take it with `take_spoken`.
     Heard,
@@ -162,6 +172,11 @@ pub enum SessionCommand {
     MicReady,
     /// The phone started the recorder for this run. Audio counts from here.
     MicStarted,
+    /// The last speech gave no usable words: silence, noise, a burst too short
+    /// to be speech, or a failed transcript. Input stays suspended.
+    Unheard,
+    /// Try again: listen for a correction once more, input still suspended.
+    Retry,
 }
 
 /// How the session ended. Sent once, as the last event.
@@ -224,6 +239,8 @@ enum Limit {
 enum Guard<T> {
     Done(T),
     Paused,
+    /// Speech began during the wait. Input is blocked and the work is cancelled.
+    Interrupted,
     Stopped,
     TimedOut(Limit),
 }
@@ -234,6 +251,8 @@ enum TaskEnd {
     Stopped(String),
     /// Stop or a session limit: the caller ends the session.
     Ended,
+    /// A spoken correction replaced the task. The driver plans it again.
+    Corrected(String),
 }
 
 /// What one step of a task does next.
@@ -245,6 +264,39 @@ enum Flow {
 enum FollowUp {
     Again,
     Replan,
+}
+
+/// One planning attempt: a reviewed plan, or a request that speech cancelled.
+enum Planned {
+    Ready(PilotReview),
+    Again,
+}
+
+/// What one listen after speech produced.
+enum Listen {
+    /// A usable correction, or the spoken task while listening.
+    Correction(String),
+    /// Nothing usable. Input stays suspended.
+    Unheard,
+    /// Pause was pressed during the speech.
+    Paused,
+    /// Stop, a lock, or the end of the session.
+    Stopped,
+}
+
+/// What speech resolved to for the wait it interrupted.
+enum Interruption {
+    Correction(String),
+    Resume,
+    Paused,
+    Stopped,
+}
+
+/// What a suspended wait resolves to.
+enum Hold {
+    Resume,
+    Retry,
+    Stopped,
 }
 
 /// One bound session. Created once per Use this app press.
@@ -295,6 +347,10 @@ pub struct SessionWorker {
     steps: Vec<ReviewStep>,
     check: Option<String>,
     performed: usize,
+    /// Set while the suspended view is shown, so its buttons include Try again.
+    suspended_view: bool,
+    /// Numbers each outline, so a confirmation names exactly one draw request.
+    draw_seq: u64,
 }
 
 impl SessionWorker {
@@ -346,6 +402,8 @@ impl SessionWorker {
             steps: Vec::new(),
             check: None,
             performed: 0,
+            suspended_view: false,
+            draw_seq: 0,
         }
     }
 
@@ -423,10 +481,17 @@ impl SessionWorker {
                         .take()
                         .unwrap_or_else(|| self.session_over());
                 }
+                TaskEnd::Corrected(text) => {
+                    // The spoken correction replaces the task. It is planned again,
+                    // and only a fresh Run press starts it.
+                    self.task = text;
+                    self.interrupt = self.call.token.child_token();
+                    continue;
+                }
                 TaskEnd::Finished(message) | TaskEnd::Stopped(message) => message,
             };
             self.show(PilotSessionPhase::Finished, &message);
-            match self.follow_up().await {
+            match self.follow_up(&message).await {
                 Ok(FollowUp::Again) => {
                     self.steps = vec![ReviewStep::Scroll {
                         direction: ScrollDirection::Down,
@@ -504,9 +569,26 @@ impl SessionWorker {
         Ok(())
     }
 
-    /// Read the screen once and ask the planner for a reviewed plan.
+    /// Read the screen once and ask the planner for a reviewed plan, until one
+    /// exists. Speech can cancel a request: a correction becomes the task and is
+    /// planned again, and Resume plans again. Nothing is sent before Run.
     async fn plan_steps(&mut self) -> Result<(), SessionEnd> {
+        loop {
+            if let Planned::Ready(review) = self.plan_once().await? {
+                self.steps = review.steps;
+                self.check = review.check;
+                let now = self.now_ms();
+                self.gate.replace_plan(planned_steps(&self.steps), now);
+                return Ok(());
+            }
+        }
+    }
+
+    /// One planning request. The screen is read once, and the planner is asked
+    /// for a reviewed plan that is checked before it is shown.
+    async fn plan_once(&mut self) -> Result<Planned, SessionEnd> {
         self.plan_no = self.plan_no.wrapping_add(1);
+        self.interrupt = self.call.token.child_token();
         self.show(
             PilotSessionPhase::Planning,
             "Reading the screen once to plan the steps.",
@@ -535,9 +617,8 @@ impl SessionWorker {
         {
             Guard::Done(Ok(reply)) => reply,
             Guard::Done(Err(message)) => return Err(self.failed_or_stopped(&message)),
-            Guard::Paused => {
-                return Err(self.failed("Planning was interrupted. Nothing was sent."));
-            }
+            Guard::Paused => return Err(self.failed(PLANNING_INTERRUPTED)),
+            Guard::Interrupted => return self.planning_interrupted().await,
             Guard::Stopped | Guard::TimedOut(_) => return Err(self.stopped()),
         };
         let review: PilotReview = match parse_pilot_review(&reply) {
@@ -548,19 +629,28 @@ impl SessionWorker {
                 ));
             }
         };
-        self.steps = review.steps;
-        self.check = review.check;
-        let now = self.now_ms();
-        self.gate.replace_plan(planned_steps(&self.steps), now);
-        Ok(())
+        Ok(Planned::Ready(review))
+    }
+
+    /// Speech cancelled a planning request. A correction replaces the task and
+    /// plans again. Resume plans again. Pause and Stop end planning.
+    async fn planning_interrupted(&mut self) -> Result<Planned, SessionEnd> {
+        match self.interruption().await {
+            Interruption::Correction(text) => {
+                self.task = text;
+                Ok(Planned::Again)
+            }
+            Interruption::Resume => Ok(Planned::Again),
+            Interruption::Paused => Err(self.failed(PLANNING_INTERRUPTED)),
+            Interruption::Stopped => Err(self.stopped()),
+        }
     }
 
     /// Show the reviewed plan. Only Run starts it; Plan again asks for a new one.
+    /// Speech never runs it: a correction plans the new task, and a Resume shows
+    /// the plan again for a fresh Run press.
     async fn review(&mut self) -> Result<bool, SessionEnd> {
-        self.show(
-            PilotSessionPhase::Review,
-            "Review the steps. Nothing is tapped until you press Run.",
-        );
+        self.show(PilotSessionPhase::Review, REVIEW_MESSAGE);
         loop {
             match self.next_command().await {
                 Some(SessionCommand::Run) => return Ok(true),
@@ -572,6 +662,20 @@ impl SessionWorker {
                         return Ok(false);
                     }
                 }
+                Some(SessionCommand::SpeechOnset) => match self.interruption().await {
+                    Interruption::Correction(text) => {
+                        self.task = text;
+                        return Ok(false);
+                    }
+                    Interruption::Resume => {
+                        self.show(PilotSessionPhase::Review, REVIEW_MESSAGE);
+                    }
+                    Interruption::Paused => {
+                        self.release_capture();
+                        return Err(self.failed(PAUSED_BEFORE_TASK));
+                    }
+                    Interruption::Stopped => return Err(self.stopped()),
+                },
                 Some(SessionCommand::PillFailed) => return Err(self.failed(PILL_FAILED)),
                 Some(SessionCommand::Stop) | None => return Err(self.stopped()),
                 Some(_) => {}
@@ -643,10 +747,7 @@ impl SessionWorker {
         if !self.task.is_empty() {
             return Ok(());
         }
-        self.show(
-            PilotSessionPhase::Listening,
-            "Say the task. Say stop to end.",
-        );
+        self.show(PilotSessionPhase::Listening, LISTEN_MESSAGE);
         loop {
             match self.next_command().await {
                 Some(SessionCommand::Heard) => {
@@ -659,6 +760,20 @@ impl SessionWorker {
                         "That did not give a task. Say the task again, or say stop.",
                     );
                 }
+                Some(SessionCommand::SpeechOnset) => match self.interruption().await {
+                    Interruption::Correction(text) => {
+                        self.task = text;
+                        return Ok(());
+                    }
+                    Interruption::Resume => {
+                        self.show(PilotSessionPhase::Listening, LISTEN_MESSAGE);
+                    }
+                    Interruption::Paused => {
+                        self.release_capture();
+                        return Err(self.failed(PAUSED_BEFORE_TASK));
+                    }
+                    Interruption::Stopped => return Err(self.stopped()),
+                },
                 Some(SessionCommand::PillFailed) => return Err(self.failed(PILL_FAILED)),
                 Some(SessionCommand::Stop) | None => return Err(self.stopped()),
                 Some(_) => {}
@@ -674,7 +789,7 @@ impl SessionWorker {
 
     /// After a task: offer Scroll down and check again (when there is a check)
     /// or a new plan. Both need a fresh review and a Run press.
-    async fn follow_up(&mut self) -> Result<FollowUp, SessionEnd> {
+    async fn follow_up(&mut self, message: &str) -> Result<FollowUp, SessionEnd> {
         loop {
             match self.next_command().await {
                 Some(SessionCommand::Again) if self.check.is_some() => {
@@ -694,6 +809,23 @@ impl SessionWorker {
                         return Ok(FollowUp::Replan);
                     }
                 }
+                Some(SessionCommand::SpeechOnset) => match self.interruption().await {
+                    Interruption::Correction(text) => {
+                        if self.check.is_some() && is_scroll_again(&text) {
+                            return Ok(FollowUp::Again);
+                        }
+                        self.task = text;
+                        return Ok(FollowUp::Replan);
+                    }
+                    Interruption::Resume => {
+                        self.show(PilotSessionPhase::Finished, message);
+                    }
+                    Interruption::Paused => {
+                        self.release_capture();
+                        return Err(self.failed(PAUSED_BEFORE_TASK));
+                    }
+                    Interruption::Stopped => return Err(self.stopped()),
+                },
                 Some(SessionCommand::PillFailed) => return Err(self.failed(PILL_FAILED)),
                 Some(SessionCommand::Stop) | None => return Err(self.stopped()),
                 Some(_) => {}
@@ -765,6 +897,7 @@ impl SessionWorker {
             Guard::Done(Ok(reply)) => reply,
             Guard::Done(Err(message)) => return Flow::Task(TaskEnd::Stopped(message)),
             Guard::Paused => return self.paused_flow().await,
+            Guard::Interrupted => return self.run_interruption().await,
             Guard::Stopped => return Flow::Task(TaskEnd::Ended),
             Guard::TimedOut(limit) => return Flow::Task(self.timed_out(limit)),
         };
@@ -819,6 +952,7 @@ impl SessionWorker {
                 }
             },
             Guard::Paused => return self.paused_flow().await,
+            Guard::Interrupted => return self.run_interruption().await,
             Guard::Stopped => return Flow::Task(TaskEnd::Ended),
             Guard::TimedOut(limit) => return Flow::Task(self.timed_out(limit)),
         };
@@ -854,13 +988,17 @@ impl SessionWorker {
                     return self
                         .abort_before_send(&input, "The control is gone. Nothing was sent.");
                 };
-                let signature = rect_signature(rect);
+                // Each outline has its own request number. The pill must echo
+                // the number and the rectangle, so an older confirmation never counts.
+                self.draw_seq = self.draw_seq.wrapping_add(1);
+                let request = self.draw_seq;
+                let signature = draw_signature(rect, request);
                 // A confirmation left from an earlier outline never counts.
                 while self.draws.try_recv().is_ok() {}
                 post(
                     &self.host,
                     HOST_SESSION_OUTLINE,
-                    &outline_payload(&self.run_id, rect),
+                    &outline_payload(&self.run_id, rect, request),
                 );
                 let until = self.deadline();
                 // The outline must be drawn before it is held, and the hold is
@@ -892,6 +1030,12 @@ impl SessionWorker {
                                 self.record_not_sent(&input);
                                 return self.paused_flow().await;
                             }
+                            Guard::Interrupted => {
+                                // Speech during the hold: the tap was never sent.
+                                self.clear_outline();
+                                self.record_not_sent(&input);
+                                return self.run_interruption().await;
+                            }
                             Guard::Stopped | Guard::TimedOut(_) => {
                                 self.clear_outline();
                                 return self.abort_before_send(&input, "Stopped before the tap.");
@@ -909,6 +1053,11 @@ impl SessionWorker {
                         self.clear_outline();
                         self.record_not_sent(&input);
                         return self.paused_flow().await;
+                    }
+                    Guard::Interrupted => {
+                        self.clear_outline();
+                        self.record_not_sent(&input);
+                        return self.run_interruption().await;
                     }
                     Guard::Stopped | Guard::TimedOut(_) => {
                         self.clear_outline();
@@ -1034,10 +1183,123 @@ impl SessionWorker {
                     );
                     return Flow::Continue;
                 }
+                Some(SessionCommand::SpeechOnset) => match self.interruption().await {
+                    Interruption::Correction(text) => {
+                        return Flow::Task(TaskEnd::Corrected(text));
+                    }
+                    Interruption::Resume => {
+                        self.show(PilotSessionPhase::NeedsApproval, &message);
+                    }
+                    Interruption::Paused => {
+                        self.release_capture();
+                        return Flow::Task(TaskEnd::Stopped(PAUSED_BEFORE_TASK.to_owned()));
+                    }
+                    Interruption::Stopped => return Flow::Task(TaskEnd::Ended),
+                },
                 Some(SessionCommand::Stop | SessionCommand::PillFailed) | None => {
                     return Flow::Task(TaskEnd::Ended);
                 }
                 Some(_) => {}
+            }
+        }
+    }
+
+    /// Speech during a running task. A correction ends this task, so the new
+    /// task is planned and needs its own Run. Resume takes a fresh read and
+    /// continues the reviewed steps. Speech itself sends nothing.
+    async fn run_interruption(&mut self) -> Flow {
+        match self.interruption().await {
+            Interruption::Correction(text) => Flow::Task(TaskEnd::Corrected(text)),
+            Interruption::Resume => match self.resume_run().await {
+                Flow::Continue => {
+                    self.show(PilotSessionPhase::Running, "Resumed.");
+                    Flow::Continue
+                }
+                other => other,
+            },
+            Interruption::Paused => self.paused_flow().await,
+            Interruption::Stopped => Flow::Task(TaskEnd::Ended),
+        }
+    }
+
+    /// Resume after a pause or a suspension: a fresh read of the same app and
+    /// display, checked by the gate. Sends nothing.
+    async fn resume_run(&mut self) -> Flow {
+        let Some(fresh) = self.read_screen_plain().await else {
+            return Flow::Task(TaskEnd::Stopped(
+                "Could not read this screen. Nothing was sent.".to_owned(),
+            ));
+        };
+        let now = self.now_ms();
+        if let Err(refusal) = self.gate.resume(id_of(&fresh), &fresh.screen, now) {
+            return Flow::Task(TaskEnd::Stopped(refusal_text(refusal)));
+        }
+        self.read = Some(fresh);
+        self.interrupt = self.call.token.child_token();
+        Flow::Continue
+    }
+
+    /// Speech began during a wait. Input is blocked, stale planning was cancelled
+    /// by the caller, and the current bounded utterance is heard. Only a
+    /// correction, Pause, Stop or an unusable result comes back from here.
+    async fn listen_once(&mut self) -> Listen {
+        self.interrupt.cancel();
+        self.gate.pause();
+        self.show(PilotSessionPhase::Listening, LISTENING_CORRECTION);
+        loop {
+            match self.next_command().await {
+                Some(SessionCommand::SpeechEnd) => {
+                    self.show(PilotSessionPhase::Transcribing, TRANSCRIBING);
+                }
+                Some(SessionCommand::Heard) => {
+                    return match self.take_spoken().filter(|text| accept_task(text)) {
+                        Some(text) => Listen::Correction(text.trim().to_owned()),
+                        None => Listen::Unheard,
+                    };
+                }
+                Some(SessionCommand::Unheard) => return Listen::Unheard,
+                Some(SessionCommand::Pause) => return Listen::Paused,
+                Some(SessionCommand::Stop | SessionCommand::PillFailed) | None => {
+                    return Listen::Stopped;
+                }
+                Some(_) => {}
+            }
+        }
+    }
+
+    /// Input stays suspended after speech that gave no usable words. Resume
+    /// takes a fresh read; Try again, or speech again, listens for a correction.
+    /// Nothing moves by itself.
+    async fn suspended(&mut self) -> Hold {
+        self.suspended_view = true;
+        self.show(PilotSessionPhase::Paused, SUSPENDED_MESSAGE);
+        let hold = loop {
+            match self.next_command().await {
+                Some(SessionCommand::Resume) => break Hold::Resume,
+                Some(SessionCommand::Retry | SessionCommand::SpeechOnset) => break Hold::Retry,
+                Some(SessionCommand::Stop | SessionCommand::PillFailed) | None => {
+                    break Hold::Stopped;
+                }
+                Some(_) => {}
+            }
+        };
+        self.suspended_view = false;
+        hold
+    }
+
+    /// Speech during a wait: hear a correction, or keep input suspended until
+    /// the person presses Resume or a correction is heard.
+    async fn interruption(&mut self) -> Interruption {
+        loop {
+            match self.listen_once().await {
+                Listen::Correction(text) => return Interruption::Correction(text),
+                Listen::Paused => return Interruption::Paused,
+                Listen::Stopped => return Interruption::Stopped,
+                Listen::Unheard => match self.suspended().await {
+                    Hold::Resume => return Interruption::Resume,
+                    Hold::Retry => {}
+                    Hold::Stopped => return Interruption::Stopped,
+                },
             }
         }
     }
@@ -1054,17 +1316,10 @@ impl SessionWorker {
         loop {
             match self.next_command().await {
                 Some(SessionCommand::Resume) => {
-                    let Some(fresh) = self.read_screen_plain().await else {
-                        return Flow::Task(TaskEnd::Stopped(
-                            "Could not read this screen. Nothing was sent.".to_owned(),
-                        ));
-                    };
-                    let now = self.now_ms();
-                    if let Err(refusal) = self.gate.resume(id_of(&fresh), &fresh.screen, now) {
-                        return Flow::Task(TaskEnd::Stopped(refusal_text(refusal)));
+                    match self.resume_run().await {
+                        Flow::Continue => {}
+                        other => return other,
                     }
-                    self.read = Some(fresh);
-                    self.interrupt = self.call.token.child_token();
                     if let Err(end) = self.start_capture().await {
                         self.pending_end = Some(end);
                         return Flow::Task(TaskEnd::Ended);
@@ -1201,8 +1456,8 @@ impl SessionWorker {
     /// Wait for the next command. `None` means the wait ended: Stop, the
     /// actor's channel, or a limit.
     ///
-    /// Speech onset arrives as `Pause`, a lock or a microphone failure as
-    /// `Stop`, and speech end is not a press at all. While a bound app is watched,
+    /// Speech onset arrives as `SpeechOnset`, speech end as `SpeechEnd`, and a
+    /// lock or a microphone failure as `Stop`. While a bound app is watched,
     /// each tick re-checks its metadata; another app or display ends the wait.
     async fn next_command(&mut self) -> Option<SessionCommand> {
         loop {
@@ -1236,10 +1491,10 @@ impl SessionWorker {
                     }
                     return Some(command);
                 }
-                SessionCommand::SpeechEnd => continue,
+                SessionCommand::SpeechEnd => return Some(SessionCommand::SpeechEnd),
                 SessionCommand::SpeechOnset => {
                     self.last_activity = Instant::now();
-                    return Some(SessionCommand::Pause);
+                    return Some(SessionCommand::SpeechOnset);
                 }
                 SessionCommand::Locked | SessionCommand::MicFailed => {
                     self.last_activity = Instant::now();
@@ -1327,7 +1582,7 @@ impl SessionWorker {
             phase_name(phase),
             self.press_seq
         );
-        let actions = actions_for(phase, self.check.is_some());
+        let actions = actions_for(phase, self.check.is_some(), self.suspended_view);
         let payload = pill_payload(&self.view, &actions);
         post(&self.host, HOST_SESSION_SHOW, &payload);
         self.publish();
@@ -1371,9 +1626,13 @@ async fn guarded<T>(
                 interrupt.cancel();
                 return Guard::Stopped;
             }
-            Some(SessionCommand::Pause | SessionCommand::SpeechOnset) => {
+            Some(SessionCommand::Pause) => {
                 interrupt.cancel();
                 return Guard::Paused;
+            }
+            Some(SessionCommand::SpeechOnset) => {
+                interrupt.cancel();
+                return Guard::Interrupted;
             }
             Some(_) => log::debug!("dropping a pilot session press sent during a call"),
         }
@@ -1496,8 +1755,14 @@ fn scroll_command(read: &SessionRead, direction: ScrollDirection) -> Option<Stri
     Some(swipe_command(x, from, x, to, Some(SWIPE_MS), None))
 }
 
-fn outline_payload(run_id: &str, rect: Rect) -> String {
-    format!("{run_id}\n{}", rect_signature(rect))
+/// The outline for one draw request: run id, rectangle, then the request number.
+fn outline_payload(run_id: &str, rect: Rect, request: u64) -> String {
+    format!("{run_id}\n{}\n{request}", rect_signature(rect))
+}
+
+/// What the pill must echo for one outline: its request number, then the rectangle.
+fn draw_signature(rect: Rect, request: u64) -> String {
+    format!("{request} {}", rect_signature(rect))
 }
 
 /// The rectangle as the pill confirms it: `left top right bottom`. The pill
@@ -1573,7 +1838,11 @@ fn clean_line(text: &str) -> String {
 }
 
 /// The pill buttons for one phase. Verbs are the ones the host sends back.
-fn actions_for(phase: PilotSessionPhase, has_check: bool) -> Vec<(&'static str, &'static str)> {
+fn actions_for(
+    phase: PilotSessionPhase,
+    has_check: bool,
+    suspended: bool,
+) -> Vec<(&'static str, &'static str)> {
     match phase {
         PilotSessionPhase::WaitingForApp => vec![("use", "Use this app"), ("stop", "Stop")],
         PilotSessionPhase::WaitingForConsent => vec![
@@ -1586,6 +1855,11 @@ fn actions_for(phase: PilotSessionPhase, has_check: bool) -> Vec<(&'static str, 
             vec![("run", "Run"), ("replan", "Plan again"), ("stop", "Stop")]
         }
         PilotSessionPhase::Running => vec![("pause", "Pause"), ("stop", "Stop")],
+        PilotSessionPhase::Paused if suspended => vec![
+            ("resume", "Resume"),
+            ("retry", "Try again"),
+            ("stop", "Stop"),
+        ],
         PilotSessionPhase::Paused => vec![("resume", "Resume"), ("stop", "Stop")],
         PilotSessionPhase::NeedsApproval => {
             vec![("approve", "Approve step"), ("stop", "Stop")]
@@ -1599,7 +1873,9 @@ fn actions_for(phase: PilotSessionPhase, has_check: bool) -> Vec<(&'static str, 
             actions.push(("stop", "Stop"));
             actions
         }
-        PilotSessionPhase::Listening | PilotSessionPhase::Preparing => {
+        PilotSessionPhase::Listening
+        | PilotSessionPhase::Preparing
+        | PilotSessionPhase::Transcribing => {
             vec![("stop", "Stop")]
         }
         PilotSessionPhase::Idle | PilotSessionPhase::Ended => Vec::new(),
@@ -1620,6 +1896,7 @@ fn phase_name(phase: PilotSessionPhase) -> &'static str {
         PilotSessionPhase::Ended => "ended",
         PilotSessionPhase::Listening => "listening",
         PilotSessionPhase::Preparing => "preparing",
+        PilotSessionPhase::Transcribing => "transcribing",
     }
 }
 
