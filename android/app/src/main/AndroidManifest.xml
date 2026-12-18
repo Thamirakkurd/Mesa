@@ -27,6 +27,12 @@
         <intent>
             <action android:name="android.intent.action.TTS_SERVICE" />
         </intent>
+        <!-- The assistant lists the launchable apps of the current profile. This
+             replaces QUERY_ALL_PACKAGES, which Mesa never holds. -->
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
     </queries>
 
     <application
@@ -57,6 +63,39 @@
             android:label="Local preview"
             android:screenOrientation="portrait"
             android:windowSoftInputMode="adjustResize" />
+
+        <!-- The compact command surface of the assistant. Visible, never exported,
+             in its own task and out of Recents. Only Mesa's own code starts it. -->
+        <activity
+            android:name=".AssistantCommandActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|uiMode|density"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:label="Mesa assistant"
+            android:launchMode="singleTask"
+            android:taskAffinity="com.thamir.mesa.assistant"
+            android:theme="@style/Theme.Mesa.Assistant"
+            android:windowSoftInputMode="stateVisible|adjustResize" />
+
+        <!-- Android binds these only when the person chooses Mesa as their assistant. -->
+        <service
+            android:name=".MesaVoiceInteractionService"
+            android:exported="true"
+            android:permission="android.permission.BIND_VOICE_INTERACTION">
+            <meta-data
+                android:name="android.voice_interaction"
+                android:resource="@xml/voice_interaction_service" />
+            <intent-filter>
+                <action android:name="android.service.voice.VoiceInteractionService" />
+            </intent-filter>
+        </service>
+        <service
+            android:name=".MesaVoiceInteractionSessionService"
+            android:exported="true"
+            android:permission="android.permission.BIND_VOICE_INTERACTION" />
+        <service
+            android:name=".MesaRecognitionService"
+            android:exported="false" />
 
         <receiver android:name=".UpdateStatusReceiver" android:exported="false" />
 

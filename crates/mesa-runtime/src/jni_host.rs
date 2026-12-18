@@ -300,12 +300,14 @@ fn speech_event(
 fn pilot_audio(
     env: &mut JNIEnv<'_>,
     run_id_in: &JString<'_>,
+    capture: jlong,
     pcm_in: &JByteArray<'_>,
 ) -> Result<(), jni::errors::Error> {
     let run_id = text(env, run_id_in)?;
     let pcm = env.convert_byte_array(pcm_in)?;
     if let Some(daemon) = global::current() {
-        daemon.pilot_audio(run_id, pcm);
+        // A negative id is never one Rust minted, so it is stale audio.
+        daemon.pilot_audio(run_id, u64::try_from(capture).unwrap_or(0), pcm);
     }
     Ok(())
 }
@@ -315,10 +317,12 @@ pub extern "system" fn Java_com_thamir_mesa_MesaNative_nativePilotAudio(
     mut env: JNIEnv<'_>,
     _class: JClass<'_>,
     run_id: JString<'_>,
+    capture: jlong,
     pcm: JByteArray<'_>,
 ) {
-    let result =
-        std::panic::catch_unwind(AssertUnwindSafe(|| pilot_audio(&mut env, &run_id, &pcm)));
+    let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
+        pilot_audio(&mut env, &run_id, capture, &pcm)
+    }));
     match result {
         Ok(Ok(())) => {}
         Ok(Err(err)) => log::error!("nativePilotAudio failed: {err}"),
@@ -409,5 +413,40 @@ pub extern "system" fn Java_com_thamir_mesa_MesaNative_nativeStopSessions(
             log::error!("nativeStopSessions panicked");
             -1
         }
+    }
+}
+
+/// Forward one assistant surface event: its kind, the invocation it belongs to
+/// and a bounded payload. The actor drops any event whose invocation is not live.
+fn assistant_event(
+    env: &mut JNIEnv<'_>,
+    kind_in: &JString<'_>,
+    invocation_in: &JString<'_>,
+    payload_in: &JString<'_>,
+) -> Result<(), jni::errors::Error> {
+    let kind = text(env, kind_in)?;
+    let invocation = text(env, invocation_in)?;
+    let payload = text(env, payload_in)?;
+    if let Some(daemon) = global::current() {
+        daemon.assistant_event(&kind, &invocation, &payload);
+    }
+    Ok(())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_thamir_mesa_MesaNative_nativeAssistantEvent(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    kind: JString<'_>,
+    invocation: JString<'_>,
+    payload: JString<'_>,
+) {
+    let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
+        assistant_event(&mut env, &kind, &invocation, &payload)
+    }));
+    match result {
+        Ok(Ok(())) => {}
+        Ok(Err(err)) => log::error!("nativeAssistantEvent failed: {err}"),
+        Err(_) => log::error!("nativeAssistantEvent panicked"),
     }
 }

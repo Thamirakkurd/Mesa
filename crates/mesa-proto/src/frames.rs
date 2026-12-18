@@ -715,6 +715,22 @@ pub enum ClientBody {
     SetPilotSpeakResults {
         enabled: bool,
     },
+    /// Settings → Assistant: ask for the current assistant state. The phone
+    /// answers the permission rows. Appended last.
+    AssistantRefresh,
+    /// Settings → Assistant: open the compact command surface once, as if the
+    /// floating mic was tapped, so a typed command can be tried. Appended last.
+    AssistantTry,
+    /// Settings → Assistant: turn the floating mic on or off. Saved. Appended last.
+    AssistantSetFloatingMic {
+        enabled: bool,
+    },
+    /// Settings → Assistant: open the Android screen that fixes one thing
+    /// (`overlay`, `mic` or `role`). Never changes a permission itself.
+    /// Appended last.
+    AssistantFix {
+        what: String,
+    },
 }
 
 /// Host-side actions that require the Kotlin shell rather than the daemon.
@@ -911,6 +927,8 @@ pub enum DaemonBody {
     /// Voice test state. Sent while the test runs and once when it ends.
     /// Appended last.
     PilotVoiceTest(crate::pilot_session::PilotVoiceTestView),
+    /// Assistant state for Settings. Sent after every change. Appended last.
+    Assistant(crate::assistant::AssistantView),
 }
 
 /// A targeted delta to the UI's `AppModel`, replacing a full `AppSnapshot`

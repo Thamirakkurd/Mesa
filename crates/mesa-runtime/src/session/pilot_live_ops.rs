@@ -394,6 +394,7 @@ impl Session {
         if self.voice.listening
             || self.voice.recording.is_some()
             || self.pilot_hands_free_listening()
+            || self.assistant_holds_mic()
         {
             self.pilot_live_note(
                 "Voice is busy. Try again in a moment.",

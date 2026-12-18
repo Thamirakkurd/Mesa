@@ -798,6 +798,10 @@ class MainActivity : ComponentActivity() {
         // when the hint is already applied (see applyHighRefreshRate).
         applyHighRefreshRate()
         reportHost(true)
+        // Returning from an Android settings screen: read the permissions again and
+        // show the floating mic if it is now allowed.
+        AssistantEnv.report(this)
+        FloatingMic.restore(this)
     }
 
     /**
@@ -867,7 +871,10 @@ class MainActivity : ComponentActivity() {
         // Never tear the service (and its in-flight generations) down from
         // a back/up exit while a run is live: onTaskRemoved's pending-stop
         // logic stops the service later, once the last run ends.
-        if (isFinishing && MesaService.activeSessions == 0 && !MesaService.liveRunActive) {
+        // An enabled floating mic keeps the service: closing the chat never removes it.
+        if (isFinishing && MesaService.activeSessions == 0 && !MesaService.liveRunActive &&
+            !FloatingMic.wanted(this)
+        ) {
             stopService(Intent(this, MesaService::class.java))
         }
         super.onDestroy()

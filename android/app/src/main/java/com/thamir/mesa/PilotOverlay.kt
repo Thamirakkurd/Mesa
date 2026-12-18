@@ -81,7 +81,10 @@ object PilotOverlay {
         if (!enabled || suppressed || !Settings.canDrawOverlays(context)) {
             return
         }
-        postToMain { showOnMain(context) }
+        postToMain {
+            showOnMain(context)
+            FloatingMic.evaluate(context)
+        }
     }
 
     /** Hide the pill and keep it suppressed until [resumeAfterCapture] runs. */
@@ -93,7 +96,10 @@ object PilotOverlay {
         // Drop queued show/refresh work, then hide on the main thread (inline
         // when already there). Rust waits out the frame commit before capture.
         mainHandler.removeCallbacksAndMessages(null)
-        postToMain { hideOnMain(context) }
+        postToMain {
+            hideOnMain(context)
+            FloatingMic.evaluate(context)
+        }
     }
 
     /** Lift capture suppression and restore the pill if still enabled. */
@@ -112,8 +118,17 @@ object PilotOverlay {
             captureDepth = 0
             suppressed = false
         }
-        postToMain { hideOnMain(context) }
+        postToMain {
+            hideOnMain(context)
+            FloatingMic.evaluate(context)
+        }
     }
+
+    /**
+     * Whether any Pilot surface (the pill, a Preview pill or a session pill) holds
+     * the overlay now. The floating mic stays hidden while one does. Main thread.
+     */
+    fun ownsOverlay(): Boolean = attached || liveAttached || sessionAttached
 
     private fun postToMain(block: () -> Unit) {
         if (Looper.myLooper() == Looper.getMainLooper()) {
@@ -343,13 +358,19 @@ object PilotOverlay {
         val message = payload.substringAfter('\n', "")
         if (!isRunId(runId)) return
         val app = context.applicationContext
-        postToMain { showLiveOnMain(app, runId, message) }
+        postToMain {
+            showLiveOnMain(app, runId, message)
+            FloatingMic.evaluate(app)
+        }
     }
 
     /** Hide the live pill and outline, but only for `runId`. */
     fun hideLive(context: Context, runId: String) {
         val app = context.applicationContext
-        postToMain { hideLiveOnMain(app, runId) }
+        postToMain {
+            hideLiveOnMain(app, runId)
+            FloatingMic.evaluate(app)
+        }
     }
 
     /** Hide whichever run is up, on teardown. */
@@ -357,6 +378,7 @@ object PilotOverlay {
         val app = context.applicationContext
         postToMain {
             if (liveRunId.isNotEmpty()) hideLiveOnMain(app, liveRunId)
+            FloatingMic.evaluate(app)
         }
     }
 
@@ -706,7 +728,10 @@ object PilotOverlay {
         val runId = lines.firstOrNull().orEmpty()
         if (!isRunId(runId)) return
         val app = context.applicationContext
-        postToMain { showSessionOnMain(app, runId, lines) }
+        postToMain {
+            showSessionOnMain(app, runId, lines)
+            FloatingMic.evaluate(app)
+        }
     }
 
     /**
@@ -740,7 +765,10 @@ object PilotOverlay {
     /** Hide the session pill and its outline, but only for `runId`. */
     fun hideSession(context: Context, runId: String) {
         val app = context.applicationContext
-        postToMain { hideSessionOnMain(app, runId) }
+        postToMain {
+            hideSessionOnMain(app, runId)
+            FloatingMic.evaluate(app)
+        }
     }
 
     /** Payload is `runId` newline `left top right bottom` in device pixels. */

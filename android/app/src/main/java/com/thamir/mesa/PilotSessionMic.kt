@@ -57,7 +57,7 @@ object PilotSessionMic {
      * can reach Rust ahead of the confirmation.
      */
     @Synchronized
-    fun begin(context: Context, run: String): Boolean {
+    fun begin(context: Context, run: String, capture: Long): Boolean {
         stop()
         if (!permitted(context)) {
             MesaNative.nativePilotAction("session_mic_denied:$run")
@@ -113,7 +113,7 @@ object PilotSessionMic {
             reportSilence(run, record, listOf(active))
         }
         MesaNative.nativePilotAction("session_mic_started:$run")
-        reader = Thread({ pump(record, run) }, "mesa-pilot-mic").apply { start() }
+        reader = Thread({ pump(record, run, capture) }, "mesa-pilot-mic").apply { start() }
         return true
     }
 
@@ -165,7 +165,7 @@ object PilotSessionMic {
         }
     }
 
-    private fun pump(record: AudioRecord, run: String) {
+    private fun pump(record: AudioRecord, run: String, capture: Long) {
         val samples = ShortArray(CHUNK_SAMPLES)
         while (recorder === record && runId == run) {
             val read = record.read(samples, 0, samples.size)
@@ -181,7 +181,7 @@ object PilotSessionMic {
                 bytes[2 * i] = value.toByte()
                 bytes[2 * i + 1] = (value shr 8).toByte()
             }
-            MesaNative.nativePilotAudio(run, bytes)
+            MesaNative.nativePilotAudio(run, capture, bytes)
         }
     }
 

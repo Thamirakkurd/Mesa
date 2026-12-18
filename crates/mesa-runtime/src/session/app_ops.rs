@@ -323,6 +323,12 @@ impl Session {
             | ClientBody::SpeechCancel) => {
                 self.on_speech_command(command).await;
             }
+            command @ (ClientBody::AssistantRefresh
+            | ClientBody::AssistantTry
+            | ClientBody::AssistantSetFloatingMic { .. }
+            | ClientBody::AssistantFix { .. }) => {
+                self.on_assistant_command(command).await;
+            }
             command @ (ClientBody::CheckShizuku
             | ClientBody::StopPilot
             | ClientBody::TestBackgroundPilot

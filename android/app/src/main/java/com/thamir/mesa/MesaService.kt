@@ -89,6 +89,10 @@ class MesaService : Service() {
         MesaNative.nativeStart(this, File(filesDir, "mesa.db").absolutePath)
         MesaNative.nativeSetAppId(BuildConfig.APPLICATION_ID)
         running = true
+        // A command given before the daemon existed is delivered now, in order, and
+        // a floating mic left on comes back without waiting for any screen.
+        AssistantEvents.flush()
+        FloatingMic.restore(this)
         // Keys are decrypted by AndroidKeyStore on the host and loaded into the
         // daemon's in-memory vault; they never enter SQLite or a daemon frame.
         // Decryption can block for hundreds of ms (secure-element round-trip),
@@ -165,7 +169,12 @@ class MesaService : Service() {
         // even when the task is swiped away; the pending stop then
         // fires from the host-event edges when the last run ends
         // (stopIfTaskRemovedAndIdle), instead of stranding the service.
-        if (activeSessions == 0 && !keeper.pilotActive) {
+        // An enabled floating mic is the person's own choice to keep Mesa running
+        // after the chat is closed, so closing the chat never removes it. Turning
+        // the mic off, or Stop in the notification, ends the service as before.
+        if (FloatingMic.wanted(this)) {
+            taskRemovedPendingStop = false
+        } else if (activeSessions == 0 && !keeper.pilotActive) {
             stopSelf()
         } else {
             taskRemovedPendingStop = true
@@ -181,6 +190,10 @@ class MesaService : Service() {
     private fun stopIfTaskRemovedAndIdle(): Boolean {
         if (!taskRemovedPendingStop) return false
         if (activeSessions > 0 || keeper.pilotActive) return false
+        if (FloatingMic.wanted(this)) {
+            taskRemovedPendingStop = false
+            return false
+        }
         taskRemovedPendingStop = false
         stopSelf()
         return true
@@ -193,6 +206,7 @@ class MesaService : Service() {
         PilotSpeaker.shutdown()
         PilotOverlay.hide(this)
         PilotOverlay.hideAllLive(this)
+        FloatingMic.hide(this)
         if (::pilotNotifier.isInitialized) pilotNotifier.clear()
         keeper.release()
         liveRunActive = false
@@ -218,6 +232,12 @@ class MesaService : Service() {
 
     /** Called from the native daemon when a host side-effect is requested. */
     fun onHostRequest(kind: String, payload: String) {
+        // The assistant never depends on a renderer: its requests are handled
+        // here, with or without a sink, and never reach the WebView.
+        if (AssistantHostRequests.handles(kind)) {
+            AssistantHostRequests.handle(applicationContext, kind, payload)
+            return
+        }
         // Notifications must not depend on a live renderer: onDestroy clears
         // the Activity's sink, so handle these two kinds here first.
         when (kind) {
@@ -346,7 +366,9 @@ class MesaService : Service() {
             return
         }
         val activity = sink
-        if (activity == null) {
+        // The assistant's visible surface asks for the permission itself, before it
+        // asks Rust to listen. If it is gone now, the answer is simply no.
+        if (activity == null || run.startsWith("assist-")) {
             MesaNative.nativePilotAction("session_mic_denied:$run")
         } else {
             activity.onHostRequest("pilot_session_mic_prompt", run)
@@ -377,12 +399,16 @@ class MesaService : Service() {
     }
 
     /** Start the recorder for a prepared run. Stale or unprepared runs are refused. */
-    private fun beginSessionMic(run: String) {
+    private fun beginSessionMic(payload: String) {
+        // Rust sends the run and the capture id it minted for this recorder.
+        val parts = payload.split('\t', limit = 2)
+        val run = parts[0]
+        val capture = parts.getOrNull(1)?.toLongOrNull() ?: 0L
         if (run.isEmpty() || run != sessionMicRun || micRunId != run) {
             Log.i(TAG, "ignoring a microphone start for a run that is not prepared")
             return
         }
-        if (!PilotSessionMic.begin(this, run)) releaseSessionMic()
+        if (!PilotSessionMic.begin(this, run, capture)) releaseSessionMic()
     }
 
     /** A locked screen ends a Hands-free run, so it never keeps listening. */

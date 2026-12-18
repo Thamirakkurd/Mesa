@@ -1,6 +1,7 @@
 //! Single actor task that owns chat and PTY state for one daemon.
 
 mod app_ops;
+mod assistant_ops;
 mod attach_ops;
 mod backup_ops;
 mod checkpoint_ops;
@@ -141,6 +142,14 @@ pub enum SessionCmd {
     PilotAudioDropped {
         run_id: String,
     },
+    /// One event from an assistant surface (the compact command activity, the
+    /// floating mic or the assistant service): its kind, the invocation it
+    /// belongs to and a bounded payload, from JNI `nativeAssistantEvent`.
+    Assistant {
+        kind: String,
+        invocation: String,
+        payload: String,
+    },
     Shutdown,
 }
 
@@ -273,6 +282,12 @@ pub struct Session {
     pilot_live: pilot_live_ops::PilotLiveState,
     /// Pilot Live session state (see [`pilot_session_ops`]).
     pilot_session: pilot_session_ops::PilotSessionState,
+    /// The Android assistant controller (see [`assistant_ops`]).
+    assistant: assistant_ops::AssistantState,
+    /// Probes that only the app screens need (update check, Shizuku, CLI
+    /// harness status, agy models) wait for the first screen to attach, so a
+    /// command given before any screen exists starts no network or Shizuku work.
+    cold_probes_pending: bool,
     /// Local GGUF selections (model file, ctx, threads), persisted under
     /// the `local_llm_settings` meta key; the provider row itself is
     /// synthesized in snapshots from the scanned guest models.
@@ -319,6 +334,8 @@ pub(crate) struct LoopProbe {
     pub(crate) pty_ticks: std::sync::atomic::AtomicU64,
     /// Seat-map builds in `table_seat_meta`.
     pub(crate) seat_map_builds: std::sync::atomic::AtomicU64,
+    /// HTTP clients built by `http_client`. Zero means no request could be made.
+    pub(crate) http_clients: std::sync::atomic::AtomicU64,
 }
 
 /// Voice-to-prompt capture state owned by the session actor.
@@ -535,6 +552,18 @@ pub(crate) enum AuxEvent {
         run_id: String,
         id: u64,
         generation: u64,
+        result: Result<String, String>,
+    },
+    /// The deadline armed for one assistant step fired. Only the token the live
+    /// invocation is waiting on ends a step.
+    AssistantDeadline {
+        invocation: String,
+        token: u64,
+    },
+    /// The transcript of the assistant's one utterance, for its capture id.
+    AssistantHeard {
+        invocation: String,
+        capture: u64,
         result: Result<String, String>,
     },
     /// The transcript of the microphone-only voice test's one phrase.
@@ -897,6 +926,8 @@ impl Session {
             voice: VoiceState::default(),
             pilot_live: pilot_live_ops::PilotLiveState::default(),
             pilot_session: pilot_session_ops::PilotSessionState::default(),
+            assistant: assistant_ops::AssistantState::default(),
+            cold_probes_pending: false,
             local_llm_settings: crate::local_llm::LocalLlmSettings::default(),
             local_llm_stopping: false,
             http: None,
@@ -1024,6 +1055,9 @@ impl Session {
                     Some(SessionCmd::PilotAudioDropped { run_id }) => {
                         self.on_pilot_dropped(&run_id);
                     }
+                    Some(SessionCmd::Assistant { kind, invocation, payload }) => {
+                        self.on_assistant_event(kind, invocation, payload).await;
+                    }
                     Some(SessionCmd::Shutdown) | None => {
                         self.teardown().await;
                         break;
@@ -1084,6 +1118,7 @@ impl Session {
         self.cancel_pilot_returns();
         self.cancel_pilot_live();
         self.cancel_pilot_session();
+        self.assistant_teardown();
         self.finalize_all_generations_cancelled().await;
         self.end_pilot_returns();
         self.voice.reset();
@@ -1122,10 +1157,6 @@ impl Session {
     /// persisted preference load and first-run probe, in dependency order.
     /// A renderer reattach never re-runs it: this task owns the session.
     async fn cold_start_init(&mut self) {
-        // One lightweight, non-blocking check on cold start for CI-stamped builds.
-        if crate::config::app_version_code() > 0 {
-            self.check_for_update().await;
-        }
         // SQLite is authoritative; only a fresh database imports legacy JSON.
         // The shared reload also covers the cached model list (which keeps
         // the picker populated before the first quiet `agy models` probe
@@ -1139,10 +1170,29 @@ impl Session {
         self.refresh_dev_tools().await;
         // Restore persisted Draft UI metadata from Schema V18.
         self.restore_persisted_ui_draft().await;
-        // Speech setup: the engine, the model and the microphone answer.
+        // The assistant's saved floating mic, so the phone can show it again.
+        self.load_assistant_settings().await;
+        // Speech setup: the engine, the model and the microphone answer. A spoken
+        // command needs it, so it stays at cold start.
         self.start_speech_probe();
-        // Shizuku may already be connected on a cold start; one background
-        // probe lets the built-in server auto-enable without a manual check.
+        // The rest only feeds the app screens. The update check is a network call
+        // and the Shizuku and harness probes start guest or Binder work, so they
+        // wait for the first screen. A command given from another app before
+        // that never waits on them, and never causes them.
+        self.cold_probes_pending = true;
+    }
+
+    /// Run the probes cold start left for the first screen to attach, once.
+    pub(crate) async fn run_cold_probes(&mut self) {
+        if !std::mem::take(&mut self.cold_probes_pending) {
+            return;
+        }
+        // One lightweight, non-blocking check for CI-stamped builds.
+        if crate::config::app_version_code() > 0 {
+            self.check_for_update().await;
+        }
+        // Shizuku may already be connected; one background probe lets the
+        // built-in server auto-enable without a manual check.
         self.check_shizuku();
         self.refresh_all_harnesses();
         self.spawn_agy_models_if_needed();

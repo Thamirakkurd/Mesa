@@ -1344,6 +1344,10 @@ impl Session {
     /// Build the HTTP client once and clone its cheap handle per turn.
     pub(super) fn http_client(&mut self) -> reqwest::Client {
         if self.http.is_none() {
+            #[cfg(test)]
+            self.probe
+                .http_clients
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             self.http = Some(build_client());
         }
         self.http.clone().expect("http client is initialized")

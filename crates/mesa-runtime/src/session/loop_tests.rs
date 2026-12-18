@@ -27,7 +27,7 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 use super::table_ops::{TableContext, TablePhase};
-use super::{LiveGen, LoopProbe, Session, SessionCmd};
+use super::{LiveGen, LoopProbe, MicChunk, MicLink, Session, SessionCmd};
 use crate::config::{
     CHAT_TICK, HOST_EVENT_PILOT_ACTIVE, PTY_CREDIT_WINDOW, PTY_MAX_CHUNK, PTY_REPLAY_TAIL,
     PTY_RING_CAPACITY, PTY_TICK,
@@ -111,6 +111,10 @@ struct Rig {
     outbound: mpsc::Receiver<Vec<u8>>,
     frames: Vec<DaemonBody>,
     task: JoinHandle<()>,
+    /// The daemon's bounded microphone queue and the link it shares with the actor,
+    /// entered through the same function the daemon uses for every chunk.
+    audio_tx: mpsc::Sender<MicChunk>,
+    mic: Arc<MicLink>,
     _data: TempDir,
 }
 
@@ -149,7 +153,10 @@ impl Rig {
         let writes = Arc::new(Writes::default());
         let writer_tx = spawn_writer(Arc::clone(&writes));
         let (outbound_tx, outbound) = mpsc::channel(4096);
-        let mut session = Session::new(Arc::clone(&shared), writer_tx, outbound_tx);
+        let (audio_tx, audio_rx) = mpsc::channel(64);
+        let mic = Arc::new(MicLink::default());
+        let mut session = Session::new(Arc::clone(&shared), writer_tx, outbound_tx)
+            .with_microphone(audio_rx, Arc::clone(&mic));
         setup(&mut session);
         let probe = Arc::clone(&session.probe);
         let gen_tx = session.gen_tx.clone();
@@ -169,6 +176,8 @@ impl Rig {
             outbound,
             frames: Vec::new(),
             task,
+            audio_tx,
+            mic,
             _data: data,
         }
     }
@@ -1224,4 +1233,690 @@ async fn a_quiet_open_shell_sleeps_once_acked_and_wakes_on_new_output() {
     .await;
     assert_eq!(survivors, Some(0), "the shell survived cleanup");
     rig.stop();
+}
+
+/// The assistant's phone path, end to end through the real actor loop: the typed
+/// entry, the microphone queue, a fake Whisper engine and a recording Android
+/// host. The host answers each request the way the phone would, so every launch
+/// asserted here is one the production controller asked for.
+mod assistant_path {
+    use std::os::unix::fs::PermissionsExt;
+
+    use serde_json::Value;
+
+    use super::*;
+    use crate::daemon::enqueue_mic_chunk;
+    use crate::session::AuxEvent;
+    use crate::speech::engine::Backend;
+
+    const X_PACKAGE: &str = "com.twitter.android";
+    const X_CLASS: &str = "com.twitter.android.StartActivity";
+    const INV: &str = "assist-test-1";
+
+    /// One launcher app as the phone's PackageManager reports it.
+    #[derive(Clone)]
+    struct PhoneApp {
+        package: &'static str,
+        label: &'static str,
+        class: &'static str,
+        enabled: bool,
+        exported: bool,
+    }
+
+    fn app(package: &'static str, label: &'static str, class: &'static str) -> PhoneApp {
+        PhoneApp {
+            package,
+            label,
+            class,
+            enabled: true,
+            exported: true,
+        }
+    }
+
+    fn x_app() -> PhoneApp {
+        app(X_PACKAGE, "X", X_CLASS)
+    }
+
+    fn installed() -> Vec<PhoneApp> {
+        vec![
+            x_app(),
+            app("com.android.chrome", "Chrome", "com.google.android.apps.chrome.Main"),
+            app("com.android.calculator2", "Calculator", "com.android.calculator2.Calculator"),
+        ]
+    }
+
+    /// The recording Android host. It answers every assistant and microphone
+    /// request, and remembers what was asked of it.
+    struct Phone {
+        /// One launcher answer per query, in order. The last one repeats.
+        answers: Vec<Vec<PhoneApp>>,
+        seen: usize,
+        queries: usize,
+        /// `(request id, package, class)` of every launcher intent requested.
+        launches: Vec<(String, String, String)>,
+        launch_answer: &'static str,
+        /// `(run, capture id)` of every recorder start requested.
+        mic_starts: Vec<(String, u64)>,
+        mic_stops: usize,
+        ui: Vec<Value>,
+    }
+
+    impl Phone {
+        fn new(apps: Vec<PhoneApp>) -> Self {
+            Self {
+                answers: vec![apps],
+                seen: 0,
+                queries: 0,
+                launches: Vec::new(),
+                launch_answer: "sent",
+                mic_starts: Vec::new(),
+                mic_stops: 0,
+                ui: Vec::new(),
+            }
+        }
+
+        fn inventory(&self, query: u64) -> String {
+            let index = self.queries.saturating_sub(1).min(self.answers.len() - 1);
+            let apps: Vec<Value> = self.answers[index]
+                .iter()
+                .map(|app| {
+                    serde_json::json!({
+                        "package": app.package,
+                        "label": app.label,
+                        "app_label": app.label,
+                        "enabled": app.enabled,
+                        "launchers": [{
+                            "class": app.class,
+                            "exported": app.exported,
+                            "enabled": true,
+                        }],
+                    })
+                })
+                .collect();
+            serde_json::json!({"query": query, "apps": apps}).to_string()
+        }
+
+        fn answer(&mut self, rig: &Rig, kind: &str, payload: &str) {
+            let send = |kind: &str, invocation: &str, payload: String| {
+                let _ = rig.cmd_tx.send(SessionCmd::Assistant {
+                    kind: kind.to_owned(),
+                    invocation: invocation.to_owned(),
+                    payload,
+                });
+            };
+            let parts: Vec<&str> = payload.split('\t').collect();
+            match kind {
+                "assistant_inventory" => {
+                    self.queries += 1;
+                    let query = parts[1].parse().expect("query id");
+                    send("inventory", parts[0], self.inventory(query));
+                }
+                "assistant_launch" => {
+                    self.launches.push((
+                        parts[1].to_owned(),
+                        parts[2].to_owned(),
+                        parts[3].to_owned(),
+                    ));
+                    send(
+                        "launch_result",
+                        parts[0],
+                        format!("{}\t{}", parts[1], self.launch_answer),
+                    );
+                }
+                "assistant_ui" => {
+                    if let Ok(value) = serde_json::from_str(payload) {
+                        self.ui.push(value);
+                    }
+                }
+                "pilot_session_mic_prepare" => {
+                    let _ = rig.cmd_tx.send(SessionCmd::PilotAction {
+                        action: format!("session_mic_ready:{payload}"),
+                    });
+                }
+                "pilot_session_mic_start" => {
+                    let capture = parts[1].parse().expect("capture id");
+                    self.mic_starts.push((parts[0].to_owned(), capture));
+                    let _ = rig.cmd_tx.send(SessionCmd::PilotAction {
+                        action: format!("session_mic_started:{}", parts[0]),
+                    });
+                }
+                "pilot_session_mic_stop" => self.mic_stops += 1,
+                _ => {}
+            }
+        }
+
+        /// Answer every request the actor has made so far, until it goes quiet.
+        async fn serve(&mut self, rig: &mut Rig) {
+            for _ in 0..40 {
+                rig.quiesce().await;
+                let requests = rig.transport.host_requests();
+                if requests.len() == self.seen {
+                    return;
+                }
+                for (kind, payload) in requests[self.seen..].to_vec() {
+                    self.answer(rig, &kind, &payload);
+                }
+                self.seen = requests.len();
+            }
+        }
+
+        /// Serve until `done` holds, or fail after a bounded wait.
+        async fn until(&mut self, rig: &mut Rig, done: impl Fn(&Phone) -> bool) {
+            for _ in 0..SETTLE_LIMIT {
+                self.serve(rig).await;
+                if done(self) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_micros(200));
+            }
+            panic!("the phone path did not reach the expected state");
+        }
+
+        fn last_phase(&self) -> String {
+            self.ui
+                .last()
+                .and_then(|ui| ui["phase"].as_str())
+                .unwrap_or_default()
+                .to_owned()
+        }
+
+        fn last_text(&self) -> String {
+            self.ui
+                .last()
+                .and_then(|ui| ui["text"].as_str())
+                .unwrap_or_default()
+                .to_owned()
+        }
+
+        fn saw_phase(&self, phase: &str) -> bool {
+            self.ui.iter().any(|ui| ui["phase"] == phase)
+        }
+    }
+
+    impl Rig {
+        fn assistant(&self, kind: &str, invocation: &str, payload: &str) {
+            self.cmd_tx
+                .send(SessionCmd::Assistant {
+                    kind: kind.to_owned(),
+                    invocation: invocation.to_owned(),
+                    payload: payload.to_owned(),
+                })
+                .expect("the loop is open");
+        }
+
+        /// Every host request the actor has made, by kind.
+        fn host_kinds(&self) -> Vec<String> {
+            self.transport
+                .host_requests()
+                .into_iter()
+                .map(|(kind, _)| kind)
+                .collect()
+        }
+
+        /// One chunk of 16-bit mono PCM through the daemon's own queue entry.
+        fn push_pcm(&self, run: &str, capture: u64, samples: &[i16]) {
+            let pcm: Vec<u8> = samples
+                .iter()
+                .flat_map(|sample| sample.to_le_bytes())
+                .collect();
+            enqueue_mic_chunk(
+                &self.audio_tx,
+                &self.mic,
+                &self.cmd_tx,
+                MicChunk {
+                    run_id: run.to_owned(),
+                    capture,
+                    generation: self.mic.generation(),
+                    pcm,
+                },
+            );
+        }
+
+        /// A spoken phrase: 600 ms of loud signal, then 800 ms of silence.
+        async fn say(&mut self, run: &str, capture: u64) {
+            let loud: Vec<i16> = (0..3_200)
+                .map(|n| if n % 2 == 0 { 3_000 } else { -3_000 })
+                .collect();
+            for _ in 0..3 {
+                self.push_pcm(run, capture, &loud);
+                self.quiesce().await;
+            }
+            for _ in 0..4 {
+                self.push_pcm(run, capture, &[0_i16; 3_200]);
+                self.quiesce().await;
+            }
+        }
+    }
+
+    /// A stand-in speech engine: a script that prints whatever `say.txt` holds.
+    fn fake_whisper(dir: &Path, heard: &str) -> Backend {
+        let binary = dir.join("fake-whisper");
+        std::fs::write(
+            &binary,
+            "#!/bin/sh\ncat \"$(dirname \"$0\")/say.txt\"\n",
+        )
+        .expect("script");
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).expect("mode");
+        std::fs::write(dir.join("say.txt"), heard).expect("transcript");
+        Backend::Native {
+            binary,
+            model: dir.join("model.bin"),
+        }
+    }
+
+    /// A rig with a connected Pilot whose `rish` runner counts every screen read.
+    fn rig_with_runner(
+        setup: impl FnOnce(&mut Session),
+    ) -> (Rig, Arc<GateRunner>, watch::Sender<bool>) {
+        let (gate, runner) = GateRunner::closed();
+        let seen = Arc::clone(&runner);
+        let rig = Rig::start_with_pilot(|dir| connected_pilot(dir, runner), setup);
+        (rig, seen, gate)
+    }
+
+    /// The host requests of a command that only opens an app: nothing but the
+    /// assistant's own, and never a Pilot, preview, update or other host action.
+    fn only_assistant_requests(rig: &Rig) {
+        for kind in rig.host_kinds() {
+            assert!(kind.starts_with("assistant_"), "unexpected host request {kind}");
+        }
+    }
+
+    async fn type_command(rig: &mut Rig, phone: &mut Phone, text: &str) {
+        rig.assistant("submit", INV, text);
+        phone.serve(rig).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn typed_open_twitter_launches_x_once_with_no_screen_planner_or_network() {
+        let (mut rig, runner, _gate) = rig_with_runner(|_| {});
+        let mut phone = Phone::new(installed());
+        rig.assistant("open", INV, "");
+        type_command(&mut rig, &mut phone, "Open Twitter").await;
+        phone.until(&mut rig, |phone| phone.launches.len() == 1).await;
+        // The answer to the launch is processed, and then its result is drawn.
+        rig.quiesce().await;
+        phone.serve(&mut rig).await;
+
+        assert_eq!(phone.launches.len(), 1, "exactly one launcher intent");
+        let (_, package, class) = &phone.launches[0];
+        assert_eq!((package.as_str(), class.as_str()), (X_PACKAGE, X_CLASS));
+        assert_eq!(phone.queries, 2, "one query to match, one right before the send");
+        assert_eq!(runner.calls(), 0, "no screen was read");
+        assert_eq!(rig.user_starts(), 0, "no planner or chat turn started");
+        assert_eq!(rig.probe.http_clients.load(Ordering::SeqCst), 0, "no network client");
+        only_assistant_requests(&rig);
+        assert_eq!(phone.last_phase(), "dispatched");
+        assert!(phone.last_text().starts_with("Sent the open request to X"));
+        assert!(!phone.last_text().contains("Opened"), "dispatch is not success");
+        rig.stop();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn typing_needs_no_microphone_and_no_speech() {
+        let (mut rig, runner, _gate) = rig_with_runner(|_| {});
+        let mut phone = Phone::new(installed());
+        // Android reports the microphone denied and no assistant role. Speech is
+        // not set up at all in this rig.
+        rig.assistant("env", "", r#"{"overlay":true,"mic":false,"role":"not_held"}"#);
+        rig.assistant("open", INV, "");
+        type_command(&mut rig, &mut phone, "open Twitter please").await;
+        phone.until(&mut rig, |phone| phone.launches.len() == 1).await;
+        assert_eq!(phone.launches[0].1, X_PACKAGE);
+        assert_eq!(runner.calls(), 0);
+        assert!(phone.mic_starts.is_empty(), "no recorder was asked for");
+        rig.stop();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn another_installed_app_opens_through_the_same_path() {
+        let (mut rig, _runner, _gate) = rig_with_runner(|_| {});
+        let mut phone = Phone::new(installed());
+        rig.assistant("open", INV, "");
+        type_command(&mut rig, &mut phone, "launch the Calculator app").await;
+        phone.until(&mut rig, |phone| phone.launches.len() == 1).await;
+        assert_eq!(phone.launches[0].1, "com.android.calculator2");
+        assert_eq!(phone.launches[0].2, "com.android.calculator2.Calculator");
+        rig.stop();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn duplicate_apps_open_nothing_until_the_person_chooses() {
+        let (mut rig, _runner, _gate) = rig_with_runner(|_| {});
+        let mut phone = Phone::new(vec![
+            app("com.a.notes", "Notes", "com.a.notes.Main"),
+            app("com.b.notes", "Notes", "com.b.notes.Main"),
+        ]);
+        rig.assistant("open", INV, "");
+        type_command(&mut rig, &mut phone, "open Notes").await;
+        phone.until(&mut rig, |phone| phone.last_phase() == "choose").await;
+        assert!(phone.launches.is_empty(), "nothing opens before a choice");
+        assert_eq!(phone.queries, 1, "no dispatch query without a choice");
+        assert_eq!(phone.ui.last().expect("ui")["choices"].as_array().map(Vec::len), Some(2));
+
+        rig.assistant("choose", INV, "1");
+        phone.until(&mut rig, |phone| phone.launches.len() == 1).await;
+        assert_eq!(phone.launches[0].1, "com.b.notes");
+        rig.stop();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn missing_negated_and_how_to_requests_open_nothing() {
+        let (mut rig, runner, _gate) = rig_with_runner(|_| {});
+        let mut phone = Phone::new(installed());
+        rig.assistant("open", INV, "");
+        for text in [
+            "open Banana",
+            "don't open Twitter",
+            "how do I open Twitter",
+            "what is the weather",
+            "open \"Twitter\"",
+            "open Twitter?",
+        ] {
+            type_command(&mut rig, &mut phone, text).await;
+            rig.quiesce().await;
+            phone.serve(&mut rig).await;
+        }
+        assert!(phone.launches.is_empty(), "none of these opens an app");
+        assert_eq!(runner.calls(), 0);
+        assert_eq!(rig.user_starts(), 0);
+        // Only the missing app needed the list. The rest were decided from the words.
+        assert_eq!(phone.queries, 1);
+        rig.stop();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_app_is_checked_again_just_before_the_send() {
+        let (mut rig, _runner, _gate) = rig_with_runner(|_| {});
+        let mut gone = installed();
+        gone.remove(0);
+        let mut phone = Phone::new(installed());
+        // The second query (right before the send) no longer lists X.
+        phone.answers.push(gone);
+        rig.assistant("open", INV, "");
+        type_command(&mut rig, &mut phone, "open Twitter").await;
+        phone.until(&mut rig, |phone| phone.queries == 2).await;
+        rig.quiesce().await;
+        phone.serve(&mut rig).await;
+        assert!(phone.launches.is_empty(), "an app that vanished is not opened");
+        assert!(phone.last_text().contains("changed"), "{}", phone.last_text());
+        rig.stop();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_changed_component_is_not_opened() {
+        let (mut rig, _runner, _gate) = rig_with_runner(|_| {});
+        let mut other = installed();
+        other[0].class = "com.twitter.android.OtherActivity";
+        let mut phone = Phone::new(installed());
+        phone.answers.push(other);
+        rig.assistant("open", INV, "");
+        type_command(&mut rig, &mut phone, "open Twitter").await;
+        phone.until(&mut rig, |phone| phone.queries == 2).await;
+        rig.quiesce().await;
+        phone.serve(&mut rig).await;
+        assert!(phone.launches.is_empty(), "the exact component must still match");
+        rig.stop();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_blocked_start_offers_one_open_and_never_retries_on_its_own() {
+        let (mut rig, _runner, _gate) = rig_with_runner(|_| {});
+        let mut phone = Phone::new(installed());
+        phone.launch_answer = "blocked";
+        rig.assistant("open", INV, "");
+        type_command(&mut rig, &mut phone, "open Twitter").await;
+        phone.until(&mut rig, |phone| phone.last_phase() == "blocked").await;
+        assert_eq!(phone.launches.len(), 1, "no automatic second attempt");
+        assert_eq!(phone.ui.last().expect("ui")["open_label"], "Open X");
+        // Time passing does not retry either.
+        rig.step(Duration::from_secs(30)).await;
+        phone.serve(&mut rig).await;
+        assert_eq!(phone.launches.len(), 1);
+
+        rig.assistant("open_offer", INV, "");
+        phone.until(&mut rig, |phone| phone.launches.len() == 2).await;
+        phone.until(&mut rig, |phone| phone.last_phase() == "error").await;
+        // The offer was used. A second press does nothing.
+        rig.assistant("open_offer", INV, "");
+        phone.serve(&mut rig).await;
+        rig.step(Duration::from_secs(30)).await;
+        assert_eq!(phone.launches.len(), 2, "one explicit Open, then no more");
+        assert_ne!(phone.launches[0].0, phone.launches[1].0, "each send has its own request id");
+        rig.stop();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_repeated_launch_answer_changes_nothing() {
+        let (mut rig, _runner, _gate) = rig_with_runner(|_| {});
+        let mut phone = Phone::new(installed());
+        rig.assistant("open", INV, "");
+        type_command(&mut rig, &mut phone, "open Twitter").await;
+        phone.until(&mut rig, |phone| phone.launches.len() == 1).await;
+        let request = phone.launches[0].0.clone();
+        let shown = phone.ui.len();
+        // The phone answers the same request again, and a stray id answers nothing.
+        rig.assistant("launch_result", INV, &format!("{request}\tsent"));
+        rig.assistant("launch_result", INV, "999\tsent");
+        phone.serve(&mut rig).await;
+        assert_eq!(phone.launches.len(), 1);
+        assert_eq!(phone.ui.len(), shown, "a spent request id draws nothing");
+        rig.stop();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stop_lock_close_and_other_surfaces_cancel_or_are_ignored() {
+        let (mut rig, _runner, _gate) = rig_with_runner(|_| {});
+        let mut phone = Phone::new(installed());
+        rig.assistant("open", INV, "");
+        // Stop before the phone answers the app query: the late answer is dropped.
+        rig.assistant("submit", INV, "open Twitter");
+        rig.quiesce().await;
+        rig.assistant("stop", INV, "");
+        phone.serve(&mut rig).await;
+        rig.step(Duration::from_secs(10)).await;
+        phone.serve(&mut rig).await;
+        assert!(phone.launches.is_empty(), "Stop cancelled the pending launch");
+
+        // A surface that is not live cannot command anything.
+        rig.assistant("submit", "assist-other", "open Twitter");
+        phone.serve(&mut rig).await;
+        assert!(phone.launches.is_empty());
+
+        // A locked phone stops the work and refuses the next launch.
+        rig.assistant("locked", INV, "");
+        type_command(&mut rig, &mut phone, "open Twitter").await;
+        phone.serve(&mut rig).await;
+        rig.step(Duration::from_secs(10)).await;
+        phone.serve(&mut rig).await;
+        assert!(phone.launches.is_empty(), "no launch while the phone is locked");
+
+        // A closed surface takes no more events.
+        rig.assistant("closed", INV, "");
+        rig.assistant("submit", INV, "open Twitter");
+        phone.serve(&mut rig).await;
+        assert!(phone.launches.is_empty());
+        rig.stop();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_new_command_after_a_launch_is_a_new_launch_with_a_new_request() {
+        let (mut rig, _runner, _gate) = rig_with_runner(|_| {});
+        let mut phone = Phone::new(installed());
+        rig.assistant("open", INV, "");
+        // Warm: a screen attached and an earlier launch already happened.
+        rig.cmd_tx
+            .send(SessionCmd::Reattach { epoch: 1 })
+            .expect("open");
+        type_command(&mut rig, &mut phone, "open Twitter").await;
+        phone.until(&mut rig, |phone| phone.launches.len() == 1).await;
+        type_command(&mut rig, &mut phone, "open Chrome").await;
+        phone.until(&mut rig, |phone| phone.launches.len() == 2).await;
+        assert_eq!(phone.launches[0].1, X_PACKAGE);
+        assert_eq!(phone.launches[1].1, "com.android.chrome");
+        assert_ne!(phone.launches[0].0, phone.launches[1].0);
+        rig.stop();
+    }
+
+    #[tokio::test]
+    async fn voice_open_twitter_runs_through_the_mic_queue_and_fake_whisper() {
+        let whisper = tempfile::tempdir().expect("tempdir");
+        let backend = fake_whisper(whisper.path(), "Open Twitter.");
+        let (mut rig, runner, _gate) =
+            rig_with_runner(|session| session.voice.speech.set_ready_for_test(backend));
+        let mut phone = Phone::new(installed());
+        rig.assistant("open", INV, "");
+        rig.assistant("mic_tap", INV, "");
+        phone.until(&mut rig, |phone| phone.mic_starts.len() == 1).await;
+        let (run, capture) = phone.mic_starts[0].clone();
+        assert_eq!(run, INV);
+        assert!(capture > 0, "the capture id is minted in Rust before recording");
+        assert_eq!(rig.mic.capture(), capture);
+
+        rig.say(INV, capture).await;
+        phone.until(&mut rig, |phone| phone.launches.len() == 1).await;
+        assert_eq!(phone.launches[0].1, X_PACKAGE);
+        assert!(phone.mic_stops >= 1, "the recorder is released at the end of the phrase");
+        assert_eq!(rig.mic.capture(), 0, "the capture is closed");
+        assert!(phone.saw_phase("listening") && phone.saw_phase("heard"));
+        assert_eq!(runner.calls(), 0);
+        assert_eq!(rig.user_starts(), 0);
+        assert_eq!(rig.probe.http_clients.load(Ordering::SeqCst), 0);
+
+        // Late audio from the finished capture is never heard.
+        let queries = phone.queries;
+        rig.say(INV, capture).await;
+        phone.serve(&mut rig).await;
+        assert_eq!(phone.queries, queries, "stale audio caused no new command");
+        assert_eq!(phone.launches.len(), 1);
+        rig.stop();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn audio_for_another_capture_or_after_stop_is_never_heard() {
+        let whisper = tempfile::tempdir().expect("tempdir");
+        let backend = fake_whisper(whisper.path(), "Open Twitter");
+        let (mut rig, _runner, _gate) =
+            rig_with_runner(|session| session.voice.speech.set_ready_for_test(backend));
+        let mut phone = Phone::new(installed());
+        rig.assistant("open", INV, "");
+        rig.assistant("mic_tap", INV, "");
+        phone.until(&mut rig, |phone| phone.mic_starts.len() == 1).await;
+        let capture = phone.mic_starts[0].1;
+
+        // Audio that carries another id, or none, is stale.
+        rig.say(INV, capture + 1).await;
+        rig.say(INV, 0).await;
+        phone.serve(&mut rig).await;
+        assert_eq!(phone.queries, 0);
+        assert!(phone.launches.is_empty());
+
+        // Stop closes the capture: the right id is stale from then on.
+        rig.assistant("stop", INV, "");
+        phone.serve(&mut rig).await;
+        assert_eq!(rig.mic.capture(), 0);
+        rig.say(INV, capture).await;
+        phone.serve(&mut rig).await;
+        rig.step(Duration::from_secs(5)).await;
+        phone.serve(&mut rig).await;
+        assert!(phone.launches.is_empty());
+        assert_eq!(phone.queries, 0, "nothing was ever transcribed or matched");
+        rig.stop();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_late_or_duplicate_final_transcript_is_dropped() {
+        let aux = Arc::new(Mutex::new(None));
+        let hold = Arc::clone(&aux);
+        let (mut rig, _runner, _gate) = rig_with_runner(move |session| {
+            *hold.lock().expect("hold") = Some(session.aux_tx.clone());
+        });
+        let aux = aux.lock().expect("aux").clone().expect("aux sender");
+        let mut phone = Phone::new(installed());
+        rig.assistant("open", INV, "");
+        // No capture is waiting, so a transcript for one is stale.
+        aux.send(AuxEvent::AssistantHeard {
+            invocation: INV.to_owned(),
+            capture: 7,
+            result: Ok("open Twitter".to_owned()),
+        })
+        .expect("open");
+        phone.serve(&mut rig).await;
+        assert!(phone.launches.is_empty(), "a transcript nobody waits for is dropped");
+        assert_eq!(phone.queries, 0);
+        rig.stop();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn speech_that_is_not_ready_waits_for_the_probe_then_stops_at_the_deadline() {
+        let (mut rig, _runner, _gate) = rig_with_runner(|_| {});
+        let mut phone = Phone::new(installed());
+        rig.assistant("open", INV, "");
+        rig.assistant("mic_tap", INV, "");
+        phone.serve(&mut rig).await;
+        assert_eq!(phone.last_text(), "Getting speech ready…");
+        assert!(
+            !rig.host_kinds().iter().any(|kind| kind == "pilot_session_mic_prepare"),
+            "no microphone is prepared before speech is ready"
+        );
+        rig.step(Duration::from_secs(9)).await;
+        phone.serve(&mut rig).await;
+        assert!(phone.last_text().contains("Speech is not ready"), "{}", phone.last_text());
+        assert!(phone.mic_starts.is_empty());
+        // Typing still works afterwards.
+        type_command(&mut rig, &mut phone, "open Twitter").await;
+        phone.until(&mut rig, |phone| phone.launches.len() == 1).await;
+        rig.stop();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_assistant_never_takes_a_microphone_another_feature_holds() {
+        let (mut rig, _runner, _gate) = rig_with_runner(|session| session.voice.listening = true);
+        let mut phone = Phone::new(installed());
+        rig.assistant("open", INV, "");
+        rig.assistant("mic_tap", INV, "");
+        phone.serve(&mut rig).await;
+        assert!(phone.last_text().contains("Chat voice"), "{}", phone.last_text());
+        assert!(phone.mic_starts.is_empty());
+        rig.stop();
+    }
+
+    #[tokio::test]
+    async fn test_voice_only_never_becomes_an_action() {
+        let whisper = tempfile::tempdir().expect("tempdir");
+        let backend = fake_whisper(whisper.path(), "Open Twitter");
+        let (mut rig, runner, _gate) =
+            rig_with_runner(|session| session.voice.speech.set_ready_for_test(backend));
+        let mut phone = Phone::new(installed());
+        rig.send(ClientBody::PilotVoiceTestStart).await;
+        phone.until(&mut rig, |phone| phone.mic_starts.len() == 1).await;
+        let (run, capture) = phone.mic_starts[0].clone();
+        assert!(run.starts_with("voicetest-"));
+        rig.say(&run, capture).await;
+        for _ in 0..SETTLE_LIMIT {
+            phone.serve(&mut rig).await;
+            let heard = rig.frames.iter().any(|frame| {
+                matches!(frame, DaemonBody::PilotVoiceTest(view) if view.stage == mesa_proto::VOICE_HEARD)
+            });
+            if heard {
+                break;
+            }
+            std::thread::sleep(Duration::from_micros(200));
+        }
+        assert!(
+            rig.frames.iter().any(|frame| matches!(
+                frame,
+                DaemonBody::PilotVoiceTest(view) if view.stage == mesa_proto::VOICE_HEARD
+            )),
+            "the test heard its phrase"
+        );
+        assert!(phone.launches.is_empty(), "the test phrase launched nothing");
+        assert_eq!(phone.queries, 0, "the test never read the app list");
+        assert!(
+            !rig.host_kinds().iter().any(|kind| kind.starts_with("assistant_")),
+            "the test made no assistant request"
+        );
+        assert_eq!(runner.calls(), 0);
+        rig.stop();
+    }
 }

@@ -33,6 +33,11 @@ impl AppModel {
         self.speech_setup = view;
     }
 
+    /// Replace the assistant state with the daemon's latest view.
+    pub fn apply_assistant(&mut self, view: mesa_proto::AssistantView) {
+        self.assistant = view;
+    }
+
     /// Replace the voice test state with the daemon's latest view.
     pub fn apply_pilot_voice_test(&mut self, view: mesa_proto::PilotVoiceTestView) {
         self.pilot_voice_test = view;

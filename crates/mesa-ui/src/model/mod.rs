@@ -383,6 +383,9 @@ pub struct AppModel {
     /// The microphone-only voice test in Settings → Phone control, pushed by the
     /// daemon. It holds only a stage, plain lines, a transcript and a level.
     pub pilot_voice_test: mesa_proto::PilotVoiceTestView,
+    /// Settings → Assistant: the floating mic switch, what Android allows for it
+    /// and whether local speech is ready, pushed by the daemon. Plain status only.
+    pub assistant: mesa_proto::AssistantView,
     /// Live Full Device Self-Test step rows (Diagnostics timeline), in
     /// first-report order; upserted by step name as verdicts land.
     pub device_selftest_steps: Vec<DeviceSelfTestStep>,

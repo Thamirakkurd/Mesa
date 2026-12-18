@@ -9,4 +9,10 @@
         <item name="android:enforceStatusBarContrast">false</item>
         <item name="android:enforceNavigationBarContrast">false</item>
     </style>
+
+    <!-- The assistant's compact command surface: a small floating sheet. -->
+    <style name="Theme.Mesa.Assistant" parent="android:Theme.Material.Light.Dialog.NoActionBar">
+        <item name="android:windowCloseOnTouchOutside">true</item>
+        <item name="android:windowBackground">@color/mesa_bg</item>
+    </style>
 </resources>

@@ -150,10 +150,14 @@ fn allowed_during_speech(command: SessionCommand) -> bool {
     )
 }
 
-/// One Hands-free microphone chunk as the daemon queued it. `generation` is the
-/// [`MicLink`] generation that was current when the chunk arrived.
+/// One Hands-free microphone chunk as the daemon queued it. `capture` is the id
+/// Rust minted for the recorder before it started and the recorder carried back
+/// through JNI, so a late chunk can never take the id of a newer capture.
+/// `generation` is the [`MicLink`] generation current when the chunk arrived,
+/// and only the lost-chunk gap check uses it.
 pub struct MicChunk {
     pub run_id: String,
+    pub capture: u64,
     pub generation: u64,
     pub pcm: Vec<u8>,
 }
@@ -165,6 +169,9 @@ pub struct MicChunk {
 #[derive(Default)]
 pub struct MicLink {
     generation: AtomicU64,
+    /// The capture id Rust minted for the one recorder that may be heard now.
+    /// Zero means no recorder may be heard.
+    capture: AtomicU64,
     overflowed: AtomicBool,
 }
 
@@ -173,15 +180,32 @@ impl MicLink {
         self.generation.load(Ordering::Acquire)
     }
 
+    /// The minted capture id that may be heard now, or zero.
+    pub fn capture(&self) -> u64 {
+        self.capture.load(Ordering::Acquire)
+    }
+
+    /// Close the current capture: queued and late audio from it is stale, and
+    /// nothing is heard until the next [`Self::mint`].
     pub fn advance(&self) {
         self.generation.fetch_add(1, Ordering::AcqRel);
+        self.capture.store(0, Ordering::Release);
+    }
+
+    /// Mint the id of the next capture, before its recorder starts. Every
+    /// earlier capture is closed by it.
+    pub fn mint(&self) -> u64 {
+        let next = self.generation.fetch_add(1, Ordering::AcqRel) + 1;
+        self.capture.store(next, Ordering::Release);
+        next
     }
 
     /// Called when the bounded queue is full and a chunk was lost. Returns true
     /// only for the first loss until the actor clears it, so each gap is
     /// reported once.
     pub fn mark_overflow(&self) -> bool {
-        self.advance();
+        // The gap makes queued chunks stale, but the recorder keeps its capture.
+        self.generation.fetch_add(1, Ordering::AcqRel);
         !self.overflowed.swap(true, Ordering::AcqRel)
     }
 
@@ -680,6 +704,11 @@ impl Session {
         }
         // One microphone: Hands-free never starts while chat voice, the Preview
         // voice or the voice test holds it.
+        if hands_free && self.assistant_holds_mic() {
+            self.pilot_session_note("The assistant is listening. Stop it first.")
+                .await;
+            return;
+        }
         if hands_free && (self.voice.listening || self.voice.recording.is_some()) {
             self.pilot_session_note("Chat voice is listening. Stop it first.")
                 .await;
@@ -762,8 +791,16 @@ impl Session {
         let pill: Arc<Mutex<Option<Rect>>> = Arc::new(Mutex::new(None));
         let (events_tx, mut events_rx) = unbounded_channel();
         let transport = self.shared.transport.clone();
+        // The recorder's capture id is minted in Rust, at the moment the worker asks
+        // for the recorder, and travels with the start request.
+        let mic = Arc::clone(&self.mic);
         let host: LiveHostSink = Arc::new(move |kind: &str, payload: &str| {
-            let _ = transport.host_request(kind, payload);
+            if kind == HOST_SESSION_MIC_START {
+                let capture = mic.mint();
+                let _ = transport.host_request(kind, &format!("{payload}\t{capture}"));
+            } else {
+                let _ = transport.host_request(kind, payload);
+            }
         });
         let run_host = host.clone();
         let mut reporter = SessionReporter {
@@ -1003,6 +1040,11 @@ impl Session {
             self.voice_test_answer(session_verb(verb));
             return;
         }
+        // The assistant's microphone answers go only to its live invocation.
+        if self.assistant_live_is(run_id) {
+            self.assistant_mic_answer(session_verb(verb));
+            return;
+        }
         // The phone's microphone answers name their run and are not presses, so
         // they bypass the press gate. Each goes only to the run it names.
         if matches!(session_verb(verb), "mic_ready" | "mic_started") {
@@ -1182,8 +1224,13 @@ impl Session {
     /// end of speech lets the transcript be taken. Only the chunk's run hears it,
     /// and only while its capture generation is still current.
     pub(super) fn on_pilot_audio(&mut self, chunk: MicChunk) {
-        // Audio queued before a pause, stop, resume or lost chunk is stale.
-        if chunk.generation != self.mic.generation() {
+        // Audio queued before a pause, stop, resume or lost chunk is stale, and so is
+        // audio from any recorder but the one capture Rust minted.
+        if chunk.generation != self.mic.generation() || chunk.capture != self.mic.capture() {
+            return;
+        }
+        if self.assistant_owns(&chunk.run_id) {
+            self.on_assistant_audio(&chunk.pcm);
             return;
         }
         if self.voice_test_owns(&chunk.run_id) {
@@ -1355,6 +1402,10 @@ impl Session {
     /// the gap is never transcribed: the detector is forgotten and input suspends.
     pub(super) fn on_pilot_dropped(&mut self, run_id: &str) {
         self.mic.clear_overflow();
+        if self.assistant_owns(run_id) {
+            self.on_assistant_dropped();
+            return;
+        }
         let Some(run) = self
             .pilot_session
             .run
@@ -1490,7 +1541,9 @@ impl Session {
 
     /// Whether the actor's timer has anything to check. Only a live run does.
     pub(super) fn pilot_tick_armed(&self) -> bool {
-        self.pilot_session.run.is_some() || self.pilot_session.voice_test.is_some()
+        self.pilot_session.run.is_some()
+            || self.pilot_session.voice_test.is_some()
+            || self.assistant_capturing()
     }
 
     /// The timer for the microphone: standing faults (no sound in 2 seconds, or
@@ -1499,6 +1552,9 @@ impl Session {
     pub(super) async fn on_pilot_tick(&mut self) {
         if self.pilot_session.voice_test.is_some() {
             self.voice_test_tick().await;
+        }
+        if self.assistant_capturing() {
+            self.assistant_tick();
         }
         if self.pilot_session.run.is_none() {
             return;
@@ -1657,6 +1713,8 @@ impl Session {
         }
         let refusal = if self.pilot_session.run.is_some() {
             Some("A Pilot session is running. Stop it before you test the voice.")
+        } else if self.assistant_holds_mic() {
+            Some("The assistant is listening. Stop it first.")
         } else if self.voice.listening || self.voice.recording.is_some() {
             Some("Chat voice is listening. Stop it first.")
         } else if self.pilot_live.voice_capture.is_some() {
@@ -1744,10 +1802,12 @@ impl Session {
                 }
                 test.ready_seen = true;
                 test.ready_at = Some(Instant::now());
-                let _ = self
-                    .shared
-                    .transport
-                    .host_request(HOST_SESSION_MIC_START, &test.id);
+                // The capture id is minted here, before the recorder starts.
+                let capture = self.mic.mint();
+                let _ = self.shared.transport.host_request(
+                    HOST_SESSION_MIC_START,
+                    &format!("{}\t{capture}", test.id),
+                );
             }
             "mic_started" => {
                 // Started counts once, and only after Ready for this test.
@@ -2134,7 +2194,7 @@ mod tests {
 
 /// The samples of one microphone chunk, or `None` when the bytes are not whole
 /// 16-bit samples or the chunk is larger than the capture ever sends.
-fn pcm_samples(pcm: &[u8]) -> Option<Vec<i16>> {
+pub(super) fn pcm_samples(pcm: &[u8]) -> Option<Vec<i16>> {
     if pcm.len() > MAX_AUDIO_BYTES || !pcm.len().is_multiple_of(2) {
         return None;
     }
@@ -2148,7 +2208,7 @@ fn pcm_samples(pcm: &[u8]) -> Option<Vec<i16>> {
 /// Most time one Hands-free utterance may take to transcribe. An utterance is
 /// at most 10 seconds long, so a longer wait is a stall. The wait is dropped
 /// and its guest process is killed with it.
-const UTTERANCE_TRANSCRIBE_LIMIT: Duration = Duration::from_secs(45);
+pub(super) const UTTERANCE_TRANSCRIBE_LIMIT: Duration = Duration::from_secs(45);
 
 /// Transcribe one utterance: write it to a private WAV that only this job
 /// names, run the shared transcriber and report the text for its run. The host
@@ -2178,7 +2238,7 @@ async fn transcribe_utterance(
 }
 
 /// The transcription of one utterance, without its time bound.
-async fn transcribe_job(
+pub(super) async fn transcribe_job(
     backend: Option<Backend>,
     launcher: Option<ShellLauncher>,
     data_dir: &Path,
@@ -2353,6 +2413,29 @@ mod microphone_tests {
         mic.advance();
         assert_ne!(captured, mic.generation());
         assert!(mic.generation() > captured);
+    }
+
+    #[test]
+    fn a_minted_capture_is_the_only_one_heard_and_a_close_ends_it() {
+        let mic = MicLink::default();
+        assert_eq!(mic.capture(), 0, "nothing is heard before a mint");
+        let first = mic.mint();
+        assert_eq!(mic.capture(), first);
+        let second = mic.mint();
+        assert_ne!(first, second);
+        assert_eq!(mic.capture(), second, "a newer capture replaces the older");
+        mic.advance();
+        assert_eq!(mic.capture(), 0, "a close hears nothing until the next mint");
+    }
+
+    #[test]
+    fn a_lost_chunk_keeps_the_capture_but_closes_the_gap() {
+        let mic = MicLink::default();
+        let capture = mic.mint();
+        let before = mic.generation();
+        assert!(mic.mark_overflow());
+        assert_eq!(mic.capture(), capture, "the recorder is still the same capture");
+        assert_ne!(before, mic.generation(), "chunks around the gap are stale");
     }
 
     #[test]
@@ -2574,10 +2657,11 @@ mod voice_actor_tests {
         );
 
         session.pilot_session_press("voicetest-one", "session_mic_ready", "");
-        assert_eq!(
-            requests_of(&transport, HOST_SESSION_MIC_START),
-            ["voicetest-one"]
-        );
+        let starts = requests_of(&transport, HOST_SESSION_MIC_START);
+        assert_eq!(starts.len(), 1);
+        let (run, capture) = starts[0].split_once('\t').expect("run and capture id");
+        assert_eq!(run, "voicetest-one");
+        assert!(capture.parse::<u64>().is_ok_and(|id| id > 0));
         session.pilot_session_press("voicetest-one", "session_mic_started", "");
         let test = session.pilot_session.voice_test.as_ref().expect("the test");
         assert!(

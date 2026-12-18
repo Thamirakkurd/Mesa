@@ -44,6 +44,7 @@ pub fn SettingsPageBody(
                     QuotaHistoryPanel { app }
                 },
                 SettingsPage::PhoneControl => rsx! { ShizukuPanel { app } },
+                SettingsPage::Assistant => rsx! { AssistantPanel { app } },
                 SettingsPage::Voice => rsx! { VoicePanel { app } },
                 SettingsPage::Usage => rsx! { UsagePanel { app } },
                 SettingsPage::Integrations => rsx! { IntegrationsPage { app, overlay } },
@@ -629,6 +630,120 @@ fn PilotLivePanel(app: Signal<AppModel>) -> Element {
                 p { class: "{tone_class}", role: "status", "{message}" }
             }
             PilotLiveDemo {}
+        }
+    }
+}
+
+/// Assistant: open an installed app by typing or by voice, from any app. This
+/// section never depends on Shizuku, a provider, the network or Pilot readiness.
+/// Typing works with the microphone denied or speech missing.
+#[component]
+fn AssistantPanel(app: Signal<AppModel>) -> Element {
+    use_effect(|| bridge::send_body(ClientBody::AssistantRefresh));
+    let view = app.read().assistant.clone();
+    let floating = view.floating_mic;
+    let overlay_ok = view.overlay == mesa_proto::ASSISTANT_ALLOWED;
+    let mic_ok = view.mic == mesa_proto::ASSISTANT_ALLOWED;
+    let overlay = if overlay_ok {
+        "Display over other apps: allowed"
+    } else {
+        "Display over other apps: not allowed yet"
+    };
+    let mic = if mic_ok {
+        "Microphone: allowed"
+    } else {
+        "Microphone: Android asks when you tap the mic"
+    };
+    let speech = if view.speech_ready {
+        "Speech: ready on this phone"
+    } else {
+        "Speech: not set up (typing still works)"
+    };
+    let role = match view.role.as_str() {
+        mesa_proto::ROLE_HELD => "Android assistant: Mesa",
+        mesa_proto::ROLE_UNAVAILABLE => "Android assistant: not available on this Android",
+        _ => "Android assistant: not Mesa",
+    };
+    rsx! {
+        div { class: "menu-group",
+            div { class: "menu-group-title", "Assistant" }
+            p { class: "menu-note", "{view.message}" }
+            div { class: "row",
+                button {
+                    class: "btn primary",
+                    r#type: "button",
+                    onclick: move |_| bridge::send_body(ClientBody::AssistantTry),
+                    "Try assistant"
+                }
+            }
+            Group {
+                SwitchRow {
+                    label: "Floating mic".to_owned(),
+                    sub: "A small mic over other apps. Tap it, then say or type Open and an app name."
+                        .to_owned(),
+                    on: floating,
+                    on_toggle: move |_| {
+                        bridge::send_body(ClientBody::AssistantSetFloatingMic {
+                            enabled: !floating,
+                        });
+                    },
+                }
+            }
+            p { class: "menu-note", "{overlay}" }
+            p { class: "menu-note", "{mic}" }
+            p { class: "menu-note", "{speech}" }
+            p { class: "menu-note", "{role}" }
+            if !view.fix.is_empty() {
+                p { class: "menu-note", role: "status", "{view.fix}" }
+            }
+            div { class: "row",
+                if !overlay_ok {
+                    button {
+                        class: "btn ghost",
+                        r#type: "button",
+                        onclick: move |_| {
+                            bridge::send_body(ClientBody::AssistantFix {
+                                what: mesa_proto::FIX_OVERLAY.to_owned(),
+                            });
+                        },
+                        "Allow display over apps"
+                    }
+                }
+                if !mic_ok {
+                    button {
+                        class: "btn ghost",
+                        r#type: "button",
+                        onclick: move |_| {
+                            bridge::send_body(ClientBody::AssistantFix {
+                                what: mesa_proto::FIX_MIC.to_owned(),
+                            });
+                        },
+                        "Microphone settings"
+                    }
+                }
+                button {
+                    class: "btn ghost",
+                    r#type: "button",
+                    onclick: move |_| {
+                        bridge::send_body(ClientBody::AssistantFix {
+                            what: mesa_proto::FIX_ROLE.to_owned(),
+                        });
+                    },
+                    "Choose Android assistant"
+                }
+                button {
+                    class: "btn ghost",
+                    r#type: "button",
+                    onclick: move |_| bridge::send_body(ClientBody::AssistantRefresh),
+                    "Recheck"
+                }
+            }
+            p { class: "menu-note", "{view.wake_note}" }
+            p {
+                class: "menu-note",
+                "Opening an app gives Mesa no screen access and no permission to tap. \
+                 Nothing is shared and no AI provider is used for this."
+            }
         }
     }
 }

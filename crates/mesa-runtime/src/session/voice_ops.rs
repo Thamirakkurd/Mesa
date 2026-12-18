@@ -110,6 +110,11 @@ impl Session {
                 .await;
             return;
         }
+        if self.assistant_holds_mic() {
+            self.emit_voice(false, "", "The assistant is listening. Stop it first.")
+                .await;
+            return;
+        }
         // The same rule for Hands-free, which holds the microphone for its whole run.
         if self.pilot_hands_free_listening() {
             self.emit_voice(false, "", "Hands-free is listening. Stop it first.")

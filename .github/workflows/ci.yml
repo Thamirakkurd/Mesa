@@ -8,6 +8,7 @@ name: Mesa CI
 #   ndk-checks      cargo-ndk check + clippy for mesa-runtime
 #   web-bundle      Dioxus WASM bundle -> web assets -> browser smoke -> rootfs  (artifact)
 #   native-payload  daemon + validated PRoot libs, arm64-v8a      (artifact)
+#   android-tests   Robolectric tests of the assistant surface and its manifest
 #   package         one signed production ARM64 APK, checks, optional release
 #
 # Only small, named, manifest-stamped artifacts move between jobs. If the
@@ -61,6 +62,9 @@ jobs:
             fi
           done
           exit "$status"
+
+      - name: JNI signatures (Kotlin external funs against the Rust exports)
+        run: python3 -I scripts/check-jni-signatures.py
 
       - name: JavaScript syntax and clipboard bridge tests
         shell: bash
@@ -335,6 +339,57 @@ jobs:
           bash scripts/ci-timing.sh mark "upload"
           bash scripts/ci-timing.sh summary "Native ARM64 payload"
 
+  android-tests:
+    name: Android assistant tests
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Start timing
+        run: bash scripts/ci-timing.sh start
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Android SDK and NDK
+        uses: ./.github/actions/android-sdk
+        with:
+          ndk-version: ${{ env.NDK_VERSION }}
+
+      - name: Set up Gradle 8.14.3
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.14.3"
+
+      - name: Robolectric tests (production surface, fixture launcher, fake JNI)
+        working-directory: android
+        run: gradle --no-daemon :app:testProdDebugUnitTest
+
+      - name: Report test counts
+        if: always()
+        run: |
+          python3 -I - <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
+          import glob
+          import xml.etree.ElementTree as ET
+          total = failed = skipped = 0
+          for path in glob.glob("android/app/build/test-results/**/*.xml", recursive=True):
+              suite = ET.parse(path).getroot()
+              total += int(suite.get("tests", 0))
+              failed += int(suite.get("failures", 0)) + int(suite.get("errors", 0))
+              skipped += int(suite.get("skipped", 0))
+          print(f"Android unit tests: {total} ran, {failed} failed, {skipped} skipped")
+          PY
+
+      - name: Timing summary
+        if: always()
+        run: |
+          bash scripts/ci-timing.sh mark "gradle unit tests"
+          bash scripts/ci-timing.sh summary "Android assistant tests"
+
   package:
     name: Package APK
     # Runs only when every lane above succeeded (default `needs` semantics),
@@ -344,6 +399,7 @@ jobs:
       - clippy
       - tests
       - ndk-checks
+      - android-tests
       - web-bundle
       - native-payload
     runs-on: ubuntu-24.04
@@ -565,6 +621,9 @@ jobs:
 
       - name: Verify APK contents (arm64 only, PRoot libs, rootfs asset)
         run: bash scripts/check-apk-contents.sh dist/mesa-arm64.apk
+
+      - name: Inspect the packaged manifest (assistant limits)
+        run: python3 -I scripts/check-apk-manifest.py dist/mesa-arm64.apk "$ANDROID_HOME/build-tools/36.0.0/aapt2"
 
       - name: Verify 16 KB ELF and APK alignment
         run: |

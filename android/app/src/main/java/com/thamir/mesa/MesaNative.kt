@@ -95,8 +95,21 @@ object MesaNative {
     @JvmStatic
     external fun nativeSpeechEvent(kind: String, text: String)
 
-    /// One Hands-free microphone chunk (16 kHz mono PCM16, little-endian) for `runId`.
-    external fun nativePilotAudio(runId: String, pcm: ByteArray)
+    /**
+     * One microphone chunk (16 kHz mono PCM16, little-endian) for `runId`. `capture`
+     * is the id Rust minted before the recorder started; Rust drops any chunk whose
+     * id is not the one capture it is listening to.
+     */
+    @JvmStatic
+    external fun nativePilotAudio(runId: String, capture: Long, pcm: ByteArray)
+
+    /**
+     * One assistant surface event (`open`, `submit`, `mic_tap`, `inventory`,
+     * `launch_result`, `stop`, `closed`, ...) keyed to the invocation it belongs to.
+     * Plain text only; Rust decides everything.
+     */
+    @JvmStatic
+    external fun nativeAssistantEvent(kind: String, invocation: String, payload: String)
 
     /**
      * Relay one Full Device Self-Test host-probe verdict (`keystore` /

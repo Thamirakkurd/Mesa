@@ -22,6 +22,7 @@
 //!
 //! The JavaScript client in `mesa-ui` mirrors these offsets exactly.
 
+mod assistant;
 mod codec;
 mod conversation;
 mod copy;
@@ -35,6 +36,7 @@ mod review;
 mod speech_setup;
 mod strict_json;
 
+pub use assistant::*;
 pub use codec::*;
 pub use conversation::*;
 pub use copy::*;

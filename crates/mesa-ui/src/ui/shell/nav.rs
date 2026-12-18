@@ -50,6 +50,7 @@ pub enum SettingsPage {
     Providers,
     Agent,
     PhoneControl,
+    Assistant,
     Voice,
     Usage,
     Integrations,
@@ -58,10 +59,11 @@ pub enum SettingsPage {
 
 impl SettingsPage {
     /// Every page, in list order.
-    pub const ALL: [SettingsPage; 8] = [
+    pub const ALL: [SettingsPage; 9] = [
         SettingsPage::Providers,
         SettingsPage::Agent,
         SettingsPage::Appearance,
+        SettingsPage::Assistant,
         SettingsPage::PhoneControl,
         SettingsPage::Voice,
         SettingsPage::Usage,
@@ -75,6 +77,7 @@ impl SettingsPage {
             SettingsPage::Providers => "Providers & Models",
             SettingsPage::Agent => "Agent",
             SettingsPage::PhoneControl => "Phone control",
+            SettingsPage::Assistant => "Assistant",
             SettingsPage::Voice => "Voice",
             SettingsPage::Usage => "Usage",
             SettingsPage::Integrations => "Integrations",
@@ -89,6 +92,7 @@ impl SettingsPage {
             SettingsPage::Providers => "API keys, local models and CLI harnesses",
             SettingsPage::Agent => "Tool loop, auto-commit and quota saver",
             SettingsPage::PhoneControl => "Shizuku and mesa-pilot",
+            SettingsPage::Assistant => "Open apps by voice or typing, floating mic",
             SettingsPage::Voice => "Dictation engine",
             SettingsPage::Usage => "Tokens and cost",
             SettingsPage::Integrations => "MCP servers, skills, developer tools, backup",

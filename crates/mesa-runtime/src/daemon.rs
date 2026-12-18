@@ -246,23 +246,29 @@ impl MesaDaemon {
     /// capture generation. The actor checks the run, the generation and the
     /// size; nothing here reads the audio. A full queue drops the chunk and
     /// tells the actor once, so speech cut by the gap is never transcribed.
-    pub fn pilot_audio(&self, run_id: String, pcm: Vec<u8>) {
-        let chunk = MicChunk {
-            run_id,
-            generation: self.mic.generation(),
-            pcm,
-        };
-        match self.audio_tx.try_send(chunk) {
-            Ok(()) => {}
-            Err(mpsc::error::TrySendError::Full(lost)) => {
-                if self.mic.mark_overflow() {
-                    let _ = self.cmd_tx.send(SessionCmd::PilotAudioDropped {
-                        run_id: lost.run_id,
-                    });
-                }
-            }
-            Err(mpsc::error::TrySendError::Closed(_)) => {}
-        }
+    pub fn pilot_audio(&self, run_id: String, capture: u64, pcm: Vec<u8>) {
+        enqueue_mic_chunk(
+            &self.audio_tx,
+            &self.mic,
+            &self.cmd_tx,
+            MicChunk {
+                run_id,
+                capture,
+                generation: self.mic.generation(),
+                pcm,
+            },
+        );
+    }
+
+    /// Forward one assistant surface event (`submit`, `mic_tap`, `inventory`,
+    /// `launch_result`, `stop`, ...) to the actor. The payload is bounded by the
+    /// actor, which also drops any event for a surface that is not live.
+    pub fn assistant_event(&self, kind: &str, invocation: &str, payload: &str) {
+        let _ = self.cmd_tx.send(SessionCmd::Assistant {
+            kind: kind.to_owned(),
+            invocation: invocation.to_owned(),
+            payload: payload.to_owned(),
+        });
     }
 
     /// Forward one `SpeechRecognizer` callback (`partial` | `final` |
@@ -426,5 +432,27 @@ mod tests {
         assert!(matches!(cmd_rx.try_recv(), Ok(SessionCmd::HealthNow)));
         assert!(matches!(cmd_rx.try_recv(), Ok(SessionCmd::PublishApp)));
         assert!(cmd_rx.try_recv().is_err());
+    }
+}
+
+/// Queue one microphone chunk the way the daemon does: bounded, never blocking.
+/// A full queue drops the chunk and tells the actor once, so speech cut by the
+/// gap is never transcribed. Both the daemon and the actor-loop tests enter here.
+pub(crate) fn enqueue_mic_chunk(
+    audio_tx: &mpsc::Sender<MicChunk>,
+    mic: &MicLink,
+    cmd_tx: &mpsc::UnboundedSender<SessionCmd>,
+    chunk: MicChunk,
+) {
+    match audio_tx.try_send(chunk) {
+        Ok(()) => {}
+        Err(mpsc::error::TrySendError::Full(lost)) => {
+            if mic.mark_overflow() {
+                let _ = cmd_tx.send(SessionCmd::PilotAudioDropped {
+                    run_id: lost.run_id,
+                });
+            }
+        }
+        Err(mpsc::error::TrySendError::Closed(_)) => {}
     }
 }

@@ -185,6 +185,8 @@ impl Session {
         self.send_snapshot().await;
         self.send_app_snapshot().await;
         self.emit_pilot_live().await;
+        self.emit_assistant().await;
+        self.run_cold_probes().await;
         let tail = self.pty.reattach();
         if !tail.is_empty() {
             self.emit(DaemonBody::PtyChunk(PtyChunk {

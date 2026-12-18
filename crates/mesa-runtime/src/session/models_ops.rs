@@ -293,6 +293,14 @@ impl Session {
                 self.on_pilot_utterance(run_id, id, generation, result)
                     .await;
             }
+            AuxEvent::AssistantDeadline { invocation, token } => {
+                self.on_assistant_deadline(&invocation, token);
+            }
+            AuxEvent::AssistantHeard {
+                invocation,
+                capture,
+                result,
+            } => self.on_assistant_heard(&invocation, capture, result),
             AuxEvent::VoiceTestUtterance { id, capped, result } => {
                 self.on_voice_test_utterance(id, capped, result).await;
             }

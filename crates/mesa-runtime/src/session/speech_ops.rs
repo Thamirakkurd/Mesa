@@ -51,6 +51,24 @@ impl SpeechState {
         &self.view
     }
 
+    /// Whether the first probe has not answered yet. The assistant waits for it,
+    /// with a deadline, instead of failing a command spoken right at cold start.
+    pub(super) fn pending(&self) -> bool {
+        self.outcome.is_none()
+    }
+
+    /// Mark speech ready with a stand-in engine. Test builds only.
+    #[cfg(test)]
+    pub(super) fn set_ready_for_test(&mut self, backend: Backend) {
+        self.view.stage = mesa_proto::STAGE_READY.to_owned();
+        self.outcome = Some(Outcome {
+            plan: speech::Plan::Usable(EngineKind::Native),
+            backend: Some(backend),
+            model_path: None,
+            smoke: Some(Ok(())),
+        });
+    }
+
     /// The engine that transcribes, only once the smoke test has passed.
     pub(super) fn backend(&self) -> Option<Backend> {
         if !self.ready() {
@@ -116,6 +134,9 @@ impl Session {
             return;
         }
         self.voice.speech.outcome = Some(outcome);
+        // A command that waited for speech readiness goes on, or ends, now. The
+        // answer may still be a download in progress, so this runs first.
+        self.assistant_speech_changed();
         if self.voice.speech.job.is_some() {
             return;
         }
@@ -236,6 +257,7 @@ impl Session {
         self.emit(DaemonBody::SpeechSetup(self.voice.speech.view.clone()))
             .await;
         self.emit_pilot_session().await;
+        self.emit_assistant().await;
         if ready != self.voice.speech.published_ready {
             self.voice.speech.published_ready = ready;
             self.emit_setting_patch("voice_whisper_available", ready.to_string())

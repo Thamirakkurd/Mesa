@@ -1598,6 +1598,13 @@ fn speech_setup_variants_round_trip() {
     roundtrip_client(ClientBody::PilotVoiceTestStart);
     roundtrip_client(ClientBody::PilotVoiceTestStop);
     roundtrip_client(ClientBody::SetPilotSpeakResults { enabled: true });
+    roundtrip_client(ClientBody::AssistantRefresh);
+    roundtrip_client(ClientBody::AssistantTry);
+    roundtrip_client(ClientBody::AssistantSetFloatingMic { enabled: true });
+    roundtrip_client(ClientBody::AssistantFix {
+        what: "overlay".to_owned(),
+    });
+    roundtrip_daemon(DaemonBody::Assistant(AssistantView::default()));
     roundtrip_daemon(DaemonBody::PilotVoiceTest(mesa_proto::PilotVoiceTestView {
         run_id: "voicetest-1".to_owned(),
         stage: mesa_proto::VOICE_LISTENING.to_owned(),
