@@ -86,8 +86,8 @@ use crate::ui_draft::runner::PreviewJob;
 use crate::update::ReleaseInfo;
 use crate::writer::WriterCmd;
 
-use self::shell_ops::{next_shell_output, HealthState};
 pub use self::pilot_session_ops::{MicChunk, MicLink};
+use self::shell_ops::{next_shell_output, HealthState};
 
 /// Control messages handled ahead of inbound traffic and ticks.
 #[derive(Debug)]

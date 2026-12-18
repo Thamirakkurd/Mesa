@@ -457,7 +457,7 @@ impl Harness {
     async fn view(&mut self, phase: PilotSessionPhase) -> PilotSessionView {
         loop {
             match self.events.recv().await {
-                Some(SessionEvent::View(view)) if view.phase == phase => return view,
+                Some(SessionEvent::View(view)) if view.phase == phase => return *view,
                 Some(SessionEvent::View(_)) => {}
                 Some(SessionEvent::Ended(end)) => panic!("ended before {phase:?}: {end:?}"),
                 None => panic!("the worker closed before {phase:?}"),

@@ -270,9 +270,9 @@ pub fn install_script(id: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        install_script, parse_probe_output, parse_whisper_detection, probe_all_script, tool_specs,
-        whisper_detect_script, whisper_transcribe_script, DevToolSpec, SENTINEL,
-        guest_wav_path, WHISPER_MODEL_PATH,
+        guest_wav_path, install_script, parse_probe_output, parse_whisper_detection,
+        probe_all_script, tool_specs, whisper_detect_script, whisper_transcribe_script,
+        DevToolSpec, SENTINEL, WHISPER_MODEL_PATH,
     };
 
     #[test]
@@ -412,10 +412,8 @@ mod tests {
 
     #[test]
     fn whisper_transcribe_script_quotes_model_and_wav() {
-        let script = whisper_transcribe_script(
-            WHISPER_MODEL_PATH,
-            &guest_wav_path("mesa-voice.wav"),
-        );
+        let script =
+            whisper_transcribe_script(WHISPER_MODEL_PATH, &guest_wav_path("mesa-voice.wav"));
         assert_eq!(
             script,
             "whisper-cli -m '/root/.local/share/whisper/ggml-base.bin' \

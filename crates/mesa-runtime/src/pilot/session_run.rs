@@ -195,7 +195,8 @@ pub enum SessionEnd {
 /// What the worker reports to the actor.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SessionEvent {
-    View(PilotSessionView),
+    /// Boxed: a view is much larger than the end report.
+    View(Box<PilotSessionView>),
     Ended(SessionEnd),
 }
 
@@ -1589,7 +1590,9 @@ impl SessionWorker {
     }
 
     fn publish(&self) {
-        let _ = self.events.send(SessionEvent::View(self.view.clone()));
+        let _ = self
+            .events
+            .send(SessionEvent::View(Box::new(self.view.clone())));
     }
 }
 

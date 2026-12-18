@@ -300,8 +300,7 @@ impl LocalLlmService {
             let state = self.lock_state();
             if state.holds > 0 && state.held_model != request.model_file {
                 return Err(
-                    "A live session holds a different local model. Nothing was changed."
-                        .to_owned(),
+                    "A live session holds a different local model. Nothing was changed.".to_owned(),
                 );
             }
         }

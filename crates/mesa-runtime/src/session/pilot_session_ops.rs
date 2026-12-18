@@ -595,7 +595,7 @@ impl Session {
         tokio::spawn(async move {
             while let Some(event) = events_rx.recv().await {
                 match event {
-                    SessionEvent::View(view) => reporter.view(view),
+                    SessionEvent::View(view) => reporter.view(*view),
                     SessionEvent::Ended(end) => {
                         reporter.finish(end);
                         break;
@@ -1435,10 +1435,12 @@ mod microphone_tests {
         let first = unique_wav_name();
         let second = unique_wav_name();
         assert_ne!(first, second);
-        assert!(first.starts_with("pilot-") && first.ends_with(".wav"), "{first}");
+        assert!(
+            first.starts_with("pilot-") && first.ends_with(".wav"),
+            "{first}"
+        );
         assert!(!first.contains('/') && !first.contains(".."), "{first}");
-        let dir = std::env::temp_dir()
-            .join(format!("mesa-wav-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("mesa-wav-{}", std::process::id()));
         let path = write_private_wav(&dir, &[0_i16; 16]).expect("write");
         assert!(path.starts_with(&dir));
         // A second write never reuses or clobbers the first file.

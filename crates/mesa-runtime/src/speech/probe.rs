@@ -252,6 +252,23 @@ where
     .await
 }
 
+/// The rootfs of a PRoot launcher. Direct launchers (host tests) have none.
+fn rootfs_of(launcher: &ShellLauncher) -> Option<PathBuf> {
+    match launcher {
+        ShellLauncher::Proot { rootfs, .. } => Some(rootfs.clone()),
+        _ => None,
+    }
+}
+
+/// A regular file with an execute bit set.
+fn is_executable(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    meta.is_file() && meta.permissions().mode() & 0o111 != 0
+}
+
 #[cfg(test)]
 mod tests {
     use super::{repair_action, RepairAction};
@@ -278,21 +295,4 @@ mod tests {
             RepairAction::Download
         );
     }
-}
-
-/// The rootfs of a PRoot launcher. Direct launchers (host tests) have none.
-fn rootfs_of(launcher: &ShellLauncher) -> Option<PathBuf> {
-    match launcher {
-        ShellLauncher::Proot { rootfs, .. } => Some(rootfs.clone()),
-        _ => None,
-    }
-}
-
-/// A regular file with an execute bit set.
-fn is_executable(path: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    let Ok(meta) = std::fs::metadata(path) else {
-        return false;
-    };
-    meta.is_file() && meta.permissions().mode() & 0o111 != 0
 }
