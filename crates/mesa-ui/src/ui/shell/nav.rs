@@ -49,7 +49,9 @@ pub enum SettingsPage {
     Appearance,
     Providers,
     Agent,
-    /// Retired entry; opening it lands on Assistant.
+    /// Retired entry; opening it lands on Assistant. Kept so old links and
+    /// saved routes still resolve.
+    #[allow(dead_code)]
     PhoneControl,
     Assistant,
     Voice,

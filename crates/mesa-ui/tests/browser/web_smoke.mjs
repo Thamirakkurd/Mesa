@@ -282,18 +282,22 @@ async function main() {
 
     // Pilot Live Try demo: local and offline by construction (no permission,
     // microphone, shell, model or connection). Reached through Menu > Settings
-    // > Phone control, then one press of "Find in demo" must outline the
-    // synthetic Search button.
+    // > Assistant, then one press of "Find in demo" must outline the synthetic
+    // Search button.
     await run('pilot-live-demo', async () => {
       // Tab bar item (Press: role=button, aria-label=Menu), then the header
-      // Settings icon (title=Settings), then the Phone control row (aria-label).
+      // Settings icon (title=Settings), then the Assistant row (aria-label).
       await page
         .locator('nav.tabbar')
         .getByRole('button', { name: 'Menu', exact: true })
         .click({ timeout: STEP_TIMEOUT_MS });
       await page.locator('button[title="Settings"]').click({ timeout: STEP_TIMEOUT_MS });
       await page
-        .getByRole('button', { name: 'Phone control', exact: true })
+        .getByRole('button', { name: 'Assistant', exact: true })
+        .click({ timeout: STEP_TIMEOUT_MS });
+      // The phone tools now live under Assistant's Advanced disclosure.
+      await page
+        .getByText('Advanced · Shizuku and phone tools')
         .click({ timeout: STEP_TIMEOUT_MS });
       await page.getByRole('button', { name: 'Find in demo' }).click({ timeout: STEP_TIMEOUT_MS });
       await waitFor('pilot-live-demo', STEP_TIMEOUT_MS, () =>
@@ -305,7 +309,7 @@ async function main() {
     });
     log('ok   Pilot Live Try demo outlined the synthetic control offline');
 
-    // Live session panel (Settings > Phone control, below the Try demo). Nothing
+    // Live session panel (Settings > Assistant > Advanced, below the Try demo). Nothing
     // is read, sent or tapped here: with an empty task Start stays disabled, and
     // no request can leave the smoke server.
     await run('pilot-session-panel', async () => {

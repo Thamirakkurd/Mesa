@@ -48,11 +48,11 @@ const HOST_LIVE_OUTLINE: &str = "assistant_outline";
 const HOST_LIVE_OUTLINE_CLEAR: &str = "assistant_outline_clear";
 
 const NO_SHIZUKU: &str = "Reading and tapping other apps needs Shizuku, and it is not connected. \
-                          Connect it in Settings, Phone control. I can still answer questions and \
-                          open apps.";
+                          Connect it in Settings, Assistant, under Advanced. I can still answer \
+                          questions and open apps.";
 const NO_SHELL: &str =
     "The Shizuku shell did not start, so I cannot read or tap. Check Shizuku in \
-                        Settings, Phone control.";
+                        Settings, Assistant, under Advanced.";
 const LOCK_COMMAND: &str = "dumpsys window | grep -E \
                             \"mShowingLockscreen|mDreamingLockscreen|isKeyguardShowing\"";
 

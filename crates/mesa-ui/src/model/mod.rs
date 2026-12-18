@@ -374,17 +374,18 @@ pub struct AppModel {
     pub pilot_selftest: Option<PilotSelfTestReport>,
     /// Whether a background pilot self-test is currently running.
     pub pilot_selftest_running: bool,
-    /// Settings → Phone control → Pilot Live preview state, pushed by the
-    /// daemon. Separate from every chat draft.
+    /// Settings → Assistant → Advanced → Pilot Live preview state, pushed by
+    /// the daemon. Separate from every chat draft.
     pub pilot_live: mesa_proto::PilotLiveView,
-    /// Settings → Phone control → Live session state, pushed by the daemon.
-    /// Its task text is a panel draft, never a chat draft.
+    /// Settings → Assistant → Advanced → Live session state, pushed by the
+    /// daemon. Its task text is a panel draft, never a chat draft.
     pub pilot_session: mesa_proto::PilotSessionView,
     /// Speech setup for Hands-free and voice input, pushed by the daemon. It
     /// holds plain status only; the stage ids decide what Settings offers.
     pub speech_setup: mesa_proto::SpeechSetupView,
-    /// The microphone-only voice test in Settings → Phone control, pushed by the
-    /// daemon. It holds only a stage, plain lines, a transcript and a level.
+    /// The microphone-only voice test in Settings → Assistant → Advanced,
+    /// pushed by the daemon. It holds only a stage, plain lines, a transcript
+    /// and a level.
     pub pilot_voice_test: mesa_proto::PilotVoiceTestView,
     /// Settings → Assistant: the floating mic switch, what Android allows for it
     /// and whether local speech is ready, pushed by the daemon. Plain status only.
