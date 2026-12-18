@@ -21,6 +21,14 @@ fn text(env: &mut JNIEnv<'_>, value: &JString<'_>) -> Result<String, jni::errors
     Ok(env.get_string(value)?.into())
 }
 
+/// Clear a pending Java exception so it never leaks into the next JNI call.
+fn clear_exc(env: &mut JNIEnv<'_>) {
+    if env.exception_check().unwrap_or(false) {
+        let _ = env.exception_describe();
+        let _ = env.exception_clear();
+    }
+}
+
 /// Ask Rust whether the bundled Alpine tree must be staged from the APK asset.
 #[no_mangle]
 pub extern "system" fn Java_com_thamir_mesa_MesaNative_nativeBundledRootfsNeeded(
@@ -29,7 +37,13 @@ pub extern "system" fn Java_com_thamir_mesa_MesaNative_nativeBundledRootfsNeeded
     files_dir: JString<'_>,
 ) -> jboolean {
     let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
-        let files_dir = text(&mut env, &files_dir)?;
+        let files_dir = match text(&mut env, &files_dir) {
+            Ok(value) => value,
+            Err(err) => {
+                clear_exc(&mut env);
+                return Err(err);
+            }
+        };
         Ok::<bool, jni::errors::Error>(bootstrap::bundled_rootfs_needed(Path::new(&files_dir)))
     }));
     match result {
@@ -85,28 +99,51 @@ pub extern "system" fn Java_com_thamir_mesa_MesaNative_nativeBootstrapShell(
     cache_dir: JString<'_>,
 ) -> jstring {
     let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
-        let native_lib_dir = PathBuf::from(text(&mut env, &native_lib_dir)?);
-        let files_dir = PathBuf::from(text(&mut env, &files_dir)?);
-        let cache_dir = PathBuf::from(text(&mut env, &cache_dir)?);
+        let native_lib_dir = match text(&mut env, &native_lib_dir) {
+            Ok(value) => PathBuf::from(value),
+            Err(err) => {
+                clear_exc(&mut env);
+                return Err(err);
+            }
+        };
+        let files_dir = match text(&mut env, &files_dir) {
+            Ok(value) => PathBuf::from(value),
+            Err(err) => {
+                clear_exc(&mut env);
+                return Err(err);
+            }
+        };
+        let cache_dir = match text(&mut env, &cache_dir) {
+            Ok(value) => PathBuf::from(value),
+            Err(err) => {
+                clear_exc(&mut env);
+                return Err(err);
+            }
+        };
         let dirs = HostDirs {
             native_lib_dir,
             files_dir,
             cache_dir,
         };
-        Ok::<String, jni::errors::Error>(bootstrap_shell(&dirs))
+        let message = bootstrap_shell(&dirs);
+        // Built inside the closure so a panic cannot cross `extern "system"`.
+        match env.new_string(message) {
+            Ok(value) => Ok::<jstring, jni::errors::Error>(value.into_raw()),
+            Err(err) => {
+                clear_exc(&mut env);
+                Err(err)
+            }
+        }
     }));
-    let message = match result {
-        Ok(Ok(message)) => message,
+    match result {
+        Ok(Ok(ptr)) => ptr,
         Ok(Err(err)) => {
             log::error!("nativeBootstrapShell failed: {err}");
-            return std::ptr::null_mut();
+            std::ptr::null_mut()
         }
         Err(_) => {
             log::error!("nativeBootstrapShell panicked");
-            return std::ptr::null_mut();
+            std::ptr::null_mut()
         }
-    };
-    env.new_string(message)
-        .map(|value| value.into_raw())
-        .unwrap_or(std::ptr::null_mut())
+    }
 }

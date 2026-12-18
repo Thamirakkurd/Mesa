@@ -23,6 +23,12 @@ fn host(err: impl Display) -> TransportError {
     TransportError::Host(err.to_string())
 }
 
+impl From<jni::errors::Error> for TransportError {
+    fn from(err: jni::errors::Error) -> Self {
+        host(err)
+    }
+}
+
 /// Cached JavaVM, service reference and callback method IDs.
 struct JniTransport {
     vm: JavaVM,
@@ -70,76 +76,102 @@ impl JniTransport {
 impl Transport for JniTransport {
     fn send(&self, frame: &[u8]) -> Result<(), TransportError> {
         let mut env = self.vm.attach_current_thread_as_daemon().map_err(host)?;
-        let arr = env.byte_array_from_slice(frame).map_err(host)?;
-        let args = [JValue::Object(&arr).as_jni()];
-        let result = self.call_void(
-            &mut env,
-            self.on_frame,
-            &args,
-            "onDaemonFrame raised an exception",
-        );
-        // A permanently attached thread never pops its local frame.
-        let _ = env.delete_local_ref(arr);
-        result
+        env.with_local_frame(8, |env| -> Result<(), TransportError> {
+            let arr = match env.byte_array_from_slice(frame) {
+                Ok(arr) => arr,
+                Err(err) => {
+                    take_exception(env);
+                    return Err(host(err));
+                }
+            };
+            let args = [JValue::Object(&arr).as_jni()];
+            self.call_void(
+                env,
+                self.on_frame,
+                &args,
+                "onDaemonFrame raised an exception",
+            )
+        })
     }
 
     fn request_renderer_crash(&self) -> Result<(), TransportError> {
         let mut env = self.vm.attach_current_thread_as_daemon().map_err(host)?;
-        self.call_void(
-            &mut env,
-            self.on_crash,
-            &[],
-            "onRendererCrashRequested raised",
-        )
+        env.with_local_frame(8, |env| -> Result<(), TransportError> {
+            self.call_void(env, self.on_crash, &[], "onRendererCrashRequested raised")
+        })
     }
 
     fn host_event(&self, kind: u32, value: u32) -> Result<(), TransportError> {
         let mut env = self.vm.attach_current_thread_as_daemon().map_err(host)?;
-        let args = [
-            JValue::Int(kind as i32).as_jni(),
-            JValue::Int(value as i32).as_jni(),
-        ];
-        self.call_void(
-            &mut env,
-            self.on_host_event,
-            &args,
-            "onHostEvent raised an exception",
-        )
+        env.with_local_frame(8, |env| -> Result<(), TransportError> {
+            let args = [
+                JValue::Int(kind as i32).as_jni(),
+                JValue::Int(value as i32).as_jni(),
+            ];
+            self.call_void(
+                env,
+                self.on_host_event,
+                &args,
+                "onHostEvent raised an exception",
+            )
+        })
     }
 
     fn host_request(&self, kind: &str, payload: &str) -> Result<(), TransportError> {
         let mut env = self.vm.attach_current_thread_as_daemon().map_err(host)?;
-        let kind_ref = env.new_string(kind).map_err(host)?;
-        let payload_ref = env.new_string(payload).map_err(host)?;
-        let args = [
-            JValue::Object(&kind_ref).as_jni(),
-            JValue::Object(&payload_ref).as_jni(),
-        ];
-        let result = self.call_void(
-            &mut env,
-            self.on_host_request,
-            &args,
-            "onHostRequest raised an exception",
-        );
-        let _ = env.delete_local_ref(kind_ref);
-        let _ = env.delete_local_ref(payload_ref);
-        result
+        env.with_local_frame(8, |env| -> Result<(), TransportError> {
+            let kind_ref = match env.new_string(kind) {
+                Ok(r) => r,
+                Err(err) => {
+                    take_exception(env);
+                    return Err(host(err));
+                }
+            };
+            let payload_ref = match env.new_string(payload) {
+                Ok(r) => r,
+                Err(err) => {
+                    take_exception(env);
+                    return Err(host(err));
+                }
+            };
+            let args = [
+                JValue::Object(&kind_ref).as_jni(),
+                JValue::Object(&payload_ref).as_jni(),
+            ];
+            self.call_void(
+                env,
+                self.on_host_request,
+                &args,
+                "onHostRequest raised an exception",
+            )
+        })
     }
 
     fn persist_provider_key(&self, provider_id: &str, api_key: &str) -> Result<(), TransportError> {
         let mut env = self.vm.attach_current_thread_as_daemon().map_err(host)?;
-        let id = env.new_string(provider_id).map_err(host)?;
-        let key = env.new_string(api_key).map_err(host)?;
-        let args = [JValue::Object(&id).as_jni(), JValue::Object(&key).as_jni()];
-        let result = self.call_void(
-            &mut env,
-            self.on_persist_key,
-            &args,
-            "onPersistProviderKey raised an exception",
-        );
-        let _ = env.delete_local_ref(id);
-        let _ = env.delete_local_ref(key);
-        result
+        env.with_local_frame(8, |env| -> Result<(), TransportError> {
+            let id = match env.new_string(provider_id) {
+                Ok(r) => r,
+                Err(err) => {
+                    take_exception(env);
+                    return Err(host(err));
+                }
+            };
+            let key = match env.new_string(api_key) {
+                Ok(r) => r,
+                Err(err) => {
+                    take_exception(env);
+                    return Err(host(err));
+                }
+            };
+            let args = [JValue::Object(&id).as_jni(), JValue::Object(&key).as_jni()];
+            self.call_void(
+                env,
+                self.on_persist_key,
+                &args,
+                "onPersistProviderKey raised an exception",
+            )
+        })
     }
 }
 
@@ -217,6 +249,7 @@ pub extern "system" fn Java_com_thamir_mesa_MesaNative_nativeStart(
     match result {
         Ok(Ok(())) => JNI_TRUE,
         Ok(Err(err)) => {
+            take_exception(&mut env);
             log::error!("nativeStart failed: {err}");
             JNI_FALSE
         }
@@ -250,11 +283,18 @@ pub extern "system" fn Java_com_thamir_mesa_MesaNative_nativeAttachClient(
 
 #[no_mangle]
 pub extern "system" fn Java_com_thamir_mesa_MesaNative_nativeOnMessage(
-    env: JNIEnv<'_>,
+    mut env: JNIEnv<'_>,
     _class: JClass<'_>,
     frame: JByteArray<'_>,
 ) -> jboolean {
+    /// Upper bound on a single inbound WebMessagePort frame.
+    const MAX_INBOUND_FRAME_BYTES: i32 = 16 * 1024 * 1024;
     let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
+        let len = env.get_array_length(&frame)?;
+        if len <= 0 || len > MAX_INBOUND_FRAME_BYTES {
+            log::error!("nativeOnMessage rejected frame of {len} bytes");
+            return Ok::<bool, jni::errors::Error>(false);
+        }
         let bytes = env.convert_byte_array(&frame)?;
         Ok::<bool, jni::errors::Error>(
             global::current().is_some_and(|daemon| daemon.on_message(bytes)),
@@ -264,6 +304,7 @@ pub extern "system" fn Java_com_thamir_mesa_MesaNative_nativeOnMessage(
         Ok(Ok(true)) => JNI_TRUE,
         Ok(Ok(false)) => JNI_FALSE,
         Ok(Err(err)) => {
+            take_exception(&mut env);
             log::error!("nativeOnMessage failed: {err}");
             JNI_FALSE
         }

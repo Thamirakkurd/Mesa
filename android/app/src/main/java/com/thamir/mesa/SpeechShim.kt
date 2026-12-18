@@ -20,6 +20,7 @@ import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Thin OS shim for voice-to-prompt. It only hosts Android speech APIs:
@@ -40,24 +41,37 @@ object SpeechShim {
 
     private var recognizer: SpeechRecognizer? = null
 
+    /**
+     * The callback of the live speech session. Cleared on final/error and on
+     * mic release so a torn-down recognizer can never deliver a late event
+     * to a stale (Activity-capturing) callback.
+     */
     @Volatile
-    private var recordThread: Thread? = null
+    private var activeSpeechCallback: ((String, String) -> Unit)? = null
+
+    /** One recording attempt: its thread and its private stop flag. */
+    private class ActiveRecording(val thread: Thread, val stop: AtomicBoolean)
 
     /**
-     * The just-stopped record thread. [beginRecording] joins it (bounded)
-     * on a background thread before reopening the microphone, so the old
+     * The live recording. Replaced atomically by [beginRecording] so a
+     * fast stop/start can never resurrect the old thread's loop.
+     */
+    @Volatile
+    private var activeRecording: ActiveRecording? = null
+
+    /**
+     * The just-stopped recording. [beginRecording] joins it (bounded) on a
+     * background thread before reopening the microphone, so the old
      * thread's `AudioRecord.release()` always finishes first.
      */
     @Volatile
-    private var lastThread: Thread? = null
+    private var lastRecording: ActiveRecording? = null
 
     /**
-     * Stop flag owned by the live recording thread only. A shared flag let
-     * a fast stop/start resurrect the old thread's loop while its
-     * `AudioRecord` was being released and reopened concurrently.
+     * Start generation. A start captures its generation and refuses to
+     * begin when a stop (or newer start) bumped it meanwhile.
      */
-    @Volatile
-    private var currentStop: AtomicBoolean? = null
+    private val recordGen = AtomicLong(0)
 
     /** Serializes background start attempts so two cannot race the mic. */
     private val recordStartLock = Any()
@@ -124,12 +138,14 @@ object SpeechShim {
      */
     fun stopRecording() {
         // Signal only this recording's thread; never join here (main thread).
-        // The thread reference moves to lastThread so the next start can
-        // wait for its release() on a background thread.
-        currentStop?.set(false)
-        currentStop = null
-        recordThread?.let { lastThread = it }
-        recordThread = null
+        // The generation bump invalidates any start still waiting on a join,
+        // and the thread reference moves to lastRecording so the next start
+        // can wait for its release() on a background thread.
+        recordGen.incrementAndGet()
+        val current = activeRecording
+        activeRecording = null
+        current?.stop?.set(false)
+        if (current != null) lastRecording = current
     }
 
     /** Resume a permission-deferred start, or report the denial to Rust. */
@@ -155,12 +171,21 @@ object SpeechShim {
     fun releaseMicrophone() {
         stopRecording()
         pending = null
-        recognizer?.cancel()
+        // Cancel the recognizer and tell Rust the session is gone, so a
+        // wedged recognizer (one that never delivers onResults/onError)
+        // cannot leave the UI stuck in "listening".
+        val cb = activeSpeechCallback
+        activeSpeechCallback = null
+        if (recognizer != null) {
+            recognizer?.cancel()
+            cb?.invoke("cancelled", "")
+        }
     }
 
     /** Tear down the recognizer and any live recording (Activity destroy). */
     fun destroy() {
         stopRecording()
+        activeSpeechCallback = null
         recognizer?.cancel()
         recognizer?.destroy()
         recognizer = null
@@ -181,6 +206,7 @@ object SpeechShim {
         }
         // Always rebind the listener: a reused recognizer would otherwise
         // keep the first start's callback (and its captured Activity).
+        activeSpeechCallback = onEvent
         current.setRecognitionListener(speechListener(onEvent))
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(
@@ -201,6 +227,7 @@ object SpeechShim {
     private fun speechListener(onEvent: (String, String) -> Unit): RecognitionListener =
         object : RecognitionListener {
             override fun onResults(results: Bundle?) {
+                activeSpeechCallback = null
                 onEvent("final", firstResult(results))
             }
 
@@ -209,6 +236,7 @@ object SpeechShim {
             }
 
             override fun onError(error: Int) {
+                activeSpeechCallback = null
                 recognizer?.destroy()
                 recognizer = null
                 onEvent("error", errorLabel(error))
@@ -244,30 +272,37 @@ object SpeechShim {
 
     private fun beginRecording(path: String, onEvent: (String, String) -> Unit) {
         stopRecording()
-        val previous = lastThread
-        // Installed now so a stop landing while the join below is still
-        // running cancels this start instead of resurrecting it afterwards.
-        val startFlag = AtomicBoolean(true)
-        currentStop = startFlag
+        val myGen = recordGen.incrementAndGet()
+        val myStop = AtomicBoolean(true)
         // Joining the stopped thread must not block the main thread, so the
         // wait and the reopen run on a short-lived background thread (which
         // then also owns the new recording thread).
         Thread {
             synchronized(recordStartLock) {
-                previous?.join(RECORD_JOIN_MS)
+                val previous = lastRecording
+                previous?.thread?.join(RECORD_JOIN_MS)
                 // A start that raced ahead of this one may already own the
                 // live recording; stop and join that thread too before
                 // reopening the microphone.
-                val raced = recordThread?.takeIf { it !== previous }
+                val raced = activeRecording?.takeIf { it !== previous }
                 raced?.let {
-                    currentStop?.set(false)
-                    it.join(RECORD_JOIN_MS)
+                    it.stop.set(false)
+                    it.thread.join(RECORD_JOIN_MS)
                 }
-                val busy = previous?.isAlive == true || raced?.isAlive == true
+                // A stop (or newer start) landed while we waited: do not
+                // start, and emit nothing the caller no longer expects.
+                if (recordGen.get() != myGen) return@synchronized
+                val busy = previous?.thread?.isAlive == true || raced?.thread?.isAlive == true
                 if (busy) {
                     onEvent("error", "Microphone still busy")
-                } else if (startFlag.get()) {
-                    startRecordThread(path, onEvent, startFlag)
+                } else if (myStop.get()) {
+                    val thread = recordThread(path, onEvent, myStop) ?: return@synchronized
+                    // A stop may have landed while the AudioRecord was
+                    // opening: honour it now so nobody records unstopped.
+                    if (recordGen.get() != myGen) myStop.set(false)
+                    val rec = ActiveRecording(thread, myStop)
+                    activeRecording = rec
+                    thread.start()
                 }
             }
         }.apply {
@@ -277,12 +312,17 @@ object SpeechShim {
         }
     }
 
-    /** Open the microphone and start the record loop; callers hold the join. */
-    private fun startRecordThread(
+    /**
+     * Open the microphone and build (but do not start) the record loop
+     * thread; returns null when the device cannot record. The caller
+     * registers the thread as [activeRecording] before starting it, so a
+     * concurrent stop always sees it.
+     */
+    private fun recordThread(
         path: String,
         onEvent: (String, String) -> Unit,
         stopFlag: AtomicBoolean,
-    ) {
+    ): Thread? {
         val minBuffer = AudioRecord.getMinBufferSize(
             SAMPLE_RATE,
             AudioFormat.CHANNEL_IN_MONO,
@@ -290,7 +330,7 @@ object SpeechShim {
         )
         if (minBuffer <= 0) {
             onEvent("error", "Recording is not available on this device")
-            return
+            return null
         }
         val record = AudioRecord(
             MediaRecorder.AudioSource.MIC,
@@ -302,15 +342,11 @@ object SpeechShim {
         if (record.state != AudioRecord.STATE_INITIALIZED) {
             onEvent("error", "Microphone is unavailable")
             record.release()
-            return
+            return null
         }
         val file = File(path)
         file.parentFile?.mkdirs()
-        // Per-recording stop flag (installed by beginRecording): stopping
-        // this recording can never be undone by a later start resurrecting
-        // this thread's loop.
-        currentStop = stopFlag
-        recordThread = Thread {
+        return Thread {
             var raf: RandomAccessFile? = null
             var completed = false
             try {
@@ -352,12 +388,9 @@ object SpeechShim {
                     Log.w(TAG, "recording close failed: ${err.javaClass.simpleName}")
                 }
                 record.release()
-                // Detach only if no newer recording has taken over the slots.
-                if (recordThread === Thread.currentThread()) {
-                    recordThread = null
-                    if (currentStop === stopFlag) {
-                        currentStop = null
-                    }
+                // Detach only if no newer recording has taken over the slot.
+                if (activeRecording?.stop === stopFlag) {
+                    activeRecording = null
                 }
                 if (completed) {
                     onEvent("recorded", path)
@@ -366,7 +399,6 @@ object SpeechShim {
         }.apply {
             name = "mesa-voice-record"
             isDaemon = true
-            start()
         }
     }
 

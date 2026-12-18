@@ -32,6 +32,14 @@ object PilotOverlay {
     @Volatile
     private var lastStep: String = ""
 
+    /**
+     * Whether a pilot session is live. Set by a step update and cleared by
+     * [hide], so a capture resume can never resurrect the pill after
+     * `pilot_clear`.
+     */
+    @Volatile
+    private var active: Boolean = false
+
     @Volatile
     private var suppressed: Boolean = false
 
@@ -64,8 +72,9 @@ object PilotOverlay {
     fun showIfEnabled(context: Context, step: String? = null) {
         if (step != null) {
             lastStep = step
+            active = true
         }
-        if (!enabled || suppressed || !Settings.canDrawOverlays(context)) {
+        if (!enabled || !active || suppressed || !Settings.canDrawOverlays(context)) {
             return
         }
         postToMain { showOnMain(context) }
@@ -90,12 +99,14 @@ object PilotOverlay {
             suppressed = captureDepth > 0
             suppressed
         }
-        if (!stillCapturing) showIfEnabled(context)
+        if (!stillCapturing && active) showIfEnabled(context)
     }
 
     /** Remove the pill if it is up; safe to call from any thread. */
     fun hide(context: Context) {
         synchronized(captureLock) {
+            active = false
+            lastStep = ""
             captureDepth = 0
             suppressed = false
         }
@@ -111,7 +122,7 @@ object PilotOverlay {
     }
 
     private fun showOnMain(context: Context) {
-        if (!enabled || suppressed || !Settings.canDrawOverlays(context)) {
+        if (!enabled || !active || suppressed || !Settings.canDrawOverlays(context)) {
             return
         }
         try {

@@ -57,8 +57,13 @@ class MainActivity : ComponentActivity() {
     private lateinit var saveMarkdown: ActivityResultLauncher<String>
     private var pendingExportPath: String? = null
     private var pendingPickId: String? = null
+    // Monotonic per-pick suffix: two files picked in the same request (and
+    // same millisecond) must never stage onto the same name.
+    private val pickSeq = java.util.concurrent.atomic.AtomicLong(0)
     private lateinit var backCallback: OnBackPressedCallback
-    private var themeMode = THEME_LIGHT
+    // Frame 0 is Dark: the palette is applied from JS before paint, and a
+    // light default flashed white on every cold start.
+    private var themeMode = THEME_DARK
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -114,8 +119,9 @@ class MainActivity : ComponentActivity() {
         )
         window.isStatusBarContrastEnforced = false
         window.isNavigationBarContrastEnforced = false
-        // Frame 0 is Paper (light); the palette is applied from JS before paint.
-        applyAppearance(THEME_LIGHT)
+        // Frame 0 is dark too: the palette is applied from JS before paint,
+        // but a light default flashed white on every cold start.
+        applyAppearance(THEME_DARK)
         root = FrameLayout(this)
         root.setBackgroundColor(CANVAS)
         setContentView(root)
@@ -196,6 +202,9 @@ class MainActivity : ComponentActivity() {
             }
         }
         MesaService.sink = portBridge
+        // Attach as soon as the initial KeyStore batch lands instead of
+        // polling: attach() also keeps its own capped-backoff retry.
+        MesaService.onKeysLoadedListener = { runOnUiThread { attach(0) } }
         ContextCompat.startForegroundService(this, Intent(this, MesaService::class.java))
 
         if (Build.VERSION.SDK_INT >= 33 &&
@@ -490,7 +499,7 @@ class MainActivity : ComponentActivity() {
         val dest = if (backupPick) {
             File(folder, "mesa-backup-picked-${System.currentTimeMillis()}.gz")
         } else {
-            File(folder, "pick-$requestId-$name")
+            File(folder, "pick-$requestId-${pickSeq.incrementAndGet()}-$name")
         }
         try {
             val copied = copyStream(uri, dest, pickLimit)
@@ -702,11 +711,11 @@ class MainActivity : ComponentActivity() {
         if (isDestroyed || isFinishing) return
         // Hold the first snapshot until the initial KeyStore batch landed.
         if (!MesaService.keysLoaded || MesaNative.nativeAttachClient() == 0L) {
-            if (attempt >= MAX_ATTACH_RETRIES) {
-                Log.e(TAG, "daemon attach never became ready")
-                return
-            }
-            webView?.postDelayed({ attach(attempt + 1) }, RETRY_DELAY_MS)
+            // Retry forever (capped backoff) while the Activity is alive:
+            // MesaService.onKeysLoadedListener re-attaches as soon as the
+            // keys land, and a slow first boot must not give up for good.
+            val delay = minOf(RETRY_MAX_MS, RETRY_BASE_MS shl attempt.coerceAtMost(4))
+            webView?.postDelayed({ attach(attempt + 1) }, delay)
             return
         }
         // The daemon may have started after onStart/onResume's early reports
@@ -812,6 +821,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         SpeechShim.destroy()
+        MesaService.onKeysLoadedListener = null
         MesaService.sink = null
         portBridge.quit()
         monitor.stop()
@@ -831,16 +841,18 @@ class MainActivity : ComponentActivity() {
         private const val KEY_PENDING_PICK_ID = "mesa.pendingPickId"
         private const val KEY_PENDING_EXPORT_PATH = "mesa.pendingExportPath"
         private const val MAX_PICKS = 10
-        private const val CANVAS = 0xFFFBF9F4.toInt()
+        private const val CANVAS = 0xFF1E1F1D.toInt()
         private const val ASSET_HOST = "appassets.androidplatform.net"
         private const val APP_ORIGIN = "https://appassets.androidplatform.net/"
         private const val BACK_WATCHDOG_MS = 400L
         private const val APP_URL = "https://appassets.androidplatform.net/assets/index.html"
         private const val REQUEST_NOTIFICATIONS = 1
+        private const val THEME_DARK = "dark"
         private const val THEME_LIGHT = "light"
         private const val THEME_SYSTEM = "system"
-        private const val MAX_ATTACH_RETRIES = 50
-        private const val RETRY_DELAY_MS = 100L
+        // Capped exponential backoff for the daemon attach retry.
+        private const val RETRY_BASE_MS = 100L
+        private const val RETRY_MAX_MS = 1000L
         private const val MAX_PICK_BYTES = 100L * 1024 * 1024
         private const val MAX_GGUF_PICK_BYTES = 8L * 1024 * 1024 * 1024
         // Deliberately not "backup*": Rust restores those immediately on pick.

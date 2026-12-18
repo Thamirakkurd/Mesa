@@ -187,6 +187,14 @@ impl Session {
             }
             return;
         }
+        // `cancelled` is the shim's "recognition torn down" signal (mic
+        // release, destroy): drop the listening/recording state silently
+        // instead of surfacing it as an error toast.
+        if kind == "cancelled" {
+            self.voice.listening = false;
+            self.voice.recording = None;
+            return;
+        }
         let Some((partial, text, error)) = voice_event(&kind, &text) else {
             return;
         };
@@ -384,6 +392,8 @@ mod tests {
             Some((false, String::new(), "Voice recognition failed".to_owned()))
         );
         assert_eq!(voice_event("ready", "ignored"), None);
+        // `cancelled` is handled before this mapping (silent teardown).
+        assert_eq!(voice_event("cancelled", ""), None);
         // `recorded` is handled before this mapping (WAV-finished signal).
         assert_eq!(voice_event("recorded", "/data/user/0/x/voice.wav"), None);
     }

@@ -20,13 +20,27 @@ fn text(env: &mut JNIEnv<'_>, value: &JString<'_>) -> Result<String, jni::errors
     Ok(env.get_string(value)?.into())
 }
 
+/// Clear a pending Java exception so it never leaks into the next JNI call.
+fn clear_exc(env: &mut JNIEnv<'_>) {
+    if env.exception_check().unwrap_or(false) {
+        let _ = env.exception_describe();
+        let _ = env.exception_clear();
+    }
+}
+
 /// Mirror Kotlin's rootfs/launcher setup progress into the HUD; `false` when
 /// the daemon is not running yet.
 fn report_shell_setup(
     env: &mut JNIEnv<'_>,
     status: &JString<'_>,
 ) -> Result<bool, jni::errors::Error> {
-    let status = text(env, status)?;
+    let status = match text(env, status) {
+        Ok(value) => value,
+        Err(err) => {
+            clear_exc(env);
+            return Err(err);
+        }
+    };
     let Some(daemon) = global::current() else {
         log::warn!("nativeReportShellSetup ignored: daemon not started");
         return Ok(false);
@@ -62,7 +76,13 @@ pub extern "system" fn Java_com_thamir_mesa_MesaNative_nativeReportShellSetup(
 /// The daemon rewrites the generated `rish` script for the new id and
 /// republishes the snapshot so the `.dev` badge appears immediately.
 fn set_app_id(env: &mut JNIEnv<'_>, app_id: &JString<'_>) -> Result<bool, jni::errors::Error> {
-    let app_id = text(env, app_id)?;
+    let app_id = match text(env, app_id) {
+        Ok(value) => value,
+        Err(err) => {
+            clear_exc(env);
+            return Err(err);
+        }
+    };
     let Some(daemon) = global::current() else {
         // `MesaService` reports the flavor id before `nativeStart`; buffer
         // it so daemon creation applies it instead of dropping the call.
@@ -94,8 +114,20 @@ fn report_host_notice(
     ok: jboolean,
     notice: &JString<'_>,
 ) -> Result<bool, jni::errors::Error> {
-    let scope = text(env, scope)?;
-    let notice = text(env, notice)?;
+    let scope = match text(env, scope) {
+        Ok(value) => value,
+        Err(err) => {
+            clear_exc(env);
+            return Err(err);
+        }
+    };
+    let notice = match text(env, notice) {
+        Ok(value) => value,
+        Err(err) => {
+            clear_exc(env);
+            return Err(err);
+        }
+    };
     let Some(daemon) = global::current() else {
         log::warn!("nativeReportHostNotice ignored: daemon not started");
         return Ok(false);
@@ -249,7 +281,13 @@ pub extern "system" fn Java_com_thamir_mesa_MesaNative_nativeRecordExitReason(
 /// Forward a pilot notification/pill action (`stop` / `back_to_mesa`); the
 /// string crosses verbatim and the daemon decides what it means.
 fn pilot_action(env: &mut JNIEnv<'_>, action: &JString<'_>) -> Result<(), jni::errors::Error> {
-    let action = text(env, action)?;
+    let action = match text(env, action) {
+        Ok(value) => value,
+        Err(err) => {
+            clear_exc(env);
+            return Err(err);
+        }
+    };
     if let Some(daemon) = global::current() {
         daemon.pilot_action(&action);
     }
@@ -273,7 +311,13 @@ pub extern "system" fn Java_com_thamir_mesa_MesaNative_nativePilotAction(
 /// Forward one preview-console line from the shim WebView; the string crosses
 /// verbatim and the actor decides how to bound and relay it.
 fn preview_console(env: &mut JNIEnv<'_>, lines: &JString<'_>) -> Result<(), jni::errors::Error> {
-    let lines = text(env, lines)?;
+    let lines = match text(env, lines) {
+        Ok(value) => value,
+        Err(err) => {
+            clear_exc(env);
+            return Err(err);
+        }
+    };
     if let Some(daemon) = global::current() {
         daemon.preview_console(vec![lines]);
     }
@@ -287,8 +331,20 @@ fn speech_event(
     kind_in: &JString<'_>,
     text_in: &JString<'_>,
 ) -> Result<(), jni::errors::Error> {
-    let kind = text(env, kind_in)?;
-    let text = text(env, text_in)?;
+    let kind = match text(env, kind_in) {
+        Ok(value) => value,
+        Err(err) => {
+            clear_exc(env);
+            return Err(err);
+        }
+    };
+    let text = match text(env, text_in) {
+        Ok(value) => value,
+        Err(err) => {
+            clear_exc(env);
+            return Err(err);
+        }
+    };
     if let Some(daemon) = global::current() {
         daemon.speech_event(&kind, &text);
     }
@@ -334,8 +390,20 @@ fn device_selftest_result(
     ok: jboolean,
     detail_in: &JString<'_>,
 ) -> Result<(), jni::errors::Error> {
-    let kind = text(env, kind_in)?;
-    let detail = text(env, detail_in)?;
+    let kind = match text(env, kind_in) {
+        Ok(value) => value,
+        Err(err) => {
+            clear_exc(env);
+            return Err(err);
+        }
+    };
+    let detail = match text(env, detail_in) {
+        Ok(value) => value,
+        Err(err) => {
+            clear_exc(env);
+            return Err(err);
+        }
+    };
     if let Some(daemon) = global::current() {
         daemon.device_selftest_result(&kind, ok == JNI_TRUE, &detail);
     }

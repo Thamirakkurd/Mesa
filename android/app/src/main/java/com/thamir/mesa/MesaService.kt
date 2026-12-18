@@ -112,6 +112,9 @@ class MesaService : Service() {
                 }
                 persistedDuringLoad.clear()
                 keysLoaded = true
+                Handler(Looper.getMainLooper()).post {
+                    onKeysLoadedListener?.invoke()
+                }
             }
         }.start()
         // nativeStart creates the daemon; report lifecycle flags now, because
@@ -316,9 +319,19 @@ class MesaService : Service() {
         // Mark first: a save during the initial load must beat the stale batch.
         if (!keysLoaded) persistedDuringLoad.add(providerId)
         try {
-            ProviderKeyStore.put(this, providerId, apiKey)
+            when (val result = ProviderKeyStore.put(this, providerId, apiKey)) {
+                // The reason is a fixed message (never the key itself).
+                is ProviderKeyStore.PutResult.Failed ->
+                    MesaNative.nativeReportHostNotice("providers", false, result.reason)
+                ProviderKeyStore.PutResult.Ok -> Unit
+            }
         } catch (err: Exception) {
             Log.w(TAG, "onPersistProviderKey failed: ${err.javaClass.simpleName}")
+            MesaNative.nativeReportHostNotice(
+                "providers",
+                false,
+                "Key save failed: ${err.javaClass.simpleName}",
+            )
         }
     }
 
@@ -422,13 +435,20 @@ class MesaService : Service() {
         @Volatile
         var keysLoaded = false
 
+        /**
+         * Invoked on the main looper right after [keysLoaded] flips: the
+         * Activity attaches its client then instead of polling.
+         */
+        @Volatile
+        var onKeysLoadedListener: (() -> Unit)? = null
+
         /** Ids the daemon asked to persist while the initial load was running. */
         private val persistedDuringLoad: MutableSet<String> =
             java.util.concurrent.ConcurrentHashMap.newKeySet()
 
         @Volatile
         private var stopThread: Thread? = null
-        private const val STOP_JOIN_MS = 1500L
+        private const val STOP_JOIN_MS = 3500L
 
         const val ACTION_STOP = "com.thamir.mesa.STOP_SESSIONS"
         const val ACTION_PILOT_STOP = "com.thamir.mesa.PILOT_STOP"

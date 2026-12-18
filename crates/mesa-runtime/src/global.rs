@@ -9,6 +9,9 @@ use crate::transport::Transport;
 
 static DAEMON: Mutex<Option<Arc<MesaDaemon>>> = Mutex::new(None);
 
+/// Serializes `start()` and `stop()` without ever being taken by `current()`.
+static LIFECYCLE: Mutex<()> = Mutex::new(());
+
 /// Application id reported by the host before the daemon exists.
 ///
 /// `MesaService` reports the concrete flavor id ahead of `nativeStart` so
@@ -43,6 +46,7 @@ fn take_pending_app_id() -> Option<String> {
 
 /// Start once; a second call is a no-op reported as `Ok(false)`.
 pub fn start(db_path: &Path, transport: Arc<dyn Transport>) -> Result<bool, DaemonError> {
+    let _lifecycle = LIFECYCLE.lock().unwrap_or_else(PoisonError::into_inner);
     let (daemon, already_running) = {
         let mut guard = lock();
         if let Some(daemon) = guard.as_ref().cloned() {
@@ -67,8 +71,12 @@ pub fn current() -> Option<Arc<MesaDaemon>> {
     daemon
 }
 
-/// Take the daemon out first, then tear it down with no lock held.
+/// Take the daemon out first, then tear it down with no daemon lock held.
+///
+/// The lifecycle guard is held across both steps so a concurrent `start()`
+/// cannot install a daemon while the previous one is still shutting down.
 pub fn stop() {
+    let _lifecycle = LIFECYCLE.lock().unwrap_or_else(PoisonError::into_inner);
     let taken = {
         let mut guard = lock();
         guard.take()

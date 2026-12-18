@@ -5,6 +5,7 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Log
 import java.io.File
+import java.io.FileOutputStream
 import java.security.Key
 import java.security.KeyStore
 import javax.crypto.Cipher
@@ -54,6 +55,12 @@ object ProviderKeyStore {
         data class Loaded(val keys: Map<String, String>) : LoadOutcome
         data object Missing : LoadOutcome
         data object Failed : LoadOutcome
+    }
+
+    /** Outcome of [put]; [Failed] carries a user-facing reason (never a key). */
+    sealed interface PutResult {
+        data object Ok : PutResult
+        data class Failed(val reason: String) : PutResult
     }
 
     private fun delete(file: File) {
@@ -141,7 +148,7 @@ object ProviderKeyStore {
 
     /** Store or remove one key, swapping a fully written temp file into place. */
     @Synchronized
-    fun put(ctx: Context, providerId: String, apiKey: String) {
+    fun put(ctx: Context, providerId: String, apiKey: String): PutResult {
         val file = File(ctx.filesDir, FILE_NAME)
         val map = when (val outcome = loadOutcome(ctx)) {
             is LoadOutcome.Loaded -> outcome.keys.toMutableMap()
@@ -149,7 +156,9 @@ object ProviderKeyStore {
             LoadOutcome.Failed -> {
                 if (file.exists()) {
                     Log.w(TAG, "put aborted: existing vault unreadable")
-                    return
+                    return PutResult.Failed(
+                        "Existing key vault could not be decrypted. Reset keys in Settings to save new ones.",
+                    )
                 }
                 HashMap()
             }
@@ -161,7 +170,7 @@ object ProviderKeyStore {
         }
         if (map.isEmpty()) {
             delete(file)
-            return
+            return PutResult.Ok
         }
         val tmp = File(ctx.filesDir, TMP_NAME)
         try {
@@ -176,14 +185,51 @@ object ProviderKeyStore {
             record[0] = VERSION
             System.arraycopy(iv, 0, record, 1, iv.size)
             System.arraycopy(body, 0, record, 1 + iv.size, body.size)
-            tmp.writeBytes(record)
+            // fsync before the rename: a crash must not leave a renamed but
+            // empty/partial vault that then fails to decrypt forever.
+            FileOutputStream(tmp).use { out ->
+                out.write(record)
+                out.flush()
+                out.fd.sync()
+            }
             if (!tmp.renameTo(file)) {
                 Log.w(TAG, "rename failed")
                 delete(tmp)
+                return PutResult.Failed("Could not commit key vault file")
             }
+            return PutResult.Ok
         } catch (err: Exception) {
             Log.w(TAG, "put failed: ${err.javaClass.simpleName}")
             delete(tmp)
+            return PutResult.Failed("Key save failed: ${err.javaClass.simpleName}")
         }
+    }
+
+    /**
+     * Delete the vault file, any leftover temp file and the Keystore key.
+     * Only call this from an explicit user action ("Reset keys"): the keys
+     * are unrecoverable afterwards.
+     */
+    @Synchronized
+    fun resetVault(ctx: Context): Boolean {
+        var ok = true
+        val file = File(ctx.filesDir, FILE_NAME)
+        val tmp = File(ctx.filesDir, TMP_NAME)
+        try {
+            if (file.exists() && !file.delete()) {
+                Log.w(TAG, "cannot delete vault file")
+                ok = false
+            }
+            if (tmp.exists() && !tmp.delete()) {
+                Log.w(TAG, "cannot delete vault temp file")
+                ok = false
+            }
+            val store = KeyStore.getInstance(KEYSTORE).apply { load(null) }
+            if (store.containsAlias(ALIAS)) store.deleteEntry(ALIAS)
+        } catch (err: Exception) {
+            Log.w(TAG, "resetVault failed: ${err.javaClass.simpleName}")
+            return false
+        }
+        return ok
     }
 }
