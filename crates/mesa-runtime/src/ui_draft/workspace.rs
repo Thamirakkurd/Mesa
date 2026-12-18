@@ -1391,7 +1391,7 @@ mod tests {
 
         assert!(!prepare_draft(&project, &draft).unwrap());
         fs::remove_file(draft.join("a.txt")).unwrap();
-        fs::write(draft.join("b.txt"), b"b1\n").unwrap();
+        fs::write(draft.join("b.txt"), b"b1-changed\n").unwrap();
 
         // First Apply: b.txt succeeds, a.txt delete fails -> unclean, no commit.
         let faults = FaultFs {
@@ -1443,7 +1443,7 @@ mod tests {
         // Only a.txt was committed by the retry; b.txt stays unstaged in worktree.
         assert_eq!(committed.trim(), "a.txt");
         assert_eq!(run_git(&["diff", "--name-only"]).trim(), "b.txt");
-        assert_eq!(fs::read(project.join("b.txt")).unwrap(), b"b1\n");
+        assert_eq!(fs::read(project.join("b.txt")).unwrap(), b"b1-changed\n");
     }
 
     #[test]
