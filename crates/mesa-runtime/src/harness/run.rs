@@ -1910,8 +1910,8 @@ mod tests {
                 assert!(script.ends_with(exec_script(id)), "{script}");
                 // The CLI runs exactly once: `dsh` keeps its wrapper (to print
                 // the exit marker) but must still run the CLI a single time.
-                let runs = script.matches("exec \"$@\"").count()
-                    + script.matches("\"$@\"; rc=$?").count();
+                let runs =
+                    script.matches("exec \"$@\"").count() + script.matches("\"$@\"; rc=$?").count();
                 assert_eq!(runs, 1, "{script}");
             }
         }
