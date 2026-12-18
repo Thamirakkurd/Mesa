@@ -520,13 +520,11 @@ impl Harness {
 #[tokio::test(start_paused = true)]
 async fn two_taps_then_a_verified_answer_through_the_production_path() {
     let device = Device::new(vec![start_screen(), downloads_screen(), files_screen()]);
-    let planner = ScriptedPlanner::new(vec![
-        Scripted::Reply(
-            r#"{"steps":[{"tap":"Library"},{"tap":"Downloads"}],"check":"Trip notes"}"#,
-        ),
-        Scripted::Reply(r#"{"action":"tap","id":0}"#),
-        Scripted::Reply(r#"{"action":"tap","id":0}"#),
-    ]);
+    // Mesa 15.7: the reviewed taps are resolved in Rust, so the plan is the only
+    // planner request. A second or third request would find no scripted reply.
+    let planner = ScriptedPlanner::new(vec![Scripted::Reply(
+        r#"{"steps":[{"tap":"Library"},{"tap":"Downloads"}],"check":"Trip notes"}"#,
+    )]);
     let mut h = start(
         device.clone(),
         planner.clone(),
@@ -558,7 +556,7 @@ async fn two_taps_then_a_verified_answer_through_the_production_path() {
         vec!["input tap 540 150", "input tap 540 250"],
         "exactly the two reviewed taps, at the target centres"
     );
-    assert_eq!(planner.calls(), 3, "one plan and one decision per tap");
+    assert_eq!(planner.calls(), 1, "one planning request for the whole plan");
 
     h.send(SessionCommand::Stop);
     assert_eq!(h.ended().await, SessionEnd::Stopped);
@@ -634,24 +632,32 @@ async fn a_planner_plan_with_a_repeated_key_is_refused_and_nothing_is_tapped() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn an_unknown_control_id_stops_the_step_and_sends_nothing() {
-    let device = Device::new(vec![start_screen(), downloads_screen()]);
-    let planner = ScriptedPlanner::new(vec![
-        Scripted::Reply(r#"{"steps":[{"tap":"Library"}]}"#),
-        Scripted::Reply(r#"{"action":"tap","id":9}"#),
-    ]);
-    let mut h = start(device.clone(), planner, local_route(), "", "Open Library");
+async fn a_reviewed_tap_that_is_gone_after_a_scroll_is_held_and_nothing_more_is_sent() {
+    // Scroll first, then Library. The scroll moves the device to a screen with no
+    // Library, so the second step is held on its fresh read and sends nothing.
+    let device = Device::new(vec![downloads_screen(), scrolled_screen()]);
+    let planner = ScriptedPlanner::new(vec![Scripted::Reply(
+        r#"{"steps":[{"scroll":"down"},{"tap":"Library"}]}"#,
+    )]);
+    let mut h = start(
+        device.clone(),
+        planner.clone(),
+        local_route(),
+        "",
+        "Open Library",
+    );
     h.view(PilotSessionPhase::WaitingForApp).await;
     h.send(SessionCommand::Use);
     h.view(PilotSessionPhase::Review).await;
     h.send(SessionCommand::Run);
-    let finished = h.view(PilotSessionPhase::Finished).await;
+    let held = h.view(PilotSessionPhase::Blocked).await;
     assert!(
-        finished.message.contains("Nothing was sent"),
+        held.message.contains("can’t find a button called ‘Library’"),
         "{}",
-        finished.message
+        held.message
     );
-    assert!(device.inputs().is_empty());
+    assert_eq!(device.inputs().len(), 1, "only the reviewed scroll was sent");
+    assert_eq!(planner.calls(), 1, "the steps needed no planner request");
     h.send(SessionCommand::Stop);
     h.ended().await;
 }
@@ -762,44 +768,6 @@ async fn a_scroll_first_plan_reaches_review_without_a_held_tap() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn an_out_of_plan_step_waits_for_its_own_approval() {
-    let device = Device::new(vec![start_screen(), results_screen(), downloads_screen()]);
-    let planner = ScriptedPlanner::new(vec![
-        Scripted::Reply(r#"{"steps":[{"tap":"Library"}]}"#),
-        // Search is not in the reviewed plan, so it needs approval first.
-        Scripted::Reply(r#"{"action":"tap","id":1}"#),
-        // After approval the planner answers again: Search, then the planned Library.
-        Scripted::Reply(r#"{"action":"tap","id":1}"#),
-        Scripted::Reply(r#"{"action":"tap","id":0}"#),
-    ]);
-    let mut h = start(device.clone(), planner, local_route(), "", "Open Library");
-    h.view(PilotSessionPhase::WaitingForApp).await;
-    h.send(SessionCommand::Use);
-    h.view(PilotSessionPhase::Review).await;
-    h.send(SessionCommand::Run);
-    let pending = h.view(PilotSessionPhase::NeedsApproval).await;
-    assert!(
-        pending.message.to_lowercase().contains("search"),
-        "{}",
-        pending.message
-    );
-    assert!(
-        device.inputs().is_empty(),
-        "nothing is tapped before approval"
-    );
-
-    h.send(SessionCommand::Approve);
-    h.view(PilotSessionPhase::Finished).await;
-    assert_eq!(
-        device.inputs(),
-        vec!["input tap 540 250", "input tap 540 150"],
-        "the approved step, then the planned one"
-    );
-    h.send(SessionCommand::Stop);
-    h.ended().await;
-}
-
-#[tokio::test(start_paused = true)]
 async fn stop_while_the_planner_is_working_cancels_it_and_ends_stopped() {
     let device = Device::new(vec![start_screen()]);
     let planner = ScriptedPlanner::new(vec![Scripted::Hang]);
@@ -825,11 +793,9 @@ async fn stop_while_the_planner_is_working_cancels_it_and_ends_stopped() {
 #[tokio::test(start_paused = true)]
 async fn pause_sends_nothing_and_resume_needs_a_fresh_decision() {
     let device = Device::new(vec![start_screen(), files_screen()]);
-    let planner = ScriptedPlanner::new(vec![
-        Scripted::Reply(r#"{"steps":[{"tap":"Library"}],"check":"Trip notes"}"#),
-        Scripted::Hang,
-        Scripted::Reply(r#"{"action":"tap","id":0}"#),
-    ]);
+    let planner = ScriptedPlanner::new(vec![Scripted::Reply(
+        r#"{"steps":[{"tap":"Library"}],"check":"Trip notes"}"#,
+    )]);
     let mut h = start(device.clone(), planner, local_route(), "", "Open Library");
     h.view(PilotSessionPhase::WaitingForApp).await;
     h.send(SessionCommand::Use);
@@ -850,10 +816,9 @@ async fn pause_sends_nothing_and_resume_needs_a_fresh_decision() {
 #[tokio::test(start_paused = true)]
 async fn scroll_down_and_check_again_reuses_the_check_and_needs_a_run() {
     let device = Device::new(vec![start_screen(), scrolled_screen()]);
-    let planner = ScriptedPlanner::new(vec![
-        Scripted::Reply(r#"{"steps":[],"check":"Trip notes"}"#),
-        Scripted::Reply(r#"{"action":"scroll","direction":"down"}"#),
-    ]);
+    let planner = ScriptedPlanner::new(vec![Scripted::Reply(
+        r#"{"steps":[],"check":"Trip notes"}"#,
+    )]);
     let mut h = start(
         device.clone(),
         planner.clone(),
@@ -908,10 +873,7 @@ async fn two_idle_minutes_end_the_session() {
 #[tokio::test(start_paused = true)]
 async fn an_outline_the_pill_never_draws_sends_no_tap() {
     let device = Device::new(vec![start_screen(), downloads_screen()]);
-    let planner = ScriptedPlanner::new(vec![
-        Scripted::Reply(r#"{"steps":[{"tap":"Library"}]}"#),
-        Scripted::Reply(r#"{"action":"tap","id":0}"#),
-    ]);
+    let planner = ScriptedPlanner::new(vec![Scripted::Reply(r#"{"steps":[{"tap":"Library"}]}"#)]);
     let mut h = start_with_pill(
         device.clone(),
         planner,
@@ -1072,43 +1034,6 @@ async fn a_switch_before_plan_again_sends_nothing_new_to_the_planner() {
     );
     assert!(device.inputs().is_empty(), "no input");
     assert_no_other_app_text(&planner, &h);
-}
-
-#[tokio::test(start_paused = true)]
-async fn an_early_done_cannot_finish_reviewed_steps_that_have_not_run() {
-    let device = Device::new(vec![start_screen(), downloads_screen()]);
-    let planner = ScriptedPlanner::new(vec![
-        Scripted::Reply(r#"{"steps":[{"tap":"Library"},{"tap":"Downloads"}]}"#),
-        Scripted::Reply(r#"{"action":"done","text":"all done"}"#),
-    ]);
-    let mut h = start(
-        device.clone(),
-        planner.clone(),
-        local_route(),
-        "",
-        "open Library, then Downloads",
-    );
-    h.view(PilotSessionPhase::WaitingForApp).await;
-    h.send(SessionCommand::Use);
-    h.view(PilotSessionPhase::Review).await;
-    h.send(SessionCommand::Run);
-    let finished = h.view(PilotSessionPhase::Finished).await;
-    assert!(
-        finished.message.contains("before every reviewed step ran"),
-        "{}",
-        finished.message
-    );
-    assert!(
-        device.inputs().is_empty(),
-        "the unfinished steps sent nothing"
-    );
-    assert_eq!(
-        planner.calls(),
-        2,
-        "one plan and one decision, which was refused"
-    );
-    h.send(SessionCommand::Stop);
-    assert_eq!(h.ended().await, SessionEnd::Stopped);
 }
 
 #[test]
@@ -1357,9 +1282,9 @@ async fn speech_onset_blocks_the_tap_and_listens_for_a_correction() {
 #[tokio::test(start_paused = true)]
 async fn a_spoken_correction_during_the_outline_replans_and_needs_a_new_run() {
     let device = Device::new(vec![start_screen(), downloads_screen()]);
+    // The steps need no planner request, so the second request is the replan.
     let planner = ScriptedPlanner::new(vec![
         Scripted::Reply(r#"{"steps":[{"tap":"Library"}]}"#),
-        Scripted::Hang,
         Scripted::Reply(r#"{"steps":[{"tap":"Library"}]}"#),
     ]);
     let mut h = start(
@@ -1653,7 +1578,12 @@ fn spoken_text_is_a_task_only_when_it_is_not_blank_and_within_the_limit() {
     let too_long = "a".repeat(crate::pilot::session_prompt::MAX_TASK_CHARS + 1);
     assert!(!super::accept_task(&too_long));
     assert!(super::is_scroll_again("Scroll down and check again."));
+    assert!(super::is_scroll_again("Scroll down and look again"));
+    assert!(super::is_scroll_again("scroll down and look again!"));
+    assert!(super::is_scroll_again("Scroll down once and look again."));
+    assert!(super::is_scroll_again("  Scroll down and check it again  "));
     assert!(!super::is_scroll_again("Scroll down"));
+    assert!(!super::is_scroll_again("Scroll down and open Library"));
 }
 
 #[test]

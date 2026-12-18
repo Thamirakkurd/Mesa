@@ -3780,3 +3780,94 @@ it refuses. (3) Turn Speak results on, run a task to its verified finish: the re
 correction is heard, and Pause stops speech. (4) Move the pill over the next button before Run: the pill says it
 covers the button, and Run is withheld until the pill moves and Check again. (5) Wait on a slow planner: the seconds
 count up on the wait line. Each result is simulated until it has run on a phone with a real microphone and speaker.
+
+### T. Mesa 15.7 (partial): reviewed taps resolved in Rust, microphone gaps, conversation, speech output
+
+Scope: the parts of the 15.7 brief that could be written and read without a compiler on a phone. Base:
+`4461916`. Nothing is run on a phone. CI is the only compiler (AGENTS.md); its result for this pass is
+recorded in the final report, not here. Items not listed in T.A to T.D are open (T.E).
+
+**T.A Microphone gaps (voice test, `session/pilot_session_ops.rs`)**
+- **Lock and screen off** end the voice test. `locked` is routed to the test by the voice-test branch of
+  `pilot_session_press` and sets its failure, so the timer ends the test and the recorder is released.
+  Before, the test branch ignored `locked`.
+- **Ready and Started count once.** A second Ready never starts a second recorder. Started before Ready
+  is refused. Any answer after a failure or after the phrase has closed changes nothing.
+- **Bounded waits.** Preparation (no Ready) fails after 20 s. A Ready with no Started fails after 5 s.
+  A started recorder that sends no valid chunk for 3 s fails the test as a gap (`last_chunk`).
+- **Recorder released at the phrase.** When the first phrase closes, `pilot_session_mic_release` stops
+  the recorder before transcription. Transcription is still cancellable, and a late transcript is
+  dropped by test id.
+- **Teardown** (`cancel_pilot_session`) sends `pilot_session_mic_stop` for an open test.
+- **Clear** (Settings → Test voice only) appears after a result and sends the existing stop, which
+  clears the view when no test runs.
+
+**T.B Reviewed steps resolved in Rust (`pilot/session_run.rs`, `pilot/session_prompt.rs`)**
+- Each reviewed tap or scroll is resolved from a fresh read of the bound app. A tap is
+  `first_tap_target` on that read: one exact, enabled, uncovered control. A scroll is
+  `PilotDecision::Scroll`. Control ids are never kept across reads. The gate and `act` are unchanged,
+  so each input still passes the gate, the outline, the draw check and the post-action read.
+- **One planning request per plan.** No planner request is made for a reviewed step. The two-tap test
+  asserts one request, two taps on different observations and a fresh final check.
+- **Held step.** A missing, ambiguous, covered or unreadable target shows Blocked before any input.
+  Check again returns to the step, which reads and decides again. Stop ends the task. Speech goes
+  through the same interruption as any wait.
+- **Blocked speech.** `blocked()` and `held_step` handle speech onset. A usable correction becomes a
+  new plan through the usual review. Resume shows the held controls again with a fresh press id.
+- **Prompt.** The instruction to scroll to look for a missing label is removed. A scroll appears only
+  when the person asked for it.
+- **Removed:** the per-step planner call and `step_turn`. `parse_pilot_decision` stays in `mesa-proto`
+  with its tests, for any future planner decision.
+
+**T.C Conversation (`pilot/session_run.rs`, `session/pilot_session_ops.rs`)**
+- **Scroll again.** Six spoken phrases are accepted (`check`/`look`, with or without `it`, and `once`).
+  Each reuses the check of the finished task. With no check, Mesa says there is nothing to look for and
+  asks for a new task that names what to find (`NO_CHECK_MESSAGE`).
+- **Speak results** are keyed per task. A counter (`finished_seq`) rises on each entry into Finished, so
+  two tasks in one run speak once each, even when their text matches.
+- **Echo.** When speech ends (done or failed), the mic generation advances, so audio queued while Mesa
+  spoke never reaches the next task.
+
+**T.D Speech output shim (`PilotSpeaker.kt`, `AndroidManifest.xml`, `MesaService.kt`)**
+- The manifest queries `android.intent.action.TTS_SERVICE`.
+- `setVoice` and `speak` return codes are checked. A failure reports `session_speak_failed` and the
+  text is kept on the pill.
+- Each utterance has its own id (`run#n`). A callback names the utterance it settles, and any other is
+  ignored.
+- Init and each utterance have a 15 s bound. A timeout stops playback and reports failure. An engine
+  that never started is shut down, so the next speak starts a new one.
+- `PilotSpeaker.shutdown()` runs on service destroy.
+
+**T.E Open (not built in this pass)**
+1. **Capture ids through JNI.** `MesaDaemon::pilot_audio` still stamps the generation on arrival, so an
+   old reader can inherit the new generation after Resume. The fix needs a capture id minted by Rust,
+   echoed by Kotlin with each chunk, and carried through the bounded queue. That changes
+   `nativePilotAudio`, `MesaNative.kt`, `jni_host.rs`, `PilotSessionMic.kt` and `daemon.rs` together.
+2. **Mid-run revised review.** A held step offers Check again and Stop only. A revised plan (Plan again,
+   excluding completed actions) is not offered mid-run.
+3. **Typed-session focus.** The epoch check in `ensure_foreground_current`, the package, display,
+   rotation and deadline recheck under the shell slot after warm-up, and the pill geometry recheck
+   before dispatch are not changed. Lock, Stop, app change, Pill Off and Shizuku loss are not given
+   priority during slow planning beyond what §25 N to S already do.
+4. **Timer updates.** `WaitClock` still posts the full pill payload every second. A text-only update
+   needs a Kotlin detail-layout change, which is not made.
+5. **Voice test on Mesa backgrounding** has no host event, so only lock, permission loss, teardown and the
+   gap check end it.
+6. **Production-path tests.** No fake-clock run through `Rig::start_with_pilot`, bounded audio queue,
+   recording provider endpoint or fake Whisper boundary. No opt-in CI Whisper job. No `web_smoke`
+   MessageChannel handoff or binary daemon frames.
+7. **Provider matrix** (Local GGUF, OpenAI-compatible, custom HTTPS, OpenCode Go, Anthropic, Gemini)
+   through a session, and CLI route checks, are not extended in this pass.
+8. **§25 phone checklist for this pass:** lock, mic indicator, two taps, follow-up, small screen, RTL
+   and rotation. Not run. Only the lock and follow-up items have code behind them.
+
+**T.F Tests changed (written, not run).** `session_run_tests.rs`: the two-tap test asserts one planner
+request; a held step after a scroll sends one swipe and no tap; `scroll_down_and_check_again` and the
+outline test script only the plan. Removed: the out-of-plan approval test and the early-done test, which
+tested per-step planner decisions that no longer exist. `session_prompt.rs`: the scroll-search rule is
+gone from the plan instruction. `session_run_tests.rs`: `is_scroll_again` accepts the new phrases.
+`pilot_session_ops.rs`: a repeated Ready or Started is ignored, and a lock fails the voice test.
+
+**T.G Verification.** Static only in this environment: `git diff --check`, a 100-column check on the
+changed Rust (none over), and a read-through of each changed function for borrows and imports.
+No local cargo, rustc, rustfmt, Gradle or cmake (AGENTS.md).

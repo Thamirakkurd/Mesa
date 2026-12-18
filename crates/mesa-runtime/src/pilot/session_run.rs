@@ -23,8 +23,8 @@ use mesa_core::pilot_live_session::{
     SESSION_LIMIT_MS,
 };
 use mesa_proto::{
-    normalize_live_label, parse_pilot_decision, parse_pilot_review, PilotDecision, PilotReview,
-    PilotSessionPhase, PilotSessionView, ReviewStep, ScrollDirection,
+    normalize_live_label, parse_pilot_review, PilotDecision, PilotReview, PilotSessionPhase,
+    PilotSessionView, ReviewStep, ScrollDirection,
 };
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tokio::time::{sleep, sleep_until, Instant};
@@ -36,7 +36,7 @@ use super::live::{
     LiveHostSink, Rect, FINGERPRINT_COMMAND,
 };
 use super::rish::is_not_sent;
-use super::session_prompt::{plan_turn, step_turn, PlannerTurn, MAX_TASK_CHARS};
+use super::session_prompt::{plan_turn, PlannerTurn, MAX_TASK_CHARS};
 use super::session_view::{
     build_session_read, centre_of, check_visible, SessionRead, VisibleCheck,
 };
@@ -121,6 +121,9 @@ const SUSPENDED_MESSAGE: &str =
 
 /// Longest status line put on the pill, in characters.
 const MAX_MESSAGE_CHARS: usize = 240;
+/// Scroll down and check again needs a verified check. Without one, ask what to find.
+const NO_CHECK_MESSAGE: &str = "There is no check to look for yet. Say the task and what to find, \
+    then press Run.";
 const PILL_FAILED: &str = "The pill could not be shown. Check Pill On and the overlay permission.";
 /// How long the phone has to confirm that the recorder started.
 const MIC_START_WAIT: Duration = Duration::from_secs(5);
@@ -707,6 +710,21 @@ impl SessionWorker {
                         return Ok(Blocked::Replan);
                     }
                 }
+                // Speech closes the held controls. A usable correction goes through
+                // the usual review as a new plan. Noise or no words keep input
+                // suspended until Resume, and Resume shows the held controls again.
+                Some(SessionCommand::SpeechOnset) => match self.interruption().await {
+                    Interruption::Correction(text) => {
+                        self.task = text;
+                        return Ok(Blocked::Replan);
+                    }
+                    Interruption::Resume => self.show(PilotSessionPhase::Blocked, message),
+                    Interruption::Paused => {
+                        self.release_capture();
+                        return Err(self.failed(PAUSED_BEFORE_TASK));
+                    }
+                    Interruption::Stopped => return Err(self.stopped()),
+                },
                 Some(SessionCommand::PillFailed) => return Err(self.failed(PILL_FAILED)),
                 Some(SessionCommand::Stop) | None => return Err(self.stopped()),
                 Some(_) => {}
@@ -967,8 +985,12 @@ impl SessionWorker {
                     let Some(text) = self.take_spoken() else {
                         continue;
                     };
-                    if self.check.is_some() && is_scroll_again(&text) {
-                        return Ok(FollowUp::Again);
+                    if is_scroll_again(&text) {
+                        if self.check.is_some() {
+                            return Ok(FollowUp::Again);
+                        }
+                        self.show(PilotSessionPhase::Finished, NO_CHECK_MESSAGE);
+                        continue;
                     }
                     if accept_task(&text) {
                         // A spoken task is a new plan with its own Run press.
@@ -978,8 +1000,12 @@ impl SessionWorker {
                 }
                 Some(SessionCommand::SpeechOnset) => match self.interruption().await {
                     Interruption::Correction(text) => {
-                        if self.check.is_some() && is_scroll_again(&text) {
-                            return Ok(FollowUp::Again);
+                        if is_scroll_again(&text) {
+                            if self.check.is_some() {
+                                return Ok(FollowUp::Again);
+                            }
+                            self.show(PilotSessionPhase::Finished, NO_CHECK_MESSAGE);
+                            continue;
                         }
                         self.task = text;
                         return Ok(FollowUp::Replan);
@@ -1027,79 +1053,15 @@ impl SessionWorker {
         }
     }
 
-    /// One planner decision, its verdict and, when allowed, one input.
+    /// One reviewed step. The step is resolved in Rust from a fresh read of the
+    /// bound app: no planner is asked for it, so a reviewed plan costs one planning
+    /// request in total. The gate judges the decision, then one input is sent.
     async fn step(&mut self) -> Flow {
         if self.performed >= self.steps.len() {
             return Flow::Task(self.finish().await);
         }
-        let Some(seen) = self.read.clone() else {
-            return Flow::Task(TaskEnd::Stopped(
-                "Lost the screen. Nothing was sent.".to_owned(),
-            ));
-        };
-        let remaining = self.steps[self.performed..].to_vec();
-        let turn = match step_turn(&self.task, &remaining, self.check.as_deref(), &seen) {
-            Ok(turn) => turn,
-            Err(_) => {
-                return Flow::Task(TaskEnd::Stopped(
-                    "The screen is too large to continue from. Nothing was sent.".to_owned(),
-                ));
-            }
-        };
-        // The screen `seen` was read earlier. Nothing goes to the planner unless
-        // the bound app is still in front.
-        if let Err(unread) = self.confirm_binding().await {
-            return Flow::Task(self.unbound(unread));
-        }
-        let until = self.deadline();
-        let work = self.planner_work(turn, self.interrupt.clone());
-        let reply = match guarded(
-            work,
-            &mut self.commands,
-            &self.call.token,
-            &self.interrupt,
-            until,
-        )
-        .await
-        {
-            Guard::Done(Ok(reply)) => reply,
-            Guard::Done(Err(message)) => return Flow::Task(TaskEnd::Stopped(message)),
-            Guard::Paused => return self.paused_flow().await,
-            Guard::Interrupted => return self.run_interruption().await,
-            Guard::Stopped => return Flow::Task(TaskEnd::Ended),
-            Guard::TimedOut(limit) => return Flow::Task(self.timed_out(limit)),
-        };
-        let decision = match parse_pilot_decision(&reply) {
-            Ok(decision) => decision,
-            Err(_) => {
-                return Flow::Task(TaskEnd::Stopped(
-                    "The planner's reply was not one allowed step. Nothing was sent.".to_owned(),
-                ));
-            }
-        };
-        match decision {
-            PilotDecision::Ask { .. } => {
-                return Flow::Task(TaskEnd::Stopped(
-                    "The planner asked a question. A live session does not answer questions, \
-                     so nothing was sent."
-                        .to_owned(),
-                ));
-            }
-            PilotDecision::Done { .. } | PilotDecision::Answer { .. } => {
-                // Done or an answer cannot finish reviewed steps that have not run.
-                if self.performed < self.steps.len() {
-                    return Flow::Task(TaskEnd::Stopped(
-                        "The planner finished before every reviewed step ran. Nothing else was \
-                         sent."
-                            .to_owned(),
-                    ));
-                }
-                return Flow::Task(self.finish().await);
-            }
-            PilotDecision::Tap { .. } | PilotDecision::Scroll { .. } => {}
-        }
-
-        // A fresh read decides this step. The planner's ids belong to `seen`.
+        let step = self.steps[self.performed].clone();
+        // The fresh read decides this step. Control ids never outlive their read.
         self.show(PilotSessionPhase::Verifying, VERIFYING_MESSAGE);
         let until = self.deadline();
         let id = self.next_read_id();
@@ -1125,12 +1087,27 @@ impl SessionWorker {
             Guard::Stopped => return Flow::Task(TaskEnd::Ended),
             Guard::TimedOut(limit) => return Flow::Task(self.timed_out(limit)),
         };
-        let decision = match decision {
-            PilotDecision::Tap { id } => match remap_tap(&seen, id, &fresh) {
-                Ok(id) => PilotDecision::Tap { id },
-                Err(message) => return Flow::Task(TaskEnd::Stopped(message)),
+        // A tap is the one exact, enabled, permitted control with the reviewed label
+        // on this read. Anything else holds the step before any input is sent.
+        let decision = match &step {
+            ReviewStep::Tap { label } => match first_tap_target(&fresh.screen, label) {
+                FirstTap::Target { control } if !self.covered_by_pill(&fresh, control) => {
+                    PilotDecision::Tap { id: control }
+                }
+                FirstTap::Target { .. } => {
+                    let message = covered_text(label);
+                    self.read = Some(fresh);
+                    return self.held_step(&message).await;
+                }
+                problem => {
+                    let message = blocked_message(label, problem);
+                    self.read = Some(fresh);
+                    return self.held_step(&message).await;
+                }
             },
-            other => other,
+            ReviewStep::Scroll { direction } => PilotDecision::Scroll {
+                direction: *direction,
+            },
         };
         let now = self.now_ms();
         let verdict = self
@@ -1141,6 +1118,27 @@ impl SessionWorker {
             Verdict::Input(input) => self.act(input).await,
             Verdict::NeedsApproval => self.approval().await,
             Verdict::Refused(refusal) => Flow::Task(TaskEnd::Stopped(refusal_text(refusal))),
+        }
+    }
+
+    /// A reviewed step is held: its target is missing, ambiguous, covered or
+    /// unreadable on the fresh read. Nothing is sent. Check again returns to the
+    /// step, which reads the screen once more and decides it from that read. Stop
+    /// ends the task. Other presses and speech wait, as they do in Blocked.
+    async fn held_step(&mut self, message: &str) -> Flow {
+        self.show(PilotSessionPhase::Blocked, message);
+        loop {
+            match self.next_command().await {
+                Some(SessionCommand::Check) => return Flow::Continue,
+                // Speech is handled as it is during any wait: a correction ends this
+                // task for a new plan, and Resume reads the screen again.
+                Some(SessionCommand::SpeechOnset) => return self.run_interruption().await,
+                Some(SessionCommand::PillFailed) => {
+                    return Flow::Task(TaskEnd::Stopped(PILL_FAILED.to_owned()));
+                }
+                Some(SessionCommand::Stop) | None => return Flow::Task(TaskEnd::Ended),
+                Some(_) => {}
+            }
         }
     }
 
@@ -1612,14 +1610,6 @@ impl SessionWorker {
         }
     }
 
-    /// Stop the current step after a failed binding check, nothing sent.
-    fn unbound(&mut self, unread: Unread) -> TaskEnd {
-        if unread == Unread::Foreign {
-            self.leave();
-        }
-        TaskEnd::Stopped(unread_text(unread).to_owned())
-    }
-
     fn next_read_id(&mut self) -> u64 {
         self.read_seq = self.read_seq.wrapping_add(1);
         self.read_seq
@@ -1954,11 +1944,23 @@ fn accept_task(text: &str) -> bool {
     !trimmed.is_empty() && trimmed.chars().count() <= MAX_TASK_CHARS
 }
 
-/// The spoken follow-up that asks for one more read, with or without the end mark.
+/// The spoken follow-ups that ask for one more read of the same check. Each one
+/// reuses the most recent verified check, so the person never repeats the title.
+const SCROLL_AGAIN_PHRASES: [&str; 6] = [
+    "scroll down and check again",
+    "scroll down and look again",
+    "scroll down and check it again",
+    "scroll down and look it again",
+    "scroll down once and check again",
+    "scroll down once and look again",
+];
+
+/// Whether a spoken follow-up asks for one more read, with or without the end mark.
 fn is_scroll_again(text: &str) -> bool {
-    text.trim()
-        .trim_end_matches(['.', '!', '?'])
-        .eq_ignore_ascii_case("scroll down and check again")
+    let spoken = text.trim().trim_end_matches(['.', '!', '?']).trim();
+    SCROLL_AGAIN_PHRASES
+        .iter()
+        .any(|phrase| spoken.eq_ignore_ascii_case(phrase))
 }
 
 fn rect_signature(rect: Rect) -> String {

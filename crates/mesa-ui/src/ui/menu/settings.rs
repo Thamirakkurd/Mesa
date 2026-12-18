@@ -1011,6 +1011,16 @@ fn VoiceTestCard(voice: mesa_proto::PilotVoiceTestView) -> Element {
                     onclick: move |_| bridge::send_body(ClientBody::PilotVoiceTestStart),
                     "Test voice only"
                 }
+                // Clear erases the last result and its transcript. With no test
+                // running, Stop only clears the view.
+                if !voice.message.is_empty() {
+                    button {
+                        class: "btn ghost",
+                        r#type: "button",
+                        onclick: move |_| bridge::send_body(ClientBody::PilotVoiceTestStop),
+                        "Clear"
+                    }
+                }
             }
             if !voice.message.is_empty() {
                 p { class: "menu-note", role: "status", "{voice.message}" }

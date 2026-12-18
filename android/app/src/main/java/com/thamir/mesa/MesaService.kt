@@ -190,6 +190,7 @@ class MesaService : Service() {
 
     override fun onDestroy() {
         releaseSessionMic()
+        PilotSpeaker.shutdown()
         PilotOverlay.hide(this)
         PilotOverlay.hideAllLive(this)
         if (::pilotNotifier.isInitialized) pilotNotifier.clear()

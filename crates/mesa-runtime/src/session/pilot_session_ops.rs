@@ -34,8 +34,8 @@ use crate::pilot::session_planner::{planner_client, GenerationPlanner};
 use crate::pilot::session_prompt::MAX_TASK_CHARS;
 use crate::pilot::session_run::{
     SessionCommand, SessionEnd, SessionEvent, SessionPlanner, SessionSetup, SessionWorker,
-    HOST_SESSION_HIDE, HOST_SESSION_MIC_PREPARE, HOST_SESSION_MIC_START, HOST_SESSION_MIC_STOP,
-    HOST_SESSION_NOTE,
+    HOST_SESSION_HIDE, HOST_SESSION_MIC_PREPARE, HOST_SESSION_MIC_RELEASE, HOST_SESSION_MIC_START,
+    HOST_SESSION_MIC_STOP, HOST_SESSION_NOTE,
 };
 use crate::pilot::stage_server::new_stage_token;
 use crate::pilot::PilotService;
@@ -208,14 +208,34 @@ const VOICE_TEST_NO_SPEECH: &str = "No speech was heard in 15 seconds. Nothing w
 const VOICE_TEST_MIC_DENIED: &str =
     "Microphone access is off for Mesa. Allow it, then test the voice again.";
 const VOICE_TEST_MIC_FAILED: &str = "The microphone could not start. Nothing was sent.";
+const VOICE_TEST_LOCKED: &str = "The phone locked, so the voice test stopped. Nothing was sent.";
+/// Bounded waits before the phone's answers arrive. A late or silent recorder
+/// fails the test instead of leaving the microphone open.
+const VOICE_TEST_PREPARE_LIMIT: Duration = Duration::from_secs(20);
+const VOICE_TEST_START_LIMIT: Duration = Duration::from_secs(5);
+/// A started recorder that sends no valid chunk for this long has a gap.
+const VOICE_TEST_GAP_LIMIT: Duration = Duration::from_secs(3);
+const VOICE_TEST_PREPARE_TIMEOUT: &str =
+    "The microphone did not get ready in time. Nothing was sent.";
+const VOICE_TEST_START_TIMEOUT: &str = "The microphone did not start in time. Nothing was sent.";
+const VOICE_TEST_GAP: &str = "The microphone stopped sending sound. Nothing was sent.";
 
 /// One microphone-only check. It holds the microphone and nothing else: no
 /// planner, screen read, network or input. It ends after one phrase or the
 /// time limit, or when the person presses Stop.
 struct VoiceTest {
     id: String,
+    /// When the test asked for the microphone. The preparation wait runs from here.
+    prepared_since: Instant,
+    /// The phone said the microphone is ready. A second Ready is ignored.
+    ready_seen: bool,
+    ready_at: Option<Instant>,
+    /// The phone said the recorder started. A second Started is ignored.
+    started_seen: bool,
     /// Set when the recorder reports it started; the time limit runs from here.
     listening_since: Option<Instant>,
+    /// The last chunk that passed the bounds check. A gap after it fails the test.
+    last_chunk: Option<Instant>,
     /// The one phrase has been sent for transcription. Later audio is ignored.
     closed: bool,
     detector: UtteranceDetector,
@@ -235,7 +255,12 @@ impl VoiceTest {
     fn new(id: String) -> Self {
         Self {
             id,
+            prepared_since: Instant::now(),
+            ready_seen: false,
+            ready_at: None,
+            started_seen: false,
             listening_since: None,
+            last_chunk: None,
             closed: false,
             detector: UtteranceDetector::new(),
             pcm_seen: false,
@@ -282,8 +307,10 @@ pub(super) struct PilotSessionState {
     voice_view: PilotVoiceTestView,
     /// The run whose verified outcome is being spoken. Its audio is not heard.
     speaking: Option<String>,
-    /// The last outcome spoken, keyed by run, so a repeated view never speaks twice.
+    /// The last outcome spoken, keyed by run and task, so a repeated view never speaks twice.
     spoken: Option<String>,
+    /// How many tasks have entered Finished in this actor. Keys each speech to its task.
+    finished_seq: u64,
     /// Settings: speak verified results aloud. Off by default; persisted.
     speak_results: bool,
 }
@@ -965,6 +992,9 @@ impl Session {
         if matches!(session_verb(verb), "speak_done" | "speak_failed") {
             if self.pilot_session.speaking.as_deref() == Some(run_id) {
                 self.pilot_session.speaking = None;
+                // Audio queued while Mesa spoke is echo. Advancing the generation
+                // drops it, so it never reaches the next task.
+                self.mic.advance();
             }
             return;
         }
@@ -1102,6 +1132,13 @@ impl Session {
             }
         }
         self.pilot_session.press.open_for(&view.press_id);
+        // Each entry into Finished is one task's end, even when its text repeats
+        // an earlier task's. A repeated view of the same finish does not count.
+        if view.phase == PilotSessionPhase::Finished
+            && self.pilot_session.view.phase != PilotSessionPhase::Finished
+        {
+            self.pilot_session.finished_seq += 1;
+        }
         self.pilot_session.view = view;
         self.maybe_speak(&run_id);
         self.emit_pilot_session().await;
@@ -1522,6 +1559,14 @@ impl Session {
             run.capture.store(false, Ordering::Release);
             run.token.cancel();
         }
+        // Teardown releases the voice test's recorder too. A test left without its
+        // recorder then fails on the gap check, so nothing keeps listening.
+        if let Some(test) = self.pilot_session.voice_test.as_ref() {
+            let _ = self
+                .shared
+                .transport
+                .host_request(HOST_SESSION_MIC_STOP, &test.id);
+        }
     }
 }
 
@@ -1688,19 +1733,35 @@ impl Session {
         let Some(test) = self.pilot_session.voice_test.as_mut() else {
             return;
         };
+        // A test that already has a failure or its phrase is only waiting for the
+        // timer or the transcript, so no late phone answer changes it.
+        let finished = test.failure.is_some() || test.closed;
         match verb {
             "mic_ready" => {
+                // Ready is accepted once, and only before the recorder starts.
+                if finished || test.ready_seen {
+                    return;
+                }
+                test.ready_seen = true;
+                test.ready_at = Some(Instant::now());
                 let _ = self
                     .shared
                     .transport
                     .host_request(HOST_SESSION_MIC_START, &test.id);
             }
             "mic_started" => {
+                // Started counts once, and only after Ready for this test.
+                if finished || !test.ready_seen || test.started_seen {
+                    return;
+                }
+                test.started_seen = true;
                 test.listening_since.get_or_insert_with(Instant::now);
                 test.quiet_since = Instant::now();
             }
             "mic_denied" => test.failure = Some(VOICE_TEST_MIC_DENIED.to_owned()),
             "mic_failed" => test.failure = Some(VOICE_TEST_MIC_FAILED.to_owned()),
+            // Lock and screen off end the test at the timer, and the microphone with it.
+            "locked" => test.failure = Some(VOICE_TEST_LOCKED.to_owned()),
             "mic_silenced" => test.silenced = true,
             "mic_unsilenced" => test.silenced = false,
             _ => {}
@@ -1727,6 +1788,7 @@ impl Session {
             return;
         };
         test.pcm_seen = true;
+        test.last_chunk = Some(Instant::now());
         if samples.iter().any(|sample| *sample != 0) {
             test.nonzero_seen = true;
         }
@@ -1744,6 +1806,12 @@ impl Session {
                 continue;
             };
             test.closed = true;
+            // The phrase is complete. The recorder is released now, before the
+            // transcript is awaited; only the transcript remains to be heard.
+            let _ = self
+                .shared
+                .transport
+                .host_request(HOST_SESSION_MIC_RELEASE, &test.id);
             let job = tokio::spawn(transcribe_voice_test(
                 aux.clone(),
                 backend.clone(),
@@ -1798,6 +1866,30 @@ impl Session {
                 .await;
             return;
         }
+        // Bounded waits: the phone must report ready and started in time, and a
+        // started recorder must keep sending valid chunks.
+        let stalled = self.pilot_session.voice_test.as_ref().and_then(|test| {
+            if test.failure.is_some() || test.closed {
+                return None;
+            }
+            if !test.ready_seen && test.prepared_since.elapsed() > VOICE_TEST_PREPARE_LIMIT {
+                return Some(VOICE_TEST_PREPARE_TIMEOUT);
+            }
+            if !test.started_seen
+                && test
+                    .ready_at
+                    .is_some_and(|at| at.elapsed() > VOICE_TEST_START_LIMIT)
+            {
+                return Some(VOICE_TEST_START_TIMEOUT);
+            }
+            let last = test.last_chunk.or(test.listening_since)?;
+            (test.started_seen && last.elapsed() > VOICE_TEST_GAP_LIMIT).then_some(VOICE_TEST_GAP)
+        });
+        if let Some(message) = stalled {
+            self.finish_voice_test(VOICE_FAILED, message.to_owned(), String::new())
+                .await;
+            return;
+        }
         let timed_out = self.pilot_session.voice_test.as_ref().is_some_and(|test| {
             !test.closed
                 && test
@@ -1830,7 +1922,8 @@ impl Session {
         {
             return;
         }
-        let key = format!("{run_id}\n{outcome}");
+        // Keyed by run, task and outcome: each task's verified finish speaks once.
+        let key = format!("{run_id}\n{}\n{outcome}", self.pilot_session.finished_seq);
         if self.pilot_session.spoken.as_deref() == Some(key.as_str()) {
             return;
         }
@@ -2401,6 +2494,44 @@ mod voice_actor_tests {
             .filter(|(sent, _)| sent == kind)
             .map(|(_, payload)| payload)
             .collect()
+    }
+
+    #[tokio::test]
+    async fn a_repeated_ready_or_started_is_ignored_and_a_lock_fails_the_test() {
+        let (mut session, transport, _dir) = session();
+        session.pilot_session.voice_test = Some(VoiceTest::new("voicetest-once".to_owned()));
+        // Started before Ready is refused, so the recorder is never assumed.
+        session.voice_test_answer("mic_started");
+        let started = session
+            .pilot_session
+            .voice_test
+            .as_ref()
+            .is_some_and(|test| test.started_seen);
+        assert!(!started, "Started before Ready is refused");
+        session.voice_test_answer("mic_ready");
+        session.voice_test_answer("mic_ready");
+        assert_eq!(
+            requests_of(&transport, HOST_SESSION_MIC_START).len(),
+            1,
+            "one recorder is started per test"
+        );
+        session.voice_test_answer("mic_started");
+        session.voice_test_answer("mic_started");
+        let started = session
+            .pilot_session
+            .voice_test
+            .as_ref()
+            .is_some_and(|test| test.started_seen);
+        assert!(started, "the first Started counts");
+        // A lock is a failure the timer ends the test with, and it reaches the test
+        // even though the test has its own press route.
+        session.voice_test_answer("locked");
+        let failure = session
+            .pilot_session
+            .voice_test
+            .as_ref()
+            .and_then(|test| test.failure.clone());
+        assert_eq!(failure.as_deref(), Some(VOICE_TEST_LOCKED));
     }
 
     #[tokio::test]
