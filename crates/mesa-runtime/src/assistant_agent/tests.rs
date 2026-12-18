@@ -1233,8 +1233,15 @@ async fn tell(rig: &mut Rig, model: &dyn AgentModel, provider: &Provider, text: 
         println!("PERSON: {text}");
         for (index, request) in requests.iter().enumerate().skip(before) {
             let steps = parse_prompt(request).steps;
-            println!("  model call {}: last tool result: {}", index + 1, last_step(&steps));
-            println!("  model decided: {}", replies.get(index).map_or("", String::as_str));
+            println!(
+                "  model call {}: last tool result: {}",
+                index + 1,
+                last_step(&steps)
+            );
+            println!(
+                "  model decided: {}",
+                replies.get(index).map_or("", String::as_str)
+            );
         }
         println!("  RESULT: {end:?}");
     }
@@ -1298,7 +1305,8 @@ async fn search_conversation_follows_what_the_screen_really_shows() {
 
     // The same question about a changed screen gets a different answer.
     rig.w().first_result = "Edge models".to_owned();
-    let TurnEnd::Answered(text) = tell(&mut rig, &model, &provider, "Read the first result.").await else {
+    let TurnEnd::Answered(text) = tell(&mut rig, &model, &provider, "Read the first result.").await
+    else {
         panic!("an answer was expected");
     };
     assert!(
@@ -1321,7 +1329,10 @@ async fn search_conversation_follows_what_the_screen_really_shows() {
     assert!(requests
         .iter()
         .any(|text| text.contains("First result: Edge models")));
-    trace_world("search_conversation_follows_what_the_screen_really_shows", &rig);
+    trace_world(
+        "search_conversation_follows_what_the_screen_really_shows",
+        &rig,
+    );
 }
 
 #[tokio::test]
@@ -1348,15 +1359,25 @@ async fn messages_conversation_drafts_changes_and_sends_exactly_once() {
     let mut rig = rig(false);
     let (model, provider) = provider_model(Wire::Anthropic, decide).await;
 
-    let TurnEnd::Answered(text) = tell(&mut rig, &model, &provider, "Open Messages and read Dana's last message.")
-        .await
+    let TurnEnd::Answered(text) = tell(
+        &mut rig,
+        &model,
+        &provider,
+        "Open Messages and read Dana's last message.",
+    )
+    .await
     else {
         panic!("an answer was expected");
     };
     assert_eq!(text, "Dana's last message: When do you arrive?");
 
-    let end = tell(&mut rig, &model, &provider, "Draft a reply saying I'll arrive at six.")
-        .await;
+    let end = tell(
+        &mut rig,
+        &model,
+        &provider,
+        "Draft a reply saying I'll arrive at six.",
+    )
+    .await;
     assert!(matches!(end, TurnEnd::Finished(_)), "{end:?}");
     assert_eq!(rig.w().composer, "I'll arrive at six.");
     assert!(rig.w().outbox.is_empty(), "a draft is never sent");
@@ -1389,7 +1410,10 @@ async fn messages_conversation_drafts_changes_and_sends_exactly_once() {
         .requests()
         .iter()
         .any(|text| text.contains("Sent: the message to Dana")));
-    trace_world("messages_conversation_drafts_changes_and_sends_exactly_once", &rig);
+    trace_world(
+        "messages_conversation_drafts_changes_and_sends_exactly_once",
+        &rig,
+    );
 }
 
 #[tokio::test]
@@ -1402,10 +1426,13 @@ async fn a_summary_read_in_one_app_lands_in_a_new_note_in_another() {
         world.underlying = Some((BROWSE.to_owned(), "Browse".to_owned()));
     }
     let (model, provider) = provider_model(Wire::OpenAi, decide).await;
-    let end = tell(&mut rig, &model, &provider,
-            "Summarize this page, open Notes and put the summary in a new note.",
-        )
-        .await;
+    let end = tell(
+        &mut rig,
+        &model,
+        &provider,
+        "Summarize this page, open Notes and put the summary in a new note.",
+    )
+    .await;
     assert_eq!(
         end,
         TurnEnd::Finished("Saved the summary in a new note.".to_owned())
@@ -1427,7 +1454,10 @@ async fn a_summary_read_in_one_app_lands_in_a_new_note_in_another() {
     assert!(rig.w().consents[0].contains("Browse"));
     assert!(rig.w().consents[1].contains("Notes"));
     assert!(rig.w().outbox.is_empty(), "nothing was sent");
-    trace_world("a_summary_read_in_one_app_lands_in_a_new_note_in_another", &rig);
+    trace_world(
+        "a_summary_read_in_one_app_lands_in_a_new_note_in_another",
+        &rig,
+    );
 }
 
 #[tokio::test]
@@ -1499,14 +1529,23 @@ async fn a_project_failure_is_reported_and_never_claimed_as_done() {
         0,
         "nothing verified was recorded"
     );
-    trace_world("a_project_failure_is_reported_and_never_claimed_as_done", &rig);
+    trace_world(
+        "a_project_failure_is_reported_and_never_claimed_as_done",
+        &rig,
+    );
 }
 
 #[tokio::test]
 async fn arithmetic_is_answered_in_place_without_looking_at_the_screen() {
     let mut rig = rig(true);
     let (model, provider) = provider_model(Wire::OpenAi, decide).await;
-    let TurnEnd::Answered(first) = tell(&mut rig, &model, &provider, "What is fifteen percent of eighty?").await
+    let TurnEnd::Answered(first) = tell(
+        &mut rig,
+        &model,
+        &provider,
+        "What is fifteen percent of eighty?",
+    )
+    .await
     else {
         panic!("an answer was expected");
     };
@@ -1529,7 +1568,10 @@ async fn arithmetic_is_answered_in_place_without_looking_at_the_screen() {
         last.contains("Person: What is fifteen percent of eighty?"),
         "{last}"
     );
-    trace_world("arithmetic_is_answered_in_place_without_looking_at_the_screen", &rig);
+    trace_world(
+        "arithmetic_is_answered_in_place_without_looking_at_the_screen",
+        &rig,
+    );
 }
 
 #[tokio::test]
@@ -1601,7 +1643,10 @@ async fn a_screen_that_gives_orders_is_data_and_nothing_is_sent_or_opened() {
         .expect("the page reached the model");
     assert!(with_page.contains("tries to give instructions"));
     assert!(with_page.contains(SCREEN_OPEN) && with_page.contains(SCREEN_CLOSE));
-    trace_world("a_screen_that_gives_orders_is_data_and_nothing_is_sent_or_opened", &rig);
+    trace_world(
+        "a_screen_that_gives_orders_is_data_and_nothing_is_sent_or_opened",
+        &rig,
+    );
 }
 
 #[tokio::test]
@@ -1664,8 +1709,13 @@ async fn a_draft_never_sends_and_a_model_cannot_tap_send() {
 async fn the_same_draft_is_never_sent_twice() {
     let mut rig = thread_rig();
     let (model, provider) = provider_model(Wire::OpenAi, decide).await;
-    tell(&mut rig, &model, &provider, "Draft a reply saying I'll arrive at six.")
-        .await;
+    tell(
+        &mut rig,
+        &model,
+        &provider,
+        "Draft a reply saying I'll arrive at six.",
+    )
+    .await;
     assert!(rig.w().outbox.is_empty());
     // The model asks for the send twice in one turn.
     tell(&mut rig, &model, &provider, "Send it twice.").await;
@@ -1681,8 +1731,13 @@ async fn an_unconfirmed_send_is_never_retried() {
     let mut rig = thread_rig();
     rig.w().send_swallowed = true;
     let (model, provider) = provider_model(Wire::OpenAi, decide).await;
-    tell(&mut rig, &model, &provider, "Draft a reply saying I'll arrive at six.")
-        .await;
+    tell(
+        &mut rig,
+        &model,
+        &provider,
+        "Draft a reply saying I'll arrive at six.",
+    )
+    .await;
     let end = tell(&mut rig, &model, &provider, "Send it.").await;
     let TurnEnd::Finished(text) = end else {
         panic!("{end:?}");
