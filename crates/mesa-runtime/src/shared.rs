@@ -23,6 +23,8 @@ pub struct Shared {
     last_os_exit: Mutex<Option<OsExitReason>>,
     /// Decrypted provider keys, resident only in daemon memory.
     provider_keys: Mutex<HashMap<String, String>>,
+    /// Bumped whenever `provider_keys` changes, so a bound run can notice.
+    provider_keys_generation: AtomicU64,
     /// One-shot waiters for host-probe replies (Full Device Self-Test),
     /// keyed by probe kind (`keystore`, `frames`). The Kotlin shim answers
     /// over the `nativeDeviceSelfTestResult` JNI callback; only the
@@ -79,6 +81,7 @@ impl Shared {
             shell_setup: Mutex::new(String::new()),
             last_os_exit: Mutex::new(None),
             provider_keys: Mutex::new(HashMap::new()),
+            provider_keys_generation: AtomicU64::new(0),
             selftest_waiters: Mutex::new(HashMap::new()),
             recent_pty_ports: Mutex::new(VecDeque::new()),
             data_dir,
@@ -327,6 +330,8 @@ impl Shared {
                 keys.insert(id.to_owned(), value.clone());
             }
         }
+        self.provider_keys_generation
+            .fetch_add(1, Ordering::Relaxed);
         if id == "git_pat" {
             // Single chokepoint for every vault load (startup JNI bridge,
             // device flow, settings): the pilot CI tools mirror the token.
@@ -412,6 +417,12 @@ impl Shared {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .contains_key(id)
+    }
+
+    /// A counter that changes whenever a provider key is added or removed, so
+    /// a run bound before the change can tell it no longer matches.
+    pub fn provider_keys_generation(&self) -> u64 {
+        self.provider_keys_generation.load(Ordering::Relaxed)
     }
 
     /// Whether a host lifecycle report moved Mesa from background to foreground.

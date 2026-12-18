@@ -261,6 +261,10 @@ class MesaService : Service() {
             "pilot_live_show" -> PilotOverlay.showLive(this, payload)
             "pilot_live_hide" -> PilotOverlay.hideLive(this, payload)
             "pilot_live_outline" -> PilotOverlay.drawLiveOutline(this, payload)
+            // The assistant's own flashed outline: same ring, no second pill,
+            // and never the session outline's view.
+            "assistant_outline" -> PilotOverlay.drawAssistantOutline(this, payload)
+            "assistant_outline_clear" -> PilotOverlay.clearAssistantOutline(this, payload)
             // Pilot Live session: same ownership rules; presses come back as
             // `session_<verb>:<run>` through MesaNative.nativePilotAction.
             "pilot_session_show" -> PilotOverlay.showSession(this, payload)

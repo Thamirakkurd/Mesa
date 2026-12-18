@@ -391,6 +391,69 @@ object PilotOverlay {
         postToMain { drawOutlineOnMain(app, runId, rect) }
     }
 
+    /**
+     * A touch-through outline owned by the assistant, drawn for about a second
+     * and then cleared. It reuses the session outline's ring and layout but has
+     * its own view: it never touches the session pill or its outline.
+     */
+    fun drawAssistantOutline(context: Context, payload: String) {
+        val runId = payload.substringBefore('\n')
+        val rect = payload.substringAfter('\n', "").split(' ').mapNotNull { it.toIntOrNull() }
+        if (!isRunId(runId) || rect.size != 4) return
+        val app = context.applicationContext
+        postToMain { drawAssistantOutlineOnMain(app, runId, rect) }
+    }
+
+    fun clearAssistantOutline(context: Context, runId: String) {
+        val app = context.applicationContext
+        postToMain { clearAssistantOutlineOnMain(app, runId) }
+    }
+
+    private fun drawAssistantOutlineOnMain(context: Context, runId: String, rect: List<Int>) {
+        // A newer run owns the outline; an old one may not paint over it.
+        if (assistantOutlineRun.isNotEmpty() && runId != assistantOutlineRun) return
+        val (left, top, right, bottom) = rect
+        if (right <= left || bottom <= top) return
+        try {
+            val manager = windowManager
+                ?: (context.getSystemService(Context.WINDOW_SERVICE) as WindowManager)
+                    .also { windowManager = it }
+            val density = context.resources.displayMetrics.density
+            val view = assistantOutline ?: View(context).also { assistantOutline = it }
+            view.background = outlineRing(density)
+            val layout = assistantOutlineParams
+                ?: outlineLayout().also { assistantOutlineParams = it }
+            layout.width = right - left
+            layout.height = bottom - top
+            layout.gravity = Gravity.TOP or Gravity.START
+            layout.x = left
+            layout.y = top
+            if (assistantOutlineAttached) {
+                manager.updateViewLayout(view, layout)
+            } else {
+                manager.addView(view, layout)
+                assistantOutlineAttached = true
+            }
+            assistantOutlineRun = runId
+        } catch (err: Exception) {
+            Log.w(TAG, "cannot draw assistant outline: ${err.javaClass.simpleName}")
+        }
+    }
+
+    private fun clearAssistantOutlineOnMain(context: Context, runId: String) {
+        if (runId.isNotEmpty() && runId != assistantOutlineRun) return
+        try {
+            val manager = windowManager
+                ?: (context.getSystemService(Context.WINDOW_SERVICE) as WindowManager)
+                    .also { windowManager = it }
+            if (assistantOutlineAttached) assistantOutline?.let { removeFrom(manager, it) }
+        } catch (err: Exception) {
+            Log.w(TAG, "cannot clear assistant outline: ${err.javaClass.simpleName}")
+        }
+        assistantOutlineAttached = false
+        assistantOutlineRun = ""
+    }
+
     private fun showLiveOnMain(context: Context, runId: String, message: String) {
         try {
             if (!Settings.canDrawOverlays(context)) {
@@ -716,6 +779,11 @@ object PilotOverlay {
     private var sessionOutline: View? = null
     private var sessionOutlineParams: WindowManager.LayoutParams? = null
     private var sessionOutlineAttached: Boolean = false
+    // The assistant's own flashed outline, separate from the session pill.
+    private var assistantOutline: View? = null
+    private var assistantOutlineParams: WindowManager.LayoutParams? = null
+    private var assistantOutlineAttached: Boolean = false
+    private var assistantOutlineRun: String = ""
 
     /**
      * Payload: run id, phase, message, then `app`, `route`, `consent` and `check`

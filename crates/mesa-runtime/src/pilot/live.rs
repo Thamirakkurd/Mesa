@@ -527,7 +527,7 @@ fn pill_payload(run_id: &str, message: &str) -> String {
     format!("{run_id}\n{message}")
 }
 
-fn outline_payload(run_id: &str, rect: Rect) -> String {
+pub(crate) fn outline_payload(run_id: &str, rect: Rect) -> String {
     format!("{run_id}\n{} {} {} {}", rect.0, rect.1, rect.2, rect.3)
 }
 

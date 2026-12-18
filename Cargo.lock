@@ -2038,6 +2038,7 @@ dependencies = [
  "mesa-core",
  "mesa-proto",
  "reqwest",
+ "rusqlite",
  "serde",
  "serde_json",
  "sha2",

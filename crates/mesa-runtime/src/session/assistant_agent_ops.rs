@@ -31,7 +31,7 @@ use tokio_util::sync::CancellationToken;
 use super::{AuxEvent, Session};
 use crate::assistant_agent::driver::PilotDriver;
 use crate::assistant_agent::exec::{Agent, RouteInfo, Signals};
-use crate::assistant_agent::model::PlannerModel;
+use crate::assistant_agent::model::{bounded_route, PlannerModel, RouteBinding};
 use crate::assistant_agent::report::{render, test_status, Ending};
 use crate::assistant_agent::worker::{run_session, AgentCmd, AgentEvent, Sink, SinkHost};
 use crate::assistant_agent::{AgentHost, AgentModel, ConsentAsk, TurnEnd};
@@ -66,6 +66,9 @@ pub(super) struct Selection {
 /// One running assistant session.
 struct AgentRun {
     id: u64,
+    /// What this run was started on: provider, model, effort, endpoint, key and
+    /// GGUF generation. A changed selection never reaches an old run.
+    binding: RouteBinding,
     commands: UnboundedSender<AgentCmd>,
     cancel: CancellationToken,
     signals: Arc<Signals>,
@@ -100,6 +103,15 @@ pub(super) struct AgentState {
     project_session: Option<(String, String)>,
     /// The invocation whose answer is being spoken.
     speaking: Option<String>,
+    /// Bumped on every selection change, so a run bound to an older choice is
+    /// recognisable and its late events are dropped.
+    selection_generation: u64,
+    /// What a goal said earlier in this conversation, for follow-ups.
+    memory: Vec<String>,
+    /// Drafts reviewed but not sent yet, newest last.
+    drafts: Vec<String>,
+    /// The consent granted for the task in flight.
+    grant: Option<String>,
 }
 
 impl AgentState {
@@ -155,15 +167,81 @@ impl Session {
         };
         let effort = plain_field(effort).unwrap_or_default();
         let value = format!("{provider_id}\t{model_id}\t{effort}");
-        self.assistant.agent.selection = Some(Selection {
-            provider_id,
-            model_id,
-            effort,
-        });
+        // A different route means the worker in flight is answering from the
+        // old provider, model, endpoint or effort; `set_selection` cancels it
+        // before anything else can read the new choice, so no request is ever
+        // sent on a stale binding and no late event is taken for the new
+        // route's answer.
+        self.set_selection(&provider_id, &model_id, &effort);
         self.conv(ConvCmd::SetMeta {
             key: META_SELECTION.to_owned(),
             value: Some(value),
         });
+    }
+
+    /// Bump the selection generation and store a new choice. Returns whether
+    /// the route really changed.
+    fn set_selection(&mut self, provider_id: &str, model_id: &str, effort: &str) -> bool {
+        let changed = match self.assistant.agent.selection.as_ref() {
+            Some(old) => {
+                old.provider_id != provider_id || old.model_id != model_id || old.effort != effort
+            }
+            // The first known choice still invalidates anything bound before it
+            // was known (a cold start with no WebView binds after this).
+            None => self.assistant.agent.run.is_some(),
+        };
+        if changed || self.assistant.agent.selection.is_none() {
+            self.assistant.agent.selection_generation += 1;
+        }
+        if changed {
+            // Nothing bound to the old choice may survive it: not the run, not
+            // its queued calls, not the held model, drafts, memory or grants.
+            self.agent_rebind();
+        }
+        self.assistant.agent.selection = Some(Selection {
+            provider_id: provider_id.to_owned(),
+            model_id: model_id.to_owned(),
+            effort: effort.to_owned(),
+        });
+        changed
+    }
+
+    /// True when the chosen route is a CLI harness rather than an API or local
+    /// model, so "no key" is not a failure for it.
+    fn route_is_cli(&self) -> bool {
+        self.assistant
+            .agent
+            .selection()
+            .is_some_and(|selection| selection.provider_id.starts_with("cli"))
+    }
+
+    /// True when a provider key is loaded for that provider.
+    fn has_provider_key(&self, provider_id: &str) -> bool {
+        self.shared.has_provider_key(provider_id)
+    }
+
+    /// Drop everything bound to the previous route: the run, its queued work,
+    /// the held local model, drafts, memory and grants. The next goal binds
+    /// again from the current selection.
+    fn agent_rebind(&mut self) {
+        if let Some(run) = self.assistant.agent.run.take() {
+            run.cancel.cancel();
+            run.signals.pause();
+            let driver = Arc::clone(&run.driver);
+            tokio::spawn(async move { driver.release().await });
+            // Dropping the run releases the hold, so the old GGUF unloads.
+            drop(run);
+        }
+        self.assistant.agent.drafts.clear();
+        self.assistant.agent.memory.clear();
+        self.assistant.agent.grant = None;
+        self.assistant.agent.launch = None;
+        let _ = self
+            .shared
+            .transport
+            .host_request(super::assistant_ops::HOST_ASSISTANT_ACTIVE, "0");
+        self.agent_indicator(None);
+        self.assistant_abandon_agent_requests();
     }
 
     /// Load the saved selection once on cold start.
@@ -190,10 +268,47 @@ impl Session {
     pub(super) async fn assistant_capabilities(&self) -> String {
         let mut lines: Vec<String> = Vec::new();
         match self.assistant.agent.selection() {
-            Some(selection) => lines.push(format!(
-                "I answer with {} from {}.",
-                selection.model_id, selection.provider_id
-            )),
+            Some(selection) => {
+                // Say where the answer will really come from: the bound run's
+                // route when there is one, otherwise the selection as chosen.
+                let active = self
+                    .assistant
+                    .agent
+                    .run
+                    .as_ref()
+                    .map(|run| run.binding.clone());
+                let status = match &active {
+                    Some(binding) if binding.is_local() => "Local",
+                    Some(_) if self.route_is_cli() => "CLI",
+                    Some(_) => "API",
+                    None if self.route_is_cli() => "CLI",
+                    None => "API",
+                };
+                let effort = if selection.effort.is_empty() {
+                    "default effort".to_owned()
+                } else {
+                    format!("{} effort", selection.effort)
+                };
+                lines.push(format!(
+                    "Selected: {} from {} ({effort}).",
+                    selection.model_id, selection.provider_id
+                ));
+                match active {
+                    Some(binding) => {
+                        lines.push(format!("Active now: {} ({status}).", binding.route))
+                    }
+                    None => lines.push(format!(
+                        "Nothing is running yet; the next goal uses that choice ({status})."
+                    )),
+                }
+                if !self.has_provider_key(&selection.provider_id) && !self.route_is_cli() {
+                    lines.push(format!(
+                        "No key is loaded for {} yet: add one in Settings → Providers, \
+                         otherwise the request fails with \"missing API key\".",
+                        selection.provider_id
+                    ));
+                }
+            }
             None => lines.push("Pick a model in Mesa chat so I can answer questions.".to_owned()),
         }
         lines.push("Say \"open\" and an app's name to open it, even with no model.".to_owned());
@@ -379,11 +494,22 @@ impl Session {
             }
         }
         let model: Arc<dyn AgentModel> = Arc::new(PlannerModel::new(bound.planner));
+        let binding = RouteBinding {
+            route: bounded_route(&bound.route),
+            selection: self.assistant.agent.selection_generation,
+            keys: self.shared.provider_keys_generation(),
+            gguf: match &bound.route {
+                PlannerRoute::Local { model } => Some(model.clone()),
+                _ => None,
+            },
+        };
+        log::debug!("assistant run {id} bound to {binding}");
         let (commands, receiver) = unbounded_channel();
         let _ = commands.send(AgentCmd::Goal(text));
         tokio::spawn(run_session(agent, model, receiver, cancel.clone(), sink));
         self.assistant.agent.run = Some(AgentRun {
             id,
+            binding,
             commands,
             cancel,
             signals,
@@ -430,7 +556,38 @@ impl Session {
     /// are dropped.
     pub(super) async fn on_agent_event(&mut self, run: u64, event: AgentEvent) {
         let current = self.assistant.agent.run.as_ref().map(|current| current.id);
-        if current != Some(run) {
+        // A late event from a run that was cancelled by a route change must not
+        // reach the new route's conversation, even before the new run exists.
+        let stale = self
+            .assistant
+            .agent
+            .run
+            .as_ref()
+            .is_some_and(|current| current.id == run && current.cancel.is_cancelled());
+        // A run whose provider, model, effort, endpoint, key or GGUF changed
+        // under it is answering from a route that no longer exists. Drop its
+        // events and cancel it rather than letting them reach the new route.
+        let rebound = self.assistant.agent.run.as_ref().is_some_and(|current| {
+            current.id == run
+                && !current.cancel.is_cancelled()
+                && !current.binding.still_matches(&RouteBinding {
+                    route: current.binding.route.clone(),
+                    selection: self.assistant.agent.selection_generation,
+                    keys: self.shared.provider_keys_generation(),
+                    gguf: current.binding.gguf.clone(),
+                })
+        });
+        if rebound {
+            let route = self
+                .assistant
+                .agent
+                .run
+                .as_ref()
+                .map(|r| r.binding.to_string())
+                .unwrap_or_default();
+            log::debug!("assistant run {run} dropped: bound to {route}");
+        }
+        if current != Some(run) || stale || rebound {
             log::debug!("dropping an event from an ended assistant session");
             // A request from a dead session still gets an answer, so nothing waits.
             match event {

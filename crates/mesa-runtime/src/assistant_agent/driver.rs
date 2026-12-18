@@ -23,8 +23,9 @@ use crate::pilot::input::{
     clear_field_command, input_failed, safe_type_plan, swipe_command, tap_command, TypePlan,
 };
 use crate::pilot::live::{
-    admit_live_run, dump_command, dump_path, excluded_package, owner_tag, parse_fingerprint,
-    parse_live_tree, LiveFingerprint, LivePlan, LiveTree, Rect, FINGERPRINT_COMMAND,
+    admit_live_run, dump_command, dump_path, excluded_package, outline_payload, owner_tag,
+    parse_fingerprint, parse_live_tree, LiveFingerprint, LivePlan, LiveTree, Rect,
+    FINGERPRINT_COMMAND,
 };
 use crate::pilot::session_view::{build_session_read, centre_of};
 use crate::pilot::{PilotCall, PilotService};
@@ -39,6 +40,12 @@ const SURFACE_WAIT: Duration = Duration::from_millis(300);
 const SURFACE_TRIES: u32 = 8;
 /// The settle time after an input before the next read.
 const SETTLE: Duration = Duration::from_millis(350);
+/// How long a target outline flashes before it clears.
+const OUTLINE_FLASH: Duration = Duration::from_millis(900);
+/// Draw one assistant-owned outline. Payload: run id, newline, `left top right bottom`.
+const HOST_LIVE_OUTLINE: &str = "assistant_outline";
+/// Remove the assistant outline. Payload: the run id.
+const HOST_LIVE_OUTLINE_CLEAR: &str = "assistant_outline_clear";
 
 const NO_SHIZUKU: &str = "Reading and tapping other apps needs Shizuku, and it is not connected. \
                           Connect it in Settings, Phone control. I can still answer questions and \
@@ -54,6 +61,32 @@ struct Cached {
     id: u64,
     rects: Vec<Rect>,
     fingerprint: LiveFingerprint,
+    /// The control identity (label and full bounds) behind each rect index, so
+    /// a tap can be re-matched against a fresh tree instead of trusting the
+    /// cached rectangle alone.
+    controls: Vec<SeenControl>,
+}
+
+/// One control as it was read: its label and where it was.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SeenControl {
+    label: String,
+    rect: Rect,
+}
+
+impl SeenControl {
+    /// Same control: same label and the same place, give or take a few pixels.
+    fn same_as(&self, other: &SeenControl) -> bool {
+        self.label == other.label && near(self.rect, other.rect)
+    }
+}
+
+fn near(a: Rect, b: Rect) -> bool {
+    const SLACK: i32 = 6;
+    (a.0 - b.0).abs() <= SLACK
+        && (a.1 - b.1).abs() <= SLACK
+        && (a.2 - b.2).abs() <= SLACK
+        && (a.3 - b.3).abs() <= SLACK
 }
 
 /// Shizuku-backed [`PhoneDriver`]. One per assistant session.
@@ -221,6 +254,100 @@ impl PilotDriver {
         let overlay = self.overlay.lock().unwrap_or_else(PoisonError::into_inner);
         overlay.is_some_and(|mine| overlaps(mine, rect))
     }
+
+    /// Read the bound app now and report its focused editor (if any) and
+    /// whether a password field is on screen. Called right before typing.
+    async fn focused_editor(
+        &self,
+        call: &PilotCall,
+        expect: &str,
+    ) -> Result<(Option<Editor>, bool), DriverError> {
+        let dump = self
+            .pilot
+            .run_with_timeout(call, &dump_command(&self.run_id), DUMP_LIMIT)
+            .await
+            .map_err(|_| DriverError::Unreadable)?;
+        let now = self.fingerprint(call).await?;
+        if now.package != expect {
+            return Err(DriverError::WrongApp {
+                expected: expect.to_owned(),
+                found: now.package,
+            });
+        }
+        let tree = parse_live_tree(&dump.stdout_text()).map_err(|_| DriverError::Unreadable)?;
+        let (editors, has_password) = editors_of(&tree, &now);
+        Ok((
+            editors.into_iter().find(|editor| editor.focused),
+            has_password,
+        ))
+    }
+
+    /// Read the bound app afresh and locate the control the observation named,
+    /// by identity and bounds, on the same window and rotation. A control that
+    /// moved, changed label or vanished is refused rather than tapped where it
+    /// used to be.
+    async fn relive_target(
+        &self,
+        call: &PilotCall,
+        expect: &str,
+        observation: u64,
+        control: u32,
+    ) -> Result<(Rect, LiveFingerprint), DriverError> {
+        let (was, fingerprint) = {
+            let last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
+            let Some(cached) = last.as_ref().filter(|cached| cached.id == observation) else {
+                return Err(DriverError::Failed(
+                    "That screen is out of date. Read it again.".to_owned(),
+                ));
+            };
+            let index = usize::try_from(control).ok();
+            let Some(seen) = index.and_then(|at| cached.controls.get(at)) else {
+                return Err(DriverError::Failed("That control is gone.".to_owned()));
+            };
+            (seen.clone(), cached.fingerprint.clone())
+        };
+        let dump = self
+            .pilot
+            .run_with_timeout(call, &dump_command(&self.run_id), DUMP_LIMIT)
+            .await
+            .map_err(|_| DriverError::Unreadable)?;
+        let now = self.fingerprint(call).await?;
+        if now.package != expect {
+            return Err(DriverError::WrongApp {
+                expected: expect.to_owned(),
+                found: now.package,
+            });
+        }
+        if now.rotation != fingerprint.rotation || now.screen != fingerprint.screen {
+            return Err(DriverError::Failed(
+                "The display changed since I read it. Read it again.".to_owned(),
+            ));
+        }
+        let tree = parse_live_tree(&dump.stdout_text()).map_err(|_| DriverError::Unreadable)?;
+        let read = build_session_read(&tree, &now, observation);
+        let ScreenRead::Complete(observation_read) = &read.screen else {
+            return Err(DriverError::Unreadable);
+        };
+        let fresh = observation_read
+            .controls
+            .iter()
+            .filter_map(|control| {
+                let rect = read.rects.get(control.id as usize)?;
+                Some(SeenControl {
+                    label: control.label.clone(),
+                    rect: *rect,
+                })
+            })
+            .find(|seen| seen.same_as(&was));
+        match fresh {
+            Some(seen) => Ok((seen.rect, now)),
+            None => Err(DriverError::Failed(
+                "That control changed or is no longer on screen, so I did not tap. \
+                 Read the screen again."
+                    .to_owned(),
+            )),
+        }
+    }
 }
 
 impl PhoneDriver for PilotDriver {
@@ -270,6 +397,17 @@ impl PhoneDriver for PilotDriver {
             let controls = observation
                 .controls
                 .iter()
+                .filter_map(|control| {
+                    let rect = *read.rects.get(control.id as usize)?;
+                    Some(SeenControl {
+                        label: control.label.clone(),
+                        rect,
+                    })
+                })
+                .collect();
+            let listed = observation
+                .controls
+                .iter()
                 .map(|control| Control {
                     id: control.id,
                     label: control.label.clone(),
@@ -282,12 +420,13 @@ impl PhoneDriver for PilotDriver {
                     id,
                     rects: read.rects.clone(),
                     fingerprint: before.clone(),
+                    controls,
                 });
             }
             Ok(ScreenView {
                 observation: id,
                 package: before.package,
-                controls,
+                controls: listed,
                 text: read.readable.clone(),
                 editors,
                 has_password,
@@ -305,15 +444,10 @@ impl PhoneDriver for PilotDriver {
         Box::pin(async move {
             let call = self.ready().await?;
             self.recheck(&call, expect, Some(observation)).await?;
-            let rect = {
-                let last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
-                let index = usize::try_from(control).ok();
-                last.as_ref()
-                    .and_then(|cached| index.and_then(|at| cached.rects.get(at).copied()))
-            };
-            let Some(rect) = rect else {
-                return Err(DriverError::Failed("That control is gone.".to_owned()));
-            };
+            // Re-match the control against a fresh tree before touching it.
+            let (rect, _) = self
+                .relive_target(&call, expect, observation, control)
+                .await?;
             if self.covered(rect) {
                 return Err(DriverError::Failed(
                     "A Mesa overlay is over that control, so I did not tap.".to_owned(),
@@ -360,8 +494,21 @@ impl PhoneDriver for PilotDriver {
         Box::pin(async move {
             let call = self.ready().await?;
             self.recheck(&call, expect, None).await?;
-            if replace {
-                let count = u32::try_from(text.chars().count() + 64).unwrap_or(u32::MAX);
+            // The editor must still be focused before anything is cleared or
+            // typed, and a password field is never typed into.
+            let (editor, has_password) = self.focused_editor(&call, expect).await?;
+            if has_password {
+                return Err(DriverError::Failed(
+                    "That looks like a password field, so I did not type.".to_owned(),
+                ));
+            }
+            let Some(editor) = editor else {
+                return Err(DriverError::Failed(
+                    "No text field has focus, so I did not type.".to_owned(),
+                ));
+            };
+            if replace && !editor.text.is_empty() {
+                let count = u32::try_from(editor.text.chars().count() + 16).unwrap_or(u32::MAX);
                 self.input(&call, &clear_field_command(Some(count), None))
                     .await?;
             }
@@ -388,9 +535,30 @@ impl PhoneDriver for PilotDriver {
         })
     }
 
-    fn highlight(&self, _observation: u64, _control: u32) -> Fut<'_, ()> {
-        // The target is remembered in the session; no outline is drawn yet.
-        Box::pin(async {})
+    fn highlight(&self, observation: u64, control: u32) -> Fut<'_, ()> {
+        Box::pin(async move {
+            // Reuse Pilot's own outline path: the same live target, drawn by
+            // the assistant's overlay without a second pill.
+            if self.ready().await.is_err() {
+                return;
+            }
+            let rect = {
+                let last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
+                last.as_ref()
+                    .filter(|cached| cached.id == observation)
+                    .and_then(|cached| cached.rects.get(control as usize).copied())
+            };
+            let Some(rect) = rect else {
+                return;
+            };
+            let payload = outline_payload(&self.run_id, rect);
+            self.pilot.emit_host_request(HOST_LIVE_OUTLINE, &payload);
+            // A flash: the outline clears itself after about a second, and any
+            // new observation or Stop replaces it.
+            tokio::time::sleep(OUTLINE_FLASH).await;
+            self.pilot
+                .emit_host_request(HOST_LIVE_OUTLINE_CLEAR, &self.run_id);
+        })
     }
 
     fn underlying(&self) -> Fut<'_, Option<(String, String)>> {
