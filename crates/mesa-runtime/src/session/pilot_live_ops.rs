@@ -390,7 +390,11 @@ impl Session {
             self.emit_pilot_live().await;
             return;
         }
-        if self.voice.listening || self.voice.recording.is_some() {
+        // Preview voice never shares the microphone with Hands-free or the test.
+        if self.voice.listening
+            || self.voice.recording.is_some()
+            || self.pilot_hands_free_listening()
+        {
             self.pilot_live_note(
                 "Voice is busy. Try again in a moment.",
                 PilotLiveTone::Warning,

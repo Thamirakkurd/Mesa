@@ -517,6 +517,7 @@ fn apply_frame(frame: DaemonFrame, stores: &mut Stores) {
         DaemonBody::PilotSelfTest(report) => stores.app.write().apply_pilot_selftest(report),
         DaemonBody::PilotLive(view) => stores.app.write().apply_pilot_live(view),
         DaemonBody::PilotSession(view) => stores.app.write().apply_pilot_session(view),
+        DaemonBody::PilotVoiceTest(view) => stores.app.write().apply_pilot_voice_test(view),
         DaemonBody::SpeechSetup(view) => stores.app.write().apply_speech_setup(view),
         DaemonBody::DeviceSelfTestStep(step) => {
             stores.app.write().apply_device_selftest_step(step);

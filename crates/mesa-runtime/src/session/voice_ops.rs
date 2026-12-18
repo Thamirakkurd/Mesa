@@ -110,6 +110,12 @@ impl Session {
                 .await;
             return;
         }
+        // The same rule for Hands-free, which holds the microphone for its whole run.
+        if self.pilot_hands_free_listening() {
+            self.emit_voice(false, "", "Hands-free is listening. Stop it first.")
+                .await;
+            return;
+        }
         if self.whisper_active() {
             let path = self.voice_wav_path();
             if let Some(parent) = path.parent() {

@@ -321,6 +321,8 @@ type HostLog = Arc<Mutex<Vec<(String, String)>>>;
 struct Harness {
     _dir: TempDir,
     host: HostLog,
+    /// The pill's rectangle as the actor reports it. Tests move the pill here.
+    pill: Arc<Mutex<Option<crate::pilot::live::Rect>>>,
     commands: UnboundedSender<SessionCommand>,
     events: UnboundedReceiver<SessionEvent>,
     /// The transcript slot the actor writes; `say` fills it and sends `Heard`.
@@ -418,6 +420,7 @@ fn start_full(
     let call = admit_live_run(&pilot, &plan, &token).expect("admitted");
     let spoken = Arc::new(Mutex::new(None));
     let capture = Arc::new(AtomicBool::new(false));
+    let pill = Arc::new(Mutex::new(None));
     let setup = SessionSetup {
         run_id: RUN.to_owned(),
         task: task.to_owned(),
@@ -432,12 +435,14 @@ fn start_full(
         events: events_tx,
         draws,
         spoken: spoken.clone(),
+        pill: pill.clone(),
         hands_free,
         capture: capture.clone(),
     };
     tokio::spawn(SessionWorker::new(setup).run());
     Harness {
         _dir: dir,
+        pill,
         host,
         commands,
         events,
@@ -646,6 +651,113 @@ async fn an_unknown_control_id_stops_the_step_and_sends_nothing() {
         "{}",
         finished.message
     );
+    assert!(device.inputs().is_empty());
+    h.send(SessionCommand::Stop);
+    h.ended().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_first_tap_that_is_not_on_screen_is_held_and_run_is_never_offered() {
+    // The planner names "Library", but this screen has only Downloads.
+    let device = Device::new(vec![downloads_screen()]);
+    let planner = ScriptedPlanner::new(vec![Scripted::Reply(
+        r#"{"steps":[{"tap":"Library"}]}"#,
+    )]);
+    let mut h = start(device.clone(), planner, local_route(), "", "Open Library");
+    h.view(PilotSessionPhase::WaitingForApp).await;
+    h.send(SessionCommand::Use);
+    let held = h.view(PilotSessionPhase::Blocked).await;
+    assert!(
+        held.message.contains("can’t find a button called ‘Library’"),
+        "{}",
+        held.message
+    );
+    let actions = h.pill_actions();
+    assert!(actions.iter().any(|line| line.contains("\tcheck\t")));
+    assert!(actions.iter().any(|line| line.contains("\treplan\t")));
+    assert!(!actions.iter().any(|line| line.contains("\trun\t")));
+    // Run is not offered, so a Run press reaches nothing and sends nothing.
+    h.send(SessionCommand::Run);
+    h.send(SessionCommand::Check);
+    h.view(PilotSessionPhase::Blocked).await;
+    assert!(device.inputs().is_empty());
+    h.send(SessionCommand::Stop);
+    assert_eq!(h.ended().await, SessionEnd::Stopped);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_pill_over_the_first_tap_holds_it_until_the_pill_moves() {
+    let device = Device::new(vec![downloads_screen()]);
+    let planner = ScriptedPlanner::new(vec![Scripted::Reply(
+        r#"{"steps":[{"tap":"Downloads"}]}"#,
+    )]);
+    let mut h = start(device.clone(), planner, local_route(), "", "Open Downloads");
+    // The pill sits exactly over the Downloads button.
+    *h.pill.lock().expect("pill") = Some((0, 200, 1080, 300));
+    h.view(PilotSessionPhase::WaitingForApp).await;
+    h.send(SessionCommand::Use);
+    let held = h.view(PilotSessionPhase::Blocked).await;
+    assert!(
+        held.message.contains("The pill covers ‘Downloads’"),
+        "{}",
+        held.message
+    );
+    // Run is not offered while the pill covers the tap, so nothing is sent.
+    h.send(SessionCommand::Run);
+    assert!(device.inputs().is_empty());
+    // The pill moves off the button, and Check again reads the screen clear.
+    *h.pill.lock().expect("pill") = Some((0, 0, 1, 1));
+    h.send(SessionCommand::Check);
+    h.view(PilotSessionPhase::Review).await;
+    assert!(device.inputs().is_empty(), "still nothing sent before Run");
+    h.send(SessionCommand::Stop);
+    assert_eq!(h.ended().await, SessionEnd::Stopped);
+}
+
+#[test]
+fn a_pill_covers_only_the_area_it_overlaps() {
+    use super::rects_overlap;
+    assert!(rects_overlap((0, 0, 100, 100), (50, 50, 150, 150)));
+    assert!(!rects_overlap((0, 0, 100, 100), (100, 0, 200, 100)), "touching edges");
+    assert!(!rects_overlap((0, 0, 10, 10), (20, 20, 30, 30)));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_duplicate_first_tap_is_held_as_not_unique() {
+    let two = dump(&format!(
+        "{}{}",
+        row("Library", LIBRARY_BOUNDS),
+        row("Library", DOWNLOADS_BOUNDS)
+    ));
+    let device = Device::new(vec![two]);
+    let planner = ScriptedPlanner::new(vec![Scripted::Reply(
+        r#"{"steps":[{"tap":"Library"}]}"#,
+    )]);
+    let mut h = start(device.clone(), planner, local_route(), "", "Open Library");
+    h.view(PilotSessionPhase::WaitingForApp).await;
+    h.send(SessionCommand::Use);
+    let held = h.view(PilotSessionPhase::Blocked).await;
+    assert!(
+        held.message.contains("More than one button"),
+        "{}",
+        held.message
+    );
+    assert!(device.inputs().is_empty());
+    h.send(SessionCommand::Stop);
+    h.ended().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_scroll_first_plan_reaches_review_without_a_held_tap() {
+    // The first step is a scroll, so the later Library tap is not checked yet.
+    let device = Device::new(vec![downloads_screen()]);
+    let planner = ScriptedPlanner::new(vec![Scripted::Reply(
+        r#"{"steps":[{"scroll":"down"},{"tap":"Library"}]}"#,
+    )]);
+    let mut h = start(device.clone(), planner, local_route(), "", "Open Library");
+    h.view(PilotSessionPhase::WaitingForApp).await;
+    h.send(SessionCommand::Use);
+    h.view(PilotSessionPhase::Review).await;
     assert!(device.inputs().is_empty());
     h.send(SessionCommand::Stop);
     h.ended().await;
@@ -1015,6 +1127,9 @@ fn the_pill_carries_the_review_facts_as_plain_lines_only() {
         press_id: "3".to_owned(),
         heard: String::new(),
         readiness: Vec::new(),
+        mode: "Hands-free".to_owned(),
+        level: 0,
+        capture: String::new(),
     };
     let payload = pill_payload(
         &view,
@@ -1137,6 +1252,39 @@ async fn a_hands_free_run_listens_then_plans_the_spoken_task() {
             .any(|user| user.contains("Open Library")),
         "the spoken task is the one planned"
     );
+    h.send(SessionCommand::Stop);
+    h.ended().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_hands_free_listening_pill_names_its_mode_and_offers_finish_speech() {
+    let device = Device::new(vec![start_screen()]);
+    let planner = ScriptedPlanner::new(vec![]);
+    let mut h = start_hands_free(device.clone(), planner, local_route(), "");
+    h.send(SessionCommand::MicReady);
+    h.view(PilotSessionPhase::WaitingForApp).await;
+    h.send(SessionCommand::Use);
+    h.view(PilotSessionPhase::Preparing).await;
+    h.send(SessionCommand::MicStarted);
+    h.view(PilotSessionPhase::Listening).await;
+    let shown = h
+        .host
+        .lock()
+        .expect("host log")
+        .iter()
+        .rev()
+        .find(|(kind, _)| kind == HOST_SESSION_SHOW)
+        .map(|(_, payload)| payload.clone())
+        .unwrap_or_default();
+    assert!(shown.lines().any(|line| line == "mode\tHands-free"), "{shown}");
+    assert!(
+        h.pill_actions()
+            .iter()
+            .any(|line| line == "action\tfinish\tFinish speech"),
+        "{:?}",
+        h.pill_actions()
+    );
+    assert!(device.inputs().is_empty(), "listening sends nothing");
     h.send(SessionCommand::Stop);
     h.ended().await;
 }

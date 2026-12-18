@@ -71,8 +71,8 @@ use tokio_util::sync::CancellationToken;
 use crate::attachments::StagedAttachment;
 use crate::chat::ChatFlood;
 use crate::config::{
-    CHAT_TICK, CI_POLL_INTERVAL, PROC_SCAN_INTERVAL, PTY_TICK, REAP_INTERVAL, SHELL_READ_CHUNK,
-    STATS_TICK,
+    CHAT_TICK, CI_POLL_INTERVAL, PILOT_TICK, PROC_SCAN_INTERVAL, PTY_TICK, REAP_INTERVAL,
+    SHELL_READ_CHUNK, STATS_TICK,
 };
 use crate::conv_writer::ConvCmd;
 use crate::generation::GenEvent;
@@ -537,6 +537,12 @@ pub(crate) enum AuxEvent {
         generation: u64,
         result: Result<String, String>,
     },
+    /// The transcript of the microphone-only voice test's one phrase.
+    VoiceTestUtterance {
+        id: String,
+        capped: bool,
+        result: Result<String, String>,
+    },
     ModelsRefreshed {
         provider_id: String,
         /// The request this answers, from `RefreshGuard::begin`.
@@ -944,6 +950,7 @@ impl Session {
         mut inbound_rx: Receiver<Vec<u8>>,
     ) {
         let mut chat_tick = interval_at(Instant::now() + CHAT_TICK, CHAT_TICK);
+        let mut pilot_tick = interval_at(Instant::now() + PILOT_TICK, PILOT_TICK);
         let mut pty_tick = interval_at(Instant::now() + PTY_TICK, PTY_TICK);
         let mut stats_tick = interval_at(Instant::now() + STATS_TICK, STATS_TICK);
         let mut proc_tick = interval_at(Instant::now() + PROC_SCAN_INTERVAL, PROC_SCAN_INTERVAL);
@@ -1035,6 +1042,9 @@ impl Session {
                 Some(req) = permission_rx.recv() => self.on_permission_request(req).await,
                 Some(ev) = aux_rx.recv() => self.on_aux_event(ev).await,
                 Some(chunk) = next_mic_chunk(&mut mic_rx) => self.on_pilot_audio(chunk),
+                // Armed only while a Pilot Live run exists: the microphone's meter,
+                // silence hints and Heard line. Its interval throttles every update.
+                _ = pilot_tick.tick(), if self.pilot_tick_armed() => self.on_pilot_tick().await,
                 _ = chat_tick.tick() => {
                     self.on_chat_tick().await;
                     self.flush_generations().await;

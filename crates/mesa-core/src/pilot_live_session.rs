@@ -67,6 +67,51 @@ pub fn is_forbidden_label(label: &str) -> bool {
         .any(|word| FORBIDDEN_WORDS.contains(&word))
 }
 
+/// What the first reviewed tap finds on the screen the planner saw. Only one
+/// exact, enabled, permitted control is a target. Anything else withholds Run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FirstTap {
+    /// Exactly one enabled control has this normalized label.
+    Target { control: u32 },
+    /// The read was complete and no enabled control has this label. Readable
+    /// text that is not a control does not count.
+    Missing,
+    /// More than one enabled control has this label, so the target is not unique.
+    Duplicate,
+    /// The label names something Mesa leaves to the user.
+    Forbidden,
+    /// The screen could not be read completely, so absence is not proven.
+    Unreadable,
+}
+
+/// Check the first reviewed tap against one read. Matching is exact on the
+/// normalized label. Guessed coordinates and approximate matches never count.
+pub fn first_tap_target(screen: &ScreenRead, label: &str) -> FirstTap {
+    let ScreenRead::Complete(observation) = screen else {
+        return FirstTap::Unreadable;
+    };
+    let wanted = normalize_live_label(label);
+    if wanted.is_empty() {
+        return FirstTap::Missing;
+    }
+    if is_forbidden_label(&wanted) {
+        return FirstTap::Forbidden;
+    }
+    let mut count = 0_usize;
+    let mut found = None;
+    for control in &observation.controls {
+        if control.enabled && normalize_live_label(&control.label) == wanted {
+            count += 1;
+            found = Some(control.id);
+        }
+    }
+    match (count, found) {
+        (0, _) => FirstTap::Missing,
+        (1, Some(control)) => FirstTap::Target { control },
+        _ => FirstTap::Duplicate,
+    }
+}
+
 /// Where a planner runs. Only [`PlannerRoute::Local`] keeps data on the device.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PlannerRoute {
@@ -1538,6 +1583,60 @@ mod tests {
                 10
             ),
             Verdict::NeedsApproval
+        );
+    }
+
+    fn two_controls(id: u64, first: &str, second: &str) -> ScreenRead {
+        screen(id, APP, vec![control(0, first), control(1, second)])
+    }
+
+    #[test]
+    fn a_first_tap_needs_exactly_one_exact_enabled_control() {
+        let one = screen(1, APP, vec![control(7, "Library")]);
+        assert_eq!(
+            first_tap_target(&one, "library"),
+            FirstTap::Target { control: 7 }
+        );
+        assert_eq!(first_tap_target(&one, "Libr"), FirstTap::Missing);
+        assert_eq!(first_tap_target(&one, "Gufu"), FirstTap::Missing);
+    }
+
+    #[test]
+    fn an_absent_label_is_missing_even_when_it_is_readable_text() {
+        // Readable text is not a control, so it never counts as a target.
+        let text_only = ScreenRead::Complete(Observation {
+            id: 1,
+            fingerprint: fingerprint(APP),
+            controls: vec![control(0, "Home")],
+            content: 0,
+        });
+        assert_eq!(first_tap_target(&text_only, "Gufu"), FirstTap::Missing);
+    }
+
+    #[test]
+    fn duplicate_labels_are_not_a_unique_target() {
+        let twice = two_controls(1, "Open", "Open");
+        assert_eq!(first_tap_target(&twice, "Open"), FirstTap::Duplicate);
+    }
+
+    #[test]
+    fn a_permitted_label_is_not_forbidden_and_a_forbidden_one_is_refused() {
+        let screen_with_send = screen(1, APP, vec![control(0, "Send"), control(1, "Inbox")]);
+        assert_eq!(
+            first_tap_target(&screen_with_send, "Send"),
+            FirstTap::Forbidden
+        );
+        assert_eq!(
+            first_tap_target(&screen_with_send, "Inbox"),
+            FirstTap::Target { control: 1 }
+        );
+    }
+
+    #[test]
+    fn an_unreadable_screen_never_proves_absence() {
+        assert_eq!(
+            first_tap_target(&ScreenRead::Unreadable, "Gufu"),
+            FirstTap::Unreadable
         );
     }
 }

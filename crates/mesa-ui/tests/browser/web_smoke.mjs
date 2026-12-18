@@ -310,7 +310,7 @@ async function main() {
     // no request can leave the smoke server.
     await run('pilot-session-panel', async () => {
       const task = page.locator('.pilot-session textarea');
-      const start = page.getByRole('button', { name: 'Start live session' });
+      const start = page.getByRole('button', { name: 'Start typed task' });
       await waitFor('pilot-session-panel', STEP_TIMEOUT_MS, () => visible(task));
       await task.fill('');
       await waitFor('pilot-session-panel', STEP_TIMEOUT_MS, () => start.isDisabled());

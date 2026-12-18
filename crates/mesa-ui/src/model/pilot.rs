@@ -33,6 +33,11 @@ impl AppModel {
         self.speech_setup = view;
     }
 
+    /// Replace the voice test state with the daemon's latest view.
+    pub fn apply_pilot_voice_test(&mut self, view: mesa_proto::PilotVoiceTestView) {
+        self.pilot_voice_test = view;
+    }
+
     /// Picker rows for a Live session: every model the chat picker offers.
     /// CLI harness rows stay visible, marked unavailable.
     pub fn session_model_options(&self) -> Vec<SessionModelOption> {

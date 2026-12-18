@@ -245,11 +245,26 @@ object PilotOverlay {
         }
     }
 
+    /**
+     * Report where the session pill sits, as `left,top,right,bottom` in screen
+     * pixels. Rust keeps the pill off the next tap; nothing else is sent.
+     */
+    private fun reportSessionPill(view: View) {
+        val run = sessionRunId
+        if (run.isEmpty() || !view.isAttachedToWindow) return
+        val where = IntArray(2)
+        view.getLocationOnScreen(where)
+        val left = where[0]
+        val top = where[1]
+        sendLive("session_pill_rect:$run:$left,$top,${left + view.width},${top + view.height}")
+    }
+
     /** Drag by the pill body; button taps keep working (children win). */
     private fun enableDrag(
         root: LinearLayout,
         manager: WindowManager,
         layout: WindowManager.LayoutParams,
+        onMoved: () -> Unit = {},
         isAttached: () -> Boolean,
     ) {
         var startX = 0f
@@ -287,7 +302,9 @@ object PilotOverlay {
                     }
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    val moved = dragging
                     dragging = false
+                    if (moved) onMoved()
                     false
                 }
                 else -> false
@@ -664,8 +681,14 @@ object PilotOverlay {
     private var sessionTitle: TextView? = null
     private var sessionSteps: LinearLayout? = null
     private var sessionActions: LinearLayout? = null
+    private var sessionPinned: LinearLayout? = null
+    private var sessionStepsScroll: ScrollView? = null
     private var sessionDetail: TextView? = null
     private var sessionDetailScroll: ScrollView? = null
+    // The detail lines from the last full payload, and the text-only notes (the
+    // capture line and Heard) that Rust sends between payloads.
+    private var sessionDetailBase: List<String> = emptyList()
+    private var sessionNoteLines: List<String> = emptyList()
     private var sessionParams: WindowManager.LayoutParams? = null
     private var sessionAttached: Boolean = false
     private var sessionOutline: View? = null
@@ -684,6 +707,34 @@ object PilotOverlay {
         if (!isRunId(runId)) return
         val app = context.applicationContext
         postToMain { showSessionOnMain(app, runId, lines) }
+    }
+
+    /**
+     * Payload: run id, then `capture<TAB>text` and `heard<TAB>text` lines. Text
+     * only: it updates the detail lines and never the buttons, a press id or the
+     * idle timer, so a throttled update cannot reopen a press.
+     */
+    fun updateSessionNote(payload: String) {
+        val lines = payload.split('\n')
+        val runId = lines.firstOrNull().orEmpty()
+        if (!isRunId(runId)) return
+        postToMain { updateSessionNoteOnMain(runId, lines) }
+    }
+
+    private fun updateSessionNoteOnMain(runId: String, lines: List<String>) {
+        if (runId != sessionRunId || sessionPill == null) return
+        val note = mutableListOf<String>()
+        for (line in lines.drop(1)) {
+            when {
+                line.startsWith("capture\t") -> {
+                    val text = line.substringAfter('\t')
+                    if (text.isNotEmpty()) note.add(text)
+                }
+                line.startsWith("heard\t") -> note.add("Heard: " + line.substringAfter('\t'))
+            }
+        }
+        sessionNoteLines = note
+        showSessionDetail(sessionDetailBase + sessionNoteLines)
     }
 
     /** Hide the session pill and its outline, but only for `runId`. */
@@ -722,6 +773,8 @@ object PilotOverlay {
             if (sessionRunId.isNotEmpty() && sessionRunId != runId) {
                 hideSessionOnMain(context, sessionRunId)
             }
+            // Notes belong to one run: a different run starts with none.
+            if (sessionRunId != runId) sessionNoteLines = emptyList()
             sessionRunId = runId
             val pill = sessionPill ?: buildSessionPill(context, manager).also { sessionPill = it }
             val layout = sessionParams ?: return
@@ -729,8 +782,11 @@ object PilotOverlay {
             val actions = sessionActions ?: return
             sessionTitle?.text = lines.getOrElse(2) { "" }
             val details = mutableListOf<String>()
+            val pinned = sessionPinned ?: return
+            val stepsScroll = sessionStepsScroll ?: return
             steps.removeAllViews()
             actions.removeAllViews()
+            pinned.removeAllViews()
             // The single-use id of these buttons. Rust drops any press without
             // it (or with a used or older one); Stop reaches the run without it.
             val pressSuffix = lines.drop(3)
@@ -745,11 +801,13 @@ object PilotOverlay {
                     line.startsWith("route\t") -> details.add("Route: " + line.substringAfter('\t'))
                     line.startsWith("consent\t") -> details.add(line.substringAfter('\t'))
                     line.startsWith("check\t") -> details.add("Check: " + line.substringAfter('\t'))
+                    line.startsWith("mode\t") -> details.add("Mode: " + line.substringAfter('\t'))
                     line.startsWith("action\t") -> {
                         val parts = line.split('\t')
                         if (parts.size >= 3) {
                             val verb = parts[1]
-                            actions.addView(liveButton(context, parts[2]) {
+                            val row = if (verb == "stop") pinned else actions
+                            row.addView(liveButton(context, parts[2]) {
                                 sendLive("session_$verb:$runId$pressSuffix")
                             })
                         }
@@ -759,7 +817,9 @@ object PilotOverlay {
                     }
                 }
             }
-            showSessionDetail(details)
+            stepsScroll.visibility = if (steps.childCount == 0) View.GONE else View.VISIBLE
+            sessionDetailBase = details
+            showSessionDetail(details + sessionNoteLines)
             pill.visibility = View.VISIBLE
             if (sessionAttached) {
                 manager.updateViewLayout(pill, layout)
@@ -767,6 +827,8 @@ object PilotOverlay {
                 manager.addView(pill, layout)
                 sessionAttached = true
             }
+            // After the layout pass, so the reported rectangle is the real one.
+            pill.post { reportSessionPill(pill) }
         } catch (err: Exception) {
             Log.w(TAG, "cannot show session pill: ${err.javaClass.simpleName}")
             sendLive("session_pill_failed:$runId")
@@ -787,6 +849,14 @@ object PilotOverlay {
                 setStroke((1 * density).toInt(), Color.argb(120, 255, 255, 255))
             }
         }
+        // A short bar at the top: the place to drag the pill by.
+        val handle = View(context).apply {
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = 2 * density
+                setColor(Color.argb(140, 255, 255, 255))
+            }
+        }
         val title = TextView(context).apply {
             textSize = 13f
             setTextColor(Color.WHITE)
@@ -802,29 +872,47 @@ object PilotOverlay {
             textAlignment = View.TEXT_ALIGNMENT_VIEW_START
             maxWidth = (screenWidth * 0.9f).toInt()
         }
-        val detailScroll = ScrollView(context).apply {
+        // The detail area is as tall as its text, up to 150 dp, then it scrolls.
+        val detailScroll = CappedScrollView(context, (150 * density).toInt()).apply {
             isVerticalScrollBarEnabled = true
             visibility = View.GONE
             addView(detail)
         }
         val steps = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+        // The reviewed steps are as tall as they are, up to 120 dp, then they scroll.
+        val stepsScroll = CappedScrollView(context, (120 * density).toInt()).apply {
+            visibility = View.GONE
+            addView(steps)
+        }
         val actions = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
         val strip = HorizontalScrollView(context).apply {
             isHorizontalScrollBarEnabled = false
             addView(actions)
         }
+        // Stop sits outside the scrolling strip, so it is always on screen.
+        val pinned = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
+        root.addView(handle, LinearLayout.LayoutParams(
+            (40 * density).toInt(),
+            (4 * density).toInt(),
+        ).apply {
+            gravity = Gravity.CENTER_HORIZONTAL
+            bottomMargin = (4 * density).toInt()
+        })
         root.addView(title)
         root.addView(detailScroll, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.WRAP_CONTENT,
-            (150 * density).toInt(),
+            LinearLayout.LayoutParams.WRAP_CONTENT,
         ))
-        root.addView(steps)
+        root.addView(stepsScroll)
         root.addView(strip)
+        root.addView(pinned)
         sessionTitle = title
         sessionDetail = detail
         sessionDetailScroll = detailScroll
         sessionSteps = steps
+        sessionStepsScroll = stepsScroll
         sessionActions = actions
+        sessionPinned = pinned
         val layout = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -836,7 +924,7 @@ object PilotOverlay {
             y = (44 * density).toInt()
         }
         sessionParams = layout
-        enableDrag(root, manager, layout) { sessionAttached }
+        enableDrag(root, manager, layout, onMoved = { reportSessionPill(root) }) { sessionAttached }
         return root
     }
 
@@ -861,6 +949,8 @@ object PilotOverlay {
     private fun hideSessionOnMain(context: Context, runId: String) {
         if (runId != sessionRunId) return
         sessionRunId = ""
+        sessionNoteLines = emptyList()
+        sessionDetailBase = emptyList()
         try {
             val manager = windowManager
                 ?: (context.getSystemService(Context.WINDOW_SERVICE) as WindowManager)
@@ -956,4 +1046,16 @@ object PilotOverlay {
         id.length in 16..64 && id.all { it in '0'..'9' || it in 'a'..'f' }
 
     private const val TAG = "MesaPilot"
+}
+
+/**
+ * A [ScrollView] whose height is its content's height, up to [maxHeightPx]. Short
+ * detail takes only the room it needs; long detail scrolls inside the cap.
+ */
+private class CappedScrollView(context: Context, private val maxHeightPx: Int) :
+    ScrollView(context) {
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val capped = View.MeasureSpec.makeMeasureSpec(maxHeightPx, View.MeasureSpec.AT_MOST)
+        super.onMeasure(widthMeasureSpec, capped)
+    }
 }

@@ -3515,3 +3515,268 @@ offline speech fixture with an expected transcript. Those are the next work.
 borrow, and a hand audit of the 100-column limit. CI (`fmt`, `clippy -D warnings`, workspace tests,
 the browser smoke and the APK) has not run on this change. Phone checklist: N.E still applies, plus
 say "Wait, open Favorites instead" during the outline and confirm that no tap happens before a new Run.
+
+### P. Mesa 15.6 (static only): the first tap is checked before Run, and the speech edges
+
+Scope: a partial pass on the Mesa 15.6 brief, written in one session and **not compiled, linted, tested
+or run on a phone**. AGENTS.md forbids local builds, and CI has not run on this change. Every result
+below is static reading or a unit test that has not executed. **No real microphone, Shizuku or pill
+result exists for this pass.** The recording in the brief is reproduced here only by its logic (an
+absent first label), not by a device run.
+
+**P.A What the recording showed, and the fix (section 4, the core).** The planner named a label that
+was not on the first screen. The old prompt told it to plan that label "anyway", and the worker
+accepted the plan without checking it against the screen it was made from. Run was then offered with
+no target, and the gate refused the first tap only after Run.
+
+- **Prompt** (`pilot/session_prompt.rs`): the first step must be a scroll, or a tap on a control
+  listed in the first view, copied exactly. A label that is not listed is never the first tap; it is
+  reached by a scroll or by a step that leads to it. Later labels may be missing from the first screen.
+- **Gate check** (`mesa-core/src/pilot_live_session.rs`, `first_tap_target`): a pure function over one
+  `ScreenRead`. It returns `Target` only for exactly one enabled control with the same normalized label.
+  Otherwise it returns `Missing` (a complete read, no such control), `Duplicate`, `Forbidden` (the
+  forbidden-word floor, checked first), or `Unreadable` (no complete read, so absence is not proven).
+  Readable text that is not a control never counts. Disabled controls are dropped before the read, so
+  a disabled button also reads as `Missing`.
+- **Worker** (`pilot/session_run.rs`): `plan_once` returns the review together with the read it was
+  made from. `plan_steps` calls `first_tap_settled`, which holds the plan only when the *first* step is
+  a tap and the check fails. A scroll-first plan is not held. A held plan never reaches Review, so Run is
+  not offered. The phase is `Blocked`, its message is one line, and its pill buttons are **Check again**
+  (read once more and check the same tap), **Plan again** (a new planner request) and **Stop**. Run and
+  taps are ignored in this phase. A spoken correction replaces the task and plans again.
+- **Message**: "I can’t find a button called ‘X’ on this screen. Nothing was tapped." appears for
+  `Missing` only. `Duplicate`, `Forbidden` and `Unreadable` each have their own sentence. The label is
+  the planner's text, so it is cleaned, quoted and never acted on as an instruction.
+- **Wire**: `PilotSessionPhase::Blocked` (appended last, phase name `blocked`), `SessionCommand::Check`
+  (press verb `check`), and `phase_hears` accepts speech in `Blocked`. The Kotlin pill takes its buttons
+  from the payload, so it needs no change for the new phase.
+
+**P.B Start buttons and wording (section 1, partial).** Settings → Phone control now shows **Start typed
+task** directly under the Task field and **Start Hands-free** directly under the speech setup card, and
+both are hidden while a session runs. The typed start still needs no Whisper. Hands-free still sends no
+typed draft. The wait-for-app line now reads "Open another app, then tap Use this app here." Refusals
+keep Use this app on the pill. `web_smoke.mjs` looks for the new name.
+
+**P.C Speech edges (section 2, partial).** `UtteranceDetector` (`mesa-core/src/pilot_speech.rs`):
+the pre-roll no longer counts toward the minimum speech length. Only audio after the onset frame, minus
+trailing silence, counts. A burst preceded by a full pre-roll of quiet audio is `Discarded`, not an
+utterance. The loudness threshold is exactly 400 mean absolute amplitude: 399 never opens an utterance,
+400 does. Silence still never creates a task, and an onset still interrupts at once.
+
+**P.D Pill panel height (section 1, Kotlin).** `PilotOverlay.kt`: the detail area was a fixed 150 dp, so
+a short detail still took the full height. It now wraps its content and is capped at 150 dp by a small
+`CappedScrollView`, and it scrolls past the cap. Nothing else in the panel changed.
+
+**P.E Tests added (not run).**
+- `mesa-core`: `first_tap_target` for exact match, absent-but-readable text, duplicates, forbidden labels
+  and unreadable screens; the 400 threshold; pre-roll never counting as speech.
+- `mesa-runtime` worker (`session_run_tests.rs`): a missing first tap is held, Run and Check press leave
+  the device with no input, and Stop ends the session as `Stopped`; a duplicate first tap is held; a
+  scroll-first plan reaches Review with no input.
+- `session_prompt.rs`: the first-tap rule is stated in the planner instruction.
+- `pilot_session_ops.rs`: `check` maps to `SessionCommand::Check`.
+
+**P.F Not done (open).** These parts of the brief have no code in this pass:
+- **Section 1**: the Use-this-app refusal wording is done, but "Show mode on the pill" is not. The pill
+  does not yet show whether a run is typed or Hands-free. The pill also has no drag handle, no pinned Stop,
+  no capped steps list, and no RTL, large-font, small-window or rotation test. The "move the pill if it
+  covers a target" prompt is not implemented.
+- **Section 2**: "Test voice only" (the isolated, opt-in microphone test with its meter and phrase) is not
+  built. The Rust failure taxonomy (no PCM within 2 s, zeros, low signal, dropped or capped audio, empty
+  transcript, engine failure), the 5-second quiet hint, bounded reads and transcription, the coarse meter,
+  and manual finish of active speech are not built. The Android side was not audited against
+  `isClientSilenced`, so no silencing claim is made, and none should be.
+- **Section 3**: the Heard line is not on the Kotlin pill. The states Reading screen, Waiting for model,
+  Verifying and the elapsed-time display are not added. The microphone is not yet shared exclusively across
+  chat, Preview and Live. "Speak results" (15.5 item) is not finished.
+- **Section 4**: the later-target check after a reviewed tap or scroll, the recheck at dispatch, the
+  shell-slot cancellation check after warm-up, and the dispatched-input record are not changed beyond
+  what the existing gate already does. Check again on an unchanged screen stays held; the test device
+  moves only on input, so the "Check finds the target after manual navigation" path is not tested.
+- **Section 5**: no production-path test through `Session`, the bounded audio queue, or a recording
+  endpoint. No offline Whisper fixture. `web_smoke.mjs` is only renamed. No provider-by-provider test of
+  the planner choice after refresh.
+- **Section 25 limits**: unchanged. A task still stops at 8 actions or 2 minutes, and a session ends after
+  2 idle minutes or 10 minutes total.
+
+**P.G Verification status.** Static checks only: `git diff --check` clean; `node --check` on the
+browser smoke file; a width scan of every added line (none over 100 columns); a hand check of rustfmt
+chain and call widths on the new lines. CI (`fmt`, `clippy -D warnings`, workspace tests, the browser
+smoke and the APK) has not run. The changes are **not committed and not pushed**. Expect rustfmt
+differences to show up in CI first and to be fixed from its diff.
+
+**P.H Phone checklist for this pass.** (1) Settings shows Start typed task under Task and Start
+Hands-free under the speech card. (2) Typed run with a label that is not on screen: the pill says
+"I can’t find a button called ‘…’ on this screen", with Check again, Plan again and Stop, and no Run.
+(3) Open that label's screen by hand, press Check again: Review appears only if the label is now there.
+(4) A scroll-first plan still reaches Review. (5) The detail area on the pill is as tall as its text,
+and long text scrolls inside 150 dp. Results from these steps are simulated until a phone run is done.
+
+### Q. Mesa 15.6 follow-up (static only): the open items from P.F
+
+Scope: the open items from P.F, in the same static-only pass. Nothing was compiled, linted, tested or run on
+a device, and CI has not run. The Android callback, the pill layout and the microphone were not exercised.
+
+**Built here.**
+- **Mode.** The worker sets `mode` (`Typed task` or `Hands-free`). The pill shows it as a detail line, and
+  Settings shows it.
+- **One text-only note to the pill.** The actor posts `pilot_session_note` with `capture` and `heard` lines.
+  Kotlin updates the detail text only. It never rebuilds the buttons, mints a press id or resets the idle timer.
+  The Heard line therefore appears on the pill as well as in Settings.
+- **Level meter.** `UtteranceDetector::level` is a coarse 0 to 5 level from accepted samples. The actor keeps it
+  and sends it to Settings only, on a 250 ms timer. The pill never gets it.
+- **Capture taxonomy** (`mesa-core/src/pilot_speech.rs`). `capture_fault` reports no PCM after 2 s, and zeros
+  or low signal after 5 quiet seconds. `utterance_fault` reports dropped or capped audio, an empty transcript,
+  and an engine failure. Each has one fixed sentence (`fault_text`) and never creates a task. The 5-second
+  mark and the 2-second mark are checked on the timer, so silence that sends no chunks is still reported.
+- **Finish speech.** The Listening pill has a Finish speech button. It closes the speech in progress through the
+  same length and cap checks, and does nothing when no speech is in progress. It bypasses the press-id gate only
+  while speech is in progress, and it grants nothing else.
+- **Android silencing** (`PilotSessionMic.kt`). The recorder registers an `AudioRecordingCallback` before it
+  starts. It queries the active configuration after it starts. It reports `session_mic_silenced` and
+  `session_mic_unsilenced` only on changes of `isClientSilenced` for its own recorder. Unknown is never reported.
+  `stop()` unregisters the callback. Rust shows "Android has silenced Mesa’s microphone" only on that report.
+- **One microphone.** Chat voice refuses to start while a Hands-free run holds the microphone, and a Hands-free
+  start refuses while chat voice is listening or recording.
+- **Bounded transcription.** A Hands-free utterance is transcribed under a 45 s limit (`UTTERANCE_TRANSCRIBE_LIMIT`),
+  instead of the 180 s used for chat. A stall is an engine failure, and the wait is dropped.
+- **Recheck at Run.** When Run is pressed, the first tap is checked against a fresh read before any input. If the
+  tap is held, the worker shows Blocked. A tap found again after Check returns to Review and needs a new Run press.
+  It never starts on its own.
+- **Planner wait.** The Planning phase says "Waiting for the model to plan the steps."
+- **Pill layout** (`PilotOverlay.kt`). Stop sits in its own row outside the scrolling strip. The reviewed steps
+  are capped at 120 dp and scroll past it. A drag-handle bar sits at the top. The notes are cleared when the run
+  changes or the pill hides.
+- **Settings.** A level meter shows during Hands-free, with the capture line and the mode.
+
+**Still open after this pass.** These are not built, and the reasons are given.
+- **"Test voice only"** (section 2). It needs a run that binds no route and runs no planner. That means a new
+  client body, a new actor path and a bind-free worker mode. I did not add it across the route code without a
+  compiler. Nothing is recorded or transcribed by this path.
+- **Try again in the Listening hint.** The hint says to say it again. It does not offer a Try again button,
+  because a Retry press is only handled in the suspended state, and Listening has no suspended state.
+- **Speak results.** No offline voice, no playback, no focus handling.
+- **Move the pill.** The prompt to move the pill off a target is not built. Overlap is not detected.
+- **Layout checks.** RTL, large font, small window and rotation are not tested. No device or Robolectric run exists.
+- **Elapsed time** on slow waits, and the Verifying state, are not added.
+- **Shell slot.** The rish slot's cancellation, deadline and binding recheck after warm-up is not changed. I did
+  not read that path closely enough to change it.
+- **Whisper on Pause.** An in-flight `whisper-cli` is still not killed on Pause (the 15.5 gap). The transcription
+  bound above stops the wait, but not the process when Pause comes first.
+- **Production-path tests, offline Whisper fixture, web_smoke extension, provider matrix.** Not built, as in P.F.
+
+**Phone checklist for Q.** (1) In Hands-free, the pill shows `Mode: Hands-free`, and the Listening pill offers
+Finish speech. (2) Speak, then press Finish speech: the utterance is closed at once and transcribed. (3) Stay
+silent for 2 seconds after Start: "No sound reached Mesa…" appears. (4) Cover the microphone, or have another app
+silence it: "Android has silenced Mesa’s microphone…" appears only when Android reports it. (5) Start chat voice
+during Hands-free: it refuses. (6) Pill: Stop stays visible while the steps scroll, and the drag bar moves the pill.
+Each result is simulated until it has run on a phone with a real microphone.
+
+### R. Mesa 15.6 follow-up 2 (static only): Try again, Whisper on Pause, the rish slot
+
+Scope: three open items from Q, built in the same static-only pass. Nothing was compiled, linted, tested or run on
+a device, and CI has not run. Items not listed here remain open, as Q lists them.
+
+**Built here.**
+- **Try again in Listening.** The Listening pill and Settings offer Try again beside Finish speech. The worker
+  handles `Retry` in the listen step and shows the listen again. The actor restarts the hearing state on Retry
+  (`Hearing::restart_listen`): the detector, the signal flags and the standing hint clear, and the quiet clock starts
+  again, so a dead microphone is reported again after its own 2 s or 5 s. Retry still waits for the end of speech,
+  as the press gate already required.
+- **Whisper on Pause and Stop** (`session/pilot_session_ops.rs`). Each Hands-free transcription's abort handle is
+  kept on the run's `Hearing`. Pause (`reset_for_pause`) aborts them, and dropping `Hearing` at the end of the run
+  aborts them too. Aborting drops the engine future, and the native child is spawned with `kill_on_drop(true)`
+  (`speech/engine.rs`), so the child is killed. A private recording is removed by a `RemoveOnDrop` guard, so an
+  aborted job leaves no audio behind. A stale result is still dropped by the utterance id.
+- **Rish slot recheck** (`pilot/mod.rs`). `lock_shell` already checks cancellation and the foreground after the lock
+  is won. Warm-up runs under the same guard, without relocking (`warm_locked`). The three run paths (`run`,
+  `run_with_timeout`, `run_stdin`) now also recheck the foreground after the warm-up, because the warm-up can take
+  long enough for a foreground change to happen. The whole-call deadline is still the caller's budget.
+
+**Still open after this pass.**
+- **"Test voice only"** (section 2). Not built. It needs a bind-free, planner-free run, or a separate actor path, and
+  a fake host for its tests. Nothing is recorded or transcribed by a test path yet.
+- **Speak results** (15.5 option). Not built. No Android TextToSpeech shim, no offline-voice check, no focus handling.
+- **Move the pill** prompt and overlap detection. Not built.
+- **Layout checks** (RTL, large font, small window, rotation). Not run: no device and no Robolectric.
+- **Elapsed time** on slow waits, and the Verifying state. Not built.
+- **Production-path tests** with a fake clock, scripted runner, recording endpoint and fake Android host; the
+  offline Whisper fixture test; the web_smoke extension for ready, both starts and recovery; the provider matrix.
+  Not built.
+- **Dispatch-time recheck and the uncertain-input rule.** The existing gate `decide()` checks the label; the
+  `InputOutcome::Uncertain` path already stops a replay. Not re-verified in this pass.
+
+**Phone checklist for R.** (1) Listening pill: Try again sits beside Finish speech. Stay silent after Start until
+"No sound reached Mesa…" appears, then press Try again: the note clears, and the listen starts again. (2) Start
+Hands-free, speak a task, and press Pause while the transcription is still running: the Whisper process stops, and
+no task starts when the result arrives. (3) Repeat a few times and check that no audio file remains in the app's
+voice folder. Each result is simulated until it has run on a phone with a real microphone.
+
+### S. Mesa 15.6 final pass (static only): the open items from Q and R
+
+Scope: every open item from Q and R that could be built without a compiler, a phone or CI. This section supersedes
+the open lists in Q and R. Nothing was compiled, linted, tested or run on a device; CI has not run. The Kotlin shims
+and the pill were checked by reading only. Simulated results are marked as simulated.
+
+**Built here.**
+- **Test voice only** (Settings → Phone control). A microphone-only check: no planner, screen read, network or
+  input. It needs speech set up and no other session or voice path holding the microphone. It asks for the phrase
+  "Scroll down once", shows a coarse level meter, and ends after one phrase, on Stop, or after 15 s of listening. It
+  reports the transcript or a plain reason. Stop erases the transcript, and a live session start erases it too.
+  The test reuses the Hands-free microphone host requests under its own id (`voicetest-…`), so Kotlin needs no change.
+  `"Requires Use this app"` in the brief was read as: no app is bound, because the test controls nothing.
+  (`session/pilot_session_ops.rs`: `voice_test_*`; `mesa-proto` `PilotVoiceTestView`; `ClientBody::PilotVoiceTestStart/Stop`.)
+- **Exclusive microphone.** Hands-free, chat voice, Preview voice and the voice test refuse each other. A permission
+  wait counts as holding the microphone, because the test is active from its start.
+- **Speak results** (15.5 option, off by default, persisted in the conversation meta store). Only a task's verified
+  finish is spoken: the worker marks `speak_outcome` only in `TaskEnd::Finished`, which follows the fresh check. A
+  stop or refusal never speaks. While the outcome is spoken the run's audio is not heard, so Mesa never hears its own
+  voice. Pause, Stop and the end of the run stop speech. The Kotlin shim (`PilotSpeaker.kt`) picks an installed voice
+  that needs no network, requests audio focus, and reports done or failed. Focus loss cancels the speech.
+- **Pill covers a target.** The pill reports its rectangle after each show and each drag (`session_pill_rect`). The
+  worker holds the first tap when the pill covers it, with "Move the pill, then press Check again". Run is not offered
+  for a covered first tap. A tap under the pill is never sent (`act()` checks the rectangle before the outline). An
+  unmeasured pill covers nothing.
+- **Elapsed time** on the planner wait. A clock rewrites only the wait line each second, with the seconds waited. It
+  keeps the view's buttons and press id, and its gate closes before the next view is shown, so a late tick cannot
+  overwrite a newer one.
+- **Verifying state.** A new phase, shown before each step's fresh read. It offers Pause and Stop.
+- **Whisper on Pause and Stop.** Transcriptions are aborted on Pause and at the end of the run. The engine child is
+  killed by `kill_on_drop`, and the private WAV is removed by a drop guard.
+- **Try again** in the Listening state restarts the quiet clock and the hint.
+- **Rish slot.** The worker's shell calls recheck the foreground after warm-up.
+- **Dispatch-time recheck and the uncertain-input rule** were verified by reading, not changed. `confirm_binding`
+  runs right before the input is sent, and the fresh read before each tap decides the target. The gate records a
+  sent input once. An uncertain result stops the task with "Nothing is retried"
+  (`pilot/session_run.rs`, the input dispatch block; `mesa-core` `InputOutcome::Uncertain`).
+- **Provider matrix (partly).** Tests cover the empty-model refusal, the CLI refusals with their names, and the key
+  rule. Each remote route binds from its saved provider config, which a test session cannot reach without a store.
+- **Tests added.** Pure: the test phrase, the voice view stages, the overlap rule, the Verifying and wait texts.
+  Actor: refusals, the test's own answers, a phrase that ends it, failures with no transcript, a stale result
+  dropped, speech once and held, a stop never speaking, Pause stopping only its own speech. Worker: a covered first
+  tap held until the pill moves. Opt-in: a Whisper fixture test (`#[ignore]`, needs environment variables).
+  Proto roundtrips for the new frames.
+
+**Not done, and why.**
+- **Layout checks** (RTL, large font, small window, rotation). These need a device or Robolectric. Nothing was
+  changed for them, and nothing was verified.
+- **Web smoke extension** for ready, both starts and recovery. The browser bridge has no hook for injecting daemon
+  frames, and CI's web bundle would need a test-only build feature for one. That is a production-bundle change, so it
+  was not made. The smoke still covers the disabled starts, Recheck and the speech card.
+- **End-to-end production tests.** A fake clock through a full run, the bounded audio queue, a recording endpoint,
+  "Scroll down once" as a successful swipe, and two taps across screens. The actor and worker tests above are the
+  parts that could be written without a run harness.
+- **Full provider matrix** through a session: remote disclosure bound to the app and route, managed loopback for
+  the local model, and provider changes after a refresh. These need stored provider configs in the test harness.
+- **Kotlin** (`PilotSpeaker.kt`, the pill rectangle report, `enableDrag`'s `onMoved`) was read, not compiled.
+
+**Static checks run on this pass.** `git diff --check` clean. Added lines over 100 characters: none. `node --check` is
+not needed (the web smoke was not changed). rustfmt and clippy were not run (AGENTS.md); the hand-formatting follows
+the rules in the project memory, and CI's `fmt --check` and `clippy -D warnings` are the real test.
+
+**Phone checklist for S.** (1) Settings → Phone control → Test voice only: with speech set up, the level moves while
+you speak, "Scroll down once" appears as the transcript, and Stop erases it. (2) Start Hands-free while the test runs:
+it refuses. (3) Turn Speak results on, run a task to its verified finish: the result is spoken once, the next
+correction is heard, and Pause stops speech. (4) Move the pill over the next button before Run: the pill says it
+covers the button, and Run is withheld until the pill moves and Check again. (5) Wait on a slow planner: the seconds
+count up on the wait line. Each result is simulated until it has run on a phone with a real microphone and speaker.

@@ -1054,6 +1054,11 @@ fn pilot_status_and_dev_flavor_survive_the_wire() {
         check: "Trip notes".to_owned(),
         press_id: "8".to_owned(),
         heard: "open the library".to_owned(),
+        mode: "Hands-free".to_owned(),
+        level: 3,
+        capture: "Heard quiet sound.".to_owned(),
+        speak_results: true,
+        speak_outcome: "“Trip notes” is visible on this screen.".to_owned(),
         readiness: vec![mesa_proto::PilotReadiness {
             item: "Shizuku".to_owned(),
             ready: false,
@@ -1590,6 +1595,17 @@ fn speech_setup_variants_round_trip() {
     roundtrip_client(ClientBody::SpeechRecheck);
     roundtrip_client(ClientBody::SpeechInstall);
     roundtrip_client(ClientBody::SpeechCancel);
+    roundtrip_client(ClientBody::PilotVoiceTestStart);
+    roundtrip_client(ClientBody::PilotVoiceTestStop);
+    roundtrip_client(ClientBody::SetPilotSpeakResults { enabled: true });
+    roundtrip_daemon(DaemonBody::PilotVoiceTest(mesa_proto::PilotVoiceTestView {
+        run_id: "voicetest-1".to_owned(),
+        stage: mesa_proto::VOICE_LISTENING.to_owned(),
+        message: "Say “Scroll down once”. Nothing is sent to any service.".to_owned(),
+        note: String::new(),
+        transcript: String::new(),
+        level: 2,
+    }));
     roundtrip_daemon(DaemonBody::SpeechSetup(mesa_proto::SpeechSetupView {
         stage: mesa_proto::STAGE_DOWNLOADING.to_owned(),
         engine: mesa_proto::ENGINE_NATIVE.to_owned(),

@@ -312,7 +312,10 @@ impl Session {
             command @ (ClientBody::PilotSessionStart { .. }
             | ClientBody::PilotSessionStartHandsFree { .. }
             | ClientBody::PilotSessionAction { .. }
-            | ClientBody::PilotSessionRefresh) => {
+            | ClientBody::PilotSessionRefresh
+            | ClientBody::PilotVoiceTestStart
+            | ClientBody::PilotVoiceTestStop
+            | ClientBody::SetPilotSpeakResults { .. }) => {
                 self.on_pilot_session_command(command).await;
             }
             command @ (ClientBody::SpeechRecheck

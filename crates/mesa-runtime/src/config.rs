@@ -20,6 +20,9 @@ pub const PTY_REPLAY_TAIL: usize = 64 * 1024;
 pub const PTY_PRODUCE_BUDGET: usize = 32 * 1024;
 /// Chat token batch cadence (~30 Hz coalescing at the wire boundary).
 pub const CHAT_TICK: Duration = Duration::from_millis(33);
+/// Pilot Live microphone timer: the meter, silence hints and Heard line. Armed
+/// only while a Hands-free run exists, so it never wakes an idle daemon.
+pub const PILOT_TICK: Duration = Duration::from_millis(250);
 /// PTY production cadence (~250 Hz) while the stream has work; the timer is
 /// not armed otherwise (see `PtyState::needs_tick`).
 pub const PTY_TICK: Duration = Duration::from_millis(4);

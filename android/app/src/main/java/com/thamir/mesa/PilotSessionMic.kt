@@ -4,7 +4,9 @@ import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioRecord
+import android.media.AudioRecordingConfiguration
 import android.media.MediaRecorder
 import android.util.Log
 import androidx.core.content.ContextCompat
@@ -25,6 +27,10 @@ object PilotSessionMic {
     @Volatile private var runId: String? = null
     @Volatile private var recorder: AudioRecord? = null
     private var reader: Thread? = null
+    // Android's silencing report for the current recorder. Null means unknown,
+    // and unknown is never reported to Rust.
+    private var silenceCallback: AudioManager.AudioRecordingCallback? = null
+    private var silenced: Boolean? = null
 
     /** Whether Android already lets Mesa record. Never starts anything. */
     fun permitted(context: Context): Boolean =
@@ -80,15 +86,32 @@ object PilotSessionMic {
             record.release()
             return fail(run)
         }
+        // Register before the recorder starts, so no change is missed. The
+        // callback only reports what Android's configuration says.
+        val callback = object : AudioManager.AudioRecordingCallback() {
+            override fun onRecordingConfigChanged(
+                configs: MutableList<AudioRecordingConfiguration>,
+            ) {
+                if (recorder === record) reportSilence(run, record, configs)
+            }
+        }
+        record.registerAudioRecordingCallback(ContextCompat.getMainExecutor(context), callback)
+        silenceCallback = callback
         try {
             record.startRecording()
         } catch (err: IllegalStateException) {
             Log.w(TAG, "microphone did not start: ${err.javaClass.simpleName}")
+            forgetSilence(record)
             record.release()
             return fail(run)
         }
         runId = run
         recorder = record
+        // Query the configuration of this recorder once it runs. Only Android's
+        // own isClientSilenced flag is reported, and only when it is present.
+        record.activeRecordingConfiguration?.let { active ->
+            reportSilence(run, record, listOf(active))
+        }
         MesaNative.nativePilotAction("session_mic_started:$run")
         reader = Thread({ pump(record, run) }, "mesa-pilot-mic").apply { start() }
         return true
@@ -107,7 +130,39 @@ object PilotSessionMic {
         }
         reader?.join(JOIN_MS)
         reader = null
+        forgetSilence(record)
         record.release()
+    }
+
+    /** Unregister this recorder's callback and forget its silence state. */
+    private fun forgetSilence(record: AudioRecord) {
+        silenceCallback?.let { record.unregisterAudioRecordingCallback(it) }
+        silenceCallback = null
+        silenced = null
+    }
+
+    /**
+     * Report a change of Android's silencing flag for this recorder. Sends
+     * `session_mic_silenced` once when it turns on and `session_mic_unsilenced`
+     * once when it turns off. A configuration that is not this recorder's, or
+     * one with no flag, sends nothing.
+     */
+    private fun reportSilence(
+        run: String,
+        record: AudioRecord,
+        configs: List<AudioRecordingConfiguration>,
+    ) {
+        val ours = configs.firstOrNull { it.clientAudioSessionId == record.audioSessionId }
+            ?: return
+        if (ours.isClientSilenced) {
+            if (silenced != true) {
+                silenced = true
+                MesaNative.nativePilotAction("session_mic_silenced:$run")
+            }
+        } else if (silenced == true) {
+            silenced = false
+            MesaNative.nativePilotAction("session_mic_unsilenced:$run")
+        }
     }
 
     private fun pump(record: AudioRecord, run: String) {

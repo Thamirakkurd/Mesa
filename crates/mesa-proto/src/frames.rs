@@ -704,6 +704,15 @@ pub enum ClientBody {
     /// Speech setup: cancel the running download. The partial file is kept so
     /// the next install resumes it. Appended last.
     SpeechCancel,
+    /// Start the microphone-only voice test: no planner, screen read, network
+    /// or input. Refused while a Pilot session or chat voice holds the mic.
+    /// Appended last.
+    PilotVoiceTestStart,
+    /// Stop the voice test now and erase its transcript. Appended last.
+    PilotVoiceTestStop,
+    /// Settings: speak verified results aloud (off by default). Persisted.
+    /// Appended last.
+    SetPilotSpeakResults { enabled: bool },
 }
 
 /// Host-side actions that require the Kotlin shell rather than the daemon.
@@ -897,6 +906,9 @@ pub enum DaemonBody {
     PilotSession(crate::pilot_session::PilotSessionView),
     /// Speech setup state. Sent after every change; append-only.
     SpeechSetup(crate::speech_setup::SpeechSetupView),
+    /// Voice test state. Sent while the test runs and once when it ends.
+    /// Appended last.
+    PilotVoiceTest(crate::pilot_session::PilotVoiceTestView),
 }
 
 /// A targeted delta to the UI's `AppModel`, replacing a full `AppSnapshot`

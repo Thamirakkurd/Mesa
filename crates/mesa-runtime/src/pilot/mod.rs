@@ -1229,6 +1229,7 @@ impl PilotService {
         let _guard = self.lock_shell(call).await?;
         self.ensure_warmed(call).await;
         call.ensure_live()?;
+        self.ensure_foreground_current(call)?;
         self.runner
             .run_shell(command, &call.token)
             .await
@@ -1245,6 +1246,7 @@ impl PilotService {
         let _guard = self.lock_shell(call).await?;
         self.ensure_warmed(call).await;
         call.ensure_live()?;
+        self.ensure_foreground_current(call)?;
         self.runner
             .run_shell_timeout(command, timeout, &call.token)
             .await
@@ -1262,6 +1264,7 @@ impl PilotService {
         let _guard = self.lock_shell(call).await?;
         self.ensure_warmed(call).await;
         call.ensure_live()?;
+        self.ensure_foreground_current(call)?;
         self.runner
             .run_shell_stdin(command, stdin, timeout, &call.token)
             .await

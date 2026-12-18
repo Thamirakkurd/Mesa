@@ -243,6 +243,7 @@ class MesaService : Service() {
             // Pilot Live session: same ownership rules; presses come back as
             // `session_<verb>:<run>` through MesaNative.nativePilotAction.
             "pilot_session_show" -> PilotOverlay.showSession(this, payload)
+            "pilot_session_note" -> PilotOverlay.updateSessionNote(payload)
             "pilot_session_hide" -> PilotOverlay.hideSession(this, payload)
             "pilot_session_outline" -> PilotOverlay.drawSessionOutline(this, payload)
             "pilot_session_outline_clear" -> PilotOverlay.clearSessionOutline(this, payload)
@@ -253,6 +254,9 @@ class MesaService : Service() {
             "pilot_session_mic_start" -> beginSessionMic(payload)
             "pilot_session_mic_release" -> PilotSessionMic.stop()
             "pilot_session_mic_stop" -> stopSessionMic()
+            // Speak results: one verified outcome as `run\ntext`, and its stop.
+            "pilot_speak" -> PilotSpeaker.speak(this, payload)
+            "pilot_speak_stop" -> PilotSpeaker.stop()
             // Settings asks whether Android already allows the microphone. It never prompts.
             "speech_mic_status" -> MesaNative.nativeSpeechEvent("mic_status", micStatusAnswer())
             // Full Device Self-Test Keystore probe: handled here (like

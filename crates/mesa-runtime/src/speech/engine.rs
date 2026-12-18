@@ -225,4 +225,34 @@ mod tests {
             .unwrap_err();
         assert!(err.contains("cannot load"), "{err}");
     }
+
+    /// Opt-in and never run by CI: it needs a real `whisper-cli`, its model and a
+    /// recording of a known phrase on the machine that runs it. Set
+    /// `MESA_WHISPER_BIN`, `MESA_WHISPER_MODEL`, `MESA_SPEECH_FIXTURE` (a 16 kHz
+    /// mono WAV) and `MESA_SPEECH_EXPECT` (words that must appear in the transcript),
+    /// then run it with `cargo test -- --ignored known_phrase`.
+    #[tokio::test]
+    #[ignore = "needs whisper-cli, its model and a recording from the environment"]
+    async fn known_phrase_is_transcribed_by_the_native_engine() {
+        let (Ok(bin), Ok(model), Ok(wav), Ok(expect)) = (
+            std::env::var("MESA_WHISPER_BIN"),
+            std::env::var("MESA_WHISPER_MODEL"),
+            std::env::var("MESA_SPEECH_FIXTURE"),
+            std::env::var("MESA_SPEECH_EXPECT"),
+        ) else {
+            panic!("set the MESA_WHISPER_* and MESA_SPEECH_* variables");
+        };
+        let text = run_native(
+            Path::new(&bin),
+            Path::new(&model),
+            Path::new(&wav),
+            NATIVE_TIMEOUT,
+        )
+        .await
+        .expect("the engine ran");
+        assert!(
+            text.to_lowercase().contains(&expect.to_lowercase()),
+            "heard {text:?}, expected {expect:?}"
+        );
+    }
 }

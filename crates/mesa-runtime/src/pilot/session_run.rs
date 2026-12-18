@@ -18,8 +18,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use mesa_core::pilot_live_session::{
-    Action, Input, InputOutcome, LiveSession, PlannedStep, PlannerRoute, Refusal, ScreenRead,
-    Stage, Verdict, IDLE_LIMIT_MS, RUN_LIMIT_MS, SESSION_LIMIT_MS,
+    first_tap_target, Action, FirstTap, Input, InputOutcome, LiveSession, PlannedStep, PlannerRoute,
+    Refusal, ScreenRead, Stage, Verdict, IDLE_LIMIT_MS, RUN_LIMIT_MS, SESSION_LIMIT_MS,
 };
 use mesa_proto::{
     normalize_live_label, parse_pilot_decision, parse_pilot_review, PilotDecision, PilotReview,
@@ -43,6 +43,8 @@ use super::{PilotCall, PilotService};
 
 /// Pill payload (run id, phase, message, actions and steps).
 pub const HOST_SESSION_SHOW: &str = "pilot_session_show";
+/// Text-only notes for the pill (capture and Heard lines). Never rebuilds its buttons.
+pub const HOST_SESSION_NOTE: &str = "pilot_session_note";
 /// Hide the pill. Payload: the run id.
 pub const HOST_SESSION_HIDE: &str = "pilot_session_hide";
 /// Draw the outline of one target. Payload: run id, newline, `left top right bottom`.
@@ -104,6 +106,10 @@ fn consent_question(app: &str, disclosure: &str) -> String {
 }
 
 const REVIEW_MESSAGE: &str = "Review the steps. Nothing is tapped until you press Run.";
+const PILL_COVERS_TAP: &str =
+    "The pill covers the next button, so nothing was tapped. Move the pill, then press Run again.";
+const PLANNER_WAIT_LINE: &str = "Waiting for the model to plan the steps.";
+const VERIFYING_MESSAGE: &str = "Checking the screen before this step. Nothing is sent yet.";
 const LISTEN_MESSAGE: &str = "Say the task. Say stop to end.";
 const LISTENING_CORRECTION: &str = "Listening to correction. Nothing is sent.";
 const TRANSCRIBING: &str = "Transcribing. Nothing is sent.";
@@ -153,6 +159,8 @@ pub enum SessionCommand {
     Resume,
     /// Scroll down and check again, with the same check text.
     Again,
+    /// Read the screen once more and check the held first tap against it.
+    Check,
     Stop,
     /// The pill could not be shown or drawn.
     PillFailed,
@@ -223,6 +231,9 @@ pub struct SessionSetup {
     /// The latest final transcript, written by the actor and taken by the
     /// worker on `Heard`. An empty task means the task is spoken.
     pub spoken: Arc<std::sync::Mutex<Option<String>>>,
+    /// The pill's last reported rectangle, written by the actor. Unknown until the
+    /// pill reports it, and an unknown pill covers nothing.
+    pub pill: Arc<std::sync::Mutex<Option<Rect>>>,
     /// Hands-free: the microphone opens only after the bind and any consent.
     pub hands_free: bool,
     /// Shared with the actor, which drops every audio chunk while it is false.
@@ -267,10 +278,29 @@ enum FollowUp {
     Replan,
 }
 
-/// One planning attempt: a reviewed plan, or a request that speech cancelled.
+/// One planning attempt: a reviewed plan with the read it was made from, or a
+/// request that speech cancelled.
 enum Planned {
-    Ready(PilotReview),
+    Ready(PilotReview, SessionRead),
     Again,
+}
+
+/// What the check at Run decides.
+enum Recheck {
+    /// The first tap is one exact control: the task may start.
+    Run,
+    /// The tap was found again after a hold: show Review, and wait for Run.
+    Review,
+    /// The tap is still held: ask for a new plan.
+    Plan,
+}
+
+/// What a held first tap resolves to.
+enum Blocked {
+    /// Read the screen once more and check the same tap.
+    Check,
+    /// Ask the planner for a new plan from a fresh read.
+    Replan,
 }
 
 /// What one listen after speech produced.
@@ -337,6 +367,10 @@ pub struct SessionWorker {
     /// Cancelled by Pause (and by Stop). Replaced on Resume.
     interrupt: CancellationToken,
     view: PilotSessionView,
+    /// The last task ended with its verified check (never a stop or a refusal).
+    verified_end: bool,
+    /// The pill's last reported rectangle (see `SessionSetup::pill`).
+    pill: Arc<std::sync::Mutex<Option<Rect>>>,
     gate: LiveSession,
     /// The foreground app, display size and rotation captured on Use this app.
     /// Every read, provider request and input is checked against this one value.
@@ -391,6 +425,8 @@ impl SessionWorker {
             run_started: None,
             interrupt,
             view,
+            verified_end: false,
+            pill: setup.pill,
             gate,
             binding: LiveFingerprint {
                 package: String::new(),
@@ -466,6 +502,18 @@ impl SessionWorker {
                 Ok(false) => continue,
                 Err(end) => return end,
             }
+            // Run was pressed. The first tap is checked again on a fresh read
+            // before anything is sent. A tap found again after Check needs a
+            // fresh Run press, so it returns to Review rather than starting.
+            match self.recheck_at_run().await {
+                Ok(Recheck::Run) => {}
+                Ok(Recheck::Review) => {
+                    plan_now = false;
+                    continue;
+                }
+                Ok(Recheck::Plan) => continue,
+                Err(end) => return end,
+            }
             let outcome = self.run_task().await;
             self.run_started = None;
             if self.foreign {
@@ -489,7 +537,11 @@ impl SessionWorker {
                     self.interrupt = self.call.token.child_token();
                     continue;
                 }
-                TaskEnd::Finished(message) | TaskEnd::Stopped(message) => message,
+                TaskEnd::Finished(message) => {
+                    self.verified_end = true;
+                    message
+                }
+                TaskEnd::Stopped(message) => message,
             };
             self.show(PilotSessionPhase::Finished, &message);
             match self.follow_up(&message).await {
@@ -513,7 +565,7 @@ impl SessionWorker {
     async fn bind(&mut self) -> Result<(), SessionEnd> {
         self.show(
             PilotSessionPhase::WaitingForApp,
-            "Switch to the app, then press Use this app.",
+            "Open another app, then tap Use this app here.",
         );
         loop {
             match self.next_command().await {
@@ -532,14 +584,15 @@ impl SessionWorker {
                     self.watch_on = true;
                     return Ok(());
                 }
+                // A refusal keeps Use this app on the pill, so the person can try again.
                 Some(_) => self.show(
                     PilotSessionPhase::WaitingForApp,
-                    "Mesa, Shizuku or a system screen is in front. Switch to the app, then \
-                     press Use this app.",
+                    "Mesa, Shizuku or a system screen is in front. Open another app, then tap \
+                     Use this app here.",
                 ),
                 None => self.show(
                     PilotSessionPhase::WaitingForApp,
-                    "Could not read the app in front. Switch to it, then press Use this app.",
+                    "Could not read the app in front. Open it, then tap Use this app here.",
                 ),
             }
         }
@@ -575,12 +628,87 @@ impl SessionWorker {
     /// planned again, and Resume plans again. Nothing is sent before Run.
     async fn plan_steps(&mut self) -> Result<(), SessionEnd> {
         loop {
-            if let Planned::Ready(review) = self.plan_once().await? {
+            let Planned::Ready(review, read) = self.plan_once().await? else {
+                continue;
+            };
+            if self.first_tap_settled(&review, read).await? {
                 self.steps = review.steps;
                 self.check = review.check;
                 let now = self.now_ms();
                 self.gate.replace_plan(planned_steps(&self.steps), now);
                 return Ok(());
+            }
+        }
+    }
+
+    /// Hold a plan whose first reviewed tap is not one exact, enabled, permitted
+    /// control on the screen the planner saw. Run is never offered for it.
+    /// Check again reads once more and checks the same tap. Plan again returns
+    /// `false` so the caller asks for a new plan. Nothing is sent either way.
+    /// Whether the pill's last reported rectangle overlaps `rect`. An unmeasured
+    /// pill covers nothing, so it never blocks a tap it has not been seen over.
+    fn pill_covers(&self, rect: Rect) -> bool {
+        let Some(pill) = self.pill.lock().ok().and_then(|slot| *slot) else {
+            return false;
+        };
+        rects_overlap(pill, rect)
+    }
+
+    /// Whether the pill covers control `control` of `read`.
+    fn covered_by_pill(&self, read: &SessionRead, control: u32) -> bool {
+        read.rects
+            .get(control as usize)
+            .is_some_and(|rect| self.pill_covers(*rect))
+    }
+
+    async fn first_tap_settled(
+        &mut self,
+        review: &PilotReview,
+        mut read: SessionRead,
+    ) -> Result<bool, SessionEnd> {
+        let Some(ReviewStep::Tap { label }) = review.steps.first() else {
+            return Ok(true);
+        };
+        loop {
+            let message = match first_tap_target(&read.screen, label) {
+                FirstTap::Target { control } if !self.covered_by_pill(&read, control) => {
+                    return Ok(true);
+                }
+                FirstTap::Target { .. } => covered_text(label),
+                problem => blocked_message(label, problem),
+            };
+            match self.blocked(&message).await? {
+                Blocked::Check => {
+                    let Some(fresh) = self.read_screen_plain().await else {
+                        return Err(
+                            self.failed_or_stopped("Could not read this screen. Nothing was sent.")
+                        );
+                    };
+                    read = fresh;
+                }
+                Blocked::Replan => return Ok(false),
+            }
+        }
+    }
+
+    /// Show why the first tap is held and wait for Check again, Plan again or
+    /// Stop. Run presses and taps are ignored here. A spoken correction replaces
+    /// the task and asks for a new plan.
+    async fn blocked(&mut self, message: &str) -> Result<Blocked, SessionEnd> {
+        self.show(PilotSessionPhase::Blocked, message);
+        loop {
+            match self.next_command().await {
+                Some(SessionCommand::Check) => return Ok(Blocked::Check),
+                Some(SessionCommand::Replan) => return Ok(Blocked::Replan),
+                Some(SessionCommand::Heard) => {
+                    if let Some(text) = self.take_spoken().filter(|text| accept_task(text)) {
+                        self.task = text.trim().to_owned();
+                        return Ok(Blocked::Replan);
+                    }
+                }
+                Some(SessionCommand::PillFailed) => return Err(self.failed(PILL_FAILED)),
+                Some(SessionCommand::Stop) | None => return Err(self.stopped()),
+                Some(_) => {}
             }
         }
     }
@@ -603,19 +731,27 @@ impl SessionWorker {
                 return Err(self.failed("The screen is too large to plan from. Nothing was sent."));
             }
         };
+        self.show(
+            PilotSessionPhase::Planning,
+            "Waiting for the model to plan the steps.",
+        );
         // Guarded like every other wait: Stop, Pause and the session limits
         // reach the worker while the planner works, with or without the actor.
         let until = self.deadline();
         let work = self.planner_work(turn, self.interrupt.clone());
-        let reply = match guarded(
+        // The wait line counts its seconds. The clock is dropped on every path
+        // out of this wait, so a late tick never overwrites the next view.
+        let clock = WaitClock::start(&self.view, PLANNER_WAIT_LINE, Arc::clone(&self.host));
+        let outcome = guarded(
             work,
             &mut self.commands,
             &self.call.token,
             &self.interrupt,
             until,
         )
-        .await
-        {
+        .await;
+        drop(clock);
+        let reply = match outcome {
             Guard::Done(Ok(reply)) => reply,
             Guard::Done(Err(message)) => return Err(self.failed_or_stopped(&message)),
             Guard::Paused => return Err(self.failed(PLANNING_INTERRUPTED)),
@@ -630,7 +766,31 @@ impl SessionWorker {
                 ));
             }
         };
-        Ok(Planned::Ready(review))
+        Ok(Planned::Ready(review, read))
+    }
+
+    /// The check made when Run is pressed, on a fresh read of the first tap.
+    async fn recheck_at_run(&mut self) -> Result<Recheck, SessionEnd> {
+        let Some(ReviewStep::Tap { label }) = self.steps.first().cloned() else {
+            return Ok(Recheck::Run);
+        };
+        let Some(fresh) = self.read_screen_plain().await else {
+            return Err(self.failed_or_stopped("Could not read this screen. Nothing was sent."));
+        };
+        if let FirstTap::Target { control } = first_tap_target(&fresh.screen, &label) {
+            if !self.covered_by_pill(&fresh, control) {
+                return Ok(Recheck::Run);
+            }
+        }
+        let review = PilotReview {
+            steps: self.steps.clone(),
+            check: self.check.clone(),
+        };
+        if self.first_tap_settled(&review, fresh).await? {
+            Ok(Recheck::Review)
+        } else {
+            Ok(Recheck::Plan)
+        }
     }
 
     /// Speech cancelled a planning request. A correction replaces the task and
@@ -775,6 +935,11 @@ impl SessionWorker {
                     }
                     Interruption::Stopped => return Err(self.stopped()),
                 },
+                // Try again: the actor has restarted the quiet clock; show the
+                // listen again so the pill says what to do next.
+                Some(SessionCommand::Retry) => {
+                    self.show(PilotSessionPhase::Listening, LISTEN_MESSAGE);
+                }
                 Some(SessionCommand::PillFailed) => return Err(self.failed(PILL_FAILED)),
                 Some(SessionCommand::Stop) | None => return Err(self.stopped()),
                 Some(_) => {}
@@ -838,6 +1003,7 @@ impl SessionWorker {
     /// a limit or a stop.
     async fn run_task(&mut self) -> TaskEnd {
         self.performed = 0;
+        self.verified_end = false;
         self.run_started = Some(Instant::now());
         let Some(read) = self.read_screen_plain().await else {
             return TaskEnd::Stopped("Could not read this screen. Nothing was sent.".to_owned());
@@ -933,6 +1099,7 @@ impl SessionWorker {
         }
 
         // A fresh read decides this step. The planner's ids belong to `seen`.
+        self.show(PilotSessionPhase::Verifying, VERIFYING_MESSAGE);
         let until = self.deadline();
         let id = self.next_read_id();
         let fresh = match guarded(
@@ -989,6 +1156,9 @@ impl SessionWorker {
                     return self
                         .abort_before_send(&input, "The control is gone. Nothing was sent.");
                 };
+                if self.pill_covers(rect) {
+                    return self.abort_before_send(&input, PILL_COVERS_TAP);
+                }
                 // Each outline has its own request number. The pill must echo
                 // the number and the rectangle, so an older confirmation never counts.
                 self.draw_seq = self.draw_seq.wrapping_add(1);
@@ -1571,6 +1741,13 @@ impl SessionWorker {
         self.view.message = clean_line(message);
         self.view.steps = self.steps.iter().map(describe_step).collect();
         self.view.check = self.check.clone().unwrap_or_default();
+        self.view.mode = mode_name(self.hands_free).to_owned();
+        // Only the verified end of a task may be spoken, once, by the actor.
+        self.view.speak_outcome = if phase == PilotSessionPhase::Finished && self.verified_end {
+            clean_line(message)
+        } else {
+            String::new()
+        };
         // Each shown view mints a new id: the buttons it carries are the only
         // presses the actor will accept, and only once.
         // The id names the plan, the step count, the phase and the view, so a
@@ -1831,6 +2008,73 @@ fn describe_step(step: &ReviewStep) -> String {
 }
 
 /// A status line in plain text: no line breaks or tabs, bounded in length.
+/// Rewrites one waiting view's line once a second, with the seconds waited. It
+/// keeps the view's buttons and press id, so nothing the user can press changes.
+/// Dropping it stops the clock, and the gate waits for any tick in progress.
+struct WaitClock {
+    open: Arc<std::sync::Mutex<bool>>,
+    task: tokio::task::AbortHandle,
+}
+
+impl WaitClock {
+    fn start(view: &PilotSessionView, line: &'static str, host: LiveHostSink) -> Self {
+        let open = Arc::new(std::sync::Mutex::new(true));
+        let gate = Arc::clone(&open);
+        let view = view.clone();
+        let actions = actions_for(view.phase, false, false);
+        let started = Instant::now();
+        let task = tokio::spawn(async move {
+            let mut ticks = tokio::time::interval(Duration::from_secs(1));
+            ticks.tick().await;
+            loop {
+                ticks.tick().await;
+                let Ok(still_open) = gate.lock() else {
+                    return;
+                };
+                if !*still_open {
+                    return;
+                }
+                let seconds = started.elapsed().as_secs();
+                let mut shown = view.clone();
+                shown.message = clean_line(&format!("{line} {seconds} s."));
+                let payload = pill_payload(&shown, &actions);
+                host(HOST_SESSION_SHOW, &payload);
+            }
+        });
+        Self {
+            open,
+            task: task.abort_handle(),
+        }
+    }
+}
+
+impl Drop for WaitClock {
+    fn drop(&mut self) {
+        // Closing the gate under its lock waits for a tick already posting.
+        if let Ok(mut open) = self.open.lock() {
+            *open = false;
+        }
+        self.task.abort();
+    }
+}
+
+/// The first tap is on screen but the pill is over it. Nothing is sent until the
+/// pill is moved and Check again reads the screen with the button clear.
+fn covered_text(label: &str) -> String {
+    format!(
+        "The pill covers ‘{label}’. Move the pill off that button, then press Check again. \
+         Nothing was tapped."
+    )
+}
+
+/// Whether two `(left, top, right, bottom)` rectangles share any area. Touching
+/// edges do not overlap, so a pill next to a button does not cover it.
+fn rects_overlap(a: Rect, b: Rect) -> bool {
+    let (al, at, ar, ab) = a;
+    let (bl, bt, br, bb) = b;
+    al < br && bl < ar && at < bb && bt < ab
+}
+
 fn clean_line(text: &str) -> String {
     text.chars()
         .map(|ch| if ch.is_control() { ' ' } else { ch })
@@ -1854,6 +2098,12 @@ fn actions_for(
             ("stop", "Stop"),
         ],
         PilotSessionPhase::Planning => vec![("stop", "Stop")],
+        PilotSessionPhase::Blocked => vec![
+            ("check", "Check again"),
+            ("replan", "Plan again"),
+            ("stop", "Stop"),
+        ],
+        PilotSessionPhase::Verifying => vec![("pause", "Pause"), ("stop", "Stop")],
         PilotSessionPhase::Review => {
             vec![("run", "Run"), ("replan", "Plan again"), ("stop", "Stop")]
         }
@@ -1876,12 +2126,24 @@ fn actions_for(
             actions.push(("stop", "Stop"));
             actions
         }
-        PilotSessionPhase::Listening
-        | PilotSessionPhase::Preparing
-        | PilotSessionPhase::Transcribing => {
+        PilotSessionPhase::Listening => vec![
+            ("finish", "Finish speech"),
+            ("retry", "Try again"),
+            ("stop", "Stop"),
+        ],
+        PilotSessionPhase::Preparing | PilotSessionPhase::Transcribing => {
             vec![("stop", "Stop")]
         }
         PilotSessionPhase::Idle | PilotSessionPhase::Ended => Vec::new(),
+    }
+}
+
+/// The run's mode as the pill and Settings name it.
+fn mode_name(hands_free: bool) -> &'static str {
+    if hands_free {
+        "Hands-free"
+    } else {
+        "Typed task"
     }
 }
 
@@ -1900,6 +2162,27 @@ fn phase_name(phase: PilotSessionPhase) -> &'static str {
         PilotSessionPhase::Listening => "listening",
         PilotSessionPhase::Preparing => "preparing",
         PilotSessionPhase::Transcribing => "transcribing",
+        PilotSessionPhase::Blocked => "blocked",
+        PilotSessionPhase::Verifying => "verifying",
+    }
+}
+
+/// The one line shown when the first reviewed tap is held. The label is the
+/// planner's text, so it is cleaned and only ever quoted. Absence is said only
+/// for a complete read in which no enabled control has the label.
+fn blocked_message(label: &str, problem: FirstTap) -> String {
+    let label = clean_field(label);
+    match problem {
+        FirstTap::Missing => {
+            format!("I can’t find a button called ‘{label}’ on this screen. Nothing was tapped.")
+        }
+        FirstTap::Duplicate => {
+            format!("More than one button is called ‘{label}’ on this screen. Nothing was tapped.")
+        }
+        FirstTap::Forbidden => format!("‘{label}’ is one Mesa leaves to you. Nothing was tapped."),
+        FirstTap::Target { .. } | FirstTap::Unreadable => {
+            format!("I can’t read enough of this screen to find ‘{label}’. Nothing was tapped.")
+        }
     }
 }
 
@@ -1931,6 +2214,7 @@ fn pill_payload(view: &PilotSessionView, actions: &[(&str, &str)]) -> String {
     // The review facts: the bound app, the route, the consent question and the
     // check. Each is one plain line, so no value can start a button or a step.
     let details = [
+        ("mode", &view.mode),
         ("app", &view.app),
         ("route", &view.route),
         ("consent", &view.consent),

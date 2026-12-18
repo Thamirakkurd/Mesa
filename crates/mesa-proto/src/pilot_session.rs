@@ -40,6 +40,13 @@ pub enum PilotSessionPhase {
     /// Hands-free: one bounded utterance is being transcribed. Nothing is sent
     /// until a correction is checked and a new Run is pressed. Appended last.
     Transcribing,
+    /// The reviewed first tap is not one exact, enabled control on the screen
+    /// the planner saw. Run is withheld and nothing is sent. Check again reads
+    /// the screen once more; Plan again asks for a new plan. Appended last.
+    Blocked,
+    /// A fresh read of the screen before a reviewed step is sent. Nothing is sent
+    /// until it agrees with the step. Appended last.
+    Verifying,
 }
 
 /// What Settings and the pill show. `run_id` binds every press to this session.
@@ -70,6 +77,19 @@ pub struct PilotSessionView {
     /// The last transcript taken for this run, as plain text and capped. Empty
     /// until one is heard. Appended last, so older field order is unchanged.
     pub heard: String,
+    /// The run's mode, as Settings and the pill name it: "Typed task" or
+    /// "Hands-free". Set by the worker. Appended last.
+    pub mode: String,
+    /// The coarse microphone level, 0 to 5. Settings only, never the pill, so
+    /// a level change cannot rebuild the pill. Appended last.
+    pub level: u8,
+    /// One plain line about what the microphone hears or cannot hear, empty
+    /// when there is nothing to say. Set by the actor. Appended last.
+    pub capture: String,
+    /// Whether Settings' Speak results is on. The actor sets it.
+    pub speak_results: bool,
+    /// The verified outcome to speak. Set only when a task's last check passed.
+    pub speak_outcome: String,
 }
 
 /// One readiness item for Settings: what is checked, whether it is ready, and
@@ -81,6 +101,32 @@ pub struct PilotReadiness {
     pub ready: bool,
     /// The fix, as plain text. Empty when the item is ready.
     pub fix: String,
+}
+
+/// The stage ids of the microphone-only voice test (Settings → Phone control).
+pub const VOICE_IDLE: &str = "idle";
+pub const VOICE_PREPARING: &str = "preparing";
+pub const VOICE_LISTENING: &str = "listening";
+pub const VOICE_CHECKING: &str = "checking";
+pub const VOICE_HEARD: &str = "heard";
+pub const VOICE_FAILED: &str = "failed";
+
+/// The voice test's view. It holds no planner, screen, network or input state:
+/// only the stage, plain lines, the transcript of the one phrase, and the level.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PilotVoiceTestView {
+    /// The test's id. Empty when no test has run since the app started.
+    pub run_id: String,
+    /// One of the `VOICE_*` ids. Empty before the first view.
+    pub stage: String,
+    /// One plain line about the current stage.
+    pub message: String,
+    /// One plain line about what the microphone hears, or cannot hear.
+    pub note: String,
+    /// The one phrase heard, shown only after a result. Erased by a live session.
+    pub transcript: String,
+    /// Coarse 0 to 5 meter from accepted samples.
+    pub level: u8,
 }
 
 #[cfg(test)]

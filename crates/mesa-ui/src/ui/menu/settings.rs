@@ -642,7 +642,10 @@ fn PilotLivePanel(app: Signal<AppModel>) -> Element {
 fn PilotSessionPanel(app: Signal<AppModel>) -> Element {
     let options = app.read().session_model_options();
     let view = app.read().pilot_session.clone();
+    // Copied out so the closures below do not move the whole view.
+    let speak_on = view.speak_results;
     let speech = app.read().speech_setup.clone();
+    let voice = app.read().pilot_voice_test.clone();
     // The choice is the option's stable key (provider and model ids), never a
     // list position. It starts on the chat's model when that one can run here.
     let seed = {
@@ -711,6 +714,10 @@ fn PilotSessionPanel(app: Signal<AppModel>) -> Element {
     } else {
         "off. Fix the items above first."
     };
+    // A coarse meter: five steps from the accepted samples. Text only.
+    let meter: String = (0_u8..5)
+        .map(|step| if step < view.level { '█' } else { '░' })
+        .collect();
     let live_reason = live_start_reason(active, model_ready, !task_text.trim().is_empty());
     let hands_free_reason = hands_free_start_reason(active, model_ready, &speech, rows_ready);
     rsx! {
@@ -727,6 +734,26 @@ fn PilotSessionPanel(app: Signal<AppModel>) -> Element {
                     maxlength: "1000",
                     value: "{task_text}",
                     oninput: move |event| task.set(event.value()),
+                }
+            }
+            if !active {
+                div { class: "row",
+                    button {
+                        class: "btn primary",
+                        r#type: "button",
+                        disabled: !can_start,
+                        onclick: move |_| {
+                            if let Some(option) = chosen.clone() {
+                                bridge::send_body(ClientBody::PilotSessionStart {
+                                    task: task.read().clone(),
+                                    provider_id: option.provider_id,
+                                    model_id: option.model_id,
+                                    effort: app.read().thinking.as_str().to_owned(),
+                                });
+                            }
+                        },
+                        "Start typed task"
+                    }
                 }
             }
             label { class: "pilot-live-field",
@@ -759,38 +786,28 @@ fn PilotSessionPanel(app: Signal<AppModel>) -> Element {
                     onclick: move |_| bridge::send_body(ClientBody::PilotSessionRefresh),
                     "Recheck"
                 }
+                button {
+                    class: "btn ghost",
+                    r#type: "button",
+                    onclick: move |_| {
+                        bridge::send_body(ClientBody::SetPilotSpeakResults {
+                            enabled: !speak_on,
+                        })
+                    },
+                    {if speak_on { "Speak results: on" } else { "Speak results: off" }}
+                }
+                p { class: "menu-note",
+                    "Speaks only a verified final result, with an installed offline voice."
+                }
             }
             SpeechSetupCard { speech: speech.clone() }
-            div { class: "row",
-                if active {
-                    SessionButton {
-                        run_id: run_id.clone(),
-                        press_id: press_id.clone(),
-                        verb: "stop".to_owned(),
-                        label: "Stop".to_owned(),
-                        danger: true,
-                    }
-                } else {
+            VoiceTestCard { voice: voice.clone() }
+            if !active {
+                div { class: "row",
                     button {
                         class: "btn primary",
                         r#type: "button",
-                        disabled: !can_start,
-                        onclick: move |_| {
-                            if let Some(option) = chosen.clone() {
-                                bridge::send_body(ClientBody::PilotSessionStart {
-                                    task: task.read().clone(),
-                                    provider_id: option.provider_id,
-                                    model_id: option.model_id,
-                                    effort: app.read().thinking.as_str().to_owned(),
-                                });
-                            }
-                        },
-                        "Start live session"
-                    }
-                    button {
-                        class: "btn primary",
-                        r#type: "button",
-                        disabled: active || !hands_free_ready || !model_ready,
+                        disabled: !hands_free_ready || !model_ready,
                         onclick: move |_| {
                             if let Some(option) = chosen_hands_free.clone() {
                                 bridge::send_body(ClientBody::PilotSessionStartHandsFree {
@@ -801,6 +818,17 @@ fn PilotSessionPanel(app: Signal<AppModel>) -> Element {
                             }
                         },
                         "Start Hands-free"
+                    }
+                }
+            }
+            div { class: "row",
+                if active {
+                    SessionButton {
+                        run_id: run_id.clone(),
+                        press_id: press_id.clone(),
+                        verb: "stop".to_owned(),
+                        label: "Stop".to_owned(),
+                        danger: true,
                     }
                 }
                 for (verb, label) in buttons.iter() {
@@ -815,7 +843,7 @@ fn PilotSessionPanel(app: Signal<AppModel>) -> Element {
                 }
             }
             if !active && !live_reason.is_empty() {
-                p { class: "menu-note", "Start live session: {live_reason}" }
+                p { class: "menu-note", "Start typed task: {live_reason}" }
             }
             if !active && !hands_free_reason.is_empty() {
                 p { class: "menu-note", "Start Hands-free: {hands_free_reason}" }
@@ -825,6 +853,15 @@ fn PilotSessionPanel(app: Signal<AppModel>) -> Element {
             }
             if !view.heard.is_empty() {
                 p { class: "menu-note pilot-live-heard", "Heard: {view.heard}" }
+            }
+            if !view.mode.is_empty() {
+                p { class: "menu-note", "Mode: {view.mode}" }
+            }
+            if active && view.mode == "Hands-free" {
+                p { class: "menu-note pilot-live-meter", "Level: {meter}" }
+            }
+            if !view.capture.is_empty() {
+                p { class: "menu-note pilot-live-capture", role: "status", "{view.capture}" }
             }
             if !view.route.is_empty() {
                 p { class: "menu-note", "Route: {view.route}" }
@@ -874,6 +911,9 @@ fn session_buttons(phase: PilotSessionPhase, has_check: bool) -> Vec<(&'static s
             vec![("share", "Share and continue"), ("decline", "Cancel")]
         }
         PilotSessionPhase::Review => vec![("run", "Run"), ("replan", "Plan again")],
+        PilotSessionPhase::Blocked => vec![("check", "Check again"), ("replan", "Plan again")],
+        PilotSessionPhase::Verifying => vec![("pause", "Pause")],
+        PilotSessionPhase::Listening => vec![("finish", "Finish speech"), ("retry", "Try again")],
         PilotSessionPhase::Running => vec![("pause", "Pause")],
         PilotSessionPhase::Paused => vec![("resume", "Resume")],
         PilotSessionPhase::NeedsApproval => vec![("approve", "Approve step")],
@@ -885,12 +925,11 @@ fn session_buttons(phase: PilotSessionPhase, has_check: bool) -> Vec<(&'static s
             buttons.push(("replan", "Plan again"));
             buttons
         }
-        // Preparing, Listening and Transcribing have only Stop, always shown while live.
+        // Preparing and Transcribing have only Stop, always shown while live.
         PilotSessionPhase::Idle
         | PilotSessionPhase::WaitingForApp
         | PilotSessionPhase::Planning
         | PilotSessionPhase::Preparing
-        | PilotSessionPhase::Listening
         | PilotSessionPhase::Transcribing
         | PilotSessionPhase::Ended => Vec::new(),
     }
@@ -940,6 +979,55 @@ fn hands_free_start_reason(
 /// Speech setup for Hands-free: what Whisper does, the one install action with
 /// the download size shown first, live progress, cancel, retry and recheck, and
 /// the microphone permission. Every stage is named by its stable id.
+/// Test voice only: the microphone and one phrase. No planner, screen read,
+/// network or input. Its only button starts or stops the test.
+#[component]
+fn VoiceTestCard(voice: mesa_proto::PilotVoiceTestView) -> Element {
+    let busy = matches!(
+        voice.stage.as_str(),
+        mesa_proto::VOICE_PREPARING | mesa_proto::VOICE_LISTENING | mesa_proto::VOICE_CHECKING
+    );
+    let listening = voice.stage == mesa_proto::VOICE_LISTENING;
+    let meter: String = (0_u8..5)
+        .map(|step| if step < voice.level { '█' } else { '░' })
+        .collect();
+    rsx! {
+        div { class: "pilot-live-readiness",
+            p {
+                class: "menu-note",
+                "Test voice only: the microphone and one phrase. Nothing else runs."
+            }
+            if busy {
+                button {
+                    class: "btn ghost",
+                    r#type: "button",
+                    onclick: move |_| bridge::send_body(ClientBody::PilotVoiceTestStop),
+                    "Stop voice test"
+                }
+            } else {
+                button {
+                    class: "btn ghost",
+                    r#type: "button",
+                    onclick: move |_| bridge::send_body(ClientBody::PilotVoiceTestStart),
+                    "Test voice only"
+                }
+            }
+            if !voice.message.is_empty() {
+                p { class: "menu-note", role: "status", "{voice.message}" }
+            }
+            if listening {
+                p { class: "menu-note pilot-live-meter", "Level: {meter}" }
+            }
+            if !voice.note.is_empty() {
+                p { class: "menu-note", "{voice.note}" }
+            }
+            if !voice.transcript.is_empty() {
+                p { class: "menu-note", "Heard: {voice.transcript}" }
+            }
+        }
+    }
+}
+
 #[component]
 fn SpeechSetupCard(speech: SpeechSetupView) -> Element {
     let downloading = speech.stage == mesa_proto::STAGE_DOWNLOADING;

@@ -293,6 +293,13 @@ impl Session {
                 self.on_pilot_utterance(run_id, id, generation, result)
                     .await;
             }
+            AuxEvent::VoiceTestUtterance {
+                id,
+                capped,
+                result,
+            } => {
+                self.on_voice_test_utterance(id, capped, result).await;
+            }
             event @ (AuxEvent::UiDraftWatch { .. }
             | AuxEvent::UiDraftProgress { .. }
             | AuxEvent::UiDraftDioxusReady { .. }

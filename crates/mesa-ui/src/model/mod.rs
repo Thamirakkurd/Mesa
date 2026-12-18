@@ -380,6 +380,9 @@ pub struct AppModel {
     /// Speech setup for Hands-free and voice input, pushed by the daemon. It
     /// holds plain status only; the stage ids decide what Settings offers.
     pub speech_setup: mesa_proto::SpeechSetupView,
+    /// The microphone-only voice test in Settings → Phone control, pushed by the
+    /// daemon. It holds only a stage, plain lines, a transcript and a level.
+    pub pilot_voice_test: mesa_proto::PilotVoiceTestView,
     /// Live Full Device Self-Test step rows (Diagnostics timeline), in
     /// first-report order; upserted by step name as verdicts land.
     pub device_selftest_steps: Vec<DeviceSelfTestStep>,
