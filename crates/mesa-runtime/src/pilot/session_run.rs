@@ -1197,13 +1197,13 @@ impl SessionWorker {
                                 // Paused during the hold: nothing is sent, and
                                 // Resume takes a fresh read before the step goes on.
                                 self.clear_outline();
-                                self.record_not_sent(&input);
+                                self.withdraw(&input);
                                 return self.paused_flow().await;
                             }
                             Guard::Interrupted => {
                                 // Speech during the hold: the tap was never sent.
                                 self.clear_outline();
-                                self.record_not_sent(&input);
+                                self.withdraw(&input);
                                 return self.run_interruption().await;
                             }
                             Guard::Stopped | Guard::TimedOut(_) => {
@@ -1221,12 +1221,12 @@ impl SessionWorker {
                     }
                     Guard::Paused => {
                         self.clear_outline();
-                        self.record_not_sent(&input);
+                        self.withdraw(&input);
                         return self.paused_flow().await;
                     }
                     Guard::Interrupted => {
                         self.clear_outline();
-                        self.record_not_sent(&input);
+                        self.withdraw(&input);
                         return self.run_interruption().await;
                     }
                     Guard::Stopped | Guard::TimedOut(_) => {
@@ -1532,6 +1532,12 @@ impl SessionWorker {
     fn abort_before_send(&mut self, input: &Input, message: &str) -> Flow {
         self.record_not_sent(input);
         Flow::Task(TaskEnd::Stopped(message.to_owned()))
+    }
+
+    /// Drop a decided input that a pause or speech stopped before it was sent. The
+    /// task continues, so Resume can decide the step again.
+    fn withdraw(&mut self, input: &Input) {
+        let _ = self.gate.withdraw(GATE_RUN, input.request);
     }
 
     /// Record that `input` was not sent, so the gate's count stays exact.

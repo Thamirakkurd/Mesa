@@ -284,15 +284,6 @@ fn start_screen() -> String {
     ))
 }
 
-/// Library again, plus results text.
-fn results_screen() -> String {
-    dump(&format!(
-        "{}{}",
-        row("Library", LIBRARY_BOUNDS),
-        text("Results", "[0,400][1080,460]")
-    ))
-}
-
 /// Downloads (id 0), with no Library row.
 fn downloads_screen() -> String {
     dump(&row("Downloads", DOWNLOADS_BOUNDS))
@@ -556,7 +547,11 @@ async fn two_taps_then_a_verified_answer_through_the_production_path() {
         vec!["input tap 540 150", "input tap 540 250"],
         "exactly the two reviewed taps, at the target centres"
     );
-    assert_eq!(planner.calls(), 1, "one planning request for the whole plan");
+    assert_eq!(
+        planner.calls(),
+        1,
+        "one planning request for the whole plan"
+    );
 
     h.send(SessionCommand::Stop);
     assert_eq!(h.ended().await, SessionEnd::Stopped);
@@ -652,11 +647,16 @@ async fn a_reviewed_tap_that_is_gone_after_a_scroll_is_held_and_nothing_more_is_
     h.send(SessionCommand::Run);
     let held = h.view(PilotSessionPhase::Blocked).await;
     assert!(
-        held.message.contains("can’t find a button called ‘Library’"),
+        held.message
+            .contains("can’t find a button called ‘Library’"),
         "{}",
         held.message
     );
-    assert_eq!(device.inputs().len(), 1, "only the reviewed scroll was sent");
+    assert_eq!(
+        device.inputs().len(),
+        1,
+        "only the reviewed scroll was sent"
+    );
     assert_eq!(planner.calls(), 1, "the steps needed no planner request");
     h.send(SessionCommand::Stop);
     h.ended().await;

@@ -707,6 +707,20 @@ impl LiveSession {
 
     /// Record the result of an input. Results that match no pending input, or
     /// that belong to another run, are stale and change nothing.
+    /// Drop the decided input that was never sent, because a pause or speech came
+    /// first. Nothing happened on the screen, so the task continues and Resume
+    /// decides the step again. Unlike `record` with `NotPerformed`, this does not
+    /// end the task.
+    pub fn withdraw(&mut self, run: u64, request: u64) -> Result<(), Refusal> {
+        if run != self.run {
+            return Err(Refusal::StaleObservation);
+        }
+        self.pending
+            .take_if(|pending| pending.request == request)
+            .map(|_| ())
+            .ok_or(Refusal::StaleObservation)
+    }
+
     pub fn record(
         &mut self,
         run: u64,
