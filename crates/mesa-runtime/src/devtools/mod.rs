@@ -399,7 +399,10 @@ mod tests {
     fn whisper_cli_probe_checks_only_the_binary_on_the_guest_path() {
         let script = super::whisper_cli_probe_script();
         assert!(script.contains("command -v whisper-cli"));
-        assert!(!script.contains("test -f"), "the model is checked from the host");
+        assert!(
+            !script.contains("test -f"),
+            "the model is checked from the host"
+        );
         assert!(parse_whisper_detection("MESA_WHISPER_OK\n"));
         assert!(!parse_whisper_detection("MESA_WHISPER_MISSING\n"));
     }

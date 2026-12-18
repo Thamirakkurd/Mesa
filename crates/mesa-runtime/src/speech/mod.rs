@@ -56,9 +56,7 @@ pub fn set_native_lib_dir(dir: PathBuf) {
 
 /// Path of the native engine, when the native library directory is known.
 pub fn native_engine_path() -> Option<PathBuf> {
-    NATIVE_LIB_DIR
-        .get()
-        .map(|dir| dir.join(NATIVE_ENGINE_FILE))
+    NATIVE_LIB_DIR.get().map(|dir| dir.join(NATIVE_ENGINE_FILE))
 }
 
 /// Which engine a plan uses.
@@ -129,11 +127,7 @@ pub fn plan(facts: Facts) -> Plan {
     if facts.native_engine && facts.native_model == ModelState::Valid {
         return Plan::Usable(EngineKind::Native);
     }
-    if let GuestFacts::Present {
-        cli: true,
-        model,
-    } = facts.guest
-    {
+    if let GuestFacts::Present { cli: true, model } = facts.guest {
         return Plan::NeedModel {
             engine: EngineKind::Guest,
             invalid: model == ModelState::Invalid,

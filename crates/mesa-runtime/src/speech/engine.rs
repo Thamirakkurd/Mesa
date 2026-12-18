@@ -139,7 +139,10 @@ mod tests {
 
     #[test]
     fn the_first_line_skips_blank_lines() {
-        assert_eq!(first_line("\n  \nerror: bad model\nmore"), "error: bad model");
+        assert_eq!(
+            first_line("\n  \nerror: bad model\nmore"),
+            "error: bad model"
+        );
         assert_eq!(first_line(""), "");
     }
 

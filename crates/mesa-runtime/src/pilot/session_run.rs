@@ -418,7 +418,10 @@ impl SessionWorker {
             self.gate.complete_task(now);
             let message = match outcome {
                 TaskEnd::Ended => {
-                    return self.pending_end.take().unwrap_or_else(|| self.session_over());
+                    return self
+                        .pending_end
+                        .take()
+                        .unwrap_or_else(|| self.session_over());
                 }
                 TaskEnd::Finished(message) | TaskEnd::Stopped(message) => message,
             };

@@ -31,10 +31,10 @@ use crate::pilot::session_run::{
     SessionCommand, SessionEnd, SessionEvent, SessionPlanner, SessionSetup, SessionWorker,
     HOST_SESSION_HIDE, HOST_SESSION_MIC_PREPARE, HOST_SESSION_MIC_STOP,
 };
-use crate::speech::engine::Backend;
 use crate::pilot::stage_server::new_stage_token;
 use crate::pilot::PilotService;
 use crate::shell::ShellLauncher;
+use crate::speech::engine::Backend;
 
 const WORKER_FAILED: &str = "The Live session stopped unexpectedly. Nothing else will be tapped.";
 const LOCKED_REASON: &str =
@@ -306,9 +306,12 @@ fn readiness_rows(shizuku: bool, pill: bool, speech: &SpeechSetupView) -> Vec<Pi
 /// The refusal for a Hands-free start while speech is not ready. It repeats the
 /// state's own message and fix, so Settings and the refusal say the same thing.
 fn speech_refusal(view: &SpeechSetupView) -> String {
-    format!("Hands-free needs speech set up. {} {}", view.message, view.fix)
-        .trim()
-        .to_owned()
+    format!(
+        "Hands-free needs speech set up. {} {}",
+        view.message, view.fix
+    )
+    .trim()
+    .to_owned()
 }
 
 /// The refusal for a CLI harness route. Each harness has its own reason: its
@@ -989,8 +992,10 @@ mod tests {
 
     #[test]
     fn readiness_names_each_missing_item_with_its_fix() {
-        let mut speech = SpeechSetupView::default();
-        speech.stage = mesa_proto::STAGE_MISSING_MODEL.to_owned();
+        let mut speech = SpeechSetupView {
+            stage: mesa_proto::STAGE_MISSING_MODEL.to_owned(),
+            ..Default::default()
+        };
         speech.message = "Whisper turns speech into text.".to_owned();
         speech.fix = "Press Install Whisper.".to_owned();
         speech.mic = mesa_proto::MIC_ASK_ON_START.to_owned();
@@ -1000,10 +1005,16 @@ mod tests {
         assert!(shizuku.fix.contains("Check Shizuku"));
         let pill = rows.iter().find(|row| row.item == "Pill On").expect("row");
         assert!(pill.ready && pill.fix.is_empty(), "a ready item has no fix");
-        let model = rows.iter().find(|row| row.item == "Speech model").expect("row");
+        let model = rows
+            .iter()
+            .find(|row| row.item == "Speech model")
+            .expect("row");
         assert!(!model.ready);
         assert!(model.fix.contains("Install Whisper"), "{}", model.fix);
-        let mic = rows.iter().find(|row| row.item == "Microphone").expect("row");
+        let mic = rows
+            .iter()
+            .find(|row| row.item == "Microphone")
+            .expect("row");
         assert!(!mic.ready, "ask on start is not a granted permission");
 
         speech.stage = mesa_proto::STAGE_READY.to_owned();

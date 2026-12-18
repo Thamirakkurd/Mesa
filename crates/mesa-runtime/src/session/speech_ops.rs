@@ -56,7 +56,9 @@ impl SpeechState {
         if !self.ready() {
             return None;
         }
-        self.outcome.as_ref().and_then(|outcome| outcome.backend.clone())
+        self.outcome
+            .as_ref()
+            .and_then(|outcome| outcome.backend.clone())
     }
 }
 

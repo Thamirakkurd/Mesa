@@ -66,8 +66,7 @@ fn url_allowed(url: &str) -> bool {
 pub fn client() -> Result<Client, String> {
     let policy = redirect::Policy::custom(|attempt| {
         let target = attempt.url();
-        let allowed = target.scheme() == "https"
-            && target.host_str().is_some_and(host_allowed);
+        let allowed = target.scheme() == "https" && target.host_str().is_some_and(host_allowed);
         if attempt.previous().len() >= MAX_REDIRECTS {
             attempt.error("too many redirects")
         } else if !allowed {
@@ -199,9 +198,7 @@ where
     let status = response.status();
     if status == StatusCode::RANGE_NOT_SATISFIABLE {
         let _ = fs::remove_file(part).await;
-        return Err(Attempt::Retry(
-            "The partial download was reset.".to_owned(),
-        ));
+        return Err(Attempt::Retry("The partial download was reset.".to_owned()));
     }
     if !status.is_success() {
         return Err(status_failure(status));
@@ -284,7 +281,10 @@ fn status_failure(status: StatusCode) -> Attempt {
     if status.is_server_error() || status == StatusCode::TOO_MANY_REQUESTS {
         Attempt::Retry(format!("The server is busy (HTTP {}).", status.as_u16()))
     } else {
-        Attempt::Fatal(format!("The download was refused (HTTP {}).", status.as_u16()))
+        Attempt::Fatal(format!(
+            "The download was refused (HTTP {}).",
+            status.as_u16()
+        ))
     }
 }
 
@@ -346,11 +346,12 @@ mod tests {
                     }
                     head.push(byte[0]);
                 }
-                let text = String::from_utf8_lossy(&head).to_string();
+                // HTTP header names are case-insensitive; reqwest sends them lowercase.
+                let text = String::from_utf8_lossy(&head).to_ascii_lowercase();
                 log.lock().unwrap().push(text.clone());
                 let range = text
                     .lines()
-                    .find_map(|line| line.strip_prefix("Range: bytes="))
+                    .find_map(|line| line.strip_prefix("range: bytes="))
                     .and_then(|rest| rest.strip_suffix('-'))
                     .and_then(|start| start.trim().parse::<usize>().ok());
                 let reply = if let Some(code) = script.refuse {
@@ -362,10 +363,8 @@ mod tests {
                     let total = script.body.len();
                     match range {
                         Some(start) if script.honor_range && start < total => {
-                            let extra = format!(
-                                "Content-Range: bytes {start}-{}/{total}\r\n",
-                                total - 1
-                            );
+                            let extra =
+                                format!("Content-Range: bytes {start}-{}/{total}\r\n", total - 1);
                             response("206 Partial Content", &extra, &script.body[start..])
                         }
                         _ => response("200 OK", "", &script.body),
@@ -448,7 +447,7 @@ mod tests {
             .unwrap();
         assert_eq!(std::fs::read(&dest).unwrap(), bytes);
         let heads = seen.lock().unwrap().clone();
-        assert!(heads.iter().any(|head| head.contains("Range: bytes=7000-")));
+        assert!(heads.iter().any(|head| head.contains("range: bytes=7000-")));
     }
 
     #[tokio::test]
@@ -508,7 +507,11 @@ mod tests {
         run(&url, &dest, &bytes, &CancellationToken::new())
             .await
             .unwrap();
-        assert_eq!(seen.lock().unwrap().len(), 2, "one busy answer, one success");
+        assert_eq!(
+            seen.lock().unwrap().len(),
+            2,
+            "one busy answer, one success"
+        );
     }
 
     #[tokio::test]

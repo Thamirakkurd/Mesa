@@ -41,6 +41,7 @@ mod tools_ops;
 
 /// Guest command helpers, shared with the speech setup probe.
 pub(crate) use tools_ops::{guest_output, guest_output_full};
+mod speech_ops;
 mod turn_target;
 mod ubuntu_ops;
 mod ui_draft_ops;
@@ -51,7 +52,6 @@ mod ui_draft_revision_tests;
 #[cfg(test)]
 mod ui_draft_watch_tests;
 mod update_ops;
-mod speech_ops;
 mod voice_ops;
 
 use std::collections::{HashMap, HashSet};
@@ -604,7 +604,11 @@ pub(crate) enum AuxEvent {
         outcome: Box<crate::speech::probe::Outcome>,
     },
     /// Bytes on disk for the running speech install.
-    SpeechProgress { job: u64, done: u64, total: u64 },
+    SpeechProgress {
+        job: u64,
+        done: u64,
+        total: u64,
+    },
     /// The one result of a speech install job.
     SpeechInstalled {
         job: u64,

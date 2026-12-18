@@ -1120,7 +1120,10 @@ async fn a_hands_free_run_listens_then_plans_the_spoken_task() {
     h.view(PilotSessionPhase::Preparing).await;
     h.send(SessionCommand::MicStarted);
     h.view(PilotSessionPhase::Listening).await;
-    assert!(h.capture_open(), "listening starts only after the phone confirms");
+    assert!(
+        h.capture_open(),
+        "listening starts only after the phone confirms"
+    );
     h.say("Open Library");
     h.view(PilotSessionPhase::Review).await;
     assert!(
@@ -1252,7 +1255,11 @@ async fn a_stop_before_use_never_starts_the_microphone() {
     h.send(SessionCommand::Stop);
     h.ended().await;
     assert_eq!(h.count(HOST_SESSION_MIC_START), 0);
-    assert_eq!(h.count(HOST_SESSION_MIC_PREPARE), 0, "the actor prepares it, not the worker");
+    assert_eq!(
+        h.count(HOST_SESSION_MIC_PREPARE),
+        0,
+        "the actor prepares it, not the worker"
+    );
     assert!(!h.capture_open());
 }
 
@@ -1266,11 +1273,18 @@ async fn a_remote_route_opens_the_microphone_only_after_share() {
     h.view(PilotSessionPhase::WaitingForApp).await;
     h.send(SessionCommand::Use);
     h.view(PilotSessionPhase::WaitingForConsent).await;
-    assert_eq!(h.count(HOST_SESSION_MIC_START), 0, "no microphone before Share");
+    assert_eq!(
+        h.count(HOST_SESSION_MIC_START),
+        0,
+        "no microphone before Share"
+    );
     assert!(!h.capture_open());
     h.send(SessionCommand::Share);
     h.view(PilotSessionPhase::Preparing).await;
-    assert!(!h.capture_open(), "audio stays closed until the phone confirms");
+    assert!(
+        !h.capture_open(),
+        "audio stays closed until the phone confirms"
+    );
     h.send(SessionCommand::MicStarted);
     h.view(PilotSessionPhase::Listening).await;
     assert_eq!(h.count(HOST_SESSION_MIC_START), 1);
@@ -1278,7 +1292,10 @@ async fn a_remote_route_opens_the_microphone_only_after_share() {
     h.send(SessionCommand::Stop);
     h.ended().await;
     assert!(!h.capture_open(), "the gate closes when the run ends");
-    assert!(planner.requests().is_empty(), "no planner request before a task");
+    assert!(
+        planner.requests().is_empty(),
+        "no planner request before a task"
+    );
 }
 
 /// Stop while the recorder is being started: the late confirmation changes nothing.
@@ -1294,7 +1311,10 @@ async fn a_stop_while_the_recorder_starts_leaves_the_gate_closed() {
     h.send(SessionCommand::Stop);
     h.ended().await;
     assert_eq!(h.count(HOST_SESSION_MIC_START), 1);
-    assert!(!h.capture_open(), "a start that never confirmed never opens");
+    assert!(
+        !h.capture_open(),
+        "a start that never confirmed never opens"
+    );
 }
 
 /// Pause releases the recorder, and Resume asks for it again after a fresh read.
@@ -1319,13 +1339,21 @@ async fn pause_releases_the_microphone_and_resume_asks_again() {
     h.view(PilotSessionPhase::Running).await;
     h.send(SessionCommand::SpeechOnset);
     h.view(PilotSessionPhase::Paused).await;
-    assert_eq!(h.count(HOST_SESSION_MIC_RELEASE), 1, "pause releases the recorder");
+    assert_eq!(
+        h.count(HOST_SESSION_MIC_RELEASE),
+        1,
+        "pause releases the recorder"
+    );
     assert!(!h.capture_open(), "no audio while paused");
     h.send(SessionCommand::Resume);
     h.view(PilotSessionPhase::Preparing).await;
     h.send(SessionCommand::MicStarted);
     h.view(PilotSessionPhase::Running).await;
-    assert_eq!(h.count(HOST_SESSION_MIC_START), 2, "resume asks for the recorder again");
+    assert_eq!(
+        h.count(HOST_SESSION_MIC_START),
+        2,
+        "resume asks for the recorder again"
+    );
     assert!(h.capture_open());
     h.send(SessionCommand::Stop);
     h.ended().await;

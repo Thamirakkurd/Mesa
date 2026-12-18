@@ -169,9 +169,7 @@ mod tests {
         let data = std::path::Path::new("/data/user/0/com.thamir.mesa/files");
         assert_eq!(
             native_model_path(data),
-            std::path::Path::new(
-                "/data/user/0/com.thamir.mesa/files/speech/ggml-base.bin"
-            )
+            std::path::Path::new("/data/user/0/com.thamir.mesa/files/speech/ggml-base.bin")
         );
         let rootfs = std::path::Path::new("/data/ubuntu");
         assert_eq!(

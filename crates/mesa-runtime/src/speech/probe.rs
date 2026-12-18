@@ -135,7 +135,8 @@ async fn guest_facts(launcher: &ShellLauncher, rootfs: &Path) -> GuestFacts {
 async fn smoke_guest(launcher: &ShellLauncher, rootfs: &Path) -> Result<(), String> {
     let tmp = rootfs.join("tmp");
     let staged = tmp.join(GUEST_SMOKE_NAME);
-    std::fs::create_dir_all(&tmp).map_err(|_| "Could not stage the speech test clip.".to_owned())?;
+    std::fs::create_dir_all(&tmp)
+        .map_err(|_| "Could not stage the speech test clip.".to_owned())?;
     std::fs::write(&staged, SMOKE_FIXTURE)
         .map_err(|_| "Could not stage the speech test clip.".to_owned())?;
     let transcribe = devtools::whisper_transcribe_script(
