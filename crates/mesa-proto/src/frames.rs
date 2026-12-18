@@ -731,6 +731,14 @@ pub enum ClientBody {
     AssistantFix {
         what: String,
     },
+    /// The model the assistant should use: the provider, model and effort the
+    /// chat picker has selected now. Non-secret. The daemon saves it so a cold
+    /// start with no WebView still knows it. Appended last.
+    AssistantSelection {
+        provider_id: String,
+        model_id: String,
+        effort: String,
+    },
 }
 
 /// Host-side actions that require the Kotlin shell rather than the daemon.

@@ -101,6 +101,9 @@ pub struct LiveNode {
     pub bounds: Option<Rect>,
     /// Index of the enclosing `<node>`, when there is one.
     pub parent: Option<usize>,
+    /// The view class, for telling a text field from a label.
+    pub class: String,
+    pub focused: bool,
 }
 
 /// A parsed `uiautomator` dump.
@@ -286,6 +289,8 @@ fn parse_node_attrs(attrs: &str) -> Result<LiveNode, LiveTreeError> {
         under_password: false,
         bounds: None,
         parent: None,
+        class: String::new(),
+        focused: false,
     };
     let mut rest = attrs;
     loop {
@@ -311,6 +316,8 @@ fn parse_node_attrs(attrs: &str) -> Result<LiveNode, LiveTreeError> {
             "password" => node.password = raw == "true",
             "visible-to-user" => node.hidden = raw == "false",
             "bounds" => node.bounds = parse_bounds(raw),
+            "class" => node.class = decode_entities(raw),
+            "focused" => node.focused = raw == "true",
             _ => {}
         }
     }

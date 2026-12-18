@@ -528,6 +528,28 @@ pub fn type_text_plan(text: &str, display_id: Option<u32>) -> TypePlan {
     }
 }
 
+/// Plan one text insertion that can never submit what it types.
+///
+/// [`type_text_plan`] turns a newline into ENTER, which sends a message in many
+/// apps. The assistant uses this plan instead: a newline is part of the pasted
+/// text and no key event is ever sent. One plain ASCII line is typed directly;
+/// everything else (several lines, Arabic, emoji, a literal `%s`) goes through
+/// the clipboard and a PASTE.
+pub fn safe_type_plan(text: &str, display_id: Option<u32>) -> TypePlan {
+    let display = display_arg(display_id);
+    let one_line = !text.contains('\n') && !text.contains('\r');
+    if one_line && is_plain_ascii(text) {
+        return TypePlan::Input(format!(
+            "input{display} text {}",
+            shell_quote(&text.replace(' ', "%s"))
+        ));
+    }
+    TypePlan::Clipboard {
+        set: clipboard_set_command(text),
+        paste: format!("input{display} keyevent 279"),
+    }
+}
+
 /// Clipboard write that exits 3 unless `cmd clipboard set` (or the older
 /// `set-text`) really succeeded, so PASTE never inserts stale contents.
 pub fn clipboard_set_command(text: &str) -> String {
@@ -627,7 +649,7 @@ mod tests {
         clear_field_command, clipboard_set_command, draw_stroke_command, input_failed,
         is_plain_ascii, long_press_command, needs_clipboard, parse_strokes, press_key_code,
         press_key_command, press_key_repeat_command, resolve_tap, swipe_command, tap_command,
-        type_text_commands, type_text_plan, TypePlan, MAX_STROKE_POINTS,
+        safe_type_plan, type_text_commands, type_text_plan, TypePlan, MAX_STROKE_POINTS,
     };
     use crate::pilot::rish::RishOutput;
     use crate::pilot::ui_tree::parse_ui_xml;
@@ -950,5 +972,23 @@ mod tests {
             press_key_repeat_command("select_all", 4, Some(1)),
             Ok("input -d 1 keycombination 113 29".to_owned())
         );
+    }
+
+    #[test]
+    fn the_safe_plan_never_turns_a_newline_into_enter() {
+        match safe_type_plan("a b", None) {
+            TypePlan::Input(command) => assert_eq!(command, "input text 'a%sb'"),
+            other => panic!("one plain line types directly, got {other:?}"),
+        }
+        for text in ["line one\nline two", "سڵاو", "ok 👍", "50%sale"] {
+            match safe_type_plan(text, Some(2)) {
+                TypePlan::Clipboard { set, paste } => {
+                    assert!(set.contains("cmd clipboard set"), "{text}");
+                    assert_eq!(paste, "input -d 2 keyevent 279", "{text}");
+                    assert!(!set.contains("keyevent 66"), "{text}");
+                }
+                other => panic!("{text} must use the clipboard, got {other:?}"),
+            }
+        }
     }
 }

@@ -35,8 +35,10 @@ use serde_json::json;
 use tokio::sync::oneshot;
 use tokio::task::AbortHandle;
 
+use super::assistant_agent_ops::AgentState;
 use super::pilot_session_ops::{pcm_samples, transcribe_job, UTTERANCE_TRANSCRIBE_LIMIT};
 use super::{AuxEvent, Session};
+use crate::assistant_agent::Opened;
 use crate::conv_writer::ConvCmd;
 use crate::pilot::session_run::{
     HOST_SESSION_MIC_PREPARE, HOST_SESSION_MIC_START, HOST_SESSION_MIC_STOP,
@@ -46,11 +48,16 @@ use crate::pilot::session_run::{
 /// `nativeAssistantEvent`, keyed to the invocation.
 pub(crate) const HOST_ASSISTANT_INVENTORY: &str = "assistant_inventory";
 pub(crate) const HOST_ASSISTANT_LAUNCH: &str = "assistant_launch";
+/// The model's own `open`: sent once whether or not a surface is on screen.
+pub(crate) const HOST_ASSISTANT_AGENT_LAUNCH: &str = "assistant_agent_launch";
 pub(crate) const HOST_ASSISTANT_UI: &str = "assistant_ui";
 pub(crate) const HOST_ASSISTANT_ENV: &str = "assistant_env";
 pub(crate) const HOST_ASSISTANT_TRY: &str = "assistant_try";
 pub(crate) const HOST_ASSISTANT_FIX: &str = "assistant_fix";
 pub(crate) const HOST_ASSISTANT_FLOATING: &str = "assistant_floating";
+/// The assistant has work running (`1`) or has none (`0`): the phone shows its
+/// visible indicator and Stop while it is `1`, whether or not a surface is open.
+pub(crate) const HOST_ASSISTANT_ACTIVE: &str = "assistant_active";
 
 /// The app meta key that keeps the floating mic on across restarts.
 const META_FLOATING: &str = "assistant_floating_mic";
@@ -77,8 +84,7 @@ const MIC_DENIED: &str =
     "Microphone access is off for Mesa. Type your command, or allow the microphone.";
 const MIC_NOT_STARTED: &str = "The microphone did not start. Type your command instead.";
 const LOCKED: &str = "The phone is locked, so I stopped. Unlock it and ask again.";
-const NOT_A_LAUNCH: &str =
-    "That is not a request to open an app. Say \"open\" and the app's name, or ask in Mesa chat.";
+const NOT_AN_APP: &str = "I could not tell which app to open. Say \"open\" and the app's name.";
 
 /// One app's launcher activity as the phone reported it.
 #[derive(Debug, Clone, Deserialize)]
@@ -174,13 +180,12 @@ impl Inventory {
     }
 
     /// The target for a package, when it has a launcher component to send.
-    fn target(&self, package: &str, rest: Option<String>) -> Option<Target> {
+    fn target(&self, package: &str) -> Option<Target> {
         let index = self.index_of(package)?;
         Some(Target {
             package: self.apps[index].package.clone(),
             class: self.classes[index].clone()?,
             label: self.apps[index].label.clone(),
-            rest,
         })
     }
 
@@ -220,8 +225,6 @@ struct Target {
     package: String,
     class: String,
     label: String,
-    /// The rest of a compound request, kept and not acted on.
-    rest: Option<String>,
 }
 
 /// What a launcher query is for.
@@ -281,6 +284,9 @@ enum Step {
 struct Live {
     id: String,
     locked: bool,
+    /// The command surface for this invocation is on screen. The session can
+    /// outlive it.
+    surface: bool,
     step: Step,
     /// The deadline that may end the current step. Zero means none.
     deadline: u64,
@@ -295,6 +301,26 @@ pub(super) struct AssistantState {
     next_query: u64,
     next_request: u64,
     token_seq: u64,
+    /// The model session and the selection mirrored from the chat.
+    pub(super) agent: AgentState,
+    /// A launcher query made for the model's `open` action.
+    open: Option<AgentOpen>,
+    /// The one launch request made for the model's `open` action.
+    launching: Option<AgentLaunch>,
+}
+
+/// An `open` the model asked for, waiting for the phone's app list.
+struct AgentOpen {
+    query: u64,
+    name: String,
+    reply: oneshot::Sender<Result<Opened, String>>,
+}
+
+/// An `open` whose launch request is out, waiting for the phone's verdict.
+struct AgentLaunch {
+    request: u64,
+    target: Target,
+    reply: oneshot::Sender<Result<Opened, String>>,
 }
 
 impl Session {
@@ -349,6 +375,11 @@ impl Session {
                     .host_request(HOST_ASSISTANT_FLOATING, if enabled { "1" } else { "0" });
                 self.emit_assistant().await;
             }
+            ClientBody::AssistantSelection {
+                provider_id,
+                model_id,
+                effort,
+            } => self.on_assistant_selection(&provider_id, &model_id, &effort),
             ClientBody::AssistantFix { what } => {
                 if matches!(what.as_str(), FIX_OVERLAY | FIX_MIC | FIX_ROLE) {
                     let _ = self
@@ -394,6 +425,7 @@ impl Session {
             }
         }
         let _ = self.shared.transport.host_request(HOST_ASSISTANT_ENV, "");
+        self.load_assistant_selection().await;
     }
 
     /// One event from the phone's assistant surfaces: `kind`, the invocation it
@@ -417,6 +449,12 @@ impl Session {
             }
             // The close action on the floating mic: the phone already removed it,
             // so only the saved choice changes.
+            // Stop on the visible indicator works with or without a surface.
+            "stop_agent" => {
+                self.agent_stop();
+                self.assistant_end_step("Stopped.");
+                return;
+            }
             "floating_off" => {
                 self.assistant.view.floating_mic = false;
                 self.conv(ConvCmd::SetMeta {
@@ -428,23 +466,35 @@ impl Session {
             }
             _ => {}
         }
-        if !self.assistant_live_is(&invocation) {
+        // The model's own `open` is keyed to the invocation it started under, which
+        // a newer surface may have replaced. Its answers are matched by number.
+        let agent_waiting = matches!(kind.as_str(), "inventory" | "launch_result")
+            && (self.assistant.open.is_some() || self.assistant.launching.is_some());
+        if !self.assistant_live_is(&invocation) && !agent_waiting {
             log::debug!("ignoring an assistant event for a surface that is not live");
             return;
         }
         match kind.as_str() {
-            "submit" => self.assistant_submit(&payload),
+            "submit" => self.assistant_submit(&payload).await,
             "mic_tap" => self.assistant_mic_tap(),
             "mic_denied" => self.assistant_end_step(MIC_DENIED),
-            "stop" => self.assistant_end_step("Stopped."),
+            "stop" => {
+                self.agent_stop();
+                self.assistant_end_step("Stopped.");
+            }
+            "revoke" => self.agent_revoke(payload.trim()),
             "locked" => {
                 if let Some(live) = self.assistant.live.as_mut() {
                     live.locked = true;
                 }
                 self.assistant_end_step(LOCKED);
             }
-            "closed" => self.assistant_close(),
-            "choose" => self.assistant_choose(&payload),
+            "closed" => self.assistant_surface_closed(),
+            "choose" => {
+                if !self.agent_consent_answer(payload.trim() == "0") {
+                    self.assistant_choose(&payload);
+                }
+            }
             "open_offer" => self.assistant_open_offer(),
             "inventory" => self.assistant_inventory(&payload),
             "launch_result" => self.assistant_launch_result(&payload),
@@ -493,15 +543,19 @@ impl Session {
         if self.assistant_live_is(&invocation) {
             return;
         }
+        // The model session, if one runs, is not part of the surface: it carries on
+        // under the new invocation.
         self.assistant_close();
         self.assistant.live = Some(Live {
             id: invocation,
             locked: false,
+            surface: true,
             step: Step::Idle,
             deadline: 0,
             transcription: None,
         });
         self.assistant_ui("ready", "", json!({}));
+        self.agent_show_pending_consent();
     }
 
     /// The surface went away, or the daemon is shutting down. Nothing stays live,
@@ -511,8 +565,48 @@ impl Session {
         self.assistant.live = None;
     }
 
+    /// The command surface closed. A model session that is running is not the
+    /// surface: it keeps going, and only the recorder is released.
+    fn assistant_surface_closed(&mut self) {
+        if !self.assistant.agent.active() {
+            self.assistant_close();
+            return;
+        }
+        self.assistant_stop_capture();
+        if let Some(live) = self.assistant.live.as_mut() {
+            live.surface = false;
+        }
+    }
+
+    /// Whether the command surface is on screen.
+    pub(super) fn assistant_surface_open(&self) -> bool {
+        self.assistant.live.as_ref().is_some_and(|live| live.surface)
+    }
+
+    /// The live invocation id, surface open or not.
+    pub(super) fn assistant_live_id(&self) -> Option<String> {
+        self.assistant.live.as_ref().map(|live| live.id.clone())
+    }
+
+    /// The session ended: with no surface left, nothing stays live.
+    pub(super) fn assistant_session_over(&mut self) {
+        if !self.assistant_surface_open() {
+            self.assistant.live = None;
+        }
+    }
+
+    /// Answer every request the model made so nothing waits on a dead session.
+    pub(super) fn assistant_abandon_agent_requests(&mut self) {
+        if let Some(open) = self.assistant.open.take() {
+            let _ = open.reply.send(Err("Stopped.".to_owned()));
+        }
+        if let Some(launch) = self.assistant.launching.take() {
+            let _ = launch.reply.send(Err("Stopped.".to_owned()));
+        }
+    }
+
     /// Stop everything the assistant has pending and say why. The surface stays.
-    fn assistant_end_step(&mut self, text: &str) {
+    pub(super) fn assistant_end_step(&mut self, text: &str) {
         self.assistant_stop_capture();
         if let Some(live) = self.assistant.live.as_mut() {
             live.step = Step::Idle;
@@ -523,7 +617,7 @@ impl Session {
 
     /// Release the recorder if the assistant holds it, close its capture so late
     /// audio is stale and abort any transcription. Safe to call when idle.
-    fn assistant_stop_capture(&mut self) {
+    pub(super) fn assistant_stop_capture(&mut self) {
         let Some(live) = self.assistant.live.as_mut() else {
             return;
         };
@@ -549,12 +643,13 @@ impl Session {
 
     /// Daemon shutdown: end the invocation and everything it holds.
     pub(super) fn assistant_teardown(&mut self) {
+        self.agent_stop();
         self.assistant_close();
     }
 
     /// Send one UI state to the surface and the floating mic. Text is shown to the
     /// person and is never logged.
-    fn assistant_ui(&self, phase: &str, text: &str, extra: serde_json::Value) {
+    pub(super) fn assistant_ui(&self, phase: &str, text: &str, extra: serde_json::Value) {
         let Some(live) = self.assistant.live.as_ref() else {
             return;
         };
@@ -606,7 +701,7 @@ impl Session {
     }
 
     /// A final typed command from the compact surface.
-    fn assistant_submit(&mut self, payload: &str) {
+    async fn assistant_submit(&mut self, payload: &str) {
         let text: String = payload.trim().chars().take(MAX_COMMAND_CHARS).collect();
         if text.is_empty() {
             return;
@@ -628,21 +723,109 @@ impl Session {
         }
         // A typed command replaces a half-heard one: the recorder is released first.
         self.assistant_stop_capture();
-        self.assistant_begin_plan(text);
+        self.assistant_route(text, false).await;
     }
 
-    /// A final command, typed or heard, begins with one launcher query.
-    fn assistant_begin_plan(&mut self, text: String) {
-        // Only a launch-shaped request needs the app list. A question, a negation or
-        // ordinary chat is answered here and never reads the apps.
+    /// A standalone "open <app>": the local fast path. It needs no model, no
+    /// Shizuku and no screen, and begins with one launcher query.
+    pub(super) fn assistant_begin_launch(&mut self, text: String) {
         match assistant_launch::parse_launch(&text) {
-            LaunchRequest::NotLaunch => self.assistant_end_step(NOT_A_LAUNCH),
+            LaunchRequest::Launch { .. } => self.assistant_begin_query(Then::Plan(text)),
             LaunchRequest::Refused(reason) => {
                 let text = assistant_launch::explain(&Planned::Refused(reason));
                 self.assistant_end_step(&text.unwrap_or_default());
             }
-            LaunchRequest::Launch { .. } => self.assistant_begin_query(Then::Plan(text)),
+            LaunchRequest::NotLaunch => self.assistant_end_step(NOT_AN_APP),
         }
+    }
+
+    /// The model asked to open a named app. One launcher query answers it, and
+    /// the same answer decides the match and checks the component.
+    pub(super) fn agent_open_begin(
+        &mut self,
+        name: String,
+        reply: oneshot::Sender<Result<Opened, String>>,
+    ) {
+        let Some(id) = self.assistant_live_id() else {
+            let _ = reply.send(Err("There is no surface to open an app from.".to_owned()));
+            return;
+        };
+        if let Some(earlier) = self.assistant.open.take() {
+            let _ = earlier
+                .reply
+                .send(Err("Another open replaced this one.".to_owned()));
+        }
+        self.assistant.next_query += 1;
+        let query = self.assistant.next_query;
+        self.assistant.open = Some(AgentOpen { query, name, reply });
+        let _ = self
+            .shared
+            .transport
+            .host_request(HOST_ASSISTANT_INVENTORY, &format!("{id}\t{query}"));
+    }
+
+    /// The phone's app list for the model's `open`: match, check and send once.
+    fn agent_inventory(&mut self, open: AgentOpen, wire: Vec<WireApp>) {
+        let inventory = Inventory::from_wire(wire);
+        let planned = assistant_launch::plan(&format!("open {}", open.name), &inventory.apps);
+        let target = match &planned {
+            Planned::Launch { package, .. } => inventory.target(package),
+            _ => None,
+        };
+        let Some(target) = target else {
+            let text = assistant_launch::explain(&planned)
+                .unwrap_or_else(|| "I cannot open that app from here.".to_owned());
+            let _ = open.reply.send(Err(text));
+            return;
+        };
+        let locked = self.assistant.live.as_ref().is_some_and(|live| live.locked);
+        let usable = inventory.component_usable(&target.package, &target.class);
+        if locked || !usable {
+            let text = if locked {
+                LOCKED.to_owned()
+            } else {
+                format!("{} changed, so I did not open it.", target.label)
+            };
+            let _ = open.reply.send(Err(text));
+            return;
+        }
+        let Some(id) = self.assistant_live_id() else {
+            let _ = open
+                .reply
+                .send(Err("There is no surface to open an app from.".to_owned()));
+            return;
+        };
+        // The request id is consumed before the host is asked, as for a launch.
+        self.assistant.next_request += 1;
+        let request = self.assistant.next_request;
+        let payload = format!("{id}\t{request}\t{}\t{}", target.package, target.class);
+        self.assistant.launching = Some(AgentLaunch {
+            request,
+            target,
+            reply: open.reply,
+        });
+        let _ = self
+            .shared
+            .transport
+            .host_request(HOST_ASSISTANT_AGENT_LAUNCH, &payload);
+    }
+
+    /// The phone's answer to the model's launch request. It says only that the
+    /// intent was sent: the session verifies the foreground itself.
+    fn agent_launch_result(&mut self, launch: AgentLaunch, result: &str) {
+        let label = launch.target.label.clone();
+        let answer = match result {
+            "sent" => Ok(Opened {
+                package: launch.target.package,
+                label: launch.target.label,
+            }),
+            "locked" => Err(LOCKED.to_owned()),
+            "blocked" => Err(format!(
+                "Android would not let Mesa open {label} from here. Ask the person to tap it."
+            )),
+            _ => Err(format!("Android did not open {label}.")),
+        };
+        let _ = launch.reply.send(answer);
     }
 
     fn assistant_begin_query(&mut self, then: Then) {
@@ -671,6 +854,17 @@ impl Session {
             self.assistant_end_step("I could not read the installed apps. Try again.");
             return;
         };
+        if self
+            .assistant
+            .open
+            .as_ref()
+            .is_some_and(|open| open.query == wire.query)
+        {
+            if let Some(open) = self.assistant.open.take() {
+                self.agent_inventory(open, wire.apps);
+            }
+            return;
+        }
         let then = match self.assistant.live.as_mut() {
             Some(live) => match std::mem::replace(&mut live.step, Step::Idle) {
                 Step::Query { query, then } if query == wire.query => then,
@@ -698,12 +892,12 @@ impl Session {
     fn assistant_decide(&mut self, utterance: &str, inventory: &Inventory) {
         let planned = assistant_launch::plan(utterance, &inventory.apps);
         match planned {
-            Planned::NotLaunch => self.assistant_end_step(NOT_A_LAUNCH),
+            Planned::NotLaunch => self.assistant_end_step(NOT_AN_APP),
             Planned::Refused(_) | Planned::Missing(_) | Planned::Disabled(_) => {
                 let text = assistant_launch::explain(&planned).unwrap_or_default();
                 self.assistant_end_step(&text);
             }
-            Planned::Launch { package, rest } => match inventory.target(&package, rest) {
+            Planned::Launch { package, .. } => match inventory.target(&package) {
                 // The match is only a decision. The apps are asked for again, and the
                 // package and component checked again, right before the send.
                 Some(target) => self.assistant_begin_query(Then::Dispatch {
@@ -719,12 +913,10 @@ impl Session {
     /// Duplicate apps: show each as a button. Nothing opens until one is picked.
     fn assistant_offer_choice(&mut self, utterance: &str, inventory: &Inventory, names: &[String]) {
         let mut options = Vec::new();
-        if let LaunchRequest::Launch { app, rest, .. } = assistant_launch::parse_launch(utterance) {
+        if let LaunchRequest::Launch { app, .. } = assistant_launch::parse_launch(utterance) {
             if let Resolution::Ambiguous(ids) = assistant_launch::resolve(&app, &inventory.apps) {
                 for index in ids {
-                    if let Some(target) =
-                        inventory.target(&inventory.apps[index].package, rest.clone())
-                    {
+                    if let Some(target) = inventory.target(&inventory.apps[index].package) {
                         options.push(target);
                     }
                 }
@@ -824,6 +1016,17 @@ impl Session {
         let Ok(request) = request.parse::<u64>() else {
             return;
         };
+        if self
+            .assistant
+            .launching
+            .as_ref()
+            .is_some_and(|launch| launch.request == request)
+        {
+            if let Some(launch) = self.assistant.launching.take() {
+                self.agent_launch_result(launch, result);
+            }
+            return;
+        }
         let (target, second_try) = match self.assistant.live.as_mut() {
             Some(live) => match std::mem::replace(&mut live.step, Step::Idle) {
                 Step::Dispatching {
@@ -857,7 +1060,7 @@ impl Session {
             // The one explicit retry was already used: it is a failure now.
             verdict = assistant_launch::Verdict::Failed;
         }
-        let mut text = assistant_launch::verdict_text(verdict, &target.label);
+        let text = assistant_launch::verdict_text(verdict, &target.label);
         match verdict {
             assistant_launch::Verdict::OfferOpen => {
                 let open = format!("Open {}", target.label);
@@ -868,19 +1071,17 @@ impl Session {
             }
             assistant_launch::Verdict::Failed => self.assistant_ui("error", &text, json!({})),
             _ => {
-                if target.rest.is_some() {
-                    text.push_str(
-                        " I did not do the rest of your request: reading a screen needs its \
-                         own permission, which is not available yet.",
-                    );
-                }
+                // The next "tap it" may mean this app, for a few minutes.
+                self.assistant
+                    .agent
+                    .remember_launch(&target.package, &target.label);
                 self.assistant_ui("dispatched", &text, json!({"dismiss": true}));
             }
         }
     }
 
     /// The mic button on the surface. The surface already holds the permission.
-    fn assistant_mic_tap(&mut self) {
+    pub(super) fn assistant_mic_tap(&mut self) {
         let free = self.assistant.live.as_ref().is_some_and(|live| {
             matches!(
                 live.step,
@@ -1128,7 +1329,7 @@ impl Session {
     /// The transcript of the one utterance. It counts once, for the live
     /// invocation and the capture still being waited for. A repeat, a late result
     /// after Stop, or a result for an older capture is dropped.
-    pub(super) fn on_assistant_heard(
+    pub(super) async fn on_assistant_heard(
         &mut self,
         invocation: &str,
         capture: u64,
@@ -1153,7 +1354,7 @@ impl Session {
             Ok(text) if !text.trim().is_empty() => {
                 let heard: String = text.trim().chars().take(MAX_COMMAND_CHARS).collect();
                 self.assistant_ui("heard", &heard, json!({"heard": heard}));
-                self.assistant_begin_plan(heard);
+                self.assistant_route(heard, true).await;
             }
             Ok(_) => self.assistant_end_step("I did not catch that. Tap the mic and try again."),
             Err(message) => self.assistant_end_step(&message),
@@ -1200,7 +1401,7 @@ mod tests {
         let inventory = Inventory::from_wire(vec![app]);
         assert!(!inventory.component_usable("com.a", "com.a.Main"));
         assert!(!inventory.apps[0].launchable);
-        assert!(inventory.target("com.a", None).is_none());
+        assert!(inventory.target("com.a").is_none());
     }
 
     #[test]

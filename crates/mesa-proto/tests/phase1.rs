@@ -1604,6 +1604,11 @@ fn speech_setup_variants_round_trip() {
     roundtrip_client(ClientBody::AssistantFix {
         what: "overlay".to_owned(),
     });
+    roundtrip_client(ClientBody::AssistantSelection {
+        provider_id: "openai".to_owned(),
+        model_id: "gpt-test".to_owned(),
+        effort: "high".to_owned(),
+    });
     roundtrip_daemon(DaemonBody::Assistant(AssistantView::default()));
     roundtrip_daemon(DaemonBody::PilotVoiceTest(mesa_proto::PilotVoiceTestView {
         run_id: "voicetest-1".to_owned(),

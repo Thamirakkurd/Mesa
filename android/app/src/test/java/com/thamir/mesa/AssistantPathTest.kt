@@ -272,6 +272,110 @@ class AssistantPathTest {
         assertFalse(FloatingMic.wanted(app))
     }
 
+    private fun agentLaunch(id: String, request: String, pkg: String, cls: String) {
+        AssistantHostRequests.handle(app, "assistant_agent_launch", "$id\t$request\t$pkg\t$cls")
+        idle()
+    }
+
+    @Test
+    fun the_models_open_is_sent_once_even_when_no_surface_is_open() {
+        drainStartedActivities()
+        agentLaunch("assist-gone", "40", "com.twitter.android", "com.twitter.android.StartActivity")
+        val sent = shadowOf(app).nextStartedActivity
+        assertNotNull(sent)
+        assertEquals(Intent.ACTION_MAIN, sent.action)
+        assertEquals(
+            ComponentName("com.twitter.android", "com.twitter.android.StartActivity"),
+            sent.component,
+        )
+        assertEquals(
+            listOf(Triple("launch_result", "assist-gone", "40\tsent")),
+            eventsOf("launch_result"),
+        )
+        // The same request id again starts nothing and answers nothing.
+        agentLaunch("assist-gone", "40", "com.twitter.android", "com.twitter.android.StartActivity")
+        assertNull("a second start", shadowOf(app).nextStartedActivity)
+        assertEquals(1, eventsOf("launch_result").size)
+    }
+
+    @Test
+    fun the_models_open_never_starts_anything_on_a_locked_phone() {
+        drainStartedActivities()
+        val keyguard = app.getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
+        shadowOf(keyguard).setKeyguardLocked(true)
+        agentLaunch("assist-gone", "41", "com.twitter.android", "com.twitter.android.StartActivity")
+        assertNull(shadowOf(app).nextStartedActivity)
+        assertEquals("41\tlocked", eventsOf("launch_result").last().third)
+    }
+
+    @Test
+    fun the_app_list_is_answered_without_a_surface() {
+        AssistantHostRequests.handle(app, "assistant_inventory", "assist-gone\t9")
+        val reply = eventsOf("inventory").single()
+        assertEquals("assist-gone", reply.second)
+        assertEquals(9L, JSONObject(reply.third).getLong("query"))
+    }
+
+    @Test
+    fun closing_the_surface_only_reports_closed_and_the_next_one_is_a_new_invocation() {
+        open()
+        val first = invocation
+        scenario.close()
+        idle()
+        assertTrue(eventsOf("closed").any { it.second == first })
+        assertEquals("closing the surface is not Stop", 0, eventsOf("stop").size)
+        assertEquals(0, eventsOf("stop_agent").size)
+        open()
+        assertTrue(invocation != first)
+        assertEquals(listOf(first, invocation), eventsOf("open").map { it.second })
+    }
+
+    @Test
+    fun what_can_you_do_and_revoke_are_one_press_each_and_go_to_rust_as_text() {
+        open()
+        visibleButtons("What can you do?").single().performClick()
+        assertEquals(
+            listOf(Triple("submit", invocation, "What can you do here?")),
+            eventsOf("submit"),
+        )
+        visibleButtons("Revoke").single().performClick()
+        assertEquals(listOf(Triple("revoke", invocation, "")), eventsOf("revoke"))
+    }
+
+    @Test
+    fun the_surface_is_undimmed_and_asks_for_no_keyboard_until_the_person_does() {
+        open()
+        scenario.onActivity { activity ->
+            val attributes = activity.window.attributes
+            assertEquals(0, attributes.flags and android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+            val state = attributes.softInputMode and
+                android.view.WindowManager.LayoutParams.SOFT_INPUT_MASK_STATE
+            assertEquals(android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN, state)
+            val field = views(activity.findViewById<ViewGroup>(android.R.id.content))
+                .filterIsInstance<EditText>().single()
+            assertFalse("the field does not take the first focus", field.hasFocus())
+        }
+    }
+
+    @Test
+    fun the_active_indicator_follows_the_session_and_needs_the_overlay_permission() {
+        AssistantHostRequests.handle(app, "assistant_active", "1")
+        idle()
+        // The test has no draw-over permission: nothing is drawn and nothing fails.
+        AssistantHostRequests.handle(app, "assistant_active", "0")
+        idle()
+        assertFalse(FloatingMic.wanted(app))
+    }
+
+    @Test
+    fun no_assistant_shim_makes_a_new_handler_on_every_access() {
+        for (name in listOf("FloatingMic.kt", "AssistantHostRequests.kt")) {
+            val file = java.io.File("src/main/java/com/thamir/mesa/$name")
+            org.junit.Assume.assumeTrue(file.exists())
+            assertFalse(name, file.readText().contains("get() = Handler("))
+        }
+    }
+
     @Test
     fun the_packaged_manifest_keeps_the_assistant_inside_its_limits() {
         val manager = app.packageManager

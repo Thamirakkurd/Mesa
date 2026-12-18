@@ -4,6 +4,7 @@
 //! bindings. Every operation is synchronous and deterministic so state can be
 //! replayed after a WebView renderer crash without any scheduler involved.
 
+pub mod assistant_agent;
 pub mod assistant_launch;
 mod backend;
 mod clock;

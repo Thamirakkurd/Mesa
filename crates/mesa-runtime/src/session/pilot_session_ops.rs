@@ -336,7 +336,7 @@ pub(super) struct PilotSessionState {
     /// How many tasks have entered Finished in this actor. Keys each speech to its task.
     finished_seq: u64,
     /// Settings: speak verified results aloud. Off by default; persisted.
-    speak_results: bool,
+    pub(super) speak_results: bool,
 }
 
 /// The line shown while Android has confirmed that it silences the microphone.
@@ -390,14 +390,14 @@ fn split_session_action(action: &str) -> Option<(&str, &str, &str)> {
 }
 
 /// A bound planner route with the text the consent question needs.
-struct BoundRoute {
+pub(super) struct BoundRoute {
     /// The local model claim for the run's life (local route only).
-    hold: Option<LocalHold>,
-    route: PlannerRoute,
-    label: String,
+    pub(super) hold: Option<LocalHold>,
+    pub(super) route: PlannerRoute,
+    pub(super) label: String,
     /// Non-secret detail for the consent question. Empty on this phone.
-    disclosure: String,
-    planner: Arc<dyn SessionPlanner>,
+    pub(super) disclosure: String,
+    pub(super) planner: Arc<dyn SessionPlanner>,
 }
 
 /// Delivers one run's end exactly once. Dropped unsent (a panicking worker),
@@ -901,7 +901,7 @@ impl Session {
     /// Bind one exact provider and model. Local needs an installed file and the
     /// loopback server; remote needs an enabled provider, its key when it has
     /// one, and an https endpoint. CLI harnesses are refused with the reason.
-    async fn pilot_session_bind(
+    pub(super) async fn pilot_session_bind(
         &self,
         provider_id: &str,
         model_id: &str,
@@ -1032,6 +1032,8 @@ impl Session {
                 // Audio queued while Mesa spoke is echo. Advancing the generation
                 // drops it, so it never reaches the next task.
                 self.mic.advance();
+            } else {
+                self.assistant_speak_done(run_id);
             }
             return;
         }

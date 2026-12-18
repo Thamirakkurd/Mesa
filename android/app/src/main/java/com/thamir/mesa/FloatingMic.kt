@@ -49,10 +49,14 @@ object FloatingMic {
     private const val MARGIN_DP = 8
     private const val LONG_PRESS_MS = 600L
     private const val RESULT_MS = 3_000L
+    private const val ANSWER_MS = 10_000L
 
-    private val main: Handler get() = Handler(Looper.getMainLooper())
+    // One Handler for the life of the process. A new one per access would never
+    // find the callbacks it was asked to cancel.
+    private val main = Handler(Looper.getMainLooper())
     private var overlay: Overlay? = null
     private var lastInvocation = ""
+    private var active = false
 
     private fun prefs(context: Context): SharedPreferences =
         context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -72,6 +76,18 @@ object FloatingMic {
         main.post { evaluate(context.applicationContext) }
     }
 
+    /**
+     * The assistant has work running: show the mic with a note and Stop even when
+     * the person did not turn the floating mic on, as long as Android allows the
+     * overlay. When it clears, the mic goes back to what the person chose.
+     */
+    fun setActive(context: Context, on: Boolean) {
+        val app = context.applicationContext
+        active = on
+        evaluate(app)
+        overlay?.working(on)
+    }
+
     /** Remove it. The saved choice is kept unless [setEnabled] changes it. */
     fun hide(context: Context) {
         main.post { overlay?.detach(); overlay = null }
@@ -83,7 +99,9 @@ object FloatingMic {
      */
     fun evaluate(context: Context) {
         val app = context.applicationContext
-        val show = wanted(app) && Settings.canDrawOverlays(app) && !PilotOverlay.ownsOverlay()
+        val show = (wanted(app) || active) &&
+            Settings.canDrawOverlays(app) &&
+            !PilotOverlay.ownsOverlay()
         if (!show) {
             overlay?.detach()
             overlay = null
@@ -143,10 +161,12 @@ object FloatingMic {
             minWidth = dp(TOUCH_DP)
             setPadding(dp(8), 0, dp(8), 0)
             background = round(0xE6B3261E.toInt(), 24)
-            contentDescription = "Stop listening"
+            contentDescription = "Stop the assistant"
             visibility = View.GONE
+            // Works with or without an open surface: Rust stops the model call,
+            // the phone tools, the project turn, the recorder and the speech.
             setOnClickListener {
-                context.assistantHost().native.event("stop", lastInvocation, "")
+                context.assistantHost().native.event("stop_agent", lastInvocation, "")
             }
         }
         private val close = TextView(context).apply {
@@ -245,6 +265,19 @@ object FloatingMic {
             AssistantEnv.report(context)
         }
 
+        /** The assistant is working (or done): the note and Stop stay while it is. */
+        fun working(on: Boolean) {
+            if (on) {
+                stop.visibility = View.VISIBLE
+                showNote("Mesa is working")
+                setExpanded(true)
+                main.removeCallbacks(collapse)
+            } else {
+                stop.visibility = View.GONE
+                setExpanded(false)
+            }
+        }
+
         fun render(phase: String, text: String, level: Int) {
             when (phase) {
                 "listening", "speaking", "working", "opening", "heard" -> {
@@ -255,13 +288,23 @@ object FloatingMic {
                     setExpanded(true)
                     main.removeCallbacks(collapse)
                 }
-                "dispatched", "idle", "error", "blocked" -> {
+                // The answer or question stays long enough to read while the assistant
+                // is still listening for a follow-up or working on the next step.
+                "answer", "ask", "paused", "choose" -> {
                     meter.visibility = View.GONE
-                    stop.visibility = View.GONE
+                    stop.visibility = if (active) View.VISIBLE else View.GONE
                     showNote(text)
                     setExpanded(text.isNotEmpty())
                     main.removeCallbacks(collapse)
-                    if (text.isNotEmpty()) main.postDelayed(collapse, RESULT_MS)
+                    if (text.isNotEmpty() && !active) main.postDelayed(collapse, ANSWER_MS)
+                }
+                "dispatched", "idle", "error", "blocked" -> {
+                    meter.visibility = View.GONE
+                    stop.visibility = if (active) View.VISIBLE else View.GONE
+                    showNote(text)
+                    setExpanded(text.isNotEmpty())
+                    main.removeCallbacks(collapse)
+                    if (text.isNotEmpty() && !active) main.postDelayed(collapse, RESULT_MS)
                 }
                 else -> {}
             }

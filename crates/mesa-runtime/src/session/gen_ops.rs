@@ -1172,6 +1172,10 @@ impl Session {
         // pending fields move out of `gen`; the deltas only reach the UI.
         let git_token = self.shared.provider_key("git_pat");
         let tool_trace = finish_trace_json(&gen, git_token.as_deref());
+        // A turn the assistant handed over reports back what it really did.
+        let delegated = self
+            .assistant_delegated(message_id)
+            .then(|| (gen.completed_tool_calls.clone(), gen.content.clone()));
         let thinking = gen.thinking;
         self.flush_pending_stream(&session_id, message_id, gen.pending_stream)
             .await;
@@ -1223,6 +1227,9 @@ impl Session {
         if let Some(pending) = checkpoint {
             self.finish_checkpoint(pending, message_id, &session_id, &hint, ending)
                 .await;
+        }
+        if let Some((calls, content)) = delegated {
+            self.assistant_delegate_done(message_id, status, &calls, &content);
         }
         // Complete, Error and Cancelled all land here: when the turn left
         // Mesa for another app, bring the user back before the next queued

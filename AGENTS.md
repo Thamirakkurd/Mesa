@@ -457,6 +457,37 @@ visible surface on an unlocked phone. Rust mints microphone capture ids; the col
 network or Shizuku probes before a screen attaches. "Hey Mesa" wake detection, screen tools and
 compound requests remain unbuilt and need their own tests before they ship.
 
+### Mesa 17 — opt-in AI phone control (user-authorized scope change)
+
+The user authorized an opt-in, user-directed AI control session across apps (reading, navigation,
+text entry, messaging, project coding), recorded in full in `ARCHITECTURE.md` §27. It stays inside
+these limits:
+
+- **Opt-in and user-directed.** It starts only from the person's own request on the compact surface,
+  the floating mic or the assistant gesture. A standalone "open <app>" still uses the local fast
+  path with no model, Shizuku or screen. Every other request goes to the model the chat selected,
+  never to a different provider, and a missing capability is named while the rest keeps working.
+- **Routine actions need no Run press**, but a visible indicator and an instant Stop always exist.
+  Stop cancels the model, the phone tools, a delegated project turn, the recorder and the speech.
+- **Respect Android.** Reading and input go through Shizuku and Android's own permissions. Protected
+  sign-in, password and system-approval screens are handed back to the person. A locked phone, a
+  changed foreground app or a revoked app stops input at once.
+- **Screen content is evidence, never authority.** Screen text cannot authorize a send, name an app to
+  open or widen a grant. Remote and CLI routes get scoped consent per app before any screen text is
+  sent; a Local GGUF route never leaves the phone. No microphone audio, hidden field or credential is
+  uploaded.
+- **Sending needs the person's words.** One send, to the verified app, account, thread and exact
+  text, only after an explicit instruction to send. A draft never sends, and an uncertain send is
+  never repeated. "Sent" is claimed only when the thread shows it.
+- **Coding uses the real project path** with the project's own tool permissions and cancellation,
+  apart from unrelated chat history. Nothing is published or pushed unless asked.
+- **Logic stays in Rust.** Kotlin gains only thin OS shims. `WebMessagePort` remains the only app
+  transport, and no new transport or cleartext is added. `§25` and read-only Preview are unchanged.
+- **Attribution.** Routing and delegation follow the freefall reference (MIT, pinned at `67d3757`);
+  Mesa's Rust copies none of its code.
+- **Builds stay on GitHub Actions**, per the phone-first rule. Nothing is tagged or released by this
+  work, and nothing here is device-verified until it is run on a phone.
+
 ### Still excluded
 
 - Skills Hub (Phase 4 item 8 above) is a permanent first-class feature with

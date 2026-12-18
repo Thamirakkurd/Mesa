@@ -1662,6 +1662,94 @@ mod assistant_path {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn a_question_is_not_dropped_and_names_the_missing_model() {
+        let (mut rig, runner, _gate) = rig_with_runner(|_| {});
+        let mut phone = Phone::new(installed());
+        rig.assistant("open", INV, "");
+        type_command(&mut rig, &mut phone, "What is fifteen percent of eighty?").await;
+        rig.quiesce().await;
+        phone.serve(&mut rig).await;
+        // It went to the model route, which has no model yet: the person is told
+        // so. It was not turned into a launch and no screen was read.
+        assert_eq!(phone.last_text(), crate::session::assistant_agent_ops::NO_MODEL);
+        assert!(phone.launches.is_empty());
+        assert_eq!(phone.queries, 0, "no app list was needed");
+        assert_eq!(runner.calls(), 0);
+        rig.stop();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_compound_request_keeps_its_full_wording_and_is_not_reduced_to_a_launch() {
+        let (mut rig, runner, _gate) = rig_with_runner(|_| {});
+        let mut phone = Phone::new(installed());
+        rig.assistant("open", INV, "");
+        type_command(&mut rig, &mut phone, "Open Twitter and search for cats").await;
+        rig.quiesce().await;
+        phone.serve(&mut rig).await;
+        assert!(
+            phone.launches.is_empty(),
+            "the rest of the request is not dropped by opening the app alone"
+        );
+        assert_eq!(phone.last_text(), crate::session::assistant_agent_ops::NO_MODEL);
+        assert_eq!(runner.calls(), 0);
+        rig.stop();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_selected_provider_without_a_key_is_named_and_nothing_else_is_touched() {
+        let (mut rig, runner, _gate) = rig_with_runner(|_| {});
+        let mut phone = Phone::new(installed());
+        rig.send(ClientBody::AssistantSelection {
+            provider_id: "openai".to_owned(),
+            model_id: "gpt-test".to_owned(),
+            effort: String::new(),
+        })
+        .await;
+        rig.assistant("open", INV, "");
+        type_command(&mut rig, &mut phone, "What is fifteen percent of eighty?").await;
+        for _ in 0..8 {
+            rig.step(Duration::from_secs(1)).await;
+            phone.serve(&mut rig).await;
+        }
+        let text = phone.last_text();
+        assert!(!text.is_empty());
+        assert_ne!(
+            text,
+            crate::session::assistant_agent_ops::NO_MODEL,
+            "the selection was mirrored, so the missing key is what is named"
+        );
+        assert!(phone.launches.is_empty());
+        assert_eq!(runner.calls(), 0, "no screen was read");
+        assert_eq!(rig.user_starts(), 0, "no chat turn started");
+        rig.stop();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_standalone_open_still_needs_no_model_even_with_one_selected() {
+        let (mut rig, runner, _gate) = rig_with_runner(|_| {});
+        let mut phone = Phone::new(installed());
+        rig.send(ClientBody::AssistantSelection {
+            provider_id: "openai".to_owned(),
+            model_id: "gpt-test".to_owned(),
+            effort: String::new(),
+        })
+        .await;
+        rig.assistant("open", INV, "");
+        type_command(&mut rig, &mut phone, "Open Twitter").await;
+        phone
+            .until(&mut rig, |phone| phone.launches.len() == 1)
+            .await;
+        assert_eq!(phone.launches.len(), 1);
+        assert_eq!(runner.calls(), 0);
+        assert_eq!(
+            rig.probe.http_clients.load(Ordering::SeqCst),
+            0,
+            "no provider client was built for a launch"
+        );
+        rig.stop();
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn the_app_is_checked_again_just_before_the_send() {
         let (mut rig, _runner, _gate) = rig_with_runner(|_| {});
         let mut gone = installed();

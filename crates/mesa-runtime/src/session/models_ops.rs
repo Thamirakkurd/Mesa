@@ -300,7 +300,10 @@ impl Session {
                 invocation,
                 capture,
                 result,
-            } => self.on_assistant_heard(&invocation, capture, result),
+            } => {
+                self.on_assistant_heard(&invocation, capture, result).await;
+            }
+            AuxEvent::Agent { run, event } => self.on_agent_event(run, event).await,
             AuxEvent::VoiceTestUtterance { id, capped, result } => {
                 self.on_voice_test_utterance(id, capped, result).await;
             }

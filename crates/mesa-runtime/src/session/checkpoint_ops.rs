@@ -134,6 +134,8 @@ impl Session {
                 CommitOutcome::Failed(reason) => commit_failure = Some(reason),
             }
         }
+        // A turn the assistant handed over reports these exact files.
+        self.assistant_note_files(message_id, &stats.file_paths);
         let summary = TurnCheckpointSummary {
             message_id: message_id.to_owned(),
             session_id: session_id.to_owned(),

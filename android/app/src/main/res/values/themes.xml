@@ -14,5 +14,7 @@
     <style name="Theme.Mesa.Assistant" parent="android:Theme.Material.Light.Dialog.NoActionBar">
         <item name="android:windowCloseOnTouchOutside">true</item>
         <item name="android:windowBackground">@color/mesa_bg</item>
+        <!-- The app underneath stays visible and undimmed while Mesa listens. -->
+        <item name="android:backgroundDimEnabled">false</item>
     </style>
 </resources>

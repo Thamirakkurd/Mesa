@@ -1,6 +1,7 @@
 //! Single actor task that owns chat and PTY state for one daemon.
 
 mod app_ops;
+mod assistant_agent_ops;
 mod assistant_ops;
 mod attach_ops;
 mod backup_ops;
@@ -566,6 +567,11 @@ pub(crate) enum AuxEvent {
         capture: u64,
         result: Result<String, String>,
     },
+    /// One event from the assistant's model session, for the session it names.
+    Agent {
+        run: u64,
+        event: crate::assistant_agent::worker::AgentEvent,
+    },
     /// The transcript of the microphone-only voice test's one phrase.
     VoiceTestUtterance {
         id: String,
@@ -1029,6 +1035,8 @@ impl Session {
                         // The notification Stop action aborts pilot automation
                         // first, so no `rish` child outlives the teardown.
                         self.shared.pilot().stop_active();
+                        // The assistant's visible indicator uses the same Stop.
+                        self.agent_stop();
                         let survivors = self.stop_shell("notification stop").await;
                         let _ = done.send(survivors);
                         self.emit_health().await;

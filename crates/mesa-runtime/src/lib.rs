@@ -6,6 +6,7 @@
 //! the exact same daemon logic through the `Transport` trait without any JVM
 //! present.
 
+pub mod assistant_agent;
 pub mod attachments;
 pub mod backup;
 pub mod bootstrap;

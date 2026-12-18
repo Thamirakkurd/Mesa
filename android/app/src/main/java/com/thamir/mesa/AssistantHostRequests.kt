@@ -1,5 +1,6 @@
 package com.thamir.mesa
 
+import android.app.KeyguardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -17,7 +18,10 @@ import org.json.JSONObject
  */
 object AssistantHostRequests {
     private const val TAG = "MesaAssistant"
-    private val main: Handler get() = Handler(Looper.getMainLooper())
+    private val main = Handler(Looper.getMainLooper())
+
+    /** Launch request ids already answered with no surface, main thread only. */
+    private val spent = HashSet<String>()
 
     /** The visible command surface, set and cleared on the main thread. */
     @Volatile
@@ -29,13 +33,14 @@ object AssistantHostRequests {
         val app = context.applicationContext
         when (kind) {
             // The launcher query runs off the UI thread and answers the ask it was
-            // made for. A surface that is no longer live gets no answer.
+            // made for. The session can outlive its surface, so the answer does not
+            // need one: Rust matches it by number and drops anything it is not
+            // waiting for.
             "assistant_inventory" -> {
                 val (invocation, query) = twoParts(payload) ?: return
                 val number = query.toLongOrNull() ?: return
                 val host = app.assistantHost()
                 host.executor.execute {
-                    if (surface?.invocation != invocation) return@execute
                     host.native.event("inventory", invocation, AssistantLauncher.inventoryJson(app, number))
                 }
             }
@@ -46,6 +51,17 @@ object AssistantHostRequests {
                 if (parts.size != 4) return
                 main.post { surface?.launch(parts[0], parts[1], parts[2], parts[3]) }
             }
+            // The model's own `open`. The session carries on after its surface
+            // closed, so this needs none: the same checks run here (unlocked phone,
+            // one answer per request id) and Rust verifies what is in front.
+            "assistant_agent_launch" -> {
+                val parts = payload.split('\t')
+                if (parts.size != 4) return
+                main.post { launchWithoutSurface(app, parts[0], parts[1], parts[2], parts[3]) }
+            }
+            // The session has work running (1) or none (0): the visible indicator
+            // and its Stop follow, whether or not a surface is open.
+            "assistant_active" -> main.post { FloatingMic.setActive(app, payload == "1") }
             "assistant_ui" -> {
                 val json = try {
                     JSONObject(payload)
@@ -63,6 +79,21 @@ object AssistantHostRequests {
             "assistant_fix" -> main.post { fix(app, payload) }
             else -> Log.i(TAG, "unhandled assistant request")
         }
+    }
+
+    /** One launcher intent for one request id, sent once, never on a locked phone. */
+    private fun launchWithoutSurface(
+        app: Context,
+        invocation: String,
+        request: String,
+        pkg: String,
+        cls: String,
+    ) {
+        if (!spent.add(request)) return
+        if (spent.size > 512) spent.clear()
+        val locked = app.getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == true
+        val result = if (locked) "locked" else AssistantLauncher.send(app, pkg, cls)
+        app.assistantHost().native.event("launch_result", invocation, "$request\t$result")
     }
 
     private fun twoParts(payload: String): Pair<String, String>? {

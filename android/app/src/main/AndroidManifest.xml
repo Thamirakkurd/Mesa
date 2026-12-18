@@ -75,7 +75,7 @@
             android:launchMode="singleTask"
             android:taskAffinity="com.thamir.mesa.assistant"
             android:theme="@style/Theme.Mesa.Assistant"
-            android:windowSoftInputMode="stateVisible|adjustResize" />
+            android:windowSoftInputMode="stateHidden|adjustResize" />
 
         <!-- Android binds these only when the person chooses Mesa as their assistant. -->
         <service

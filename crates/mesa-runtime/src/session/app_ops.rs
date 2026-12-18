@@ -326,6 +326,7 @@ impl Session {
             command @ (ClientBody::AssistantRefresh
             | ClientBody::AssistantTry
             | ClientBody::AssistantSetFloatingMic { .. }
+            | ClientBody::AssistantSelection { .. }
             | ClientBody::AssistantFix { .. }) => {
                 self.on_assistant_command(command).await;
             }

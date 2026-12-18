@@ -344,6 +344,9 @@ pub struct AppModel {
     pub daemon_sha: String,
     pub selection: ModelSelection,
     pub thinking: ThinkingLevel,
+    /// The model selection last mirrored to the daemon for the voice assistant,
+    /// so it is sent only when it changes.
+    pub assistant_mirrored: String,
     /// Latest transient non-secret notice (models, rootfs, git).
     pub notice: Option<Notice>,
     /// Item whose text is open in the isolated Select text sheet.

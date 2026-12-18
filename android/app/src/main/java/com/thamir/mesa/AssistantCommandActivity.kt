@@ -9,7 +9,9 @@ import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.os.Bundle
 import android.view.View
+import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
@@ -28,6 +30,12 @@ import java.util.UUID
  * runs. It holds no decision: a typed command, a mic press, a choice, an Open
  * press and Stop go to Rust as events keyed to this surface's invocation id, and
  * Rust's answers arrive as [render] and [launch]. It works with no WebView.
+ *
+ * The surface is not the session. When a model session is working, closing or
+ * dismissing the surface (it steps aside so the app underneath is in front, and
+ * it finishes when it is no longer visible) tells Rust only that the surface
+ * closed. The session, its goal and its memory live in Rust, so a follow-up is
+ * answered by whichever surface opens next. Stop on this surface stops the session.
  *
  * [launch] is the only place the launcher intent is sent. It runs on the main
  * thread, only for this invocation, only while this surface is resumed and the
@@ -57,6 +65,13 @@ class AssistantCommandActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         host = assistantHost()
+        // Small and undimmed: the app underneath stays in view, and no keyboard
+        // opens until the person asks to type.
+        window.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+        window.setSoftInputMode(
+            WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN or
+                WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE,
+        )
         buildUi()
         AssistantHostRequests.surface = this
         beginInvocation(intent)
@@ -101,6 +116,13 @@ class AssistantCommandActivity : ComponentActivity() {
 
     private fun send(kind: String, payload: String) {
         host.native.event(kind, invocation, payload)
+    }
+
+    /** Typing is on demand: focus the field and show the keyboard. */
+    private fun typePressed() {
+        input.requestFocus()
+        getSystemService(InputMethodManager::class.java)
+            ?.showSoftInput(input, InputMethodManager.SHOW_IMPLICIT)
     }
 
     private fun submit() {
@@ -230,7 +252,7 @@ class AssistantCommandActivity : ComponentActivity() {
             visibility = View.GONE
         }
         input = EditText(this).apply {
-            hint = "Open an app"
+            hint = "Ask, or say what to do"
             maxLines = 1
             inputType = android.text.InputType.TYPE_CLASS_TEXT
             imeOptions = EditorInfo.IME_ACTION_GO
@@ -250,19 +272,29 @@ class AssistantCommandActivity : ComponentActivity() {
         offer = action("Open") { send("open_offer", "") }.apply { visibility = View.GONE }
         val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         row.addView(action("Mic") { micPressed() })
+        row.addView(action("Type") { typePressed() })
         row.addView(action("Open") { submit() })
         row.addView(action("Stop") { send("stop", "") })
+        // What it can do right now comes from Rust, from what is live. Revoke takes
+        // every app out of the assistant's reach at once.
+        val more = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        more.addView(action("What can you do?") { send("submit", "What can you do here?") })
+        more.addView(action("Revoke") { send("revoke", "") })
         column.addView(status)
         column.addView(meter)
         column.addView(input)
         column.addView(choices)
         column.addView(offer)
         column.addView(row)
+        column.addView(more)
+        // The field does not take the first focus, so nothing opens the keyboard.
+        column.isFocusableInTouchMode = true
         setContentView(column)
+        column.requestFocus()
     }
 
     companion object {
-        private const val PROMPT = "Say or type: Open and an app name."
+        private const val PROMPT = "Ask me anything, or tell me what to do."
         private const val EXTRA_START_MIC = "com.thamir.mesa.assistant.START_MIC"
 
         /** The explicit intent for this surface. Only Mesa's own code builds it. */

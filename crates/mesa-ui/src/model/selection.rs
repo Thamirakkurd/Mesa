@@ -224,6 +224,29 @@ impl AppModel {
                 thinking_level: self.thinking,
             });
         }
+        self.mirror_assistant_selection();
+    }
+
+    /// Tell the daemon which model the chat has selected, so the voice assistant
+    /// answers with the same provider, model and effort. It is sent only when it
+    /// changes, and a selection that is not set yet is never sent.
+    pub(super) fn mirror_assistant_selection(&mut self) {
+        let provider_id = self.selection.provider_id.clone();
+        let model_id = self.selection.model_id.clone();
+        if provider_id.is_empty() || model_id.is_empty() {
+            return;
+        }
+        let effort = self.thinking.as_str().to_owned();
+        let key = format!("{provider_id}\t{model_id}\t{effort}");
+        if self.assistant_mirrored == key {
+            return;
+        }
+        self.assistant_mirrored = key;
+        bridge::send_body(ClientBody::AssistantSelection {
+            provider_id,
+            model_id,
+            effort,
+        });
     }
 
     /// Persist a thinking preference and mirror it onto the active session.
@@ -238,6 +261,7 @@ impl AppModel {
                 thinking_level: level,
             });
         }
+        self.mirror_assistant_selection();
     }
 
     /// Keep a still-valid preference, else pick the first selectable option:
@@ -249,6 +273,11 @@ impl AppModel {
     /// yet true) a selection naming a known provider or a harness is left
     /// alone instead of snapping back to the Anthropic default.
     pub(super) fn ensure_selection(&mut self) {
+        self.settle_selection();
+        self.mirror_assistant_selection();
+    }
+
+    fn settle_selection(&mut self) {
         let groups = self.model_options();
         let valid = groups.iter().any(|group| {
             group.provider_id == self.selection.provider_id
@@ -450,6 +479,22 @@ mod tests {
             provider_id: provider_id.to_owned(),
             model_id: model_id.to_owned(),
         };
+    }
+
+    #[test]
+    fn the_assistant_is_told_the_selection_once_per_change() {
+        let mut model = AppModel {
+            providers: vec![provider("openai", "gpt-x", true)],
+            thinking: ThinkingLevel::High,
+            ..AppModel::default()
+        };
+        model.mirror_assistant_selection();
+        assert_eq!(model.assistant_mirrored, "", "an unset selection is not sent");
+        select(&mut model, "openai", "gpt-x");
+        model.ensure_selection();
+        assert_eq!(model.assistant_mirrored, "openai\tgpt-x\thigh");
+        model.set_thinking(ThinkingLevel::Low);
+        assert_eq!(model.assistant_mirrored, "openai\tgpt-x\tlow");
     }
 
     #[test]

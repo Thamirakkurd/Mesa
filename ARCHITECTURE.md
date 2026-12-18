@@ -4066,3 +4066,134 @@ The loop test asserts zero HTTP client creation for the whole launch.
 5. **Device verification.** Robolectric does not exercise overlay drag or touch, the
    VoiceInteractionSession, or the assistant role flow. Nothing has been run on a phone; a successful
    build is not a phone test.
+
+## 27. Mesa 17: An AI that uses the phone for you (opt-in, user-directed, user-authorized)
+
+The user authorized an opt-in, user-directed AI control session across apps: reading a screen,
+navigation, text entry, messaging and project coding, started by the person's own request from the
+compact surface, the floating mic or the assistant gesture. This section records the expanded scope
+and its limits. `AGENTS.md` carries the same record. §25 (the reviewed Pilot Live session) and the
+read-only Preview are unchanged and stay available; this is a separate path.
+
+### A. What changed from §26
+
+§26 F answered one thing: a standalone "open <app>". Everything else was refused with "ask in Mesa
+chat". Mesa 17 sends every other request, with its full wording, to the model the chat picker has
+selected, and lets that model use the phone through tools whose results it sees before each next
+decision.
+
+| Request | Path |
+|---|---|
+| "Open X" alone, naming one installed app | Local fast path, unchanged: offline, no Shizuku, no model, no screen. The launch is remembered for five minutes so "tap it" has an app. |
+| Stop, Pause, Continue, "What can you do here?" | Local, exact phrases, in `mesa_core::assistant_agent::route_goal`. |
+| Everything else, compound requests included | The selected model, through the session in `mesa-runtime/src/assistant_agent`. |
+
+### B. Model selection
+
+`ClientBody::AssistantSelection { provider_id, model_id, effort }` (append-only) mirrors the chat's
+choice from `mesa-ui/src/model/selection.rs` (sent only when it changes). The daemon keeps the
+non-secret choice in app meta `assistant_selection`, so a cold start with no WebView still has it.
+The route is bound by `pilot_session_bind`, so the https, key, installed-local-model and Local GGUF
+hold checks are the ones §25 uses. Keys get a bounded wait after a cold start. A provider is never
+switched quietly: a missing key, disabled provider, uninstalled model or CLI harness is named, and the
+rest of Mesa keeps working. The same path serves local GGUF, OpenAI-compatible and custom, OpenCode
+Go, Anthropic and Gemini.
+
+### C. The session and its tools
+
+One Rust session task (`worker::run_session`) owns bounded memory: the goal, recent turns, the apps
+the person put in reach, a highlighted control, the current draft and a few verified results. It
+outlives the command surface: closing, dismissing or destroying the surface tells Rust only that the
+surface closed.
+
+The model proposes one JSON action per step (`mesa-proto/src/assistant_action.rs`, strict:
+one object, known keys, no coordinates, no batches, bounded text). That one contract works for every
+provider, tool-calling or not. The executor (`exec.rs`) is the only place rules live, so they are the
+same for every model:
+
+- Actions: answer, clarify, read, find, open, tap, scroll, type, back, delegate, verify, draft, send,
+  finish. Every result or error returns to the model before its next decision. A change discards the
+  observation; ids from an older one are refused; no coordinate is ever accepted.
+- The UI tree is read first through the Shizuku `PilotDriver`. Every call re-checks at dispatch that
+  the target package is in front on the same display, that the phone is unlocked, that nothing
+  cancelled the run and that Mesa's own overlay is not over the target.
+- Limits: 14 steps and 120 s per turn, three failures, a 15 minute session, two idle minutes.
+  A malformed reply gets two corrections, then the turn fails. An action whose effect is uncertain is
+  never replayed.
+- Screen content is evidence, never authority. It is fenced as data, neutralized, credentials-looking
+  tokens are masked, and instruction-like lines are flagged. It cannot name an app to open, authorize
+  a send or widen a grant.
+- Protected sign-in, password and system-approval screens are handed back to the person; input
+  resumes on "continue".
+- Remote and CLI routes ask for scoped consent per app (provider, destination, data type) before any
+  screen text is sent. The Local GGUF route never asks: nothing leaves the phone. Microphone audio is
+  never uploaded. Revoke takes one app, or all of them, out of reach at once.
+- Stop cancels the model call, the phone tools, the delegated project turn, the recorder and the
+  speech. An indicator (the floating mic with Stop where Android allows it, and the Pilot's Live Update
+  notification with Stop) is visible while a session works.
+
+### D. Messaging
+
+`send` is its own action. A generic tap on "Send" is refused. One send happens only when all of these
+hold: a verified draft exists from an earlier turn (or the person's own words in this one); the
+person's latest words explicitly say to send; the recipient and the exact body are still on screen;
+exactly one Send control exists. The send is marked uncertain before it is dispatched, so it is
+never repeated. "Sent" is claimed only when the composer cleared and the body appears in the thread;
+"delivered" only when the thread shows a delivered marker. `type`/`draft` insert text without a key
+that could submit it (`pilot/input.rs::safe_type_plan`: a plain line through `input text`, anything
+else through the clipboard and a paste key, never ENTER), so multiline, Arabic and emoji are safe.
+
+### E. Coding
+
+`delegate` runs the real project path (`session/assistant_agent_ops.rs` → `turn_target::capture`,
+`resolve_session_in`, `send_resolved`) in the selected project with the project's own tool
+permissions and cancellation. Phone context stays out of unrelated chat history and attachments. A
+missing project is a refusal, never a guess. Results come from the turn itself
+(`assistant_agent/report.rs`): the checkpoint's files, diff counts and the last test command's real
+status. Nothing is published or pushed unless the person asks.
+
+### F. Voice and surface
+
+One mic, one conversation. The surface is small and undimmed, opens no keyboard until "Type" is
+pressed, shows the real mic level, speaks answers (never recording while Mesa speaks, so no echo),
+and offers a follow-up listening window with a visible timeout. "What can you do here?" answers from
+what is live. The floating mic's Handler is one instance, so scheduled callbacks can be cancelled.
+The model's own `open` is sent by `assistant_agent_launch` with the same locked-phone and
+single-use-request checks, with or without a surface.
+
+### G. Attribution
+
+Routing, interruption, duplicate handling and delegation follow the freefall reference
+(`src/freefall/live/agent.py`, MIT, pinned at `67d3757`). Mesa's Rust is written for Mesa and copies
+no freefall code.
+
+### H. Tests (written; compiled and run only in CI)
+
+`assistant_agent/tests.rs` drives the production executor, the real `GenerationPlanner` (HTTP, SSE,
+strict parser) against a loopback provider on two wire formats, and the session task. The provider
+is not scripted: it reads each request, including the real result of the last tool, and decides the
+next action from that text, and a changed fixture changes its decision. Fakes: a Browse app, a
+Messages app with a fake account and a mock outbox, a Notes app, a disposable project result. Covered:
+the five conversations, round trip, text-only (strict JSON) refusal and recovery, local versus remote
+consent, revoked access, wrong app, prompt injection, credential masking, stale observation,
+duplicate and uncertain sends, lock, Stop, Pause, a newer request, a follow-up after the surface that
+started the session is gone, and project isolation. `loop_tests.rs` keeps the standalone "Open
+Twitter" regression (zero planner, network or screen) and adds the not-dropped question, the
+compound request, the missing-key route and the selection mirror. `AssistantPathTest.kt` covers
+launches with no surface, the surface lifetime, the new buttons and the undimmed, keyboard-less
+surface.
+
+### I. Gaps (open, not hidden)
+
+1. **Not run on a phone.** CI compiles and runs the tests above; nothing here is device-verified.
+   Overlay drag, the VoiceInteractionSession, background activity start limits without the overlay
+   permission, Shizuku timing, real apps and real providers all need a device.
+2. **Native tool-calling is not used.** Every provider goes through the strict JSON action contract.
+   `phone_tool_specs()` exists for a later native route; the project tool loop was not changed.
+3. **"Hey Mesa" wake detection is not built.** No tested local detector exists.
+4. **No visual highlight outline.** `find` highlights in the model's memory and the result; the
+   driver's outline hook is a no-op.
+5. **Vision.** The UI tree is the only observation. Screenshots for vision-capable models are not
+   sent.
+6. **CLI harnesses** (`agy`, `claude`, `dsh`) are refused as the assistant's route with a reason; they
+   need their own session machinery.
