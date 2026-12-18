@@ -3812,6 +3812,10 @@ recorded in the final report, not here. Items not listed in T.A to T.D are open 
 - **Held step.** A missing, ambiguous, covered or unreadable target shows Blocked before any input.
   Check again returns to the step, which reads and decides again. Stop ends the task. Speech goes
   through the same interruption as any wait.
+- **Pause or speech before a sent input.** During the outline hold or the draw wait, a Pause or speech
+  withdraws the decided input (`gate.withdraw`). That removes it from the cycle record, so Resume
+  decides the same step again. Before, it was recorded as not performed, which ended the task and made
+  Resume refuse. Aborts that end the task still record it as not performed.
 - **Blocked speech.** `blocked()` and `held_step` handle speech onset. A usable correction becomes a
   new plan through the usual review. Resume shows the held controls again with a fresh press id.
 - **Prompt.** The instruction to scroll to look for a missing label is removed. A scroll appears only
@@ -3868,6 +3872,9 @@ tested per-step planner decisions that no longer exist. `session_prompt.rs`: the
 gone from the plan instruction. `session_run_tests.rs`: `is_scroll_again` accepts the new phrases.
 `pilot_session_ops.rs`: a repeated Ready or Started is ignored, and a lock fails the voice test.
 
-**T.G Verification.** Static only in this environment: `git diff --check`, a 100-column check on the
-changed Rust (none over), and a read-through of each changed function for borrows and imports.
-No local cargo, rustc, rustfmt, Gradle or cmake (AGENTS.md).
+**T.G Verification.** Local: `git diff --check` and a 100-column check on the changed Rust (none over).
+No local cargo, rustc, rustfmt, Gradle or cmake (AGENTS.md). CI is the compiler. Run `50260491822`
+(`952b978`) failed on fmt, a dead fixture, three tests and clippy. Run `50261327493` (`0232b5a`) failed on
+one test, the pause cycle. Run `50261914049` (`845a3b6`) passed every job: quick checks, clippy and
+dependency bans, unit tests (1910 passed, 0 failed, 1 ignored, summed from the log), NDK checks, native
+payload, web bundle and the signed APK. No phone run has happened.
