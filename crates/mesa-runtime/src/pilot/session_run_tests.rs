@@ -1297,7 +1297,7 @@ async fn a_spoken_correction_in_review_plans_again_with_the_new_task() {
     let device = Device::new(vec![start_screen(), downloads_screen()]);
     let planner = ScriptedPlanner::new(vec![
         Scripted::Reply(r#"{"steps":[{"tap":"Library"}]}"#),
-        Scripted::Reply(r#"{"steps":[{"tap":"Downloads"}]}"#),
+        Scripted::Reply(r#"{"steps":[{"tap":"Library"}]}"#),
     ]);
     let mut h = start(
         device.clone(),
@@ -1360,7 +1360,7 @@ async fn a_spoken_correction_during_the_outline_replans_and_needs_a_new_run() {
     let planner = ScriptedPlanner::new(vec![
         Scripted::Reply(r#"{"steps":[{"tap":"Library"}]}"#),
         Scripted::Hang,
-        Scripted::Reply(r#"{"steps":[{"tap":"Favorites"}]}"#),
+        Scripted::Reply(r#"{"steps":[{"tap":"Library"}]}"#),
     ]);
     let mut h = start(
         device.clone(),

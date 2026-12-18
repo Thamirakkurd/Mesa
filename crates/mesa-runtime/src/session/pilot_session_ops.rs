@@ -1429,11 +1429,11 @@ impl Session {
 
     /// Android has confirmed (or stopped) silencing the microphone for this run.
     fn on_mic_silence(&mut self, run_id: &str, silenced: bool) {
-        if !self
+        if self
             .pilot_session
             .run
             .as_ref()
-            .is_some_and(|run| run.run_id == run_id)
+            .is_none_or(|run| run.run_id != run_id)
         {
             return;
         }
