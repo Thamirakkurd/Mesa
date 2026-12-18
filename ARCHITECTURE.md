@@ -3950,8 +3950,13 @@ uninstall; and verdicts that never count dispatch alone as success.
 
 - **Static only, per AGENTS.md.** `git diff --check`, a 100-column check on the new Rust, and a
   read-through of each test against the code. No local cargo, rustc, rustfmt, Gradle or cmake.
-- **CI:** recorded in the pass report, not here, until the run completes. The push triggers the
-  `Mesa CI` workflow on this branch. No tag and no release.
+- **CI, first run** `50266628335` (`bf3f81c`): failed on rustfmt (seven hunks, all in the new file)
+  and clippy `manual_pattern_char_comparison` (two closures, which also failed the NDK clippy lane).
+  All 16 `assistant_launch` unit tests passed in the workspace test lane.
+- **CI, second run** `50267296995` (`2a81669`, the fix): every job passed: quick checks (fmt and
+  purity), clippy and dependency bans, unit tests, NDK checks, native payload, web bundle and the
+  signed `Package APK` job.
+- **No tag and no release.** Nothing is published by this pass.
 - **Device:** none. Nothing about the assistant has been run on a phone.
 
 ### E. Built and open
