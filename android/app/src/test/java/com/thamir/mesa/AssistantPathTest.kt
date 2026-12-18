@@ -285,17 +285,17 @@ class AssistantPathTest {
             "QUERY_ALL_PACKAGES",
             (info.requestedPermissions ?: emptyArray()).contains("android.permission.QUERY_ALL_PACKAGES"),
         )
-        val command = info.activities.single { it.name == AssistantCommandActivity::class.java.name }
+        val command = info.activities!!.single { it.name == AssistantCommandActivity::class.java.name }
         assertFalse(command.exported)
         assertEquals("com.thamir.mesa.assistant", command.taskAffinity)
         assertTrue(command.flags and ActivityInfo.FLAG_EXCLUDE_FROM_RECENTS != 0)
-        val exported = info.activities.filter { it.exported }.map { it.name }
+        val exported = info.activities!!.filter { it.exported }.map { it.name }
         assertEquals(listOf(MainActivity::class.java.name), exported)
         for (name in listOf(
             MesaVoiceInteractionService::class.java.name,
             MesaVoiceInteractionSessionService::class.java.name,
         )) {
-            val service = info.services.single { it.name == name }
+            val service = info.services!!.single { it.name == name }
             assertEquals("android.permission.BIND_VOICE_INTERACTION", service.permission)
         }
     }

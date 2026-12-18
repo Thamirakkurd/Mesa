@@ -1280,8 +1280,16 @@ mod assistant_path {
     fn installed() -> Vec<PhoneApp> {
         vec![
             x_app(),
-            app("com.android.chrome", "Chrome", "com.google.android.apps.chrome.Main"),
-            app("com.android.calculator2", "Calculator", "com.android.calculator2.Calculator"),
+            app(
+                "com.android.chrome",
+                "Chrome",
+                "com.google.android.apps.chrome.Main",
+            ),
+            app(
+                "com.android.calculator2",
+                "Calculator",
+                "com.android.calculator2.Calculator",
+            ),
         ]
     }
 
@@ -1491,11 +1499,7 @@ mod assistant_path {
     /// A stand-in speech engine: a script that prints whatever `say.txt` holds.
     fn fake_whisper(dir: &Path, heard: &str) -> Backend {
         let binary = dir.join("fake-whisper");
-        std::fs::write(
-            &binary,
-            "#!/bin/sh\ncat \"$(dirname \"$0\")/say.txt\"\n",
-        )
-        .expect("script");
+        std::fs::write(&binary, "#!/bin/sh\ncat \"$(dirname \"$0\")/say.txt\"\n").expect("script");
         std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).expect("mode");
         std::fs::write(dir.join("say.txt"), heard).expect("transcript");
         Backend::Native {
@@ -1518,7 +1522,10 @@ mod assistant_path {
     /// assistant's own, and never a Pilot, preview, update or other host action.
     fn only_assistant_requests(rig: &Rig) {
         for kind in rig.host_kinds() {
-            assert!(kind.starts_with("assistant_"), "unexpected host request {kind}");
+            assert!(
+                kind.starts_with("assistant_"),
+                "unexpected host request {kind}"
+            );
         }
     }
 
@@ -1533,7 +1540,9 @@ mod assistant_path {
         let mut phone = Phone::new(installed());
         rig.assistant("open", INV, "");
         type_command(&mut rig, &mut phone, "Open Twitter").await;
-        phone.until(&mut rig, |phone| phone.launches.len() == 1).await;
+        phone
+            .until(&mut rig, |phone| phone.launches.len() == 1)
+            .await;
         // The answer to the launch is processed, and then its result is drawn.
         rig.quiesce().await;
         phone.serve(&mut rig).await;
@@ -1541,14 +1550,24 @@ mod assistant_path {
         assert_eq!(phone.launches.len(), 1, "exactly one launcher intent");
         let (_, package, class) = &phone.launches[0];
         assert_eq!((package.as_str(), class.as_str()), (X_PACKAGE, X_CLASS));
-        assert_eq!(phone.queries, 2, "one query to match, one right before the send");
+        assert_eq!(
+            phone.queries, 2,
+            "one query to match, one right before the send"
+        );
         assert_eq!(runner.calls(), 0, "no screen was read");
         assert_eq!(rig.user_starts(), 0, "no planner or chat turn started");
-        assert_eq!(rig.probe.http_clients.load(Ordering::SeqCst), 0, "no network client");
+        assert_eq!(
+            rig.probe.http_clients.load(Ordering::SeqCst),
+            0,
+            "no network client"
+        );
         only_assistant_requests(&rig);
         assert_eq!(phone.last_phase(), "dispatched");
         assert!(phone.last_text().starts_with("Sent the open request to X"));
-        assert!(!phone.last_text().contains("Opened"), "dispatch is not success");
+        assert!(
+            !phone.last_text().contains("Opened"),
+            "dispatch is not success"
+        );
         rig.stop();
     }
 
@@ -1558,10 +1577,16 @@ mod assistant_path {
         let mut phone = Phone::new(installed());
         // Android reports the microphone denied and no assistant role. Speech is
         // not set up at all in this rig.
-        rig.assistant("env", "", r#"{"overlay":true,"mic":false,"role":"not_held"}"#);
+        rig.assistant(
+            "env",
+            "",
+            r#"{"overlay":true,"mic":false,"role":"not_held"}"#,
+        );
         rig.assistant("open", INV, "");
         type_command(&mut rig, &mut phone, "open Twitter please").await;
-        phone.until(&mut rig, |phone| phone.launches.len() == 1).await;
+        phone
+            .until(&mut rig, |phone| phone.launches.len() == 1)
+            .await;
         assert_eq!(phone.launches[0].1, X_PACKAGE);
         assert_eq!(runner.calls(), 0);
         assert!(phone.mic_starts.is_empty(), "no recorder was asked for");
@@ -1574,7 +1599,9 @@ mod assistant_path {
         let mut phone = Phone::new(installed());
         rig.assistant("open", INV, "");
         type_command(&mut rig, &mut phone, "launch the Calculator app").await;
-        phone.until(&mut rig, |phone| phone.launches.len() == 1).await;
+        phone
+            .until(&mut rig, |phone| phone.launches.len() == 1)
+            .await;
         assert_eq!(phone.launches[0].1, "com.android.calculator2");
         assert_eq!(phone.launches[0].2, "com.android.calculator2.Calculator");
         rig.stop();
@@ -1589,13 +1616,22 @@ mod assistant_path {
         ]);
         rig.assistant("open", INV, "");
         type_command(&mut rig, &mut phone, "open Notes").await;
-        phone.until(&mut rig, |phone| phone.last_phase() == "choose").await;
+        phone
+            .until(&mut rig, |phone| phone.last_phase() == "choose")
+            .await;
         assert!(phone.launches.is_empty(), "nothing opens before a choice");
         assert_eq!(phone.queries, 1, "no dispatch query without a choice");
-        assert_eq!(phone.ui.last().expect("ui")["choices"].as_array().map(Vec::len), Some(2));
+        assert_eq!(
+            phone.ui.last().expect("ui")["choices"]
+                .as_array()
+                .map(Vec::len),
+            Some(2)
+        );
 
         rig.assistant("choose", INV, "1");
-        phone.until(&mut rig, |phone| phone.launches.len() == 1).await;
+        phone
+            .until(&mut rig, |phone| phone.launches.len() == 1)
+            .await;
         assert_eq!(phone.launches[0].1, "com.b.notes");
         rig.stop();
     }
@@ -1638,8 +1674,15 @@ mod assistant_path {
         phone.until(&mut rig, |phone| phone.queries == 2).await;
         rig.quiesce().await;
         phone.serve(&mut rig).await;
-        assert!(phone.launches.is_empty(), "an app that vanished is not opened");
-        assert!(phone.last_text().contains("changed"), "{}", phone.last_text());
+        assert!(
+            phone.launches.is_empty(),
+            "an app that vanished is not opened"
+        );
+        assert!(
+            phone.last_text().contains("changed"),
+            "{}",
+            phone.last_text()
+        );
         rig.stop();
     }
 
@@ -1655,7 +1698,10 @@ mod assistant_path {
         phone.until(&mut rig, |phone| phone.queries == 2).await;
         rig.quiesce().await;
         phone.serve(&mut rig).await;
-        assert!(phone.launches.is_empty(), "the exact component must still match");
+        assert!(
+            phone.launches.is_empty(),
+            "the exact component must still match"
+        );
         rig.stop();
     }
 
@@ -1666,7 +1712,9 @@ mod assistant_path {
         phone.launch_answer = "blocked";
         rig.assistant("open", INV, "");
         type_command(&mut rig, &mut phone, "open Twitter").await;
-        phone.until(&mut rig, |phone| phone.last_phase() == "blocked").await;
+        phone
+            .until(&mut rig, |phone| phone.last_phase() == "blocked")
+            .await;
         assert_eq!(phone.launches.len(), 1, "no automatic second attempt");
         assert_eq!(phone.ui.last().expect("ui")["open_label"], "Open X");
         // Time passing does not retry either.
@@ -1675,14 +1723,21 @@ mod assistant_path {
         assert_eq!(phone.launches.len(), 1);
 
         rig.assistant("open_offer", INV, "");
-        phone.until(&mut rig, |phone| phone.launches.len() == 2).await;
-        phone.until(&mut rig, |phone| phone.last_phase() == "error").await;
+        phone
+            .until(&mut rig, |phone| phone.launches.len() == 2)
+            .await;
+        phone
+            .until(&mut rig, |phone| phone.last_phase() == "error")
+            .await;
         // The offer was used. A second press does nothing.
         rig.assistant("open_offer", INV, "");
         phone.serve(&mut rig).await;
         rig.step(Duration::from_secs(30)).await;
         assert_eq!(phone.launches.len(), 2, "one explicit Open, then no more");
-        assert_ne!(phone.launches[0].0, phone.launches[1].0, "each send has its own request id");
+        assert_ne!(
+            phone.launches[0].0, phone.launches[1].0,
+            "each send has its own request id"
+        );
         rig.stop();
     }
 
@@ -1692,7 +1747,9 @@ mod assistant_path {
         let mut phone = Phone::new(installed());
         rig.assistant("open", INV, "");
         type_command(&mut rig, &mut phone, "open Twitter").await;
-        phone.until(&mut rig, |phone| phone.launches.len() == 1).await;
+        phone
+            .until(&mut rig, |phone| phone.launches.len() == 1)
+            .await;
         let request = phone.launches[0].0.clone();
         let shown = phone.ui.len();
         // The phone answers the same request again, and a stray id answers nothing.
@@ -1716,7 +1773,10 @@ mod assistant_path {
         phone.serve(&mut rig).await;
         rig.step(Duration::from_secs(10)).await;
         phone.serve(&mut rig).await;
-        assert!(phone.launches.is_empty(), "Stop cancelled the pending launch");
+        assert!(
+            phone.launches.is_empty(),
+            "Stop cancelled the pending launch"
+        );
 
         // A surface that is not live cannot command anything.
         rig.assistant("submit", "assist-other", "open Twitter");
@@ -1729,7 +1789,10 @@ mod assistant_path {
         phone.serve(&mut rig).await;
         rig.step(Duration::from_secs(10)).await;
         phone.serve(&mut rig).await;
-        assert!(phone.launches.is_empty(), "no launch while the phone is locked");
+        assert!(
+            phone.launches.is_empty(),
+            "no launch while the phone is locked"
+        );
 
         // A closed surface takes no more events.
         rig.assistant("closed", INV, "");
@@ -1749,9 +1812,13 @@ mod assistant_path {
             .send(SessionCmd::Reattach { epoch: 1 })
             .expect("open");
         type_command(&mut rig, &mut phone, "open Twitter").await;
-        phone.until(&mut rig, |phone| phone.launches.len() == 1).await;
+        phone
+            .until(&mut rig, |phone| phone.launches.len() == 1)
+            .await;
         type_command(&mut rig, &mut phone, "open Chrome").await;
-        phone.until(&mut rig, |phone| phone.launches.len() == 2).await;
+        phone
+            .until(&mut rig, |phone| phone.launches.len() == 2)
+            .await;
         assert_eq!(phone.launches[0].1, X_PACKAGE);
         assert_eq!(phone.launches[1].1, "com.android.chrome");
         assert_ne!(phone.launches[0].0, phone.launches[1].0);
@@ -1767,16 +1834,26 @@ mod assistant_path {
         let mut phone = Phone::new(installed());
         rig.assistant("open", INV, "");
         rig.assistant("mic_tap", INV, "");
-        phone.until(&mut rig, |phone| phone.mic_starts.len() == 1).await;
+        phone
+            .until(&mut rig, |phone| phone.mic_starts.len() == 1)
+            .await;
         let (run, capture) = phone.mic_starts[0].clone();
         assert_eq!(run, INV);
-        assert!(capture > 0, "the capture id is minted in Rust before recording");
+        assert!(
+            capture > 0,
+            "the capture id is minted in Rust before recording"
+        );
         assert_eq!(rig.mic.capture(), capture);
 
         rig.say(INV, capture).await;
-        phone.until(&mut rig, |phone| phone.launches.len() == 1).await;
+        phone
+            .until(&mut rig, |phone| phone.launches.len() == 1)
+            .await;
         assert_eq!(phone.launches[0].1, X_PACKAGE);
-        assert!(phone.mic_stops >= 1, "the recorder is released at the end of the phrase");
+        assert!(
+            phone.mic_stops >= 1,
+            "the recorder is released at the end of the phrase"
+        );
         assert_eq!(rig.mic.capture(), 0, "the capture is closed");
         assert!(phone.saw_phase("listening") && phone.saw_phase("heard"));
         assert_eq!(runner.calls(), 0);
@@ -1801,7 +1878,9 @@ mod assistant_path {
         let mut phone = Phone::new(installed());
         rig.assistant("open", INV, "");
         rig.assistant("mic_tap", INV, "");
-        phone.until(&mut rig, |phone| phone.mic_starts.len() == 1).await;
+        phone
+            .until(&mut rig, |phone| phone.mic_starts.len() == 1)
+            .await;
         let capture = phone.mic_starts[0].1;
 
         // Audio that carries another id, or none, is stale.
@@ -1842,7 +1921,10 @@ mod assistant_path {
         })
         .expect("open");
         phone.serve(&mut rig).await;
-        assert!(phone.launches.is_empty(), "a transcript nobody waits for is dropped");
+        assert!(
+            phone.launches.is_empty(),
+            "a transcript nobody waits for is dropped"
+        );
         assert_eq!(phone.queries, 0);
         rig.stop();
     }
@@ -1856,16 +1938,24 @@ mod assistant_path {
         phone.serve(&mut rig).await;
         assert_eq!(phone.last_text(), "Getting speech ready…");
         assert!(
-            !rig.host_kinds().iter().any(|kind| kind == "pilot_session_mic_prepare"),
+            !rig.host_kinds()
+                .iter()
+                .any(|kind| kind == "pilot_session_mic_prepare"),
             "no microphone is prepared before speech is ready"
         );
         rig.step(Duration::from_secs(9)).await;
         phone.serve(&mut rig).await;
-        assert!(phone.last_text().contains("Speech is not ready"), "{}", phone.last_text());
+        assert!(
+            phone.last_text().contains("Speech is not ready"),
+            "{}",
+            phone.last_text()
+        );
         assert!(phone.mic_starts.is_empty());
         // Typing still works afterwards.
         type_command(&mut rig, &mut phone, "open Twitter").await;
-        phone.until(&mut rig, |phone| phone.launches.len() == 1).await;
+        phone
+            .until(&mut rig, |phone| phone.launches.len() == 1)
+            .await;
         rig.stop();
     }
 
@@ -1876,7 +1966,11 @@ mod assistant_path {
         rig.assistant("open", INV, "");
         rig.assistant("mic_tap", INV, "");
         phone.serve(&mut rig).await;
-        assert!(phone.last_text().contains("Chat voice"), "{}", phone.last_text());
+        assert!(
+            phone.last_text().contains("Chat voice"),
+            "{}",
+            phone.last_text()
+        );
         assert!(phone.mic_starts.is_empty());
         rig.stop();
     }
@@ -1889,7 +1983,9 @@ mod assistant_path {
             rig_with_runner(|session| session.voice.speech.set_ready_for_test(backend));
         let mut phone = Phone::new(installed());
         rig.send(ClientBody::PilotVoiceTestStart).await;
-        phone.until(&mut rig, |phone| phone.mic_starts.len() == 1).await;
+        phone
+            .until(&mut rig, |phone| phone.mic_starts.len() == 1)
+            .await;
         let (run, capture) = phone.mic_starts[0].clone();
         assert!(run.starts_with("voicetest-"));
         rig.say(&run, capture).await;
@@ -1910,10 +2006,15 @@ mod assistant_path {
             )),
             "the test heard its phrase"
         );
-        assert!(phone.launches.is_empty(), "the test phrase launched nothing");
+        assert!(
+            phone.launches.is_empty(),
+            "the test phrase launched nothing"
+        );
         assert_eq!(phone.queries, 0, "the test never read the app list");
         assert!(
-            !rig.host_kinds().iter().any(|kind| kind.starts_with("assistant_")),
+            !rig.host_kinds()
+                .iter()
+                .any(|kind| kind.starts_with("assistant_")),
             "the test made no assistant request"
         );
         assert_eq!(runner.calls(), 0);

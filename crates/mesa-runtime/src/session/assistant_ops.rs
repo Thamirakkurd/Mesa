@@ -309,9 +309,10 @@ impl Session {
 
     /// Whether the live invocation holds the microphone: preparing or listening.
     pub(super) fn assistant_holds_mic(&self) -> bool {
-        self.assistant.live.as_ref().is_some_and(|live| {
-            matches!(live.step, Step::Preparing { .. } | Step::Listening(_))
-        })
+        self.assistant
+            .live
+            .as_ref()
+            .is_some_and(|live| matches!(live.step, Step::Preparing { .. } | Step::Listening(_)))
     }
 
     /// Whether this chunk's run is the invocation that holds the microphone.
@@ -331,10 +332,7 @@ impl Session {
     pub(super) async fn on_assistant_command(&mut self, body: ClientBody) {
         match body {
             ClientBody::AssistantRefresh => {
-                let _ = self
-                    .shared
-                    .transport
-                    .host_request(HOST_ASSISTANT_ENV, "");
+                let _ = self.shared.transport.host_request(HOST_ASSISTANT_ENV, "");
                 self.emit_assistant().await;
             }
             ClientBody::AssistantTry => {
@@ -354,7 +352,10 @@ impl Session {
             }
             ClientBody::AssistantFix { what } => {
                 if matches!(what.as_str(), FIX_OVERLAY | FIX_MIC | FIX_ROLE) {
-                    let _ = self.shared.transport.host_request(HOST_ASSISTANT_FIX, &what);
+                    let _ = self
+                        .shared
+                        .transport
+                        .host_request(HOST_ASSISTANT_FIX, &what);
                 }
             }
             _ => {}
@@ -466,7 +467,13 @@ impl Session {
         let Ok(env) = serde_json::from_str::<Env>(payload) else {
             return;
         };
-        let allowed = |on: bool| if on { ASSISTANT_ALLOWED } else { ASSISTANT_NEEDED };
+        let allowed = |on: bool| {
+            if on {
+                ASSISTANT_ALLOWED
+            } else {
+                ASSISTANT_NEEDED
+            }
+        };
         let view = &mut self.assistant.view;
         view.overlay = allowed(env.overlay).to_owned();
         view.mic = allowed(env.mic).to_owned();
@@ -713,8 +720,7 @@ impl Session {
     /// Duplicate apps: show each as a button. Nothing opens until one is picked.
     fn assistant_offer_choice(&mut self, utterance: &str, inventory: &Inventory, names: &[String]) {
         let mut options = Vec::new();
-        if let LaunchRequest::Launch { app, rest, .. } = assistant_launch::parse_launch(utterance)
-        {
+        if let LaunchRequest::Launch { app, rest, .. } = assistant_launch::parse_launch(utterance) {
             if let Resolution::Ambiguous(ids) = assistant_launch::resolve(&app, &inventory.apps) {
                 for index in ids {
                     if let Some(target) =
@@ -904,10 +910,8 @@ impl Session {
 
     /// Which other feature holds the microphone, if any.
     fn assistant_mic_conflict(&self) -> Option<&'static str> {
-        if self.pilot_session.run.is_some() {
-            Some("A Pilot session")
-        } else if self.pilot_session.voice_test.is_some() {
-            Some("The voice test")
+        if let Some(holder) = self.pilot_mic_holder() {
+            Some(holder)
         } else if self.voice.listening || self.voice.recording.is_some() {
             Some("Chat voice")
         } else if self.pilot_live.voice_capture.is_some() {
@@ -965,7 +969,12 @@ impl Session {
                     .transport
                     .host_request(HOST_SESSION_MIC_START, &format!("{id}\t{minted}"));
             }
-            ("mic_started", Step::Preparing { capture: Some(minted) }) => {
+            (
+                "mic_started",
+                Step::Preparing {
+                    capture: Some(minted),
+                },
+            ) => {
                 let capture = Capture {
                     id: *minted,
                     detector: UtteranceDetector::new(),
@@ -1040,7 +1049,9 @@ impl Session {
         }
         match utterance {
             Some((_, true)) => {
-                self.assistant_end_step("That was too long for one command. Try something shorter.");
+                self.assistant_end_step(
+                    "That was too long for one command. Try something shorter.",
+                );
             }
             Some((speech, false)) => self.assistant_finish_capture(speech),
             None => {}

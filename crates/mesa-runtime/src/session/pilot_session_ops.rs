@@ -1529,6 +1529,18 @@ impl Session {
         self.refresh_capture();
     }
 
+    /// Which Pilot feature holds the microphone, if any. The assistant asks
+    /// this before it takes the microphone itself.
+    pub(super) fn pilot_mic_holder(&self) -> Option<&'static str> {
+        if self.pilot_session.run.is_some() {
+            Some("A Pilot session")
+        } else if self.pilot_session.voice_test.is_some() {
+            Some("The voice test")
+        } else {
+            None
+        }
+    }
+
     /// Whether a Hands-free run holds the microphone, from its permission wait on.
     pub(super) fn pilot_hands_free_listening(&self) -> bool {
         self.pilot_session.voice_test.is_some()
@@ -1804,10 +1816,10 @@ impl Session {
                 test.ready_at = Some(Instant::now());
                 // The capture id is minted here, before the recorder starts.
                 let capture = self.mic.mint();
-                let _ = self.shared.transport.host_request(
-                    HOST_SESSION_MIC_START,
-                    &format!("{}\t{capture}", test.id),
-                );
+                let _ = self
+                    .shared
+                    .transport
+                    .host_request(HOST_SESSION_MIC_START, &format!("{}\t{capture}", test.id));
             }
             "mic_started" => {
                 // Started counts once, and only after Ready for this test.
@@ -2425,7 +2437,11 @@ mod microphone_tests {
         assert_ne!(first, second);
         assert_eq!(mic.capture(), second, "a newer capture replaces the older");
         mic.advance();
-        assert_eq!(mic.capture(), 0, "a close hears nothing until the next mint");
+        assert_eq!(
+            mic.capture(),
+            0,
+            "a close hears nothing until the next mint"
+        );
     }
 
     #[test]
@@ -2434,7 +2450,11 @@ mod microphone_tests {
         let capture = mic.mint();
         let before = mic.generation();
         assert!(mic.mark_overflow());
-        assert_eq!(mic.capture(), capture, "the recorder is still the same capture");
+        assert_eq!(
+            mic.capture(),
+            capture,
+            "the recorder is still the same capture"
+        );
         assert_ne!(before, mic.generation(), "chunks around the gap are stale");
     }
 
