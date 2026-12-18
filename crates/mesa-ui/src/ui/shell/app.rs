@@ -453,6 +453,8 @@ fn apply_frame(frame: DaemonFrame, stores: &mut Stores) {
         DaemonBody::AppSnapshot(snap) => {
             stores.health.set(Some(snap.health.clone()));
             stores.app.write().apply_snapshot(snap);
+            // The voice assistant answers with the model the chat has selected.
+            stores.app.write().mirror_assistant_selection();
             // Replay reseeds any live tail from the snapshot rows on its
             // next delta; drop pre-reattach stream entries. Clocks are
             // re-anchored by the `LiveStatus` frames that follow.
@@ -467,6 +469,7 @@ fn apply_frame(frame: DaemonFrame, stores: &mut Stores) {
                 AppPatch::PermissionRequest(_) | AppPatch::PermissionResolved { .. }
             );
             stores.app.write().apply_patch(patch);
+            stores.app.write().mirror_assistant_selection();
             if phase_change {
                 // Only the turns whose own prompt state changed restart.
                 let owners = stores.app.peek().waiting_owners();

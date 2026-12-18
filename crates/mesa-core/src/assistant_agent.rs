@@ -162,15 +162,13 @@ pub fn is_explicit_send(text: &str) -> bool {
         }
     }
     // A clause break by punctuation also starts a new clause.
-    text.split([',', '.', ';', '!', '?'])
-        .skip(1)
-        .any(|clause| {
-            let plain = plain_words(clause);
-            let mut words = plain
-                .split(' ')
-                .skip_while(|word| LEAD_FILLERS.contains(word));
-            words.next() == Some("send")
-        })
+    text.split([',', '.', ';', '!', '?']).skip(1).any(|clause| {
+        let plain = plain_words(clause);
+        let mut words = plain
+            .split(' ')
+            .skip_while(|word| LEAD_FILLERS.contains(word));
+        words.next() == Some("send")
+    })
 }
 
 /// Whether `body` is, word for word, part of what the person said. A text the
