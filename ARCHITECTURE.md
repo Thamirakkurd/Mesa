@@ -3280,11 +3280,14 @@ Supersedes the open lists in K and L. Nothing here has run on a phone. Every res
 5. Turn the screen off during a Hands-free run: the run ends with the locked-phone reason.
 6. Switch to another app during Review: the run ends with the app-changed text and sends no tap.
 
-### N. Mesa 15.4: Hands-free works with no Whisper installed; early capture fixed (static only; CI and phone pending)
+### N. Mesa 15.4: Hands-free works with no Whisper installed; early capture fixed (CI green on 9fd4d84; phone pending)
 
 Scope: a user-initiated Whisper setup for Hands-free, and a capture gate so no microphone audio
-exists before the user has approved the run. Nothing here has run. The Local, API and CLI planners
-do not depend on speech. No new autonomous loop, transport or cleartext is added.
+exists before the user has approved the run. CI run 50194137293 (commit `9fd4d84`) passed every job:
+fmt, clippy `-D warnings`, the workspace tests (1379 passed, 0 failed), the browser smoke, the
+NDK checks, the native payload with `libwhisper-cli.so`, and the signed APK with its ELF and content
+checks. **No phone run has happened.** The Local, API and CLI planners do not depend on speech. No new
+autonomous loop, transport or cleartext is added.
 
 **N.A Speech setup states (`mesa-proto/src/speech_setup.rs`, `mesa-runtime/src/speech/`)**
 
@@ -3359,7 +3362,7 @@ do not depend on speech. No new autonomous loop, transport or cleartext is added
   `ACTION_SESSION_MIC_PREPARE`, and `PilotSessionMic.start` is split into `prepare` and `begin`.
   The JNI symbols are unchanged; `speech_mic_status` reuses the existing `nativeSpeechEvent`.
 
-**N.C Tests (written statically; CI runs them, none has run yet)**
+**N.C Tests (all passed in CI run 50194137293)**
 
 - Proto (`mesa-proto/tests/phase1.rs`): round trips for `SpeechRecheck`, `SpeechInstall`,
   `SpeechCancel`, `DaemonBody::SpeechSetup` and the `Preparing` phase; readiness and install
