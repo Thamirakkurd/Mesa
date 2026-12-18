@@ -4066,4 +4066,3 @@ The loop test asserts zero HTTP client creation for the whole launch.
 5. **Device verification.** Robolectric does not exercise overlay drag or touch, the
    VoiceInteractionSession, or the assistant role flow. Nothing has been run on a phone; a successful
    build is not a phone test.
-
