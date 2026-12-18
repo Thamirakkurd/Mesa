@@ -421,6 +421,32 @@ recorded here, and it stays inside these limits:
   and CLI planners. The microphone is requested and prepared while visible, and recording starts only
   after the app is bound and any required Share has passed (`ARCHITECTURE.md` §25 N).
 
+### Mesa 16 — opt-in Android assistant (user-authorized scope change)
+
+The user authorized an opt-in Android assistant for launching named installed apps by voice
+(`ARCHITECTURE.md` §26). It is recorded here and in §26, and it stays inside these limits:
+
+- **Scope.** A system assistant (VoiceInteractionService, user-approved `ROLE_ASSISTANT`), a
+  floating mic that works without the role, and optional local "Hey Mesa" wake detection in a
+  user-started microphone foreground session. Voice input runs before app selection and works
+  offline with no AI provider, Shizuku or WebView. A standalone "open / launch / start <app>" is
+  resolved only against the installed launcher apps of the current profile, and its launcher
+  intent is sent once. No `QUERY_ALL_PACKAGES`, shell, arbitrary URI, web fallback or guessing.
+- **Default off.** Wake detection is off until the user enables it. Tap and gesture modes need no
+  wake audio, and no mode records while idle.
+- **Opening an app confers nothing.** It gives no screen access and no permission to tap. Preview
+  stays read-only, and §25 is preserved for device input.
+- **Screen tools need separate consent.** Reading the current app's screen requires a verified
+  target and a scoped grant. Sharing screen data with a remote route requires a separate Share.
+  A launch never triggers either.
+- **Local only.** Launch parsing, app matching and launch verdicts are pure Rust in `mesa-core`.
+  Kotlin gains only thin OS shims (speech, overlay, service, intent dispatch). No keys are
+  intercepted, and no speech, audio or screen content goes to logs.
+- **Attribution.** The launch request rules are adapted from the freefall reference (MIT, pinned at
+  `67d3757`, see `ARCHITECTURE.md` §26). Mesa's Rust is written for Mesa and copies no freefall code.
+- **Builds stay on GitHub Actions**, per the phone-first rule. Nothing is tagged or released by this
+  work.
+
 ### Still excluded
 
 - Skills Hub (Phase 4 item 8 above) is a permanent first-class feature with

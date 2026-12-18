@@ -3878,3 +3878,109 @@ No local cargo, rustc, rustfmt, Gradle or cmake (AGENTS.md). CI is the compiler.
 one test, the pause cycle. Run `50261914049` (`845a3b6`) passed every job: quick checks, clippy and
 dependency bans, unit tests (1910 passed, 0 failed, 1 ignored, summed from the log), NDK checks, native
 payload, web bundle and the signed APK. No phone run has happened.
+
+## 26. Mesa 16: Use Mesa from anywhere on the phone (opt-in assistant, user-authorized)
+
+**Authorization.** The user authorized an opt-in Android assistant with local voice input before
+app selection, optional local wake detection, and direct launch of named installed apps. It is
+recorded in `AGENTS.md` (Mesa 16). §25 stays the device-input path, and §24 Preview stays read-only.
+Opening an app gives no screen access and no permission to tap.
+
+**Status of this pass.** Only the pure Rust core for the request step ("understand the request
+before opening a Live session", §26 A) is built, in `mesa-core/src/assistant_launch.rs`. The Android
+assistant, the floating mic, wake detection, the controller wiring and the screen tools are **not**
+built (§26 F). Nothing here is compiled, linted or run on a phone. CI is the only compiler (AGENTS.md).
+
+### A. Launch request core (`mesa-core/src/assistant_launch.rs`, built)
+
+Pure and synchronous. The shim supplies `InstalledApp` records from one MAIN + LAUNCHER query for the
+current user. No `QUERY_ALL_PACKAGES`, shell or URI path exists.
+
+- **`parse_launch`** accepts a request only when the first word is `open`, `launch` or `start`.
+  Lead-ins (`please`, `hey Mesa,`, `Mesa,`, `can you`, `could you`, `will you`) and trailing courtesy
+  (`please`, `thanks`, `thank you`, punctuation) are removed.
+  - Refused, with nothing opened: a negation anywhere (`not`, `no`, `never`, `don't`, …), a `?`,
+    quoted text (`"` or `'` at a word edge; `Lowe's` is a name), and a name that is an article
+    phrase, a task (`to`, `on`, `and`, `how`, …), too long (60 characters or 6 words) or contains a
+    character a name does not use.
+  - Not a launch, so it goes to chat: a first word that is not a verb (`how do I open…`), or an
+    empty name.
+  - Compound: the first separator (` and `, ` then `, `, `, …) splits the launch from the rest,
+    and the rest is kept intact.
+- **`plan`** tries the exact whole phrase first (so `Tom and Jerry` or `The Guardian` resolve), then
+  the article-free name. An explicit alias is checked first.
+- **`resolve`** follows the freefall rule, rewritten here. An identity match (package or label,
+  compared case-insensitively with whitespace collapsed) beats a localized label. Only one usable
+  app at the deciding level counts. Two usable matches give `Ambiguous` and the user is asked which.
+  A disabled or non-launchable only match gives `Disabled`. There is no substring or fuzzy matching.
+- **Aliases.** `twitter` and `x` map to the exact package `com.twitter.android`. Missing or disabled
+  alias targets are explained, not guessed.
+- **`still_launchable`** is the revalidation to call on a fresh query right before the intent is
+  sent.
+- **`verdict`** separates dispatch from success. Only `Sent` plus a foreground read of the same
+  package is `Verified`. A `Blocked` start offers one user action, "Open X". A failure is reported
+  and never retried. `verdict_text` never says "opened" unless the foreground matched.
+- **`explain`** gives the user sentence for a refusal, a choice, a missing app or a disabled app.
+
+### B. Freefall reference (MIT, pinned at `67d3757`)
+
+- Studied: `src/freefall/server/session.py`, `instant.py`, `live/agent.py`, `live/resolve.py` and
+  `app/Sources/FreefallClient/{ApplicationNames,Executor,UI/Overlay,UI/BuddyModel}.swift`.
+- Adapted in §26 A: the identity-before-localized rule, the exact-or-nothing match, the "app" and
+  "the" trimming, the task-word refusal, the open-verb-first rule and the polite-prefix and
+  trailing-please handling.
+- **No freefall code is copied.** The Rust is written for Mesa. If a later pass copies any
+  freefall text or code, keep this notice with it: `MIT License, Copyright (c) 2026 Freefall
+  contributors`. The full licence is in the upstream `LICENSE` at `67d3757`.
+- Not adapted: freefall's Executor (macOS input and AppleScript), its Overlay and BuddyModel
+  (Swift UI), and its planner and session plumbing. Mesa's own §25 gate and §24 Preview cover those.
+
+### C. Tests (written, not run)
+
+`assistant_launch.rs` tests cover: standalone verbs; courtesy and punctuation; article and `app`
+trimming; multiword names (`Google Play Store`); compound requests keeping the rest; non-launches
+going to chat (`How do I open…`, `Don't open…`); refusals for negation, quotes, question marks and
+task phrases; alias `X` and `Twitter` to `com.twitter.android`; disabled and missing aliases;
+localized label only without an identity match; duplicate apps asking which one (with the package
+shown when labels clash); disabled copies not counting; no substring or partial matching; exact
+phrase before the compound split; missing, disabled and duplicate messages; revalidation after
+uninstall; and verdicts that never count dispatch alone as success.
+
+### D. Verification
+
+- **Static only, per AGENTS.md.** `git diff --check`, a 100-column check on the new Rust, and a
+  read-through of each test against the code. No local cargo, rustc, rustfmt, Gradle or cmake.
+- **CI:** recorded in the pass report, not here, until the run completes. The push triggers the
+  `Mesa CI` workflow on this branch. No tag and no release.
+- **Device:** none. Nothing about the assistant has been run on a phone.
+
+### E. Built and open
+
+**Built (this pass):** §26 A. Nothing else in the request is implemented.
+
+**Open (not built, not stubbed):**
+1. **System assistant.** `VoiceInteractionService`, session service, `ROLE_ASSISTANT` check and
+   request, the assist metadata, and the OS-routed button or gesture. Not built.
+2. **Floating mic in tap mode.** Overlay permission, the compact visible surface, and no idle
+   recording. Not built.
+3. **"Hey Mesa" wake detection.** A supported enrolled phrase or a licensed pinned offline spotter,
+   the user-started microphone foreground session with a persistent Stop, the bounded volatile wake
+   audio, and the positive and negative speech tests. Not built.
+4. **Rust assistant controller.** Joining the three entrances to `MesaService`, `PilotSessionMic`,
+   `nativePilotAudio` and the speech engine, cold start without WebView, lazy provider init, and
+   exactly one recorder. Not built.
+5. **Entrance in `session/pilot_session_ops.rs`** (before the planner, Shizuku and Pill checks), and
+   the `pilot/session_run.rs` bind before capture. Not built.
+6. **Launch dispatch.** The shim's MAIN + LAUNCHER query, the standard launcher intent sent once,
+   and the foreground verification. Not built.
+7. **Answers and screen tools.** The conversation route, the "open Twitter and show me Search"
+   screen grant, "Where is Search?" highlighting, and the single shared Share consent. Not built.
+8. **Pill redesign** (`PilotOverlay.kt`): the 36 to 40 dp mic, drag and snap, smoothed level,
+   interruption, and capture IDs through JNI. Not built. The §25 T.E gaps remain open, including the
+   JNI capture ids (T.E.1) and the provider tests.
+9. **Tests.** `Rig::start_with_pilot` with a fake host, the cold and warm starts, the speech and lock
+   cases, and the zero-screen-read, zero-planner, zero-network assertion for "Open Twitter". Not built.
+
+**Phone checklist (not run):** from Home, summon Mesa and say "Open Twitter": X opens once, with no
+Mesa chat, Phone control, model picker, Use this app, Share or Run; after local speech setup it works
+offline with no AI provider, Shizuku or WebView; other installed apps work too.
