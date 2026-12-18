@@ -49,6 +49,7 @@ pub enum SettingsPage {
     Appearance,
     Providers,
     Agent,
+    /// Retired entry; opening it lands on Assistant.
     PhoneControl,
     Assistant,
     Voice,
@@ -58,45 +59,52 @@ pub enum SettingsPage {
 }
 
 impl SettingsPage {
-    /// Every page, in list order.
-    pub const ALL: [SettingsPage; 9] = [
+    /// Every page, in list order. Phone control is folded into Assistant.
+    pub const ALL: [SettingsPage; 8] = [
         SettingsPage::Providers,
         SettingsPage::Agent,
         SettingsPage::Appearance,
         SettingsPage::Assistant,
-        SettingsPage::PhoneControl,
         SettingsPage::Voice,
         SettingsPage::Usage,
         SettingsPage::Integrations,
         SettingsPage::Updates,
     ];
 
-    pub fn title(self) -> &'static str {
+    /// The page that actually renders: old links redirect to Assistant.
+    pub fn resolve(self) -> SettingsPage {
         match self {
+            SettingsPage::PhoneControl => SettingsPage::Assistant,
+            page => page,
+        }
+    }
+
+    pub fn title(self) -> &'static str {
+        match self.resolve() {
             SettingsPage::Appearance => "Appearance",
             SettingsPage::Providers => "Providers & Models",
             SettingsPage::Agent => "Agent",
-            SettingsPage::PhoneControl => "Phone control",
             SettingsPage::Assistant => "Assistant",
             SettingsPage::Voice => "Voice",
             SettingsPage::Usage => "Usage",
             SettingsPage::Integrations => "Integrations",
             SettingsPage::Updates => "Updates",
+            SettingsPage::PhoneControl => unreachable!("resolved above"),
         }
     }
 
     /// One muted line under the title in the Settings list.
     pub fn hint(self) -> &'static str {
-        match self {
+        match self.resolve() {
             SettingsPage::Appearance => "Paper, Ink or follow the system, and motion",
             SettingsPage::Providers => "API keys, local models and CLI harnesses",
             SettingsPage::Agent => "Tool loop, auto-commit and quota saver",
-            SettingsPage::PhoneControl => "Shizuku and mesa-pilot",
-            SettingsPage::Assistant => "Open apps by voice or typing, floating mic",
+            SettingsPage::Assistant => "Model, floating mic, voice, Shizuku and phone control",
             SettingsPage::Voice => "Dictation engine",
             SettingsPage::Usage => "Tokens and cost",
             SettingsPage::Integrations => "MCP servers, skills, developer tools, backup",
             SettingsPage::Updates => "Install a new build",
+            SettingsPage::PhoneControl => unreachable!("resolved above"),
         }
     }
 }

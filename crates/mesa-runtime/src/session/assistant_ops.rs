@@ -566,16 +566,26 @@ impl Session {
     }
 
     /// The command surface closed. A model session that is running is not the
-    /// surface: it keeps going, and only the recorder is released.
+    /// surface: it keeps going, and only the recorder is released. Speech the
+    /// person already gave is kept: a transcript still being produced is routed
+    /// after the input is gone.
     fn assistant_surface_closed(&mut self) {
+        if let Some(live) = self.assistant.live.as_mut() {
+            live.surface = false;
+        }
+        if matches!(
+            self.assistant.live.as_ref().map(|live| &live.step),
+            Some(Step::Transcribing { .. })
+        ) {
+            // The recorder was released when the utterance ended; aborting here
+            // would drop the one thing worth keeping.
+            return;
+        }
         if !self.assistant.agent.active() {
             self.assistant_close();
             return;
         }
         self.assistant_stop_capture();
-        if let Some(live) = self.assistant.live.as_mut() {
-            live.surface = false;
-        }
     }
 
     /// Whether the command surface is on screen.

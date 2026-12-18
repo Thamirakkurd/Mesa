@@ -99,6 +99,9 @@ pub struct PilotDriver {
     last: Mutex<Option<Cached>>,
     seq: AtomicU64,
     overlay: Mutex<Option<Rect>>,
+    /// Latest outline flash. A newer observation or Stop bumps it so an old
+    /// clear can never wipe the new outline.
+    outline_seq: Arc<AtomicU64>,
 }
 
 impl PilotDriver {
@@ -118,6 +121,7 @@ impl PilotDriver {
             last: Mutex::new(None),
             seq: AtomicU64::new(0),
             overlay: Mutex::new(None),
+            outline_seq: Arc::new(AtomicU64::new(0)),
         }
     }
 
@@ -554,10 +558,18 @@ impl PhoneDriver for PilotDriver {
             let payload = outline_payload(&self.run_id, rect);
             self.pilot.emit_host_request(HOST_LIVE_OUTLINE, &payload);
             // A flash: the outline clears itself after about a second, and any
-            // new observation or Stop replaces it.
-            tokio::time::sleep(OUTLINE_FLASH).await;
-            self.pilot
-                .emit_host_request(HOST_LIVE_OUTLINE_CLEAR, &self.run_id);
+            // new observation or Stop replaces it. The clear runs detached so
+            // the 900 ms never sits on the model's awaited path.
+            let flash = self.outline_seq.fetch_add(1, Ordering::SeqCst) + 1;
+            let outline_seq = Arc::clone(&self.outline_seq);
+            let pilot = Arc::clone(&self.pilot);
+            let run_id = self.run_id.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(OUTLINE_FLASH).await;
+                if outline_seq.load(Ordering::SeqCst) == flash {
+                    pilot.emit_host_request(HOST_LIVE_OUTLINE_CLEAR, &run_id);
+                }
+            });
         })
     }
 

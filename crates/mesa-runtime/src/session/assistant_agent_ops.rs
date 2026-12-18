@@ -220,6 +220,27 @@ impl Session {
         self.shared.has_provider_key(provider_id)
     }
 
+    /// True when the chosen route runs the model on this phone, so it needs no
+    /// key and sends nothing off the device.
+    fn selection_is_local(&self) -> bool {
+        self.assistant
+            .agent
+            .selection()
+            .is_some_and(|selection| selection.provider_id == mesa_proto::LOCAL_GGUF_PROVIDER_ID)
+    }
+
+    /// The one status line for a route, shared by the picker, the capabilities
+    /// answer and consent: Local only when the route really runs on the phone.
+    fn route_status(&self, route: &str, local: bool) -> &'static str {
+        if local || route == mesa_proto::LOCAL_GGUF_PROVIDER_ID {
+            "Local"
+        } else if route.starts_with("cli") {
+            "CLI"
+        } else {
+            "API"
+        }
+    }
+
     /// Drop everything bound to the previous route: the run, its queued work,
     /// the held local model, drafts, memory and grants. The next goal binds
     /// again from the current selection.
@@ -277,12 +298,12 @@ impl Session {
                     .run
                     .as_ref()
                     .map(|run| run.binding.clone());
+                // One resolver decides the status for the bound run and for an
+                // idle choice alike: an on-device GGUF is Local even before it
+                // ran, and is never reported as API or as missing a key.
                 let status = match &active {
-                    Some(binding) if binding.is_local() => "Local",
-                    Some(_) if self.route_is_cli() => "CLI",
-                    Some(_) => "API",
-                    None if self.route_is_cli() => "CLI",
-                    None => "API",
+                    Some(binding) => self.route_status(&binding.route, binding.is_local()),
+                    None => self.route_status(&selection.provider_id, self.selection_is_local()),
                 };
                 let effort = if selection.effort.is_empty() {
                     "default effort".to_owned()
@@ -301,7 +322,10 @@ impl Session {
                         "Nothing is running yet; the next goal uses that choice ({status})."
                     )),
                 }
-                if !self.has_provider_key(&selection.provider_id) && !self.route_is_cli() {
+                if !self.has_provider_key(&selection.provider_id)
+                    && !self.selection_is_local()
+                    && !self.route_is_cli()
+                {
                     lines.push(format!(
                         "No key is loaded for {} yet: add one in Settings → Providers, \
                          otherwise the request fails with \"missing API key\".",

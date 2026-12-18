@@ -9,7 +9,7 @@ use gloo_timers::future::TimeoutFuture;
 use mesa_proto::{
     describe_live_outcome, interpret_live_target, match_live_label, validate_live_label,
     AppearanceMode, ClientBody, LiveCandidate, LiveMatch, PilotLiveOutcome, PilotLiveTone,
-    PilotSessionPhase, ProviderInfo, QuotaSettings, SpeechSetupView,
+    PilotSessionPhase, ProviderInfo, QuotaSettings, SpeechSetupView, LOCAL_GGUF_PROVIDER_ID,
 };
 
 use crate::bridge;
@@ -34,7 +34,7 @@ pub fn SettingsPageBody(
     let auto_commit = app.read().auto_commit_global;
     rsx! {
         div { class: "page settings-sheet", style: "padding: 0;",
-            match page {
+            match page.resolve() {
                 SettingsPage::Appearance => rsx! { AppearancePanel { app } },
                 SettingsPage::Providers => rsx! { ProvidersPage { app } },
                 SettingsPage::Agent => rsx! {
@@ -43,12 +43,12 @@ pub fn SettingsPageBody(
                     QuotaSaverPanel { app }
                     QuotaHistoryPanel { app }
                 },
-                SettingsPage::PhoneControl => rsx! { ShizukuPanel { app } },
-                SettingsPage::Assistant => rsx! { AssistantPanel { app } },
+                SettingsPage::Assistant => rsx! { AssistantPanel { app, overlay } },
                 SettingsPage::Voice => rsx! { VoicePanel { app } },
                 SettingsPage::Usage => rsx! { UsagePanel { app } },
                 SettingsPage::Integrations => rsx! { IntegrationsPage { app, overlay } },
                 SettingsPage::Updates => rsx! { UpdatesCard { app } },
+                SettingsPage::PhoneControl => rsx! { AssistantPanel { app, overlay } },
             }
         }
     }
@@ -506,31 +506,35 @@ fn ShizukuPanel(app: Signal<AppModel>) -> Element {
             p { class: "menu-note",
                 "MCP tools run on the Android host through rish — never raw Binder inside PRoot."
             }
-            div { class: "pill-row",
-                button {
-                    class: if overlay_on { "level-pill on" } else { "level-pill" },
-                    r#type: "button",
-                    onclick: move |_| bridge::send_body(ClientBody::SetPilotOverlay {
-                        enabled: true,
-                    }),
-                    "Pill On"
+            details { class: "changelog",
+                summary { "Advanced · Pilot and Preview" }
+                div { class: "pill-row",
+                    button {
+                        class: if overlay_on { "level-pill on" } else { "level-pill" },
+                        r#type: "button",
+                        onclick: move |_| bridge::send_body(ClientBody::SetPilotOverlay {
+                            enabled: true,
+                        }),
+                        "Pill On"
+                    }
+                    button {
+                        class: if !overlay_on { "level-pill on" } else { "level-pill" },
+                        r#type: "button",
+                        onclick: move |_| bridge::send_body(ClientBody::SetPilotOverlay {
+                            enabled: false,
+                        }),
+                        "Pill Off"
+                    }
                 }
-                button {
-                    class: if !overlay_on { "level-pill on" } else { "level-pill" },
-                    r#type: "button",
-                    onclick: move |_| bridge::send_body(ClientBody::SetPilotOverlay {
-                        enabled: false,
-                    }),
-                    "Pill Off"
+                p { class: "menu-note",
+                    "Floating pill shows the live pilot step over other apps. \
+                     Android may ask for the draw-over permission; the pill hides \
+                     itself during screenshots and burst captures. The assistant \
+                     mic works without it."
                 }
+                PilotSessionPanel { app }
+                PilotLivePanel { app }
             }
-            p { class: "menu-note",
-                "Floating pill shows the live pilot step over other apps. \
-                 Android may ask for the draw-over permission; the pill hides \
-                 itself during screenshots and burst captures."
-            }
-            PilotLivePanel { app }
-            PilotSessionPanel { app }
         }
     }
 }
@@ -638,13 +642,24 @@ fn PilotLivePanel(app: Signal<AppModel>) -> Element {
 /// section never depends on Shizuku, a provider, the network or Pilot readiness.
 /// Typing works with the microphone denied or speech missing.
 #[component]
-fn AssistantPanel(app: Signal<AppModel>) -> Element {
+fn AssistantPanel(mut app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Element {
     use_effect(|| bridge::send_body(ClientBody::AssistantRefresh));
     let view = app.read().assistant.clone();
     let floating = view.floating_mic;
     let overlay_ok = view.overlay == mesa_proto::ASSISTANT_ALLOWED;
     let mic_ok = view.mic == mesa_proto::ASSISTANT_ALLOWED;
-    let overlay = if overlay_ok {
+    let local_pick = app
+        .read()
+        .model_options()
+        .into_iter()
+        .find(|group| group.provider_id == LOCAL_GGUF_PROVIDER_ID)
+        .and_then(|group| group.models.into_iter().next())
+        .map(|model| (LOCAL_GGUF_PROVIDER_ID.to_owned(), model));
+    let on_device = local_pick.as_ref().is_some_and(|pick| {
+        let selection = &app.read().selection;
+        selection.provider_id == pick.0 && selection.model_id == pick.1
+    });
+    let overlay_note = if overlay_ok {
         "Display over other apps: allowed"
     } else {
         "Display over other apps: not allowed yet"
@@ -689,7 +704,7 @@ fn AssistantPanel(app: Signal<AppModel>) -> Element {
                     },
                 }
             }
-            p { class: "menu-note", "{overlay}" }
+            p { class: "menu-note", "{overlay_note}" }
             p { class: "menu-note", "{mic}" }
             p { class: "menu-note", "{speech}" }
             p { class: "menu-note", "{role}" }
@@ -743,6 +758,42 @@ fn AssistantPanel(app: Signal<AppModel>) -> Element {
                 class: "menu-note",
                 "Opening an app gives Mesa no screen access and no permission to tap. \
                  Nothing is shared and no AI provider is used for this."
+            }
+            details { class: "changelog",
+                summary { "Advanced · Shizuku and phone tools" }
+                ShizukuPanel { app }
+            }
+            div { class: "menu-group-title", "Model" }
+            div { class: "row",
+                button {
+                    class: "btn ghost",
+                    r#type: "button",
+                    onclick: move |_| overlay.set(Overlay::ModelPicker),
+                    "Choose model"
+                }
+            }
+            p { class: "menu-note",
+                "One model for chat and the Assistant. On-device models stay on this phone."
+            }
+            if let Some((provider_id, model_id)) = local_pick.clone() {
+                Group {
+                    SwitchRow {
+                        label: "On-device only".to_owned(),
+                        sub: "Use the model on this phone and never send a request to a cloud provider."
+                            .to_owned(),
+                        on: on_device,
+                        on_toggle: move |_| {
+                            if !on_device {
+                                app.write().select_model(&provider_id, &model_id);
+                            }
+                        },
+                    }
+                }
+            }
+            p {
+                class: "menu-note",
+                "Works with one Assistant on the phone: opening apps, reading the screen \
+                 and tapping need Shizuku. Chat, voice and models work without it."
             }
         }
     }
