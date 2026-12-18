@@ -146,6 +146,23 @@ fn git_auth_env_value(token: &str) -> Option<String> {
     Some(format!("AUTHORIZATION: basic {}", basic_header(token)))
 }
 
+/// Whether this op talks to a remote and therefore needs the PAT.
+///
+/// Local-only ops (status, log, commit, init, tag listing) never get the
+/// token: a hook or a malicious config in the checkout would otherwise be
+/// able to read it out of the environment.
+fn needs_network_auth(op: &GitOp) -> bool {
+    matches!(
+        op,
+        GitOp::Fetch
+            | GitOp::Pull
+            | GitOp::Push
+            | GitOp::Clone { .. }
+            | GitOp::CommitPush { .. }
+            | GitOp::Tag { .. }
+    )
+}
+
 /// Keep git output bounded before it reaches a frame.
 fn shorten(text: &str) -> String {
     let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -187,6 +204,9 @@ pub fn run_git(
         Some(root) => format!("/workspace/{root}"),
         None => "/workspace".to_owned(),
     };
+    // The PAT only ever reaches a child that must talk to the network.
+    let network = needs_network_auth(&op);
+    let auth_pat = pat.filter(|_| network);
     let options = LaunchOptions {
         no_seccomp: false,
         cols: 80,
@@ -194,17 +214,25 @@ pub fn run_git(
         workspace: Some(workspace.to_path_buf()),
         guest_cwd: Some(guest_cwd),
         exec: None,
-        extra_env: github_env(pat),
+        extra_env: github_env(auth_pat),
     };
     let plan = build_exec_plan(launcher, &options).map_err(|err| err.to_string())?;
     let script = script_for(&op);
-    let mut command = plan.into_std_command(&["-c", &script]);
+    // A clone runs the remote's config and hooks for the first time, so its
+    // hooks path is pinned to /dev/null.
+    let hooks = matches!(op, GitOp::Clone { .. }).then_some("core.hooksPath=/dev/null");
+    let mut args: Vec<&str> = Vec::new();
+    if let Some(hooks) = hooks {
+        args.extend(["-c", hooks]);
+    }
+    args.extend(["-c", &script]);
+    let mut command = plan.into_std_command(&args);
     command.env("GIT_TERMINAL_PROMPT", "0");
     command.env("GIT_AUTHOR_NAME", "Mesa");
     command.env("GIT_AUTHOR_EMAIL", "mesa@localhost");
     command.env("GIT_COMMITTER_NAME", "Mesa");
     command.env("GIT_COMMITTER_EMAIL", "mesa@localhost");
-    if let Some(value) = pat.and_then(git_auth_env_value) {
+    if let Some(value) = auth_pat.and_then(git_auth_env_value) {
         command.env("GIT_CONFIG_COUNT", "1");
         command.env("GIT_CONFIG_KEY_0", "http.https://github.com/.extraHeader");
         command.env("GIT_CONFIG_VALUE_0", value);
@@ -251,8 +279,8 @@ mod tests {
     use mesa_proto::GitOp;
 
     use super::{
-        basic_header, git_argv, git_auth_env_value, redact_secrets, repo_name_from_url, script_for,
-        valid_tag_name, ENSURE_GIT,
+        basic_header, git_argv, git_auth_env_value, needs_network_auth, redact_secrets,
+        repo_name_from_url, script_for, valid_tag_name, ENSURE_GIT,
     };
     use crate::util::shell::shell_quote;
 
@@ -286,6 +314,42 @@ mod tests {
             "git tag -a -m 'Release' 'v1.2.3' && git push origin 'refs/tags/v1.2.3'"
         );
         assert!(script_for(&GitOp::Status).ends_with("@@MESA_EXIT %d\\n' \"$code\"\n"));
+    }
+
+    #[test]
+    fn only_network_ops_receive_the_pat() {
+        // Local-only ops must never see the token in their environment.
+        for op in [
+            GitOp::Status,
+            GitOp::Log,
+            GitOp::Commit {
+                message: "m".into(),
+            },
+            GitOp::CommitAll {
+                message: "m".into(),
+            },
+            GitOp::Init,
+            GitOp::Tags,
+        ] {
+            assert!(!needs_network_auth(&op), "{:?}", op.name());
+        }
+        for op in [
+            GitOp::Fetch,
+            GitOp::Pull,
+            GitOp::Push,
+            GitOp::Clone {
+                url: "https://x/y".into(),
+            },
+            GitOp::CommitPush {
+                message: "m".into(),
+            },
+            GitOp::Tag {
+                name: "v1".into(),
+                message: "m".into(),
+            },
+        ] {
+            assert!(needs_network_auth(&op), "{:?}", op.name());
+        }
     }
 
     #[test]

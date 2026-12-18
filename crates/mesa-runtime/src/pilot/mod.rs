@@ -182,6 +182,11 @@ pub struct PilotService {
     /// callers (`agy`, `claude`, `dsh`) can extract `capture_burst` MP4 frames
     /// with guest `ffmpeg` at up to 24 FPS instead of falling back to screencap.
     guest_launcher: Mutex<Option<crate::shell::ShellLauncher>>,
+    /// Per-boot secret the loopback bridge requires as its first line.
+    ///
+    /// Minted from `/dev/urandom` by [`bridge::start_pilot_bridge`], embedded
+    /// in the `0700` guest script, compared in constant time, never logged.
+    bridge_token: Mutex<String>,
 }
 
 /// [`PilotService::capture_guard`] handle: dropping it shows the
@@ -292,7 +297,24 @@ impl PilotService {
             rotation_snapshot: Mutex::new(None),
             rotation_saved: Mutex::new(false),
             guest_launcher: Mutex::new(None),
+            bridge_token: Mutex::new(String::new()),
         }
+    }
+
+    /// Store the per-boot bridge token (called once by the bridge listener).
+    pub fn set_bridge_token(&self, token: String) {
+        *self
+            .bridge_token
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = token;
+    }
+
+    /// The per-boot bridge token; empty until the bridge is started.
+    pub fn bridge_token(&self) -> String {
+        self.bridge_token
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     /// Mirror the daemon's live PRoot launcher for guest `ffmpeg` extraction.

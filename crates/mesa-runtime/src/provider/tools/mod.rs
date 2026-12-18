@@ -40,7 +40,7 @@ pub(crate) use command::run_guest;
 use command::*;
 pub use confine::confine_path;
 use fs_tools::*;
-pub use schema::tool_schemas;
+pub use schema::{is_mutating_pilot_tool, tool_schemas};
 
 /// Cap on a file read back for an in-host edit or one write payload (1 MiB).
 const MAX_FILE_BYTES: usize = 1024 * 1024;

@@ -168,7 +168,12 @@ pub(super) fn offered_tools(set: &ToolSet) -> Vec<(String, String, Value)> {
         .collect();
     // Deterministic prefix for prompt caching: builtins first (contract
     // order above), then MCP tools sorted by name on every request.
+    // A read-only turn never even sees a mutating Pilot tool, so the model
+    // cannot be talked into calling one.
     let mut mcp = set.mcp.clone();
+    if set.read_only {
+        mcp.retain(|tool| !is_mutating_pilot_tool(tool));
+    }
     mcp.sort_by(|left, right| left.name.cmp(&right.name));
     for tool in &mcp {
         out.push((
@@ -287,4 +292,11 @@ fn gemini_type_value(value: &Value) -> Value {
         }
         other => other.clone(),
     }
+}
+
+/// Whether `tool` is a state-changing Pilot tool (by server id or, as a
+/// fallback, by name when a server re-exports Pilot's tool names).
+pub fn is_mutating_pilot_tool(tool: &McpToolDef) -> bool {
+    let pilot_server = tool.server_id.contains("mesa-pilot");
+    pilot_server && !crate::pilot::mcp::is_read_only_tool(&tool.name)
 }

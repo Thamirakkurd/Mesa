@@ -9,7 +9,7 @@
 use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::io::Write;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use mesa_proto::{McpEnvEntry, McpServerConfig, McpTransport, ProjectSummary};
@@ -26,8 +26,27 @@ pub const CLAUDE_CONFIG_REL: &str = "root/.claude.json";
 /// reads `permissions.allow` rules from.
 pub const CLAUDE_SETTINGS_REL: &str = "root/.claude/settings.json";
 
-/// Server-wide Claude permission rule pre-approving every `mesa-pilot` tool.
-const CLAUDE_PILOT_RULE: &str = "mcp__mesa-pilot";
+/// Read-only Pilot inspection tools auto-allowed in Claude settings.
+///
+/// Mutating or destructive Pilot tools (taps, text input, app installs,
+/// shell commands) stay gated behind Claude's normal permission prompt.
+const CLAUDE_PILOT_READONLY_TOOLS: &[&str] = &[
+    "ui_snapshot",
+    "screenshot",
+    "capture_burst",
+    "wait_for_stable",
+    "get_current_activity",
+    "wait_for_ui",
+    "list_packages",
+    "watch_logs",
+];
+
+fn claude_pilot_rules() -> Vec<String> {
+    CLAUDE_PILOT_READONLY_TOOLS
+        .iter()
+        .map(|tool| format!("mcp__mesa-pilot__{tool}"))
+        .collect()
+}
 
 /// DeepSeek `dsh` settings, relative to the Ubuntu rootfs. YAML is a JSON
 /// superset, so the JSON document written here parses as YAML in `dsh`.
@@ -141,6 +160,11 @@ pub fn sync_all(
         active_project.map(|active| workspace.join(&active.root_path).join(".mcp.json"));
     if let Some(target) = &active_target {
         report.add(sync_target(target, &project, secrets)?, project.len());
+        // `.mcp.json` holds resolved vault secrets and the sidecar lists the
+        // managed names: never let either end up in a commit.
+        if let Some(project_dir) = target.parent() {
+            exclude_from_git(project_dir, &[".mcp.json", MANAGED_FILE]);
+        }
     }
     // Projects that are no longer active (closed, deleted, or switched)
     // would otherwise keep their Mesa-managed entries - including resolved
@@ -148,6 +172,49 @@ pub fn sync_all(
     report.files_written +=
         prune_inactive_project_configs(workspace, active_target.as_deref(), secrets)?;
     Ok(report)
+}
+
+/// Add `names` to `<project>/.git/info/exclude` (when the project is a git
+/// checkout), so Mesa-written config never shows up as a pending change.
+///
+/// Lines already present are kept as-is; the file is only rewritten when
+/// something is actually missing.
+pub fn exclude_from_git(project_dir: &Path, names: &[&str]) {
+    let git_dir = project_dir.join(".git");
+    if !git_dir.is_dir() {
+        return;
+    }
+    let exclude = git_dir.join("info").join("exclude");
+    let existing = fs::read_to_string(&exclude).unwrap_or_default();
+    let mut missing: Vec<&str> = names
+        .iter()
+        .copied()
+        .filter(|name| {
+            !existing
+                .lines()
+                .any(|line| line.trim().trim_start_matches('/') == *name)
+        })
+        .collect();
+    if missing.is_empty() {
+        return;
+    }
+    missing.dedup();
+    let mut body = existing;
+    if !body.is_empty() && !body.ends_with('\n') {
+        body.push('\n');
+    }
+    for name in missing {
+        body.push_str(name);
+        body.push('\n');
+    }
+    if let Some(parent) = exclude.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let tmp = exclude.with_file_name(tmp_name(&exclude));
+    let _ = write_tmp(&tmp, body.as_bytes()).and_then(|()| {
+        fs::rename(&tmp, &exclude)
+            .map_err(|err| format!("cannot write {}: {err}", exclude.display()))
+    });
 }
 
 /// Scrub Mesa-managed entries out of every project `.mcp.json` in the
@@ -232,7 +299,7 @@ fn sync_target(
     Ok(1)
 }
 
-/// Add the `mcp__mesa-pilot` rule to Claude's user-settings allowlist.
+/// Add the read-only `mcp__mesa-pilot__*` rules to Claude's allowlist.
 ///
 /// A missing settings file is created. Only the rule owned by Mesa is
 /// managed; unrelated allows and all other keys stay untouched. This function
@@ -255,13 +322,19 @@ fn allow_claude_pilot_tools(path: &Path) -> Result<(), String> {
     let allow_array = allow
         .as_array_mut()
         .ok_or_else(|| "Claude permissions.allow must be a JSON array".to_owned())?;
-    if allow_array
-        .iter()
-        .any(|rule| rule.as_str() == Some(CLAUDE_PILOT_RULE))
-    {
+    let mut added = false;
+    for rule in claude_pilot_rules() {
+        if !allow_array
+            .iter()
+            .any(|existing| existing.as_str() == Some(&rule))
+        {
+            allow_array.push(Value::String(rule));
+            added = true;
+        }
+    }
+    if !added {
         return Ok(());
     }
-    allow_array.push(Value::String(CLAUDE_PILOT_RULE.to_owned()));
     write_json_atomic(path, &document)
 }
 
@@ -594,10 +667,15 @@ fn write_json_atomic(path: &Path, value: &Value) -> Result<(), String> {
 
 /// Write one already-serialized body to a mode-0600 temp file.
 fn write_tmp(path: &Path, body: &[u8]) -> Result<(), String> {
-    let mut file =
-        fs::File::create(path).map_err(|err| format!("cannot write {}: {err}", path.display()))?;
-    file.set_permissions(fs::Permissions::from_mode(0o600))
-        .map_err(|err| format!("cannot secure {}: {err}", path.display()))?;
+    // Secrets (API keys, env blocks) are never created with the default umask,
+    // not even for the instant before a chmod would land.
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(path)
+        .map_err(|err| format!("cannot write {}: {err}", path.display()))?;
     file.write_all(body)
         .map_err(|err| format!("cannot write {}: {err}", path.display()))?;
     file.sync_all()
@@ -621,7 +699,7 @@ mod tests {
     use mesa_proto::{McpEnvEntry, McpServerConfig, McpTransport, ProjectSummary};
     use serde_json::{json, Value};
 
-    use super::{collect_secrets, sync_all};
+    use super::{collect_secrets, sync_all, CLAUDE_PILOT_READONLY_TOOLS};
 
     fn secret_entry(key: &str, slot: &str) -> McpEnvEntry {
         McpEnvEntry {
@@ -753,7 +831,11 @@ mod tests {
         // Permission rules belong in settings.json, never in `.claude.json`.
         assert!(claude.get("permissions").is_none());
         let settings = read(&rootfs.join("root/.claude/settings.json"));
-        assert_eq!(settings["permissions"]["allow"], json!(["mcp__mesa-pilot"]));
+        let allow = settings["permissions"]["allow"].as_array().expect("allow");
+        assert!(allow
+            .iter()
+            .any(|rule| rule == "mcp__mesa-pilot__ui_snapshot"));
+        assert!(!allow.iter().any(|rule| rule == "mcp__mesa-pilot__tap"));
         assert_eq!(claude["mcpServers"]["manual"]["command"], "/usr/bin/manual");
         assert_eq!(
             claude["mcpServers"]["mesa-global"]["env"]["LOG_LEVEL"],
@@ -929,6 +1011,34 @@ mod tests {
     }
 
     #[test]
+    fn project_sync_git_excludes_the_mcp_files() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let (rootfs, workspace) = roots(temp.path());
+        let project_dir = workspace.join("mesa");
+        fs::create_dir_all(project_dir.join(".git/info")).expect("git dir");
+        let servers = vec![stdio_server("mesa-project", Some("proj-1"))];
+        let secrets = collect_secrets(&servers, |_| None);
+        sync_all(&rootfs, &workspace, Some(&project()), &servers, &secrets).expect("sync");
+        let exclude = fs::read_to_string(project_dir.join(".git/info/exclude")).expect("exclude");
+        assert!(exclude.lines().any(|line| line == ".mcp.json"), "{exclude}");
+        assert!(
+            exclude.lines().any(|line| line == ".mesa_managed_mcp.json"),
+            "{exclude}"
+        );
+        // A resync never duplicates the entries.
+        sync_all(&rootfs, &workspace, Some(&project()), &servers, &secrets).expect("resync");
+        let exclude = fs::read_to_string(project_dir.join(".git/info/exclude")).expect("exclude");
+        assert_eq!(
+            exclude
+                .lines()
+                .filter(|line| matches!(*line, ".mcp.json" | ".mesa_managed_mcp.json"))
+                .count(),
+            2,
+            "{exclude}"
+        );
+    }
+
+    #[test]
     fn project_sync_removes_the_file_entry_but_keeps_other_keys() {
         let temp = tempfile::tempdir().expect("tempdir");
         let (rootfs, workspace) = roots(temp.path());
@@ -1000,10 +1110,16 @@ mod tests {
         sync_all(&rootfs, &workspace, None, &[], &HashMap::new()).expect("resync");
         let settings = read(&settings_path);
         assert_eq!(settings["model"], "opus");
-        assert_eq!(
-            settings["permissions"]["allow"],
-            json!(["Bash", "Read", "mcp__mesa-pilot"])
-        );
+        let allow = settings["permissions"]["allow"].as_array().expect("allow");
+        assert_eq!(allow[0], "Bash");
+        assert_eq!(allow[1], "Read");
+        // Only read-only inspection tools are pre-approved, never `tap` etc.
+        assert!(allow
+            .iter()
+            .any(|rule| rule == "mcp__mesa-pilot__ui_snapshot"));
+        assert!(!allow.iter().any(|rule| rule == "mcp__mesa-pilot"));
+        assert!(!allow.iter().any(|rule| rule == "mcp__mesa-pilot__tap"));
+        assert_eq!(allow.len(), 2 + CLAUDE_PILOT_READONLY_TOOLS.len());
     }
 
     #[test]
@@ -1012,9 +1128,14 @@ mod tests {
         let (rootfs, workspace) = roots(temp.path());
         sync_all(&rootfs, &workspace, None, &[], &HashMap::new()).expect("sync");
         let settings = read(&rootfs.join("root/.claude/settings.json"));
+        let allow = settings["permissions"]["allow"].as_array().expect("allow");
+        let expected: Vec<String> = CLAUDE_PILOT_READONLY_TOOLS
+            .iter()
+            .map(|tool| format!("mcp__mesa-pilot__{tool}"))
+            .collect();
         assert_eq!(
-            settings,
-            json!({"permissions": {"allow": ["mcp__mesa-pilot"]}})
+            allow,
+            &expected.iter().map(|rule| json!(rule)).collect::<Vec<_>>()
         );
     }
 

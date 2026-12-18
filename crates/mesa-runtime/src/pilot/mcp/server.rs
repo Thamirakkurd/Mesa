@@ -388,7 +388,7 @@ impl PilotServer {
             .service
             .run_stdin(
                 call,
-                apps::install_apk_stdin_command(),
+                &apps::install_apk_stdin_command(),
                 bytes,
                 rish::INSTALL_TIMEOUT,
             )
@@ -428,7 +428,7 @@ impl PilotServer {
                         .service
                         .run_stdin(
                             call,
-                            apps::install_apk_stdin_command(),
+                            &apps::install_apk_stdin_command(),
                             retry,
                             rish::INSTALL_TIMEOUT,
                         )

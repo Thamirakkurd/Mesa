@@ -504,6 +504,26 @@ pub(super) fn nav_tool_specs() -> Vec<ToolSpec> {
     ]
 }
 
+/// Pilot tools that only observe the device.
+///
+/// Anything that taps, types, launches, installs or runs a command changes
+/// device state and must stay gated, so read-only turns never see it.
+pub const READ_ONLY_TOOL_NAMES: &[&str] = &[
+    "ui_snapshot",
+    "screenshot",
+    "capture_burst",
+    "wait_for_stable",
+    "get_current_activity",
+    "wait_for_ui",
+    "list_packages",
+    "watch_logs",
+];
+
+/// Whether a Pilot tool only inspects the device.
+pub fn is_read_only_tool(name: &str) -> bool {
+    READ_ONLY_TOOL_NAMES.contains(&name)
+}
+
 /// Every first-party tool contract, in registration order.
 pub fn builtin_tool_specs() -> Vec<ToolSpec> {
     let mut specs = app_tool_specs();

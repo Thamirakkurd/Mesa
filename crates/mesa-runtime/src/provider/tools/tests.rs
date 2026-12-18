@@ -82,22 +82,66 @@ fn read_only_schema_omits_mutating_tools_in_every_dialect() {
 }
 
 #[test]
-fn schema_shapes_match_each_dialect_and_include_mcp_tools() {
+fn read_only_turns_hide_mutating_pilot_mcp_tools() {
     let mut set = ToolSet::read_only();
+    set.mcp.push(pilot_def());
+    set.mcp.push(crate::provider::tools::McpToolDef {
+        server_id: "builtin-mesa-pilot".to_owned(),
+        name: "ui_snapshot".to_owned(),
+        description: "Snapshot.".to_owned(),
+        input_schema: json!({ "type": "object", "properties": {} }),
+    });
+    set.mcp.push(crate::provider::tools::McpToolDef {
+        server_id: "other-server".to_owned(),
+        name: "tap".to_owned(),
+        description: "Not Pilot.".to_owned(),
+        input_schema: json!({ "type": "object", "properties": {} }),
+    });
+    for dialect in [Dialect::Anthropic, Dialect::OpenAi, Dialect::Gemini] {
+        let names = names(&tool_schemas(&set, dialect), dialect);
+        assert!(
+            names.iter().any(|name| name == "ui_snapshot"),
+            "{dialect:?}"
+        );
+        // Pilot's mutating tools are gone; another server's same-named tool
+        // is not touched.
+        assert_eq!(
+            names.iter().filter(|name| name.as_str() == "tap").count(),
+            1,
+            "{dialect:?}"
+        );
+    }
+    let writable = {
+        let mut set = ToolSet::writable();
+        set.mcp.push(pilot_def());
+        names(&tool_schemas(&set, Dialect::Anthropic), Dialect::Anthropic)
+    };
+    assert_eq!(
+        writable
+            .iter()
+            .filter(|name| name.as_str() == "tap")
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn schema_shapes_match_each_dialect_and_include_mcp_tools() {
+    let mut set = ToolSet::writable();
     set.mcp.push(pilot_def());
     let anthropic = tool_schemas(&set, Dialect::Anthropic);
     assert_eq!(anthropic[0]["input_schema"]["type"], "object");
-    assert_eq!(anthropic[5]["name"], "tap");
+    assert_eq!(anthropic[8]["name"], "tap");
     let openai = tool_schemas(&set, Dialect::OpenAi);
     assert_eq!(openai[0]["type"], "function");
     assert_eq!(openai[0]["function"]["parameters"]["type"], "object");
-    assert_eq!(openai[5]["function"]["name"], "tap");
+    assert_eq!(openai[8]["function"]["name"], "tap");
     let gemini = tool_schemas(&set, Dialect::Gemini);
     assert_eq!(
         gemini[0]["function_declarations"][0]["parameters"]["type"],
         "OBJECT"
     );
-    assert_eq!(gemini[0]["function_declarations"][5]["name"], "tap");
+    assert_eq!(gemini[0]["function_declarations"][8]["name"], "tap");
     // Gemini rejects `additionalProperties` anywhere in parameters.
     assert_no_additional_properties(&gemini);
 }

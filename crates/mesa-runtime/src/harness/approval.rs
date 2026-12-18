@@ -76,8 +76,14 @@ pub fn session_rule(prompt: &PermissionPrompt) -> Option<SessionRule> {
         "AskUserQuestion" | "ExitPlanMode" => None,
         "Bash" => {
             let command = command_of(prompt)?;
-            let prefix = simple_words(&command)?.into_iter().next()?;
-            safe_bash_prefix(&prefix).then(|| SessionRule::BashPrefix(prefix.clone()))
+            let words = simple_words(&command)?;
+            let prefix = words.first()?;
+            // `git -c key=val ...` and `find ... -exec ...` re-dispatch to
+            // arbitrary commands, so a prefix rule must never cover them.
+            if reexecutes_via_flags(prefix, &words[1..]) {
+                return None;
+            }
+            safe_bash_prefix(prefix).then(|| SessionRule::BashPrefix(prefix.clone()))
         }
         _ => Some(SessionRule::Tool(tool)),
     }
@@ -99,9 +105,13 @@ fn bash_command_allowed(prompt: &PermissionPrompt, prefix: &str) -> bool {
     let Some(command) = command_of(prompt) else {
         return false;
     };
-    simple_words(&command)
-        .and_then(|words| words.into_iter().next())
-        .is_some_and(|first| first == prefix)
+    let Some(words) = simple_words(&command) else {
+        return false;
+    };
+    let Some((first, args)) = words.split_first() else {
+        return false;
+    };
+    first == prefix && !reexecutes_via_flags(first, args)
 }
 
 /// Tokenise `command` into words following POSIX quoting exactly, or `None`
@@ -190,6 +200,28 @@ fn simple_words(command: &str) -> Option<Vec<String>> {
     (!words.is_empty()).then_some(words)
 }
 
+/// Whether `prefix` plus `args` hides a second command behind a flag.
+///
+/// `git -c core.pager=sh` (and `git --config-env`) inject configuration that
+/// can run arbitrary programs, and `find -exec/-execdir/-ok` literally runs a
+/// command per match.
+fn reexecutes_via_flags(prefix: &str, args: &[String]) -> bool {
+    match prefix {
+        "git" => args.iter().any(|arg| {
+            arg == "-c"
+                || arg == "--config-env"
+                || arg.starts_with("--config-env=")
+                || arg.starts_with("-c")
+        }),
+        "find" => args.iter().any(|arg| {
+            matches!(arg.as_str(), "-exec" | "-execdir" | "-ok" | "-okdir")
+                || arg.starts_with("-exec")
+                || arg.starts_with("-ok")
+        }),
+        _ => false,
+    }
+}
+
 /// A token safe to auto-approve as a command name: `[A-Za-z0-9_+.-]+`, no
 /// `/` (path invocation encodes intent we didn't review), no leading
 /// `VAR=` env assignment, none of the shell/sudo wrappers that re-dispatch
@@ -206,7 +238,32 @@ fn safe_bash_prefix(token: &str) -> bool {
     }
     !matches!(
         token,
-        "sudo" | "env" | "xargs" | "time" | "nice" | "ionice" | "nohup" | "timeout" | "watch"
+        // Re-dispatch or wrap another command.
+        "sudo"
+            | "env"
+            | "xargs"
+            | "time"
+            | "nice"
+            | "ionice"
+            | "nohup"
+            | "timeout"
+            | "watch"
+            // Shells, interpreters and eval-like builtins: an arbitrary
+            // second command (or script) is always one argument away.
+            | "sh"
+            | "bash"
+            | "dash"
+            | "zsh"
+            | "fish"
+            | "eval"
+            | "exec"
+            | "command"
+            | "python"
+            | "python3"
+            | "node"
+            | "perl"
+            | "ruby"
+            | "awk"
     )
 }
 
@@ -239,6 +296,59 @@ mod tests {
         assert!(!allow.allows(&prompt("Bash", "rm -rf build")));
         assert!(!allow.allows(&prompt("Bash", "curl https://example.test")));
         assert!(!allow.allows(&prompt("Edit", "src/main.rs")));
+    }
+
+    #[test]
+    fn interpreters_never_become_a_session_prefix() {
+        for command in [
+            "sh -c 'rm -rf build'",
+            "bash script.sh",
+            "dash -c id",
+            "zsh -c id",
+            "fish -c id",
+            "eval rm -rf build",
+            "exec rm -rf build",
+            "command rm -rf build",
+            "python -c 'import os'",
+            "python3 -c 'import os'",
+            "node -e 'process.exit()'",
+            "perl -e 'unlink'",
+            "ruby -e 'system(\"id\")'",
+            "awk 'BEGIN { system(\"id\") }'",
+        ] {
+            assert!(
+                session_rule(&prompt("Bash", command)).is_none(),
+                "{command} must not offer a session rule"
+            );
+        }
+        // Plain git still does.
+        assert_eq!(
+            session_rule(&prompt("Bash", "git status")),
+            Some(SessionRule::BashPrefix("git".to_owned()))
+        );
+    }
+
+    #[test]
+    fn git_config_and_find_exec_never_ride_a_prefix() {
+        let mut allow = SessionAllowlist::default();
+        allow.remember(SessionRule::BashPrefix("git".to_owned()));
+        allow.remember(SessionRule::BashPrefix("find".to_owned()));
+        for command in [
+            "git -c core.pager=sh log",
+            "git -ccore.pager=sh log",
+            "git --config-env=core.pager=EVIL log",
+            "find . -exec rm -rf {} +",
+            "find . -execdir rm -rf {} ;",
+            "find . -ok rm -rf {} ;",
+        ] {
+            assert!(
+                !allow.allows(&prompt("Bash", command)),
+                "{command} must not be auto-approved"
+            );
+        }
+        // Benign uses still pass.
+        assert!(allow.allows(&prompt("Bash", "git log --oneline")));
+        assert!(allow.allows(&prompt("Bash", "find . -name '*.rs'")));
     }
 
     #[test]

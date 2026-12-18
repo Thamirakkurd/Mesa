@@ -42,6 +42,11 @@ class PreviewActivity : ComponentActivity() {
     private lateinit var forwardButton: Button
     private lateinit var titleView: TextView
     private lateinit var backCallback: OnBackPressedCallback
+    /** The one host:port Rust opened for this preview. */
+    private var previewHost: String = ""
+    private var previewPort: Int = -1
+    /** Optional Dioxus live-reload port, only when explicitly passed. */
+    private var livePort: Int = -1
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -61,6 +66,19 @@ class PreviewActivity : ComponentActivity() {
             return
         }
         val desktop = intent.getBooleanExtra(EXTRA_DESKTOP, false)
+        // Pin the preview to exactly the loopback host:port Rust opened.
+        val parsed = android.net.Uri.parse(url)
+        previewHost = parsed.host ?: ""
+        previewPort = if (parsed.port == -1) 80 else parsed.port
+        livePort = intent.getIntExtra(EXTRA_LIVE_PORT, -1)
+        if (parsed.scheme != "http" || previewHost.isEmpty() || previewPort <= 0 ||
+            (previewHost != "localhost" && previewHost != "127.0.0.1")
+        ) {
+            Log.w(TAG, "preview url is not a loopback http url")
+            finish()
+            return
+        }
+        if (livePort == previewPort) livePort = -1
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -238,8 +256,20 @@ class PreviewActivity : ComponentActivity() {
         super.onDestroy()
     }
 
-    private fun isLoopback(url: android.net.Uri): Boolean =
-        url.scheme == "http" && (url.host == "localhost" || url.host == "127.0.0.1")
+    /**
+     * Pinned loopback check: only the exact (host, port) Rust opened is
+     * reachable, so a preview page can never address another local service
+     * (mesa-pilot, llama-server, the draft server, …) on a different port.
+     * The single Dioxus live port is allowed only when Rust passed it in
+     * [EXTRA_LIVE_PORT] (hot reload), never implicitly.
+     */
+    private fun isLoopback(url: android.net.Uri): Boolean {
+        if (url.scheme != "http") return false
+        val host = url.host ?: return false
+        if (host != previewHost && host != "localhost" && host != "127.0.0.1") return false
+        val port = if (url.port == -1) 80 else url.port
+        return port == previewPort || port == livePort
+    }
 
     private fun barButton(label: String, onClick: () -> Unit): Button {
         return Button(this).apply {
@@ -273,6 +303,9 @@ class PreviewActivity : ComponentActivity() {
     companion object {
         const val EXTRA_URL = "url"
         const val EXTRA_DESKTOP = "desktop"
+
+        /** Optional Dioxus live-reload port; only honoured when passed. */
+        const val EXTRA_LIVE_PORT = "live_port"
 
         private const val TAG = "MesaPreview"
         private const val MAX_CONSOLE_CHARS = 500

@@ -117,7 +117,7 @@ mod tests {
         let prog = st.progress_by_project.get("p1").expect("progress");
         assert_eq!(prog.pct, 60);
         assert_eq!(prog.logs.len(), 1);
-        assert!(st.progress_by_project.get("p2").is_none());
+        assert!(!st.progress_by_project.contains_key("p2"));
         st.apply_revisions(
             "p1".to_owned(),
             vec![UiDraftRevision {

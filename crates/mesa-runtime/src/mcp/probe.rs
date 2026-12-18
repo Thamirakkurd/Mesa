@@ -11,9 +11,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use mesa_proto::{McpServerConfig, McpTestResult, McpTransport};
-use reqwest::Client;
+use reqwest::redirect::Policy;
+use reqwest::{Client, Url};
 use serde_json::Value;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt as _, AsyncWriteExt, BufReader};
 use tokio::process::{ChildStdin, ChildStdout};
 use tokio::time::timeout;
 
@@ -191,7 +192,10 @@ async fn stdio_handshake(stdin: &mut ChildStdin, stdout: ChildStdout) -> Handsha
     let mut line = String::new();
     loop {
         line.clear();
-        match reader.read_line(&mut line).await {
+        // Bound the read itself: a flood without a newline would otherwise
+        // grow `line` until the process OOMs, before any length check runs.
+        let mut bounded = (&mut reader).take(MAX_PROBE_BODY_BYTES as u64 + 1);
+        match AsyncBufReadExt::read_line(&mut bounded, &mut line).await {
             Ok(0) => break,
             Ok(_) => {}
             Err(_) => {
@@ -262,7 +266,14 @@ async fn probe_http(request: &ProbeRequest) -> McpTestResult {
     if url.is_empty() {
         return failure(server, "missing HTTP URL");
     }
-    let client = Client::builder().timeout(PROBE_TIMEOUT).no_proxy().build();
+    if let Err(detail) = check_http_target(url) {
+        return failure(server, detail);
+    }
+    let client = Client::builder()
+        .timeout(PROBE_TIMEOUT)
+        .no_proxy()
+        .redirect(strip_secrets_on_cross_origin_redirect())
+        .build();
     let client = match client {
         Ok(client) => client,
         Err(err) => return failure(server, format!("HTTP client failed: {err}")),
@@ -279,6 +290,79 @@ async fn probe_http(request: &ProbeRequest) -> McpTestResult {
         Ok(Err(detail)) => failure(server, detail),
         Err(_) => failure(server, "handshake timed out after 10s"),
     }
+}
+
+/// Loopback ports owned by Mesa itself: the pilot bridge, the draft host and
+/// the managed `llama-server`. A probed MCP URL must never point at these.
+fn mesa_own_loopback_ports() -> Vec<u16> {
+    let mut ports = vec![mesa_proto::LOCAL_LLM_PORT];
+    for var in ["MESA_PILOT_PORT", "MESA_DRAFT_PORT"] {
+        if let Some(port) = std::env::var(var)
+            .ok()
+            .and_then(|raw| raw.parse::<u16>().ok())
+        {
+            ports.push(port);
+        }
+    }
+    ports
+}
+
+/// True for a loopback URL aimed at a port Mesa itself owns.
+fn targets_mesa_own_service(url: &Url) -> bool {
+    let Some(port) = url.port_or_known_default() else {
+        return false;
+    };
+    matches!(
+        url.host_str(),
+        Some("127.0.0.1" | "localhost" | "::1" | "[::1]")
+    ) && mesa_own_loopback_ports().contains(&port)
+}
+
+/// Only `https://`, or plain loopback (which never leaves the device), may be
+/// probed; Mesa's own pilot/draft/llama ports are refused even on loopback.
+fn check_http_target(raw: &str) -> Result<(), String> {
+    let url = Url::parse(raw).map_err(|err| format!("invalid HTTP URL: {err}"))?;
+    if targets_mesa_own_service(&url) {
+        return Err("refusing to probe Mesa's own loopback service".to_owned());
+    }
+    let loopback = matches!(
+        url.host_str(),
+        Some("127.0.0.1" | "localhost" | "::1" | "[::1]")
+    );
+    match url.scheme() {
+        "https" => Ok(()),
+        "http" if loopback => Ok(()),
+        "http" => Err("plain http is only allowed for loopback MCP servers".to_owned()),
+        other => Err(format!("unsupported MCP URL scheme: {other}")),
+    }
+}
+
+/// True when `next` leaves the origin of the URL the chain started at.
+///
+/// reqwest only strips its own sensitive headers (`Authorization`, cookies)
+/// on a cross-*host* redirect; a hop to another port on the same host, or to
+/// http from https, keeps them. This is the stricter origin check.
+fn is_cross_origin_redirect(previous: &[Url], next: &Url) -> bool {
+    previous
+        .first()
+        .is_none_or(|origin| origin.origin() != next.origin())
+}
+
+/// Redirect policy that keeps credentials on their origin.
+///
+/// Same-origin redirects are followed unchanged; a cross-origin hop is
+/// refused outright after a short chain, so the secret headers configured for
+/// an MCP server are never replayed to a different host, port or scheme.
+fn strip_secrets_on_cross_origin_redirect() -> Policy {
+    Policy::custom(|attempt| {
+        if attempt.previous().len() > 5 {
+            return attempt.stop();
+        }
+        if is_cross_origin_redirect(attempt.previous(), attempt.url()) {
+            return attempt.stop();
+        }
+        attempt.follow()
+    })
 }
 
 /// Shared HTTP handshake; returns the advertised tool count.

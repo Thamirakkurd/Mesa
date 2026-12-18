@@ -26,8 +26,8 @@ mod specs;
 mod tests;
 
 use notices::*;
-pub use specs::builtin_tool_specs;
 pub(super) use specs::tool;
+pub use specs::{builtin_tool_specs, is_read_only_tool, READ_ONLY_TOOL_NAMES};
 
 /// MCP protocol revision implemented by the built-in tool set.
 pub const PROTOCOL_VERSION: &str = "2025-06-18";

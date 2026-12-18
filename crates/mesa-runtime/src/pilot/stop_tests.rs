@@ -481,7 +481,7 @@ async fn bridge_stop_blocks_old_connections_and_reconnects_until_rearmed() {
     let port = start_pilot_bridge(Arc::clone(&rig.service))
         .await
         .expect("bridge port");
-    let mut old = BridgeClient::connect(port).await;
+    let mut old = BridgeClient::connect(&rig.service, port).await;
     assert!(!is_error(&old.press("BACK").await));
     assert_eq!(rig.runner.commands(), vec![key_command("BACK")]);
 
@@ -499,7 +499,7 @@ async fn bridge_stop_blocks_old_connections_and_reconnects_until_rearmed() {
         .is_empty());
 
     // A reconnect while blocked is still ambiguous: blocked as well.
-    let mut reconnect = BridgeClient::connect(port).await;
+    let mut reconnect = BridgeClient::connect(&rig.service, port).await;
     assert_eq!(text(&reconnect.press("HOME").await), BRIDGE_BLOCKED);
 
     // An explicit user-authorized run re-arms the bridge for NEW connections
@@ -507,7 +507,7 @@ async fn bridge_stop_blocks_old_connections_and_reconnects_until_rearmed() {
     rig.service.arm_bridge();
     assert_eq!(text(&old.press("HOME").await), BRIDGE_BLOCKED);
     assert_eq!(text(&reconnect.press("HOME").await), BRIDGE_BLOCKED);
-    let mut fresh = BridgeClient::connect(port).await;
+    let mut fresh = BridgeClient::connect(&rig.service, port).await;
     assert!(!is_error(&fresh.press("HOME").await));
     assert_eq!(
         rig.runner.commands(),
@@ -527,7 +527,7 @@ async fn bridge_stop_without_bridge_use_blocks_nothing() {
     let port = start_pilot_bridge(Arc::clone(&rig.service))
         .await
         .expect("bridge port");
-    let mut client = BridgeClient::connect(port).await;
+    let mut client = BridgeClient::connect(&rig.service, port).await;
     assert!(!is_error(&client.press("BACK").await));
 }
 
@@ -601,15 +601,26 @@ struct BridgeClient {
 }
 
 impl BridgeClient {
-    /// Connects and completes one round trip, so the connection was
-    /// accepted (and its lease minted) before the caller acts further.
-    async fn connect(port: u16) -> Self {
+    /// Connects, authenticates with the service's per-boot bridge token and
+    /// completes one round trip, so the connection was accepted (and its
+    /// lease minted) before the caller acts further.
+    async fn connect(service: &PilotService, port: u16) -> Self {
         let stream = TcpStream::connect(("127.0.0.1", port))
             .await
             .expect("connect");
         let mut client = Self {
             reader: BufReader::new(stream),
         };
+        let auth = format!(
+            "{}\n",
+            json!({ "mesa_bridge_auth": service.bridge_token() })
+        );
+        client
+            .reader
+            .get_mut()
+            .write_all(auth.as_bytes())
+            .await
+            .expect("auth write");
         let init = client.rpc("initialize", json!({})).await;
         assert_eq!(init["id"], 7);
         client
@@ -909,7 +920,7 @@ async fn retired_stopped_bridge() -> (Rig, u16, BridgeClient) {
     let token_a = CancellationToken::new();
     rig.service
         .register_harness("cli-a", 1, token_a.clone(), true);
-    let mut client_a = BridgeClient::connect(port).await;
+    let mut client_a = BridgeClient::connect(&rig.service, port).await;
     assert!(!is_error(&client_a.press("BACK").await));
     assert!(rig.service.user_stop(), "the bridge had been used");
     assert!(token_a.is_cancelled(), "Stop cancels the engaged CLI run");
@@ -932,7 +943,7 @@ async fn a_launch_that_never_starts_keeps_the_bridge_blocked() {
     // exists (command construction or spawn fails).
     rig.service
         .register_harness("cli-b", 2, CancellationToken::new(), true);
-    let mut during = BridgeClient::connect(port).await;
+    let mut during = BridgeClient::connect(&rig.service, port).await;
     assert_blocked(&mut during).await;
     let listed = during.rpc("tools/list", json!({})).await;
     assert!(!listed["result"]["tools"]
@@ -942,14 +953,14 @@ async fn a_launch_that_never_starts_keeps_the_bridge_blocked() {
 
     // Finalization retires the failed run; nothing ever confirmed it.
     assert!(!rig.service.release_harness("cli-b", 2));
-    let mut after = BridgeClient::connect(port).await;
+    let mut after = BridgeClient::connect(&rig.service, port).await;
     assert_blocked(&mut after).await;
     assert_blocked(&mut during).await;
     assert_blocked(&mut client_a).await;
 
     // A late start signal for the retired run changes nothing either.
     assert!(!rig.service.confirm_harness_started("cli-b", 2));
-    let mut late = BridgeClient::connect(port).await;
+    let mut late = BridgeClient::connect(&rig.service, port).await;
     assert_blocked(&mut late).await;
     assert_eq!(
         rig.runner.commands(),
@@ -974,7 +985,7 @@ async fn stale_cancelled_superseded_and_unrequested_start_signals_never_reopen_t
     token_b.cancel();
     assert!(!service.confirm_harness_started("cli-b", 4));
     service.release_harness("cli-b", 4);
-    let mut after_cancel = BridgeClient::connect(port).await;
+    let mut after_cancel = BridgeClient::connect(&rig.service, port).await;
     assert_blocked(&mut after_cancel).await;
 
     // Wrong generation, unknown run, and a superseded generation.
@@ -984,7 +995,7 @@ async fn stale_cancelled_superseded_and_unrequested_start_signals_never_reopen_t
     service.release_harness("cli-c", 5);
     service.register_harness("cli-c", 6, CancellationToken::new(), true);
     assert!(!service.confirm_harness_started("cli-c", 5), "superseded");
-    let mut startup = BridgeClient::connect(port).await;
+    let mut startup = BridgeClient::connect(&rig.service, port).await;
     assert_blocked(&mut startup).await;
     assert_blocked(&mut after_cancel).await;
 
@@ -999,7 +1010,7 @@ async fn stale_cancelled_superseded_and_unrequested_start_signals_never_reopen_t
     assert!(!is_error(&startup.press("HOME").await));
     assert_blocked(&mut old).await;
     assert_blocked(&mut after_cancel).await;
-    let mut fresh = BridgeClient::connect(port).await;
+    let mut fresh = BridgeClient::connect(&rig.service, port).await;
     assert!(!is_error(&fresh.press("MENU").await));
     assert_eq!(
         rig.runner.commands(),
@@ -1019,7 +1030,7 @@ async fn a_start_signal_while_a_stopped_run_is_unretired_does_not_reopen() {
         .expect("bridge port");
     rig.service
         .register_harness("cli-a", 1, CancellationToken::new(), true);
-    let mut client_a = BridgeClient::connect(port).await;
+    let mut client_a = BridgeClient::connect(&rig.service, port).await;
     assert!(!is_error(&client_a.press("BACK").await));
     assert!(rig.service.user_stop());
 
@@ -1032,7 +1043,7 @@ async fn a_start_signal_while_a_stopped_run_is_unretired_does_not_reopen() {
         !rig.service.confirm_harness_started("cli-b", 2),
         "the refused signal is spent; a later one cannot reopen"
     );
-    let mut fresh = BridgeClient::connect(port).await;
+    let mut fresh = BridgeClient::connect(&rig.service, port).await;
     assert_blocked(&mut fresh).await;
     assert_eq!(rig.runner.commands(), vec![key_command("BACK")]);
 }
@@ -1047,14 +1058,14 @@ async fn stop_or_disabling_pilot_before_the_start_revokes_the_launch_permission(
     assert!(!service.user_stop(), "nothing was engaged");
     assert!(!service.confirm_harness_started("cli-b", 2));
     service.release_harness("cli-b", 2);
-    let mut after_stop = BridgeClient::connect(port).await;
+    let mut after_stop = BridgeClient::connect(&rig.service, port).await;
     assert_blocked(&mut after_stop).await;
 
     // `mesa-pilot` disabled in MCP settings during startup.
     service.register_harness("cli-c", 3, CancellationToken::new(), true);
     service.latch_bridge_if_engaged();
     assert!(!service.confirm_harness_started("cli-c", 3));
-    let mut after_disable = BridgeClient::connect(port).await;
+    let mut after_disable = BridgeClient::connect(&rig.service, port).await;
     assert_blocked(&mut after_disable).await;
     assert_eq!(rig.runner.commands(), vec![key_command("BACK")]);
 }
@@ -1080,10 +1091,10 @@ async fn overlapping_launches_never_share_a_startup_window(ends: EarlierEnds) {
 
     let token_b = CancellationToken::new();
     service.register_harness("cli-b", 2, token_b.clone(), true);
-    let mut socket = BridgeClient::connect(port).await;
+    let mut socket = BridgeClient::connect(&rig.service, port).await;
     assert_blocked(&mut socket).await;
     service.register_harness("cli-c", 3, CancellationToken::new(), true);
-    let mut overlap = BridgeClient::connect(port).await;
+    let mut overlap = BridgeClient::connect(&rig.service, port).await;
     assert_blocked(&mut overlap).await;
 
     match ends {
@@ -1097,7 +1108,7 @@ async fn overlapping_launches_never_share_a_startup_window(ends: EarlierEnds) {
         EarlierEnds::AfterLaterConfirms => {}
     }
     assert!(service.confirm_harness_started("cli-c", 3));
-    let mut fresh = BridgeClient::connect(port).await;
+    let mut fresh = BridgeClient::connect(&rig.service, port).await;
     if matches!(ends, EarlierEnds::AfterLaterConfirms) {
         // The earlier request's stale finalizer must not invalidate the
         // working connection of the one that succeeded.
@@ -1137,11 +1148,11 @@ async fn a_replaced_launch_does_not_lend_its_startup_window_to_its_replacement()
     let service = &rig.service;
 
     service.register_harness("cli-b", 2, CancellationToken::new(), true);
-    let mut startup_of_first = BridgeClient::connect(port).await;
+    let mut startup_of_first = BridgeClient::connect(&rig.service, port).await;
     assert_blocked(&mut startup_of_first).await;
     // The same chat starts again before the first launch ever confirmed.
     service.register_harness("cli-b", 3, CancellationToken::new(), true);
-    let mut startup_of_second = BridgeClient::connect(port).await;
+    let mut startup_of_second = BridgeClient::connect(&rig.service, port).await;
     assert!(!service.confirm_harness_started("cli-b", 2), "superseded");
     assert!(service.confirm_harness_started("cli-b", 3));
 
@@ -1861,7 +1872,7 @@ async fn launch_tokens_belong_to_one_attempt_and_never_open_the_bridge_by_themse
 
     // The current token wakes its run once, but opens nothing on its own: only
     // the session's confirmation does.
-    let mut startup = BridgeClient::connect(port).await;
+    let mut startup = BridgeClient::connect(&rig.service, port).await;
     assert_blocked(&mut startup).await;
     assert!(service.acknowledge_launch(&second_token));
     assert!(tokio::time::timeout(WAIT, second.acknowledged())
@@ -1932,7 +1943,7 @@ async fn a_failed_attempt_kills_its_startup_sockets_but_a_confirmed_one_keeps_th
     let service = &rig.service;
     service.register_harness("cli-b", 2, CancellationToken::new(), true);
     let first = service.begin_launch_attempt("cli-b", 2).expect("token");
-    let mut attempt_one = BridgeClient::connect(port).await;
+    let mut attempt_one = BridgeClient::connect(&rig.service, port).await;
     assert_blocked(&mut attempt_one).await;
 
     // Attempt 1 fails before it proved anything: its sockets die, and the
@@ -1942,7 +1953,7 @@ async fn a_failed_attempt_kills_its_startup_sockets_but_a_confirmed_one_keeps_th
     let second = service
         .begin_launch_attempt("cli-b", 2)
         .expect("retry token");
-    let mut attempt_two = BridgeClient::connect(port).await;
+    let mut attempt_two = BridgeClient::connect(&rig.service, port).await;
     assert_blocked(&mut attempt_one).await;
     assert_blocked(&mut attempt_two).await;
 

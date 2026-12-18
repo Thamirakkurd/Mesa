@@ -269,7 +269,8 @@ impl Shared {
             }
         }
         let port = self.pilot_port();
-        match crate::pilot::bridge::ensure_guest_bridge_if_ready(&self.data_dir, port) {
+        let token = self.pilot.bridge_token();
+        match crate::pilot::bridge::ensure_guest_bridge_if_ready(&self.data_dir, port, &token) {
             Ok(Some(_)) => {
                 log::info!("mesa-pilot guest bridge ready on 127.0.0.1:{port}");
             }

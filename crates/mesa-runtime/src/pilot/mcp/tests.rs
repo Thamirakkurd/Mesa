@@ -260,9 +260,20 @@ async fn stdin_install_and_nav_tools_run_through_the_service() {
     assert!(text.contains("versionCode=42"), "{text}");
     let stdin_calls = runner.stdin_calls();
     assert_eq!(stdin_calls.len(), 1);
+    // A per-install random staging path, created privately and cleaned up.
+    let command = &stdin_calls[0].0;
+    assert!(
+        command.starts_with("umask 077; cat > /data/local/tmp/mesa-pilot-"),
+        "{command}"
+    );
+    assert!(command.contains(".apk; rc=$?; rm -f /data/local/tmp/mesa-pilot-"));
+    let staging = command
+        .strip_prefix("umask 077; cat > ")
+        .and_then(|rest| rest.split(' ').next())
+        .expect("staging path");
     assert_eq!(
-        stdin_calls[0].0,
-        crate::pilot::apps::install_apk_stdin_command()
+        command,
+        &crate::pilot::apps::install_apk_stdin_command_at(staging)
     );
     assert_eq!(stdin_calls[0].1, b"fake-apk-bytes");
     assert_eq!(stdin_calls[0].2, Duration::from_secs(60));

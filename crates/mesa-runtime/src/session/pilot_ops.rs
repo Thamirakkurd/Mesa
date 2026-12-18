@@ -932,10 +932,19 @@ mod tests {
     }
 
     impl LoopbackClient {
-        async fn connect(port: u16) -> Self {
-            let mut client = Self::connect_raw(port).await;
+        async fn connect(port: u16, token: &str) -> Self {
+            let mut client = Self::connect_authed(port, token).await;
             let init = client.rpc("initialize", serde_json::json!({})).await;
             assert_eq!(init["result"]["serverInfo"]["name"], "mesa-pilot");
+            client
+        }
+
+        /// Connect and present the bridge auth line, as the guest CLI does.
+        async fn connect_authed(port: u16, token: &str) -> Self {
+            let mut client = Self::connect_raw(port).await;
+            client
+                .send_raw(&format!("{{\"mesa_bridge_auth\":\"{token}\"}}"))
+                .await;
             client
         }
 
@@ -979,6 +988,20 @@ mod tests {
             .expect("reply in time")
             .expect("read");
             serde_json::from_str(&reply).expect("json reply")
+        }
+
+        /// Read one reply line, or `None` when the peer closed the connection.
+        async fn read_reply(&mut self) -> Option<String> {
+            use tokio::io::AsyncBufReadExt;
+            let mut reply = String::new();
+            let n = tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                self.reader.read_line(&mut reply),
+            )
+            .await
+            .expect("reply in time")
+            .expect("read");
+            (n > 0).then_some(reply)
         }
 
         async fn press(&mut self, key: &str) -> serde_json::Value {
@@ -1067,9 +1090,10 @@ mod tests {
         let port = start_pilot_bridge(Arc::clone(&pilot))
             .await
             .expect("bridge port");
+        let token = pilot.bridge_token();
 
         // An idle socket (initialize + tools/list only) must never light up Stop.
-        let mut idle_client = LoopbackClient::connect(port).await;
+        let mut idle_client = LoopbackClient::connect(port, &token).await;
         let listed = idle_client.rpc("tools/list", serde_json::json!({})).await;
         assert!(!listed["result"]["tools"].as_array().unwrap().is_empty());
         session.sync_pilot_status().await;
@@ -1094,7 +1118,7 @@ mod tests {
             .map(|(id, g)| (id.clone(), g.session_id.clone()))
             .expect("CLI A live gen");
 
-        let mut client_a = LoopbackClient::connect(port).await;
+        let mut client_a = LoopbackClient::connect(port, &token).await;
         let first = client_a.press("BACK").await;
         assert_eq!(first["result"]["isError"], false, "{first}");
         assert_eq!(
@@ -1149,7 +1173,7 @@ mod tests {
                 thinking_level: ThinkingLevel::Off,
             })
             .await;
-        let mut early_client = LoopbackClient::connect(port).await;
+        let mut early_client = LoopbackClient::connect(port, &token).await;
         let blocked_early = early_client.press("HOME").await;
         assert_eq!(
             blocked_early["result"]["content"][0]["text"],
@@ -1178,7 +1202,7 @@ mod tests {
             .map(|(id, _)| id.clone())
         {
             // Queued message drained after Stop must NOT re-arm the bridge.
-            let mut after_queue = LoopbackClient::connect(port).await;
+            let mut after_queue = LoopbackClient::connect(port, &token).await;
             assert_eq!(
                 after_queue.press("HOME").await["result"]["content"][0]["text"],
                 BRIDGE_BLOCKED
@@ -1239,7 +1263,7 @@ mod tests {
             })
             .await;
 
-        let mut reconnect_a = LoopbackClient::connect(port).await;
+        let mut reconnect_a = LoopbackClient::connect(port, &token).await;
         let blocked_reconnect = reconnect_a.press("HOME").await;
         assert_eq!(blocked_reconnect["result"]["isError"], true);
         assert_eq!(
@@ -1268,7 +1292,7 @@ mod tests {
             .find(|(id, g)| !live_before.contains(*id) && g.provider_id == "cli-agy")
             .map(|(id, g)| (id.clone(), g.generation_id))
             .expect("CLI B live gen");
-        let mut startup_b = LoopbackClient::connect(port).await;
+        let mut startup_b = LoopbackClient::connect(port, &token).await;
         assert_eq!(
             startup_b.press("MENU").await["result"]["content"][0]["text"],
             BRIDGE_BLOCKED,
@@ -1285,7 +1309,7 @@ mod tests {
         // B acts: the socket that connected during startup and a fresh one.
         let b_res = startup_b.press("MENU").await;
         assert_eq!(b_res["result"]["isError"], false, "{b_res}");
-        let mut client_b = LoopbackClient::connect(port).await;
+        let mut client_b = LoopbackClient::connect(port, &token).await;
         let b_fresh = client_b.press("HOME").await;
         assert_eq!(b_fresh["result"]["isError"], false, "{b_fresh}");
         // Old/blocked-window sockets stay blocked.
@@ -1361,6 +1385,7 @@ mod tests {
         pilot: Arc<crate::pilot::PilotService>,
         runner: Arc<SessionRunner>,
         port: u16,
+        token: String,
         gen_rx: mpsc::UnboundedReceiver<GenEvent>,
         dir: tempfile::TempDir,
         _outbound: mpsc::Receiver<Vec<u8>>,
@@ -1412,6 +1437,7 @@ mod tests {
             let port = start_pilot_bridge(Arc::clone(&pilot))
                 .await
                 .expect("bridge port");
+            let token = pilot.bridge_token();
             let gen_rx = session.gen_rx.take().expect("generation receiver");
             let shutdown: Box<dyn FnOnce()> = Box::new(move || {
                 let _ = writer_tx.send(WriterCmd::Shutdown);
@@ -1422,6 +1448,7 @@ mod tests {
                 pilot,
                 runner,
                 port,
+                token,
                 gen_rx,
                 dir,
                 _outbound: outbound,
@@ -1464,7 +1491,7 @@ mod tests {
                     && ev.kind == GenEventKind::Started
             })
             .await;
-            let mut client_a = LoopbackClient::connect(self.port).await;
+            let mut client_a = LoopbackClient::connect(self.port, &self.token).await;
             let first = client_a.press("BACK").await;
             assert_eq!(first["result"]["isError"], false, "{first}");
             self.session.on_app_command(ClientBody::StopPilot).await;
@@ -1525,7 +1552,7 @@ mod tests {
             .expect("B reached the pause right before its spawn");
 
         // A fresh connection during the pause is denied; init and listing work.
-        let mut during = LoopbackClient::connect(rig.port).await;
+        let mut during = LoopbackClient::connect(rig.port, &rig.token).await;
         assert_loopback_blocked(&mut during).await;
         let listed = during.rpc("tools/list", serde_json::json!({})).await;
         assert!(!listed["result"]["tools"].as_array().unwrap().is_empty());
@@ -1562,7 +1589,7 @@ mod tests {
 
         // After cleanup another fresh connection is still denied, and so are
         // the earlier ones. No new runner command ever ran.
-        let mut after = LoopbackClient::connect(rig.port).await;
+        let mut after = LoopbackClient::connect(rig.port, &rig.token).await;
         assert_loopback_blocked(&mut after).await;
         assert_loopback_blocked(&mut during).await;
         assert_loopback_blocked(&mut client_a).await;
@@ -1639,7 +1666,7 @@ mod tests {
         // and list tools.
         let mut saw_started =
             feed_queued_events(&mut rig.session, &mut rig.gen_rx, &b_id, b_gen).await;
-        let mut during = LoopbackClient::connect(rig.port).await;
+        let mut during = LoopbackClient::connect(rig.port, &rig.token).await;
         assert_loopback_blocked(&mut during).await;
         let listed = during.rpc("tools/list", serde_json::json!({})).await;
         assert!(!listed["result"]["tools"].as_array().unwrap().is_empty());
@@ -1681,7 +1708,7 @@ mod tests {
         // The original block holds for every socket, old, startup and new, and
         // the fake service never received another command. Initialization and
         // listing stay available.
-        let mut after = LoopbackClient::connect(rig.port).await;
+        let mut after = LoopbackClient::connect(rig.port, &rig.token).await;
         assert_loopback_blocked(&mut after).await;
         assert_loopback_blocked(&mut during).await;
         assert_loopback_blocked(&mut client_a).await;
@@ -1735,7 +1762,7 @@ mod tests {
         let started_early =
             feed_queued_events(&mut rig.session, &mut rig.gen_rx, &b_id, b_gen).await;
         assert!(!started_early, "the launcher spawning is not a start");
-        let mut startup = LoopbackClient::connect(rig.port).await;
+        let mut startup = LoopbackClient::connect(rig.port, &rig.token).await;
         assert_loopback_blocked(&mut startup).await;
 
         // The guest reaches its CLI and the CLI prints its own initialization
@@ -1751,7 +1778,7 @@ mod tests {
         assert!(!listed["result"]["tools"].as_array().unwrap().is_empty());
         let acted = startup.press("MENU").await;
         assert_eq!(acted["result"]["isError"], false, "{acted}");
-        let mut fresh = LoopbackClient::connect(rig.port).await;
+        let mut fresh = LoopbackClient::connect(rig.port, &rig.token).await;
         let fresh_res = fresh.press("HOME").await;
         assert_eq!(fresh_res["result"]["isError"], false, "{fresh_res}");
         assert_loopback_blocked(&mut client_a).await;
@@ -1776,11 +1803,17 @@ mod tests {
 
         // The guest CLI prints nothing: its only evidence is the real MCP shim
         // it starts as a child, which presents the token it inherited.
-        let guest = FakeGuest::new(rig.dir.path(), GuestCli::ShimAck { port: rig.port });
+        let guest = FakeGuest::new(
+            rig.dir.path(),
+            GuestCli::ShimAck {
+                port: rig.port,
+                token: rig.pilot.bridge_token().to_owned(),
+            },
+        );
         rig.session.shared.set_launcher(guest.launcher.clone());
         let (b_id, b_gen, _) = rig.start_cli("Explicit CLI B").await;
         guest.outer_spawned().await;
-        let mut startup = LoopbackClient::connect(rig.port).await;
+        let mut startup = LoopbackClient::connect(rig.port, &rig.token).await;
         assert_loopback_blocked(&mut startup).await;
 
         guest.run_guest();
@@ -1790,7 +1823,7 @@ mod tests {
         .await;
         let acted = startup.press("MENU").await;
         assert_eq!(acted["result"]["isError"], false, "{acted}");
-        let mut fresh = LoopbackClient::connect(rig.port).await;
+        let mut fresh = LoopbackClient::connect(rig.port, &rig.token).await;
         assert_eq!(fresh.press("HOME").await["result"]["isError"], false);
         assert_loopback_blocked(&mut client_a).await;
         assert_eq!(
@@ -1821,17 +1854,29 @@ mod tests {
         guest.outer_spawned().await;
         guest.run_guest();
 
-        let mut generic = LoopbackClient::connect(rig.port).await;
+        let mut generic = LoopbackClient::connect(rig.port, &rig.token).await;
         let listed = generic.rpc("tools/list", serde_json::json!({})).await;
         assert!(!listed["result"]["tools"].as_array().unwrap().is_empty());
         assert_loopback_blocked(&mut generic).await;
+        // A first line that carries only a launch-ack, with no bridge auth, is
+        // rejected outright: the socket is closed instead of being served.
         let mut forger = LoopbackClient::connect_raw(rig.port).await;
         forger
             .send_raw("{\"mesa_launch_ack\":\"00000000000000000000000000000000\"}")
             .await;
-        let init = forger.rpc("initialize", serde_json::json!({})).await;
+        assert!(
+            forger.read_reply().await.is_none(),
+            "unauth socket is closed"
+        );
+
+        // A forged acknowledgement *with* valid auth still cannot own the run.
+        let mut authed_forger = LoopbackClient::connect_authed(rig.port, &rig.token).await;
+        authed_forger
+            .send_raw("{\"mesa_launch_ack\":\"00000000000000000000000000000000\"}")
+            .await;
+        let init = authed_forger.rpc("initialize", serde_json::json!({})).await;
         assert_eq!(init["result"]["serverInfo"]["name"], "mesa-pilot");
-        assert_loopback_blocked(&mut forger).await;
+        assert_loopback_blocked(&mut authed_forger).await;
 
         let saw_started = feed_events_for(
             &mut rig.session,
@@ -1842,7 +1887,7 @@ mod tests {
         )
         .await;
         assert!(!saw_started, "no evidence, no start");
-        let mut fresh = LoopbackClient::connect(rig.port).await;
+        let mut fresh = LoopbackClient::connect(rig.port, &rig.token).await;
         assert_loopback_blocked(&mut fresh).await;
         assert_loopback_blocked(&mut generic).await;
         assert_loopback_blocked(&mut client_a).await;
@@ -1882,7 +1927,7 @@ mod tests {
         assert!(saw_started, "the late success signal did arrive");
 
         // It changed nothing: the permission it would have used was revoked.
-        let mut fresh = LoopbackClient::connect(rig.port).await;
+        let mut fresh = LoopbackClient::connect(rig.port, &rig.token).await;
         assert_loopback_blocked(&mut fresh).await;
         assert_loopback_blocked(&mut client_a).await;
         assert_eq!(
@@ -1908,7 +1953,7 @@ mod tests {
         guest.outer_spawned().await;
         // A socket accepted during attempt 1's startup belongs to the attempt
         // that is about to fail.
-        let mut attempt_one = LoopbackClient::connect(rig.port).await;
+        let mut attempt_one = LoopbackClient::connect(rig.port, &rig.token).await;
         assert_loopback_blocked(&mut attempt_one).await;
         guest.run_guest();
 
@@ -1939,7 +1984,7 @@ mod tests {
         // Evidence of the retry authorizes it: the failed attempt's socket
         // stays dead and a fresh one acts.
         assert_loopback_blocked(&mut attempt_one).await;
-        let mut fresh = LoopbackClient::connect(rig.port).await;
+        let mut fresh = LoopbackClient::connect(rig.port, &rig.token).await;
         assert_eq!(fresh.press("HOME").await["result"]["isError"], false);
         assert_loopback_blocked(&mut client_a).await;
         assert_eq!(
@@ -1968,7 +2013,7 @@ mod tests {
         .await;
         rig.session.on_cancel_generation(&c_session);
         rig.session.on_gen_event(started_c).await;
-        let mut probe_c = LoopbackClient::connect(rig.port).await;
+        let mut probe_c = LoopbackClient::connect(rig.port, &rig.token).await;
         assert_loopback_blocked(&mut probe_c).await;
         rig.session
             .finalize_gen(&c_id, MessageStatus::Cancelled, None)
@@ -1985,7 +2030,7 @@ mod tests {
             .insert_live_gen(&d_id, &d_session, "cli-agy", "default");
         assert_ne!(replacement.generation_id, d_gen);
         rig.session.on_gen_event(started_d).await;
-        let mut probe_d = LoopbackClient::connect(rig.port).await;
+        let mut probe_d = LoopbackClient::connect(rig.port, &rig.token).await;
         assert_loopback_blocked(&mut probe_d).await;
         rig.session
             .finalize_gen(&d_id, MessageStatus::Cancelled, None)
@@ -1994,7 +2039,7 @@ mod tests {
         // E: an eligible new CLI. A socket that connects during startup is
         // denied until the positive start signal, then one fresh action works.
         let (e_id, e_gen, _) = rig.start_cli("Eligible CLI E").await;
-        let mut startup_e = LoopbackClient::connect(rig.port).await;
+        let mut startup_e = LoopbackClient::connect(rig.port, &rig.token).await;
         assert_loopback_blocked(&mut startup_e).await;
         pump_gen_events(&mut rig.session, &mut rig.gen_rx, |ev| {
             ev.message_id == e_id && ev.generation_id == e_gen && ev.kind == GenEventKind::Started
@@ -2002,7 +2047,7 @@ mod tests {
         .await;
         let acted = startup_e.press("MENU").await;
         assert_eq!(acted["result"]["isError"], false, "{acted}");
-        let mut fresh_e = LoopbackClient::connect(rig.port).await;
+        let mut fresh_e = LoopbackClient::connect(rig.port, &rig.token).await;
         let fresh = fresh_e.press("HOME").await;
         assert_eq!(fresh["result"]["isError"], false, "{fresh}");
 

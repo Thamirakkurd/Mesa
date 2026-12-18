@@ -90,12 +90,23 @@ pub(crate) type StageProgressSink =
     Arc<dyn Fn(&CancellationToken, u64, PilotStatusUpdate) + Send + Sync>;
 /// Shared cell holding the optional [`StageProgressSink`].
 type StageProgressCell = Arc<Mutex<Option<StageProgressSink>>>;
-/// Staging path on the Android host for chunk-uploaded APK installs.
-#[cfg(not(test))]
-const STAGING_PATH: &str = super::apps::INSTALL_STAGING_PATH;
-/// Test-only staging path, so chunk tests never touch the Android path.
-#[cfg(test)]
-const STAGING_PATH: &str = "/tmp/mesa-pilot-install-test.apk";
+/// Fresh private staging path for one APK install.
+///
+/// Every install stages under a new random name created with `umask 077`,
+/// so nothing already sitting in the shared `/data/local/tmp` can be
+/// installed in its place (TOCTOU). Tests use a scratch directory so the
+/// chunk upload never touches the Android path.
+fn new_staging_path() -> String {
+    if cfg!(test) {
+        format!(
+            "{}/mesa-pilot-{}.apk",
+            std::env::temp_dir().display(),
+            super::stage_server::new_stage_token()
+        )
+    } else {
+        super::apps::install_staging_path()
+    }
+}
 
 /// Milliseconds elapsed since `started`, saturated for [`PilotError`].
 fn elapsed_ms(started: Instant) -> u64 {
@@ -229,7 +240,7 @@ fn install_chunk_commands(bytes: &[u8], staging: &str) -> Vec<String> {
 /// Same layout with an explicit raw chunk size (tests use a small one so the
 /// hand-written `wrap_command` payload stays shell-friendly).
 fn install_chunk_commands_sized(bytes: &[u8], staging: &str, chunk_bytes: usize) -> Vec<String> {
-    let mut commands = vec![format!(": > {staging}")];
+    let mut commands = vec![super::apps::staging_truncate_command(staging)];
     for chunk in chunk_b64(bytes, chunk_bytes) {
         commands.push(format!("printf %s '{chunk}' | base64 -d >> {staging}"));
     }
@@ -827,7 +838,9 @@ impl PersistentRishRunner {
         if cancel.is_cancelled() {
             return Err(not_sent_error());
         }
-        match self.try_fast_stage(bytes, timeout, cancel).await {
+        // A fresh private path per install: never trust an existing file.
+        let staging = new_staging_path();
+        match self.try_fast_stage(bytes, &staging, timeout, cancel).await {
             Ok(Some(output)) => return Ok(output),
             Ok(None) => {
                 if cancel.is_cancelled() {
@@ -836,11 +849,11 @@ impl PersistentRishRunner {
                 log::debug!("mesa-pilot fast APK staging missed; using the chunk upload");
             }
             Err(err) => {
-                self.cleanup_staging(STAGING_PATH, timeout).await;
+                self.cleanup_staging(&staging, timeout).await;
                 return Err(err);
             }
         }
-        self.chunked_stage(bytes, timeout, cancel).await
+        self.chunked_stage(bytes, &staging, timeout, cancel).await
     }
 
     /// Fast path: device `nc` pulls the APK from the single-use loopback
@@ -854,6 +867,7 @@ impl PersistentRishRunner {
     async fn try_fast_stage(
         &self,
         bytes: &[u8],
+        staging: &str,
         timeout: Duration,
         cancel: &CancellationToken,
     ) -> Result<Option<RishOutput>, PilotError> {
@@ -865,7 +879,7 @@ impl PersistentRishRunner {
             }
         };
         let expected_hash = sha256_hex(bytes);
-        let command = stage_download_command(server.token(), server.port(), STAGING_PATH);
+        let command = stage_download_command(server.token(), server.port(), staging);
         let cell = Arc::clone(&self.stage_progress);
         let progress_cancel = cancel.clone();
         let expected_epoch = self.current_stop_epoch();
@@ -903,7 +917,7 @@ impl PersistentRishRunner {
             Some((size, hash)) if size == bytes.len() as u64 && hash == expected_hash => {}
             _ => return Ok(None),
         }
-        let install = staged_command(STAGING_PATH);
+        let install = staged_command(staging);
         match self.exec(&install, timeout, cancel).await {
             Ok(output) => Ok(Some(output)),
             Err(err) => Err(err),
@@ -919,6 +933,7 @@ impl PersistentRishRunner {
     async fn chunked_stage(
         &self,
         bytes: &[u8],
+        staging: &str,
         timeout: Duration,
         cancel: &CancellationToken,
     ) -> Result<RishOutput, PilotError> {
@@ -928,7 +943,7 @@ impl PersistentRishRunner {
         let expected_epoch = self.current_stop_epoch();
         let total = bytes.len() as u64;
         self.emit_stage_progress(cancel, expected_epoch, 0, total);
-        let commands = install_chunk_commands(bytes, STAGING_PATH);
+        let commands = install_chunk_commands(bytes, staging);
         let last = commands.len() - 1;
         let mut mid_emitted = false;
         for (index, command) in commands.iter().enumerate() {
@@ -938,12 +953,12 @@ impl PersistentRishRunner {
             let output = match self.exec(command, timeout, cancel).await {
                 Ok(output) => output,
                 Err(err) => {
-                    self.cleanup_staging(STAGING_PATH, timeout).await;
+                    self.cleanup_staging(staging, timeout).await;
                     return Err(err);
                 }
             };
             if output.code != 0 {
-                self.cleanup_staging(STAGING_PATH, timeout).await;
+                self.cleanup_staging(staging, timeout).await;
                 return Ok(output);
             }
             if index >= 1 && !mid_emitted {
@@ -954,17 +969,17 @@ impl PersistentRishRunner {
                 }
             }
         }
-        let stat_command = format!("stat -c %s {STAGING_PATH}");
+        let stat_command = format!("stat -c %s {staging}");
         let verified = match self.exec(&stat_command, timeout, cancel).await {
             Ok(output) => output,
             Err(err) => {
-                self.cleanup_staging(STAGING_PATH, timeout).await;
+                self.cleanup_staging(staging, timeout).await;
                 return Err(err);
             }
         };
         let staged_size = verified.stdout_text();
         if verified.code != 0 || staged_size.trim().parse::<u64>().ok() != Some(total) {
-            self.cleanup_staging(STAGING_PATH, timeout).await;
+            self.cleanup_staging(staging, timeout).await;
             return Ok(RishOutput {
                 code: 1,
                 stdout: verified.stdout,
@@ -979,7 +994,7 @@ impl PersistentRishRunner {
         match self.exec(&commands[last], timeout, cancel).await {
             Ok(output) => Ok(output),
             Err(err) => {
-                self.cleanup_staging(STAGING_PATH, timeout).await;
+                self.cleanup_staging(staging, timeout).await;
                 Err(err)
             }
         }
@@ -1113,7 +1128,9 @@ mod tests {
     use tempfile::tempdir;
     use tokio_util::sync::CancellationToken;
 
-    use super::{install_chunk_commands_sized, staged_command, PersistentRishRunner, STAGING_PATH};
+    use super::{
+        install_chunk_commands_sized, new_staging_path, staged_command, PersistentRishRunner,
+    };
     use crate::pilot::apps;
     use crate::pilot::framing::PilotPhase;
     use crate::pilot::rish::RishRunner;
@@ -1408,10 +1425,21 @@ mod tests {
 
     #[test]
     fn staged_command_matches_the_apps_builder() {
+        let staging = apps::install_staging_path();
         assert_eq!(
-            staged_command(apps::INSTALL_STAGING_PATH),
-            apps::install_staged_command()
+            staged_command(&staging),
+            apps::install_staged_command(&staging)
         );
+        // Per-install random name under the shared tmp dir, never fixed.
+        assert!(staging.starts_with("/data/local/tmp/mesa-pilot-"));
+        assert!(staging.ends_with(".apk"));
+        assert_ne!(staging, apps::install_staging_path());
+        // Created privately, and never left behind by the install chain.
+        let commands = install_chunk_commands_sized(b"apk", &staging, 32 * 1024);
+        assert_eq!(commands[0], format!("umask 077; : > {staging}"));
+        let tail = commands.last().unwrap();
+        assert!(tail.contains(&format!("pm install -r -t {staging}")));
+        assert!(tail.contains(&format!("rm -f {staging}")));
     }
 
     #[tokio::test]
@@ -1421,14 +1449,15 @@ mod tests {
         // Small chunks keep each double-wrapped command shell-friendly; the
         // production 512 KiB size is covered by framing's own unit test.
         let bytes: Vec<u8> = (0..100_000_u32).map(|i| (i % 251) as u8).collect();
-        let commands = install_chunk_commands_sized(&bytes, STAGING_PATH, 32 * 1024);
+        let staging = new_staging_path();
+        let commands = install_chunk_commands_sized(&bytes, &staging, 32 * 1024);
         assert_eq!(
             commands.first().expect("truncate cmd"),
-            &format!(": > {STAGING_PATH}")
+            &format!("umask 077; : > {staging}")
         );
         assert_eq!(
             commands.last().expect("install cmd"),
-            &staged_command(STAGING_PATH)
+            &staged_command(&staging)
         );
         assert!(commands.len() > 3, "100k bytes span several chunks");
         // Execute every upload command (all but the prod `pm install`
@@ -1441,9 +1470,9 @@ mod tests {
                 .expect("chunk command");
             assert_eq!(out.code, 0, "chunk failed: {command} -> {out:?}");
         }
-        let staged = std::fs::read(STAGING_PATH).expect("staged file");
+        let staged = std::fs::read(&staging).expect("staged file");
         assert_eq!(staged, bytes);
-        let _ = std::fs::remove_file(STAGING_PATH);
+        let _ = std::fs::remove_file(&staging);
     }
 
     #[tokio::test]

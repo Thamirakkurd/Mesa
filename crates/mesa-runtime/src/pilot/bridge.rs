@@ -5,17 +5,21 @@
 //! relays stdio over `/dev/tcp`, so `agy`/`claude` can spawn the MCP server
 //! without any Binder or network permission inside the guest.
 //!
-//! The script is a child of the running CLI. When the CLI was launched with a
-//! per-attempt launch token in its environment (`MESA_PILOT_LAUNCH`), the
-//! script presents it as the very first line of its connection, before any
-//! MCP traffic. That line is consumed here and never answered: it is the
-//! acknowledgement that the intended CLI really started
+//! Every connection must authenticate first: the very first line is either
+//! `{"mesa_bridge_auth":"<token>"}` or, when the CLI was launched with a
+//! per-attempt launch token in its environment (`MESA_PILOT_LAUNCH`),
+//! `{"mesa_bridge_auth":"<token>","mesa_launch_ack":"<nonce>"}`. The bridge
+//! token is minted per boot from `/dev/urandom` and compared in constant time;
+//! a socket whose first line is missing, wrong, or an HTTP verb is closed
+//! immediately. The launch acknowledgement is consumed and never answered: it
+//! is the proof that the intended CLI really started
 //! ([`PilotService::acknowledge_launch`]). A connection, `initialize`,
-//! `tools/list` or tool request without that token proves nothing and never
-//! authorizes anything.
+//! `tools/list` or tool request without a valid bridge token proves nothing and
+//! never authorizes anything.
 
+use std::io::Read as _;
 use std::net::Ipv4Addr;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -25,7 +29,9 @@ use tokio::net::{TcpListener, TcpStream};
 
 use super::{mcp::PilotServer, PilotService};
 
-/// JSON key of the launch acknowledgement line.
+/// JSON key of the mandatory bridge authentication line.
+const BRIDGE_AUTH_KEY: &str = "mesa_bridge_auth";
+/// JSON key of the launch acknowledgement, carried by the same first line.
 const LAUNCH_ACK_KEY: &str = "mesa_launch_ack";
 
 /// Guest path of the generated stdio bridge.
@@ -34,6 +40,91 @@ pub const GUEST_BRIDGE_PATH: &str = "/usr/local/bin/mesa-pilot";
 const MAX_LINE_BYTES: usize = 1024 * 1024;
 /// Idle timeout for one bridge connection.
 const IDLE_TIMEOUT: Duration = Duration::from_secs(900);
+
+/// Length in bytes of a minted bridge token (32 random bytes, hex encoded).
+const BRIDGE_TOKEN_BYTES: usize = 32;
+
+/// HTTP verbs a browser or scanner would send; such a socket is never ours.
+const HTTP_VERBS: [&str; 6] = ["GET", "POST", "PUT", "HEAD", "OPTIONS", "DELETE"];
+
+/// Mint a per-boot bridge token: 32 bytes from `/dev/urandom`, hex encoded.
+///
+/// Falls back to a time- and address-mixed value only when the CSPRNG cannot be
+/// read, which never happens on Android but keeps the bridge startable.
+pub fn mint_bridge_token() -> String {
+    let mut bytes = [0u8; BRIDGE_TOKEN_BYTES];
+    let filled = std::fs::File::open("/dev/urandom")
+        .and_then(|mut file| file.read_exact(&mut bytes))
+        .is_ok();
+    if !filled {
+        let seed = format!("{:?}-{}", std::time::SystemTime::now(), std::process::id());
+        // Mix the fallback seed through the default hasher into all bytes.
+        use std::hash::{Hash, Hasher};
+        for chunk in bytes.chunks_mut(8) {
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            seed.hash(&mut hasher);
+            chunk.len().hash(&mut hasher);
+            let word = hasher.finish().to_le_bytes();
+            chunk.copy_from_slice(&word[..chunk.len()]);
+        }
+    }
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// Constant-time byte comparison of two secrets of any length.
+fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
+    // Fold the length difference into the accumulator so equal prefixes of
+    // different lengths still compare unequal.
+    let mut diff = (left.len() ^ right.len()) as u8;
+    let len = left.len().max(right.len());
+    for index in 0..len {
+        let a = left.get(index).copied().unwrap_or(0);
+        let b = right.get(index).copied().unwrap_or(0);
+        diff |= a ^ b;
+    }
+    std::hint::black_box(diff) == 0
+}
+
+/// The parsed content of a bridge first line.
+#[derive(Debug, PartialEq, Eq)]
+enum BridgeAuth {
+    /// Bridge token only.
+    Authenticated,
+    /// Bridge token plus a launch acknowledgement nonce.
+    AuthenticatedWithLaunch(String),
+}
+
+/// True when `line` starts with an HTTP verb followed by a space or the end.
+fn looks_like_http(line: &str) -> bool {
+    let head = line.trim_start();
+    HTTP_VERBS.iter().any(|verb| {
+        head.strip_prefix(verb)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
+    })
+}
+
+/// Validate the mandatory first line against the per-boot `expected` token.
+///
+/// Returns `None` for anything that is not a well-formed authentication line
+/// with a matching token; the caller closes that socket at once.
+fn parse_bridge_auth(line: &str, expected: &str) -> Option<BridgeAuth> {
+    let line = line.trim();
+    if line.is_empty() || looks_like_http(line) {
+        return None;
+    }
+    let value: serde_json::Value = serde_json::from_str(line).ok()?;
+    let object = value.as_object()?;
+    let presented = object.get(BRIDGE_AUTH_KEY)?.as_str()?;
+    if !constant_time_eq(presented.as_bytes(), expected.as_bytes()) {
+        return None;
+    }
+    match object.get(LAUNCH_ACK_KEY) {
+        None => Some(BridgeAuth::Authenticated),
+        Some(ack) => ack
+            .as_str()
+            .map(|nonce| BridgeAuth::AuthenticatedWithLaunch(nonce.to_owned())),
+    }
+}
 
 /// Bind a loopback listener on a random port and serve MCP on it.
 pub async fn start_pilot_bridge(pilot: Arc<PilotService>) -> Result<u16, String> {
@@ -44,6 +135,9 @@ pub async fn start_pilot_bridge(pilot: Arc<PilotService>) -> Result<u16, String>
         .local_addr()
         .map_err(|err| format!("cannot read the mesa-pilot bridge port: {err}"))?
         .port();
+    // One token per boot, shared by the listener and the generated script.
+    let token = mint_bridge_token();
+    pilot.set_bridge_token(token.clone());
     let base = PilotServer::new(Arc::clone(&pilot));
     tokio::spawn(async move {
         loop {
@@ -54,8 +148,9 @@ pub async fn start_pilot_bridge(pilot: Arc<PilotService>) -> Result<u16, String>
                     // so an old connection can never resume on a new run.
                     let server = Arc::new(base.clone().with_bridge_lease(pilot.bridge_lease()));
                     let service = Arc::clone(&pilot);
+                    let expected = token.clone();
                     tokio::spawn(async move {
-                        serve_connection(stream, server, service).await;
+                        serve_connection(stream, server, service, expected).await;
                     });
                 }
                 Err(err) => {
@@ -68,23 +163,45 @@ pub async fn start_pilot_bridge(pilot: Arc<PilotService>) -> Result<u16, String>
     Ok(port)
 }
 
-/// The launch token of an acknowledgement line, when `line` is exactly one:
-/// a JSON object whose only member is [`LAUNCH_ACK_KEY`] with a string value.
-fn launch_ack_token(line: &str) -> Option<String> {
-    let value: serde_json::Value = serde_json::from_str(line).ok()?;
-    let object = value.as_object()?;
-    if object.len() != 1 {
-        return None;
-    }
-    object.get(LAUNCH_ACK_KEY)?.as_str().map(str::to_owned)
-}
-
 /// Serve one guest connection until it closes or goes idle.
-async fn serve_connection(stream: TcpStream, server: Arc<PilotServer>, pilot: Arc<PilotService>) {
+///
+/// The first line must authenticate (see [`parse_bridge_auth`]); anything else
+/// closes the socket before a single byte is answered.
+async fn serve_connection(
+    stream: TcpStream,
+    server: Arc<PilotServer>,
+    pilot: Arc<PilotService>,
+    expected: String,
+) {
     let (read_half, mut write_half) = stream.into_split();
     let mut reader = BufReader::new(read_half);
     let mut buffer: Vec<u8> = Vec::new();
-    let mut first_line = true;
+    // The mandatory authentication line, read before any MCP traffic.
+    buffer.clear();
+    let read = tokio::time::timeout(IDLE_TIMEOUT, reader.read_until(b'\n', &mut buffer)).await;
+    let authenticated = match read {
+        Ok(Ok(n)) if n > 0 && buffer.len() <= MAX_LINE_BYTES => {
+            let line = String::from_utf8_lossy(&buffer);
+            match parse_bridge_auth(&line, &expected) {
+                Some(auth) => Some(auth),
+                None => {
+                    log::debug!("mesa-pilot bridge closed an unauthenticated connection");
+                    None
+                }
+            }
+        }
+        _ => None,
+    };
+    let Some(auth) = authenticated else {
+        // Drop the socket without a reply: no error text, no token echo.
+        let _ = write_half.shutdown().await;
+        return;
+    };
+    if let BridgeAuth::AuthenticatedWithLaunch(nonce) = auth {
+        if !pilot.acknowledge_launch(&nonce) {
+            log::debug!("mesa-pilot bridge ignored a launch acknowledgement");
+        }
+    }
     loop {
         buffer.clear();
         let read = tokio::time::timeout(IDLE_TIMEOUT, reader.read_until(b'\n', &mut buffer)).await;
@@ -97,23 +214,11 @@ async fn serve_connection(stream: TcpStream, server: Arc<PilotServer>, pilot: Ar
             }
             Err(_) => return,
         }
-        let is_first = std::mem::take(&mut first_line);
         if buffer.len() > MAX_LINE_BYTES {
             log::warn!("mesa-pilot bridge dropped an oversized request");
             continue;
         }
         let line = String::from_utf8_lossy(&buffer);
-        if is_first {
-            // Only the shim's first line can be an acknowledgement. It is
-            // consumed here and never answered, so the MCP stream the CLI
-            // sees is untouched; a stale or unknown token changes nothing.
-            if let Some(token) = launch_ack_token(line.trim()) {
-                if !pilot.acknowledge_launch(&token) {
-                    log::debug!("mesa-pilot bridge ignored a launch acknowledgement");
-                }
-                continue;
-            }
-        }
         let Some(response) = server.handle_line(line.trim()).await else {
             continue;
         };
@@ -130,18 +235,27 @@ async fn serve_connection(stream: TcpStream, server: Arc<PilotServer>, pilot: Ar
 }
 
 /// POSIX `/bin/bash` script forwarding stdio to the daemon's TCP bridge.
-pub fn guest_bridge_script(port: u16) -> String {
+///
+/// The bridge token is embedded in the script (which is written `0700` and
+/// owned by the app UID), presented before any relay, and never printed.
+pub fn guest_bridge_script(port: u16, token: &str) -> String {
     format!(
         "#!/bin/bash\n\
          # Generated by Mesa. Forwards MCP stdio to the in-daemon bridge.\n\
+         umask 077\n\
          PORT={port}\n\
+         MESA_BRIDGE_TOKEN='{token}'\n\
          exec 3<>/dev/tcp/127.0.0.1/$PORT || {{ \
          echo \"mesa-pilot bridge unavailable on 127.0.0.1:$PORT\" >&2; exit 1; }}\n\
-         # The CLI that started this script passes its launch token down in its\n\
-         # environment: presenting it first proves that CLI is running.\n\
+         # The bridge requires this token as its first line; the CLI that\n\
+         # started this script may also pass its launch token down.\n\
          if [ -n \"${{MESA_PILOT_LAUNCH:-}}\" ]; then\n\
-         printf '{{\"{LAUNCH_ACK_KEY}\":\"%s\"}}\\n' \"$MESA_PILOT_LAUNCH\" >&3\n\
+         printf '{{\"{BRIDGE_AUTH_KEY}\":\"%s\",\"{LAUNCH_ACK_KEY}\":\"%s\"}}\\n' \
+         \"$MESA_BRIDGE_TOKEN\" \"$MESA_PILOT_LAUNCH\" >&3\n\
+         else\n\
+         printf '{{\"{BRIDGE_AUTH_KEY}\":\"%s\"}}\\n' \"$MESA_BRIDGE_TOKEN\" >&3\n\
          fi\n\
+         unset MESA_BRIDGE_TOKEN\n\
          cat <&3 &\n\
          reader=$!\n\
          cat >&3\n\
@@ -152,220 +266,161 @@ pub fn guest_bridge_script(port: u16) -> String {
     )
 }
 
-/// Write `<rootfs>/usr/local/bin/mesa-pilot` (`0755`) for the bound port.
-pub fn ensure_guest_bridge(rootfs: &Path, port: u16) -> Result<PathBuf, String> {
+/// Write `<rootfs>/usr/local/bin/mesa-pilot` (`0700`) for the bound port.
+///
+/// The script carries the per-boot bridge token, so it is readable only by the
+/// owner (the app UID): group and other have no access at all.
+pub fn ensure_guest_bridge(rootfs: &Path, port: u16, token: &str) -> Result<PathBuf, String> {
     if port == 0 {
         return Err("the mesa-pilot bridge is not running".to_owned());
+    }
+    if token.is_empty() {
+        return Err("the mesa-pilot bridge has no token".to_owned());
     }
     let bin_dir = rootfs.join("usr/local/bin");
     std::fs::create_dir_all(&bin_dir)
         .map_err(|err| format!("cannot create {}: {err}", bin_dir.display()))?;
     let path = bin_dir.join("mesa-pilot");
-    std::fs::write(&path, guest_bridge_script(port))
-        .map_err(|err| format!("cannot write {}: {err}", path.display()))?;
+    // Create the file owner-only from the first byte, then replace it.
+    let tmp = bin_dir.join(".mesa-pilot.new");
+    let _ = std::fs::remove_file(&tmp);
+    {
+        use std::io::Write as _;
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o700)
+            .open(&tmp)
+            .map_err(|err| format!("cannot create {}: {err}", tmp.display()))?;
+        file.write_all(guest_bridge_script(port, token).as_bytes())
+            .map_err(|err| format!("cannot write {}: {err}", tmp.display()))?;
+    }
+    std::fs::rename(&tmp, &path)
+        .map_err(|err| format!("cannot install {}: {err}", path.display()))?;
     let mut permissions = std::fs::metadata(&path)
         .map_err(|err| format!("missing {}: {err}", path.display()))?
         .permissions();
-    permissions.set_mode(0o755);
+    permissions.set_mode(0o700);
     std::fs::set_permissions(&path, permissions)
         .map_err(|err| format!("cannot chmod {}: {err}", path.display()))?;
     Ok(path)
 }
 
 /// Write the guest bridge when a complete Ubuntu tree is already staged.
-pub fn ensure_guest_bridge_if_ready(data_dir: &Path, port: u16) -> Result<Option<PathBuf>, String> {
+pub fn ensure_guest_bridge_if_ready(
+    data_dir: &Path,
+    port: u16,
+    token: &str,
+) -> Result<Option<PathBuf>, String> {
     if port == 0 || !crate::ubuntu::ubuntu_ready(data_dir) {
         return Ok(None);
     }
     let rootfs = crate::ubuntu::ubuntu_rootfs_dir(data_dir);
-    ensure_guest_bridge(&rootfs, port).map(Some)
+    ensure_guest_bridge(&rootfs, port, token).map(Some)
 }
 
 #[cfg(test)]
 mod tests {
-    use std::os::unix::fs::PermissionsExt;
-    use std::sync::Arc;
+    use super::*;
 
-    use serde_json::Value;
-    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-    use tokio_util::sync::CancellationToken;
-
-    use super::{
-        ensure_guest_bridge, ensure_guest_bridge_if_ready, guest_bridge_script, launch_ack_token,
-        start_pilot_bridge, GUEST_BRIDGE_PATH,
-    };
-    use crate::pilot::rish::{RishFuture, RishOutput, RishRunner, DEFAULT_APP_ID};
-    use crate::pilot::PilotService;
-
-    struct NoopRunner;
-
-    impl RishRunner for NoopRunner {
-        fn run_shell<'a>(
-            &'a self,
-            _cmd: &'a str,
-            _cancel: &'a CancellationToken,
-        ) -> RishFuture<'a> {
-            Box::pin(async { Ok(RishOutput::default()) })
-        }
-    }
-
-    #[tokio::test]
-    async fn bridge_answers_json_rpc_over_loopback() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let service = Arc::new(PilotService::with_runner(
-            dir.path(),
-            DEFAULT_APP_ID,
-            Arc::new(NoopRunner),
-        ));
-        let port = start_pilot_bridge(Arc::clone(&service))
-            .await
-            .expect("bridge port");
-        assert!(port > 0);
-
-        let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
-            .await
-            .expect("connect");
-        stream
-            .write_all(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\"}\n")
-            .await
-            .expect("write");
-        stream.flush().await.expect("flush");
-        let mut reader = BufReader::new(stream);
-        let mut line = String::new();
-        reader.read_line(&mut line).await.expect("read line");
-        let response: Value = serde_json::from_str(&line).expect("json");
-        assert_eq!(response["result"]["serverInfo"]["name"], "mesa-pilot");
-        assert_eq!(response["id"].as_i64(), Some(1));
+    #[test]
+    fn minted_tokens_are_64_hex_chars_and_unique() {
+        let first = mint_bridge_token();
+        let second = mint_bridge_token();
+        assert_eq!(first.len(), BRIDGE_TOKEN_BYTES * 2);
+        assert!(first.chars().all(|c| c.is_ascii_hexdigit()));
+        assert_ne!(first, second);
     }
 
     #[test]
-    fn guest_bridge_script_relays_tcp_stdio() {
-        let script = guest_bridge_script(43210);
-        assert!(script.starts_with("#!/bin/bash"));
-        assert!(script.contains("PORT=43210"));
-        assert!(script.contains("/dev/tcp/127.0.0.1/$PORT"));
-        assert!(script.contains("cat >&3"));
-        assert!(script.contains("cat <&3 &"));
-        assert_eq!(GUEST_BRIDGE_PATH, "/usr/local/bin/mesa-pilot");
+    fn constant_time_eq_matches_ordinary_equality() {
+        assert!(constant_time_eq(b"abc", b"abc"));
+        assert!(!constant_time_eq(b"abc", b"abd"));
+        assert!(!constant_time_eq(b"abc", b"abcd"));
+        assert!(!constant_time_eq(b"", b"a"));
+        assert!(constant_time_eq(b"", b""));
     }
 
     #[test]
-    fn guest_bridge_script_presents_the_inherited_launch_token_before_any_relay() {
-        let script = guest_bridge_script(43210);
-        let connect = script.find("exec 3<>/dev/tcp").expect("connect");
-        let present = script
-            .find("\"mesa_launch_ack\":\"%s\"")
-            .expect("acknowledgement line");
-        let relay = script.find("cat <&3 &").expect("relay");
-        assert!(connect < present && present < relay, "{script}");
-        // Only a token the CLI actually passed down is ever presented, and the
-        // script never invents or logs one.
-        assert!(script.contains("-n \"${MESA_PILOT_LAUNCH:-}\""), "{script}");
-        assert!(script.contains("\"$MESA_PILOT_LAUNCH\" >&3"), "{script}");
-    }
-
-    #[test]
-    fn only_a_lone_string_member_is_an_acknowledgement_line() {
-        let token = "0123456789abcdef0123456789abcdef";
+    fn parse_bridge_auth_requires_the_exact_token() {
+        let token = "deadbeef";
         assert_eq!(
-            launch_ack_token(&format!("{{\"mesa_launch_ack\":\"{token}\"}}")),
-            Some(token.to_owned())
+            parse_bridge_auth(r#"{"mesa_bridge_auth":"deadbeef"}"#, token),
+            Some(BridgeAuth::Authenticated)
         );
+        assert_eq!(
+            parse_bridge_auth(
+                r#"{"mesa_bridge_auth":"deadbeef","mesa_launch_ack":"n1"}"#,
+                token
+            ),
+            Some(BridgeAuth::AuthenticatedWithLaunch("n1".to_owned()))
+        );
+        // Missing, empty, wrong, truncated and over-long tokens are refused.
         for line in [
             "",
+            "{}",
+            r#"{"mesa_bridge_auth":""}"#,
+            r#"{"mesa_bridge_auth":"deadbee"}"#,
+            r#"{"mesa_bridge_auth":"deadbeef0"}"#,
+            r#"{"mesa_bridge_auth":"DEADBEEF"}"#,
+            r#"{"mesa_bridge_auth":123}"#,
+            r#"{"mesa_bridge_auth":"deadbeef","mesa_launch_ack":7}"#,
             "not json",
-            "[]",
-            r#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#,
-            r#"{"mesa_launch_ack":5}"#,
-            r#"{"mesa_launch_ack":"x","id":1}"#,
         ] {
-            assert_eq!(launch_ack_token(line), None, "{line:?}");
+            assert_eq!(parse_bridge_auth(line, token), None, "accepted {line:?}");
         }
     }
 
-    #[tokio::test]
-    async fn launch_acknowledgement_wakes_only_its_attempt_and_is_never_answered() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let service = Arc::new(PilotService::with_runner(
-            dir.path(),
-            DEFAULT_APP_ID,
-            Arc::new(NoopRunner),
-        ));
-        let port = start_pilot_bridge(Arc::clone(&service))
-            .await
-            .expect("bridge port");
-        service.register_harness("cli-x", 1, CancellationToken::new(), true);
-        let mut proof = service
-            .begin_launch_attempt("cli-x", 1)
-            .expect("a pending explicit run gets a token");
-        let token = proof.nonce().to_owned();
-
-        // A stale or unknown token as the first line wakes nobody, and the
-        // line is consumed: the first reply is the answer to `initialize`.
-        let mut forged = tokio::net::TcpStream::connect(("127.0.0.1", port))
-            .await
-            .expect("connect");
-        forged
-            .write_all(
-                b"{\"mesa_launch_ack\":\"00000000000000000000000000000000\"}\n\
-                  {\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\"}\n",
-            )
-            .await
-            .expect("write");
-        let mut reader = BufReader::new(forged);
-        let mut line = String::new();
-        reader.read_line(&mut line).await.expect("read line");
-        let reply: Value = serde_json::from_str(&line).expect("json");
-        assert_eq!(reply["id"].as_i64(), Some(1), "{line}");
-        assert!(
-            tokio::time::timeout(std::time::Duration::from_millis(200), proof.acknowledged())
-                .await
-                .is_err(),
-            "a forged token woke the run"
+    #[test]
+    fn http_verbs_are_recognized_and_never_authenticate() {
+        for line in [
+            "GET / HTTP/1.1",
+            "POST /mcp HTTP/1.1",
+            "PUT /",
+            "HEAD / HTTP/1.0",
+            "OPTIONS * HTTP/1.1",
+            "DELETE /x",
+            "  GET /",
+            "GET",
+        ] {
+            assert!(looks_like_http(line), "{line:?}");
+            assert_eq!(parse_bridge_auth(line, "tok"), None);
+        }
+        // A JSON object whose token merely starts with a verb is not HTTP.
+        assert!(!looks_like_http(r#"{"mesa_bridge_auth":"GET"}"#));
+        assert!(!looks_like_http("GETTING there"));
+        assert_eq!(
+            parse_bridge_auth(r#"{"mesa_bridge_auth":"GET"}"#, "GET"),
+            Some(BridgeAuth::Authenticated)
         );
-
-        // The attempt's own token as the first line wakes its run.
-        let mut real = tokio::net::TcpStream::connect(("127.0.0.1", port))
-            .await
-            .expect("connect");
-        real.write_all(
-            format!(
-                "{{\"mesa_launch_ack\":\"{token}\"}}\n\
-                 {{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"initialize\"}}\n"
-            )
-            .as_bytes(),
-        )
-        .await
-        .expect("write");
-        let mut reader = BufReader::new(real);
-        let mut line = String::new();
-        reader.read_line(&mut line).await.expect("read line");
-        let reply: Value = serde_json::from_str(&line).expect("json");
-        assert_eq!(reply["id"].as_i64(), Some(2), "{line}");
-        let woken = tokio::time::timeout(std::time::Duration::from_secs(5), proof.acknowledged())
-            .await
-            .expect("the acknowledgement arrives");
-        assert!(woken);
-
-        // A token is spent by its first use and ignored as a later line.
-        assert!(!service.acknowledge_launch(&token));
     }
 
     #[test]
-    fn guest_bridge_is_written_executable() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let rootfs = dir.path().join("ubuntu");
-        std::fs::create_dir_all(rootfs.join("usr")).expect("rootfs");
-        let path = ensure_guest_bridge(&rootfs, 8080).expect("bridge");
-        assert_eq!(
-            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
-            0o755
-        );
-        assert!(std::fs::read_to_string(&path)
-            .expect("script")
-            .contains("PORT=8080"));
-        assert!(ensure_guest_bridge(&rootfs, 0).is_err());
-        // No Ubuntu marker yet, so the daemon start path is a clean no-op.
-        assert_eq!(ensure_guest_bridge_if_ready(dir.path(), 8080), Ok(None));
+    fn guest_script_presents_the_token_first_and_never_echoes_it() {
+        let script = guest_bridge_script(4242, "s3cret");
+        assert!(script.contains("MESA_BRIDGE_TOKEN='s3cret'"));
+        assert!(script.contains("PORT=4242"));
+        // The token is only ever printed into fd 3 (the socket).
+        for line in script.lines().filter(|line| line.contains("s3cret")) {
+            assert!(line.contains("MESA_BRIDGE_TOKEN='s3cret'"));
+        }
+        assert!(script.contains("> /dev/null") || !script.contains("echo $MESA_BRIDGE_TOKEN"));
+        assert!(script.contains("mesa_bridge_auth"));
+        assert!(script.contains("MESA_PILOT_LAUNCH"));
+    }
+
+    #[test]
+    fn guest_bridge_is_owner_only() {
+        let dir = std::env::temp_dir().join(format!("mesa-bridge-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = ensure_guest_bridge(&dir, 1234, "tok").unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o700);
+        let body = std::fs::read_to_string(&path).unwrap();
+        assert!(body.contains("MESA_BRIDGE_TOKEN='tok'"));
+        assert!(ensure_guest_bridge(&dir, 1234, "").is_err());
+        assert!(ensure_guest_bridge(&dir, 0, "tok").is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

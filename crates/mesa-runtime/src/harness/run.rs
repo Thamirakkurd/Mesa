@@ -1328,8 +1328,8 @@ pub(crate) mod fake_guest {
         InitRecord,
         /// Runs and starts the real MCP shim as its child, which presents the
         /// launch token it inherited (the shim is written by
-        /// `ensure_guest_bridge` for `port`).
-        ShimAck { port: u16 },
+        /// `ensure_guest_bridge` for `port` with the bridge `token`).
+        ShimAck { port: u16, token: String },
         /// Runs, but prints its initialization record only after
         /// [`FakeGuest::release_evidence`].
         Withheld,
@@ -1376,8 +1376,8 @@ pub(crate) mod fake_guest {
                     &agy,
                     &format!("#!/bin/sh\nprintf '%s\\n' '{INIT_RECORD}'\nexec sleep 30\n"),
                 ),
-                GuestCli::ShimAck { port } => {
-                    let shim = crate::pilot::bridge::ensure_guest_bridge(&rootfs, port)
+                GuestCli::ShimAck { port, token } => {
+                    let shim = crate::pilot::bridge::ensure_guest_bridge(&rootfs, port, &token)
                         .expect("write the guest bridge shim");
                     write_executable(
                         &agy,

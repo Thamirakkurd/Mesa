@@ -524,7 +524,7 @@ async fn install_and_capture(
     let out = pilot
         .run_stdin(
             &call,
-            install_apk_stdin_command(),
+            &install_apk_stdin_command(),
             apk_bytes,
             INSTALL_TIMEOUT,
         )

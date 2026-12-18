@@ -56,8 +56,26 @@ fn activity_component(package: &str, activity: &str) -> String {
 
 /// Largest APK streamed through `rish` stdin (512 MiB).
 pub const MAX_APK_BYTES: u64 = 512 * 1024 * 1024;
-/// Host-side staging path handed to `pm install`; never an app-private path.
-pub const INSTALL_STAGING_PATH: &str = "/data/local/tmp/mesa-pilot-install.apk";
+/// Host-side staging directory handed to `pm install`; never an app-private
+/// path.
+pub const INSTALL_STAGING_DIR: &str = "/data/local/tmp";
+
+/// Unpredictable per-install staging path.
+///
+/// The APK is staged under a fresh random name on every install, created
+/// with `umask 077`, so a pre-existing file planted in the shared
+/// `/data/local/tmp` directory can never be installed by mistake.
+pub fn install_staging_path() -> String {
+    format!(
+        "{INSTALL_STAGING_DIR}/mesa-pilot-{}.apk",
+        super::stage_server::new_stage_token()
+    )
+}
+
+/// Create `staging` privately (`umask 077`) and empty it.
+pub fn staging_truncate_command(staging: &str) -> String {
+    format!("umask 077; : > {staging}")
+}
 /// Host command that reports the resumed (foreground) activity.
 pub const CURRENT_ACTIVITY_COMMAND: &str =
     "dumpsys activity activities | grep -E \"mResumedActivity|topResumedActivity\"";
@@ -84,25 +102,26 @@ pub fn validate_apk_path(path: &str) -> Result<&str, String> {
 /// The APK bytes arrive on stdin, are written to the shell-owned staging
 /// path, installed from there, and the staging file is always removed. The
 /// install exit code is preserved as the command's exit code.
-pub fn install_apk_stdin_command() -> &'static str {
-    concat!(
-        "cat > /data/local/tmp/mesa-pilot-install.apk && ",
-        "pm install -r -t /data/local/tmp/mesa-pilot-install.apk; ",
-        "rc=$?; rm -f /data/local/tmp/mesa-pilot-install.apk; exit $rc"
+pub fn install_apk_stdin_command() -> String {
+    install_apk_stdin_command_at(&install_staging_path())
+}
+
+/// As [`install_apk_stdin_command`], staging at `staging`.
+pub fn install_apk_stdin_command_at(staging: &str) -> String {
+    format!(
+        "umask 077; cat > {staging} && pm install -r -t {staging}; \
+         rc=$?; rm -f {staging}; exit $rc"
     )
 }
 
 /// Exact host command that installs an already-staged APK.
 ///
 /// The persistent runner uploads the APK in base64 chunks to
-/// [`INSTALL_STAGING_PATH`] first, so this command only runs `pm install`
+/// [`INSTALL_STAGING_DIR`] first, so this command only runs `pm install`
 /// on that staging path and always removes it, preserving the install
 /// exit code as the command's exit code.
-pub fn install_staged_command() -> &'static str {
-    concat!(
-        "pm install -r -t /data/local/tmp/mesa-pilot-install.apk; ",
-        "rc=$?; rm -f /data/local/tmp/mesa-pilot-install.apk; exit $rc"
-    )
+pub fn install_staged_command(staging: &str) -> String {
+    format!("pm install -r -t {staging}; rc=$?; rm -f {staging}; exit $rc")
 }
 
 /// Whether `pm install` output reports a signing-certificate clash.
@@ -423,11 +442,12 @@ pub fn log_output(output: &RishOutput) -> String {
 mod tests {
     use super::{
         bounded_log, crash_only_command, dumpsys_package_command, force_stop_command,
-        install_apk_stdin_command, install_staged_command, is_update_incompatible,
-        launch_app_command, log_output, parse_dumpsys_version, parse_incompatible_package,
-        parse_installed_package, parse_packages, parse_pids, parse_resumed_activity, pidof_command,
-        return_to_mesa_command, return_to_mesa_component, uninstall_command, valid_package,
-        validate_apk_path, watch_logs_command, CURRENT_ACTIVITY_COMMAND, MAX_LOG_BYTES,
+        install_apk_stdin_command, install_apk_stdin_command_at, install_staged_command,
+        install_staging_path, is_update_incompatible, launch_app_command, log_output,
+        parse_dumpsys_version, parse_incompatible_package, parse_installed_package, parse_packages,
+        parse_pids, parse_resumed_activity, pidof_command, return_to_mesa_command,
+        return_to_mesa_component, uninstall_command, valid_package, validate_apk_path,
+        watch_logs_command, CURRENT_ACTIVITY_COMMAND, MAX_LOG_BYTES,
     };
     use crate::pilot::rish::RishOutput;
     use crate::util::shell::shell_quote;
@@ -443,18 +463,27 @@ mod tests {
         assert!(validate_apk_path("/tmp/x.apk\nrm -rf /").is_err());
         // Exact stdin install command: bytes land on the shell-owned staging
         // path, never on an app-private path handed to `pm`.
+        let staging = install_staging_path();
         assert_eq!(
-            install_apk_stdin_command(),
-            "cat > /data/local/tmp/mesa-pilot-install.apk && \
-             pm install -r -t /data/local/tmp/mesa-pilot-install.apk; \
-             rc=$?; rm -f /data/local/tmp/mesa-pilot-install.apk; exit $rc"
+            install_apk_stdin_command_at(&staging),
+            format!(
+                "umask 077; cat > {staging} && pm install -r -t {staging}; \
+                 rc=$?; rm -f {staging}; exit $rc"
+            )
         );
+        // Each install gets its own random staging path.
+        let command = install_apk_stdin_command();
+        let own = command
+            .strip_prefix("umask 077; cat > ")
+            .and_then(|rest| rest.split(' ').next())
+            .expect("staging path");
+        assert_ne!(own, staging);
+        assert_eq!(command, install_apk_stdin_command_at(own));
         // The persistent runner's staged variant installs the already
         // uploaded file at the same staging path and always removes it.
         assert_eq!(
-            install_staged_command(),
-            "pm install -r -t /data/local/tmp/mesa-pilot-install.apk; \
-             rc=$?; rm -f /data/local/tmp/mesa-pilot-install.apk; exit $rc"
+            install_staged_command(&staging),
+            format!("pm install -r -t {staging}; rc=$?; rm -f {staging}; exit $rc")
         );
         assert_eq!(
             dumpsys_package_command("com.thamir.mesa.dev").expect("dumpsys command"),
