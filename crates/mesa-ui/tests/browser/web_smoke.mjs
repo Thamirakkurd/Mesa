@@ -295,7 +295,11 @@ async function main() {
       await page
         .getByRole('button', { name: 'Assistant', exact: true })
         .click({ timeout: STEP_TIMEOUT_MS });
-      // Phone control's demo now lives under Assistant > Advanced.
+      // The demo now lives two disclosures down: Assistant > Advanced · Shizuku
+      // and phone tools > Advanced · Pilot and Preview.
+      await page
+        .getByText('Advanced · Shizuku and phone tools')
+        .click({ timeout: STEP_TIMEOUT_MS });
       await page
         .getByText('Advanced · Pilot and Preview')
         .click({ timeout: STEP_TIMEOUT_MS });
