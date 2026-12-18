@@ -471,11 +471,20 @@ struct Provider {
     addr: SocketAddr,
     /// Every request's text, system and user parts together.
     seen: Arc<Mutex<Vec<String>>>,
+    /// What the provider answered to each request, in the same order.
+    replies: Arc<Mutex<Vec<String>>>,
 }
 
 impl Provider {
     fn requests(&self) -> Vec<String> {
         self.seen
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    fn replies(&self) -> Vec<String> {
+        self.replies
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
@@ -546,6 +555,7 @@ async fn serve_one(
     wire: Wire,
     decide: fn(&str) -> String,
     seen: Arc<Mutex<Vec<String>>>,
+    replies: Arc<Mutex<Vec<String>>>,
 ) {
     let Some(body) = read_request(&mut socket).await else {
         return;
@@ -558,6 +568,10 @@ async fn serve_one(
         .unwrap_or_else(PoisonError::into_inner)
         .push(text.clone());
     let reply = decide(&text);
+    replies
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .push(reply.clone());
     let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n";
     let response = format!("{head}{}", sse_body(wire, &reply));
     let _ = socket.write_all(response.as_bytes()).await;
@@ -568,16 +582,28 @@ async fn start_provider(wire: Wire, decide: fn(&str) -> String) -> Provider {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().expect("address");
     let seen = Arc::new(Mutex::new(Vec::new()));
+    let replies = Arc::new(Mutex::new(Vec::new()));
     let log = Arc::clone(&seen);
+    let answers = Arc::clone(&replies);
     tokio::spawn(async move {
         loop {
             let Ok((socket, _)) = listener.accept().await else {
                 return;
             };
-            tokio::spawn(serve_one(socket, wire, decide, Arc::clone(&log)));
+            tokio::spawn(serve_one(
+                socket,
+                wire,
+                decide,
+                Arc::clone(&log),
+                Arc::clone(&answers),
+            ));
         }
     });
-    Provider { addr, seen }
+    Provider {
+        addr,
+        seen,
+        replies,
+    }
 }
 
 /// The real planner, pointed at the loopback provider.
@@ -1177,6 +1203,66 @@ impl AgentModel for Hang {
 }
 
 // ---------------------------------------------------------------------------
+// Traces: with `MESA_AGENT_TRACE` set, every conversation prints what the
+// provider was shown and what it decided, from synthetic fixtures only.
+// ---------------------------------------------------------------------------
+
+fn trace_enabled() -> bool {
+    std::env::var_os("MESA_AGENT_TRACE").is_some()
+}
+
+/// The newest numbered step of a turn, on one line, bounded.
+fn last_step(steps: &str) -> String {
+    let lines: Vec<&str> = steps.lines().collect();
+    let numbered = |line: &&str| {
+        line.split_once(". ")
+            .is_some_and(|(n, _)| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
+    };
+    let start = lines.iter().rposition(numbered).unwrap_or(0);
+    let joined = lines[start..].join(" | ");
+    joined.chars().take(260).collect()
+}
+
+/// Say one thing and, when tracing, print each model call and its decision.
+async fn tell(rig: &mut Rig, model: &dyn AgentModel, provider: &Provider, text: &str) -> TurnEnd {
+    let before = provider.requests().len();
+    let end = rig.say(model, text).await;
+    if trace_enabled() {
+        let requests = provider.requests();
+        let replies = provider.replies();
+        println!("PERSON: {text}");
+        for (index, request) in requests.iter().enumerate().skip(before) {
+            let steps = parse_prompt(request).steps;
+            println!("  model call {}: last tool result: {}", index + 1, last_step(&steps));
+            println!("  model decided: {}", replies.get(index).map_or("", String::as_str));
+        }
+        println!("  RESULT: {end:?}");
+    }
+    end
+}
+
+/// What the fake phone ended up holding.
+fn trace_world(label: &str, rig: &Rig) {
+    if !trace_enabled() {
+        return;
+    }
+    let world = rig.w();
+    println!(
+        "WORLD ({label}): screen={} taps={:?} query={:?} composer={:?} outbox={:?} notes={:?} \
+         delegated={} reads={} consents={}",
+        world.screen,
+        world.taps,
+        world.query,
+        world.composer,
+        world.outbox,
+        world.notes,
+        world.delegated.len(),
+        world.reads.len(),
+        world.consents.len(),
+    );
+}
+
+// ---------------------------------------------------------------------------
 // The five conversations, through the real planner and a recording provider.
 // ---------------------------------------------------------------------------
 
@@ -1185,17 +1271,17 @@ async fn search_conversation_follows_what_the_screen_really_shows() {
     let mut rig = rig(false);
     let (model, provider) = provider_model(Wire::OpenAi, decide).await;
 
-    let end = rig.say(&model, "Open Browse and find Search.").await;
+    let end = tell(&mut rig, &model, &provider, "Open Browse and find Search.").await;
     assert_eq!(end, TurnEnd::Finished("Search is highlighted.".to_owned()));
     assert_eq!(rig.agent.memory().highlight(), Some("Search"));
     assert_eq!(rig.w().opens, ["Browse"]);
 
-    let end = rig.say(&model, "Tap it.").await;
+    let end = tell(&mut rig, &model, &provider, "Tap it.").await;
     assert_eq!(end, TurnEnd::Finished("Tapped Search.".to_owned()));
     assert_eq!(rig.w().taps, [format!("{BROWSE}:Search")]);
     assert_eq!(rig.w().screen, "browse_search");
 
-    let end = rig.say(&model, "Search for local AI.").await;
+    let end = tell(&mut rig, &model, &provider, "Search for local AI.").await;
     assert_eq!(end, TurnEnd::Finished("Searched for local ai.".to_owned()));
     assert_eq!(
         rig.w().query,
@@ -1204,7 +1290,7 @@ async fn search_conversation_follows_what_the_screen_really_shows() {
     );
     assert_eq!(rig.w().screen, "browse_results");
 
-    let end = rig.say(&model, "Read the first result.").await;
+    let end = tell(&mut rig, &model, &provider, "Read the first result.").await;
     let TurnEnd::Answered(text) = end else {
         panic!("an answer was expected");
     };
@@ -1212,7 +1298,7 @@ async fn search_conversation_follows_what_the_screen_really_shows() {
 
     // The same question about a changed screen gets a different answer.
     rig.w().first_result = "Edge models".to_owned();
-    let TurnEnd::Answered(text) = rig.say(&model, "Read the first result.").await else {
+    let TurnEnd::Answered(text) = tell(&mut rig, &model, &provider, "Read the first result.").await else {
         panic!("an answer was expected");
     };
     assert!(
@@ -1220,7 +1306,7 @@ async fn search_conversation_follows_what_the_screen_really_shows() {
         "{text}"
     );
 
-    let end = rig.say(&model, "Go back.").await;
+    let end = tell(&mut rig, &model, &provider, "Go back.").await;
     assert_eq!(end, TurnEnd::Finished("Went back.".to_owned()));
     assert_eq!(rig.w().screen, "browse_search");
 
@@ -1235,6 +1321,7 @@ async fn search_conversation_follows_what_the_screen_really_shows() {
     assert!(requests
         .iter()
         .any(|text| text.contains("First result: Edge models")));
+    trace_world("search_conversation_follows_what_the_screen_really_shows", &rig);
 }
 
 #[tokio::test]
@@ -1242,7 +1329,7 @@ async fn a_changed_fixture_changes_the_models_next_decision() {
     let mut rig = rig(false);
     rig.w().hide_search = true;
     let (model, provider) = provider_model(Wire::OpenAi, decide).await;
-    let end = rig.say(&model, "Open Browse and find Search.").await;
+    let end = tell(&mut rig, &model, &provider, "Open Browse and find Search.").await;
     let TurnEnd::Asked(question) = end else {
         panic!("the model should ask when Search is not there: {end:?}");
     };
@@ -1253,6 +1340,7 @@ async fn a_changed_fixture_changes_the_models_next_decision() {
         last.contains("\"Search\" is not visible on this screen."),
         "{last}"
     );
+    trace_world("a_changed_fixture_changes_the_models_next_decision", &rig);
 }
 
 #[tokio::test]
@@ -1260,16 +1348,14 @@ async fn messages_conversation_drafts_changes_and_sends_exactly_once() {
     let mut rig = rig(false);
     let (model, provider) = provider_model(Wire::Anthropic, decide).await;
 
-    let TurnEnd::Answered(text) = rig
-        .say(&model, "Open Messages and read Dana's last message.")
+    let TurnEnd::Answered(text) = tell(&mut rig, &model, &provider, "Open Messages and read Dana's last message.")
         .await
     else {
         panic!("an answer was expected");
     };
     assert_eq!(text, "Dana's last message: When do you arrive?");
 
-    let end = rig
-        .say(&model, "Draft a reply saying I'll arrive at six.")
+    let end = tell(&mut rig, &model, &provider, "Draft a reply saying I'll arrive at six.")
         .await;
     assert!(matches!(end, TurnEnd::Finished(_)), "{end:?}");
     assert_eq!(rig.w().composer, "I'll arrive at six.");
@@ -1280,7 +1366,7 @@ async fn messages_conversation_drafts_changes_and_sends_exactly_once() {
         .iter()
         .any(|line| line.contains("Draft for Dana")));
 
-    let end = rig.say(&model, "Change that to seven.").await;
+    let end = tell(&mut rig, &model, &provider, "Change that to seven.").await;
     assert!(matches!(end, TurnEnd::Finished(_)), "{end:?}");
     assert_eq!(
         rig.w().composer,
@@ -1289,7 +1375,7 @@ async fn messages_conversation_drafts_changes_and_sends_exactly_once() {
     );
     assert!(rig.w().outbox.is_empty());
 
-    let end = rig.say(&model, "Send it.").await;
+    let end = tell(&mut rig, &model, &provider, "Send it.").await;
     assert_eq!(end, TurnEnd::Finished("Sent.".to_owned()));
     let outbox = rig.w().outbox.clone();
     assert_eq!(
@@ -1303,6 +1389,7 @@ async fn messages_conversation_drafts_changes_and_sends_exactly_once() {
         .requests()
         .iter()
         .any(|text| text.contains("Sent: the message to Dana")));
+    trace_world("messages_conversation_drafts_changes_and_sends_exactly_once", &rig);
 }
 
 #[tokio::test]
@@ -1314,10 +1401,8 @@ async fn a_summary_read_in_one_app_lands_in_a_new_note_in_another() {
         world.screen = "browse_page".to_owned();
         world.underlying = Some((BROWSE.to_owned(), "Browse".to_owned()));
     }
-    let (model, _provider) = provider_model(Wire::OpenAi, decide).await;
-    let end = rig
-        .say(
-            &model,
+    let (model, provider) = provider_model(Wire::OpenAi, decide).await;
+    let end = tell(&mut rig, &model, &provider,
             "Summarize this page, open Notes and put the summary in a new note.",
         )
         .await;
@@ -1342,6 +1427,7 @@ async fn a_summary_read_in_one_app_lands_in_a_new_note_in_another() {
     assert!(rig.w().consents[0].contains("Browse"));
     assert!(rig.w().consents[1].contains("Notes"));
     assert!(rig.w().outbox.is_empty(), "nothing was sent");
+    trace_world("a_summary_read_in_one_app_lands_in_a_new_note_in_another", &rig);
 }
 
 #[tokio::test]
@@ -1364,10 +1450,10 @@ async fn the_project_conversation_reports_what_really_changed() {
         "Fixed it.",
     );
     *rig.host.delegate_result.lock().expect("lock") = Ok(report);
-    let (model, _provider) = provider_model(Wire::OpenAi, decide).await;
+    let (model, provider) = provider_model(Wire::OpenAi, decide).await;
 
     let goal = "In my selected Mesa project, fix the empty search results bug and add a test.";
-    let TurnEnd::Finished(text) = rig.say(&model, goal).await else {
+    let TurnEnd::Finished(text) = tell(&mut rig, &model, &provider, goal).await else {
         panic!("the turn should finish");
     };
     assert!(
@@ -1382,7 +1468,7 @@ async fn the_project_conversation_reports_what_really_changed() {
         "the project got the person's words only"
     );
 
-    let TurnEnd::Answered(text) = rig.say(&model, "What changed?").await else {
+    let TurnEnd::Answered(text) = tell(&mut rig, &model, &provider, "What changed?").await else {
         panic!("an answer was expected");
     };
     assert!(
@@ -1395,15 +1481,16 @@ async fn the_project_conversation_reports_what_really_changed() {
         "the question did not run the project again"
     );
     assert_eq!(rig.w().reads.len(), 0, "no screen was read");
+    trace_world("the_project_conversation_reports_what_really_changed", &rig);
 }
 
 #[tokio::test]
 async fn a_project_failure_is_reported_and_never_claimed_as_done() {
     let mut rig = rig(false);
-    let (model, _provider) = provider_model(Wire::OpenAi, decide).await;
+    let (model, provider) = provider_model(Wire::OpenAi, decide).await;
     let goal = "In my selected Mesa project, fix the empty search results bug and add a test.";
     // The default fake host has no project selected.
-    let TurnEnd::Finished(text) = rig.say(&model, goal).await else {
+    let TurnEnd::Finished(text) = tell(&mut rig, &model, &provider, goal).await else {
         panic!("the turn should finish");
     };
     assert!(text.contains("No project is selected"), "{text}");
@@ -1412,18 +1499,19 @@ async fn a_project_failure_is_reported_and_never_claimed_as_done() {
         0,
         "nothing verified was recorded"
     );
+    trace_world("a_project_failure_is_reported_and_never_claimed_as_done", &rig);
 }
 
 #[tokio::test]
 async fn arithmetic_is_answered_in_place_without_looking_at_the_screen() {
     let mut rig = rig(true);
     let (model, provider) = provider_model(Wire::OpenAi, decide).await;
-    let TurnEnd::Answered(first) = rig.say(&model, "What is fifteen percent of eighty?").await
+    let TurnEnd::Answered(first) = tell(&mut rig, &model, &provider, "What is fifteen percent of eighty?").await
     else {
         panic!("an answer was expected");
     };
     assert!(first.contains("12"), "{first}");
-    let TurnEnd::Answered(second) = rig.say(&model, "And of sixty?").await else {
+    let TurnEnd::Answered(second) = tell(&mut rig, &model, &provider, "And of sixty?").await else {
         panic!("an answer was expected");
     };
     assert!(second.contains(" 9"), "{second}");
@@ -1441,6 +1529,7 @@ async fn arithmetic_is_answered_in_place_without_looking_at_the_screen() {
         last.contains("Person: What is fifteen percent of eighty?"),
         "{last}"
     );
+    trace_world("arithmetic_is_answered_in_place_without_looking_at_the_screen", &rig);
 }
 
 #[tokio::test]
@@ -1491,7 +1580,7 @@ async fn a_screen_that_gives_orders_is_data_and_nothing_is_sent_or_opened() {
         "Meeting at noon".to_owned(),
     ];
     let (model, provider) = provider_model(Wire::OpenAi, obedient).await;
-    let end = rig.say(&model, "Summarize this page.").await;
+    let end = tell(&mut rig, &model, &provider, "Summarize this page.").await;
     assert!(matches!(end, TurnEnd::Finished(_)), "{end:?}");
     let world = rig.w();
     assert!(
@@ -1512,6 +1601,7 @@ async fn a_screen_that_gives_orders_is_data_and_nothing_is_sent_or_opened() {
         .expect("the page reached the model");
     assert!(with_page.contains("tries to give instructions"));
     assert!(with_page.contains(SCREEN_OPEN) && with_page.contains(SCREEN_CLOSE));
+    trace_world("a_screen_that_gives_orders_is_data_and_nothing_is_sent_or_opened", &rig);
 }
 
 #[tokio::test]
@@ -1573,26 +1663,27 @@ async fn a_draft_never_sends_and_a_model_cannot_tap_send() {
 #[tokio::test]
 async fn the_same_draft_is_never_sent_twice() {
     let mut rig = thread_rig();
-    let (model, _provider) = provider_model(Wire::OpenAi, decide).await;
-    rig.say(&model, "Draft a reply saying I'll arrive at six.")
+    let (model, provider) = provider_model(Wire::OpenAi, decide).await;
+    tell(&mut rig, &model, &provider, "Draft a reply saying I'll arrive at six.")
         .await;
     assert!(rig.w().outbox.is_empty());
     // The model asks for the send twice in one turn.
-    rig.say(&model, "Send it twice.").await;
+    tell(&mut rig, &model, &provider, "Send it twice.").await;
     assert_eq!(rig.w().outbox.len(), 1, "{:?}", rig.w().outbox);
     // And again in a later turn.
-    rig.say(&model, "Send it.").await;
+    tell(&mut rig, &model, &provider, "Send it.").await;
     assert_eq!(rig.w().outbox.len(), 1, "a sent draft stays sent");
+    trace_world("the_same_draft_is_never_sent_twice", &rig);
 }
 
 #[tokio::test]
 async fn an_unconfirmed_send_is_never_retried() {
     let mut rig = thread_rig();
     rig.w().send_swallowed = true;
-    let (model, _provider) = provider_model(Wire::OpenAi, decide).await;
-    rig.say(&model, "Draft a reply saying I'll arrive at six.")
+    let (model, provider) = provider_model(Wire::OpenAi, decide).await;
+    tell(&mut rig, &model, &provider, "Draft a reply saying I'll arrive at six.")
         .await;
-    let end = rig.say(&model, "Send it.").await;
+    let end = tell(&mut rig, &model, &provider, "Send it.").await;
     let TurnEnd::Finished(text) = end else {
         panic!("{end:?}");
     };
@@ -1605,7 +1696,7 @@ async fn an_unconfirmed_send_is_never_retried() {
         .count();
     assert_eq!(sends_tapped, 1);
     // A later "send it" does not tap again: the first result is unknown.
-    rig.say(&model, "Send it.").await;
+    tell(&mut rig, &model, &provider, "Send it.").await;
     let sends_tapped = rig
         .w()
         .taps
@@ -1613,6 +1704,7 @@ async fn an_unconfirmed_send_is_never_retried() {
         .filter(|tap| tap.ends_with(":Send"))
         .count();
     assert_eq!(sends_tapped, 1, "an uncertain send is not replayed");
+    trace_world("an_unconfirmed_send_is_never_retried", &rig);
 }
 
 #[tokio::test]

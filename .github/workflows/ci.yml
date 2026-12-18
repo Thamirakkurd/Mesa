@@ -186,6 +186,23 @@ jobs:
           cargo test -p mesa-ui --bins 2>&1 | tee mesa-ui-tests.log
           bash scripts/ci-timing.sh mark "mesa-ui tests"
 
+      - name: Assistant model and tool traces (synthetic fixtures)
+        # The assistant tests print what the loopback provider was shown (the real
+        # result of each tool) and what it decided, for every conversation. Fake
+        # apps, a fake account and a mock outbox only; nothing external is touched.
+        shell: bash
+        run: |
+          MESA_AGENT_TRACE=1 cargo test -p mesa-runtime --lib assistant_agent::tests:: \
+            -- --nocapture --test-threads=1 2>&1 | tee assistant-traces.log
+          {
+            echo "### Assistant model and tool traces (synthetic fixtures)"
+            echo '```'
+            sed -E 's/^test [^ ]+ \.\.\. //' assistant-traces.log \
+              | grep -E '^(PERSON|  model call|  model decided|  RESULT|WORLD)' || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          bash scripts/ci-timing.sh mark "assistant traces"
+
       - name: List tests that ran
         if: always()
         shell: bash

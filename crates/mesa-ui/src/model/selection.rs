@@ -493,7 +493,11 @@ mod tests {
             thinking: ThinkingLevel::High,
             ..AppModel::default()
         };
-        assert_eq!(model.assistant_selection_key(), None, "an unset selection is not sent");
+        assert_eq!(
+            model.assistant_selection_key(),
+            None,
+            "an unset selection is not sent"
+        );
         select(&mut model, "openai", "gpt-x");
         model.ensure_selection();
         assert_eq!(
