@@ -19,7 +19,14 @@ const LEADS: &str = "please|hey mesa|mesa|can you|could you|will you";
 /// Courtesy words that may end a request.
 const COURTESY: &str = "please|thanks|thank you";
 /// Separators between a launch and the rest of a compound request.
-const SPLITS: [&str; 6] = [" and then ", ", and then ", " then ", ", then ", " and ", ", "];
+const SPLITS: [&str; 6] = [
+    " and then ",
+    ", and then ",
+    " then ",
+    ", then ",
+    " and ",
+    ", ",
+];
 /// Words that make an app name a task rather than a name.
 const TASK_WORDS: &str = "and then in into on onto to with for from at about after before";
 const TASK_WORDS_MORE: &str = "until so that if how what why when where which it this";
@@ -199,9 +206,13 @@ pub fn resolve(name: &str, apps: &[InstalledApp]) -> Resolution {
             None => Resolution::NotInstalled,
         };
     }
-    let identity = matching(apps, |app| norm(&app.package) == query || norm(&app.label) == query);
+    let identity = matching(apps, |app| {
+        norm(&app.package) == query || norm(&app.label) == query
+    });
     let candidates = if identity.is_empty() {
-        matching(apps, |app| app.other_labels.iter().any(|label| norm(label) == query))
+        matching(apps, |app| {
+            app.other_labels.iter().any(|label| norm(label) == query)
+        })
     } else {
         identity
     };
@@ -450,7 +461,7 @@ fn strip_word_ci<'a>(text: &'a str, word: &str) -> Option<&'a str> {
         return None;
     }
     let rest = text.get(word.len()..)?;
-    if rest.is_empty() || rest.starts_with(|c: char| c == ' ' || c == ',') {
+    if rest.is_empty() || rest.starts_with([' ', ',']) {
         Some(rest)
     } else {
         None
@@ -466,7 +477,7 @@ fn strip_suffix_word_ci<'a>(text: &'a str, word: &str) -> Option<&'a str> {
         return None;
     }
     let head = text.get(..cut)?;
-    if head.is_empty() || head.ends_with(|c: char| c == ' ' || c == ',') {
+    if head.is_empty() || head.ends_with([' ', ',']) {
         Some(head.trim_end_matches([' ', ',']))
     } else {
         None
@@ -504,7 +515,10 @@ mod tests {
 
     #[test]
     fn standalone_verbs_are_launches() {
-        assert_eq!(parse_launch("Open Twitter"), launch("Twitter", "Twitter", None));
+        assert_eq!(
+            parse_launch("Open Twitter"),
+            launch("Twitter", "Twitter", None)
+        );
         assert_eq!(app_of("launch Twitter"), "Twitter");
         assert_eq!(app_of("start Twitter"), "Twitter");
     }
@@ -520,7 +534,10 @@ mod tests {
     #[test]
     fn multiword_names_and_articles() {
         assert_eq!(app_of("start Google Play Store"), "Google Play Store");
-        assert_eq!(app_of("launch the Google Play Store app"), "Google Play Store");
+        assert_eq!(
+            app_of("launch the Google Play Store app"),
+            "Google Play Store"
+        );
         assert_eq!(app_of("open Lowe's"), "Lowe's");
     }
 
@@ -528,7 +545,11 @@ mod tests {
     fn compound_requests_keep_the_rest_intact() {
         assert_eq!(
             parse_launch("Open Twitter and show me Search"),
-            launch("Twitter and show me Search", "Twitter", Some("show me Search"))
+            launch(
+                "Twitter and show me Search",
+                "Twitter",
+                Some("show me Search")
+            )
         );
         match parse_launch("open Twitter then search for cats") {
             LaunchRequest::Launch { app, rest, .. } => {
@@ -598,7 +619,10 @@ mod tests {
         let mut twitter = app("com.twitter.android", "Twitter");
         twitter.enabled = false;
         assert_eq!(resolve("X", &[twitter]), Resolution::Disabled(0));
-        assert_eq!(resolve("X", &[app("com.x.other", "X")]), Resolution::NotInstalled);
+        assert_eq!(
+            resolve("X", &[app("com.x.other", "X")]),
+            Resolution::NotInstalled
+        );
     }
 
     #[test]
@@ -678,7 +702,10 @@ mod tests {
     #[test]
     fn refusals_and_chat_produce_no_launch() {
         let apps = sample_apps();
-        assert_eq!(plan("open Twitter?", &apps), Planned::Refused(Refusal::Question));
+        assert_eq!(
+            plan("open Twitter?", &apps),
+            Planned::Refused(Refusal::Question)
+        );
         assert_eq!(plan("how do I open Twitter", &apps), Planned::NotLaunch);
         assert!(explain(&Planned::NotLaunch).is_none());
     }
