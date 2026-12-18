@@ -660,15 +660,14 @@ async fn an_unknown_control_id_stops_the_step_and_sends_nothing() {
 async fn a_first_tap_that_is_not_on_screen_is_held_and_run_is_never_offered() {
     // The planner names "Library", but this screen has only Downloads.
     let device = Device::new(vec![downloads_screen()]);
-    let planner = ScriptedPlanner::new(vec![Scripted::Reply(
-        r#"{"steps":[{"tap":"Library"}]}"#,
-    )]);
+    let planner = ScriptedPlanner::new(vec![Scripted::Reply(r#"{"steps":[{"tap":"Library"}]}"#)]);
     let mut h = start(device.clone(), planner, local_route(), "", "Open Library");
     h.view(PilotSessionPhase::WaitingForApp).await;
     h.send(SessionCommand::Use);
     let held = h.view(PilotSessionPhase::Blocked).await;
     assert!(
-        held.message.contains("can’t find a button called ‘Library’"),
+        held.message
+            .contains("can’t find a button called ‘Library’"),
         "{}",
         held.message
     );
@@ -688,9 +687,7 @@ async fn a_first_tap_that_is_not_on_screen_is_held_and_run_is_never_offered() {
 #[tokio::test(start_paused = true)]
 async fn a_pill_over_the_first_tap_holds_it_until_the_pill_moves() {
     let device = Device::new(vec![downloads_screen()]);
-    let planner = ScriptedPlanner::new(vec![Scripted::Reply(
-        r#"{"steps":[{"tap":"Downloads"}]}"#,
-    )]);
+    let planner = ScriptedPlanner::new(vec![Scripted::Reply(r#"{"steps":[{"tap":"Downloads"}]}"#)]);
     let mut h = start(device.clone(), planner, local_route(), "", "Open Downloads");
     // The pill sits exactly over the Downloads button.
     *h.pill.lock().expect("pill") = Some((0, 200, 1080, 300));
@@ -718,7 +715,10 @@ async fn a_pill_over_the_first_tap_holds_it_until_the_pill_moves() {
 fn a_pill_covers_only_the_area_it_overlaps() {
     use super::rects_overlap;
     assert!(rects_overlap((0, 0, 100, 100), (50, 50, 150, 150)));
-    assert!(!rects_overlap((0, 0, 100, 100), (100, 0, 200, 100)), "touching edges");
+    assert!(
+        !rects_overlap((0, 0, 100, 100), (100, 0, 200, 100)),
+        "touching edges"
+    );
     assert!(!rects_overlap((0, 0, 10, 10), (20, 20, 30, 30)));
 }
 
@@ -730,9 +730,7 @@ async fn a_duplicate_first_tap_is_held_as_not_unique() {
         row("Library", DOWNLOADS_BOUNDS)
     ));
     let device = Device::new(vec![two]);
-    let planner = ScriptedPlanner::new(vec![Scripted::Reply(
-        r#"{"steps":[{"tap":"Library"}]}"#,
-    )]);
+    let planner = ScriptedPlanner::new(vec![Scripted::Reply(r#"{"steps":[{"tap":"Library"}]}"#)]);
     let mut h = start(device.clone(), planner, local_route(), "", "Open Library");
     h.view(PilotSessionPhase::WaitingForApp).await;
     h.send(SessionCommand::Use);
@@ -1130,6 +1128,8 @@ fn the_pill_carries_the_review_facts_as_plain_lines_only() {
         mode: "Hands-free".to_owned(),
         level: 0,
         capture: String::new(),
+        speak_results: false,
+        speak_outcome: String::new(),
     };
     let payload = pill_payload(
         &view,
@@ -1276,7 +1276,10 @@ async fn a_hands_free_listening_pill_names_its_mode_and_offers_finish_speech() {
         .find(|(kind, _)| kind == HOST_SESSION_SHOW)
         .map(|(_, payload)| payload.clone())
         .unwrap_or_default();
-    assert!(shown.lines().any(|line| line == "mode\tHands-free"), "{shown}");
+    assert!(
+        shown.lines().any(|line| line == "mode\tHands-free"),
+        "{shown}"
+    );
     assert!(
         h.pill_actions()
             .iter()

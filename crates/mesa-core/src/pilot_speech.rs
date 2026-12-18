@@ -268,9 +268,7 @@ pub fn fault_text(fault: CaptureFault) -> &'static str {
         CaptureFault::LowSignal => {
             "Only quiet sound reached Mesa. Speak closer to the phone, then say it again."
         }
-        CaptureFault::Dropped => {
-            "Audio was lost or cut short, so nothing was sent. Say it again."
-        }
+        CaptureFault::Dropped => "Audio was lost or cut short, so nothing was sent. Say it again.",
         CaptureFault::EmptyTranscript => {
             "Speech was heard, but no words were recognised. Say it again."
         }

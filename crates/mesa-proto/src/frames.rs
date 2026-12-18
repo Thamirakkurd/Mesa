@@ -712,7 +712,9 @@ pub enum ClientBody {
     PilotVoiceTestStop,
     /// Settings: speak verified results aloud (off by default). Persisted.
     /// Appended last.
-    SetPilotSpeakResults { enabled: bool },
+    SetPilotSpeakResults {
+        enabled: bool,
+    },
 }
 
 /// Host-side actions that require the Kotlin shell rather than the daemon.

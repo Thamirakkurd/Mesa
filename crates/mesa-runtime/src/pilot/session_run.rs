@@ -18,8 +18,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use mesa_core::pilot_live_session::{
-    first_tap_target, Action, FirstTap, Input, InputOutcome, LiveSession, PlannedStep, PlannerRoute,
-    Refusal, ScreenRead, Stage, Verdict, IDLE_LIMIT_MS, RUN_LIMIT_MS, SESSION_LIMIT_MS,
+    first_tap_target, Action, FirstTap, Input, InputOutcome, LiveSession, PlannedStep,
+    PlannerRoute, Refusal, ScreenRead, Stage, Verdict, IDLE_LIMIT_MS, RUN_LIMIT_MS,
+    SESSION_LIMIT_MS,
 };
 use mesa_proto::{
     normalize_live_label, parse_pilot_decision, parse_pilot_review, PilotDecision, PilotReview,

@@ -109,7 +109,7 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::time::Duration;
 
-    use super::{first_line, native_args, run_native, smoke_native};
+    use super::{first_line, native_args, run_native, smoke_native, NATIVE_TIMEOUT};
 
     /// Write an executable shell script standing in for the native engine.
     fn script(dir: &Path, name: &str, body: &str) -> PathBuf {

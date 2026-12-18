@@ -22,6 +22,7 @@ use mesa_proto::{
     VOICE_FAILED, VOICE_HEARD, VOICE_IDLE, VOICE_LISTENING, VOICE_PREPARING,
 };
 use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
+use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
 use super::voice_ops::transcribe_with;
@@ -947,7 +948,10 @@ impl Session {
         if session_verb(verb) == "pill_rect" {
             let rect = parse_rect(press_id);
             if let (Some(run), Some(rect)) = (
-                self.pilot_session.run.as_ref().filter(|run| run.run_id == run_id),
+                self.pilot_session
+                    .run
+                    .as_ref()
+                    .filter(|run| run.run_id == run_id),
                 rect,
             ) {
                 if let Ok(mut slot) = run.pill.lock() {
@@ -1348,7 +1352,7 @@ impl Session {
             return;
         }
         let phase = self.pilot_session.view.phase;
-        let mut fault = None;
+        let fault = utterance_fault(false, &result);
         let mut heard_now = false;
         match self.pilot_session.run.as_mut() {
             Some(run) if run.run_id == run_id => {
@@ -1358,7 +1362,6 @@ impl Session {
                 if hearing.latest != id {
                     return;
                 }
-                fault = utterance_fault(false, &result);
                 match result {
                     // A failed engine ends in Unheard, with its plain sentence.
                     Err(_) => {
@@ -1588,11 +1591,7 @@ async fn transcribe_voice_test(
         Ok(result) => result,
         Err(_) => Err("The speech engine took too long".to_owned()),
     };
-    let _ = tx.send(AuxEvent::VoiceTestUtterance {
-        id,
-        capped,
-        result,
-    });
+    let _ = tx.send(AuxEvent::VoiceTestUtterance { id, capped, result });
 }
 
 impl Session {
@@ -1837,10 +1836,7 @@ impl Session {
         }
         self.pilot_session.spoken = Some(key.clone());
         self.pilot_session.speaking = Some(run_id.to_owned());
-        let _ = self
-            .shared
-            .transport
-            .host_request(HOST_SESSION_SPEAK, &key);
+        let _ = self.shared.transport.host_request(HOST_SESSION_SPEAK, &key);
     }
 
     /// End speech for `run_id` now (Pause, Stop, the end of the run, or Speak
@@ -2237,7 +2233,10 @@ mod hands_free_tests {
         hearing.reset_for_pause();
         assert!(!hearing.speaking, "speech cleared");
         assert_eq!(hearing.latest, 0, "stale");
-        assert!(hearing.inflight.is_empty(), "no transcription survives a pause");
+        assert!(
+            hearing.inflight.is_empty(),
+            "no transcription survives a pause"
+        );
     }
 
     #[test]
@@ -2323,7 +2322,10 @@ mod voice_test_tests {
         let view = voice_view_for(&test);
         assert_eq!(view.stage, VOICE_LISTENING);
         assert!(view.message.contains("Scroll down once"));
-        assert!(view.note.is_empty(), "no quiet hint in the first two seconds");
+        assert!(
+            view.note.is_empty(),
+            "no quiet hint in the first two seconds"
+        );
     }
 
     #[test]
@@ -2435,7 +2437,10 @@ mod voice_actor_tests {
         session.pilot_session.voice_test = Some(VoiceTest::new("voicetest-one".to_owned()));
         session.pilot_session_press("voicetest-other", "session_mic_started", "");
         let test = session.pilot_session.voice_test.as_ref().expect("the test");
-        assert!(test.listening_since.is_none(), "another run's answer is ignored");
+        assert!(
+            test.listening_since.is_none(),
+            "another run's answer is ignored"
+        );
 
         session.pilot_session_press("voicetest-one", "session_mic_ready", "");
         assert_eq!(
@@ -2444,7 +2449,10 @@ mod voice_actor_tests {
         );
         session.pilot_session_press("voicetest-one", "session_mic_started", "");
         let test = session.pilot_session.voice_test.as_ref().expect("the test");
-        assert!(test.listening_since.is_some(), "listening after the recorder starts");
+        assert!(
+            test.listening_since.is_some(),
+            "listening after the recorder starts"
+        );
 
         session
             .on_voice_test_utterance(
@@ -2453,9 +2461,15 @@ mod voice_actor_tests {
                 Ok("Scroll down once".to_owned()),
             )
             .await;
-        assert!(session.pilot_session.voice_test.is_none(), "one phrase ends it");
+        assert!(
+            session.pilot_session.voice_test.is_none(),
+            "one phrase ends it"
+        );
         assert_eq!(session.pilot_session.voice_view.stage, VOICE_HEARD);
-        assert_eq!(session.pilot_session.voice_view.transcript, "Scroll down once");
+        assert_eq!(
+            session.pilot_session.voice_view.transcript,
+            "Scroll down once"
+        );
         assert!(session
             .pilot_session
             .voice_view
@@ -2570,11 +2584,7 @@ mod voice_actor_tests {
     async fn an_empty_model_is_refused_before_any_route_is_opened() {
         let (session, transport, _dir) = session();
         let refused = session
-            .pilot_session_bind(
-                LOCAL_GGUF_PROVIDER_ID,
-                "  ",
-                mesa_proto::ThinkingLevel::Off,
-            )
+            .pilot_session_bind(LOCAL_GGUF_PROVIDER_ID, "  ", mesa_proto::ThinkingLevel::Off)
             .await
             .err();
         assert_eq!(refused.as_deref(), Some("Pick a model first."));
@@ -2587,7 +2597,10 @@ mod voice_actor_tests {
             let text = cli_route_refusal(harness);
             assert!(text.starts_with(harness.picker_label()), "{text}");
             assert!(text.contains("cannot run a Live session yet"), "{text}");
-            assert!(text.contains("Pick an API model or the local model"), "{text}");
+            assert!(
+                text.contains("Pick an API model or the local model"),
+                "{text}"
+            );
         }
     }
 
